@@ -47,7 +47,7 @@ const baseUrl = (d: TestSendDeps) => (d.baseUrl ?? process.env.PUBLIC_BASE_URL ?
 // Refusals reuse the send path's error codes: not_found, sender_identity_missing, gmail_not_connected,
 // gmail_reconnect_needed, gmail_rejected, gmail_rate_limited. daily_cap is NOT among them (tests are uncapped).
 export async function sendTestToSelf(db: Database.Database, tenantId: string, id: string, d: TestSendDeps = {}): Promise<string> {
-  const m = listMessages(db, tenantId, d).find(x => x.id === id)
+  const m = listMessages(db, tenantId, d, { messageId: id }).find(x => x.id === id)
   if (!m) throw new OutreachError('not_found')
   const settings = getSettings(db, tenantId)
   if (!settings) throw new OutreachError('sender_identity_missing')
@@ -67,7 +67,7 @@ export async function sendTestToSelf(db: Database.Database, tenantId: string, id
   // test words that are no longer the saved words, or send through a connection that is no longer the
   // one this token was minted from. 'suppressed' from the recheck governs prospect outreach; a test to
   // the account's own address is not outreach, so it does not refuse the test.
-  const again = listMessages(db, tenantId, d).find(x => x.id === id)
+  const again = listMessages(db, tenantId, d, { messageId: id }).find(x => x.id === id)
   if (!again) throw new OutreachError('not_found')
   if (again.subject !== m.subject || again.body !== m.body || (again.status !== 'draft' && again.status !== 'approved')) throw new OutreachError('draft_changed')
   const auth = recheckSendAuthority(db, tenantId, { sender: acct.email, to: acct.email, now: d.now ?? Math.floor(Date.now() / 1000), expectRefreshCt: bound.refreshCt })
@@ -113,7 +113,7 @@ async function sendTestOverSmtp(db: Database.Database, tenantId: string, id: str
     await sendSmtpMessage(creds, { envelope: { from: via.email, to: via.email }, raw }, {
       ...d.smtp,
       assertAuthorized: () => {
-        const again = listMessages(db, tenantId, d).find(x => x.id === id)
+        const again = listMessages(db, tenantId, d, { messageId: id }).find(x => x.id === id)
         if (!again) throw new OutreachError('not_found')
         if (again.subject !== m.subject || again.body !== m.body || (again.status !== 'draft' && again.status !== 'approved')) throw new OutreachError('draft_changed')
         const why = smtpSenderStillCurrent(db, tenantId, via)
