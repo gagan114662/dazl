@@ -10,8 +10,11 @@ test('sequence create route is template-only, with no AI draft call or import', 
   assert.doesNotMatch(route, /draftSequenceSteps|llmStepText|providers|provider\.complete/)
   const create = route.slice(route.indexOf("if (b?.action === 'create'"), route.indexOf("if (b?.action === 'resume'"))
   assert.match(create, /createSequence\(db,user.tenantId,b.message_id/)
-  assert.match(create, /return NextResponse.json\(\{ id \}\)/)
-  assert.doesNotMatch(create, /await /)
+  assert.match(create, /return NextResponse.json\(\{ id, linkedin_steps \}\)/)
+  // #1039: the one awaited call writes the two manual LinkedIn steps to the workspace's own store. Nothing else may wait.
+  assert.deepEqual(create.match(/await \w+/g), ['await createLinkedinSteps'])
+  const steps = read('lib/outreach/linkedin-steps.ts')
+  assert.doesNotMatch(steps, /fetch\(|providers|provider\.complete|llmStepText|draftSequenceSteps/)
 })
 test('sequence create button clearly says templates, not a paid AI rewrite', () => {
   const client = read('app/app/outreach/outreach-client.tsx')

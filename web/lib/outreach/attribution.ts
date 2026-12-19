@@ -18,7 +18,7 @@ export function migrateAttribution(db: Database.Database): void {
   )`)
   // A draft holds no approval, so it holds no approval snapshot (#1591): one left by a version that did not clear it
   // on the way back to draft goes here, so a later skip is never read as "stopped after approval".
-  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='outreach_messages'").get())
+  if ((db.pragma('table_info(outreach_messages)') as unknown[]).length > 0)
     db.exec("DELETE FROM outreach_signal_context WHERE message_id IN (SELECT id FROM outreach_messages WHERE status = 'draft')")
 }
 
