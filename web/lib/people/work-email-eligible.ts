@@ -157,7 +157,8 @@ export const siteSettled = (id: { state: string; site: string | null } | null | 
 
 // What the lead panel says for one buyer (shared by the UI and tests, #1036 / #1250): the address the company prints on its own website,
 // or that it prints none for this person. Nothing else is ever an answer.
-export interface WorkEmailView { status: string; provider: string | null; address: string | null; detail: string | null; source_url: string | null; checked_at: number | null }
+// email_check (#1391): the state of a free check of the published address (lib/people/email-check.ts), when one was recorded or just run.
+export interface WorkEmailView { status: string; provider: string | null; address: string | null; detail: string | null; source_url: string | null; checked_at: number | null; email_check?: { state: string; label: string; note: string; checked_at: number | null } | null }
 export function workEmailCopy(v: WorkEmailView): { headline: string; note: string; showAddress: boolean } {
   if (v.status === 'published' && v.address && v.source_url) return { showAddress: true, headline: 'Work email', note: 'Printed on the company website.' }
   if (v.status === 'not_found') return { showAddress: false, headline: 'No published work email', note: v.detail ?? 'The company website prints no address for this person.' }
