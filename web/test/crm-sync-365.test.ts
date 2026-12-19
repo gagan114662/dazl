@@ -12,7 +12,7 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 
 // An in-memory HubSpot: contacts by id, unique by email, read by id or by ?idProperty=email.
 function fakeHubSpot(seed: Record<string, Record<string, string>> = {}) {
-  const contacts = new Map(Object.entries(seed)), log: string[] = []
+  const contacts = new Map(Object.entries(seed)), log: string[] = [], patches: unknown[] = []
   let next = 500, lose: 'create' | null = null, down = false
   const f = (async (u: string | URL, init?: RequestInit) => {
     const url = new URL(String(u)), method = init?.method ?? 'GET'
@@ -31,14 +31,15 @@ function fakeHubSpot(seed: Record<string, Record<string, string>> = {}) {
     const id = url.searchParams.get('idProperty') === 'email' ? [...contacts].find(([, c]) => c.email?.toLowerCase() === key.toLowerCase())?.[0] : key
     const c = id ? contacts.get(id) : undefined
     if (!c) return json({ message: 'resource not found' }, 404)
-    if (method === 'PATCH') { Object.assign(c, JSON.parse(String(init!.body)).properties); return json({ id, properties: c }) }
+    if (method === 'PATCH') { const p = JSON.parse(String(init!.body)).properties; patches.push(p); Object.assign(c, p); return json({ id, properties: c }) }
     return json({ id, properties: c, archived: false })
   }) as typeof fetch
-  return { f, contacts, log, creates: () => log.filter(l => l === 'POST create').length, loseNextCreate: () => { lose = 'create' }, setDown: (v: boolean) => { down = v } }
+  return { f, contacts, log, patches, creates: () => log.filter(l => l === 'POST create').length, loseNextCreate: () => { lose = 'create' }, setDown: (v: boolean) => { down = v } }
 }
 const hub = { provider: 'hubspot', key: 'synthetic-key' } as const
 const unknownSince = (s: number, id: string | null = null): PriorPush => ({ state: 'unknown', externalId: id, ageSeconds: s })
-const done = (id: string | null): PriorPush => ({ state: 'done', externalId: id, ageSeconds: 10 })
+// created: the record is one this workspace's own push created (the only kind dazl ever writes to)
+const done = (id: string | null, created = true, ageSeconds = 9999): PriorPush => ({ state: 'done', externalId: id, ageSeconds, created: created && !!id })
 const failure = async (p: Promise<unknown>) => { try { await p } catch (e) { assert.ok(e instanceof CrmPushError, String(e)); return e } throw new Error('expected a CrmPushError') }
 
 test('#365 HubSpot: a create whose response is lost is unknown; the retry finds the contact by email and never creates a second one', async () => {
@@ -76,24 +77,83 @@ test('#365 an unknown push that cannot be looked up stays unknown and nothing is
   assert.deepEqual([e.outcome, e.externalId, other.creates()], ['unknown', '77', 0])
 })
 
-test('#365 HubSpot: a lead already pushed is updated by its stored id when it changed, and left alone when it did not', async () => {
+test('#365 HubSpot: a record dazl created gets only the fields that are empty in the CRM; an unchanged one is left alone', async () => {
   const crm = fakeHubSpot({ '41': { email: 'pat@synthetic.example', firstname: 'Pat', lastname: 'Example', company: 'Synthetic Co' } })
   let r = await syncLead(hub, lead, done('41'), crm.f)
   assert.deepEqual([r.result, r.externalId, r.message], ['already', '41', 'Already in HubSpot (contact 41)'])
   assert.deepEqual(crm.log, ['GET by-id'], 'nothing was written')
-  // the lead was pushed without an email; one was found since: the same record gets it
+  // the lead was pushed without an email; one was found since: the same record gets it, and nothing else is sent
   const late = fakeHubSpot({ '41': { firstname: 'Pat', lastname: 'Example', company: 'Synthetic Co' } })
   r = await syncLead(hub, lead, done('41'), late.f)
   assert.deepEqual([r.result, r.externalId, r.message], ['updated', '41', 'Contact updated in HubSpot (contact 41)'])
   assert.deepEqual([late.creates(), late.contacts.size, late.contacts.get('41')!.email], [0, 1, 'pat@synthetic.example'])
-  assert.equal(late.contacts.get('41')!.hs_lead_status, undefined, 'an update never resets the lead status')
+  assert.deepEqual(late.patches, [{ email: 'pat@synthetic.example' }], 'only the empty field was sent')
 })
 
-test('#365 a stored record that is gone is reported with the reason and released; one that cannot be checked is kept', async () => {
+// Review of #2388, blocker 2: a push never replaces a value a person put in the CRM.
+test('#365 a salesperson corrected the name and email in the CRM: pushing again changes nothing', async () => {
+  const edited = { email: 'patricia@corrected.example', firstname: 'Patricia', lastname: 'Example-Hale', company: 'Synthetic Company Ltd' }
+  const crm = fakeHubSpot({ '41': { ...edited } })
+  const r = await syncLead(hub, lead, done('41'), crm.f)
+  assert.deepEqual([r.result, r.externalId], ['already', '41'])
+  assert.deepEqual([crm.contacts.get('41'), crm.patches, crm.log], [edited, [], ['GET by-id']])
+  const pd = fakePipedrive({ 7: { name: 'Patricia Example-Hale', emails: ['patricia@corrected.example'] } })
+  assert.equal((await syncLead(pipe, lead, done('7'), pd.f)).result, 'already')
+  assert.deepEqual([pd.people.get(7), pd.log], [{ name: 'Patricia Example-Hale', emails: ['patricia@corrected.example'] }, ['GET by-id']])
+})
+
+// Review of #2388, blocker 1: dazl writes only to a record this workspace's own push created.
+test('#365 two leads share an inbox address: the second is linked to the first one\'s contact and never renames it', async () => {
   const crm = fakeHubSpot()
-  let e = await failure(syncLead(hub, { ...lead, contact: null }, done('41'), crm.f))
+  const alice: CrmLead = { ...lead, name: 'Alice Example', contact: 'info@synthetic.example' }
+  const bob: CrmLead = { ...lead, name: 'Bob Example', contact: 'info@synthetic.example' }
+  const a = await syncLead(hub, alice, { state: 'none' }, crm.f)
+  assert.deepEqual([a.result, a.externalId], ['created', '500'])
+  const b = await syncLead(hub, bob, { state: 'none' }, crm.f)
+  assert.deepEqual([b.result, b.externalId], ['already', '500'], "HubSpot refused a second contact with that email")
+  // Bob's claim holds contact 500 but did not create it: "Push again" reads it and writes nothing
+  const again = await syncLead(hub, bob, done('500', false), crm.f)
+  assert.deepEqual([again.result, again.externalId, again.message], ['already', '500', 'Already in HubSpot (contact 500)'])
+  assert.deepEqual([crm.patches, crm.contacts.get('500')!.firstname, crm.creates()], [[], 'Alice', 2])
+})
+
+test('#365 a contact a salesperson made by hand is linked when found by email, shown as already there, and never written', async () => {
+  const hand = { email: 'pat@synthetic.example', firstname: 'P.', company: 'Synthetic' }
+  const crm = fakeHubSpot({ '9': { ...hand } })
+  const found = await syncLead(hub, lead, unknownSince(9999), crm.f)
+  assert.deepEqual([found.result, found.externalId], ['already', '9'])
+  // lastname is empty in the CRM and the lead has one: still not written, because dazl did not create contact 9
+  const again = await syncLead(hub, lead, done('9', false), crm.f)
+  assert.deepEqual([again.result, crm.patches, crm.contacts.get('9'), crm.creates()], ['already', [], hand, 0])
+  const pd = fakePipedrive({ 7: { name: 'P.', emails: [] } })
+  assert.equal((await syncLead(pipe, lead, done('7', false), pd.f)).result, 'already')
+  assert.deepEqual(pd.log, ['GET by-id'])
+})
+
+// Review of #2388, point 3: a stored record that no longer answers by id releases the lead only when a lookup is conclusive.
+test('#365 a stored record that is gone: released only when the lookup by email is conclusive; otherwise unknown, and never re-created unasked', async () => {
+  // HubSpot: gone by id, and reading by email says there is no such contact: conclusive
+  const crm = fakeHubSpot()
+  let e = await failure(syncLead(hub, lead, done('41'), crm.f))
   assert.deepEqual([e.outcome, e.keep], ['failed', false]); assert.match(e.message, /no longer has the contact dazl pushed for this lead \(contact 41\)/)
-  assert.equal(crm.creates(), 0, 'not re-created without being asked')
+  assert.deepEqual([crm.creates(), crm.log], [0, ['GET by-id', 'GET by-email']])
+  // no email to look for: a merged record could not be found, so it is not called gone
+  e = await failure(syncLead(hub, { ...lead, contact: null }, done('41'), fakeHubSpot().f))
+  assert.deepEqual([e.outcome, e.externalId], ['unknown', '41']); assert.match(e.message, /no email address/)
+  // the record merged into another one: the email finds it; it is linked, not written
+  const merged = fakeHubSpot({ '90': { email: 'pat@synthetic.example', firstname: 'Pat' } })
+  const r = await syncLead(hub, lead, done('41'), merged.f)
+  assert.deepEqual([r.result, r.externalId, merged.patches], ['already', '90', []])
+  // Pipedrive: person 7 answers 404 and search is down, or shows nothing yet: unknown, the claim is not released
+  const pd = fakePipedrive(); pd.setSearchDown(true)
+  e = await failure(syncLead(pipe, lead, done('7'), pd.f))
+  assert.deepEqual([e.outcome, e.keep, e.externalId, pd.creates()], ['unknown', false, '7', 0])
+  pd.setSearchDown(false)
+  e = await failure(syncLead(pipe, lead, done('7', true, SEARCH_SETTLE_SECONDS - 1), pd.f))
+  assert.deepEqual([e.outcome, e.externalId], ['unknown', '7'])
+  e = await failure(syncLead(pipe, lead, done('7', true, SEARCH_SETTLE_SECONDS), pd.f))
+  assert.deepEqual([e.outcome, e.keep, pd.creates()], ['failed', false, 0])
+  // a record that cannot be checked at all stays as it was
   crm.setDown(true)
   e = await failure(syncLead(hub, lead, done('41'), crm.f))
   assert.deepEqual([e.outcome, e.keep, e.externalId], ['failed', true, '41']); assert.match(e.message, /nothing was changed/)
@@ -116,7 +176,7 @@ test('#365 a refusal carries the CRM\'s own reason', async () => {
 // An in-memory Pipedrive: persons by id, any number with one email, found by email through search.
 function fakePipedrive(seed: Record<number, { name: string; emails: string[]; active?: boolean }> = {}) {
   const people = new Map(Object.entries(seed).map(([k, v]) => [Number(k), v])), log: string[] = []
-  let next = 70, indexed = true
+  let next = 70, indexed = true, searchDown = false
   const show = (id: number) => { const p = people.get(id)!; return { id, name: p.name, active_flag: p.active !== false, email: p.emails.map((value, i) => ({ value, primary: i === 0, label: 'work' })) } }
   const f = (async (u: string | URL, init?: RequestInit) => {
     const url = new URL(String(u)), method = init?.method ?? 'GET'
@@ -124,6 +184,7 @@ function fakePipedrive(seed: Record<number, { name: string; emails: string[]; ac
     const tail = url.pathname.replace('/v1/persons', '').replace(/^\//, '')
     log.push(`${method} ${tail === 'search' ? 'search' : tail ? 'by-id' : 'create'}`)
     if (tail === 'search') {
+      if (searchDown) return json({ success: false, error: 'unavailable' }, 503)
       assert.deepEqual([url.searchParams.get('fields'), url.searchParams.get('exact_match')], ['email', 'true'])
       const term = url.searchParams.get('term')!.toLowerCase()
       const items = indexed ? [...people].filter(([, p]) => p.active !== false && p.emails.some(e => e.toLowerCase() === term)).map(([id]) => ({ result_score: 1, item: { id, type: 'person' } })) : []
@@ -134,11 +195,11 @@ function fakePipedrive(seed: Record<number, { name: string; emails: string[]; ac
     if (!people.has(id)) return json({ success: false, error: 'Person not found' }, 404)
     if (method === 'PUT') {
       const b = JSON.parse(String(init!.body)), p = people.get(id)!
-      p.name = b.name; if (b.email) p.emails = (b.email as { value: string }[]).map(e => e.value)
+      if (b.name) p.name = b.name; if (b.email) p.emails = (b.email as { value: string }[]).map(e => e.value)
     }
     return json({ success: true, data: show(id) })
   }) as typeof fetch
-  return { f, people, log, creates: () => log.filter(l => l === 'POST create').length, setIndexed: (v: boolean) => { indexed = v } }
+  return { f, people, log, creates: () => log.filter(l => l === 'POST create').length, setIndexed: (v: boolean) => { indexed = v }, setSearchDown: (v: boolean) => { searchDown = v } }
 }
 const pipe = { provider: 'pipedrive', key: 'synthetic-key' } as const
 
@@ -161,17 +222,17 @@ test('#365 Pipedrive: an unknown push is looked up by email; "not found" counts 
   assert.equal(two.creates(), 0)
 })
 
-test('#365 Pipedrive: an update goes to the stored person and keeps the email addresses that person already has', async () => {
-  const crm = fakePipedrive({ 7: { name: 'Pat E.', emails: ['pat.personal@mail.example'] } })
+test('#365 Pipedrive: a person dazl created gets the lead\'s email only when it has none; its name is never rewritten', async () => {
+  const crm = fakePipedrive({ 7: { name: 'Pat E.', emails: [] } })
   const r = await syncLead(pipe, lead, done('7'), crm.f)
   assert.deepEqual([r.result, r.externalId, r.message], ['updated', '7', 'Person updated in Pipedrive (person 7)'])
-  assert.deepEqual(crm.people.get(7), { name: 'Pat Example', emails: ['pat.personal@mail.example', 'pat@synthetic.example'] })
+  assert.deepEqual(crm.people.get(7), { name: 'Pat E.', emails: ['pat@synthetic.example'] })
   assert.deepEqual([crm.creates(), crm.log.join()], [0, 'GET by-id,PUT by-id'])
   assert.equal((await syncLead(pipe, lead, done('7'), crm.f)).result, 'already')
-  // a deleted person is gone, not updated and not silently re-created
-  crm.people.get(7)!.active = false
-  const e = await failure(syncLead(pipe, { ...lead, contact: null }, done('7'), crm.f))
-  assert.deepEqual([e.outcome, e.keep, crm.creates()], ['failed', false, 0])
+  // a person who has another address keeps it, and nothing is written
+  const other = fakePipedrive({ 7: { name: 'Pat E.', emails: ['pat.personal@mail.example'] } })
+  assert.equal((await syncLead(pipe, lead, done('7'), other.f)).result, 'already')
+  assert.deepEqual([other.people.get(7), other.log], [{ name: 'Pat E.', emails: ['pat.personal@mail.example'] }, ['GET by-id']])
 })
 
 // ---- the claim: one request at a time, the record id kept, the result recorded per lead ----
@@ -184,7 +245,7 @@ test('#365 two tabs pushing a lead the CRM already has: one takes it, the other 
   assert.deepEqual(claimPush(db, 'A', 'hubspot', 'lead-1', 1002), { blocked: 'done', externalId: '41' })
   const tab1 = reclaimPush(db, 'A', 'hubspot', 'lead-1', 1010)
   const tab2 = reclaimPush(db, 'A', 'hubspot', 'lead-1', 1010)
-  assert.deepEqual([tab1?.prior, tab1?.priorStatus, tab1?.externalId, tab1?.ageSeconds, tab2], ['done', 'ok', '41', 9, null])
+  assert.deepEqual([tab1?.prior, tab1?.priorStatus, tab1?.externalId, tab1?.created, tab1?.ageSeconds, tab2], ['done', 'ok', '41', true, 9, null])
   assert.equal(claimState(db, 'A', 'hubspot', 'lead-1', 1011).state, 'in_progress')
   // the tab that holds it records the update; a tab that died instead leaves it unknown, with the id to look up
   assert.ok(finishClaim(db, 'A', 'hubspot', 'lead-1', tab1!.attemptId, 'ok', '41', 1012, { result: 'updated' }))
@@ -192,7 +253,7 @@ test('#365 two tabs pushing a lead the CRM already has: one takes it, the other 
   const died = reclaimPush(db, 'A', 'hubspot', 'lead-1', 2000)!
   assert.equal(reclaimPush(db, 'A', 'hubspot', 'lead-1', 2000 + 299), null, 'still held')
   const next = reclaimPush(db, 'A', 'hubspot', 'lead-1', 2000 + 300)
-  assert.deepEqual([next?.prior, next?.externalId], ['unknown', '41'])
+  assert.deepEqual([next?.prior, next?.externalId, next?.created], ['unknown', '41', true], 'an update does not forget who created the record')
   assert.equal(finishClaim(db, 'A', 'hubspot', 'lead-1', died.attemptId, 'ok', '41', 2301, { result: 'updated' }), false, 'the dead tab can no longer finish')
   // a lead never pushed, or one whose push failed, has nothing to take over; another tenant and another CRM see nothing
   assert.equal(reclaimPush(db, 'A', 'hubspot', 'lead-2', 1000), null)
@@ -232,4 +293,29 @@ test('#365 the result of each push is recorded per lead and worded for the card;
   // "It is in my CRM" is recorded as already there; "It is not there" clears the line
   assert.ok(resolveClaim(db, 'A', 'hubspot', 'unknown', true, 1003))
   assert.equal(standingText('hubspot', claimState(db, 'A', 'hubspot', 'unknown', 1004)), 'Already in HubSpot')
+})
+
+test('#365 a claim remembers whether this workspace\'s push created its record: only then may it be written', () => {
+  const db = store()
+  const finish = (leadId: string, status: 'ok' | 'failed', id: string | null, result: 'created' | 'already' | 'failed', now: number) => {
+    const c = claimPush(db, 'A', 'hubspot', leadId, now) as { attemptId: string }
+    assert.ok(c.attemptId, 'claimed'); assert.ok(finishClaim(db, 'A', 'hubspot', leadId, c.attemptId, status, id, now, { result }))
+  }
+  finish('made', 'ok', '500', 'created', 1000)
+  finish('linked', 'ok', '500', 'already', 1000) // the CRM already had it (a shared address, a hand-made contact)
+  assert.equal(reclaimPush(db, 'A', 'hubspot', 'made', 1010)?.created, true)
+  assert.equal(reclaimPush(db, 'A', 'hubspot', 'linked', 1010)?.created, false)
+  // a claim written before results were recorded says nothing about who created its record: never written
+  db.prepare("INSERT INTO crm_push_claims (tenant_id, destination, lead_id, status, external_id, attempt_id, claimed_at, updated_at) VALUES ('A', 'hubspot', 'old', 'ok', '7', 'x', 900, 900)").run()
+  assert.equal(reclaimPush(db, 'A', 'hubspot', 'old', 1010)?.created, false)
+  // the created record was merged away and the lead is now linked to another one: that one is not dazl's
+  const made = reclaimPush(db, 'A', 'hubspot', 'made', 2000)! // the take-over at 1010 was never finished: stale by now
+  assert.ok(finishClaim(db, 'A', 'hubspot', 'made', made.attemptId, 'ok', '90', 2001, { result: 'already' }))
+  assert.equal(reclaimPush(db, 'A', 'hubspot', 'made', 2010)?.created, false)
+  // a push that failed and is made again starts clean
+  finish('retry', 'ok', '1', 'created', 1000)
+  const r = reclaimPush(db, 'A', 'hubspot', 'retry', 1010)!
+  assert.ok(finishClaim(db, 'A', 'hubspot', 'retry', r.attemptId, 'failed', null, 1011, { result: 'failed', reason: 'gone' }))
+  finish('retry', 'ok', '2', 'already', 1020)
+  assert.equal(reclaimPush(db, 'A', 'hubspot', 'retry', 1030)?.created, false)
 })

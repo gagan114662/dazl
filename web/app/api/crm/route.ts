@@ -96,7 +96,7 @@ export async function POST(req: NextRequest) {
         const again = 'blocked' in c && c.blocked !== 'in_progress' ? reclaimPush(db, user.tenantId, dest, lead.id) : null
         if ('blocked' in c && !again) return NextResponse.json({ error: 'This lead is being pushed right now. Wait a moment, then check your CRM.', outcome: 'in_progress' }, { status: 409 })
         attemptId = again ? again.attemptId : (c as { attemptId: string }).attemptId
-        if (again) { prior = { state: again.prior, externalId: again.externalId, ageSeconds: again.ageSeconds }; priorStatus = again.priorStatus }
+        if (again) { prior = { state: again.prior, externalId: again.externalId, ageSeconds: again.ageSeconds, created: again.created }; priorStatus = again.priorStatus }
       }
       const priorId = prior.state === 'none' ? null : prior.externalId
       // A result that cannot be recorded leaves the claim pending (it turns unknown), so a retry is never made safe by
@@ -119,7 +119,9 @@ export async function POST(req: NextRequest) {
         // keep: the record dazl holds is still this lead's record (its update or check did not go through), so the
         // lead stays done with that record and the reason is what the card shows
         const keep = !unknown && e instanceof CrmPushError && e.keep && (priorStatus === 'ok' || priorStatus === 'resolved_created')
-        const recorded = keep ? finish(priorStatus as 'ok' | 'resolved_created', priorId, { result: 'failed', reason })
+        // the id stored is the one the failed check or update was about, which is the record actually verified
+        const keptId = keep ? (e as CrmPushError).externalId ?? priorId : null
+        const recorded = keep ? finish(priorStatus as 'ok' | 'resolved_created', keptId, { result: 'failed', reason })
           : unknown ? finish('uncertain', (e as CrmPushError).externalId ?? priorId, { result: 'unknown', reason })
           : finish('failed', null, { result: 'failed', reason })
         if (!recorded) return unknownReply()
@@ -127,7 +129,7 @@ export async function POST(req: NextRequest) {
         await audit(user, req, { action: 'crm.pushed', resource: 'lead', id: lead.id, summary: { provider: cfg.provider, outcome: unknown ? 'unknown' : 'failed' } })
         captureError(e, { source: 'route', where: '/api/crm', method: 'POST', tenantId: user.tenantId, requestId: requestIdOf(req) })
         // an unknown result that a lookup could not settle is the lead's standing state, not a gateway fault
-        return NextResponse.json({ error: reason, outcome: unknown ? 'unknown' : 'failed', result: unknown ? 'unknown' : 'failed', ...(keep ? { external_id: priorId } : {}), ...(unknown && cfg.provider === 'webhook' ? { resolution: 'webhook_endpoint' } : {}) }, { status: unknown && prior.state === 'unknown' ? 409 : 502 })
+        return NextResponse.json({ error: reason, outcome: unknown ? 'unknown' : 'failed', result: unknown ? 'unknown' : 'failed', ...(keep ? { external_id: keptId } : {}), ...(unknown && cfg.provider === 'webhook' ? { resolution: 'webhook_endpoint' } : {}) }, { status: unknown && prior.state === 'unknown' ? 409 : 502 })
       }
       // the person said it is there and no record id is known: the claim stays as they resolved it
       const status = r.result === 'already' && !r.externalId && priorStatus === 'resolved_created' ? 'resolved_created' : 'ok'

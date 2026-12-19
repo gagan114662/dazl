@@ -3,8 +3,9 @@ import { useEffect, useRef, useState } from 'react'
 
 // The "Push to CRM" control for one lead (#365). One push at a time: the button is disabled while a push is on its way,
 // so a double click sends one request. Every outcome keeps a way forward:
-//   done         what the CRM confirmed (created, updated, already there). "Push again" updates that same record by the
-//                id dazl stored for it; it never creates a second one
+//   done         what the CRM confirmed (created, updated, already there). "Push again" goes to that same record by the
+//                id dazl stored for it: it never creates a second one, fills only fields that are empty in a record
+//                dazl itself created, and never writes to a record dazl did not create
 //   failed       nothing was created: the CRM's reason and "Try again"
 //   unknown      "Result unknown, check your CRM": the CRM may or may not have the record. "Look it up, then push" asks
 //                the server, which looks the record up first and creates it only when it is not there; or the person
@@ -103,7 +104,7 @@ export function CrmPush({ leadId, initial }: { leadId: string; initial?: CrmStan
   switch (view.kind) {
     case 'idle': return <span data-testid="crm-push">{note(view.text)}<button onClick={() => void push()} className={btn}>Push to CRM</button></span>
     case 'pushing': return <span data-testid="crm-push"><button disabled aria-busy="true" className={btn}>Pushing…</button></span>
-    case 'done': return <span data-testid="crm-push" data-state="done">{note(view.text)}{view.again && <button onClick={() => void push()} className={btn} title="Updates the same CRM record. It never creates a second one.">Push again</button>}</span>
+    case 'done': return <span data-testid="crm-push" data-state="done">{note(view.text)}{view.again && <button onClick={() => void push()} className={btn} title="Adds what the CRM record is missing. It never creates a second record or replaces what is already there.">Push again</button>}</span>
     case 'failed': return <span data-testid="crm-push">{note(view.text)}<button onClick={() => void push()} className={btn}>Try again</button></span>
     case 'webhook_unknown': return <span data-testid="crm-push">{note(view.text)}<br /><span className="text-gray-500 text-xs ml-2">Check whether the original webhook endpoint received this lead before sending it again. If it redirected, update the webhook URL in Settings to its final address. Dazl cannot confirm delivery for this webhook.</span></span>
     case 'unknown': return <span data-testid="crm-push" data-state="unknown">{note(view.text)}<button onClick={() => void push()} className={btn} title="Dazl looks for this contact in your CRM first, and creates it only if it is not there.">Look it up, then push</button> <button onClick={() => void resolve(true)} className="underline text-xs ml-1">It is in my CRM</button> <button onClick={() => void resolve(false)} className="underline text-xs ml-1">It is not there</button></span>
