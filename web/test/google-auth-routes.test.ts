@@ -20,7 +20,7 @@ test('signInConfig: dedicated client first; staging needs it, its own https addr
   assert.equal(signInConfig({ ...P, GOOGLE_SIGNIN_CLIENT_ID: 'd' }), null, 'half a dedicated pair is not silently replaced by the Gmail client')
 })
 
-test('the real routes: dynamic, no-store, staging client and callback checks', () => {
+test('#2253 #2259 the real routes: dynamic, no-store, staging client and callback checks', () => {
   const env = { ...process.env }; delete env.NODE_TEST_CONTEXT
   const r = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', '--import', './test/helpers/net-fence.ts',
     '--loader', './test/helpers/health-route-loader.mjs', '--test', './test/helpers/google-auth-route-runtime.mts'],

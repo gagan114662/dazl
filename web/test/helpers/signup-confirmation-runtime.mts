@@ -333,7 +333,7 @@ test('#1095 login CSRF: sign-up and sign-in refuse a cross-site request (a forei
   console.log('SIGNUP LOGIN-CSRF ok')
 })
 
-test('#2252 Review Pro in Dazl survives email confirmation and sign-in, with billing still Free', async () => {
+test('#2253 #2259 #2252 Review Pro in Dazl survives email confirmation and sign-in, with billing still Free', async () => {
   const { afterSignIn } = await import('../../lib/invite-return.ts')
   const open = (path: string, headers: Record<string, string> = {}) =>
     proxy(new NextRequest('https://dazl.test' + path, { headers: { 'sec-fetch-dest': 'document', ...headers } }))

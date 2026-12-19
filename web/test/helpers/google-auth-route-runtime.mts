@@ -321,7 +321,7 @@ test('HOME_SEARCH_FORM=on: Google sign-in lands on the app (its Home is the sear
   } finally { delete process.env.HOME_SEARCH_FORM }
 })
 
-test('#2252 Google sign-in returns to billing without opening checkout or overriding reauthentication', async () => {
+test('#2253 #2259 #2252 Google sign-in returns to billing without opening checkout or overriding reauthentication', async () => {
   setEnv(STAGING)
   for (const [extra, path] of [
     ['dazl_billing_return=billing', '/app/billing'],
