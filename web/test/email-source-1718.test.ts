@@ -5,8 +5,9 @@ import { createRequire } from 'node:module'
 import vm from 'node:vm'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
-import { discoverContact, discoverSources, isDiscoverLead, isPageProvenEmail, PAGE_PROVEN_EMAIL_LABEL } from '../lib/discover/card.ts'
-import { displayedEmailSource, emailsInText, publishedEmail } from '../lib/outreach/published-email.ts'
+import { discoverContact, discoverSources, isPageProvenEmail, PAGE_PROVEN_EMAIL_LABEL } from '../lib/discover/card.ts'
+import { displayedEmailSource } from '../lib/outreach/published-email.ts'
+import { contactGate } from '../app/app/leads/lead-approval.ts'
 
 const url = 'https://example.com/about'
 const email = 'buyer@example.com'
@@ -74,7 +75,8 @@ exports.button = (${button.getText(source)})`, {
     vm.runInNewContext(compiled, { exports, require: createRequire(import.meta.url),
       l: { id: 'proof', contact: email, source_url: url, evidence_excerpt }, lp: null,
       c: { contact: email, contactNoPerson: email, approve: { ok: true } },
-      approving: {}, approved: {}, Icon: () => null, displayedEmailSource, discoverContact, emailsInText, isDiscoverLead, publishedEmail,
+      // #1038: the card's approval comes from the gate the list's bulk Approve shares (lead-approval.ts)
+      approving: {}, approved: {}, Icon: () => null, contactGate,
     })
     return renderToStaticMarkup(exports.button)
   }
