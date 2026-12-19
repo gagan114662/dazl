@@ -857,7 +857,9 @@ function discoveryKey(db: Database.Database, job: Job, lead: LeadDraft, review: 
   return first && first !== host ? other : base
 }
 
-function finish(db: Database.Database, job: Job, status: 'done' | 'failed' | 'pending', error: string | null, out: VerifyOutcome | null = null, candidates: number | null = null, ledger?: SourceRunLedger, mode?: 'stream' | 'discover', publication?: { saveContacts: () => void; markEnrichment: () => void }): boolean {
+type DiscoveryPublication = { saveContacts: () => void; markEnrichment: () => void }
+
+function finish(db: Database.Database, job: Job, status: 'done' | 'failed' | 'pending', error: string | null, out: VerifyOutcome | null = null, candidates: number | null = null, ledger?: SourceRunLedger, mode?: 'stream' | 'discover', publication?: DiscoveryPublication): boolean {
   const streaming = mode === 'stream'
   if (accountingFailed.has(job)) { status = 'failed'; error = 'accounting_failed'; out = null; candidates = null }
   else if (uncertainSpend.has(job) || spendAttemptUncertain()) { status = 'failed'; error = 'accounting_uncertain'; out = null; candidates = null }
@@ -1010,7 +1012,7 @@ function failOrRetry(db: Database.Database, job: Job, e: unknown, ledger?: Sourc
   if (e instanceof DiscoverySaveFailed) {
     // The report itself may be the write that failed both times. Commit the
     // terminal state first so its failure cannot leave a paid job reclaimable.
-    if (finish(db, job, 'failed', 'discovery_save_failed')) {
+    if (finish(db, job, 'failed', e.message)) {
       ledger?.flushModelCalls(db, job.id, job.attempts)
     }
     return 'failed'
@@ -1905,10 +1907,29 @@ function interruptedCompanies(db: Database.Database, job: Job, offer: string | n
 }
 
 async function runDiscoverLane(db: Database.Database, job: Job, key: string, spendGuards: SpendGuard[], ledger: SourceRunLedger, profileProvider: Provider, { fetchImpl, fetchPage, crawlGet, freeSiteFetch, onApolloEvidence, leadEngine, leadEngineSleep }: Pick<RunDeps, 'fetchImpl' | 'fetchPage' | 'crawlGet' | 'freeSiteFetch' | 'onApolloEvidence' | 'leadEngine' | 'leadEngineSleep'>, discover: typeof discoverLeads = discoverLeads, enrich: typeof enrichLeads | null = enrichLeads, trialReserveUsd: number | null = null): Promise<'done' | 'failed'> {
+  // Once discovery is over, a storage error must not requeue provider work.
+  // Preserve a known stop when only its report failed, especially an unknown
+  // charge. A failed result write gets one local attempt to keep the companies.
+  function finishDiscovery(reason: string | null, out: VerifyOutcome | null = null, count: number | null = null, publication?: DiscoveryPublication): boolean {
+    try {
+      return finish(db, job, reason ? 'failed' : 'done', reason, out, count, ledger, out ? 'discover' : undefined, publication)
+    } catch (error) {
+      if (!out && reason) throw new DiscoverySaveFailed(reason, { cause: error })
+      const code = reason === 'accounting_uncertain' ? reason : 'discovery_save_failed'
+      failureCause.set(job, error)
+      ledger.report({ stop: { code, spend_refusal_reason: null } })
+      try {
+        finish(db, job, 'failed', code, out, count, ledger, 'discover')
+      } catch (cause) {
+        throw new DiscoverySaveFailed(code, { cause })
+      }
+      return false
+    }
+  }
   let rules: ReturnType<typeof discoveryRules>
   try { rules = discoveryRules(db, job) } catch {
     ledger.report({ stop: { code: 'feedback_unreadable', spend_refusal_reason: null } })
-    finish(db, job, 'failed', 'feedback_unreadable', null, null, ledger)
+    finishDiscovery('feedback_unreadable')
     return 'failed'
   }
   const sells = db.prepare('SELECT offer, seller, icp_inferred FROM scan_jobs WHERE id = ? AND user_id = ?').get(job.id, job.user_id) as { offer: string | null; seller: string | null; icp_inferred: number | null } | undefined
@@ -1977,7 +1998,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     ledger.record('search:claude_discover', 'skipped_hold')
     ledger.report({ stop: { code: 'budget_stopped', spend_refusal_reason: tightest.reason, room: { left_usd: Math.max(0, Math.floor((Number.isFinite(room) ? room : 0) * 100) / 100), needed_usd: DISCOVER_TRIAL_MIN_USD } } })
     await stopSavedSearch()
-    finish(db, job, 'failed', 'budget_stopped', null, null, ledger)
+    finishDiscovery('budget_stopped')
     return 'failed'
   }
   // The engine cannot measure what its researchers cost, so every engine search ends with an uncertain cost. On a scan with a spend
@@ -2118,16 +2139,16 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     } else await hold?.settle(providerDispatchStarted ? null : 0)
     failureCause.set(job, e)
     // #2124: a SpendRefused is a pre-send refusal (a budget/limit/accounting stop) - report the honest refusal code, never source_error.
-    if (e instanceof SpendRefused) { const code = refusalCode(e, ledger); ledger.report({ stop: { code, spend_refusal_reason: e.reason } }); finish(db, job, 'failed', code, null, null, ledger); return 'failed' }
+    if (e instanceof SpendRefused) { const code = refusalCode(e, ledger); ledger.report({ stop: { code, spend_refusal_reason: e.reason } }); finishDiscovery(code); return 'failed' }
     if (e instanceof Error && ['search_sources_unavailable', 'discovery_model_unavailable'].includes(e.message)) {
-      ledger.record(source, 'error'); finish(db, job, 'failed', e.message, null, null, ledger); return 'failed'
+      ledger.record(source, 'error'); finishDiscovery(e.message); return 'failed'
     }
     // An incomplete plan did not query a public source. A refusal or a
     // reservation with no final cost still takes precedence over editing.
     if (usedHermes && e instanceof Error && e.message === 'buyer_intent_unresolved' &&
         !spendAttemptUncertain() && spendAttemptRejected() === null) {
       ledger.report({ stop: { code: 'buyer_intent_unresolved', spend_refusal_reason: null } })
-      finish(db, job, 'failed', 'buyer_intent_unresolved', null, null, ledger)
+      finishDiscovery('buyer_intent_unresolved')
       return 'failed'
     }
     ledger.record(source, 'error')
@@ -2141,7 +2162,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
         : rejected !== null ? rejectionCode(rejected) : message === 'provider_rejected' ? 'provider_rejected' : null
       if (code) {
         ledger.report({ stop: { code, spend_refusal_reason: null } })
-        finish(db, job, 'failed', code, null, null, ledger)
+        finishDiscovery(code)
         return 'failed'
       }
     }
@@ -2153,7 +2174,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     // What the person can do about it (their key, our service, or the request itself) goes into the report's stop block: it decides the words.
     const kind = refused ? refusalKind(outcomeOfFailure(e).class, job.funded_by === 'trial') : null
     if (kind) ledger.report({ stop: { code: refusalScanCode(answer.status!), spend_refusal_reason: null, provider_refusal: kind } })
-    finish(db, job, 'failed', usedEngine ? (providerDispatchStarted ? 'accounting_uncertain' : 'source_error') : refused ? refusalScanCode(answer.status!) : status === 401 || status === 403 ? 'key_rejected' : status === 429 ? 'provider_rate_limited' : providerDispatchStarted ? 'accounting_uncertain' : 'source_error', null, null, ledger)
+    finishDiscovery(usedEngine ? (providerDispatchStarted ? 'accounting_uncertain' : 'source_error') : refused ? refusalScanCode(answer.status!) : status === 401 || status === 403 ? 'key_rejected' : status === 429 ? 'provider_rate_limited' : providerDispatchStarted ? 'accounting_uncertain' : 'source_error')
     return 'failed'
   }
   await hold?.settle(run.accountingUncertain ? null : run.usd)
@@ -2199,7 +2220,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   if (researchInterrupted) {
     ledger.report({ stop: { code: 'research_interrupted', spend_refusal_reason: null } })
     ledger.record(source, 'error')
-    finish(db, job, 'failed', 'research_interrupted', out, candidates.length, ledger, 'discover')
+    finishDiscovery('research_interrupted', out, candidates.length)
     return 'failed'
   }
   if (run.budget_stop) ledger.report({ stop: { code: 'budget_stopped', spend_refusal_reason: run.budget_stop.reason } })
@@ -2274,22 +2295,9 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
       recordInlineVerification(db, job.id, job.user_id, job.attempts, verificationStarted, verificationFinished)
     }
   }
-  try {
-    // #2124: keep checked leads when accounting is uncertain, never retry.
-    if (!finish(db, job, run.discoveryUncertain ? 'failed' : 'done', run.discoveryUncertain ? 'accounting_uncertain' : null,
-      out, candidates.length, ledger, 'discover', { saveContacts, markEnrichment })) return 'failed'
-  } catch (error) {
-    // Discovery already settled. Keep the checked companies without
-    // automatically repeating the search if their contact write failed.
-    failureCause.set(job, error)
-    ledger.report({ stop: { code: 'discovery_save_failed', spend_refusal_reason: null } })
-    try {
-      finish(db, job, 'failed', 'discovery_save_failed', out, candidates.length, ledger, 'discover')
-    } catch (cause) {
-      throw new DiscoverySaveFailed('discovery_save_failed', { cause })
-    }
-    return 'failed'
-  }
+  const published = finishDiscovery(run.discoveryUncertain ? 'accounting_uncertain' : null,
+    out, candidates.length, { saveContacts, markEnrichment })
+  if (!published || run.discoveryUncertain) return 'failed'
   if (crawlPending) {
     const completedCrawlIds = needsContactCrawl.filter(row => websites.completed(row.id, byId.get(row.id)?.domain ?? null)).map(row => row.id)
     try {

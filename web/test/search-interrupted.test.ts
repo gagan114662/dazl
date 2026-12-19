@@ -296,3 +296,25 @@ test('a settled unreadable plan asks for clarification before any public search'
   assert.equal(w.calls.filter(c => c.kind === 'buyer_company_plan').length, 2)
   assert.ok(w.calls.every(c => ['buyer_company_plan', 'buyer_venues'].includes(c.kind)))
 })
+
+for (const target of ['final leads', 'source report']) test(`#2124 an interrupted search stays terminal after a failed write to ${target}`, async t => {
+  const { result, scan } = await run({ onModel: call => {
+    if (call.company === 'Buyer 2 Offices') return unavailable()
+  } }, { onScan: scan => {
+    t.after(() => scan.db.close())
+    // Permit the two streamed contacts, then reject the final publication.
+    scan.db.exec(target === 'final leads'
+      ? `CREATE TEMP TRIGGER reject_repeat BEFORE INSERT ON leads
+           WHEN EXISTS (SELECT 1 FROM leads WHERE scan_job_id = NEW.scan_job_id AND dedup_key = NEW.dedup_key)
+           BEGIN SELECT RAISE(ABORT, 'cannot save final leads'); END`
+      : `CREATE TEMP TRIGGER reject_report BEFORE INSERT ON scan_source_runs
+           BEGIN SELECT RAISE(ABORT, 'cannot write source report'); END`)
+  } })
+  assert.equal(result, 'failed')
+  assert.equal(scan.row().status, 'failed')
+  assert.equal(scan.row().error, 'discovery_save_failed')
+  assert.equal((await scan.shown()).lead_count, 2)
+  assert.ok(scan.calls().length && scan.calls().every(c => c.status === 'settled'))
+  assert.ok(!claimKeyedJob(scan.db, scan.id))
+  await assert.rejects(retrySearchBody(scan.db, scan.job.user_id, scan.id), /discovery_save_failed/)
+})

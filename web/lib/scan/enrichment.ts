@@ -29,8 +29,8 @@ export const effectiveStatus = (job: EnrichFields, nowS?: number): string => enr
 // Inside discovery's publication transaction, a missing marker would let
 // readers see a completed search before the website pass has even started.
 export function beginDiscoveryEnrichment(db: Database.Database, jobId: string, tenant: string, attempt: number): void {
-  const result = db.prepare(`UPDATE scan_jobs SET enrich_started_at = CAST(strftime('%s','now') AS INTEGER), enrich_finished_at = NULL
-    WHERE id = ? AND user_id = ? AND status = 'done' AND attempts = ?`).run(jobId, tenant, attempt)
+  const result = db.prepare(`UPDATE scan_jobs SET enrich_started_at = ?, enrich_finished_at = NULL
+    WHERE id = ? AND user_id = ? AND status = 'done' AND attempts = ?`).run(Math.floor(Date.now() / 1000), jobId, tenant, attempt)
   if (result.changes !== 1) throw new Error('discovery_enrichment_not_started')
 }
 
