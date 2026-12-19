@@ -15,7 +15,9 @@ die() { echo "live-release: $1" >&2; exit 1; }
 [ -r "$CADDY" ] || die "cannot read $CADDY"
 port=$(python3 - "$CADDY" "$SITE" <<'PY'
 import re, sys
-m = re.search(re.escape(sys.argv[2]) + r' \{[^}]*?reverse_proxy localhost:(\d+)', open(sys.argv[1]).read())
+# Keep this in sync with caddy_port_of in ops/prod/deploy-prod.sh. Both the
+# site name and the proxy directive must begin their lines, never a comment.
+m = re.search(r'(?m)^' + re.escape(sys.argv[2]) + r' \{[ \t]*\n(?:[^}\n]*\n)*?[ \t]*reverse_proxy localhost:(\d+)', open(sys.argv[1]).read())
 print(m.group(1) if m else '')
 PY
 )
