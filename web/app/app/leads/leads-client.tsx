@@ -73,6 +73,8 @@ import PageSignals from './page-signals'
 import SourceMetrics from './source-metrics'
 import { WarmConnections, WarmPath } from './warm-path'
 import WorkEmail, { type WorkEmailInitial } from './work-email'
+import MissingFieldLookups from './missing-field'
+import { lookupMessage, type RerunField } from '@/lib/discover/missing-field'
 import { siteSettled, targetKey, workEmailOffered, workEmailTargets } from '@/lib/people/work-email-eligible'
 import VerificationFixture from './verification-fixture'
 import { leadCardDateLine } from '@/lib/scan/date-copy'
@@ -599,6 +601,17 @@ export default function LeadsClient() {
       }
       if (!await loadLeads()) return 'Search finished. Refresh the lead to see the result.'
       return j.found > 0 ? `Found ${j.found} published contact${j.found === 1 ? '' : 's'} on the company's own pages.` : 'No new published contact found on the pages checked.'
+    })
+  }
+  // #1402: one missing field looked up again by reading the company's own website. Free; the server says so and charges nothing.
+  function lookUpField(leadId: string, field: RerunField) {
+    return contactAction(leadId, "Reading the company's own website…", async () => {
+      const r = await fetch(`/api/leads/${leadId}/missing-field`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ field }) })
+      const j = await r.json().catch(() => ({})) as { status?: string; value?: string | null; error?: string }
+      if (r.status === 403) return 'Your role in this workspace cannot run lookups.'
+      if (!r.ok) return [409, 422, 429, 503].includes(r.status) && typeof j.error === 'string' ? j.error : 'Could not run the lookup. Please try again later.'
+      if (!await loadLeads()) return 'Lookup finished. Refresh the lead to see the result.'
+      return lookupMessage(field, j.status, j.value)
     })
   }
   function domainReview(leadId: string, action: 'confirm' | 'withdraw', binding?: string) {
@@ -1142,6 +1155,7 @@ export default function LeadsClient() {
                   <LeadContactActions lead={l} visibleRecipient={emailSource && email.toLowerCase() === recipient?.toLowerCase() ? recipient : null}
                     companyFirst={!!currentView?.marked} pending={!!contactPending[l.id]} message={rejecting?.id === l.id ? undefined : contactMsg[l.id]}
                     findContact={findContact} domainReview={domainReview} confirmReview={confirmReview} withdrawConfirm={withdrawConfirm} />
+                  <MissingFieldLookups lead={l} pending={!!contactPending[l.id]} lookUp={lookUpField} />
                 </div>
                 {!l.quarantined_at && l.useful_feedback_id !== undefined &&
                   <UsefulLead leadId={l.id} company={c.company} feedbackId={l.useful_feedback_id}
