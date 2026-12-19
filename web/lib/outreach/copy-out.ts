@@ -6,7 +6,7 @@ import { readyMailbox } from './mailbox.ts'
 import { anyUncertainSend, manualSendCap, tableExists } from './send-budget.ts'
 import { GAPS_S, sequenceStepText } from './sequences.ts'
 import { replySafetyStale } from './store.ts'
-import { composeBody, copyOutBlockReason, leadPhones, phoneOptedOut, copyOutEmail, domainHoldCode, domainReviewHeld, getSettings, isSuppressed, leadEvidenceEligible, leadHeld, leadHoldCode, OutreachError, recipientAllowed, recipientRefusalCode, sentToday, testFixtureSend, unsubToken, type Deps } from './service.ts'
+import { composeBody, copyOutBlockReason, leadPhones, phoneOptedOut, copyOutEmail, domainHoldCode, domainReviewHeld, getSettings, isSuppressed, leadEvidenceEligible, leadHeld, leadHoldCode, OutreachError, recipientUndeliverable, recipientAllowed, recipientRefusalCode, sentToday, testFixtureSend, unsubToken, type Deps } from './service.ts'
 import { readAccountZone } from '../account-zone.ts'
 import { asDb } from '../db/client.ts'
 import { getMasterKey } from '../secrets.ts'
@@ -36,6 +36,7 @@ function followupHold(db: Database.Database, tenantId: string, m: ManualRow, now
   // sent on WhatsApp: their answer is in the person's own chat, which dazl can't read, so no email follow-up is lined up
   if (m.whatsapp_to) return 'sent_on_whatsapp'
   if (contactPurposeRestricted(db, tenantId, m.lead_id, m.to_email)) return 'not_sales_contact'
+  if (recipientUndeliverable(db, tenantId, m.lead_id, m.to_email)) return 'undeliverable'
   if (!recipientAllowed(db, tenantId, m.to_email)) return recipientRefusalCode(tenantId, m.to_email)
   if (leadHeld(db, tenantId, m.lead_id)) return leadHoldCode(db, tenantId, m.lead_id)
   if (!fixture && currentnessHeld(db, tenantId, m.lead_id)) return 'lead_currentness_unconfirmed'

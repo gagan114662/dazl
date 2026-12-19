@@ -415,13 +415,16 @@ export interface PublishedCandidateRow { person: string; address: string; source
 type CheckedMailbox = { lead_id: string; address: string; verification: 'undeliverable' | 'verified'; checked_at: number }
 
 // These are verification facts. A caller must match the address to a contact published independently.
-export function checkedMailboxesForLeads(db: Database.Database, tenantId: string, leadIds: string[]): CheckedMailbox[] {
-  if (!leadIds.length) return []
-  try {
-    return db.prepare(`SELECT lead_id, address, verification, checked_at FROM email_candidates
+export function checkedMailboxesForLeads(db: Database.Database, tenantId: string, leadIds: string[]): CheckedMailbox[]
+export function checkedMailboxesForLeads(db: Db, tenantId: string, leadIds: string[]): Promise<CheckedMailbox[]>
+export function checkedMailboxesForLeads(db: Db | Database.Database, tenantId: string, leadIds: string[]): CheckedMailbox[] | Promise<CheckedMailbox[]> {
+  if (!leadIds.length) return 'kind' in db ? Promise.resolve([]) : []
+  const sql = `SELECT lead_id, address, verification, checked_at FROM email_candidates
       WHERE tenant_id = ? AND lead_id IN (${leadIds.map(() => '?').join(',')})
-      AND verification IN ('undeliverable', 'verified') AND checked_at IS NOT NULL`)
-      .all(tenantId, ...leadIds) as CheckedMailbox[]
+      AND verification IN ('undeliverable', 'verified') AND checked_at IS NOT NULL`
+  if ('kind' in db) return db.all<CheckedMailbox>(sql, [tenantId, ...leadIds])
+  try {
+    return db.prepare(sql).all(tenantId, ...leadIds) as CheckedMailbox[]
   } catch (error) {
     // Older stores have no candidate verifier history.
     if (!(error instanceof Error) || !/^no such (?:table: email_candidates|column: (?:verification|checked_at))$/.test(error.message)) throw error

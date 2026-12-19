@@ -161,3 +161,25 @@ test('runner parity: runFollowups pauses for a 601s sending claim and not for a 
     assert.equal((await followupOverview(db, 'tr', { flags: FLAGS, now: NOW })).hold, stopped === undefined ? null : 'autopilot_paused')
   }
 })
+
+bothEngines('#1980 only the exact failed mailbox loses its follow-up date until a newer acceptance', async ({ db }) => {
+  await ready(db, 'ta', 2)
+  const check = (id: string, value: string, at: number) => db.run(`INSERT INTO lead_enrichments
+    (id, tenant_id, lead_id, connector, kind, value, source_url, source_date, retrieved_at)
+    VALUES (?, 'ta', 'lead-ta-1', 'scan:deliverability', 'deliverability', ?, 'https://buyer.example/team', '2026-12-19', ?)`, [id, value, at])
+  const status = async () => (await view(db, 'ta')).threads.map(t => [t.thread_id, t.hold, t.next_due_at])
+  const held = [['th-ta-1', 'undeliverable', null], ['th-ta-2', null, due]]
+  const clear = [['th-ta-1', null, due], ['th-ta-2', null, due]]
+  await db.run(`INSERT INTO email_candidates (tenant_id, lead_id, person, address, format, verification, checked_at)
+    VALUES ('ta', 'lead-ta-1', 'Sam Buyer', 'SAM1@buyer.example', 'first', 'undeliverable', ?)`, [NOW])
+  await check('accepted', 'sam1@buyer.example|accepted', NOW)
+  await check('other', 'other@buyer.example|accepted', NOW + 1)
+  await check('mx', '@buyer.example|mx_found', NOW + 2)
+  assert.deepEqual(await status(), held, 'neither a tied result, a different address nor MX records override a rejection')
+  await db.run("UPDATE lead_enrichments SET retrieved_at = ? WHERE id = 'accepted'", [NOW + 3])
+  assert.deepEqual(await status(), clear)
+  await check('gone', '@buyer.example|no_mx', NOW + 4)
+  assert.deepEqual(await status(), held)
+  await db.run("UPDATE email_candidates SET verification = 'verified', checked_at = ? WHERE tenant_id = 'ta'", [NOW + 5])
+  assert.deepEqual(await status(), clear)
+})

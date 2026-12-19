@@ -8,7 +8,8 @@ import { messageProvenance } from './provenance.ts'
 import { snapshotSignalContext } from './attribution.ts'
 import { accountSendCount, ACCOUNT_SEND_CAP, anyUncertainSend, manualSendCap, sendDayStart, tableExists } from './send-budget.ts'
 import { readAccountZone } from '../account-zone.ts'
-import { asDb } from '../db/client.ts'
+import { checkedMailboxesForLeads } from '../people/email-pattern.ts'
+import { asDb, type Db } from '../db/client.ts'
 import { conversionBlockedNow, displayStopReason } from './lifecycle.ts'
 import { composeDraftCopy, DraftCopyError } from './draft-copy.ts'
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
@@ -19,7 +20,7 @@ import { buildMime, EMAIL_RE, toBase64Url } from '../gmail/mime.ts'
 import { GmailError, GmailSendError, confirmedSendResult, getAccessTokenBound, gmailSend, isConnectionReplaced, type OAuthDeps } from '../gmail/oauth.ts'
 import { norm, replySafetyStale } from './store.ts'
 import { domainReviewFor } from './domain-review.ts'
-import { deliverabilityBlocked } from './contact-route.ts'
+import { deliverabilityBlocked, type RouteRow } from './contact-route.ts'
 import { classifyPurpose, pickCrawledEmail, addressCitationUrl, draftEvidenceUrls } from './published-email.ts'
 import { discoverContact, discoverLikelyEmail, emailOnCompanySite, discoverProofHold } from '../discover/card.ts'
 import { isGenericInbox } from './generic-inbox.ts'
@@ -326,9 +327,43 @@ export function draftTemplate(lead: Lead, businessName: string, positioning = ''
 // SQLite file cannot land between the identity gate and the draft insert. A thrown OutreachError rolls back nothing, since nothing was written yet.
 type CrawledRows = NonNullable<Parameters<typeof domainReviewFor>[1]>
 // Recorded deliverability checks for a lead (contact-route.ts format). A missing table reads as no checks.
-function readDeliverabilityRows(db: Database.Database, tenantId: string, leadId: string): { connector: string; kind: string; value: string; retrieved_at: number | null }[] {
-  try { return db.prepare("SELECT connector, kind, value, retrieved_at FROM lead_enrichments WHERE lead_id = ? AND tenant_id = ? AND kind = 'deliverability'").all(leadId, tenantId) as { connector: string; kind: string; value: string; retrieved_at: number | null }[] } catch (e) { if (isMissingSchema(e)) return []; throw e }
+const DELIVERY_SQL = "SELECT connector, kind, value, retrieved_at FROM lead_enrichments WHERE lead_id = ? AND tenant_id = ? AND kind = 'deliverability'"
+function readDeliverabilityRows(db: Database.Database, tenantId: string, leadId: string): RouteRow[] {
+  try { return db.prepare(DELIVERY_SQL).all(leadId, tenantId) as RouteRow[] }
+  catch (e) { if (isMissingSchema(e)) return []; throw e }
 }
+
+// #1980: an eligible lead may have a different, working mailbox. Check only the actual recipient of the
+// saved message. Verification facts can veto it, never supply an address or redirect an approval.
+export function recipientUndeliverable(db: Database.Database, tenantId: string, leadId: string, to: string): boolean
+export function recipientUndeliverable(db: Db, tenantId: string, leadId: string, to: string): Promise<boolean>
+export function recipientUndeliverable(db: Database.Database | Db, tenantId: string, leadId: string, to: string): boolean | Promise<boolean> {
+  const refused = (rows: RouteRow[], checks: Awaited<ReturnType<typeof checkedMailboxesForLeads>>) => {
+    for (const row of checks) {
+      if (norm(row.address) !== norm(to)) continue
+      const verdict = row.verification === 'undeliverable' ? 'rejected' : 'accepted'
+      rows.push({ connector: 'mailbox-check', kind: 'deliverability', value: `${norm(to)}|${verdict}`, retrieved_at: row.checked_at })
+    }
+    // The checks have second precision. A refusal requires a strictly later acceptance to supersede it.
+    const negative = (r: RouteRow) => Number(/\|(rejected|no_mx)$/i.test(r.value))
+    return deliverabilityBlocked(to, rows.sort((a, b) => negative(b) - negative(a)))
+  }
+  if ('kind' in db) return Promise.all([
+    db.all<RouteRow>(DELIVERY_SQL, [leadId, tenantId]), checkedMailboxesForLeads(db, tenantId, [leadId]),
+  ]).then(([rows, checks]) => refused(rows, checks))
+  return refused(readDeliverabilityRows(db, tenantId, leadId), checkedMailboxesForLeads(db, tenantId, [leadId]))
+}
+
+// A failed read before dispatch is a hold. It cannot be a delivery of unknown outcome:
+// nothing has reached the provider, so workers must release their claims without pausing the account.
+export function dispatchMailboxHold(db: Database.Database, tenantId: string, leadId: string, to: string) {
+  try { return recipientUndeliverable(db, tenantId, leadId, to) ? 'undeliverable' : null }
+  catch (e) {
+    captureError(e, { source: 'worker', where: 'outreach:mailbox-check', tenantId })
+    return 'authority_unreadable'
+  }
+}
+
 // The crawled address and domain evidence plus the user's domain review for one lead. Shared by the draft entry and the
 // approve and send checks so all three read the same rows.
 function readCrawledRows(db: Database.Database, tenantId: string, leadId: string): CrawledRows {
@@ -765,6 +800,7 @@ function approveChecks(db: Database.Database, tenantId: string, id: string, sequ
   if (!skipAccount && !copyOut && !mailboxReady(sendingMailbox(db, tenantId))) throw new OutreachError('gmail_not_connected')
   if (isSuppressed(db, tenantId, m.to_email)) throw new OutreachError('suppressed')
   if (contactPurposeRestricted(db,tenantId,m.lead_id,m.to_email)) throw new OutreachError('not_sales_contact')
+  if (recipientUndeliverable(db, tenantId, m.lead_id, m.to_email)) throw new OutreachError('undeliverable')
   if (!testFixtureSend(db,tenantId,m) && currentnessHeld(db,tenantId,m.lead_id)) throw new OutreachError('lead_currentness_unconfirmed')
   if (!testFixtureSend(db, tenantId, m) && !leadEvidenceEligible(db, tenantId, m.lead_id)) throw new OutreachError('lead_evidence_withdrawn')
   return m
@@ -785,6 +821,7 @@ export function approve(db: Database.Database, tenantId: string, id: string, seq
   const m = approveChecks(db, tenantId, id, sequenceSet, false, !!o.copyOut)
   db.transaction(() => {
     if (leadCarryExcluded(db, tenantId, m.lead_id)) throw new OutreachError('lead_excluded')
+    if (recipientUndeliverable(db, tenantId, m.lead_id, m.to_email)) throw new OutreachError('undeliverable')
     if (!testFixtureSend(db,tenantId,m) && currentnessHeld(db,tenantId,m.lead_id)) throw new OutreachError('lead_currentness_unconfirmed')
     // Read under the write lock, the same lock the identity review action takes, so a withdraw cannot slip in between this check and the update.
     if (!testFixtureSend(db, tenantId, m) && domainReviewHeld(db, tenantId, m.lead_id, m.to_email)) throw new OutreachError(domainHoldCode(db, tenantId, m.lead_id, m.to_email))
@@ -851,6 +888,7 @@ type StoredMsg = NonNullable<ReturnType<typeof getMsg>>
 function sendPreChecks(db: Database.Database, tenantId: string, pre: StoredMsg): void {
   if (isInboxFixtureAddress(pre.to_email)) throw new OutreachError('fixture_recipient')
   if (contactPurposeRestricted(db,tenantId,pre.lead_id,pre.to_email)) throw new OutreachError('not_sales_contact')
+  if (recipientUndeliverable(db, tenantId, pre.lead_id, pre.to_email)) throw new OutreachError('undeliverable')
   if (!recipientAllowed(db,tenantId,pre.to_email)) throw new OutreachError(recipientRefusalCode(tenantId, pre.to_email))
   if (leadHeld(db, tenantId, pre.lead_id)) throw new OutreachError(leadHoldCode(db, tenantId, pre.lead_id))
   if (!testFixtureSend(db,tenantId,pre) && currentnessHeld(db,tenantId,pre.lead_id)) throw new OutreachError('lead_currentness_unconfirmed')
@@ -967,6 +1005,7 @@ export async function markSentManually(db: Database.Database, tenantId: string, 
 async function sendClaimed(db: Database.Database, tenantId: string, id: string, pre: StoredMsg, d: Deps): Promise<'sent' | 'uncertain'> {
   // The identity check and the claim are one write transaction (the same lock the review action takes), so a withdraw cannot land between them.
   const claim = db.transaction(() => {
+    if (recipientUndeliverable(db, tenantId, pre.lead_id, pre.to_email)) throw new OutreachError('undeliverable')
     if (!testFixtureSend(db, tenantId, pre) && domainReviewHeld(db, tenantId, pre.lead_id, pre.to_email)) throw new OutreachError(domainHoldCode(db, tenantId, pre.lead_id, pre.to_email))
     // #417: a converted recipient fails closed AT THE CLAIM, atomically with it: an activated conversion, or a
     // pending one whose address is already verified (a lost activation drain must never allow a send).
@@ -1032,6 +1071,7 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
         throw new OutreachError('converted')
       }
       if (contactPurposeRestricted(db,tenantId,m.lead_id,m.to_email)) release('not_sales_contact')
+      if (recipientUndeliverable(db, tenantId, m.lead_id, m.to_email)) release('undeliverable')
       if (!recipientAllowed(db,tenantId,m.to_email)) release(recipientRefusalCode(tenantId, m.to_email))
       if (leadHeld(db,tenantId,m.lead_id)) release(leadHoldCode(db,tenantId,m.lead_id))
       if (!testFixtureSend(db,tenantId,m) && currentnessHeld(db,tenantId,m.lead_id)) release('lead_currentness_unconfirmed')
