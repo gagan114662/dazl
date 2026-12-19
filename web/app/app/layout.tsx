@@ -11,7 +11,8 @@ import MainFocus from './main-focus'
 import StallWatch from './stall-watch'
 import WorkspaceReloadHint from './workspace-reload-hint'
 import { Icon } from './ui/icons'
-import { OPENING_ID, stallWatchScript } from '@/lib/stall-recovery'
+import { OPENING_ID } from '@/lib/stall-recovery'
+import { STALL_WATCH_INLINE } from '@/lib/inline-scripts'
 import { homeFormPresent } from '@/lib/search-entry'
 import { SearchEntryProvider } from './search-entry-context'
 
@@ -57,7 +58,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
             <p className="text-sm font-medium">Opening your workspace…</p>
             <WorkspaceReloadHint />
             {/* #1463: reloads once if the streamed page never arrives, then shows a Reload button (lib/stall-recovery.ts) */}
-            <script dangerouslySetInnerHTML={{ __html: stallWatchScript() }} />
+            <script dangerouslySetInnerHTML={{ __html: STALL_WATCH_INLINE }} />
           </div>
         }>
           <AuthGate>{children}</AuthGate>
