@@ -47,7 +47,7 @@ test('webhook redirect to a private address: target is never touched', async () 
 
 test('webhook direct 204 still succeeds with one POST', async () => {
   const { f, calls } = stub(new Response(null, { status: 204 }))
-  assert.deepEqual(await pushLead({ provider: 'webhook', url: 'https://hooks.example/dazl' }, LEAD, f, { lookup: pub }), { message: 'Lead sent to your webhook', externalId: null })
+  assert.deepEqual(await pushLead({ provider: 'webhook', url: 'https://hooks.example/dazl' }, LEAD, f, { lookup: pub }), { message: 'Lead sent to your webhook', externalId: null, result: 'sent' })
   assert.equal(calls.length, 1)
 })
 

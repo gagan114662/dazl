@@ -4,7 +4,7 @@ import { discoverContact, isDiscoverLead, type DiscoverCounts } from '@/lib/disc
 import type { HomeResults } from '@/lib/outreach/home-results'
 import type { HomeReady } from '@/lib/outreach/home-ready'
 import type { CompanyFirstResultCounts } from '@/lib/scan/company-first-results'
-import { CrmPush } from './crm-push'
+import { CrmPush, type CrmStanding } from './crm-push'
 import { FieldSource, PublishedEmailProvenance, ResearchPublishedEmail, WebsiteProvenance, LikelyEmailProvenance, RequestReply } from './field-provenance'
 import { hasResearchContact, researchResultContacts, resultContacts } from './result-contacts'
 import { CompanyPhones } from './company-phones'
@@ -283,6 +283,16 @@ function renderZeroResultReason(scan: ZeroResultScan | null, jobId: string | nul
   )
 }
 
+// What the server recorded for the last CRM push of each of these leads (GET /api/crm?leads=, 100 ids a request).
+async function fetchCrmStates(ids: readonly string[]): Promise<Record<string, CrmStanding>> {
+  let found: Record<string, CrmStanding> = {}
+  for (let i = 0; i < ids.length; i += 100) {
+    const j = await fetch(`/api/crm?leads=${ids.slice(i, i + 100).map(encodeURIComponent).join(',')}`).then(r => r.ok ? r.json() : null).catch(() => null)
+    if (j?.leads) found = { ...found, ...j.leads }
+  }
+  return found
+}
+
 export default function LeadsClient() {
   const homeForm = useHomeForm()
   const [query, setQuery] = useState('')
@@ -361,6 +371,11 @@ export default function LeadsClient() {
 
   const [drafted, setDrafted] = useState<Record<string, DraftFeedback>>({})
   const [crmOn, setCrmOn] = useState(false)
+  // what the last CRM push of each listed lead did (#365), as the server recorded it: shown on the card after a reload
+  const [crmStates, setCrmStates] = useState<Record<string, CrmStanding>>({})
+  const loadCrmStates = useCallback((ids: readonly string[]) => { void fetchCrmStates(ids).then(found => setCrmStates(s => ({ ...s, ...found }))) }, [])
+  const crmLeadIds = leadRows.map(l => l.id).join(',')
+  useEffect(() => { if (crmOn && crmLeadIds) loadCrmStates(crmLeadIds.split(',')) }, [crmOn, crmLeadIds, loadCrmStates])
   const [, setWatches] = useState<Watch[]>([])
   const [watchNote, setWatchNote] = useState('')
   const [monitors, setMonitors] = useState<Monitor[]>([])
@@ -637,7 +652,7 @@ export default function LeadsClient() {
       if (r.ok) applyLeadDecision(leadId, { quarantined_at: Math.floor(Date.now() / 1000), quarantine_reason: reason })
       return r
     }),
-    ...(crmOn ? { push: (leadId: string) => bulkStep(leadId, () => pushOne(leadId)) } : {}),
+    ...(crmOn ? { push: (leadId: string) => bulkStep(leadId, () => pushOne(leadId)).finally(() => loadCrmStates([leadId])) } : {}),
   }
   async function makeDraft(leadId: string, likely = false): Promise<string | null> {
     const result = await requestDraft(leadId, likely)
@@ -1223,7 +1238,7 @@ export default function LeadsClient() {
             <span className="text-gray-500 text-xs mr-3">{l.confidence === null ? (l.human_confirmed_at ? quoteNote(l.source_check?.quote_match).confirmed : 'not verified') : `confidence ${l.confidence}`}{`, ${leadCardDateLine(l)}`}</span>
             <a className="underline text-[#111] text-xs" href={l.source_url} target="_blank" rel="noopener noreferrer nofollow">source</a>
             <DiscoveredVia l={l} />
-            {crmOn && <CrmPush leadId={l.id} />}
+            {crmOn && <CrmPush leadId={l.id} initial={crmStates[l.id]} />}
               </div>
             </details>
           </div>
