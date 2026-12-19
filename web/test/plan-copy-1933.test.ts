@@ -23,9 +23,15 @@ test('the published policies agree with the disabled key form and keep earlier p
 
 test('Pricing and Settings explain the same limits without offering new keys', () => {
   const disclosure = PRICE_DISCLOSURE
-  for (const file of ['app/pricing/page.tsx', 'app/app/settings/plan-panel.tsx']) {
-    assert.match(readFileSync(new URL('../' + file, import.meta.url), 'utf8'), /\{PRICE_DISCLOSURE\}/)
-  }
+  // Both pages render the one disclosure for the deployment as configured (lib/plans.ts priceDisclosure); Settings is a
+  // client component, so its server page hands it the string and it falls back to the published text.
+  const read = (file: string) => readFileSync(new URL('../' + file, import.meta.url), 'utf8')
+  assert.match(read('app/pricing/page.tsx'), /\{priceDisclosure\(\)\}/)
+  assert.match(read('app/app/settings/plan-panel.tsx'), /disclosure = PRICE_DISCLOSURE/)
+  // both pages that mount the panel tell it how many searches Pro includes, so its no-provider warning never contradicts the disclosure
+  for (const page of ['app/app/settings/page.tsx', 'app/app/billing/paid-plan.tsx']) assert.match(read(page), /<PlanPanel [^\n]*includedSearches=\{proAllowance\(\)\?\.searchesPerMonth \?\? 0\}/, page)
+  assert.match(read('app/app/settings/plan-panel.tsx'), /<p>\{disclosure\}<\/p>/)
+  for (const file of ['app/app/settings/page.tsx', 'app/app/billing/paid-plan.tsx']) assert.match(read(file), /disclosure=\{priceDisclosure\(\)\}/)
   assert.match(disclosure, /no extra searches/i)
   assert.match(disclosure, /previously connected/i)
   assert.match(disclosure, /provider bills.*separately/i)

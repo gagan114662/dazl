@@ -16,7 +16,7 @@
 // qualifyProspect: a prospect who states they need a capability the record does not ship is no_fit (unavailable) or
 // waitlist (limited), never pitched by automation. Bounded on purpose: a need-phrase list, not a parser; job-ad
 // requirement language ("experience with Salesforce") is not the buyer's requirement of dazl.
-import { PRICE_DISCLOSURE } from '../plans.ts'
+import { priceDisclosure } from '../plans.ts'
 import type { Capability, ProductTruth } from '../product-truth.ts'
 import type { ProductFacts } from '../replies/buyer-answers.ts'
 
@@ -59,6 +59,8 @@ export interface ClaimOptions {
 // Only complete, versioned answer lines may accompany the published funding notice.
 // A correct paragraph pasted next to a contradictory sales claim is not a disclosure.
 function publishedPriceAnswer(text: string, truth: ProductTruth): 'ok' | 'wrong_price' | 'invalid' {
+  // the notice a draft may carry is the one this deployment publishes now, and the truth record must state the same one
+  const PRICE_DISCLOSURE = priceDisclosure()
   if (truth.pricing.disclosure !== PRICE_DISCLOSURE) return 'invalid'
   const facts = productFactsFromTruth(truth, { signupUrl: '', bookingUrl: null })
   const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
@@ -107,7 +109,7 @@ export function truthClaimIssues(text: string, truth: ProductTruth, o: ClaimOpti
   }
   const scan = text.replace(QUOTED, ' ')
   const prices = [...scan.matchAll(PRICE_AMOUNT)].map(m => Number((m[1] ?? m[2]).replace(/,/g, '')))
-  const hasFundingNotice = scan.includes(PRICE_DISCLOSURE)
+  const hasFundingNotice = scan.includes(priceDisclosure())
   if (prices.length || PRICE_TALK.test(scan) || hasFundingNotice) {
     reliesOnTruth = true
     const published = new Set(truth.pricing.plans.map(p => p.monthlyUsd))
