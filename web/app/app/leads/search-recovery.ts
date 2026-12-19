@@ -10,11 +10,12 @@ export function validProgress(value: unknown, jobId: string) {
     (s.live == null || (typeof s.live === 'object' && 'companies' in s.live && Array.isArray(s.live.companies)))
 }
 
-// Mirror the two stops that retrySearchBody refuses. The server still checks
+// Mirror the stops that retrySearchBody refuses. The server still checks
 // every request. A saved result is useful even when rerunning is unavailable.
 export function interruptedSearch(status: string, cause: unknown, saved: boolean) {
   if (status !== 'failed') return null
   if (cause === 'accounting_uncertain' || cause === 'accounting_failed') return 'blocked'
+  if (cause === 'discovery_save_failed') return 'storage'
   if (cause === 'cancelled') return 'stopped'
   if (cause === 'research_interrupted' && saved) return 'research'
   return saved ? 'interrupted' : null

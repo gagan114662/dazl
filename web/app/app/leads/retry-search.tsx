@@ -53,6 +53,7 @@ export default function RetrySearch({ jobId, label='Try again', className='btn-p
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
+  const [saveFailed, setSaveFailed] = useState(false)
   const [draft, setDraft] = useState(clarify ?? '')
   const revision = clarify === undefined ? undefined : draft.trim()
   const invalid = revision !== undefined && (revision.length < 3 || revision.length > 600 || revision === clarify?.trim())
@@ -77,6 +78,10 @@ export default function RetrySearch({ jobId, label='Try again', className='btn-p
         signal: AbortSignal.timeout(20000),
       })
       const result = await response.json().catch(() => null)
+      if (response.status === 409 && result?.code === 'discovery_save_failed') {
+        setSaveFailed(true)
+        return setError(result.error)
+      }
       if (!response.ok) return setError(retryProblem(response.status, result?.error))
       if (typeof result?.job_id !== 'string' || !/^[a-f0-9]{24}$/.test(result.job_id)) return setError(unconfirmed)
       // Leads reads its job on page load. A soft route change can retain the old list.
@@ -91,6 +96,7 @@ export default function RetrySearch({ jobId, label='Try again', className='btn-p
       setBusy(false)
     }
   }
+  if (saveFailed) return <div className={wrap} role="status">{error} <a className="underline" href={`/app/leads?job_id=${jobId}`}>Review search</a></div>
   return <div className={wrap}>
     {clarify !== undefined && <label className="block mb-3">
       <span className="block text-sm font-medium mb-1">Who are you looking for, where, and what changed?</span>

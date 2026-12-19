@@ -1,3 +1,9 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { flushModelOutcomes } from '../lib/ops/model-credential.ts'
+import { setScanFailureReporter } from '../lib/scan/failure-report.ts'
+import { effectiveStatus, type EnrichFields } from '../lib/scan/enrichment.ts'
 import { Resolver } from 'node:dns/promises'
 // The Claude discovery lane inside a real scan job (lib/scan/runner.ts runDiscoverLane): the leads the loop returns are stored, the
 // ones whose proof names the company are READY the way Home and the Leads page decide it, and the rest go to review. The loop itself
@@ -8,7 +14,7 @@ import Database from 'better-sqlite3'
 import { randomBytes } from 'node:crypto'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { saveKey } from '../lib/llm/key-store.ts'
-import { createQueryJob, listLeads } from '../lib/scan/store.ts'
+import { createQueryJob, listLeads, reapStaleRunningJobs } from '../lib/scan/store.ts'
 import { claimKeyedJob, discoverLaneEnabled, runJob, streamDiscoveryLeadProgress } from '../lib/scan/runner.ts'
 import { enrichmentsForLeads } from '../lib/connectors/store.ts'
 import { leadHoldReason, timingOptsFor } from '../lib/outreach/lead-hold.ts'
@@ -34,6 +40,49 @@ test('the lane runs for an ordinary request on the workspace\'s own Anthropic ke
   assert.equal(discoverLaneEnabled({ ...job, funded_by: 'trial' }, 'anthropic', {}, 0.3), true, 'the current US$0.30 trial scan uses the lane, at its smallest budget')
   assert.equal(discoverLaneEnabled({ ...job, csv_domain: 'acme.example' }, 'anthropic', {}), false)
   assert.equal(discoverLaneEnabled({ ...job, watch_id: 'w1' }, 'anthropic', {}), true, 'a play that runs again uses the lane too')
+})
+
+for (const rejection of ['IGNORE', "ABORT, 'cannot record progress'"]) test(`#1910 #2251 Discovery never publishes done when the website pass cannot be marked pending (${rejection})`, async t => {
+  const previous = process.env.SITECRAWL_ENABLED
+  process.env.SITECRAWL_ENABLED = '1'
+  const db = new Database(':memory:')
+  const faults: string[] = []
+  const restore = setScanFailureReporter(event => { faults.push(event.code) })
+  t.after(async () => {
+    restore()
+    await flushModelOutcomes()
+    db.close()
+    if (previous === undefined) delete process.env.SITECRAWL_ENABLED
+    else process.env.SITECRAWL_ENABLED = previous
+  })
+  migrateAllSqlite(db)
+  const master = randomBytes(32)
+  saveKey(db, 'T', 'anthropic', 'sk-ant-test', master)
+  const id = createQueryJob(db, 'T', { query: 'dentists in Oakville' })
+  const job = claimKeyedJob(db, id)
+  assert.ok(job)
+  db.exec(`CREATE TEMP TRIGGER reject_marker BEFORE UPDATE OF enrich_started_at ON scan_jobs
+    WHEN NEW.status = 'done' AND NEW.enrich_started_at IS NOT NULL AND NEW.enrich_finished_at IS NULL
+    BEGIN SELECT RAISE(${rejection}); END`)
+  const item = lead({ evidence_url: 'https://northwind-dental.example/team' })
+  const page = 'On 14 October 2026 Northwind Dental will open its second clinic in Oakville. Dana Ruiz, Practice Owner.'
+  let runs = 0, crawls = 0
+  const result = await runJob(db, job, {
+    master, discover: true, enrichImpl: null, fetchImpl: proofJudgeYes,
+    discoverImpl: async () => ({
+      leads: runs++ ? [] : [item],
+      seen: [{ url: item.evidence_url, title: item.company, page_age: null, text: page }],
+      usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, searches: 1, requests: 1, usd: 0.01 },
+      stop: 'end_turn', model: 'claude-opus-5-5', note: null,
+    }),
+    crawlGet: async url => { crawls++; return { status: 403, body: '', finalUrl: url } },
+  })
+  assert.equal(result, 'failed')
+  assert.equal(crawls, 0, 'no website pass without a committed marker')
+  assert.deepEqual(faults, ['discovery_save_failed'])
+  assert.deepEqual(db.prepare('SELECT status, error, enrich_started_at FROM scan_jobs WHERE id = ?').get(id),
+    { status: 'failed', error: 'discovery_save_failed', enrich_started_at: null })
+  assert.equal(db.prepare('SELECT count(*) FROM leads WHERE scan_job_id = ?').pluck().get(id), 1)
 })
 
 test('a scan through the lane: undated leads stay in research even when their source also needs checking; the person and website are kept', async () => {
@@ -471,4 +520,123 @@ test('DATES a publication day alone is insufficient for a venue opening', async 
     { headers: { 'content-type': 'text/html' } }), 500, new Date('2026-08-21T00:00:00Z'))
   assert.equal((await read('')).signal_seen, false)
   assert.equal((await read(' Independent street food spot, Example Gyros, will open its doors in the Food Court on Monday 24th August.')).quote_on_page, true)
+})
+
+for (const mode of ['no crawl', 'website crawl', 'write failure']) test(`#1910 #2251 A first search cannot appear complete before its contacts commit (${mode})`, async t => {
+  const crawl = mode === 'website crawl'
+  const previous = process.env.SITECRAWL_ENABLED
+  process.env.SITECRAWL_ENABLED = crawl ? '1' : '0'
+  const dir = mkdtempSync(join(tmpdir(), 'dazl-first-search-'))
+  const file = join(dir, 'results.sqlite')
+  const db = new Database(file)
+  db.pragma('journal_mode = WAL')
+  const reader = new Database(file, { readonly: true })
+  t.after(async () => {
+    await flushModelOutcomes()
+    reader.close()
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+    if (previous === undefined) delete process.env.SITECRAWL_ENABLED
+    else process.env.SITECRAWL_ENABLED = previous
+  })
+  migrateAllSqlite(db)
+  const master = randomBytes(32)
+  saveKey(db, 'T', 'anthropic', 'sk-ant-test', master)
+  const id = createQueryJob(db, 'T', { query: 'dentists in Oakville' })
+  const job = claimKeyedJob(db, id)
+  assert.ok(job)
+
+  // Sample the committed status from another connection, as a browser poll
+  // served by a separate web process would see it while the worker writes.
+  const poll = reader.prepare('SELECT status, enrich_started_at, enrich_finished_at FROM scan_jobs WHERE id = ? AND user_id = ?')
+  const status = () => effectiveStatus(poll.get(id, 'T') as EnrichFields)
+  const writing: string[] = [], fetching: string[] = [], faults: string[] = []
+  const restore = setScanFailureReporter(event => { faults.push(event.code) })
+  t.after(restore)
+  db.function('sample_status', () => {
+    writing.push(status())
+    if (mode === 'write failure') throw new Error('contact store unavailable')
+    return 0
+  })
+  db.exec(`CREATE TEMP TRIGGER contact_write BEFORE INSERT ON lead_enrichments
+    WHEN NEW.connector = 'discover' AND NEW.kind = 'person'
+    BEGIN SELECT sample_status(); END`)
+
+  const item = lead({ evidence_url: 'https://northwind-dental.example/team' })
+  const page = 'On 14 October 2026 Northwind Dental will open its second clinic in Oakville. Dana Ruiz, Practice Owner.'
+  let runs = 0
+  assert.equal(await runJob(db, job, {
+    master, discover: true, enrichImpl: null, fetchImpl: proofJudgeYes,
+    discoverImpl: async () => ({
+      leads: runs++ ? [] : [item],
+      seen: [{ url: item.evidence_url, title: item.company, page_age: null, text: page }],
+      usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, searches: 1, requests: 1, usd: 0.01 },
+      stop: 'end_turn', model: 'claude-opus-5-5', note: null,
+    }),
+    crawlGet: async url => {
+      fetching.push(status())
+      return { status: 200, body: url.endsWith('/robots.txt') ? 'User-agent: *\nDisallow: /' : page, finalUrl: url }
+    },
+  }), mode === 'write failure' ? 'failed' : 'done')
+  assert.deepEqual(writing, ['running'])
+  if (mode === 'write failure') {
+    assert.deepEqual(faults, ['discovery_save_failed'])
+    assert.equal(status(), 'failed', 'a settled search must not be queued and charged a second time')
+    assert.equal(reader.prepare('SELECT count(*) FROM leads WHERE scan_job_id = ?').pluck().get(id), 1, 'keep the checked company')
+    return
+  }
+  assert.deepEqual(faults, [])
+  assert.deepEqual([...new Set(fetching)], crawl ? ['enriching'] : [])
+  assert.equal(status(), 'done')
+  const [saved] = reader.prepare('SELECT id FROM leads WHERE scan_job_id = ?').all(id) as { id: string }[]
+  const rows = enrichmentsForLeads(reader, 'T', [saved.id])[saved.id]
+  assert.ok(rows.some(row => row.connector === 'discover' && row.kind === 'person' && row.value === 'Dana Ruiz, Practice Owner'))
+})
+
+for (const rejection of ['leads', 'scan_source_runs', 'all reports'] as const) test(`#1910 #2124 repeated write failures never requeue a settled search or erase streamed contacts (${rejection})`, async t => {
+  const db = new Database(':memory:')
+  t.after(async () => { await flushModelOutcomes(); db.close() })
+  migrateAllSqlite(db)
+  const master = randomBytes(32)
+  saveKey(db, 'T', 'anthropic', 'sk-ant-test', master)
+  const id = createQueryJob(db, 'T', { query: 'dentists in Oakville', icp: JSON.stringify({ summary: 'dentists in Oakville', who: ['dentists'], where: ['Oakville'] }) })
+  const job = claimKeyedJob(db, id)
+  assert.ok(job)
+  const item = lead({ evidence_url: 'https://northwind-dental.example/team' })
+  const seen = [{ url: item.evidence_url, title: item.company, page_age: null, text: 'On 14 October 2026 Northwind Dental will open its second clinic in Oakville. Dana Ruiz, Practice Owner.' }]
+  const checked = await checkLead(item, seen, proofJudgeYes, 500, new Date('2026-10-15'), async () => true)
+  const streamed = streamDiscoveryLeadProgress(db, job, checked)
+  assert.ok(streamed)
+  const faults: string[] = []
+  t.after(setScanFailureReporter(event => { faults.push(event.code) }))
+  // Reject both the initial publication and its fallback, leaving scan_jobs
+  // writable. Even a broken usage report must not let the reaper retry.
+  const blocked = rejection === 'all reports' ? ['scan_source_runs', 'scan_run_report', 'scan_model_calls'] : [rejection]
+  for (const table of blocked) db.exec(`CREATE TEMP TRIGGER reject_${table} BEFORE INSERT ON ${table}
+    BEGIN SELECT RAISE(ABORT, 'publication unavailable'); END`)
+  let runs = 0
+  const result = await runJob(db, job, {
+    master, discover: true, enrichImpl: null,
+    fetchImpl: async (input, init) => String(init?.body).includes('saved targeting fields')
+      ? Response.json({ model: 'claude-sonnet-4-5', usage: { input_tokens: 100, output_tokens: 30 }, content: [{ type: 'text', text: '{"decision":"keep"}' }] })
+      : proofJudgeYes(input, init),
+    discoverImpl: async () => ({
+      leads: runs++ ? [] : [item], seen,
+      usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, searches: 1, requests: 1, usd: 0.01 },
+      stop: 'end_turn', model: 'claude-opus-5-5', note: null,
+    }),
+  })
+  assert.equal(result, 'failed')
+  assert.deepEqual(faults, ['discovery_save_failed'])
+  assert.deepEqual(db.prepare('SELECT status, error FROM scan_jobs WHERE id = ?').get(id),
+    { status: 'failed', error: 'discovery_save_failed' })
+  db.prepare("UPDATE scan_jobs SET claimed_at = 0 WHERE id = ? AND status = 'running'").run(id)
+  reapStaleRunningJobs(db)
+  assert.equal(claimKeyedJob(db, id), null)
+  assert.deepEqual(db.prepare('SELECT kind, status FROM scan_spend_calls WHERE scan_job_id = ? ORDER BY rowid').all(id),
+    [{ kind: 'llm.anthropic', status: 'settled' }, { kind: 'llm.anthropic.web_search', status: 'settled' }])
+  assert.deepEqual(db.prepare('SELECT input_tokens, output_tokens FROM scan_model_calls WHERE job_id = ?').all(id),
+    rejection === 'all reports' ? [] : [{ input_tokens: 100, output_tokens: 30 }])
+  assert.deepEqual(db.prepare('SELECT id FROM leads WHERE scan_job_id = ?').all(id), [{ id: streamed }])
+  assert.ok(enrichmentsForLeads(db, 'T', [streamed])[streamed].some(row => row.kind === 'person' && row.value === 'Dana Ruiz, Practice Owner'))
 })

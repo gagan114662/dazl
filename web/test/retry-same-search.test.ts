@@ -95,3 +95,15 @@ test('a replay cannot overwrite the workspace offer and cannot be forged over HT
   assert.equal(isHistoricalSearch(historicalSearch(request)), true)
   assert.equal(isHistoricalSearch(request.clone()), false)
 })
+
+test('#2124 a settled search that could not save its results cannot be replayed or revised', async t => {
+  const db = new Database(':memory:')
+  t.after(() => db.close())
+  const id = 'f'.repeat(24)
+  db.exec('CREATE TABLE scan_jobs (id TEXT, user_id TEXT, status TEXT, error TEXT, query TEXT, offer TEXT, seller TEXT, icp TEXT, run_budget TEXT)')
+  db.prepare("INSERT INTO scan_jobs VALUES (?, 'owner', 'failed', 'discovery_save_failed', 'dentists in Oakville', 'supplies', NULL, NULL, NULL)").run(id)
+  for (const revision of [undefined, 'dental clinics in Oakville']) {
+    await assert.rejects(retrySearchBody(db, 'owner', id, revision), /discovery_save_failed/)
+    assert.equal(await retrySearchBody(db, 'other', id, revision), null)
+  }
+})

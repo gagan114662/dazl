@@ -146,6 +146,7 @@ function journeyOf(i: JourneyInput): Journey {
   const o = scanOutcome({ ...play, empty_reason: play.empty_reason ?? null })
   const kind: ScanOutcomeKind = o.kind
   if (kind === 'running' || kind === 'enriching') return { ...base, play, stage: 'running', action: { label: 'See progress', href: leadsHref }, line: 'Your play is finishing.' }
+  if (o.save_failed && o.next) return { ...base, play, stage: 'failed', action: { label: o.next.text, href: leadsHref }, line: o.label }
   if ((kind === 'failed' || kind === 'stopped') && o.spend_limit) return { ...base, play, stage: 'failed', action: { label: SPEND_LIMIT_NEXT.text, href: SPEND_LIMIT_NEXT.href }, line: SPEND_LIMIT }
   if (kind === 'failed' || kind === 'stopped') return { ...base, play, stage: 'failed', action: { label: SEARCH_PROBLEM_NEXT.text, href: leadsHref, rerun_job: play.id }, line: SEARCH_PROBLEM }
   if (kind === 'none_extracted') return { ...base, play, stage: 'zero', action: { label: 'Try a broader play', href: '/app/leads' }, line: 'This play found 0 companies.' }

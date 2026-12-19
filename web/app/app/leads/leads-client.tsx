@@ -40,7 +40,7 @@ import { undatedProofProspects } from '@/lib/scan/proof-undated'
 import { OpportunityCardView } from './opportunity-card'
 import { discoverDateHold, discoverHeat, discoverHeatRank, discoverLikelyReady, discoverRoleUnconfirmed } from '@/lib/discover/card'
 import { LeadHeatBadge } from './lead-heat-badge'
-import { plainRun } from '@/lib/plain-problem'
+import { plainRun, SAVE_FAILED_LABEL, SAVE_FAILED_DETAIL } from '@/lib/plain-problem'
 import { approveState, cardCounts, leadCardSummary } from '@/lib/scan/lead-card'
 import LeadsTable from './leads-table'
 import { useSearchView } from './search-view'
@@ -1493,12 +1493,12 @@ export default function LeadsClient() {
       )}
       {jobId && recovery && !spendLimit && (
         <section className="card p-4 mb-4 text-sm space-y-2" role="status" data-testid="search-interrupted">
-          <h2 className="font-semibold">{recovery === 'stopped' ? 'Search stopped' : 'This search ended early'}{saved && ' · Leads saved'}</h2>
-          {saved && <p>{recovery === 'research' ? 'We couldn’t finish checking every company. ' : 'Some details may be missing. '}You can review saved leads without running the search again.</p>}
+          <h2 className="font-semibold">{recovery === 'storage' ? SAVE_FAILED_LABEL : recovery === 'stopped' ? 'Search stopped' : 'This search ended early'}{saved && ' · Leads saved'}</h2>
+          {recovery === 'storage' ? <p>{SAVE_FAILED_DETAIL}</p> : saved && <p>{recovery === 'research' ? 'We couldn’t finish checking every company. ' : 'Some details may be missing. '}You can review saved leads without running the search again.</p>}
           {recovery === 'blocked' && <p>We need to check the previous run before this search can be repeated. <a className="underline" href={`mailto:${SUPPORT_EMAIL}`}>Contact support</a></p>}
           <div className="flex items-center gap-2 flex-wrap">
             {savedLink}
-            {recovery !== 'blocked' && !awaitingResults && !otherActiveJobId && <RetrySearch key={jobId} jobId={jobId} label="Run search again" previousResults={saved} className="btn-ghost btn-sm" wrap="" />}
+            {recovery !== 'blocked' && recovery !== 'storage' && !awaitingResults && !otherActiveJobId && <RetrySearch key={jobId} jobId={jobId} label="Run search again" previousResults={saved} className="btn-ghost btn-sm" wrap="" />}
           </div>
         </section>
       )}
@@ -1568,7 +1568,7 @@ export default function LeadsClient() {
             const interrupted = interruptedSearch(j.status, j.error, j.lead_count > 0)
             const plain = plainRun(h0.run)
             const h = interrupted && !h0.run.spend_limit
-              ? { ...h0, run: { ...h0.run, tag: j.lead_count > 0 ? 'Partial results' : 'Stopped', label: interrupted === 'stopped' ? 'Search stopped' : 'This search ended early', detail: null }, next: null }
+              ? { ...h0, run: { ...h0.run, tag: j.lead_count > 0 ? 'Partial results' : 'Stopped', label: interrupted === 'storage' ? SAVE_FAILED_LABEL : interrupted === 'stopped' ? 'Search stopped' : 'This search ended early', detail: null }, next: null }
               : h0.run.group === 'technical' ? { ...h0, run: plain, next: plain.next } : h0
             // until the current counts arrive, no verdict at all: never the scan-time "N need your review" for a moment
             const pending = currentRuns === null && o.kind !== 'running' && o.kind !== 'enriching'

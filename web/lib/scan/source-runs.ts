@@ -101,8 +101,10 @@ export class SourceRunLedger {
     try {
       const own = db.prepare('SELECT user_id FROM scan_jobs WHERE id = ? AND attempts = ?').get(jobId, attempt) as { user_id: string } | undefined
       if (!own || this.written >= this.calls.length) return
-      writeModelCalls(db, own.user_id, jobId, attempt, this.calls.slice(this.written), process.env, this.written)
-      this.written = this.calls.length
+      const saved = writeModelCalls(db, own.user_id, jobId, attempt, this.calls.slice(this.written), process.env, this.written)
+      // A later write in finish() can roll this insert back. Keep the calls
+      // pending for recovery. A committed row is safe to replay by (job, attempt, seq).
+      if (saved && !db.inTransaction) this.written = this.calls.length
     } catch { /* usage recording never affects the scan */ }
   }
   // LIVE progress: each source's row is upserted as it starts / reports / observes candidates, so the status route can show a running scan's sources. The final write() at finish replaces

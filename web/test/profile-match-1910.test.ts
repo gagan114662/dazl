@@ -132,3 +132,32 @@ for (const invalidReply of [false, true]) {
       [{ kind: 'llm.anthropic' }, { kind: 'llm.anthropic.web_search' }])
   })
 }
+
+test('#1910 #2124 a rolled-back discovery finish keeps metered calls exactly once on the failed attempt', async t => {
+  const db = new Database(':memory:')
+  t.after(() => db.close())
+  const master = randomBytes(32)
+  migrateAllSqlite(db)
+  saveKey(db, 'profile-test', 'anthropic', 'sk-ant-test', master)
+  const query = 'Find more hiring signals'
+  const id = createQueryJob(db, 'profile-test', { query, icp: JSON.stringify(saved) })
+  const job = claimKeyedJob(db, id)
+  assert.ok(job)
+  // The status write follows the usage insert in the same transaction.
+  db.exec(`CREATE TEMP TRIGGER reject_completion BEFORE UPDATE OF status ON scan_jobs
+    WHEN NEW.status = 'done' BEGIN SELECT RAISE(ABORT, 'completion unavailable'); END`)
+  const result = await runJob(db, job, {
+    master, discover: true, enrichImpl: null, fetchImpl: claudeReply(query, { decision: 'keep' }),
+    discoverImpl: async () => ({
+      leads: [], seen: [], usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, searches: 1, requests: 1, usd: 0.01 },
+      stop: 'end_turn', model: 'fixture', note: null,
+    }),
+  })
+  assert.equal(result, 'failed')
+  assert.deepEqual(db.prepare('SELECT status, error FROM scan_jobs WHERE id = ?').get(id),
+    { status: 'failed', error: 'discovery_save_failed' })
+  assert.deepEqual(db.prepare('SELECT kind FROM scan_spend_calls WHERE scan_job_id = ? ORDER BY rowid').all(id),
+    [{ kind: 'llm.anthropic' }, { kind: 'llm.anthropic.web_search' }])
+  assert.deepEqual(db.prepare('SELECT tenant_id, attempt, seq, input_tokens, output_tokens FROM scan_model_calls WHERE job_id = ?').all(id),
+    [{ tenant_id: 'profile-test', attempt: job.attempts, seq: 0, input_tokens: 100, output_tokens: 30 }])
+})

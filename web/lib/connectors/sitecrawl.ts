@@ -1859,6 +1859,18 @@ function locationRefusal(probe: boolean, havePlaces: boolean, home: string | und
 }
 export const placeConsistent = (homeNorm: string | undefined, places: string[]) => !!homeNorm && places.some(p => homeNorm.includes(p))
 
+// Ordinary tags and whitespace collapse to a space. Leave hidden content and
+// name-bearing attributes to stripHtml. Each tag branch stops at the next '<',
+// so an unmatched '<' survives and routes malformed markup to the same reader.
+function addressWindowText(win: string): string {
+  if (!/<(?:!--|script|style|noscript|svg|template)|alt=|title=|aria-label=|data-/i.test(win)) {
+    const plain = win.replace(/(?:\s|<(?:[^<>"']|"[^"<]*"|'[^'<]*')*>)+/g, ' ')
+    if (!plain.includes('<')) return plain
+  }
+  return stripHtml(win, tag => tag.length < 12 || !/alt=|title=|aria-label=|data-/i.test(tag) ? ' ' : ` ${[...tag.matchAll(/\b(?:alt|title|aria-label|data-[\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)].map(m => m[1] ?? m[2] ?? '').join(' | ')} `)
+    .replace(/\s+/g, ' ')
+}
+
 // #1036: where a printed address sits on the page, for single-name addresses (email-pattern.ts singleNamePairing). Up to 12 places per
 // page (#1173). tight: the attribute value holding the address, or its own text node; wide: the text around it (markup characters turned into
 // spaces, attribute values kept; a mailto href is never a pairing). `at`: the places personalAddresses recorded in its single pass; the page is never searched again here.
@@ -1892,8 +1904,7 @@ export function addressContexts(html: string, at: { i: number; len: number }[]):
     const firstGt = win.indexOf('>'), firstLt = win.indexOf('<')
     if (firstGt >= 0 && (firstLt < 0 || firstGt < firstLt)) win = win.slice(firstGt + 1)   // a tag cut in half at the window's start
     const lastLt = win.lastIndexOf('<'); if (lastLt > win.lastIndexOf('>')) win = win.slice(0, lastLt) // ... and at its end
-    const wide = stripHtml(win, tag => tag.length < 12 || !/alt=|title=|aria-label=|data-/i.test(tag) ? ' ' : ` ${[...tag.matchAll(/\b(?:alt|title|aria-label|data-[\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)].map(m => m[1] ?? m[2] ?? '').join(' | ')} `)
-      .replace(/\s+/g, ' ').slice(0, 900)
+    const wide = addressWindowText(win).slice(0, 900)
     // #1208: a plain mailto (no query) is read with the card around it: the heading before the link, the text between, the link's own text
     const card = mailto && attrName === 'href' && /^\s*mailto:[^?&#,;%\s]+\s*$/i.test(tight) ? mailtoCard(html, i - back.length + q) : undefined
     out.push({ tight: mailto ? '' : tight, wide, attr: inAttr && !mailto && attrName.startsWith('data-'), ...(inAttr ? {} : { text: true }), ...(card ? { card } : {}) })
@@ -1914,7 +1925,6 @@ export function mailtoCard(html: string, quoteAt: number): { heading: string; be
   const tagEnd = html.indexOf('>', quoteAt), close = tagEnd < 0 ? -1 : html.slice(tagEnd, tagEnd + 400).search(/<\/a\s*>/i)
   if (close < 0) return undefined
   if (/aria-labelledby\s*=/i.test(html.slice(tagStart, tagEnd + close))) return undefined   // its name is another element's text: not read here
-  const link = linkNameOf(`${html.slice(tagStart, tagEnd + 1).replace(/\bhref\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')}${html.slice(tagEnd + 1, tagEnd + close)}`)
   const seg = html.slice(Math.max(0, tagStart - 1500), tagStart)
   let last: RegExpExecArray | null = null
   for (const m of seg.matchAll(/<\/h([1-6])\s*>/gi)) last = m as RegExpExecArray
@@ -1937,6 +1947,7 @@ export function mailtoCard(html: string, quoteAt: number): { heading: string; be
   const openEnd = before.indexOf('>', open)
   if (openEnd < 0) return undefined
   const stacked = /<\/h[1-6]\s*>/i.test(/(?:\s*<[^>]*>)*\s*$/.exec(before.slice(0, open))?.[0] ?? '')
+  const link = linkNameOf(`${html.slice(tagStart, tagEnd + 1).replace(/\bhref\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')}${html.slice(tagEnd + 1, tagEnd + close)}`)
   return { heading: textOf(before.slice(openEnd + 1)), between: textOf(after), link, stacked, to: /mailto:\s*([^"'\s]+)/i.exec(html.slice(tagStart, tagEnd))?.[1]?.toLowerCase() ?? '' }
 }
 
