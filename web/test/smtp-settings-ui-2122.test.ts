@@ -51,4 +51,5 @@ test('#2122 the saved incoming server is shown and kept on a re-save, removing i
   const inbox = read('../app/app/inbox/inbox-client.tsx')
   assert.match(inbox, /\{i\.reading_problem && <p[^>]*role="status"[^>]*data-testid="reading-problem"[^>]*>\{i\.reading_problem\}/)
   assert.match(inbox, /nullableText\(v\.reading_problem \?\? null\)/)
+  assert.match(inbox, /\{i\.reading_notice && <p[^>]*role="status"[^>]*data-testid="reading-notice"[^>]*>\{i\.reading_notice\}/)
 })

@@ -577,9 +577,9 @@ test('#2122 the scheduled tick and the manual check read through the one entry t
   assert.deepEqual({ replies: r.replies, error: r.error }, { replies: 1, error: undefined })
   // the pages that say whether replies are read, and as whom, now count this mailbox; another tenant's state is its own
   assert.equal(await replyReadingOn(sqliteDb(db), 'A'), true)
-  assert.deepEqual(await readingState(sqliteDb(db), 'A'), { consent_accepted: true, read_granted: true, account: 'pat@acme.example', reading_problem: null })
+  assert.deepEqual(await readingState(sqliteDb(db), 'A'), { consent_accepted: true, read_granted: true, account: 'pat@acme.example', reading_problem: null, reading_notice: null })
   assert.equal(await replyReadingOn(sqliteDb(db), 'B'), false)
-  assert.deepEqual(await readingState(sqliteDb(db), 'B'), { consent_accepted: false, read_granted: false, account: null, reading_problem: null })
+  assert.deepEqual(await readingState(sqliteDb(db), 'B'), { consent_accepted: false, read_granted: false, account: null, reading_problem: null, reading_notice: null })
   revokeReadConsent(db, 'A')
   assert.equal(await replyReadingOn(sqliteDb(db), 'A'), false)
   assert.equal((await syncMailboxReplies(db, 'A', deps(server))).error, 'reading_not_enabled')
@@ -785,6 +785,12 @@ test('#2122 one message too large to read is noted and passed over, and the repl
   assert.equal(notes.length, 1)
   assert.doesNotMatch(notes[0].detail, /zzz|leadco/) // nothing of the message is kept
   assert.equal(inbound(db).length, 1)
+  // the person is told in the Inbox, in words, for a week
+  const told = (await readingState(sqliteDb(db), 'A', NOW + 7200)).reading_notice
+  assert.match(told ?? '', /^One message in your mailbox .*too large for dazl to read.*Open your mailbox to check it/)
+  assert.doesNotMatch(told ?? '', /imap|unreadable/i)
+  assert.equal((await readingState(sqliteDb(db), 'A', NOW + 3600 + 8 * 86400)).reading_notice, null)
+  assert.equal((await readingState(sqliteDb(db), 'B', NOW + 7200)).reading_notice, null) // another workspace is told nothing
 
   // header lines sent whole and over the limit, on the first message of the pass: same outcome
   const db2 = setup()
