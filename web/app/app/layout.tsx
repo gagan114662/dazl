@@ -9,6 +9,7 @@ import Nav from './nav'
 import { NAV_TOGGLE_ID } from './nav-toggle'
 import MainFocus from './main-focus'
 import StallWatch from './stall-watch'
+import WorkspaceStalls from './workspace-stalls'
 import WorkspaceReloadHint from './workspace-reload-hint'
 import { Icon } from './ui/icons'
 import { OPENING_ID, stallWatchScript } from '@/lib/stall-recovery'
@@ -24,7 +25,8 @@ async function AuthGate({ children }: { children: React.ReactNode }) {
   // server log, instead of leaving "Opening your workspace…" up forever (prod 2026-11-21).
   if (!(await checkSessionWithin(token, { getDb, stage: 'layout' }))) redirect('/sign-in')
 
-  return <SearchEntryProvider homeForm={homeFormPresent()}>{children}</SearchEntryProvider>
+  // #1090: the workspace's own stall notice streams in on its own; it never holds the page back
+  return <SearchEntryProvider homeForm={homeFormPresent()}><Suspense fallback={null}><WorkspaceStalls /></Suspense>{children}</SearchEntryProvider>
 }
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {

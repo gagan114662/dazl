@@ -10,7 +10,7 @@ import { migrateOutreach } from '../lib/outreach/store.ts'
 import { migrateReplies } from '../lib/outreach/replies.ts'
 import { snapshotSignalContext } from '../lib/outreach/attribution.ts'
 import { migrateCalcom } from '../lib/calcom/index.ts'
-import { conversionBySignal, conversionReport } from '../lib/outreach/conversion.ts'
+import { conversionBySignal, conversionReport, conversionCsv, conversionNote, MIN_SAMPLE } from '../lib/outreach/conversion.ts'
 
 // Local synthetic fixture (throwaway :memory: DB). Not live data, not a measurement of any real tenant.
 function setup() {
@@ -153,6 +153,116 @@ test('reply reading off: replied, interested and rate are unknown (null), observ
   assert.deepEqual(on.rows.map(r => [r.signal_kind, r.replied, r.reply_rate]), [['hiring', 1, 0.5], ['funding', 0, 0]])
 })
 
+// ---- #1591: per 100 approved leads, by signal ----
+const many = (db: Database.Database, tenant: string, kind: string, source: string, status: string, count: number) =>
+  Array.from({ length: count }, () => msg(db, tenant, lead(db, tenant, kind, source), status))
+
+test('#1591 approved is the denominator: queued, sent, interrupted and stopped-after-approval count; drafts, never-approved skips and test messages do not', async () => {
+  const db = setup()
+  msg(db, 'A', lead(db, 'A', 'hiring', 'query'), 'sent')
+  msg(db, 'A', lead(db, 'A', 'hiring', 'query'), 'approved')         // approved, waiting to send
+  msg(db, 'A', lead(db, 'A', 'hiring', 'query'), 'uncertain')        // approved, the send was interrupted: not counted as sent
+  msg(db, 'A', lead(db, 'A', 'hiring', 'query'), 'skipped')          // approved (snapshot), then stopped before sending
+  msg(db, 'A', lead(db, 'A', 'hiring', 'query'), 'skipped', false)   // skipped as a draft: the person never approved it
+  msg(db, 'A', lead(db, 'A', 'hiring', 'query'), 'draft')            // edited after approval: back to a draft, not approved now
+  const t = msg(db, 'A', lead(db, 'A', 'hiring', 'query'), 'approved')
+  db.prepare('UPDATE outreach_messages SET test = 1 WHERE id = ?').run(t)
+  msg(db, 'A', lead(db, 'A', 'funding', 'rss'), 'approved')          // approved only: a row with nothing sent yet
+  msg(db, 'A', lead(db, 'A', 'hiring', 'query'), 'sent', false)      // sent before snapshots existed: approved, signal unknown
+  msg(db, 'B', lead(db, 'B', 'hiring', 'query'), 'approved')         // another workspace
+  const rows = await conversionBySignal(sqliteDb(db), 'A')
+  assert.deepEqual(rows.map(r => [r.signal_kind, r.approved, r.sent, r.reply_rate]), [['hiring', 4, 1, 0], ['funding', 1, 0, null], [null, 1, 1, 0]])
+  for (const r of rows) assert.ok(r.approved >= r.sent)
+})
+
+test('#1591 delivery notices are not replies: a bounce held for review or unmatched is never counted as replied; opt-outs and confirmed bounces are counted on their own', async () => {
+  const db = setup()
+  const [a, b, c, d, e] = many(db, 'A', 'hiring', 'query', 'sent', 5)
+  reply(db, 'A', a, 'bounce_review'); reply(db, 'A', b, 'bounce_unmatched'); reply(db, 'A', c, 'bounce'); reply(db, 'A', d, 'opt_out'); reply(db, 'A', e, 'positive')
+  const queued = msg(db, 'A', lead(db, 'A', 'hiring', 'query'), 'approved')
+  reply(db, 'A', queued, 'positive')                                 // a reply tied to a message that was never sent is not a reply to sent mail
+  const r = (await conversionBySignal(sqliteDb(db), 'A'))[0]
+  assert.deepEqual([r.approved, r.sent, r.replied, r.interested, r.opted_out, r.bounced], [6, 5, 2, 1, 1, 1])
+})
+
+test('#1591 small numbers stay counts: no per-100 figure under the minimum, exact figures at it, unknown without reply reading', async () => {
+  assert.equal(MIN_SAMPLE, 30)
+  const db = setup()
+  const big = many(db, 'A', 'hiring', 'query', 'sent', 30)
+  many(db, 'A', 'hiring', 'query', 'approved', 10)                   // 40 approved, 30 sent
+  for (const m of big.slice(0, 6)) reply(db, 'A', m, 'other')
+  for (const m of big.slice(0, 3)) reply(db, 'A', m, 'positive')
+  const small = many(db, 'A', 'funding', 'rss', 'sent', 29)          // one short of the minimum, with a perfect reply record
+  for (const m of small) reply(db, 'A', m, 'positive')
+  many(db, 'A', 'expansion', 'rss', 'approved', 25); many(db, 'A', 'expansion', 'rss', 'sent', 5) // 30 approved, 5 sent
+  const on = await conversionReport(sqliteDb(db), 'A', true)
+  assert.equal(on.min_sample, 30)
+  const pick = (rep: typeof on, k: string) => { const r = rep.rows.find(x => x.signal_kind === k)!; return [r.approved, r.sent, r.sent_per_100_approved, r.replied_per_100_approved, r.interested_per_100_approved, r.booked_per_100_approved] }
+  assert.deepEqual(pick(on, 'hiring'), [40, 30, 75, 15, 7.5, 0])
+  assert.deepEqual(pick(on, 'funding'), [29, 29, null, null, null, null], '29 of 29 replied is still too few to call a rate')
+  assert.deepEqual(pick(on, 'expansion'), [30, 5, 16.7, null, null, null], 'enough approved to say how many were sent, too few sent to say anything about replies')
+  const off = await conversionReport(sqliteDb(db), 'A', false)
+  assert.deepEqual(pick(off, 'hiring'), [40, 30, 75, null, null, 0], 'replies were not read, so reply figures are unknown, not zero')
+  const row = off.rows.find(x => x.signal_kind === 'hiring')!
+  assert.deepEqual([row.opted_out, row.bounced], [null, null])
+})
+
+test('#1591 the CSV carries the same numbers as the report, says why a figure is missing, and neutralises formula cells', async () => {
+  const db = setup()
+  const big = many(db, 'A', 'hiring', 'query', 'sent', 30)
+  many(db, 'A', 'hiring', 'query', 'approved', 10)
+  for (const m of big.slice(0, 6)) reply(db, 'A', m, 'other')
+  reply(db, 'A', big[0], 'positive'); reply(db, 'A', big[29], 'opt_out')
+  msg(db, 'A', lead(db, 'A', '=cmd', 'rss'), 'sent')
+  msg(db, 'A', lead(db, 'A', 'funding_round', 'rss'), 'approved')
+  msg(db, 'A', lead(db, 'A', null, null), 'sent')
+  const lines = (rep: Awaited<ReturnType<typeof conversionReport>>) => conversionCsv(rep).replace(/^﻿/, '').trimEnd().split('\r\n')
+  const on = lines(await conversionReport(sqliteDb(db), 'A', true))
+  assert.equal(on[0], 'Signal,Source,Approved,Sent,Sent yourself (replies cannot be read),Replied,Interested (automatic label),Booked,Held,No-show,Cancelled,Opted out,Bounced,Sent per 100 approved,Replied per 100 approved,Interested per 100 approved,Booked per 100 approved,Note')
+  assert.deepEqual(on.slice(1), [
+    'hiring,query,40,30,0,7,1,0,0,0,0,1,0,75,17.5,2.5,0,',
+    "'=cmd,rss,1,1,0,0,0,0,0,0,0,0,0,,,,,Too early to tell: fewer than 30 approved",
+    'funding round,rss,1,0,0,0,0,0,0,0,0,0,0,,,,,Too early to tell: fewer than 30 approved',
+    'unknown,unknown,1,1,0,0,0,0,0,0,0,0,0,,,,,Too early to tell: fewer than 30 approved',
+  ])
+  const off = lines(await conversionReport(sqliteDb(db), 'A', false))
+  assert.equal(off[1], 'hiring,query,40,30,0,unknown,unknown,0,0,0,0,unknown,unknown,75,,,0,Reply reading is off: replies are unknown')
+})
+
+const byHand = (db: Database.Database, ids: string[]) => { for (const id of ids) db.prepare('UPDATE outreach_messages SET sent_manually_at = 150, sent_at = 150 WHERE id = ?').run(id) }
+
+test('#1591 review: mail sent from the person\'s own email app stays in Sent but out of the reply base; with nothing readable, replies are unknown, not zero', async () => {
+  const db = setup()
+  byHand(db, many(db, 'A', 'hiring', 'query', 'sent', 40))             // a workspace with no mailbox: every send recorded by hand
+  const read = many(db, 'A', 'funding', 'rss', 'sent', 30)             // 30 sent through the mailbox, 6 replied
+  byHand(db, many(db, 'A', 'funding', 'rss', 'sent', 20))              // and 20 by hand: 50 sent, 50 approved
+  for (const m of read.slice(0, 6)) reply(db, 'A', m, 'opt_out')
+  byHand(db, many(db, 'A', 'expansion', 'rss', 'sent', 25)); many(db, 'A', 'expansion', 'rss', 'sent', 10) // 35 sent, 10 readable
+  const rep = await conversionReport(sqliteDb(db), 'A', true)
+  const row = (k: string) => rep.rows.find(x => x.signal_kind === k)!
+  const hiring = row('hiring')
+  assert.deepEqual([hiring.approved, hiring.sent, hiring.sent_by_hand, hiring.replied, hiring.interested, hiring.opted_out, hiring.bounced, hiring.reply_rate], [40, 40, 40, null, null, null, null, null])
+  assert.deepEqual([hiring.sent_per_100_approved, hiring.replied_per_100_approved, hiring.interested_per_100_approved, hiring.booked_per_100_approved], [100, null, null, 0])
+  const funding = row('funding')
+  assert.deepEqual([funding.sent, funding.sent_by_hand, funding.replied, funding.reply_rate], [50, 20, 6, 0.2], '6 of the 30 that could be read, not 6 of 50')
+  assert.deepEqual([funding.replied_per_100_approved, funding.interested_per_100_approved], [20, 0], 'per 100 approved leads whose replies could be read (50 approved less 20 sent by hand)')
+  const expansion = row('expansion')
+  assert.deepEqual([expansion.sent, expansion.replied, expansion.replied_per_100_approved, expansion.booked_per_100_approved], [35, 0, null, 0], 'only 10 readable sends: a count, no rate')
+  const lines = conversionCsv(rep).trimEnd().split('\r\n')
+  const note = (k: string) => lines.find(l => l.startsWith(k))!.split(',').slice(-1)[0]
+  assert.equal(lines.find(l => l.startsWith('hiring'))!, 'hiring,query,40,40,40,unknown,unknown,0,0,0,0,unknown,unknown,100,,,0,Replies unknown: every email was sent from your own email app where dazl cannot read replies')
+  assert.equal(note('expansion'), 'Too early to tell for replies: fewer than 30 sent emails whose replies dazl can read')
+  assert.equal(note('funding'), '')
+})
+
+test('#1591 review: with enough approved but too few sent, the note names the figures it covers', async () => {
+  const db = setup()
+  many(db, 'A', 'expansion', 'rss', 'approved', 25); many(db, 'A', 'expansion', 'rss', 'sent', 5)
+  const rep = await conversionReport(sqliteDb(db), 'A', true)
+  assert.equal(conversionNote(rep.rows[0], rep), 'Too early to tell for replies and bookings: fewer than 30 sent')
+  assert.equal(conversionCsv(rep).trimEnd().split('\r\n')[1], 'expansion,rss,30,5,0,0,0,0,0,0,0,0,0,16.7,,,,Too early to tell for replies and bookings: fewer than 30 sent')
+})
+
 test('Postgres conversion keeps reply metrics tenant scoped and hides rates without reading consent', { skip: pgSkip }, async () => {
   const { schema, drop } = await freshSchema()
   const db = pgDb({ connectionString: PG_URL!, searchPath: schema, max: 1 })
@@ -165,13 +275,21 @@ test('Postgres conversion keeps reply metrics tenant scoped and hides rates with
     }
     await db.run("INSERT INTO inbound_messages (gmail_id, tenant_id, thread_id, lead_id, from_email, excerpt, classification, received_at, outreach_message_id) VALUES ('reply', 'owner', 'thread', 'mine', 'sales@example.test', 'Interested', 'positive', 100, 'mine')")
     await db.run("INSERT INTO calcom_bookings (tenant_id, booking_uid, attendee_email, lead_id, status, created_at) VALUES ('owner', 'booking', 'sales@example.test', 'mine', 'held', 110)")
+    // #1591: one more approved lead waiting to send, a draft, and a delivery notice held for review on the neighbor's send
+    for (const [id, status] of [['queued', 'approved'], ['unapproved', 'draft']]) {
+      await db.run("INSERT INTO leads (id, scan_job_id, company, signal, source_url) VALUES (?, 'mine', 'Example Business', 'Hiring', 'https://example.test/jobs')", [id])
+      await db.run("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status) VALUES (?, 'owner', ?, 'sales@example.test', 'Hello', 'A message long enough to be valid', ?)", [id, id, status])
+    }
+    await db.run("INSERT INTO inbound_messages (gmail_id, tenant_id, thread_id, lead_id, from_email, excerpt, classification, received_at, outreach_message_id) VALUES ('notice', 'neighbor', 'notice-thread', 'other', 'sales@example.test', 'dsn status 5.1.1', 'bounce_review', 100, 'other')")
     const owner = await conversionReport(db, 'owner', true)
     assert.deepEqual(owner.rows.map(r => [r.booked, r.held]), [[1, 1]])
+    assert.deepEqual(owner.rows.map(r => [r.approved, r.sent, r.opted_out, r.bounced, r.sent_per_100_approved, r.replied_per_100_approved]), [[2, 1, 0, 0, null, null]])
     assert.deepEqual(owner.rows.map(r => [r.sent, r.replied, r.interested, r.reply_rate]), [[1, 1, 1, 1]])
     const hidden = await conversionReport(db, 'owner', false)
     assert.deepEqual(hidden.rows.map(r => [r.sent, r.replied, r.observed_replied, r.reply_rate]), [[1, null, 1, null]])
     const neighbor = await conversionReport(db, 'neighbor', true)
     assert.deepEqual(neighbor.rows.map(r => [r.sent, r.replied, r.interested, r.reply_rate]), [[1, 0, 0, 0]])
+    assert.deepEqual(neighbor.rows.map(r => r.approved), [1])
     assert.deepEqual((await conversionReport(db, 'unrelated', true)).rows, [])
   } finally { await db.close(); await drop() }
 })

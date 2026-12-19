@@ -26,16 +26,36 @@
 .app-shell .leads-screen .lead-rows th {
   height: 38px; color: var(--ink-2); background: var(--soft); font-size: 13px; font-weight: 560;
 }
-.app-shell .leads-screen .lead-rows th:nth-child(4) { padding-inline: 4px; text-align: center; }
+.app-shell .leads-screen .lead-rows th.lead-fit { padding-inline: 4px; text-align: center; }
 .app-shell .leads-screen .lead-rows th button { min-height: 34px; text-underline-offset: 3px; }
 .app-shell .leads-screen .lead-rows th[aria-sort] button,
 .app-shell .leads-screen .lead-rows th button:hover { color: var(--rust); }
 .app-shell .leads-screen .lead-rows button:focus-visible { outline-offset: -2px; }
-.app-shell .leads-screen .lead-rows td:nth-child(4) { text-align: center; font-variant-numeric: tabular-nums; }
+.app-shell .leads-screen .lead-rows td.lead-fit { text-align: center; font-variant-numeric: tabular-nums; }
 .app-shell .leads-screen .lead-rows .lead-open { vertical-align: middle; font-weight: 550; }
 .app-shell .leads-screen .lead-rows tr:is(:hover, :focus-within, .is-open) .lead-open { color: var(--rust); }
 .app-shell .leads-screen .lead-rows tr.is-open td:first-child { box-shadow: inset 3px 0 var(--rust); }
 .app-shell .leads-screen .lead-rows .pill-mint { color: var(--mint); background: var(--mint-bg); }
+/* #1038: the tick box fills its cell, so the whole cell is the target; the bar for ticked rows sits above the list. */
+.app-shell .leads-screen .lead-rows .lead-pick-cell { padding: 0; }
+.app-shell .leads-screen .lead-rows .lead-pick { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 32px; cursor: pointer; }
+.app-shell .leads-screen .lead-rows .lead-pick input { width: 16px; height: 16px; accent-color: var(--rust); cursor: inherit; }
+.app-shell .leads-screen .lead-rows .lead-pick input:disabled { cursor: not-allowed; }
+@media (max-width: 639px) { .app-shell .leads-screen .lead-rows .lead-pick { min-height: 44px; min-width: 44px; } }
+.app-ui.app-shell .leads-screen .lead-rows tbody tr.lead-row-note { height: auto; cursor: default; background: var(--soft); }
+.app-ui.app-shell .leads-screen .lead-rows tr.lead-row-note td {
+  white-space: normal; overflow: visible; padding: 5px 12px 6px; font-size: 12px; line-height: 17px; color: var(--ink-2);
+}
+.app-shell .leads-screen .lead-bulk-bar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px;
+  padding: 7px 12px; background: var(--soft); border-top: 1px solid var(--line); font-size: 13px; color: var(--ink-2);
+}
+.app-shell .leads-screen .lead-bulk-bar strong { color: var(--ink); font-variant-numeric: tabular-nums; }
+.app-shell .leads-screen .lead-bulk-bar .lead-bulk-cap { color: var(--ink-3); }
+.app-shell .leads-screen .lead-bulk-bar [aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
+.app-shell .leads-screen .lead-bulk-note { padding: 6px 12px; font-size: 13px; color: var(--ink-2); border-top: 1px solid var(--line); }
+.app-shell .leads-screen .lead-bulk-note:empty { padding: 0; border: 0; }
+.app-shell .leads-screen .lead-bulk-note:focus-visible { outline: 2px solid var(--rust); outline-offset: -2px; }
 @media (min-width: 640px) {
   .app-shell .leads-screen .lead-rows { min-width: 800px; }
 }

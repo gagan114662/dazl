@@ -57,7 +57,7 @@ const as = (who: 'A' | 'B') => { acting = who; setUser(who === 'A' ? A : B) }
 const req = (url: string, method: string, body?: unknown) => new NextRequest(`http://localhost${url}`, {
   method, headers: { 'content-type': 'application/json', host: 'localhost', origin: 'http://localhost' }, body: body === undefined ? undefined : JSON.stringify(body) })
 // Every value below appears only in tenant A's rows; none may ever reach tenant B.
-const MARK = ['ASECRETCO5z1', 'ASECRETMUTUAL5z1', 'ASECRETCONTEXT5z1', 'ASECRETDRAFT5z1', 'ASECRETTHREAD5z1', 'ASECRETNEWS5z1', 'ASECRETWATCH5z1', 'ASECRETREOPEN5z1', 'ASECRETMONITOR5z1', 'ASECRETINBOX5z1', 'ASECRETSUBJECT5z1', 'asecret5z1']
+const MARK = ['ASECRETCO5z1', 'ASECRETMUTUAL5z1', 'ASECRETCONTEXT5z1', 'ASECRETDRAFT5z1', 'ASECRETTHREAD5z1', 'ASECRETNEWS5z1', 'ASECRETWATCH5z1', 'ASECRETREOPEN5z1', 'ASECRETMONITOR5z1', 'ASECRETINBOX5z1', 'ASECRETSUBJECT5z1', 'ASECRETLEFTOUT5z1', 'asecret5z1']
 
 // Tenant A's rows only: B may write rows of its own (an audit row for its refused attempt, its own rate-limit bucket).
 function aRows(db: Database.Database): string {
@@ -111,6 +111,10 @@ async function build() {
   const seqLead2 = lead({ human_confirmed_at: 1, contact: 'seq2@asecret5z1.invalid' })
   const sentLead = lead({ human_confirmed_at: 1 }), sentLead4 = lead({ human_confirmed_at: 1 })
   const draftLead = lead({ human_confirmed_at: 1 }), draftLead3 = lead({ human_confirmed_at: 1 })
+  // A company A rejected and A's search then left out: GET /api/scan/rejected names it to A only.
+  const leftOutVerdict = hex()
+  db.prepare("INSERT INTO lead_feedback (id,tenant_id,version,verdict,level,reason,company_key,lead_id,job_id,created_at) VALUES (?,'A',9001,'reject','account','not_useful','asecretleftout5z1',?,?,?)").run(leftOutVerdict, sentLead4, job, now)
+  db.prepare('INSERT INTO scan_run_report (job_id, attempt, report) VALUES (?, 1, ?)').run(job, JSON.stringify({ candidates: [{ company: 'ASECRETLEFTOUT5z1', fate: `dropped:previously_rejected:not_useful:${leftOutVerdict}` }] }))
   db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = ?").run(job)
   const pending = createJob(db, 'A', { business_name: 'Acme pending', industry: 'software', location: 'Toronto' })
   db.prepare("INSERT INTO lead_enrichments (id, lead_id, tenant_id, connector, kind, value, label, confidence, source_url, source_date, retrieved_at) VALUES (?, ?, 'A', 'apollo', 'contact', 'ASECRETMUTUAL5z1 - VP', 'c', 90, 'https://www.linkedin.com/in/asecret5z1', '2026-10-01', 1)").run(hex(), review)
@@ -180,7 +184,7 @@ const m = {
   outreachId: await load('outreach/[id]'), outreach: await load('outreach'), inbox: await load('outreach/inbox'), polish: await load('outreach/polish'),
   reopen: await load('outreach/reopen'), sequences: await load('outreach/sequences'), playNew: await load('plays/[kind]/[id]/new'),
   playRun: await load('plays/[kind]/[id]/run'), playRuns: await load('plays/[kind]/[id]/runs'), reply: await load('replies/[id]'), replies: await load('replies'),
-  cancel: await load('scan/cancel'), commenters: await load('scan/commenters/[batch]'), csv: await load('scan/csv/[batch]'), status: await load('scan/status'),
+  cancel: await load('scan/cancel'), commenters: await load('scan/commenters/[batch]'), csv: await load('scan/csv/[batch]'), status: await load('scan/status'), rejected: await load('scan/rejected'),
   newsjack: await load('seo/newsjack'), watch: await load('watch'), crm: await load('crm'), calcom: await load('settings/calcom'),
   tasksComplete: await load('tasks/complete'),
   sessions: await load('auth/sessions'), invitations: await load('workspace/invitations'), members: await load('workspace/members'), preview: await load('preview/issue'),
@@ -238,6 +242,7 @@ const CASES: Case[] = [
   { route: 'GET /api/leads/hiring-feed', call: f => m.hiringFeed.GET(req(`/api/leads/hiring-feed?job_id=${f.job}`, 'GET'), none), aOk: [200], aHas: 'asecret5z1' },
   { route: 'GET /api/leads/play-research', call: f => m.playResearch.GET(req(`/api/leads/play-research?job_id=${f.job}`, 'GET'), none), aOk: [200] },
   { route: 'GET /api/scan/status', call: f => m.status.GET(req(`/api/scan/status?job_id=${f.job}&passive=1`, 'GET'), none), aOk: [200] },
+  { route: 'GET /api/scan/rejected', call: f => m.rejected.GET(req(`/api/scan/rejected?job_id=${f.job}`, 'GET'), none), aOk: [200], aHas: 'ASECRETLEFTOUT5z1' },
   { route: 'GET /api/outreach/inbox', call: () => m.inbox.GET(req('/api/outreach/inbox?thread_id=tA5z1', 'GET'), none), aOk: [200], aHas: 'ASECRETINBOX5z1' },
   // --- id in the JSON body
   { route: 'POST /api/crm', call: f => m.crm.POST(req('/api/crm', 'POST', { action: 'push', lead_id: f.review }), none), aOk: [502] }, // found A's lead and tried the push: the fetch stub refused it

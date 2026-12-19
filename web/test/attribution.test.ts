@@ -50,6 +50,8 @@ test('snapshot refuses mismatched owner and reapproval updates only same-tenant 
   db.prepare("UPDATE leads SET signal='Latest approved signal' WHERE id='l'").run()
   snapshotSignalContext(db,'A','m',200)
   assert.equal(contextRow(messageSignalContext(db,'A','m')).signal,'Latest approved signal')
+  // #1591: approve() sets the message approved right after the snapshot; a draft keeps no snapshot across a restart
+  db.prepare("UPDATE outreach_messages SET status='approved' WHERE id='m'").run()
   migrateOutreach(db); migrateConnectors(db);migrateReplies(db)
   assert.equal(contextRow(messageSignalContext(db,'A','m')).captured_at,200)
 })

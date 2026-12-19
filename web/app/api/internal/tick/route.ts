@@ -11,6 +11,7 @@ import { runDueWatches } from '@/lib/watch'
 import { collectMonitorResults, runDueMonitors } from '@/lib/monitors'
 import { repeatFirstPlays } from '@/lib/play-repeat'
 import { sendPlayRunMails } from '@/lib/play-mail'
+import { sendWorkspaceStallAlerts } from '@/lib/ops/workspace-stalls'
 import { kickRunner } from '@/lib/scan/runner'
 import { sharedScanQueue } from '@/lib/queue/scan-claimer'
 import { getDb, type Tx } from '@/lib/db/client'
@@ -162,6 +163,13 @@ async function tick(lease: Lease, runId: string, requestId?: string) {
   await lease.keep()
   let playRunMails = 0
   try { playRunMails = await sendPlayRunMails(shared, { fence }) } catch (e) { fenced(e); captureError(e, { source: 'worker', where: 'tick:play-run-mail', requestId }) }
+  // #1090: workspaces whose work has stalled (a mailbox to reconnect, sending held for a day, an unreadable key, stale
+  // reply checks, a search stuck running): one email a day to the account that owns the workspace, and one operator
+  // message a day carrying reason counts and hashed workspace ids only (lib/ops/workspace-stalls.ts). Claimed per
+  // workspace under the lease's fence before anything is sent.
+  await lease.keep()
+  let stallAlerts = { mail: 0, operator: 0 }
+  try { stallAlerts = await sendWorkspaceStallAlerts(shared, { fence }) } catch (e) { fenced(e); captureError(new Error('Workspace stall alerts unavailable'), { source: 'worker', where: 'tick:workspace-stalls', requestId }) }
   // Weekly indexing checks: one TinyFish site: search per saved keyword, inside the tenant's
   // own 10-searches-per-week allowance (separate from the scan caps). Best-effort per tenant.
   let indexChecked = 0
@@ -204,5 +212,5 @@ async function tick(lease: Lease, runId: string, requestId?: string) {
   let firstPartyPurged = 0
   try { firstPartyPurged = await purgeFirstPartyRetention(shared, { fence }) } catch (e) { fenced(e); captureError(e, { source: 'worker', where: 'tick:first-party-retention', requestId }) }
   await finishRun(raw, runId, failures ? 'partial' : 'ok')
-  return NextResponse.json({ ok: true, run: runId, tenants: done, tenant_failures: failures, tenant_holds: holds, first_touches: firstTouches, sequences, watches, first_play_repeats: firstPlayRepeats, monitor_jobs: monitorJobs.length, monitor_alerts: monitorAlerts, play_run_mails: playRunMails, sessions_reaped: sessionsReaped, index_checks: indexChecked, traces_purged: tracesPurged, audit_retention: retention.state === 'on' ? retention.days : retention.state, audit_purged: auditPurged, onboarding_audit_redacted: onboardingAuditRedacted, onboarding_audit_purged: onboardingAuditPurged, first_party_purged: firstPartyPurged })
+  return NextResponse.json({ ok: true, run: runId, tenants: done, tenant_failures: failures, tenant_holds: holds, first_touches: firstTouches, sequences, watches, first_play_repeats: firstPlayRepeats, monitor_jobs: monitorJobs.length, monitor_alerts: monitorAlerts, play_run_mails: playRunMails, stall_mails: stallAlerts.mail, stall_operator_alerts: stallAlerts.operator, sessions_reaped: sessionsReaped, index_checks: indexChecked, traces_purged: tracesPurged, audit_retention: retention.state === 'on' ? retention.days : retention.state, audit_purged: auditPurged, onboarding_audit_redacted: onboardingAuditRedacted, onboarding_audit_purged: onboardingAuditPurged, first_party_purged: firstPartyPurged })
 }

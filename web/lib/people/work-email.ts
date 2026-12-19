@@ -23,6 +23,7 @@ import { currentnessHeld } from '../outreach/currentness.ts'
 import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
 import { companyFirstDisplayQueries, companyFirstDisplayRow, missingDisplayTable, type CompanyFirstDisplayStored, type CompanyFirstPublishedDisplayRow } from './company-first-published-display.ts'
 import { domainRelationship } from '../signals/domain-basis.ts'
+import { checkPublishedMx, mailboxAnswerRecorded, recordedEmailCheck, type EmailCheck, type MxLookup } from './email-check.ts'
 
 export const WORK_EMAIL_STATUSES = ['pending', 'verified', 'published', 'unverified', 'not_found', 'not_us', 'rejected', 'error', 'uncertain'] as const
 export type WorkEmailStatus = typeof WORK_EMAIL_STATUSES[number]
@@ -60,7 +61,7 @@ export function migrateWorkEmail(db: Database.Database): void {
 // pending: a slot was reserved and the call did not finish (never shown as checked). valid: the verifier's explicit "valid".
 export const MAILBOX_CHECKS = ['pending', 'valid', 'catch_all', 'undeliverable', 'uncertain', 'refused'] as const
 
-export interface WorkEmailRow { target: string; status: WorkEmailStatus; provider: string | null; address: string | null; detail: string | null; source_url: string | null; checked_at: number | null; updated_at: number; mailbox_check?: string | null; mailbox_verifier?: string | null; mailbox_checked_at?: number | null }
+export interface WorkEmailRow { target: string; status: WorkEmailStatus; provider: string | null; address: string | null; detail: string | null; source_url: string | null; checked_at: number | null; updated_at: number; mailbox_check?: string | null; mailbox_verifier?: string | null; mailbox_checked_at?: number | null; email_check?: EmailCheck }
 
 // What the Leads page needs for every work-email block on it, read once with the list (#1182): the published address the company prints
 // for each buyer, rebuilt on every read (#1036 / #1250: no stored provider answer, no guess).
@@ -146,6 +147,7 @@ export function strictPublishedWorkEmailsForLeads(db: Database.Database, tenantI
       if (!eligibleWorkEmailLead(l) || isWorkEmailFixtureLead(l)) continue
       if (!ctx) continue
       out[l.id] = ctx.people.map(person => strictPublishedRow(targetKey(person), person.name, ctx, candidates[l.id] ?? [], now)).filter(r => r.status === 'published')
+        .map(r => withRecordedCheck(r, enriched[l.id] ?? []))
     }
   }
   return out
@@ -194,7 +196,14 @@ function strictPublishedRow(target: string, name: string, ctx: NonNullable<Retur
 
 const domainOf = (address: string) => (address.split('@')[1] ?? '').toLowerCase()
 
-type FindDeps = { fetchImpl?: typeof fetch; master?: Buffer; env?: Record<string, string | undefined>; now?: number }
+// #1391: a check already recorded for this lead and this exact published address (tenant-scoped rows) is shown with it. No record, no state.
+function withRecordedCheck(row: WorkEmailRow, rows: Enrichment[]): WorkEmailRow {
+  const recorded = row.status === 'published' && row.address ? recordedEmailCheck(row.address, rows) : null
+  return recorded ? { ...row, email_check: recorded } : row
+}
+
+// check (#1391): also ask DNS whether the published address's domain has a mail server. mxLookup: the DNS question, for fixtures.
+type FindDeps = { fetchImpl?: typeof fetch; master?: Buffer; env?: Record<string, string | undefined>; now?: number; check?: boolean; mxLookup?: MxLookup }
 // #1036 / #1250: the buyer's work email is only an address the company prints on its own website, filed under this person. No provider
 // (Apollo, People Data Labs), mailbox check or learned-format guess runs, on any scan; nothing is stored, so a reload rebuilds the same answer.
 export async function findWorkEmail(db: Database.Database, tenantId: string, leadId: string, target: unknown, deps: FindDeps = {}): Promise<FindWorkEmailResult> {
@@ -218,6 +227,12 @@ export async function findWorkEmail(db: Database.Database, tenantId: string, lea
   if (!person) return { status: 'not_eligible', detail: 'no such buyer-role person on this lead' }
   const country = publishedDisplayCountry(ctx.where)
   const candidates = country ? publishedDisplayRows(db, tenantId, country, [lead.id]) : withUsCompanyFirst(db, tenantId, publishedCandidateRowsForLeads(db, tenantId, [lead.id]), hasCompanyFirstBudget(lead.run_budget) && usScope(ctx.where) ? [lead.id] : [], now, { [lead.id]: rows })
-  const row = strictPublishedRow(target, person.name, ctx, candidates[lead.id] ?? [], now)
+  let row = withRecordedCheck(strictPublishedRow(target, person.name, ctx, candidates[lead.id] ?? [], now), rows)
+  // #1391: the requested check is a DNS mail-server lookup of the PUBLISHED address's own domain. It runs only for an address this
+  // function just rebuilt from the company's site, never one named by the caller; it stores nothing, and it never replaces a
+  // recorded answer about the mailbox itself. A mail server found is reported as that, not as a checked mailbox.
+  if (deps.check === true && row.status === 'published' && row.address && !mailboxAnswerRecorded(row.address, rows)) {
+    row = { ...row, email_check: await checkPublishedMx(row.address, deps.mxLookup, now) }
+  }
   return { status: row.status, row, replayed: false }
 }
