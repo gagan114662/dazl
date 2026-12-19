@@ -18,9 +18,12 @@ const MESSAGES: Record<ImapFailure, string> = {
   timeout: 'The incoming mail server took too long to answer',
   protocol: 'The incoming mail server gave an answer that could not be read',
 }
+// tooLarge: the answer held one item bigger than this client accepts (a literal or a line over its limit). The reader
+// (imap-monitor.ts) records that one message as unreadable and moves past it instead of failing on it every pass.
 export class ImapError extends Error {
   readonly failure: ImapFailure
-  constructor(failure: ImapFailure) { super(MESSAGES[failure]); this.failure = failure }
+  readonly tooLarge: boolean
+  constructor(failure: ImapFailure, tooLarge = false) { super(MESSAGES[failure]); this.failure = failure; this.tooLarge = tooLarge }
 }
 
 export interface ImapEndpoint { host: string; port: number; servername: string }
@@ -77,7 +80,12 @@ interface Response { pieces: Piece[]; head: string }
 
 class Reader {
   private buf: Buffer = Buffer.alloc(0)
-  private total = 0
+  // Bytes that arrived and are not yet joined to buf. They are joined once, when there is enough to be worth another
+  // look (need), so a large literal arriving in many small reads is copied once and not once per read.
+  private chunks: Buffer[] = []
+  private pending = 0
+  private need = 0
+  total = 0
   private ended = false
   private waiter: (() => void) | null = null
   private readonly limits: ImapLimits
@@ -88,7 +96,7 @@ class Reader {
     wire.onData(chunk => {
       this.total += chunk.length
       // past the limit nothing more is kept; next() refuses on its next look
-      if (this.total <= this.limits.maxBytes) this.buf = this.buf.length ? Buffer.concat([this.buf, chunk]) : chunk
+      if (this.total <= this.limits.maxBytes) { this.chunks.push(chunk); this.pending += chunk.length }
       this.waiter?.()
     })
     wire.onEnd(() => { this.ended = true; this.waiter?.() })
@@ -106,12 +114,15 @@ class Reader {
 
   // The next complete response in the buffer, or null when more bytes are needed.
   private take(): Response | null {
+    if (this.buf.length + this.pending < this.need) return null // the literal being waited for is not all here yet
+    if (this.chunks.length) { this.buf = Buffer.concat([this.buf, ...this.chunks]); this.chunks = []; this.pending = 0 }
+    this.need = 0
     const pieces: Piece[] = []
     let pos = 0
     for (;;) {
       const eol = this.buf.indexOf('\r\n', pos, 'latin1')
       // a line that has not ended inside the limit never will be waited for, and one that did end is not accepted past it
-      if ((eol < 0 ? this.buf.length : eol) - pos > this.limits.maxLine) throw new ImapError('protocol')
+      if ((eol < 0 ? this.buf.length : eol) - pos > this.limits.maxLine) throw new ImapError('protocol', true)
       if (eol < 0) return null
       const line = this.buf.subarray(pos, eol).toString('latin1')
       const literal = /\{(\d{1,9})\}$/.exec(line)
@@ -121,9 +132,9 @@ class Reader {
         return { pieces, head: typeof pieces[0] === 'string' ? pieces[0] : '' }
       }
       const size = Number(literal[1])
-      if (size > this.limits.maxLiteral || size > this.limits.maxBytes) throw new ImapError('protocol')
+      if (size > this.limits.maxLiteral || size > this.limits.maxBytes) throw new ImapError('protocol', true)
       const start = eol + 2
-      if (this.buf.length < start + size) return null
+      if (this.buf.length < start + size) { this.need = start + size; return null }
       pieces.push(line.slice(0, literal.index), Buffer.from(this.buf.subarray(start, start + size)))
       pos = start + size
     }
@@ -212,17 +223,20 @@ function quoted(value: string): string {
   return `"${value.replace(/[\\"]/g, '\\$&')}"`
 }
 
-export interface ImapHeader { uid: number; internalDate: number | null; size: number | null; headers: Buffer }
+// truncated: the header lines filled the whole allowance, so there may be more of them than was read
+export interface ImapHeader { uid: number; internalDate: number | null; size: number | null; headers: Buffer; truncated: boolean }
 export interface ImapMessage { uid: number; internalDate: number | null; raw: Buffer }
 export interface ImapSession {
   /** Opens INBOX read-only. uidNext is the server's, or one past the highest UID when the server does not say. */
   examineInbox(): Promise<{ uidValidity: number; uidNext: number }>
   /** UIDs above afterUid, or of messages that arrived on or after a day (UTC), ascending. */
   searchUids(criteria: { afterUid: number } | { since: number }): Promise<number[]>
-  /** The correlation headers only (From, In-Reply-To, References): no body is downloaded. */
-  fetchHeaders(uids: number[]): Promise<ImapHeader[]>
+  /** The correlation headers only (From, In-Reply-To, References), at most maxBytes of them each: no body is downloaded. */
+  fetchHeaders(uids: number[], maxBytes: number): Promise<ImapHeader[]>
   /** The first maxBytes of each message, without marking it read. */
   fetchBodies(uids: number[], maxBytes: number): Promise<ImapMessage[]>
+  /** Everything the server has sent in this session so far, in bytes. */
+  bytesRead(): number
   logout(): Promise<void>
 }
 export const IMAP_HEADER_FIELDS = 'FROM IN-REPLY-TO REFERENCES'
@@ -235,8 +249,13 @@ type ImapMailbox = { host: string; port: number; username: string; password: str
 export async function openImap(mailbox: ImapMailbox, deps: ImapDeps = {}): Promise<ImapSession> {
   const limits: ImapLimits = { ...IMAP_LIMITS, ...deps.limits }
   const user = quoted(mailbox.username), pass = quoted(mailbox.password)
-  const endpoint = await imapEndpoint(mailbox.host, mailbox.port, deps.lookup)
+  // The session's time limit starts here, and the name lookup has the connection's own limit: a resolver that never
+  // answers cannot hold the caller.
   const deadline = Date.now() + limits.totalMs
+  const endpoint = await new Promise<ImapEndpoint>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new ImapError('timeout')), limits.connectMs)
+    imapEndpoint(mailbox.host, mailbox.port, deps.lookup).then(resolve, reject).finally(() => clearTimeout(timer))
+  })
   const wire = await (deps.dial ?? dialTls)(endpoint, limits.connectMs)
   let closed = false
   const close = () => { if (!closed) { closed = true; try { wire.close() } catch { /* already gone */ } } }
@@ -311,17 +330,20 @@ export async function openImap(mailbox: ImapMailbox, deps: ImapDeps = {}): Promi
       if (Number.isNaN(d.getTime())) { close(); throw new ImapError('protocol') }
       return search(`SINCE ${d.getUTCDate()}-${MONTHS[d.getUTCMonth()]}-${d.getUTCFullYear()}`)
     },
-    async fetchHeaders(uids) {
+    bytesRead: () => reader.total,
+    async fetchHeaders(uids, maxBytes) {
       if (!uids.length) return []
+      if (!Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > limits.maxLiteral) { close(); throw new ImapError('protocol') }
       const wanted = new Set(uids)
       const out: ImapHeader[] = []
-      for (const r of await must(`UID FETCH ${uidSet(uids)} (UID INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (${IMAP_HEADER_FIELDS})])`)) {
+      for (const r of await must(`UID FETCH ${uidSet(uids)} (UID INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (${IMAP_HEADER_FIELDS})]<0.${maxBytes}>)`)) {
         const items = fetchItems(r.pieces)
         const uid = uid32(items?.get('UID'))
         if (!items || !uid || !wanted.has(uid)) continue
         const body = [...items].find(([name]) => name.startsWith('BODY['))?.[1]
         const size = items.get('RFC822.SIZE')
-        out.push({ uid, internalDate: internalDate(items.get('INTERNALDATE')), size: typeof size === 'string' && /^\d{1,12}$/.test(size) ? Number(size) : null, headers: Buffer.isBuffer(body) ? body : Buffer.from(typeof body === 'string' && body !== 'NIL' ? body : '', 'latin1') })
+        const headers = Buffer.isBuffer(body) ? body : Buffer.from(typeof body === 'string' && body !== 'NIL' ? body : '', 'latin1')
+        out.push({ uid, internalDate: internalDate(items.get('INTERNALDATE')), size: typeof size === 'string' && /^\d{1,12}$/.test(size) ? Number(size) : null, headers, truncated: headers.length >= maxBytes })
       }
       return out.sort((a, b) => a.uid - b.uid)
     },

@@ -389,7 +389,11 @@ const logInbound = (db: Database.Database, tenantId: string, r: InboundRow) =>
 // or a no suppresses and revokes, interest from the proven recipient grants follow-up consent, and anything unclear is
 // held for a person. Returns what it counted as, or null when the message was already recorded (or is an auto-reply).
 type ReplySend = { id: string; lead_id: string; to_email: string }
-interface InboundReply { id: string; thread: string; from: string; at: number; excerpt: string; cls: ReplyClass; target?: ReplySend; eligible: ReplySend[]; evidenceRef: string; reviewNote: string; now: number }
+interface InboundReply { id: string; thread: string; from: string; at: number; excerpt: string; cls: ReplyClass; target?: ReplySend; eligible: ReplySend[]; evidenceRef: string; reviewNote: string; now: number;
+  // The From line is not a recipient we wrote to nor on a recipient's domain (IMAP only: a Message-ID is not proof of
+  // who is writing). The reply still stops the sequence and a stop request still stops mail to the address written to,
+  // but nothing is recorded against or for the address in From, and no unsubscribe is attributed to anyone.
+  senderUnproven?: boolean }
 function recordReply(db: Database.Database, tenantId: string, r: InboundReply): 'optOuts' | 'consents' | 'reviews' | 'other' | null {
   const { from, at, cls, target, eligible, now } = r
   const threadId = r.thread
@@ -399,16 +403,21 @@ function recordReply(db: Database.Database, tenantId: string, r: InboundReply): 
     if (tableExists(db,'sequences')) for (const send of candidates) db.prepare("UPDATE sequences SET status = 'replied', stop_reason = 'reply' WHERE tenant_id = ? AND lead_id = ? AND status IN ('approved','active')").run(tenantId,send.lead_id)
     db.prepare('UPDATE followup_threads SET last_lead_reply_at = ? WHERE tenant_id = ? AND thread_id = ? AND (last_lead_reply_at IS NULL OR last_lead_reply_at < ?)').run(at, tenantId, threadId, at)
     const addresses = new Set(candidates.map(send => norm(send.to_email)))
-    if (from) addresses.add(from)
+    if (from && !r.senderUnproven) addresses.add(from)
     if (cls === 'opt_out' || cls === 'negative') {
       // With multiple possible recipients, stop all of them locally. Only
       // the author and a uniquely identified recipient opted out globally.
       for (const e of addresses) {
-        const unsubscribe = cls === 'opt_out' && (e === from || (!!from && !!target))
+        const unsubscribe = !r.senderUnproven && cls === 'opt_out' && (e === from || (!!from && !!target))
         suppress(db, tenantId, e, unsubscribe ? 'unsubscribe' : 'manual')
         revokeAll(db, tenantId, e, cls, now)
       }
       db.prepare("UPDATE followup_threads SET stopped = ? WHERE tenant_id = ? AND thread_id = ?").run(cls, tenantId, threadId)
+      if (r.senderUnproven) {
+        // held for a person: sending to the address written to has stopped, and who asked is not taken as known
+        auditAt(db, tenantId, 'reply_blocked_for_review', r.reviewNote, target?.lead_id, target?.id, now)
+        return 'reviews' as const
+      }
       auditAt(db, tenantId, cls === 'opt_out' ? 'reply_opt_out' : 'reply_negative', from, target?.lead_id, target?.id, now)
       return 'optOuts' as const
     } else if (cls === 'positive' && !isSuppressed(db, tenantId, from)) {
@@ -537,9 +546,13 @@ export async function recordImapMessage(db: Database.Database, tenantId: string,
   const target = refs.length === 1 ? sends[0] : undefined
   const unproven = msg.at === null || !target || from !== norm(target.to_email)
   const cls = kind === 'positive' && unproven ? 'uncertain' : kind
+  // Anyone who has seen a send's Message-ID (it is in every copy of the email) can name it. Beyond stopping the sequence
+  // and showing the reply for review, a reply acts only when its From is an address we wrote to or on that address's domain.
+  const domainOf = (e: string) => e.split('@')[1] ?? ''
+  const senderUnproven = !from || !sends.some(s => norm(s.to_email) === from || domainOf(norm(s.to_email)) === domainOf(from))
   const recorded = recordReply(db, tenantId, {
-    id: msg.id, thread: target ? `dazl.${target.id}@${c.senderDomain}` : msg.id, from, at: msg.at ?? c.now, excerpt: body.text.slice(0, 200), cls, target, eligible: sends, evidenceRef: msg.id, now: c.now,
-    reviewNote: unproven ? 'recipient mismatch' : body.status === 'ok' ? 'unclear wording' : `body ${body.status}`,
+    id: msg.id, thread: target ? `dazl.${target.id}@${c.senderDomain}` : msg.id, from, at: msg.at ?? c.now, excerpt: body.text.slice(0, 200), cls, target, eligible: sends, evidenceRef: msg.id, now: c.now, senderUnproven,
+    reviewNote: senderUnproven ? 'sender is not the recipient or on their domain' : unproven ? 'recipient mismatch' : body.status === 'ok' ? 'unclear wording' : `body ${body.status}`,
   })
   if (recorded) {
     out.replies++

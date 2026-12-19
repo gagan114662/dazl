@@ -67,7 +67,8 @@ const internalDate = (at: number) => { const d = new Date(at * 1000); const p = 
 const crlf = (s: string) => s.replace(/\r?\n/g, '\r\n')
 
 // answer: what a misbehaving server says instead, for the commands it chooses to answer itself
-interface Server { uidValidity: number; mail: Mail[]; password?: string; silent?: string; omitUidNext?: boolean; onCommand?: (line: string) => void; answer?: (cmd: string, tag: string) => string | undefined; user?: string }
+interface Server { uidValidity: number; mail: Mail[]; password?: string; silent?: string; omitUidNext?: boolean; onCommand?: (line: string) => void; answer?: (cmd: string, tag: string) => string | undefined; user?: string;
+  /** bytes per read (default 23) */ chunk?: number; /** messages the server sends whole, ignoring the size asked for */ whole?: number[] }
 function imapServer(s: Server) {
   const commands: string[] = []
   const endpoints: { host: string; port: number; servername: string }[] = []
@@ -76,7 +77,7 @@ function imapServer(s: Server) {
     endpoints.push(endpoint)
     let deliver: (chunk: Buffer) => void = () => {}
     // Bytes arrive in small pieces, as they may from a real socket: a response and its literal are never one read.
-    const send = (text: string) => { const bytes = Buffer.from(text, 'utf8'); for (let i = 0; i < bytes.length; i += 23) { const piece = bytes.subarray(i, i + 23); setImmediate(() => deliver(piece)) } }
+    const send = (text: string) => { const bytes = Buffer.from(text, 'utf8'); const n = s.chunk ?? 23; for (let i = 0; i < bytes.length; i += n) { const piece = bytes.subarray(i, i + n); setImmediate(() => deliver(piece)) } }
     const handle = (line: string) => {
       commands.push(line.replace(/\r\n$/, ''))
       s.onCommand?.(line)
@@ -121,12 +122,14 @@ function imapServer(s: Server) {
           const fields = /BODY\.PEEK\[HEADER\.FIELDS \(([^)]*)\)\]/.exec(fetch[2])
           if (fields) {
             const names = fields[1].toLowerCase().split(' ')
-            const head = raw.split('\r\n\r\n')[0].split(/\r\n(?![ \t])/).filter(l => names.includes(l.split(':')[0].toLowerCase())).join('\r\n') + '\r\n\r\n'
-            out += `* ${seq(mail)} FETCH (UID ${mail.uid} INTERNALDATE "${internalDate(mail.at)}" RFC822.SIZE ${Buffer.byteLength(raw)} BODY[HEADER.FIELDS (${fields[1]})] {${Buffer.byteLength(head)}}\r\n${head})\r\n`
+            const all = raw.split('\r\n\r\n')[0].split(/\r\n(?![ \t])/).filter(l => names.includes(l.split(':')[0].toLowerCase())).join('\r\n') + '\r\n\r\n'
+            const cut = /\]<0\.(\d+)>/.exec(fetch[2])
+            const head = cut ? Buffer.from(all, 'utf8').subarray(0, Number(cut[1])).toString('latin1') : all
+            out += `* ${seq(mail)} FETCH (UID ${mail.uid} INTERNALDATE "${internalDate(mail.at)}" RFC822.SIZE ${Buffer.byteLength(raw)} BODY[HEADER.FIELDS (${fields[1]})]${cut ? '<0>' : ''} {${Buffer.byteLength(head, 'latin1')}}\r\n${head})\r\n`
           } else {
             const part = /BODY\.PEEK\[\]<0\.(\d+)>/.exec(fetch[2])
             if (!part) return send(`${tag} BAD only read-only fetches are served\r\n`)
-            const bytes = Buffer.from(raw, 'utf8').subarray(0, Number(part[1]))
+            const bytes = Buffer.from(raw, 'utf8').subarray(0, s.whole?.includes(mail.uid) ? undefined : Number(part[1]))
             // the body first and the UID after it: a server may answer the items in any order
             out += `* ${seq(mail)} FETCH (BODY[]<0> {${bytes.length}}\r\n${bytes.toString('utf8')} FLAGS (\\Recent) UID ${mail.uid} INTERNALDATE "${internalDate(mail.at)}")\r\n`
           }
@@ -254,7 +257,9 @@ test('the IMAP session is read-only: EXAMINE and BODY.PEEK only, a quoted sign-i
   const session = await openImap({ host: MAILBOX.imap.host, port: 993, username: MAILBOX.username, password: PASSWORD }, { lookup, dial: server.dial })
   assert.deepEqual(await session.examineInbox(), { uidValidity: 7, uidNext: 5 })
   assert.deepEqual(await session.searchUids({ afterUid: 0 }), [4])
-  const [head] = await session.fetchHeaders([4])
+  const [head] = await session.fetchHeaders([4], 4096)
+  assert.equal(head.truncated, false)
+  assert.ok(server.commands.some(c => c.endsWith('BODY.PEEK[HEADER.FIELDS (FROM IN-REPLY-TO REFERENCES)]<0.4096>)')))
   assert.equal(head.uid, 4)
   assert.equal(head.internalDate, NOW)
   assert.match(head.headers.toString('utf8'), /^References: <dazl\.abc@acme\.example>\r\nIn-Reply-To: /)
@@ -383,7 +388,7 @@ test('#2122 a reply that names the sent Message-ID stops the sequence, an opt-ou
   assert.equal(isSuppressed(db, 'A', 'other@leadco.example'), true)
   assert.equal(isSuppressed(db, 'A', 'lead@leadco.example'), false)
   // the unrelated message's body was never downloaded: only the two that name our sends were fetched in full
-  assert.deepEqual(server.commands.filter(c => c.includes('BODY.PEEK[]')).map(c => c.split(' ')[3]), ['21,22'])
+  assert.deepEqual(server.commands.filter(c => c.includes('BODY.PEEK[]')).map(c => c.split(' ')[3]), ['21', '22']) // one message at a time
   assert.deepEqual(cursor(db), { v: 11, uid: 23, state: 'ok', read_at: NOW + 3600 })
 
   // the next pass asks only for what is newer than the cursor and records nothing again
@@ -646,6 +651,156 @@ test('#2122 an empty mailbox that was renumbered is noted once, not on every pas
   acceptReadConsent(db2, 'A')
   await syncImapReplies(db2, 'A', deps(imapServer({ uidValidity: 5, mail: [], silent: 'UID SEARCH' }), { limits: { idleMs: 40 } }))
   assert.deepEqual([cursor(db2).v, cursor(db2).uid, cursor(db2).state], [null, null, 'timeout'])
+})
+
+// ---------- a mailbox someone else can fill ----------
+const daemonFlood = (n: number) => `From: Mail Delivery Subsystem <mailer-daemon@flood.example>\nSubject: Undelivered\nMessage-ID: <flood-${n}@flood.example>\n\n${'x'.repeat(300 * 1024)}\n`
+const longRefs = (n: number) => `From: someone@flood.example\nMessage-ID: <refs-${n}@flood.example>\nReferences: ${Array.from({ length: 600 }, (_, k) => `<${'r'.repeat(30)}-${n}-${k}@flood.example>`).join('\n ')}\nSubject: hello\n\nhi\n`
+
+test('#2122 a mailbox flooded with large notices and long reference lines is read a part at a time: every pass moves on, and it finishes', async () => {
+  const db = setup()
+  await connect(db)
+  acceptReadConsent(db, 'A')
+  const a = await sendOne(db)
+  const mail: Mail[] = []
+  // what an outsider can put in anyone's inbox: 25 large messages that look like delivery notices and 200 with
+  // ~30 KB of folded References, then the one real reply behind them
+  for (let i = 0; i < 225; i++) mail.push({ uid: i + 1, at: NOW + 60 + i, raw: i % 9 === 0 ? daemonFlood(i) : longRefs(i) })
+  assert.ok(Buffer.byteLength(longRefs(1)) > 28_000)
+  mail.push({ uid: 300, at: NOW + 900, raw: reply({ refs: `<${a.messageId}>`, text: 'Can you call me next week?' }) })
+  const server = imapServer({ uidValidity: 3, mail, chunk: 16 * 1024 })
+  let last = 0, passes = 0, replies = 0
+  for (;;) {
+    const r = await syncImapReplies(db, 'A', deps(server, { now: NOW + 3600 + passes }))
+    passes++
+    assert.equal(r.error, undefined, `pass ${passes}`)
+    assert.ok(cursor(db).uid > last, `pass ${passes} moved on from ${last}`)
+    assert.equal(cursor(db).state, 'ok')
+    last = cursor(db).uid
+    replies += r.replies
+    if (!r.remaining) break
+    assert.ok(passes < 8, 'finishes in a few passes')
+  }
+  assert.ok(passes >= 2, 'more than one pass was needed')
+  assert.equal(replies, 1)
+  assert.equal(last, 300)
+  assert.deepEqual(inbound(db).filter(x => x.classification !== 'bounce_unmatched').map(x => x.from_email), ['lead@leadco.example'])
+  // header lines are asked for a few messages at a time and capped; a message is downloaded alone and capped
+  for (const c of server.commands.filter(x => x.includes('UID FETCH'))) {
+    assert.ok(c.split(' ')[3].split(',').length <= (c.includes('BODY.PEEK[]') ? 1 : 20), c.slice(0, 80))
+    assert.match(c, /<0\.(65536|262144)>\)$/)
+  }
+
+  // even with a budget far smaller than one message, a pass handles one item and the mailbox is still finished
+  const db2 = setup()
+  await connect(db2)
+  acceptReadConsent(db2, 'A')
+  const small = imapServer({ uidValidity: 3, mail: mail.slice(0, 3).concat(mail.slice(-1)), chunk: 16 * 1024 })
+  const seen: number[] = []
+  for (let i = 0; i < 6; i++) {
+    const r = await syncImapReplies(db2, 'A', deps(small, { now: NOW + 3600 + i, limits: { passBytes: 1000 } }))
+    assert.equal(r.error, undefined)
+    seen.push(cursor(db2).uid)
+    if (!r.remaining) break
+  }
+  assert.deepEqual(seen, [1, 2, 3, 300])
+})
+
+test('#2122 one message too large to read is noted and passed over, and the reply after it is read', async () => {
+  const db = setup()
+  await connect(db)
+  acceptReadConsent(db, 'A')
+  const a = await sendOne(db)
+  // the server ignores the size asked for and sends 1.5 MB for a message that names our send
+  const huge = reply({ refs: `<${a.messageId}>`, text: 'z'.repeat(1500 * 1024), id: 'CAF=huge' })
+  const mail: Mail[] = [
+    { uid: 5, at: NOW + 60, raw: huge },
+    { uid: 6, at: NOW + 70, raw: reply({ refs: `<${a.messageId}>`, text: 'Can you call me next week?' }) },
+  ]
+  const server = imapServer({ uidValidity: 3, mail, whole: [5], chunk: 16 * 1024 })
+  const first = await syncImapReplies(db, 'A', deps(server))
+  assert.deepEqual({ error: first.error, reviews: first.reviews, replies: first.replies, remaining: first.remaining }, { error: undefined, reviews: 1, replies: 0, remaining: 1 })
+  assert.deepEqual([cursor(db).uid, cursor(db).state], [5, 'ok'])
+  const second = await syncImapReplies(db, 'A', deps(server, { now: NOW + 7200 }))
+  assert.deepEqual({ error: second.error, replies: second.replies, remaining: second.remaining }, { error: undefined, replies: 1, remaining: undefined })
+  assert.equal(cursor(db).uid, 6)
+  const notes = db.prepare("SELECT detail FROM autopilot_audit WHERE tenant_id = 'A' AND action = 'imap_message_unreadable'").all() as { detail: string }[]
+  assert.equal(notes.length, 1)
+  assert.doesNotMatch(notes[0].detail, /zzz|leadco/) // nothing of the message is kept
+  assert.equal(inbound(db).length, 1)
+
+  // header lines sent whole and over the limit, on the first message of the pass: same outcome
+  const db2 = setup()
+  await connect(db2)
+  acceptReadConsent(db2, 'A')
+  const b = await sendOne(db2)
+  const tall = imapServer({ uidValidity: 3, mail: [{ uid: 1, at: NOW + 60, raw: 'From: x@flood.example\n\nhi\n' }, { uid: 2, at: NOW + 70, raw: reply({ refs: `<${b.messageId}>`, text: 'Can you call me next week?' }) }],
+    answer: (cmd, tag) => /^UID FETCH 1 .*HEADER/.test(cmd) ? `* 1 FETCH (UID 1 BODY[HEADER.FIELDS (FROM IN-REPLY-TO REFERENCES)]<0> {5000000}\r\n` : cmd === 'LOGOUT' ? `${tag} OK\r\n` : undefined })
+  assert.equal((await syncImapReplies(db2, 'A', deps(tall))).error, undefined)
+  assert.equal(cursor(db2).uid, 1)
+  assert.equal((await syncImapReplies(db2, 'A', deps(tall, { now: NOW + 7200 }))).replies, 1)
+})
+
+test('#2122 a server that stalls part-way through a pass keeps what was already handled', async () => {
+  const db = setup()
+  await connect(db)
+  acceptReadConsent(db, 'A')
+  const a = await sendOne(db), b = await sendOne(db, 'A', 'other@leadco.example')
+  const mail: Mail[] = [
+    { uid: 1, at: NOW + 60, raw: reply({ refs: `<${a.messageId}>`, text: 'Can you call me next week?' }) },
+    { uid: 2, at: NOW + 70, raw: reply({ refs: `<${b.messageId}>`, text: 'Please remove me from your list.', from: 'other@leadco.example', id: 'CAF=two' }) },
+  ]
+  const stalled = imapServer({ uidValidity: 3, mail, silent: 'UID FETCH 2 (UID INTERNALDATE BODY.PEEK[]' })
+  const first = await syncImapReplies(db, 'A', deps(stalled, { limits: { idleMs: 40 } }))
+  assert.deepEqual({ error: first.error, replies: first.replies }, { error: 'imap_unavailable', replies: 1 })
+  assert.deepEqual([cursor(db).v, cursor(db).uid, cursor(db).state], [3, 1, 'timeout'])
+  const second = await syncImapReplies(db, 'A', deps(imapServer({ uidValidity: 3, mail }), { now: NOW + 7200 }))
+  assert.deepEqual({ error: second.error, replies: second.replies, optOuts: second.optOuts }, { error: undefined, replies: 1, optOuts: 1 })
+  assert.equal(inbound(db).length, 2)
+})
+
+test('the name lookup for the incoming server has a time limit of its own, when reading and when saving settings', async () => {
+  const never: typeof lookup = () => new Promise(() => {})
+  const server = imapServer({ uidValidity: 3, mail: [] })
+  const box = { host: MAILBOX.imap.host, port: 993, username: MAILBOX.username, password: PASSWORD }
+  const t0 = Date.now()
+  await assert.rejects(openImap(box, { lookup: never, dial: server.dial, limits: { connectMs: 50 } }), (e: unknown) => e instanceof ImapError && e.failure === 'timeout')
+  await assert.rejects(verifyImapMailbox(box, { lookup: never, dial: server.dial, limits: { connectMs: 50 } }), /Could not verify/)
+  assert.ok(Date.now() - t0 < 2000)
+  assert.equal(server.commands.length, 0)
+})
+
+test('#2122 a stop request from an address we did not write to stops mail to the address written to, and records nothing for or against the sender', async () => {
+  const db = setup()
+  await connect(db)
+  acceptReadConsent(db, 'A')
+  const a = await sendOne(db), b = await sendOne(db, 'A', 'other@leadco.example'), c = await sendOne(db, 'A', 'third@leadco.example')
+  db.prepare("INSERT INTO sequences (id, tenant_id, lead_id, message_id, to_email, status) VALUES ('seq-a', 'A', ?, ?, ?, 'active')").run(a.lead, a.mid, a.email)
+  const reason = (email: string) => (db.prepare("SELECT reason FROM suppressions WHERE tenant_id = 'A' AND email = ?").get(email) as { reason: string } | undefined)?.reason
+  const server = imapServer({ uidValidity: 3, mail: [
+    // someone who learned the Message-ID writes as a third party
+    { uid: 1, at: NOW + 60, raw: reply({ refs: `<${a.messageId}>`, text: 'Please unsubscribe me.', from: 'victim@elsewhere.example', id: 'CAF=forged' }) },
+    // a colleague on the recipient's domain: taken as the recipient's organisation, as before
+    { uid: 2, at: NOW + 70, raw: reply({ refs: `<${b.messageId}>`, text: 'Please unsubscribe me.', from: 'colleague@leadco.example', id: 'CAF=colleague' }) },
+    // interest from a stranger is never credited
+    { uid: 3, at: NOW + 80, raw: reply({ refs: `<${c.messageId}>`, text: 'Interested, send me details.', from: 'stranger@elsewhere.example', id: 'CAF=stranger' }) },
+  ] })
+  const r = await syncImapReplies(db, 'A', deps(server))
+  assert.deepEqual({ error: r.error, replies: r.replies, optOuts: r.optOuts, reviews: r.reviews, consents: r.consents }, { error: undefined, replies: 3, optOuts: 1, reviews: 2, consents: 0 })
+  // fail safe: nothing more goes to the address written to, but as a local stop, not as that person's unsubscribe
+  assert.equal(reason('lead@leadco.example'), 'manual')
+  assert.equal(reason('victim@elsewhere.example'), undefined)
+  assert.equal((db.prepare("SELECT status FROM sequences WHERE id = 'seq-a'").get() as { status: string }).status, 'replied')
+  assert.equal(reason('other@leadco.example'), 'unsubscribe')
+  assert.equal(reason('colleague@leadco.example'), 'unsubscribe')
+  assert.equal(reason('third@leadco.example'), undefined)
+  assert.equal(reason('stranger@elsewhere.example'), undefined)
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM consent_ledger WHERE tenant_id = 'A' AND revoked_at IS NULL").get() as { n: number }).n, 0)
+  const held = db.prepare("SELECT detail FROM autopilot_audit WHERE tenant_id = 'A' AND action = 'reply_blocked_for_review'").all() as { detail: string }[]
+  assert.equal(held.length, 2)
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM autopilot_audit WHERE tenant_id = 'A' AND action = 'reply_opt_out'").get() as { n: number }).n, 1)
+  // the Message-ID an outsider would have to guess carries 96 random bits
+  assert.match(a.messageId, /^dazl\.[a-f0-9]{24}@acme\.example$/)
 })
 
 // ---------- the message tree ----------

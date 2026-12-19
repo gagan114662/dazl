@@ -46,6 +46,7 @@ test('#2122 the saved incoming server is shown and kept on a re-save, removing i
   assert.match(form, /key=\{incoming\?\.host \?\? ''\}/) // the field follows the saved value when it changes
   assert.match(form, /JSON\.stringify\(\{ id: mailbox\.id, part: 'incoming' \}\)/)
   assert.match(form, />Remove incoming server</)
+  assert.match(form, /reads replies that arrive after you turn this on/)
   assert.match(form, /imapProblemLine\(incoming\.state\)/)
   const inbox = read('../app/app/inbox/inbox-client.tsx')
   assert.match(inbox, /\{i\.reading_problem && <p[^>]*role="status"[^>]*data-testid="reading-problem"[^>]*>\{i\.reading_problem\}/)

@@ -103,6 +103,13 @@ export function imapCredentials(db: Database.Database, tenantId: string, connect
 // words). cursor: where the next read starts; it only ever moves forward inside one UIDVALIDITY. readAt: set when the
 // attempt read everything it meant to. Bound to the connection id, so a read of a replaced mailbox writes nothing.
 export type ImapState = 'ok' | 'sign_in' | 'unreachable' | 'timeout' | 'protocol' | 'failed'
+// The read position alone, written as each message is handled so a pass that ends early keeps what it did. Forward
+// only inside one UIDVALIDITY, and only on this connection.
+export function saveImapPosition(db: Database.Database, tenantId: string, connectionId: string, cursor: { uidValidity: number; lastUid: number }): void {
+  if (!imapReady(db)) return
+  db.prepare(`UPDATE mailbox_connections SET imap_uidvalidity = ?, imap_last_uid = ?
+    WHERE tenant_id = ? AND provider = 'smtp' AND id = ? AND (imap_uidvalidity IS NULL OR imap_uidvalidity <> ? OR imap_last_uid IS NULL OR imap_last_uid < ?)`).run(cursor.uidValidity, cursor.lastUid, tenantId, connectionId, cursor.uidValidity, cursor.lastUid)
+}
 export function recordImapRead(db: Database.Database, tenantId: string, connectionId: string, r: { state: ImapState; now: number; cursor?: { uidValidity: number; lastUid: number }; complete?: boolean }): boolean {
   if (!imapReady(db)) return false
   return db.transaction(() => {

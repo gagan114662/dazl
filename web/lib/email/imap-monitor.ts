@@ -5,13 +5,15 @@
 // What one pass does:
 //   - signs in over verified TLS (lib/email/imap-client.ts) with the sign-in from the encrypted store, opens INBOX
 //     read-only, and asks for the UIDs above the stored position (UIDVALIDITY + last UID);
-//   - fetches only the correlation headers of at most `maxScan` of them, oldest first, and downloads a message (its first
-//     `bodyBytes` bytes, never marking it read) only when those headers name a dazl Message-ID on the mailbox's domain or
-//     it is a mailer-daemon/postmaster notice: at most `maxBodies` a pass. Other mail is never downloaded or recorded;
+//   - fetches only the correlation headers of at most `maxScan` of them, oldest first and a few at a time, and downloads
+//     a message (its first `bodyBytes` bytes, never marking it read) only when those headers name a dazl Message-ID on
+//     the mailbox's domain or it is a mailer-daemon/postmaster notice: at most `maxBodies` a pass, one at a time. Other
+//     mail is never downloaded or recorded;
 //   - hands each downloaded message to the inbound handling Gmail replies use (lib/outreach/replies.ts recordImapMessage):
 //     matched by Message-ID only, then the same classification, opt-out, bounce and "a reply stops the sequence" code;
-//   - moves the stored position past what was handled. A message whose handling failed, and everything after it, is read
-//     again on the next pass; a message already recorded is never recorded twice (its key is its own Message-ID).
+//   - moves the stored position past each message as it is handled, and stops starting new work once the pass has used
+//     its byte or time budget: the rest waits for the next pass. A message whose handling failed, and everything after
+//     it, is read again on the next pass; a message already recorded is never recorded twice (its key is its own Message-ID).
 //
 // A changed UIDVALIDITY (the provider renumbered the mailbox) means the stored UID no longer names anything: the pass
 // starts a new position under the new value and re-reads mail from a bounded number of days back. Replies recorded before
@@ -22,14 +24,19 @@
 // Settings) and reported to the tick as a failed reply check; the server's own words and the sign-in are never kept.
 import { createHash } from 'node:crypto'
 import type Database from 'better-sqlite3'
-import { imapCredentials, imapReadAuthorityLost, imapReadingMailbox, recordImapRead, type ImapState } from '../outreach/mailbox.ts'
+import { imapCredentials, imapReadAuthorityLost, imapReadingMailbox, recordImapRead, saveImapPosition, type ImapState } from '../outreach/mailbox.ts'
 import { imapCandidate, recordImapMessage, syncReplies, type SyncDeps, type SyncResult } from '../outreach/replies.ts'
 import { auditAt } from '../outreach/autopilot.ts'
-import { ImapError, openImap, type ImapDeps, type ImapLimits, type ImapSession } from './imap-client.ts'
+import { ImapError, openImap, type ImapDeps, type ImapHeader, type ImapLimits, type ImapMessage, type ImapSession } from './imap-client.ts'
 import { headerBlock, mimeTree } from './mime-tree.ts'
 
-export interface ImapReadLimits { maxScan: number; maxBodies: number; bodyBytes: number; windowDays: number }
-export const IMAP_READ_LIMITS: ImapReadLimits = { maxScan: 200, maxBodies: 25, bodyBytes: 256 * 1024, windowDays: 7 }
+// maxScan / maxBodies: messages looked at / downloaded in one pass. headerBatch: header lines are asked for this many
+// messages at a time (the first step of a pass is one message), headerBytes of them each; a message is downloaded on its
+// own, its first bodyBytes. passBytes / passMs: once the pass has received or taken this much it starts nothing new and
+// leaves the rest for the next pass. Both sit inside the connection's own hard limits (imap-client.ts IMAP_LIMITS), with
+// room for the largest single step, so a mailbox someone has filled with large mail slows reading down but cannot stop it.
+export interface ImapReadLimits { maxScan: number; maxBodies: number; bodyBytes: number; headerBytes: number; headerBatch: number; passBytes: number; passMs: number; windowDays: number }
+export const IMAP_READ_LIMITS: ImapReadLimits = { maxScan: 200, maxBodies: 25, bodyBytes: 256 * 1024, headerBytes: 64 * 1024, headerBatch: 20, passBytes: 8 * 1024 * 1024, passMs: 25_000, windowDays: 7 }
 
 export interface ImapSyncDeps extends ImapDeps {
   now?: number
@@ -90,6 +97,7 @@ export async function syncImapReplies(db: Database.Database, tenantId: string, d
     if (lost()) return notEnabled()
     done.uidValidity = inbox.uidValidity
     const resumed = box.uidValidity === inbox.uidValidity && box.lastUid !== null
+    if (resumed) done.lastUid = box.lastUid!
     const reset = box.uidValidity !== null && box.uidValidity !== inbox.uidValidity
     const base = resumed ? box.lastUid! : 0
     // A new position (first read, or the mailbox was renumbered) starts from a bounded window, not from the mailbox's
@@ -98,49 +106,82 @@ export async function syncImapReplies(db: Database.Database, tenantId: string, d
     if (lost()) return notEnabled()
     if (reset) auditAt(db, tenantId, 'imap_mailbox_reset', 'the mailbox was renumbered by its provider; recent mail is read again', undefined, undefined, now)
 
+    // The mailbox is read in small steps, oldest first, and the position is stored after each one, so whatever ends the
+    // pass (its own budget, a slow server, a dropped connection) the next one starts where this one stopped. The first
+    // step is a single message: one that cannot be read at all is then skipped by name instead of failing every pass.
     const scan = uids.slice(0, limits.maxScan)
-    const heads = scan.length ? await session.fetchHeaders(scan) : []
-    if (lost()) return notEnabled()
-    const candidates = heads.filter(h => imapCandidate(headerBlock(h.headers), senderDomain)).map(h => h.uid)
-    const take = candidates.slice(0, limits.maxBodies)
-    const bodies = take.length ? await session.fetchBodies(take, limits.bodyBytes) : []
-    if (lost()) return notEnabled()
-
-    // The last scanned UID below a given one: everything up to it is handled once the candidates before it are.
-    const before = (uid: number) => { let p = base; for (const u of scan) { if (u < uid) p = u; else break } return p }
-    const position = (lastUid: number) => { done.lastUid = Math.max(done.lastUid, lastUid) }
-    const byUid = new Map(bodies.map(b => [b.uid, b] as const))
-    for (const uid of take) {
-      position(before(uid))
-      const message = byUid.get(uid)
-      if (!message) throw new ImapError('protocol') // asked for and not returned: read again next pass, never skipped
-      const payload = mimeTree(message.raw)
-      const key = messageKey(message.raw, payload.headers?.find(h => h.name.toLowerCase() === 'message-id')?.value)
-      let kept: boolean
-      try {
-        kept = await recordImapMessage(db, tenantId, { id: key, at: message.internalDate, payload }, {
-          senderDomain, now, mailboxEmail: box.email, trustedAuthservIds: NO_TRUSTED_SERVERS, resolveMxFor: d.resolveMxFor ?? noMx, authorityLost: lost,
-        }, out)
-      } catch {
-        // The store refused this message: the position stays before it, and the pass is a failed reply check.
-        return fail('failed', 'reply_sync_failed', cursor())
-      }
-      if (!kept || lost()) return notEnabled()
-      out.threads++
+    const started = Date.now()
+    let handled = 0, bodies = 0, lastDate: number | null | undefined
+    // Whether another step of at most `worst` bytes fits this pass. The first step always does: every pass moves forward.
+    const room = (worst: number) => handled === 0 || (session!.bytesRead() + worst <= limits.passBytes && Date.now() - started <= limits.passMs)
+    const past = (uid: number, at?: number | null) => {
+      done.lastUid = Math.max(done.lastUid, uid)
+      lastDate = at
+      handled++
+      saveImapPosition(db, tenantId, box.id, { ...done })
     }
-    // What this pass left for the next: the first candidate it did not download and everything scanned after it, plus
-    // every UID it did not scan.
-    const unread = candidates[take.length]
-    const remaining = uids.length - scan.length + (unread === undefined ? 0 : scan.filter(u => u >= unread).length)
-    if (unread !== undefined) position(before(unread))
-    else if (scan.length < uids.length) position(scan[scan.length - 1])
+    // One message bigger than this reader accepts even in part (the server ignored the size asked for). Nothing of it is
+    // kept: it is noted for a person and passed over. The connection is closed by then, so the pass ends here.
+    const unreadable = (uid: number) => {
+      auditAt(db, tenantId, 'imap_message_unreadable', 'one message in the mailbox was too large to read and was skipped; if you are expecting a reply, check the mailbox', undefined, undefined, now)
+      out.reviews++
+      past(uid)
+    }
+    const tooLarge = (e: unknown) => e instanceof ImapError && e.tooLarge
+    let ended = false // the pass stopped before the end of what it meant to scan
+    scanning: while (handled < scan.length) {
+      const batch = scan.slice(handled, handled + (handled === 0 ? 1 : limits.headerBatch))
+      if (!room(batch.length * limits.headerBytes)) { ended = true; break }
+      let heads: ImapHeader[]
+      try { heads = await session.fetchHeaders(batch, limits.headerBytes) } catch (e) {
+        if (!tooLarge(e) || lost()) throw e
+        // a batch is retried one message at a time by the passes that follow, which is where the single first step lands
+        if (batch.length === 1) unreadable(batch[0])
+        ended = true
+        break
+      }
+      if (lost()) return notEnabled()
+      const byUid = new Map(heads.map(h => [h.uid, h] as const))
+      for (const uid of batch) {
+        const head = byUid.get(uid) // none: the message left the mailbox after it was listed
+        // header lines that filled their allowance may name a send further on: the message itself decides
+        if (head && (head.truncated || imapCandidate(headerBlock(head.headers), senderDomain))) {
+          if (bodies >= limits.maxBodies || !room(limits.bodyBytes)) { ended = true; break scanning }
+          let message: ImapMessage | undefined
+          try { [message] = await session.fetchBodies([uid], limits.bodyBytes) } catch (e) {
+            if (!tooLarge(e) || lost()) throw e
+            unreadable(uid)
+            ended = true
+            break scanning
+          }
+          if (lost()) return notEnabled()
+          if (!message) throw new ImapError('protocol') // asked for and not returned: read again next pass, never skipped
+          bodies++
+          const payload = mimeTree(message.raw)
+          const key = messageKey(message.raw, payload.headers?.find(h => h.name.toLowerCase() === 'message-id')?.value)
+          let kept: boolean
+          try {
+            kept = await recordImapMessage(db, tenantId, { id: key, at: message.internalDate, payload }, {
+              senderDomain, now, mailboxEmail: box.email, trustedAuthservIds: NO_TRUSTED_SERVERS, resolveMxFor: d.resolveMxFor ?? noMx, authorityLost: lost,
+            }, out)
+          } catch {
+            // The store refused this message: the position stays before it, and the pass is a failed reply check.
+            return fail('failed', 'reply_sync_failed', cursor())
+          }
+          if (!kept || lost()) return notEnabled()
+          out.threads++
+        }
+        past(uid, head?.internalDate)
+      }
+    }
+    // What this pass left for the next: everything listed that it did not get to.
+    const remaining = uids.length - handled
     // Nothing left: the position is the end of the mailbox as it was opened (a new position skips mail older than the window).
-    else position(Math.max(base, scan.length ? scan[scan.length - 1] : 0, inbox.uidNext - 1))
+    if (remaining === 0 && !ended) done.lastUid = Math.max(done.lastUid, inbox.uidNext - 1)
     if (remaining > 0) {
       out.remaining = remaining
       // read only as far as the stored position, not as of now
-      const at = heads.find(h => h.uid === done.lastUid)?.internalDate
-      out.freshAsOf = Math.min(now, at ?? box.readAt ?? now - limits.windowDays * 86400)
+      out.freshAsOf = Math.min(now, lastDate ?? box.readAt ?? now - limits.windowDays * 86400)
     }
     if (lost()) return notEnabled()
     recordImapRead(db, tenantId, box.id, { state: 'ok', now, cursor: cursor(true), complete: remaining === 0 })
