@@ -25,7 +25,7 @@ test('pure: the four endings are distinct and each says what it knows', () => {
   assert.equal(failed('no_candidates', { search_hits: 12 }).kind, 'none_extracted', 'results existed but nothing was extracted: not zero-match')
   // rejected, with counts per reason
   const r = done({ candidates: 7, verified: 0, needs_review: 0, dropped: 7, reject_reasons: { 'dropped:excerpt_not_on_page': 4, 'dropped:duplicate': 3 } })
-  assert.equal(r.kind, 'all_dropped'); assert.equal(r.label, '7 found, all dropped by the checks'); assert.equal(r.detail, 'Rejected: excerpt not on page x4, duplicate x3.')
+  assert.equal(r.kind, 'all_dropped'); assert.equal(r.label, '7 found, all dropped by the checks'); assert.equal(r.detail, '4 quotes were not on the page, 3 companies were duplicates.')
   // yielded N leads
   const y = done({ candidates: 5, verified: 2, needs_review: 1, dropped: 2 }); assert.equal(y.kind, 'leads'); assert.match(y.label, /^5 found: 2 source-checked, 1 needs your review, 2 dropped/)
   assert.equal(new Set([f.kind, z.kind, r.kind, y.kind]).size, 4)
@@ -84,7 +84,7 @@ test('runJob: REJECTED — candidates were found but every one failed a gate; th
   assert.ok(['all_dropped', 'review_only'].includes(e.outcome.kind), JSON.stringify(e.outcome))
   const reasons = outcomeInputs((runReportFor(e.r.db, 'A', String((e.job as { id: string }).id)) ?? []).at(-1), e.rows, 'done').reject_reasons
   assert.ok(reasons && Object.values(reasons).reduce((a, b) => a + b, 0) >= 1, `a reason is counted: ${JSON.stringify(reasons)}`)
-  if (e.outcome.kind === 'all_dropped') assert.match(e.outcome.detail ?? '', /^Rejected: .* x\d/)
+  if (e.outcome.kind === 'all_dropped') assert.match(e.outcome.detail ?? '', /^\d+ [a-z]/)
   assert.equal(e.progress.find(p => p.source === 'search:tinyfish')!.accepted, 0)
 })
 
