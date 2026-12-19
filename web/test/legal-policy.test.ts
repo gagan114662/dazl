@@ -193,7 +193,9 @@ test('AI, enrichment and CRM providers named in the policy are the ones the code
   // #1428: the text names the model provider and CRMs available in Settings (app/api/crm/route.ts
   // has no switch), and not the ones the launch configuration never calls (next test).
   for (const name of ['Anthropic', 'HubSpot', 'Pipedrive']) assert.ok(privacy.includes(name), `privacy policy does not name ${name}`)
-  assert.match(read('app/api/crm/route.ts'), /pushLead\(cfg, lead\)/)
+  // #365: the route goes through syncLead, which pushes with the configured provider and no switch of its own
+  assert.match(read('app/api/crm/route.ts'), /syncLead\(cfg, lead, prior\)/)
+  assert.match(read('lib/crm/index.ts'), /return pushLead\(cfg, lead, fetchImpl, deps\)/)
   // dazl provides trial access. #1703 retired new customer key connections.
   assert.match(read('lib/scan/trial.ts'), /DAZL_TRIAL_ANTHROPIC_KEY/)
   assert.match(read('lib/scan/trial.ts'), /Absent means the trial is off/)
