@@ -43,6 +43,7 @@ import { GET as keyGET } from '../../app/api/settings/llm-key/route.ts'
 import { GET as memoryGET } from '../../app/api/settings/memory/route.ts'
 import { GET as monitorsGET } from '../../app/api/monitors/route.ts'
 import { GET as conversionGET } from '../../app/api/outreach/conversion/route.ts'
+import { GET as conversionExportGET } from '../../app/api/outreach/conversion/export/route.ts'
 import { GET as playRunsGET } from '../../app/api/plays/[kind]/[id]/runs/route.ts'
 import { GET as campaignGET } from '../../app/api/campaigns/[id]/route.ts'
 
@@ -115,6 +116,7 @@ test('tenant read route inventory: A and B each get their own content, never the
     { name: 'GET /api/settings/llm-key', call: () => keyGET(), own: { A: ['Q9ZK'], B: ['W4XJ'] } },
     { name: 'GET /api/settings/memory', call: () => memoryGET(), own: { A: [MA.mem], B: [MB.mem] } },
     { name: 'GET /api/outreach/conversion', call: () => conversionGET(), own: { A: [MA.sig], B: [MB.sig] } },
+    { name: 'GET /api/outreach/conversion/export', call: () => conversionExportGET(), own: { A: [MA.sig], B: [MB.sig] } },
     { name: 'GET /api/plays/monitor/[id]/runs', call: t => monitorRuns(t === 'A' ? a.monitor : b.monitor), own: { A: [a.job], B: [b.job] }, id: monitorRuns },
     { name: 'GET /api/monitors', call: () => monitorsGET(), own: { A: [MA.mon], B: [MB.mon] } },
   ]

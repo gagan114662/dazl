@@ -70,6 +70,7 @@ export const ROUTE_TEMPLATES: readonly string[] = [
   '/api/outreach/[id]',
   '/api/outreach/autopilot',
   '/api/outreach/conversion',
+  '/api/outreach/conversion/export',
   '/api/outreach/followups',
   '/api/outreach/inbox',
   '/api/outreach/inbox/fixture',

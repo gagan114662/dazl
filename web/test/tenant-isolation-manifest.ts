@@ -132,6 +132,7 @@ export const ROUTES: RouteEntry[] = [
   { path: 'outreach/autopilot', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'read' },
   { path: 'outreach/autopilot', method: 'POST', auth: 'session', crossTenant: 'session-scope', role: 'send' },
   { path: 'outreach/conversion', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-reads-runtime.mts' }, role: 'read' },
+  { path: 'outreach/conversion/export', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-reads-runtime.mts' }, role: 'export' },
   { path: 'outreach/followups', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-reads-runtime.mts' }, role: 'read' },
   { path: 'outreach/inbox', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-reads-runtime.mts' }, role: 'read' },
   { path: 'outreach/inbox', method: 'POST', auth: 'session', crossTenant: { covered: 'inbox-route.test.ts' }, role: 'operate' },
