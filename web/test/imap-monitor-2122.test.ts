@@ -12,7 +12,9 @@ import { migrateConnectors } from '../lib/connectors/store.ts'
 import { migrateAutopilot } from '../lib/outreach/autopilot.ts'
 import { migrateLedger } from '../lib/outreach/ledger.ts'
 import { migrateReplies, acceptReadConsent, revokeReadConsent } from '../lib/outreach/replies.ts'
-import { migrateSequences } from '../lib/outreach/sequences.ts'
+import { migrateSequences, createSequence, approveSequence, resumeSequences } from '../lib/outreach/sequences.ts'
+import { migrateSchedulerRuns } from '../lib/ops/scheduler-runs.ts'
+import { replyReadAuthority, replySafetyStale } from '../lib/outreach/store.ts'
 import { imapProblemLine } from '../lib/email/imap-state-copy.ts'
 import { sqliteDb } from '../lib/db/client.ts'
 import { imapMailboxStatus, migrateSmtpMailboxes, saveSmtpMailbox } from '../lib/email/smtp-store.ts'
@@ -595,7 +597,7 @@ test('#2122 through the entry the tick calls: a lead\'s reply read over IMAP sto
   await connect(db)
   acceptReadConsent(db, 'A')
   // two sequences in flight, each with its first email sent from the mailbox; only one lead answers. (Put in flight
-  // directly: approveSequence still asks for Gmail reading, so a workspace reading over IMAP cannot approve one yet.)
+  // directly; approval over IMAP reading has its own test below.)
   const add = async (email: string) => {
     const sent = await sendOne(db, 'A', email), seq = randomBytes(8).toString('hex')
     db.prepare("INSERT INTO sequences (id, tenant_id, lead_id, message_id, to_email, status) VALUES (?, 'A', ?, ?, ?, 'active')").run(seq, sent.lead, sent.mid, sent.email)
@@ -653,6 +655,61 @@ test('#2122 an empty mailbox that was renumbered is noted once, not on every pas
   assert.deepEqual([cursor(db2).v, cursor(db2).uid, cursor(db2).state], [null, null, 'timeout'])
 })
 
+test('#2122 reading replies over IMAP is read authority like Gmail reading: sequences can be approved and resumed, and a failing or stale mailbox holds exactly as stale Gmail reading does', async () => {
+  const db = setup()
+  migrateSchedulerRuns(db)
+  await connect(db)
+  const a = await sendOne(db)
+  // a draft for a second lead, with its sequence
+  const job = createJob(db, 'A', { business_name: 'Acme', industry: 'x', location: 'y' })
+  db.prepare("UPDATE scan_jobs SET status = 'running' WHERE id = ?").run(job)
+  const lead = randomBytes(12).toString('hex'), mid = randomBytes(12).toString('hex')
+  db.prepare('INSERT INTO leads (id, scan_job_id, company, contact, signal, source_url, evidence_excerpt, confidence) VALUES (?,?,?,?,?,?,?,?)').run(lead, job, 'Acme', 'next@leadco.example', 'Hiring roofers', 'https://acme.example/jobs', 'Acme is hiring roofers', 90)
+  db.prepare("UPDATE leads SET human_confirmed_at = ?, human_confirmed_from = 'test_review' WHERE id = ?").run(NOW, lead)
+  db.prepare('INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body) VALUES (?, ?, ?, ?, ?, ?)').run(mid, 'A', lead, 'next@leadco.example', 'A quick question', 'This is a draft message for review, about your roofing crew.')
+  const seq = createSequence(db, 'A', mid)
+  const approving = () => { try { approveSequence(db, 'A', seq, () => {}, NOW); return 'approved' } catch (e) { return (e as Error).message } }
+  const resuming = () => { try { resumeSequences(db, 'A'); return 'resumed' } catch (e) { return (e as Error).message } }
+  const synced = (at: number | null) => db.prepare("INSERT INTO scheduler_progress (tenant_id, kind, last_attempt_at, last_success_at, last_outcome, consecutive_failures) VALUES ('A', 'reply_sync', ?, ?, 'success', 0) ON CONFLICT (tenant_id, kind) DO UPDATE SET last_attempt_at = excluded.last_attempt_at, last_success_at = excluded.last_success_at").run(at ?? NOW, at)
+  const state = (v: string | null) => db.prepare("UPDATE mailbox_connections SET imap_state = ? WHERE tenant_id = 'A'").run(v)
+
+  // no consent recorded: no authority, whatever the mailbox
+  assert.equal(replyReadAuthority(db, 'A'), false)
+  assert.equal(approving(), 'reading_not_enabled')
+  assert.equal(resuming(), 'reading_not_enabled')
+  assert.equal(replySafetyStale(db, 'A', a.email, NOW + 100), true)
+
+  // consent and a mailbox that reads: authority. Nothing has been read yet, so a follow-up to someone already written to waits
+  acceptReadConsent(db, 'A')
+  assert.equal(replyReadAuthority(db, 'A'), true)
+  assert.equal(resuming(), 'resumed')
+  assert.notEqual(approving(), 'reading_not_enabled')
+  assert.equal(replySafetyStale(db, 'A', a.email, NOW + 100), true)
+  // a successful read inside the same two-hour window Gmail reading uses: fresh; outside it: stale
+  synced(NOW)
+  assert.equal(replySafetyStale(db, 'A', a.email, NOW + 100), false)
+  assert.equal(replySafetyStale(db, 'A', a.email, NOW + 2 * 3600 + 1), true)
+  assert.equal(replySafetyStale(db, 'A', 'never-written@leadco.example', NOW + 9 * 3600), false) // no history: nothing to be stale
+
+  // the mailbox starts failing: no authority, so nothing is approved or resumed and follow-ups hold, even inside the window
+  for (const failing of ['sign_in', 'timeout', 'unreachable', 'protocol', 'failed']) {
+    state(failing)
+    assert.equal(replyReadAuthority(db, 'A'), false, failing)
+    assert.equal(resuming(), 'reading_not_enabled', failing)
+    assert.equal(replySafetyStale(db, 'A', a.email, NOW + 100), true, failing)
+  }
+  state('ok')
+  assert.equal(resuming(), 'resumed')
+  assert.equal(replySafetyStale(db, 'A', a.email, NOW + 100), false)
+  // another tenant's mailbox and consent give this one nothing
+  assert.equal(replyReadAuthority(db, 'B'), false)
+  await connect(db, 'B')
+  assert.equal(replyReadAuthority(db, 'B'), false)
+  db.prepare("DELETE FROM mail_read_consent WHERE tenant_id = 'A'").run()
+  acceptReadConsent(db, 'B')
+  assert.deepEqual([replyReadAuthority(db, 'A'), replyReadAuthority(db, 'B')], [false, true])
+})
+
 // ---------- a mailbox someone else can fill ----------
 const daemonFlood = (n: number) => `From: Mail Delivery Subsystem <mailer-daemon@flood.example>\nSubject: Undelivered\nMessage-ID: <flood-${n}@flood.example>\n\n${'x'.repeat(300 * 1024)}\n`
 const longRefs = (n: number) => `From: someone@flood.example\nMessage-ID: <refs-${n}@flood.example>\nReferences: ${Array.from({ length: 600 }, (_, k) => `<${'r'.repeat(30)}-${n}-${k}@flood.example>`).join('\n ')}\nSubject: hello\n\nhi\n`
@@ -674,9 +731,9 @@ test('#2122 a mailbox flooded with large notices and long reference lines is rea
     const r = await syncImapReplies(db, 'A', deps(server, { now: NOW + 3600 + passes }))
     passes++
     assert.equal(r.error, undefined, `pass ${passes}`)
-    assert.ok(cursor(db).uid > last, `pass ${passes} moved on from ${last}`)
+    assert.ok((cursor(db).uid ?? 0) > last, `pass ${passes} moved on from ${last}`)
     assert.equal(cursor(db).state, 'ok')
-    last = cursor(db).uid
+    last = cursor(db).uid ?? 0
     replies += r.replies
     if (!r.remaining) break
     assert.ok(passes < 8, 'finishes in a few passes')
@@ -700,7 +757,7 @@ test('#2122 a mailbox flooded with large notices and long reference lines is rea
   for (let i = 0; i < 6; i++) {
     const r = await syncImapReplies(db2, 'A', deps(small, { now: NOW + 3600 + i, limits: { passBytes: 1000 } }))
     assert.equal(r.error, undefined)
-    seen.push(cursor(db2).uid)
+    seen.push(cursor(db2).uid ?? 0)
     if (!r.remaining) break
   }
   assert.deepEqual(seen, [1, 2, 3, 300])

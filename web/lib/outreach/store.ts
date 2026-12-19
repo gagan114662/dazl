@@ -15,7 +15,7 @@ export { READ_CONSENT_VERSION }
 // only once this tenant has SENT to them (a reply or opt-out presupposes a thread). A first contact to a
 // never-contacted address is exempt from reply freshness - but never from suppression: global, tenant and imported
 // opt-outs are checked separately at every send boundary and bind regardless of history.
-// With read authority (current consent + an active read-granted mailbox), opt-outs and replies arrive only through
+// With read authority (replyReadAuthority below: current consent + a mailbox being read, through Gmail or over IMAP), opt-outs and replies arrive only through
 // reply_sync: no success inside the window leaves an unseen opt-out possible - hold until sync recovers. WITHOUT
 // read authority (revoked or never granted) freshness can never recover for a recipient already contacted: their
 // thread-bound sends hold until consent is restored, because an opt-out after the last sync stays invisible forever.
@@ -23,6 +23,21 @@ export { READ_CONSENT_VERSION }
 // The window is the single source for REPLY_SYNC_STALE_S in lib/ops/scheduler-runs.ts (ops re-exports this value;
 // importing ops back from here would cycle).
 export const REPLY_SAFETY_STALE_S = 2 * 60 * 60
+// Read authority, one rule for every way replies are read: the current read consent is recorded AND a mailbox is being
+// read - an active read-granted Gmail connection, or a mailbox connected with an app password whose incoming server is
+// saved and whose last read did not fail (Refs #2122; lib/email/imap-monitor.ts writes that state on every pass). Used
+// by the send-side freshness gate below and by sequence approval and resume, so IMAP reading stands exactly where Gmail
+// reading does. A store without the tables or columns has no authority.
+export function replyReadAuthority(db: Database.Database, tenantId: string): boolean {
+  try {
+    if (db.prepare("SELECT 1 FROM mail_read_consent c JOIN gmail_accounts g ON g.tenant_id = c.tenant_id WHERE c.tenant_id = ? AND c.version = ? AND g.read_granted = 1 AND g.status = 'active' LIMIT 1").get(tenantId, READ_CONSENT_VERSION)) return true
+  } catch { /* no Gmail reading in this store */ }
+  try {
+    return !!db.prepare(`SELECT 1 FROM mail_read_consent c JOIN mailbox_connections m ON m.tenant_id = c.tenant_id
+      WHERE c.tenant_id = ? AND c.version = ? AND m.provider = 'smtp' AND m.imap_host IS NOT NULL AND m.imap_password_encrypted IS NOT NULL
+        AND (m.imap_state IS NULL OR m.imap_state = 'ok') LIMIT 1`).get(tenantId, READ_CONSENT_VERSION)
+  } catch { return false }
+}
 export function replySafetyStale(db: Database.Database, tenantId: string, toEmail: string, now = Math.floor(Date.now() / 1000), excludeId?: string): boolean {
   const has = (name: string) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name)
   if (!has('scheduler_progress') || !has('mail_read_consent') || !has('gmail_accounts') || !has('outreach_messages')) return false
@@ -31,8 +46,7 @@ export function replySafetyStale(db: Database.Database, tenantId: string, toEmai
   // at the post-claim recheck whenever ingest is behind (the staging restart scenario caught exactly this).
   const prior = db.prepare("SELECT 1 FROM outreach_messages WHERE tenant_id = ? AND to_email = ? AND status IN ('sent','sending','uncertain') AND id <> COALESCE(?, '') LIMIT 1").get(tenantId, norm(toEmail), excludeId ?? null)
   if (!prior) return false // no history with this recipient: no reply-derived safety state to be stale
-  const reads = db.prepare("SELECT 1 FROM mail_read_consent c JOIN gmail_accounts g ON g.tenant_id = c.tenant_id WHERE c.tenant_id = ? AND c.version = ? AND g.read_granted = 1 AND g.status = 'active' LIMIT 1").get(tenantId, READ_CONSENT_VERSION)
-  if (!reads) return true // contacted before, and no reply ingest can ever recover freshness for them
+  if (!replyReadAuthority(db, tenantId)) return true // contacted before, and no reply ingest can ever recover freshness for them
   const row = db.prepare("SELECT last_success_at FROM scheduler_progress WHERE tenant_id = ? AND kind = 'reply_sync'").get(tenantId) as { last_success_at: number | null } | undefined
   return !row?.last_success_at || now - Number(row.last_success_at) > REPLY_SAFETY_STALE_S
 }
