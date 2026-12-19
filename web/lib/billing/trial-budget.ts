@@ -483,13 +483,17 @@ export async function proAllowanceFor(db: Db, tenantId: string, env: Record<stri
 // (#409 "exhausted budget"), while reads never use up a scan attempt. Pinned by test/trial-admission-isolation.test.ts.
 function* refusal(t: Tx, user: { id: string; email: string }, caps: TrialWallet, day: number, reserveUsd: number, env: Record<string, string | undefined> = process.env, pro: ProAllowance | null = null): TxBody<TrialRefusal | null> {
   // A paid Pro account's included searches (lib/billing/pro-allowance.ts): its own month allowance replaces the free
-  // search's lifetime attempts, dollar total and one-per-company rule. The sign-in requirement is kept as it is for a free
-  // search (no identity rule is loosened by a payment), and so are the paused-after-refusals rule and the deployment's day
-  // ceiling, which binds every search dazl pays for.
+  // search's lifetime attempts and dollar total, and nothing else. Every sign-up rule of a free search is kept (Google
+  // sign-in, one company domain, new accounts per domain a day: a payment loosens none of them until the owner decides
+  // otherwise), and so are the paused-after-refusals rule and the deployment's day ceiling.
   if (pro) {
     for (const req of TRIAL_REQUIRES) {
       if (req === 'google_account' && stagingTrialWithoutGoogle(user.email, env)) continue
       if (!(yield* t.get(TRIAL_REQUIREMENT_CHECKS[req].sql, [user.id]))) return TRIAL_REQUIREMENT_CHECKS[req].refusal
+    }
+    if (!trialQaExempt(user.email, env)) {
+      if (yield* companyDomainUsed(t, user)) return 'domain_used'
+      if (yield* domainStartsBooked(t, user, day, env)) return 'global_daily_cap'
     }
     const rows = yield* t.all<LedgerRow>(LEDGER_SQL, [user.id, day, day, platformDayStart(day), platformDayStart(day)])
     const month = proMonthLedger(rows, user.id, day)
