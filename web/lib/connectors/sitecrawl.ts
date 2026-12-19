@@ -493,6 +493,27 @@ export function postingNamedSites(company: string, html: string, pageHost = ''):
   }
   return out.slice(0, 1)
 }
+// #2131: the place a posting page's own template fields give for this employer, or null. Read only from label/value pairs (dt/dd or a
+// table row), never from running text: one Employer field whose value is exactly the company, and one Location field holding a single
+// place that agrees with the requested one. A page that prints a second employer or a second place in such fields (a list of postings,
+// the same name in two places), or a value listing several places, gives nothing. The caller still requires the page to name the
+// candidate site, the site to pass the identity check, and neither the site nor the posting text to state another place.
+const EMPLOYER_FIELD = /^(?:(?:employer|company|organi[sz]ation|firm)(?:\s+name)?|hiring\s+(?:company|organi[sz]ation))\s*:?$/i
+const PLACE_FIELD = /^(?:(?:job|work|office)\s+)?(?:location|city)\s*:?$/i
+export function postingFieldPlace(company: string, html: string, where: string[]): string | null {
+  const want = norm(company)
+  if (want.length < 4 || company.length > 160 || !where.length) return null
+  const employers = new Set<string>(), places = new Map<string, string>()
+  for (const m of visibleMarkup(html).matchAll(/<(dt|th|td)\b[^>]*>([\s\S]{0,80}?)<\/\1>\s*<(dd|td)\b[^>]*>([\s\S]{0,600}?)<\/\3>/gi)) {
+    const label = stripHtml(m[2]).replace(/\s+/g, ' ').trim(), value = stripHtml(m[4]).replace(/\s+/g, ' ').trim()
+    if (EMPLOYER_FIELD.test(label)) employers.add(norm(value))
+    else if (PLACE_FIELD.test(label)) places.set(norm(value), value)
+  }
+  if (employers.size !== 1 || !employers.has(want) || places.size !== 1) return null
+  const place = [...places.values()][0]
+  if (!place || place.length > 120 || /[;|\/&]|\b(?:and|or)\b/i.test(place)) return null
+  return placeAgreement(place, where, company) === 'agrees' && !ownAddressElsewhere(place, where) ? place : null
+}
 // The JSON-LD blocks of a page, found by a linear scan (never a backtracking pattern over the whole page: a page of unclosed "<script" tags
 // must not cost quadratic time). At most 20 blocks; a block is at most the page (the crawl caps a page at 800 KB).
 export function ldJsonBlocks(html: string): string[] {
@@ -1339,7 +1360,7 @@ const sleepAbort = (ms: number, signal?: AbortSignal) => new Promise<boolean>((r
 const lastHit = new Map<string, number>()
 
 type LocationPage = { url: string; statements: string[]; offices: { heading: string; address: string; ownSection: boolean }[]; footerOffices: { heading: string; address: string }[]; hiringMarkets: { heading: string; employer: string }[] }
-type LocationProof = { url: string; excerpt: string; posting?: true }
+type LocationProof = { url: string; excerpt: string; posting?: true; fields?: true }
 
 function subpageLocationFacts(url: string, body: string): LocationPage {
   // Keep prose statements and office entries separate. A page can list several offices or quote a customer.
@@ -2541,6 +2562,12 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
             const sentence = !postingLocationConflicts(statements, where, l.company) && statements.find(part => affirmativeHiring.test(part) && !/\b(?:not|never|no longer|except|excluding)\b/i.test(part) &&
                 placeAgreement(part, where, l.company) === 'agrees' && !ownAddressElsewhere(part, where))
             if (sentence) locationProof = { url: ev.finalUrl, excerpt: sentence.trim(), posting: true }
+            // #2131: no such sentence, but the same page gives the employer and the place as template fields beside the site it names.
+            // The place is credited to that page; posting text that puts the company elsewhere still refuses.
+            else if (!postingLocationConflicts(statements, where, l.company)) {
+              const place = postingFieldPlace(l.company, ev.body, where)
+              if (place) locationProof = { url: ev.finalUrl, excerpt: `Employer: ${l.company.trim()}; Location: ${place}`, posting: true, fields: true }
+            }
           }
         }
         // A site the lead's evidence LINKS to, whose domain label is the company's name, is bound to the company by that link. With no
@@ -2612,7 +2639,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         const proofPage = locationProof && db.prepare('SELECT fetched_at FROM crawl_pages WHERE tenant_id = ? AND scan_job_id = ? AND site = ? AND url = ?')
           .get(tenantId, jobId, site, locationProof.url) as { fetched_at: number } | undefined
         const checkedAt = proofPage?.fetched_at ?? Math.floor((deps.now ?? Date.now()) / 1000)
-        const proofLabel = locationProof ? `identity-check-v2: ${locationProof.posting ? 'employer posting' : 'first-party'} location evidence: ${locationProof.excerpt}` : 'identity-check-v2: homepage names the company and the place or address agrees'
+        const proofLabel = locationProof ? `identity-check-v2: ${locationProof.fields ? 'source page fields' : locationProof.posting ? 'employer posting' : 'first-party'} location evidence: ${locationProof.excerpt}` : 'identity-check-v2: homepage names the company and the place or address agrees'
         addEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'domain_check', value: `${site}|identity_checked`, label: proofLabel.slice(0, 200), confidence: null, source_url: locationProof?.url ?? `https://${site}/`, source_date: new Date(checkedAt * 1000).toISOString().slice(0, 10), retrieved_at: checkedAt })
       }
       for (const t of r.tech ?? []) {
