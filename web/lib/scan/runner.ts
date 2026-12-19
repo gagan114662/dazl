@@ -1,3 +1,4 @@
+import { savedCompetitor } from './competitor-hold.ts'
 import { runClaudeWebSearch, ClaudeSearchError, CLAUDE_SEARCH_MODEL, CLAUDE_COMPANY_FIRST_MAX_CALLS, COMPANY_FIRST_MAX_PUBLISHER_READS, type ClaudeSearchEstimate, type ClaudeSearchUsage } from '../llm/claude-web-search.ts'
 import { skipKinds } from '../search/skip-kinds.ts'
 import type { LiveProgress } from './live-progress.ts'
@@ -104,7 +105,7 @@ import { primarySignalKind } from './score.ts'
 import { HIRING_KINDS } from '../play-alerts.ts'
 import { isHiringTrigger } from './scoreboard.ts'
 import { scanEnded, scanStarted } from '../ops/loop-stall.ts'
-import { badgeComplaintLeads, collectCompetitorComplaints, type ComplaintItem } from '../signals/competitor-reddit.ts'
+import { badgeComplaintLeads, collectCompetitorComplaints, listCompetitors, type ComplaintItem } from '../signals/competitor-reddit.ts'
 import { finishUndatedLeads } from './structured-date.ts'
 import { fetchPageDetailed, isFail, type FetchFail, type Page } from './fetch-page.ts'
 import { sourceCap } from './source-quality.ts'
@@ -1685,12 +1686,15 @@ function discoveryRules(db: Database.Database, job: Job) {
     if (!Array.isArray(saved) || saved.length !== memory.exclusions.length) throw new Error('memory_unreadable')
   }
   const supplied = lookalikeOf(job)
+  // #1043: the saved competitors list. An old store has no table and so no list; a failed read is not an empty list.
+  const competitors = tableExists(db, 'tenant_competitors') ? listCompetitors(db, job.user_id) : []
   function accountHold(l: CheckedLead): string | null {
     const ref = { company: l.company, company_domain: l.domain, contact: l.email, source_url: l.evidence_url,
       event_date: l.proof === 'confirmed' && (l.date_on_page || (l.date_proof === 'ats_structured' && l.date_record_url)) && l.date_certain !== false ? l.date : null }
     const held = heldBy(rejections, ref)
     if (held) return `previously_rejected:${held.reason}:${held.id}`
     if (isExcluded(memory, ref)) return 'excluded'
+    if (savedCompetitor(competitors, ref)) return 'excluded_competitor'
     if (supplied === 'unreadable') return 'lookalike_unreadable'
     const known = supplied && knownAccount(supplied, ref)
     return known ? `lookalike_supplied_${known}` : null
