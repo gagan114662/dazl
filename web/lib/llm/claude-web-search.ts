@@ -111,7 +111,8 @@ export function parseClaudeSearchUsage(response: unknown): ClaudeSearchUsage | n
 }
 
 export interface ClaudeSearchHold {
-  beforeDispatch?(): void
+  beforeDispatch?(): Promise<void> | void
+  assertOwned?(): void
   settle(actualUsd: number, usage: ClaudeSearchUsage): Promise<void> | void
   uncertain(): Promise<void> | void
   // ranNothing: the answer proved the request did not run (lib/llm/provider-refusal.ts); the reservation is given back
@@ -293,8 +294,10 @@ export async function runClaudeWebSearch(
     const body = JSON.stringify({ ...countPayload, tools, max_tokens: CLAUDE_SEARCH_MAX_OUTPUT, service_tier: 'standard_only', stream: true })
     // The stall window counts silence from the provider, not the wait before sending again: it is paused for that wait and restarted
     // for the next send. The overall limit (`signal`) keeps running through every wait.
-    r = await sendWithProviderRetry(() => {
-      hold.beforeDispatch?.()
+    r = await sendWithProviderRetry(async () => {
+      await hold.beforeDispatch?.()
+      // The claim can change during the database write, including between microtasks.
+      hold.assertOwned?.()
       return fetchImpl(MESSAGE, { method: 'POST', headers, body, signal, redirect: 'error' })
     }, signal,
       { ...retry, onWait: phase => { if (phase === 'start') clearTimeout(stallTimer); else alive(); retry.onWait?.(phase) } })

@@ -1,4 +1,4 @@
-import type Database from 'better-sqlite3'
+import { asDb, type DbLike } from '../db/client.ts'
 import { randomInt } from 'node:crypto'
 import { PooledGuard, reserveAllUsd, settleAll, SpendAccountingFailed, SpendRefused, type SpendGuard } from '../llm/spend-guard.ts'
 import { reserveScanSpend, spendAttemptUncertain } from './spend-cap.ts'
@@ -8,7 +8,7 @@ export const NATIVE_SEARCH_ESTIMATED_CEILING_USD = 3.50
 // Native search is deliberately a separate soft-estimate lane. All existing reservation caps are kept, including
 // the stricter statutory/configured job cap and the owner's day/month windows; no estimate is a provider billing limit.
 export async function reserveNativeSearch(guards: SpendGuard[], usd: number, checkOwned: () => void,
-  loop?: { db: Database.Database; tenant: string; job: string; attempt: number; direct?: boolean }) {
+  loop?: { db: DbLike; tenant: string; job: string; attempt: number; direct?: boolean }) {
   if (!Number.isFinite(usd) || usd <= 0 || !guards.length) throw new SpendRefused('cost_invalid')
   if (usd > NATIVE_SEARCH_ESTIMATED_CEILING_USD) throw new SpendRefused('over_limit')
   checkOwned()
@@ -41,13 +41,13 @@ export async function reserveNativeSearch(guards: SpendGuard[], usd: number, che
     }
     throw e
   }
-  const ownsLoop = () => !loop || !!loop.db.prepare(
-    "SELECT 1 FROM scan_jobs WHERE id=? AND user_id=? AND attempts=? AND status='running' AND claimed_at IS NOT NULL"
-  ).get(loop.job, loop.tenant, loop.attempt)
+  const ownsLoop = async () => !loop || !!await asDb(loop.db).get(
+    "SELECT 1 FROM scan_jobs WHERE id=? AND user_id=? AND attempts=? AND status='running' AND claimed_at IS NOT NULL",
+    [loop.job, loop.tenant, loop.attempt])
   const stop = async () => {
     transport.uncertain()
     for (const x of guards) x.refused = true
-    if (ownsLoop()) for (const [x, pending] of held.pending) await x.pool.markFailed(pending)
+    if (await ownsLoop()) for (const [x, pending] of held.pending) await x.pool.markFailed(pending)
   }
   // #2124: the request may have been billed and its cost is unknown. The scan's own row stays reserved and this attempt
   // pays for nothing more. On the owner's day and month the full estimate stands as spent and only its marker goes,
@@ -65,7 +65,7 @@ export async function reserveNativeSearch(guards: SpendGuard[], usd: number, che
     finished = true
     // A late callback must not consume a terminal marker, even via keep() which
     // normally removes it without needing to update the transport row first.
-    if (!ownsLoop()) {
+    if (!await ownsLoop()) {
       transport.uncertain()
       for (const x of guards) x.refused = true
       return
@@ -77,7 +77,7 @@ export async function reserveNativeSearch(guards: SpendGuard[], usd: number, che
   // its loop under a different job's permission, even after the old hold becomes nonblocking.
   let sends = 0
   return {
-    beforeDispatch() {
+    async beforeDispatch() {
       if (finished) throw new SpendRefused('ownership_lost')
       checkOwned()
       if (!loop || !loopGuard || !nativePendingId) return
@@ -86,15 +86,15 @@ export async function reserveNativeSearch(guards: SpendGuard[], usd: number, che
       // only after a proven refusal. Stamp it before the second and each subsequent
       // attempt so the original single-request proof cannot cover a repeated send.
       const stamp = (count: number) => loop.direct && count < 2 ? null : prefix + count
-      const changed = loop.db.prepare(`UPDATE scan_spend_calls SET reason = ?
+      const changed = await asDb(loop.db).run(`UPDATE scan_spend_calls SET reason = ?
         WHERE id = ? AND scan_job_id = ? AND user_id = ? AND attempt = ? AND status = 'reserved'
-          AND kind = 'llm.anthropic.web_search' AND reason IS ? AND actual_usd IS NULL AND settled_at IS NULL
+          AND kind = 'llm.anthropic.web_search' AND reason IS NOT DISTINCT FROM (?) AND actual_usd IS NULL AND settled_at IS NULL
           AND EXISTS (SELECT 1 FROM tenant_spend_pools WHERE tenant_id = ? AND period = ?
             AND reserved_usd = ? AND updated_at = scan_spend_calls.created_at AND reported_usd = 0 AND calls = 0)
           AND EXISTS (SELECT 1 FROM scan_jobs WHERE id = ? AND user_id = ? AND status = 'running'
-            AND attempts = ? AND claimed_at IS NOT NULL)`)
-        .run(stamp(sends + 1), nativePendingId, loop.job, loop.tenant, loop.attempt, stamp(sends),
-          loop.tenant, 'p:' + nativePendingId, usd, loop.job, loop.tenant, loop.attempt)
+            AND attempts = ? AND claimed_at IS NOT NULL)`,
+        [stamp(sends + 1), nativePendingId, loop.job, loop.tenant, loop.attempt, stamp(sends),
+          loop.tenant, 'p:' + nativePendingId, usd, loop.job, loop.tenant, loop.attempt])
       if (changed.changes !== 1) throw new SpendRefused('ownership_lost')
       sends++
     },

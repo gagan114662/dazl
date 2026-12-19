@@ -1990,11 +1990,11 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   const excludeAccounts = job.watch_id ? db.prepare('SELECT DISTINCT l.company, l.company_domain FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE j.user_id = ? AND j.watch_id = ? AND l.company <> ? ORDER BY l.created_at DESC LIMIT 80').all(job.user_id, job.watch_id, '') as { company: string; company_domain: string | null }[] : []
   const known = [...new Set(excludeAccounts.map(r => r.company))]
   let providerDispatchStarted = false, providerAccepted = 0, providerUnanswered = 0
-  const providerFetch: typeof fetch = (input, init) => {
+  const providerFetch: typeof fetch = async (input, init) => {
     const signal = init && 'signal' in init ? init.signal : input instanceof Request ? input.signal : null
     if (signal?.aborted) return Promise.reject(signal.reason)
-    if (hold && 'beforeDispatch' in hold) hold.beforeDispatch()
-    else assertOwned(db, job)
+    if (hold && 'beforeDispatch' in hold) await hold.beforeDispatch()
+    assertOwned(db, job)
     providerDispatchStarted = true
     // GetFoolish/dazl-qa#48: what became of each request that left, for the refusal rule in the catch below. A request the provider
     // accepted (2xx: it may be billed whatever happens next) and one that got no answer at all are both counted.
@@ -2733,6 +2733,7 @@ async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Pro
           reportSearch(est, null)
           return {
             ...hold,
+            assertOwned: () => assertOwned(db, job),
             async settle(actualUsd: number, usage: ClaudeSearchUsage) {
               reportSearch(est, usage)
               await hold.settle(actualUsd)
