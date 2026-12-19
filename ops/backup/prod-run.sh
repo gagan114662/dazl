@@ -11,7 +11,22 @@ set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 job=${1:-}
 case "$job" in backup|check) ;; *) echo "usage: prod-run.sh backup|check" >&2; exit 2 ;; esac
-release=$(bash "$here/live-release.sh")
+release=$(bash "$here/live-release.sh") || {
+  rc=$?
+  # The scheduled producer can fail before the release's run-backup.sh
+  # starts. Preserve that failure for the next check once routing recovers.
+  # A failed checker must never replace a producer's more specific marker.
+  if [ "$job" = backup ] && [ -n "${BACKUP_DIR:-}" ]; then
+    failure=$BACKUP_DIR/.backup-run-failed
+    if ! tmp=$(mktemp "$failure.XXXXXX") ||
+       ! printf '%s\n' setup > "$tmp" ||
+       ! mv -f -- "$tmp" "$failure"; then
+      echo "prod-run: could not record the release lookup failure for backup-check" >&2
+      if [ -n "$tmp" ]; then rm -f -- "$tmp" || true; fi
+    fi
+  fi
+  exit "$rc"
+}
 export WEB_DIR=$release/web
 : "${BACKUP_DIR:?BACKUP_DIR: where local backups go (/etc/dazl-backup/env)}"
 if [ "$job" = backup ]; then

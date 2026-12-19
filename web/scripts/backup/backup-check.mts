@@ -1,5 +1,7 @@
 // Backup freshness and failure alert (issue #360; docs/RECOVERY.md "Monitoring"). Run every 15 minutes by
 // ops/backup/dazl-backup-check.timer. Problems it reports (exit 1, and an alert):
+//   - the last scheduled run failed (#825), even if a previous backup and drill are fresh. The
+//     optional .backup-run-failed marker names only a fixed stage and clears after a full success.
 //   - no local backup with a create-backup sidecar in --dir, the newest is older than --max-age-s, or the newest no
 //     longer matches its sidecar sha256 (modified or truncated after it was taken);
 //   - the off-host destination (--offhost DEST, else OFFHOST_DEST from the environment, the same setting run-backup.sh
@@ -54,7 +56,7 @@
 import { alertDestinationProblem, alertRequest } from '../../lib/ops/alert-destination.ts'
 import { createHash } from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
-import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs'
+import { createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { s3Label, s3List } from './s3.mts'
@@ -93,7 +95,21 @@ const readJson = (f: string) => { try { return JSON.parse(readFileSync(f, 'utf8'
 const maxAge = num('--max-age-s', 7200)
 try {
   const local: { f: string; side: { createdAt: string; sha256?: string } }[] = []; let sawSidecar = false
-  for (const f of existsSync(dir) ? readdirSync(dir).filter(f => f.endsWith('.db') && existsSync(path.join(dir, f + '.json'))) : []) {
+  const entries = existsSync(dir) ? readdirSync(dir) : []
+  if (entries.includes('.backup-run-failed')) {
+    const marker = path.join(dir, '.backup-run-failed')
+    try {
+      const stat = lstatSync(marker)
+      const stage = stat.isFile() && stat.size <= 32 ? readFileSync(marker, 'utf8').trim() : ''
+      if (['setup', 'create-backup', 'restore-drill', 'offhost-copy', 'retention', 'completion'].includes(stage)) {
+        problems.push(`last backup run FAILED (${stage})`)
+      } else problems.push('last backup run status unreadable')
+    } catch (e) {
+      // A successful run can clear the marker between listing and reading it.
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') problems.push('last backup run status unreadable')
+    }
+  }
+  for (const f of entries.filter(f => f.endsWith('.db') && existsSync(path.join(dir, f + '.json')))) {
     const side = readJson(path.join(dir, f + '.json')); sawSidecar = true
     if (!side?.createdAt || Number.isNaN(Date.parse(side.createdAt))) problems.push(`unreadable sidecar for ${f}`)
     else if (future(side.createdAt)) problems.push(`backup ${f} has a future timestamp`)

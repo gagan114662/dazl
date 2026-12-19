@@ -132,12 +132,26 @@ export function personalTransport(turn: ReturnType<typeof cliTurn>) {
     HERMES_SEARCH_SINGLE_ATTEMPT: '1', DAZL_HERMES_SEARCH: '1', DAZL_DISCOVER_LANE: '1' }
   const stop = new AbortController()
   const usage = { search_turns: 0, model_turns: 0 }
-  const dispatch = (kind: string, prompt: string, signal: AbortSignal) => {
+  let retried = 0
+  const count = (kind: string, signal: AbortSignal) => {
     signal.throwIfAborted()
     if (usage.search_turns + usage.model_turns >= 100) throw new Error('codex_turn_cap')
     if (kind === 'web_search') usage.search_turns++
     else usage.model_turns++
-    return turn(kind, prompt, signal)
+  }
+  // One CLI turn that exits with an unclassified failure is tried once more before it ends the whole case
+  // (2026-12-19: a Toronto run was thrown away at 178 s after 45 good turns by a single such turn). The second
+  // try is a real turn and counts toward the cap. A limit, a timeout, a denied start or an invalid answer is
+  // never retried: each says something a second try cannot change.
+  const dispatch = async (kind: string, prompt: string, signal: AbortSignal) => {
+    count(kind, signal)
+    try { return await turn(kind, prompt, signal) }
+    catch (error) {
+      if (!(error instanceof Error) || error.message !== 'codex_turn_failed' || signal.aborted) throw error
+      retried++
+      count(kind, signal)
+      return turn(kind, prompt, signal)
+    }
   }
   const send: typeof fetch = async (input, init) => {
     const req = new Request(input, init)
@@ -192,7 +206,7 @@ export function personalTransport(turn: ReturnType<typeof cliTurn>) {
     }
   }
   return {
-    env, send, usage: () => ({ ...usage }), stopped: () => stop.signal.aborted,
+    env, send, usage: () => ({ ...usage }), retried: () => retried, stopped: () => stop.signal.aborted,
     reason: (): string | null => stop.signal.aborted ? stop.signal.reason : null,
     cancel: () => stop.abort('codex_cancelled'),
   }
