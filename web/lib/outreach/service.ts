@@ -6,7 +6,7 @@ import { evidenceStateOf, type EvidenceState } from './evidence-state.ts'
 import {currentnessHeld} from './currentness.ts'
 import {requiredGateHeld} from '../scan/held-state.ts'
 import { messageProvenance } from './provenance.ts'
-import { snapshotSignalContext } from './attribution.ts'
+import { snapshotSignalContext, clearSignalContext } from './attribution.ts'
 import { accountSendCount, ACCOUNT_SEND_CAP, anyUncertainSend, manualSendCap, sendDayStart, tableExists } from './send-budget.ts'
 import { readAccountZone } from '../account-zone.ts'
 import { checkedMailboxesForLeads } from '../people/email-pattern.ts'
@@ -835,8 +835,10 @@ export function undoDraftApproval(db: Database.Database, tenantId: string, id: s
   if (!Number.isSafeInteger(revision) || revision < 0) return false
   // Bumping the version also invalidates old copy-out receipts and stale Undo
   // clicks if someone approves these same words again.
-  return db.prepare(`UPDATE outreach_messages SET status = 'draft', approved_hash = NULL, words_rev = words_rev + 1
+  const undone = db.prepare(`UPDATE outreach_messages SET status = 'draft', approved_hash = NULL, words_rev = words_rev + 1
     WHERE tenant_id = ? AND id = ? AND words_rev = ? AND ${CAN_UNDO}`).run(tenantId, id, revision).changes === 1
+  if (undone) clearSignalContext(db, tenantId, id)
+  return undone
 }
 
 // #1711: the list is the newest 200, so a link that names one email, one lead or one search used to lose an older
@@ -896,6 +898,7 @@ export function editDraft(db: Database.Database, tenantId: string, id: string, e
   if (body.length < 20 || body.length > 3000) throw new OutreachError('bad_body')
   if (hasDraftPlaceholder(subject, body)) throw new OutreachError('placeholder')
   db.prepare("UPDATE outreach_messages SET subject = ?, body = ?, words_rev = words_rev + 1, status = 'draft', approved_hash = NULL, error = NULL WHERE id = ? AND tenant_id = ? AND status IN ('draft','approved')").run(subject, body, id, tenantId)
+  clearSignalContext(db, tenantId, id)
   if (tableExists(db, 'sequences')) {
     const seq = db.prepare('SELECT id FROM sequences WHERE tenant_id = ? AND message_id = ?').get(tenantId,id) as { id: string } | undefined
     if (seq) {
