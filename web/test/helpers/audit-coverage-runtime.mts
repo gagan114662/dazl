@@ -43,6 +43,8 @@ globalThis.fetch = (async (u: unknown) => {
   if (url === 'https://api.hubapi.com/crm/v3/objects/contacts' && stub.hubspot.length) return stub.hubspot.shift()!
   // pushLead reads a created contact back (#569): the stub holds what it created (lead 0's email)
   if (url === 'https://api.hubapi.com/crm/v3/objects/contacts/9001?properties=email,company') return json({ id: '9001', properties: { email: 'info@lead0.example', company: 'Lead Co 0' }, archived: false })
+  // a repeated push reads the stored contact first (#365) and finds it holding what the lead holds: nothing is written
+  if (url === 'https://api.hubapi.com/crm/v3/objects/contacts/9001?properties=email,firstname,lastname,company') return json({ id: '9001', properties: { email: 'info@lead0.example', firstname: 'Pat', lastname: 'Lee', company: 'Lead Co 0' }, archived: false })
   if (url === 'https://api.stripe.com/v1/billing_portal/sessions') return json({ id: 'bps_synthetic', url: 'https://billing.stripe.test/p/session/bps_synthetic' })
   throw new Error(`Unexpected network call ${url}`)
 }) as typeof fetch
@@ -306,7 +308,7 @@ test('every audited route in the Covered table records its event, with the redac
     stub.hubspot.push(json({ id: '9001' }, 201))
     const ok = await step('crm push ok', t.O, cr({ action: 'push', lead_id: leads[0] }), [['O', 'crm.pushed', 'lead', leads[0], { provider: 'hubspot', outcome: 'ok' }]])
     assert.equal(((await ok.json()) as { external_id: string }).external_id, '9001')
-    // pushed already: the recorded result, no second create and no second event
+    // pushed already and unchanged: the recorded result, no second create, no update and no second event
     await step('crm push repeated', t.O, cr({ action: 'push', lead_id: leads[0] }), [])
     stub.hubspot.push(json({ status: 'error' }, 502))
     await step('crm push unknown', t.O, cr({ action: 'push', lead_id: leads[1] }), [['O', 'crm.pushed', 'lead', leads[1], { provider: 'hubspot', outcome: 'unknown' }]], 502)
