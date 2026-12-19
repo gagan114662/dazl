@@ -17,6 +17,7 @@ export const LOOKUP_ACTION: Record<RerunField, string> = { website: 'Look for th
 export function lookupMessage(field: RerunField, status: string | undefined, value: string | null | undefined): string {
   if ((status === 'found' || status === 'already_present') && value) return `${FIELD_LABEL[field]} found: ${value}. Nothing was charged.`
   if (status === 'nothing_new') return `The company's website does not print ${field === 'person' ? 'a named person' : 'an email'} on the pages read, so the field stays empty. Nothing was charged.`
+  if (status === 'unreadable') return "The company's website could not be read just now. Nothing was changed or charged. Try again later."
   return 'Could not confirm the result. Refresh the lead and try again.'
 }
 export const FREE_LOOKUP = "Free. dazl reads the company's own website again. No paid search runs, and nothing is charged to this search or to your account."

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getScanDb, requireUser } from '@/lib/scan/service'
+import { getDb } from '@/lib/db/client'
 import { sameOriginJson } from '@/lib/same-origin'
 import { rateLimit } from '@/lib/rate-limit'
 import { denied } from '@/lib/workspace-access'
@@ -34,18 +35,18 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ lea
   try { body = await req.json() } catch { body = null }
   const field = body && typeof body === 'object' && !Array.isArray(body) ? (body as { field?: unknown }).field : undefined
   if (!isRerunField(field)) return NextResponse.json({ error: 'Pick one missing field to look up' }, { status: 400 })
-  // The workspace's own limit, and one lookup of a lead at a time: a second click waits for the first.
+  // The workspace's own limit and the lead's. One lookup of a lead runs at a time: while one is reading, the next is told so (409).
   if (!(await rateLimit(`missing-field:${user.tenantId}`, 10, 60_000)).ok || !(await rateLimit(`missing-field:${user.tenantId}:${lead}`, 2, 60_000)).ok)
     return NextResponse.json({ error: 'Too many lookups. Try again in a minute.' }, { status: 429 })
   let r: Awaited<ReturnType<typeof rerunLeadField>>
-  try { r = await rerunLeadField(getScanDb(), user.tenantId, lead, field, { signal: AbortSignal.timeout(60_000) }) }
+  try { r = await rerunLeadField(getScanDb(), user.tenantId, lead, field, { signal: AbortSignal.timeout(60_000), leases: await getDb() }) }
   catch (e) {
     captureError(e, { source: 'route', where: '/api/leads/[lead]/missing-field', method: 'POST', tenantId: user.tenantId, requestId: requestIdOf(req) })
     return NextResponse.json({ error: 'The lookup could not run; try again.' }, { status: 500 })
   }
   if (r.status === 'not_found') return NextResponse.json({ error: 'Lead not found' }, { status: 404 })
   if (r.status === 'disabled') return NextResponse.json({ error: 'Reading company websites is turned off' }, { status: 503 })
-  if (r.status === 'search_running') return NextResponse.json({ error: r.says }, { status: 409 })
+  if (r.status === 'search_running' || r.status === 'already_running') return NextResponse.json({ error: r.says }, { status: 409 })
   if (r.status === 'not_offered') return NextResponse.json({ error: r.says }, { status: 422 })
   return NextResponse.json(r)
 }

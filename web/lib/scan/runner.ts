@@ -1758,9 +1758,12 @@ export function carryCrawledContact(db: Database.Database, tenantId: string, id:
   }
 }
 // #1402: the account and person rules of a search (discoveryRules), for one lead it already saved.
-export function savedLeadContactRules(db: Database.Database, job: Job, lead: { company: string; domain: string | null; evidence_url: string; event_date: string | null }) {
+// The lead's day counts as the search counts it (refOf above): only a day whose proof was confirmed, which is exactly when the
+// stored lead carries how it was established (discoveredLead writes event_date_proof then, and only then). Any other day is
+// treated as undated, the side on which a wrong-timing rejection holds.
+export function savedLeadContactRules(db: Database.Database, job: Job, lead: { company: string; domain: string | null; evidence_url: string; event_date: string | null; event_date_proof: string | null }) {
   const rules = discoveryRules(db, job)
-  const ref = { company: lead.company, company_domain: lead.domain, contact: null, source_url: lead.evidence_url, event_date: lead.event_date }
+  const ref = { company: lead.company, company_domain: lead.domain, contact: null, source_url: lead.evidence_url, event_date: lead.event_date_proof ? lead.event_date : null }
   return {
     held: (): boolean => !!rules.refHold(ref),
     allowContact: (site: string, value: { name?: string; email?: string | null } | 'site' | 'people'): boolean => rules.allowRef(ref, site, value),

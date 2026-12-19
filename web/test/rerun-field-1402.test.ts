@@ -11,9 +11,11 @@ import { enrichmentsForLeads } from '../lib/connectors/store.ts'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { createQueryJob } from '../lib/scan/store.ts'
 import { saveMemory } from '../lib/memory.ts'
+import { sqliteDb } from '../lib/db/client.ts'
+import { recordFeedback } from '../lib/scan/feedback.ts'
 import { COMPANY_INBOX_LABEL, discoverContact } from '../lib/discover/card.ts'
 import { FREE_LOOKUP, LOOKUP_ACTION, NEEDS_SEARCH, NEEDS_WEBSITE, NOT_SHOWN, lookupMessage, missingFieldOffers } from '../lib/discover/missing-field.ts'
-import { ON_YOUR_LISTS, rerunFieldOffers, rerunLeadField } from '../lib/discover/rerun-field.ts'
+import { ALREADY_RUNNING, ON_YOUR_LISTS, rerunFieldOffers, rerunLeadField } from '../lib/discover/rerun-field.ts'
 
 register('./helpers/tsx-loader.mjs', import.meta.url)
 const { default: MissingFieldLookups } = await import('../app/app/leads/missing-field.tsx')
@@ -28,8 +30,12 @@ function world(contactPage = '<p>' + prose + '</p>' + office + '<p>' + inbox + '
   const db = new Database(':memory:')
   migrateAllSqlite(db)
   const reads: string[] = []
+  // down: the website does not answer. wait: every read waits for this promise (a slow site).
+  const net: { down: boolean; wait: Promise<void> | null } = { down: false, wait: null }
   const get: Get = async raw => {
     reads.push(raw)
+    if (net.wait) await net.wait
+    if (net.down) return null
     const u = new URL(raw)
     if (u.hostname !== host) return { status: 404, body: '', finalUrl: raw }
     const body = u.pathname === '/robots.txt' ? 'User-agent: *\nAllow: /' : u.pathname === '/contact' ? contactPage : u.pathname === '/team' && team ? team : u.pathname === '/' || u.pathname === '/news' ? '<p>' + prose + '</p><a href="/contact">Contact</a>' + (team ? '<a href="/team">Team</a>' : '') : ''
@@ -47,7 +53,13 @@ function world(contactPage = '<p>' + prose + '</p>' + office + '<p>' + inbox + '
     if (status !== 'running') db.prepare('UPDATE scan_jobs SET status = ? WHERE id = ?').run(status, job)
     return { id, job }
   }
-  const run = (tenant: string, id: string, field: 'website' | 'person' | 'email') => rerunLeadField(db, tenant, id, field, { get, gapMs: 0, env: {} })
+  const run = (tenant: string, id: string, field: 'website' | 'person' | 'email', signal?: AbortSignal) => rerunLeadField(db, tenant, id, field, { get, gapMs: 0, env: {}, ...(signal ? { signal } : {}) })
+  // Every row of every table, byte for byte (the lookup's own claim and the rate-limit counters aside).
+  const everything = () => JSON.stringify((db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('app_leases', 'rate_limits') ORDER BY name").pluck().all() as string[])
+    .map(t => [t, db.prepare(`SELECT * FROM "${t}"`).all()]))
+  const enrich = (id: string, connector: string, kind: string, value: string, source_url: string, label: string | null = null) =>
+    db.prepare("INSERT INTO lead_enrichments (id, lead_id, tenant_id, connector, kind, value, label, confidence, source_url, source_date, retrieved_at) VALUES (?, ?, 'owner', ?, ?, ?, ?, NULL, ?, '2026-12-01', 1)")
+      .run(`${id}:${connector}:${kind}:${value}`.slice(0, 80), id, connector, kind, value, label, source_url)
   const snapshot = (id: string) => JSON.stringify({
     lead: db.prepare('SELECT * FROM leads WHERE id = ?').get(id),
     jobs: db.prepare('SELECT id, status, attempts, spend_cap_usd, spend_cap_reserved_usd, spend_cap_refusals FROM scan_jobs ORDER BY id').all(),
@@ -56,7 +68,7 @@ function world(contactPage = '<p>' + prose + '</p>' + office + '<p>' + inbox + '
   })
   const rows = (tenant: string, id: string) => enrichmentsForLeads(db, tenant, [id])[id] ?? []
   const card = (tenant: string, id: string) => ({ ...(db.prepare('SELECT * FROM leads WHERE id = ?').get(id) as { source_kind: string; name: string | null; company_domain: string | null }), enrichments: rows(tenant, id) })
-  return { db, reads, lead, run, snapshot, rows, card }
+  return { db, reads, net, lead, run, snapshot, rows, card, everything, enrich }
 }
 
 test('#1402 before anything runs, each missing field says what a lookup costs: the website read is free, a missing website is not looked up alone', async () => {
@@ -160,5 +172,108 @@ test('#1402 the card offers a button only for a field the website can answer, wi
   assert.equal(lookupMessage('email', 'found', inbox), 'Published email found: ' + inbox + '. Nothing was charged.')
   assert.match(lookupMessage('person', 'nothing_new', null), /does not print a named person .* stays empty\. Nothing was charged\./)
   assert.equal(lookupMessage('email', undefined, null), 'Could not confirm the result. Refresh the lead and try again.')
+  assert.match(lookupMessage('person', 'unreadable', null), /could not be read just now\. Nothing was changed or charged\./)
   for (const said of [FREE_LOOKUP, NEEDS_SEARCH, NEEDS_WEBSITE, NOT_SHOWN, ON_YOUR_LISTS, lookupMessage('email', 'nothing_new', null)]) assert.doesNotMatch(said, /[a-z]_[a-z]/, 'no internal code is shown to a person')
+})
+
+// Review of PR #2385: the website read withdraws a lead's stored contact rows before it fetches anything. A lookup must never do that.
+const OLD_INBOX = 'office@' + host, OLD_PHONE = '+1 416 555 0199'
+function withContacts(w: ReturnType<typeof world>, named: boolean) {
+  const { id, job } = w.lead('owner')
+  w.enrich(id, 'sitecrawl', 'company_route', OLD_INBOX, origin + '/about')
+  w.enrich(id, 'sitecrawl', 'company_phone', OLD_PHONE, origin + '/about', 'Company main line')
+  w.enrich(id, 'sitecrawl', 'phone', OLD_PHONE, origin + '/about')
+  w.enrich(id, 'sitecrawl', 'contact', 'Front desk', origin + '/about')
+  w.enrich(id, 'discover', 'qualification', 'MATCH 90/100: a clinic', origin + '/news', 'Qualified against your customer profile')
+  if (named) {
+    w.enrich(id, 'sitecrawl', 'person', 'Dana Ruiz, Owner', origin + '/about')
+    w.enrich(id, 'sitecrawl', 'email', 'reception@' + host, origin + '/about')
+    w.enrich(id, 'discover', 'person', 'Dana Ruiz, Owner', origin + '/about')
+  } else w.enrich(id, 'discover', 'email', OLD_INBOX, origin + '/about', COMPANY_INBOX_LABEL)
+  return { id, job }
+}
+const TEAM = (address: string) => '<p>' + prose + '</p><article><h2>Dana Ruiz</h2><p>Owner</p><a href="mailto:' + address + '">' + address + '</a></article>'
+
+test('#1402 a person lookup on a lead whose only contact is the company inbox leaves the inbox, the phone and every other row byte-identical', async () => {
+  // the website prints no person: nothing at all changes
+  const quiet = world()
+  const a = withContacts(quiet, false)
+  let before = quiet.everything()
+  assert.equal((await quiet.run('owner', a.id, 'person')).status, 'nothing_new')
+  assert.ok(quiet.reads.length > 0, 'the website was read')
+  assert.equal(quiet.everything(), before)
+  assert.equal(discoverContact(quiet.card('owner', a.id))?.email?.address, OLD_INBOX, 'the inbox is still the contact')
+  // the website names a person: exactly one row is added, nothing else moves
+  const w = world(undefined, TEAM('dana.ruiz@' + host))
+  const b = withContacts(w, false)
+  before = w.everything()
+  const had = w.db.prepare('SELECT * FROM lead_enrichments ORDER BY id').all()
+  assert.deepEqual(await w.run('owner', b.id, 'person'), { status: 'found', field: 'person', job_id: b.job, cost_usd: 0, value: 'Dana Ruiz, Owner', source_url: origin + '/team' })
+  const now = w.db.prepare('SELECT * FROM lead_enrichments ORDER BY id').all() as { id: string; connector: string; kind: string; value: string }[]
+  const added = now.filter(r => !had.some(h => (h as { id: string }).id === r.id))
+  assert.deepEqual(added.map(r => [r.connector, r.kind, r.value]), [['discover', 'person', 'Dana Ruiz, Owner']])
+  assert.deepEqual(now.filter(r => !added.includes(r)), had, 'every row that was there is byte-identical')
+  w.db.prepare('DELETE FROM lead_enrichments WHERE id = ?').run(added[0].id)
+  assert.equal(w.everything(), before, 'and no other table changed')
+})
+
+test('#1402 an email lookup on a lead with a named person and a phone adds only that person\'s address', async () => {
+  const address = 'dana.ruiz@' + host
+  const w = world(undefined, TEAM(address))
+  const { id, job } = withContacts(w, true)
+  const before = w.everything(), had = w.db.prepare('SELECT * FROM lead_enrichments ORDER BY id').all()
+  assert.deepEqual(await w.run('owner', id, 'email'), { status: 'found', field: 'email', job_id: job, cost_usd: 0, value: address, source_url: origin + '/team' })
+  const now = w.db.prepare('SELECT * FROM lead_enrichments ORDER BY id').all() as { id: string; connector: string; kind: string; value: string }[]
+  const added = now.filter(r => !had.some(h => (h as { id: string }).id === r.id))
+  assert.deepEqual(added.map(r => [r.connector, r.kind, r.value]).sort(), [['discover', 'email', address], ['discover', 'email', inbox]].sort(), 'the published addresses, and nothing else')
+  assert.deepEqual(now.filter(r => !added.includes(r)), had)
+  for (const r of added) w.db.prepare('DELETE FROM lead_enrichments WHERE id = ?').run(r.id)
+  assert.equal(w.everything(), before)
+})
+
+test('#1402 a website that does not answer, and one that times out, change nothing and say the site could not be read', async () => {
+  for (const named of [false, true]) for (const failure of ['down', 'timeout'] as const) {
+    const w = world(undefined, TEAM('dana.ruiz@' + host))
+    const { id, job } = withContacts(w, named)
+    const before = w.everything()
+    const stop = new AbortController()
+    if (failure === 'down') w.net.down = true
+    else { let n = 0; w.net.wait = { then: (go: () => void) => { if (++n === 2) stop.abort(); go() } } as unknown as Promise<void> }
+    const field = named ? 'email' : 'person'
+    assert.deepEqual(await w.run('owner', id, field, stop.signal), { status: 'unreadable', field, job_id: job, cost_usd: 0, value: null, source_url: null }, `${failure} ${field}`)
+    assert.equal(w.everything(), before, `${failure} ${field}: every row of every table is byte-identical`)
+  }
+})
+
+test('#1402 one lookup of a lead at a time: a second click while the first is reading is told so and reads nothing', async () => {
+  const w = world()
+  const { id, job } = w.lead('owner')
+  let open!: () => void
+  w.net.wait = new Promise<void>(r => { open = r })
+  const first = w.run('owner', id, 'email')
+  while (w.reads.length === 0) await new Promise(r => setImmediate(r))
+  const reads = w.reads.length, during = w.everything()
+  assert.deepEqual(await w.run('owner', id, 'email'), { status: 'already_running', says: ALREADY_RUNNING })
+  assert.deepEqual(await w.run('owner', id, 'person'), { status: 'already_running', says: ALREADY_RUNNING }, 'whichever field is asked for')
+  assert.equal(w.reads.length, reads, 'the second click read nothing')
+  assert.equal(w.everything(), during)
+  const other = w.lead('owner')
+  w.net.wait = null
+  assert.notEqual((await w.run('owner', other.id, 'person')).status, 'already_running', 'another lead is not held up')
+  open()
+  assert.deepEqual(await first, { status: 'found', field: 'email', job_id: job, cost_usd: 0, value: inbox, source_url: origin + '/contact' })
+  assert.equal(w.db.prepare('SELECT count(*) FROM app_leases').pluck().get(), 0, 'the claim is given back')
+  assert.equal((await w.run('owner', id, 'person')).status, 'nothing_new', 'and the lead can be looked up again')
+})
+
+test('#1402 a wrong-timing rejection holds a saved lead by the search\'s own rule: its date counts only when its proof is stored', async () => {
+  const w = world()
+  const earlier = w.lead('owner', { event_date: '2026-12-01', event_date_proof: 'page_bound' })
+  await recordFeedback(sqliteDb(w.db), 'owner', earlier.id, { verdict: 'reject', reason: 'wrong_timing', actorId: 'owner' })
+  // a later day with no proof of the date is not a later event: held, as the search holds an undated one
+  const unproven = w.lead('owner', { event_date: '2026-12-10', event_date_proof: null })
+  assert.deepEqual(await w.run('owner', unproven.id, 'email'), { status: 'not_offered', says: ON_YOUR_LISTS })
+  assert.deepEqual(w.reads, [])
+  const proven = w.lead('owner', { event_date: '2026-12-10', event_date_proof: 'page_bound' })
+  assert.equal((await w.run('owner', proven.id, 'email')).status, 'found', 'a proven later day passes, as in a search')
 })
