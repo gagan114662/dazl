@@ -1,3 +1,4 @@
+import { billingIntent, billingPage, clearBillingIntent } from '@/lib/billing-return'
 import { NextRequest, NextResponse } from 'next/server'
 import { homeFormPresent, signInLanding } from '@/lib/search-entry'
 import { createHash, randomBytes, scryptSync } from 'crypto'
@@ -95,9 +96,15 @@ export async function POST(req: NextRequest) {
     cookieStore.set('dazl_session', token, { httpOnly: true, secure: true, sameSite: 'lax', maxAge: SESSION_TTL_S, path: '/' })
     // #416: a preview claim this browser is carrying from a Google attempt (the httpOnly intent cookie, which the page
     // cannot read) is resumed after a password sign-in too. Only an enum goes back; the claim route re-verifies the token.
-    const resume = isClaimToken(req.cookies.get(PREVIEW_CLAIM_COOKIE)?.value) ? { resume: 'preview' as const } : {}
-    if (form) return signUpFormRedirect(req, 'resume' in resume ? 'signed_in_claim' : 'signed_in')   // the session cookie is set above; the app (or the carried preview claim) opens
-    return NextResponse.json({ ok: true, redirect: signInLanding({ homeForm: homeFormPresent(), fromHome: false, hasSearches: false }), ...resume })
+    const claim = isClaimToken(req.cookies.get(PREVIEW_CLAIM_COOKIE)?.value)
+    const resume = claim ? { resume: 'preview' } : billingIntent(req)
+    if (form) {
+      const response = signUpFormRedirect(req, claim ? 'signed_in_claim' : 'signed_in')
+      const page = billingPage(resume.resume)
+      if (page) response.headers.set('location', page)
+      return clearBillingIntent(req, response)
+    }
+    return clearBillingIntent(req, NextResponse.json({ ok: true, redirect: signInLanding({ homeForm: homeFormPresent(), fromHome: false, hasSearches: false }), ...resume }))
   } catch (e) {
     captureError(e, { source: 'route', where: '/api/auth/signup', method: 'POST', requestId: requestIdOf(req) })
     return fail('failed', { error: 'Something went wrong. Try again.' }, 500)

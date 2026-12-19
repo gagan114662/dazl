@@ -1,3 +1,4 @@
+import { billingIntent, clearBillingIntent } from '@/lib/billing-return'
 import { NextRequest, NextResponse } from 'next/server'
 import { landingAfterSignIn } from '@/lib/sign-in-landing'
 import { scryptSync, timingSafeEqual } from 'crypto'
@@ -64,10 +65,10 @@ export async function POST(req: NextRequest) {
     cookieStore.set('dazl_session', token, { httpOnly: true, secure: true, sameSite: 'lax', maxAge: SESSION_TTL_S, path: '/' })
     // #416: a preview claim this browser is carrying from a Google attempt (the httpOnly intent cookie, which the page
     // cannot read) is resumed after a password sign-in too. Only an enum goes back; the claim route re-verifies the token.
-    const resume = isClaimToken(req.cookies.get(PREVIEW_CLAIM_COOKIE)?.value) ? { resume: 'preview' as const } : {}
+    const resume = isClaimToken(req.cookies.get(PREVIEW_CLAIM_COOKIE)?.value) ? { resume: 'preview' as const } : billingIntent(req)
     // GetFoolish/dazl-qa#6: the home page's search form or the app (lib/search-entry.ts signInLanding); from: 'home' is the
     // marker a visitor sent over by the home page carries. Only the fixed word is read.
-    return NextResponse.json({ ok: true, redirect: await landingAfterSignIn(await getDb(), token, body?.from === 'home'), ...resume })
+    return clearBillingIntent(req, NextResponse.json({ ok: true, redirect: await landingAfterSignIn(await getDb(), token, body?.from === 'home'), ...resume }))
   } catch (e) {
     captureError(e, { source: 'route', where: '/api/auth/signin', method: 'POST', requestId: requestIdOf(req) })
     return NextResponse.json({ error: 'Something went wrong. Try again.' }, { status: 500 })

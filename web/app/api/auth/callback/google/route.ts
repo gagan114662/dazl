@@ -1,3 +1,4 @@
+import { billingIntent, billingPage, clearBillingIntent } from '@/lib/billing-return'
 import { connection, NextRequest, type NextResponse } from 'next/server'
 import { createSession, getSessionUser, replacedSession, SESSION_TTL_S } from '@/lib/auth-db'
 import { FRESH_AUTH_S } from '@/lib/sessions'
@@ -97,6 +98,7 @@ export async function GET(req: NextRequest) {
   // GetFoolish/dazl-qa#6: the home page's form or the app (lib/search-entry.ts signInLanding)
   const home = await landingAfterSignIn(db, session, req.cookies.get(FROM_COOKIE)?.value === 'home')
   let landing: string = ret === 'settings' ? '/app/settings' : home
+  if (!ret) landing = billingPage(billingIntent(req).resume) ?? home
   // #416: returning from a preview claim. A GET never consumes: the claim binds only on the confirm page's explicit
   // POST, same as the password path. The intent cookie is re-scoped so the claim route can read it there.
   let claimToken = ''
@@ -109,5 +111,5 @@ export async function GET(req: NextRequest) {
   clearReturnCookie(res, base)
   if (ret === 'preview' && isClaimToken(claimToken)) setClaimCookie(res, claimToken)
   else clearClaimCookie(res)
-  return res
+  return clearBillingIntent(req, res)
 }

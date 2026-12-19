@@ -320,3 +320,20 @@ test('HOME_SEARCH_FORM=on: Google sign-in lands on the app (its Home is the sear
     assert.equal(await signIn('other-home@example.test', 'g-h2', true), 'https://staging.dazl.ai/app')
   } finally { delete process.env.HOME_SEARCH_FORM }
 })
+
+test('#2253 #2259 #2252 Google sign-in returns to billing without opening checkout or overriding reauthentication', async () => {
+  setEnv(STAGING)
+  for (const [extra, path] of [
+    ['dazl_billing_return=billing', '/app/billing'],
+    ['dazl_billing_return=billing_success', '/app/settings?billing=success'],
+    ['dazl_billing_return=billing; dazl_return=settings', '/app/settings'],
+    ['dazl_billing_return=unrecognized', '/app'],
+  ]) {
+    const s = await start.GET(req('https://staging.dazl.ai/api/auth/google'))
+    const cookie = s.cookies.get('dazl_oauth')!.value
+    const [state, n] = cookie.split('.'); nonce = n
+    const r = await callback.GET(req(`https://staging.dazl.ai/api/auth/callback/google?code=c&state=${state}`, `dazl_oauth=${cookie}; ${extra}`))
+    assert.equal(r.headers.get('location'), STAGING.PUBLIC_BASE_URL + path)
+    assert.equal(r.cookies.get('dazl_billing_return')?.maxAge, 0)
+  }
+})

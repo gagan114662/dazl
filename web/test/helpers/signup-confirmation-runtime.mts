@@ -332,3 +332,49 @@ test('#1095 login CSRF: sign-up and sign-in refuse a cross-site request (a forei
   assert.equal(users(), before, 'no account was created')
   console.log('SIGNUP LOGIN-CSRF ok')
 })
+
+test('#2253 #2259 #2252 Review Pro in Dazl survives email confirmation and sign-in, with billing still Free', async () => {
+  const { afterSignIn } = await import('../../lib/invite-return.ts')
+  const open = (path: string, headers: Record<string, string> = {}) =>
+    proxy(new NextRequest('https://dazl.test' + path, { headers: { 'sec-fetch-dest': 'document', ...headers } }))
+  const name = 'dazl_billing_return'
+  const entry = await open('/app/billing?next=https://elsewhere.example')
+  assert.equal(entry.headers.get('location'), 'https://dazl.test/sign-in')
+  assert.match(entry.headers.get('cache-control') ?? '', /no-store/)
+  const marker = entry.cookies.get(name)
+  assert.equal(marker?.value, 'billing')
+  assert.equal(marker?.path, '/api/auth')
+  assert.equal(marker?.domain, undefined)
+  assert.ok(marker?.secure && marker.httpOnly && marker.maxAge === 600)
+  for (const headers of [{ purpose: 'prefetch' }, { 'next-router-prefetch': '1' }, { 'sec-fetch-dest': 'image' }] as Record<string,string>[]) {
+    assert.equal((await open('/app/billing', headers)).cookies.get(name), undefined, 'a background request cannot select a plan')
+  }
+  assert.equal((await open('/app/settings?billing=other')).cookies.get(name), undefined)
+  const email = 'review-pro@example.test', password = PW
+  const jar = new Map<string, string>()
+  const credentials = { email, password }
+  const attempt = (value: string) => withJar(jar, () => signin.POST(req('/api/auth/signin', credentials, { cookie: name + '=' + value })))
+  const created = await withJar(jar, () => signup.POST(req('/api/auth/signup', credentials, { cookie: name + '=' + marker.value })))
+  assert.equal((await created.json()).check_email, true)
+  assert.ok(!created.cookies.has(name))
+  const pending = await attempt(marker.value)
+  assert.equal(pending.status, 403)
+  assert.ok(!pending.cookies.has(name), 'keep the billing page through a failed attempt')
+  assert.equal(await opened(links(email)[0]), 200)
+  for (const [path, value] of [['/app/billing', marker.value], ['/app/settings?billing=success', 'billing_success'], ['/app/settings?billing=cancelled', 'billing_cancelled']]) {
+    assert.equal((await open(path)).cookies.get(name)?.value, value)
+    const signed = await attempt(value)
+    assert.equal(signed.status, 200)
+    assert.equal(signed.cookies.get(name)?.maxAge, 0, 'consume after sign-in only')
+    const body = await signed.json()
+    assert.equal(afterSignIn(body.resume, body.redirect), path)
+    const token = jar.get('dazl_session')
+    const plan = await app(token, () => usage.GET(new NextRequest('http://localhost/api/usage')))
+    assert.equal(plan.status, 200)
+    const u = await plan.json()
+    assert.equal(u.can_manage_billing, true)
+    assert.equal(u.plan, 'free', 'a return URL never grants Pro')
+  }
+  const invalid = await (await attempt('https://elsewhere.example')).json()
+  assert.equal(afterSignIn(invalid.resume, invalid.redirect), '/app')
+})

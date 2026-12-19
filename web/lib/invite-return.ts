@@ -1,3 +1,4 @@
+import { billingPage } from './billing-return.ts'
 import { isLanding } from './search-entry.ts'
 // An invitation link (/app/join#t=...) opened while signed out is redirected to /sign-in, and the browser keeps the
 // #fragment across that redirect. The sign-in and sign-up pages keep the token here (this tab only, never sent to a
@@ -27,14 +28,14 @@ export function fromHome(): boolean {
 }
 
 // `resume` is the sign-in/sign-up API's answer: 'preview' when the browser still carries a Google-path claim intent
-// cookie (e.g. Google refused the address and the prospect fell back to a password). Only that one value is honoured.
+// cookie, or a fixed billing page when reviewing Pro. A preview claim or invitation still has priority.
 // `landing` is the same answer's redirect: honoured only when it is one of the two fixed landings (the app, or the home
 // page's search form: lib/search-entry.ts signInLanding); anything else is the app. Never a free address.
 export function afterSignIn(resume?: unknown, landing?: unknown): string {
   let t: string | null = null
   try { t = sessionStorage.getItem(KEY); sessionStorage.removeItem(KEY); sessionStorage.removeItem(FROM_KEY) } catch { /* storage blocked */ }
   const invite = t && TOKEN.test(t) ? `/app/join#t=${t}` : null
-  return claimIntent() !== null || resume === 'preview' ? '/preview/claim' : invite ?? (isLanding(landing) ? landing : '/app')
+  return claimIntent() !== null || resume === 'preview' ? '/preview/claim' : invite ?? billingPage(resume) ?? (isLanding(landing) ? landing : '/app')
 }
 
 // Where "Continue with Google" on the sign-in/sign-up pages starts (#416): a tab carrying a preview claim goes through

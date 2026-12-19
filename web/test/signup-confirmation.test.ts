@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
-test('sign-up answers the same for every address and signs nobody in; only a confirmed account reaches the app (real routes)', () => {
+test('#2253 #2259 sign-up answers the same for every address and signs nobody in; only a confirmed account reaches the app (real routes)', () => {
   const env = { ...process.env }
   delete env.NODE_TEST_CONTEXT
   const r = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', '--import', './test/helpers/net-fence.ts',
@@ -14,5 +14,6 @@ test('sign-up answers the same for every address and signs nobody in; only a con
   { cwd: fileURLToPath(new URL('../', import.meta.url)), env, encoding: 'utf8', timeout: 180000 })
   assert.equal(r.error, undefined)
   assert.equal(r.status, 0, r.stdout + r.stderr)
+  assert.match(r.stdout, /Review Pro in Dazl survives email confirmation and sign-in/)
   for (const marker of ['SIGNUP SAME ANSWER ok', 'SIGNUP TIMING median', 'SIGNUP CONFIRMATION GATE ok', 'SIGNUP MALFORMED ok', 'SIGNUP CAP+RACE ok', 'SIGNUP NO-MAIL ok', 'SIGNUP LANDING ok', 'SIGNUP LEGACY ok', 'SIGNUP LOGIN-CSRF ok']) assert.ok(r.stdout.includes(marker), marker)
 })

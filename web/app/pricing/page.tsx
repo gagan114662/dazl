@@ -20,13 +20,13 @@ async function PricingAllowance() {
 async function ProOffer({ compact = false }: { compact?: boolean }) {
   await connection()
   if (!liveBillingAvailable()) return compact ? 'Payments are not available. There is nothing to buy on this page. Check your plan in the app for your remaining allowance.' : null
-  if (compact) return <>No. Pro does not increase your free search allowance. <Link className="underline" href="/app/billing">Review the optional Pro plan</Link></>
+  if (compact) return <>No. Pro does not increase your free search allowance. <a className="underline" href="/app/billing">Review the optional Pro plan</a></>
   return (
     <section className="mt-6 rounded-3xl bg-dazl-ink p-8 text-dazl-canvas" aria-label="Optional Pro plan">
       <h2 className="text-3xl font-semibold">Pro · US${PLAN_PRICE_USD_MONTHLY.pro} per month</h2>
       <p className="mt-3">{PRICE_DISCLOSURE} Usage budgets still apply.</p>
       <p className="mt-2">Renews monthly until canceled. Your free plan stays free unless you subscribe.</p>
-      <Link className="mt-4 inline-flex min-h-11 items-center underline" href="/app/billing">Review Pro in Dazl</Link>
+      <a className="mt-4 inline-flex min-h-11 items-center underline" href="/app/billing">Review Pro in Dazl</a>
     </section>
   )
 }
