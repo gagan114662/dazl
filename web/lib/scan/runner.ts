@@ -1990,9 +1990,11 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   const excludeAccounts = job.watch_id ? db.prepare('SELECT DISTINCT l.company, l.company_domain FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE j.user_id = ? AND j.watch_id = ? AND l.company <> ? ORDER BY l.created_at DESC LIMIT 80').all(job.user_id, job.watch_id, '') as { company: string; company_domain: string | null }[] : []
   const known = [...new Set(excludeAccounts.map(r => r.company))]
   let providerDispatchStarted = false, providerAccepted = 0, providerUnanswered = 0
-  const providerFetch: typeof fetch = (input, init) => {
+  const providerFetch: typeof fetch = async (input, init) => {
     const signal = init && 'signal' in init ? init.signal : input instanceof Request ? input.signal : null
     if (signal?.aborted) return Promise.reject(signal.reason)
+    if (hold && 'beforeDispatch' in hold) await hold.beforeDispatch()
+    assertOwned(db, job)
     providerDispatchStarted = true
     // GetFoolish/dazl-qa#48: what became of each request that left, for the refusal rule in the catch below. A request the provider
     // accepted (2xx: it may be billed whatever happens next) and one that got no answer at all are both counted.
@@ -2000,7 +2002,10 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   }
   const market = resolveSearchMarket(job.query!, profile, await readAccountMarket(process.env.DATABASE_URL ? await getDb() : sqliteDb(db), job.user_id))
   // A reservation that is refused ends this attempt before the engine branch: a search an earlier attempt saved is stopped first.
-  const reserve = async () => (spendGuards.length ? await reserveNativeSearch(spendGuards, reserveUsd, () => assertOwned(db, job)) : await reserveScanSpend('llm.anthropic.web_search', () => reserveUsd))
+  const loop = viaEngine ? undefined : { db, job: job.id, tenant: job.user_id, attempt: job.attempts }
+  const reserve = async () => spendGuards.length
+    ? await reserveNativeSearch(spendGuards, reserveUsd, () => assertOwned(db, job), loop)
+    : await reserveScanSpend('llm.anthropic.web_search', () => reserveUsd)
   // Hermes completions reserve individually at their bounded transport, so a Hermes run takes no hold here. The lead engine is a
   // paid web search with no per-call gate of its own: whenever it is asked, the hold is taken first, Hermes or not.
   const hold = hermesSearchEnabled() && !viaEngine ? null : await reserve().catch(async (e: unknown) => { if (viaEngine) await stopSavedSearch(); throw e })
@@ -2722,11 +2727,13 @@ async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Pro
             (spendGuards.some(g => g.refused || !(g.reservedUsd + est.estimatedUsd + COMPANY_FIRST_DOWNSTREAM_RESERVE_USD <= g.limitUsd)) ||
               !(await poolRoomFor(spendGuards, est.estimatedUsd + COMPANY_FIRST_DOWNSTREAM_RESERVE_USD)) ||
               !(await scanCapRoomFor(est.estimatedUsd + COMPANY_FIRST_DOWNSTREAM_RESERVE_USD)))) throw new OptionalAngleNoRoom()
-          const hold = await reserveNativeSearch(spendGuards, est.estimatedUsd, () => assertOwned(db, job))
+          const hold = await reserveNativeSearch(spendGuards, est.estimatedUsd, () => assertOwned(db, job),
+            { db, job: job.id, tenant: job.user_id, attempt: job.attempts, direct: true })
           paidPrepared = est
           reportSearch(est, null)
           return {
             ...hold,
+            assertOwned: () => assertOwned(db, job),
             async settle(actualUsd: number, usage: ClaudeSearchUsage) {
               reportSearch(est, usage)
               await hold.settle(actualUsd)
