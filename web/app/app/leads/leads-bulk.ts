@@ -6,7 +6,9 @@
 // At most this many leads per bulk action. It stays inside the tightest limit of the three routes (CRM: 20 a minute).
 export const BULK_MAX = 20
 
-export type BulkResult = { ok: boolean; text: string; stop?: boolean }
+// state says what is known: done, already (the CRM had it: nothing was sent), failed (nothing changed) or unknown (the
+// change may or may not have happened: the person has to look before trying again).
+export type BulkResult = { ok: boolean; text: string; stop?: boolean; state?: 'done' | 'already' | 'failed' | 'unknown' }
 export type BulkAct = (leadId: string) => Promise<BulkResult>
 export type BulkKind = 'reject' | 'push'
 export type BulkActions = Partial<Record<BulkKind, BulkAct>>
@@ -34,7 +36,7 @@ export async function runBulk(ids: readonly string[], act: BulkAct, opts: { max?
     if (halted) { out.notRun.push(id); continue }
     opts.onStep?.(i + 1, batch.length)
     let r: BulkResult
-    try { r = await act(id) } catch { r = { ok: false, text: UNSURE } }
+    try { r = await act(id) } catch { r = { ok: false, state: 'unknown', text: UNSURE } }
     out.results[id] = r
     if (r.ok) out.done.push(id)
     else { out.failed.push(id); if (r.stop) out.stopped = r.text }
@@ -53,11 +55,15 @@ export const bulkProgress = (kind: BulkKind, n: number, total: number) => `${WOR
 // The one line the bar announces.
 export function bulkSummary(kind: BulkKind, total: number, results: Record<string, BulkResult>, out: Pick<BulkOutcome, 'notRun' | 'stopped'>): string {
   const all = Object.values(results)
-  const ok = all.filter(r => r.ok).length, failed = all.length - ok
+  const already = all.filter(r => r.ok && r.state === 'already').length
+  const ok = all.filter(r => r.ok).length - already
+  const unknown = all.filter(r => !r.ok && r.state === 'unknown').length
   let line = `${WORDS[kind].done} ${ok} of ${total}.`
+  if (already) line += ` ${already} already in your CRM.`
+  if (unknown) line += kind === 'push' ? ` ${unknown} with an unknown result: check your CRM before pushing again.` : ` ${unknown} with an unknown result: refresh the list to check.`
   if (out.stopped) line += ` Stopped: ${out.stopped}`
-  const other = failed - (out.stopped ? 1 : 0)
-  if (other > 0) line += ` ${other} not changed: the reason is on each row.`
+  const other = all.length - ok - already - unknown - (out.stopped ? 1 : 0)
+  if (other > 0) line += ` ${other} not changed: the reason is under each row.`
   if (out.notRun.length) line += ` ${out.notRun.length} not attempted.`
   if (ok > 0) line += WORDS[kind].tail
   return line
@@ -82,19 +88,52 @@ export async function rejectOne(leadId: string, reason: string, request: typeof 
     const no = blocked(r.status, j)
     if (no) return no
     if (r.status === 404) return { ok: false, text: 'This lead is no longer available. Refresh your results.' }
-    if (!r.ok || j?.quarantined !== true) return { ok: false, text: UNSURE }
-    return { ok: true, text: 'Rejected' }
-  } catch { return { ok: false, text: UNSURE } }
+    if (!r.ok || j?.quarantined !== true) return { ok: false, state: 'unknown', text: UNSURE }
+    return { ok: true, state: 'done', text: 'Rejected' }
+  } catch { return { ok: false, state: 'unknown', text: UNSURE } }
 }
 
-// Push = the card's "Push to CRM": the CRM's own answer for this lead, word for word.
+// Push = the card's "Push to CRM": the CRM's own answer for this lead. Three answers are kept apart from a plain
+// failure, because the record may exist: an unknown outcome, a push still on its way, and no readable answer at all.
+// "Already in your CRM" sent nothing, so it is not a push either.
+const CHECK_CRM = ' Check your CRM for this contact before pushing it again.'
 export async function pushOne(leadId: string, request: typeof fetch = fetch): Promise<BulkResult> {
+  const unknown = (text: string): BulkResult => ({ ok: false, state: 'unknown', text: 'Result unknown. ' + text + (/check your crm/i.test(text) ? '' : CHECK_CRM) })
   try {
     const r = await post(request, '/api/crm', { action: 'push', lead_id: leadId })
-    const j = await r.json().catch(() => null) as { message?: unknown; error?: unknown } | null
+    const j = await r.json().catch(() => null) as { message?: unknown; error?: unknown; outcome?: unknown; already?: unknown } | null
     const no = blocked(r.status, j)
     if (no) return no
-    if (r.ok) return { ok: true, text: typeof j?.message === 'string' && j.message ? j.message : 'Pushed to CRM' }
-    return { ok: false, text: typeof j?.error === 'string' && j.error ? j.error : 'Push failed' }
-  } catch { return { ok: false, text: 'Could not reach the server' } }
+    const said = (v: unknown, fallback: string) => typeof v === 'string' && v ? v : fallback
+    if (r.ok) return j?.already === true ? { ok: true, state: 'already', text: said(j.message, 'Already in your CRM') } : { ok: true, state: 'done', text: said(j?.message, 'Pushed to CRM') }
+    if (j?.outcome === 'unknown' || j?.outcome === 'in_progress') return unknown(said(j.error, 'The push may have reached your CRM.'))
+    // a server error that names no outcome is not proof that nothing was created
+    if (r.status >= 500 && j?.outcome !== 'failed') return unknown('The server did not say how the push ended.')
+    return { ok: false, state: 'failed', text: said(j?.error, 'Push failed') }
+  } catch { return unknown('No answer came back, so the push may have reached your CRM.') }
 }
+
+// What a row says under itself after a bulk action.
+export const rowResultText = (r: BulkResult): string => r.ok || r.state === 'unknown' ? r.text : 'Not changed: ' + r.text
+
+// One cancellable run at a time. The bar cancels it when it unmounts or its search or tab changes, so nothing more is
+// sent for rows the person can no longer see; the request already on its way finishes and is reported.
+export function bulkRunner() {
+  let live: { cancelled: boolean } | null = null
+  return {
+    busy: () => live !== null,
+    cancel: () => { if (live) live.cancelled = true },
+    async run(ids: readonly string[], act: BulkAct, opts: { max?: number; onStep?: (n: number, total: number) => void } = {}): Promise<(BulkOutcome & { cancelled: boolean }) | null> {
+      if (live) return null
+      const mine = live = { cancelled: false }
+      try { return { ...await runBulk(ids, act, { ...opts, halt: () => mine.cancelled }), cancelled: mine.cancelled } } finally { live = null }
+    },
+  }
+}
+
+// The list keeps ticks, the last result line and row results per search and tab. A finished run writes only to the
+// view it started in: ticks made meanwhile in another tab are left alone.
+export interface BulkView { picked: string[]; note: string; results: Record<string, BulkResult> }
+export const NO_BULK_VIEW: BulkView = { picked: [], note: '', results: {} }
+export const afterBulk = (views: Record<string, BulkView>, scope: string, results: Record<string, BulkResult>, note: string): Record<string, BulkView> =>
+  ({ ...views, [scope]: { note, results, picked: (views[scope]?.picked ?? []).filter(id => !results[id]?.ok) } })

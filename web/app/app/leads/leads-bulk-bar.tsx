@@ -3,8 +3,8 @@
 // hands it (leads-client.tsx), one lead at a time and at most BULK_MAX per press (runBulk, leads-bulk.ts). The rows
 // themselves still carry no action; one lead's proof and its own actions stay in the panel beside the list. The bar
 // has Reject and Push to CRM only: a draft is made from the lead's own card (owner decision 2026-12-12).
-import { useEffect, useRef, useState } from 'react'
-import { BULK_MAX, runBulk, bulkProgress, bulkSummary, type BulkActions, type BulkKind, type BulkResult } from './leads-bulk.ts'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { BULK_MAX, bulkRunner, bulkProgress, bulkSummary, type BulkActions, type BulkKind, type BulkResult } from './leads-bulk.ts'
 
 export function LeadsBulkBar({ chosen, actions, scope, note, onDone, onClear }: {
   chosen: string[]                               // ids of the ticked rows still in the list, in list order
@@ -16,10 +16,11 @@ export function LeadsBulkBar({ chosen, actions, scope, note, onDone, onClear }: 
 }) {
   const [progress, setProgress] = useState('')
   const [confirming, setConfirming] = useState(false)
-  const busy = useRef(false)
   const result = useRef<HTMLParagraphElement>(null)
-  const current = useRef(scope)
-  useEffect(() => { current.current = scope }, [scope])
+  // Leaving stops the run: when the bar unmounts (another tab or search, or the list itself goes) or its scope changes,
+  // nothing more is sent for rows the person can no longer see.
+  const runner = useMemo(() => bulkRunner(), [])
+  useEffect(() => () => runner.cancel(), [runner, scope])
   // Reject asks once before it runs. Focus follows the question, and comes back to Reject on Cancel.
   const confirm = useRef<HTMLButtonElement>(null), reject = useRef<HTMLButtonElement>(null), cancelled = useRef(false)
   useEffect(() => {
@@ -29,23 +30,19 @@ export function LeadsBulkBar({ chosen, actions, scope, note, onDone, onClear }: 
 
   async function run(kind: BulkKind) {
     const act = actions[kind]
-    if (!act || busy.current || chosen.length === 0) return
-    busy.current = true
+    if (!act || runner.busy() || chosen.length === 0) return
     const started = scope
     const ids = [...chosen]
     setProgress(bulkProgress(kind, 0, ids.length))
     try {
-      const out = await runBulk(ids, act, {
-        halt: () => current.current !== started,
-        onStep: (n, total) => setProgress(bulkProgress(kind, n, total)),
-      })
-      onDone(started, out.results, bulkSummary(kind, ids.length, out.results, out))
+      const out = await runner.run(ids, act, { onStep: (n, total) => setProgress(bulkProgress(kind, n, total)) })
+      if (out) onDone(started, out.results, bulkSummary(kind, ids.length, out.results, out))
+      // The rows acted on may have left the list, and the bar's buttons with them: focus goes to the result, never to
+      // nowhere. Not after the person left for another tab or search: their focus is theirs.
+      if (out && !out.cancelled) result.current?.focus()
     } finally {
-      busy.current = false
       setProgress('')
       setConfirming(false)
-      // The rows acted on may have left the list, and the bar with them: focus goes to the result, never to nowhere.
-      result.current?.focus()
     }
   }
 

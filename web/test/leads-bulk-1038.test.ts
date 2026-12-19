@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, existsSync } from 'node:fs'
 import * as bulk from '../app/app/leads/leads-bulk.ts'
-import { BULK_MAX, toggle, prune, selectAll, runBulk, bulkSummary, rejectOne, pushOne, type BulkResult } from '../app/app/leads/leads-bulk.ts'
+import { BULK_MAX, toggle, prune, selectAll, runBulk, bulkRunner, afterBulk, rowResultText, bulkSummary, rejectOne, pushOne, type BulkResult } from '../app/app/leads/leads-bulk.ts'
 
 // #1038: the Leads list gets a selection column and a bulk bar (Reject, Push to CRM). Approving stays on the lead's
 // own card, beside its proof (owner decision 2026-12-12): there is no bulk approve. There is NO bulk
@@ -74,7 +74,7 @@ test('#1038 runBulk stops at a refusal that would repeat (role, sign-in, rate li
 
 test('#1038 bulk Reject is the single-lead quarantine request, once per lead', async () => {
   const ok = recorder(() => json(200, { quarantined: true, feedback: null }))
-  assert.deepEqual(await rejectOne(id(7), 'Rejected', ok.request), { ok: true, text: 'Rejected' })
+  assert.deepEqual(await rejectOne(id(7), 'Rejected', ok.request), { ok: true, state: 'done', text: 'Rejected' })
   assert.deepEqual(ok.calls, [{ url: `/api/leads/${id(7)}/quarantine`, method: 'POST', body: { reason: 'Rejected' } }])
   // the body the server's role check returns for a viewer (lib/workspace-access.ts denied())
   const viewer = await rejectOne(id(7), 'Rejected', recorder(() => json(403, { error: 'forbidden', needs: 'operate' })).request)
@@ -87,16 +87,17 @@ test('#1038 bulk Reject is the single-lead quarantine request, once per lead', a
   assert.equal(foreign.ok, false); assert.equal(foreign.stop, undefined)
   const unsure = await rejectOne(id(7), 'Rejected', recorder(() => json(200, {})).request)
   assert.equal(unsure.ok, false, 'a 200 that does not confirm the change is not a success')
+  assert.equal(unsure.state, 'unknown', 'and it is not called unchanged either: nobody knows')
   const signedOut = await rejectOne(id(7), 'Rejected', recorder(() => json(401, { error: 'Not signed in' })).request)
   assert.equal(signedOut.stop, true)
 })
 
 test('#1038 bulk Push to CRM is the single-lead push request and keeps each lead\'s own answer', async () => {
   const ok = recorder(() => json(200, { message: 'Created contact 4411' }))
-  assert.deepEqual(await pushOne(id(5), ok.request), { ok: true, text: 'Created contact 4411' })
+  assert.deepEqual(await pushOne(id(5), ok.request), { ok: true, state: 'done', text: 'Created contact 4411' })
   assert.deepEqual(ok.calls, [{ url: '/api/crm', method: 'POST', body: { action: 'push', lead_id: id(5) } }])
   const failed = await pushOne(id(5), recorder(() => json(502, { error: 'CRM refused the record', outcome: 'failed' })).request)
-  assert.deepEqual(failed, { ok: false, text: 'CRM refused the record' })
+  assert.deepEqual(failed, { ok: false, state: 'failed', text: 'CRM refused the record' })
   const viewer = await pushOne(id(5), recorder(() => json(403, { error: 'forbidden', needs: 'operate' })).request)
   assert.equal(viewer.stop, true)
 })
@@ -126,7 +127,7 @@ test('#1038 the list has a labelled checkbox per row and a select-all, and the b
   assert.match(bar, /role="status" aria-live="polite"[^>]*data-testid="bulk-result"/, 'results are announced')
   assert.match(bar, /tabIndex=\{-1\}/, 'and can take focus when the acted-on rows leave the list')
   assert.match(bar, /role="group" aria-label="Actions for selected leads"/)
-  assert.match(bar, /runBulk\(/, 'the capped, one-at-a-time runner is the only way an action runs')
+  assert.match(bar, /runner\.run\(/, 'the capped, one-at-a-time runner is the only way an action runs')
   for (const t of ['bulk-reject', 'bulk-reject-confirm', 'bulk-push', 'bulk-clear']) assert.ok(bar.includes(`data-testid="${t}"`), t)
 })
 
@@ -155,4 +156,76 @@ test('#1038 there is no bulk approve: a draft is only ever made from the lead\'s
   const code = (src: string) => src.split('\n').filter(l => !l.trim().startsWith('//')).join('\n')
   assert.doesNotMatch(code(bar), /approv|draft/i, 'the bar offers no approve control')
   assert.doesNotMatch(table, /approveLead|Write a message|>Approve<|onApprove|bulk-approve/, 'nor does the list')
+})
+
+test('#1038 review: leaving the list mid-run stops the rest (the bar cancels its runner when it unmounts or its search or tab changes)', async () => {
+  const sent: string[] = []
+  const runner = bulkRunner()
+  let release = () => {}
+  const first = new Promise<void>(r => { release = r })
+  const run = runner.run([id(1), id(2), id(3)], async lead => { sent.push(lead); if (lead === id(1)) await first; return { ok: true, text: 'Rejected' } })
+  await new Promise(r => setTimeout(r, 5))
+  assert.deepEqual(sent, [id(1)], 'the first request is on its way')
+  assert.equal(runner.busy(), true)
+  assert.equal(await runner.run([id(9)], async lead => { sent.push(lead); return { ok: true, text: '' } }), null, 'a second run cannot start beside it')
+  runner.cancel()            // what the bar's effect cleanup does on unmount
+  release()
+  const out = await run
+  assert.deepEqual(sent, [id(1)], 'no request is made for a row the person can no longer see')
+  assert.deepEqual(out!.done, [id(1)], 'the request already sent is reported as it ended')
+  assert.deepEqual(out!.notRun, [id(2), id(3)])
+  assert.equal(runner.busy(), false)
+  assert.equal(out!.cancelled, true, 'the bar is told, so it does not pull focus into a list the person left')
+  // the bar wires exactly that: one runner, cancelled by an effect cleanup that also runs when the scope changes
+  assert.match(bar, /useEffect\(\(\) => \(\) => runner\.cancel\(\), \[runner, scope\]\)/)
+  assert.match(bar, /runner\.run\(/)
+  assert.doesNotMatch(bar, /runBulk\(/, 'no run outside the cancellable runner')
+})
+
+test('#1038 review: a run that ends after the person moved on does not touch the selection made in the new tab', () => {
+  const views = { 'job/review': { picked: [id(1), id(2)], note: '', results: {} }, 'job/approved': { picked: [id(7)], note: '', results: {} } }
+  const next = afterBulk(views, 'job/review', { [id(1)]: { ok: true, text: 'Rejected' }, [id(2)]: { ok: false, text: 'no' } }, 'Rejected 1 of 2.')
+  assert.deepEqual(next['job/approved'], views['job/approved'], 'the other tab keeps its ticks')
+  assert.deepEqual(next['job/review'].picked, [id(2)], 'only the lead that was not changed stays ticked')
+  assert.equal(next['job/review'].note, 'Rejected 1 of 2.')
+  assert.match(table, /setBulkViews\(views => afterBulk\(views, done, results, note\)\)/)
+})
+
+test('#1038 review: a CRM answer that may have created the record is unknown, never "not changed"; already-there is not a push', async () => {
+  // the route's own bodies (app/api/crm/route.ts)
+  const earlier = await pushOne(id(5), recorder(() => json(409, { error: 'An earlier push of this lead has an unknown result. Check your CRM for this contact first, then record what you found.', outcome: 'unknown' })).request)
+  assert.equal(earlier.ok, false); assert.equal(earlier.state, 'unknown')
+  const unrecorded = await pushOne(id(5), recorder(() => json(502, { error: 'The result of this push could not be recorded. Check your CRM for this contact first, then record what you found.', outcome: 'unknown' })).request)
+  assert.equal(unrecorded.state, 'unknown')
+  const timeout = await pushOne(id(5), recorder(() => json(502, { error: 'The CRM did not answer in time', outcome: 'unknown' })).request)
+  assert.equal(timeout.state, 'unknown')
+  assert.match(timeout.text, /check your CRM/i, 'an unknown result always says to check the CRM')
+  const busy = await pushOne(id(5), recorder(() => json(409, { error: 'This lead is being pushed right now. Wait a moment, then check your CRM.', outcome: 'in_progress' })).request)
+  assert.equal(busy.state, 'unknown')
+  const lost = await pushOne(id(5), (async () => { throw new Error('socket hang up') }) as unknown as typeof fetch)
+  assert.equal(lost.state, 'unknown', 'a lost response may have reached the CRM')
+  assert.equal((await pushOne(id(5), recorder(() => new Response('<html>Bad gateway</html>', { status: 502 })).request)).state, 'unknown', 'a server error with no outcome is not proof nothing was created')
+  const failed = await pushOne(id(5), recorder(() => json(502, { error: 'CRM refused the record', outcome: 'failed' })).request)
+  assert.equal(failed.state, 'failed')
+  const already = await pushOne(id(5), recorder(() => json(200, { ok: true, already: true, message: 'Already in your CRM (record 4411)', external_id: '4411' })).request)
+  assert.deepEqual(already, { ok: true, state: 'already', text: 'Already in your CRM (record 4411)' })
+
+  for (const r of [earlier, timeout, busy, lost]) assert.doesNotMatch(rowResultText(r), /Not changed/, 'the row never says nothing happened')
+  assert.match(rowResultText(failed), /^Not changed: CRM refused the record/)
+  const results = { a: { ok: true, state: 'done' as const, text: 'Created' }, b: already, c: timeout, d: failed }
+  const line = bulkSummary('push', 4, results, { notRun: [], stopped: null })
+  assert.match(line, /^Pushed to your CRM: 1 of 4\./, 'already-there is not counted as pushed')
+  assert.match(line, /1 already in your CRM\./)
+  assert.match(line, /1 with an unknown result: check your CRM before pushing again\./)
+  assert.match(line, /1 not changed/)
+})
+
+test('#1038 review: the row result is a line of its own under the row, visible on a phone, and push has the same guard as reject', () => {
+  const row = table.split('\n').find(l => l.includes('data-testid="bulk-row-result"'))
+  assert.ok(row)
+  assert.match(row!, /^\s*outcome && <tr /, 'its own table row')
+  assert.match(row!, /colSpan=/)
+  assert.doesNotMatch(row!, /hidden/, 'not in a column that is hidden under 640px')
+  assert.match(row!, /rowResultText\(outcome\)/)
+  assert.match(client, /push: \(leadId: string\) => bulkStep\(leadId, \(\) => pushOne\(leadId\)\)/, 'a lead with a change on its way is not pushed beside it')
 })

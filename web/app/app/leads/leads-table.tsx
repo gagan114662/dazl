@@ -16,7 +16,7 @@ import { leadPerson } from '@/lib/people/lead-person'
 import { identityOf } from '@/lib/scan/opportunity'
 import { contactTotals, type ResultContactLead } from './result-contacts'
 import { readLeadsSort, writeLeadsSort, sortLeads, type LeadsSort, type LeadsSortKey } from './leads-table-sort.ts'
-import { BULK_MAX, toggle, prune, selectAll, type BulkActions, type BulkResult } from './leads-bulk.ts'
+import { BULK_MAX, NO_BULK_VIEW, afterBulk, rowResultText, toggle, prune, selectAll, type BulkActions, type BulkView } from './leads-bulk.ts'
 import { LeadsBulkBar } from './leads-bulk-bar'
 
 type TableLead = Parameters<typeof leadCardSummary>[0] & ResultContactLead & { lookalike_fit?: LookalikeFit | null }
@@ -72,11 +72,11 @@ export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approve
   // Ticked rows (#1038), kept per search and tab. Only rows still in the list count, so a lead that was approved,
   // rejected or filtered away is never acted on unseen.
   const selectable = !!bulk && (tab === 'review' || tab === 'approved')
-  const [bulkView, setBulkView] = useState<{ scope: string; picked: string[]; note: string; results: Record<string, BulkResult> }>({ scope, picked: [], note: '', results: {} })
-  const mine = bulkView.scope === scope ? bulkView : { scope, picked: [], note: '', results: {} }
+  const [bulkViews, setBulkViews] = useState<Record<string, BulkView>>({})
+  const mine = bulkViews[scope] ?? NO_BULK_VIEW
   const rowIds = rows.map(({ l }) => l.id)
   const picked = selectable ? prune(mine.picked, rowIds) : []
-  const pick = (ids: string[]) => setBulkView({ ...mine, picked: ids })
+  const pick = (ids: string[]) => setBulkViews(views => ({ ...views, [scope]: { ...(views[scope] ?? NO_BULK_VIEW), picked: ids } }))
   const full = picked.length >= BULK_MAX
   const allPicked = picked.length > 0 && picked.length === Math.min(rowIds.length, BULK_MAX)
   const last = useRef<{ scope: string; ids: string[] } | null>(null)
@@ -132,7 +132,7 @@ export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approve
       {selectable && <LeadsBulkBar scope={scope} actions={bulk} note={mine.note}
         chosen={picked}
         onClear={() => pick([])}
-        onDone={(done, results, note) => setBulkView({ scope: done, note, results, picked: picked.filter(id => !results[id]?.ok) })} />}
+        onDone={(done, results, note) => setBulkViews(views => afterBulk(views, done, results, note))} />}
       <div id="result-table" className="overflow-x-auto">
       {/* Fixed column widths: the long cells (signal, email) shorten with an ellipsis and the status is never pushed off the edge. */}
       <table data-testid="leads-table" aria-label="Leads" className="lead-rows w-full text-sm table-fixed">
@@ -156,14 +156,14 @@ export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approve
         </thead>
         <tbody>
           {rows.map(({ l, c, contact, person, research }) => {
-            const ticked = picked.includes(l.id), outcome = mine.results[l.id]
+            const ticked = picked.includes(l.id), outcome = selectable ? mine.results[l.id] : undefined
             const value = contact?.email || contact?.lines[0]?.number
             const channel = value && <span className="result-contact" data-testid="result-contact"
               title={value + (contact?.email ? ' · Published email' : ' · Company main line') + ' · Open for source'}>
               <span className="sr-only">{contact?.email ? 'Published email ' : 'Company main line '}</span><bdi>{value}</bdi>
             </span>
             const open = openId === l.id
-            return (
+            return [
               <tr key={l.id} data-testid="leads-row" data-lead-id={l.id} aria-selected={open} onClick={() => onOpen?.(l.id)} className={open ? 'is-open' : undefined}>
                 {selectable && <td className="lead-pick-cell" onClick={e => e.stopPropagation()}><label className="lead-pick" onClick={e => e.stopPropagation()}>
                   <input type="checkbox" data-testid="select-lead" aria-label={`Select ${c.company}`} checked={ticked}
@@ -186,15 +186,16 @@ export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approve
                 <td className="px-3 truncate max-sm:hidden">{channel || (!research && c.contactStatus ? <span className={quiet} data-testid="contact-status" title={c.contactStatus.text}>{c.contactStatus.text}</span> : <span className="text-[var(--ink-3)]">—</span>)}</td>
                 {/* the row's one pill: ready to contact (or why not yet); a decision already made is plain grey words */}
                 <td className="px-3 whitespace-nowrap max-sm:hidden">
-                  {outcome ? <span className={quiet} data-testid="bulk-row-result" title={outcome.text}>{outcome.ok ? outcome.text : 'Not changed: ' + outcome.text}</span>
-                    : l.quarantined_at ? <span className={quiet}>Rejected</span>
+                  {l.quarantined_at ? <span className={quiet}>Rejected</span>
                     : research ? <span className={quiet} data-testid="research-only-status">Research only</span>
                     : approved[l.id] || drafted?.has(l.id) ? <span className={quiet}>Approved</span>
                     : drafted == null ? <span className={quiet}>couldn&apos;t load</span>
                     : <LeadHeatBadge lead={l} />}
                 </td>
-              </tr>
-            )
+              </tr>,
+              // What a bulk action did to this lead, on a line of its own: never cut short, and shown at every width.
+              outcome && <tr key={l.id + ':result'} className="lead-row-note" data-testid="bulk-row-result" data-state={outcome.ok ? 'ok' : outcome.state ?? 'failed'}><td colSpan={7}><span className="sr-only">{c.company}: </span>{rowResultText(outcome)}</td></tr>,
+            ]
           })}
         </tbody>
       </table>

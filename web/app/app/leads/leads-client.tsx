@@ -637,7 +637,7 @@ export default function LeadsClient() {
       if (r.ok) applyLeadDecision(leadId, { quarantined_at: Math.floor(Date.now() / 1000), quarantine_reason: reason })
       return r
     }),
-    ...(crmOn ? { push: pushOne } : {}),
+    ...(crmOn ? { push: (leadId: string) => bulkStep(leadId, () => pushOne(leadId)) } : {}),
   }
   async function makeDraft(leadId: string, likely = false): Promise<string | null> {
     const result = await requestDraft(leadId, likely)
