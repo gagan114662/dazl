@@ -13,6 +13,7 @@ import { meterSignalJudge, signalJudge, type SignalJudge } from './entail.ts'
 import { requestConditions } from './conditions.ts'
 import { checkEmailSource, checkLeads, isShown, postingRecord, type CheckedLead } from './check.ts'
 import { dropUnseenProfile, enrichLeads, mergeEnriched, needsEnrichment } from './enrich.ts'
+import { requestAsksForNewLeader } from './new-leader-plan.ts'
 import { SpendRefused } from '../llm/spend-guard.ts'
 import { classifyProviderFailure } from '../llm/provider-refusal.ts'
 import { PROVIDER_RETRY_TOTAL_WAIT_MS } from '../llm/provider-retry.ts'
@@ -247,7 +248,7 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
   let notLookedUp = enrich && !accountingUncertain ? Math.max(0, todo.length - Math.max(0, Math.min(planned, maxLeads))) : 0
   if (!accountingUncertain && enrich && todo.length && maxLeads > 0) {
     try {
-      const e = await enrich(todo, { offer: input.offer ?? null, maxLeads }, api)
+      const e = await enrich(todo, { offer: input.offer ?? null, maxLeads, newLeader: requestAsksForNewLeader(input.query, input.reviewedSignals) }, api)
       add(e.usage)
       providerRefused ||= e.providerRefused === true
       enriched = e.enriched

@@ -7,7 +7,7 @@
 import Anthropic from '@anthropic-ai/sdk'
 import { classifyProviderFailure } from '../llm/provider-refusal.ts'
 import type { SearchMarket } from '../scan/search-market.ts'
-import { newLeaderPlan } from './new-leader-plan.ts'
+import { requestAsksForNewLeader, withNewLeaderPlan } from './new-leader-plan.ts'
 import { profileMarketLines } from './profile-market.ts'
 import { intentSearchPlan } from './intent-search-plan.ts'
 import { DISCOVERY_SONNET_MODEL, DISCOVERY_SONNET_PRICE as PRICE } from './pricing.ts'
@@ -75,7 +75,6 @@ ${intentSearchPlan()}
 - For hiring, prefer a readable employer careers page or the employer's own posting. If a job board requires sign-in, blocks the read, or returns no posting text, use your existing searches and reads to open a source that proves the same opening. Prefer the employer's own page, then another readable page about the same opening. Cite only text actually read. When an Indeed, ZipRecruiter or Talent posting cannot be read, use the employer name, exact role and city from the result in your next search within the existing allowance. Open the exact opening on the employer careers site or their ATS posting. Prefer that posting as evidence. If you keep the aggregator citation and have the employer-side URL and a literal quote from that opening, return alternate_evidence as that URL, quote and its own printed posting date (or null).
 - Prefer signals from the last 90 days unless the request gives its own time window. Skip anything clearly older.
 - Every qualifier in the request is a requirement, not a hint: "first" (a first sales hire means no sales team yet), "new", a funding stage, a size, an industry, a place. When the page shows the company does not meet one (it already has a sales team, it is a different industry), it is not a lead: leave it out.
-${newLeaderPlan()}
 - Then find the person the seller should contact at that company: look at the proof page first, then the company's own team, about or contact page. Give a name and title only when a page prints them. Give the person's own LinkedIn profile address (it contains /in/) only when a page links it or a search result shows it for this name at this company; never build one. If you cannot find a person, leave the person fields null and still return the lead.
 - Give an email address only when a page prints it for this company or this person, and give that page's URL. Never build an address from a name or a pattern.
 - The email must be the named person's own work address. A shared inbox (info@, sales@, hello@, contact@, reception@, founders@ and the like) is not a contact: leave email null rather than give one.
@@ -177,6 +176,8 @@ export async function discoverLeads(input: DiscoverInput, deps: { apiKey: string
   const usage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, searches: 0, requests: 0 }
   let text = '', stop = 'unknown', model = DISCOVER_MODEL
   const seen = new Map<string, SeenPage>()
+  // #1590: the new-person-in-role lines are given only when the request asks for one; otherwise the text is what every request had.
+  const instructions = withNewLeaderPlan(SYSTEM, requestAsksForNewLeader(input.query, input.reviewedSignals))
   for (let turn = 0; turn <= MAX_CONTINUATIONS; turn++) {
     const reservation = await searches.reserve(allowance)
     const finalAnswer = allowance > 0 && reservation.allowance === 0
@@ -186,8 +187,8 @@ export async function discoverLeads(input: DiscoverInput, deps: { apiKey: string
     }
     // A paused response may contain paid tool results without a final answer. Reuse that transcript once.
     const system = finalAnswer
-      ? SYSTEM + '\nThe search allowance is exhausted. Return the final JSON now with every supported company you already found. Do not call tools or invent results.'
-      : SYSTEM
+      ? instructions + '\nThe search allowance is exhausted. Return the final JSON now with every supported company you already found. Do not call tools or invent results.'
+      : instructions
     // GetFoolish/dazl-qa#48: an error this call throws with the provider's own refusal on it (lib/llm/provider-refusal.ts) is read by
     // the callers as "nothing ran, nothing to hold". That is only true of the FIRST request: an earlier turn of this same call was
     // answered and its cost is counted nowhere once the call throws, so a refusal after it is thrown as a plain error (still uncertain).

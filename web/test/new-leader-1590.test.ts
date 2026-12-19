@@ -1,25 +1,33 @@
 // #1590: a company that just put a new person in the role that buys the seller's offer shows a dated sign, and that person is the
-// contact. The finding rules are instructions to the one discovery loop (lib/discover) and its contact pass: no code decides whether
-// a lead is kept. The card says "New in role since <date>" only for a dated appointment under 90 days old, and always that it is a
-// timing clue, not proof of budget. The first request is one of the issue's own fixed production searches, word for word; the
-// companies and people are invented and the model is stubbed, so no network is used.
+// contact. The finding rules are instructions to the one discovery loop (lib/discover) and its contact pass, given only when the
+// request itself asks for a completed hire or appointment; any other request is asked exactly what main asked. No code decides
+// whether a lead is kept. The card says "New in role since <date>" only for a dated appointment under 90 days old, and always that
+// it is a timing clue, not proof of budget. The four fixed searches are the issue's own, word for word; the companies and people
+// are invented and the model is stubbed, so no network is used.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { discoverLeads, userMessage, type DiscoveredLead } from '../lib/discover/agent.ts'
 import { enrichLeads } from '../lib/discover/enrich.ts'
-import { newLeaderPlan, NEW_LEADER_SIGN_RULE, NEW_LEADER_CONTACT_RULE } from '../lib/discover/new-leader-plan.ts'
+import { newLeaderPlan, requestAsksForNewLeader, NEW_LEADER_SIGN_RULE, NEW_LEADER_CONTACT_RULE } from '../lib/discover/new-leader-plan.ts'
 import { newLeaderTimingLine, isNewLeaderSignal, NEW_LEADER_NOT_BUDGET } from '../lib/signals/new-leader-timing-line.ts'
 import { hiringTimingLine } from '../lib/signals/hiring-timing-line.ts'
 import { sseEvents, sseResponse } from './helpers/claude-sse.ts'
 
-const ISSUE_SEARCH = 'London fintech startups that just raised a seed or Series A'
+const ISSUE_SEARCHES = ['B2B SaaS founders in the US and Canada hiring their first SDR or salesperson', 'Dental clinics in Toronto opening a new location or expanding',
+  'London fintech startups that just raised a seed or Series A', 'Marketing agencies in Toronto looking to win more clients']
+const NEW_LEADER_SEARCH = 'Logistics companies that appointed a new head of operations in the last 90 days'
+// The instructions on main at aa5edcd93fd7add808c18f8f46ee04ecccfe84be, before this change: their length and SHA-256.
+const MAIN_DISCOVERY = { length: 6939, sha256: '5ee0304224945ba98d6724e562188880c42fabaae60c3cba193f83928e868bbf' }
+const MAIN_CONTACT = { length: 1913, sha256: '291aa8f3aa459667a2be6d4332dbc57ad7522469d64bb77492e16d9d8f2b3106' }
+const fingerprint = (text: string) => ({ length: text.length, sha256: createHash('sha256').update(text).digest('hex') })
 const usage = { input_tokens: 10, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, server_tool_use: { web_search_requests: 0 } }
 const NOW = new Date('2026-12-19T12:00:00Z')
 
 type DiscoveryRequest = { system: { text: string }[]; messages: { content: string }[]; tools: { name: string; max_uses: number }[] }
-async function discoveryRequest(query: string, offer?: string): Promise<DiscoveryRequest> {
+async function discoveryRequest(query: string, offer?: string, reviewedSignals?: string[]): Promise<DiscoveryRequest> {
   const requests: DiscoveryRequest[] = []
-  await discoverLeads({ query, offer, maxSearches: 2, maxFetches: 3, today: new Date('2026-12-19T00:00:00Z') }, {
+  await discoverLeads({ query, offer, reviewedSignals, maxSearches: 2, maxFetches: 3, today: new Date('2026-12-19T00:00:00Z') }, {
     apiKey: 'synthetic-test-key',
     fetch: async (_url, init) => {
       const request = JSON.parse(String(init?.body)) as DiscoveryRequest & { model: string }
@@ -30,56 +38,73 @@ async function discoveryRequest(query: string, offer?: string): Promise<Discover
   assert.equal(requests.length, 1)
   return requests[0]
 }
-
-test('#1590 discovery counts a new person in a role only when that role buys what the seller sells, on a page that names and dates it', async () => {
-  const system = (await discoveryRequest(ISSUE_SEARCH, 'Compliance reporting software')).system.map(block => block.text).join('\n')
-  assert.ok(system.includes(NEW_LEADER_SIGN_RULE), 'the discovery loop is given the rule')
-  assert.match(system, /A person newly in a role \(a new hire, a promotion, an appointment\) is a sign only when that role is the one that buys what the seller sells/)
-  assert.match(system, /When the request names the role, only that role counts/)
-  assert.match(system, /A new person in any other role is not a sign: leave the company out/)
-  assert.match(system, /The proof page must name the person and their new role and state the appointment/)
-  assert.match(system, /signal_date is the announcement date or the start date that page prints/)
-  assert.match(system, /how long someone has been in a role[^.]*is not a date: find a dated page about the appointment, or set signal_date to null/)
-  assert.match(system, /In why, say which role the person took up and how that role is responsible for what the seller sells/)
-})
-
-test('#1590 discovery and the contact pass both name the new person as the contact', async () => {
-  const system = (await discoveryRequest(ISSUE_SEARCH)).system.map(block => block.text).join('\n')
-  assert.ok(system.includes(NEW_LEADER_CONTACT_RULE), 'the discovery loop is told who to contact')
-  assert.match(NEW_LEADER_CONTACT_RULE, /When the sign is a person newly in a role, that person is the person to contact/)
-  assert.match(NEW_LEADER_CONTACT_RULE, /as the proof page prints them/)
-  assert.match(NEW_LEADER_CONTACT_RULE, /Do not put another person at the company in their place/)
-
+const systemOf = (request: DiscoveryRequest): string => request.system.map(block => block.text).join('\n')
+const appointment = { company: 'Fixture Works', domain: null, signal: 'Fixture Works appointed a new head of operations', signal_date: '2026-12-01', evidence_url: 'https://fixture-works.example/news/new-head-of-operations', evidence_quote: 'Fixture Works has appointed a new head of operations', person: null, title: null, email: null, linkedin_url: null } as DiscoveredLead
+async function contactSystem(newLeader?: boolean): Promise<string> {
   const systems: string[] = []
-  const lead = { company: 'Fixture Works', domain: null, signal: 'Fixture Works appointed a new head of operations', signal_date: '2026-12-01', evidence_url: 'https://fixture-works.example/news/new-head-of-operations', evidence_quote: 'Fixture Works has appointed a new head of operations', person: null, title: null, email: null, linkedin_url: null } as DiscoveredLead
   const blank = { domain: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null }
-  await enrichLeads([lead], {}, { apiKey: 'fixture-only', fetch: async (_u, init) => {
+  await enrichLeads([appointment], newLeader === undefined ? {} : { newLeader }, { apiKey: 'fixture-only', fetch: async (_u, init) => {
     systems.push(String(JSON.parse(String(init?.body)).system))
     return sseResponse(sseEvents({ id: 'msg_fixture', model: 'claude-haiku-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(blank) }], usage }))
   } })
   assert.equal(systems.length, 1)
-  assert.ok(systems[0].includes(NEW_LEADER_CONTACT_RULE), 'the contact pass is told the same, in the same words')
-  assert.match(systems[0], /prefer the role its own pages show running it or buying for it/, 'the existing contact rule stays')
+  return systems[0]
+}
+
+test('#1590 the request is read by the plan the person is shown: a completed hire or appointment asks for a new person in a role, nothing else does', () => {
+  assert.equal(requestAsksForNewLeader(NEW_LEADER_SEARCH), true)
+  assert.equal(requestAsksForNewLeader('Manufacturers that hired a new operations director'), true)
+  assert.equal(requestAsksForNewLeader('Independent publishers in Lisbon', ['named a new chief executive']), true, 'a reviewed signal counts as the request does')
+  assert.equal(requestAsksForNewLeader('Firms that have not appointed a new finance director'), false, 'a negated one does not')
+  for (const query of [...ISSUE_SEARCHES, 'Independent publishers opening an office in Lisbon', '', null]) assert.equal(requestAsksForNewLeader(query), false, String(query))
+})
+
+test('#1590 a request for a new person in a role is told which role counts and what the proof page must show', async () => {
+  const system = systemOf(await discoveryRequest(NEW_LEADER_SEARCH, 'Route planning software'))
+  assert.ok(system.includes(NEW_LEADER_SIGN_RULE), 'the discovery loop is given the rule')
+  assert.match(system, /A person newly in a role \(a new hire, a promotion, an appointment\) is a sign only when that role is the one that buys what the seller sells/)
+  assert.match(system, /When the request names the role, only that role counts/)
+  assert.match(system, /A new person in any other role is not a sign: leave the company out/)
+  assert.match(system, /The proof page must state the appointment and the new role/)
+  assert.match(system, /signal_date is the announcement date or the start date that page prints/)
+  assert.match(system, /how long someone has been in a role is not a date: find a dated page about the appointment, or set signal_date to null/)
+  assert.match(system, /In why, say which role was taken up and how that role is responsible for what the seller sells/)
+  // With the added lines taken out, it is main's text.
+  assert.deepEqual(fingerprint(system.replace(newLeaderPlan() + '\n', '')), MAIN_DISCOVERY)
+  assert.ok(system.indexOf(newLeaderPlan()) < system.indexOf('- Then find the person the seller should contact'), 'placed with the contact rule, before the reply format')
+})
+
+test('#1590 the new person is the contact in both passes, and is left empty, never guessed, when no page names them', async () => {
+  const system = systemOf(await discoveryRequest(NEW_LEADER_SEARCH))
+  assert.ok(system.includes(NEW_LEADER_CONTACT_RULE), 'the discovery loop is told who to contact')
+  assert.match(NEW_LEADER_CONTACT_RULE, /When the sign is a person newly in a role, that person is the person to contact/)
+  assert.match(NEW_LEADER_CONTACT_RULE, /as a page prints them/)
+  assert.match(NEW_LEADER_CONTACT_RULE, /When no page names that person, leave the person fields null: never guess a name, and do not put another person at the company in their place/)
+
+  const contact = await contactSystem(true)
+  assert.ok(contact.includes(NEW_LEADER_CONTACT_RULE), 'the contact pass is told the same, in the same words')
+  assert.deepEqual(fingerprint(contact.replace(NEW_LEADER_CONTACT_RULE + '\n', '')), MAIN_CONTACT)
+  assert.ok(contact.indexOf(NEW_LEADER_CONTACT_RULE) < contact.indexOf('Reply with ONLY a JSON object'), 'before the reply format')
 })
 
 test('#1590 the added guidance names no trade, place, company or job title of its own', () => {
-  assert.doesNotMatch(newLeaderPlan(), /\b(?:sales|sdr|marketing|engineer|dental|clinic|agency|saas|fintech|toronto|london|chief|ceo|cto|cro|vp|director|founder|owner)\b/i)
+  assert.doesNotMatch(newLeaderPlan(), /\b(?:sales|sdr|marketing|engineer|dental|clinic|agency|saas|fintech|logistics|toronto|london|chief|ceo|cto|cro|vp|head|director|manager|founder|owner|months?)\b/i)
 })
 
-test('#1590 a request is asked exactly as before: same message, same tools, every earlier rule still there in order', async () => {
-  const query = 'Independent publishers opening an office in Lisbon'
-  const request = await discoveryRequest(query, 'Translation services')
-  assert.equal(request.messages[0].content, ['Today is 2026-12-19.', 'The seller sells: Translation services', `Find: ${query}`, 'Return up to 10 leads.'].join('\n'))
-  assert.equal(request.messages[0].content, userMessage({ query, offer: 'Translation services' }, '2026-12-19', 10))
-  assert.deepEqual(request.tools.map(tool => [tool.name, tool.max_uses]), [['web_search', 2], ['web_fetch', 3]])
-  const system = request.system.map(block => block.text).join('\n')
-  // Only lines were added: with them taken out, nothing else is missing.
-  const earlier = system.replace(newLeaderPlan() + '\n', '')
-  assert.equal(earlier.length, system.length - newLeaderPlan().length - 1)
-  const kept = ['The sign is whatever the request asks for', 'Search for the signal first', 'For hiring, prefer a readable employer careers page', 'Prefer signals from the last 90 days', 'Every qualifier in the request is a requirement, not a hint',
-    'Then find the person the seller should contact at that company', 'Give an email address only when a page prints it', 'Never invent a company, a person, a date, a quote or a URL', 'When you are done, reply with ONLY a JSON object']
-  let at = -1
-  for (const rule of kept) { const next = earlier.indexOf(rule); assert.ok(next > at, `kept in place: ${rule}`); at = next }
+test('#1590 a request that is not about a new person in a role is asked exactly what main asked, byte for byte', async () => {
+  for (const query of [...ISSUE_SEARCHES, 'Independent publishers opening an office in Lisbon']) {
+    const request = await discoveryRequest(query, 'Translation services')
+    assert.deepEqual(fingerprint(systemOf(request)), MAIN_DISCOVERY, query)
+    assert.equal(request.messages[0].content, userMessage({ query, offer: 'Translation services' }, '2026-12-19', 10))
+    assert.equal(request.messages[0].content, ['Today is 2026-12-19.', 'The seller sells: Translation services', `Find: ${query}`, 'Return up to 10 leads.'].join('\n'))
+    assert.deepEqual(request.tools.map(tool => [tool.name, tool.max_uses]), [['web_search', 2], ['web_fetch', 3]])
+  }
+  assert.deepEqual(fingerprint(await contactSystem()), MAIN_CONTACT, 'the contact pass, when nothing says the request asked')
+  assert.deepEqual(fingerprint(await contactSystem(false)), MAIN_CONTACT, 'the contact pass, for a request that did not ask')
+  // The request for a new person changes only the instructions: its message and tools are built as before.
+  const asked = await discoveryRequest(NEW_LEADER_SEARCH, 'Translation services')
+  assert.equal(asked.messages[0].content, userMessage({ query: NEW_LEADER_SEARCH, offer: 'Translation services' }, '2026-12-19', 10))
+  assert.deepEqual(asked.tools.map(tool => [tool.name, tool.max_uses]), [['web_search', 2], ['web_fetch', 3]])
 })
 
 test('#1590 the card says "New in role since <date>" only for a dated appointment under 90 days old, and always that it is not proof of budget', () => {
