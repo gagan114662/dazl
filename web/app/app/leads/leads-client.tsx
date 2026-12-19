@@ -26,7 +26,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import Link from 'next/link'
 import { providerIssueText, type ProviderIssue } from '@/lib/scan/provider-issue-text'
 import type { CostPerVerificationPass } from '@/lib/scan/cost-per-verification-pass'
-import { emptyLeadsMessage, heldCandidateReasonText, scanPollMs, statusFailLimit, readyRepeats, reviewListSplit, reviewTimingCopy, scanCountTags, scoreLabel, quoteNote, timingHeadline, visibleReadyLeads, type CurrentScanSplit } from '@/lib/scan/leads-view'
+import { emptyLeadsMessage, heldCandidateNextStep, heldCandidateReasonText, scanPollMs, statusFailLimit, readyRepeats, reviewListSplit, reviewTimingCopy, scanCountTags, scoreLabel, quoteNote, timingHeadline, visibleReadyLeads, type CurrentScanSplit } from '@/lib/scan/leads-view'
 import { eventTypeLabel } from '@/lib/events/labels'
 import { findContactOffered } from '@/lib/scan/find-contact-eligible'
 import { contactsFromEnrichments, onlyNameOnly, peopleSourceText, type RankedPerson } from '@/lib/people/rank'
@@ -1611,7 +1611,7 @@ export default function LeadsClient() {
       {heldCandidates.length > 0 && (
         <section className="card p-4 mb-4 text-sm" aria-label="Held by checks" data-testid="held-candidates">
           <h2 className="font-medium mb-2">Held by checks ({heldCandidates.length})</h2>
-          <p className="text-[var(--ink-2)] mb-2">These results are here for reference. You can read the source when a link is available.</p>
+          <p className="text-[var(--ink-2)] mb-2">These results are here for reference. Each one says what is missing and what you can do next.</p>
           <ul className="space-y-1">
             {heldCandidates.map(h => (
               <li key={h.id} data-testid="held-candidate">
@@ -1619,7 +1619,7 @@ export default function LeadsClient() {
                 {h.signal ? <span className="text-[var(--ink-2)]"> · {h.signal}</span> : null}
                 {h.event_date ? <span className="text-[var(--ink-2)]"> · {h.event_date}</span> : null}
                 <span className="ml-1 rounded bg-[var(--bg-2,#f3f3f3)] px-1" data-testid="held-reason">{heldCandidateReasonText(h.hold_reason)}</span>
-                {/^https:\/\//.test(h.source_url) ? <a className="ml-1 underline" href={h.source_url} target="_blank" rel="noopener noreferrer nofollow">Read source</a> : null}
+                {(step => <span className="block text-[var(--ink-2)]" data-testid="held-next-step">{step.text} <a className="underline" href={step.href} {...(step.external ? { target: '_blank', rel: 'noopener noreferrer nofollow' } : {})}>{step.label}</a></span>)(heldCandidateNextStep(h.hold_reason, h.source_url))}
               </li>
             ))}
           </ul>

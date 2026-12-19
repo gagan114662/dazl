@@ -2,6 +2,7 @@ import { SAVE_FAILED_LABEL, SAVE_FAILED_DETAIL } from '../plain-problem.ts'
 import { enrichState } from './enrichment.ts'
 import { CLAUDE_KEY_REQUIRED_COPY } from '../error-copy.ts'
 import { sourceEntryText, sourceName } from '../source-progress-copy.ts'
+import { dropReasonText } from '../leads/drop-reasons-copy.ts'
 
 // What a past scan ended as, read only from what the scan job row records (status, error and the counts the runner
 // writes when it finishes), with one next step each. Used by the Leads history, the Home plays and the campaign page so
@@ -71,7 +72,15 @@ export interface ScanRecord {
 const usd = (v: number) => { const up = Math.ceil(v * 1e4 - 1e-9) / 1e4; return `$${Math.abs(up * 100 - Math.round(up * 100)) < 1e-9 ? up.toFixed(2) : up.toFixed(4)}` }
 const countedAmount = (j: ScanRecord) => typeof j.uncertain_usd === 'number' && Number.isFinite(j.uncertain_usd) && j.uncertain_usd > 0 ? usd(j.uncertain_usd) : null
 const countedSteps = (j: ScanRecord) => typeof j.uncertain_steps === 'number' && Number.isSafeInteger(j.uncertain_steps) && j.uncertain_steps > 0 ? j.uncertain_steps : null
-const reasonList = (r: Record<string, number> | null | undefined) => r ? Object.entries(r).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k.replace(/^(?:review|dropped):/, '').replace(/_/g, ' ')} x${v}`).join(', ') : ''
+// #2256: why everything was dropped, in whole plain phrases (lib/leads/drop-reasons-copy.ts), most frequent first. A stored
+// reason key is never shown: an unknown one is counted as "another reason", and results kept back for a check are counted together.
+function reasonList(r: Record<string, number> | null | undefined): string {
+  const counted = Object.entries(r ?? {}).filter(([, n]) => typeof n === 'number' && n > 0).sort((a, b) => b[1] - a[1])
+  const parts = counted.filter(([k]) => !k.startsWith('review:')).map(([k, n]) => dropReasonText(k.replace(/^dropped:/, ''), n))
+  const unverified = counted.filter(([k]) => k.startsWith('review:')).reduce((sum, [, n]) => sum + n, 0)
+  if (unverified > 0) parts.push(`${unverified} ${unverified === 1 ? 'result' : 'results'} could not be verified`)
+  return parts.join(', ')
+}
 // Zero match is claimed only when EVERY recorded source genuinely returned nothing: the search came back with a recorded 0, no source failed, none returned evidence that
 // extracted no candidates, and none was unavailable / not run (those are unknown, not zero).
 const ZERO_MATCH = (): ScanOutcome => ({ kind: 'zero_match', label: 'Zero match - the sources returned nothing', detail: 'The search and the other sources came back with no results for this request, and none of them failed.', next: { text: 'Widen the search', href: NEW_SCAN } })
@@ -308,5 +317,5 @@ function finished(j: ScanRecord, open: string): ScanOutcome {
   if (found === 0 && verified === 0 && review === 0) return sourcesFailed(j) ? { kind: 'failed', label: `Failed - ${j.failed_sources!.join(', ')} had an error`, detail: 'A source failed, so the empty result is not proof that nothing matches.', next: { text: 'Try again', href: NEW_SCAN, rerun: true } } : emptyResult(j, open)
   if (verified > 0) return { kind: 'leads', label: `${found} found: ${verified} source-checked, ${review} need${review === 1 ? 's' : ''} your review, ${dropped} dropped`, next: null }
   if (review > 0) return { kind: 'review_only', label: `${found} found: none passed the checks on their own, ${review} need${review === 1 ? 's' : ''} your review`, next: { text: `Review ${review === 1 ? 'it' : 'them'}`, href: open } }
-  return { kind: 'all_dropped', label: `${found} found, all dropped by the checks`, ...(j.reject_reasons ? { detail: `Rejected: ${reasonList(j.reject_reasons)}.` } : {}), next: { text: 'See why they were dropped', href: open } }
+  return { kind: 'all_dropped', label: `${found} found, all dropped by the checks`, ...(reasonList(j.reject_reasons) ? { detail: `${reasonList(j.reject_reasons)}.` } : {}), next: { text: 'See why they were dropped', href: open } }
 }
