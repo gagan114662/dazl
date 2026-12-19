@@ -159,8 +159,10 @@ test('an address emailed before is held while dazl cannot check for their reply 
   const db = setup({ replyTables: true })
   const first = approvedCopy(db)
   await markSentManually(db, 'A', first.mid, { wordsRev: rev(db, first.mid), now: NOW })
-  // a second lead at the same address
-  const second = approvedCopy(db, 'A', 'lead@acme.example')
+  // a second lead at the same address, in the same search (#855: another search's lead is held by the recipient cooldown first)
+  const second = addDraft(db, 'A', 'lead@acme.example')
+  db.prepare('UPDATE leads SET scan_job_id = (SELECT scan_job_id FROM leads WHERE id = ?) WHERE id = ?').run(first.lead, second.lead)
+  approve(db, 'A', second.mid, false, { copyOut: true })
   assert.equal(copyOutBlockReason(db, 'A', second.mid, { now: NOW }), 'reply_sync_stale')
 })
 

@@ -1,5 +1,6 @@
 // Fixed customer-facing copy only. Neither a proxy error nor a future server
 // error can supply the message, navigation target or draft identity.
+import { RECIPIENT_COOLDOWN_WORDS } from './recipient-cooldown.ts'
 export type DraftFeedback = { id: string | null; text: string; business?: boolean }
 const refusal: Record<string, string> = {
   seller_context_required: 'Add your company name in Business, then try creating the draft again.',
@@ -21,6 +22,7 @@ const refusal: Record<string, string> = {
   lead_ungraded: 'The fit check is incomplete. Run the search again.',
   lead_excluded: 'Your search excludes this company.',
   suppressed: 'This contact has opted out or is on your do-not-contact list.',
+  recipient_cooldown: RECIPIENT_COOLDOWN_WORDS,
   already_drafted: 'A message already exists for this lead. Check Drafts before continuing.',
 }
 const unconfirmed = 'We couldn’t confirm whether the draft was saved. Check Drafts before trying again.'

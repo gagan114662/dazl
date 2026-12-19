@@ -303,7 +303,7 @@ test('approval freezes lead signal context, preserving secondary signals and tes
   db.prepare("UPDATE leads SET signals='[\"hiring\",\"funding\"]',signal_kind='hiring',source_kind='query' WHERE id=?").run(lead)
   saveSettings(db,'A',{sender_name:'Pat',postal_address:'1 King St W, Toronto ON M5H 1A1'})
   const id=createDraft(db,'A',lead,'Seller', { manual: true }); approve(db,'A',id)
-  const row=db.prepare('SELECT signals_json,signal_kind,source_kind FROM outreach_signal_context WHERE message_id=?').get(id) as any
+  const row=db.prepare('SELECT signals_json,signal_kind,source_kind FROM outreach_signal_context WHERE message_id=?').get(id) as { signals_json: string | null; signal_kind: string | null; source_kind: string | null } | undefined
   assert.deepEqual(row,{signals_json:'["hiring","funding"]',signal_kind:'hiring',source_kind:'query'})
 })
 
@@ -345,7 +345,8 @@ test('a crawled address needs the user identity review at approve and at send, n
   assert.equal(await sendMessage(db, 'A', 'legacy1', deps({ sendFn })), 'sent')
   assert.equal(sent.length, 1)
   // An address printed on the cited page is unaffected.
-  const own = addLead(db, 'A')
+  // #855: another address, since info@northside.example was just emailed from this workspace's other search (cooldown).
+  const own = addLead(db, 'A', { contact: 'sales@northside.example' })
   const id2 = createDraft(db, 'A', own, 'Acme', { manual: true }); approve(db, 'A', id2)
 })
 
