@@ -17,6 +17,7 @@
 // qualifyProspect: a prospect who states they need a capability the record does not ship is no_fit (unavailable) or
 // waitlist (limited), never pitched by automation. Bounded on purpose: a need-phrase list, not a parser; job-ad
 // requirement language ("experience with Salesforce") is not the buyer's requirement of dazl.
+import { PRICE_DISCLOSURE } from '../plans.ts'
 import type { Capability, ProductTruth } from '../product-truth.ts'
 import type { ProductFacts } from '../replies/buyer-answers.ts'
 
@@ -88,7 +89,10 @@ export function truthClaimIssues(text: string, truth: ProductTruth, o: ClaimOpti
     reliesOnTruth = true
     const published = new Set(truth.pricing.plans.map(p => p.monthlyUsd))
     if (prices.some(p => !published.has(p))) issues.add('price_not_in_truth')
-    if (!(disclosedKey && PROVIDER_COST.test(scan))) issues.add('byok_not_disclosed')
+    // #1933: the full published disclosure explains both the legacy connection requirement and separate billing.
+    // It applies only to a price claim. It never satisfies a limited integration's own credential requirement.
+    const publishedFunding = truth.pricing.disclosure === PRICE_DISCLOSURE && scan.includes(PRICE_DISCLOSURE)
+    if (!((disclosedKey || publishedFunding) && PROVIDER_COST.test(scan))) issues.add('byok_not_disclosed')
   }
   if (o.acceptedVersion && o.acceptedVersion !== truth.version && reliesOnTruth) issues.add('product_truth_changed')
   return [...issues]
@@ -113,15 +117,14 @@ const usd = (n: number) => `$${n}`
 // pricing, prerequisites, limits and the integrations an answer may confirm are exactly what the record ships.
 export function productFactsFromTruth(truth: ProductTruth, urls: { signupUrl: string; bookingUrl: string | null }): ProductFacts {
   const avail = (k: Capability['kind']) => truth.capabilities.filter(c => c.kind === k && c.state === 'available')
-  const models = avail('model').map(c => c.id.split(':')[1]).map(v => v === 'openai' ? 'OpenAI' : v === 'anthropic' ? 'Anthropic' : v)
   const senders = avail('channel').map(c => c.name)
   const notShipped = truth.capabilities.filter(c => c.kind === 'channel' && c.state === 'unavailable').map(c => c.name)
-  const plans = truth.pricing.plans.map(p => `${p.id[0].toUpperCase()}${p.id.slice(1)} is ${usd(p.monthlyUsd)} a month (${p.scansPerMonth === null ? 'unlimited scans' : `${p.scansPerMonth} scans a month`})`)
+  const plans = truth.pricing.plans.map(p => `${p.id[0].toUpperCase()}${p.id.slice(1)} is ${usd(p.monthlyUsd)} a month (${p.scansPerMonth === null ? 'no monthly count limit' : `${p.scansPerMonth} searches per month at most, separate from the free allowance`})`)
   return {
     version: truth.version,
     pricing: `${plans.join('. ')}. ${truth.pricing.disclosure}`,
-    prerequisites: `You need a Google account, a ${list(senders)} mailbox to send from, and your own ${list(models)} key.`,
-    howToStart: `Sign in with Google, add your own ${list(models)} key and describe who you sell to.`,
+    prerequisites: `Sign in to dazl to use your free search allowance. Further searches require an eligible provider account previously connected to your workspace. To send email, connect a ${list(senders)} mailbox.`,
+    howToStart: 'Sign in to dazl and describe who you sell to.',
     limitations: `Email goes from your own ${list(senders)} only, at most ${truth.limits.accountSendsPerDay} sends a day per account, to published addresses only. Not available: ${notShipped.join(', ')}.`,
     signupUrl: urls.signupUrl, bookingUrl: urls.bookingUrl,
     knownIntegrations: [...avail('channel'), ...avail('crm')].map(c => c.name),

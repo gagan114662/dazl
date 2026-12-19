@@ -66,17 +66,17 @@ test('both policies are final, with no placeholder and no draft notice (privacy:
   }
   assert.doesNotMatch(read('lib/legal/policy.ts'), /DRAFT_NOTICE/)
   // Each text has its own date. The privacy policy's moved with its #1428 revision, then with global unsubscribes (2026-12-14).
-  assert.match(privacy, /^Last updated: 17 December 2026\./)
-  assert.match(terms, /^Last updated: 17 December 2026\./)
+  assert.match(privacy, /^Last updated: 18 December 2026\./)
+  assert.match(terms, /^Last updated: 18 December 2026\./)
   // every owner-supplied fact is shown somewhere in the text
   for (const v of Object.values(OWNER_PLACEHOLDERS)) assert.ok(privacy.includes(v) || terms.includes(v), `${v} is not shown`)
-  // The approved terms, sentence by sentence (decision on #1579, 2026-11-23).
+  // Keep the approved terms (#1579) and distinguish legacy billing after #1703 disabled new connections.
   for (const s of [
     `These terms are between you and ${OWNER_PLACEHOLDERS.legalName}, ${OWNER_PLACEHOLDERS.companyRegistration}. dazl is a product of Mathematricks - F.Z.E.`,
     'By creating an account you agree to these Terms and to the Privacy Policy.',
     'Autopilot is not available during the beta. Every message is reviewed and sent by you.',
     'You are responsible for any disclosure the law where your recipient lives requires.',
-    'If you connect your own Anthropic key, usage is billed to you by Anthropic.',
+    'If dazl uses an Anthropic account you previously connected, Anthropic bills you directly for that usage.',
     "The beta plan stays free unless you choose to subscribe. We’ll give at least 30 days' notice by email before ending free beta access. Your account will never switch to a paid plan automatically.",
     'Pro is optional. If you subscribe through Stripe, you pay US$49 per month',
     'During the beta the service is provided "as is", with no warranties.',
@@ -190,14 +190,14 @@ test('AI, enrichment and CRM providers named in the policy are the ones the code
   const crm = /CRM_PROVIDERS[^=]*=\s*\[([^\]]+)\]/.exec(read('lib/crm/index.ts'))
   assert.ok(crm, 'CRM provider allowlist (CRM_PROVIDERS) not found in lib/crm/index.ts')
   assert.deepEqual(crm[1].split(',').map(s => s.trim().replace(/'/g, '')).sort(), Object.keys(FACTS.crmProviders).sort())
-  // #1428: the text names the providers a customer can really connect today (Anthropic key; a CRM in Settings, app/api/crm/route.ts
+  // #1428: the text names the model provider and CRMs available in Settings (app/api/crm/route.ts
   // has no switch), and not the ones the launch configuration never calls (next test).
   for (const name of ['Anthropic', 'HubSpot', 'Pipedrive']) assert.ok(privacy.includes(name), `privacy policy does not name ${name}`)
   assert.match(read('app/api/crm/route.ts'), /pushLead\(cfg, lead\)/)
-  // the free trial runs on dazl's own Anthropic key
+  // dazl provides trial access. #1703 retired new customer key connections.
   assert.match(read('lib/scan/trial.ts'), /DAZL_TRIAL_ANTHROPIC_KEY/)
   assert.match(read('lib/scan/trial.ts'), /Absent means the trial is off/)
-  assert.match(privacy, /trial scans run on dazl's own Anthropic key/)
+  assert.match(privacy, /dazl provides the Anthropic access for trial searches/)
   assert.match(privacy, /the free trial when it is enabled/)
 })
 

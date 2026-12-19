@@ -286,3 +286,15 @@ test('audit (#402): the send-gate claim check reads the lead row and holds a Fac
   assert.deepEqual(claimIssuesFor(bound, 'We find your buyers in Facebook groups.', ...draftClaimContextFor(db, 'A', 'ok')), ['capability_unavailable:source:facebook'])
   assert.deepEqual(claimIssuesFor(bound, body, ...draftClaimContextFor(db, 'A', 'gone')), ['prospect_context_missing'])
 })
+
+test('an exact legacy funding disclosure covers only pricing and gives no permission to promise other integrations', () => {
+  const ask = (s: string) => truthClaimIssues('Pro is $49 a month. ' + s, truth)
+  assert.deepEqual(ask(PRICE_DISCLOSURE), [])
+  assert.ok(ask('A previously connected provider bills separately.').includes('byok_not_disclosed'))
+  assert.ok(ask(PRICE_DISCLOSURE.replace('no extra searches', 'extra searches')).includes('byok_not_disclosed'))
+  assert.ok(ask(PRICE_DISCLOSURE + ' Contacts can be enriched with Apollo.').includes('capability_limited:enrichment:apollo'))
+  const facts = productFactsFromTruth(truth, { signupUrl: 'https://app.example/sign-up', bookingUrl: null })
+  assert.match(facts.pricing, /at most, separate from the free allowance/)
+  assert.match(facts.prerequisites, /previously connected/)
+  assert.doesNotMatch([facts.pricing, facts.prerequisites, facts.howToStart].join(' '), /unlimited scans|own .*key|add .*key and describe/i)
+})

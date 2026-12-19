@@ -32,8 +32,8 @@ export const FREE_BETA_TERMS = "The beta plan stays free unless you choose to su
 export const OWNER_PLACEHOLDERS = {
   legalName: 'Mathematricks - F.Z.E',
   companyRegistration: 'a Free Zone Establishment with limited liability in the Ajman Free Zone, United Arab Emirates (licence and registration no. 47839, first issued 23 July 2025; authorized capital AED 100,000), with its premises at Office C1-1F-SF11592, Ajman Free Zone C1 Building, Ajman, United Arab Emirates',
-  lastUpdated: '17 December 2026',
-  termsLastUpdated: '17 December 2026',   // the terms of service
+  lastUpdated: '18 December 2026',
+  termsLastUpdated: '18 December 2026',   // the terms of service
   privacyContact: 'privacy@dazl.ai',
   systemMailProvider: 'Resend',   // production's SYSTEM_MAIL_SMTP_URL host is smtp.resend.com (checked 2026-11-22)
 } as const
@@ -232,7 +232,7 @@ export const PRIVACY: Section[] = [
   { heading: 'What we collect about you (customers)', paragraphs: [
     'Account details: your name, email address, optional business name, and a salted scrypt hash of your password (never the password itself). If you sign in with Google, the name, email address and account identifier Google returns.',
     'Session records: a hash of each sign-in token, a coarse device label such as "Chrome on macOS" (the raw browser header is not stored), and when the session was last used.',
-    `Credentials you give us: your Anthropic key, any enrichment or CRM keys you save, your Gmail authorization, and any social-site session you save for the optional advanced connector. These are stored encrypted (AES-256-GCM, with a key held only in the server environment); the secrets themselves are never included in a data export.`,
+    `We store any credentials from a previously connected Anthropic account, any enrichment or CRM keys you save, your Gmail authorization and any social-site session you save for the optional advanced connector. These are stored encrypted (AES-256-GCM, with a key held only in the server environment); the secrets themselves are never included in a data export.`,
     'Your business profile, the prospects your searches find, and the drafts and messages you send.',
   ] },
   { heading: 'What we hold about prospects', paragraphs: [
@@ -245,7 +245,7 @@ export const PRIVACY: Section[] = [
   ] },
   { heading: 'How we use it', paragraphs: [
     'To run your account, find and score prospects, draft outreach, send the messages you approve, and keep the service secure.',
-    'Your search request, your business profile and page text about prospects are sent to Anthropic, whose Claude models find and score leads (including the web searches and page reads the model makes for your search) and write drafts. If the free trial is enabled, trial scans run on dazl\'s own Anthropic key; everything else runs on the Anthropic key you saved.',
+    'Your search request, your business profile and page text about prospects are sent to Anthropic, whose Claude models find and score leads (including the web searches and page reads the model makes for your search) and write drafts. dazl no longer accepts new AI credentials. When the free trial is available, dazl provides the Anthropic access for trial searches.',
   ] },
   { heading: 'Gmail', paragraphs: [
     'Outreach is sent from your own Gmail account, and only the messages you approve. Connecting it grants send access only (gmail.send). dazl does not ask for access to read your mailbox and does not read your replies.',
@@ -259,7 +259,7 @@ export const PRIVACY: Section[] = [
   { heading: 'Service providers', paragraphs: [
     'Stripe handles optional Pro subscriptions. When you start checkout, we send Stripe your account email or Stripe customer identifier, your workspace identifier and the selected plan. You enter payment details directly with Stripe. Stripe sends us customer and subscription identifiers, payment status and refund information so we can manage access and billing.',
     `Google (sign-in, and sending the messages you approve from your Gmail), Anthropic (AI models, including the web searches and page reads its models make for your searches, and the free trial when it is enabled), Cloudflare (the dazl.ai domain name service, and routing of email sent to our dazl.ai addresses), and PostHog (product analytics: which steps of dazl an account reaches, such as signing up, connecting Gmail, starting a search and sending a message, with counts such as how many leads a search showed; never the names or email addresses of prospects). Hosting and backups: ${FACTS.hostingProvider}. Account emails such as password resets are sent through ${P.systemMailProvider}.`,
-    `Providers you choose and connect with your own account or key: Anthropic (AI models, on your own key), and ${crm} (lead export to your CRM, only when you connect one in Settings). Their use of the data is governed by your agreement with them.`,
+    `If you connect a CRM in Settings, you can export leads to ${crm}. Each provider handles your data under your agreement with them. This also applies if you previously connected an Anthropic account.`,
     'Public sources dazl queries receive the search terms it sends - a company or industry name, for the Norwegian business register and UK Companies House a place and industry filter, and for SEC EDGAR a city, state and date range (a term can be personal data when it names a person, such as the name or address of a sole trader) - and no account data: company websites and public pages, GitHub, job boards (Greenhouse, Lever, Ashby, Workable, SmartRecruiters), the GDELT news index, Hacker News search, SEC EDGAR, the Norwegian business register (Brønnøysundregistrene), careers pages on company websites, Companies House (UK), RSS/Atom feeds you supply, YouTube (through the YouTube Data API), V2EX topics (read directly and through the sov2ex search service), public job feeds such as We Work Remotely, and, to find a company\'s own website, Wikidata (the company name) OpenStreetMap\'s Nominatim search (the company name and the requested place) and, as a last step, DuckDuckGo\'s HTML search (the company name and the requested place), and, to list businesses mapped in a requested area, OpenStreetMap\'s Nominatim search (the requested place) and public OpenStreetMap Overpass servers (that area\'s map boundary and the business categories searched). dazl reads public job postings on these boards to confirm posting dates.',
     'Error reports go to an error-monitoring service or, through Telegram, to the dazl team. Both carry only the error type, code locations and a request id: never messages, account identifiers, request bodies or personal data. The server\'s own error log keeps the fuller scrubbed record, including the scrubbed message.',
     'We do not sell personal information, and we do not share it for advertising. We pass it only to the service providers listed here, to do the jobs described.',
@@ -301,12 +301,12 @@ export const TERMS: Section[] = [
   { heading: 'Acceptable use', paragraphs: [
     'No spam, no purchased lists, no messages to people who asked to stop, no illegal or deceptive content. You must comply with the anti-spam and privacy laws that apply to you and your recipients, for example CASL in Canada, CAN-SPAM in the US, and PECR and GDPR in the UK and EU.',
   ] },
-  { heading: 'Your key', paragraphs: [
-    'If you connect your own Anthropic key, usage is billed to you by Anthropic. Cost figures dazl shows for that usage are estimates.',
+  { heading: 'Previously connected Anthropic accounts', paragraphs: [
+    'dazl no longer accepts new AI credentials. If dazl uses an Anthropic account you previously connected, Anthropic bills you directly for that usage. Cost figures dazl shows for that usage are estimates.',
   ] },
   { heading: 'Plans and billing', paragraphs: [
     FREE_BETA_TERMS,
-    'Pro is optional. If you subscribe through Stripe, you pay US$49 per month starting when you confirm your subscription. It renews monthly until you cancel. To stop renewal, choose Manage billing in Settings. You keep access until the end of your paid period. Your AI provider bills usage on your own key separately.',
+    'Pro is optional. If you subscribe through Stripe, you pay US$49 per month starting when you confirm your subscription. It renews monthly until you cancel. To stop renewal, choose Manage billing in Settings. You keep access until the end of your paid period. Pro does not increase your free search allowance. The subscription is separate from any charges for a previously connected Anthropic account.',
   ] },
   { heading: 'Liability and termination', paragraphs: [
     'During the beta the service is provided "as is", with no warranties.',
