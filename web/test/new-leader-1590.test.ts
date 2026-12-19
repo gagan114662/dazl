@@ -107,24 +107,30 @@ test('#1590 a request that is not about a new person in a role is asked exactly 
   assert.deepEqual(asked.tools.map(tool => [tool.name, tool.max_uses]), [['web_search', 2], ['web_fetch', 3]])
 })
 
-test('#1590 the card says "New in role since <date>" only for a dated appointment under 90 days old, and always that it is not proof of budget', () => {
+const card = (signal: string | null, signal_kind: string | null, event_date: string | null, day_verified?: boolean) => newLeaderTimingLine({ signal, signal_kind, event_date, day_verified }, NOW)
+
+test('#1590 the card says "New in role since <date>" only for a machine-verified appointment date under 90 days old, and always that it is not proof of budget', () => {
   const signal = 'Fixture Works appointed Dana Ruiz as head of operations'
-  assert.equal(newLeaderTimingLine(signal, null, '2026-11-20', NOW), `New in role since 2026-11-20. ${NEW_LEADER_NOT_BUDGET}`)
+  assert.equal(card(signal, null, '2026-11-20', true), `New in role since 2026-11-20. ${NEW_LEADER_NOT_BUDGET}`)
   assert.match(NEW_LEADER_NOT_BUDGET, /timing clue, not proof of budget/)
+  // A date nothing proved (the model's own claim) is never shown as the day the person started: no flag fails closed.
+  assert.equal(card(signal, null, '2026-11-20', false), NEW_LEADER_NOT_BUDGET)
+  assert.equal(card(signal, null, '2026-11-20'), NEW_LEADER_NOT_BUDGET)
+  assert.equal(newLeaderTimingLine({ signal, signal_kind: null, event_date: '2026-11-20', day_verified: 'yes' as unknown as boolean }, NOW), NEW_LEADER_NOT_BUDGET)
   // An old appointment is never shown as new; an undated or future one gets no date either. The caution still shows.
-  assert.equal(newLeaderTimingLine(signal, null, '2026-09-01', NOW), NEW_LEADER_NOT_BUDGET)
-  assert.equal(newLeaderTimingLine(signal, null, null, NOW), NEW_LEADER_NOT_BUDGET)
-  assert.equal(newLeaderTimingLine(signal, null, '2027-01-05', NOW), NEW_LEADER_NOT_BUDGET)
-  assert.equal(newLeaderTimingLine(signal, null, 'last month', NOW), NEW_LEADER_NOT_BUDGET)
+  assert.equal(card(signal, null, '2026-09-01', true), NEW_LEADER_NOT_BUDGET)
+  assert.equal(card(signal, null, null, true), NEW_LEADER_NOT_BUDGET)
+  assert.equal(card(signal, null, '2027-01-05', true), NEW_LEADER_NOT_BUDGET)
+  assert.equal(card(signal, null, 'last month', true), NEW_LEADER_NOT_BUDGET)
   // The stored kind decides first, as it does for hiring.
   assert.equal(isNewLeaderSignal('A change at the top of the company', 'leadership_change'), true)
-  assert.equal(newLeaderTimingLine('A change at the top of the company', 'leadership_change', '2026-12-10', NOW), `New in role since 2026-12-10. ${NEW_LEADER_NOT_BUDGET}`)
+  assert.equal(card('A change at the top of the company', 'leadership_change', '2026-12-10', true), `New in role since 2026-12-10. ${NEW_LEADER_NOT_BUDGET}`)
 })
 
 test('#1590 leads with any other signal show what they showed before: no new line, and the hiring line is unchanged', () => {
   for (const [signal, kind] of [['Fixture Works raised $4 million in seed funding', null], ['Fixture Works opened a new location in Lisbon', 'expansion'], ['Fixture Works is hiring a head of operations', 'hiring'],
     ['Fixture Works is hiring an operations director', null], ['Posted a front desk receptionist job', null], ['', null], [null, null]] as const) {
-    assert.equal(newLeaderTimingLine(signal, kind, '2026-12-01', NOW), null, String(signal))
+    assert.equal(card(signal, kind, '2026-12-01', true), null, String(signal))
   }
   assert.equal(hiringTimingLine('Fixture Works is hiring an operations director', null), 'Hiring is a timing signal, not proof they will buy.')
   assert.equal(hiringTimingLine('Fixture Works appointed Dana Ruiz as head of operations', null), null, 'an appointment is not a job posting')
