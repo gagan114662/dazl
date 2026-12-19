@@ -316,3 +316,67 @@ test('kickRunner: with DAZL_SCAN_SHARED_QUEUE unset (the default) the legacy cla
   assert.deepEqual(off.job, { status: 'failed', error: 'crashed', attempts: 1 }, 'default: the legacy claimer ran it the same way')
   assert.deepEqual(off.items, [], 'default (unset): the work queue is never touched')
 })
+
+bothEngines('#1081 a status poll and a tick cannot both spend the last scan slot while a CSV job binds', async ({ db }) => {
+  const { job } = await seed(db)
+  // The first import worker is still waiting for the scan_jobs UPDATE. A
+  // different tenant starts an interactive search and its poll kicks the queue.
+  for (let i = 0; i < 50; i++) {
+    await db.run('UPDATE scan_jobs SET csv_domain = ? WHERE id = ?', [`office${i}.test`, await job(A)])
+  }
+  const h = harness(db, 1)
+  let binding = false, resume!: () => void, complete!: () => void
+  const wait = new Promise<void>(resolve => { resume = resolve })
+  const running = new Promise<void>(resolve => { complete = resolve })
+  const deps = h.deps(async j => {
+    h.ran.push(j.user_id)
+    await running
+    return (await finishJob(db, j, { status: 'done', error: null })).owned ? 'done' : 'failed'
+  })
+  const delayed: Db = { ...db, async get<T>(sql: string, params?: Parameters<Db['get']>[1]) {
+    if (!binding && sql.startsWith('UPDATE scan_jobs')) { binding = true; await wait }
+    return db.get<T>(sql, params)
+  } }
+  const tick = kickSharedScanQueue({ ...deps, domain: delayed })
+  try {
+    await until(() => binding)
+    const interactive = await job(B)
+    await kickSharedScanQueue(deps)
+    resume()
+    await tick
+    assert.equal(h.inFlight(), 1, 'concurrent queue kicks exceeded the local process limit')
+    assert.deepEqual(h.ran, [A])
+    assert.equal((await status(db, interactive)).status, 'pending')
+    assert.equal(await new DbQueue(db).depth({ status: 'claimed' }), 1)
+    complete()
+    await until(() => h.inFlight() === 0)
+    await kickSharedScanQueue(deps)
+    await until(() => h.inFlight() === 0)
+    assert.deepEqual(h.ran, [A, B], 'the interactive tenant must get the next slot')
+    assert.equal((await status(db, interactive)).attempts, 1)
+  } finally {
+    resume()
+    complete()
+    await tick
+    await until(() => h.inFlight() === 0)
+  }
+})
+
+bothEngines('#1081 an empty queue or a failed bind returns the reserved slot', async ({ db }) => {
+  const h = harness(db, 1)
+  await kickSharedScanQueue(h.deps())
+  assert.equal(h.inFlight(), 0)
+  const { job } = await seed(db)
+  await job(A)
+  const broken: Db = { ...db, async get<T>(sql: string, params?: Parameters<Db['get']>[1]) {
+    if (sql.startsWith('UPDATE scan_jobs')) throw new Error('bind unavailable')
+    return db.get<T>(sql, params)
+  } }
+  await assert.rejects(kickSharedScanQueue({ ...h.deps(), domain: broken }), /bind unavailable/)
+  assert.equal(h.inFlight(), 0)
+  assert.deepEqual(h.ran, [])
+  await job(B)
+  await kickSharedScanQueue(h.deps())
+  await until(() => h.inFlight() === 0)
+  assert.equal(h.ran.length, 1)
+})

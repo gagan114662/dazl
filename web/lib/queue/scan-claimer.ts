@@ -181,52 +181,67 @@ export async function kickSharedScanQueue<J extends ClaimedScan>(d: SharedScanDe
     // every slot while another tenant's scan waits. The scan lane: only scan claims count against these caps, so
     // runtime-worker items (lib/workers) never take a scan's place, nor scans theirs. No global cap beyond this
     // instance's run slots.
-    const claim = await q.claim({ kinds: ['scan'], lane: true, leaseSeconds: lease, now: clock(), perTenantInFlight: perTenant, maxInFlight: 1_000_000, order: 'round_robin', owner }, [...remaining])
-    if (!claim) return
-    remaining.delete(claim.item.id)
-    // The bind is scoped to the item's tenant as well as its id: an item whose tenant is not the scan's owner (a
-    // corrupted or hand-made row) binds nothing and completes, so the per-tenant limit is never charged to the wrong
-    // tenant and the scan is re-mirrored under its owner on the next kick.
-    const job = await d.domain.get<J>(
-      `UPDATE scan_jobs SET status = 'running', attempts = attempts + 1, claimed_at = ?, ran_on = ?
-       WHERE id = ? AND user_id = ? AND status = 'pending' AND (run_on = ? OR (? = 1 AND run_on IS NULL))
-         AND NOT EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved')
-       RETURNING ${JOB_COLUMNS}`,
-      [clock(), role.build, claim.item.id, claim.item.tenantId, role.build, role.live ? 1 : 0])
-    if (!job) {
-      const row = await d.domain.get<{ status: string }>('SELECT status FROM scan_jobs WHERE id = ? AND user_id = ?', [claim.item.id, claim.item.tenantId])
-      // No scan was started under this claim; the journal says why, so a queue item that ends without a "claimed" line is
-      // explained: the scan already ended (its own row has the outcome), or another attempt still holds it.
-      if (!row || (row.status !== 'pending' && row.status !== 'running')) {
-        await q.complete(claim.token) // finished or cancelled: nothing to run
-        log(`[shared-queue] nothing to run scan=${claim.item.id} token=${claim.token} scan_status=${row?.status ?? 'missing'} instance=${owner}`)
-      } else {
-        await q.fail(claim.token, { retryable: true, error: 'domain_row_not_bindable' }) // a live attempt holds it
-        log(`[shared-queue] not taken scan=${claim.item.id} token=${claim.token} scan_status=${row.status} instance=${owner} (${row.status === 'running' ? 'another attempt holds it' : 'the scan changed between the claim and the bind'}; retried later)`)
-      }
-      continue
-    }
-    const bound = { ...job, attempts: Number(job.attempts) } as J
+    // A poll and a tick can both see the last free slot before either database
+    // call returns. Reserve synchronously, before claiming or binding a scan.
     d.slots.acquire()
-    const token = claim.token
-    // The journal's side of the claim record (#836): scan id, the scan's attempt, the fencing token and this instance.
-    // No tenant id and nothing of the scan's content.
-    log(`[shared-queue] claimed scan=${bound.id} attempt=${bound.attempts} token=${token} instance=${owner} build=${role.build?.slice(0, 8) ?? 'unknown'} live=${role.live}`)
-    const untrack = d.track?.(bound, token)
-    const hold = d.holdMs ?? stagingScanHoldMs()
-    if (hold > 0) log(`[shared-queue] staging hold scan=${bound.id} attempt=${bound.attempts} ms=${hold} instance=${owner} (test-only: no paid request until it ends)`)
-    void (hold > 0 ? new Promise<void>(r => setTimeout(r, hold)).then(() => d.run(bound)) : d.run(bound))
-      .catch(e => { d.onCrash(bound, e); return 'failed' as const })
-      .then(async outcome => {
-        // applied=false: the token no longer owned the item (handed back, reaped or re-claimed), so nothing changed
-        // A search the person stopped is not work that died: its item is completed, never left as a dead letter.
-        const stopped = outcome === 'failed' && await d.domain.get<{ error: string | null }>('SELECT error FROM scan_jobs WHERE id = ? AND user_id = ?', [bound.id, bound.user_id])
-          .then(r => r?.error === 'cancelled' || r?.error === 'stopped_early').catch(() => false)
-        const applied = outcome === 'done' || stopped ? await q.complete(token)
-          : (await q.fail(token, { retryable: outcome === 'retry', error: outcome === 'retry' ? 'executor_retry' : 'executor_failed' })) !== 'stale'
-        log(`[shared-queue] settled scan=${bound.id} attempt=${bound.attempts} token=${token} outcome=${outcome} applied=${applied} instance=${owner}`)
-      })
-      .catch(e => { captureError(e, { source: 'worker', where: 'shared-queue:settle', tenantId: bound.user_id, ref: bound.id }) })
-      .finally(() => { untrack?.(); d.slots.release() })
+    let started = false
+    try {
+      const claim = await q.claim({ kinds: ['scan'], lane: true, leaseSeconds: lease, now: clock(), perTenantInFlight: perTenant, maxInFlight: 1_000_000, order: 'round_robin', owner }, [...remaining])
+      if (!claim) return
+      remaining.delete(claim.item.id)
+      // The bind is scoped to the item's tenant as well as its id: an item whose tenant is not the scan's owner (a
+      // corrupted or hand-made row) binds nothing and completes, so the per-tenant limit is never charged to the wrong
+      // tenant and the scan is re-mirrored under its owner on the next kick.
+      const job = await d.domain.get<J>(
+        `UPDATE scan_jobs SET status = 'running', attempts = attempts + 1, claimed_at = ?, ran_on = ?
+         WHERE id = ? AND user_id = ? AND status = 'pending' AND (run_on = ? OR (? = 1 AND run_on IS NULL))
+           AND NOT EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved')
+         RETURNING ${JOB_COLUMNS}`,
+        [clock(), role.build, claim.item.id, claim.item.tenantId, role.build, role.live ? 1 : 0])
+      if (!job) {
+        const row = await d.domain.get<{ status: string }>('SELECT status FROM scan_jobs WHERE id = ? AND user_id = ?', [claim.item.id, claim.item.tenantId])
+        // No scan was started under this claim; the journal says why, so a queue item that ends without a "claimed" line is
+        // explained: the scan already ended (its own row has the outcome), or another attempt still holds it.
+        if (!row || (row.status !== 'pending' && row.status !== 'running')) {
+          await q.complete(claim.token) // finished or cancelled: nothing to run
+          log(`[shared-queue] nothing to run scan=${claim.item.id} token=${claim.token} scan_status=${row?.status ?? 'missing'} instance=${owner}`)
+        } else {
+          await q.fail(claim.token, { retryable: true, error: 'domain_row_not_bindable' }) // a live attempt holds it
+          log(`[shared-queue] not taken scan=${claim.item.id} token=${claim.token} scan_status=${row.status} instance=${owner} (${row.status === 'running' ? 'another attempt holds it' : 'the scan changed between the claim and the bind'}; retried later)`)
+        }
+        continue
+      }
+      const bound = { ...job, attempts: Number(job.attempts) } as J
+      const token = claim.token
+      // The journal's side of the claim record (#836): scan id, the scan's attempt, the fencing token and this instance.
+      // No tenant id and nothing of the scan's content.
+      log(`[shared-queue] claimed scan=${bound.id} attempt=${bound.attempts} token=${token} instance=${owner} build=${role.build?.slice(0, 8) ?? 'unknown'} live=${role.live}`)
+      const untrack = d.track?.(bound, token)
+      const hold = d.holdMs ?? stagingScanHoldMs()
+      if (hold > 0) log(`[shared-queue] staging hold scan=${bound.id} attempt=${bound.attempts} ms=${hold} instance=${owner} (test-only: no paid request until it ends)`)
+      const execute = async () => {
+        if (hold > 0) await new Promise<void>(resolve => setTimeout(resolve, hold))
+        return d.run(bound)
+      }
+      void execute()
+        .catch(e => { d.onCrash(bound, e); return 'failed' as const })
+        .then(async outcome => {
+          // applied=false: the token no longer owned the item (handed back, reaped or re-claimed), so nothing changed
+          // A search the person stopped is not work that died: its item is completed, never left as a dead letter.
+          const stopped = outcome === 'failed' && await d.domain.get<{ error: string | null }>('SELECT error FROM scan_jobs WHERE id = ? AND user_id = ?', [bound.id, bound.user_id])
+            .then(r => r?.error === 'cancelled' || r?.error === 'stopped_early').catch(() => false)
+          const applied = outcome === 'done' || stopped ? await q.complete(token)
+            : (await q.fail(token, { retryable: outcome === 'retry', error: outcome === 'retry' ? 'executor_retry' : 'executor_failed' })) !== 'stale'
+          log(`[shared-queue] settled scan=${bound.id} attempt=${bound.attempts} token=${token} outcome=${outcome} applied=${applied} instance=${owner}`)
+        })
+        .catch(e => { captureError(e, { source: 'worker', where: 'shared-queue:settle', tenantId: bound.user_id, ref: bound.id }) })
+        .finally(() => {
+          try { untrack?.() } finally { d.slots.release() }
+        })
+      started = true
+    } finally {
+      // A miss, stale row or failed store operation never reaches the worker.
+      if (!started) d.slots.release()
+    }
   }
 }
