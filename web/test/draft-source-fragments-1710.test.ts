@@ -74,3 +74,49 @@ test('#1710 punctuation cannot hide links or internal seller labels', async () =
     assert.equal(parseDraftOutput('Subject: Quick question\n\nHi Ji,\n\n' + text + '\n\nThanks,'), null)
   }
 })
+
+test('#1710 a real suffix in a product name is not a link to its source', async () => {
+  const { parseDraftOutput } = await import('../lib/outreach/draft-llm.ts')
+  for (const product of ['Cal.com', 'Notion.so', 'Linear.app']) {
+    const example = { ...lead, evidence_excerpt: 'Blue Lake added ' + product + ' support.' }
+    for (const offer of [product, 'Training for ' + product + ' users']) {
+      const { body, subject } = composeDraftCopy(example, seller, offer)
+      assert.ok(body.includes('Blue Lake added ' + product + ' support.'), body)
+      assert.ok(body.includes('we offer ' + (offer === product ? product : 'training for ' + product + ' users') + '.'), body)
+      assert.ok(parseDraftOutput('Subject: ' + subject + '\n\n' + body))
+    }
+    for (const text of ['Source: ' + product, '(' + product + ')', product + '/news', 'https://' + product]) {
+      assert.equal(parseDraftOutput('Subject: Quick question\n\nHi Ji,\n\n' + text + '\n\nThanks,'), null)
+    }
+  }
+  assert.match(composeDraftCopy(lead, seller, 'example.com').body, /we offer example\.com\./)
+})
+
+test('#1710 abbreviated datelines stay out without event verification', () => {
+  for (const month of ['Jan.', 'Feb', 'Mar.', 'Apr', 'May', 'Jun.', 'Jul.', 'Aug.', 'Sep', 'Sept.', 'Oct.', 'Nov.', 'Dec.']) {
+    const text = month + ' 12, 2025, Blue Lake opened a second office.'
+    const { body } = composeDraftCopy({ ...lead, evidence_excerpt: text }, seller, positioning)
+    assert.doesNotMatch(body, /2025/)
+    assert.match(body, /Blue Lake opened a second office\./)
+  }
+})
+
+test('#1710 equivalent company punctuation cannot turn a planned headline into a statement', () => {
+  for (const [company, subject] of [['Blue Lake Ltd.', 'Blue Lake, Ltd.'], ['Blue Lake, Inc.', 'Blue Lake Inc'], ['Blue Lake LLC', 'Blue Lake, L.L.C.']]) {
+    const evidence_excerpt = 'Oct. 30, 2026, ' + subject + ' to Open a New Office'
+    const text = composeDraftCopy({ ...lead, company, evidence_excerpt }, seller, positioning).body
+    assert.match(text, /I saw the news about Blue Lake/)
+    assert.doesNotMatch(text, /to Open|opened|Oct\.|2026/)
+  }
+})
+
+test('#1710 emphasized memory labels are never accepted as a rewrite or an offer line', async () => {
+  const { parseDraftOutput } = await import('../lib/outreach/draft-llm.ts')
+  for (const label of ["Seller's ideal customer profile", "Seller’s positioning", "Seller's writing tone", 'The seller never sells to', "Common objections and the seller's answers"]) {
+    for (const text of ['**' + label + '**:', '**' + label + ':**', '__' + label + '__ :', '*'+label+'*:', '`' + label + '`:']) {
+      const line = text + ' Internal targeting'
+      assert.equal(parseDraftOutput('Subject: Quick question\n\nHi Ji,\n\n' + line + '\n\nThanks,'), null)
+      assert.doesNotMatch(composeDraftCopy(lead, seller, positioning + '\n' + line).body, /Internal targeting/)
+    }
+  }
+})

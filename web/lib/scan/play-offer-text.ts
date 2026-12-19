@@ -714,3 +714,14 @@ export function firstTouchOffer(play: Parameters<typeof draftOffer>[0], tenant: 
   const audience = BUYERS.has(group.at(-1)!.toLowerCase()) && buyerGroup(group).includes(group.length)
   return audience ? { ...resolved, pitch: parts[1], omittedAudience: parts[2] } : unchanged
 }
+
+// Compare complete buyer phrases, allowing punctuation and the singular
+// form of the known buyer noun. Never stem product or offer words.
+export function mentionsAudience(text: string, audience: string): boolean {
+  if (!audience) return false
+  const tokens = (value: string) => (value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
+    .map(word => BUYERS.has(word) ? singular(word) : word)
+  const wanted = tokens(audience)
+  const words = tokens(text)
+  return wanted.length > 0 && words.some((_, i) => wanted.every((w, offset) => words[i + offset] === w))
+}

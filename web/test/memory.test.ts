@@ -191,7 +191,7 @@ test('#1710 rewriting cannot put a workspace name or old profile audience back i
     const id = createDraft(db, 'A', 'one', 'dazl', { manual: true })
     const words = () => db.prepare('SELECT subject,body,status,words_rev FROM outreach_messages WHERE id=?').get(id)
     const before = words()
-    for (const pitch of ['At dazl, we offer a B2B sales-automation SaaS.', 'We offer a B2B sales-automation SaaS to small marketing agencies.']) {
+    for (const pitch of ['At dazl, we offer a B2B sales-automation SaaS.', 'We offer a B2B sales-automation SaaS to small marketing agencies.', 'We serve a small marketing agency.', 'We work with SMALL, MARKETING-AGENCIES.', 'We support small / marketing / agency teams.']) {
       let prompt = ''
       const provider: Provider = {
         research: async () => assert.fail('unexpected research request'),

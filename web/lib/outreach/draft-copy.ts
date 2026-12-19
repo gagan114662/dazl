@@ -71,18 +71,29 @@ const shouty = (line: string): string => {
 // including query parameters. Do not treat abbreviations or version numbers
 // as sites. A brand spelled like a domain may still be the business name.
 const SOURCE_TOKEN = /(?:https?:\/\/|\bwww\.|@|\b[\p{L}\p{N}-]{1,63}\.[\p{L}]{2,63}[/#?])/iu
-function bareSite(word: string): boolean {
+function bareSite(word: string, sourceContext: boolean, wholeOffer = false): boolean {
   if (!word.includes('.')) return false
-  const host = word.replace(/^\p{P}+|\p{P}+$/gu, '')
+  const host = word.replace(/^[\p{P}<>]+|[\p{P}<>]+$/gu, '')
   if (!/^[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.[\p{L}]{2,63}$/u.test(host)) return false
-  return !!parse(host).isIcann || /\.(?:example|test|invalid|localhost)$/i.test(host)
+  if (/\.(?:example|test|invalid|localhost)$/i.test(host)) return true
+  if (!parse(host).isIcann) return false
+  // A branded product can itself have a public suffix. Keep its spelling
+  // in ordinary prose, but never keep a labeled or wrapped source link.
+  if (sourceContext || !word.startsWith(host)) return true
+  return !wholeOffer && !/\p{Lu}/u.test(host)
 }
+const sourceContext = (prefix: string) => /(?:\b(?:source|link|website|url|visit|see)\b\s*:?|:)\s*$/i.test(prefix)
+const systemLine = (line: string) => SYSTEM_LINE.test(line) || MEMORY_LABEL.test(line.replace(/[*_`~]/g, ''))
 export function hasDraftSource(line: string): boolean {
-  return SYSTEM_LINE.test(line) || MEMORY_LABEL.test(line) || SOURCE_TOKEN.test(line) || line.split(/\s+/).some(bareSite)
+  if (systemLine(line) || SOURCE_TOKEN.test(line)) return true
+  for (const m of line.matchAll(/\S+/g)) {
+    if (bareSite(m[0], sourceContext(line.slice(Math.max(0, m.index - 40), m.index)))) return true
+  }
+  return false
 }
-const clean = (s: string, max: number, prose = false) => s.replace(/\S+/g, word =>
-  SOURCE_TOKEN.test(word) || (prose && bareSite(word)) ? '' : word)
-  .split(/\r\n?|\n/).map(line => prose ? shouty(line) : line).filter(line => !SYSTEM_LINE.test(line) && !MEMORY_LABEL.test(line)).join(' ')
+const clean = (s: string, max: number, prose = false, offer = false) => s.replace(/\S+/g, (word, at) =>
+  SOURCE_TOKEN.test(word) || (prose && bareSite(word, sourceContext(s.slice(Math.max(0, at - 40), at)), offer && s.trim() === word)) ? '' : word)
+  .split(/\r\n?|\n/).map(line => prose ? shouty(line) : line).filter(line => !systemLine(line)).join(' ')
   .replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').replace(/^[\s:;,.-]+/, '').trim().slice(0, max)
 // Cut quoted prose at a sentence end when one fits the word budget, so a fragment never dangles
 // mid-clause in the draft ("...founders who have sold."). Only when no sentence end fits does it
@@ -164,7 +175,7 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
   const name = clean(businessName, 150)
   if (!name) throw new DraftCopyError('seller_context_required')
   const seller = visibleSellerName(name)
-  const offer = clean(withoutSellerHeading(name, positioning), 600, true)
+  const offer = clean(withoutSellerHeading(name, positioning), 600, true, true)
   if (!offer) throw new DraftCopyError('seller_offer_required')
   const contactName = clean(lead.name ?? '', 150)
   const who = followupName(contactName)
@@ -181,7 +192,7 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
   // A page's display dateline is never event proof. Remove it before
   // composing, even if the result is a complete sentence or a short name.
   const raw = clean(excerpt, 450, true)
-    .replace(/^(?:(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2},?\s+\d{4}|\d{4}-\d{2}-\d{2})(?:\s*[,|:–—-])?(?:\s+|$)/i, '')
+    .replace(/^(?:(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{1,2},?\s+\d{4}|\d{4}-\d{2}-\d{2})(?:\s*[,|:–—-])?(?:\s+|$)/i, '')
   const short = raw.length <= 400 && raw.split(/\s+/).length <= 40
   const budget = raw.slice(0, 400).split(/\s+/).slice(0, 40).join(' ')
   const end = short ? undefined : [...budget.matchAll(/[.!?](?=\s|$)/g)].find(m =>
@@ -190,9 +201,10 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
   const seen = sentence.includes('?') ? '' : sentence.replace(/[.!]+$/, '')
   // Publishers often omit a legal suffix. Compare whole name tokens, never
   // turn a planned action in an abbreviated headline into an assertion.
-  const subject = /^(.+?)\s+to\s+\p{L}/iu.exec(raw)?.[1].toLowerCase()
-  const business = company.toLowerCase()
-  const headline = !!subject && business.startsWith(subject) && !/^[\p{L}\p{N}]/u.test(business.slice(subject.length))
+  const nameTokens = (s: string) => s.toLowerCase().replace(/\./g, '').match(/[\p{L}\p{N}]+/gu) ?? []
+  const subject = nameTokens(/^(.+?)\s+to\s+\p{L}/iu.exec(raw)?.[1] ?? '')
+  const business = nameTokens(company)
+  const headline = subject.length > 0 && subject.every((token, i) => business[i] === token)
   const signalDay = raw && lead.event_date && eventDayVerified(lead)
     ? new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(new Date(lead.event_date))
     : null

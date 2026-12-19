@@ -14,7 +14,7 @@ import { getMasterKey } from '../secrets.ts'
 import { eventDayVerified } from '../scan/scoreboard.ts'
 import { followupName, hasDraftSource, visibleSellerName, withoutSellerHeading } from './draft-copy.ts'
 import { evidenceStateOf } from './evidence-state.ts'
-import { firstTouchOffer } from '../scan/play-offer-text.ts'
+import { firstTouchOffer, mentionsAudience } from '../scan/play-offer-text.ts'
 import { isSuppressed, playOfferRow } from './service.ts'
 import { OPTED_OUT_SCOPE } from './opt-out-scope.ts'
 import { getMemory, memoryPromptBlock, type Memory } from '../memory.ts'
@@ -192,8 +192,7 @@ async function polishWithWords(db: Database.Database, tenantId: string, messageI
   if (!r.offer) { recordRefusal(db, tenantId, messageId, p.vendor, 'no_profile', p.purpose); return { rewritten: false, reason: 'no_profile' } }
   // A rewrite must respect the same workspace and audience boundaries as
   // the original template, even when the old ICP repeats the profile text.
-  const audience = r.omittedAudience.toLowerCase()
-  const containsAudience = (text: string) => !!audience && text.toLowerCase().replace(/\s+/g, ' ').includes(audience)
+  const containsAudience = (text: string) => mentionsAudience(text, r.omittedAudience)
   const hiddenSeller = visibleSellerName(businessName) ? '' : businessName.trim().toLowerCase()
   memory = {
     ...(memory ?? { tone: '', exclusions: [], objections: [], updated_at: 0 }),
