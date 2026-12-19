@@ -155,8 +155,8 @@ test('a thrown fetch is unknown, unless it says no connection was made', async (
 test('generic webhook keeps its own protocol: 204 with no body is delivery, no record id expected', async () => {
   const lookup: Lookup = async () => [{ address: '93.184.216.34', family: 4 }]
   const hook = (f: () => Promise<Response>) => pushLead({ provider: 'webhook', url: 'https://hooks.example/dazl' }, LEAD, f as never, { lookup })
-  assert.deepEqual(await hook(res(null, 204)), { message: 'Lead sent to your webhook', externalId: null })
-  assert.deepEqual(await hook(res('', 200)), { message: 'Lead sent to your webhook', externalId: null })
+  assert.deepEqual(await hook(res(null, 204)), { message: 'Lead sent to your webhook', externalId: null, result: 'sent' })
+  assert.deepEqual(await hook(res('', 200)), { message: 'Lead sent to your webhook', externalId: null, result: 'sent' })
   await assert.rejects(() => hook(res('x', 500)), (e: Error) => !(e instanceof CrmPushError) && /Webhook 500/.test(e.message))
 })
 
@@ -168,7 +168,7 @@ test('route: truthful outcomes, audit rows, unknown blocks a blind retry until r
     '--test', './test/helpers/crm-route-runtime.mts'], { cwd: fileURLToPath(new URL('../', import.meta.url)), env, encoding: 'utf8', timeout: 120000 })
   assert.equal(r.error, undefined)
   assert.equal(r.status, 0, r.stdout + r.stderr)
-  assert.match(r.stdout, /# pass 14\b/)
+  assert.match(r.stdout, /# pass 21\b/)
   assert.match(r.stdout, /# fail 0\b/)
 })
 

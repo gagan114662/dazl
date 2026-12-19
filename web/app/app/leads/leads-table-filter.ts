@@ -9,6 +9,10 @@ type Prospect = {
 export type ListFilters = { query: string; channel: 'all' | 'contact' | 'email' | 'phone' }
 export const allProspects: ListFilters = { query: '', channel: 'all' }
 
+// #1601: each pill is named for what filterProspects counts under its key. A lead reached only on LinkedIn is ready
+// to contact without a published email or a company phone, so it is in All and in neither of the others.
+export const contactFilters = [['all', 'All'], ['contact', 'Email or phone'], ['email', 'Email'], ['phone', 'Phone']] as const satisfies readonly (readonly [ListFilters['channel'], string])[]
+
 function fold(text: string) {
   return text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().trim().replace(/\s+/g, ' ')
 }
@@ -17,7 +21,7 @@ export function filterProspects<T extends Prospect>(ordered: readonly T[], { que
   const text = fold(query)
   const digits = /^[+().\d\s-]+$/.test(text) ? text.replace(/\D/g, '') : ''
   // Count leads matching the search before applying the channel. A lead with
-  // both an email and two phones is still one lead in the With contact pill.
+  // both an email and two phones is still one lead in the Email or phone pill.
   const counts = { all: 0, contact: 0, email: 0, phone: 0 }
   const rows = ordered.filter(({ c, person, contact }) => {
     if (text && !fold(c.company).includes(text) &&

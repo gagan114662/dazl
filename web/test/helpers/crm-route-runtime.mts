@@ -16,18 +16,22 @@ process.env.DB_PATH ??= path.join(mkdtempSync(path.join(tmpdir(), 'dazl-crm-')),
 process.env.DAZL_MASTER_KEY = randomBytes(32).toString('base64')
 const crm = await import('../../app/api/crm/route.ts')
 
-// calls: what pushLead sent (creates); reads: its read-back GETs (#569), answered by read (a CRM that holds what it
-// created, by default) or by answer when read is null
+// calls: what was written (creates, and updates by id); reads: the GETs, answered by read (a CRM that holds what it
+// created, by default) or by answer when read is null. A lookup by email (#365: HubSpot ?idProperty=email, Pipedrive
+// /persons/search) is answered by lookup: a CRM that cannot be asked (503) unless a test says what it finds.
 const calls: string[] = [], reads: string[] = []
 let answer: (u: string) => Response | Promise<Response> = () => { throw new Error('Unexpected network call') }
 const truthfulRead = (u: string) => {
   const id = /\/(\d+)\?/.exec(u)?.[1] ?? ''
-  return new Response(JSON.stringify(u.startsWith('https://api.hubapi.com/') ? { id, properties: { email: 'pat@synthetic.example', company: 'Synthetic Co' }, archived: false }
+  return new Response(JSON.stringify(u.startsWith('https://api.hubapi.com/') ? { id, properties: { email: 'pat@synthetic.example', firstname: 'Pat', lastname: 'Example', company: 'Synthetic Co' }, archived: false }
     : { success: true, data: { id: Number(id), name: 'Pat Example', active_flag: true, email: [{ value: 'pat@synthetic.example', primary: true }] } }), { status: 200 })
 }
 let read: ((u: string) => Response | Promise<Response>) | null = truthfulRead
+const lookupDown = () => new Response('{}', { status: 503 })
+let lookup: (u: string) => Response = lookupDown
+const isLookup = (u: string) => u.includes('idProperty=email') || u.includes('/persons/search?')
 globalThis.fetch = (async (u: unknown, init?: RequestInit) => {
-  if ((init?.method ?? 'GET') === 'GET') { reads.push(String(u)); return (read ?? answer)(String(u)) }
+  if ((init?.method ?? 'GET') === 'GET') { reads.push(String(u)); return isLookup(String(u)) ? lookup(String(u)) : (read ?? answer)(String(u)) }
   calls.push(String(u)); return answer(String(u))
 }) as typeof fetch
 
@@ -55,16 +59,17 @@ test('HubSpot 200 with no contact id is unknown, recorded as uncertain, and bloc
   assert.equal(r.status, 502); assert.equal(r.json.outcome, 'unknown'); assert.equal(r.json.ok, undefined)
   assert.match(String(r.json.error), /may or may not have been created/)
   assert.deepEqual(auditOf('A'), [{ connector: 'crm:hubspot', scan_job_id: 'job-A', lookup: 'Synthetic Co', status: 'uncertain', results: 0 }])
-  // a retry is refused before any request: no duplicate create
-  calls.length = 0
+  // a retry looks the contact up first; HubSpot cannot be asked just now, so nothing is written: no duplicate create
+  calls.length = 0; reads.length = 0
   r = await push('A')
-  assert.deepEqual([r.status, r.json.outcome, calls.length], [409, 'unknown', 0])
+  assert.deepEqual([r.status, r.json.outcome, calls.length, reads.length], [409, 'unknown', 0, 1])
+  assert.match(reads[0], /\/contacts\/pat%40synthetic\.example\?idProperty=email/)
   // tenant B, same company and email, is not blocked by A's unknown push; B cannot resolve A's lead
   as('B'); answer = reply(JSON.stringify({ id: '9001' }), 201)
   r = await push('B')
   assert.deepEqual([r.status, r.json.ok, r.json.external_id], [200, true, '9001'])
   assert.equal((await post({ action: 'resolve', lead_id: 'lead-A', created: false })).status, 404)
-  assert.equal(auditOf('A').length, 1, 'B wrote nothing on A')
+  assert.equal(auditOf('A').length, 2, 'B wrote nothing on A')
   // A checks HubSpot: not there. The push may run again and now succeeds with a real id.
   as('A')
   assert.equal((await post({ action: 'resolve', lead_id: 'lead-A' })).status, 400, 'must say what was found')
@@ -73,7 +78,7 @@ test('HubSpot 200 with no contact id is unknown, recorded as uncertain, and bloc
   answer = reply(JSON.stringify({ id: '1234' }), 201)
   r = await push('A')
   assert.deepEqual([r.status, r.json.ok, r.json.message, r.json.external_id], [200, true, 'Contact created in HubSpot', '1234'])
-  assert.deepEqual(auditOf('A').map(a => [a.status, (a as unknown as { results: number }).results]), [['uncertain', 0], ['resolved_not_created', 0], ['ok', 1]])
+  assert.deepEqual(auditOf('A').map(a => [a.status, (a as unknown as { results: number }).results]), [['uncertain', 0], ['uncertain', 0], ['resolved_not_created', 0], ['ok', 1]])
 })
 
 test('every malformed or wrong-type HubSpot success is unknown through the route; resolving "it is there" ends the block without pushing', async () => {
@@ -137,7 +142,8 @@ test('a create whose read-back does not show the lead is unknown through the rou
       let r = await push(t)
       assert.deepEqual([r.status, r.json.outcome, r.json.ok, calls.length, reads.length], [502, 'unknown', undefined, 1, 1], t)
       assert.match(String(r.json.error), /named (contact 4321|person 43) but .*may or may not have been created/)
-      assert.deepEqual(claimOf(t), [{ status: 'uncertain', external_id: null }])
+      // the id the CRM named is kept as the record to look up, though nothing confirmed it
+      assert.deepEqual(claimOf(t), [{ status: 'uncertain', external_id: t === 'A' ? '4321' : '43' }])
       assert.deepEqual(auditOf(t).map(a => [a.status, (a as unknown as { results: number }).results]), [['uncertain', 0]])
       r = await push(t)
       assert.deepEqual([r.status, r.json.outcome, calls.length], [409, 'unknown', 1], 'no second create')
@@ -220,19 +226,21 @@ test('disconnect and reconnect with a new key, same CRM: the unknown push stays 
 test('status is read-only: none, in_progress, unknown and done from the durable claim; never sends; tenant-scoped', async () => {
   db.prepare("DELETE FROM crm_push_claims").run(); calls.length = 0
   as('A')
-  const status = async () => (await post({ action: 'status', lead_id: 'lead-A' })).json
-  assert.deepEqual(await status(), { state: 'none', external_id: null })
+  const status = async () => (({ state, external_id, result, text, tracked }) => ({ state, external_id, text: `${result}: ${text}`, tracked }))((await post({ action: 'status', lead_id: 'lead-A' })).json)
+  assert.deepEqual(await status(), { state: 'none', external_id: null, text: 'null: ', tracked: true })
   const now = Math.floor(Date.now() / 1000)
   db.prepare("INSERT INTO crm_push_claims (tenant_id, destination, lead_id, status, attempt_id, claimed_at, updated_at) VALUES ('A', 'hubspot', 'lead-A', 'pending', 'x', ?, ?)").run(now, now)
-  assert.deepEqual(await status(), { state: 'in_progress', external_id: null })
+  assert.deepEqual(await status(), { state: 'in_progress', external_id: null, text: 'null: Being pushed right now.', tracked: true })
   db.prepare("UPDATE crm_push_claims SET claimed_at = ? WHERE tenant_id = 'A'").run(now - 301)
-  assert.deepEqual(await status(), { state: 'unknown', external_id: null })
+  const unknown = { state: 'unknown', external_id: null, text: 'unknown: Result unknown, check your CRM.', tracked: true }
+  assert.deepEqual(await status(), unknown)
   db.prepare("UPDATE crm_push_claims SET status = 'uncertain' WHERE tenant_id = 'A'").run()
-  assert.deepEqual(await status(), { state: 'unknown', external_id: null })
+  assert.deepEqual(await status(), unknown)
+  // a row written before push results were recorded (no result column value) still reads as created
   db.prepare("UPDATE crm_push_claims SET status = 'ok', external_id = '42' WHERE tenant_id = 'A'").run()
-  assert.deepEqual(await status(), { state: 'done', external_id: '42' })
+  assert.deepEqual(await status(), { state: 'done', external_id: '42', text: 'created: Created in HubSpot (record 42)', tracked: true })
   db.prepare("UPDATE crm_push_claims SET status = 'failed', external_id = NULL WHERE tenant_id = 'A'").run()
-  assert.deepEqual(await status(), { state: 'none', external_id: null })
+  assert.deepEqual(await status(), { state: 'none', external_id: null, text: 'failed: Not pushed.', tracked: true })
   assert.equal(calls.length, 0, 'status never sends')
   as('B')
   assert.equal((await post({ action: 'status', lead_id: 'lead-A' })).status, 404)
@@ -247,10 +255,10 @@ test('response lost after a recorded success: the replayed push (and a reload) r
   assert.deepEqual([r.status, r.json.external_id, calls.length], [200, '1234', 1])
   for (let i = 0; i < 3; i++) { // retries, replays, a reload's push
     r = await push('A')
-    assert.deepEqual([r.status, r.json.ok, r.json.already, r.json.external_id, r.json.message], [200, true, true, '1234', 'Already in your CRM (record 1234)'])
+    assert.deepEqual([r.status, r.json.ok, r.json.already, r.json.external_id, r.json.message], [200, true, true, '1234', 'Already in HubSpot (contact 1234)'])
   }
   assert.equal(calls.length, 1, 'one create in total')
-  assert.deepEqual((await post({ action: 'status', lead_id: 'lead-A' })).json, { state: 'done', external_id: '1234' })
+  assert.deepEqual((({ state, external_id, result, text }) => [state, external_id, result, text])((await post({ action: 'status', lead_id: 'lead-A' })).json), ['done', '1234', 'already', 'Already in HubSpot (record 1234)'])
   // "already there" cannot be resolved into a new create either
   assert.equal((await post({ action: 'resolve', lead_id: 'lead-A', created: false })).status, 409)
 })
@@ -284,4 +292,125 @@ test('Pipedrive create counter: one person created however many times the lead i
   db.prepare("UPDATE crm_push_claims SET status = 'failed' WHERE tenant_id = 'C'").run()
   await push('C')
   assert.equal(calls.filter(u => u.startsWith('https://api.pipedrive.com/v1/persons')).length, 2)
+})
+
+// ---------- #365, the outbound half: stored record id, lookup before a retry, the result recorded per lead ----------
+const reset = () => { db.prepare('DELETE FROM crm_push_claims').run(); db.prepare('DELETE FROM connector_audit').run(); calls.length = 0; reads.length = 0; lookup = lookupDown; read = truthfulRead }
+const shown = async (ids: string) => ((await (await crm.GET(new NextRequest(`http://localhost/api/crm?leads=${ids}`)))!.json()) as { leads?: Record<string, { state: string; result: string | null; text: string; external_id: string | null; at: number | null; tracked: boolean }> }).leads ?? {}
+const hubspotHas = (id: string) => () => new Response(JSON.stringify({ id, properties: { email: 'pat@synthetic.example', firstname: 'Pat', lastname: 'Example', company: 'Synthetic Co' }, archived: false }), { status: 200 })
+const notThere = () => new Response(JSON.stringify({ message: 'resource not found' }), { status: 404 })
+
+test('#365 the response to a create is lost: the lead shows "Result unknown, check your CRM"; the retry finds the contact and records it, with no second create', async () => {
+  reset(); as('A')
+  answer = () => { throw new TypeError('fetch failed') } // the request left; no answer came back
+  let r = await push('A')
+  assert.deepEqual([r.status, r.json.outcome, r.json.result, calls.length], [502, 'unknown', 'unknown', 1])
+  assert.deepEqual((await shown('lead-A'))['lead-A'], { state: 'unknown', external_id: null, result: 'unknown', text: 'Result unknown, check your CRM. HubSpot did not answer; the contact may or may not have been created', at: (await shown('lead-A'))['lead-A'].at, tracked: true })
+  // HubSpot did create it (contact 808). The retry reads it by the lead's email and adopts it.
+  lookup = hubspotHas('808')
+  r = await push('A')
+  assert.deepEqual([r.status, r.json.ok, r.json.result, r.json.already, r.json.external_id, r.json.message], [200, true, 'already', true, '808', 'Already in HubSpot (found contact 808)'])
+  assert.equal(calls.length, 1, 'the only write was the first create')
+  assert.deepEqual(claimOf('A'), [{ status: 'ok', external_id: '808' }])
+  assert.deepEqual((({ state, result, text }) => [state, result, text])((await shown('lead-A'))['lead-A']), ['done', 'already', 'Already in HubSpot (record 808)'])
+})
+
+test('#365 an unknown push whose contact is not in the CRM: the retry looks first, then creates exactly once', async () => {
+  reset(); as('A')
+  answer = () => { throw new TypeError('fetch failed') }
+  await push('A')
+  lookup = notThere; answer = reply(JSON.stringify({ id: '909' }), 201)
+  const r = await push('A')
+  assert.deepEqual([r.status, r.json.result, r.json.external_id, r.json.message], [200, 'created', '909', 'Contact created in HubSpot'])
+  assert.deepEqual(calls.length, 2)
+  assert.ok(reads.findIndex(u => u.includes('idProperty=email')) === 0, 'the lookup came before the create')
+  assert.deepEqual((({ result, text }) => [result, text])((await shown('lead-A'))['lead-A']), ['created', 'Created in HubSpot (record 909)'])
+})
+
+test('#365 a second push of a lead dazl created adds what is empty in that record by its stored id, never creates; two tabs send one update', async () => {
+  reset(); as('A')
+  // pushed before dazl had an email for the lead
+  db.prepare("UPDATE leads SET contact = NULL WHERE id = 'lead-A'").run()
+  try {
+    answer = reply(JSON.stringify({ id: '1234' }), 201)
+    assert.equal((await push('A')).json.result, 'created')
+    // an email was found since; the contact in HubSpot still has none
+    db.prepare("UPDATE leads SET contact = 'pat@synthetic.example' WHERE id = 'lead-A'").run()
+    read = () => new Response(JSON.stringify({ id: '1234', properties: { email: null, firstname: 'Pat', lastname: 'Example', company: 'Synthetic Co' }, archived: false }), { status: 200 })
+    let release!: () => void
+    const gate = new Promise<void>(r => { release = r })
+    const written: string[] = []
+    answer = async u => { written.push(u); await gate; return new Response(JSON.stringify({ id: '1234' }), { status: 200 }) }
+    const both = Promise.all([push('A'), push('A')])
+    await new Promise(r => setTimeout(r, 20))
+    release()
+    const rs = await both
+    assert.deepEqual(written, ['https://api.hubapi.com/crm/v3/objects/contacts/1234'], 'one PATCH to the stored record, and no create')
+    assert.deepEqual(rs.map(r => [r.status, r.json.result ?? r.json.outcome]).sort(), [[200, 'updated'], [409, 'in_progress']])
+    assert.deepEqual(claimOf('A'), [{ status: 'ok', external_id: '1234' }])
+    assert.equal((await shown('lead-A'))['lead-A'].text, 'Updated in HubSpot (record 1234)')
+    // HubSpot refuses the next update: the lead keeps its record, and the card says why nothing changed
+    answer = () => new Response(JSON.stringify({ message: 'Property values were not valid' }), { status: 400 })
+    const r = await push('A')
+    assert.deepEqual([r.status, r.json.outcome, r.json.external_id], [502, 'failed', '1234'])
+    assert.deepEqual(claimOf('A'), [{ status: 'ok', external_id: '1234' }])
+    assert.equal((await shown('lead-A'))['lead-A'].text, 'In HubSpot (record 1234). HubSpot did not update contact 1234: HubSpot 400: Property values were not valid. Nothing else was created.')
+    // once the CRM holds a value (here a salesperson's own), pushing again writes nothing
+    read = () => new Response(JSON.stringify({ id: '1234', properties: { email: 'patricia@corrected.example', firstname: 'Patricia', lastname: 'Example', company: 'Synthetic Co' }, archived: false }), { status: 200 })
+    answer = () => { throw new Error('nothing may be written') }
+    const same = await push('A')
+    assert.deepEqual([same.status, same.json.result, same.json.external_id], [200, 'already', '1234'])
+  } finally { db.prepare("UPDATE leads SET contact = 'pat@synthetic.example' WHERE id = 'lead-A'").run() }
+})
+
+// Review of #2388: a contact dazl did not create (HubSpot named it for a duplicate email) is linked, never written.
+test('#365 a lead linked to a contact that was already in the CRM: pushing again reads it and never writes, whatever it holds', async () => {
+  reset(); as('A'); read = null
+  answer = u => u.endsWith('/contacts')
+    ? new Response(JSON.stringify({ message: 'Contact already exists. Existing ID: 77' }), { status: 409 })
+    : new Response(JSON.stringify({ id: '77', properties: { email: 'pat@synthetic.example', firstname: 'Alice', lastname: null, company: null }, archived: false }), { status: 200 })
+  let r = await push('A')
+  assert.deepEqual([r.status, r.json.result, r.json.external_id], [200, 'already', '77'])
+  calls.length = 0
+  r = await push('A')
+  assert.deepEqual([r.status, r.json.result, r.json.external_id, calls.length], [200, 'already', '77', 0], 'contact 77 has empty fields and another first name, and is still not written')
+  assert.equal((await shown('lead-A'))['lead-A'].text, 'Already in HubSpot (record 77)')
+})
+
+// Review of #2388: a stored record that stops answering by id does not release the lead while the lookup is inconclusive.
+test('#365 the stored contact answers 404 and the lookup by email cannot be made: unknown, the claim keeps its record, nothing is created', async () => {
+  reset(); as('A'); answer = reply(JSON.stringify({ id: '1234' }), 201)
+  await push('A')
+  calls.length = 0; read = u => u.includes('/contacts/1234?') ? notThere() : truthfulRead(u) // the lookup by email stays down (503)
+  let r = await push('A')
+  assert.deepEqual([r.status, r.json.outcome, calls.length], [502, 'unknown', 0])
+  assert.deepEqual(claimOf('A'), [{ status: 'uncertain', external_id: '1234' }])
+  assert.match((await shown('lead-A'))['lead-A'].text, /^Result unknown, check your CRM\. HubSpot no longer shows contact 1234/)
+  // HubSpot can be asked again and has no contact with that email either: now it is gone, and only a new push creates
+  lookup = notThere; answer = reply(JSON.stringify({ id: '5678' }), 201)
+  r = await push('A')
+  assert.deepEqual([r.status, r.json.result, r.json.external_id, calls.length], [200, 'created', '5678', 1])
+})
+
+test('#365 a failed push is recorded with the CRM\'s reason and stays retryable; no key or token is in any recorded text', async () => {
+  reset(); as('C')
+  answer = () => new Response(JSON.stringify({ success: false, error: 'Name must be given.' }), { status: 400 })
+  const r = await push('C')
+  assert.deepEqual([r.status, r.json.outcome, r.json.error], [502, 'failed', 'Pipedrive 400: Name must be given.'])
+  assert.deepEqual((({ state, result, text }) => [state, result, text])((await shown('lead-C'))['lead-C']), ['none', 'failed', 'Not pushed: Pipedrive 400: Name must be given.'])
+  const stored = JSON.stringify(db.prepare('SELECT * FROM crm_push_claims').all()) + JSON.stringify(db.prepare('SELECT * FROM connector_audit').all()) + JSON.stringify(r.json)
+  assert.ok(!stored.includes('synthetic-key'), 'the API token is in the request URL only')
+})
+
+test('#365 the per-lead results are read for the signed-in workspace only, and reading them sends nothing', async () => {
+  reset(); as('A'); answer = reply(JSON.stringify({ id: '1234' }), 201)
+  await push('A')
+  calls.length = 0; reads.length = 0
+  assert.deepEqual(Object.keys(await shown('lead-A,lead-B,lead-C,nope')), ['lead-A'])
+  as('B')
+  assert.deepEqual(await shown('lead-A,lead-B'), {}, "B sees nothing of A's push, even asking for A's lead id")
+  assert.equal((await post({ action: 'push', lead_id: 'lead-A' })).status, 404)
+  assert.deepEqual([calls.length, reads.length], [0, 0])
+  setUser(null as never)
+  assert.equal((await crm.GET(new NextRequest('http://localhost/api/crm?leads=lead-A')))!.status, 401)
 })

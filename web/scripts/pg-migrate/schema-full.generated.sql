@@ -217,7 +217,7 @@ CREATE TABLE crm_push_claims (
       external_id TEXT,
       attempt_id  TEXT NOT NULL,
       claimed_at  BIGINT NOT NULL,
-      updated_at  BIGINT NOT NULL,
+      updated_at  BIGINT NOT NULL, result TEXT, reason TEXT, created_id TEXT,
       PRIMARY KEY (tenant_id, destination, lead_id)
     );
 
