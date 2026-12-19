@@ -5,6 +5,7 @@ import type { DiscoverUsage } from '../discover/agent.ts'
 import type { DiscoveryRun } from '../discover/run.ts'
 import { modelCostUsd, noteSearchBudgetRefusal, reserveScanSpend, servedCostUsd, scanModelPrice, spendAttemptRejected, spendAttemptUncertain } from '../scan/spend-cap.ts'
 import { SpendRefused } from '../llm/spend-guard.ts'
+import { SearchRoom } from './search-room.ts'
 import { CODEX_MODEL, CODEX_TRANSPORT, onChatgptTest } from '../llm/chatgpt-test.ts'
 import { configuredTimeoutMs } from '../llm/timeout-env.ts'
 import { OWNER_POOL_LIMIT_REASON } from '../llm/spend-pool.ts'
@@ -201,11 +202,11 @@ function checkBilling(usage: DiscoverUsage) {
   if (uncertainRuns.has(usage) || spendAttemptUncertain()) throw new Error('accounting_uncertain')
   if (refusedRuns.has(usage) || spendAttemptRejected() !== null) throw new Error('provider_rejected')
 }
-// #1910: what the questions of one search that are out right now have set aside between them (each its worst case). A question
-// is sent only while what the search has spent, plus this, plus its own worst case, fits the search's budget: however many are out
-// at once, and whatever each turns out to cost, the search cannot pass its budget. Keyed by the search's usage record.
-const inFlight = new WeakMap<DiscoverUsage, { usd: number; open: number; waiting: Set<() => void> }>()
-const flightOf = (usage: DiscoverUsage) => { let f = inFlight.get(usage); if (!f) inFlight.set(usage, f = { usd: 0, open: 0, waiting: new Set() }); return f }
+// #1910: the questions of one search share its budget through one room (lib/search/search-room.ts), keyed by the search's usage
+// record. refusedStages: the steps of that search whose question the budget has refused, so the ledger gets one 'refused' row for
+// each step and not one for every question of it (six companies' research cut off at once is one refusal, not six).
+const rooms = new WeakMap<DiscoverUsage, { room: SearchRoom; refusedStages: Set<string> }>()
+const roomOf = (usage: DiscoverUsage) => { let r = rooms.get(usage); if (!r) rooms.set(usage, r = { room: new SearchRoom(), refusedStages: new Set() }); return r }
 function checkAttempt(usage: DiscoverUsage) {
   checkBilling(usage)
   interruptions.get(usage)?.signal.throwIfAborted()
@@ -248,42 +249,25 @@ async function qualifyOffered(signal: AbortSignal | undefined): Promise<QualifyS
 
 async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_qualify'='buyer_verification', stableChars=0, { together, retryAllowed = true, beforeRetry }: { together?: () => Promise<void>; retryAllowed?: boolean; beforeRetry?: () => Promise<void> } = {}): Promise<unknown> {
   let url: string, hold: Awaited<ReturnType<typeof reserveScanSpend>>
-  const flight = flightOf(usage)
-  let booked = 0
-  // This question is back (or was never sent): what it had set aside no longer counts, and a question waiting for room looks again.
-  const release = () => {
-    if (!booked) return
-    flight.open--
-    flight.usd = flight.open > 0 ? Math.max(0, flight.usd - booked) : 0
-    booked = 0
-    for (const wake of [...flight.waiting]) wake()
-  }
+  const shared = roomOf(usage)
+  // Gives back what this question set aside in the search's room: its answer is in, or it was never sent.
+  let giveBack: (() => void) | null = null
+  const release = () => { giveBack?.(); giveBack = null }
   const reserve = async () => {
     checkAttempt(usage)
     signal?.throwIfAborted()
     // The per-search ceiling holds whether or not a ledger context exists; only the operator-named owner account passes Infinity.
     const worstCase = modelCostUsd(MODEL, prompt+'x'.repeat(4096), MAX_TOKENS)
-    for (;;) {
-      checkAttempt(usage)
-      signal?.throwIfAborted()
-      if (maxUsd === Infinity) break
-      const budget = Number.isFinite(maxUsd) && maxUsd > 0
-      if (budget && usage.usd + flight.usd + worstCase <= maxUsd) break
-      // It does not fit beside what is already spent: no answer still to come can make room. This is the search's budget refusing it,
-      // and the ledger says so (a 'refused' row), though the question never reached it.
-      if (!budget || !flight.open || !(usage.usd + worstCase <= maxUsd)) {
-        await noteSearchBudgetRefusal('llm.anthropic', worstCase, 'scan_spend_cap')
+    if (maxUsd !== Infinity) {
+      // A question that has to wait for another's answer first lets go of whoever is waiting on it (`together`: the other half of
+      // the plan, which cannot come back while it is held at that barrier).
+      giveBack = await shared.room.take(worstCase, () => usage.usd, maxUsd, () => { checkAttempt(usage); signal?.throwIfAborted() }, () => { void together?.() })
+      if (!giveBack) {
+        // The search's own budget refuses it. The ledger says so (a 'refused' row), though the question never reached it.
+        if (!shared.refusedStages.has(responseKind)) { shared.refusedStages.add(responseKind); await noteSearchBudgetRefusal('llm.anthropic', worstCase, 'scan_spend_cap') }
         throw new SpendRefused('scan_spend_cap')
       }
-      // It fits beside what is spent, but not beside what the questions still out have set aside. Each of those gives back what it
-      // did not use when its answer arrives, so this one waits for the next answer instead of being refused with room left.
-      await new Promise<void>(resolve => {
-        const wake = () => { flight.waiting.delete(wake); clearTimeout(timer); resolve() }
-        const timer = setTimeout(wake, 50)
-        flight.waiting.add(wake)
-      })
     }
-    if (maxUsd !== Infinity) { flight.usd += worstCase; flight.open++; booked = worstCase }
     try { return await reserveScanSpend('llm.anthropic', () => worstCase) } catch (error) { release(); throw error }
   }
   try {

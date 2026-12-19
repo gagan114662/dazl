@@ -17,6 +17,9 @@ const { runJob } = await import('../lib/scan/runner.ts')
 const { doneNotice } = await import('../lib/scan/done-notice.ts')
 const { plainRun, SPEND_LIMIT } = await import('../lib/plain-problem.ts')
 const { runStatus } = await import('../lib/run-status.ts')
+const { recordTrialScan, trialStatus } = await import('../lib/scan/trial.ts')
+const { trialAllowanceLeft } = await import('../lib/billing/trial-budget.ts')
+const { sqliteDb } = await import('../lib/db/client.ts')
 
 // The free search of production: US$0.75 set aside for it, of which the search may spend 80%, US$0.60.
 const FREE = { DAZL_HERMES_SEARCH: '1', DAZL_TRIAL_ANTHROPIC_KEY: 'sk-ant-fixture-operator', DAZL_TRIAL_SCAN_RESERVE_USD: '0.75', DAZL_TRIAL_ACCOUNT_TOTAL_USD: '5', DAZL_TRIAL_GLOBAL_DAILY_USD: '10', DAZL_SCAN_CAP_CAD: '5' }
@@ -68,6 +71,7 @@ test('production shape: a free first search whose budget refuses a question with
   // the refused question is on the ledger, with its reason and what it would have set aside; nothing was sent for it
   const calls = r.scan.calls(), refused = calls.filter(c => c.status === 'refused')
   assert.ok(refused.length >= 1, 'the refusal is a row on the ledger')
+  assert.ok(refused.length <= 2, `one row for each step of the search the limit refused (a company's research, the next group of pages), not one for every question: ${refused.length}`)
   for (const c of refused) assert.deepEqual([c.kind, c.reason, c.actual_usd, c.reserve_usd > 0.07], ['llm.anthropic', 'scan_spend_cap', null, true])
   assert.equal(r.row.refusals, 0, 'the ledger\'s own cap refused nothing: the count of its refusals is unchanged')
   assert.deepEqual(calls.filter(c => c.status !== 'refused' && c.status !== 'settled'), [], 'every question that was sent is settled')
@@ -132,5 +136,48 @@ for (const [name, parallel, turns] of [['one company at a time', '1', 0], ['thre
     assert.deepEqual(calls.map(c => [c.kind, c.status, c.reason]), w.calls.map(() => ['llm.anthropic', 'settled', null]), 'every question is one settled row, and there is no other row')
     const expected = w.calls.reduce((sum, c) => sum + asProduction(c).input_tokens * 3 / 1e6, 0)   // whole tokens at US$3 a million
     assert.ok(Math.abs(settledUsd(r.scan) - expected) < 1e-6 && Math.abs(r.row.spent - expected) < 1e-6, `spent ${settledUsd(r.scan)}, the sum of what each answer cost (${expected})`)
+  })
+}
+
+// The free search is the operator's money. One that ends finished and partial with no lead saved is a search that ran: it uses
+// one of the account's free searches, once, and counts what it really cost, so it cannot be started again and again for nothing.
+// (Before #1910 it ended failed, and a failed search gives its place back and counts nothing against the account.)
+for (const [name, pages, kept] of [['every company it researched was dropped', () => null, 12], ['no company was researched at all', null, 0]] as const) {
+  test(`a free search that ends finished and partial with no lead uses one free search, once, at what it cost: ${name}`, async () => {
+    const w = world({ companies: 60, usage: pages ? asProduction : call => call.kind === 'buyer_candidates' ? costing(0.59) : costing(0.003) })
+    const real = globalThis.fetch
+    globalThis.fetch = w.fetch
+    try {
+      await withEnv(FREE, async () => {
+        const account = 'acct-first-search', day = Math.floor(Date.now() / 86400_000)
+        const scan = await scanOf(w, account, (db, id) => {
+          free(db, id)
+          // as admission books it (lib/billing/trial-budget.ts admitTrialScan) and the scan route records it (lib/scan/trial.ts)
+          db.prepare("INSERT INTO trial_reservations (id, tenant_id, job_id, reserve_usd, day, created_at, kind) VALUES ('res-1', ?, ?, 0.75, ?, ?, 'scan')").run(account, id, day, Math.floor(Date.now() / 1000))
+          recordTrialScan(db, account, id, '203.0.113.7')
+        })
+        const deps = pages ? { ...scan.deps, fetchPage: async () => ({ fail: 'error' as const }) } : scan.deps
+        assert.equal(await runJob(scan.db, scan.job, deps as typeof scan.deps), 'done')
+        const row = scan.row()
+        assert.deepEqual([row.status, row.error, row.candidates, row.verified, row.needs_review], ['done', null, kept, 0, 0])
+        assert.deepEqual(scan.leads(), [], 'no lead was saved')
+        assert.deepEqual(scan.report().stop, { code: 'budget_stopped', spend_refusal_reason: 'scan_spend_cap' })
+        // settled once, by the attempt that ran
+        const reservations = scan.db.prepare('SELECT id, reserve_usd, settled_at, settled_attempt FROM trial_reservations WHERE job_id = ?').all(scan.id) as { id: string; reserve_usd: number; settled_at: number | null; settled_attempt: number | null }[]
+        assert.equal(reservations.length, 1)
+        assert.ok(reservations[0].settled_at !== null); assert.equal(reservations[0].settled_attempt, 1)
+        // it used one free search: not given back, as a failed one is
+        const state = trialStatus(scan.db, account, '203.0.113.7')
+        assert.equal(state.used, 1, 'one free search is used')
+        // and the account is charged what the search really cost: not nothing, and not the whole US$0.75
+        const spent = settledUsd(scan), left = await trialAllowanceLeft(sqliteDb(scan.db), account)
+        assert.ok(left, 'the account has an allowance')
+        assert.ok(spent > 0.3 && spent <= BUDGET_USD + 1e-9, `the search cost ${spent}`)
+        assert.ok(Math.abs((left.total_usd - left.left_usd) - spent) < 1e-6, `the account is charged ${left.total_usd - left.left_usd} for a search that cost ${spent}`)
+        // the job is over: nothing reruns it by itself (not pending, one attempt, nothing held)
+        assert.equal(row.attempts, 1)
+        assert.deepEqual(scan.calls().filter(c => c.status === 'reserved'), [])
+      })
+    } finally { globalThis.fetch = real }
   })
 }

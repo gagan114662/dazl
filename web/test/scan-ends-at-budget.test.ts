@@ -144,6 +144,7 @@ test('several questions in flight at once: what they have set aside never makes 
       assert.equal(await runJob(scan.db, scan.job, scan.deps), 'done')
       const row = scan.row(), refused = scan.calls().filter(c => c.status === 'refused').map(c => c.reason)
       assert.ok(refused.length > 0 && refused.every(r => r === 'scan_spend_cap'), `only the search's own budget refused a question: ${JSON.stringify(refused)}`)
+      assert.ok(refused.length <= 2, `one row for each step the limit refused, not one for each of the six companies in flight: ${refused.length}`)
       assert.equal(row.refusals, 0, 'the ledger\'s cap refused nothing')
       assert.deepEqual([row.status, row.error], ['done', null])
       assert.deepEqual(scan.report().stop, { code: 'budget_stopped', spend_refusal_reason: 'scan_spend_cap' })
