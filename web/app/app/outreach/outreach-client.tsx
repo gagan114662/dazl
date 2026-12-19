@@ -31,6 +31,8 @@ const ERR: Record<string, string> = Object.assign(Object.create(null), {
   paused: 'Sending is paused. Check your mailbox settings.',
   test_tenant_recipient: 'This test workspace can only contact its approved test inbox.',
   personal_email: 'Choose a published work email instead of a personal mailbox.',
+  authority_unreadable: 'We couldn’t check whether it’s safe to send. Nothing was sent. Try again shortly.',
+  undeliverable: 'This address can’t receive email. Nothing was sent.',
   not_sales_contact: 'The published address is for recruitment, support, privacy or another restricted purpose. Saved words remain unchanged; approval and sending are blocked.',
   sender_identity_missing: 'Add your name and mailing address in the form at the top of this page first.',
   draft_changed: 'This draft changed while the test was being prepared, so nothing was sent. Check the current words and try again.',

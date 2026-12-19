@@ -10,7 +10,7 @@ import { confirmedSendResult, getAccessTokenBound, gmailSend, isConnectionReplac
 import { auditAt, autopilotAvailable, CONSENT_VERSION, DEFAULT_DAILY, getState, pause } from './autopilot.ts'
 import { hasConsent } from './ledger.ts'
 import { recheckSendAuthority } from './send-authority.ts'
-import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, recipientAllowed, recipientRefusalCode, testFixtureSend, unsubToken, type Deps, type DomainReviewStatus } from './service.ts'
+import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, dispatchMailboxHold, recipientAllowed, recipientRefusalCode, testFixtureSend, unsubToken, type Deps, type DomainReviewStatus } from './service.ts'
 import { composeFollowupCopy } from './draft-copy.ts'
 import { llmFollowupText } from './draft-llm.ts'
 import { getMasterKey } from '../secrets.ts'
@@ -65,6 +65,8 @@ export async function runFollowups(db: Database.Database, tenantId: string, busi
     // A withdrawn lead confirmation stops the thread for good before any warm follow-up
     // quotes the revoked signal; re-confirming the lead does not resurrect a stopped thread.
     if (contactPurposeRestricted(db,tenantId,t.lead_id,t.to_email)) { skip('not_sales_contact'); continue }
+    const mailboxHold = dispatchMailboxHold(db, tenantId, t.lead_id, t.to_email)
+    if (mailboxHold) { skip(mailboxHold); continue }
     if (currentnessHeld(db,tenantId,t.lead_id)) { skip('lead_currentness_unconfirmed'); continue }
     if (!leadEvidenceEligible(db,tenantId,t.lead_id)) { db.prepare("UPDATE followup_threads SET stopped = 'evidence_withdrawn' WHERE tenant_id = ? AND thread_id = ?").run(tenantId, t.thread_id); skip('evidence_withdrawn'); continue }
     if (t.last_followup_at && t.last_lead_reply_at > t.last_followup_at) { db.prepare("UPDATE followup_threads SET stopped = 'replied_again' WHERE tenant_id = ? AND thread_id = ?").run(tenantId, t.thread_id); skip('replied again, left for you'); continue }
@@ -114,6 +116,11 @@ export async function runFollowups(db: Database.Database, tenantId: string, busi
       }
       // Re-checked after the token await: withdrawal during the await deletes the claim
       // row (nothing stuck in 'sending') and stops the thread, never sends.
+      const finalMailboxHold = dispatchMailboxHold(db, tenantId, t.lead_id, t.to_email)
+      if (finalMailboxHold) {
+        db.prepare('DELETE FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND step = ?').run(tenantId,t.thread_id,t.followups_sent)
+        skip(finalMailboxHold); continue
+      }
       if (contactPurposeRestricted(db,tenantId,t.lead_id,t.to_email)) {
         db.prepare('DELETE FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND step = ?').run(tenantId,t.thread_id,t.followups_sent)
         skip('not_sales_contact'); continue
@@ -175,7 +182,7 @@ export async function runFollowups(db: Database.Database, tenantId: string, busi
 // makes at send time (lead review, website, currentness, contact purpose, evidence) are not repeated here: a date shown
 // can still be skipped then, never the reverse.
 export type FollowupHold = 'not_available' | 'autopilot_off' | 'autopilot_paused' | 'consent_outdated' | 'followups_off' | 'uncertain_send' | 'gmail_or_identity'
-export type ThreadHold = 'sequence' | 'suppressed' | 'no_consent' | 'replied_again' | 'daily_cap'
+export type ThreadHold = 'authority_unreadable' | 'undeliverable' | 'sequence' | 'suppressed' | 'no_consent' | 'replied_again' | 'daily_cap'
 export interface FollowupThreadView {
   thread_id: string
   company: string
@@ -242,7 +249,7 @@ async function threadHold(db: Db, tenantId: string, t: { lead_id: string; to_ema
   if (t.last_followup_at && Number(t.last_lead_reply_at) > Number(t.last_followup_at)) return 'replied_again'
   if (await exists(db, OPTED_OUT_SQL, optedOutParams(tenantId, norm(t.to_email)))) return 'suppressed'
   if (!(await exists(db, "SELECT 1 FROM consent_ledger WHERE tenant_id = ? AND contact = ? AND channel = 'email' AND scope = 'followup' AND revoked_at IS NULL AND expires_at > ?", [tenantId, norm(t.to_email), now]))) return 'no_consent'
-  return null
+  return dispatchMailboxHold(db, tenantId, t.lead_id, t.to_email)
 }
 
 export async function followupOverview(db: Db, tenantId: string, opts: { flags?: Record<string, string | undefined>; now?: number } = {}): Promise<FollowupOverview> {

@@ -15,6 +15,8 @@ type Data = { freshness?: Freshness; gates?: {id:string;ok:boolean;scope:string}
 // that reply reading had to stay connected and to enable it in Settings, which no new account can do. One sentence, the same everywhere.
 const SEQUENCES_NEED_READING = 'Follow-up sequences are not available for your account: dazl connects to Gmail send-only and does not read replies, and a sequence has to stop when someone replies. Nothing is sent automatically. You can still approve and send each email yourself.'
 const COPY: Record<string,string> = {
+  authority_unreadable: 'We couldn’t check whether it’s safe to send. Nothing was sent. Try again shortly.',
+  undeliverable: 'This address can’t receive email. Nothing was sent.',
   not_sales_contact: 'The published address is for recruitment, support, privacy or another restricted purpose. Saved words remain unchanged; approval and sending are blocked.',
   reading_not_enabled: SEQUENCES_NEED_READING,
   sender_identity_missing:'Add your sender name and mailing address in the form at the top of this page.',

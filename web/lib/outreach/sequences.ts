@@ -14,7 +14,7 @@ import { confirmedSendResult, getAccessTokenBound, gmailSend, GmailSendError, is
 import { auditAt, getState, pause } from './autopilot.ts'
 import { grantConsent } from './ledger.ts'
 import { recheckSendAuthority } from './send-authority.ts'
-import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewHeld, domainHoldCode, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, recipientAllowed, recipientRefusalCode, testFixtureSend, testRecipientApproved, unsubToken, type Deps } from './service.ts'
+import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewHeld, domainHoldCode, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, dispatchMailboxHold, recipientAllowed, recipientRefusalCode, testFixtureSend, testRecipientApproved, unsubToken, type Deps } from './service.ts'
 import { getMasterKey } from '../secrets.ts'
 import { OPTED_OUT_SQL, optedOutParams } from './opt-out-scope.ts'
 import { readKey } from '../llm/key-store.ts'
@@ -221,7 +221,7 @@ export function enrollColdSequence(db: Database.Database, tenantId: string, mess
   if (likelyRecipient(db, tenantId, m.lead_id, m.to_email)) return null   // never an automatic follow-on to a likely email
   const test = testFixtureSend(db, tenantId, { to_email: m.to_email, test: m.test })
   if (isSuppressed(db, tenantId, m.to_email)) return null
-  if (contactPurposeRestricted(db, tenantId, m.lead_id, m.to_email)) return null
+  if (contactPurposeRestricted(db, tenantId, m.lead_id, m.to_email) || dispatchMailboxHold(db, tenantId, m.lead_id, m.to_email)) return null
   if (leadHeld(db, tenantId, m.lead_id) || !recipientAllowed(db, tenantId, m.to_email)) return null
   if (!test && currentnessHeld(db, tenantId, m.lead_id)) return null
   if (!test && !leadEvidenceEligible(db, tenantId, m.lead_id)) return null
@@ -325,6 +325,8 @@ export function approveSequence(db: Database.Database, tenantId: string, sequenc
   const shortTestSet = testRecipientApproved(db, tenantId, s.to_email) && rootMsg?.test === 1
   if ((steps.length !== MAX_STEPS && !shortTestSet) || steps.length < 2 || steps.some(st => st.body.length < 20)) throw new SequenceError('steps_missing')
   if (contactPurposeRestricted(db,tenantId,s.lead_id,s.to_email)) throw new SequenceError('not_sales_contact')
+  const hold = dispatchMailboxHold(db, tenantId, s.lead_id, s.to_email)
+  if (hold) throw new SequenceError(hold)
   if (isSuppressed(db, tenantId, s.to_email)) throw new SequenceError('suppressed')
   // Approving the set is an approval of every step: the lead's evidence basis must still
   // stand at this moment. A withdrawn human confirmation revokes it (step-1 approval via
@@ -442,7 +444,7 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
                               WHERE s.tenant_id = ? AND s.status = 'approved' AND m.status = 'sent'`).all(tenantId) as { id: string; lead_id: string; message_id: string; to_email: string; sent_at: number; gmail_id: string | null; thread_id: string | null; msg_test: number }[]
   for (const r of toStart) {
     if (db.prepare("SELECT 1 FROM inbound_messages WHERE tenant_id = ? AND lead_id = ? AND classification NOT IN ('auto','soft_bounce','bounce','bounce_review','bounce_unmatched')").get(tenantId,r.lead_id)) { stopSequenceForThread(db,tenantId,r.lead_id,'replied','existing_reply',now); continue }
-    if (contactPurposeRestricted(db,tenantId,r.lead_id,r.to_email)) { out.skipped++; continue }
+    if (contactPurposeRestricted(db,tenantId,r.lead_id,r.to_email) || dispatchMailboxHold(db, tenantId, r.lead_id, r.to_email)) { out.skipped++; continue }
     if (likelyRecipientState(db,tenantId,r.lead_id,r.to_email) === 'unreadable') { out.skipped++; continue }   // a retryable fault: no stop, retried next tick
     if (likelyRecipient(db,tenantId,r.lead_id,r.to_email)) { stopSequenceForThread(db,tenantId,r.lead_id,'stopped',LIKELY_NEEDS_CLICK,now); out.skipped++; continue }
     if (!testFixtureSend(db,tenantId,{to_email:r.to_email,test:r.msg_test}) && currentnessHeld(db,tenantId,r.lead_id)) { out.skipped++; continue }
@@ -478,7 +480,7 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
     if (leadHeld(db,tenantId,s.lead_id) || !recipientAllowed(db,tenantId,s.to_email)) { stopSequenceForThread(db,tenantId,s.lead_id,'stopped',leadHeld(db,tenantId,s.lead_id) ? leadHoldCode(db,tenantId,s.lead_id) : recipientRefusalCode(tenantId, s.to_email),now); out.skipped++; continue }
     // Evidence re-checked at execution: a withdrawn confirmation stops the sequence
     // honestly before any unsent step goes out. Already-sent mail is never recalled.
-    if (contactPurposeRestricted(db,tenantId,s.lead_id,s.to_email)) { out.skipped++; continue }
+    if (contactPurposeRestricted(db,tenantId,s.lead_id,s.to_email) || dispatchMailboxHold(db, tenantId, s.lead_id, s.to_email)) { out.skipped++; continue }
     if (!testFixtureSend(db,tenantId,{to_email:s.to_email,test:s.msg_test}) && currentnessHeld(db,tenantId,s.lead_id)) { out.skipped++; continue }
     if (!testFixtureSend(db,tenantId,{ to_email: s.to_email, test: s.msg_test }) && !leadEvidenceEligible(db,tenantId,s.lead_id)) { stopSequenceForThread(db,tenantId,s.lead_id,'stopped','evidence_withdrawn',now); out.skipped++; continue }
     if (!testFixtureSend(db,tenantId,{ to_email: s.to_email, test: s.msg_test })) { const st = domainReviewStatus(db,tenantId,s.lead_id,s.to_email); if (st !== 'ok') { if (st === 'required' || st === 'quarantined') stopSequenceForThread(db,tenantId,s.lead_id,'stopped',st === 'quarantined' ? 'lead_quarantined' : 'domain_unconfirmed',now); out.skipped++; continue } }
@@ -544,7 +546,7 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
       // Evidence re-checked again after the token await: a confirmation withdrawn during
       // the await must release the claim (back to approved, claimed_at NULL) and stop the
       // sequence honestly, never send.
-      if (contactPurposeRestricted(db,tenantId,s.lead_id,s.to_email)) {
+      if (contactPurposeRestricted(db,tenantId,s.lead_id,s.to_email) || dispatchMailboxHold(db, tenantId, s.lead_id, s.to_email)) {
         db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ?").run(tenantId,s.id,stepRow.step)
         out.skipped++; continue
       }
