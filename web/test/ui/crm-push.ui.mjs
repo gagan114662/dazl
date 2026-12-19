@@ -6,7 +6,8 @@
 //   1. a delayed push: the button is disabled while it is on its way, so a double click sends ONE push;
 //   2. "in progress" (409) never strands the lead: a bounded read-only recheck (status, at most 5, never a push) ends in
 //      done, in the unknown-result controls, in "push again" when nothing was created, or in "Check again";
-//   3. a failed push offers "Try again"; an unknown result offers only the two resolution choices, and "It is not
+//   3. a failed push offers "Try again"; an unknown result offers the lookup-first retry ("Look it up, then push",
+//      #365: the server looks the record up before it writes) and the two resolution choices, and "It is not
 //      there" brings the push back;
 //   4. reconnect (a new key for the same CRM) keeps the unknown hold; a reload shows the button, and the server's hold
 //      answers it again with the resolution choices, not a second create;
@@ -88,12 +89,12 @@ try {
       await click('Push to CRM'); await sleep(300)
       assert.deepEqual((await state('progress')).labels, ['check again'])
       await sleep(7000)
-      assert.deepEqual(await state('done'), { text: 'In your CRM (record 1234)', labels: [] })
+      assert.deepEqual(await state('done'), { text: 'In your CRM (record 1234)PUSH AGAIN', labels: ['push again'] })
       assert.deepEqual(calls, ['push', 'status', 'status'], 'rechecks are read-only status calls')
     })
     await scenario(w, 'progress-unknown', b => b.action === 'push' ? PROGRESS : { json: { state: 'unknown', external_id: null } }, async ({ state, click, calls }) => {
       await click('Push to CRM'); await sleep(3600)
-      assert.deepEqual((await state('unknown')).labels, ['it is in my crm', 'it is not there'])
+      assert.deepEqual((await state('unknown')).labels, ['look it up, then push', 'it is in my crm', 'it is not there'])
       assert.deepEqual(calls, ['push', 'status'])
     })
     await scenario(w, 'progress-none', b => b.action === 'push' ? PROGRESS : { json: { state: 'none', external_id: null } }, async ({ state, click }) => {
@@ -117,7 +118,7 @@ try {
     })
     await scenario(w, 'unknown-resolve', (b, calls) => b.action === 'resolve' ? { json: { ok: true } } : calls.length === 1 ? { status: 502, json: { outcome: 'unknown', error: 'HubSpot answered without a contact id; the contact may or may not have been created' } } : { json: { ok: true, message: 'Contact created in HubSpot', external_id: '100' } }, async ({ state, click, calls }) => {
       await click('Push to CRM'); await sleep(400)
-      assert.deepEqual((await state('unknown')).labels, ['it is in my crm', 'it is not there'], 'no retry on an unknown result')
+      assert.deepEqual((await state('unknown')).labels, ['look it up, then push', 'it is in my crm', 'it is not there'], 'the only retry offered is the one the server looks the record up for first')
       await click('It is not there'); await sleep(400)
       assert.deepEqual((await state('resolved')).labels, ['push to crm'])
       await click('Push to CRM'); await sleep(400)
@@ -133,11 +134,11 @@ try {
     await scenario(w, 'reconnect-reload', (b, calls) => calls.length === 1 ? { status: 502, json: { outcome: 'unknown', error: 'HubSpot did not answer; the contact may or may not have been created' } }
       : { status: 409, json: { outcome: 'unknown', error: 'An earlier push of this lead has an unknown result. Check your CRM for this contact first, then record what you found.' } }, async ({ page, state, click, calls, open }) => {
       await click('Push to CRM'); await sleep(400)
-      assert.deepEqual((await state('unknown')).labels, ['it is in my crm', 'it is not there'])
+      assert.deepEqual((await state('unknown')).labels, ['look it up, then push', 'it is in my crm', 'it is not there'])
       await page.reload({ waitUntil: 'networkidle' }); await open()
       assert.deepEqual((await state('reloaded')).labels, ['push to crm'])
       await click('Push to CRM'); await sleep(400)
-      assert.deepEqual((await state('after-reconnect')).labels, ['it is in my crm', 'it is not there'], 'the server hold answers; no second create')
+      assert.deepEqual((await state('after-reconnect')).labels, ['look it up, then push', 'it is in my crm', 'it is not there'], 'the server hold answers; no second create')
     })
   }
   console.log('CRM push UI check passed at 1280 and 390: one push per double click, bounded read-only recheck after in progress, Try again after failure, resolution-only after unknown, reconnect and reload keep the hold, every control reachable')
