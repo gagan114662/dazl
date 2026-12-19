@@ -253,3 +253,32 @@ test('the shared CLI cap counts search batches and model turns and stops before 
   assert.deepEqual(local.usage(), { model_turns: 99, search_turns: 1 })
   assert.equal(calls, 100)
 })
+
+// #2249 (2026-12-19): a real Toronto run was discarded at 178 s after 45 good turns because one CLI turn exited with an unclassified failure.
+test('#2249 one unclassified turn failure is tried once more and counted; a second one, or any classified failure, still stops the case', async () => {
+  const post = (local: ReturnType<typeof personalTransport>) => {
+    const route = chatgptRoute(local.env)!
+    return local.send(route.gateway, { method: 'POST', headers: { Authorization: 'Bearer ' + route.token },
+      body: JSON.stringify({ transport: 'codex', response_kind: 'buyer_venues', prompt: 'List venues', max_tokens: 4096 }) })
+  }
+  let calls = 0
+  const flaky = personalTransport(async () => { if (++calls === 1) throw new Error('codex_turn_failed'); return '{"venues":[]}' })
+  assert.equal((await (await post(flaky)).json()).model, 'chatgpt-codex')
+  assert.equal(flaky.stopped(), false)
+  assert.deepEqual(flaky.usage(), { search_turns: 0, model_turns: 2 }, 'the second try is a real turn against the cap')
+  assert.equal(flaky.retried(), 1)
+
+  calls = 0
+  const broken = personalTransport(async () => { calls++; throw new Error('codex_turn_failed') })
+  await assert.rejects(post(broken), /codex_stopped/)
+  assert.equal(calls, 2, 'exactly one more try')
+  assert.equal(broken.reason(), 'codex_turn_failed')
+
+  for (const code of ['codex_limit', 'codex_timeout', 'codex_startup_denied', 'codex_output_invalid', 'codex_incomplete']) {
+    calls = 0
+    const local = personalTransport(async () => { calls++; throw new Error(code) })
+    await assert.rejects(post(local), /codex_stopped/)
+    assert.equal(calls, 1, `${code} is never retried`)
+    assert.equal(local.reason(), code)
+  }
+})
