@@ -105,6 +105,7 @@ export const ROUTE_TEMPLATES: readonly string[] = [
   '/api/scan/latest',
   '/api/scan/lookalike',
   '/api/scan/retry',
+  '/api/scan/rejected',
   '/api/scan/sources',
   '/api/scan/status',
   '/api/seo/audit',

@@ -180,7 +180,7 @@ const m = {
   outreachId: await load('outreach/[id]'), outreach: await load('outreach'), inbox: await load('outreach/inbox'), polish: await load('outreach/polish'),
   reopen: await load('outreach/reopen'), sequences: await load('outreach/sequences'), playNew: await load('plays/[kind]/[id]/new'),
   playRun: await load('plays/[kind]/[id]/run'), playRuns: await load('plays/[kind]/[id]/runs'), reply: await load('replies/[id]'), replies: await load('replies'),
-  cancel: await load('scan/cancel'), commenters: await load('scan/commenters/[batch]'), csv: await load('scan/csv/[batch]'), status: await load('scan/status'),
+  cancel: await load('scan/cancel'), commenters: await load('scan/commenters/[batch]'), csv: await load('scan/csv/[batch]'), status: await load('scan/status'), rejected: await load('scan/rejected'),
   newsjack: await load('seo/newsjack'), watch: await load('watch'), crm: await load('crm'), calcom: await load('settings/calcom'),
   tasksComplete: await load('tasks/complete'),
   sessions: await load('auth/sessions'), invitations: await load('workspace/invitations'), members: await load('workspace/members'), preview: await load('preview/issue'),
@@ -238,6 +238,7 @@ const CASES: Case[] = [
   { route: 'GET /api/leads/hiring-feed', call: f => m.hiringFeed.GET(req(`/api/leads/hiring-feed?job_id=${f.job}`, 'GET'), none), aOk: [200], aHas: 'asecret5z1' },
   { route: 'GET /api/leads/play-research', call: f => m.playResearch.GET(req(`/api/leads/play-research?job_id=${f.job}`, 'GET'), none), aOk: [200] },
   { route: 'GET /api/scan/status', call: f => m.status.GET(req(`/api/scan/status?job_id=${f.job}&passive=1`, 'GET'), none), aOk: [200] },
+  { route: 'GET /api/scan/rejected', call: f => m.rejected.GET(req(`/api/scan/rejected?job_id=${f.job}`, 'GET'), none), aOk: [200], aHas: 'left_out' },
   { route: 'GET /api/outreach/inbox', call: () => m.inbox.GET(req('/api/outreach/inbox?thread_id=tA5z1', 'GET'), none), aOk: [200], aHas: 'ASECRETINBOX5z1' },
   // --- id in the JSON body
   { route: 'POST /api/crm', call: f => m.crm.POST(req('/api/crm', 'POST', { action: 'push', lead_id: f.review }), none), aOk: [502] }, // found A's lead and tried the push: the fetch stub refused it

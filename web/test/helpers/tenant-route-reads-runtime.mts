@@ -36,6 +36,7 @@ import { GET as exportGET } from '../../app/api/leads/export/route.ts'
 import { GET as jobsGET } from '../../app/api/scan/jobs/route.ts'
 import { GET as latestGET } from '../../app/api/scan/latest/route.ts'
 import { GET as statusGET } from '../../app/api/scan/status/route.ts'
+import { GET as rejectedGET } from '../../app/api/scan/rejected/route.ts'
 import { GET as outreachGET } from '../../app/api/outreach/route.ts'
 import { GET as inboxGET } from '../../app/api/outreach/inbox/route.ts'
 import { GET as followupsGET } from '../../app/api/outreach/followups/route.ts'
@@ -107,6 +108,7 @@ test('tenant read route inventory: A and B each get their own content, never the
     { name: 'GET /api/scan/jobs', call: () => jobsGET(), own: { A: [MA.biz], B: [MB.biz] } },
     { name: 'GET /api/scan/latest', call: () => latestGET(), own: { A: [MA.q], B: [MB.q] } },
     { name: 'GET /api/scan/status', call: t => statusGET(get(`/api/scan/status?job_id=${j(t)}&passive=1`)), own: { A: [a.job], B: [b.job] }, id: h => statusGET(get(`/api/scan/status?job_id=${h}&passive=1`)) },
+    { name: 'GET /api/scan/rejected', call: t => rejectedGET(get(`/api/scan/rejected?job_id=${j(t)}`)), own: { A: ['"left_out"'], B: ['"left_out"'] }, id: h => rejectedGET(get(`/api/scan/rejected?job_id=${h}`)) },
     // The one-campaign page: owner-scoped, read-only (covered by the byte-unchanged snapshot below).
     { name: 'GET /api/campaigns/[id]', call: t => campaignGET(get(`/api/campaigns/${j(t)}`), { params: Promise.resolve({ id: j(t) }) }), own: { A: [MA.q, MA.co, MA.subj], B: [MB.q, MB.co, MB.subj] }, id: h => campaignGET(get(`/api/campaigns/${h}`), { params: Promise.resolve({ id: h }) }) },
     { name: 'GET /api/outreach', call: () => outreachGET(), own: { A: [MA.subj], B: [MB.subj] } },
