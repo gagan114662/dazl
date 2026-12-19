@@ -17,6 +17,7 @@ import { beforeSkip } from './brief-parts.ts'
 
 import { TECH_WORDS, techNameOf } from '../connectors/techstack.ts'
 import { endsInTitleNoun, hiringSignalText, ROLE_WORD, requestedHiringRoles, matchedHiringRole } from './hiring-role-match.ts'
+import type { SignalPath, SignalReading } from './signal-wordings.ts'
 // the same role, read with the gate's bounded matcher in either direction ("sales rep" ~ "first sales rep"; "sales rep" !~ "sales engineer")
 const sameRole = (x: string, y: string) => { const rx = requestedHiringRoles(`hiring ${x}`, null), ry = requestedHiringRoles(`hiring ${y}`, null); return rx.some(r => matchedHiringRole(y, [r]) !== null) || ry.some(r => matchedHiringRole(x, [r]) !== null) }
 
@@ -431,8 +432,7 @@ function unprovenSignals(icp: string | null | undefined, conds: Condition[]): Un
 //                  plan checks nothing for it, and no lead counts as proven by it;
 //   unread         neither read it and it is not in the request: nothing looked for it, and the person is told to reword it.
 // Pure and deterministic from the job's own stored request and profile, so the outcome can say it for any scan, past or running.
-export type SignalPath = 'grammar' | 'wording_table' | 'search_model' | 'unread'
-export interface SignalReading { text: string; path: SignalPath; negated: boolean | null; note?: string }
+export type { SignalPath, SignalReading } from './signal-wordings.ts'
 export const MAX_SIGNAL_READINGS = 20
 // the request as the search's model receives it is cut at this length (lib/discover/agent.ts userMessage)
 const REQUEST_SENT_CHARS = 1000

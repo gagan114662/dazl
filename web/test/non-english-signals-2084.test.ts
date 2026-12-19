@@ -7,6 +7,7 @@ import { HIRING_WORDINGS } from '../lib/scan/signal-wordings.ts'
 import { scanOutcome } from '../lib/scan/scan-outcome.ts'
 import { firstSearchBrief, welcomeQuery } from '../lib/welcome.ts'
 import Database from 'better-sqlite3'
+import { readFileSync } from 'node:fs'
 import { createJob } from '../lib/scan/store-db.ts'
 import { readScanStatus } from '../lib/scan/status-read-service.ts'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
@@ -163,12 +164,13 @@ test('#2084 the scan outcome says how each saved wording was read, and labels th
   // carried on the outcome of the scan, whatever it ended as, without changing what the outcome says
   const record = { id: 'j1', status: 'done', error: null, candidates: 3, verified: 2, needs_review: 1, dropped: 0, lead_count: 3 }
   const plain = scanOutcome(record)
-  const withWordings = scanOutcome({ ...record, query, icp: JSON.stringify({ signals }) })
+  const withWordings = scanOutcome({ ...record, wordings: readings })
   assert.deepEqual(withWordings.wordings, readings)
   assert.deepEqual({ ...withWordings, wordings: undefined }, { ...plain, wordings: undefined })
   assert.equal(plain.wordings, undefined)
-  assert.equal(scanOutcome({ ...record, query, icp: '{not json' }).wordings, undefined)
-  assert.equal(scanOutcome({ ...record, query, icp: JSON.stringify({ signals: [] }) }).wordings, undefined)
+  assert.equal(scanOutcome({ ...record, wordings: signalReadings(query, '{not json') }).wordings, undefined)
+  assert.equal(scanOutcome({ ...record, wordings: signalReadings(query, JSON.stringify({ signals: [] })) }).wordings, undefined)
+  assert.equal(scanOutcome({ ...record, wordings: null }).wordings, undefined)
   // English that the grammar reads is never labelled
   for (const r of signalReadings('hiring SDRs', JSON.stringify({ signals: ['hiring SDRs', 'not hiring AEs', 'raised a seed round'] }))) { assert.equal(r.path, 'grammar'); assert.equal(r.note, undefined) }
 })
@@ -188,4 +190,46 @@ test('#2084 the scan status a person reads carries the readings of the scan’s 
     assert.equal(outcome.wordings?.[2].note, UNREAD_WORDING('Vertriebsteam wird aufgebaut'))
     assert.equal(await readScanStatus(db, 'B', job), undefined, 'another tenant reads nothing')
   } finally { await db.close() }
+})
+
+test('#2084 review: an exclusion, a correction or a list around the role is never read as hiring that role', () => {
+  // each names SDRs to leave them out, to correct them, or beside another role: none of it is "hiring SDRs"
+  const NOT_THE_ROLE = [
+    'SDR以外を採用中', 'SDRではなくAEを採用中', 'SDRとAEを採用中', 'SDRやAEを採用中', 'SDR・AEを採用中', 'SDR、AEを採用中', 'SDRを除く全職種を採用中', '営業のSDRを採用中',
+    'stellt alle außer SDRs ein', 'stellt statt SDRs AEs ein', 'stellt nicht SDRs sondern AEs ein',
+    'contratando a todos excepto SDRs', 'contratando AEs en vez de SDRs', 'contratando todos salvo SDRs',
+    'recrute tous sauf des SDR', 'recrute des AE au lieu des SDR', 'recrute tous hormis les SDR',
+  ]
+  for (const phrase of NOT_THE_ROLE) {
+    for (const mode of [false, true]) assert.equal(hiringSignalText(phrase, mode), phrase, `${phrase} stays as written`)
+    const plan = compileTargeting(phrase, JSON.stringify({ signals: [phrase] }))
+    assert.equal(planConditions(plan.root).filter(c => !c.negated).length, 0, `${phrase}: no positive condition`)
+    assert.deepEqual(requestedHiringRoles(phrase, JSON.stringify({ signals: [phrase] })), [], `${phrase}: no posting is asked for`)
+    assert.equal(salesHiringRequired(phrase, JSON.stringify({ signals: [phrase] })), false, phrase)
+    assert.equal(signalReadings('', JSON.stringify({ signals: [phrase] }))[0].path, 'unread', phrase)
+  }
+})
+
+test('#2084 review: an ideographic full stop changes nothing main already returned, and leaves no doubled stop', () => {
+  // main never split on "。": whatever it returned for a text that holds one is still returned, in both modes
+  for (const text of ['x。not hiring SDRs', 'x。hiring SDRs', 'hiring SDRs。', 'not hiring SDRs。', 'Wir stellen SDRs ein。', 'x。Wir stellen keine SDRs ein', 'Buscamos SDRs。No contratamos AEs',
+    'Independent firms. Signals: x。not hiring SDRs', 'x。y', '。', 'Independent firms。Signals: Nous recrutons des SDR'])
+    for (const mode of [false, true]) assert.equal(hiringSignalText(text, mode), before2084(text, mode), `${text} (positiveOnly ${mode})`)
+  // clauses only the new rows read are rewritten with one ordinary stop between them and none doubled
+  assert.equal(hiringSignalText('SDRを採用中。'), 'hiring SDR')
+  assert.equal(hiringSignalText('SDRを採用中。採用凍結。'), 'hiring SDR. not hiring')
+  assert.equal(hiringSignalText('SDRを採用中。採用凍結。', true), 'hiring SDR')
+  assert.equal(hiringSignalText('Independent firms. Signals: SDRを採用中。AEを募集しています'), 'Independent firms. Signals: hiring SDR. hiring AE')
+  for (const text of ['SDRを採用中。', 'SDRを採用中。採用凍結。', '採用凍結を解除。SDRを採用中。', 'x。SDRを採用中。y']) for (const mode of [false, true])
+    assert.doesNotMatch(hiringSignalText(text, mode), /[.。]\s*[.。]/, text)
+  assert.equal(hiringSignalText('x。SDRを採用中。y'), 'x. hiring SDR. y')
+})
+
+test('#2084 review: the outcome module does not load the targeting compiler; the server read supplies the readings', () => {
+  const src = readFileSync(new URL('../lib/scan/scan-outcome.ts', import.meta.url), 'utf8')
+  assert.doesNotMatch(src, /from '\.\/targeting\.ts'/)
+  assert.doesNotMatch(readFileSync(new URL('../lib/scan/signal-wordings.ts', import.meta.url), 'utf8'), /^import /m)
+  const record = { id: 'j1', status: 'done', error: null, candidates: 3, verified: 2, needs_review: 1, dropped: 0, lead_count: 3 }
+  // the stored request and profile alone add nothing: only readings the caller computed are carried
+  assert.equal(scanOutcome({ ...record, query: 'x', icp: JSON.stringify({ signals: ['stellt SDRs ein'] }) } as never).wordings, undefined)
 })
