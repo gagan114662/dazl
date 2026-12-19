@@ -89,7 +89,7 @@ export function migrateConnectors(db: Database.Database): void {
   // Existing stores: add the memo column (PG twin: migrations/pg/0036_connector_claim_memo.sql).
   try { db.exec('ALTER TABLE connector_claims ADD COLUMN memo TEXT') } catch { /* already present */ }
   // What each push did, for the lead's card (#365): created, updated, already, failed, unknown, and the CRM's reason.
-  // PG twin: migrations/pg/NNNN_crm_push_result.sql.
+  // PG twin: migrations/pg/0099_crm_push_result.sql.
   for (const col of ['result', 'reason']) try { db.exec(`ALTER TABLE crm_push_claims ADD COLUMN ${col} TEXT`) } catch { /* already present */ }
   migrateInsertionOrder(db, ['lead_enrichments', 'connector_audit']) // insert_seq (lib/db/insertion-order.ts)
 }
