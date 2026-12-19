@@ -19,11 +19,3 @@ export const NEW_LEADER_CONTACT_RULE = `- When the sign is a person newly in a r
 export function newLeaderPlan(): string {
   return `${NEW_LEADER_SIGN_RULE}\n${NEW_LEADER_CONTACT_RULE}`
 }
-
-// Each pass's instructions with the guidance placed before the line it belongs with. With asks false the text is returned untouched.
-const placeBefore = (system: string, anchor: string, lines: string): string => {
-  const at = system.indexOf(anchor)
-  return at < 0 ? `${system}\n${lines}` : `${system.slice(0, at)}${lines}\n${system.slice(at)}`
-}
-export const withNewLeaderPlan = (system: string, asks: boolean): string => asks ? placeBefore(system, '- Then find the person the seller should contact', newLeaderPlan()) : system
-export const withNewLeaderContact = (system: string, asks: boolean): string => asks ? placeBefore(system, '\nReply with ONLY a JSON object', NEW_LEADER_CONTACT_RULE) : system

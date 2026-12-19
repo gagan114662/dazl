@@ -2,6 +2,7 @@
 // just that. The first pass spends its searches finding companies with the signal; this pass spends a few on each company's
 // own people. It runs on the small model, in parallel, and only fills fields that are empty. It never changes the signal,
 // its date or its proof, and never replaces a person the first pass already found.
+import { HIRING_CONTACT_RULE } from './hiring-role-plan.ts'
 import Anthropic from '@anthropic-ai/sdk'
 import { classifyProviderFailure } from '../llm/provider-refusal.ts'
 import { isGenericInbox, nameBound, tiedToName } from '../outreach/generic-inbox.ts'
@@ -10,7 +11,7 @@ import { configuredSearchAllowance, createSearchBudget, type SearchBudget } from
 import { publishedEmail, type DiscoveredLead, type DiscoverUsage, type SeenPage } from './agent.ts'
 import { retryingProviderFetch, type ProviderRetryOptions } from '../llm/provider-retry.ts'
 import { isPeoplePageExact } from '../search/people-pages.ts'
-import { withNewLeaderContact } from './new-leader-plan.ts'
+import { NEW_LEADER_CONTACT_RULE } from './new-leader-plan.ts'
 
 export const ENRICH_MODEL = process.env.DAZL_DISCOVER_ENRICH_MODEL?.trim() || 'claude-haiku-5-5'
 // US$ per million tokens for the default small model, and per web search.
@@ -18,15 +19,17 @@ const PRICE = { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125, sea
 const MAX_SEARCHES = configuredSearchAllowance(process.env.DAZL_DISCOVER_ENRICH_SEARCHES ?? '4')
 const MAX_FETCHES = Number(process.env.DAZL_DISCOVER_ENRICH_FETCHES || 2)
 
-const SYSTEM = `You are given one company and what a seller wants to sell to it. Find these on the open web:
+// #1589, #1590: the hiring contact line is given only when the request asked for hiring, and the new-person-in-role contact line only
+// when it asked for a completed hire or appointment; with neither, this is the text every lookup had before.
+const systemFor = (hiring: boolean, newLeader: boolean): string => `You are given one company and what a seller wants to sell to it. Find these on the open web:
 1. the company's own website domain;
 2. the person at that company the seller should contact: the owner, founder or the leader of the team that would buy this. Whatever the kind of business, prefer the role its own pages show running it or buying for it. Read the business's team or about page first. A public registry can establish the person's name and current role at this exact business. Give a name and title only when a page prints them, with that page's URL. If the request says "Person already found", keep that person and do not look for another.
-
+${hiring ? HIRING_CONTACT_RULE + '\n' : ''}
 3. that person's own LinkedIn profile. Search for the person's full name with the company name and the word LinkedIn. Give the profile address (it contains /in/) only when a search result or a page shows it with this same name and this company. A company page (/company/) is not a profile. Never build or guess a profile address.
 4. that person's own work email address, only if a page you opened on the business's own website prints that exact address next to their name. The address must use that same business domain. Prioritize reading that page before looking for LinkedIn. A shared inbox (info@, sales@, hello@, contact@, reception@ and the like) is not a contact: leave email null rather than give one. Never build an address from a name.
 
 The company's own website (team, about, leadership, contact pages), a press release or a news item that names the person are good sources. Make sure the person works at THIS company: the same name at another company is a wrong answer. If you cannot find a person, say so with nulls. Never guess a name, a title or a URL.
-
+${newLeader ? NEW_LEADER_CONTACT_RULE + '\n' : ''}
 Reply with ONLY a JSON object inside <json></json> tags:
 <json>{"domain":null,"person":null,"title":null,"person_source_url":null,"linkedin_url":null,"email":null,"email_source_url":null}</json>`
 
@@ -533,7 +536,7 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
   return { ...contact, email: null, email_source_url: null }
 }
 
-async function enrichOne(client: Anthropic, lead: DiscoveredLead, offer: string | null, allSeen: Map<string, SeenPage>, usage: Omit<DiscoverUsage, 'usd'>, searchBudget: SearchBudget, safe: () => boolean, signal?: AbortSignal, newLeader = false): Promise<Enriched> {
+async function enrichOne(client: Anthropic, lead: DiscoveredLead, offer: string | null, rules: { hiring: boolean; newLeader: boolean }, allSeen: Map<string, SeenPage>, usage: Omit<DiscoverUsage, 'usd'>, searchBudget: SearchBudget, safe: () => boolean, signal?: AbortSignal): Promise<Enriched> {
   const user = enrichRequest(lead, offer)
   const seen = new Map<string, SeenPage>()   // this lookup's own results: the profile check reads these only
   const messages: Anthropic.MessageParam[] = [{ role: 'user', content: user }]
@@ -542,7 +545,7 @@ async function enrichOne(client: Anthropic, lead: DiscoveredLead, offer: string 
     const reservation = await searchBudget.reserve(MAX_SEARCHES)
     if (!safe()) throw new Error('Enrichment accounting is uncertain; no further request was sent')
     const res = await client.messages.stream({
-      model: ENRICH_MODEL, max_tokens: 4000, service_tier: 'standard_only', system: withNewLeaderContact(SYSTEM, newLeader),
+      model: ENRICH_MODEL, max_tokens: 4000, service_tier: 'standard_only', system: systemFor(rules.hiring, rules.newLeader),
       tools: [
         ...(reservation.allowance > 0 ? [{ type: 'web_search_20250305' as const, name: 'web_search' as const, max_uses: reservation.allowance }] : []),
         { type: 'web_fetch_20250910', name: 'web_fetch', max_uses: MAX_FETCHES, max_content_tokens: 4000 },
@@ -597,7 +600,7 @@ async function enrichOne(client: Anthropic, lead: DiscoveredLead, offer: string 
 }
 
 // Fills the empty person and website fields of the leads that need it. A lead whose call fails is returned unchanged.
-export async function enrichLeads(leads: DiscoveredLead[], o: { offer?: string | null; maxLeads?: number; newLeader?: boolean }, deps: { apiKey: string; fetch?: typeof fetch; signal?: AbortSignal; searchBudget?: SearchBudget; retry?: ProviderRetryOptions }, concurrency = 4): Promise<{ leads: DiscoveredLead[]; usage: DiscoverUsage; seen: SeenPage[]; enriched: number; accountingUncertain?: boolean; providerRefused?: boolean }> {
+export async function enrichLeads(leads: DiscoveredLead[], o: { offer?: string | null; maxLeads?: number; hiring?: boolean; newLeader?: boolean }, deps: { apiKey: string; fetch?: typeof fetch; signal?: AbortSignal; searchBudget?: SearchBudget; retry?: ProviderRetryOptions }, concurrency = 4): Promise<{ leads: DiscoveredLead[]; usage: DiscoverUsage; seen: SeenPage[]; enriched: number; accountingUncertain?: boolean; providerRefused?: boolean }> {
   if (ENRICH_MODEL !== 'claude-haiku-5-5') throw new Error('Enrichment requires the supported small-model cost policy')
   let next = 0, enriched = 0, accountingUncertain = false, refused = false
   // GetFoolish/dazl-qa#36: a rate-limit 429 the provider did not process is waited out and sent again (lib/llm/provider-retry.ts). Nothing is
@@ -613,7 +616,7 @@ export async function enrichLeads(leads: DiscoveredLead[], o: { offer?: string |
       if (accountingUncertain || refused) break
       const { l, i } = todo[k]
       try {
-        const merged = mergeEnriched(l, await enrichOne(client, l, o.offer ?? null, seen, usage, searchBudget, () => !accountingUncertain, deps.signal, o.newLeader === true))
+        const merged = mergeEnriched(l, await enrichOne(client, l, o.offer ?? null, { hiring: o.hiring === true, newLeader: o.newLeader === true }, seen, usage, searchBudget, () => !accountingUncertain, deps.signal))
         if (merged.person !== l.person || merged.domain !== l.domain || merged.linkedin_url !== l.linkedin_url || merged.email !== l.email) enriched++
         out[i] = merged
       } catch (e) {

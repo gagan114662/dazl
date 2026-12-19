@@ -12,6 +12,7 @@ import { enrichLeads } from '../lib/discover/enrich.ts'
 import { newLeaderPlan, requestAsksForNewLeader, NEW_LEADER_SIGN_RULE, NEW_LEADER_CONTACT_RULE } from '../lib/discover/new-leader-plan.ts'
 import { newLeaderTimingLine, isNewLeaderSignal, NEW_LEADER_NOT_BUDGET } from '../lib/signals/new-leader-timing-line.ts'
 import { hiringTimingLine } from '../lib/signals/hiring-timing-line.ts'
+import { hiringRolePlan, requestAsksForHiring, HIRING_CONTACT_RULE } from '../lib/discover/hiring-role-plan.ts'
 import { sseEvents, sseResponse } from './helpers/claude-sse.ts'
 
 const ISSUE_SEARCHES = ['B2B SaaS founders in the US and Canada hiring their first SDR or salesperson', 'Dental clinics in Toronto opening a new location or expanding',
@@ -40,10 +41,10 @@ async function discoveryRequest(query: string, offer?: string, reviewedSignals?:
 }
 const systemOf = (request: DiscoveryRequest): string => request.system.map(block => block.text).join('\n')
 const appointment = { company: 'Fixture Works', domain: null, signal: 'Fixture Works appointed a new head of operations', signal_date: '2026-12-01', evidence_url: 'https://fixture-works.example/news/new-head-of-operations', evidence_quote: 'Fixture Works has appointed a new head of operations', person: null, title: null, email: null, linkedin_url: null } as DiscoveredLead
-async function contactSystem(newLeader?: boolean): Promise<string> {
+async function contactSystem(newLeader?: boolean, hiring?: boolean): Promise<string> {
   const systems: string[] = []
   const blank = { domain: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null }
-  await enrichLeads([appointment], newLeader === undefined ? {} : { newLeader }, { apiKey: 'fixture-only', fetch: async (_u, init) => {
+  await enrichLeads([appointment], newLeader === undefined ? {} : { newLeader, hiring }, { apiKey: 'fixture-only', fetch: async (_u, init) => {
     systems.push(String(JSON.parse(String(init?.body)).system))
     return sseResponse(sseEvents({ id: 'msg_fixture', model: 'claude-haiku-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(blank) }], usage }))
   } })
@@ -94,7 +95,10 @@ test('#1590 the added guidance names no trade, place, company or job title of it
 test('#1590 a request that is not about a new person in a role is asked exactly what main asked, byte for byte', async () => {
   for (const query of [...ISSUE_SEARCHES, 'Independent publishers opening an office in Lisbon']) {
     const request = await discoveryRequest(query, 'Translation services')
-    assert.deepEqual(fingerprint(systemOf(request)), MAIN_DISCOVERY, query)
+    // The first fixed search asks for hiring, so it carries #1589's two lines (pinned in that issue's own test); nothing of #1590's.
+    const system = systemOf(request), ownLines = requestAsksForHiring(query) ? system.replace(hiringRolePlan() + '\n', '').replace(HIRING_CONTACT_RULE + '\n', '') : system
+    assert.equal(requestAsksForHiring(query), query === ISSUE_SEARCHES[0], query)
+    assert.deepEqual(fingerprint(ownLines), MAIN_DISCOVERY, query)
     assert.equal(request.messages[0].content, userMessage({ query, offer: 'Translation services' }, '2026-12-19', 10))
     assert.equal(request.messages[0].content, ['Today is 2026-12-19.', 'The seller sells: Translation services', `Find: ${query}`, 'Return up to 10 leads.'].join('\n'))
     assert.deepEqual(request.tools.map(tool => [tool.name, tool.max_uses]), [['web_search', 2], ['web_fetch', 3]])
@@ -105,6 +109,22 @@ test('#1590 a request that is not about a new person in a role is asked exactly 
   const asked = await discoveryRequest(NEW_LEADER_SEARCH, 'Translation services')
   assert.equal(asked.messages[0].content, userMessage({ query: NEW_LEADER_SEARCH, offer: 'Translation services' }, '2026-12-19', 10))
   assert.deepEqual(asked.tools.map(tool => [tool.name, tool.max_uses]), [['web_search', 2], ['web_fetch', 3]])
+})
+
+test('#1590 with #1589: a request that asks for both gets both sets of lines, each once, and nothing else changes', async () => {
+  const both = 'Logistics companies hiring a dispatcher that appointed a new head of operations'
+  assert.equal(requestAsksForHiring(both), true)
+  assert.equal(requestAsksForNewLeader(both), true)
+  const system = systemOf(await discoveryRequest(both))
+  for (const lines of [hiringRolePlan(), HIRING_CONTACT_RULE, NEW_LEADER_SIGN_RULE, NEW_LEADER_CONTACT_RULE]) assert.equal(system.split(lines).length, 2, lines.slice(0, 40))
+  assert.deepEqual(fingerprint(system.replace(hiringRolePlan() + '\n', '').replace(HIRING_CONTACT_RULE + '\n', '').replace(newLeaderPlan() + '\n', '')), MAIN_DISCOVERY)
+  const contact = await contactSystem(true, true)
+  assert.deepEqual(fingerprint(contact.replace(HIRING_CONTACT_RULE + '\n', '').replace(NEW_LEADER_CONTACT_RULE + '\n', '')), MAIN_CONTACT)
+  // Each request reading stands alone: a new-person request gets no hiring lines, a hiring request no new-person lines.
+  assert.equal(systemOf(await discoveryRequest(NEW_LEADER_SEARCH)).includes(HIRING_CONTACT_RULE), false)
+  assert.equal(systemOf(await discoveryRequest(ISSUE_SEARCHES[0])).includes(NEW_LEADER_CONTACT_RULE), false)
+  assert.equal((await contactSystem(false, true)).includes(NEW_LEADER_CONTACT_RULE), false)
+  assert.equal((await contactSystem(true, false)).includes(HIRING_CONTACT_RULE), false)
 })
 
 const card = (signal: string | null, signal_kind: string | null, event_date: string | null, day_verified?: boolean) => newLeaderTimingLine({ signal, signal_kind, event_date, day_verified }, NOW)
