@@ -489,7 +489,7 @@ CREATE TABLE mailbox_connections (
       provider TEXT NOT NULL CHECK (provider IN ('smtp', 'gmail', 'outlook')),
       smtp_host TEXT, smtp_port INTEGER, smtp_username TEXT, smtp_password_encrypted TEXT,
       imap_host TEXT, imap_port INTEGER, imap_username TEXT, imap_password_encrypted TEXT,
-      created_at TEXT NOT NULL, updated_at TEXT NOT NULL, imap_uidvalidity INTEGER, imap_last_uid INTEGER, imap_state_at INTEGER, imap_read_at INTEGER, imap_state TEXT,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL, imap_uidvalidity INTEGER, imap_last_uid INTEGER, imap_state_at INTEGER, imap_read_at INTEGER, imap_state TEXT, imap_attempt INTEGER,
       UNIQUE (tenant_id, provider)
     );
 

@@ -67,3 +67,24 @@ test('#2122 an older IMAP read finishing late never overwrites a newer one', asy
   assert.equal(recordImapRead(db as never, 't', 'c1', { state: 'sign_in', now: 300 }), true)                  // a later failure still shows
   assert.deepEqual(row(), { state: 'sign_in', at: 300, readAt: 200 })
 })
+
+test('#2122 two IMAP reads started in the same second: the one started last decides the state, whichever finishes first', async () => {
+  const { beginImapRead, recordImapRead } = await import('../lib/outreach/mailbox.ts')
+  const db = new Database(':memory:')
+  db.exec(`CREATE TABLE mail_read_consent (tenant_id TEXT PRIMARY KEY, version TEXT, accepted_at INTEGER);
+    CREATE TABLE mailbox_connections (id TEXT PRIMARY KEY, tenant_id TEXT, provider TEXT, imap_uidvalidity INTEGER, imap_last_uid INTEGER, imap_state TEXT, imap_state_at INTEGER, imap_read_at INTEGER, imap_attempt INTEGER, imap_host TEXT, imap_password_encrypted TEXT);
+    INSERT INTO mailbox_connections (id, tenant_id, provider) VALUES ('c1', 't', 'smtp'), ('c2', 'u', 'smtp')`)
+  const row = () => db.prepare("SELECT imap_state AS state, imap_state_at AS at, imap_read_at AS readAt FROM mailbox_connections WHERE id = 'c1'").get()
+  const older = beginImapRead(db as never, 't', 'c1'), newer = beginImapRead(db as never, 't', 'c1')
+  assert.ok(older !== null && newer !== null && newer > older)
+  assert.equal(recordImapRead(db as never, 't', 'c1', { state: 'ok', now: 100, complete: true, attempt: newer! }), true)
+  assert.equal(recordImapRead(db as never, 't', 'c1', { state: 'timeout', now: 100, attempt: older! }), false)
+  assert.deepEqual(row(), { state: 'ok', at: 100, readAt: 100 })
+  // the other order: the older one finishes first and is then replaced by the newer one's failure
+  const a = beginImapRead(db as never, 't', 'c1')!, b = beginImapRead(db as never, 't', 'c1')!
+  assert.equal(recordImapRead(db as never, 't', 'c1', { state: 'ok', now: 101, complete: true, attempt: a }), false)
+  assert.equal(recordImapRead(db as never, 't', 'c1', { state: 'sign_in', now: 101, attempt: b }), true)
+  assert.deepEqual(row(), { state: 'sign_in', at: 101, readAt: 100 })
+  // another workspace's connection id starts nothing here
+  assert.equal(beginImapRead(db as never, 'u', 'c1'), null)
+})

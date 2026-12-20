@@ -39,6 +39,8 @@ export function migrateSmtpMailboxes(db: Database.Database): void {
   add('imap_state_at', () => db.exec('ALTER TABLE mailbox_connections ADD COLUMN imap_state_at INTEGER'))
   add('imap_read_at', () => db.exec('ALTER TABLE mailbox_connections ADD COLUMN imap_read_at INTEGER'))
   add('imap_state', () => db.exec('ALTER TABLE mailbox_connections ADD COLUMN imap_state TEXT'))
+  // which read attempt last started on the connection (PG migration mailbox_imap_attempt): only that one writes the state
+  add('imap_attempt', () => db.exec('ALTER TABLE mailbox_connections ADD COLUMN imap_attempt INTEGER'))
 }
 
 // The encryption context binds a stored app password to its workspace and connection: it never decrypts under another.

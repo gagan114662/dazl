@@ -127,12 +127,26 @@ export function saveImapPosition(db: Database.Database, tenantId: string, connec
   db.prepare(`UPDATE mailbox_connections SET imap_uidvalidity = ?, imap_last_uid = ?
     WHERE tenant_id = ? AND provider = 'smtp' AND id = ? AND (imap_uidvalidity IS NULL OR imap_uidvalidity <> ? OR imap_last_uid IS NULL OR imap_last_uid < ?)`).run(cursor.uidValidity, cursor.lastUid, tenantId, connectionId, cursor.uidValidity, cursor.lastUid)
 }
-export function recordImapRead(db: Database.Database, tenantId: string, connectionId: string, r: { state: ImapState; now: number; cursor?: { uidValidity: number; lastUid: number }; complete?: boolean }): boolean {
+// A read attempt starts by taking the next number on its connection. Two reads can overlap (the scheduled one and a
+// "check now") and can start in the same second: the state is written only by the attempt that started last, so an
+// older one that finishes late never replaces what a newer one found (review of #2409). null: not this workspace's connection.
+export function beginImapRead(db: Database.Database, tenantId: string, connectionId: string): number | null {
+  if (!imapReady(db) || !columnExists(db, 'mailbox_connections', 'imap_attempt')) return null
+  return db.transaction(() => {
+    db.prepare("UPDATE mailbox_connections SET imap_attempt = COALESCE(imap_attempt, 0) + 1 WHERE tenant_id = ? AND provider = 'smtp' AND id = ?").run(tenantId, connectionId)
+    const row = db.prepare("SELECT imap_attempt AS n FROM mailbox_connections WHERE tenant_id = ? AND provider = 'smtp' AND id = ?").get(tenantId, connectionId) as { n: number | null } | undefined
+    return typeof row?.n === 'number' ? row.n : null
+  }).immediate()
+}
+export function recordImapRead(db: Database.Database, tenantId: string, connectionId: string, r: { state: ImapState; now: number; cursor?: { uidValidity: number; lastUid: number }; complete?: boolean; attempt?: number | null }): boolean {
   if (!imapReady(db)) return false
   return db.transaction(() => {
     if (r.cursor) db.prepare(`UPDATE mailbox_connections SET imap_uidvalidity = ?, imap_last_uid = ?
       WHERE tenant_id = ? AND provider = 'smtp' AND id = ? AND (imap_uidvalidity IS NULL OR imap_uidvalidity <> ? OR imap_last_uid IS NULL OR imap_last_uid < ?)`).run(r.cursor.uidValidity, r.cursor.lastUid, tenantId, connectionId, r.cursor.uidValidity, r.cursor.lastUid)
-    return db.prepare(`UPDATE mailbox_connections SET imap_state = ?, imap_state_at = ?, imap_read_at = CASE WHEN ? = 1 THEN ? ELSE imap_read_at END
-      WHERE tenant_id = ? AND provider = 'smtp' AND id = ? AND (imap_state_at IS NULL OR imap_state_at <= ?)`).run(r.state, r.now, r.complete ? 1 : 0, r.now, tenantId, connectionId, r.now).changes === 1
+    const set = 'UPDATE mailbox_connections SET imap_state = ?, imap_state_at = ?, imap_read_at = CASE WHEN ? = 1 THEN ? ELSE imap_read_at END'
+    const values = [r.state, r.now, r.complete ? 1 : 0, r.now, tenantId, connectionId]
+    // With an attempt number only the newest attempt writes; without one (no attempt column yet) a later start time wins.
+    if (typeof r.attempt === 'number') return db.prepare(`${set} WHERE tenant_id = ? AND provider = 'smtp' AND id = ? AND imap_attempt = ?`).run(...values, r.attempt).changes === 1
+    return db.prepare(`${set} WHERE tenant_id = ? AND provider = 'smtp' AND id = ? AND (imap_state_at IS NULL OR imap_state_at <= ?)`).run(...values, r.now).changes === 1
   }).immediate()
 }

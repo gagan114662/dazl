@@ -26,7 +26,7 @@
 // Settings) and reported to the tick as a failed reply check; the server's own words and the sign-in are never kept.
 import { createHash } from 'node:crypto'
 import type Database from 'better-sqlite3'
-import { imapCredentials, imapReadAuthorityLost, imapReadingMailbox, oldestSendFrom, recordImapRead, saveImapPosition, type ImapState } from '../outreach/mailbox.ts'
+import { beginImapRead, imapCredentials, imapReadAuthorityLost, imapReadingMailbox, oldestSendFrom, recordImapRead, saveImapPosition, type ImapState } from '../outreach/mailbox.ts'
 import { imapCandidate, recordImapMessage, syncReplies, type SyncDeps, type SyncResult } from '../outreach/replies.ts'
 import { auditAt } from '../outreach/autopilot.ts'
 import { ImapError, openImap, type ImapDeps, type ImapHeader, type ImapLimits, type ImapMessage, type ImapSession } from './imap-client.ts'
@@ -72,11 +72,12 @@ export async function syncImapReplies(db: Database.Database, tenantId: string, d
   const limits = { ...IMAP_READ_LIMITS, ...d.limits }
   const box = imapReadingMailbox(db, tenantId)
   if (!box) return { ...out, error: 'reading_not_enabled' }
+  const attempt = beginImapRead(db, tenantId, box.id)
   const lost = () => imapReadAuthorityLost(db, tenantId, box.id)
   const notEnabled = (): SyncResult => ({ ...out, error: 'reading_not_enabled' })
   // The failure is written on the connection (if it is still this one) and in the audit trail, as a fixed reason only.
   const fail = (state: ImapState, error: string, cursor?: { uidValidity: number; lastUid: number }): SyncResult => {
-    recordImapRead(db, tenantId, box.id, { state, now, cursor })
+    recordImapRead(db, tenantId, box.id, { state, now, cursor, attempt })
     auditAt(db, tenantId, 'sync_error', `incoming mail: ${state}`, undefined, undefined, now)
     return { ...out, error }
   }
@@ -189,7 +190,7 @@ export async function syncImapReplies(db: Database.Database, tenantId: string, d
       out.freshAsOf = Math.min(now, lastDate ?? box.readAt ?? since)
     }
     if (lost()) return notEnabled()
-    recordImapRead(db, tenantId, box.id, { state: 'ok', now, cursor: cursor(true), complete: remaining === 0 })
+    recordImapRead(db, tenantId, box.id, { state: 'ok', now, cursor: cursor(true), complete: remaining === 0, attempt })
     return out
   } catch (e) {
     const known = e instanceof ImapError ? FAILED[e.failure] : undefined
