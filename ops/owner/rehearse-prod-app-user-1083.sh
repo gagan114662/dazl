@@ -8,12 +8,12 @@ if [ "${1:-}" != --inside ]; then
   root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
   # one container per part, side by side: they share nothing
   out=$(mktemp -d); trap 'rm -rf "$out"' EXIT; pids=(); rc=0
-  for part in paths fail term kill; do
+  for part in paths fail term kill gone; do
     docker run --rm --init --network none --cap-add LINUX_IMMUTABLE -e DAZL_REHEARSAL=1 -v "$root/ops:/ops:ro" --entrypoint bash \
       pgvector/pgvector:0.8.1-pg16 /ops/owner/rehearse-prod-app-user-1083.sh --inside $part > "$out/$part" 2>&1 & pids+=($!)
   done
   for p in "${pids[@]}"; do wait "$p" || rc=1; done
-  for part in paths fail term kill; do echo "== $part"; cat "$out/$part"; grep -qx 'PART PASSED' "$out/$part" || rc=1; done
+  for part in paths fail term kill gone; do echo "== $part"; cat "$out/$part"; grep -qx 'PART PASSED' "$out/$part" || rc=1; done
   [ $rc = 0 ] && echo "REHEARSAL PASSED" || echo "REHEARSAL FAILED"; exit $rc
 fi
 PART=$2
@@ -27,7 +27,7 @@ st=/stubstate; a=(); for x in "$@"; do case $x in --quiet|--plain|--no-legend|--
 u=${a[1]:-}
 case "${a[0]}" in
   list-units) for f in $st/dazl-prod@*.pid; do [ -e "$f" ] && echo "$(basename "$f" .pid).service loaded active running"; done; exit 0 ;;
-  is-active) echo inactive; exit 3 ;;
+  is-active) [ -f "$st/$u.on" ] && echo active || { echo inactive; exit 3; } ;;
   show) cat "$st/${a[-1]}.pid" ;;
   stop) u=${u%.service}; [ -f "$st/$u.pid" ] && { kill "$(cat "$st/$u.pid")"; /bin/rm "$st/$u.pid"; }; /bin/rm -f "$st/$u.on"; exit 0 ;;
   start) case $u in
@@ -37,6 +37,7 @@ case "${a[0]}" in
         setsid runuser -u "$usr" -- sleep 9999 >/dev/null 2>&1 9>&- & sleep 0.1; pgid=$!
         c=$(cat /proc/$pgid/task/$pgid/children 2>/dev/null | awk '{print $1}'); echo "${c:-$pgid}" > "$st/$u.pid" ;;
       dazl-backup.service) runuser -u ubuntu -- test -w /home/ubuntu/dazl-data/dazl-pr16.db ;;
+      *.service) ;;  # a oneshot job that has finished is inactive again
       *) touch "$st/$u.on" ;; esac ;;
 esac
 X
@@ -77,7 +78,7 @@ setup() {
     echo "DAZL_RELEASE=/home/ubuntu/$r" > /etc/dazl-prod/ports/${p%:*}.conf; done
   echo DAZL_RELEASE=/home/ubuntu/dazl-f9d57e25-prod > /etc/dazl-prod/ports/3181.conf
   ln -s /home/ubuntu/dazl-22fd9c13-prod dazl-current; : > $LEDGER; chmod 600 $LEDGER; chown -R ubuntu:ubuntu /home/ubuntu /var/lib/dazl-ledger; chown -h root:root dazl-current
-  /usr/bin/chattr +a $LEDGER; systemctl start dazl-prod@3104; systemctl start dazl-prod@3105; cd /; snap > $ST/before
+  /usr/bin/chattr +a $LEDGER; systemctl start dazl-prod@3104; systemctl start dazl-prod@3105; systemctl start dazl-backup.timer; systemctl start dazl-staging-prebuilt.timer; cd /; snap > $ST/before
 }
 # path, owner, link target and content of everything the migration touches, except the spare instance and the ledger's test lines
 snap() {
@@ -85,7 +86,8 @@ snap() {
     find /home/ubuntu /etc/dazl-prod /usr/local/lib/dazl-prod /etc/systemd/system/dazl-prod@.service -type f -exec md5sum '{}' +; stat -c 'ino %i' /home/ubuntu/dazl-data/dazl-pr16.db; lsattr $LEDGER | cut -d' ' -f1 | tr -cd a; } | sort
 }
 restored() { snap > $ST/after; diff $ST/before $ST/after >$ST/diff && [ -f $ST/dazl-prod@3105.pid ]; }
-jobs_on() { [ -f $ST/dazl-backup.timer.on ] && [ -f $ST/dazl-staging-prebuilt.timer.on ]; }
+# the check timer is off before the run, so it must still be off after it
+jobs_on() { [ -f $ST/dazl-backup.timer.on ] && [ -f $ST/dazl-staging-prebuilt.timer.on ] && [ ! -f $ST/dazl-backup-check.timer.on ]; }
 bad=0; say() { if [ "$1" = 0 ]; then echo "ok   $2"; else echo "FAIL $2"; tail -15 /out; head $ST/diff 2>/dev/null || true; bad=1; fi; }
 if [ $PART = paths ]; then
 setup; r=0; { bash $M > /out 2>&1 && restored; } || r=1; say $r "dry run passes and changes nothing"
@@ -97,8 +99,10 @@ r=0; { bash $M --rollback > /out 2>&1 && restored; } || r=1; say $r "a second ro
 r=0; { bash $M --apply > /out 2>&1 && grep -q 'all checks passed' /out; } || r=1; say $r "apply again after a rollback"
 setup; touch $ST/broken; bash $M --apply > /out 2>&1 && r=1 || r=0; restored || r=1; jobs_on || r=1; say $r "the app never comes up on the new layout: put back by itself"
 else
-  how=$PART; n=0; while :; do n=$((n+1)); setup; echo $how > $ST/how; echo $n > $ST/at
-    bash $M --apply > /out 2>&1 && r=0 || r=$?
+  how=$PART; n=0; while :; do n=$((n+1)); setup; echo ${how/gone/fail} > $ST/how; echo $n > $ST/at
+    # gone: the reader of the output has left before the stop, as when the ssh connection drops, and then a step fails
+    if [ $how = gone ]; then { bash $M --apply 2>&1; echo $? > $ST/rc; } | head -1 > /out || true; r=$(cat $ST/rc)
+    else bash $M --apply > /out 2>&1 && r=0 || r=$?; fi
     [ -f $ST/hit ] || break
     hit=$(cat $ST/hit)
     if [ $how = kill ]; then bash $M --rollback > /out 2>&1 || true; fi

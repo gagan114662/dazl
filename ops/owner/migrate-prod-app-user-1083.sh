@@ -25,11 +25,16 @@ LEDGER_DIR=/var/lib/dazl-ledger LEDGER=/var/lib/dazl-ledger/tombstones.jsonl
 SCRIPTS='run-release.sh deploy-prod.sh pull-release.sh'
 JOBS='dazl-backup dazl-backup-check dazl-staging-prebuilt'  # timers that read the database or the run env
 WAIT_UP=${MIGRATE_WAIT_UP_S:-60}
-STOPPED=0 DONE=0 JOBS_PAUSED=0 T0=0
+RUNLOG=/var/log/dazl-1083-migrate.log
+STOPPED=0 DONE=0 JOBS_PAUSED=0 T0=0 TEE=
+trap '' PIPE  # a lost ssh connection must not kill the script before it has put the site back
 log() { echo "$(date -u +%H:%M:%S) $*" || true; }
 die() { log "FAIL: $*"; exit 1; }
 run() { if [ "$MODE" = dry ]; then echo "  would: $*"; else "$@"; fi; }
 [ "$(id -u)" = 0 ] || die "run as root"
+if [ "$MODE" != dry ]; then  # everything also goes to $RUNLOG, which outlives the connection
+  (umask 077; : >> "$RUNLOG"); exec > >(trap '' INT TERM HUP PIPE; exec tee -p -a "$RUNLOG") 2>&1; TEE=$!
+fi
 exec 9>/run/lock/dazl-prod-deploy.lock; flock -n 9 || die "a deploy holds /run/lock/dazl-prod-deploy.lock; nothing done"
 live_port=$(sed -n '/^dazl.ai, www.dazl.ai/,/^}/s/^[[:space:]]*reverse_proxy[[:space:]]\+[^:]*:\(31[0-9][0-9]\).*/\1/p' "$CADDY" | head -1)
 [[ $live_port =~ ^31[0-9]{2}$ ]] || die "cannot read the live port from $CADDY"
@@ -47,8 +52,11 @@ ledger_to() {
   run chattr +a "$LEDGER"
   [ "$MODE" = dry ] || append_only || { log "the deletion ledger is not append-only"; return 1; }
 }
-pause_jobs() {
+pause_jobs() {  # which timers ran is kept on disk, so a rollback after a hard kill starts exactly those again
   local j i; JOBS_PAUSED=1
+  if [ "$MODE" != dry ] && [ ! -f "$KEEP/timers" ]; then
+    for j in $JOBS; do if [ "$(systemctl is-active "$j.timer" || true)" = active ]; then echo "$j"; fi; done > "$KEEP/timers.new"; mv -T "$KEEP/timers.new" "$KEEP/timers"
+  fi
   for j in $JOBS; do run systemctl stop "$j.timer"; done
   [ "$MODE" = dry ] && return 0
   for j in $JOBS; do
@@ -56,7 +64,11 @@ pause_jobs() {
     die "$j.service is still running after 5 minutes; nothing moved"
   done
 }
-resume_jobs() { local j; [ "$JOBS_PAUSED" = 1 ] || return 0; for j in $JOBS; do run systemctl start "$j.timer" || log "WARNING: start $j.timer by hand"; done; }
+resume_jobs() {
+  local j bad=0; [ "$JOBS_PAUSED" = 1 ] || return 0
+  for j in $(if [ "$MODE" = dry ]; then echo "$JOBS"; else cat "$KEEP/timers"; fi); do run systemctl start "$j.timer" || { bad=1; log "WARNING: start $j.timer by hand"; }; done
+  [ "$MODE" = dry ] || [ "$bad" = 1 ] || rm -f "$KEEP/timers"
+}
 
 # Called as `to_old || ...`: set -e is off inside, every step is tried, and the result is judged by old_ok and the health check.
 to_old() {
@@ -75,15 +87,17 @@ to_old() {
   [ ! -f "$KEEP/dazl-prod@.service" ] || cp -p "$KEEP/dazl-prod@.service" "$UNIT"
   for f in $SCRIPTS; do [ ! -f "$KEEP/$f" ] || cp -p "$KEEP/$f" "$LIB/$f"; done
   for f in dazl-backup dazl-backup-check; do rm -f "/etc/systemd/system/$f.service.d/1083-umask.conf"; rmdir "/etc/systemd/system/$f.service.d" 2>/dev/null; done
-  rm -f "$JOURNALD"
+  [ ! -f "$JOURNALD" ] || { rm -f "$JOURNALD"; systemctl restart systemd-journald; }
   systemctl daemon-reload
   systemctl start "dazl-prod@$live_port"
   wait_up
 }
 old_ok() {
   [ -d "$OLD/dazl-data" ] && [ ! -L "$OLD/dazl-data" ] && [ -f "$OLD/dazl-pr16-run.env" ] && [ ! -L "$OLD/dazl-pr16-run.env" ] &&
-    grep -q '^User=ubuntu$' "$UNIT" && grep -q "^DAZL_RELEASE=$OLD/" "$PORTCONF/$live_port.conf" && append_only && [ -n "$(health)" ]
+    grep -q '^User=ubuntu$' "$UNIT" && grep -q "^DAZL_RELEASE=$OLD/" "$PORTCONF/$live_port.conf" && append_only && [ -n "$(health)" ] &&
+    [ "$(app_user)" = ubuntu ]
 }
+app_user() { stat -c %U "/proc/$(systemctl show -p MainPID --value "dazl-prod@$live_port")" 2>/dev/null; }
 put_back() {
   to_old || true
   if old_ok; then log "the old layout is back and dazl.ai answers $(health); down for $(( $(date +%s) - T0 ))s"; return 0; fi
@@ -92,7 +106,9 @@ put_back() {
 finish() {
   local rc=$?; trap - EXIT; trap '' INT TERM HUP
   if [ "$STOPPED" = 1 ] && [ "$DONE" = 0 ]; then log "a step failed after the stop: putting the old layout back"; put_back || true; rc=1; fi
-  resume_jobs; exit "$rc"
+  resume_jobs || true
+  if [ -n "$TEE" ]; then exec >&- 2>&-; wait "$TEE" || true; fi
+  exit "$rc"
 }
 trap finish EXIT; trap 'exit 130' INT TERM HUP
 
@@ -113,6 +129,7 @@ live_rel=$(sed -n 's/^DAZL_RELEASE=//p' "$PORTCONF/$live_port.conf")
 for f in dazl-prod@.service $SCRIPTS journald-dazl.conf; do [ -f "$HERE/$f" ] || die "$HERE/$f missing"; done
 grep -q '^User=dazl-prod$' "$HERE/dazl-prod@.service" || die "$HERE/dazl-prod@.service is not the #1083 unit"
 grep -q -- '-H 127.0.0.1' "$HERE/run-release.sh" || die "$HERE/run-release.sh is not the #1083 runner"
+grep -q '^User=ubuntu$' "$UNIT" || die "$UNIT is not the old unit (a half-done rollback?): run --rollback first"
 for f in chattr lsattr runuser; do command -v "$f" >/dev/null || die "$f is not installed"; done
 [ -f "$LEDGER" ] || die "no deletion ledger at $LEDGER"
 grep -q "^\(export \)\?DAZL_TOMBSTONE_LEDGER=[\"']\?$LEDGER[\"']\?\$" "$OLD/dazl-pr16-run.env" || die "the app's ledger is not $LEDGER"
@@ -131,7 +148,8 @@ log "journal now: $(journalctl --disk-usage 2>/dev/null | grep -oE '[0-9.]+[KMGT
 # --- before the stop: everything that needs no downtime ---
 run install -d -o root -g root -m 700 "$KEEP"
 run cp -p "$UNIT" "$KEEP/"
-for f in $SCRIPTS; do run cp -p "$LIB/$f" "$KEEP/"; done
+# never replace a kept original with the new file an unfinished rollback may have left installed
+for f in $SCRIPTS; do if [ -f "$KEEP/$f" ] && cmp -s "$LIB/$f" "$HERE/$f"; then log "keeping the earlier copy of $f"; else run cp -p "$LIB/$f" "$KEEP/"; fi; done
 id "$U" >/dev/null 2>&1 || run useradd --system --user-group --home-dir "$NEW/home" --no-create-home --shell /usr/sbin/nologin "$U"
 run usermod -aG "$U" ubuntu
 run install -d -o "$U" -g "$U" -m 2770 "$NEW" "$NEW/home" "$NEW/home/.cache"
@@ -170,10 +188,10 @@ run systemctl daemon-reload
 run systemctl start "dazl-prod@$live_port"
 [ "$MODE" = dry ] && { resume_jobs; JOBS_PAUSED=0; log "dry run complete: every precondition holds; nothing changed"; exit 0; }
 wait_up || die "dazl.ai did not come back on :$live_port within ${WAIT_UP}s"
-pid=$(systemctl show -p MainPID --value "dazl-prod@$live_port")
-[ "$(stat -c %U "/proc/$pid")" = "$U" ] || die "the app does not run as $U"
+[ "$(app_user)" = "$U" ] || die "the app does not run as $U"
 [ "$(stat -c %i "$NEW/dazl-data/dazl-pr16.db")" = "$db_ino" ] || die "the database is not the same file"
 runuser -u ubuntu -- test -r "$OLD/dazl-data/dazl-pr16.db" || die "the backup user cannot read the database through the old path"
+runuser -u "$U" -- sh -c ': >> "$1"' sh "$LEDGER" || die "the app user cannot append to the deletion ledger"  # opens for append, writes nothing
 DONE=1; log "up: down for $(( $(date +%s) - T0 ))s; health $(health); the app runs as $U"
 
 # --- the site is up on the new layout: from here a problem is reported, never rolled back by itself ---
