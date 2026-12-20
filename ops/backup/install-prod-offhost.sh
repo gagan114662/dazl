@@ -34,11 +34,11 @@ set -euo pipefail
 die() { echo "install-prod-offhost: $1" >&2; exit "${2:-1}"; }
 say() { echo "install-prod-offhost: $1"; }
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-CRED=; DRY=0; ROOT=; APP_USER=ubuntu; DB=; APP_ENV=; BACKUP_DIR=/var/backups/dazl; RECIP=/etc/dazl-backup/recipients.txt
+CRED=; DRY=0; ROOT=; APP_USER=ubuntu; USER_GIVEN=; DB=; APP_ENV=; BACKUP_DIR=/var/backups/dazl; RECIP=/etc/dazl-backup/recipients.txt
 while [ $# -gt 0 ]; do
   case "$1" in
     --credentials|--user|--db|--app-env|--backup-dir|--recipients|--root) [ $# -ge 2 ] && [ -n "$2" ] || die "$1 needs a value" 2
-      case "$1" in --credentials) CRED=$2 ;; --user) APP_USER=$2 ;; --db) DB=$2 ;; --app-env) APP_ENV=$2 ;; --backup-dir) BACKUP_DIR=$2 ;; --recipients) RECIP=$2 ;; --root) ROOT=${2%/} ;; esac; shift 2 ;;
+      case "$1" in --credentials) CRED=$2 ;; --user) APP_USER=$2; USER_GIVEN=$2 ;; --db) DB=$2 ;; --app-env) APP_ENV=$2 ;; --backup-dir) BACKUP_DIR=$2 ;; --recipients) RECIP=$2 ;; --root) ROOT=${2%/} ;; esac; shift 2 ;;
     --dry-run) DRY=1; shift ;;
     -h|--help) sed -n '2,32p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option $1 (see --help)" 2 ;;
@@ -47,6 +47,14 @@ done
 [ -n "$CRED" ] || die "usage: install-prod-offhost.sh --credentials FILE [--dry-run]   (FILE is <bucket>.s3.env from aws-setup.sh)" 2
 [ -f "$CRED" ] && [ -r "$CRED" ] || die "--credentials $CRED is not a readable file" 2
 [[ $APP_USER =~ ^[a-z_][a-z0-9_-]*$ ]] || die "--user '$APP_USER' is not a user name" 2
+# The live release's code runs only as its owner (release-user.sh). Without --user, that owner.
+if [ -z "$ROOT" ]; then
+  # shellcheck source=ops/backup/release-user.sh
+  source "$HERE/release-user.sh"
+  if owner=$(release_user "$USER_GIVEN"); then APP_USER=$owner
+  elif [ $? = 1 ]; then die "--user $USER_GIVEN does not own the live release, whose code the backup units and the restore test runs: nothing was changed" 2
+  elif [ -n "$USER_GIVEN" ]; then :; else echo "note: no live release to take the user from; using $APP_USER" >&2; fi
+fi
 command -v python3 >/dev/null || die "python3 is not installed" 2
 ETC=$ROOT/etc/dazl-backup; LIB=$ROOT/usr/local/lib/dazl-backup
 perm() { stat -c %a -- "$1" 2>/dev/null || stat -f %Lp -- "$1"; }

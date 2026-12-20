@@ -47,12 +47,12 @@ set -euo pipefail
 die() { echo "install-prod: $1" >&2; exit "${2:-1}"; }
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 DB=/home/ubuntu/dazl-data/dazl-pr16.db; APP_USER=ubuntu; BACKUP_DIR=/var/backups/dazl; OFFHOST=; RECIP=/etc/dazl-backup/recipients.txt
-LEDGER=; LEDGER_DEFAULT=/var/lib/dazl-ledger/tombstones.jsonl; APP_ENV=/home/ubuntu/dazl-pr16-run.env; ALERT=${DAZL_BACKUP_ALERT_URL:-}; ROOT=; START=1; MODE=install; KEEP_ENV=0; APP_ENV_GIVEN=0; RETENTION=1
+USER_GIVEN=; LEDGER=; LEDGER_DEFAULT=/var/lib/dazl-ledger/tombstones.jsonl; APP_ENV=/home/ubuntu/dazl-pr16-run.env; ALERT=${DAZL_BACKUP_ALERT_URL:-}; ROOT=; START=1; MODE=install; KEEP_ENV=0; APP_ENV_GIVEN=0; RETENTION=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --db|--user|--backup-dir|--offhost|--recipients|--ledger|--app-env|--alert-url|--root)
       [ $# -ge 2 ] && [ -n "$2" ] || die "$1 needs a value" 2
-      case "$1" in --db) DB=$2 ;; --user) APP_USER=$2 ;; --backup-dir) BACKUP_DIR=$2 ;; --offhost) OFFHOST=$2 ;; --recipients) RECIP=$2 ;; --ledger) LEDGER=$2 ;; --app-env) APP_ENV=$2; APP_ENV_GIVEN=1 ;; --alert-url) ALERT=$2 ;; --root) ROOT=${2%/} ;; esac
+      case "$1" in --db) DB=$2 ;; --user) APP_USER=$2; USER_GIVEN=$2 ;; --backup-dir) BACKUP_DIR=$2 ;; --offhost) OFFHOST=$2 ;; --recipients) RECIP=$2 ;; --ledger) LEDGER=$2 ;; --app-env) APP_ENV=$2; APP_ENV_GIVEN=1 ;; --alert-url) ALERT=$2 ;; --root) ROOT=${2%/} ;; esac
       shift 2 ;;
     --no-start) START=0; shift ;;
     --keep-env) KEEP_ENV=1; shift ;;
@@ -64,6 +64,16 @@ while [ $# -gt 0 ]; do
 done
 for v in "$DB" "$BACKUP_DIR" "$RECIP" "${LEDGER:-$LEDGER_DEFAULT}" "$APP_ENV"; do [[ $v == /* && $v != *[[:space:]]* ]] || die "paths must be absolute with no spaces: '$v'" 2; done
 [[ $APP_USER =~ ^[a-z_][a-z0-9_-]*$ ]] || die "--user '$APP_USER' is not a user name" 2
+if [ "$MODE" = install ]; then
+  # The live release's code runs only as its owner (release-user.sh). Without --user, that owner.
+  if [ -z "$ROOT" ]; then
+    # shellcheck source=ops/backup/release-user.sh
+    source "$HERE/release-user.sh"
+    if owner=$(release_user "$USER_GIVEN"); then APP_USER=$owner
+    elif [ $? = 1 ]; then die "--user $USER_GIVEN does not own the live release, whose code the backup units runs: nothing was changed" 2
+    elif [ -n "$USER_GIVEN" ]; then :; else echo "note: no live release to take the user from; using $APP_USER" >&2; fi
+  fi
+fi
 [ -z "$ALERT" ] || [[ $ALERT == https://* && $ALERT != *[[:space:]]* ]] || die "--alert-url must be an https URL" 2
 [ -z "$OFFHOST" ] || [[ $OFFHOST != *[[:space:]]* ]] || die "--offhost must have no spaces" 2
 LIB=$ROOT/usr/local/lib/dazl-backup; UNITS=$ROOT/etc/systemd/system; ETC=$ROOT/etc/dazl-backup; ENVF=$ETC/env
