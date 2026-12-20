@@ -1,7 +1,8 @@
 // #2409 review: prod-run.sh runs the live release's backup code only when nobody but this user (or root) can change it
 // (ops/backup/code-trust.sh). The real prod-run.sh, live-release.sh and code-trust.sh on a stand-in release, no age, no
-// network. Linux only (GNU find and stat, as on the box). Without getfacl on this machine a stand-in that reports no ACLs
-// is put on PATH and the test says so; CI and the box use the real one.
+// network. It always runs: on Linux (GNU find and stat, as on the box and CI) the refusals and the control below; without
+// them the guard cannot inspect anything, so the test checks that it fails closed instead. Without getfacl on this machine
+// a stand-in that reports no ACLs is put on PATH and the test says so; CI and the box use the real one.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -11,10 +12,9 @@ import { repoRoot, trustedReleaseRoot } from './helpers/trusted-release-root.mts
 
 const gnu = spawnSync('find', ['/', '-maxdepth', '0', '-printf', '%u']).status === 0 && spawnSync('stat', ['-c', '%U', '/']).status === 0
 const realAcl = spawnSync('sh', ['-c', 'command -v getfacl']).status === 0
-const skip = gnu ? false : 'needs GNU find and stat (the production box is Linux)'
 const ops = path.join(repoRoot, 'ops/backup')
 
-test('prod-run.sh: a release under a directory anyone can write is never run; the same release under its owner\'s directory is', { skip }, t => {
+test('prod-run.sh: a release under a directory anyone can write is never run; the same release under its owner\'s directory is', t => {
   const R = trustedReleaseRoot('prod-run-trust-')
   t.after(() => rmSync(R, { recursive: true, force: true }))
   if (!realAcl) t.diagnostic('getfacl is not installed here: a stand-in reporting no extended ACLs is used')
@@ -37,6 +37,13 @@ test('prod-run.sh: a release under a directory anyone can write is never run; th
     return { code: r.status, out: r.stdout + r.stderr }
   }
   const marker = () => existsSync(path.join(backups, '.backup-run-failed')) ? readFileSync(path.join(backups, '.backup-run-failed'), 'utf8').trim() : null
+
+  if (!gnu) {   // nothing can be inspected without GNU find and stat: even an owner's own release is refused, its code never runs
+    t.diagnostic('no GNU find / stat here: checking that the guard fails closed')
+    const r = (release(path.join(R, 'dazl-4567cdef-prod')), job())
+    assert.equal(r.code, 1, r.out); assert.ok(!existsSync(ran), 'its code did not run'); assert.equal(marker(), 'owner')
+    return
+  }
 
   // like /tmp: sticky and writable by anyone
   const open = path.join(R, 'shared'); mkdirSync(open); chmodSync(open, 0o1777)
