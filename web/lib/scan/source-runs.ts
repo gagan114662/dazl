@@ -84,7 +84,9 @@ export class SourceRunLedger {
   // overrides (accounting_failed / accounting_uncertain / provider rejection) AFTER stop blocks are staged, so it
   // reconciles a staged stop to the final code here. The staged classification survives as superseded_stop_code and
   // the refusal reason and superseded refusal reason are never touched - the record keeps the whole truth.
-  finalizeStop(finalCode: string): void {
+  // `limit`: the provider's proven rate limit (spend-cap.ts spendAttemptLimit), with the time to try again when it gave one.
+  finalizeStop(finalCode: string, limit: { retryAt: number | null } | null = null): void {
+    if (limit) this.parts = { ...this.parts, stop: { code: finalCode, spend_refusal_reason: null, ...this.parts.stop, provider_refusal: 'service', ...(limit.retryAt ? { retry_at: limit.retryAt } : {}) } }
     const s = this.parts.stop
     if (s && s.code !== finalCode) this.parts = { ...this.parts, stop: { ...s, code: finalCode, superseded_stop_code: s.code } }
   }
