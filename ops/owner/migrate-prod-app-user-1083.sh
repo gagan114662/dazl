@@ -5,7 +5,9 @@
 #   sudo bash migrate-prod-app-user-1083.sh --apply    # does it; dazl.ai is down from "stop" to "up" (measured, printed)
 #   sudo bash migrate-prod-app-user-1083.sh --rollback # puts the ubuntu layout back, from ANY half-done state; safe to run twice
 #
-# If any step after the stop fails (or the run is interrupted), --apply puts the old layout back and starts the site again by itself.
+# If any step after the stop fails (or the run is interrupted) before the site answers on the new layout, --apply puts the old layout
+# back and starts the site again by itself. A check that fails after that (boot enable, journal cap, backups, public HTTPS) exits 1 and
+# leaves the new layout serving: read the log, then fix it or run --rollback.
 # Run it from a checkout of the commit that carries it (the new files come from ops/prod/ next to it), in a maintenance window.
 # Rehearsal, including a failure at every step: ops/owner/rehearse-prod-app-user-1083.sh.
 #
@@ -14,6 +16,8 @@
 #   Links stay at the old data and run env paths: the backup job, the ops door, the staging deploy and swap-anthropic-key.sh use them.
 # Every dazl-prod@ instance is stopped and only the one Caddy points at is started again, so `deploy-prod.sh --rollback` has no
 # target until the next deploy. The replaced files are kept in /var/lib/dazl-1083-rollback.
+# The backup units (dazl-backup, dazl-backup-check) run the live release's own scripts, which the app user can change from here on:
+# they move to the app user too, never staying on ubuntu (NOPASSWD sudo). Their backup directory and the off-host recipients follow.
 set -euo pipefail
 MODE=dry; case "${1:-}" in --apply) MODE=apply ;; --rollback) MODE=rollback ;; '') ;; *) echo "usage: $0 [--apply|--rollback]" >&2; exit 2 ;; esac
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")/../prod" && pwd)
@@ -24,6 +28,10 @@ KEEP=/var/lib/dazl-1083-rollback  # not in $LIB, where check-installed.sh refuse
 LEDGER_DIR=/var/lib/dazl-ledger LEDGER=/var/lib/dazl-ledger/tombstones.jsonl
 SCRIPTS='run-release.sh deploy-prod.sh pull-release.sh'
 JOBS='dazl-backup dazl-backup-check dazl-staging-prebuilt'  # timers that read the database or the run env
+BACKUPS='dazl-backup dazl-backup-check'  # units that run code from the live release
+BACKUP_ETC=/etc/dazl-backup
+backup_dir=$(sed -n 's/^BACKUP_DIR=//p' "$BACKUP_ETC/env" 2>/dev/null | head -1 || true)
+recip=$(sed -n 's/^OFFHOST_AGE_RECIPIENTS=//p' "$BACKUP_ETC/env" 2>/dev/null | head -1 || true)
 WAIT_UP=${MIGRATE_WAIT_UP_S:-60}
 RUNLOG=/var/log/dazl-1083-migrate.log
 STOPPED=0 DONE=0 JOBS_PAUSED=0 T0=0 TEE=
@@ -38,8 +46,15 @@ fi
 exec 9>/run/lock/dazl-prod-deploy.lock; flock -n 9 || die "a deploy holds /run/lock/dazl-prod-deploy.lock; nothing done"
 live_port=$(sed -n '/^dazl.ai, www.dazl.ai/,/^}/s/^[[:space:]]*reverse_proxy[[:space:]]\+[^:]*:\(31[0-9][0-9]\).*/\1/p' "$CADDY" | head -1)
 [[ $live_port =~ ^31[0-9]{2}$ ]] || die "cannot read the live port from $CADDY"
-health() { curl -fsS --max-time 5 "http://127.0.0.1:$live_port/api/health" 2>/dev/null | grep -o '"commit":"[0-9a-f]*"' || true; }
-wait_up() { local i; for i in $(seq "$WAIT_UP"); do [ -z "$(health)" ] || return 0; sleep 1; done; return 1; }
+health() { curl -fsS --max-time "${1:-5}" "http://127.0.0.1:$live_port/api/health" 2>/dev/null | grep -o '"commit":"[0-9a-f]*"' || true; }
+# WAIT_UP is a deadline in seconds, not a count of tries: a request that hangs only spends what is left of it
+wait_up() {
+  local end=$(( $(date +%s) + WAIT_UP )) left
+  while left=$(( end - $(date +%s) )); [ "$left" -gt 0 ]; do
+    [ -z "$(health $(( left < 5 ? left : 5 )))" ] || return 0
+    [ $(( end - $(date +%s) )) -le 0 ] || sleep 1
+  done; return 1
+}
 stop_all() { local u; for u in $(systemctl list-units --plain --no-legend 'dazl-prod@*' | awk '{print $1}'); do run systemctl stop "$u"; done; }
 # rename only when it is still at $1 and nothing is at $2, so a repeated or half-done run is safe
 move() { if [ -e "$1" ] && [ ! -L "$1" ] && [ ! -e "$2" ] && [ ! -L "$2" ]; then run mv -T "$1" "$2"; fi; }
@@ -86,7 +101,9 @@ to_old() {
   rm -f "$NEW/dazl-current"
   [ ! -f "$KEEP/dazl-prod@.service" ] || cp -p "$KEEP/dazl-prod@.service" "$UNIT"
   for f in $SCRIPTS; do [ ! -f "$KEEP/$f" ] || cp -p "$KEEP/$f" "$LIB/$f"; done
-  for f in dazl-backup dazl-backup-check; do rm -f "/etc/systemd/system/$f.service.d/1083-umask.conf"; rmdir "/etc/systemd/system/$f.service.d" 2>/dev/null; done
+  for f in $BACKUPS; do rm -f "/etc/systemd/system/$f.service.d/1083-umask.conf"; rmdir "/etc/systemd/system/$f.service.d" 2>/dev/null; done
+  [ -z "$backup_dir" ] || [ ! -d "$backup_dir" ] || chown -R ubuntu:ubuntu "$backup_dir"
+  [ ! -d "$BACKUP_ETC" ] || chgrp ubuntu "$BACKUP_ETC"; [ -z "$recip" ] || [ ! -f "$recip" ] || chgrp ubuntu "$recip"
   [ ! -f "$JOURNALD" ] || { rm -f "$JOURNALD"; systemctl restart systemd-journald; }
   systemctl daemon-reload
   systemctl start "dazl-prod@$live_port"
@@ -122,7 +139,10 @@ log "mode=$MODE live port=$live_port health=[$(health)]"
 [ -n "$(health)" ] || die "the live port does not answer health; fix that first"
 [ -d "$OLD/dazl-data" ] && [ ! -L "$OLD/dazl-data" ] || die "$OLD/dazl-data is not the old data directory (already migrated?)"
 [ ! -e "$NEW/dazl-data" ] || die "$NEW/dazl-data already exists"
-[ "$(stat -c %d "$OLD")" = "$(stat -c %d /srv)" ] || die "$OLD and /srv are on different filesystems: mv would copy the database"
+dest=$NEW; [ -d "$NEW" ] || dest=$(dirname "$NEW")
+for f in "$OLD/dazl-data" "$OLD/dazl-data/dazl-pr16.db" "$OLD"/dazl-*-prod "$OLD/dazl-pr16-run.env"; do
+  [ ! -e "$f" ] || [ "$(stat -c %d "$f")" = "$(stat -c %d "$dest")" ] || die "$f and $dest are on different filesystems: mv would copy it while the site is down"
+done
 [ -f "$OLD/dazl-pr16-run.env" ] && [ ! -L "$OLD/dazl-pr16-run.env" ] || die "$OLD/dazl-pr16-run.env is missing or already a link"
 live_rel=$(sed -n 's/^DAZL_RELEASE=//p' "$PORTCONF/$live_port.conf")
 [[ $live_rel == "$OLD"/dazl-*-prod && -d $live_rel ]] || die "the live release '$live_rel' is not under $OLD"
@@ -132,6 +152,8 @@ grep -q -- '-H 127.0.0.1' "$HERE/run-release.sh" || die "$HERE/run-release.sh is
 grep -q '^User=ubuntu$' "$UNIT" || die "$UNIT is not the old unit (a half-done rollback?): run --rollback first"
 for f in chattr lsattr runuser; do command -v "$f" >/dev/null || die "$f is not installed"; done
 [ -f "$LEDGER" ] || die "no deletion ledger at $LEDGER"
+[[ $backup_dir == /* && -d $backup_dir && $backup_dir != "$OLD"/* && $backup_dir != "$NEW"/* ]] || die "BACKUP_DIR in $BACKUP_ETC/env is not a directory outside $OLD and $NEW: '$backup_dir'"
+[ -z "$recip" ] || [ -f "$recip" ] || die "OFFHOST_AGE_RECIPIENTS in $BACKUP_ETC/env names no file: '$recip'"
 grep -q "^\(export \)\?DAZL_TOMBSTONE_LEDGER=[\"']\?${LEDGER}[\"']\?\$" "$OLD/dazl-pr16-run.env" || die "the app's ledger is not $LEDGER"
 append_only || die "$LEDGER is not append-only: run ops/backup/install-prod.sh first"
 node=$(PATH=/usr/local/bin:/usr/bin:/bin command -v node) || die "no node on the unit's PATH"
@@ -179,18 +201,22 @@ run ln -sfn "$NEW/$(basename "$live_rel")" "$NEW/dazl-current"
 run rm -f "$OLD/dazl-current"
 run install -o root -g root -m 644 "$HERE/dazl-prod@.service" "$UNIT"
 for f in $SCRIPTS; do run install -o root -g root -m 755 "$HERE/$f" "$LIB/$f"; done
-for s in dazl-backup dazl-backup-check; do
+run chown -R "$U:$U" "$backup_dir"
+run chgrp "$U" "$BACKUP_ETC"; [ -z "$recip" ] || run chgrp "$U" "$recip"
+for s in $BACKUPS; do
   run install -d -m 755 "/etc/systemd/system/$s.service.d"
-  if [ "$MODE" = dry ]; then echo "  would: write /etc/systemd/system/$s.service.d/1083-umask.conf (UMask=0007)"
-  else printf '[Service]\n# #1083: share the database files with the app (group dazl-prod)\nUMask=0007\n' > "/etc/systemd/system/$s.service.d/1083-umask.conf"; fi
+  if [ "$MODE" = dry ]; then echo "  would: write /etc/systemd/system/$s.service.d/1083-umask.conf (User=$U, UMask=0007)"
+  else printf '[Service]\n# #1083: it runs the live release'"'"'s scripts, which the app can change: never as a sudo user\nUser=%s\nGroup=%s\nUMask=0007\n' "$U" "$U" > "/etc/systemd/system/$s.service.d/1083-umask.conf"; fi
 done
 run systemctl daemon-reload
+if [ "$MODE" != dry ]; then for s in $BACKUPS; do [ "$(systemctl show -p User --value "$s.service")" = "$U" ] || die "$s.service does not run as $U"; done; fi
 run systemctl start "dazl-prod@$live_port"
 [ "$MODE" = dry ] && { resume_jobs; JOBS_PAUSED=0; log "dry run complete: every precondition holds; nothing changed"; exit 0; }
 wait_up || die "dazl.ai did not come back on :$live_port within ${WAIT_UP}s"
 [ "$(app_user)" = "$U" ] || die "the app does not run as $U"
 [ "$(stat -c %i "$NEW/dazl-data/dazl-pr16.db")" = "$db_ino" ] || die "the database is not the same file"
-runuser -u ubuntu -- test -r "$OLD/dazl-data/dazl-pr16.db" || die "the backup user cannot read the database through the old path"
+runuser -u ubuntu -- test -r "$OLD/dazl-data/dazl-pr16.db" || die "ubuntu (ops door, staging) cannot read the database through the old path"
+runuser -u "$U" -- test -w "$backup_dir" || die "the backup user $U cannot write $backup_dir"
 runuser -u "$U" -- sh -c ': >> "$1"' sh "$LEDGER" || die "the app user cannot append to the deletion ledger"  # opens for append, writes nothing
 DONE=1; log "up: down for $(( $(date +%s) - T0 ))s; health $(health); the app runs as $U"
 
@@ -201,7 +227,7 @@ for p in $(ls "$PORTCONF" | sed -n 's/\.conf$//p'); do [ "$p" = "$live_port" ] |
 install -d -m 755 "$(dirname "$JOURNALD")" && install -o root -g root -m 644 "$HERE/journald-dazl.conf" "$JOURNALD" && systemctl restart systemd-journald || warn "the journal size cap"
 listen=$(ss -ltnH "sport = :$live_port" | awk '{print $4}' | sort -u | tr '\n' ' '); [ "$listen" = "127.0.0.1:$live_port " ] || warn "it listens on '$listen', not only 127.0.0.1"
 if runuser -u "$U" -- sudo -n true 2>/dev/null; then warn "$U has sudo"; fi
-systemctl start dazl-backup.service || warn "a backup run as ubuntu (journalctl -u dazl-backup)"
+systemctl start dazl-backup.service || warn "a backup run as $U (journalctl -u dazl-backup)"
 systemctl start dazl-backup-check.service || warn "the backup check (journalctl -u dazl-backup-check)"
 [ "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 https://dazl.ai/api/health)" = 200 ] || warn "https://dazl.ai/api/health"
 [ "$bad" = 0 ] && log "all checks passed" || { log "the site is up, but fix the checks above or run --rollback"; exit 1; }

@@ -143,7 +143,7 @@ belongs in a maintenance window.
 
 **Move from the ubuntu-owned layout (#1083, once, in a maintenance window):** `ops/owner/migrate-prod-app-user-1083.sh` is a
 dry run by default; `--apply` moves the data, releases and run env to `/srv/dazl-prod` and leaves links at the old data and
-run env paths. If a step fails after the stop, `--apply` puts the old layout back and starts the site by itself; `--rollback`
+run env paths. If a step fails after the stop and before the site answers on the new layout, `--apply` puts the old layout back and starts the site by itself; a check after that (boot enable, journal cap, backups, public HTTPS) only reports, exits 1 and leaves the new layout serving, so read the log and fix it or run `--rollback`; `--rollback`
 does the same by hand, from any half-done state. Every other `dazl-prod@` instance stays stopped, so `deploy-prod.sh --rollback` has
 no target until the next deploy. Rehearse any change to it with `ops/owner/rehearse-prod-app-user-1083.sh` (Docker, no network).
 It ran on production on 2026-12-20.
