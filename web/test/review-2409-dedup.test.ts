@@ -57,9 +57,11 @@ async function workspace() {
   const reason = (email: string) => (db.prepare("SELECT reason FROM suppressions WHERE tenant_id = 'A' AND email = ?").get(email) as { reason: string } | undefined)?.reason
   const seq = (id: string) => (db.prepare('SELECT status FROM sequences WHERE id = ?').get(id) as { status: string }).status
   const thread = (id: string) => db.prepare("SELECT stopped, last_lead_reply_at AS at FROM followup_threads WHERE tenant_id = 'A' AND thread_id = ?").get(id)
+  // the Gmail reader's checkpoint: a send whose thread was read and processed is stamped and not read again until due
+  const checked = (mid: string) => (db.prepare('SELECT reply_checked_at AS at FROM outreach_messages WHERE id = ?').get(mid) as { at: number | null }).at
   const logged = () => (db.prepare("SELECT COUNT(*) AS n FROM inbound_messages WHERE tenant_id = 'A'").get() as { n: number }).n
   const audits = (action: string) => (db.prepare("SELECT COUNT(*) AS n FROM autopilot_audit WHERE tenant_id = 'A' AND action = ?").get(action) as { n: number }).n
-  return { db, send, message, imap, gmail, reason, seq, thread, logged, audits }
+  return { db, send, message, imap, gmail, reason, seq, thread, logged, audits, checked }
 }
 
 const X = 'sam@personal.example'   // writes from an address we never wrote to, on another domain: IMAP cannot prove them
@@ -68,7 +70,9 @@ test('unproven over IMAP, then the same stop request proven by the Gmail thread:
   const w = await workspace(), a = w.send('lead@leadco.example'), p = w.message(`Sam <${X}>`, a.mid, 'Please unsubscribe me.')
   const first = await w.imap('imap:one', p)
   assert.deepEqual([first.reviews, w.reason('lead@leadco.example'), w.reason(X), w.seq(a.seq)], [1, 'manual', undefined, 'replied'], 'IMAP alone: held, address written to stopped, sender not taken as known')
+  assert.equal(w.checked(a.mid), null)
   await w.gmail({ [a.thread]: [{ id: 'g-one', payload: p }] })
+  assert.equal(w.checked(a.mid), NOW, 'the Gmail copy is checkpointed: its thread is not read again')
   assert.equal(w.reason(X), 'unsubscribe', 'the thread proves who asked: they are unsubscribed')
   assert.equal(w.reason('lead@leadco.example'), 'unsubscribe')
   assert.equal(w.seq(a.seq), 'replied')
@@ -106,6 +110,7 @@ test('two different replies of the same kind from one person in the same second,
   assert.deepEqual([w.seq(a.seq), w.seq(b.seq), w.reason(X)], ['replied', 'active', undefined])
   await w.gmail({ [b.thread]: [{ id: 'g-two', payload: w.message(`Sam <${X}>`, b.mid, 'Who is this?') }] })
   assert.equal(w.seq(b.seq), 'replied', 'the second reply stops its own sequence although it shares the first one\'s second and kind')
+  assert.equal(w.checked(b.mid), NOW, 'checkpointed only with its effect in place')
   assert.equal((w.thread(b.thread) as { at: number }).at, AT)
   assert.equal(w.reason(X), undefined, 'an unclear reply suppresses no one')
 })
