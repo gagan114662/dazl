@@ -76,9 +76,14 @@ function namedFirst(source:string,role:RegExp):RegExpExecArray[]{
  const words=/[\p{L}\p{M}'’-]+/gu,plain=new Set(source.match(/(?<![\p{L}\p{M}'’-])\p{Ll}[\p{L}\p{M}'’-]*/gu))
  const nameWord=(w:string)=>/^\p{Lu}.*\p{Ll}/u.test(w)&&!plain.has(w.toLowerCase())&&!w.match(role)
  const named=(text:string)=>(text.match(words)??[]).some((w,i,all)=>i>0&&nameWord(all[i-1])&&nameWord(w))
- const all=[...source.matchAll(role)]
- const beside=new Set(all.filter(m=>named(source.slice(Math.max(0,m.index-40),m.index))||named(source.slice(m.index+m[0].length,m.index+m[0].length+40))))
- return [...beside,...all.filter(m=>!beside.has(m))]
+ const beside:RegExpExecArray[]=[],rest:RegExpExecArray[]=[]
+ for(const m of source.matchAll(role)){
+  const after=m.index+m[0].length
+  if(named(source.slice(Math.max(0,m.index-40),m.index))||named(source.slice(after,after+40)))beside.push(m)
+  else if(rest.length<40)rest.push(m)
+  if(beside.length>=40)break // the caller tries 40 at most
+ }
+ return [...beside,...rest]
 }
 // Keep the old prefix, then add literal contact/date/role windows from deeper
 // page content. Verification still reads the complete original page, never this collage.
@@ -100,7 +105,7 @@ export function evidenceExcerpt(source:string,maxBytes=4000,priority:readonly Re
  for(const pattern of [...priority, ...patterns]){
   let count=0
   const all=pattern.global?pattern:new RegExp(pattern.source,pattern.flags+'g')
-  for(const match of pattern===role&&focus==='contact'?namedFirst(source,all):source.matchAll(all)){
+  for(const match of pattern===role&&focus==='contact'&&maxBytes<=1600?namedFirst(source,all):source.matchAll(all)){
    if(++count>40)break
    const compact=shareWindow&&!priority.includes(pattern)
    let start=Math.max(0,match.index-(compact?150:180)),end=Math.min(source.length,match.index+match[0].length+(compact?175:300))
