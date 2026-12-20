@@ -5,10 +5,17 @@ import { createRequire } from 'node:module'
 import test from 'node:test'
 
 type Step = { 'working-directory'?: string; if?: string; run?: string }
-type Job = { if?: string; env?: Record<string, string>; needs?: string[]; steps: Step[] }
+type Job = { name?: string; if?: string; env?: Record<string, string>; needs?: string[]; steps: Step[] }
 type Workflow = { on: { pull_request: { types: string[]; paths?: string[] } }; env?: Record<string, string>; jobs: Record<string, Job> }
 const { load } = createRequire(import.meta.url)('js-yaml') as { load: (yaml: string) => unknown }
 const read = (name: string) => load(readFileSync(new URL(`../../.github/workflows/${name}.yml`, import.meta.url), 'utf8')) as Workflow
+// #1906: before the label these jobs are skipped, never red. GitHub counts a skipped REQUIRED check as passed, so the skipped job
+// must not carry the required name: the required check stays unreported and keeps blocking the merge.
+const bare = (expression: string) => expression.replace(/^\$\{\{ | \}\}$/g, '')
+function assertDefersWithoutRed(id: string, job: Job) {
+  assert.equal(job.if, `\${{ always() && (${bare(full)}) }}`, `${id} is skipped, not failed, before the label`)
+  assert.equal(job.name, `\${{ '${id} deferred until ready-to-merge' && (${bare(full)}) && '${id}' || '${id} (deferred until ready-to-merge)' }}`, `${id} never reports the required name while deferred`)
+}
 const full = "${{ github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved') }}"
 
 for (const name of ['web-ci', 'release-gate', 'release-preflight']) {
@@ -21,7 +28,7 @@ for (const name of ['web-ci', 'release-gate', 'release-preflight']) {
   })
 }
 
-test('#1906 required database checks block an unlabeled PR and require passing shards on a labeled PR', () => {
+test('#1906 required database checks are skipped under another name on an unlabeled PR and require passing shards on a labeled PR', () => {
   const { jobs } = read('web-ci')
   for (const shard of ['sqlite-shard', 'postgres-shard']) assert.equal(jobs[shard].if, full)
   assert.equal(jobs['fast-pr'].if, "github.event_name == 'pull_request'")
@@ -31,6 +38,7 @@ test('#1906 required database checks block an unlabeled PR and require passing s
   assert.match(steps, /affected-tests\.mjs/)
   for (const name of ['test-sqlite', 'test-postgres']) {
     const job = jobs[name]
+    assertDefersWithoutRed(name, job)
     assert.ok(job.needs?.includes('fast-pr'))
     assert.equal(job.env?.FULL_CI, full)
     const script = job.steps[0].run!
@@ -43,7 +51,6 @@ test('#1906 required database checks block an unlabeled PR and require passing s
         encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: '/dev/null', FULL_CI: tier, FAST: fast, SHARDS: shards, EVENT: fast === 'skipped' ? 'push' : 'pull_request' },
       })
       assert.equal(run.status, expected, run.stdout + run.stderr)
-      if (tier === 'false' && fast === 'success') assert.match(run.stdout, /add ready-to-merge or quest-approved/i)
     }
   }
 })
@@ -61,10 +68,10 @@ for (const [name, jobs] of [['release-gate', ['browser', 'migrations', 'package'
   })
 }
 
-test('#1906 an unlabeled PR cannot pass the full-suite check even when every other required check passes', () => {
+test('#1906 an unlabeled PR never reports a passing or failing full-suite check', () => {
   const gate = read('web-ci').jobs['full-suite']
   assert.ok(gate, 'branch protection needs a full-suite check')
-  assert.equal(gate.if, 'always()')
+  assertDefersWithoutRed('full-suite', gate)
   assert.equal(gate.env?.FULL_CI, full)
   assert.deepEqual(gate.needs, ['test-sqlite', 'test-postgres'])
   const script = gate.steps[0].run!
@@ -83,7 +90,11 @@ test('#1906 an unlabeled PR cannot pass the full-suite check even when every oth
   }
 })
 
-for (const name of ['web-ci', 'release-gate', 'release-preflight']) {
+test('#1906 a run cancelled by a newer one leaves no red budget check', () => {
+  assert.equal(read('web-ci').jobs['pr-budget'].if, "${{ !cancelled() && github.event_name == 'pull_request' }}")
+})
+
+for (const name of ['release-gate', 'release-preflight']) {
   test(`#1906 ${name} can report full-suite deferral without a checkout`, () => {
     const deferred = Object.entries(read(name).jobs).flatMap(([id, job]) =>
       job.steps.filter(step => step.run?.includes('full suite deferred until ready-to-merge'))
