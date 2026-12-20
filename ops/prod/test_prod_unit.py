@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -47,8 +48,9 @@ class TheUnitTemplate(unittest.TestCase):
         self.assertIn('APP_USER=${PROD_APP_USER:-%s}' % user[0], self.deploy)
         self.assertEqual(self.u['Service']['NoNewPrivileges'], ['yes'])
 
-    def test_it_restarts_on_failure_and_can_be_enabled_at_boot(self):
-        self.assertEqual(self.u['Service']['Restart'], ['on-failure'])
+    def test_it_always_restarts_and_can_be_enabled_at_boot(self):
+        # #1083: a crash, an OOM kill or a clean exit all come back (systemctl stop, the deploy, does not restart it)
+        self.assertEqual(self.u['Service']['Restart'], ['always'])
         self.assertTrue(self.u['Service']['RestartSec'][0].isdigit())
         self.assertEqual(self.u['Install']['WantedBy'], ['multi-user.target'])
         # the deploy is what enables the live port's instance at boot and disables the other one
@@ -62,6 +64,36 @@ class TheUnitTemplate(unittest.TestCase):
         # the deploy checks that the listener's process is the unit's MainPID: no wrapper may sit in between
         self.assertNotIn('Type', self.u['Service'])
         self.assertTrue(self.u['Service']['MemoryMax'][0].endswith('M'))
+
+    def test_1083_it_is_sandboxed_to_its_own_tree_and_listens_on_loopback_only(self):
+        svc = self.u['Service']
+        self.assertEqual(svc['User'], ['dazl-prod'])
+        self.assertEqual(svc['ProtectSystem'], ['strict'])
+        self.assertEqual(svc['ProtectHome'], ['yes'])
+        self.assertEqual(svc['PrivateTmp'], ['yes'])
+        self.assertEqual(svc['ReadWritePaths'], ['/srv/dazl-prod /var/lib/dazl-ledger'])
+        # everything the deploy and the app write lives under the writable tree
+        for k in ('DB', 'RELEASE_ROOT', 'RUN_ENV'):
+            line = next(l for l in self.deploy.splitlines() if l.startswith(k + '=${PROD_'))
+            self.assertIn('/srv/dazl-prod', line, line)
+        self.assertNotIn('/home/', svc['Environment'][-1])
+        runner = (HERE / 'run-release.sh').read_text()
+        self.assertRegex(runner, r'exec \./node_modules/\.bin/next start -p "\$PORT_ARG" -H 127\.0\.0\.1\n')
+
+    def test_1083_the_key_swap_writes_through_the_link_the_migration_leaves(self):
+        owner = HERE.parent / 'owner'
+        self.assertIn('run ln -s "$NEW/dazl-pr16-run.env" "$OLD/dazl-pr16-run.env"', (owner / 'migrate-prod-app-user-1083.sh').read_text())
+        script = (owner / 'swap-anthropic-key.sh').read_text()
+        swap = script.split("<<'PY' || exit 1\n", 1)[1].split('\nPY\n', 1)[0]
+        with tempfile.TemporaryDirectory() as d:
+            real, link = Path(d, 'real.env'), Path(d, 'old.env')
+            real.write_text('DAZL_TRIAL_ANTHROPIC_KEY="old-key-0001"\nOTHER=1\n')
+            link.symlink_to(real)
+            r = subprocess.run([sys.executable, '-c', swap, str(link)], env={**os.environ, 'NEW_KEY': 'new-key-0002'},
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(real.read_text(), 'DAZL_TRIAL_ANTHROPIC_KEY="new-key-0002"\nOTHER=1\n')
 
     def test_the_readme_gives_the_install_and_the_move_from_a_hand_started_process(self):
         readme = (HERE / 'README.md').read_text()

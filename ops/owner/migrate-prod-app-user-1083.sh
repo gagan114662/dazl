@@ -11,7 +11,8 @@
 # What moves (same filesystem, so `mv` keeps every inode; the database is the same file, never copied):
 #   /home/ubuntu/dazl-data            -> /srv/dazl-prod/dazl-data       (a symlink stays at the old path for the backup job and the ops door)
 #   /home/ubuntu/dazl-<sha8>-prod     -> /srv/dazl-prod/dazl-<sha8>-prod
-#   /home/ubuntu/dazl-pr16-run.env    -> /srv/dazl-prod/dazl-pr16-run.env  (paths inside rewritten /home/ubuntu/ -> /srv/dazl-prod/)
+#   /home/ubuntu/dazl-pr16-run.env    -> /srv/dazl-prod/dazl-pr16-run.env  (paths inside rewritten /home/ubuntu/ -> /srv/dazl-prod/; a symlink
+#                                        stays at the old path: the ops door, the staging deploy and swap-anthropic-key.sh read and write it there)
 #   /home/ubuntu/dazl-current         -> /srv/dazl-prod/dazl-current
 #   ~ubuntu/.cache/ms-playwright      copied to /srv/dazl-prod/home/.cache (the deploy's hydration check finds Chromium there)
 # Every running dazl-prod@ instance is stopped; only the one Caddy points at is started again, and the deploy re-creates the spare.
@@ -37,7 +38,7 @@ if [ "$MODE" = rollback ]; then
   for u in $(systemctl list-units --plain --no-legend 'dazl-prod@*' | awk '{print $1}'); do systemctl stop "$u"; done
   rm "$OLD/dazl-data"; mv "$NEW/dazl-data" "$OLD/dazl-data"
   for d in "$NEW"/dazl-*-prod; do [ -d "$d" ] && mv "$d" "$OLD/"; done
-  mv "$NEW/dazl-pr16-run.env" "$OLD/dazl-pr16-run.env"; sed -i "s#$NEW/#$OLD/#g" "$OLD/dazl-pr16-run.env"
+  rm -f "$OLD/dazl-pr16-run.env"; mv "$NEW/dazl-pr16-run.env" "$OLD/dazl-pr16-run.env"; sed -i "s#$NEW/#$OLD/#g" "$OLD/dazl-pr16-run.env"
   for d in "$OLD"/dazl-*-prod; do [ -f "$d/.release.env" ] && sed -i "s#$NEW/#$OLD/#g" "$d/.release.env"; done
   chown -R ubuntu:ubuntu "$OLD/dazl-data" "$OLD"/dazl-*-prod "$OLD/dazl-pr16-run.env"
   chgrp -R ubuntu /var/lib/dazl-ledger
@@ -57,7 +58,7 @@ log "mode=$MODE live port=$live_port health=[$(health)]"
 [ -d "$OLD/dazl-data" ] && [ ! -L "$OLD/dazl-data" ] || die "$OLD/dazl-data is not the old data directory (already migrated?)"
 [ ! -e "$NEW/dazl-data" ] || die "$NEW/dazl-data already exists"
 [ "$(stat -c %d "$OLD")" = "$(stat -c %d /srv)" ] || die "$OLD and /srv are on different filesystems: mv would copy the database"
-[ -f "$OLD/dazl-pr16-run.env" ] || die "$OLD/dazl-pr16-run.env is missing"
+[ -f "$OLD/dazl-pr16-run.env" ] && [ ! -L "$OLD/dazl-pr16-run.env" ] || die "$OLD/dazl-pr16-run.env is missing or already a link"
 live_rel=$(sed -n 's/^DAZL_RELEASE=//p' "$PORTCONF/$live_port.conf")
 [[ $live_rel == "$OLD"/dazl-*-prod && -d $live_rel ]] || die "the live release '$live_rel' is not under $OLD"
 for f in dazl-prod@.service run-release.sh deploy-prod.sh pull-release.sh journald-dazl.conf; do [ -f "$HERE/$f" ] || die "$HERE/$f missing"; done
@@ -91,6 +92,7 @@ run ln -s "$NEW/dazl-data" "$OLD/dazl-data"
 for d in "$OLD"/dazl-*-prod; do run mv "$d" "$NEW/"; done
 run mv "$OLD/dazl-pr16-run.env" "$NEW/dazl-pr16-run.env"
 run sed -i "s#$OLD/#$NEW/#g" "$NEW/dazl-pr16-run.env"
+run ln -s "$NEW/dazl-pr16-run.env" "$OLD/dazl-pr16-run.env"
 if [ "$MODE" = apply ]; then for d in "$NEW"/dazl-*-prod; do [ -f "$d/.release.env" ] && sed -i "s#$OLD/#$NEW/#g" "$d/.release.env"; done
 else echo "  would: rewrite $OLD/ -> $NEW/ in each release's .release.env"; fi
 run chown -R "$U:$U" "$NEW"
