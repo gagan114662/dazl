@@ -401,7 +401,24 @@ function recordReply(db: Database.Database, tenantId: string, r: InboundReply): 
     // A mailbox connected both ways is read twice: the same message, seen through the other one, is already recorded.
     const imap = (id: string) => id.startsWith('imap:') ? 1 : 0
     if (from && db.prepare("SELECT 1 FROM inbound_messages WHERE tenant_id = ? AND from_email = ? AND received_at = ? AND classification = ? AND (CASE WHEN substr(gmail_id, 1, 5) = 'imap:' THEN 1 ELSE 0 END) <> ?").get(tenantId, from, at, cls, imap(r.id))) {
-      if (cls !== 'auto') db.prepare('UPDATE followup_threads SET last_lead_reply_at = ? WHERE tenant_id = ? AND thread_id = ? AND (last_lead_reply_at IS NULL OR last_lead_reply_at < ?)').run(at, tenantId, threadId, at)
+      if (cls === 'auto') return null
+      db.prepare('UPDATE followup_threads SET last_lead_reply_at = ? WHERE tenant_id = ? AND thread_id = ? AND (last_lead_reply_at IS NULL OR last_lead_reply_at < ?)').run(at, tenantId, threadId, at)
+      // Not logged twice, but what this copy proves still counts (review of #2409): the copy read first may have had no
+      // proof of its sender (IMAP), or may be another reply sent in the same second to another of our emails. Every
+      // step here is one the first copy would have taken too, so repeating it changes nothing when it was the same.
+      if (target && tableExists(db, 'sequences')) db.prepare("UPDATE sequences SET status = 'replied', stop_reason = 'reply' WHERE tenant_id = ? AND lead_id = ? AND status IN ('approved','active')").run(tenantId, target.lead_id)
+      if (cls === 'opt_out' || cls === 'negative') {
+        const stops = new Set(target ? [norm(target.to_email)] : [])
+        if (!r.senderUnproven) stops.add(from)
+        for (const e of stops) {
+          const unsubscribe = !r.senderUnproven && cls === 'opt_out' && (e === from || !!target)
+          const before = isSuppressed(db, tenantId, e)
+          suppress(db, tenantId, e, unsubscribe ? 'unsubscribe' : 'manual')
+          revokeAll(db, tenantId, e, cls, now)
+          if (!before && e === from) auditAt(db, tenantId, cls === 'opt_out' ? 'reply_opt_out' : 'reply_negative', from, target?.lead_id, target?.id, now)
+        }
+        if (stops.size) db.prepare('UPDATE followup_threads SET stopped = ? WHERE tenant_id = ? AND thread_id = ?').run(cls, tenantId, threadId)
+      }
       return null
     }
     if (!logInbound(db, tenantId, { id: r.id, thread: r.thread, leadId: target?.lead_id ?? null, from, excerpt: r.excerpt, cls, at, sendId: target?.id ?? null }).changes || cls === 'auto') return null
