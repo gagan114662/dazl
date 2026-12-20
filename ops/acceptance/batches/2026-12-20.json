@@ -1,3 +1,4 @@
 [
-  { "issue": 1672, "check": "ops/acceptance/checks/csp-report-only-1672.sh", "evidenceOnly": true }
+  { "issue": 1672, "check": "ops/acceptance/checks/csp-report-only-1672.sh", "evidenceOnly": true },
+  { "issue": 2124, "check": "ops/acceptance/checks/interrupted-search-saved-leads.sh", "evidenceOnly": true }
 ]

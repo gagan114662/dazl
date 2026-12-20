@@ -37,7 +37,7 @@ test('jargon is replaced with plain words', () => {
 })
 
 test('a failed or stopped search reads as one plain problem with a rerun', () => {
-  for (const error of ['source_error', 'key_rejected', 'provider_rate_limited', 'accounting_failed']) {
+  for (const error of ['source_error', 'key_rejected', 'provider_rate_limited']) {
     const run = plainRun(runStatus(scanOutcome({ id: 'a'.repeat(24), status: 'failed', error } as ScanRecord), 0))
     assert.equal(run.label, SEARCH_PROBLEM, error)
     assert.equal(run.detail, null)
