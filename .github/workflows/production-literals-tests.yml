@@ -16,6 +16,9 @@ on:
       - '.github/policy/production-literals.json'
       - '.github/workflows/production-literals-tests.yml'
       - '.github/workflows/static-quality.yml'
+concurrency:
+  group: production-literals-tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions: {}
 jobs:
   checker-tests:

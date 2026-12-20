@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
 
 type Step = { 'working-directory'?: string; if?: string; run?: string }
@@ -13,7 +15,7 @@ const read = (name: string) => load(readFileSync(new URL(`../../.github/workflow
 // must not carry the required name: the required check stays unreported and keeps blocking the merge.
 const bare = (expression: string) => expression.replace(/^\$\{\{ | \}\}$/g, '')
 function assertDefersWithoutRed(id: string, job: Job) {
-  assert.equal(job.if, `\${{ always() && (${bare(full)}) }}`, `${id} is skipped, not failed, before the label`)
+  assert.equal(job.if, `\${{ !cancelled() && (${bare(full)}) }}`, `${id} is skipped, not failed, before the label`)
   assert.equal(job.name, `\${{ '${id} deferred until ready-to-merge' && (${bare(full)}) && '${id}' || '${id} (deferred until ready-to-merge)' }}`, `${id} never reports the required name while deferred`)
 }
 const full = "${{ github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved') }}"
@@ -30,7 +32,7 @@ for (const name of ['web-ci', 'release-gate', 'release-preflight']) {
 
 test('#1906 required database checks are skipped under another name on an unlabeled PR and require passing shards on a labeled PR', () => {
   const { jobs } = read('web-ci')
-  for (const shard of ['sqlite-shard', 'postgres-shard']) assert.equal(jobs[shard].if, full)
+  for (const shard of ['sqlite-shard', 'postgres-shard']) assert.equal(jobs[shard].if, `\${{ (${bare(full)}) && needs.scope.outputs.web != 'false' }}`)
   assert.equal(jobs['fast-pr'].if, "github.event_name == 'pull_request'")
   const steps = jobs['fast-pr'].steps.map(step => step.run).join('\n')
   assert.match(steps, /eslint/)
@@ -42,13 +44,16 @@ test('#1906 required database checks are skipped under another name on an unlabe
     assert.ok(job.needs?.includes('fast-pr'))
     assert.equal(job.env?.FULL_CI, full)
     const script = job.steps[0].run!
-    for (const [tier, fast, shards, expected] of [
-      ['false', 'success', 'skipped', 1], ['false', 'failure', 'skipped', 1],
-      ['true', 'success', 'success', 0], ['true', 'skipped', 'success', 0],
-      ['true', 'success', 'skipped', 1], ['true', 'success', 'failure', 1],
+    for (const [tier, fast, shards, expected, web] of [
+      ['false', 'success', 'skipped', 1, 'true'], ['false', 'failure', 'skipped', 1, 'true'],
+      ['true', 'success', 'success', 0, 'true'], ['true', 'skipped', 'success', 0, 'true'],
+      ['true', 'success', 'skipped', 1, 'true'], ['true', 'success', 'failure', 1, 'true'],
+      // no web change: the shards are skipped on purpose, but fast-pr must still pass; an unknown scope or a push never passes this way
+      ['true', 'success', 'skipped', 0, 'false'], ['true', 'failure', 'skipped', 1, 'false'], ['true', 'success', 'failure', 1, 'false'],
+      ['true', 'success', 'skipped', 1, ''], ['true', 'skipped', 'skipped', 1, 'false'], ['false', 'success', 'skipped', 1, 'false'],
     ] as const) {
       const run = spawnSync('bash', ['-e', '-c', script], {
-        encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: '/dev/null', FULL_CI: tier, FAST: fast, SHARDS: shards, EVENT: fast === 'skipped' ? 'push' : 'pull_request' },
+        encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: '/dev/null', FULL_CI: tier, FAST: fast, SHARDS: shards, WEB: web, EVENT: fast === 'skipped' ? 'push' : 'pull_request' },
       })
       assert.equal(run.status, expected, run.stdout + run.stderr)
     }
@@ -88,6 +93,26 @@ test('#1906 an unlabeled PR never reports a passing or failing full-suite check'
     assert.equal(run.status, expected, run.stdout + run.stderr)
     if (tier === 'false') assert.match(run.stdout, /add ready-to-merge or quest-approved/i)
   }
+})
+
+test('only a PR limited to ops/, docs/ and top-level .md files skips the shards', () => {
+  const script = read('web-ci').jobs.scope.steps.at(-1)!.run!
+  const dir = mkdtempSync(join(tmpdir(), 'scope-'))
+  const git = (...a: string[]) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: dir }).status, 0)
+  try {
+    git('init', '-q'); writeFileSync(join(dir, 'seed'), ''); git('add', '.'); git('commit', '-qm', 'seed')
+    for (const [event, files, web] of [
+      ['pull_request', ['ops/prod/a.sh', 'docs/b.md', 'README.md'], 'false'], ['pull_request', ['ops/a.sh', 'web/lib/a.ts'], 'true'],
+      ['pull_request', ['.github/workflows/a.yml'], 'true'], ['pull_request', ['web/README.md'], 'true'], ['pull_request', ['load/a.mjs'], 'true'], ['push', ['ops/c.sh'], 'true'],
+    ] as const) {
+      for (const f of files) { mkdirSync(dirname(join(dir, f)), { recursive: true }); writeFileSync(join(dir, f), event + files.join()) }
+      git('add', '.'); git('commit', '-qm', 'change')
+      const out = join(dir, '.git', 'out'); writeFileSync(out, '')
+      const run = spawnSync('bash', ['-e', '-c', script], { cwd: dir, encoding: 'utf8', env: { ...process.env, GITHUB_EVENT_NAME: event, GITHUB_OUTPUT: out } })
+      assert.equal(run.status, 0, run.stderr)
+      assert.equal(readFileSync(out, 'utf8').trim(), `web=${web}`, files.join())
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
 test('#1906 a run cancelled by a newer one leaves no red budget check', () => {
