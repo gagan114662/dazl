@@ -14,10 +14,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  # PRs cancel stale runs. Main pushes share a group so the active run finishes
-  # and GitHub replaces older pending runs with the newest one.
+  # A new push to a PR cancels the run on the old commit. A label change or a reopen is the SAME commit: cancelling there would
+  # leave that commit's required checks red although nothing failed, so the new run waits for the active one instead.
+  # Main pushes share a group so the active run finishes and GitHub replaces older pending runs with the newest one.
   group: ${{ github.event_name == 'push' && 'web-ci-main' || format('web-ci-{0}', github.event.pull_request.number || github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
 jobs:
   fast-pr:
     if: github.event_name == 'pull_request'
