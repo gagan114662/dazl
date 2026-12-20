@@ -12,8 +12,9 @@ import { migrateConnectors } from '../lib/connectors/store.ts'
 import { migrateAutopilot } from '../lib/outreach/autopilot.ts'
 import { migrateLedger } from '../lib/outreach/ledger.ts'
 import { migrateReplies, acceptReadConsent, revokeReadConsent } from '../lib/outreach/replies.ts'
-import { migrateSequences, createSequence, approveSequence, resumeSequences, enrollColdSequence, acceptAutoSequencePolicy, autoSequencePolicyAccepted, sequenceStatusByLead, AUTO_SEQUENCE_POLICY } from '../lib/outreach/sequences.ts'
+import { migrateSequences, createSequence, approveSequence, resumeSequences, runSequences, enrollColdSequence, acceptAutoSequencePolicy, sequenceStatusByLead, AUTO_SEQUENCE_POLICY } from '../lib/outreach/sequences.ts'
 import { migrateSchedulerRuns } from '../lib/ops/scheduler-runs.ts'
+import { schedulerReadiness } from '../lib/outreach/scheduler-readiness.ts'
 import { replyReadAuthority, replySafetyStale } from '../lib/outreach/store.ts'
 import { imapProblemLine } from '../lib/email/imap-state-copy.ts'
 import { sqliteDb } from '../lib/db/client.ts'
@@ -655,7 +656,7 @@ test('#2122 an empty mailbox that was renumbered is noted once, not on every pas
   assert.deepEqual([cursor(db2).v, cursor(db2).uid, cursor(db2).state], [null, null, 'timeout'])
 })
 
-test('#2122 reading replies over IMAP is read authority like Gmail reading: sending can be resumed, a failing or stale mailbox holds exactly as stale Gmail reading does, and a sequence is refused in words while follow-ups need Google', async () => {
+test('#2122 reading replies over IMAP is read authority like Gmail reading: sending can be resumed, a failing or stale mailbox holds exactly as stale Gmail reading does, and a sequence needs that mailbox read', async () => {
   const db = setup()
   migrateSchedulerRuns(db)
   await connect(db)
@@ -675,9 +676,7 @@ test('#2122 reading replies over IMAP is read authority like Gmail reading: send
 
   // no consent recorded: no authority, whatever the mailbox
   assert.equal(replyReadAuthority(db, 'A'), false)
-  // follow-up steps only go out through a Google connection, so a workspace that sends from an app-password mailbox
-  // is refused at approval, in words: a sequence is never approved to then send nothing
-  assert.equal(approving(), 'followups_need_google')
+  assert.equal(approving(), 'mailbox_reading_off')
   assert.equal(resuming(), 'reading_not_enabled')
   assert.equal(replySafetyStale(db, 'A', a.email, NOW + 100), true)
 
@@ -685,13 +684,7 @@ test('#2122 reading replies over IMAP is read authority like Gmail reading: send
   acceptReadConsent(db, 'A')
   assert.equal(replyReadAuthority(db, 'A'), true)
   assert.equal(resuming(), 'resumed')
-  assert.equal(approving(), 'followups_need_google')
-  assert.equal((db.prepare('SELECT status FROM sequences WHERE id = ?').get(seq) as { status: string }).status, 'draft')
-  // the automatic enrolment of a just-sent first email is left out the same way: nothing is put in flight that cannot send
-  acceptAutoSequencePolicy(db, 'A', AUTO_SEQUENCE_POLICY)
-  assert.equal(autoSequencePolicyAccepted(db, 'A'), true)
-  assert.equal(enrollColdSequence(db, 'A', a.mid, { businessName: 'Acme', now: NOW }), null)
-  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM sequences WHERE tenant_id = 'A' AND message_id = ?").get(a.mid) as { n: number }).n, 0)
+  assert.equal(approving(), 'approved') // #1708: its steps go out from this mailbox
   assert.equal(replySafetyStale(db, 'A', a.email, NOW + 100), true)
   // a successful read inside the same two-hour window Gmail reading uses: fresh; outside it: stale
   synced(NOW)
@@ -909,54 +902,6 @@ JVBERi0xLjQK
   assert.ok(depth(mimeTree(Buffer.from(crlf(deep)))) <= 13)
 })
 
-test('#2122 a workspace that sends from an app-password mailbox is never left with an approved sequence whose follow-ups cannot send', async () => {
-  const db = setup()
-  migrateSchedulerRuns(db)
-  await connect(db)
-  acceptReadConsent(db, 'A')
-  saveSettings(db, 'A', { sender_name: 'Pat Smith', postal_address: ADDRESS })
-  const job = createJob(db, 'A', { business_name: 'Acme', industry: 'x', location: 'y' })
-  db.prepare("UPDATE scan_jobs SET status = 'running' WHERE id = ?").run(job)
-  const lead = randomBytes(12).toString('hex'), mid = randomBytes(12).toString('hex')
-  db.prepare('INSERT INTO leads (id, scan_job_id, company, contact, signal, source_url, evidence_excerpt, confidence) VALUES (?,?,?,?,?,?,?,?)').run(lead, job, 'Acme', 'next@leadco.example', 'Hiring roofers', 'https://acme.example/jobs', 'Acme is hiring roofers', 90)
-  db.prepare("UPDATE leads SET human_confirmed_at = ?, human_confirmed_from = 'test_review' WHERE id = ?").run(NOW, lead)
-  db.prepare('INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body) VALUES (?, ?, ?, ?, ?, ?)').run(mid, 'A', lead, 'next@leadco.example', 'A quick question', 'This is a draft message for review, about your roofing crew.')
-  const seq = createSequence(db, 'A', mid)
-  const set = () => db.prepare('SELECT status, stop_reason FROM sequences WHERE id = ?').get(seq) as { status: string; stop_reason: string | null }
-
-  // the mailbox can be read (consent given, incoming server saved), so reading is not what stands in the way
-  assert.equal(replyReadAuthority(db, 'A'), true)
-  // approval is refused with its own reason, and leaves nothing behind: the set and its first email stay drafts, and no
-  // consent to follow up is recorded
-  let refusal: unknown
-  try { approveSequence(db, 'A', seq, id => approve(db, 'A', id, true), NOW) } catch (e) { refusal = e }
-  assert.equal((refusal as Error | undefined)?.message, 'followups_need_google')
-  assert.equal(String(refusal).includes(PASSWORD), false)
-  assert.equal(set().status, 'draft')
-  assert.equal((db.prepare('SELECT status FROM outreach_messages WHERE id = ?').get(mid) as { status: string }).status, 'draft')
-  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM consent_ledger WHERE tenant_id = 'A' AND scope = 'sequence'").get() as { n: number }).n, 0)
-  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM sequence_steps WHERE tenant_id = 'A' AND sequence_id = ? AND status = 'approved'").get(seq) as { n: number }).n, 0)
-
-  // a set approved earlier, while the workspace still sent through Gmail: its first email now goes out from the
-  // app-password mailbox, so the later steps have no Gmail thread to go out in. The email is sent, and the set is stopped
-  // with a reason the page can say, instead of waiting on steps that would never send.
-  const env = { GOOGLE_CLIENT_ID: 'client', GOOGLE_CLIENT_SECRET: 'secret', PUBLIC_BASE_URL: 'https://app.test' }
-  const state = new URL(startOAuth(db, 'A', { env, now: NOW })).searchParams.get('state')!
-  await completeOAuth(db, 'A', 'c', state, { env, master, now: NOW, fetchImpl: (async () => new Response(JSON.stringify({ refresh_token: 'test-token', scope: `https://www.googleapis.com/auth/gmail.send ${GMAIL_READ_SCOPE}`, id_token: 'x.' + Buffer.from(JSON.stringify({ email: 'pat@acme.example', email_verified: true })).toString('base64url') + '.y' }))) as typeof fetch })
-  approveSequence(db, 'A', seq, id => approve(db, 'A', id, true), NOW)
-  assert.equal(set().status, 'approved')
-  db.prepare("DELETE FROM gmail_accounts WHERE tenant_id = 'A'").run() // Gmail disconnected: the app-password mailbox is the sender again
-  db.prepare("INSERT INTO scheduler_progress (tenant_id, kind, last_attempt_at, last_success_at, last_outcome, consecutive_failures) VALUES ('A', 'reply_sync', ?, ?, 'success', 0)").run(NOW, NOW)
-  const smtp: Deps['smtp'] = { lookup, connect: (): SendingTransport => ({ sendMail: async m => ({ accepted: [m.envelope.to], messageId: '<relay@relay>' }), close: () => {} }) }
-  assert.equal(await sendMessage(db, 'A', mid, { master, now: NOW, baseUrl: 'https://app.test', smtp }), 'sent')
-  assert.deepEqual(set(), { status: 'stopped', stop_reason: 'followups_need_google' })
-  const shown = sequenceStatusByLead(db, 'A').get(lead)
-  assert.equal(shown?.status, 'stopped')
-  assert.equal(shown?.next_due_at, null)
-  assert.match(shown?.stop_reason ?? '', /^Follow-ups need a Gmail connection$/)
-  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM autopilot_audit WHERE tenant_id = 'A' AND action = 'sequence_stopped' AND detail = 'followups_need_google' AND message_id = ?").get(mid) as { n: number }).n, 1)
-})
-
 // ---------- which mailbox sent it, and is that one read ----------
 // A Google connection made through the real OAuth code (a stubbed token endpoint), and a first email sent through it.
 const oauthEnv = { GOOGLE_CLIENT_ID: 'client', GOOGLE_CLIENT_SECRET: 'secret', PUBLIC_BASE_URL: 'https://app.test' }
@@ -1145,4 +1090,121 @@ test('#2122 one reply seen through Gmail and over IMAP is counted once, and Gmai
   const again = await syncMailboxReplies(db, 'A', { ...deps(server()), gmail: gmailDeps(true) })
   assert.deepEqual({ error: again.error, replies: again.replies }, { error: undefined, replies: 0 })
   assert.equal(inbound(db).length, 1)
+})
+
+// ---------- #1708: follow-up sequences from an app-password mailbox ----------
+interface Sent { to: string; from: string; raw: string }
+// A relay that keeps what it is given, or answers as told.
+const relay = (out: Sent[], o: { fail?: unknown; onLookup?: () => void } = {}): NonNullable<Deps['smtp']> => ({
+  lookup: async () => { o.onLookup?.(); return [{ address: '8.8.8.8', family: 4 }] },
+  connect: (): SendingTransport => ({ sendMail: async m => { if (o.fail) throw o.fail; out.push({ to: m.envelope.to, from: m.envelope.from, raw: m.raw.toString('utf8') }); return { accepted: [m.envelope.to], messageId: '<relay@relay>' } }, close: () => {} }),
+})
+async function startedSequence(db: Database.Database) {
+  migrateSchedulerRuns(db)
+  await connect(db); acceptReadConsent(db, 'A')
+  saveSettings(db, 'A', { sender_name: 'Pat Smith', postal_address: ADDRESS })
+  const job = createJob(db, 'A', { business_name: 'Acme', industry: 'x', location: 'y' })
+  db.prepare("UPDATE scan_jobs SET status = 'running' WHERE id = ?").run(job)
+  const id = randomBytes(12).toString('hex'), mid = randomBytes(12).toString('hex'), email = 'next@leadco.example'
+  db.prepare('INSERT INTO leads (id, scan_job_id, company, contact, signal, source_url, evidence_excerpt, confidence) VALUES (?,?,?,?,?,?,?,?)').run(id, job, 'Acme', email, 'Hiring roofers', 'https://acme.example/jobs', 'Acme is hiring roofers', 90)
+  db.prepare("UPDATE leads SET human_confirmed_at = ?, human_confirmed_from = 'test_review' WHERE id = ?").run(NOW, id)
+  db.prepare('INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body) VALUES (?, ?, ?, ?, ?, ?)').run(mid, 'A', id, email, 'A quick question', 'This is a draft message for review, about your roofing crew.')
+  const seq = createSequence(db, 'A', mid)
+  approveSequence(db, 'A', seq, m => approve(db, 'A', m, true), NOW)
+  const out: Sent[] = []
+  assert.equal(await sendMessage(db, 'A', mid, { master, now: NOW, baseUrl: 'https://app.test', smtp: relay(out) }), 'sent')
+  const run = (at: number, mail: Mail[] = [], o: { smtp?: Deps['smtp']; server?: Partial<Server> } = {}) => {
+    readOk(db, at) // the tick records the reply check it has just made
+    return runSequences(db, 'A', 'Acme', { master, now: at, baseUrl: 'https://app.test', flags: { SEQUENCES_ENABLED: '1' }, smtp: o.smtp ?? relay(out), mail: deps(imapServer({ uidValidity: 9, mail, ...o.server }), { now: at }) })
+  }
+  const state = () => ({ ...(db.prepare('SELECT status, stop_reason FROM sequences WHERE id = ?').get(seq) as { status: string; stop_reason: string | null }), steps: (db.prepare('SELECT status FROM sequence_steps WHERE sequence_id = ? ORDER BY step').all(seq) as { status: string }[]).map(x => x.status).join(' ') })
+  return { mid, seq, id, email, out, run, state, refs: `<dazl.${mid}@acme.example>` }
+}
+
+test('#1708 a sequence from an app-password mailbox sends its steps on time and in the same conversation', async () => {
+  const db = setup()
+  const s = await startedSequence(db)
+  assert.equal(s.out.length, 1)
+  assert.deepEqual(await s.run(NOW + 3 * DAY - 60), { started: 1, sent: 0, skipped: 0 })
+  assert.deepEqual(await s.run(NOW + 3 * DAY), { started: 0, sent: 1, skipped: 0 })
+  const step = s.out[1]
+  assert.deepEqual([step.from, step.to], ['pat@acme.example', s.email])
+  assert.match(step.raw, new RegExp(`^In-Reply-To: ${s.refs}\r$`, 'm'))
+  assert.match(step.raw, new RegExp(`^Message-ID: <dazl\\.s2\\.${s.mid}@acme\\.example>\r$`, 'm'))
+  assert.match(step.raw, /^List-Unsubscribe: /m)
+  assert.deepEqual(await s.run(NOW + 3 * DAY + 300), { started: 0, sent: 0, skipped: 0 }, 'a step is sent once')
+  assert.equal((await s.run(NOW + 7 * DAY)).sent, 1)
+  assert.deepEqual(s.state(), { status: 'done', stop_reason: null, steps: 'sent sent sent' })
+})
+
+test('#1708 a reply read over IMAP stops the next step, whichever email it answers', async () => {
+  for (const [text, optedOut] of [['Thanks, not sure yet', false], ['Please unsubscribe me', true]] as const) {
+    const db = setup()
+    const s = await startedSequence(db)
+    const r = await s.run(NOW + 3 * DAY, [{ uid: 8, at: NOW + 2 * DAY, raw: reply({ from: s.email, refs: s.refs, text }) }])
+    assert.equal(r.sent, 0, text)
+    assert.notEqual(s.state().status, 'active')
+    assert.equal(s.out.length, 1)
+    assert.equal(isSuppressed(db, 'A', s.email), optedOut)
+  }
+  // an answer to the second email
+  const db = setup()
+  const s = await startedSequence(db)
+  assert.equal((await s.run(NOW + 3 * DAY)).sent, 1)
+  const answer = { uid: 9, at: NOW + 4 * DAY, raw: reply({ from: s.email, refs: `<dazl.s2.${s.mid}@acme.example>`, text: 'Can you call me next week?' }) }
+  assert.equal((await s.run(NOW + 7 * DAY, [answer])).sent, 0)
+  assert.equal(s.state().status, 'replied')
+  assert.equal(inbound(db).length, 1)
+  assert.equal(s.out.length, 2)
+})
+
+test('#1708 no step is sent while the mailbox cannot be read, is not read, or is another one', async () => {
+  const due = NOW + 3 * DAY
+  const held = async (change: (db: Database.Database) => unknown, server: Partial<Server> = {}) => {
+    const db = setup(); const s = await startedSequence(db)
+    await change(db)
+    const r = await s.run(due, [], { server })
+    assert.deepEqual([r.sent, s.out.length], [0, 1])
+    assert.match(s.state().steps, /approved approved$/)
+    return r.stopped
+  }
+  assert.equal(await held(() => {}, { password: 'changed' }), 'imap_sign_in_failed')
+  assert.equal(await held(db => revokeReadConsent(db, 'A')), 'reading_not_enabled')
+  assert.equal(await held(db => connect(db, 'A', { ...MAILBOX, username: 'sam@other.example' }), { user: 'sam@other.example' }), undefined)
+  assert.equal(await held(db => connectGmail(db, { read: false, email: 'pat@gmailbox.example' })), 'reading_not_enabled')
+})
+
+test('#1708 a step is never sent twice or blindly: refused, not reachable and unknown outcomes', async () => {
+  const due = NOW + 3 * DAY
+  const attempt = async (fail: unknown) => { const db = setup(); const s = await startedSequence(db); const r = await s.run(due, [], { smtp: relay(s.out, { fail }) }); return { db, s, r } }
+  const unknown = await attempt(new Error('socket closed'))
+  assert.equal(unknown.r.stopped, 'uncertain_send')
+  assert.match(unknown.s.state().steps, /uncertain/)
+  assert.equal((await unknown.s.run(due + 300)).stopped, 'paused')
+  assert.equal(unknown.s.out.length, 1)
+  const signIn = await attempt(Object.assign(new Error('x'), { code: 'EAUTH' }))
+  assert.equal(signIn.r.stopped, 'smtp_sign_in_failed')
+  assert.equal((await signIn.s.run(due + 300)).sent, 1, 'nothing had left, so it goes out once the sign-in works')
+  const refused = await attempt(Object.assign(new Error('x'), { code: 'EENVELOPE' }))
+  assert.deepEqual([refused.r.sent, refused.s.state().status, refused.s.state().stop_reason], [0, 'stopped', 'smtp_rejected'])
+  assert.equal(sequenceStatusByLead(refused.db, 'A').get(refused.s.id)?.stop_reason, 'The mail server refused the follow-up')
+  // stopped by the person while the mail server's name is being looked up
+  const db = setup(); const s = await startedSequence(db)
+  const r = await s.run(due, [], { smtp: relay(s.out, { onLookup: () => db.prepare("UPDATE sequences SET status = 'stopped', stop_reason = 'user_stopped' WHERE id = ?").run(s.seq) }) })
+  assert.deepEqual([r.sent, s.out.length], [0, 1])
+})
+
+test('#1708 a sequence is approved, and started automatically, only when the app-password mailbox is read', async () => {
+  const db = setup(); await startedSequence(db)
+  assert.equal(schedulerReadiness(db, 'A', { SEQUENCES_ENABLED: '1' }).gates.every(g => g.ok), true)
+  revokeReadConsent(db, 'A')
+  assert.deepEqual(schedulerReadiness(db, 'A', { SEQUENCES_ENABLED: '1' }).gates.filter(g => !g.ok).map(g => g.id), ['mailbox_reading'])
+
+  const auto = setup(); await connect(auto); acceptReadConsent(auto, 'A')
+  const a = await sendOne(auto)
+  acceptAutoSequencePolicy(auto, 'A', AUTO_SEQUENCE_POLICY)
+  revokeReadConsent(auto, 'A')
+  assert.equal(enrollColdSequence(auto, 'A', a.mid, { businessName: 'Acme', now: NOW }), null)
+  acceptReadConsent(auto, 'A')
+  assert.notEqual(enrollColdSequence(auto, 'A', a.mid, { businessName: 'Acme', now: NOW }), null)
 })

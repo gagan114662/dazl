@@ -24,7 +24,9 @@ import { pickVendor } from '../scan/runner.ts'
 import { getMemory, memoryPromptBlock } from '../memory.ts'
 import { memoryForLead } from './play-memory.ts'
 import { norm, replySafetyStale } from './store.ts'
-import { sendingMailbox, sendingMailboxIsRead } from './mailbox.ts'
+import { sendingMailbox, sendingMailboxIsRead, smtpCredentials } from './mailbox.ts'
+import { SmtpDeliveryError, sendSmtpMessage } from '../email/smtp-connect.ts'
+import { syncImapReplies, type ImapSyncDeps } from '../email/imap-monitor.ts'
 
 // Multi-step sequences: step 1 is the normal approved outreach email; steps 2 and 3 are
 // follow-ups at +3 days and +7 days measured from the step-1 send, for leads who never
@@ -235,11 +237,11 @@ const claimsHash = (lead: { company: string; name: string; signal: string; sourc
 export function enrollColdSequence(db: Database.Database, tenantId: string, messageId: string, d: { businessName?: string; now?: number } = {}): string | null {
   if (!autoSequencePolicyAccepted(db, tenantId)) return null
   const now = d.now ?? Math.floor(Date.now() / 1000)
-  const m = db.prepare("SELECT id, lead_id, to_email, subject, body, status, sent_at, gmail_id, thread_id, test FROM outreach_messages WHERE id = ? AND tenant_id = ?").get(messageId, tenantId) as { id: string; lead_id: string; to_email: string; subject: string; body: string; status: string; sent_at: number | null; gmail_id: string | null; thread_id: string | null; test: number } | undefined
+  const m = db.prepare("SELECT id, lead_id, to_email, subject, body, status, sent_at, gmail_id, smtp_message_id, thread_id, test FROM outreach_messages WHERE id = ? AND tenant_id = ?").get(messageId, tenantId) as { id: string; lead_id: string; to_email: string; subject: string; body: string; status: string; sent_at: number | null; gmail_id: string | null; smtp_message_id: string | null; thread_id: string | null; test: number } | undefined
   if (!m || m.status !== 'sent' || !m.sent_at) return null // only a proven send enrolls; never a draft/uncertain
-  // Later steps go out through the Gmail connection, in the first email's Gmail thread (runSequences): a first email
-  // that went out from an app-password mailbox has neither, so it is not enrolled into a set that could never send.
-  if (!m.gmail_id || sendingMailbox(db, tenantId)?.kind === 'smtp') return null
+  // Later steps go out from the mailbox that sent the first email (runSequences), so that has to be the one in use now;
+  // an app-password mailbox also has to be read for replies, or the set could never send.
+  if (sendingMailbox(db, tenantId)?.kind === 'smtp' ? !m.smtp_message_id || !sendingMailboxIsRead(db, tenantId) : !m.gmail_id) return null
   const lead = db.prepare('SELECT l.company, l.name, l.signal, l.source_url FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ?').get(m.lead_id, tenantId) as { company: string; name: string; signal: string; source_url: string } | undefined
   if (!lead) return null
   if (likelyRecipient(db, tenantId, m.lead_id, m.to_email)) return null   // never an automatic follow-on to a likely email
@@ -341,10 +343,8 @@ export function approveSequence(db: Database.Database, tenantId: string, sequenc
   if (likelyRecipient(db, tenantId, s.lead_id, s.to_email)) throw new SequenceError(LIKELY_NEEDS_CLICK)
   const root = db.prepare('SELECT status FROM outreach_messages WHERE tenant_id = ? AND id = ? AND lead_id = ? AND to_email = ?').get(tenantId,s.message_id,s.lead_id,s.to_email) as {status:string} | undefined
   if (!root || !['draft','approved'].includes(root.status)) throw new SequenceError('not_a_draft')
-  // Later steps go out through the Gmail connection only (runSequences below). A workspace that sends from its own
-  // mailbox with an app password is told so here, rather than approving a set whose follow-ups would never send.
-  if (sendingMailbox(db, tenantId)?.kind === 'smtp') throw new SequenceError('followups_need_google')
-  if (!sendingMailboxIsRead(db,tenantId)) throw new SequenceError('reading_not_enabled')
+  // A set has to stop on a reply, so the mailbox it sends from has to be read (Gmail, or an app-password mailbox over IMAP).
+  if (!sendingMailboxIsRead(db,tenantId)) throw new SequenceError(sendingMailbox(db, tenantId)?.kind === 'smtp' ? 'mailbox_reading_off' : 'reading_not_enabled')
   const steps = db.prepare('SELECT step, subject, body FROM sequence_steps WHERE tenant_id = ? AND sequence_id = ?').all(tenantId, sequenceId) as { step: number; subject: string; body: string }[]
   // Production sets are always exactly MAX_STEPS. A shorter set is accepted only for the
   // test-only fixture on the designated test tenant: exact hardcoded test inbox, allowlisted,
@@ -401,7 +401,7 @@ export function sequenceStepsView(db: Database.Database, tenantId: string, seq: 
 // do-not-contact, and neither is an unsubscribe. The tick's reply stop likewise ignores bounce notices:
 // a verified bounce stops the sequence through its suppression, and an unverified one (bounce_review /
 // bounce_unmatched) must not kill a sequence labelled as a reply.
-const PLAIN_STOP_REASONS: Record<string, string> = { reply: 'Replied', existing_reply: 'Replied', user_stopped: 'Stopped by you', followups_need_google: 'Follow-ups need a Gmail connection' }
+const PLAIN_STOP_REASONS: Record<string, string> = { reply: 'Replied', existing_reply: 'Replied', user_stopped: 'Stopped by you', followups_need_google: 'Follow-ups need a Gmail connection', smtp_rejected: 'The mail server refused the follow-up' }
 export function plainSequenceStopReason(db: Database.Database, tenantId: string, toEmail: string, status: string, reason: string | null): string | null {
   if (status === 'replied') return 'Replied'
   if (reason === 'suppressed') {
@@ -430,7 +430,10 @@ export function sequenceStatusByLead(db: Database.Database, tenantId: string, d:
 
 export interface SequenceResult { started: number; sent: number; skipped: number; stopped?: string }
 
-export async function runSequences(db: Database.Database, tenantId: string, businessName: string, d: Deps & { flags?: Record<string, string | undefined> } = {}): Promise<SequenceResult> {
+// A refusal at the handoff: the claim is already released and nothing has left. `stop` ends the whole pass with that reason.
+class StepRefused extends Error { readonly stop?: string; constructor(stop?: string) { super('sequence step refused'); this.stop = stop } }
+
+export async function runSequences(db: Database.Database, tenantId: string, businessName: string, d: Deps & { flags?: Record<string, string | undefined>; mail?: ImapSyncDeps } = {}): Promise<SequenceResult> {
   drainVerifiedPendingLifecycle(db) // #417: complete verified conversions before this pass's sends
   const out: SequenceResult = { started: 0, sent: 0, skipped: 0 }
   const now = d.now ?? Math.floor(Date.now() / 1000)
@@ -450,7 +453,10 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
   if (st.paused) return stop('paused')
   if ((d.flags ?? process.env).SEQUENCES_ENABLED !== '1' || (d.flags ?? process.env).AUTOPILOT_KILL === '1') return stop('sequences_disabled')
   if (!hasReadConsent(db,tenantId)) return stop('reading_not_enabled')
-  const sync = await syncReplies(db,tenantId,d)
+  // Replies are read first, where the steps go out from: the app-password mailbox over IMAP, or Gmail.
+  const own = sendingMailbox(db, tenantId)?.kind === 'smtp'
+  if (own && !sendingMailboxIsRead(db, tenantId)) return stop('reading_not_enabled')
+  const sync = own ? await syncImapReplies(db, tenantId, { now: d.now, master: d.master, ...d.mail }) : await syncReplies(db,tenantId,d)
   if (sync.error) return stop(sync.error)
   if (anyUncertainSend(db,tenantId)) { pause(db,tenantId,'uncertain_send'); return stop('uncertain_send') }
   // Global kill switch shared with follow-ups: any uncertain send anywhere halts the scheduler.
@@ -462,8 +468,8 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
     return stop('uncertain_send')
   }
   const settings = getSettings(db, tenantId)
-  const acct = gmailStatus(db, tenantId)
-  if (!settings || acct?.status !== 'active') return stop('gmail_or_identity')
+  const acct = sendingMailbox(db, tenantId)
+  if (!settings || !acct || (acct.kind === 'gmail' && acct.status !== 'active')) return stop('gmail_or_identity')
 
   // Activate approved sequences whose step-1 email has gone out (step 1 keeps the normal
   // manual send path). Step-1 facts are mirrored onto its sequence_steps row here.
@@ -486,9 +492,9 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
   const dailyCap = Math.min(ACCOUNT_SEND_CAP, st.daily_cap)
   const sentShared24h = () => accountSendCount(db,tenantId,now)
 
-  const active = db.prepare(`SELECT s.id, s.lead_id, s.message_id, s.to_email, s.policy, s.claims_hash, m.subject AS msg_subject, m.sent_at AS step1_sent, m.thread_id, m.test AS msg_test
+  const active = db.prepare(`SELECT s.id, s.lead_id, s.message_id, s.to_email, s.policy, s.claims_hash, m.subject AS msg_subject, m.sent_at AS step1_sent, m.thread_id, m.smtp_message_id, m.sent_from, m.test AS msg_test
                              FROM sequences s JOIN outreach_messages m ON m.id = s.message_id AND m.tenant_id = s.tenant_id AND m.lead_id = s.lead_id AND m.to_email = s.to_email
-                             WHERE s.tenant_id = ? AND s.status = 'active' AND m.status = 'sent'`).all(tenantId) as { id: string; lead_id: string; message_id: string; to_email: string; policy: string | null; claims_hash: string | null; msg_subject: string; step1_sent: number | null; thread_id: string | null; msg_test: number }[]
+                             WHERE s.tenant_id = ? AND s.status = 'active' AND m.status = 'sent'`).all(tenantId) as { id: string; lead_id: string; message_id: string; to_email: string; policy: string | null; claims_hash: string | null; msg_subject: string; step1_sent: number | null; thread_id: string | null; smtp_message_id: string | null; sent_from: string | null; msg_test: number }[]
   for (const s of active) {
     // #414 auto-enrolled sets only: re-prove the basis before ANY step sends. A policy version change or a
     // change in the claims the words rely on (signal, source, business name, booking link) stops the set;
@@ -512,7 +518,7 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
     if (!testFixtureSend(db,tenantId,{to_email:s.to_email,test:s.msg_test}) && currentnessHeld(db,tenantId,s.lead_id)) { out.skipped++; continue }
     if (!testFixtureSend(db,tenantId,{ to_email: s.to_email, test: s.msg_test }) && !leadEvidenceEligible(db,tenantId,s.lead_id)) { stopSequenceForThread(db,tenantId,s.lead_id,'stopped','evidence_withdrawn',now); out.skipped++; continue }
     if (!testFixtureSend(db,tenantId,{ to_email: s.to_email, test: s.msg_test })) { const st = domainReviewStatus(db,tenantId,s.lead_id,s.to_email); if (st !== 'ok') { if (st === 'required' || st === 'quarantined') stopSequenceForThread(db,tenantId,s.lead_id,'stopped',st === 'quarantined' ? 'lead_quarantined' : 'domain_unconfirmed',now); out.skipped++; continue } }
-    if (!s.thread_id) { out.skipped++; continue } // never send a bump without a readable original thread
+    if (!s.thread_id && !s.smtp_message_id) { out.skipped++; continue } // never send a bump without a readable original thread
     if (!s.step1_sent) continue // activation lags one tick
     if (db.prepare("SELECT 1 FROM inbound_messages WHERE tenant_id = ? AND lead_id = ? AND classification NOT IN ('auto','soft_bounce','bounce','bounce_review','bounce_unmatched')").get(tenantId,s.lead_id)) { stopSequenceForThread(db,tenantId,s.lead_id,'replied','existing_reply',now); continue }
     const stepRow = db.prepare("SELECT step, subject, body, approved_hash, status FROM sequence_steps WHERE tenant_id = ? AND sequence_id = ? AND status <> 'sent' ORDER BY step LIMIT 1").get(tenantId, s.id) as { step: number; subject: string; body: string; approved_hash: string | null; status: string } | undefined
@@ -522,6 +528,8 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
     const gaps = isTestRecipient(db, tenantId, s.to_email) ? TEST_GAPS_S : GAPS_S
     if (now - s.step1_sent < gaps[stepRow.step - 1]) continue
     const skip = (why: string) => { out.skipped++; auditAt(db, tenantId, 'sequence_skipped', why, s.lead_id, s.message_id, now) }
+    // A step goes out from the mailbox that sent the first email, never from another one: held until that one is back.
+    if (acct.kind === 'smtp' ? !s.smtp_message_id || norm(s.sent_from ?? '') !== norm(acct.email) : !s.thread_id) { skip('sender_changed'); continue }
     if (isSuppressed(db, tenantId, s.to_email)) { db.prepare("UPDATE sequences SET status = 'stopped', stop_reason = 'suppressed' WHERE tenant_id = ? AND id = ?").run(tenantId, s.id); skip('suppressed'); continue }
     // #413: stale safety ingest holds the step (still approved) until reply_sync recovers - never send on it.
     if (!testFixtureSend(db, tenantId, { to_email: s.to_email, test: s.msg_test }) && replySafetyStale(db, tenantId, s.to_email, now)) { skip('reply_sync_stale'); continue }
@@ -545,115 +553,98 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
     if (sentShared24h() > dailyCap) { db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ?").run(tenantId,s.id,stepRow.step); return stop('daily_cap') }
     const master = d.master ?? getMasterKey()
     const unsubUrl = `${(d.baseUrl ?? process.env.PUBLIC_BASE_URL ?? 'https://dazl.ai').replace(/\/$/, '')}/api/unsubscribe?t=${unsubToken(s.message_id, master)}`
-    let token: string
-    let tokenGen: string
-    try { { const b = await getAccessTokenBound(db, tenantId, d as OAuthDeps); token = b.token; tokenGen = b.refreshCt } } catch (e) {
-      db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ?").run(tenantId, s.id, stepRow.step)
+    const release = () => db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ? AND status = 'sending'").run(tenantId, s.id, stepRow.step)
+    // ends: the sequence stops for good with that reason. note: the skip is audited. stop: the pass ends.
+    const refuse: (o?: { ends?: string; note?: string; stop?: string; quiet?: boolean }) => never = (o = {}) => {
+      release() // inert when the sequence row is stopped next
+      if (o.ends) stopSequenceForThread(db, tenantId, s.lead_id, 'stopped', o.ends, now)
+      if (o.note) skip(o.note); else if (!o.quiet && !o.stop) out.skipped++
+      throw new StepRefused(o.stop)
+    }
+    const fixture = () => testFixtureSend(db, tenantId, { to_email: s.to_email, test: s.msg_test })
+    // Every check again, synchronously, after the last await (the token refresh for Gmail, the relay's DNS lookup for
+    // SMTP): suppression, a reply, a pause, a conversion or the connection can change during it.
+    const handoff = (sender: { expectRefreshCt?: string; smtpConnectionId?: string }): void => {
+      // #417: a conversion proven during the await stops the sequence terminally.
+      if (!fixture() && conversionBlockedNow(db, tenantId, s.to_email)) refuse({ ends: 'converted', note: 'converted' })
+      if (!fixture() && replySafetyStale(db, tenantId, s.to_email, now)) refuse({ note: 'reply_sync_stale' })
+      if (leadHeld(db,tenantId,s.lead_id)) refuse({ ends: leadHoldCode(db,tenantId,s.lead_id) })
+      // The recipient gate: an allowlist narrowed mid-tick stops the step and the sequence here.
+      if (!recipientAllowed(db,tenantId,s.to_email)) refuse({ ends: recipientRefusalCode(tenantId, s.to_email) })
+      if (contactPurposeRestricted(db,tenantId,s.lead_id,s.to_email) || dispatchMailboxHold(db, tenantId, s.lead_id, s.to_email)) refuse()
+      if (!fixture() && currentnessHeld(db,tenantId,s.lead_id)) refuse()
+      // A confirmation withdrawn during the await stops the sequence honestly, never sends.
+      if (!fixture() && !leadEvidenceEligible(db,tenantId,s.lead_id)) refuse({ ends: 'evidence_withdrawn' })
+      const stAfter = fixture() ? 'ok' : domainReviewStatus(db,tenantId,s.lead_id,s.to_email)
+      if (stAfter !== 'ok') refuse({ ends: stAfter === 'quarantined' ? 'lead_quarantined' : stAfter === 'required' ? 'domain_unconfirmed' : undefined })
+      const current = getSeq(db,tenantId,s.id)
+      const currentStep = db.prepare('SELECT body,subject,approved_hash FROM sequence_steps WHERE tenant_id = ? AND sequence_id = ? AND step = ?').get(tenantId,s.id,stepRow.step) as {body:string;subject:string;approved_hash:string} | undefined
+      // The await must not carry approval to another recipient, first message or thread. Auto-approved steps also have
+      // to match today's safe template, so an older stored raw signal is never handed over.
+      const basis = db.prepare(`SELECT l.company, l.name, l.signal, l.source_url
+        FROM outreach_messages m JOIN leads l ON l.id = m.lead_id
+        JOIN scan_jobs j ON j.id = l.scan_job_id AND j.user_id = m.tenant_id
+        WHERE m.tenant_id = ? AND m.id = ? AND m.lead_id = ? AND m.to_email = ? AND COALESCE(m.thread_id, m.smtp_message_id) = ? AND m.status = 'sent'`)
+        .get(tenantId, s.message_id, s.lead_id, s.to_email, s.thread_id ?? s.smtp_message_id) as { company: string; name: string; signal: string; source_url: string } | undefined
+      const currentSettings = getSettings(db, tenantId)
+      const booking = currentSettings?.booking_url
+      if (!basis || JSON.stringify(currentSettings) !== JSON.stringify(settings) || current?.lead_id !== s.lead_id || current.message_id !== s.message_id || current.to_email !== s.to_email ||
+          (s.policy !== null && (claimsHash(basis, businessName, booking) !== s.claims_hash ||
+            stepRow.body !== sequenceStepText(stepRow.step === 2 ? 2 : 3, basis, businessName, booking)))) refuse({ ends: 'claims_changed', note: 'claims_changed' })
+      if (!currentStep || currentStep.body !== stepRow.body || currentStep.subject !== stepRow.subject || currentStep.approved_hash !== hash(s.to_email,currentStep.subject,currentStep.body)) refuse({ stop: 'changed_since_approval' })
+      if ((d.flags ?? process.env).SEQUENCES_ENABLED !== '1' || (d.flags ?? process.env).AUTOPILOT_KILL === '1' || current?.status !== 'active' || getState(db,tenantId).paused || isSuppressed(db,tenantId,s.to_email) || !sendingMailboxIsRead(db,tenantId)) refuse({ quiet: true })
+      // Revocation can land during the await: a policy turned off mid-tick stops this step. The only exception is a send
+      // already accepted; that residual is stated in the settings UI.
+      if (s.policy !== null && !autoSequencePolicyAccepted(db, tenantId)) refuse({ ends: 'policy_revoked' })
+      // Shared authority recheck (send-authority.ts): the sending identity and the ledger consent as they are NOW.
+      // Suppression and pause were re-read above; this adds the rest.
+      const why = recheckSendAuthority(db, tenantId, { to: s.to_email, sender: acct.email, now: d.now ?? Math.floor(Date.now() / 1000), consentScope: 'sequence', consentEvidenceRef: `sequence:${s.id}`, ...sender })
+      if (why) refuse({ note: why })
+    }
+    const domain = acct.email.split('@')[1]
+    const mime = () => buildMime({
+      fromName: settings.sender_name, fromEmail: acct.email, to: s.to_email, subject: stepRow.subject,
+      body: composeBody(stepRow.body, settings, unsubUrl),
+      messageId: `dazl.s${stepRow.step}.${s.message_id}@${domain}`,
+      unsubscribeUrl: unsubUrl, date: new Date(now * 1000),
+      inReplyTo: s.smtp_message_id ?? `dazl.${s.message_id}@${domain}`,
+    })
+    let token = ''
+    let tokenGen = ''
+    let creds: ReturnType<typeof smtpCredentials> = null
+    if (acct.kind === 'smtp') {
+      try { creds = smtpCredentials(db, tenantId, acct.connectionId, master) } catch { release(); return stop('smtp_unavailable') }
+      if (!creds) { release(); return stop('connection_replaced') }
+    } else try { const b = await getAccessTokenBound(db, tenantId, d as OAuthDeps); token = b.token; tokenGen = b.refreshCt } catch (e) {
+      release()
       if (isConnectionReplaced(e, db, tenantId)) return stop('connection_replaced') // released, not sent; the newer connection is healthy
       pause(db, tenantId, 'gmail_reconnect_needed')
       return stop('gmail_unavailable')
     }
     try {
-      // Recheck after token refresh: suppression/reply/pause/conversion can change during await.
-      // #417: a conversion proven during the refresh stops the sequence terminally.
-      if (!testFixtureSend(db,tenantId,{ to_email: s.to_email, test: s.msg_test }) && conversionBlockedNow(db, tenantId, s.to_email)) {
-        db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ? AND status = 'sending'").run(tenantId, s.id, stepRow.step) // inert: the sequence row is stopped below
-        stopSequenceForThread(db, tenantId, s.lead_id, 'stopped', 'converted', now)
-        skip('converted')
-        continue
+      let gmailId: string | null = null
+      if (acct.kind === 'smtp') {
+        await sendSmtpMessage(creds!, { envelope: { from: acct.email, to: s.to_email }, raw: Buffer.from(mime(), 'utf8') }, { ...d.smtp, assertAuthorized: () => handoff({ smtpConnectionId: acct.connectionId }) })
+      } else {
+        handoff({ expectRefreshCt: tokenGen })
+        gmailId = confirmedSendResult(await (d.sendFn ?? gmailSend)(token, toBase64Url(mime()), d.fetchImpl, s.thread_id ?? undefined)).id
       }
-      if (!testFixtureSend(db,tenantId,{ to_email: s.to_email, test: s.msg_test }) && replySafetyStale(db, tenantId, s.to_email, now)) {
-        db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ? AND status = 'sending'").run(tenantId, s.id, stepRow.step)
-        skip('reply_sync_stale')
-        continue
-      }
-      if (leadHeld(db,tenantId,s.lead_id) || !recipientAllowed(db,tenantId,s.to_email)) {
-        db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ?").run(tenantId,s.id,stepRow.step)
-        stopSequenceForThread(db,tenantId,s.lead_id,'stopped',leadHeld(db,tenantId,s.lead_id) ? leadHoldCode(db,tenantId,s.lead_id) : recipientRefusalCode(tenantId, s.to_email),now); out.skipped++; continue
-      }
-      // Evidence re-checked again after the token await: a confirmation withdrawn during
-      // the await must release the claim (back to approved, claimed_at NULL) and stop the
-      // sequence honestly, never send.
-      if (contactPurposeRestricted(db,tenantId,s.lead_id,s.to_email) || dispatchMailboxHold(db, tenantId, s.lead_id, s.to_email)) {
-        db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ?").run(tenantId,s.id,stepRow.step)
-        out.skipped++; continue
-      }
-      if (!testFixtureSend(db,tenantId,{to_email:s.to_email,test:s.msg_test}) && currentnessHeld(db,tenantId,s.lead_id)) {
-        db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ?").run(tenantId,s.id,stepRow.step)
-        out.skipped++; continue
-      }
-      if (!testFixtureSend(db,tenantId,{ to_email: s.to_email, test: s.msg_test }) && !leadEvidenceEligible(db,tenantId,s.lead_id)) {
-        db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ?").run(tenantId,s.id,stepRow.step)
-        stopSequenceForThread(db,tenantId,s.lead_id,'stopped','evidence_withdrawn',now); out.skipped++; continue
-      }
-      const stAfter = testFixtureSend(db,tenantId,{ to_email: s.to_email, test: s.msg_test }) ? 'ok' : domainReviewStatus(db,tenantId,s.lead_id,s.to_email)
-      if (stAfter !== 'ok') {
-        db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ?").run(tenantId,s.id,stepRow.step)
-        if (stAfter === 'required' || stAfter === 'quarantined') stopSequenceForThread(db,tenantId,s.lead_id,'stopped',stAfter === 'quarantined' ? 'lead_quarantined' : 'domain_unconfirmed',now)
-        out.skipped++; continue
-      }
-      const current = getSeq(db,tenantId,s.id)
-      const currentStep = db.prepare('SELECT body,subject,approved_hash FROM sequence_steps WHERE tenant_id = ? AND sequence_id = ? AND step = ?').get(tenantId,s.id,stepRow.step) as {body:string;subject:string;approved_hash:string}
-      // A token refresh must not carry approval to another recipient, first
-      // message or thread. Auto-approved steps also have to match today's safe
-      // template, so an older stored raw signal is never handed to Gmail.
-      const basis = db.prepare(`SELECT l.company, l.name, l.signal, l.source_url
-        FROM outreach_messages m JOIN leads l ON l.id = m.lead_id
-        JOIN scan_jobs j ON j.id = l.scan_job_id AND j.user_id = m.tenant_id
-        WHERE m.tenant_id = ? AND m.id = ? AND m.lead_id = ? AND m.to_email = ? AND m.thread_id = ? AND m.status = 'sent'`)
-        .get(tenantId, s.message_id, s.lead_id, s.to_email, s.thread_id) as { company: string; name: string; signal: string; source_url: string } | undefined
-      const sender = getSettings(db, tenantId)
-      const booking = sender?.booking_url
-      if (!basis || JSON.stringify(sender) !== JSON.stringify(settings) || current?.lead_id !== s.lead_id || current.message_id !== s.message_id || current.to_email !== s.to_email ||
-          (s.policy !== null && (claimsHash(basis, businessName, booking) !== s.claims_hash ||
-            stepRow.body !== sequenceStepText(stepRow.step === 2 ? 2 : 3, basis, businessName, booking)))) {
-        db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ? AND status = 'sending'").run(tenantId, s.id, stepRow.step)
-        stopSequenceForThread(db, tenantId, s.lead_id, 'stopped', 'claims_changed', now)
-        skip('claims_changed'); continue
-      }
-      if (!currentStep || currentStep.body !== stepRow.body || currentStep.subject !== stepRow.subject || currentStep.approved_hash !== hash(s.to_email,currentStep.subject,currentStep.body)) {
-        db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ?").run(tenantId,s.id,stepRow.step); return stop('changed_since_approval')
-      }
-      if ((d.flags ?? process.env).SEQUENCES_ENABLED !== '1' || (d.flags ?? process.env).AUTOPILOT_KILL === '1' || current?.status !== 'active' || getState(db,tenantId).paused || isSuppressed(db,tenantId,s.to_email) || !sendingMailboxIsRead(db,tenantId)) {
-        db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ?").run(tenantId,s.id,stepRow.step); continue
-      }
-      // Revocation can land during the token await: re-prove acceptance at the send boundary, after the
-      // last await, so a policy turned off mid-tick stops this step before Gmail. The only exception is a
-      // send Gmail has already accepted; that residual is stated in the settings UI.
-      if (s.policy !== null && !autoSequencePolicyAccepted(db, tenantId)) {
-        db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ?").run(tenantId,s.id,stepRow.step)
-        stopSequenceForThread(db,tenantId,s.lead_id,'stopped','policy_revoked',now); out.skipped++; continue
-      }
-      // The recipient gate is also re-proved at this send boundary (after the last await): an allowlist
-      // narrowed mid-tick - the designated test tenant may address only the approved test inbox - stops
-      // the step and the sequence here, never at Gmail.
-      if (!recipientAllowed(db, tenantId, s.to_email)) {
-        db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ?").run(tenantId,s.id,stepRow.step)
-        stopSequenceForThread(db,tenantId,s.lead_id,'stopped',recipientRefusalCode(tenantId, s.to_email),now); out.skipped++; continue
-      }
-      const raw = toBase64Url(buildMime({
-        fromName: settings.sender_name, fromEmail: acct.email, to: s.to_email, subject: stepRow.subject,
-        body: composeBody(stepRow.body, settings, unsubUrl),
-        messageId: `dazl.s${stepRow.step}.${s.message_id}@${acct.email.split('@')[1]}`,
-        unsubscribeUrl: unsubUrl, date: new Date(now * 1000),
-        inReplyTo: `dazl.${s.message_id}@${acct.email.split('@')[1]}`,
-      }))
-      // Shared authority recheck (send-authority.ts): the sending identity and the ledger consent as they are NOW, immediately
-      // before the handoff and after every await on this path. Suppression and pause were re-read above; this adds the rest.
-      const why = recheckSendAuthority(db, tenantId, { to: s.to_email, sender: acct.email, now: d.now ?? Math.floor(Date.now() / 1000), consentScope: 'sequence', consentEvidenceRef: `sequence:${s.id}`, expectRefreshCt: tokenGen })
-      if (why) {
-        db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ? AND status = 'sending'").run(tenantId,s.id,stepRow.step)
-        skip(why); continue
-      }
-      const r = confirmedSendResult(await (d.sendFn ?? gmailSend)(token, raw, d.fetchImpl, s.thread_id ?? undefined))
-      db.prepare("UPDATE sequence_steps SET status = 'sent', sent_at = ?, gmail_id = ? WHERE tenant_id = ? AND sequence_id = ? AND step = ?").run(now, r.id, tenantId, s.id, stepRow.step)
+      db.prepare("UPDATE sequence_steps SET status = 'sent', sent_at = ?, gmail_id = ? WHERE tenant_id = ? AND sequence_id = ? AND step = ?").run(now, gmailId, tenantId, s.id, stepRow.step)
       if (testRecipientApproved(db,tenantId,s.to_email)) auditAt(db,tenantId,'test_mode','sequence test inbox',s.lead_id,s.message_id,now)
       auditAt(db, tenantId, 'sequence_sent', `step ${stepRow.step}`, s.lead_id, s.message_id, now)
       out.sent++
       if (stepRow.step >= MAX_STEPS) db.prepare("UPDATE sequences SET status = 'done' WHERE tenant_id = ? AND id = ?").run(tenantId, s.id)
     } catch (error) {
+      if (error instanceof StepRefused) { if (error.stop) return stop(error.stop); continue }
+      // The mail server refused before taking the message, or was never reached: nothing left.
+      if (error instanceof SmtpDeliveryError && error.outcome !== 'unknown') {
+        release()
+        if (error.outcome === 'sign_in') return stop('smtp_sign_in_failed')
+        if (error.outcome === 'unreachable') return stop('smtp_unavailable')
+        stopSequenceForThread(db, tenantId, s.lead_id, 'stopped', 'smtp_rejected', now); skip('smtp_rejected'); continue
+      }
       if (error instanceof GmailSendError && error.status === 401) {
-        db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ? AND status = 'sending'").run(tenantId, s.id, stepRow.step)
+        release()
         return stop(markNeedsReconnectBound(db, tenantId, tokenGen) ? 'gmail_reconnect_needed' : 'connection_replaced')
       }
       db.prepare("UPDATE sequence_steps SET status = 'uncertain' WHERE tenant_id = ? AND sequence_id = ? AND step = ?").run(tenantId, s.id, stepRow.step)

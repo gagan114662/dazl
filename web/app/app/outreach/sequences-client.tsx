@@ -19,12 +19,13 @@ type Data = { freshness?: Freshness; gates?: {id:string;ok:boolean;scope:string}
 // #1679: a new Gmail connection is send-only (#1603), so dazl cannot see replies and a sequence could never stop on one. The page said
 // that reply reading had to stay connected and to enable it in Settings, which no new account can do. One sentence, the same everywhere.
 const SEQUENCES_NEED_READING = 'Follow-up sequences are not available for your account: dazl connects to Gmail send-only and does not read replies, and a sequence has to stop when someone replies. Nothing is sent automatically. You can still approve and send each email yourself.'
+const MAILBOX_READING_OFF = 'Turn on reply reading for your mailbox in Settings to use sequences: a sequence has to stop when someone replies. You can still approve and send each email yourself.'
 const COPY: Record<string,string> = {
   authority_unreadable: 'We couldn’t check whether it’s safe to send. Nothing was sent. Try again shortly.',
   undeliverable: 'This address can’t receive email. Nothing was sent.',
   not_sales_contact: 'The published address is for recruitment, support, privacy or another restricted purpose. Saved words remain unchanged; approval and sending are blocked.',
   reading_not_enabled: SEQUENCES_NEED_READING,
-  followups_need_google: 'Follow-up steps send only through a Gmail connection and your mailbox is connected with an app password, so nothing was approved: connect Gmail in Settings to use sequences, or approve and send each email yourself.',
+  mailbox_reading_off: MAILBOX_READING_OFF,
   sender_identity_missing:'Add your sender name and mailing address in the form at the top of this page.',
   gmail_not_connected:'Connect Gmail in Settings.',
   uncertain_send:'A send with an unknown outcome is holding all sending on your account until it is reviewed. Check Gmail Sent and mark it sent or not sent above, then resume sending.',
@@ -91,6 +92,7 @@ export default function SequencesClient() {
     <Caveat className="text-sm text-[#555] mt-2" summary="For a sequence you create here, you approve every word of all three steps before anything sends. Automatic sequences you turned on below start by themselves instead. Both stop on any reply, bounce or opt-out.">Create a three-step sequence from a draft above. Review and edit every word, then approve the set once. Nothing in a sequence you create sends before that approval. Send step 1 yourself. If there is no reply, steps 2 and 3 send at 3 and 7 days after step 1, exactly as approved, and no content is generated after approval. Automatic sequences are the exception: if you accepted the automatic-sequences policy below, a first email you already sent starts a sequence by itself, without this review. That path is described in the policy, and you can turn it off there. Any human reply, bounce or opt-out stops either kind of sequence.</Caveat>
     <p className="text-xs text-[#666] mt-2">Every step includes your sender details and unsubscribe link. One shared limit of 20 emails per account per day, resetting at midnight your time. A sequence runs only where dazl can read replies, so it can stop on one.</p>
     {data?.gates?.some(g=>g.id==='read_consent'&&!g.ok)&&<p className="text-sm mt-3 border border-black/20 rounded p-3" role="status" data-testid="sequences-need-reading">{SEQUENCES_NEED_READING}</p>}
+    {data?.gates?.some(g=>g.id==='mailbox_reading'&&!g.ok)&&<p className="text-sm mt-3 border border-black/20 rounded p-3" role="status" data-testid="sequences-need-mailbox-reading">{MAILBOX_READING_OFF}</p>}
     {/* #1620: the automatic-sequences policy is offered only where autopilot is available; the server sends none otherwise. */}
     {data?.auto_policy&&data.auto_policy.available===false&&data.auto_policy.accepted&&<div className="text-xs text-[#666] mt-2" role="status" data-testid="auto-policy-unavailable"><p>Sequences that start by themselves are not available during the beta, so the setting you accepted earlier is not running.</p>
       <button disabled={busy} className="btn-ghost text-xs mt-2" data-testid="auto-policy-revoke" onClick={()=>void action({action:'revoke_auto_policy'})}>Clear that setting</button></div>}
@@ -109,7 +111,7 @@ export default function SequencesClient() {
     {data?.freshness&&data.freshness.state==='held'&&<p className="text-xs text-[#666] mt-2" role="status" data-testid="scheduler-freshness">Scheduled work is on hold: {data.freshness.holds.map(h=>{const [kind,reason]=h.split(':');return `${kindCopy(kind)} (${holdCopy(reason??'unknown')})`}).join(', ')}.</p>}
     {data?.freshness&&data.freshness.state==='healthy'&&<p className="text-xs text-[#666] mt-2" role="status" data-testid="scheduler-freshness">Scheduler progress: {data.freshness.work.filter(w=>w.last_success_at).map(w=>`${w.kind==='reply_sync'?'replies read':kindCopy(w.kind)} ${ago(w.last_success_at!)}`).join(', ')||'no work yet'}.</p>}
     {data?.gates?.some(g=>g.id==='gmail'&&!g.ok)&&<p className="text-xs mt-2 text-[#555]">Follow-ups send on their own once Gmail is reconnected. You don&apos;t need to press Send for them.</p>}
-    {data?.gates&&data.gates.some(g=>!g.ok)&&<ul className="text-xs mt-2 list-disc pl-5" aria-label="Sending prerequisites not met">{data.gates.filter(g=>!g.ok).map(g=><li key={g.id}>{({gmail:'Gmail is not connected or needs reconnecting.',read_consent:'Reply reading is off: dazl connects to Gmail send-only.',sender_identity:'Sender name and mailing address are missing.',uncertain_send:'A send with an unknown outcome is holding all sending on your account until it is reviewed.'} as Record<string,string>)[g.id]}</li>)}</ul>}
+    {data?.gates&&data.gates.some(g=>!g.ok)&&<ul className="text-xs mt-2 list-disc pl-5" aria-label="Sending prerequisites not met">{data.gates.filter(g=>!g.ok).map(g=><li key={g.id}>{({gmail:'Gmail is not connected or needs reconnecting.',read_consent:'Reply reading is off: dazl connects to Gmail send-only.',mailbox_reading:'Reply reading is off for your mailbox.',sender_identity:'Sender name and mailing address are missing.',uncertain_send:'A send with an unknown outcome is holding all sending on your account until it is reviewed.'} as Record<string,string>)[g.id]}</li>)}</ul>}
     <button disabled={busy} className="btn-ghost text-xs mt-3" onClick={()=>void load().catch(()=>setNote('Could not refresh.'))}>Refresh sequence status</button>
     {fixtureEligible&&<details className="mt-4 text-sm"><summary>Test inbox allowlist</summary>
       <p className="text-xs text-[#555] mt-2">Enter only your own test inboxes. Listed addresses use 3-minute and 7-minute delays. Every other address always uses 3-day and 7-day delays. Removing an address restores normal delays. No email is sent by saving this list.</p>
@@ -183,7 +185,7 @@ export default function SequencesClient() {
       </article>
     })}
     {(data?.sequences ?? []).some(s => s.steps.some(st => st.status === 'uncertain')) && <p className="text-xs text-[#555] mt-4">Sending stays paused while the outcome of a send is unknown. Check Gmail Sent and mark each unknown send above as sent or not sent; Resume sending works once all of them are resolved.</p>}
-    {data?.scheduler === 'paused' && data.gates?.some(g => g.id === 'read_consent' && g.ok) &&
+    {data?.scheduler === 'paused' && data.gates?.some(g => (g.id === 'read_consent' || g.id === 'mailbox_reading') && g.ok) &&
       <button disabled={busy || data.gates.some(g => !g.ok)} className="btn-ghost text-xs mt-4" onClick={()=>void action({action:'resume'})}>Resume sending</button>}
     <h2 className="text-lg font-semibold mt-8">Campaign analytics</h2>
     <p className="text-xs text-[#555] mt-1">A campaign is a scan. &quot;No bounce reported&quot; is sent minus recorded permanent bounces, not confirmed delivery. Opens and bookings are not tracked.</p>

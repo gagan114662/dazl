@@ -54,16 +54,12 @@ test('#2122 the saved incoming server is shown and kept on a re-save, removing i
   assert.match(inbox, /\{i\.reading_notice && <p[^>]*role="status"[^>]*data-testid="reading-notice"[^>]*>\{i\.reading_notice\}/)
 })
 
-test('#2122 approving a sequence from an app-password mailbox is refused in a plain sentence, not a code', () => {
+test('#1708 a sequence from an app-password mailbox that is not read is refused in a plain sentence that says what to turn on', () => {
   const src = read('../app/app/outreach/sequences-client.tsx')
-  const m = /followups_need_google: ?'([^']+)'/.exec(src)
+  const m = /const MAILBOX_READING_OFF = '([^']+)'/.exec(src)
   assert.ok(m)
-  // one sentence: why (follow-ups go out through Gmail only), what happened (nothing approved) and what to do
-  assert.match(m[1], /send only through a Gmail connection/)
-  assert.match(m[1], /nothing was approved/)
-  assert.match(m[1], /connect Gmail in Settings/)
-  assert.equal(m[1].split('. ').length, 1)
-  assert.doesNotMatch(m[1], /imap|smtp|_/i)
-  // a set stopped because its first email left from that mailbox reads in words too, on either store
-  assert.match(src, /reason==='followups_need_google'\?'Follow-ups need a Gmail connection'/)
+  assert.match(m[1], /Turn on reply reading for your mailbox in Settings/)
+  assert.doesNotMatch(m[1], /imap|smtp|gmail|_/i)
+  assert.match(src, /mailbox_reading_off: MAILBOX_READING_OFF/)
+  assert.match(src, /g\.id==='mailbox_reading'&&!g\.ok\)&&<p[^>]*>\{MAILBOX_READING_OFF\}/)
 })

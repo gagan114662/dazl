@@ -1315,11 +1315,6 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
     }
     if (m.test) console.log('outreach TEST MODE send', id, m.to_email)
     db.prepare("UPDATE outreach_messages SET status = 'sent', sent_at = ?, smtp_message_id = ?, error = NULL WHERE id = ? AND status = 'sending'").run(nowS(d), messageId, id)
-    // A sequence approved while the workspace still sent through Gmail: its later steps go out only through the Gmail
-    // connection, in the first email's Gmail thread (sequences.ts runSequences), and this email has neither. The set is
-    // stopped here with that reason, so it is not left waiting on steps that could never send.
-    if (tableExists(db, 'sequences') && db.prepare("UPDATE sequences SET status = 'stopped', stop_reason = 'followups_need_google' WHERE tenant_id = ? AND message_id = ? AND status IN ('approved','active')").run(tenantId, id).changes > 0 && tableExists(db, 'autopilot_audit'))
-      db.prepare("INSERT INTO autopilot_audit (id, tenant_id, lead_id, message_id, action, detail, created_at) VALUES (?, ?, ?, ?, 'sequence_stopped', 'followups_need_google', ?)").run(randomBytes(12).toString('hex'), tenantId, m.lead_id, id, nowS(d))
     return 'sent'
   }
 

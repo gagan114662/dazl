@@ -50,6 +50,8 @@ const MATRIX: [string, Work, string][] = [
   ['sequences', seqIdle('reply_sync_incomplete'), 'failure:reply_sync_incomplete'], // #355: a due thread left unread by the budget
   ['sequences', seqIdle('uncertain_send'), 'failure:uncertain_send'],
   ['sequences', seqIdle('gmail_or_identity'), 'failure:gmail_or_identity'],
+  ['sequences', seqIdle('smtp_sign_in_failed'), 'failure:smtp_sign_in_failed'],       // #1708: the app-password mailbox refused the sign-in
+  ['sequences', seqIdle('smtp_unavailable'), 'failure:smtp_unavailable'],
   // a stop reason the tick does not know, or an empty one, is never read as progress
   ['sequences', seqIdle('something_new'), 'failure:something_new'],
   ['followups', { sent: 1, skipped: 0, stopped: 'something_new' }, 'failure:something_new'],
