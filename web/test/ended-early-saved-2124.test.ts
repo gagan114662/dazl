@@ -6,7 +6,6 @@ import { scanOutcome } from '../lib/scan/scan-outcome.ts'
 import { runStatusOf, campaignStatus } from '../lib/run-status.ts'
 import { plainRun, plainCampaign, SEARCH_PROBLEM } from '../lib/plain-problem.ts'
 import { journey } from '../lib/journey.ts'
-import { homePlays } from '../lib/readiness.ts'
 import { CONTRACT, gatewayEnv, scanOf, withEnv, world } from './helpers/search-budget-world.ts'
 
 gatewayEnv()
@@ -27,7 +26,6 @@ test('an interrupted search with saved leads says how many and opens them, on ev
     assert.deepEqual([card.run?.label, card.next], [label, { label: 'Review saved leads', href: open }], error)
     const step = home(j)
     assert.deepEqual([step.line, step.action], [label, { label: 'Review saved leads', href: open }], error)
-    assert.equal(homePlays([{ id: 'p', key: 'k', kind: 'once', query: j.query, runs: [id], last_job_id: id }] as never, [j] as never)[0].outcome, 'ended early', error)
     assert.doesNotMatch(JSON.stringify(scanOutcome(j)), /nothing was saved|Nothing was concluded/i, error)
   }
 })
@@ -48,6 +46,7 @@ test('control: an ordinary failure with nothing saved still offers the same-sear
   assert.equal(plainRun(runStatusOf(j)).label, SEARCH_PROBLEM)
   assert.deepEqual(listed(j).next, { label: 'Try again', href: '/app/leads', rerun: true })
   assert.equal(home(j).action?.rerun_job, id)
+  assert.equal(scanOutcome(job('no_candidates', 2)).ended_early, undefined, 'a search that ran and extracted nothing was not cut off')
 })
 
 test('a real run whose third request loses its answer: the two checked companies stay and are what the customer is sent to', async t => {

@@ -207,7 +207,6 @@ function outcomeWords(j: JobRow, c?: CampaignSummary): string {
   const o = scanOutcome(j)
   if (o.kind === 'running') return 'running'
   if (o.kind === 'enriching') return 'finishing'
-  if (o.ended_early) return 'ended early'
   if (o.kind === 'stopped') return j.error === 'cancelled' ? 'cancelled' : o.spend_limit ? 'hit your spending limit' : 'hit a problem'
   if (o.kind === 'failed') {
     // A rejected key says whose it was, exactly as the history and campaign page do (funded_by from the scan record).

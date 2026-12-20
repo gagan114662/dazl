@@ -167,7 +167,7 @@ export function scanOutcome(j: ScanRecord): ScanOutcome {
 }
 function endedEarly(j: ScanRecord, o: ScanOutcome): ScanOutcome {
   const saved = j.lead_count ?? 0
-  if (j.status !== 'failed' || j.error === 'cancelled' || o.save_failed || o.spend_limit || o.refusal || o.says_what_to_do) return o
+  if (j.status !== 'failed' || (o.kind !== 'failed' && o.kind !== 'stopped') || j.error === 'cancelled' || o.save_failed || o.spend_limit || o.refusal || o.says_what_to_do) return o
   if (saved <= 0 && j.error !== 'accounting_uncertain' && j.error !== 'accounting_failed') return o
   const ended_early = { saved, href: `/app/leads?job_id=${j.id}` }
   if (saved <= 0) return { ...o, ended_early }
