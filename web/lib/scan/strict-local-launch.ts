@@ -1,17 +1,15 @@
 import type Database from 'better-sqlite3'
 import { settlePinnedTrialReservation } from '../billing/trial-budget.ts'
-import { sqliteDb } from '../db/client.ts'
+import { sqliteDb, type DbLike } from '../db/client.ts'
 import { failCrashedJob } from './crash.ts'
 import { qaPinnedLocalJob } from './qa-provider-policy.ts'
-import { acquireSlot, releaseSlot, slotAvailable } from './run-slots.ts'
+import { holdScanSlot } from './run-slots.ts'
 import { runJob, trackInFlight, type Job } from './runner.ts'
 
-// Admission and the callback share a slot in the process, not a global queue.
-export function reserveStrictLocalSlot(): (() => void) | null {
-  if (!slotAvailable()) return null
-  acquireSlot()
-  let open = true
-  return () => { if (open) { open = false; releaseSlot() } }
+// Admission and the callback share one scan slot (run-slots.ts): this process's counter and a shared slot in `store`.
+export async function reserveStrictLocalSlot(store: DbLike): Promise<(() => void) | null> {
+  const release = await holdScanSlot(store)
+  return release && (() => { void release() })
 }
 
 export async function runStrictLocalJob(db: Database.Database, job: Job): Promise<void> {

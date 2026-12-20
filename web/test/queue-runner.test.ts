@@ -143,11 +143,14 @@ test('restart mid-claim, full bridge: dead attempt fenced, new attempt recovers 
 })
 
 // Negative control for the CI failure: the same flow with attempt 1's kick on the wall clock (no explicit now) and a
-// second boundary inside it. The kick reaps its own fresh 1s claim, so the second kick claims early and the third reaps
-// that claim before its completion is recorded: the queue ends 'pending' with the domain row 'done' - exactly the
-// failing assertion. Every late write is still fenced (the stale completions change nothing); the cause is the test's
-// 1s lease read twice on a moving clock within one kick, not the late completion.
-test('control: a 1s wall-clock lease within one kick, across a second boundary, reproduces the CI failure', async () => {
+// second boundary inside it. The kick reaps its own fresh 1s claim, so the second kick claims early. When that failure
+// was seen, the second kick returned before its executor's completion was recorded, so the third kick reaped that
+// claim too and the queue ended 'pending' with the domain row 'done' - the failing assertion. Since #1396 a kick takes
+// its scan places before its first claim and gives the unused ones back before it returns (lib/scan/run-slots.ts), and
+// the completion is recorded in that time, so the last step is no longer reproduced: the queue ends 'done'. The flush
+// between the two kicks makes that independent of the order of microtasks. Every late write is still fenced (the hung
+// attempt's late answer changes nothing); the cause was the test's 1s lease read twice on a moving clock within one kick.
+test('control: a 1s wall-clock lease within one kick, across a second boundary, makes the kick reap its own claim (the cause of the CI failure)', async () => {
   const { db, dir } = fixture()
   seedJob(db, 'j1', 'alice')
   let releaseHang!: (v: 'retry') => void
@@ -159,12 +162,13 @@ test('control: a 1s wall-clock lease within one kick, across a second boundary, 
   await new Promise((r) => setTimeout(r, 2100))
   const future = Math.floor(Date.now() / 1000) + 40
   await kickQueueRunner(db, {}, fakeExecutor('done'), { leaseSeconds: 1, now: future })
+  await flush()
   await kickQueueRunner(db, {}, fakeExecutor('done'), { leaseSeconds: 1, now: future + 45 })
   await flush()
   assert.deepEqual(db.prepare(`SELECT status, attempts FROM scan_jobs WHERE id='j1'`).get(), { status: 'done', attempts: 2 })
   releaseHang('retry')
   await flush()
-  assert.equal(new SqliteQueue(db).get('j1')!.status, 'pending', 'the CI symptom')
+  assert.equal(new SqliteQueue(db).get('j1')!.status, 'done', 'the early claim\'s completion was recorded; the hung attempt\'s late answer is stale')
   db.close(); rmSync(dir, { recursive: true, force: true })
 })
 
