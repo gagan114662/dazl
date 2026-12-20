@@ -222,6 +222,32 @@ function addressInPersonBlock(text: string, name: string, email: string): boolea
 }
 // Mailboxes anyone can open: an address there says nothing about where a person works.
 const CONSUMER_MAIL = /^(?:gmail|googlemail|yahoo|ymail|hotmail|outlook|live|msn|icloud|me|mac|aol|proton|protonmail|pm|gmx|mail|zoho|yandex|rogers|bell|sympatico|shaw|telus|cogeco|comcast|verizon|att|btinternet)\.(?:[a-z]{2,}|co\.[a-z]{2})$/
+// Cards often print no punctuation after a name. Of the people with the buyer's surname, an address that fits them both belongs to
+// the one printed nearest before it (Jörg Müller ... Jan Peter Mueller j.mueller@ is Jan's) (#2251).
+function namesakeNearer(field: string, buyer: string, local: string): boolean {
+  const mine = nameSpellings(buyer), text = field.normalize('NFC')
+  const isFirst = (w: string) => nameSpellings(w).some(p => p.length > 0 && mine.some(m => m[0] === p[0]))
+  const isLast = (w: string) => nameSpellings(w).some(p => p.length > 0 && mine.some(m => m.at(-1) === p.at(-1)))
+  const words = [...text.matchAll(/[\p{L}’'-]+/gu)].map(m => ({ w: m[0], at: m.index, end: m.index + m[0].length }))
+  const at = words.findLastIndex(x => /^\p{Lu}/u.test(x.w) && isLast(x.w))
+  if (at < 0) return false
+  let name = words[at].w
+  const names: string[] = []
+  for (let i = at - 1; i >= Math.max(0, at - 3) && /^\p{Lu}/u.test(words[i].w) && /^\.?\s+$/.test(text.slice(words[i].end, words[i + 1].at)); i--) {
+    if (isFirst(words[i].w)) {
+      // "Müller, Jörg" followed by the next entry: that first name is already spoken for
+      if (i > 0 && isLast(words[i - 1].w) && /^,\s*$/.test(text.slice(words[i - 1].end, words[i].at))) break
+      return false
+    }
+    names.push(name = `${words[i].w} ${name}`)
+  }
+  const next = words[at + 1]
+  if (next && /^\p{Lu}/u.test(next.w) && /^,\s*$/.test(text.slice(words[at].end, next.at))) {   // "Müller, Jan"
+    if (isFirst(next.w)) return false
+    names.push(`${next.w} ${words[at].w}`)
+  }
+  return names.some(n => nameBound(local, n))
+}
 // An initial or a first name can fit two coworkers. A model repeating the
 // requested buyer's name is not proof when the directory assigns the address
 // to someone else. Match a whole mailbox, then inspect the nearest printed
@@ -242,11 +268,7 @@ function printedForBuyer(source: string, buyer: string, email: string): boolean 
     const names = field.matchAll(/(?:^|[\s;|.])([\p{Lu}][\p{L}’'-]+\s+[\p{Lu}][\p{L}’'-]+)\s*[,;:|–—]/gu)
     const holder = [...names].findLast(m => nameBound(local, m[1]))?.[1]
     if (holder && !samePerson(buyer, holder)) continue
-    // Cards often print no punctuation after a name. When another person with the buyer's surname stands between the buyer's name and
-    // an address that fits them both (Jörg Müller ... Jan Mueller j.mueller@), it is the nearer person's (#2251).
-    const at = field.toLowerCase().lastIndexOf(buyer.toLowerCase()), surnames = nameSpellings(buyer).map(p => p.at(-1))
-    const nearer = at < 0 ? [] : [...field.slice(at + buyer.length).matchAll(/(?<![\p{L}’'-])(?=([\p{Lu}][\p{L}’'-]+\s+[\p{Lu}][\p{L}’'-]+))/gu)]
-    if (!nearer.some(m => nameBound(local, m[1]) && !samePerson(buyer, m[1]) && nameSpellings(m[1]).some(p => surnames.includes(p.at(-1))))) return true
+    if (!namesakeNearer(field, buyer, local)) return true
   }
   return false
 }

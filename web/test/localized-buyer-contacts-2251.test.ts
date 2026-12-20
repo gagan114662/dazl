@@ -74,3 +74,15 @@ test('#2251 control: a written-out letter does not make a short name long enough
   const [p] = publicPeople([JSON.stringify({ '@type': 'Person', name: 'Dana Ruiz', email: [`dana@${SITE}`, { value: 'office' }] })])
   assert.equal(p.email, null)
 })
+test('#2251 control: a namesake with a middle name, or listed beside a surname-first entry, keeps their own address', async () => {
+  const email = `j.mueller@${SITE}`
+  for (const page of [
+    `<p>Jörg Müller</p><p>Geschäftsführer</p><p>CEO Jan Peter Mueller</p><p>COO ${email}</p>`,
+    `<p>Jörg Müller, Geschäftsführer</p><p>Müller, Jörg</p><p>Jan Mueller ${email}</p>`,
+    `<p>Jörg Müller, Geschäftsführer</p><p>Müller, Jan ${email}</p>`,
+  ]) assert.equal((await contact(page, 'Jörg Müller', 'Geschäftsführer', email)).email, null, page)
+})
+test('#2251 the surname printed again as the business name does not take the address away', async () => {
+  const email = `ruiz@${SITE}`
+  assert.deepEqual(await contact(`<p>Dana M. Ruiz, Owner, Ruiz Design ${email}</p><p>Eva Klein eva.klein@${SITE}</p>`, 'Dana M. Ruiz', 'Owner', email), { person: 'Dana M. Ruiz', email })
+})
