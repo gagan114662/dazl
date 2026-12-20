@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { audit } from '@/lib/audit-route'
 import { getDb } from '@/lib/db/client'
 import { verifySmtpMailbox } from '@/lib/email/smtp-connect'
+import { cleanAppPassword } from '@/lib/email/provider-notes'
 import { EMAIL_RE } from '@/lib/gmail/mime'
 import { disconnectSmtpMailbox, imapMailboxStatus, removeImapSettings, saveSmtpMailbox, smtpMailboxStatus } from '@/lib/email/smtp-store'
 import { IMAP_TLS_PORT, verifyImapMailbox } from '@/lib/email/imap-client'
@@ -28,7 +29,8 @@ export async function PUT(req: NextRequest) {
 
   const body: unknown = await req.json().catch(() => null)
   if (!body || typeof body !== 'object') return NextResponse.json({ error: 'Invalid SMTP settings' }, { status: 400 })
-  const { host, port, username, password, imapHost } = body as Record<string, unknown>
+  const { host, port, username, password: typedPassword, imapHost } = body as Record<string, unknown>
+  const password = typeof typedPassword === 'string' && typeof host === 'string' ? cleanAppPassword(typedPassword, host) : typedPassword
   // Optional: the mailbox's incoming server, so replies and delivery notices can be read (Refs #2122). Absent or empty,
   // the incoming server already saved is kept (and signed in to again with these details); with none saved the
   // connection only sends. Removing it is DELETE with part 'incoming', never a side effect of a save.

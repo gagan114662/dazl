@@ -32,7 +32,7 @@ export default function ConversionPanel() {
   return (
     <section className="mb-4" aria-label="Reply rate by signal">
       {!rep.reply_reading && (
-        <p className="text-sm mb-2">Gmail reply reading is off. Reply rates are unknown, and the table is sorted by emails sent.</p>
+        <p className="text-sm mb-2">dazl is not reading replies in every mailbox you sent from. Reply rates are unknown, and the table is sorted by emails sent.</p>
       )}
       <details className="drawer card">
         <summary className="font-medium text-sm cursor-pointer">Reply rate by signal</summary>

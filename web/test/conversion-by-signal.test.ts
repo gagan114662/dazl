@@ -226,7 +226,7 @@ test('#1591 the CSV carries the same numbers as the report, says why a figure is
     'unknown,unknown,1,1,0,0,0,0,0,0,0,0,0,,,,,Too early to tell: fewer than 30 approved',
   ])
   const off = lines(await conversionReport(sqliteDb(db), 'A', false))
-  assert.equal(off[1], 'hiring,query,40,30,0,unknown,unknown,0,0,0,0,unknown,unknown,75,,,0,Reply reading is off: replies are unknown')
+  assert.equal(off[1], 'hiring,query,40,30,0,unknown,unknown,0,0,0,0,unknown,unknown,75,,,0,Replies unknown: dazl is not reading replies in every mailbox these emails were sent from')
 })
 
 const byHand = (db: Database.Database, ids: string[]) => { for (const id of ids) db.prepare('UPDATE outreach_messages SET sent_manually_at = 150, sent_at = 150 WHERE id = ?').run(id) }

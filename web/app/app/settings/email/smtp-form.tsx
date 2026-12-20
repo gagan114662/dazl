@@ -3,6 +3,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { performReplyAction } from '@/lib/outreach/replies-view'
 import { imapProblemLine } from '@/lib/email/imap-state-copy'
+import { connectFailure } from '@/lib/email/provider-notes'
 
 type MailboxStatus = { id: string; username: string }
 // The mailbox's incoming server, when it was saved with one (Refs #2122): where replies are read from, how the last read
@@ -143,10 +144,11 @@ export default function SmtpForm() {
         setStatus('Confirm your sign-in before connecting a mailbox.')
       } else if (response.status === 400) {
         setStatus('Check the details. The sign-in must be your full email address.')
-      } else if (result.part === 'incoming') {
-        setStatus('dazl could sign in to send, but not to the incoming mail server, so nothing was saved. Check its name. To connect for sending only, leave it empty, or remove the saved incoming server first.')
+      } else if (response.status === 422) {
+        const part = result.part === 'incoming' ? 'incoming' : 'outgoing'
+        setStatus(connectFailure(part, String((part === 'incoming' && (fields.get('imapHost') || incoming?.host)) || fields.get('host') || '')))
       } else {
-        setStatus('dazl could not sign in to that mailbox, so nothing was saved. Check the server, email address and app password.')
+        setStatus('Could not connect the mailbox. Try again.')
       }
     } catch {
       setStatus('Could not connect the mailbox. Try again.')
@@ -190,6 +192,10 @@ export default function SmtpForm() {
           <label className="block mb-1" htmlFor="smtp-password">App password</label>
           <input id="smtp-password" aria-describedby="smtp-password-help" type="password" required maxLength={1024} autoComplete="new-password" value={password}
             onChange={event => setPassword(event.target.value)} className={field} />
+          <ul className="mt-1 mb-1 list-disc pl-5 text-xs text-[var(--ink-2)]">
+            <li>Gmail: needs 2-Step Verification. Outgoing server smtp.gmail.com, incoming server imap.gmail.com. A work or school account may not allow app passwords.</li>
+            <li>Outlook and Microsoft 365: Microsoft does not accept app passwords for reading mail. Outlook.com cannot be connected this way, and Microsoft 365 can send only if its administrator allows it.</li>
+          </ul>
           <p id="smtp-password-help" className="mt-1 text-xs text-[var(--ink-2)]">Create an app password in your email account’s security settings. Never enter your regular password here. dazl checks the app password over an encrypted connection and stores it encrypted.</p>
         </div>
         <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(12rem,auto)]">

@@ -14,11 +14,29 @@ export async function hasReadConsentDb(db: Db, tenantId: string): Promise<boolea
   return consent?.version === READ_CONSENT_VERSION
 }
 
-export async function replyReadingOn(db: Db, tenantId: string): Promise<boolean> {
+// Whether the connected Gmail account itself is read. What Settings says about Gmail uses this one.
+export async function gmailReadingOn(db: Db, tenantId: string): Promise<boolean> {
   if (!(await hasReadConsentDb(db, tenantId))) return false
   const g = await readGmailStatus(db, tenantId)
-  if (!!g && g.read_granted && g.status === 'active') return true
-  return !!(await imapReadingAddress(db, tenantId))
+  return !!g && g.read_granted && g.status === 'active'
+}
+
+export async function replyReadingOn(db: Db, tenantId: string): Promise<boolean> {
+  if (await gmailReadingOn(db, tenantId)) return true
+  return (await hasReadConsentDb(db, tenantId)) && !!(await imapReadingAddress(db, tenantId))
+}
+
+// Whether a missing reply means "no reply" for the emails sent since a time, so a result may show 0. Each mailbox sees
+// only the replies to what it sent: every mailbox dazl sent from in that time has to be one it reads, and an own mailbox
+// whose last read failed is not being read. Otherwise the count is unknown. Emails sent by hand are counted apart.
+export async function repliesObserved(db: Db, tenantId: string, since = 0): Promise<boolean> {
+  const gmail = await gmailReadingOn(db, tenantId)
+  const state = (await hasReadConsentDb(db, tenantId)) && await imapReadingAddress(db, tenantId) ? await imapMailboxStatus(db, tenantId) : null
+  const own = !!state && (state.state === null || state.state === 'ok')
+  if (gmail && own) return true
+  if (!gmail && !own) return false
+  return !(await db.get(`SELECT 1 AS n FROM outreach_messages WHERE tenant_id = ? AND status = 'sent' AND COALESCE(test, 0) = 0 AND sent_at >= ?
+    AND sent_manually_at IS NULL AND ${gmail ? 'gmail_id IS NULL AND smtp_message_id IS NOT NULL' : 'gmail_id IS NOT NULL'} LIMIT 1`, [tenantId, since]))
 }
 
 // What the Inbox says about reading: whether the consent stands, whether a mailbox can be read at all, and the address

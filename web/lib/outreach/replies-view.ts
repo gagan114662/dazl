@@ -10,12 +10,15 @@ export interface RepliesViewInput {
   gmail_connected: boolean
   read_granted: boolean
   consent: { accepted: boolean }
+  mailbox_reads?: boolean   // the workspace's own mailbox is saved with its incoming server (Refs #2122)
 }
 
-export type ReplyReadingState = 'disconnected' | 'needs_reconnect' | 'read_scope_missing' | 'consent_needed' | 'on'
+export type ReplyReadingState = 'disconnected' | 'needs_reconnect' | 'read_scope_missing' | 'consent_needed' | 'on' | 'own_mailbox'
 
 export function replyReadingState(i: RepliesViewInput): ReplyReadingState {
   const status: GmailStatus = i.gmail_status ?? (i.gmail_connected ? 'active' : 'none')
+  // Gmail is not read, and the workspace's own mailbox is (or will be, with the consent): that is what the panel is about.
+  if (i.mailbox_reads && !(status === 'active' && i.read_granted)) return 'own_mailbox'
   if (status === 'none') return 'disconnected'
   if (status !== 'active') return 'needs_reconnect'
   if (!i.read_granted) return 'read_scope_missing'
@@ -50,6 +53,8 @@ export function actionMessage(action: string, ok: boolean, body: unknown): strin
   const err = named
   if (err === 'reading_not_enabled') return 'Replies were not checked: reply reading is off.'
   if (err === 'gmail_unavailable') return 'Replies were not checked: Gmail could not be reached. Try again, or reconnect Gmail.'
+  if (err === 'imap_sign_in_failed') return 'Replies were not checked: your mailbox refused the app password. Connect it again with a new one.'
+  if (err === 'imap_unavailable') return 'Replies were not checked: your mailbox could not be reached. Try again later.'
   if (err) return 'Replies were not checked. Try again later.'
   return 'Checked replies.'
 }

@@ -48,7 +48,7 @@ export const imapTlsOptions = (e: ImapEndpoint) => ({ host: e.host, port: e.port
 export interface ImapWire { write(data: string): void; onData(cb: (chunk: Buffer) => void): void; onEnd(cb: () => void): void; close(): void }
 export type ImapDial = (endpoint: ImapEndpoint, timeoutMs: number) => Promise<ImapWire>
 
-const dialTls: ImapDial = (endpoint, timeoutMs) => new Promise((resolve, reject) => {
+export const dialTls: ImapDial = (endpoint, timeoutMs) => new Promise((resolve, reject) => {
   const socket = tlsConnect(imapTlsOptions(endpoint))
   let settled = false
   const fail = (failure: ImapFailure) => { if (settled) return; settled = true; clearTimeout(timer); socket.destroy(); reject(new ImapError(failure)) }
