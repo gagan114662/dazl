@@ -167,7 +167,9 @@ export async function syncImapReplies(db: Database.Database, tenantId: string, d
           const key = messageKey(message.raw, payload.headers?.find(h => h.name.toLowerCase() === 'message-id')?.value)
           let kept: boolean
           try {
-            kept = await recordImapMessage(db, tenantId, { id: key, at: message.internalDate, payload }, {
+            // read in part: the server said the message is bigger, or (no size given) the allowance was filled
+            const cut = head.size !== null ? message.raw.length < head.size : message.raw.length >= limits.bodyBytes
+            kept = await recordImapMessage(db, tenantId, { id: key, at: message.internalDate, payload, cut }, {
               senderDomain, now, mailboxEmail: box.email, trustedAuthservIds: NO_TRUSTED_SERVERS, resolveMxFor: d.resolveMxFor ?? noMx, authorityLost: lost,
             }, out)
           } catch {

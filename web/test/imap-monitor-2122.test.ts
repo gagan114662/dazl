@@ -1146,3 +1146,20 @@ test('#2122 one reply seen through Gmail and over IMAP is counted once, and Gmai
   assert.deepEqual({ error: again.error, replies: again.replies }, { error: undefined, replies: 0 })
   assert.equal(inbound(db).length, 1)
 })
+
+// Review of #2409 (CodeRabbit): only the first bodyBytes of a message are read. A cut body never grants consent: what it
+// shows of a stop or a no still acts, anything else is held for a person. Controls: the whole body, and a short "yes".
+test("#2409 a body cut at the read limit grants no consent; the whole of it is read as what it is", async () => {
+  const text = "Yes please, I am interested. " + "Some context about our plans. ".repeat(120) + "\n\nActually, please unsubscribe me from these emails."
+  const run = async (bodyBytes?: number, body = text) => {
+    const db = setup(); acceptReadConsent(db, "A"); await connect(db)
+    const a = await sendOne(db)
+    const server = imapServer({ uidValidity: 9, mail: [{ uid: 8, at: NOW + 60, raw: reply({ refs: `<${a.messageId}>`, text: body }) }] })
+    const r = await syncImapReplies(db, "A", deps(server, bodyBytes ? { limits: { bodyBytes } } : {}))
+    const cls = (db.prepare("SELECT classification AS c FROM inbound_messages WHERE tenant_id = \x27A\x27").get() as { c: string } | undefined)?.c
+    return { cls, consents: r.consents, reviews: r.reviews, suppressed: isSuppressed(db, "A", a.email), error: r.error }
+  }
+  assert.deepEqual(await run(2048), { cls: "uncertain", consents: 0, reviews: 1, suppressed: false, error: undefined }, "cut after the yes: held, nothing granted")
+  assert.deepEqual(await run(), { cls: "opt_out", consents: 0, reviews: 0, suppressed: true, error: undefined }, "read whole: the stop request")
+  assert.equal((await run(2048, "Yes please, I am interested.")).consents, 1, "a short yes, read whole within the limit, still counts")
+})

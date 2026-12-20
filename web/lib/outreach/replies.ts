@@ -556,7 +556,8 @@ export function imapCandidate(headers: { name: string; value: string }[], sender
 // One downloaded message. id: the message's own stable key ('imap:…', from its Message-ID), so a message seen again
 // after the mailbox was renumbered is recorded once. at: when the server received it (null: unknown, so it cannot grant
 // consent). Returns false only when read authority was lost mid-notice (see recordDeliveryNotice).
-export interface ImapInbound { id: string; at: number | null; payload: GPart }
+// cut: only the first part of the message was read (the reader's limit); the rest may say something else
+export interface ImapInbound { id: string; at: number | null; payload: GPart; cut?: boolean }
 export async function recordImapMessage(db: Database.Database, tenantId: string, msg: ImapInbound, c: NoticeContext & { mailboxEmail: string }, out: SyncResult): Promise<boolean> {
   if (db.prepare('SELECT 1 FROM inbound_messages WHERE tenant_id = ? AND gmail_id = ?').get(tenantId, msg.id)) return true
   const g: GMsg = { id: msg.id, threadId: msg.id, internalDate: msg.at === null ? undefined : String(msg.at * 1000), payload: msg.payload }
@@ -581,14 +582,17 @@ export async function recordImapMessage(db: Database.Database, tenantId: string,
   // One send named: that is the one answered. Several named: nobody is singled out, so interest cannot be credited.
   const target = refs.length === 1 ? sends[0] : undefined
   const unproven = msg.at === null || !target || from !== norm(target.to_email)
-  const cls = kind === 'positive' && unproven ? 'uncertain' : kind
+  // A cut body (review of #2409): a stop or a no in what was read still acts; anything else, a yes above all, may be
+  // followed by something that changes it, so it is held for a person and grants nothing.
+  const partial = !!msg.cut && kind !== 'opt_out' && kind !== 'negative' && kind !== 'auto'
+  const cls = partial || (kind === 'positive' && unproven) ? 'uncertain' : kind
   // Anyone who has seen a send's Message-ID (it is in every copy of the email) can name it. Beyond stopping the sequence
   // and showing the reply for review, a reply acts only when its From is an address we wrote to or on that address's domain.
   const domainOf = (e: string) => e.split('@')[1] ?? ''
   const senderUnproven = !from || !sends.some(s => norm(s.to_email) === from || domainOf(norm(s.to_email)) === domainOf(from))
   const recorded = recordReply(db, tenantId, {
     id: msg.id, key: messageKeyOf(header(g, 'message-id')), thread: target ? target.thread_id ?? `dazl.${target.id}@${c.senderDomain}` : msg.id, from, at: msg.at ?? c.now, excerpt: body.text.slice(0, 200), cls, target, eligible: sends, evidenceRef: msg.id, now: c.now, senderUnproven,
-    reviewNote: senderUnproven ? 'sender is not the recipient or on their domain' : unproven ? 'recipient mismatch' : body.status === 'ok' ? 'unclear wording' : `body ${body.status}`,
+    reviewNote: partial ? 'only the start of a long message was read' : senderUnproven ? 'sender is not the recipient or on their domain' : unproven ? 'recipient mismatch' : body.status === 'ok' ? 'unclear wording' : `body ${body.status}`,
   })
   if (recorded) {
     out.replies++
