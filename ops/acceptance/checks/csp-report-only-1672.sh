@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # #1672 (evidence only; the issue stays open): the release that sends the nonce policy for signed-in /app pages as
 # Content-Security-Policy-Report-Only is live, and nothing changed for anyone else. Checked from outside: the live commit is
-# the one under check; the public pages still carry the same enforced static policy as before (the report-only rollout must
-# not change what is enforced); an anonymous /app request is still sent to sign-in. A signed-in /app page cannot be fetched
+# the one under check; the public pages carry the enforced static policy of next.config.ts (PUBLIC_CONTENT_SECURITY_POLICY:
+# the same release also made them refuse inline <style> elements and plugins) and no report-only one; an anonymous /app request is still sent to sign-in. A signed-in /app page cannot be fetched
 # from here, so the commit is checked to carry the report-only header and the report endpoint. Enforcing the nonce policy is
 # a later one-line change once production reports are clean; that later change closes #1672.
 set -euo pipefail
 live=$(curl -fsS --max-time 30 "$BASE_URL/api/health" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(j.commit||"")})')
 [ "$live" = "$SHA" ] || { echo "live commit is ${live:-unknown}, expected $SHA"; exit 1; }
-STATIC="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+STATIC="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; style-src-elem 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 for p in / /pricing /sign-in /terms; do
   h=$(curl -sS -D - -o /dev/null --max-time 30 "$BASE_URL$p" | tr -d '\r')
   got=$(printf '%s\n' "$h" | sed -n 's/^[Cc]ontent-[Ss]ecurity-[Pp]olicy: //p')
