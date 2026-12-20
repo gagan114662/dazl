@@ -19,6 +19,9 @@ export interface TrialCopy { state: TrialCopyState; text: string; next: { label:
 export const freeSearches = (n: number) => `${n} free search${n === 1 ? '' : 'es'}`
 export const trialLeftText = (n: number) => `${freeSearches(n)} left`
 export const FREE_SEARCHES_USED_UP = 'Your free searches are used up.'
+// #1910: a free search that ended with no lead saved and was given back (once per account: lib/billing/trial-budget.ts). One sentence:
+// no lead was saved (true also when companies were found and none was kept), it was not counted, what to change. Shown on the result screen only when the give-back is recorded.
+export const EMPTY_SEARCH_NOT_COUNTED = 'This search saved no leads, so it was not counted as one of your free searches; try a wider area or a broader kind of company.'
 // GetFoolish/dazl-qa#2: what a refused person can really do. No AI key can be saved (#1703), and a search runs only on the
 // free searches or on a key saved earlier: the Pro plan lifts the monthly scan limit (lib/plans.ts) and funds nothing
 // (app/api/scan/route.ts). So a refusal that waiting or linking Google cannot change says there is no other way yet, with

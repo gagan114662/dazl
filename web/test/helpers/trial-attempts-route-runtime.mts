@@ -35,8 +35,11 @@ function account(email: string) {
 }
 const post = (ip: string) => POST(new NextRequest('http://localhost/api/scan', { method: 'POST', headers: { 'content-type': 'application/json', host: 'localhost', 'x-forwarded-for': ip }, body: JSON.stringify({ query: Q, offer: 'Appointment booking software' }) }))
 // how the runner leaves a trial scan that ended: its attempt ran, reserved `spent` on paid steps, ended, and settled
-const end = async (db: Database.Database, job: string, status: 'failed' | 'done', error: string | null, spent: number) => {
+// A finished search saves a lead here unless `leads` says otherwise: one that saved none is given back once per account (#1910),
+// which has its own test below; every other test in this file is about searches that count.
+const end = async (db: Database.Database, job: string, status: 'failed' | 'done', error: string | null, spent: number, leads = status === 'done' ? 1 : 0) => {
   db.prepare("UPDATE scan_jobs SET status = 'running', attempts = 1 WHERE id = ? AND status = 'pending'").run(job) // claimed
+  for (let i = 0; i < leads; i++) db.prepare("INSERT INTO leads (id, scan_job_id, company, signal, source_url) VALUES (?, ?, 'Fixture', 's', 'https://example.test/s')").run(`${job}-l${i}`, job)
   db.prepare('UPDATE scan_jobs SET status = ?, error = ?, spend_reserved_usd = ?, finished_at = 1 WHERE id = ?').run(status, error, spent, job)
   await settleTrialReservation(sqliteDb(db), job, 1)
 }
@@ -92,6 +95,30 @@ test('a cancelled trial scan that reserved nothing still uses its attempt; a sca
   const f = await start('10.0.1.6')
   assert.equal(f.status, 402, JSON.stringify(f))
   assert.deepEqual(await admitTrialScan(sqliteDb(db), { id, email: 'sam@gmail.com' }), { ok: false, reason: 'attempts_cap' })
+})
+
+// #1910 through the real route: the first finished search that saved no lead is given back, so the account still gets three that
+// count; a second empty one is not given back, and the request after the third counted search is refused by the account's count.
+test('#1910 a finished search with no lead saved is given back once: a fourth POST /api/scan starts, the fifth is refused', async () => {
+  const { db, id } = account('lee@gmail.com')
+  const empty = await start('10.0.5.1')
+  assert.equal(empty.status, 202, JSON.stringify(empty))
+  await end(db, empty.job_id!, 'done', null, 0.02, 0)
+  assert.equal(trialStatus(db, id, '10.0.5.9').remaining, 3, 'the empty search was not counted')
+  const second = await start('10.0.5.2')
+  assert.equal(second.status, 202, JSON.stringify(second))
+  await end(db, second.job_id!, 'done', null, 0.02, 0)
+  assert.equal(trialStatus(db, id, '10.0.5.9').remaining, 2, 'a second empty search is counted: once per account')
+  for (let i = 0; i < 2; i++) {
+    const r = await start(`10.0.5.${i + 3}`)
+    assert.equal(r.status, 202, JSON.stringify(r))
+    await end(db, r.job_id!, 'done', null, 0.02)
+  }
+  assert.equal(trialStatus(db, id, '10.0.5.9').remaining, 0)
+  const fifth = await start('10.0.5.9')
+  assert.deepEqual([fifth.status, fifth.error, fifth.reason], [402, 'trial_exhausted', 'account_cap'], JSON.stringify(fifth))
+  assert.deepEqual(await admitTrialScan(sqliteDb(db), { id, email: 'lee@gmail.com' }), { ok: false, reason: 'attempts_cap' })
+  assert.equal((db.prepare('SELECT count(*) AS n FROM scan_jobs WHERE user_id = ?').get(id) as { n: number }).n, 4, 'no fifth scan queued')
 })
 
 // #1053 (Hermes-PC review): three scans that stopped after an interruption give their free scans back on the REAL route path: the estimate's refusal, the

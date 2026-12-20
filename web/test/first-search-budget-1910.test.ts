@@ -18,7 +18,7 @@ const { doneNotice } = await import('../lib/scan/done-notice.ts')
 const { plainRun, SPEND_LIMIT } = await import('../lib/plain-problem.ts')
 const { runStatus } = await import('../lib/run-status.ts')
 const { recordTrialScan, trialStatus } = await import('../lib/scan/trial.ts')
-const { trialAllowanceLeft } = await import('../lib/billing/trial-budget.ts')
+const { settleTrialReservation, trialAllowanceLeft } = await import('../lib/billing/trial-budget.ts')
 const { sqliteDb } = await import('../lib/db/client.ts')
 
 // The free search of production: US$0.75 set aside for it, of which the search may spend 80%, US$0.60.
@@ -139,11 +139,12 @@ for (const [name, parallel, turns] of [['one company at a time', '1', 0], ['thre
   })
 }
 
-// The free search is the operator's money. One that ends finished and partial with no lead saved is a search that ran: it uses
-// one of the account's free searches, once, and counts what it really cost, so it cannot be started again and again for nothing.
-// (Before #1910 it ended failed, and a failed search gives its place back and counts nothing against the account.)
+// The free search is the operator's money. One that ends finished and partial with no lead saved is a search that ran: it counts
+// what it really cost. The account's first such search is given back (once per account, ever: test/empty-search-giveback-1910.test.ts),
+// so a new account whose first search finds nothing does not lose a free search; the next one uses a free search, so it cannot be
+// started again and again for nothing. (Before #1910 it ended failed, and a failed search gives its place back and counts nothing.)
 for (const [name, pages, kept] of [['every company it researched was dropped', () => null, 12], ['no company was researched at all', null, 0]] as const) {
-  test(`a free search that ends finished and partial with no lead uses one free search, once, at what it cost: ${name}`, async () => {
+  test(`a free search that ends finished and partial with no lead is given back once, at what it cost: ${name}`, async () => {
     const w = world({ companies: 60, usage: pages ? asProduction : call => call.kind === 'buyer_candidates' ? costing(0.59) : costing(0.003) })
     const real = globalThis.fetch
     globalThis.fetch = w.fetch
@@ -166,9 +167,17 @@ for (const [name, pages, kept] of [['every company it researched was dropped', (
         const reservations = scan.db.prepare('SELECT id, reserve_usd, settled_at, settled_attempt FROM trial_reservations WHERE job_id = ?').all(scan.id) as { id: string; reserve_usd: number; settled_at: number | null; settled_attempt: number | null }[]
         assert.equal(reservations.length, 1)
         assert.ok(reservations[0].settled_at !== null); assert.equal(reservations[0].settled_attempt, 1)
-        // it used one free search: not given back, as a failed one is
+        // the account's first search with no lead: given back, by the settle itself
         const state = trialStatus(scan.db, account, '203.0.113.7')
-        assert.equal(state.used, 1, 'one free search is used')
+        assert.equal(state.used, 0, 'the free search is given back')
+        assert.equal((scan.db.prepare('SELECT count(*) AS n FROM trial_reservations WHERE tenant_id = ? AND given_back_at IS NOT NULL').get(account) as { n: number }).n, 1)
+        // a second search that ends the same way is a used one: settled as this one was, with the account's give-back already taken
+        scan.db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status, attempts, funded_by) VALUES ('second', ?, 'b', 'i', 'l', 'done', 1, 'trial')").run(account)
+        scan.db.prepare("INSERT INTO trial_reservations (id, tenant_id, job_id, reserve_usd, day, created_at, kind) VALUES ('res-2', ?, 'second', 0.75, ?, ?, 'scan')").run(account, day, Math.floor(Date.now() / 1000))
+        recordTrialScan(scan.db, account, 'second', '203.0.113.7')
+        await settleTrialReservation(scan.db, 'second', 1)
+        assert.equal(trialStatus(scan.db, account, '203.0.113.7').used, 1, 'the second one is not given back')
+        scan.db.prepare("DELETE FROM trial_scans WHERE job_id = 'second'").run(); scan.db.prepare("DELETE FROM trial_reservations WHERE id = 'res-2'").run(); scan.db.prepare("DELETE FROM scan_jobs WHERE id = 'second'").run()
         // and the account is charged what the search really cost: not nothing, and not the whole US$0.75
         const spent = settledUsd(scan), left = await trialAllowanceLeft(sqliteDb(scan.db), account)
         assert.ok(left, 'the account has an allowance')

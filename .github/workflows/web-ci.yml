@@ -14,10 +14,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  # PRs cancel stale runs. Main pushes share a group so the active run finishes
-  # and GitHub replaces older pending runs with the newest one.
+  # A new push to a PR cancels the run on the old commit. A label change or a reopen is the SAME commit: cancelling there would
+  # leave that commit's required checks red although nothing failed, so the new run waits for the active one instead.
+  # Main pushes share a group so the active run finishes and GitHub replaces older pending runs with the newest one.
   group: ${{ github.event_name == 'push' && 'web-ci-main' || format('web-ci-{0}', github.event.pull_request.number || github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
 jobs:
   fast-pr:
     if: github.event_name == 'pull_request'
@@ -210,8 +211,14 @@ jobs:
         run: DAZL_PG_ADMIN=$DAZL_TEST_PG_URL node --experimental-strip-types --test test/leads-read-pg-live.test.ts
 
   # Required check names are stable. A full run must pass every shard, and a PR must pass the fast checks.
+  # Before the label these three jobs are SKIPPED, never red: a red check always means something failed. GitHub counts a
+  # skipped required check as passed, so a deferred job must not carry the required name: it is skipped under its own name,
+  # "test-sqlite" and "test-postgres" stay "Expected, waiting for status", and the merge stays blocked until the label.
+  # GitHub shows the name of a skipped job as the raw expression (seen on #2394), so the expression starts with the plain words;
+  # a non-empty string is true and changes nothing in the result.
   test-sqlite:
-    if: always()
+    name: ${{ 'test-sqlite deferred until ready-to-merge' && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) && 'test-sqlite' || 'test-sqlite (deferred until ready-to-merge)' }}
+    if: ${{ always() && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) }}
     needs: [fast-pr, sqlite-shard]
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -227,16 +234,11 @@ jobs:
             echo "::error::Fast PR checks: $FAST"
             exit 1
           fi
-          if [ "$FULL_CI" = false ] && [ "$SHARDS" = skipped ]; then
-            message="full suite deferred until ready-to-merge. Add ready-to-merge or quest-approved to run the full suite before merging."
-            printf '::error::%s\n' "$message"
-            printf '%s\n' "$message" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-            exit 1
-          fi
           [ "$FULL_CI" = true ] && [ "$SHARDS" = success ] || { echo "::error::Shards: $SHARDS"; exit 1; }
 
   test-postgres:
-    if: always()
+    name: ${{ 'test-postgres deferred until ready-to-merge' && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) && 'test-postgres' || 'test-postgres (deferred until ready-to-merge)' }}
+    if: ${{ always() && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) }}
     needs: [fast-pr, postgres-shard]
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -252,17 +254,12 @@ jobs:
             echo "::error::Fast PR checks: $FAST"
             exit 1
           fi
-          if [ "$FULL_CI" = false ] && [ "$SHARDS" = skipped ]; then
-            message="full suite deferred until ready-to-merge. Add ready-to-merge or quest-approved to run the full suite before merging."
-            printf '::error::%s\n' "$message"
-            printf '%s\n' "$message" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-            exit 1
-          fi
           [ "$FULL_CI" = true ] && [ "$SHARDS" = success ] || { echo "::error::Shards: $SHARDS"; exit 1; }
 
   # Reports the combined result of the two required database checks.
   full-suite:
-    if: always()
+    name: ${{ 'full-suite deferred until ready-to-merge' && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) && 'full-suite' || 'full-suite (deferred until ready-to-merge)' }}
+    if: ${{ always() && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) }}
     needs: [test-sqlite, test-postgres]
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -307,8 +304,10 @@ jobs:
             || gh api "repos/$REPO/git/refs" -f ref=refs/tags/main-green -f sha="$SHA"
 
   # Gate 2: say clearly when a PR job hit the 20-minute budget, so an optimization lane gets opened.
+  # Not when a newer run (a label, a push) cancelled this one: that is not a budget problem and must not leave a red check.
+  # A job that hit its own timeout does not make cancelled() true, so a real overrun is still reported.
   pr-budget:
-    if: always() && github.event_name == 'pull_request'
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     needs: [fast-pr, sqlite-shard, postgres-shard]
     runs-on: ubuntu-latest
     timeout-minutes: 2
