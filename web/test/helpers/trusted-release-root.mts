@@ -1,3 +1,5 @@
+import { mirrorExecutablePath } from './fixture-path-mirror.mts'
+import { validateFixtureSources } from './fixture-trusted-sources.mts'
 // Stand-in releases for tests that run ops/backup/prod-run.sh. Its guard (ops/backup/code-trust.sh, review of #2409) refuses
 // a release when anything it would execute or load, or any directory above that, can be changed by an account other than
 // the job's user or root: a directory anyone can write (/tmp), an untrusted owner, an extended ACL. The guard is not
@@ -7,9 +9,8 @@
 // Where: DAZL_TEST_TRUSTED_ROOT when set (CI sets it with .github/scripts/trusted-test-root.sh: outside /home, owned by
 // the job's user, 0700). In CI it is required: without it these tests fail, they never skip. Elsewhere it defaults to
 // <checkout>/.test-releases (mode 700). Callers remove what they create.
-// What runs the job: jobPath(root), a copy of this Node in root/node-bin and the system directories /usr/sbin, /usr/bin,
-// /sbin, /bin; never the caller's PATH (a runner's PATH names directories under /home) and not the directory Node was run
-// from: GitHub's setup-node directory (/opt/hostedtoolcache/...) is writable by anyone, and the guard rightly refuses it.
+// What runs the job: jobPath(root) uses a copied Node and a validated mirror of usable system PATH entries on GNU hosts.
+// It never uses the caller PATH or setup-node directory; non-GNU hosts retain the original fail-closed system PATH.
 // On the box Node is root's (/usr/bin); the copy stands in for that, owned by the job user, 755.
 // Before a test relies on it, assertTrusted runs the real code_trust over what the job would run and fails with its
 // reason. In CI the real getfacl is required; a stand-in that reports no ACLs is allowed only off CI, and is said.
@@ -40,13 +41,19 @@ export function trustedReleaseRoot(prefix: string): string {
 }
 
 const SYSTEM_PATH = ['/usr/sbin', '/usr/bin', '/sbin', '/bin']
-// The job's PATH under a trusted root: the ACL stand-in when allowed (aclStandIn), a copy of this Node, the system directories.
+// Copy usable system PATH entries only after the real guard validates their targets.
 export function jobPath(root: string, note: (s: string) => void): string {
   const acl = aclStandIn(root, note)
   const bin = path.join(root, 'node-bin'); mkdirSync(bin, { recursive: true, mode: 0o755 })
   const node = path.join(bin, 'node')
   if (!existsSync(node)) { copyFileSync(realpathSync(process.execPath), node); chmodSync(node, 0o755) }
-  return acl + [bin, ...SYSTEM_PATH].join(':')
+  const bootstrap = acl + SYSTEM_PATH.join(':')
+  const probe = { env: { PATH: bootstrap } as unknown as NodeJS.ProcessEnv, stdio: 'ignore' as const }
+  const gnu = spawnSync('find', ['/', '-maxdepth', '0', '-printf', '%u'], probe).status === 0 && spawnSync('stat', ['-c', '%U', '/'], probe).status === 0
+  if (!gnu) return acl + [bin, ...SYSTEM_PATH].join(':') // existing fail-closed path on non-GNU hosts
+  const tools = path.join(root, 'system-bin')
+  mirrorExecutablePath(SYSTEM_PATH, tools, sources => validateFixtureSources(path.join(repoRoot, 'ops/backup/code-trust.sh'), bootstrap, sources))
+  return acl + [bin, tools].join(':')
 }
 
 // A stand-in getfacl reporting no ACLs, only off CI and only when there is no real one; returns a PATH prefix ('' if none).
