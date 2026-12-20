@@ -28,7 +28,7 @@ process.exit(bad ? 1 : 0)
 JS
 node --experimental-strip-types --no-warnings "$tmp/web/check.mts"
 # Home and the Campaigns list use the same step (their modules need installed packages, so the commit's text is read)
-for f in web/lib/run-status.ts:ended_early web/lib/journey.ts:endedEarlyStep web/app/app/campaigns/campaigns-client.tsx:plainCampaign; do
+for f in web/lib/run-status.ts:ended_early 'web/lib/journey.ts:endedEarlyStep(o.ended_early)' 'web/app/app/campaigns/campaigns-client.tsx:.map(plainCampaign)'; do
   git grep -q -F -e "${f##*:}" "$SHA" -- "${f%%:*}" || { echo "${f%%:*} in $SHA lacks ${f##*:}"; exit 1; }
 done
 echo "live commit $SHA: an interrupted search opens its saved leads and is never offered a refused repeat"
