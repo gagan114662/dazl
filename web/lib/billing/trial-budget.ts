@@ -45,7 +45,7 @@ import { isStaging } from '../staging.ts'
 import type Database from 'better-sqlite3'
 import { randomBytes } from 'node:crypto'
 import { captureError } from '../ops/errors.ts'
-import { asDb, type Db, type DbLike, type Tx, type TxBody } from '../db/client.ts'
+import { asDb, type Db, type DbLike, type Param, type Tx, type TxBody } from '../db/client.ts'
 import { operatorKey, TRIAL_SCANS_PER_ACCOUNT } from '../scan/trial.ts'
 import { FALLBACK_ZONE, dateInZone, dayNumber, dayStartUnix } from '../account-zone.ts'
 import { trialIdentity } from '../auth/email-identity.ts'
@@ -71,6 +71,9 @@ export function migrateTrialBudget(db: Database.Database): void {
   const cols = (db.prepare('PRAGMA table_info(trial_reservations)').all() as { name: string }[]).map(c => c.name)
   if (!cols.includes('kind')) db.exec("ALTER TABLE trial_reservations ADD COLUMN kind TEXT NOT NULL DEFAULT 'scan' CHECK (kind IN ('scan', 'site_read'))")
   if (!cols.includes('spent_usd')) db.exec('ALTER TABLE trial_reservations ADD COLUMN spent_usd REAL CHECK (spent_usd IS NULL OR spent_usd >= 0)')
+  // #1910: when this account's one give-back was written on this reservation (givenBack below). The index is the bound: one per account.
+  if (!cols.includes('given_back_at')) db.exec('ALTER TABLE trial_reservations ADD COLUMN given_back_at INTEGER')
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS trial_reservations_given_back ON trial_reservations (tenant_id) WHERE given_back_at IS NOT NULL')
 }
 
 // The most one trial-funded website read may cost: reserved before its model call (lib/scan/icp-from-site.ts bounds
@@ -384,12 +387,12 @@ export async function trialScanAllowance(db: Db, userId: string, env: Record<str
 // SETTLED_SQL and settled() are the same rule: the scan is finished and its current attempt's run has settled.
 const SETTLED_SQL = "(j.status IN ('done', 'failed') AND r.settled_at IS NOT NULL AND r.settled_attempt = j.attempts)"
 const HAS_SAVED_LEADS_SQL = 'EXISTS (SELECT 1 FROM leads l WHERE l.scan_job_id = j.id)'
-const LEDGER_SQL = `SELECT r.tenant_id, r.kind, r.reserve_usd, r.spent_usd, r.day, r.created_at, r.settled_at, r.settled_attempt, j.status, j.error, j.candidates, j.attempts, j.spend_reserved_usd, j.spend_cap_reserved_usd,
+const LEDGER_SQL = `SELECT r.tenant_id, r.kind, r.reserve_usd, r.spent_usd, r.day, r.created_at, r.settled_at, r.settled_attempt, r.given_back_at, j.status, j.error, j.candidates, j.attempts, j.spend_reserved_usd, j.spend_cap_reserved_usd,
   CASE WHEN j.error = 'accounting_uncertain' THEN ${HAS_SAVED_LEADS_SQL} END AS has_saved_leads
   FROM trial_reservations r LEFT JOIN scan_jobs j ON j.id = r.job_id AND j.user_id = r.tenant_id
   WHERE r.tenant_id = ? OR r.day = ? OR (r.day < ? AND ((r.kind = 'site_read' AND COALESCE(r.settled_at, r.created_at + ${READ_GRACE_S}) >= ?)
     OR (r.kind <> 'site_read' AND (NOT COALESCE(${SETTLED_SQL}, FALSE) OR r.settled_at >= ?))))`
-export type LedgerRow = { tenant_id: string; kind?: string | null; reserve_usd: number; spent_usd?: number | null; day: number; created_at?: number | null; settled_at: number | null; settled_attempt: number | null; status: string | null; error?: string | null; candidates?: number | null; attempts: number | null; spend_reserved_usd: number | null; spend_cap_reserved_usd?: number | string | null; has_saved_leads?: boolean | 0 | 1 | null }
+export type LedgerRow = { tenant_id: string; kind?: string | null; reserve_usd: number; spent_usd?: number | null; day: number; created_at?: number | null; settled_at: number | null; settled_attempt: number | null; status: string | null; error?: string | null; candidates?: number | null; attempts: number | null; spend_reserved_usd: number | null; spend_cap_reserved_usd?: number | string | null; has_saved_leads?: boolean | 0 | 1 | null; given_back_at?: number | string | null }
 const isRead = (r: LedgerRow) => r.kind === 'site_read'
 // A website read has ended once its call settled (settled_at); it then counts as the cost the provider reported (or its
 // full reserve, for a failed or unreported call). For the day ceiling only, a read that never settled counts as ended
@@ -425,7 +428,12 @@ const stoppedEmpty = (r: LedgerRow) => r.status === 'done' && r.error === TRIAL_
 // its cost. What was really spent still counts toward the day-wide ceiling, which protects dazl, not the person's allowance.
 // Repeated failures are bounded by RELEASED_ATTEMPTS_PER_DAY below. Mirrored by lib/scan/trial.ts TRIAL_USED_SQL.
 export const failedUncharged = (r: LedgerRow) => !isRead(r) && settled(r) && r.status === 'failed' && r.error !== 'cancelled'
-export const releasedBeforeCost = (r: LedgerRow) => !isRead(r) && settled(r) && (stoppedEmpty(r) || failedUncharged(r))
+// #1910: a free search that ran to its end and saved no lead gives its place back, ONCE per account, ever. Whether this search is
+// that one is not worked out from the rows that are left (deleting a search would hand the give-back to the next): it is written on
+// the reservation, by the statement that settles it (GIVE_BACK_SQL below). Only the attempt COUNT: what the search cost stays
+// counted as money (reservationCost), on the account and on the day. Mirrored by lib/scan/trial.ts TRIAL_USED_SQL.
+const givenBack = (r: LedgerRow) => r.status === 'done' && r.given_back_at !== null && r.given_back_at !== undefined
+export const releasedBeforeCost = (r: LedgerRow) => !isRead(r) && settled(r) && (stoppedEmpty(r) || failedUncharged(r) || givenBack(r))
 // GetFoolish/dazl-qa#48: a search that was refused before it ran gives its place and its reserve back (releasedBeforeCost), so
 // nothing above ever stops it being started again. This is its own limit: once the account's last RELEASED_ATTEMPTS_PER_DAY
 // free searches admitted today were ALL given back at no cost, the next one is refused until the next platform day
@@ -636,24 +644,62 @@ export async function interruptedTrialAttemptRestored(db: Db, tenantId: string, 
 // Called by the runner as the very last step of a trial scan's run (lib/scan/runner.ts), after the scan, its enrichment
 // and every guarded paid call: the reservation may now count as what the scan recorded instead of its full reserve.
 // Best effort: if this write fails, the reservation keeps counting in full (never less than it could spend).
-export async function settleTrialReservation(db: DbLike, jobId: string, attempt: number, nowS = Math.floor(Date.now() / 1000)): Promise<void> {
-  try {
-    await asDb(db).run(`UPDATE trial_reservations SET settled_at = ?, settled_attempt = ?
-      WHERE job_id = ? AND (settled_attempt IS NULL OR settled_attempt <= ?)`, [nowS, attempt, jobId, attempt])
-  }
+export async function settleTrialReservation(db: DbLike, jobId: string, attempt: number, nowS = Math.floor(Date.now() / 1000), env: Record<string, string | undefined> = process.env): Promise<void> {
+  const row = 'job_id = ? AND (settled_attempt IS NULL OR settled_attempt <= ?)'
+  try { await settleAndGiveBack(asDb(db), row, [jobId, attempt], attempt, nowS, env) }
   catch (e) { captureError(e, { source: 'process', where: 'trial-budget:settleTrialReservation' }) } // stays at its full reserve; recorded (was silent on main)
+}
+
+// #1910: the give-back is decided by the statement that settles the reservation, so the two can never disagree: the settled row
+// carries it or it does not. The account's one give-back goes to this reservation when the search it paid for ran to its end
+// ('done' at the attempt being settled: never a failed, refused or cancelled search, which are 'failed', nor one the person
+// stopped early), no lead of that search is saved, and no other reservation of the account holds it. A search that stopped at
+// its spending limit before it found any company is left to its own rule (stoppedEmpty) and does not use the give-back up. An
+// account on a paid plan's included searches has none. A row settled again keeps what it had only while it still qualifies.
+// The statement runs under the lock every admission takes (LOCK_SQL), so two searches ending together are settled in turn and
+// the second sees the first's give-back; the unique index (migrateTrialBudget) refuses a second one whoever writes it.
+const LOCK_SQL = 'INSERT INTO trial_budget_lock (id, n) VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET n = trial_budget_lock.n + 1'
+const GIVE_BACK_SQL = `CASE WHEN kind = 'scan'
+    AND EXISTS (SELECT 1 FROM scan_jobs j WHERE j.id = trial_reservations.job_id AND j.user_id = trial_reservations.tenant_id AND j.status = 'done' AND j.attempts = ?
+      AND COALESCE(j.error, '') NOT IN ('cancelled', 'stopped_early')
+      AND NOT (COALESCE(j.error, '') = '${TRIAL_BUDGET_REASON}' AND COALESCE(j.candidates, -1) = 0))
+    AND NOT EXISTS (SELECT 1 FROM leads l WHERE l.scan_job_id = trial_reservations.job_id)
+    AND NOT EXISTS (SELECT 1 FROM trial_reservations o WHERE o.tenant_id = trial_reservations.tenant_id AND o.id <> trial_reservations.id AND o.given_back_at IS NOT NULL)
+    AND (? = 0 OR NOT EXISTS (SELECT 1 FROM tenant_plans p WHERE p.tenant_id = trial_reservations.tenant_id AND p.plan = 'pro'))
+  THEN COALESCE(given_back_at, ?) ELSE NULL END`
+// One settle, for both callers (`row` picks the reservation). If the give-back cannot be decided (a store without one of the
+// tables it reads), the reservation is still settled, as before, and nothing is given back: never less counted than was spent.
+async function settleAndGiveBack(db: Db, row: string, rowParams: Param[], attempt: number, nowS: number, env: Record<string, string | undefined>): Promise<void> {
+  const settle = 'UPDATE trial_reservations SET settled_at = ?, settled_attempt = ?'
+  try {
+    await db.tx(function* (t: Tx): TxBody<void> {
+      yield* t.run(LOCK_SQL)
+      yield* t.run(`${settle}, given_back_at = ${GIVE_BACK_SQL} WHERE ${row}`, [nowS, attempt, attempt, proAllowance(env) ? 1 : 0, nowS, ...rowParams])
+    })
+  } catch (e) {
+    captureError(e, { source: 'process', where: 'trial-budget:giveBack' }) // recorded, so a give-back that never works is seen
+    await db.run(`${settle} WHERE ${row}`, [nowS, attempt, ...rowParams])
+  }
+}
+
+// The result screen says a search was not counted only once that is true: the give-back is on its reservation and the search is
+// finished and settled (the same rule the counts use).
+export async function emptySearchGivenBack(db: Db, tenantId: string, jobId: string): Promise<boolean> {
+  const row = await db.get(`SELECT 1 FROM trial_reservations r JOIN scan_jobs j ON j.id = r.job_id AND j.user_id = r.tenant_id
+    WHERE r.tenant_id = ? AND r.job_id = ? AND r.kind = 'scan' AND r.given_back_at IS NOT NULL AND j.status = 'done' AND ${SETTLED_SQL}`,
+    [tenantId, jobId]).catch(() => undefined)
+  return row != null
 }
 
 // A locally pinned run has no next attempt. Its launcher also calls this after an early return or crash before the
 // runner's normal finalizer. Don't rewrite a completed settlement or reduce the reserve while any call is unsettled.
-export async function settlePinnedTrialReservation(db: DbLike, tenantId: string, jobId: string, attempt: number, nowS = Math.floor(Date.now() / 1000)): Promise<void> {
+export async function settlePinnedTrialReservation(db: DbLike, tenantId: string, jobId: string, attempt: number, nowS = Math.floor(Date.now() / 1000), env: Record<string, string | undefined> = process.env): Promise<void> {
   try {
-    await asDb(db).run(`UPDATE trial_reservations SET settled_at = ?, settled_attempt = ?
-      WHERE tenant_id = ? AND job_id = ? AND kind = 'scan' AND settled_at IS NULL
+    await settleAndGiveBack(asDb(db), `tenant_id = ? AND job_id = ? AND kind = 'scan' AND settled_at IS NULL
         AND EXISTS (SELECT 1 FROM scan_jobs j WHERE j.id = ? AND j.user_id = ? AND j.attempts = ?
           AND (j.status = 'failed' OR (j.status = 'done' AND (j.enrich_started_at IS NULL OR j.enrich_finished_at IS NOT NULL))))
         AND NOT EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = ? AND c.status = 'reserved')`,
-    [nowS, attempt, tenantId, jobId, jobId, tenantId, attempt, jobId])
+    [tenantId, jobId, jobId, tenantId, attempt, jobId], attempt, nowS, env)
   } catch (e) {
     captureError(e, { source: 'process', where: 'trial-budget:settlePinnedTrialReservation' }) // uncertain or unreadable: hold in full
   }

@@ -21,7 +21,13 @@ let n = 0
 const ended = async (db: Db, u: { id: string; email: string }, o: { status: string; error: string | null; spent: number | null; candidates: number | null; settle?: boolean }) => {
   const a = await admitTrialScan(db, u, { env: caps, now: NOW }); assert.ok(a.ok, JSON.stringify(a))
   const id = `stop${String(++n).padStart(20, '0')}`
-  await db.run("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status, error, created_at, spend_reserved_usd, candidates, finished_at) VALUES (?, ?, 'b', 'i', 'l', ?, ?, ?, ?, ?, ?)", [id, u.id, o.status, o.error, NOW, o.spent, o.candidates, NOW])
+  // #1910: a stop that kept companies saved them while it ran (a search that saved nothing at all is given back once: test/empty-search-giveback-1910.test.ts)
+  const kept = (o.candidates ?? 0) > 0
+  await db.run("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status, error, created_at, spend_reserved_usd, candidates, finished_at) VALUES (?, ?, 'b', 'i', 'l', ?, ?, ?, ?, ?, ?)", [id, u.id, kept ? 'running' : o.status, kept ? null : o.error, NOW, o.spent, o.candidates, NOW])
+  if (kept) {
+    await db.run("INSERT INTO leads (id, scan_job_id, company, signal, source_url) VALUES (?, ?, 'Fixture', 's', 'https://example.test/s')", [`lead-${id}`, id])
+    await db.run('UPDATE scan_jobs SET status = ?, error = ? WHERE id = ?', [o.status, o.error, id])
+  }
   await linkTrialReservation(db, u.id, a.reservation, id)
   await db.run("INSERT INTO trial_scans (tenant_id, job_id, ip_hash) VALUES (?, ?, 'h')", [u.id, id])
   if (o.settle !== false) await settleTrialReservation(db, id, Number((await db.get<{ a: number }>('SELECT attempts AS a FROM scan_jobs WHERE id = ?', [id]))!.a), NOW)
@@ -94,7 +100,7 @@ bothEngines('(c) the first check and admission agree on every trial-stop ending'
     const u = await mkUser(db, String(++i).repeat(32), `e${i}@gmail.com`)
     await ended(db, u, e)
     const first = (await readTrialStatus(db, u.id, '1.2.3.4', new Date(NOW * 1000), caps as unknown as NodeJS.ProcessEnv)).used
-    const rows = await db.all<LedgerRow>('SELECT r.tenant_id, r.kind, r.reserve_usd, r.spent_usd, r.day, r.created_at, r.settled_at, r.settled_attempt, j.status, j.error, j.candidates, j.attempts, j.spend_reserved_usd FROM trial_reservations r LEFT JOIN scan_jobs j ON j.id = r.job_id WHERE r.tenant_id = ?', [u.id])
+    const rows = await db.all<LedgerRow>('SELECT r.tenant_id, r.kind, r.reserve_usd, r.spent_usd, r.day, r.created_at, r.settled_at, r.settled_attempt, r.given_back_at, j.status, j.error, j.candidates, j.attempts, j.spend_reserved_usd FROM trial_reservations r LEFT JOIN scan_jobs j ON j.id = r.job_id WHERE r.tenant_id = ?', [u.id])
     assert.equal(first, ledger(rows, u.id, DAY).attempts, `${name}: first check ${first} vs admission`)
   }
 })

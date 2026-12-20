@@ -35,8 +35,13 @@ const mkUser = async (db: Db, id: string, email: string) => {
 }
 const jobId = (n: number) => `pgp${String(n).padStart(21, '0')}`
 // A finished scan with a recorded cost, in the shape the scan store writes (mirrors trial-allowance-left.test.ts).
-const doneJob = async (db: Db, userId: string, id: string, spent: number) => {
-  await db.run("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status, error, created_at, spend_reserved_usd, finished_at) VALUES (?, ?, 'b', 'i', 'l', 'done', NULL, ?, ?, ?)", [id, userId, NOW, spent, NOW])
+// savedLead: it saved a lead while it ran (#1910: one that saved none is given back once, test/empty-search-giveback-1910.test.ts).
+const doneJob = async (db: Db, userId: string, id: string, spent: number, savedLead = false) => {
+  await db.run("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status, error, created_at, spend_reserved_usd, finished_at) VALUES (?, ?, 'b', 'i', 'l', ?, NULL, ?, ?, ?)", [id, userId, savedLead ? 'running' : 'done', NOW, spent, NOW])
+  if (savedLead) {
+    await db.run("INSERT INTO leads (id, scan_job_id, company, signal, source_url) VALUES (?, ?, 'Fixture', 's', 'https://example.test/s')", [`lead-${id}`, id])
+    await db.run("UPDATE scan_jobs SET status = 'done' WHERE id = ?", [id])
+  }
   return Number((await db.get<{ a: number }>('SELECT attempts AS a FROM scan_jobs WHERE id = ?', [id]))!.a)
 }
 const left = async (db: Db, tenantId: string) => (await trialAllowanceLeft(db, tenantId, { env: caps, now: NOW }))!
@@ -56,7 +61,7 @@ bothEngines('#2013 parity: trial lifecycle - admit within budget, refuse past it
 
   // The first scan finishes at a recorded cost below its reserve: link, settle, and record the scan.
   const id = jobId(1)
-  const attempt = await doneJob(db, u.id, id, 0.30)
+  const attempt = await doneJob(db, u.id, id, 0.30, true)
   await linkTrialReservation(db, u.id, a1.reservation, id)
   await settleTrialReservation(db, id, attempt, NOW)
   await db.run('INSERT INTO trial_scans (tenant_id, job_id, ip_hash, created_at) VALUES (?, ?, ?, ?)', [u.id, id, ipHash(IP), NOW])
@@ -127,7 +132,7 @@ bothEngines('#2013 parity: the trial and Stripe tables expose the same columns o
     return rows.map(r => r.name).sort()
   }
   // SQLite: migrateTrialBudget's DDL + its kind/spent_usd ALTERs. Postgres: 0012_trial_budget + 0037_trial_site_reads.
-  assert.deepEqual(await cols('trial_reservations'), ['created_at', 'day', 'id', 'job_id', 'kind', 'reserve_usd', 'settled_at', 'settled_attempt', 'spent_usd', 'tenant_id'])
+  assert.deepEqual(await cols('trial_reservations'), ['created_at', 'day', 'given_back_at', 'id', 'job_id', 'kind', 'reserve_usd', 'settled_at', 'settled_attempt', 'spent_usd', 'tenant_id'])
   // SQLite: migrateBilling's DDL. Postgres: 0001_baseline and 0091_live_checkout.
   assert.deepEqual(await cols('stripe_events'), ['id', 'pending_at', 'pending_status', 'pending_subscription', 'processed_at', 'type'])
 })

@@ -236,7 +236,7 @@ type ZeroResultScan = {
   lead_count?: number | null
   query?: string | null
   error?: string | null
-  outcome?: Pick<ScanOutcome, 'kind' | 'label' | 'detail' | 'next'> | null
+  outcome?: Pick<ScanOutcome, 'kind' | 'label' | 'detail' | 'not_counted' | 'next'> | null
   quality?: { candidates: number; dropped: number | null } | null
   run_report?: {
     discover?: { stop: string; searches: number; returned?: number } | null
@@ -282,6 +282,7 @@ function renderZeroResultReason(scan: ZeroResultScan | null, jobId: string | nul
     <div className="p-10 text-center text-sm text-gray-500" data-testid="zero-result-reason">
       <p>{reason}</p>
       {detail && <p className="mt-1">{detail}</p>}
+      {outcome?.not_counted && <p className="mt-1" data-testid="search-not-counted">{outcome.not_counted}</p>}
       {next ? (next.rerun && jobId ? <RetrySearch jobId={jobId} label={next.text} className="btn-ghost btn-sm mt-3" wrap="" /> : <a href={next.href} className="btn-ghost btn-sm mt-3">{next.text}</a>)
         : <p className="mt-1">{helper.nextStep}</p>}
       {!next && helper.action && <a href={helper.action.href} className="btn-ghost btn-sm mt-3">{helper.action.label}</a>}

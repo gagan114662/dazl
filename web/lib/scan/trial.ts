@@ -55,6 +55,8 @@ export interface TrialState { funded: boolean; reason?: TrialDeny; used: number;
 // once its run has settled, whatever it had spent or saved; one that failed before any cost is given back at once. A search the
 // person stopped ('cancelled') keeps its slot, and so does every finished one, except a free search that stopped at its spending
 // limit before finding any company (done trial_budget_reached, 0 candidates). Admission enforces the same count under its lock
+// #1910: a free search that ran to its end and saved no lead is given back once per account, ever: the reservation that carries the
+// give-back (given_back_at, written when it settled) is not a used one.
 // (lib/billing/trial-budget.ts releasedBeforeCost, pinned equal by test/failed-search-not-charged.test.ts and
 // test/trial-interrupted-attempt.test.ts); this one drives the free-scans counter and the first check.
 const TRIAL_USED_SQL = `SELECT count(*) AS n FROM trial_scans t JOIN scan_jobs j ON j.id = t.job_id
@@ -63,7 +65,8 @@ const TRIAL_USED_SQL = `SELECT count(*) AS n FROM trial_scans t JOIN scan_jobs j
        AND (j.status != 'failed' OR COALESCE(j.error, '') = 'cancelled'
          OR (COALESCE(j.error, '') = 'accounting_uncertain' OR COALESCE(j.spend_reserved_usd, 0) > 0)
            AND NOT (r.settled_at IS NOT NULL AND COALESCE(r.settled_attempt = j.attempts, FALSE)))
-       AND NOT (j.status = 'done' AND COALESCE(j.error, '') = 'trial_budget_reached' AND COALESCE(j.candidates, -1) = 0 AND r.settled_at IS NOT NULL AND r.settled_attempt = j.attempts)`
+       AND NOT (j.status = 'done' AND COALESCE(j.error, '') = 'trial_budget_reached' AND COALESCE(j.candidates, -1) = 0 AND r.settled_at IS NOT NULL AND r.settled_attempt = j.attempts)
+       AND NOT (j.status = 'done' AND r.given_back_at IS NOT NULL AND r.settled_at IS NOT NULL AND r.settled_attempt = j.attempts)`
 // The same count over the searches started since the month began: what a Pro account has used of its month.
 const PRO_MONTH_USED_SQL = `${TRIAL_USED_SQL} AND t.created_at >= ?`
 const proDecision = (pro: ProAllowance, used: number): TrialState => used >= pro.searchesPerMonth
