@@ -33,7 +33,7 @@ const carriesFullName = (l: string, name: string) => nameSpellings(name).some(pa
   return parts.length >= 2 && first.length >= 2 && last.length >= 2 && (l === first + last || l === last + first)
 })
 export function nameBound(local: string, name: string): boolean {
-  const parts = name.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').match(/[a-z]+/g) ?? []
+  const parts = nameSpellings(name)[0] ?? []   // the plain spelling: Paweł is pawel, Strauß is strauss (review of #2409)
   if (parts.length === 0) return false
   const l = local.split('+')[0].replace(/[._-]/g, '')
   if (carriesFullName(l, name)) return true
@@ -46,7 +46,7 @@ export function nameBound(local: string, name: string): boolean {
 // Beside the name is not enough for a department's mailbox (communications@ printed next to a director): the address must also
 // carry something of the person - their surname or first name (three letters or more), or their initials (dmr@ for Dana M. Ruiz).
 export function tiedToName(local: string, person: string): boolean {
-  const parts = person.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').match(/[a-z]+/g) ?? []
+  const parts = nameSpellings(person)[0] ?? []
   const l = local.toLowerCase().split('+')[0].replace(/[^a-z]/g, '')
   if (parts.length < 2 || !l) return false
   if (carriesFullName(l, person)) return true

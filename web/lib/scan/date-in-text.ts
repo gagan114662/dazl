@@ -109,7 +109,7 @@ export function datePositions(text: string): { day: string; index: number; end: 
 // "incorporated in 2018", "in business since 2015" - say when the company began, not when this event happened, and are
 // left out (#460 review). Words that also describe events ("formed", "established", "since") are NOT background: "a joint
 // venture formed in 2019" or "an office established in 2019" is the event's own year and stays stale. Used by the stale-year checks (event-date-binding.ts, page-timing.ts).
-const BACKGROUND = /\b(?:founded|incorporated|in business since|operating since)\s+(?:in\s+)?$/i
+export const BACKGROUND = /\b(?:founded|incorporated|in business since|operating since)\s+(?:in\s+)?$/i
 // #1129: a four-digit number in an Australian ADDRESS can be a postcode, not a year ("Sydney, NSW 2000 / Melbourne,
 // VIC 3000" held a lead as stale for "the year 2000"). The year pattern is 1980-2099, and only New South Wales has
 // postcodes there (2000-2099, Sydney and its suburbs). Every other code's postcodes never look like a year (VIC 3xxx, QLD

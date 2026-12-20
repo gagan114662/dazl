@@ -4,7 +4,7 @@
 //                 history, not a reason to act now; dated more than a day ahead it is a wrong date. Either way the reason is stale.
 //   date rivals   two or more OTHER dates within 200 characters of the quote mean the page is a listing (a news index, a blog roll, a
 //                 directory), where the date nearest the quote may be a neighbouring item's. The date is then not certain.
-import { MON, dateMentions, monthNo } from '../scan/date-in-text.ts'
+import { BACKGROUND, MON, dateMentions, monthNo } from '../scan/date-in-text.ts'
 
 export const REASON_MAX_AGE_DAYS_DEFAULT = 365
 const REASON_FUTURE_SLACK_DAYS = 1
@@ -35,7 +35,9 @@ function statedDates(text: string): Stated[] {
 }
 // #2250: whether the text places its event in a month other than the day's own. "Opened in March 2026" is not news of the December day
 // its article was published.
-export const namesOtherMonth = (text: string, day: string): boolean => statedDates(text).some(s => s.month !== null && !day.startsWith(s.month))
+// A month the company's history names ("founded in March 2020") is background, as eventYears reads it (review of #2409).
+export const namesOtherMonth = (text: string, day: string): boolean => statedDates(text).some(s => s.month !== null && !day.startsWith(s.month) &&
+  !BACKGROUND.test(text.slice(Math.max(0, s.index - 40), s.index).replace(/\s+/g, ' ')))
 const utcDay = (d: Date) => Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())
 
 // The reason's age in whole days against today, from the text that dates it; null when the text states no date. Several dates: the

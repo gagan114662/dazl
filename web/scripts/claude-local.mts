@@ -47,6 +47,25 @@ const list = (v: unknown): unknown[] => Array.isArray(v) ? v : []
 export interface ClaudeAnswer { answer: string; models: string[]; equivalent_usd: number | null }
 // What a tool result says, whether the CLI prints it as one string or as text blocks.
 const resultText = (content: unknown): string => typeof content === 'string' ? content : list(content).map(b => String(object(b).text ?? '')).join('\n')
+// The links a search returned: the url fields of each `Links: [...]` list Claude Code prints, read as JSON. A url that
+// stands only in a title, a snippet or the prose around the list is not a returned link (review of #2409).
+export function resultUrls(text: string): Set<string> {
+  const urls = new Set<string>()
+  for (let at = text.indexOf('Links: ['); at >= 0; at = text.indexOf('Links: [', at + 1)) {
+    const start = at + 'Links: '.length
+    let depth = 0, quoted = false, escaped = false, end = -1
+    for (let i = start; i < text.length; i++) {
+      const c = text[i]
+      if (quoted) { if (escaped) escaped = false; else if (c === '\\') escaped = true; else if (c === '"') quoted = false; continue }
+      if (c === '"') quoted = true
+      else if (c === '[') depth++
+      else if (c === ']' && --depth === 0) { end = i + 1; break }
+    }
+    if (end < 0) break
+    try { for (const link of list(JSON.parse(text.slice(start, end)))) { const u = object(link).url; if (typeof u === 'string' && u) urls.add(u) } } catch { /* not a link list */ }
+  }
+  return urls
+}
 export function parseClaudeTurn(stdout: string, search: boolean, version?: string): ClaudeAnswer {
   let events: Json[]
   try { events = stdout.trim().split('\n').map(line => object(JSON.parse(line))) } catch { throw new Error('codex_output_invalid') }
@@ -71,10 +90,10 @@ export function parseClaudeTurn(stdout: string, search: boolean, version?: strin
     const found = blocks('user').filter(b => b.type === 'tool_result' && searches.has(b.tool_use_id))
     // A search that failed must not read as one that found nothing. The shared transport tries such a turn once more.
     if (found.length < searches.size || found.some(b => b.is_error === true)) throw new Error('codex_turn_failed')
-    const results = found.map(b => resultText(b.content)).join('\n')
+    const results = resultUrls(found.map(b => resultText(b.content)).join('\n'))
     const groups = object(last.structured_output).groups
     if (!Array.isArray(groups)) throw new Error('codex_output_invalid')
-    const returned = (row: unknown) => { const u = object(row).url; return typeof u === 'string' && u !== '' && results.includes(JSON.stringify(u)) }
+    const returned = (row: unknown) => { const u = object(row).url; return typeof u === 'string' && u !== '' && results.has(u) }
     const kept = groups.map(group => list(group).filter(returned))
     if (groups.flat().length && !kept.flat().length) throw new Error('codex_turn_failed')
     answer = JSON.stringify(kept)

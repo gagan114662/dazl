@@ -93,8 +93,8 @@ function bodyParts(body: Buffer, boundary: string): Buffer[] {
   let from = 0
   while (parts.length < MAX_PARTS) {
     let at = text.indexOf(marker, from)
-    // a boundary only counts at the start of a line
-    while (at > 0 && text[at - 1] !== '\n') at = text.indexOf(marker, at + marker.length)
+    // a boundary only counts as a whole line: the marker, an optional closing "--", then only transport padding (RFC 2046)
+    while (at >= 0 && ((at > 0 && text[at - 1] !== '\n') || !/^(?:--)?[ \t]*(?:\r?\n|$)/.test(text.slice(at + marker.length, at + marker.length + 80)))) at = text.indexOf(marker, at + marker.length)
     if (at < 0) break
     if (start >= 0) parts.push(body.subarray(start, text[at - 2] === '\r' ? at - 2 : Math.max(start, at - 1)))
     const after = text.slice(at + marker.length, at + marker.length + 2)

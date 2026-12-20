@@ -1,0 +1,69 @@
+// Review of the launch train #2409 (xhawk, 2026-12-20): each case here was reproduced on the train's head 0444f9eb before its fix.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import Database from 'better-sqlite3'
+import { CLAUDE_MODEL, parseClaudeTurn } from '../scripts/claude-local.mts'
+import { nameBound, tiedToName } from '../lib/outreach/generic-inbox.ts'
+import { namesOtherMonth } from '../lib/discover/reason-dates.ts'
+import { mimeTree } from '../lib/email/mime-tree.ts'
+
+type Event = Record<string, unknown>
+const lines = (events: Event[]) => events.map(e => JSON.stringify(e)).join('\n') + '\n'
+function searchTurn(resultText: string, urls: string[]) {
+  return lines([
+    { type: 'system', subtype: 'init', model: CLAUDE_MODEL, tools: ['StructuredOutput', 'WebSearch'], mcp_servers: [], apiKeySource: 'none' },
+    { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'w1', name: 'WebSearch', input: {} }] } },
+    { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'w1', content: resultText }] } },
+    { type: 'assistant', message: { content: [{ type: 'tool_use', id: 's1', name: 'StructuredOutput', input: {} }] } },
+    { type: 'result', subtype: 'success', is_error: false, result: 'x', total_cost_usd: 0, modelUsage: { [CLAUDE_MODEL]: {} }, structured_output: { groups: [urls.map(url => ({ url }))] } },
+  ])
+}
+
+test('#2249 only a url field of the search result is a returned link; a url in a title or in the result prose is not', () => {
+  const real = 'https://real.example/opening', title = 'https://title.example/x', prose = 'https://prose.example/y'
+  const text = `Web search results for query: "clinic opening"\n\nLinks: [{"title":"${title}","url":"${real}"},{"title":"Second \\"quoted\\" [one]","url":"https://real.example/two"}]\n\nThe article also cites "${prose}" and ${title}.`
+  const kept = JSON.parse(parseClaudeTurn(searchTurn(text, [real, title, prose, 'https://real.example/two']), true).answer)
+  assert.deepEqual(kept, [[{ url: real }, { url: 'https://real.example/two' }]])
+  // links that appear only in prose, never in a url field, are a failed turn, not a result
+  assert.throws(() => parseClaudeTurn(searchTurn(`Links: []\n\nSee "${prose}".`, [prose]), true), /codex_turn_failed/)
+  // two searches in one result: both link lists count
+  assert.equal(JSON.parse(parseClaudeTurn(searchTurn(`Links: [{"title":"a","url":"${real}"}]\nLinks: [{"title":"b","url":"${prose}"}]`, [real, prose]), true).answer)[0].length, 2)
+})
+
+test('#2251 a short address spells a name with ł, ø or ß in its plain letters (pawel@ for Paweł Małecki)', () => {
+  for (const [local, name] of [['pawel', 'Paweł Małecki'], ['malecki', 'Paweł Małecki'], ['pmalecki', 'Paweł Małecki'], ['soren', 'Søren Møller'], ['smoller', 'Søren Møller'], ['strauss', 'Nina Strauß'], ['nstrauss', 'Nina Strauß']])
+    assert.ok(nameBound(local, name) && tiedToName(local, name), `${local}@ is ${name}'s`)
+  // a written-out spelling still needs both full names, and a colleague's address still fits no one else
+  assert.equal(nameBound('mueller', 'Jörg Müller'), false)
+  assert.equal(nameBound('s', 'Søren Møller'), false)
+  assert.equal(nameBound('eva.klein', 'Paweł Małecki'), false)
+})
+
+test('#2250 a month the company history names is not the event month', () => {
+  assert.equal(namesOtherMonth('Founded in March 2020, Aurora Clinic opened its second office', '2026-12-15'), false)
+  assert.equal(namesOtherMonth('Aurora Clinic, in business since May 2019, opened its second office.', '2026-12-15'), false)
+  // the event's own month still conflicts
+  assert.equal(namesOtherMonth('Aurora Clinic opened its second office in March 2026', '2026-12-15'), true)
+  assert.equal(namesOtherMonth('Founded in March 2020, Aurora Clinic opened its second office in March 2026', '2026-12-15'), true)
+})
+
+test('reply reading: a line that only starts with the boundary is text, not a new part', () => {
+  const raw = Buffer.from('Content-Type: multipart/mixed; boundary="abc"\r\n\r\n--abc\r\nContent-Type: text/plain\r\n\r\nhello\r\n--abcXYZ please unsubscribe me\r\nmore\r\n--abc \r\nContent-Type: text/plain\r\n\r\nsecond\r\n--abc--\r\n')
+  const parts = (mimeTree(raw) as unknown as { parts: { body: { data: string } }[] }).parts
+  const text = parts.map(p => Buffer.from(p.body.data, 'base64url').toString())
+  assert.deepEqual(text, ['hello\r\n--abcXYZ please unsubscribe me\r\nmore', 'second'])
+})
+
+test('#2122 an older IMAP read finishing late never overwrites a newer one', async () => {
+  const { recordImapRead } = await import('../lib/outreach/mailbox.ts')
+  const db = new Database(':memory:')
+  db.exec(`CREATE TABLE mail_read_consent (tenant_id TEXT PRIMARY KEY, version TEXT, accepted_at INTEGER);
+    CREATE TABLE mailbox_connections (id TEXT PRIMARY KEY, tenant_id TEXT, provider TEXT, imap_uidvalidity INTEGER, imap_last_uid INTEGER, imap_state TEXT, imap_state_at INTEGER, imap_read_at INTEGER, imap_host TEXT, imap_password_encrypted TEXT);
+    INSERT INTO mailbox_connections (id, tenant_id, provider) VALUES ('c1', 't', 'smtp')`)
+  const row = () => db.prepare('SELECT imap_state AS state, imap_state_at AS at, imap_read_at AS readAt FROM mailbox_connections').get()
+  assert.equal(recordImapRead(db as never, 't', 'c1', { state: 'ok', now: 200, complete: true }), true)        // the newer read, started at 200
+  assert.equal(recordImapRead(db as never, 't', 'c1', { state: 'timeout', now: 100 }), false)                   // the older one, started at 100
+  assert.deepEqual(row(), { state: 'ok', at: 200, readAt: 200 })
+  assert.equal(recordImapRead(db as never, 't', 'c1', { state: 'sign_in', now: 300 }), true)                  // a later failure still shows
+  assert.deepEqual(row(), { state: 'sign_in', at: 300, readAt: 200 })
+})

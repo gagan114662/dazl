@@ -133,6 +133,6 @@ export function recordImapRead(db: Database.Database, tenantId: string, connecti
     if (r.cursor) db.prepare(`UPDATE mailbox_connections SET imap_uidvalidity = ?, imap_last_uid = ?
       WHERE tenant_id = ? AND provider = 'smtp' AND id = ? AND (imap_uidvalidity IS NULL OR imap_uidvalidity <> ? OR imap_last_uid IS NULL OR imap_last_uid < ?)`).run(r.cursor.uidValidity, r.cursor.lastUid, tenantId, connectionId, r.cursor.uidValidity, r.cursor.lastUid)
     return db.prepare(`UPDATE mailbox_connections SET imap_state = ?, imap_state_at = ?, imap_read_at = CASE WHEN ? = 1 THEN ? ELSE imap_read_at END
-      WHERE tenant_id = ? AND provider = 'smtp' AND id = ?`).run(r.state, r.now, r.complete ? 1 : 0, r.now, tenantId, connectionId).changes === 1
+      WHERE tenant_id = ? AND provider = 'smtp' AND id = ? AND (imap_state_at IS NULL OR imap_state_at <= ?)`).run(r.state, r.now, r.complete ? 1 : 0, r.now, tenantId, connectionId, r.now).changes === 1
   }).immediate()
 }
