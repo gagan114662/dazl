@@ -17,4 +17,5 @@ export PORT=$PORT_ARG
 # so it must be set here, before exec (setting it from app code is too late). An explicit value from the env wins.
 export UV_THREADPOOL_SIZE=${UV_THREADPOOL_SIZE:-32}
 cd "$DAZL_RELEASE/web"
-exec ./node_modules/.bin/next start -p "$PORT_ARG"
+# #1083: loopback only. Caddy (same box) is the only way in; the firewall already drops :31xx, this makes it true without it.
+exec ./node_modules/.bin/next start -p "$PORT_ARG" -H 127.0.0.1
