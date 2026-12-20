@@ -180,8 +180,8 @@ const ADVERSE = /\b(?:fine[sd]?|sue[sd]?|suing|lawsuits?|legal action|accus\w+|a
 // Words that say something began or grew. A saved event kind of that sort says the same.
 const GROWTH = /\b(?:open(?:s|ed|ing)?|rais(?:es|ed|ing)|w[io]n(?:s|ning)?|hir(?:es|ed|ing)|recruiting|launch\w*|expand\w*|expansion|grow(?:s|ing|th)?|grew|creat(?:es|ed|ing)|add(?:s|ed|ing)|appoint\w*|invest(?:s|ed|ing|ment)|buil(?:ds?|t|ding)|acquir(?:es|ed|ing)|bought|secur(?:es|ed|ing)|sign(?:s|ed)|mov(?:es|ed|ing)|partner(?:s|ed|ing))\b/i
 // "hired a fraud analyst", "opened an injury clinic": the word names what was opened or hired for. It is bad news again when it
-// comes in a later sentence or clause ("and was fined", "after a data breach").
-const TURN = /\b(?:after|following|amid|despite|over|due|because|but|was|were|been|being|later|then|before|when|while|until|as|hit|admit\w*)\b|\band (?!an?\b)|[.;]\s/i
+// comes in a later sentence or clause ("and was fined", "after a data breach", ", where two people died").
+const TURN = /\b(?:after|following|amid|despite|over|due|because|but|was|were|been|being|later|then|before|when|while|until|as|hit|admit\w*|with|where|who|which|that|to|and)\b|[.;,]\s/i
 function badNews(text: string, company: string): boolean {
   const bad = ADVERSE.exec(text)
   if (!bad) return false
