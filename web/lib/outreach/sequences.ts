@@ -602,7 +602,7 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
       if (why) refuse({ note: why })
     }
     const domain = acct.email.split('@')[1]
-    const mime = () => buildMime({
+    const message = () => ({
       fromName: settings.sender_name, fromEmail: acct.email, to: s.to_email, subject: stepRow.subject,
       body: composeBody(stepRow.body, settings, unsubUrl),
       messageId: `dazl.s${stepRow.step}.${s.message_id}@${domain}`,
@@ -624,10 +624,11 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
     try {
       let gmailId: string | null = null
       if (acct.kind === 'smtp') {
-        await sendSmtpMessage(creds!, { envelope: { from: acct.email, to: s.to_email }, raw: Buffer.from(mime(), 'utf8') }, { ...d.smtp, assertAuthorized: () => handoff({ smtpConnectionId: acct.connectionId }) })
+        await sendSmtpMessage(creds!, { envelope: { from: acct.email, to: s.to_email }, raw: Buffer.from(buildMime(message()), 'utf8') }, { ...d.smtp, assertAuthorized: () => handoff({ smtpConnectionId: acct.connectionId }) })
       } else {
         handoff({ expectRefreshCt: tokenGen })
-        gmailId = confirmedSendResult(await (d.sendFn ?? gmailSend)(token, toBase64Url(mime()), d.fetchImpl, s.thread_id ?? undefined)).id
+        const raw = toBase64Url(buildMime(message()))
+        gmailId = confirmedSendResult(await (d.sendFn ?? gmailSend)(token, raw, d.fetchImpl, s.thread_id ?? undefined)).id
       }
       db.prepare("UPDATE sequence_steps SET status = 'sent', sent_at = ?, gmail_id = ? WHERE tenant_id = ? AND sequence_id = ? AND step = ?").run(now, gmailId, tenantId, s.id, stepRow.step)
       if (testRecipientApproved(db,tenantId,s.to_email)) auditAt(db,tenantId,'test_mode','sequence test inbox',s.lead_id,s.message_id,now)
