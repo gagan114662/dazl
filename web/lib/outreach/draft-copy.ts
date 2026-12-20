@@ -133,8 +133,8 @@ const PREDICATE = new RegExp(`^(?:(?:also|just|\\p{Ll}+ly) )?(${FINITE})\\b`, 'u
 const OTHER_VOICE = /(?<![\p{L}\p{N}])(?:[Ww]e|[Oo]urs?|us|[Mm]y|[Yy]ours?|[Yy]ou|I(?:['’]m|['’]ve| am| have| was))(?![\p{L}\p{N}])/u
 const LEGAL_SUFFIX = new Set('inc incorporated ltd limited llc llp lp plc corp corporation co company gmbh ag sa sas bv nv ab pty pte'.split(' '))
 const nameWord = (w: string) => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
-// "X named best studio", "X awarded £2m contract", "X acquired by Y" are passive headlines with the "was" left out.
-const PASSIVE_HEADLINE = /^(?:(?:named|awarded|selected|shortlisted|crowned|ranked|recogni[sz]ed|nominated)\b|\p{L}+ed (?:by|as|among)\b)/u
+// "X named best studio", "X awarded £2m contract", "X acquired by Y", "X selected to supply ..." are passive headlines with the "was" left out.
+const PASSIVE_HEADLINE = /^(?:(?:named|awarded|selected|shortlisted|crowned|ranked|recogni[sz]ed|nominated)\b|(?:\p{L}+ed|hit|built|bought|sold|chosen|set) (?:by|as|among|for|of|over|at|to (?!(?:an?|the|its|their)\b)(?=\p{Ll}))(?![\p{L}\p{N}]))/u
 function statementVerb(line: string, company: string): string {
   const words = line.split(/\s+/).filter(Boolean)
   const name = company.split(/\s+/).map(nameWord).filter(Boolean)
@@ -142,8 +142,7 @@ function statementVerb(line: string, company: string): string {
   // The name may follow where the company is ("Leeds-based X opened ..."); a publisher may shorten it ("IBM" for "IBM Canada").
   let at = -1, end = -1
   for (let i = 0; i <= (/-based$/i.test(words[0] ?? '') ? 3 : 0) && name.length && at < 0; i++) if (name.every((w, k) => nameWord(words[i + k] ?? '') === w)) { at = i; end = i + name.length }
-  const whole = at >= 0
-  if (!whole && name.length && nameWord(words[0] ?? '') === name[0]) { at = 0; end = 1; while (end < name.length && nameWord(words[end] ?? '') === name[end]) end++ }
+  if (at < 0 && name.length && nameWord(words[0] ?? '') === name[0]) { at = 0; end = 1; while (end < name.length && nameWord(words[end] ?? '') === name[end]) end++ }
   if (at < 0 && /^(?:the|this) (?:company|firm|business|team|group|practice|agency|studio|clinic)\b/i.test(line)) { at = 0; end = 2 }
   if (at < 0) return ''
   while (end < words.length && LEGAL_SUFFIX.has(nameWord(words[end]))) end++
@@ -152,10 +151,9 @@ function statementVerb(line: string, company: string): string {
   if (PASSIVE_HEADLINE.test(rest)) return ''
   const direct = PREDICATE.exec(rest)
   if (direct) return direct[1]
-  // "X, a design firm, opened ..." and, after the whole name only, up to two more name words ("X Northern Division won ...").
+  // "X, a design firm, opened ...". Further name words after the name ("X Hospitality opened ...") may be another company.
   const aside = /,$/.test(words[end - 1]) ? /^[^,]{1,80}, (.+)$/.exec(rest)?.[1] : undefined
-  const longer = whole ? /^(?:\p{Lu}[\p{L}\p{N}&'’-]* ){1,2}(.+)$/u.exec(rest)?.[1] : undefined
-  return PREDICATE.exec(aside ?? longer ?? '')?.[1] ?? ''
+  return PREDICATE.exec(aside ?? '')?.[1] ?? ''
 }
 // A posting's title line, without the job board's own text around it. '' when what is left is not a title.
 function postedRole(line: string, company: string): string {
@@ -164,11 +162,18 @@ function postedRole(line: string, company: string): string {
   let role = (line.split(/\s*[|•·]\s*/)[0] ?? '').trim()
   const tail = /^(.+?)(?:\s+[-–—]\s+|,\s+|\s+(?:at|@)\s+)([^-–—]+)$/i.exec(role)
   if (tail && same(tail[2])) role = tail[1].trim()
+  // "X seeks a nurse" is a sentence about the company, not a title; "X - Nurse" is one after the name is taken off.
+  if (own && role.toLowerCase().startsWith(own) && /^ ?\p{Ll}/u.test(role.slice(own.length))) return ''
   const notTitle = /[.!?]\s|[.!?]$|[$£€]|\b(?:19|20)\d{2}\b|\b(?:is|are|was|were|has|have|we|you|our|your|join|looking|seeking|posted|apply|employer|salary|hourly|per (?:hour|week|year)|ago|log ?in|sign ?in)\b/i
   return role && role.split(/\s+/).length <= 20 && !same(role) && !notTitle.test(role) ? role : ''
 }
 // Lines that deny, stop or dispute the event: their words are kept, and no reason for writing is drawn from them.
-const DISPUTED = /\b(?:not|never|no longer|without|den(?:y|ies|ied)|disput\w+|alleg\w+|accus\w+|lawsuit|rumou?r\w*|cancel\w*|paus(?:e|es|ed|ing)|halt\w*|stopp\w+|suspend\w*|withdr[ae]w\w*|clos(?:ed|ing|es)|layoffs?|laid off|cut(?:s|ting)?|false|incorrect|untrue|retract\w*|correction)\b|n['’]t\b/i
+const DISPUTED = /\b(?:not|never|no longer|without|den(?:y|ies|ied)|disput\w+|alleg\w+|accus\w+|lawsuit|rumou?r\w*|cancel\w*|paus(?:e|es|ed|ing)|halt\w*|stopp\w+|suspend\w*|withdr[ae]w\w*|clos(?:ed|ing|es)|layoffs?|laid off|cut(?:s|ting)?|false|incorrect|untrue|retract\w*|correction|no one|nobody|critics?|claim(?:s|ed)|failed|fails?)\b|n['’]t\b/i
+// Bad news about the company is neither an opener nor a reason to write.
+const ADVERSE = /\b(?:fine[sd]?|sue[sd]?|suing|lawsuits?|legal action|accus\w+|alleg\w+|hack(?:ed|ers?|ing)|breach\w*|cyber ?-?attack\w*|attack\w*|ransomware|bankrupt\w*|insolven\w*|liquidat\w*|(?:in|into|entered|enters) administration|administrators|receivership|investigat\w*|probe[sd]?|fraud\w*|penalt\w*|loss(?:es)?|lost|missed|liabilit\w*|collaps\w*|scandal\w*|recall(?:s|ed)|guilty|convict\w*|deaths?|died|killed|fatal\w*|injur\w*|redundanc\w*|layoffs?|laid off|lays off|job cuts|shut(?:s|ting)? down)\b/i
+// Words that say something began or grew. A saved event kind of that sort says the same.
+const GROWTH = /\b(?:open(?:s|ed|ing)?|rais(?:es|ed|ing)|w[io]n(?:s|ning)?|hir(?:es|ed|ing)|recruiting|launch\w*|expand\w*|expansion|grow(?:s|ing|th)?|grew|creat(?:es|ed|ing)|add(?:s|ed|ing)|appoint\w*|invest(?:s|ed|ing|ment)|buil(?:ds?|t|ding)|acquir(?:es|ed|ing)|bought|secur(?:es|ed|ing)|sign(?:s|ed)|mov(?:es|ed|ing)|partner(?:s|ed|ing))\b/i
+const GROWTH_KINDS = new Set(['funding', 'raised_funding', 'expansion', 'launch', 'product_launch', 'contract'])
 // "We're not hiring": there is no posting to have seen.
 const NOT_HIRING = /(?:\bnot|\bno longer|\bnever|n['’]t)\b[^.]{0,30}\b(?:hiring|recruiting|accepting|taking)\b/i
 
@@ -267,11 +272,17 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
     !NOT_SENTENCE_END.test(budget.slice(0, m.index! + 1)) && /\s/.test(raw[m.index! + 1] ?? ''))
   // Never repeat a first sentence whose later words take it back.
   const sentence = short ? raw : end && !DISPUTED.test(raw.slice(end.index! + 1)) ? budget.slice(0, end.index! + 1) : ''
-  const seen = sentence.includes('?') ? '' : sentence.replace(/[.!]+$/, '')
+  // A later sentence that argues with the first one is not carried along, and neither is the sentence it argues with.
+  const first = [...sentence.matchAll(/[.!](?=\s)/g)].find(m => !NOT_SENTENCE_END.test(sentence.slice(0, m.index! + 1)))
+  const argued = !!first && DISPUTED.test(sentence.slice(first.index! + 1))
+  const whole = argued || sentence.includes('?') ? '' : sentence.replace(/[.!]+$/, '')
   const signalDay = raw && lead.event_date && eventDayVerified(lead)
     ? new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(new Date(lead.event_date))
     : null
   const hiring = isHiringTrigger(lead.signal ?? '', lead.signal_kind ?? null)
+  // In a job title the same words describe the job ("Fraud Analyst"), and "no longer hiring" is no posting at all.
+  const barred = hiring ? NOT_HIRING.test(raw) || (ADVERSE.test(raw) && !postedRole(whole, company)) : ADVERSE.test(raw)
+  const seen = barred ? '' : whole
   const verb = statementVerb(seen, company)
   // What the source is called when its line cannot be repeated. Without a saved event kind it is not called news.
   const source = hiring ? 'posting' : NEWS_KINDS.has(lead.signal_kind ?? '') ? 'news' : 'update'
@@ -286,14 +297,15 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
         ? `I saw ${hiring ? 'from ' : ''}the ${signalDay} ${source} that ${said}.`
         : `I saw that on ${signalDay}, ${said}.`
       : `I saw ${company && seen.startsWith(company) ? '' : 'that '}${said}.`
-    : hiring && seen && !NOT_HIRING.test(seen)
+    : hiring && seen
       ? `I saw your job posting${role ? ` for ${role}` : ''}${signalDay ? `, dated ${signalDay}` : ''}.`
-      : raw && !hiring && named
+      : raw && !barred && !hiring && named
         ? `I saw the ${signalDay ? signalDay + ' ' : ''}${source} about ${company.replace(/\.+$/, '')}.`
         : `I came across ${company || 'your company'} and thought it was worth writing directly.`
   // Why the email was sent, and nothing more: the event is never said to create a need for the offer.
   const about = sharedSubject(seen, offer, company)
-  const tie = !signalDay || !opener.includes(signalDay) || DISPUTED.test(raw) ? ''
+  const welcome = hiring || GROWTH_KINDS.has(lead.signal_kind ?? '') || GROWTH.test(seen)
+  const tie = !signalDay || !opener.includes(signalDay) || !welcome || DISPUTED.test(raw) ? ''
     : about ? ` What that ${source} says about ${about} is why I'm writing to you.` : ` That ${source} is why I'm writing to you.`
   return {
     subject: `Quick question for ${company || contactName || 'you'}`.slice(0, 150),

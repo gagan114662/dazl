@@ -52,7 +52,6 @@ test('#1710 control: a finished statement about the company keeps its own words 
     ['Cedar Studio', 'Cedar Studio opened a second office in Leeds'],
     ['Cedar Studio Ltd.', 'Cedar Studio recently opened a second office in Leeds'],
     ['Cedar Studio', 'Cedar Studio, a Leeds design firm, opened a second office'],
-    ['Cedar Studio', 'Cedar Studio Northern Division won a three-year contract'],
     ['Cedar Studio', 'Leeds-based Cedar Studio raised £2m'],
   ]) assert.equal(opener({ company, evidence_excerpt: line }), `I saw that on October 30, 2025, ${line}.`)
   assert.equal(opener({ evidence_excerpt: 'The company raised $12 million in a Series A round' }), 'I saw that on October 30, 2025, the company raised $12 million in a Series A round.')
@@ -117,17 +116,16 @@ test('#1710 the event is connected to the offer only by a subject that the cited
 test('#1710 a denied, stopped or disputed event is never turned into a reason or a positive claim', () => {
   const tie = /is why I'm writing/
   for (const [line, over] of [
-    ['Cedar Studio is not hiring any recruitment staff', { signal: 'Cedar Studio is hiring', signal_kind: null }],
+    ['Cedar Studio is not opening a recruitment centre', {}],
     ['Cedar Studio has paused its recruitment programme', {}],
     ['Cedar Studio denied it opened a recruitment centre', {}],
-    ['Cedar Studio was accused of breaking recruitment rules', {}],
   ] as const) {
     const text = body({ evidence_excerpt: line, ...over }, 'Recruitment software')
     assert.match(text, new RegExp(line.replace(/^Cedar Studio /, '')), 'the qualifying words stay')
     assert.doesNotMatch(text, tie, line)
   }
   // the publisher says it is not hiring: there is no posting to have seen
-  for (const line of ["We're not hiring right now", 'We are no longer accepting applications', 'Not currently hiring']) {
+  for (const line of ["We're not hiring right now", 'We are no longer accepting applications', 'Not currently hiring', 'Cedar Studio is not hiring any recruitment staff']) {
     assert.equal(opener({ evidence_excerpt: line, signal: 'Hiring an office manager', signal_kind: null }), 'I came across Cedar Studio and thought it was worth writing directly.', line)
   }
   // a first sentence is not repeated alone when what follows it takes it back
@@ -136,4 +134,47 @@ test('#1710 a denied, stopped or disputed event is never turned into a reason or
   assert.match(opener({ evidence_excerpt: 'Cedar Studio opened a second office.' + filler }), /Cedar Studio opened a second office\./, 'control')
   // control: "no experience needed" in a real posting is not a denial of the posting
   assert.match(opener({ evidence_excerpt: 'Office Manager (no experience needed)', signal: 'Hiring an office manager', signal_kind: null }), /your job posting for Office Manager \(no experience needed\)/)
+})
+
+test('#1710 bad news about the company is never the opener or the reason for writing', () => {
+  for (const line of ['Cedar Studio has been fined £2m', 'Cedar Studio filed for bankruptcy', 'Cedar Studio was hacked in October', 'Cedar Studio is in administration',
+    'Cedar Studio is under investigation for fraud', 'Cedar Studio has been sued by a former employee', 'Cedar Studio missed its targets', 'Cedar Studio admitted liability',
+    'Cedar Studio was fined over rostering', 'Cedar Studio was accused of breaking recruitment rules', 'Cedar Studio Hit With £1m Safety Fine', 'Cedar Studio linked to data breach',
+    'Cedar Studio hit by cyber attack', 'Cedar Studio lost the contract']) {
+    for (const signal_kind of ['expansion', 'news', null]) {
+      const text = body({ evidence_excerpt: line, signal_kind }, 'Rostering and recruitment tools')
+      assert.equal(text.split('\n\n')[1], 'I came across Cedar Studio and thought it was worth writing directly.', line)
+      assert.doesNotMatch(text, /is why I'm writing/, line)
+    }
+  }
+  assert.equal(opener({ evidence_excerpt: 'Cedar Studio announces layoffs', signal: 'Hiring', signal_kind: null }), 'I came across Cedar Studio and thought it was worth writing directly.')
+  // control: the same words in a job title describe the job
+  assert.match(opener({ evidence_excerpt: 'Fraud Investigation Analyst', signal: 'Hiring an analyst', signal_kind: null }), /your job posting for Fraud Investigation Analyst/)
+})
+
+test('#1710 an event of unknown kind is a reason for writing only when its own words say something began or grew', () => {
+  const tie = /That (?:news|update) is why I'm writing/
+  assert.doesNotMatch(body({ signal_kind: null, evidence_excerpt: 'Cedar Studio has parted ways with its director' }), tie)
+  assert.doesNotMatch(body({ signal_kind: 'news', evidence_excerpt: 'Cedar Studio Leadership Shake-Up in Leeds' }), tie)
+  assert.match(body({ signal_kind: null, evidence_excerpt: 'Cedar Studio opened a second office' }), tie)
+  // a later sentence that argues with the first one is not carried along, and gives no reason
+  for (const more of ['Critics say it will fail.', 'No one believes it.']) {
+    const text = body({ evidence_excerpt: `Cedar Studio opened an office. ${more}` })
+    assert.doesNotMatch(text, /Critics|No one/)
+    assert.doesNotMatch(text, tie)
+  }
+})
+
+test('#1710 a headline with the "was" left out, or a line about a longer-named company, is not repeated', () => {
+  for (const line of ['Cedar Studio acquired for $5m', 'Cedar Studio selected to supply Leeds schools', 'Cedar Studio valued at $5m', 'Cedar Studio Hospitality opened a plant']) {
+    assert.equal(opener({ evidence_excerpt: line }), 'I saw the October 30, 2025 news about Cedar Studio.', line)
+  }
+  // control: the same small words after a verb that stands alone
+  for (const line of ['Cedar Studio expanded into Leeds', 'Cedar Studio moved to Leeds', 'Cedar Studio partnered with a Leeds school', 'Cedar Studio moved to a larger studio']) {
+    assert.equal(opener({ evidence_excerpt: line }), `I saw that on October 30, 2025, ${line}.`)
+  }
+  // a sentence about the company is never the name of a job
+  for (const line of ['Cedar Studio seeks a nurse.', 'Cedar Studio hires nurse', 'Cedar Studio seeks nurse']) {
+    assert.equal(opener({ evidence_excerpt: line, signal: 'Hiring a nurse', signal_kind: null }), 'I saw your job posting, dated October 30, 2025.', line)
+  }
 })
