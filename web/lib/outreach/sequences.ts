@@ -24,6 +24,7 @@ import { pickVendor } from '../scan/runner.ts'
 import { getMemory, memoryPromptBlock } from '../memory.ts'
 import { memoryForLead } from './play-memory.ts'
 import { norm, replyReadAuthority, replySafetyStale } from './store.ts'
+import { sendingMailbox } from './mailbox.ts'
 
 // Multi-step sequences: step 1 is the normal approved outreach email; steps 2 and 3 are
 // follow-ups at +3 days and +7 days measured from the step-1 send, for leads who never
@@ -236,6 +237,9 @@ export function enrollColdSequence(db: Database.Database, tenantId: string, mess
   const now = d.now ?? Math.floor(Date.now() / 1000)
   const m = db.prepare("SELECT id, lead_id, to_email, subject, body, status, sent_at, gmail_id, thread_id, test FROM outreach_messages WHERE id = ? AND tenant_id = ?").get(messageId, tenantId) as { id: string; lead_id: string; to_email: string; subject: string; body: string; status: string; sent_at: number | null; gmail_id: string | null; thread_id: string | null; test: number } | undefined
   if (!m || m.status !== 'sent' || !m.sent_at) return null // only a proven send enrolls; never a draft/uncertain
+  // Later steps go out through the Gmail connection, in the first email's Gmail thread (runSequences): a first email
+  // that went out from an app-password mailbox has neither, so it is not enrolled into a set that could never send.
+  if (!m.gmail_id || sendingMailbox(db, tenantId)?.kind === 'smtp') return null
   const lead = db.prepare('SELECT l.company, l.name, l.signal, l.source_url FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ?').get(m.lead_id, tenantId) as { company: string; name: string; signal: string; source_url: string } | undefined
   if (!lead) return null
   if (likelyRecipient(db, tenantId, m.lead_id, m.to_email)) return null   // never an automatic follow-on to a likely email
@@ -337,6 +341,9 @@ export function approveSequence(db: Database.Database, tenantId: string, sequenc
   if (likelyRecipient(db, tenantId, s.lead_id, s.to_email)) throw new SequenceError(LIKELY_NEEDS_CLICK)
   const root = db.prepare('SELECT status FROM outreach_messages WHERE tenant_id = ? AND id = ? AND lead_id = ? AND to_email = ?').get(tenantId,s.message_id,s.lead_id,s.to_email) as {status:string} | undefined
   if (!root || !['draft','approved'].includes(root.status)) throw new SequenceError('not_a_draft')
+  // Later steps go out through the Gmail connection only (runSequences below). A workspace that sends from its own
+  // mailbox with an app password is told so here, rather than approving a set whose follow-ups would never send.
+  if (sendingMailbox(db, tenantId)?.kind === 'smtp') throw new SequenceError('followups_need_google')
   if (!replyReadAuthority(db,tenantId)) throw new SequenceError('reading_not_enabled')
   const steps = db.prepare('SELECT step, subject, body FROM sequence_steps WHERE tenant_id = ? AND sequence_id = ?').all(tenantId, sequenceId) as { step: number; subject: string; body: string }[]
   // Production sets are always exactly MAX_STEPS. A shorter set is accepted only for the

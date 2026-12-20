@@ -12,7 +12,7 @@ import { migrateConnectors } from '../lib/connectors/store.ts'
 import { migrateAutopilot } from '../lib/outreach/autopilot.ts'
 import { migrateLedger } from '../lib/outreach/ledger.ts'
 import { migrateReplies, acceptReadConsent, revokeReadConsent } from '../lib/outreach/replies.ts'
-import { migrateSequences, createSequence, approveSequence, resumeSequences } from '../lib/outreach/sequences.ts'
+import { migrateSequences, createSequence, approveSequence, resumeSequences, enrollColdSequence, acceptAutoSequencePolicy, autoSequencePolicyAccepted, AUTO_SEQUENCE_POLICY } from '../lib/outreach/sequences.ts'
 import { migrateSchedulerRuns } from '../lib/ops/scheduler-runs.ts'
 import { replyReadAuthority, replySafetyStale } from '../lib/outreach/store.ts'
 import { imapProblemLine } from '../lib/email/imap-state-copy.ts'
@@ -655,7 +655,7 @@ test('#2122 an empty mailbox that was renumbered is noted once, not on every pas
   assert.deepEqual([cursor(db2).v, cursor(db2).uid, cursor(db2).state], [null, null, 'timeout'])
 })
 
-test('#2122 reading replies over IMAP is read authority like Gmail reading: sequences can be approved and resumed, and a failing or stale mailbox holds exactly as stale Gmail reading does', async () => {
+test('#2122 reading replies over IMAP is read authority like Gmail reading: sending can be resumed, a failing or stale mailbox holds exactly as stale Gmail reading does, and a sequence is refused in words while follow-ups need Google', async () => {
   const db = setup()
   migrateSchedulerRuns(db)
   await connect(db)
@@ -675,7 +675,9 @@ test('#2122 reading replies over IMAP is read authority like Gmail reading: sequ
 
   // no consent recorded: no authority, whatever the mailbox
   assert.equal(replyReadAuthority(db, 'A'), false)
-  assert.equal(approving(), 'reading_not_enabled')
+  // follow-up steps only go out through a Google connection, so a workspace that sends from an app-password mailbox
+  // is refused at approval, in words: a sequence is never approved to then send nothing
+  assert.equal(approving(), 'followups_need_google')
   assert.equal(resuming(), 'reading_not_enabled')
   assert.equal(replySafetyStale(db, 'A', a.email, NOW + 100), true)
 
@@ -683,7 +685,13 @@ test('#2122 reading replies over IMAP is read authority like Gmail reading: sequ
   acceptReadConsent(db, 'A')
   assert.equal(replyReadAuthority(db, 'A'), true)
   assert.equal(resuming(), 'resumed')
-  assert.notEqual(approving(), 'reading_not_enabled')
+  assert.equal(approving(), 'followups_need_google')
+  assert.equal((db.prepare('SELECT status FROM sequences WHERE id = ?').get(seq) as { status: string }).status, 'draft')
+  // the automatic enrolment of a just-sent first email is left out the same way: nothing is put in flight that cannot send
+  acceptAutoSequencePolicy(db, 'A', AUTO_SEQUENCE_POLICY)
+  assert.equal(autoSequencePolicyAccepted(db, 'A'), true)
+  assert.equal(enrollColdSequence(db, 'A', a.mid, { businessName: 'Acme', now: NOW }), null)
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM sequences WHERE tenant_id = 'A' AND message_id = ?").get(a.mid) as { n: number }).n, 0)
   assert.equal(replySafetyStale(db, 'A', a.email, NOW + 100), true)
   // a successful read inside the same two-hour window Gmail reading uses: fresh; outside it: stale
   synced(NOW)

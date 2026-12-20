@@ -53,3 +53,12 @@ test('#2122 the saved incoming server is shown and kept on a re-save, removing i
   assert.match(inbox, /nullableText\(v\.reading_problem \?\? null\)/)
   assert.match(inbox, /\{i\.reading_notice && <p[^>]*role="status"[^>]*data-testid="reading-notice"[^>]*>\{i\.reading_notice\}/)
 })
+
+test('#2122 approving a sequence from an app-password mailbox is refused in a plain sentence, not a code', () => {
+  const src = read('../app/app/outreach/sequences-client.tsx')
+  const m = /followups_need_google: ?'([^']+)'/.exec(src)
+  assert.ok(m)
+  assert.match(m[1], /need a Google connection for now/)
+  assert.match(m[1], /Nothing was approved/)
+  assert.doesNotMatch(m[1], /imap|smtp|_/i)
+})

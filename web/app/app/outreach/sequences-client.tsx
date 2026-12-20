@@ -24,6 +24,7 @@ const COPY: Record<string,string> = {
   undeliverable: 'This address can’t receive email. Nothing was sent.',
   not_sales_contact: 'The published address is for recruitment, support, privacy or another restricted purpose. Saved words remain unchanged; approval and sending are blocked.',
   reading_not_enabled: SEQUENCES_NEED_READING,
+  followups_need_google: 'Follow-up sequences need a Google connection for now. Your mailbox is connected with an app password, and dazl can only send follow-up steps through Gmail. Nothing was approved and nothing will be sent automatically. You can still approve and send each email yourself.',
   sender_identity_missing:'Add your sender name and mailing address in the form at the top of this page.',
   gmail_not_connected:'Connect Gmail in Settings.',
   uncertain_send:'A send with an unknown outcome is holding all sending on your account until it is reviewed. Check Gmail Sent and mark it sent or not sent above, then resume sending.',
