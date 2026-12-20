@@ -1175,7 +1175,7 @@ CREATE TABLE trial_reservations (
       created_at  INTEGER NOT NULL,
       settled_at  INTEGER,
       settled_attempt INTEGER
-    , kind TEXT NOT NULL DEFAULT 'scan' CHECK (kind IN ('scan', 'site_read')), spent_usd REAL CHECK (spent_usd IS NULL OR spent_usd >= 0));
+    , kind TEXT NOT NULL DEFAULT 'scan' CHECK (kind IN ('scan', 'site_read')), spent_usd REAL CHECK (spent_usd IS NULL OR spent_usd >= 0), given_back_at INTEGER);
 
 CREATE TABLE trial_scans (
       tenant_id TEXT NOT NULL,
@@ -1524,6 +1524,8 @@ CREATE INDEX tenant_connections_tenant ON tenant_connections (tenant_id);
 CREATE INDEX tenant_plans_customer ON tenant_plans (stripe_customer_id);
 
 CREATE INDEX trial_reservations_day ON trial_reservations (day, tenant_id);
+
+CREATE UNIQUE INDEX trial_reservations_given_back ON trial_reservations (tenant_id) WHERE given_back_at IS NOT NULL;
 
 CREATE INDEX trial_scans_ip ON trial_scans (ip_hash, created_at);
 

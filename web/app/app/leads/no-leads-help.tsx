@@ -12,7 +12,7 @@ import { NEW_SEARCH_LABEL, SEARCH_FORM_HREF } from '../../../lib/search-entry.ts
 // companies, cities or industries.
 
 export interface NoLeadsHelpAction { text: string; href: string }
-export type NoLeadsOutcome = Pick<ScanOutcome, 'kind' | 'label' | 'detail' | 'next'>
+export type NoLeadsOutcome = Pick<ScanOutcome, 'kind' | 'label' | 'detail' | 'next'> & Pick<Partial<ScanOutcome>, 'not_counted'>
 
 export function noLeadsHelp(outcome: NoLeadsOutcome): { reason: string; actions: NoLeadsHelpAction[] } {
   const reason = outcome.detail ? `${outcome.label}. ${outcome.detail}` : `${outcome.label}.`
@@ -28,6 +28,7 @@ export function NoLeadsHelp({ outcome }: { outcome: NoLeadsOutcome }) {
   return (
     <div className="p-10 text-center text-sm" data-testid="no-leads-help">
       <p className="text-gray-500">{h.reason}</p>
+      {outcome.not_counted && <p className="text-gray-500 mt-1" data-testid="search-not-counted">{outcome.not_counted}</p>}
       <div className="flex flex-wrap items-center justify-center gap-2 mt-3">
         {h.actions.map(a => <a key={a.href} className="btn-ghost btn-sm" href={a.href}>{a.text}</a>)}
       </div>
