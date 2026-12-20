@@ -4,7 +4,7 @@
 // a link that is down, or that does not state the bounded subscription contract, fails the call - it never falls back to a key.
 import { ProviderError, type DetailedCompletion, type Provider } from './provider.ts'
 import { SpendRefused } from './spend-guard.ts'
-import { gatewayBusy, gatewayBusyPause, GATEWAY_BUSY_RETRIES } from './gateway-busy.ts'
+import { gatewayBusy, gatewayBusyPause, GATEWAY_BUSY_RETRIES, provenProviderLimit } from './gateway-busy.ts'
 import { configuredTimeoutMs } from './timeout-env.ts'
 import { modelCostUsd, reserveScanSpend, servedCostUsd } from '../scan/spend-cap.ts'
 import { CODEX_MODEL, CODEX_TRANSPORT, onChatgptTest } from './chatgpt-test.ts'
@@ -54,7 +54,8 @@ async function linkCompletion(prompt: string, fetchImpl: typeof fetch, maxTokens
   if (busy) { await hold?.settle(0); throw new ProviderError('retry', 'subscription_link_busy', 'none') } // no model call was made
   if (!res.ok) {
     if (res.status >= 500) { hold?.uncertain(); throw new ProviderError('retry', 'subscription_link_failed', 'uncertain', res.status) }
-    await hold?.settle(null); hold?.rejected(res.status)
+    const limit = await provenProviderLimit(res)
+    await hold?.settle(limit ? 0 : null); hold?.rejected(res.status, limit)
     throw new ProviderError('retry', 'subscription_link_refused', 'rejected', res.status)
   }
   let data: Record<string, unknown>

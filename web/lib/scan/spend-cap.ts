@@ -304,6 +304,9 @@ export function effectiveCapUsd(ctx: ScanSpendCtx): number | null {
 const uncertainAttempts = new WeakSet<ScanSpendCtx>() // one entry per attempt: the context is opened once around the whole attempt
 // A vendor answered a request with a documented rejection (429, 400, ...): counted, never retried, and no further paid request of ANY vendor in this attempt.
 const rejectedAttempts = new WeakMap<ScanSpendCtx, number>()
+const limitedAttempts = new WeakMap<ScanSpendCtx, { retryAt: number | null }>()
+// The provider's proven rate limit that stopped this attempt, with the latest time it gave; null when there was none.
+export function spendAttemptLimit(): { retryAt: number | null } | null { const c = store.getStore(); return (c && limitedAttempts.get(c)) ?? null }
 // #382: the BYOK enrichment vendors (the tenant's OWN Apollo / PDL keys, the contact waterfall in lib/enrich/index.ts) are the
 // exception. Their documented rejection (a bad key, a 429) stops THAT vendor for the rest of the attempt and nothing else: the
 // waterfall's next provider is a different vendor on a different key and account, so an Apollo 401 says nothing about PDL, and it
@@ -331,7 +334,8 @@ export interface SpendHold {
   uncertainDurable(): Promise<void>
   // The vendor refused the request (documented rejection status); call after settle(). The attempt stops paying and the scan ends with its own status
   // (a BYOK enrichment vendor: only that vendor stops, see VENDOR_SCOPED_REJECTION).
-  rejected(status: number): void
+  // `limit`: the provider proved this refusal was its rate limit and ran nothing (lib/llm/gateway-busy.ts provenProviderLimit).
+  rejected(status: number, limit?: { retryAt: number | null } | null): void
 }
 
 const reasonOf = (e: unknown): string => (e instanceof SpendRefused ? e.reason : 'cost_invalid').slice(0, 80)
@@ -459,7 +463,8 @@ export async function reserveScanSpend(kind: SpendKind, cost: () => number, nati
       try { await db.run("UPDATE scan_spend_calls SET reason = 'maybe_billed' WHERE id = ? AND user_id = ? AND scan_job_id = ? AND status = 'reserved'", [id, ctx.tenantId, ctx.jobId]) }
       catch (e) { captureError(e, { source: 'worker', where: 'scan-spend-cap:mark-uncertain', tenantId: ctx.tenantId, ref: ctx.jobId }) }
     },
-    rejected(status) {
+    rejected(status, limit) {
+      if (limit) limitedAttempts.set(ctx, { retryAt: Math.max(limit.retryAt ?? 0, limitedAttempts.get(ctx)?.retryAt ?? 0) || null })
       // A 404 is not scoped: no source shows an Apollo not-found is unbilled or harmless, so it keeps the attempt-wide stop (PDL's
       // documented, unbilled 404 no-match never calls rejected()).
       if (vendor && status !== 404) { const m = rejectedVendors.get(ctx) ?? new Map<'apollo' | 'pdl', number>(); if (!m.has(vendor)) m.set(vendor, status); rejectedVendors.set(ctx, m) }

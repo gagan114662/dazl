@@ -9,7 +9,7 @@ import { SearchRoom } from './search-room.ts'
 import { CODEX_MODEL, CODEX_TRANSPORT, onChatgptTest } from '../llm/chatgpt-test.ts'
 import { configuredTimeoutMs } from '../llm/timeout-env.ts'
 import { OWNER_POOL_LIMIT_REASON } from '../llm/spend-pool.ts'
-import { gatewayBusy, gatewayBusyPause, GATEWAY_BUSY_RETRIES } from '../llm/gateway-busy.ts'
+import { gatewayBusy, gatewayBusyPause, GATEWAY_BUSY_RETRIES, provenProviderLimit } from '../llm/gateway-busy.ts'
 import { sourceBatch, sourceWindow } from './source-batch.ts'
 import { sourceRounds, queryKey, prioritizeSources, recoveryReason, type RecoveryReport } from './recovery.ts'
 import type { DiscoverCounts } from '../discover/card.ts'
@@ -377,7 +377,9 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
       }
       if (response.status < 500) {
         refusedRuns.add(usage)
-        hold?.rejected(response.status)
+        const limit = await provenProviderLimit(response)
+        hold?.rejected(response.status, limit)
+        if (limit) { await hold?.settle(0); settled = true }
         console.warn(JSON.stringify({type:'buyer_completion_rejected',stage:responseKind,status:response.status,gateway_error:'provider_refused',retry:false}))
       } else if (research && flatPlan) interrupt(response.status, 'gateway_unavailable')
       throw Object.assign(new Error(response.status === 404 ? 'discovery_model_unavailable' : 'model_request_failed'), { status: response.status })
