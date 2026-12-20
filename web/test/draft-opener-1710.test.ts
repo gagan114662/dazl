@@ -121,7 +121,7 @@ test('#1710 a denied, stopped or disputed event is never turned into a reason or
     ['Cedar Studio denied it opened a recruitment centre', {}],
   ] as const) {
     const text = body({ evidence_excerpt: line, ...over }, 'Recruitment software')
-    assert.match(text, new RegExp(line.replace(/^Cedar Studio /, '')), 'the qualifying words stay')
+    assert.equal(text.split('\n\n')[1], 'I came across Cedar Studio and thought it was worth writing directly.', line)
     assert.doesNotMatch(text, tie, line)
   }
   // the publisher says it is not hiring: there is no posting to have seen
@@ -179,19 +179,19 @@ test('#1710 a headline with the "was" left out, or a line about a longer-named c
   }
 })
 
-test('#1710 a word that only names what was opened, won or hired for is not bad news; what happened to the company is', () => {
-  for (const line of ['Cedar Studio hired a new fraud analyst', 'Cedar Studio opened a new injury clinic', 'Cedar Studio opened a fine dining restaurant', 'Cedar Studio opened a fail-safe lab']) {
-    assert.match(body({ evidence_excerpt: line }), new RegExp(`I saw that on October 30, 2025, ${line}\\.[^]*That news is why I'm writing`))
-  }
-  assert.equal(opener({ evidence_excerpt: 'Cedar Studio is hiring a Fraud Analyst', signal: 'Hiring an analyst', signal_kind: null }), 'I saw from the October 30, 2025 posting that Cedar Studio is hiring a Fraud Analyst.')
-  for (const line of ['Cedar Studio opened in 2019 and was fined £2m', 'Cedar Studio raised £2m after a data breach', 'Cedar Studio opened an office. It was fined in May.',
-    'Cedar Studio expanded but lost its main contract', 'Cedar Studio opened a clinic and lost its licence', 'Cedar Studio growth hit by fraud',
-    'Cedar Studio opened a fraud unit, fined £2m', 'Cedar Studio hired 40 staff, sued by a former employee', 'Cedar Studio opened an office in Leeds, where two people died',
-    'Cedar Studio opened an office with a data breach', 'Cedar Studio raised $5m with a fraud probe pending', 'Cedar Studio opened a clinic, two patients died', 'Cedar Studio raised $5m to pay a fine']) {
+test('#1710 a bad or disputed word anywhere in the cited line gives the neutral opener and no reason for writing', () => {
+  for (const line of ['Cedar Studio opened an office – two killed', 'Cedar Studio opened an office: three people injured', 'Cedar Studio opened an office (fined £1m)', 'Cedar Studio opened an office - 40 jobs lost',
+    'Cedar Studio opened an office / 40 redundancies', 'Cedar Studio scrapped plans to open a second office', 'Cedar Studio abandoned its Leeds office plan', 'Cedar Studio postponed its launch',
+    'Cedar Studio delayed its launch', 'Cedar Studio ditched its office plan', 'Cedar Studio opened a new office and fired 40 staff', 'Cedar Studio sacked 40 staff', 'Cedar Studio is downsizing its office',
+    'Cedar Studio is winding up', 'Cedar Studio was wound up', 'Cedar Studio has shrunk its team', 'Cedar Studio exited the market', 'Cedar Studio went bust', 'Cedar Studio expanded as its director quit', 'Cedar Studio expanded after its director resigned',
+    'Cedar Studio opened in 2019 and was fined £2m', 'Cedar Studio raised £2m after a data breach', 'Cedar Studio opened an office. It was fined in May.', 'Cedar Studio opened a fraud unit, fined £2m',
+    'Cedar Studio opened an office in Leeds, where two people died', 'Cedar Studio raised $5m to pay a fine', 'Cedar Studio growth hit by fraud']) {
     const text = body({ evidence_excerpt: line })
     assert.equal(text.split('\n\n')[1], 'I came across Cedar Studio and thought it was worth writing directly.', line)
     assert.doesNotMatch(text, /is why I'm writing/, line)
   }
+  // control: a clean growth line
+  assert.match(body({ evidence_excerpt: 'Cedar Studio opened a second office in Leeds' }), /I saw that on October 30, 2025, Cedar Studio opened a second office in Leeds\.[^]*That news is why I'm writing to you\./)
 })
 
 test('#1710 "X sold to Y" and "X set to open" are headlines, and a job title does not start with the company', () => {
