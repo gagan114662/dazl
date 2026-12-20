@@ -74,6 +74,29 @@ SCHEMAS = {
     )}),
 }
 
+def provider_limit(error):
+    """The provider's own proof that it refused a request for its rate limit and ran nothing: the same rule as
+    web/lib/llm/provider-retry.ts isProvenRateLimitRefusal. Returns the answer to pass on, or None when it is not proven."""
+    import re
+    body, response = getattr(error, 'body', None), getattr(error, 'response', None)
+    if getattr(error, 'sent_once', False) is not True or getattr(error, 'status_code', None) != 429 or not isinstance(body, dict) or response is None:
+        return None
+    detail = body.get('error')
+    if body.get('type') != 'error' or not isinstance(detail, dict) or detail.get('type') != 'rate_limit_error' or 'usage' in body or 'content' in body:
+        return None
+    if not isinstance(detail.get('message'), str) or not detail['message']:
+        return None
+    reason = detail.get('details')
+    if isinstance(reason, dict) and 'error_code' in reason and reason['error_code'] != 'ramp_limit_exceeded':
+        return None
+    request_id = response.headers.get('request-id')
+    if not request_id or not re.fullmatch(r'req_[a-zA-Z0-9]+', request_id) or body.get('request_id') != request_id:
+        return None
+    wait = response.headers.get('retry-after') or ''
+    known = re.fullmatch(r'[0-9]{1,6}', wait) and int(wait) > 0
+    return {'error': 'provider_rate_limited', **({'retry_after_s': int(wait)} if known else {})}
+
+
 class InvalidCompletion(ValueError):
     """A request rejected locally before any model call."""
 
@@ -122,6 +145,8 @@ def complete_once(payload, *, resolve, build, kwargs_for):
     except Exception as error:
         if not dispatched:
             raise InvalidCompletion('native_setup_unavailable') from error
+        # A client that sends again by itself can be refused after an earlier send that ran: its refusal proves nothing.
+        error.sent_once = getattr(client, 'max_retries', None) == 0
         raise
     finally:
         # A cleanup failure must not erase a receipt or replace a refusal.
@@ -506,6 +531,9 @@ def create_app(token, complete=None, codex=None, codex_ready=None):
                     if not using_codex:
                         return web.json_response({'error': 'accounting_uncertain'}, status=502)
                     status = 502
+                limit = None if using_codex else provider_limit(error)
+                if limit:
+                    return web.json_response(limit, status=429)
                 return web.json_response({'error': 'completion_unavailable'}, status=status)
         except asyncio.CancelledError:
             if not dispatched:

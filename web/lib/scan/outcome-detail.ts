@@ -24,7 +24,7 @@ export async function recordedStopRefusalReason(db: Db, tenantId: string, job: {
 // GetFoolish/dazl-qa#48: what the person can do about a refusal the provider proved, as the run recorded it in the stop block
 // (their key, our service, or the request itself). null when not recorded. Read-only and owner-scoped.
 export async function recordedProviderRefusal(db: Db, tenantId: string, job: { id: string; error: string | null }): Promise<string | null> {
-  if (job.error !== 'provider_rejected' && job.error !== 'key_rejected') return null
+  if (job.error !== 'provider_rejected' && job.error !== 'key_rejected' && job.error !== 'provider_rate_limited') return null
   return outcomeInputs((await readRunReport(db, tenantId, job.id) as unknown[] | null)?.at(-1), [], 'failed').provider_refusal ?? null
 }
 
