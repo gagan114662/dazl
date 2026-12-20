@@ -214,8 +214,10 @@ jobs:
   # Before the label these three jobs are SKIPPED, never red: a red check always means something failed. GitHub counts a
   # skipped required check as passed, so a deferred job must not carry the required name: it is skipped under its own name,
   # "test-sqlite" and "test-postgres" stay "Expected, waiting for status", and the merge stays blocked until the label.
+  # GitHub shows the name of a skipped job as the raw expression (seen on #2394), so the expression starts with the plain words;
+  # a non-empty string is true and changes nothing in the result.
   test-sqlite:
-    name: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) && 'test-sqlite' || 'test-sqlite (deferred until ready-to-merge)' }}
+    name: ${{ 'test-sqlite deferred until ready-to-merge' && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) && 'test-sqlite' || 'test-sqlite (deferred until ready-to-merge)' }}
     if: ${{ always() && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) }}
     needs: [fast-pr, sqlite-shard]
     runs-on: ubuntu-latest
@@ -235,7 +237,7 @@ jobs:
           [ "$FULL_CI" = true ] && [ "$SHARDS" = success ] || { echo "::error::Shards: $SHARDS"; exit 1; }
 
   test-postgres:
-    name: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) && 'test-postgres' || 'test-postgres (deferred until ready-to-merge)' }}
+    name: ${{ 'test-postgres deferred until ready-to-merge' && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) && 'test-postgres' || 'test-postgres (deferred until ready-to-merge)' }}
     if: ${{ always() && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) }}
     needs: [fast-pr, postgres-shard]
     runs-on: ubuntu-latest
@@ -256,7 +258,7 @@ jobs:
 
   # Reports the combined result of the two required database checks.
   full-suite:
-    name: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) && 'full-suite' || 'full-suite (deferred until ready-to-merge)' }}
+    name: ${{ 'full-suite deferred until ready-to-merge' && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) && 'full-suite' || 'full-suite (deferred until ready-to-merge)' }}
     if: ${{ always() && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) }}
     needs: [test-sqlite, test-postgres]
     runs-on: ubuntu-latest

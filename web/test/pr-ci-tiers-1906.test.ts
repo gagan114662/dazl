@@ -14,7 +14,7 @@ const read = (name: string) => load(readFileSync(new URL(`../../.github/workflow
 const bare = (expression: string) => expression.replace(/^\$\{\{ | \}\}$/g, '')
 function assertDefersWithoutRed(id: string, job: Job) {
   assert.equal(job.if, `\${{ always() && (${bare(full)}) }}`, `${id} is skipped, not failed, before the label`)
-  assert.equal(job.name, `\${{ (${bare(full)}) && '${id}' || '${id} (deferred until ready-to-merge)' }}`, `${id} never reports the required name while deferred`)
+  assert.equal(job.name, `\${{ '${id} deferred until ready-to-merge' && (${bare(full)}) && '${id}' || '${id} (deferred until ready-to-merge)' }}`, `${id} never reports the required name while deferred`)
 }
 const full = "${{ github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved') }}"
 
