@@ -45,10 +45,8 @@ for (const [name, mainGroup] of [['web-ci', 'web-ci-main'], ['release-gate', 're
     const text = wf(name)
     assert.equal(groupFor(text, pr), `${name}-1504`)
     assert.equal(evalExpr(concurrency(text).cancel, pr), 'true')
-    // #1906: a label change is the same commit; cancelling web-ci there would leave its required checks red without a failure
-    if (name === 'web-ci') for (const action of ['labeled', 'unlabeled', 'reopened']) {
-      assert.equal(evalExpr(concurrency(text).cancel, { ...pr, action }), 'false', `${action} must not cancel the run on the same commit`)
-    }
+    // a label right after opening must not leave two full runs queued
+    assert.equal(evalExpr(concurrency(text).cancel, { ...pr, action: 'labeled' }), 'true')
     if (/workflow_dispatch:/.test(text)) {
       assert.notEqual(groupFor(text, dispatch), mainGroup, 'a workflow_dispatch run is not in the main push group')
       assert.equal(evalExpr(concurrency(text).cancel, dispatch), 'false')
