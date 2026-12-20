@@ -4,7 +4,7 @@ import { getDb } from '@/lib/db/client'
 import { verifySmtpMailbox } from '@/lib/email/smtp-connect'
 import { cleanAppPassword } from '@/lib/email/provider-notes'
 import { EMAIL_RE } from '@/lib/gmail/mime'
-import { disconnectSmtpMailbox, imapMailboxStatus, removeImapSettings, saveSmtpMailbox, smtpMailboxStatus } from '@/lib/email/smtp-store'
+import { disconnectSmtpMailbox, imapMailboxStatus, removeImapSettings, savedIncoming, saveSmtpMailbox, smtpMailboxStatus } from '@/lib/email/smtp-store'
 import { IMAP_TLS_PORT, verifyImapMailbox } from '@/lib/email/imap-client'
 import { sameOriginJson } from '@/lib/same-origin'
 import { requireUser } from '@/lib/scan/service'
@@ -32,7 +32,7 @@ export async function PUT(req: NextRequest) {
   const { host, port, username, password: typedPassword, imapHost } = body as Record<string, unknown>
   const password = typeof typedPassword === 'string' && typeof host === 'string' ? cleanAppPassword(typedPassword, host) : typedPassword
   // Optional: the mailbox's incoming server, so replies and delivery notices can be read (Refs #2122). Absent or empty,
-  // the incoming server already saved is kept (and signed in to again with these details); with none saved the
+  // the incoming server already saved for this address is kept (and signed in to again with these details); with none saved the
   // connection only sends. Removing it is DELETE with part 'incoming', never a side effect of a save.
   if (imapHost !== undefined && imapHost !== null && (typeof imapHost !== 'string' || imapHost.length > 253)) {
     return NextResponse.json({ error: 'Invalid SMTP settings' }, { status: 400 })
@@ -51,7 +51,7 @@ export async function PUT(req: NextRequest) {
   } catch {
     return NextResponse.json({ error: 'Could not verify the SMTP mailbox' }, { status: 422 })
   }
-  const incoming = typed ?? (await imapMailboxStatus(await getDb(), user.tenantId))?.host ?? null
+  const incoming = typed ?? (await savedIncoming(await getDb(), user.tenantId, mailbox.username))?.host ?? null
   // The incoming server is signed in to as well, with the same address and app password, before anything is saved: a
   // mailbox is never stored half-working. Port 993 only (TLS from the first byte); no message is read here.
   if (incoming) {

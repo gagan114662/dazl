@@ -1213,6 +1213,8 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
   // that mailbox after every await.
   const via = sendingMailbox(db, tenantId)
   if (!via) release('gmail_not_connected')
+  // Written before anything can leave, so an email whose outcome stays unknown still names the mailbox a reply would go to.
+  db.prepare("UPDATE outreach_messages SET sent_from = ? WHERE id = ? AND status = 'sending'").run(via!.email, id)
   // This claim counts itself. #1618: a person's own send is held to the cap for the account's age, counted per
   // account day. #2054: the account's zone is resolved here, on the Db layer - this function is async, so the
   // synchronous count below takes it as an argument (an authorized send never reads it: it keeps the fixed

@@ -6,7 +6,9 @@
 import type { Db } from '../db/client.ts'
 import { READ_CONSENT_VERSION } from './read-consent.ts'
 import { readGmailStatus } from '../gmail/oauth.ts'
-import { imapMailboxStatus, imapReadingAddress } from '../email/smtp-store.ts'
+import { imapMailboxStatus, imapReadingAddress, type ImapMailboxStatus } from '../email/smtp-store.ts'
+import { norm } from './store.ts'
+import { unreadSend } from './sent-from.ts'
 import { imapProblemLine, imapUnreadableLine } from '../email/imap-state-copy.ts'
 
 export async function hasReadConsentDb(db: Db, tenantId: string): Promise<boolean> {
@@ -30,13 +32,26 @@ export async function replyReadingOn(db: Db, tenantId: string): Promise<boolean>
 // only the replies to what it sent: every mailbox dazl sent from in that time has to be one it reads, and an own mailbox
 // that was never read in full, or whose last read failed, does not count. Otherwise the count is unknown. Emails sent by hand are counted apart.
 export async function repliesObserved(db: Db, tenantId: string, since = 0): Promise<boolean> {
-  const gmail = await gmailReadingOn(db, tenantId)
-  const state = (await hasReadConsentDb(db, tenantId)) && await imapReadingAddress(db, tenantId) ? await imapMailboxStatus(db, tenantId) : null
-  const own = !!state && state.read_at !== null && (state.state === null || state.state === 'ok')
-  if (gmail && own) return true
-  if (!gmail && !own) return false
+  const gmail = await gmailReadingOn(db, tenantId) ? (await readGmailStatus(db, tenantId))?.email ?? null : null
+  const own = await ownMailbox(db, tenantId)
+  const imap = own && own.state.read_at !== null && own.reading === 'on' ? own.address : null
+  if (!gmail && !imap) return false
+  const unread = unreadSend({ gmail: gmail && norm(gmail), imap: imap && norm(imap) })
   return !(await db.get(`SELECT 1 AS n FROM outreach_messages WHERE tenant_id = ? AND status = 'sent' AND COALESCE(test, 0) = 0 AND sent_at >= ?
-    AND sent_manually_at IS NULL AND ${gmail ? 'gmail_id IS NULL AND smtp_message_id IS NOT NULL' : 'gmail_id IS NOT NULL'} LIMIT 1`, [tenantId, since]))
+    AND ${unread.sql} LIMIT 1`, [tenantId, since, ...unread.params]))
+}
+
+// The workspace's own mailbox as it is read now: the address, the last read, and whether that went well. Null without the
+// read consent or without an incoming server.
+async function ownMailbox(db: Db, tenantId: string): Promise<{ address: string; state: ImapMailboxStatus; reading: 'on' | 'failing' } | null> {
+  if (!(await hasReadConsentDb(db, tenantId))) return null
+  const address = await imapReadingAddress(db, tenantId)
+  const state = address ? await imapMailboxStatus(db, tenantId) : null
+  return address && state ? { address, state, reading: state.state === null || state.state === 'ok' ? 'on' : 'failing' } : null
+}
+// What the Outreach page says about it.
+export async function ownMailboxReading(db: Db, tenantId: string): Promise<'on' | 'failing' | 'off'> {
+  return (await ownMailbox(db, tenantId))?.reading ?? 'off'
 }
 
 // What the Inbox says about reading: whether the consent stands, whether a mailbox can be read at all, and the address

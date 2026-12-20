@@ -16,15 +16,17 @@
 //     it, is read again on the next pass; a message already recorded is never recorded twice (its key is its own Message-ID).
 //
 // A changed UIDVALIDITY (the provider renumbered the mailbox) means the stored UID no longer names anything: the pass
-// starts a new position under the new value and re-reads mail from a bounded number of days back. Replies recorded before
-// are recognised by their keys and change nothing. The first pass of a new connection reads the same bounded window.
+// starts a new position under the new value and re-reads mail from a week back, or from the last complete read if that
+// is longer ago. Replies recorded before
+// are recognised by their keys and change nothing. The first pass of a new connection reads the same
+// window, or from the oldest email sent from that address if that is longer ago.
 //
 // Every wait on the server is followed by a re-check that the read consent still stands and that the mailbox is still
 // this connection, before anything is stored. A failure is written on the connection as a fixed reason (shown in
 // Settings) and reported to the tick as a failed reply check; the server's own words and the sign-in are never kept.
 import { createHash } from 'node:crypto'
 import type Database from 'better-sqlite3'
-import { imapCredentials, imapReadAuthorityLost, imapReadingMailbox, recordImapRead, saveImapPosition, type ImapState } from '../outreach/mailbox.ts'
+import { imapCredentials, imapReadAuthorityLost, imapReadingMailbox, oldestSendFrom, recordImapRead, saveImapPosition, type ImapState } from '../outreach/mailbox.ts'
 import { imapCandidate, recordImapMessage, syncReplies, type SyncDeps, type SyncResult } from '../outreach/replies.ts'
 import { auditAt } from '../outreach/autopilot.ts'
 import { ImapError, openImap, type ImapDeps, type ImapHeader, type ImapLimits, type ImapMessage, type ImapSession } from './imap-client.ts'
@@ -101,8 +103,11 @@ export async function syncImapReplies(db: Database.Database, tenantId: string, d
     const reset = box.uidValidity !== null && box.uidValidity !== inbox.uidValidity
     const base = resumed ? box.lastUid! : 0
     // A new position (first read, or the mailbox was renumbered) starts from a bounded window, not from the mailbox's
-    // first message. SINCE compares whole days, so the window opens a day early.
-    const uids = resumed ? await session.searchUids({ afterUid: base }) : await session.searchUids({ since: now - (limits.windowDays + 1) * 86400 })
+    // first message. SINCE compares whole days, so the window opens a day early. It never opens after the last complete
+    // read of this mailbox, or, when there was none, after the oldest email sent from it: an answer in between would be lost.
+    const unreadSince = box.readAt ?? oldestSendFrom(db, tenantId, box.email) ?? now
+    const since = Math.min(now - limits.windowDays * 86400, unreadSince) - 86400
+    const uids = resumed ? await session.searchUids({ afterUid: base }) : await session.searchUids({ since })
     if (lost()) return notEnabled()
     if (reset) auditAt(db, tenantId, 'imap_mailbox_reset', 'the mailbox was renumbered by its provider; recent mail is read again', undefined, undefined, now)
 
@@ -181,7 +186,7 @@ export async function syncImapReplies(db: Database.Database, tenantId: string, d
     if (remaining > 0) {
       out.remaining = remaining
       // read only as far as the stored position, not as of now
-      out.freshAsOf = Math.min(now, lastDate ?? box.readAt ?? now - limits.windowDays * 86400)
+      out.freshAsOf = Math.min(now, lastDate ?? box.readAt ?? since)
     }
     if (lost()) return notEnabled()
     recordImapRead(db, tenantId, box.id, { state: 'ok', now, cursor: cursor(true), complete: remaining === 0 })
@@ -197,7 +202,7 @@ export async function syncImapReplies(db: Database.Database, tenantId: string, d
 
 // The one entry for reading replies, whatever the mailbox: Gmail's reply sync exactly as before for a workspace with no
 // incoming-mail settings; the IMAP read for one that has them; both when a workspace has an active read-granted Gmail
-// connection as well (each reads only the sends that went out through it, so nothing is counted twice).
+// connection as well (a reply both can see is recorded once: lib/outreach/replies.ts recordReply).
 export interface MailboxSyncDeps extends ImapSyncDeps { gmail?: SyncDeps }
 export async function syncMailboxReplies(db: Database.Database, tenantId: string, d: MailboxSyncDeps = {}): Promise<SyncResult> {
   if (!imapReadingMailbox(db, tenantId)) return syncReplies(db, tenantId, d.gmail)

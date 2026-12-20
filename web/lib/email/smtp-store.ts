@@ -6,7 +6,7 @@ import { tableExists } from '../db/table-exists.ts'
 
 // imap: the mailbox's incoming server (Refs #2122), saved only when the person gave one. dazl signs in to it with the
 // same address and app password to read replies and delivery notices; without it the connection only sends.
-// Left out, a save keeps the incoming server already stored (re-saving the sending details, or a new app password, must
+// Left out, a save keeps the incoming server already stored for the same address (re-saving the sending details, or a new app password, must
 // not silently stop reply reading); null clears it. Removing it without a re-save is removeImapSettings.
 type Mailbox = { host: string; port: number; username: string; password: string; imap?: { host: string; port: number } | null }
 type MailboxStatus = Omit<Mailbox, 'password'> & { id: string }
@@ -29,12 +29,16 @@ export function migrateSmtpMailboxes(db: Database.Database): void {
   }
   // #2122 IMAP reading (PG migration mailbox_imap_cursor): where the last read stopped (the mailbox's UIDVALIDITY and the last UID handled), the
   // state of the last attempt ('ok' or why it failed) with its time, and the time of the last complete read.
-  const missing = (column: string) => !columns.some(c => c.name === column)
-  if (missing('imap_uidvalidity')) db.exec('ALTER TABLE mailbox_connections ADD COLUMN imap_uidvalidity INTEGER')
-  if (missing('imap_last_uid')) db.exec('ALTER TABLE mailbox_connections ADD COLUMN imap_last_uid INTEGER')
-  if (missing('imap_state_at')) db.exec('ALTER TABLE mailbox_connections ADD COLUMN imap_state_at INTEGER')
-  if (missing('imap_read_at')) db.exec('ALTER TABLE mailbox_connections ADD COLUMN imap_read_at INTEGER')
-  if (missing('imap_state')) db.exec('ALTER TABLE mailbox_connections ADD COLUMN imap_state TEXT')
+  // Another process may add the same column first: that one error means it is there.
+  const addCol = (column: string, type: string) => {
+    if (columns.some(c => c.name === column)) return
+    try { db.exec(`ALTER TABLE mailbox_connections ADD COLUMN ${column} ${type}`) } catch (e) { if (!/duplicate column/i.test(String(e))) throw e }
+  }
+  addCol('imap_uidvalidity', 'INTEGER')
+  addCol('imap_last_uid', 'INTEGER')
+  addCol('imap_state_at', 'INTEGER')
+  addCol('imap_read_at', 'INTEGER')
+  addCol('imap_state', 'TEXT')
 }
 
 // The encryption context binds a stored app password to its workspace and connection: it never decrypts under another.
@@ -47,11 +51,14 @@ export async function saveSmtpMailbox(db: Db, workspaceId: string, mailbox: Mail
   const id = randomUUID()
   const now = new Date().toISOString()
   const ciphertext = encryptSecret(mailbox.password, context(workspaceId, id), master)
-  const stored = mailbox.imap === undefined ? await imapMailboxStatus(db, workspaceId) : null
+  const stored = mailbox.imap === undefined ? await savedIncoming(db, workspaceId, mailbox.username) : null
   const imap = mailbox.imap ?? (stored ? { host: stored.host, port: stored.port } : null)
   const imapCiphertext = imap ? encryptSecret(mailbox.password, imapCredentialContext(workspaceId, id), master) : null
-  // A save is a new connection (a new id): the incoming-mail settings are replaced with it, and the read position and
-  // state of the connection it replaces are cleared, never carried over to another mailbox.
+  // A save is a new connection (a new id): the incoming-mail settings are replaced with it and the last state is cleared.
+  // The read position stays when it is still the same mailbox (address and incoming server), so mail that arrived while
+  // the sign-in was broken is read next; another mailbox starts its own.
+  const same = 'lower(mailbox_connections.imap_username) = lower(excluded.imap_username) AND lower(mailbox_connections.imap_host) = lower(excluded.imap_host)'
+  const keep = (column: string) => `${column} = CASE WHEN ${same} THEN mailbox_connections.${column} ELSE NULL END`
   await db.run(`
     INSERT INTO mailbox_connections (id, tenant_id, provider, smtp_host, smtp_port, smtp_username,
       smtp_password_encrypted, imap_host, imap_port, imap_username, imap_password_encrypted, created_at, updated_at)
@@ -60,8 +67,8 @@ export async function saveSmtpMailbox(db: Db, workspaceId: string, mailbox: Mail
       smtp_port = excluded.smtp_port, smtp_username = excluded.smtp_username,
       smtp_password_encrypted = excluded.smtp_password_encrypted, imap_host = excluded.imap_host,
       imap_port = excluded.imap_port, imap_username = excluded.imap_username,
-      imap_password_encrypted = excluded.imap_password_encrypted, imap_uidvalidity = NULL, imap_last_uid = NULL,
-      imap_state = NULL, imap_state_at = NULL, imap_read_at = NULL, updated_at = excluded.updated_at
+      imap_password_encrypted = excluded.imap_password_encrypted, ${keep('imap_uidvalidity')}, ${keep('imap_last_uid')}, ${keep('imap_read_at')},
+      imap_state = NULL, imap_state_at = NULL, updated_at = excluded.updated_at
   `, [id, workspaceId, mailbox.host, mailbox.port, mailbox.username, ciphertext,
     imap?.host ?? null, imap?.port ?? null, imap ? mailbox.username : null, imapCiphertext, now, now])
   return id
@@ -83,6 +90,15 @@ export async function imapMailboxStatus(db: Db, workspaceId: string): Promise<Im
   if (!row?.host) return null
   const n = (v: number | null) => v === null ? null : Number(v)
   return { host: row.host, port: Number(row.port), state: row.state, state_at: n(row.state_at), read_at: n(row.read_at) }
+}
+
+// The incoming server saved for this address, or null. It is never kept for another address: the new sign-in must not be
+// sent to the old address's provider.
+export async function savedIncoming(db: Db, workspaceId: string, username: string): Promise<{ host: string; port: number } | null> {
+  const address = await imapReadingAddress(db, workspaceId)
+  if (!address || address.trim().toLowerCase() !== username.trim().toLowerCase()) return null
+  const saved = await imapMailboxStatus(db, workspaceId)
+  return saved && { host: saved.host, port: saved.port }
 }
 
 // The address replies are read from over IMAP, or null when the mailbox was saved without an incoming server (or the

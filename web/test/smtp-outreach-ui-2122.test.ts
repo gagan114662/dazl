@@ -27,7 +27,7 @@ test('with its own mailbox connected the page reads ready, and never shows the G
   const readiness = read('../app/app/outreach/send-readiness.tsx')
   assert.match(readiness, /if \(\(gmailOk \|\| smtpOk\) && senderOk\)/)
   assert.match(readiness, /Ready to send from \{gmailOk \? s\.gmail!\.email : s\.mailbox!\.email\}/)
-  assert.match(readiness, /Replies come to your own inbox; dazl does not read them yet\./)
+  assert.match(readiness, /Replies come to your own inbox\. dazl does not read them unless you turn on reply reading in Settings\./)
   assert.match(readiness, />Connect your mailbox in Settings<\/a>/)
   const page = read('../app/app/outreach/outreach-client.tsx')
   assert.match(page, /const gmailDownFor = \(sj: Mailboxes\) => sj\.mailbox\?\.kind !== 'smtp' && gmailReconnectNotice\(sj\.gmail\?\.status\)/)

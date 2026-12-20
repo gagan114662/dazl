@@ -398,6 +398,12 @@ function recordReply(db: Database.Database, tenantId: string, r: InboundReply): 
   const { from, at, cls, target, eligible, now } = r
   const threadId = r.thread
   return db.transaction(() => {
+    // A mailbox connected both ways is read twice: the same message, seen through the other one, is already recorded.
+    const imap = (id: string) => id.startsWith('imap:') ? 1 : 0
+    if (from && db.prepare("SELECT 1 FROM inbound_messages WHERE tenant_id = ? AND from_email = ? AND received_at = ? AND classification = ? AND (CASE WHEN substr(gmail_id, 1, 5) = 'imap:' THEN 1 ELSE 0 END) <> ?").get(tenantId, from, at, cls, imap(r.id))) {
+      if (cls !== 'auto') db.prepare('UPDATE followup_threads SET last_lead_reply_at = ? WHERE tenant_id = ? AND thread_id = ? AND (last_lead_reply_at IS NULL OR last_lead_reply_at < ?)').run(at, tenantId, threadId, at)
+      return null
+    }
     if (!logInbound(db, tenantId, { id: r.id, thread: r.thread, leadId: target?.lead_id ?? null, from, excerpt: r.excerpt, cls, at, sendId: target?.id ?? null }).changes || cls === 'auto') return null
     const candidates = target ? [target] : eligible
     if (tableExists(db,'sequences')) for (const send of candidates) db.prepare("UPDATE sequences SET status = 'replied', stop_reason = 'reply' WHERE tenant_id = ? AND lead_id = ? AND status IN ('approved','active')").run(tenantId,send.lead_id)
@@ -505,7 +511,8 @@ export async function recordDeliveryNotice(db: Database.Database, tenantId: stri
 // ---------- mail read over IMAP (Refs #2122, lib/email/imap-monitor.ts) ----------
 // A mailbox connected with an app password has no Gmail thread ids, so a message is matched to a send by Message-ID
 // alone: its In-Reply-To (else References) must name a Message-ID dazl put on a send from this mailbox's domain, and
-// that id must be a send recorded for THIS workspace that went out over the mailbox (not through Gmail). A subject, a
+// that id must be a send recorded for THIS workspace. It may have gone out through Google from the same address: those
+// answers are read here too, and one already recorded by Gmail's reply check is not counted again. A subject, a
 // sender address or a recipient address never matches anything by itself. What happens next is the code above: the same
 // classification, the same reply transaction, the same notice handling.
 
@@ -530,9 +537,9 @@ export async function recordImapMessage(db: Database.Database, tenantId: string,
   if (from === own) return true // the mailbox's own message in the conversation is not a reply
   const direct = referencedSendIds([header(g, 'in-reply-to') ?? ''], c.senderDomain)
   const refs = direct.length ? direct : referencedSendIds([header(g, 'references') ?? ''], c.senderDomain)
-  const sends: ReplySend[] = []
+  const sends: (ReplySend & { thread_id: string | null })[] = []
   for (const id of refs.slice(0, 20)) {
-    const send = db.prepare("SELECT id, lead_id, to_email FROM outreach_messages WHERE tenant_id = ? AND id = ? AND gmail_id IS NULL AND status IN ('sent','sending','uncertain')").get(tenantId, id) as ReplySend | undefined
+    const send = db.prepare("SELECT id, lead_id, to_email, thread_id FROM outreach_messages WHERE tenant_id = ? AND id = ? AND status IN ('sent','sending','uncertain')").get(tenantId, id) as typeof sends[number] | undefined
     if (send) sends.push(send)
   }
   if (!sends.length) return true // names no send of this workspace: not ours, nothing kept
@@ -551,7 +558,7 @@ export async function recordImapMessage(db: Database.Database, tenantId: string,
   const domainOf = (e: string) => e.split('@')[1] ?? ''
   const senderUnproven = !from || !sends.some(s => norm(s.to_email) === from || domainOf(norm(s.to_email)) === domainOf(from))
   const recorded = recordReply(db, tenantId, {
-    id: msg.id, thread: target ? `dazl.${target.id}@${c.senderDomain}` : msg.id, from, at: msg.at ?? c.now, excerpt: body.text.slice(0, 200), cls, target, eligible: sends, evidenceRef: msg.id, now: c.now, senderUnproven,
+    id: msg.id, thread: target ? target.thread_id ?? `dazl.${target.id}@${c.senderDomain}` : msg.id, from, at: msg.at ?? c.now, excerpt: body.text.slice(0, 200), cls, target, eligible: sends, evidenceRef: msg.id, now: c.now, senderUnproven,
     reviewNote: senderUnproven ? 'sender is not the recipient or on their domain' : unproven ? 'recipient mismatch' : body.status === 'ok' ? 'unclear wording' : `body ${body.status}`,
   })
   if (recorded) {

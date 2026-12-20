@@ -77,14 +77,23 @@ export const IMAP_LIMITS: ImapLimits = { connectMs: 8_000, idleMs: 12_000, total
 // as part of the server's answer.
 type Piece = string | Buffer
 interface Response { pieces: Piece[]; head: string }
+// Pieces accepted in one response, and responses accepted to one command. What this client asks for needs a handful of
+// pieces and at most one response per message listed (1000); a server that goes far past that is not answering the question.
+const MAX_PIECES = 256
+const MAX_RESPONSES = 10_000
 
 class Reader {
+  // Received bytes not yet consumed are buf[start, end). The buffer grows by doubling, so many small reads are copied
+  // a bounded number of times each.
   private buf: Buffer = Buffer.alloc(0)
-  // Bytes that arrived and are not yet joined to buf. They are joined once, when there is enough to be worth another
-  // look (need), so a large literal arriving in many small reads is copied once and not once per read.
-  private chunks: Buffer[] = []
-  private pending = 0
-  private need = 0
+  private start = 0
+  private end = 0
+  // The response being read: the pieces found so far, and where its next line begins and has been searched to (both
+  // counted from start). A response that arrives in many reads is parsed once, not from its first byte on every read.
+  private pieces: Piece[] = []
+  private pos = 0
+  private searched = 0
+  private literal = -1 // the size of the literal that starts at pos, or -1 between literals
   total = 0
   private ended = false
   private waiter: (() => void) | null = null
@@ -96,7 +105,7 @@ class Reader {
     wire.onData(chunk => {
       this.total += chunk.length
       // past the limit nothing more is kept; next() refuses on its next look
-      if (this.total <= this.limits.maxBytes) { this.chunks.push(chunk); this.pending += chunk.length }
+      if (this.total <= this.limits.maxBytes) this.keep(chunk)
       this.waiter?.()
     })
     wire.onEnd(() => { this.ended = true; this.waiter?.() })
@@ -112,31 +121,48 @@ class Reader {
     })
   }
 
+  private keep(chunk: Buffer): void {
+    const used = this.end - this.start
+    if (this.end + chunk.length > this.buf.length) {
+      const next = used + chunk.length > this.buf.length / 2 ? Buffer.allocUnsafe(Math.max(16_384, 2 * (used + chunk.length))) : this.buf
+      this.buf.copy(next, 0, this.start, this.end)
+      this.buf = next
+      this.start = 0
+      this.end = used
+    }
+    chunk.copy(this.buf, this.end)
+    this.end += chunk.length
+  }
+
   // The next complete response in the buffer, or null when more bytes are needed.
   private take(): Response | null {
-    if (this.buf.length + this.pending < this.need) return null // the literal being waited for is not all here yet
-    if (this.chunks.length) { this.buf = Buffer.concat([this.buf, ...this.chunks]); this.chunks = []; this.pending = 0 }
-    this.need = 0
-    const pieces: Piece[] = []
-    let pos = 0
     for (;;) {
-      const eol = this.buf.indexOf('\r\n', pos, 'latin1')
+      const have = this.buf.subarray(this.start, this.end)
+      if (this.literal >= 0) {
+        const after = this.pos + this.literal
+        if (have.length < after) return null // the literal being waited for is not all here yet
+        this.pieces.push(Buffer.from(have.subarray(this.pos, after)))
+        this.pos = this.searched = after
+        this.literal = -1
+      }
+      const eol = have.indexOf('\r\n', this.searched, 'latin1')
       // a line that has not ended inside the limit never will be waited for, and one that did end is not accepted past it
-      if ((eol < 0 ? this.buf.length : eol) - pos > this.limits.maxLine) throw new ImapError('protocol', true)
-      if (eol < 0) return null
-      const line = this.buf.subarray(pos, eol).toString('latin1')
+      if ((eol < 0 ? have.length : eol) - this.pos > this.limits.maxLine) throw new ImapError('protocol', true)
+      if (eol < 0) { this.searched = Math.max(this.pos, have.length - 1); return null } // the last byte may be half of an ending
+      const line = have.subarray(this.pos, eol).toString('latin1')
       const literal = /\{(\d{1,9})\}$/.exec(line)
       if (!literal) {
-        pieces.push(line)
-        this.buf = this.buf.subarray(eol + 2)
+        const pieces = [...this.pieces, line]
+        this.start += eol + 2
+        this.pieces = []
+        this.pos = this.searched = 0
         return { pieces, head: typeof pieces[0] === 'string' ? pieces[0] : '' }
       }
       const size = Number(literal[1])
-      if (size > this.limits.maxLiteral || size > this.limits.maxBytes) throw new ImapError('protocol', true)
-      const start = eol + 2
-      if (this.buf.length < start + size) { this.need = start + size; return null }
-      pieces.push(line.slice(0, literal.index), Buffer.from(this.buf.subarray(start, start + size)))
-      pos = start + size
+      if (size > this.limits.maxLiteral || size > this.limits.maxBytes || this.pieces.length >= MAX_PIECES) throw new ImapError('protocol', true)
+      this.pieces.push(line.slice(0, literal.index))
+      this.pos = this.searched = eol + 2
+      this.literal = size
     }
   }
 
@@ -270,7 +296,7 @@ export async function openImap(mailbox: ImapMailbox, deps: ImapDeps = {}): Promi
       const untagged: Response[] = []
       for (;;) {
         const r = await reader.next()
-        if (r.head.startsWith('* ')) { if (/^\* BYE\b/i.test(r.head) && !/^LOGOUT$/.test(command)) throw new ImapError('unreachable'); untagged.push(r); continue }
+        if (r.head.startsWith('* ')) { if (/^\* BYE\b/i.test(r.head) && !/^LOGOUT$/.test(command)) throw new ImapError('unreachable'); if (untagged.push(r) > MAX_RESPONSES) throw new ImapError('protocol'); continue }
         if (r.head.startsWith(`${tag} `)) return { ok: /^OK\b/i.test(r.head.slice(tag.length + 1)), untagged }
         throw new ImapError('protocol') // a continuation request or another tag: this client never sends a literal
       }
@@ -291,11 +317,16 @@ export async function openImap(mailbox: ImapMailbox, deps: ImapDeps = {}): Promi
   // tolerant: a refusal reads as "nothing found" (some servers refuse a search on an empty mailbox) instead of ending the session
   const search = async (criteria: string, tolerant = false): Promise<number[]> => {
     const found = new Set<number>()
+    let answered = false
     const answer = tolerant ? (await run(`UID SEARCH ${criteria}`)).untagged : await must(`UID SEARCH ${criteria}`)
     for (const r of answer) {
       const m = /^\* SEARCH((?: \d+)*)\s*$/i.exec(r.head)
+      // an answer in a form this client did not ask for is not "nothing found"
+      if (!m && !tolerant && /^\* E?SEARCH\b/i.test(r.head)) { close(); throw new ImapError('protocol') }
+      if (m) answered = true
       if (m) for (const v of m[1].trim().split(' ')) { const n = uid32(v); if (n) found.add(n) }
     }
+    if (!answered && !tolerant) { close(); throw new ImapError('protocol') } // the search answer is required, even for no messages
     return [...found].sort((a, b) => a - b)
   }
 

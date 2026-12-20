@@ -5,7 +5,7 @@ import SenderInline, { SenderSavedNote } from '../sender-inline'
 // mailbox: the address a Send would go out from now (Gmail when active, else the SMTP mailbox; Refs #2122). Optional, so an
 // older response without it reads as before (Gmail only).
 type Mailbox = { kind: 'gmail' | 'smtp'; email: string }
-interface S { autopilot_available?: boolean; mailbox?: Mailbox | null; gmail: { email: string; status: string; read_granted: boolean } | null; sender: { sender_name: string; postal_address: string; booking_url?: string | null } | null }
+interface S { autopilot_available?: boolean; own_mailbox_reading?: 'on' | 'failing' | 'off'; mailbox?: Mailbox | null; gmail: { email: string; status: string; read_granted: boolean } | null; sender: { sender_name: string; postal_address: string; booking_url?: string | null } | null }
 
 // Request state for the settings read (#902): a failed read must say readiness could not be checked, never render
 // nothing (which hides that sending may be blocked). The last confirmed settings stay on screen if a reload fails.
@@ -22,6 +22,13 @@ function isSettings(v: unknown): v is S {
   if (m != null && !(obj(m) && (m.kind === 'gmail' || m.kind === 'smtp') && typeof m.email === 'string')) return false
   if (s !== null && !(obj(s) && typeof s.sender_name === 'string' && typeof s.postal_address === 'string' && (s.booking_url == null || typeof s.booking_url === 'string'))) return false
   return true
+}
+
+// Replies always arrive in the person's own inbox; this says whether dazl also reads them there.
+function ownReading(state: S['own_mailbox_reading']): string {
+  if (state === 'on') return 'Reply reading is on.'
+  if (state === 'failing') return 'dazl could not read replies in this mailbox the last time it checked. See Settings.'
+  return 'Replies come to your own inbox. dazl does not read them unless you turn on reply reading in Settings.'
 }
 
 // Plain status of what is needed before anything can be sent. Signing in with Google proves identity only; a mailbox
@@ -63,7 +70,7 @@ export default function SendReadiness() {
   const gmailOk = s.gmail?.status === 'active'
   const smtpOk = s.mailbox?.kind === 'smtp'
   const senderOk = !!s.sender?.sender_name && !!s.sender?.postal_address
-  if ((gmailOk || smtpOk) && senderOk) return <>{reloadError}{senderSaved && <SenderSavedNote className="mb-1" />}<p className="text-xs text-[#666] mb-4">Ready to send from {gmailOk ? s.gmail!.email : s.mailbox!.email}. {s.autopilot_available ? 'Manual emails send only after your click; autopilot, if you turn it on in Settings, can send first emails on its own.' : 'Every email is reviewed and sent by you: nothing sends without your click.'} {gmailOk ? <>Reply reading is {s.gmail!.read_granted ? 'on' : 'off (optional)'}.</> : 'Replies come to your own inbox; dazl does not read them yet.'}</p></>
+  if ((gmailOk || smtpOk) && senderOk) return <>{reloadError}{senderSaved && <SenderSavedNote className="mb-1" />}<p className="text-xs text-[#666] mb-4">Ready to send from {gmailOk ? s.gmail!.email : s.mailbox!.email}. {s.autopilot_available ? 'Manual emails send only after your click; autopilot, if you turn it on in Settings, can send first emails on its own.' : 'Every email is reviewed and sent by you: nothing sends without your click.'} {gmailOk ? <>Reply reading is {s.gmail!.read_granted ? 'on' : 'off (optional)'}.</> : ownReading(s.own_mailbox_reading)}</p></>
   return (
     <div className="card p-4 mb-4 text-sm">
       {reloadError}

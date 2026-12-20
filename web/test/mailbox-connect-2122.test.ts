@@ -14,7 +14,7 @@ import { migrateConnectors } from '../lib/connectors/store.ts'
 import { migrateReplies, acceptReadConsent } from '../lib/outreach/replies.ts'
 import { migrateSmtpMailboxes, saveSmtpMailbox } from '../lib/email/smtp-store.ts'
 import { sqliteDb } from '../lib/db/client.ts'
-import { gmailReadingOn, repliesObserved, replyReadingOn } from '../lib/outreach/reply-reading.ts'
+import { gmailReadingOn, ownMailboxReading, repliesObserved, replyReadingOn } from '../lib/outreach/reply-reading.ts'
 import { actionMessage, replyReadingState } from '../lib/outreach/replies-view.ts'
 import { cleanAppPassword, connectFailure } from '../lib/email/provider-notes.ts'
 import { openImap, ImapError } from '../lib/email/imap-client.ts'
@@ -34,8 +34,8 @@ async function workspace(o: { gmail?: { read: boolean }; imap?: boolean }) {
   return { raw, db: sqliteDb(raw) }
 }
 let n = 0
-const sent = (raw: Database.Database, via: 'gmail' | 'smtp' | 'hand', at = NOW, tenant = 'A') => raw.prepare(`INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, sent_at, gmail_id, smtp_message_id, sent_manually_at)
-  VALUES (?, ?, ?, 'x@lead.example', 'A question', 'A first email, long enough to store.', 'sent', ?, ?, ?, ?)`).run(`m${++n}`, tenant, `l${n}`, at, via === 'gmail' ? `g${n}` : null, via === 'smtp' ? `<${n}@acme.example>` : null, via === 'hand' ? at : null)
+const sent = (raw: Database.Database, via: 'gmail' | 'smtp' | 'hand', at = NOW, tenant = 'A') => raw.prepare(`INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, sent_at, gmail_id, smtp_message_id, sent_manually_at, sent_from)
+  VALUES (?, ?, ?, 'x@lead.example', 'A question', 'A first email, long enough to store.', 'sent', ?, ?, ?, ?, ?)`).run(`m${++n}`, tenant, `l${n}`, at, via === 'gmail' ? `g${n}` : null, via === 'smtp' ? `<${n}@acme.example>` : null, via === 'hand' ? at : null, via === 'gmail' ? 'pat@gmail.example' : via === 'smtp' ? BOX.username : null)
 
 test('#2122 replies count as observed only when every mailbox that sent is being read', async () => {
   const { raw, db } = await workspace({ gmail: { read: false }, imap: true })
@@ -155,4 +155,36 @@ test('#2122 the real TLS connection signs in to a trusted server, and sends noth
     assert.deepEqual(run(good, false), { result: { ok: false, failure: 'unreachable' }, commands: [] }, 'an untrusted certificate')
     assert.deepEqual(run(cert('other', 'imap.other.example'), true), { result: { ok: false, failure: 'unreachable' }, commands: [] }, 'a trusted certificate for another name')
   } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('#2122 the Outreach page says whether replies in the own mailbox are read, from its real state', async () => {
+  const { raw, db } = await workspace({ imap: true })
+  assert.equal(await ownMailboxReading(db, 'A'), 'on')
+  raw.exec("UPDATE mailbox_connections SET imap_state = 'sign_in'")
+  assert.equal(await ownMailboxReading(db, 'A'), 'failing')
+  raw.exec('DELETE FROM mail_read_consent')
+  assert.equal(await ownMailboxReading(db, 'A'), 'off')
+  assert.equal(await ownMailboxReading((await workspace({ imap: false })).db, 'A'), 'off')
+  assert.match(read('../app/api/outreach/settings/route.ts'), /own_mailbox_reading: await ownMailboxReading\(/)
+  const page = read('../app/app/outreach/send-readiness.tsx')
+  assert.match(page, /ownReading\(s\.own_mailbox_reading\)/)
+  assert.doesNotMatch(page, /does not read them yet/)
+})
+
+test('#2122 emails sent before the sending address was recorded get it only where it is certain', () => {
+  const raw = new Database(':memory:')
+  migrateScan(raw); migrateOutreach(raw); migrateSmtpMailboxes(raw)
+  raw.exec("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY); INSERT OR IGNORE INTO users (id) VALUES ('A')")
+  raw.exec('ALTER TABLE outreach_messages DROP COLUMN sent_from') // a store from before
+  raw.prepare("INSERT INTO gmail_accounts (tenant_id, email, refresh_ct, status, read_granted, connected_at) VALUES ('A', 'pat@gmail.example', 'ct', 'active', 0, ?)").run(NOW)
+  raw.prepare("INSERT INTO mailbox_connections (id, tenant_id, provider, smtp_username, created_at, updated_at) VALUES ('c', 'A', 'smtp', 'pat@acme.example', ?, ?)").run(new Date(NOW * 1000).toISOString(), new Date(NOW * 1000).toISOString())
+  const add = (id: string, at: number, gmail: string | null, smtp: string | null) => raw.prepare("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, sent_at, gmail_id, smtp_message_id) VALUES (?, 'A', ?, 'x@lead.example', 'A question', 'A first email, long enough to store.', 'sent', ?, ?, ?)").run(id, id, at, gmail, smtp)
+  add('gmail', NOW + 1, 'g1', null); add('gmail-before', NOW - 1, 'g2', null); add('smtp', NOW + 1, null, 'dazl.x@acme.example'); add('smtp-before', NOW - 1, null, 'dazl.y@acme.example'); add('neither', NOW + 1, null, null)
+  migrateOutreach(raw)
+  const from = () => Object.fromEntries((raw.prepare('SELECT id, sent_from FROM outreach_messages').all() as { id: string; sent_from: string | null }[]).map(x => [x.id, x.sent_from]))
+  const want = { gmail: 'pat@gmail.example', 'gmail-before': null, smtp: 'pat@acme.example', 'smtp-before': null, neither: null }
+  assert.deepEqual(from(), want)
+  raw.exec('UPDATE gmail_accounts SET connected_at = 0')
+  migrateOutreach(raw) // filled in once, when the column is added, and never again
+  assert.deepEqual(from(), want)
 })

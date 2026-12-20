@@ -17,8 +17,8 @@ import { migrateSchedulerRuns } from '../lib/ops/scheduler-runs.ts'
 import { replyReadAuthority, replySafetyStale } from '../lib/outreach/store.ts'
 import { imapProblemLine } from '../lib/email/imap-state-copy.ts'
 import { sqliteDb } from '../lib/db/client.ts'
-import { imapMailboxStatus, migrateSmtpMailboxes, saveSmtpMailbox } from '../lib/email/smtp-store.ts'
-import { readingState, replyReadingOn } from '../lib/outreach/reply-reading.ts'
+import { disconnectSmtpMailbox, imapMailboxStatus, migrateSmtpMailboxes, removeImapSettings, saveSmtpMailbox } from '../lib/email/smtp-store.ts'
+import { readingState, repliesObserved, replyReadingOn } from '../lib/outreach/reply-reading.ts'
 import { approve, isSuppressed, saveSettings, sendMessage, type Deps } from '../lib/outreach/service.ts'
 import { imapReadTenants } from '../lib/outreach/mailbox.ts'
 import { completeOAuth, startOAuth, GMAIL_READ_SCOPE } from '../lib/gmail/oauth.ts'
@@ -45,7 +45,7 @@ function setup() {
 const connect = (db: Database.Database, tenant = 'A', mailbox: typeof MAILBOX | Omit<typeof MAILBOX, 'imap'> = MAILBOX) => saveSmtpMailbox(sqliteDb(db), tenant, mailbox, master)
 
 // One first email, approved and sent over the workspace's own mailbox through the real send path (a stub relay).
-async function sendOne(db: Database.Database, tenant = 'A', email = 'lead@leadco.example') {
+async function sendOne(db: Database.Database, tenant = 'A', email = 'lead@leadco.example', over: Partial<Deps> = {}) {
   saveSettings(db, tenant, { sender_name: 'Pat Smith', postal_address: ADDRESS })
   const job = createJob(db, tenant, { business_name: 'Acme', industry: 'x', location: 'y' })
   db.prepare("UPDATE scan_jobs SET status = 'running' WHERE id = ?").run(job)
@@ -57,7 +57,7 @@ async function sendOne(db: Database.Database, tenant = 'A', email = 'lead@leadco
     .run(mid, tenant, lead, email, 'A quick question', 'This is a draft message for review, about your roofing crew.')
   const smtp: Deps['smtp'] = { lookup, connect: (): SendingTransport => ({ sendMail: async m => ({ accepted: [m.envelope.to], messageId: '<relay@relay>' }), close: () => {} }) }
   approve(db, tenant, mid, true)
-  await sendMessage(db, tenant, mid, { master, now: NOW, baseUrl: 'https://app.test', smtp })
+  await sendMessage(db, tenant, mid, { master, now: NOW, baseUrl: 'https://app.test', smtp, ...over })
   const sent = db.prepare('SELECT status, smtp_message_id FROM outreach_messages WHERE id = ?').get(mid) as { status: string; smtp_message_id: string }
   assert.equal(sent.status, 'sent')
   return { lead, mid, messageId: sent.smtp_message_id, email }
@@ -330,14 +330,13 @@ test('a server that sends oversized or malformed answers is refused with a fixed
   await refused(cmd => cmd.startsWith('EXAMINE') ? '* BYE going away\r\n' : undefined, {}, s => s.examineInbox(), 'unreachable')
 
   // garbage inside an otherwise complete answer is skipped, never trusted: a message nobody asked for, a UID inside a
-  // message's own bytes, an unparseable FETCH and non-numeric search results yield nothing
+  // message's own bytes and an unparseable FETCH yield nothing. A search answer that is not a list of numbers ends the read.
   const odd = imapServer({ uidValidity: 7, mail, answer: (cmd, tag) => cmd.startsWith('UID FETCH')
     ? `* 9 FETCH (UID 77 BODY[]<0> {4}\r\nevil)\r\n* 1 FETCH (BODY[]<0> {9}\r\nUID 1 abc)\r\n* 1 FETCH (UID 1 BODY[]<0> "unterminated\r\n* 2 FETCH garbage\r\n${tag} OK\r\n`
     : cmd.startsWith('UID SEARCH') ? `* SEARCH 4 abc -1 99999999999 0 5\r\n* SEARCH x\r\n${tag} OK\r\n` : undefined })
   const session = await openImap(mailbox, { lookup, dial: odd.dial })
   assert.deepEqual(await session.fetchBodies([1], 1000), [])
-  assert.deepEqual(await session.searchUids({ afterUid: 0 }), [])
-  await session.logout()
+  await assert.rejects(session.searchUids({ afterUid: 0 }), (e: unknown) => e instanceof ImapError && e.failure === 'protocol')
 
   // a greeting that is not a plain OK (a session nobody signed in to, or a refusal) is never used
   for (const greeting of ['* PREAUTH already in\r\n', '* BYE busy\r\n', 'garbage\r\n']) {
@@ -671,7 +670,7 @@ test('#2122 reading replies over IMAP is read authority like Gmail reading: send
   const seq = createSequence(db, 'A', mid)
   const approving = () => { try { approveSequence(db, 'A', seq, () => {}, NOW); return 'approved' } catch (e) { return (e as Error).message } }
   const resuming = () => { try { resumeSequences(db, 'A'); return 'resumed' } catch (e) { return (e as Error).message } }
-  const synced = (at: number | null) => db.prepare("INSERT INTO scheduler_progress (tenant_id, kind, last_attempt_at, last_success_at, last_outcome, consecutive_failures) VALUES ('A', 'reply_sync', ?, ?, 'success', 0) ON CONFLICT (tenant_id, kind) DO UPDATE SET last_attempt_at = excluded.last_attempt_at, last_success_at = excluded.last_success_at").run(at ?? NOW, at)
+  const synced = (at: number | null) => db.prepare("INSERT INTO scheduler_progress (tenant_id, kind, last_attempt_at, last_success_at, last_outcome, consecutive_failures) VALUES ('A', 'reply_sync', ?, ?, 'success', 0) ON CONFLICT (tenant_id, kind) DO UPDATE SET last_attempt_at = excluded.last_attempt_at, last_success_at = excluded.last_success_at").run(at ?? NOW, at) && db.prepare("UPDATE mailbox_connections SET imap_read_at = ? WHERE tenant_id = 'A'").run(at)
   const state = (v: string | null) => db.prepare("UPDATE mailbox_connections SET imap_state = ? WHERE tenant_id = 'A'").run(v)
 
   // no consent recorded: no authority, whatever the mailbox
@@ -956,4 +955,194 @@ test('#2122 a workspace that sends from an app-password mailbox is never left wi
   assert.equal(shown?.next_due_at, null)
   assert.match(shown?.stop_reason ?? '', /^Follow-ups need a Gmail connection$/)
   assert.equal((db.prepare("SELECT COUNT(*) AS n FROM autopilot_audit WHERE tenant_id = 'A' AND action = 'sequence_stopped' AND detail = 'followups_need_google' AND message_id = ?").get(mid) as { n: number }).n, 1)
+})
+
+// ---------- which mailbox sent it, and is that one read ----------
+// A Google connection made through the real OAuth code (a stubbed token endpoint), and a first email sent through it.
+const oauthEnv = { GOOGLE_CLIENT_ID: 'client', GOOGLE_CLIENT_SECRET: 'secret', PUBLIC_BASE_URL: 'https://app.test' }
+async function connectGmail(db: Database.Database, o: { read: boolean; email?: string }) {
+  const state = new URL(startOAuth(db, 'A', { env: oauthEnv, now: NOW })).searchParams.get('state')!
+  const answer = { refresh_token: 'test-token', access_token: 'test-access', expires_in: 3600, scope: `https://www.googleapis.com/auth/gmail.send${o.read ? ` ${GMAIL_READ_SCOPE}` : ''}`, id_token: `x.${Buffer.from(JSON.stringify({ email: o.email ?? MAILBOX.username, email_verified: true })).toString('base64url')}.y` }
+  await completeOAuth(db, 'A', 'c', state, { env: oauthEnv, master, now: NOW, fetchImpl: (async () => new Response(JSON.stringify(answer))) as typeof fetch })
+}
+let gmailIds = 0
+async function sendByGmail(db: Database.Database, email?: string) {
+  const job = { env: oauthEnv, fetchImpl: (async () => new Response(JSON.stringify({ access_token: 'test-access', expires_in: 3600 }))) as typeof fetch, sendFn: (async () => ({ id: `g${++gmailIds}`, threadId: `t${gmailIds}` })) as Deps['sendFn'] }
+  return sendOne(db, 'A', email, job)
+}
+const readOk = (db: Database.Database, at: number) => db.prepare("INSERT OR REPLACE INTO scheduler_progress (tenant_id, kind, last_attempt_at, last_success_at, last_outcome, consecutive_failures) VALUES ('A', 'reply_sync', ?, ?, 'success', 0)").run(at, at)
+const secondEmail = async (db: Database.Database, first: { mid: string; email: string }) => {
+  db.prepare('UPDATE outreach_messages SET sent_at = sent_at - 400 * 86400 WHERE id = ?').run(first.mid) // past every wait between two first emails
+  try { await sendOne(db, 'A', first.email); return 'sent' } catch (e) { return (e as Error).message }
+}
+
+test('#2122 an opt-out to an email sent through Gmail is honoured when the same address is read with an app password', async () => {
+  const db = setup(); migrateSchedulerRuns(db)
+  await connectGmail(db, { read: false })
+  acceptReadConsent(db, 'A')
+  const a = await sendByGmail(db)
+  db.prepare("DELETE FROM gmail_accounts WHERE tenant_id = 'A'").run() // Google disconnected, the same address connected with an app password
+  await connect(db)
+  const messageId = `<dazl.${a.mid}@acme.example>`
+  const r = await syncMailboxReplies(db, 'A', deps(imapServer({ uidValidity: 9, mail: [{ uid: 8, at: NOW + 60, raw: reply({ refs: messageId, text: 'Please unsubscribe me' }) }] })))
+  assert.deepEqual({ error: r.error, optOuts: r.optOuts }, { error: undefined, optOuts: 1 })
+  assert.equal(inbound(db)[0]?.outreach_message_id, a.mid)
+  assert.equal(isSuppressed(db, 'A', a.email), true)
+})
+
+test('#2122 nobody is written to again while the mailbox that wrote to them is not read, whatever else is read', async () => {
+  for (const gmailLeft of ['gone', 'send-only']) {
+    const db = setup(); migrateSchedulerRuns(db)
+    await connectGmail(db, { read: false, email: 'old@elsewhere.example' })
+    acceptReadConsent(db, 'A')
+    const a = await sendByGmail(db)
+    if (gmailLeft === 'gone') db.prepare("DELETE FROM gmail_accounts WHERE tenant_id = 'A'").run()
+    await connect(db)
+    const r = await syncMailboxReplies(db, 'A', deps(imapServer({ uidValidity: 9, mail: [] }), { now: NOW }))
+    assert.equal(r.error, undefined)
+    readOk(db, NOW)
+    assert.equal(replySafetyStale(db, 'A', a.email, NOW + 60), true, gmailLeft)
+    if (gmailLeft === 'gone') {
+      assert.equal(await secondEmail(db, a), 'reply_sync_stale')
+      // control: someone the mailbox being read wrote to is not held
+      const b = await sendOne(db, 'A', 'other@leadco.example')
+      assert.equal(replySafetyStale(db, 'A', b.email, NOW + 60), false)
+    }
+  }
+})
+
+test('#2122 a mailbox that has not been read in full since it was connected is not fresh because another one was', async () => {
+  const db = setup(); migrateSchedulerRuns(db)
+  await connect(db); acceptReadConsent(db, 'A')
+  const a = await sendOne(db)
+  readOk(db, NOW) // a reply check that succeeded without this mailbox
+  assert.equal(replySafetyStale(db, 'A', a.email, NOW + 60), true)
+  await syncImapReplies(db, 'A', deps(imapServer({ uidValidity: 9, mail: [] }), { now: NOW }))
+  assert.equal(replySafetyStale(db, 'A', a.email, NOW + 60), false)
+})
+
+test('#2122 an opt-out that arrived during a three-week sign-in outage is read when the mailbox is connected again', async () => {
+  const optOut = (a: { messageId: string }) => [{ uid: 8, at: NOW + 2 * DAY, raw: reply({ refs: `<${a.messageId}>`, text: 'Please unsubscribe me' }) }]
+  const back = { now: NOW + 21 * DAY }
+  // the same mailbox saved again; saved again after its incoming server was removed; disconnected and connected again
+  for (const how of ['saved', 'incoming removed', 'disconnected']) {
+    const db = setup(); await connect(db); acceptReadConsent(db, 'A')
+    const a = await sendOne(db)
+    await syncImapReplies(db, 'A', deps(imapServer({ uidValidity: 9, mail: [] })))
+    const broken = await syncImapReplies(db, 'A', deps(imapServer({ uidValidity: 9, mail: optOut(a), password: 'x' }), { now: NOW + 2 * DAY + 60 }))
+    assert.equal(broken.error, 'imap_sign_in_failed')
+    const id = (db.prepare("SELECT id FROM mailbox_connections WHERE tenant_id = 'A'").get() as { id: string }).id
+    if (how === 'incoming removed') await removeImapSettings(sqliteDb(db), 'A', id)
+    if (how === 'disconnected') await disconnectSmtpMailbox(sqliteDb(db), 'A', id)
+    await connect(db)
+    const r = await syncImapReplies(db, 'A', deps(imapServer({ uidValidity: 9, mail: optOut(a) }), back))
+    assert.deepEqual({ error: r.error, optOuts: r.optOuts, stopped: isSuppressed(db, 'A', a.email) }, { error: undefined, optOuts: 1, stopped: true }, how)
+  }
+  // the provider renumbered the mailbox during the outage: read from the last complete read, not from a week back
+  const db = setup(); await connect(db); acceptReadConsent(db, 'A')
+  const a = await sendOne(db)
+  await syncImapReplies(db, 'A', deps(imapServer({ uidValidity: 9, mail: [] })))
+  const r = await syncImapReplies(db, 'A', deps(imapServer({ uidValidity: 10, mail: optOut(a) }), back))
+  assert.equal(r.optOuts, 1)
+})
+
+test('#2122 another address or another incoming server starts its own read position', async () => {
+  const position = async (next: typeof MAILBOX) => {
+    const db = setup(); await connect(db); acceptReadConsent(db, 'A')
+    await syncImapReplies(db, 'A', deps(imapServer({ uidValidity: 9, mail: [{ uid: 8, at: NOW + 60, raw: reply({ refs: '<other@x.example>', text: 'hi' }) }] })))
+    await connect(db, 'A', next)
+    return cursor(db)
+  }
+  const fresh = { v: null, uid: null, state: null, read_at: null }
+  assert.deepEqual(await position({ ...MAILBOX, username: 'sam@acme.example' }), fresh)
+  assert.deepEqual(await position({ ...MAILBOX, imap: { host: 'imap2.mailhost.example', port: 993 } }), fresh)
+  assert.deepEqual(await position({ ...MAILBOX, username: 'Pat@acme.example' }), { v: 9, uid: 8, state: null, read_at: NOW + 3600 })
+})
+
+test('#2122 a search answer that is missing or not understood fails the read and the position stays', async () => {
+  for (const answer of ['* SEARCH 8 (MODSEQ 917162500)\r\n', '* ESEARCH (TAG "A3") UID ALL 8\r\n', '']) {
+    const db = setup(); await connect(db); acceptReadConsent(db, 'A')
+    const a = await sendOne(db)
+    const mail = [{ uid: 8, at: NOW + 60, raw: reply({ refs: `<${a.messageId}>`, text: 'Please unsubscribe me' }) }]
+    const r = await syncImapReplies(db, 'A', deps(imapServer({ uidValidity: 9, mail, answer: (c, t) => c.startsWith('UID SEARCH') ? `${answer}${t} OK done\r\n` : undefined })))
+    assert.equal(r.error, 'imap_unavailable', JSON.stringify(answer))
+    assert.deepEqual(cursor(db), { v: null, uid: null, state: 'protocol', read_at: null }, JSON.stringify(answer))
+    assert.equal((await syncImapReplies(db, 'A', deps(imapServer({ uidValidity: 9, mail })))).optOuts, 1, 'the next good read still finds it')
+  }
+})
+
+test('#2122 an answer cut into very many small pieces is refused early instead of being parsed again and again', async () => {
+  const flood = Buffer.from(`* 1 FETCH (${'X {1}\r\na '.repeat(200_000)}`)
+  let deliver: (chunk: Buffer) => void = () => {}, sentBytes = 0
+  const dial: ImapDial = async () => ({
+    write: line => {
+      const tag = line.split(' ')[0]
+      if (line.includes('LOGIN')) return void setImmediate(() => deliver(Buffer.from(`${tag} OK\r\n`)))
+      if (!line.includes('EXAMINE')) return
+      const next = () => { if (sentBytes >= flood.length) return; deliver(flood.subarray(sentBytes, sentBytes += 16384)); setImmediate(next) }
+      setImmediate(next)
+    },
+    onData: cb => { deliver = cb; setImmediate(() => cb(Buffer.from('* OK ready\r\n'))) }, onEnd: () => {}, close: () => { sentBytes = Math.max(sentBytes, 0) + flood.length },
+  })
+  const session = await openImap({ ...MAILBOX.imap, username: MAILBOX.username, password: 'x' }, { lookup, dial, limits: { idleMs: 500 } })
+  await assert.rejects(session.examineInbox(), (e: unknown) => e instanceof ImapError && e.failure === 'protocol')
+  assert.ok(sentBytes - flood.length <= 64 * 1024, `refused after ${sentBytes - flood.length} bytes`)
+})
+
+test('#2122 a sequence is approved and resumed only when the mailbox it sends from is the one being read', async () => {
+  const db = setup(); migrateSchedulerRuns(db)
+  await connectGmail(db, { read: false, email: 'pat@gmailbox.example' })
+  await connect(db); acceptReadConsent(db, 'A')
+  saveSettings(db, 'A', { sender_name: 'Pat Smith', postal_address: ADDRESS })
+  const job = createJob(db, 'A', { business_name: 'Acme', industry: 'x', location: 'y' })
+  db.prepare("UPDATE scan_jobs SET status = 'running' WHERE id = ?").run(job)
+  const id = randomBytes(12).toString('hex'), mid = randomBytes(12).toString('hex')
+  db.prepare('INSERT INTO leads (id, scan_job_id, company, contact, signal, source_url, evidence_excerpt, confidence) VALUES (?,?,?,?,?,?,?,?)').run(id, job, 'Acme', 'next@leadco.example', 'Hiring roofers', 'https://acme.example/jobs', 'Acme is hiring roofers', 90)
+  db.prepare("UPDATE leads SET human_confirmed_at = ?, human_confirmed_from = 'test_review' WHERE id = ?").run(NOW, id)
+  db.prepare('INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body) VALUES (?, ?, ?, ?, ?, ?)').run(mid, 'A', id, 'next@leadco.example', 'A quick question', 'This is a draft message for review, about your roofing crew.')
+  const seq = createSequence(db, 'A', mid)
+  const tried = (f: () => void) => { try { f(); return 'ok' } catch (e) { return (e as Error).message } }
+  assert.equal(tried(() => approveSequence(db, 'A', seq, m => approve(db, 'A', m, true), NOW)), 'reading_not_enabled')
+  assert.equal(tried(() => resumeSequences(db, 'A')), 'reading_not_enabled')
+  // control: Gmail itself is read
+  db.prepare("UPDATE gmail_accounts SET read_granted = 1 WHERE tenant_id = 'A'").run()
+  assert.equal(tried(() => resumeSequences(db, 'A')), 'ok')
+  assert.equal(tried(() => approveSequence(db, 'A', seq, m => approve(db, 'A', m, true), NOW)), 'ok')
+})
+
+test('#2122 after the mailbox is replaced, the emails the old one sent are not counted as read', async () => {
+  const db = setup(); await connect(db); acceptReadConsent(db, 'A')
+  await sendOne(db)
+  await syncImapReplies(db, 'A', deps(imapServer({ uidValidity: 9, mail: [] })))
+  assert.equal(await repliesObserved(sqliteDb(db), 'A'), true, 'control: the mailbox that sent is read')
+  await connect(db, 'A', { ...MAILBOX, username: 'sam@other.example' })
+  await syncImapReplies(db, 'A', deps(imapServer({ uidValidity: 9, mail: [], user: 'sam@other.example' })))
+  assert.equal(await repliesObserved(sqliteDb(db), 'A'), false)
+})
+
+test('#2122 one reply seen through Gmail and over IMAP is counted once, and Gmail failing to read leaves nothing unread', async () => {
+  const db = setup(); migrateSchedulerRuns(db)
+  await connectGmail(db, { read: true }); acceptReadConsent(db, 'A')
+  const a = await sendByGmail(db)
+  await connect(db)
+  const messageId = `<dazl.${a.mid}@acme.example>`
+  const text = 'Thanks, send me the details please'
+  const server = () => imapServer({ uidValidity: 9, mail: [{ uid: 8, at: NOW + 60, raw: reply({ refs: messageId, text }) }] })
+  const thread = (db.prepare('SELECT thread_id FROM outreach_messages WHERE id = ?').get(a.mid) as { thread_id: string }).thread_id
+  const gmailMessage = { id: 'r1', threadId: thread, internalDate: String((NOW + 60) * 1000), payload: { mimeType: 'text/plain', headers: [{ name: 'From', value: a.email }, { name: 'In-Reply-To', value: messageId }], body: { data: Buffer.from(text).toString('base64url') } } }
+  const api = (ok: boolean) => (async (url: string | URL | Request) => {
+    const u = String(url)
+    if (u.includes('oauth2')) return new Response(JSON.stringify({ access_token: 'test-access', expires_in: 3600 }))
+    if (!ok) return new Response('{}', { status: 503 })
+    return new Response(JSON.stringify(u.includes('/threads/') ? { messages: [gmailMessage] } : { messages: [] }))
+  }) as typeof fetch
+  const gmailDeps = (ok: boolean) => ({ env: oauthEnv, master, now: NOW + 3600, fetchImpl: api(ok) })
+  // Gmail cannot be read in this pass: the IMAP read records the reply to the Gmail send instead of moving past it
+  const first = await syncMailboxReplies(db, 'A', { ...deps(server()), gmail: gmailDeps(false) })
+  assert.equal(first.error, 'reply_sync_failed')
+  assert.deepEqual(inbound(db).map(x => [x.outreach_message_id, x.thread_id]), [[a.mid, thread]])
+  // Gmail works again and shows the same reply: one row, one count
+  const again = await syncMailboxReplies(db, 'A', { ...deps(server()), gmail: gmailDeps(true) })
+  assert.deepEqual({ error: again.error, replies: again.replies }, { error: undefined, replies: 0 })
+  assert.equal(inbound(db).length, 1)
 })

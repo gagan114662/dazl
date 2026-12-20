@@ -5,6 +5,7 @@ import { imapCredentialContext, smtpCredentialContext } from '../email/smtp-stor
 import { decryptSecret, getMasterKey } from '../secrets.ts'
 import { columnExists, tableExists } from './send-budget.ts'
 import { READ_CONSENT_VERSION } from './read-consent.ts'
+import { mailboxesRead, norm } from './store.ts'
 
 // The mailbox an approved email goes out from (Refs #2122). Read synchronously from the raw store, so the send path can
 // re-read it as its last check before the handoff, after every await.
@@ -33,6 +34,22 @@ export function sendingMailbox(db: Database.Database, tenantId: string): Sending
   const smtp = smtpMailboxRow(db, tenantId)
   if (smtp) return { kind: 'smtp', email: smtp.username, connectionId: smtp.id }
   return gmail ? { kind: 'gmail', email: gmail.email, status: gmail.status } : null
+}
+
+// Whether the mailbox a Send would use now is itself the one whose replies are read, the way it sends: Google's reply check
+// for a Google connection, the incoming server for an app-password mailbox. What a sequence needs to be approved or resumed.
+export function sendingMailboxIsRead(db: Database.Database, tenantId: string): boolean {
+  const via = sendingMailbox(db, tenantId)
+  if (!via) return false
+  const read = mailboxesRead(db, tenantId)
+  return (via.kind === 'smtp' ? read.imap : read.gmail) === norm(via.email)
+}
+
+// When the oldest email still on record went out from this address (unix seconds), or null: how far back a new read
+// position has to start so that no answer to any of them is left unread.
+export function oldestSendFrom(db: Database.Database, tenantId: string, email: string): number | null {
+  const row = db.prepare("SELECT MIN(COALESCE(sent_at, claimed_at)) AS at FROM outreach_messages WHERE tenant_id = ? AND lower(sent_from) = ? AND status IN ('sent','sending','uncertain')").get(tenantId, norm(email)) as { at: number | null } | undefined
+  return int(row?.at)
 }
 
 // What the Outreach page says it sends from: the mailbox a Send would use right now, or null when none can send (no
