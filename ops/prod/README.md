@@ -143,7 +143,10 @@ belongs in a maintenance window.
 
 **Move from the ubuntu-owned layout (#1083, once, in a maintenance window):** `ops/owner/migrate-prod-app-user-1083.sh` is a
 dry run by default; `--apply` moves the data, releases and run env to `/srv/dazl-prod` and leaves links at the old data and
-run env paths; `--rollback` puts the old layout back. Until it has run, do not install these copies by hand.
+run env paths. If a step fails after the stop, `--apply` puts the old layout back and starts the site by itself; `--rollback`
+does the same by hand, from any half-done state. Every other `dazl-prod@` instance stays stopped, so `deploy-prod.sh --rollback` has
+no target until the next deploy. Rehearse any change to it with `ops/owner/rehearse-prod-app-user-1083.sh` (Docker, no network).
+Until it has run, do not install these copies by hand.
 
 **What the tests cannot run:** v2's happy path (the blue/green switch) needs the real host: systemd, `ss`, `/proc` cgroups, Caddy,
 and a guard that reads the real `/etc/caddy/Caddyfile`. `test_prod_v2.py` runs the refusals v2 makes before it changes anything.

@@ -1,29 +1,32 @@
 #!/usr/bin/env bash
 # #1083, run ONCE on the prod box as root: move dazl.ai from the ubuntu account (NOPASSWD sudo) to the dedicated dazl-prod user.
 #
-#   sudo bash migrate-prod-app-user-1083.sh            # dry run: prints every step and checks every precondition, changes nothing
-#   sudo bash migrate-prod-app-user-1083.sh --apply    # does it; dazl.ai is down from "stop" to "start" (measured: printed at the end)
-#   sudo bash migrate-prod-app-user-1083.sh --rollback # puts the ubuntu layout back (the replaced files are kept in /var/lib/dazl-1083-rollback)
+#   sudo bash migrate-prod-app-user-1083.sh            # dry run: checks every precondition and prints every step, changes nothing
+#   sudo bash migrate-prod-app-user-1083.sh --apply    # does it; dazl.ai is down from "stop" to "up" (measured, printed)
+#   sudo bash migrate-prod-app-user-1083.sh --rollback # puts the ubuntu layout back, from ANY half-done state; safe to run twice
 #
-# Run it from a checkout of the commit that carries it (the new unit, runner, deploy script and journald file are taken from
-# ops/prod/ next to it), in a maintenance window, with no deploy running.
+# If any step after the stop fails (or the run is interrupted), --apply puts the old layout back and starts the site again by itself.
+# Run it from a checkout of the commit that carries it (the new files come from ops/prod/ next to it), in a maintenance window.
+# Rehearsal, including a failure at every step: ops/owner/rehearse-prod-app-user-1083.sh.
 #
-# What moves (same filesystem, so `mv` keeps every inode; the database is the same file, never copied):
-#   /home/ubuntu/dazl-data            -> /srv/dazl-prod/dazl-data       (a symlink stays at the old path for the backup job and the ops door)
-#   /home/ubuntu/dazl-<sha8>-prod     -> /srv/dazl-prod/dazl-<sha8>-prod
-#   /home/ubuntu/dazl-pr16-run.env    -> /srv/dazl-prod/dazl-pr16-run.env  (paths inside rewritten /home/ubuntu/ -> /srv/dazl-prod/; a symlink
-#                                        stays at the old path: the ops door, the staging deploy and swap-anthropic-key.sh read and write it there)
-#   /home/ubuntu/dazl-current         -> /srv/dazl-prod/dazl-current
-#   ~ubuntu/.cache/ms-playwright      copied to /srv/dazl-prod/home/.cache (the deploy's hydration check finds Chromium there)
-# Every running dazl-prod@ instance is stopped; only the one Caddy points at is started again, and the deploy re-creates the spare.
+# What moves (same filesystem, so `mv` is a rename: the database is the same file, never copied):
+#   /home/ubuntu/dazl-data, dazl-<sha8>-prod, dazl-pr16-run.env, dazl-current  -> /srv/dazl-prod/
+#   Links stay at the old data and run env paths: the backup job, the ops door, the staging deploy and swap-anthropic-key.sh use them.
+# Every dazl-prod@ instance is stopped and only the one Caddy points at is started again, so `deploy-prod.sh --rollback` has no
+# target until the next deploy. The replaced files are kept in /var/lib/dazl-1083-rollback.
 set -euo pipefail
 MODE=dry; case "${1:-}" in --apply) MODE=apply ;; --rollback) MODE=rollback ;; '') ;; *) echo "usage: $0 [--apply|--rollback]" >&2; exit 2 ;; esac
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")/../prod" && pwd)
 OLD=/home/ubuntu NEW=/srv/dazl-prod U=dazl-prod
 UNIT=/etc/systemd/system/dazl-prod@.service LIB=/usr/local/lib/dazl-prod PORTCONF=/etc/dazl-prod/ports
-CADDY=/etc/caddy/Caddyfile
-KEEP=/var/lib/dazl-1083-rollback  # the replaced files; not in $LIB, where check-installed.sh refuses any extra file (#1191)
-log() { echo "$(date -u +%H:%M:%S) $*"; }
+CADDY=/etc/caddy/Caddyfile JOURNALD=/etc/systemd/journald.conf.d/dazl.conf
+KEEP=/var/lib/dazl-1083-rollback  # not in $LIB, where check-installed.sh refuses any extra file (#1191)
+LEDGER_DIR=/var/lib/dazl-ledger LEDGER=/var/lib/dazl-ledger/tombstones.jsonl
+SCRIPTS='run-release.sh deploy-prod.sh pull-release.sh'
+JOBS='dazl-backup dazl-backup-check dazl-staging-prebuilt'  # timers that read the database or the run env
+WAIT_UP=${MIGRATE_WAIT_UP_S:-60}
+STOPPED=0 DONE=0 JOBS_PAUSED=0 T0=0
+log() { echo "$(date -u +%H:%M:%S) $*" || true; }
 die() { log "FAIL: $*"; exit 1; }
 run() { if [ "$MODE" = dry ]; then echo "  would: $*"; else "$@"; fi; }
 [ "$(id -u)" = 0 ] || die "run as root"
@@ -31,26 +34,71 @@ exec 9>/run/lock/dazl-prod-deploy.lock; flock -n 9 || die "a deploy holds /run/l
 live_port=$(sed -n '/^dazl.ai, www.dazl.ai/,/^}/s/^[[:space:]]*reverse_proxy[[:space:]]\+[^:]*:\(31[0-9][0-9]\).*/\1/p' "$CADDY" | head -1)
 [[ $live_port =~ ^31[0-9]{2}$ ]] || die "cannot read the live port from $CADDY"
 health() { curl -fsS --max-time 5 "http://127.0.0.1:$live_port/api/health" 2>/dev/null | grep -o '"commit":"[0-9a-f]*"' || true; }
+wait_up() { local i; for i in $(seq "$WAIT_UP"); do [ -z "$(health)" ] || return 0; sleep 1; done; return 1; }
+stop_all() { local u; for u in $(systemctl list-units --plain --no-legend 'dazl-prod@*' | awk '{print $1}'); do run systemctl stop "$u"; done; }
+# rename only when it is still at $1 and nothing is at $2, so a repeated or half-done run is safe
+move() { if [ -e "$1" ] && [ ! -L "$1" ] && [ ! -e "$2" ] && [ ! -L "$2" ]; then run mv -T "$1" "$2"; fi; }
+append_only() { [[ $(lsattr -d -- "$LEDGER" | cut -d' ' -f1) == *a* ]]; }
+# The deletion ledger is append-only (chattr +a, #1089): the kernel refuses chown and chmod until root clears the flag. Clear it, hand
+# the group over, set it again and read it back. $1 = the app's user and group.
+ledger_to() {
+  run chattr -a "$LEDGER"
+  run chown "$1:$1" "$LEDGER_DIR"; run chgrp "$1" "$LEDGER"; run chmod 660 "$LEDGER"
+  run chattr +a "$LEDGER"
+  [ "$MODE" = dry ] || append_only || { log "the deletion ledger is not append-only"; return 1; }
+}
+pause_jobs() {
+  local j i; JOBS_PAUSED=1
+  for j in $JOBS; do run systemctl stop "$j.timer"; done
+  [ "$MODE" = dry ] && return 0
+  for j in $JOBS; do
+    for i in $(seq 300); do case "$(systemctl is-active "$j.service" || true)" in active|activating|deactivating|reloading) sleep 1 ;; *) continue 2 ;; esac; done
+    die "$j.service is still running after 5 minutes; nothing moved"
+  done
+}
+resume_jobs() { local j; [ "$JOBS_PAUSED" = 1 ] || return 0; for j in $JOBS; do run systemctl start "$j.timer" || log "WARNING: start $j.timer by hand"; done; }
+
+# Called as `to_old || ...`: set -e is off inside, every step is tried, and the result is judged by old_ok and the health check.
+to_old() {
+  local d f
+  stop_all
+  [ ! -L "$OLD/dazl-data" ] || [ ! -d "$NEW/dazl-data" ] || rm -f "$OLD/dazl-data"
+  move "$NEW/dazl-data" "$OLD/dazl-data"
+  for d in "$NEW"/dazl-*-prod; do move "$d" "$OLD/$(basename "$d")"; done
+  [ ! -L "$OLD/dazl-pr16-run.env" ] || [ ! -f "$NEW/dazl-pr16-run.env" ] || rm -f "$OLD/dazl-pr16-run.env"
+  move "$NEW/dazl-pr16-run.env" "$OLD/dazl-pr16-run.env"
+  for f in "$OLD/dazl-pr16-run.env" "$OLD"/dazl-*-prod/.release.env "$PORTCONF"/*.conf; do [ ! -f "$f" ] || sed -i "s#$NEW/#$OLD/#g" "$f"; done
+  chown -R ubuntu:ubuntu "$OLD/dazl-data" "$OLD"/dazl-*-prod "$OLD/dazl-pr16-run.env"; chmod 600 "$OLD/dazl-pr16-run.env"
+  ledger_to ubuntu
+  d=$(sed -n 's/^DAZL_RELEASE=//p' "$PORTCONF/$live_port.conf"); [ ! -d "$d" ] || ln -sfn "$d" "$OLD/dazl-current"
+  rm -f "$NEW/dazl-current"
+  [ ! -f "$KEEP/dazl-prod@.service" ] || cp -p "$KEEP/dazl-prod@.service" "$UNIT"
+  for f in $SCRIPTS; do [ ! -f "$KEEP/$f" ] || cp -p "$KEEP/$f" "$LIB/$f"; done
+  for f in dazl-backup dazl-backup-check; do rm -f "/etc/systemd/system/$f.service.d/1083-umask.conf"; rmdir "/etc/systemd/system/$f.service.d" 2>/dev/null; done
+  rm -f "$JOURNALD"
+  systemctl daemon-reload
+  systemctl start "dazl-prod@$live_port"
+  wait_up
+}
+old_ok() {
+  [ -d "$OLD/dazl-data" ] && [ ! -L "$OLD/dazl-data" ] && [ -f "$OLD/dazl-pr16-run.env" ] && [ ! -L "$OLD/dazl-pr16-run.env" ] &&
+    grep -q '^User=ubuntu$' "$UNIT" && grep -q "^DAZL_RELEASE=$OLD/" "$PORTCONF/$live_port.conf" && append_only && [ -n "$(health)" ]
+}
+put_back() {
+  to_old || true
+  if old_ok; then log "the old layout is back and dazl.ai answers $(health); down for $(( $(date +%s) - T0 ))s"; return 0; fi
+  log "NOT RESTORED: the old layout or the site is not right. Run --rollback again, then: journalctl -u dazl-prod@$live_port -n 50"; return 1
+}
+finish() {
+  local rc=$?; trap - EXIT; trap '' INT TERM HUP
+  if [ "$STOPPED" = 1 ] && [ "$DONE" = 0 ]; then log "a step failed after the stop: putting the old layout back"; put_back || true; rc=1; fi
+  resume_jobs; exit "$rc"
+}
+trap finish EXIT; trap 'exit 130' INT TERM HUP
 
 if [ "$MODE" = rollback ]; then
-  for f in dazl-prod@.service run-release.sh deploy-prod.sh pull-release.sh; do [ -f "$KEEP/$f" ] || die "no $KEEP/$f to roll back to"; done
-  [ -d "$NEW/dazl-data" ] && [ -L "$OLD/dazl-data" ] || die "the layout is not the migrated one; nothing done"
-  t0=$(date +%s)
-  for u in $(systemctl list-units --plain --no-legend 'dazl-prod@*' | awk '{print $1}'); do systemctl stop "$u"; done
-  rm "$OLD/dazl-data"; mv "$NEW/dazl-data" "$OLD/dazl-data"
-  for d in "$NEW"/dazl-*-prod; do [ -d "$d" ] && mv "$d" "$OLD/"; done
-  rm -f "$OLD/dazl-pr16-run.env"; mv "$NEW/dazl-pr16-run.env" "$OLD/dazl-pr16-run.env"; sed -i "s#$NEW/#$OLD/#g" "$OLD/dazl-pr16-run.env"
-  for d in "$OLD"/dazl-*-prod; do [ -f "$d/.release.env" ] && sed -i "s#$NEW/#$OLD/#g" "$d/.release.env"; done
-  chown -R ubuntu:ubuntu "$OLD/dazl-data" "$OLD"/dazl-*-prod "$OLD/dazl-pr16-run.env"
-  chgrp -R ubuntu /var/lib/dazl-ledger
-  sed -i "s#$NEW/#$OLD/#" "$PORTCONF"/*.conf
-  ln -sfn "$(readlink "$NEW/dazl-current" | sed "s#$NEW/#$OLD/#")" "$OLD/dazl-current"
-  cp -p "$KEEP/dazl-prod@.service" "$UNIT"; for f in run-release.sh deploy-prod.sh pull-release.sh; do cp -p "$KEEP/$f" "$LIB/$f"; done
-  rm -f "$NEW/dazl-current"
-  rm -f /etc/systemd/system/dazl-backup.service.d/1083-umask.conf /etc/systemd/system/dazl-backup-check.service.d/1083-umask.conf
-  systemctl daemon-reload; systemctl start "dazl-prod@$live_port"
-  for _ in $(seq 60); do [ -n "$(health)" ] && break; sleep 1; done
-  log "rolled back; dazl.ai answered $(health) after $(( $(date +%s) - t0 ))s down"; exit 0
+  for f in dazl-prod@.service $SCRIPTS; do [ -f "$KEEP/$f" ] || die "no $KEEP/$f: --apply never got as far as changing anything"; done
+  pause_jobs; T0=$(date +%s); put_back || exit 1; exit 0
 fi
 
 # --- preconditions (dry run and apply) ---
@@ -62,66 +110,80 @@ log "mode=$MODE live port=$live_port health=[$(health)]"
 [ -f "$OLD/dazl-pr16-run.env" ] && [ ! -L "$OLD/dazl-pr16-run.env" ] || die "$OLD/dazl-pr16-run.env is missing or already a link"
 live_rel=$(sed -n 's/^DAZL_RELEASE=//p' "$PORTCONF/$live_port.conf")
 [[ $live_rel == "$OLD"/dazl-*-prod && -d $live_rel ]] || die "the live release '$live_rel' is not under $OLD"
-for f in dazl-prod@.service run-release.sh deploy-prod.sh pull-release.sh journald-dazl.conf; do [ -f "$HERE/$f" ] || die "$HERE/$f missing"; done
+for f in dazl-prod@.service $SCRIPTS journald-dazl.conf; do [ -f "$HERE/$f" ] || die "$HERE/$f missing"; done
 grep -q '^User=dazl-prod$' "$HERE/dazl-prod@.service" || die "$HERE/dazl-prod@.service is not the #1083 unit"
 grep -q -- '-H 127.0.0.1' "$HERE/run-release.sh" || die "$HERE/run-release.sh is not the #1083 runner"
+for f in chattr lsattr runuser; do command -v "$f" >/dev/null || die "$f is not installed"; done
+[ -f "$LEDGER" ] || die "no deletion ledger at $LEDGER"
+grep -q "^\(export \)\?DAZL_TOMBSTONE_LEDGER=[\"']\?$LEDGER[\"']\?\$" "$OLD/dazl-pr16-run.env" || die "the app's ledger is not $LEDGER"
+append_only || die "$LEDGER is not append-only: run ops/backup/install-prod.sh first"
+node=$(PATH=/usr/local/bin:/usr/bin:/bin command -v node) || die "no node on the unit's PATH"
+[[ $(readlink -f "$node") != /home/* && $(readlink -f "$node") != /root/* ]] || die "node is under a home directory, which the unit cannot see"
+[ -d "$OLD/.cache/ms-playwright" ] || die "no $OLD/.cache/ms-playwright: the next deploy's browser check would fail"
+# only paths this script rewrites may name the old home; anything else would be invisible to the sandboxed app
+stray() { grep -HoE "$OLD([^A-Za-z0-9_].*)?\$" "$@" 2>/dev/null | grep -vE "$OLD/dazl-(data|current|pr16-run\.env|[0-9a-f]{8}-prod)" | cut -c1-120 || true; }
+left=$(stray "$OLD/dazl-pr16-run.env" "$OLD"/dazl-*-prod/.release.env); [ -z "$left" ] || die "paths this script does not move: $left"
 db_ino=$(stat -c %i "$OLD/dazl-data/dazl-pr16.db")
 log "database inode $db_ino; releases: $(ls -d "$OLD"/dazl-*-prod | tr '\n' ' ')"
 log "running instances: $(systemctl list-units --plain --no-legend 'dazl-prod@*' | awk '{print $1}' | tr '\n' ' ')"
+log "journal now: $(journalctl --disk-usage 2>/dev/null | grep -oE '[0-9.]+[KMGT]' | head -1) (the new cap is 500M: anything above it is deleted)"
 
 # --- before the stop: everything that needs no downtime ---
-id "$U" >/dev/null 2>&1 || run useradd --system --user-group --home-dir "$NEW/home" --no-create-home --shell /usr/sbin/nologin "$U"
-run usermod -aG "$U" ubuntu
-run install -d -o "$U" -g "$U" -m 2770 "$NEW"
-run install -d -o "$U" -g "$U" -m 2770 "$NEW/home" "$NEW/home/.cache"
-[ -d "$OLD/.cache/ms-playwright" ] && run cp -a "$OLD/.cache/ms-playwright" "$NEW/home/.cache/"
 run install -d -o root -g root -m 700 "$KEEP"
 run cp -p "$UNIT" "$KEEP/"
-for f in run-release.sh deploy-prod.sh pull-release.sh; do run cp -p "$LIB/$f" "$KEEP/"; done
-run install -d -m 755 /etc/systemd/journald.conf.d
-run install -o root -g root -m 644 "$HERE/journald-dazl.conf" /etc/systemd/journald.conf.d/dazl.conf
-for s in dazl-backup dazl-backup-check; do
-  run install -d -m 755 "/etc/systemd/system/$s.service.d"
-  if [ "$MODE" = apply ]; then printf '[Service]\n# #1083: share the database files with the app (group dazl-prod)\nUMask=0007\n' > "/etc/systemd/system/$s.service.d/1083-umask.conf"
-  else echo "  would: write /etc/systemd/system/$s.service.d/1083-umask.conf (UMask=0007)"; fi
-done
+for f in $SCRIPTS; do run cp -p "$LIB/$f" "$KEEP/"; done
+id "$U" >/dev/null 2>&1 || run useradd --system --user-group --home-dir "$NEW/home" --no-create-home --shell /usr/sbin/nologin "$U"
+run usermod -aG "$U" ubuntu
+run install -d -o "$U" -g "$U" -m 2770 "$NEW" "$NEW/home" "$NEW/home/.cache"
+run cp -a "$OLD/.cache/ms-playwright" "$NEW/home/.cache/"
+# the sandbox itself, before anything stops: the new user can run node with the unit's restrictions
+run systemd-run --quiet --wait --collect -p "User=$U" -p "Group=$U" -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p NoNewPrivileges=yes -p "ReadWritePaths=$NEW $LEDGER_DIR" "$node" -e 'require("fs").accessSync(process.argv[1], 2)' "$NEW"
+pause_jobs
 
-# --- downtime: stop, move, own, start ---
-t0=$(date +%s)
-for u in $(systemctl list-units --plain --no-legend 'dazl-prod@*' | awk '{print $1}'); do run systemctl stop "$u"; done
-run mv "$OLD/dazl-data" "$NEW/dazl-data"
+# --- downtime: stop, move, own, start. Any failure from here puts the old layout back (finish) ---
+T0=$(date +%s); [ "$MODE" = dry ] || STOPPED=1
+stop_all
+move "$OLD/dazl-data" "$NEW/dazl-data"
 run ln -s "$NEW/dazl-data" "$OLD/dazl-data"
-for d in "$OLD"/dazl-*-prod; do run mv "$d" "$NEW/"; done
-run mv "$OLD/dazl-pr16-run.env" "$NEW/dazl-pr16-run.env"
-run sed -i "s#$OLD/#$NEW/#g" "$NEW/dazl-pr16-run.env"
+for d in "$OLD"/dazl-*-prod; do move "$d" "$NEW/$(basename "$d")"; done
+move "$OLD/dazl-pr16-run.env" "$NEW/dazl-pr16-run.env"
 run ln -s "$NEW/dazl-pr16-run.env" "$OLD/dazl-pr16-run.env"
-if [ "$MODE" = apply ]; then for d in "$NEW"/dazl-*-prod; do [ -f "$d/.release.env" ] && sed -i "s#$OLD/#$NEW/#g" "$d/.release.env"; done
-else echo "  would: rewrite $OLD/ -> $NEW/ in each release's .release.env"; fi
-run chown -R "$U:$U" "$NEW"
+if [ "$MODE" = dry ]; then echo "  would: rewrite $OLD/ -> $NEW/ in the run env, each .release.env and $PORTCONF/*.conf"
+else
+  for f in "$NEW/dazl-pr16-run.env" "$NEW"/dazl-*-prod/.release.env "$PORTCONF"/*.conf; do if [ -f "$f" ]; then sed -i "s#$OLD/#$NEW/#g" "$f"; fi; done
+  if grep -l "$OLD" "$NEW/dazl-pr16-run.env" "$NEW"/dazl-*-prod/.release.env "$PORTCONF/$live_port.conf" 2>/dev/null; then die "the old home is still named in the files above"; fi
+fi
 run chmod -R g+rwX,o-rwx "$NEW"
-run find "$NEW" -type d -exec chmod g+s {} +
-run chgrp -R "$U" /var/lib/dazl-ledger
-run chmod -R g+rwX /var/lib/dazl-ledger
-run sed -i "s#^DAZL_RELEASE=$OLD/#DAZL_RELEASE=$NEW/#" "$PORTCONF"/*.conf
+run find "$NEW" -type d -not -perm -2000 -exec chmod g+s '{}' +
+run chown -R "$U:$U" "$NEW"
+ledger_to "$U"
 run ln -sfn "$NEW/$(basename "$live_rel")" "$NEW/dazl-current"
 run rm -f "$OLD/dazl-current"
 run install -o root -g root -m 644 "$HERE/dazl-prod@.service" "$UNIT"
-for f in run-release.sh deploy-prod.sh pull-release.sh; do run install -o root -g root -m 755 "$HERE/$f" "$LIB/$f"; done
+for f in $SCRIPTS; do run install -o root -g root -m 755 "$HERE/$f" "$LIB/$f"; done
+for s in dazl-backup dazl-backup-check; do
+  run install -d -m 755 "/etc/systemd/system/$s.service.d"
+  if [ "$MODE" = dry ]; then echo "  would: write /etc/systemd/system/$s.service.d/1083-umask.conf (UMask=0007)"
+  else printf '[Service]\n# #1083: share the database files with the app (group dazl-prod)\nUMask=0007\n' > "/etc/systemd/system/$s.service.d/1083-umask.conf"; fi
+done
 run systemctl daemon-reload
-run systemctl restart systemd-journald
 run systemctl start "dazl-prod@$live_port"
-[ "$MODE" = dry ] && { log "dry run complete: every precondition holds; nothing changed"; exit 0; }
-for _ in $(seq 90); do [ -n "$(health)" ] && break; sleep 1; done
-down=$(( $(date +%s) - t0 ))
-[ -n "$(health)" ] || die "dazl.ai did not come back on :$live_port after ${down}s: run --rollback"
-systemctl enable --quiet "dazl-prod@$live_port"
-for p in $(ls "$PORTCONF" | sed -n 's/\.conf$//p'); do [ "$p" = "$live_port" ] || systemctl disable --quiet "dazl-prod@$p" 2>/dev/null || true; done
-
-# --- verify (issue #1083's own live checks) ---
+[ "$MODE" = dry ] && { resume_jobs; JOBS_PAUSED=0; log "dry run complete: every precondition holds; nothing changed"; exit 0; }
+wait_up || die "dazl.ai did not come back on :$live_port within ${WAIT_UP}s"
 pid=$(systemctl show -p MainPID --value "dazl-prod@$live_port")
-log "down for ${down}s; health $(health)"
-log "user: $(ps -o user= -p "$pid")  (want $U)"
-log "listen: $(ss -ltnH "sport = :$live_port" | awk '{print $4}' | tr '\n' ' ') (want 127.0.0.1:$live_port only)"
-log "database inode: $(stat -c %i "$NEW/dazl-data/dazl-pr16.db") (was $db_ino)"
-log "sudo: $(runuser -u "$U" -- sudo -n true 2>&1 | head -1)"
-log "https: $(curl -sS -o /dev/null -w '%{http_code}' https://dazl.ai/api/health)"
+[ "$(stat -c %U "/proc/$pid")" = "$U" ] || die "the app does not run as $U"
+[ "$(stat -c %i "$NEW/dazl-data/dazl-pr16.db")" = "$db_ino" ] || die "the database is not the same file"
+runuser -u ubuntu -- test -r "$OLD/dazl-data/dazl-pr16.db" || die "the backup user cannot read the database through the old path"
+DONE=1; log "up: down for $(( $(date +%s) - T0 ))s; health $(health); the app runs as $U"
+
+# --- the site is up on the new layout: from here a problem is reported, never rolled back by itself ---
+bad=0; warn() { log "CHECK FAILED: $*"; bad=1; }
+systemctl enable --quiet "dazl-prod@$live_port" || warn "enable dazl-prod@$live_port at boot"
+for p in $(ls "$PORTCONF" | sed -n 's/\.conf$//p'); do [ "$p" = "$live_port" ] || systemctl disable --quiet "dazl-prod@$p" 2>/dev/null || true; done
+install -d -m 755 "$(dirname "$JOURNALD")" && install -o root -g root -m 644 "$HERE/journald-dazl.conf" "$JOURNALD" && systemctl restart systemd-journald || warn "the journal size cap"
+listen=$(ss -ltnH "sport = :$live_port" | awk '{print $4}' | sort -u | tr '\n' ' '); [ "$listen" = "127.0.0.1:$live_port " ] || warn "it listens on '$listen', not only 127.0.0.1"
+if runuser -u "$U" -- sudo -n true 2>/dev/null; then warn "$U has sudo"; fi
+systemctl start dazl-backup.service || warn "a backup run as ubuntu (journalctl -u dazl-backup)"
+systemctl start dazl-backup-check.service || warn "the backup check (journalctl -u dazl-backup-check)"
+[ "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 https://dazl.ai/api/health)" = 200 ] || warn "https://dazl.ai/api/health"
+[ "$bad" = 0 ] && log "all checks passed" || { log "the site is up, but fix the checks above or run --rollback"; exit 1; }
