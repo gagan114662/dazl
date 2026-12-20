@@ -12,7 +12,7 @@ import type { fetchPublicHtml } from '../lib/net/public-fetch.ts'
 const model = 'https://codex-local.invalid'
 const sources = 'https://codex-search.invalid'
 const run = promisify(execFile)
-const childEnv = () => ({ NODE_ENV: 'production' as const, PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR })
+export const childEnv = () => ({ NODE_ENV: 'production' as const, PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR })
 export function loginFailure(error: unknown) {
   const failure = error as { killed?: boolean; code?: string } | null
   if (failure?.killed) return 'Codex login check timed out. No model calls made.'
@@ -53,18 +53,21 @@ export function cliFailure(error: unknown) {
   return 'codex_turn_failed'
 }
 
-const searchSchema = {
+export const searchSchema = {
   type: 'object', additionalProperties: false, required: ['groups'],
   properties: { groups: { type: 'array', items: { type: 'array', items: {
     type: 'object', additionalProperties: false, required: ['title', 'url', 'snippet'],
     properties: { title: { type: 'string' }, url: { type: 'string' }, snippet: { type: 'string' } },
   } } } },
 }
-export function cliTurn(luna = false) {
-  // Share the existing structured completion schemas without starting either gateway.
+// Share the existing structured completion schemas without starting either gateway.
+export function completionSchemas(): Record<string, unknown> {
   const ops = fileURLToPath(new URL('../../ops/', import.meta.url))
-  const schemas = JSON.parse(execFileSync('python3', ['-B', '-c',
+  return JSON.parse(execFileSync('python3', ['-B', '-c',
     'import json, hermes_buyer_gateway as g; print(json.dumps(g.SCHEMAS))'], { cwd: ops, env: childEnv(), encoding: 'utf8' }))
+}
+export function cliTurn(luna = false) {
+  const schemas = completionSchemas()
   return async (kind: string, prompt: string, signal: AbortSignal) => {
     const search = kind === 'web_search'
     const args = settings(search, luna)
