@@ -107,3 +107,41 @@ test('#2122 an older IMAP read that saw the mailbox before it was renumbered nev
   saveImapPosition(db as never, 't', 'c1', { uidValidity: 2, lastUid: 11 }, newer)
   assert.deepEqual(at(), { v: 2, u: 12 })
 })
+
+test('#2122 IMAP position on SQLite: the other finish order, and stores or callers with no attempt number', async () => {
+  const { beginImapRead, recordImapRead, saveImapPosition } = await import('../lib/outreach/mailbox.ts')
+  const table = (attempt: boolean) => `CREATE TABLE mail_read_consent (tenant_id TEXT PRIMARY KEY, version TEXT, accepted_at INTEGER);
+    CREATE TABLE mailbox_connections (id TEXT PRIMARY KEY, tenant_id TEXT, provider TEXT, imap_uidvalidity INTEGER, imap_last_uid INTEGER, imap_state TEXT, imap_state_at INTEGER, imap_read_at INTEGER,${attempt ? ' imap_attempt INTEGER,' : ''} imap_host TEXT, imap_password_encrypted TEXT);
+    INSERT INTO mailbox_connections (id, tenant_id, provider, imap_uidvalidity, imap_last_uid) VALUES ('c1', 't', 'smtp', 1, 400)`
+  const fresh = (attempt = true) => { const db = new Database(':memory:'); db.exec(table(attempt)); return db }
+  const at = (db: Database.Database) => db.prepare('SELECT imap_uidvalidity AS v, imap_last_uid AS u, imap_state AS s FROM mailbox_connections').get()
+
+  // the older read (UIDVALIDITY 2) finishes first, the newer one (UIDVALIDITY 3, after a renumbering) last: the newer one stands
+  const a = fresh(), older = beginImapRead(a as never, 't', 'c1'), newer = beginImapRead(a as never, 't', 'c1')
+  saveImapPosition(a as never, 't', 'c1', { uidValidity: 2, lastUid: 20 }, older)
+  recordImapRead(a as never, 't', 'c1', { state: 'ok', now: 100, cursor: { uidValidity: 2, lastUid: 20 }, complete: true, attempt: older })
+  assert.deepEqual(at(a), { v: 1, u: 400, s: null }, 'the older read writes nothing once a newer one has started')
+  saveImapPosition(a as never, 't', 'c1', { uidValidity: 3, lastUid: 5 }, newer)
+  recordImapRead(a as never, 't', 'c1', { state: 'sign_in', now: 100, cursor: { uidValidity: 3, lastUid: 5 }, attempt: newer })
+  assert.deepEqual(at(a), { v: 3, u: 5, s: 'sign_in' })
+
+  // a row from before the column existed: the first read numbers itself 1
+  const b = fresh()
+  assert.equal(beginImapRead(b as never, 't', 'c1'), 1)
+  assert.equal(beginImapRead(b as never, 'other', 'c1'), null, 'another workspace starts nothing')
+
+  // a store without the column (not yet migrated): no number, and the old rules apply as before
+  const c = fresh(false)
+  assert.equal(beginImapRead(c as never, 't', 'c1'), null)
+  saveImapPosition(c as never, 't', 'c1', { uidValidity: 2, lastUid: 10 }, null)
+  saveImapPosition(c as never, 't', 'c1', { uidValidity: 1, lastUid: 500 }, null)
+  assert.deepEqual(at(c), { v: 1, u: 500, s: null }, 'legacy: without numbers a different UIDVALIDITY still replaces the position')
+  assert.equal(recordImapRead(c as never, 't', 'c1', { state: 'ok', now: 200, attempt: null }), true)
+  assert.equal(recordImapRead(c as never, 't', 'c1', { state: 'timeout', now: 100, attempt: null }), false, 'legacy: a later start still wins the state')
+
+  // a number against a row that has none (column added, no read begun on it): nothing is written
+  const d = fresh()
+  saveImapPosition(d as never, 't', 'c1', { uidValidity: 9, lastUid: 1 }, 1)
+  assert.equal(recordImapRead(d as never, 't', 'c1', { state: 'ok', now: 1, attempt: 1 }), false)
+  assert.deepEqual(at(d), { v: 1, u: 400, s: null })
+})
