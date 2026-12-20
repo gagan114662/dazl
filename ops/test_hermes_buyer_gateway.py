@@ -201,7 +201,7 @@ class AuthenticatedGateway(unittest.IsolatedAsyncioTestCase):
         from aiohttp.test_utils import TestClient, TestServer
         def failure(body, headers, status=429):
             error = RuntimeError('private diagnostic')
-            error.status_code, error.body, error.response = status, body, SimpleNamespace(headers=headers)
+            error.status_code, error.body, error.response, error.sent_once = status, body, SimpleNamespace(headers=headers), True
             return error
         proof = {'type': 'error', 'error': {'type': 'rate_limit_error', 'message': 'private message'}, 'request_id': 'req_1'}
         head = {'request-id': 'req_1', 'retry-after': '90'}
@@ -236,6 +236,21 @@ class AuthenticatedGateway(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((response.status, await response.json()), unknown)
         finally:
             await client.close()
+
+    async def test_a_client_that_may_send_twice_never_proves_a_limit(self):
+        class Limited(RuntimeError):
+            status_code = 429
+            body = {'type': 'error', 'error': {'type': 'rate_limit_error', 'message': 'private message'}, 'request_id': 'req_1'}
+            response = SimpleNamespace(headers={'request-id': 'req_1'})
+        def create(**kwargs):
+            raise Limited()
+        for retries, proven in ((0, True), (2, False), (None, False)):
+            client = SimpleNamespace(messages=SimpleNamespace(create=create), close=lambda: None, **({} if retries is None else {'max_retries': retries}))
+            with self.subTest(retries=retries), self.assertRaises(Limited) as raised:
+                gateway.complete_once({'prompt': 'fixture'},
+                    resolve=lambda **kw: {'provider': 'anthropic', 'api_mode': 'anthropic_messages', 'api_key': 'fixture'},
+                    build=lambda *a, **kw: client, kwargs_for=lambda **kw: {k: kw[k] for k in ('model', 'messages', 'max_tokens')})
+            self.assertEqual(gateway.provider_limit(raised.exception), {'error': 'provider_rate_limited'} if proven else None)
 
     async def test_real_http_auth_precedes_dispatch_and_reports_bounded_contract(self):
         from aiohttp.test_utils import TestClient, TestServer

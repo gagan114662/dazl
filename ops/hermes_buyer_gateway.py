@@ -79,7 +79,7 @@ def provider_limit(error):
     web/lib/llm/provider-retry.ts isProvenRateLimitRefusal. Returns the answer to pass on, or None when it is not proven."""
     import re
     body, response = getattr(error, 'body', None), getattr(error, 'response', None)
-    if getattr(error, 'status_code', None) != 429 or not isinstance(body, dict) or response is None:
+    if getattr(error, 'sent_once', False) is not True or getattr(error, 'status_code', None) != 429 or not isinstance(body, dict) or response is None:
         return None
     detail = body.get('error')
     if body.get('type') != 'error' or not isinstance(detail, dict) or detail.get('type') != 'rate_limit_error' or 'usage' in body or 'content' in body:
@@ -145,6 +145,8 @@ def complete_once(payload, *, resolve, build, kwargs_for):
     except Exception as error:
         if not dispatched:
             raise InvalidCompletion('native_setup_unavailable') from error
+        # A client that sends again by itself can be refused after an earlier send that ran: its refusal proves nothing.
+        error.sent_once = getattr(client, 'max_retries', None) == 0
         raise
     finally:
         # A cleanup failure must not erase a receipt or replace a refusal.
