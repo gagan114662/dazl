@@ -378,6 +378,196 @@ export function replySyncLimits(env: Record<string, string | undefined> = proces
   return { maxThreads: boundedInt(env.REPLY_SYNC_MAX_THREADS, REPLY_SYNC_DEFAULT_MAX_THREADS, 1, 1000), budgetMs: boundedInt(env.REPLY_SYNC_BUDGET_MS, REPLY_SYNC_DEFAULT_BUDGET_MS, 1000, 600_000) }
 }
 
+// ---------- what a reply does (shared by every way mail is read) ----------
+// One inbound row per message id, for replies and notices alike: a message already recorded changes nothing.
+interface InboundRow { id: string; thread: string; leadId: string | null; from: string; excerpt: string; cls: string; at: number; sendId: string | null }
+const logInbound = (db: Database.Database, tenantId: string, r: InboundRow) =>
+  db.prepare('INSERT OR IGNORE INTO inbound_messages (gmail_id, tenant_id, thread_id, lead_id, from_email, excerpt, classification, received_at, outreach_message_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(r.id, tenantId, r.thread, r.leadId, r.from, r.excerpt, r.cls, r.at, r.sendId)
+
+// A person's reply, already matched and classified by its reader (Gmail threads below; IMAP by Message-ID,
+// recordImapMessage). In one transaction: the message is logged once, the lead's sequence stops as replied, an opt-out
+// or a no suppresses and revokes, interest from the proven recipient grants follow-up consent, and anything unclear is
+// held for a person. Returns what it counted as, or null when the message was already recorded (or is an auto-reply).
+type ReplySend = { id: string; lead_id: string; to_email: string }
+interface InboundReply { id: string; thread: string; from: string; at: number; excerpt: string; cls: ReplyClass; target?: ReplySend; eligible: ReplySend[]; evidenceRef: string; reviewNote: string; now: number;
+  // The From line is not a recipient we wrote to nor on a recipient's domain (IMAP only: a Message-ID is not proof of
+  // who is writing). The reply still stops the sequence and a stop request still stops mail to the address written to,
+  // but nothing is recorded against or for the address in From, and no unsubscribe is attributed to anyone.
+  senderUnproven?: boolean }
+function recordReply(db: Database.Database, tenantId: string, r: InboundReply): 'optOuts' | 'consents' | 'reviews' | 'other' | null {
+  const { from, at, cls, target, eligible, now } = r
+  const threadId = r.thread
+  return db.transaction(() => {
+    // A mailbox connected both ways is read twice: the same message, seen through the other one, is already recorded.
+    const imap = (id: string) => id.startsWith('imap:') ? 1 : 0
+    if (from && db.prepare("SELECT 1 FROM inbound_messages WHERE tenant_id = ? AND from_email = ? AND received_at = ? AND classification = ? AND (CASE WHEN substr(gmail_id, 1, 5) = 'imap:' THEN 1 ELSE 0 END) <> ?").get(tenantId, from, at, cls, imap(r.id))) {
+      if (cls !== 'auto') db.prepare('UPDATE followup_threads SET last_lead_reply_at = ? WHERE tenant_id = ? AND thread_id = ? AND (last_lead_reply_at IS NULL OR last_lead_reply_at < ?)').run(at, tenantId, threadId, at)
+      return null
+    }
+    if (!logInbound(db, tenantId, { id: r.id, thread: r.thread, leadId: target?.lead_id ?? null, from, excerpt: r.excerpt, cls, at, sendId: target?.id ?? null }).changes || cls === 'auto') return null
+    const candidates = target ? [target] : eligible
+    if (tableExists(db,'sequences')) for (const send of candidates) db.prepare("UPDATE sequences SET status = 'replied', stop_reason = 'reply' WHERE tenant_id = ? AND lead_id = ? AND status IN ('approved','active')").run(tenantId,send.lead_id)
+    db.prepare('UPDATE followup_threads SET last_lead_reply_at = ? WHERE tenant_id = ? AND thread_id = ? AND (last_lead_reply_at IS NULL OR last_lead_reply_at < ?)').run(at, tenantId, threadId, at)
+    const addresses = new Set(candidates.map(send => norm(send.to_email)))
+    if (from && !r.senderUnproven) addresses.add(from)
+    if (cls === 'opt_out' || cls === 'negative') {
+      // With multiple possible recipients, stop all of them locally. Only
+      // the author and a uniquely identified recipient opted out globally.
+      for (const e of addresses) {
+        const unsubscribe = !r.senderUnproven && cls === 'opt_out' && (e === from || (!!from && !!target))
+        suppress(db, tenantId, e, unsubscribe ? 'unsubscribe' : 'manual')
+        revokeAll(db, tenantId, e, cls, now)
+      }
+      db.prepare("UPDATE followup_threads SET stopped = ? WHERE tenant_id = ? AND thread_id = ?").run(cls, tenantId, threadId)
+      if (r.senderUnproven) {
+        // held for a person: sending to the address written to has stopped, and who asked is not taken as known
+        auditAt(db, tenantId, 'reply_blocked_for_review', r.reviewNote, target?.lead_id, target?.id, now)
+        return 'reviews' as const
+      }
+      auditAt(db, tenantId, cls === 'opt_out' ? 'reply_opt_out' : 'reply_negative', from, target?.lead_id, target?.id, now)
+      return 'optOuts' as const
+    } else if (cls === 'positive' && !isSuppressed(db, tenantId, from)) {
+      grantConsent(db, tenantId, from, { channel: 'email', scope: 'followup', basis: 'reply_interest', evidenceRef: r.evidenceRef, now })
+      auditAt(db, tenantId, 'consent_granted', `${from} replied with interest`, target?.lead_id, target?.id, now)
+      return 'consents' as const
+    } else if (cls === 'uncertain') {
+      // Blocked for review: no automated follow-up on this thread and no consent stands for either address until a
+      // person has read it. Nobody is suppressed: an unclear message is not taken as an opt-out (or as interest).
+      for (const e of addresses) revokeAll(db, tenantId, e, 'reply_uncertain', now)
+      // a thread already stopped for a stronger reason (opt-out, no, bounce) keeps that reason
+      db.prepare("UPDATE followup_threads SET stopped = 'review' WHERE tenant_id = ? AND thread_id = ? AND stopped IS NULL").run(tenantId, threadId)
+      auditAt(db, tenantId, 'reply_blocked_for_review', r.reviewNote, target?.lead_id, target?.id, now)
+      return 'reviews' as const
+    } else auditAt(db, tenantId, 'reply_for_review', cls, target?.lead_id, target?.id, now)
+    return 'other' as const
+  }).immediate()
+}
+
+// ---------- one delivery-failure notice (shared by every way mail is read) ----------
+// A notice read on its own, outside any outreach thread: correlated to the exact recorded send by its own structured
+// fields, then acted on only behind authenticated provenance (see the correlation rules above). trustedAuthservIds
+// names the receiving servers whose first Authentication-Results line is believed: Google's for a mailbox read through
+// the Gmail API, none for a mailbox read over IMAP, whose provider is not known, so a permanent failure read there is
+// always a review item and never an automatic suppression. Returns false when read authority was lost while the
+// recipient's mail servers were looked up: nothing was written for this notice and the caller stops.
+export interface NoticeContext { senderDomain: string; now: number; trustedAuthservIds: string[]; resolveMxFor: (domain: string) => Promise<string[]>; authorityLost: () => boolean }
+export async function recordDeliveryNotice(db: Database.Database, tenantId: string, id: string, g: GMsg, c: NoticeContext, out: SyncResult): Promise<boolean> {
+  const { senderDomain, now } = c
+  const at = Math.floor(Number(g.internalDate ?? 0) / 1000) || now
+  const from = addr(header(g, 'from'))
+  // Retention minimum for anything that does not correlate to an exact recorded send: the opaque id (for
+  // one-time accounting), the time and the classification. No sender, recipient or content of mail that may
+  // not be ours - the read consent covers replies and delivery notices FOR OUR THREADS only.
+  const logUnmatched = () => db.prepare('INSERT OR IGNORE INTO inbound_messages (gmail_id, tenant_id, thread_id, lead_id, from_email, excerpt, classification, received_at, outreach_message_id) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, NULL)').run(id, tenantId, g.threadId ?? '', '', '', 'bounce_unmatched', at)
+  if (!/^(mailer-daemon|postmaster)@/.test(from)) { logUnmatched(); return true }
+  // Correlate to the exact recorded send by the notice's own structured fields (see noticeFields), never by
+  // thread: the notice must reference our Message-ID AND name the recipient we wrote to. BOTH, always: a From
+  // line matching mailer-daemon is not authentication (anyone can set it), so no-reference notices - even
+  // genuine-looking 5.x.x ones naming a real sole recipient - can never suppress, stop a thread or end a
+  // sequence. They are counted unmatched.
+  const nf = noticeFields(g.payload)
+  const ids = referencedSendIds(nf.refs, senderDomain)
+  let m: { id: string; lead_id: string; to_email: string } | undefined
+  if (ids.length === 1) m = (db.prepare("SELECT id, lead_id, to_email FROM outreach_messages WHERE tenant_id = ? AND id = ? AND status IN ('sent','sending','uncertain')").get(tenantId, ids[0]) as typeof m) ?? undefined
+  const block = m ? nf.blocks.find(b => b.recipients.includes(norm(m!.to_email))) : undefined
+  const xFailedOnly = !!m && !block && nf.blocks.length === 0 && nf.xFailed.includes(norm(m.to_email))
+  if (m && !block && !xFailedOnly) m = undefined // the notice must name who we actually wrote to
+  const status = block?.status ?? null
+  const log = (cls: string, mid: string | null, leadId: string | null) => db.prepare('INSERT OR IGNORE INTO inbound_messages (gmail_id, tenant_id, thread_id, lead_id, from_email, excerpt, classification, received_at, outreach_message_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(id, tenantId, g.threadId ?? '', leadId, from, `dsn status ${status ?? (xFailedOnly ? 'x-failed-recipients' : 'none')}`, cls, at, mid)
+  if (!m || (block && !status)) { // no correlation, or a block with no status: nothing structured to act on
+    logUnmatched()
+    auditAt(db, tenantId, 'bounce_unmatched', 'no exact send correlation', undefined, undefined, now)
+    return true
+  }
+  const review = (why: string) => {
+    // Correlated but not provable: a human review item, counted once per send; never an automatic action.
+    if (!db.prepare("SELECT 1 FROM inbound_messages WHERE tenant_id = ? AND outreach_message_id = ? AND classification = 'bounce_review'").get(tenantId, m!.id)) {
+      auditAt(db, tenantId, 'bounce_review', why, m!.lead_id, m!.id, now)
+      out.reviews++
+    }
+    log('bounce_review', m!.id, m!.lead_id)
+  }
+  if (xFailedOnly) { review('x-failed-recipients correlated, no delivery-status, provenance unverified'); return true }
+  if (block!.action !== 'failed' || !/^5\.\d{1,3}\.\d{1,3}$/.test(status!)) { log('soft_bounce', m.id, m.lead_id); return true } // 4.x.x / delayed: never a suppression
+  // A correlated permanent failure acts ONLY behind authenticated provenance: the first Authentication-Results
+  // is Google's receiving MX and its pass domain aligns with the recorded recipient's domain or its MX hosts.
+  const domain = norm(m.to_email).split('@')[1] ?? ''
+  const trust = (expected: string[]) => dsnProvenance(g.payload, { trustedAuthservIds: c.trustedAuthservIds, expectedBounceDomains: expected })
+  let prov = trust([domain])
+  if (!prov.ok && prov.reason === 'domain_not_aligned') {
+    const mx = await c.resolveMxFor(domain).catch(() => [] as string[])
+    if (c.authorityLost()) return false // revoked or replaced during the lookup: no write
+    prov = trust([domain, ...mx])
+  }
+  if (!prov.ok) { review(`dsn ${status} correlated, provenance unverified`); return true }
+  const applied = applyBounceVerdict(db, tenantId, { kind: 'permanent', recipient: m.to_email, originalMessageId: ids[0], outreachMessageId: m.id }, 'dsn', id, now)
+  // the send's own outreach thread stops; suppress() (via recordBounce) already stopped the address's sequences
+  db.prepare("UPDATE followup_threads SET stopped = 'bounce' WHERE tenant_id = ? AND root_message_id = ? AND (stopped IS NULL OR stopped = 'review')").run(tenantId, `dazl.${m.id}@${senderDomain}`)
+  if (applied === 'recorded') out.bounces++
+  log('bounce', m.id, m.lead_id)
+  return true
+}
+
+// ---------- mail read over IMAP (Refs #2122, lib/email/imap-monitor.ts) ----------
+// A mailbox connected with an app password has no Gmail thread ids, so a message is matched to a send by Message-ID
+// alone: its In-Reply-To (else References) must name a Message-ID dazl put on a send from this mailbox's domain, and
+// that id must be a send recorded for THIS workspace. It may have gone out through Google from the same address: those
+// answers are read here too, and one already recorded by Gmail's reply check is not counted again. A subject, a
+// sender address or a recipient address never matches anything by itself. What happens next is the code above: the same
+// classification, the same reply transaction, the same notice handling.
+
+// Whether a message is worth downloading, judged from its headers alone: a daemon notice, or a message that names a
+// dazl Message-ID on the sender's domain. Everything else in the mailbox is never fetched and nothing about it is kept.
+export function imapCandidate(headers: { name: string; value: string }[], senderDomain: string): boolean {
+  const all = (n: string) => headers.filter(h => h.name.toLowerCase() === n).map(h => h.value)
+  if (all('from').some(v => /^(mailer-daemon|postmaster)@/.test(addr(v)))) return true
+  return referencedSendIds([...all('in-reply-to'), ...all('references')], senderDomain).length > 0
+}
+
+// One downloaded message. id: the message's own stable key ('imap:…', from its Message-ID), so a message seen again
+// after the mailbox was renumbered is recorded once. at: when the server received it (null: unknown, so it cannot grant
+// consent). Returns false only when read authority was lost mid-notice (see recordDeliveryNotice).
+export interface ImapInbound { id: string; at: number | null; payload: GPart }
+export async function recordImapMessage(db: Database.Database, tenantId: string, msg: ImapInbound, c: NoticeContext & { mailboxEmail: string }, out: SyncResult): Promise<boolean> {
+  if (db.prepare('SELECT 1 FROM inbound_messages WHERE tenant_id = ? AND gmail_id = ?').get(tenantId, msg.id)) return true
+  const g: GMsg = { id: msg.id, threadId: msg.id, internalDate: msg.at === null ? undefined : String(msg.at * 1000), payload: msg.payload }
+  if (/^(mailer-daemon|postmaster)@/.test(addr(header(g, 'from')))) return recordDeliveryNotice(db, tenantId, msg.id, g, c, out)
+  const own = norm(c.mailboxEmail)
+  let from = replyAuthor(g)
+  if (from === own) return true // the mailbox's own message in the conversation is not a reply
+  const direct = referencedSendIds([header(g, 'in-reply-to') ?? ''], c.senderDomain)
+  const refs = direct.length ? direct : referencedSendIds([header(g, 'references') ?? ''], c.senderDomain)
+  const sends: (ReplySend & { thread_id: string | null })[] = []
+  for (const id of refs.slice(0, 20)) {
+    const send = db.prepare("SELECT id, lead_id, to_email, thread_id FROM outreach_messages WHERE tenant_id = ? AND id = ? AND status IN ('sent','sending','uncertain')").get(tenantId, id) as typeof sends[number] | undefined
+    if (send) sends.push(send)
+  }
+  if (!sends.length) return true // names no send of this workspace: not ours, nothing kept
+  const body = messageText(g.payload)
+  const kind = classifyMessage(body, { autoSubmitted: header(g, 'auto-submitted'), precedence: header(g, 'precedence'), subject: header(g, 'subject'), xAutoreply: header(g, 'x-autoreply'), xAutorespond: header(g, 'x-autorespond') })
+  if (kind === 'opt_out' && !from) {
+    from = replyAuthor(g, true)
+    if (from === own) return true
+  }
+  // One send named: that is the one answered. Several named: nobody is singled out, so interest cannot be credited.
+  const target = refs.length === 1 ? sends[0] : undefined
+  const unproven = msg.at === null || !target || from !== norm(target.to_email)
+  const cls = kind === 'positive' && unproven ? 'uncertain' : kind
+  // Anyone who has seen a send's Message-ID (it is in every copy of the email) can name it. Beyond stopping the sequence
+  // and showing the reply for review, a reply acts only when its From is an address we wrote to or on that address's domain.
+  const domainOf = (e: string) => e.split('@')[1] ?? ''
+  const senderUnproven = !from || !sends.some(s => norm(s.to_email) === from || domainOf(norm(s.to_email)) === domainOf(from))
+  const recorded = recordReply(db, tenantId, {
+    id: msg.id, thread: target ? target.thread_id ?? `dazl.${target.id}@${c.senderDomain}` : msg.id, from, at: msg.at ?? c.now, excerpt: body.text.slice(0, 200), cls, target, eligible: sends, evidenceRef: msg.id, now: c.now, senderUnproven,
+    reviewNote: senderUnproven ? 'sender is not the recipient or on their domain' : unproven ? 'recipient mismatch' : body.status === 'ok' ? 'unclear wording' : `body ${body.status}`,
+  })
+  if (recorded) {
+    out.replies++
+    if (recorded !== 'other') out[recorded]++
+  }
+  return true
+}
+
 export async function syncReplies(db: Database.Database, tenantId: string, d: SyncDeps = {}): Promise<SyncResult> {
   const out: SyncResult = { threads: 0, replies: 0, optOuts: 0, bounces: 0, consents: 0, reviews: 0 }
   const now = d.now ?? Math.floor(Date.now() / 1000)
@@ -456,7 +646,8 @@ export async function syncReplies(db: Database.Database, tenantId: string, d: Sy
         if (db.prepare('SELECT 1 FROM inbound_messages WHERE tenant_id = ? AND gmail_id = ?').get(tenantId, g.id)) continue
         const body = messageText(g.payload)
         const text = body.text
-        const log = (cls: string, send: Pick<typeof m, 'id' | 'lead_id'> | null = m) => db.prepare('INSERT OR IGNORE INTO inbound_messages (gmail_id, tenant_id, thread_id, lead_id, from_email, excerpt, classification, received_at, outreach_message_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(g.id, tenantId, thread, send?.lead_id ?? null, from, text.slice(0, 200), cls, at, send?.id ?? null)
+        const threadId = thread
+        const log = (cls: string, send: Pick<typeof m, 'id' | 'lead_id'> | null = m) => logInbound(db, tenantId, { id: g.id, thread: threadId, leadId: send?.lead_id ?? null, from, excerpt: text.slice(0, 200), cls, at, sendId: send?.id ?? null })
         // Delivery-failure notice: only a permanent (5.x.x) failure suppresses.
         if (/^(mailer-daemon|postmaster)@/.test(from)) {
           // Same bar as the separate-thread branch (#415/#928): a bounce is recorded ONLY from a structured delivery-status
@@ -540,40 +731,10 @@ export async function syncReplies(db: Database.Database, tenantId: string, d: Sy
         const cls = kind === 'positive' && unproven ? 'uncertain' : kind
         // Never checkpoint a Gmail id if recording its suppression or consent
         // failed. A later sync must be able to retry the entire decision.
-        const threadId = thread
-        const recorded = db.transaction(() => {
-          if (!log(cls, target ?? null).changes || cls === 'auto') return null
-          const candidates = target ? [target] : eligible
-          if (tableExists(db,'sequences')) for (const send of candidates) db.prepare("UPDATE sequences SET status = 'replied', stop_reason = 'reply' WHERE tenant_id = ? AND lead_id = ? AND status IN ('approved','active')").run(tenantId,send.lead_id)
-          db.prepare('UPDATE followup_threads SET last_lead_reply_at = ? WHERE tenant_id = ? AND thread_id = ? AND (last_lead_reply_at IS NULL OR last_lead_reply_at < ?)').run(at, tenantId, threadId, at)
-          const addresses = new Set(candidates.map(send => norm(send.to_email)))
-          if (from) addresses.add(from)
-          if (cls === 'opt_out' || cls === 'negative') {
-            // With multiple possible recipients, stop all of them locally. Only
-            // the author and a uniquely identified recipient opted out globally.
-            for (const e of addresses) {
-              const unsubscribe = cls === 'opt_out' && (e === from || (!!from && !!target))
-              suppress(db, tenantId, e, unsubscribe ? 'unsubscribe' : 'manual')
-              revokeAll(db, tenantId, e, cls, now)
-            }
-            db.prepare("UPDATE followup_threads SET stopped = ? WHERE tenant_id = ? AND thread_id = ?").run(cls, tenantId, threadId)
-            auditAt(db, tenantId, cls === 'opt_out' ? 'reply_opt_out' : 'reply_negative', from, target?.lead_id, target?.id, now)
-            return 'optOuts' as const
-          } else if (cls === 'positive' && !isSuppressed(db, tenantId, from)) {
-            grantConsent(db, tenantId, from, { channel: 'email', scope: 'followup', basis: 'reply_interest', evidenceRef: `gmail:${g.id}`, now })
-            auditAt(db, tenantId, 'consent_granted', `${from} replied with interest`, target?.lead_id, target?.id, now)
-            return 'consents' as const
-          } else if (cls === 'uncertain') {
-            // Blocked for review: no automated follow-up on this thread and no consent stands for either address until a
-            // person has read it. Nobody is suppressed: an unclear message is not taken as an opt-out (or as interest).
-            for (const e of addresses) revokeAll(db, tenantId, e, 'reply_uncertain', now)
-            // a thread already stopped for a stronger reason (opt-out, no, bounce) keeps that reason
-            db.prepare("UPDATE followup_threads SET stopped = 'review' WHERE tenant_id = ? AND thread_id = ? AND stopped IS NULL").run(tenantId, threadId)
-            auditAt(db, tenantId, 'reply_blocked_for_review', unproven ? 'recipient mismatch' : body.status === 'ok' ? 'unclear wording' : `body ${body.status}`, target?.lead_id, target?.id, now)
-            return 'reviews' as const
-          } else auditAt(db, tenantId, 'reply_for_review', cls, target?.lead_id, target?.id, now)
-          return 'other' as const
-        }).immediate()
+        const recorded = recordReply(db, tenantId, {
+          id: g.id, thread: threadId, from, at, excerpt: text.slice(0, 200), cls, target, eligible, evidenceRef: `gmail:${g.id}`, now,
+          reviewNote: unproven ? 'recipient mismatch' : body.status === 'ok' ? 'unclear wording' : `body ${body.status}`,
+        })
         if (recorded) {
           out.replies++
           if (recorded !== 'other') out[recorded]++
@@ -607,58 +768,11 @@ export async function syncReplies(db: Database.Database, tenantId: string, d: Sy
     for (const hit of list.messages ?? []) {
       if (db.prepare('SELECT 1 FROM inbound_messages WHERE tenant_id = ? AND gmail_id = ?').get(tenantId, hit.id)) continue // increments once: seen notices are never reprocessed
       const g = (await get(`messages/${hit.id}?format=full`)) as GMsg
-      const at = Math.floor(Number(g.internalDate ?? 0) / 1000) || now
-      const from = addr(header(g, 'from'))
-      // Retention minimum for anything that does not correlate to an exact recorded send: the opaque id (for
-      // one-time accounting), the time and the classification. No sender, recipient or content of mail that may
-      // not be ours - the read consent covers replies and delivery notices FOR OUR THREADS only.
-      const logUnmatched = () => db.prepare('INSERT OR IGNORE INTO inbound_messages (gmail_id, tenant_id, thread_id, lead_id, from_email, excerpt, classification, received_at, outreach_message_id) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, NULL)').run(hit.id, tenantId, g.threadId ?? '', '', '', 'bounce_unmatched', at)
-      if (!/^(mailer-daemon|postmaster)@/.test(from)) { logUnmatched(); continue }
-      // Correlate to the exact recorded send by the notice's own structured fields (see noticeFields), never by
-      // thread: the notice must reference our Message-ID AND name the recipient we wrote to. BOTH, always: a From
-      // line matching mailer-daemon is not authentication (anyone can set it), so no-reference notices - even
-      // genuine-looking 5.x.x ones naming a real sole recipient - can never suppress, stop a thread or end a
-      // sequence. They are counted unmatched.
-      const nf = noticeFields(g.payload)
-      const ids = referencedSendIds(nf.refs, senderDomain)
-      let m: { id: string; lead_id: string; to_email: string } | undefined
-      if (ids.length === 1) m = (db.prepare("SELECT id, lead_id, to_email FROM outreach_messages WHERE tenant_id = ? AND id = ? AND status IN ('sent','sending','uncertain')").get(tenantId, ids[0]) as typeof m) ?? undefined
-      const block = m ? nf.blocks.find(b => b.recipients.includes(norm(m!.to_email))) : undefined
-      const xFailedOnly = !!m && !block && nf.blocks.length === 0 && nf.xFailed.includes(norm(m.to_email))
-      if (m && !block && !xFailedOnly) m = undefined // the notice must name who we actually wrote to
-      const status = block?.status ?? null
-      const log = (cls: string, mid: string | null, leadId: string | null) => db.prepare('INSERT OR IGNORE INTO inbound_messages (gmail_id, tenant_id, thread_id, lead_id, from_email, excerpt, classification, received_at, outreach_message_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(hit.id, tenantId, g.threadId ?? '', leadId, from, `dsn status ${status ?? (xFailedOnly ? 'x-failed-recipients' : 'none')}`, cls, at, mid)
-      if (!m || (block && !status)) { // no correlation, or a block with no status: nothing structured to act on
-        logUnmatched()
-        auditAt(db, tenantId, 'bounce_unmatched', 'no exact send correlation', undefined, undefined, now)
-        continue
-      }
-      const review = (why: string) => {
-        // Correlated but not provable: a human review item, counted once per send; never an automatic action.
-        if (!db.prepare("SELECT 1 FROM inbound_messages WHERE tenant_id = ? AND outreach_message_id = ? AND classification = 'bounce_review'").get(tenantId, m!.id)) {
-          auditAt(db, tenantId, 'bounce_review', why, m!.lead_id, m!.id, now)
-          out.reviews++
-        }
-        log('bounce_review', m!.id, m!.lead_id)
-      }
-      if (xFailedOnly) { review('x-failed-recipients correlated, no delivery-status, provenance unverified'); continue }
-      if (block!.action !== 'failed' || !/^5\.\d{1,3}\.\d{1,3}$/.test(status!)) { log('soft_bounce', m.id, m.lead_id); continue } // 4.x.x / delayed: never a suppression
-      // A correlated permanent failure acts ONLY behind authenticated provenance: the first Authentication-Results
-      // is Google's receiving MX and its pass domain aligns with the recorded recipient's domain or its MX hosts.
-      const domain = norm(m.to_email).split('@')[1] ?? ''
-      const trust = (expected: string[]) => dsnProvenance(g.payload, { trustedAuthservIds: TRUSTED_AUTHSERV_IDS, expectedBounceDomains: expected })
-      let prov = trust([domain])
-      if (!prov.ok && prov.reason === 'domain_not_aligned') {
-        const mx = await (d.resolveMxFor ?? defaultResolveMx)(domain).catch(() => [] as string[])
-        if (recheckReadAuthority(db, tenantId, { email: acct.email, refreshCt: acct.refresh_ct })) return { ...out, error: 'reading_not_enabled' } // revoked or replaced during the lookup: no write
-        prov = trust([domain, ...mx])
-      }
-      if (!prov.ok) { review(`dsn ${status} correlated, provenance unverified`); continue }
-      const applied = applyBounceVerdict(db, tenantId, { kind: 'permanent', recipient: m.to_email, originalMessageId: ids[0], outreachMessageId: m.id }, 'dsn', hit.id, now)
-      // the send's own outreach thread stops; suppress() (via recordBounce) already stopped the address's sequences
-      db.prepare("UPDATE followup_threads SET stopped = 'bounce' WHERE tenant_id = ? AND root_message_id = ? AND (stopped IS NULL OR stopped = 'review')").run(tenantId, `dazl.${m.id}@${senderDomain}`)
-      if (applied === 'recorded') out.bounces++
-      log('bounce', m.id, m.lead_id)
+      const kept = await recordDeliveryNotice(db, tenantId, hit.id, g, {
+        senderDomain, now, trustedAuthservIds: TRUSTED_AUTHSERV_IDS, resolveMxFor: d.resolveMxFor ?? defaultResolveMx,
+        authorityLost: () => !!recheckReadAuthority(db, tenantId, { email: acct.email, refreshCt: acct.refresh_ct }),
+      }, out)
+      if (!kept) return { ...out, error: 'reading_not_enabled' } // revoked or replaced during the lookup: no write
     }
   } catch (e) {
     if (e === LOST) return { ...out, error: 'reading_not_enabled' }

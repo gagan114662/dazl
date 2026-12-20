@@ -1,9 +1,11 @@
 import type Database from 'better-sqlite3'
 import { gmailStatus } from '../gmail/oauth.ts'
 import { EMAIL_RE } from '../gmail/mime.ts'
-import { smtpCredentialContext } from '../email/smtp-store.ts'
+import { imapCredentialContext, smtpCredentialContext } from '../email/smtp-store.ts'
 import { decryptSecret, getMasterKey } from '../secrets.ts'
-import { tableExists } from './send-budget.ts'
+import { columnExists, tableExists } from './send-budget.ts'
+import { READ_CONSENT_VERSION } from './read-consent.ts'
+import { mailboxesRead, norm } from './store.ts'
 
 // The mailbox an approved email goes out from (Refs #2122). Read synchronously from the raw store, so the send path can
 // re-read it as its last check before the handoff, after every await.
@@ -34,6 +36,22 @@ export function sendingMailbox(db: Database.Database, tenantId: string): Sending
   return gmail ? { kind: 'gmail', email: gmail.email, status: gmail.status } : null
 }
 
+// Whether the mailbox a Send would use now is itself the one whose replies are read, the way it sends: Google's reply check
+// for a Google connection, the incoming server for an app-password mailbox. What a sequence needs to be approved or resumed.
+export function sendingMailboxIsRead(db: Database.Database, tenantId: string): boolean {
+  const via = sendingMailbox(db, tenantId)
+  if (!via) return false
+  const read = mailboxesRead(db, tenantId)
+  return (via.kind === 'smtp' ? read.imap : read.gmail) === norm(via.email)
+}
+
+// When the oldest email still on record went out from this address (unix seconds), or null: how far back a new read
+// position has to start so that no answer to any of them is left unread.
+export function oldestSendFrom(db: Database.Database, tenantId: string, email: string): number | null {
+  const row = db.prepare("SELECT MIN(COALESCE(sent_at, claimed_at)) AS at FROM outreach_messages WHERE tenant_id = ? AND lower(sent_from) = ? AND status IN ('sent','sending','uncertain')").get(tenantId, norm(email)) as { at: number | null } | undefined
+  return int(row?.at)
+}
+
 // What the Outreach page says it sends from: the mailbox a Send would use right now, or null when none can send (no
 // mailbox, or only a Gmail connection that needs reconnecting). Never the sign-in or any credential, only the address.
 export function readyMailbox(db: Database.Database, tenantId: string): { kind: SendingMailbox['kind']; email: string } | null {
@@ -58,4 +76,63 @@ export function smtpSenderStillCurrent(db: Database.Database, tenantId: string, 
   if (now.kind !== 'smtp' || now.email.toLowerCase() !== expected.email.toLowerCase()) return 'sender_changed'
   if (now.connectionId !== expected.connectionId) return 'connection_replaced'
   return null
+}
+
+// ---------- reading replies over IMAP (Refs #2122) ----------
+// A mailbox connected with an app password is read for replies and delivery notices only when both hold: the workspace's
+// read consent stands at the current version (the same consent as Gmail reply reading), and the person saved the
+// mailbox's incoming server with it. A store from before the read-position columns existed has nothing to read with.
+export interface ImapReadingMailbox { id: string; host: string; port: number; email: string; uidValidity: number | null; lastUid: number | null; readAt: number | null }
+const imapReady = (db: Database.Database) => tableExists(db, 'mail_read_consent') && columnExists(db, 'mailbox_connections', 'imap_last_uid')
+const int = (v: unknown): number | null => v === null || v === undefined ? null : Number(v)
+
+export function imapReadingMailbox(db: Database.Database, tenantId: string): ImapReadingMailbox | null {
+  if (!imapReady(db)) return null
+  const row = db.prepare(`SELECT m.id, m.imap_host AS host, m.imap_port AS port, m.imap_username AS email, m.imap_uidvalidity AS v, m.imap_last_uid AS uid, m.imap_read_at AS read_at
+    FROM mailbox_connections m JOIN mail_read_consent c ON c.tenant_id = m.tenant_id
+    WHERE m.tenant_id = ? AND m.provider = 'smtp' AND c.version = ? AND m.imap_host IS NOT NULL AND m.imap_password_encrypted IS NOT NULL`).get(tenantId, READ_CONSENT_VERSION) as { id: string; host: string; port: number; email: string | null; v: number | null; uid: number | null; read_at: number | null } | undefined
+  if (!row || !row.email || !EMAIL_RE.test(row.email)) return null
+  return { id: row.id, host: row.host, port: Number(row.port), email: row.email, uidValidity: int(row.v), lastUid: int(row.uid), readAt: int(row.read_at) }
+}
+
+// The workspaces the scheduled tick reads over IMAP: the same two conditions, for every workspace at once.
+export function imapReadTenants(db: Database.Database): string[] {
+  if (!imapReady(db)) return []
+  return (db.prepare(`SELECT m.tenant_id FROM mailbox_connections m JOIN mail_read_consent c ON c.tenant_id = m.tenant_id
+    WHERE m.provider = 'smtp' AND c.version = ? AND m.imap_host IS NOT NULL AND m.imap_password_encrypted IS NOT NULL ORDER BY m.tenant_id`).all(READ_CONSENT_VERSION) as { tenant_id: string }[]).map(r => r.tenant_id)
+}
+
+// Re-proved after every wait on the server, before anything read is stored: the consent still stands and the mailbox
+// being read is still this connection (a reconnect, even to the same address, is a new one). An unreadable check is a loss.
+export function imapReadAuthorityLost(db: Database.Database, tenantId: string, connectionId: string): boolean {
+  try { return imapReadingMailbox(db, tenantId)?.id !== connectionId } catch { return true }
+}
+
+// The incoming-server sign-in for exactly this connection, decrypted for one read. A replaced or disconnected mailbox reads null.
+export function imapCredentials(db: Database.Database, tenantId: string, connectionId: string, master = getMasterKey()): { host: string; port: number; username: string; password: string } | null {
+  if (!imapReady(db)) return null
+  const row = db.prepare("SELECT imap_host AS host, imap_port AS port, imap_username AS username, imap_password_encrypted AS ciphertext FROM mailbox_connections WHERE tenant_id = ? AND provider = 'smtp' AND id = ?").get(tenantId, connectionId) as { host: string | null; port: number | null; username: string | null; ciphertext: string | null } | undefined
+  if (!row?.ciphertext || !row.host || !row.username) return null
+  return { host: row.host, port: Number(row.port), username: row.username, password: decryptSecret(row.ciphertext, imapCredentialContext(tenantId, connectionId), master) }
+}
+
+// What a read leaves on the connection. state: 'ok', or the fixed reason the attempt failed (shown in Settings in plain
+// words). cursor: where the next read starts; it only ever moves forward inside one UIDVALIDITY. readAt: set when the
+// attempt read everything it meant to. Bound to the connection id, so a read of a replaced mailbox writes nothing.
+export type ImapState = 'ok' | 'sign_in' | 'unreachable' | 'timeout' | 'protocol' | 'failed'
+// The read position alone, written as each message is handled so a pass that ends early keeps what it did. Forward
+// only inside one UIDVALIDITY, and only on this connection.
+export function saveImapPosition(db: Database.Database, tenantId: string, connectionId: string, cursor: { uidValidity: number; lastUid: number }): void {
+  if (!imapReady(db)) return
+  db.prepare(`UPDATE mailbox_connections SET imap_uidvalidity = ?, imap_last_uid = ?
+    WHERE tenant_id = ? AND provider = 'smtp' AND id = ? AND (imap_uidvalidity IS NULL OR imap_uidvalidity <> ? OR imap_last_uid IS NULL OR imap_last_uid < ?)`).run(cursor.uidValidity, cursor.lastUid, tenantId, connectionId, cursor.uidValidity, cursor.lastUid)
+}
+export function recordImapRead(db: Database.Database, tenantId: string, connectionId: string, r: { state: ImapState; now: number; cursor?: { uidValidity: number; lastUid: number }; complete?: boolean }): boolean {
+  if (!imapReady(db)) return false
+  return db.transaction(() => {
+    if (r.cursor) db.prepare(`UPDATE mailbox_connections SET imap_uidvalidity = ?, imap_last_uid = ?
+      WHERE tenant_id = ? AND provider = 'smtp' AND id = ? AND (imap_uidvalidity IS NULL OR imap_uidvalidity <> ? OR imap_last_uid IS NULL OR imap_last_uid < ?)`).run(r.cursor.uidValidity, r.cursor.lastUid, tenantId, connectionId, r.cursor.uidValidity, r.cursor.lastUid)
+    return db.prepare(`UPDATE mailbox_connections SET imap_state = ?, imap_state_at = ?, imap_read_at = CASE WHEN ? = 1 THEN ? ELSE imap_read_at END
+      WHERE tenant_id = ? AND provider = 'smtp' AND id = ?`).run(r.state, r.now, r.complete ? 1 : 0, r.now, tenantId, connectionId).changes === 1
+  }).immediate()
 }

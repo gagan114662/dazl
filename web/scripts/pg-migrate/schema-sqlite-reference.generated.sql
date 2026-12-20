@@ -489,7 +489,7 @@ CREATE TABLE mailbox_connections (
       provider TEXT NOT NULL CHECK (provider IN ('smtp', 'gmail', 'outlook')),
       smtp_host TEXT, smtp_port INTEGER, smtp_username TEXT, smtp_password_encrypted TEXT,
       imap_host TEXT, imap_port INTEGER, imap_username TEXT, imap_password_encrypted TEXT,
-      created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL, imap_uidvalidity INTEGER, imap_last_uid INTEGER, imap_state_at INTEGER, imap_read_at INTEGER, imap_state TEXT,
       UNIQUE (tenant_id, provider)
     );
 
@@ -656,7 +656,7 @@ CREATE TABLE outreach_messages (
       sent_at        INTEGER,
       gmail_id       TEXT,
       error          TEXT CHECK (error IS NULL OR length(error) <= 200),
-      created_at     INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)), thread_id TEXT, test INTEGER NOT NULL DEFAULT 0, reply_checked_at INTEGER, words_rev INTEGER NOT NULL DEFAULT 0, smtp_message_id TEXT, sent_manually_at INTEGER, followup_sent_manually_at INTEGER, whatsapp_to TEXT, insert_seq INTEGER,
+      created_at     INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)), thread_id TEXT, test INTEGER NOT NULL DEFAULT 0, reply_checked_at INTEGER, words_rev INTEGER NOT NULL DEFAULT 0, smtp_message_id TEXT, sent_manually_at INTEGER, followup_sent_manually_at INTEGER, whatsapp_to TEXT, sent_from TEXT, insert_seq INTEGER,
       UNIQUE (tenant_id, lead_id)
     );
 

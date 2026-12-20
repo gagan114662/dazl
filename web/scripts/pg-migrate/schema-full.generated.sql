@@ -574,7 +574,7 @@ CREATE TABLE outreach_messages (
       sent_at        BIGINT,
       gmail_id       TEXT,
       error          TEXT CHECK (error IS NULL OR char_length(error) <= 200),
-      created_at     BIGINT NOT NULL DEFAULT (CAST(floor(extract(epoch from now())) AS BIGINT)), thread_id TEXT, test BIGINT NOT NULL DEFAULT 0, reply_checked_at BIGINT, words_rev BIGINT NOT NULL DEFAULT 0, smtp_message_id TEXT, sent_manually_at BIGINT, followup_sent_manually_at BIGINT, whatsapp_to TEXT, insert_seq BIGINT DEFAULT nextval('outreach_messages_insert_seq_seq'),
+      created_at     BIGINT NOT NULL DEFAULT (CAST(floor(extract(epoch from now())) AS BIGINT)), thread_id TEXT, test BIGINT NOT NULL DEFAULT 0, reply_checked_at BIGINT, words_rev BIGINT NOT NULL DEFAULT 0, smtp_message_id TEXT, sent_manually_at BIGINT, followup_sent_manually_at BIGINT, whatsapp_to TEXT, sent_from TEXT, insert_seq BIGINT DEFAULT nextval('outreach_messages_insert_seq_seq'),
       UNIQUE (tenant_id, lead_id)
     );
 
@@ -1278,7 +1278,7 @@ CREATE TABLE mailbox_connections (
       provider TEXT NOT NULL CHECK (provider IN ('smtp', 'gmail', 'outlook')),
       smtp_host TEXT, smtp_port BIGINT, smtp_username TEXT, smtp_password_encrypted TEXT,
       imap_host TEXT, imap_port BIGINT, imap_username TEXT, imap_password_encrypted TEXT,
-      created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL, imap_uidvalidity BIGINT, imap_last_uid BIGINT, imap_state_at BIGINT, imap_read_at BIGINT, imap_state TEXT,
       UNIQUE (tenant_id, provider)
     );
 
