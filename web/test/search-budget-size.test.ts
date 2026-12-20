@@ -83,7 +83,8 @@ test('an ordinary account, with the per-search ledger set to US$31.25 (CAD 46.87
   endedAt(r.settled, 25)
   assert.ok(r.researched > 150 && r.researched < 290)
   assert.equal(r.scan.leads().length, r.researched)
-  assert.ok(r.scan.calls().every(c => c.status === 'settled' && c.actual_usd !== null))
+  // #1910: the question the search's own budget refused is on the ledger with its reason; every question that was sent is settled
+  assert.ok(r.scan.calls().every(c => c.status === 'refused' ? c.reason === 'scan_spend_cap' && c.actual_usd === null : c.status === 'settled' && c.actual_usd !== null))
   assert.deepEqual([r.row.status, r.row.error, r.row.verified], ['done', null, r.researched], 'every company it paid to check is a stored lead')
   assert.deepEqual(r.report.stop, { code: 'budget_stopped', spend_refusal_reason: 'scan_spend_cap' })
   assert.ok(r.row.spent <= 31.25 && r.row.refusals === 0, 'inside the ledger\'s cap, which refused nothing')

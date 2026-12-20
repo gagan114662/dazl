@@ -212,14 +212,25 @@ export async function noteAccountLimitRefusal(kind: SpendKind): Promise<void> {
   const ctx = store.getStore()
   if (!ctx || accountStopped.has(ctx)) return
   accountStopped.add(ctx)
+  await noteRefusal(ctx, kind, 0, OWNER_POOL_LIMIT_REASON, 'scan-spend-cap:note-account-limit', true)
+}
+// #1910: a search holds its own budget on what its questions really cost (lib/search/hermes-search.ts analyze) and refuses the next
+// question before it reaches this ledger. That refusal is recorded here like every other one: a 'refused' row with what the question
+// would have set aside and why. Nothing is reserved. The job's refusal count (spend_cap_refusals) stays what it was, the refusals of
+// this ledger's own cap and of the account's limits: the search's budget is neither. Outside a scan: nothing to record.
+export async function noteSearchBudgetRefusal(kind: SpendKind, usd: number, reason: string): Promise<void> {
+  const ctx = store.getStore()
+  if (ctx) await noteRefusal(ctx, kind, Number.isFinite(usd) && usd >= 0 ? usd : 0, reason.slice(0, 80), 'scan-spend-cap:note-search-budget', false)
+}
+async function noteRefusal(ctx: ScanSpendCtx, kind: SpendKind, usd: number, reason: string, where: string, counted: boolean): Promise<void> {
   const at = (ctx.clock ?? (() => Math.floor(Date.now() / 1000)))()
   try {
     await asDb(ctx.db).tx(function* (t: Tx): TxBody<void> {
-      yield* t.run('UPDATE scan_jobs SET spend_cap_refusals = spend_cap_refusals + 1 WHERE id = ? AND user_id = ?', [ctx.jobId, ctx.tenantId])
-      yield* t.run("INSERT INTO scan_spend_calls (id, user_id, scan_job_id, attempt, kind, reserve_usd, actual_usd, status, reason, created_at, settled_at) VALUES (?, ?, ?, ?, ?, 0, NULL, 'refused', ?, ?, NULL)",
-        [newId(), ctx.tenantId, ctx.jobId, Number.isSafeInteger(ctx.attempt) ? ctx.attempt : -1, kind, OWNER_POOL_LIMIT_REASON, at])
+      if (counted) yield* t.run('UPDATE scan_jobs SET spend_cap_refusals = spend_cap_refusals + 1 WHERE id = ? AND user_id = ?', [ctx.jobId, ctx.tenantId])
+      yield* t.run("INSERT INTO scan_spend_calls (id, user_id, scan_job_id, attempt, kind, reserve_usd, actual_usd, status, reason, created_at, settled_at) VALUES (?, ?, ?, ?, ?, ?, NULL, 'refused', ?, ?, NULL)",
+        [newId(), ctx.tenantId, ctx.jobId, Number.isSafeInteger(ctx.attempt) ? ctx.attempt : -1, kind, usd, reason, at])
     })
-  } catch (e) { captureError(e, { source: 'worker', where: 'scan-spend-cap:note-account-limit', tenantId: ctx.tenantId, ref: ctx.jobId }) }
+  } catch (e) { captureError(e, { source: 'worker', where, tenantId: ctx.tenantId, ref: ctx.jobId }) }
 }
 // #846/#847: a paid model call made for an account outside any scan (ownerGuarded paths: replies, drafts, sequences, SEO,
 // qualification, the website read) reserves its worst case on the account's day/month windows at the transport, before

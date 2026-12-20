@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getScanDb, requireUser } from '@/lib/scan/service'
-import { auditPush, claimPush, claimState, CrmPushError, crmDestination, disconnectCrm, finishClaim, getCrmConfig, pushLead, resolveClaim, saveCrmConfig } from '@/lib/crm/index'
+import { auditPush, claimPush, claimState, claimStates, CrmPushError, crmDestination, disconnectCrm, finishClaim, getCrmConfig, reclaimPush, resolveClaim, saveCrmConfig, standingText, syncLead, type CrmProvider, type PriorPush, type PushStanding } from '@/lib/crm/index'
 import { defaultLookup, resolvePublic } from '@/lib/net/public-fetch'
 import { sameOriginJson } from '@/lib/same-origin'
 import { captureError } from '@/lib/ops/errors'
@@ -9,13 +9,22 @@ import { rateLimit } from '@/lib/rate-limit'
 import { audit } from '@/lib/audit-route'
 import { denied, stale } from '@/lib/workspace-access'
 
-export async function GET() {
+// Where a lead's push stands, as the card shows it. tracked: false for the generic webhook, which keeps no record.
+const standingJson = (provider: CrmProvider, s: PushStanding) => ({ state: s.state, external_id: s.externalId, result: s.result, text: standingText(provider, s), at: s.at, tracked: true })
+
+export async function GET(req?: NextRequest) {
   const user = await requireUser()
   if (!user) return NextResponse.json({ error: 'Not signed in' }, { status: 401 })
   const db = getScanDb()
   const cfg = getCrmConfig(db, user.tenantId)
   // Status only. The key/URL is never returned.
-  return NextResponse.json({ configured: !!cfg, provider: cfg?.provider ?? null })
+  const out = { configured: !!cfg, provider: cfg?.provider ?? null }
+  // ?leads=a,b: what the last push of each of these leads did (#365). Read-only, and only this workspace's own push
+  // records are read: an id from another workspace has none here, so it is simply absent from the answer.
+  const ids = (req?.nextUrl?.searchParams.get('leads') ?? '').split(',').map(s => s.trim()).filter(s => s && s.length <= 100)
+  if (!cfg || cfg.provider === 'webhook' || !ids.length) return NextResponse.json(out)
+  const states = claimStates(db, user.tenantId, crmDestination(cfg), ids)
+  return NextResponse.json({ ...out, leads: Object.fromEntries(Object.entries(states).map(([id, s]) => [id, standingJson(cfg.provider, s)])) })
 }
 
 export async function POST(req: NextRequest) {
@@ -65,7 +74,7 @@ export async function POST(req: NextRequest) {
       // the generic webhook keeps its own protocol: no record id, no claim
       const dest = cfg.provider === 'webhook' ? null : crmDestination(cfg)
       // read-only: where this lead's push stands (the page's recheck); nothing is claimed or sent
-      if (body.action === 'status') return NextResponse.json(dest ? (({ state, externalId }) => ({ state, external_id: externalId }))(claimState(db, user.tenantId, dest, lead.id)) : { state: 'none', external_id: null })
+      if (body.action === 'status') return NextResponse.json(dest ? standingJson(cfg.provider, claimState(db, user.tenantId, dest, lead.id)) : { state: 'none', external_id: null, result: null, text: '', at: null, tracked: false })
       if (body.action === 'resolve') {
         // The user checked the CRM after an unknown result and says whether the record is there. Only then may the
         // lead be pushed again (when it is not there).
@@ -76,42 +85,61 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ ok: true })
 
       }
+      // One request at a time holds the lead (the claim). A lead never pushed, or whose push definitely created
+      // nothing, is created. One the CRM already has is updated by its stored record id; one whose push has an unknown
+      // result is looked up first (syncLead). Neither ever sends a second create while the record may exist.
       let attemptId = ''
+      let prior: PriorPush = { state: 'none' }
+      let priorStatus: 'ok' | 'resolved_created' | 'uncertain' | null = null
       if (dest) {
         const c = claimPush(db, user.tenantId, dest, lead.id)
-        // already in the CRM (recorded success, or the user found it there): the recorded result, never a second create
-        if ('blocked' in c && c.blocked === 'done') return NextResponse.json({ ok: true, already: true, message: c.externalId ? `Already in your CRM (record ${c.externalId})` : 'Already in your CRM', external_id: c.externalId ?? null })
-        if ('blocked' in c) return NextResponse.json(c.blocked === 'in_progress'
-          ? { error: 'This lead is being pushed right now. Wait a moment, then check your CRM.', outcome: 'in_progress' }
-          : { error: 'An earlier push of this lead has an unknown result. Check your CRM for this contact first, then record what you found.', outcome: 'unknown' }, { status: 409 })
-        attemptId = c.attemptId
+        const again = 'blocked' in c && c.blocked !== 'in_progress' ? reclaimPush(db, user.tenantId, dest, lead.id) : null
+        if ('blocked' in c && !again) return NextResponse.json({ error: 'This lead is being pushed right now. Wait a moment, then check your CRM.', outcome: 'in_progress' }, { status: 409 })
+        attemptId = again ? again.attemptId : (c as { attemptId: string }).attemptId
+        if (again) { prior = { state: again.prior, externalId: again.externalId, ageSeconds: again.ageSeconds, created: again.created }; priorStatus = again.priorStatus }
       }
+      const priorId = prior.state === 'none' ? null : prior.externalId
       // A result that cannot be recorded leaves the claim pending (it turns unknown), so a retry is never made safe by
       // a failed write: the response says unknown too.
-      const finish = (status: 'ok' | 'failed' | 'uncertain', id: string | null) => {
+      const finish = (status: 'ok' | 'failed' | 'uncertain' | 'resolved_created', id: string | null, record: Parameters<typeof finishClaim>[8]) => {
         if (!dest) return true
-        try { return finishClaim(db, user.tenantId, dest, lead.id, attemptId, status, id) } catch (e) { captureError(e, { source: 'route', where: '/api/crm', method: 'POST', tenantId: user.tenantId, requestId: requestIdOf(req) }); return false }
+        try { return finishClaim(db, user.tenantId, dest, lead.id, attemptId, status, id, undefined, record) } catch (e) { captureError(e, { source: 'route', where: '/api/crm', method: 'POST', tenantId: user.tenantId, requestId: requestIdOf(req) }); return false }
       }
       // the push reached the CRM (or may have), so the trail says so even when its result could not be recorded
       const unknownReply = async () => {
         await audit(user, req, { action: 'crm.pushed', resource: 'lead', id: lead.id, summary: { provider: cfg.provider, outcome: 'unknown', result_recorded: false } })
         return NextResponse.json({ error: 'The result of this push could not be recorded. Check your CRM for this contact first, then record what you found.', outcome: 'unknown' }, { status: 502 })
       }
-      let r: Awaited<ReturnType<typeof pushLead>>
+      let r: Awaited<ReturnType<typeof syncLead>>
       try {
-        r = await pushLead(cfg, lead)
+        r = await syncLead(cfg, lead, prior)
       } catch (e) {
         const unknown = e instanceof CrmPushError && e.outcome === 'unknown'
-        if (!finish(unknown ? 'uncertain' : 'failed', null)) return unknownReply()
+        const reason = e instanceof Error ? e.message : 'Push failed'
+        // keep: the record dazl holds is still this lead's record (its update or check did not go through), so the
+        // lead stays done with that record and the reason is what the card shows
+        const keep = !unknown && e instanceof CrmPushError && e.keep && (priorStatus === 'ok' || priorStatus === 'resolved_created')
+        // the id stored is the one the failed check or update was about, which is the record actually verified
+        const keptId = keep ? (e as CrmPushError).externalId ?? priorId : null
+        const recorded = keep ? finish(priorStatus as 'ok' | 'resolved_created', keptId, { result: 'failed', reason })
+          : unknown ? finish('uncertain', (e as CrmPushError).externalId ?? priorId, { result: 'unknown', reason })
+          : finish('failed', null, { result: 'failed', reason })
+        if (!recorded) return unknownReply()
         auditPush(db, user.tenantId, cfg.provider, lead, unknown ? 'uncertain' : 'worker_error')
         await audit(user, req, { action: 'crm.pushed', resource: 'lead', id: lead.id, summary: { provider: cfg.provider, outcome: unknown ? 'unknown' : 'failed' } })
         captureError(e, { source: 'route', where: '/api/crm', method: 'POST', tenantId: user.tenantId, requestId: requestIdOf(req) })
-        return NextResponse.json({ error: e instanceof Error ? e.message : 'Push failed', outcome: unknown ? 'unknown' : 'failed', ...(unknown && cfg.provider === 'webhook' ? { resolution: 'webhook_endpoint' } : {}) }, { status: 502 })
+        // an unknown result that a lookup could not settle is the lead's standing state, not a gateway fault
+        return NextResponse.json({ error: reason, outcome: unknown ? 'unknown' : 'failed', result: unknown ? 'unknown' : 'failed', ...(keep ? { external_id: keptId } : {}), ...(unknown && cfg.provider === 'webhook' ? { resolution: 'webhook_endpoint' } : {}) }, { status: unknown && prior.state === 'unknown' ? 409 : 502 })
       }
-      if (!finish('ok', r.externalId)) return unknownReply()
-      auditPush(db, user.tenantId, cfg.provider, lead, 'ok')
-      await audit(user, req, { action: 'crm.pushed', resource: 'lead', id: lead.id, summary: { provider: cfg.provider, outcome: 'ok' } })
-      return NextResponse.json({ ok: true, message: r.message, external_id: r.externalId })
+      // the person said it is there and no record id is known: the claim stays as they resolved it
+      const status = r.result === 'already' && !r.externalId && priorStatus === 'resolved_created' ? 'resolved_created' : 'ok'
+      if (!finish(status, r.externalId, { result: r.result })) return unknownReply()
+      // a lead the CRM already had, found unchanged: nothing was sent or changed, so there is nothing for the trail
+      if (!(r.result === 'already' && prior.state === 'done')) {
+        auditPush(db, user.tenantId, cfg.provider, lead, 'ok')
+        await audit(user, req, { action: 'crm.pushed', resource: 'lead', id: lead.id, summary: { provider: cfg.provider, outcome: 'ok' } })
+      }
+      return NextResponse.json({ ok: true, result: r.result, ...(r.result === 'already' ? { already: true } : {}), message: r.message, external_id: r.externalId })
     }
     default:
       return NextResponse.json({ error: 'Bad request' }, { status: 400 })

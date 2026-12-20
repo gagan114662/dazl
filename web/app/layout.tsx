@@ -1,6 +1,6 @@
 import type { Metadata } from 'next'
 import './globals.css'
-import { chunkRecoveryScript } from '@/lib/chunk-recovery'
+import { CHUNK_RECOVERY_INLINE } from '@/lib/inline-scripts'
 import { isStaging, STAGING_BANNER } from '@/lib/staging'
 import { stagingBannerOn } from '@/lib/staging-banner'
 import { SITE_BASE, SITE_TITLE } from '@/lib/site'
@@ -35,7 +35,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <link rel="preload" href="/fonts/dazl-sans.3100e775.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
         <link rel="preload" href="/fonts/dazl-serif.62981321.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
         {/* Runs before the page's chunks load; see lib/chunk-recovery.ts for the bounded reload policy. */}
-        <script dangerouslySetInnerHTML={{ __html: chunkRecoveryScript(process.env.NEXT_PUBLIC_DAZL_BUILD || '') }} />
+        <script dangerouslySetInnerHTML={{ __html: CHUNK_RECOVERY_INLINE }} />
       </head>
       <body className="antialiased">
         <a href="#main" className="skip-link">Skip to content</a>

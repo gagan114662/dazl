@@ -155,9 +155,10 @@ try {
           await page.getByTestId('plan-interest').waitFor()
           assert.equal(await page.getByTestId('plan-interest').getAttribute('data-state'), 'open')
           releaseUsage()
-          const settings = page.getByRole('link', { name: 'Open Settings', exact: true })
-          await settings.waitFor()
-          assert.equal(await settings.getAttribute('href'), '/app/settings')
+          // with billing available, an account-cap refusal's step is support (lib/scan/start-refusal.ts), not Settings
+          const support = page.getByRole('link', { name: 'Contact support', exact: true })
+          await support.waitFor()
+          assert.equal(await support.getAttribute('href'), '/contact')
           assert.equal(await page.getByTestId('plan-interest').count(), 0)
           assert.doesNotMatch(await page.getByTestId('welcome-error').innerText(), /leave your email/i)
         } else {
