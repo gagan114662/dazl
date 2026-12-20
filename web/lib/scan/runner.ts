@@ -109,6 +109,7 @@ import { badgeComplaintLeads, collectCompetitorComplaints, listCompetitors, type
 import { finishUndatedLeads } from './structured-date.ts'
 import { fetchPageDetailed, isFail, type FetchFail, type Page } from './fetch-page.ts'
 import { sourceCap } from './source-quality.ts'
+import { putBackScheduled } from './put-back.ts'
 import { SourceRunLedger } from './source-runs.ts'
 import { collectLinkedInPeople, PEOPLE_CONNECTOR } from '../signals/linkedin-people.ts'
 import { addEnrichment, audit, enrichmentsForLeads, writeAudit } from '../connectors/store.ts'
@@ -869,7 +870,8 @@ function finish(db: Database.Database, job: Job, status: 'done' | 'failed' | 'pe
   // The report contract: stop.code IS the code written as the job error. The overrides above are authoritative, so a
   // stop block staged earlier (source_error, a refusal class, ...) is reconciled to the final terminal code here; the
   // staged classification survives as superseded_stop_code and the refusal reason is never touched.
-  if (ledger && status === 'failed' && error) ledger.finalizeStop(error, error === 'provider_rate_limited' ? spendAttemptLimit() : null)
+  const limit = status === 'failed' && error === 'provider_rate_limited' ? spendAttemptLimit() : null
+  if (ledger && status === 'failed' && error) ledger.finalizeStop(error, limit)
   // Provenance is recorded at each call site: a step refused BEFORE it ran (SpendRefused) reads skipped_hold; a step that
   // ran and failed reads error. A row still 'started' here can only come from a rethrown stop/auth/accounting failure - it
   // ran or was interrupted - and write() converts it to error. There is no finish-time blanket conversion.
@@ -920,6 +922,7 @@ function finish(db: Database.Database, job: Job, status: 'done' | 'failed' | 'pe
          finished_at = CASE WHEN ? = 'pending' THEN NULL ELSE CAST(strftime('%s','now') AS INTEGER) END WHERE id = ?`,
     ).run(status, error, candidates, status === 'done' ? leads.length : null, status === 'done' ? review.length : null, dropped, out ? JSON.stringify(out.dropped) : null, status, job.id)
     if (mode === 'discover' && status === 'done') publication?.markEnrichment()
+    if (limit) putBackScheduled(db, job, limit, Math.floor(Date.now() / 1000))
     return true
   }).immediate()
   if (!streaming && owned && status === 'done') void searchFinished(sqliteDb(db), job.user_id, job.id, leads.length, review.length) // #1616: counts only

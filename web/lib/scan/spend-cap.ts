@@ -304,9 +304,9 @@ export function effectiveCapUsd(ctx: ScanSpendCtx): number | null {
 const uncertainAttempts = new WeakSet<ScanSpendCtx>() // one entry per attempt: the context is opened once around the whole attempt
 // A vendor answered a request with a documented rejection (429, 400, ...): counted, never retried, and no further paid request of ANY vendor in this attempt.
 const rejectedAttempts = new WeakMap<ScanSpendCtx, number>()
-const limitedAttempts = new WeakMap<ScanSpendCtx, { retryAt: number | null }>()
-// The provider's proven rate limit that stopped this attempt, with the latest time it gave; null when there was none.
-export function spendAttemptLimit(): { retryAt: number | null } | null { const c = store.getStore(); return (c && limitedAttempts.get(c)) ?? null }
+const limitedAttempts = new WeakMap<ScanSpendCtx, { retryAt: number | null; calls: number }>()
+// The provider's proven rate limit that stopped this attempt, with the latest time it gave and how many calls it refused; null when there was none.
+export function spendAttemptLimit(): { retryAt: number | null; calls: number } | null { const c = store.getStore(); return (c && limitedAttempts.get(c)) ?? null }
 // #382: the BYOK enrichment vendors (the tenant's OWN Apollo / PDL keys, the contact waterfall in lib/enrich/index.ts) are the
 // exception. Their documented rejection (a bad key, a 429) stops THAT vendor for the rest of the attempt and nothing else: the
 // waterfall's next provider is a different vendor on a different key and account, so an Apollo 401 says nothing about PDL, and it
@@ -464,7 +464,7 @@ export async function reserveScanSpend(kind: SpendKind, cost: () => number, nati
       catch (e) { captureError(e, { source: 'worker', where: 'scan-spend-cap:mark-uncertain', tenantId: ctx.tenantId, ref: ctx.jobId }) }
     },
     rejected(status, limit) {
-      if (limit) limitedAttempts.set(ctx, { retryAt: Math.max(limit.retryAt ?? 0, limitedAttempts.get(ctx)?.retryAt ?? 0) || null })
+      if (limit) limitedAttempts.set(ctx, { retryAt: Math.max(limit.retryAt ?? 0, limitedAttempts.get(ctx)?.retryAt ?? 0) || null, calls: (limitedAttempts.get(ctx)?.calls ?? 0) + 1 })
       // A 404 is not scoped: no source shows an Apollo not-found is unbilled or harmless, so it keeps the attempt-wide stop (PDL's
       // documented, unbilled 404 no-match never calls rejected()).
       if (vendor && status !== 404) { const m = rejectedVendors.get(ctx) ?? new Map<'apollo' | 'pdl', number>(); if (!m.has(vendor)) m.set(vendor, status); rejectedVendors.set(ctx, m) }
