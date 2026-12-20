@@ -418,6 +418,28 @@ test('a company website in another language has its team and contact pages opene
  assert.ok(!opened.includes('https://buyer.example/oferta')&&!opened.includes('https://buyer.example/aktualnosci'),'only people and contact pages')
  assert.match(first,/Dana Ruiz, Office Manager/,'the first turn already sees the team page')
 })
+// #1941: the test above hands the links in. On a real page they are first read from its HTML, which kept only links with an English
+// word in them, so /zespol, /kontakt or /quem-somos was dropped before the step above could open it.
+test('#1941 the team, contact and about links of a home page that is not in English are read from its HTML and opened',async()=>{
+ const {buyerNavigationLinks}=await import('../lib/scan/fetch-page.ts')
+ const home='https://buyer.example/'
+ for(const [team,contact,about] of [['/zespol','/kontakt','/o-nas'],['/equipa','/contactos','/quem-somos'],['/equipo','/contacto','/quienes-somos'],['/mitarbeiter','/impressum','/%C3%BCber-uns'],['/notre-equipe','/nous-contacter','/qui-sommes-nous']]){
+  const html=`<nav>${['/oferta',about,contact,team,'/angebot/risikomanagement','/supply-chain-management'].map(p=>`<a href="${p}">x</a>`).join('')}<a href="https://elsewhere.example${team}">x</a></nav>`
+  const opened:string[]=[];let first=''
+  await researchBuyer!({...seed,evidence_url:home},{location:'Oakville',offer:'Office bakery catering',roles:['Office Manager']},{
+   search:async()=>[],mx:async()=>true,publish:()=>{},
+   read:async u=>{opened.push(u);return u===home?{url:home,title:'Buyer Offices',page_age:null,text:'Buyer Offices. '+quote,navigation_links:buyerNavigationLinks(html,home)}
+    :{url:u,title:'x',page_age:null,text:u.endsWith(team)?'Buyer Offices. Dana Ruiz, Office Manager. dana.ruiz@buyer.example.':'Buyer Offices page.'}},
+   ask:async prompt=>{first||=prompt;return {action:'finish',record:{...record,person_source_url:home.slice(0,-1)+team,email_source_url:home.slice(0,-1)+team,evidence_url:home}}}})
+  assert.deepEqual(new Set(opened),new Set([home,...[team,contact,about].map(p=>home.slice(0,-1)+p)]),team)
+  assert.match(first,/Dana Ruiz, Office Manager/,team)
+ }
+})
+test('#1941 control: an English home page keeps the same links, and a service page is not taken for a team page',async()=>{
+ const {buyerNavigationLinks}=await import('../lib/scan/fetch-page.ts')
+ const html=['/team','/contact-us','/services','/supply-chain-management','/products/channel-directory'].map(p=>`<a href="${p}">x</a>`).join('')
+ assert.deepEqual(buyerNavigationLinks(html,'https://buyer.example/'),['https://buyer.example/team','https://buyer.example/contact-us'])
+})
 test('team pages are not fetched from a directory or social page that merely mentions the company, and at most three are opened',async()=>{
  const dir='https://directory.example/listing/buyer-offices';const opened:string[]=[]
  await researchBuyer!({...seed,evidence_url:dir},{location:'Oakville',offer:'Office bakery catering',roles:['Office Manager']},{
