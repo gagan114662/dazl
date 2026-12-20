@@ -72,13 +72,13 @@ function printedMailbox(contact:Enriched, seen:ReadonlyMap<string,SeenPage>){
 }
 // A short excerpt has room for one role. A role printed beside a name ("Dana Ruiz, President") goes before one in prose or a
 // menu ("your trusted partner"). A name is two capitalised words in a row that the page never writes in lower case (#1941).
-function namedFirst(source:string,role:RegExp):RegExpMatchArray[]{
+function namedFirst(source:string,role:RegExp):RegExpExecArray[]{
  const words=/[\p{L}\p{M}'’-]+/gu,plain=new Set(source.match(/(?<![\p{L}\p{M}'’-])\p{Ll}[\p{L}\p{M}'’-]*/gu))
  const nameWord=(w:string)=>/^\p{Lu}.*\p{Ll}/u.test(w)&&!plain.has(w.toLowerCase())&&!w.match(role)
  const named=(text:string)=>(text.match(words)??[]).some((w,i,all)=>i>0&&nameWord(all[i-1])&&nameWord(w))
  const all=[...source.matchAll(role)]
- const beside=all.filter(m=>named(source.slice(Math.max(0,m.index-40),m.index))||named(source.slice(m.index+m[0].length,m.index+m[0].length+40)))
- return [...beside,...all.filter(m=>!beside.includes(m))]
+ const beside=new Set(all.filter(m=>named(source.slice(Math.max(0,m.index-40),m.index))||named(source.slice(m.index+m[0].length,m.index+m[0].length+40))))
+ return [...beside,...all.filter(m=>!beside.has(m))]
 }
 // Keep the old prefix, then add literal contact/date/role windows from deeper
 // page content. Verification still reads the complete original page, never this collage.
