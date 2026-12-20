@@ -222,6 +222,8 @@ function addressInPersonBlock(text: string, name: string, email: string): boolea
 }
 // Mailboxes anyone can open: an address there says nothing about where a person works.
 const CONSUMER_MAIL = /^(?:gmail|googlemail|yahoo|ymail|hotmail|outlook|live|msn|icloud|me|mac|aol|proton|protonmail|pm|gmx|mail|zoho|yandex|rogers|bell|sympatico|shaw|telus|cogeco|comcast|verizon|att|btinternet)\.(?:[a-z]{2,}|co\.[a-z]{2})$/
+// A capitalised word or a surname particle, never a form of address ("Dr. Ruiz" says nothing about which Ruiz).
+const NAME_WORD = /^(?!(?:Dr|Prof|Mr|Mrs|Ms)$)(?:\p{Lu}|(?:van|von|de|der|den|zu|da|di|del)$)/u
 // Cards often print no punctuation after a name. Of the people with the buyer's surname, an address that fits them both belongs to
 // the one printed nearest before it (Jörg Müller ... Jan Peter Mueller j.mueller@ is Jan's) (#2251).
 function namesakeNearer(field: string, buyer: string, local: string): boolean {
@@ -233,7 +235,7 @@ function namesakeNearer(field: string, buyer: string, local: string): boolean {
   if (at < 0) return false
   let name = words[at].w
   const names: string[] = []
-  for (let i = at - 1; i >= Math.max(0, at - 3) && /^\p{Lu}/u.test(words[i].w) && /^\.?\s+$/.test(text.slice(words[i].end, words[i + 1].at)); i--) {
+  for (let i = at - 1; i >= Math.max(0, at - 3) && NAME_WORD.test(words[i].w) && /^\.?\s+$/.test(text.slice(words[i].end, words[i + 1].at)); i--) {
     if (isFirst(words[i].w)) {
       // "Müller, Jörg" followed by the next entry: that first name is already spoken for
       if (i > 0 && isLast(words[i - 1].w) && /^,\s*$/.test(text.slice(words[i - 1].end, words[i].at))) break

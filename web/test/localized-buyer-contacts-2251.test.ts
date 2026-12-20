@@ -80,9 +80,14 @@ test('#2251 control: a namesake with a middle name, or listed beside a surname-f
     `<p>Jörg Müller</p><p>Geschäftsführer</p><p>CEO Jan Peter Mueller</p><p>COO ${email}</p>`,
     `<p>Jörg Müller, Geschäftsführer</p><p>Müller, Jörg</p><p>Jan Mueller ${email}</p>`,
     `<p>Jörg Müller, Geschäftsführer</p><p>Müller, Jan ${email}</p>`,
+    `<p>Jörg Müller</p><p>Geschäftsführer</p><p>CEO Jan van Mueller ${email}</p>`,
   ]) assert.equal((await contact(page, 'Jörg Müller', 'Geschäftsführer', email)).email, null, page)
 })
 test('#2251 the surname printed again as the business name does not take the address away', async () => {
   const email = `ruiz@${SITE}`
   assert.deepEqual(await contact(`<p>Dana M. Ruiz, Owner, Ruiz Design ${email}</p><p>Eva Klein eva.klein@${SITE}</p>`, 'Dana M. Ruiz', 'Owner', email), { person: 'Dana M. Ruiz', email })
+})
+test('#2251 a practice named after the buyer does not take their address away', async () => {
+  const email = `druiz@${SITE}`
+  assert.deepEqual(await contact(`<p>Dana Ruiz, DDS</p><p>Owner</p><p>Dr. Ruiz Family Dental ${email}</p><p>Eva Klein eva.klein@${SITE}</p>`, 'Dana Ruiz', 'Owner', email), { person: 'Dana Ruiz', email })
 })
