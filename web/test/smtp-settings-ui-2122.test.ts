@@ -1,3 +1,4 @@
+import { codeText } from '../lib/plain-codes.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
@@ -65,5 +66,6 @@ test('#2122 approving a sequence from an app-password mailbox is refused in a pl
   assert.equal(m[1].split('. ').length, 1)
   assert.doesNotMatch(m[1], /imap|smtp|_/i)
   // a set stopped because its first email left from that mailbox reads in words too, on either store
-  assert.match(src, /reason==='followups_need_google'\?'Follow-ups need a Gmail connection'/)
+  assert.match(src, /\$\{codeText\(reason\)\}/)
+  assert.equal(codeText('followups_need_google'), 'Follow-ups need a Gmail connection')
 })

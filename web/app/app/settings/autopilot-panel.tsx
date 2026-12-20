@@ -1,6 +1,7 @@
 'use client'
 import { useEffect, useState } from 'react'
 import { AUTOPILOT_BETA_TEXT } from '@/lib/beta'
+import { activityText, codeText, errorText } from '@/lib/plain-codes'
 
 interface St { enabled: boolean; paused: boolean; pause_reason: string | null; consent_current: boolean; daily_cap: number }
 interface Info { available: boolean; unavailable_text?: string; state: St; consent: { version: string; text: string[] }; warmup: number; max_daily: number; audit: { action: string; detail: string | null; created_at: number }[] }
@@ -13,10 +14,10 @@ export default function AutopilotPanel() {
   const [cap, setCap] = useState(20)
   const [msg, setMsg] = useState('')
   async function load() { const r = await fetch('/api/outreach/autopilot'); if (r.ok) setI(await r.json()) }
-  useEffect(() => { void load() }, [])
+  useEffect(() => { void Promise.resolve().then(load) }, [])
   async function act(body: object) {
     const r = await fetch('/api/outreach/autopilot', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
-    setMsg(r.ok ? '' : (await r.json()).error || 'Something went wrong'); void load()
+    setMsg(r.ok ? '' : errorText((await r.json()).error, 'Something went wrong')); void load()
   }
   if (!i) return null
   const s = i.state
@@ -37,7 +38,7 @@ export default function AutopilotPanel() {
       <p className="text-[#555] text-sm mb-3">dazl emails leads that passed its checks for you from your own Gmail, within daily limits. Off by default. Your first {i.warmup} sends still need your approval. Calls and social messages are not part of this.</p>
       {s.enabled ? (
         <div className="text-sm space-y-3">
-          <div>{s.paused ? `Paused${s.pause_reason ? ` (${s.pause_reason.replace(/_/g, ' ')})` : ''}` : 'On'}. Up to {s.daily_cap} emails a day, one per company per week.</div>
+          <div>{s.paused ? `Paused${s.pause_reason ? `: ${codeText(s.pause_reason)}` : ''}` : 'On'}. Up to {s.daily_cap} emails a day, one per company per week.</div>
           <div className="flex gap-4">
             {s.paused ? <button className="underline underline-offset-2" onClick={() => act({ action: 'resume' })}>Resume</button> : <button className="btn-primary" onClick={() => act({ action: 'pause' })}>Pause now</button>}
             <button className="underline underline-offset-2" onClick={() => act({ action: 'disable' })}>Turn off</button>
@@ -53,7 +54,7 @@ export default function AutopilotPanel() {
         </div>
       )}
       {msg && <p className="text-sm text-[#555] mt-2">{msg}</p>}
-      {i.audit.length > 0 && <details className="mt-3 text-sm"><summary className="cursor-pointer text-[#555]">Activity ({i.audit.length})</summary><ul className="mt-2 text-xs text-[#555] space-y-1">{i.audit.map((a, n) => <li key={n}>{new Date(a.created_at * 1000).toLocaleString()}: {a.action.replace(/_/g, ' ')}{a.detail ? ` (${a.detail})` : ''}</li>)}</ul></details>}
+      {i.audit.length > 0 && <details className="mt-3 text-sm"><summary className="cursor-pointer text-[#555]">Activity ({i.audit.length})</summary><ul className="mt-2 text-xs text-[#555] space-y-1">{i.audit.map((a, n) => <li key={n}>{new Date(a.created_at * 1000).toLocaleString()}: {activityText(a.action, a.detail)}</li>)}</ul></details>}
     </div>
   )
 }

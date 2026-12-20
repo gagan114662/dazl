@@ -1,4 +1,5 @@
 'use client'
+import { codeText, replyLabel } from '@/lib/plain-codes'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import GmailGate from '../gmail-gate'
@@ -47,11 +48,6 @@ const BADGE: Record<string, string> = {
   bounce_review: 'text-[#8a5a00] border-[#e8b04a] bg-[#fff7e3]',
   auto: 'text-[var(--ink-2)] border-[var(--line)]',
   other: 'text-[var(--ink-2)] border-[var(--line)]',
-}
-const LABEL: Record<string, string> = {
-  positive: 'interested', negative: 'not interested', opt_out: 'opted out', auto: 'auto-reply', other: 'other',
-  uncertain: 'needs your review', bounce_review: 'possible bounce - unverified',
-  bounce: 'delivery failed', soft_bounce: 'temporary delivery issue', bounce_unmatched: 'unmatched delivery notice',
 }
 
 function MessageTime({ at }: { at: number }) {
@@ -284,14 +280,14 @@ export default function InboxClient() {
                   {r.company && <span className="text-[var(--ink-2)]"> ({r.lead_name || r.from_email})</span>}
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink-2)]">
-                  <span className={`px-2 py-0.5 rounded-full border font-medium ${BADGE[r.classification] ?? BADGE.other}`}>{LABEL[r.classification] ?? r.classification.replace(/_/g, ' ')}</span>
+                  <span className={`px-2 py-0.5 rounded-full border font-medium ${BADGE[r.classification] ?? BADGE.other}`}>{replyLabel(r.classification)}</span>
                   <MessageTime at={r.received_at} />
                 </div>
               </div>
               {r.excerpt && <p className="text-sm mt-2">{r.excerpt}</p>}
               <div className="text-xs text-[var(--ink-2)] mt-1 flex flex-wrap items-center gap-x-3">
                 {r.replies > 1 && <span>{r.replies} replies</span>}
-                <span>{r.stopped === 'review' ? 'Follow-ups stopped: this reply needs your review' : r.stopped ? `Follow-ups stopped (${r.stopped.replace(/_/g, ' ')})` : r.followups_sent ? `Follow-ups sent: ${r.followups_sent}` : 'No follow-up sent'}</span>
+                <span>{r.stopped === 'review' ? 'Follow-ups stopped: this reply needs your review' : r.stopped ? `Follow-ups stopped (${codeText(r.stopped)})` : r.followups_sent ? `Follow-ups sent: ${r.followups_sent}` : 'No follow-up sent'}</span>
                 <button aria-expanded={open === r.thread_id} className="ml-auto text-[var(--ink)] font-medium whitespace-nowrap underline underline-offset-2 min-h-11 min-w-11 inline-flex items-center" onClick={() => setOpen(open === r.thread_id ? null : { key, id: r.thread_id })}>{open === r.thread_id ? 'Hide thread' : 'View thread'}</button>
               </div>
               {open === r.thread_id && <ThreadDetail key={key} threadId={r.thread_id} unread={r.unread} onRead={onRead} />}

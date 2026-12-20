@@ -1,5 +1,6 @@
 'use client'
 import { useEffect, useState } from 'react'
+import { signalLabel, sourceLabel } from '@/lib/outreach/signal-label'
 
 interface Row {
   signal_kind: string | null; source_kind: string | null; approved: number; sent: number; sent_by_hand: number; booked: number; held: number; no_show: number; cancelled: number
@@ -53,8 +54,8 @@ export default function ConversionPanel() {
             <tbody>
               {rep.rows.map((r, k) => (
                 <tr key={k} className="border-b border-black/5">
-                  <td className="p-2">{r.signal_kind?.replace(/_/g, ' ') ?? 'unknown'}</td>
-                  <td className="p-2">{r.source_kind?.replace(/_/g, ' ') ?? 'unknown'}</td>
+                  <td className="p-2">{r.signal_kind ? signalLabel(r.signal_kind) : 'unknown'}</td>
+                  <td className="p-2">{r.source_kind ? sourceLabel(r.source_kind) : 'unknown'}</td>
                   <td className="p-2">{r.approved}</td>
                   <td className="p-2">{r.sent}</td>
                   <td className="p-2">{r.sent_by_hand}</td>
