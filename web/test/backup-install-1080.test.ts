@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import Database from 'better-sqlite3'
-import { aclStandIn, assertTrusted, copyRelease, trustedPath, trustedReleaseRoot } from './helpers/trusted-release-root.mts'
+import { assertTrusted, copyRelease, jobPath, trustedReleaseRoot } from './helpers/trusted-release-root.mts'
 import { fixtureBackup } from './helpers/recovery-fixture.mts'
 
 const web = fileURLToPath(new URL('../', import.meta.url))
@@ -144,8 +144,8 @@ test('install -> hourly job -> check -> restore from the off-host copy, with the
   mkdirSync(backups, { recursive: true, mode: 0o700 })   // the same: on the box install-prod.sh creates it (700, the app user)
   assert.equal(env.DAZL_TOMBSTONE_LEDGER, ledger, "the app's own ledger path, read from its run env")
   // the live release holds copies of this checkout's code, and the job runs with a trusted PATH, as on the box
-  copyRelease(release); const acl = aclStandIn(RT, s => t.diagnostic(s)); assertTrusted(release, acl)
-  const jobEnv = { ...env, ...LIVE, PATH: acl + trustedPath() }
+  copyRelease(release); const PATH = jobPath(RT, s => t.diagnostic(s)); assertTrusted(release, PATH)
+  const jobEnv = { ...env, ...LIVE, PATH }
   const entry = path.join(root, 'usr/local/lib/dazl-backup/prod-run.sh')
   r = run(entry, ['backup'], jobEnv); assert.equal(r.code, 0, r.out); assert.match(r.out, /"type":"backup","ok":true,.*"offhost":true/)
   assert.equal(readdirSync(offhost).filter(f => /^dazl-backup-.*\.db\.age$/.test(f)).length, 1)

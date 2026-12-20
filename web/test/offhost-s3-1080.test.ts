@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import Database from 'better-sqlite3'
-import { aclStandIn, assertTrusted, copyRelease, trustedPath, trustedReleaseRoot } from './helpers/trusted-release-root.mts'
+import { assertTrusted, copyRelease, jobPath, trustedReleaseRoot } from './helpers/trusted-release-root.mts'
 import { fixtureBackup } from './helpers/recovery-fixture.mts'
 import { parseS3, signS3 } from '../scripts/backup/s3.mts'
 import { openDest } from '../scripts/backup/offhost.mts'
@@ -408,8 +408,8 @@ test('install-prod-offhost.sh on a stand-in box: key file, timers, one backup no
   mkdirSync(backups, { recursive: true, mode: 0o700 })   // the same: on the box install-prod.sh creates it (700, the app user)
   const cred = path.join(T, 'box-real.s3.env')
   writeFileSync(cred, `AWS_ACCESS_KEY_ID=${KEY_ID}\nAWS_SECRET_ACCESS_KEY=${SECRET}\nAWS_REGION=us-east-2\nDAZL_BACKUP_BUCKET=${BUCKET}\nDAZL_BACKUP_PREFIX=prod\nDAZL_BACKUP_AGE_RECIPIENT=${pub}\n`, { mode: 0o600 })
-  const acl = aclStandIn(RT, s => t.diagnostic(s)); assertTrusted(release, acl)
-  const env = { LIVE_CADDYFILE: caddy, LIVE_PORTCONF_DIR: ports, S3_ENDPOINT: endpoint, PATH: acl + trustedPath() }   // a trusted PATH, as on the box
+  const PATH = jobPath(RT, s => t.diagnostic(s)); assertTrusted(release, PATH)
+  const env = { LIVE_CADDYFILE: caddy, LIVE_PORTCONF_DIR: ports, S3_ENDPOINT: endpoint, PATH }   // a trusted PATH, as on the box
   // under --root the jobs are run directly and S3_ENDPOINT (the stand-in bucket) is passed through to them
   // under --root the installer writes below the root; the jobs read the real paths, so the test puts the same public key there
   const recipients = path.join(T, 'box-recipients.txt'); writeFileSync(recipients, pub + '\n')
