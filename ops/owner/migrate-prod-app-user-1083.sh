@@ -132,7 +132,7 @@ grep -q -- '-H 127.0.0.1' "$HERE/run-release.sh" || die "$HERE/run-release.sh is
 grep -q '^User=ubuntu$' "$UNIT" || die "$UNIT is not the old unit (a half-done rollback?): run --rollback first"
 for f in chattr lsattr runuser; do command -v "$f" >/dev/null || die "$f is not installed"; done
 [ -f "$LEDGER" ] || die "no deletion ledger at $LEDGER"
-grep -q "^\(export \)\?DAZL_TOMBSTONE_LEDGER=[\"']\?$LEDGER[\"']\?\$" "$OLD/dazl-pr16-run.env" || die "the app's ledger is not $LEDGER"
+grep -q "^\(export \)\?DAZL_TOMBSTONE_LEDGER=[\"']\?${LEDGER}[\"']\?\$" "$OLD/dazl-pr16-run.env" || die "the app's ledger is not $LEDGER"
 append_only || die "$LEDGER is not append-only: run ops/backup/install-prod.sh first"
 node=$(PATH=/usr/local/bin:/usr/bin:/bin command -v node) || die "no node on the unit's PATH"
 [[ $(readlink -f "$node") != /home/* && $(readlink -f "$node") != /root/* ]] || die "node is under a home directory, which the unit cannot see"
