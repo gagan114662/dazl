@@ -338,6 +338,7 @@ export async function openImap(mailbox: ImapMailbox, deps: ImapDeps = {}): Promi
       const out: ImapHeader[] = []
       for (const r of await must(`UID FETCH ${uidSet(uids)} (UID INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (${IMAP_HEADER_FIELDS})]<0.${maxBytes}>)`)) {
         const items = fetchItems(r.pieces)
+        if (!items && /^\* \d+ FETCH\b/i.test(r.head)) { close(); throw new ImapError('protocol') } // not understood is not the same as gone
         const uid = uid32(items?.get('UID'))
         if (!items || !uid || !wanted.has(uid)) continue
         const body = [...items].find(([name]) => name.startsWith('BODY['))?.[1]

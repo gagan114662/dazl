@@ -28,11 +28,11 @@ export async function replyReadingOn(db: Db, tenantId: string): Promise<boolean>
 
 // Whether a missing reply means "no reply" for the emails sent since a time, so a result may show 0. Each mailbox sees
 // only the replies to what it sent: every mailbox dazl sent from in that time has to be one it reads, and an own mailbox
-// whose last read failed is not being read. Otherwise the count is unknown. Emails sent by hand are counted apart.
+// that was never read in full, or whose last read failed, does not count. Otherwise the count is unknown. Emails sent by hand are counted apart.
 export async function repliesObserved(db: Db, tenantId: string, since = 0): Promise<boolean> {
   const gmail = await gmailReadingOn(db, tenantId)
   const state = (await hasReadConsentDb(db, tenantId)) && await imapReadingAddress(db, tenantId) ? await imapMailboxStatus(db, tenantId) : null
-  const own = !!state && (state.state === null || state.state === 'ok')
+  const own = !!state && state.read_at !== null && (state.state === null || state.state === 'ok')
   if (gmail && own) return true
   if (!gmail && !own) return false
   return !(await db.get(`SELECT 1 AS n FROM outreach_messages WHERE tenant_id = ? AND status = 'sent' AND COALESCE(test, 0) = 0 AND sent_at >= ?

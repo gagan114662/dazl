@@ -17,6 +17,7 @@ import { sqliteDb } from '../lib/db/client.ts'
 import { gmailReadingOn, repliesObserved, replyReadingOn } from '../lib/outreach/reply-reading.ts'
 import { actionMessage, replyReadingState } from '../lib/outreach/replies-view.ts'
 import { cleanAppPassword, connectFailure } from '../lib/email/provider-notes.ts'
+import { openImap, ImapError } from '../lib/email/imap-client.ts'
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8')
 const NOW = 1_800_000_000
@@ -38,6 +39,7 @@ const sent = (raw: Database.Database, via: 'gmail' | 'smtp' | 'hand', at = NOW, 
 
 test('#2122 replies count as observed only when every mailbox that sent is being read', async () => {
   const { raw, db } = await workspace({ gmail: { read: false }, imap: true })
+  raw.exec(`UPDATE mailbox_connections SET imap_state = 'ok', imap_read_at = ${NOW}`)
   sent(raw, 'smtp')
   assert.equal(await repliesObserved(db, 'A'), true, 'control: sent from the mailbox that is read')
   sent(raw, 'gmail')
@@ -54,7 +56,8 @@ test('#2122 replies count as observed only when every mailbox that sent is being
 test('#2122 a mailbox that refuses the sign-in is not reported as "no replies"', async () => {
   const { raw, db } = await workspace({ imap: true })
   sent(raw, 'smtp')
-  raw.exec("UPDATE mailbox_connections SET imap_state = 'sign_in'")
+  assert.equal(await repliesObserved(db, 'A'), false, 'connected and never read yet: nobody has looked for a reply')
+  raw.exec(`UPDATE mailbox_connections SET imap_state = 'sign_in', imap_read_at = ${NOW}`)
   assert.equal(await repliesObserved(db, 'A'), false)
   raw.exec("UPDATE mailbox_connections SET imap_state = 'ok'")
   assert.equal(await repliesObserved(db, 'A'), true)
@@ -93,11 +96,31 @@ test('#2122 a workspace that reads only its own mailbox can check replies by han
 test('#2122 an app password copied from the provider page signs in: non-breaking spaces and Google\'s grouping are undone', () => {
   // Google shows the 16 letters in four groups; copied, the gaps can be non-breaking spaces, which no mail sign-in accepts.
   for (const shown of ['abcd efgh ijkl mnop', 'abcd\u00a0efgh\u00a0ijkl\u00a0mnop', ' abcd efgh ijkl mnop\n']) assert.equal(cleanAppPassword(shown, 'smtp.gmail.com'), 'abcdefghijklmnop')
+  assert.equal(cleanAppPassword(' typed as is ', 'smtp.mailhost.example'), ' typed as is ')
   // controls: another provider's password keeps its inner spaces, and one that is not Google's shape is left alone
   assert.equal(cleanAppPassword('abcd efgh ijkl mnop', 'smtp.mailhost.example'), 'abcd efgh ijkl mnop')
   assert.equal(cleanAppPassword('my long pass phrase', 'smtp.gmail.com'), 'my long pass phrase')
   assert.equal(cleanAppPassword('abcd efgh ijkl mnop', 'smtp.gmail.com.evil.example'), 'abcd efgh ijkl mnop')
   assert.match(read('../app/api/settings/smtp/route.ts'), /cleanAppPassword\(/)
+})
+
+test('#2122 an answer about a message that cannot be understood fails the read in view, never skips the message as gone', async () => {
+  const session = (fetched: string) => {
+    let deliver: (chunk: Buffer) => void = () => {}
+    return openImap({ host: 'imap.mailhost.example', port: 993, username: 'pat@acme.example', password: 'abcd' }, {
+      lookup: async () => [{ address: '8.8.8.8', family: 4 }],
+      dial: async () => ({
+        write: line => { const tag = line.split(' ')[0]; setImmediate(() => deliver(Buffer.from(`${line.includes('FETCH') ? fetched : ''}${tag} OK done\r\n`))) },
+        onData: cb => { deliver = cb; setImmediate(() => cb(Buffer.from('* OK ready\r\n'))) }, onEnd: () => {}, close: () => {},
+      }),
+    })
+  }
+  const unreadable = '* 1 FETCH (UID 5 BODY[HEADER.FIELDS (FROM)] "cut off\r\n'
+  await assert.rejects((await session(unreadable)).fetchHeaders([5], 1000), (e: unknown) => e instanceof ImapError && e.failure === 'protocol')
+  // a body that does not come back is already a failed read (imap-monitor.ts), so the body fetch only leaves it out
+  assert.deepEqual(await (await session(unreadable)).fetchBodies([5], 1000), [])
+  // controls: a message that left the mailbox has no answer at all, and news about other messages is not an error
+  assert.deepEqual(await (await session('* 9 EXISTS\r\n* 3 FETCH (FLAGS (\\Seen))\r\n')).fetchHeaders([5], 1000), [])
 })
 
 test('#2122 a Microsoft mailbox that refuses an app password is told why, and what still works', () => {
