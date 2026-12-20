@@ -88,3 +88,22 @@ test('#2122 two IMAP reads started in the same second: the one started last deci
   // another workspace's connection id starts nothing here
   assert.equal(beginImapRead(db as never, 'u', 'c1'), null)
 })
+
+test('#2122 an older IMAP read that saw the mailbox before it was renumbered never puts back the old position', async () => {
+  const { beginImapRead, recordImapRead, saveImapPosition } = await import('../lib/outreach/mailbox.ts')
+  const db = new Database(':memory:')
+  db.exec(`CREATE TABLE mail_read_consent (tenant_id TEXT PRIMARY KEY, version TEXT, accepted_at INTEGER);
+    CREATE TABLE mailbox_connections (id TEXT PRIMARY KEY, tenant_id TEXT, provider TEXT, imap_uidvalidity INTEGER, imap_last_uid INTEGER, imap_state TEXT, imap_state_at INTEGER, imap_read_at INTEGER, imap_attempt INTEGER, imap_host TEXT, imap_password_encrypted TEXT);
+    INSERT INTO mailbox_connections (id, tenant_id, provider, imap_uidvalidity, imap_last_uid) VALUES ('c1', 't', 'smtp', 1, 400)`)
+  const at = () => db.prepare('SELECT imap_uidvalidity AS v, imap_last_uid AS u FROM mailbox_connections').get()
+  const older = beginImapRead(db as never, 't', 'c1'), newer = beginImapRead(db as never, 't', 'c1')
+  saveImapPosition(db as never, 't', 'c1', { uidValidity: 2, lastUid: 10 }, newer)
+  recordImapRead(db as never, 't', 'c1', { state: 'ok', now: 100, cursor: { uidValidity: 2, lastUid: 10 }, complete: true, attempt: newer })
+  saveImapPosition(db as never, 't', 'c1', { uidValidity: 1, lastUid: 500 }, older)
+  recordImapRead(db as never, 't', 'c1', { state: 'timeout', now: 100, cursor: { uidValidity: 1, lastUid: 501 }, attempt: older })
+  assert.deepEqual(at(), { v: 2, u: 10 })
+  // the newest read still moves forward, and never back inside one numbering
+  saveImapPosition(db as never, 't', 'c1', { uidValidity: 2, lastUid: 12 }, newer)
+  saveImapPosition(db as never, 't', 'c1', { uidValidity: 2, lastUid: 11 }, newer)
+  assert.deepEqual(at(), { v: 2, u: 12 })
+})

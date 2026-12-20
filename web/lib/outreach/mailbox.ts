@@ -122,10 +122,13 @@ export function imapCredentials(db: Database.Database, tenantId: string, connect
 export type ImapState = 'ok' | 'sign_in' | 'unreachable' | 'timeout' | 'protocol' | 'failed'
 // The read position alone, written as each message is handled so a pass that ends early keeps what it did. Forward
 // only inside one UIDVALIDITY, and only on this connection.
-export function saveImapPosition(db: Database.Database, tenantId: string, connectionId: string, cursor: { uidValidity: number; lastUid: number }): void {
+// With an attempt number only the attempt that started last moves the position: an older read that opened the mailbox
+// before the provider renumbered it must not put back the old numbering (review of #2409).
+export function saveImapPosition(db: Database.Database, tenantId: string, connectionId: string, cursor: { uidValidity: number; lastUid: number }, attempt?: number | null): void {
   if (!imapReady(db)) return
+  const newest = typeof attempt === 'number' ? ' AND imap_attempt = ?' : ''
   db.prepare(`UPDATE mailbox_connections SET imap_uidvalidity = ?, imap_last_uid = ?
-    WHERE tenant_id = ? AND provider = 'smtp' AND id = ? AND (imap_uidvalidity IS NULL OR imap_uidvalidity <> ? OR imap_last_uid IS NULL OR imap_last_uid < ?)`).run(cursor.uidValidity, cursor.lastUid, tenantId, connectionId, cursor.uidValidity, cursor.lastUid)
+    WHERE tenant_id = ? AND provider = 'smtp' AND id = ? AND (imap_uidvalidity IS NULL OR imap_uidvalidity <> ? OR imap_last_uid IS NULL OR imap_last_uid < ?)${newest}`).run(cursor.uidValidity, cursor.lastUid, tenantId, connectionId, cursor.uidValidity, cursor.lastUid, ...(newest ? [attempt] : []))
 }
 // A read attempt starts by taking the next number on its connection. Two reads can overlap (the scheduled one and a
 // "check now") and can start in the same second: the state is written only by the attempt that started last, so an
@@ -141,8 +144,7 @@ export function beginImapRead(db: Database.Database, tenantId: string, connectio
 export function recordImapRead(db: Database.Database, tenantId: string, connectionId: string, r: { state: ImapState; now: number; cursor?: { uidValidity: number; lastUid: number }; complete?: boolean; attempt?: number | null }): boolean {
   if (!imapReady(db)) return false
   return db.transaction(() => {
-    if (r.cursor) db.prepare(`UPDATE mailbox_connections SET imap_uidvalidity = ?, imap_last_uid = ?
-      WHERE tenant_id = ? AND provider = 'smtp' AND id = ? AND (imap_uidvalidity IS NULL OR imap_uidvalidity <> ? OR imap_last_uid IS NULL OR imap_last_uid < ?)`).run(r.cursor.uidValidity, r.cursor.lastUid, tenantId, connectionId, r.cursor.uidValidity, r.cursor.lastUid)
+    if (r.cursor) saveImapPosition(db, tenantId, connectionId, r.cursor, r.attempt)
     const set = 'UPDATE mailbox_connections SET imap_state = ?, imap_state_at = ?, imap_read_at = CASE WHEN ? = 1 THEN ? ELSE imap_read_at END'
     const values = [r.state, r.now, r.complete ? 1 : 0, r.now, tenantId, connectionId]
     // With an attempt number only the newest attempt writes; without one (no attempt column yet) a later start time wins.

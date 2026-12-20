@@ -124,7 +124,7 @@ export async function syncImapReplies(db: Database.Database, tenantId: string, d
       done.lastUid = Math.max(done.lastUid, uid)
       lastDate = at
       handled++
-      saveImapPosition(db, tenantId, box.id, { ...done })
+      saveImapPosition(db, tenantId, box.id, { ...done }, attempt)
     }
     // One message bigger than this reader accepts even in part (the server ignored the size asked for). Nothing of it is
     // kept: it is noted for a person and passed over. The connection is closed by then, so the pass ends here.
