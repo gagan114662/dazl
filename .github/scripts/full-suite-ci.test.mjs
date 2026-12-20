@@ -36,9 +36,9 @@ test('nothing else is loosened: migrations, pr-budget cancel detection, no manua
   assert.match(b, /exit 1/)
   for (const [req, shard] of [['test-sqlite', 'sqlite-shard'], ['test-postgres', 'postgres-shard']]) {
     const j = job(req)
-    assert.ok(j.includes(`needs: [fast-pr, ${shard}]`), `${req} waits for fast checks and shards`)
+    assert.ok(j.includes(`needs: [scope, fast-pr, ${shard}]`), `${req} waits for fast checks and shards`)
     assert.ok(j.includes('[ "$FULL_CI" = true ] && [ "$SHARDS" = success ]'), `${req} requires shards to pass at the full tier`)
-    assert.match(j, /if: \$\{\{ always\(\) && \(/, `${req} reports even when a shard fails`)
+    assert.match(j, /if: \$\{\{ !cancelled\(\) && \(/, `${req} reports even when a shard fails`)
   }
   assert.match(job('main-green'), /needs: \[test-sqlite, test-postgres\]/)
   assert.match(job('main-green'), /if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/)
