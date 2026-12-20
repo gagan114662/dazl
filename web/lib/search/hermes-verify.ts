@@ -70,6 +70,16 @@ function printedMailbox(contact:Enriched, seen:ReadonlyMap<string,SeenPage>){
  }
  return possible&&sourceUrl?{email:possible,email_source_url:sourceUrl}:null
 }
+// A short excerpt has room for one role. A role printed beside a name ("Dana Ruiz, President") goes before one in prose or a
+// menu ("your trusted partner"). A name is two capitalised words in a row that the page never writes in lower case (#1941).
+function namedFirst(source:string,role:RegExp):RegExpMatchArray[]{
+ const words=/[\p{L}\p{M}'’-]+/gu,plain=new Set(source.match(/(?<![\p{L}\p{M}'’-])\p{Ll}[\p{L}\p{M}'’-]*/gu))
+ const nameWord=(w:string)=>/^\p{Lu}.*\p{Ll}/u.test(w)&&!plain.has(w.toLowerCase())&&!w.match(role)
+ const named=(text:string)=>(text.match(words)??[]).some((w,i,all)=>i>0&&nameWord(all[i-1])&&nameWord(w))
+ const all=[...source.matchAll(role)]
+ const beside=all.filter(m=>named(source.slice(Math.max(0,m.index-40),m.index))||named(source.slice(m.index+m[0].length,m.index+m[0].length+40)))
+ return [...beside,...all.filter(m=>!beside.includes(m))]
+}
 // Keep the old prefix, then add literal contact/date/role windows from deeper
 // page content. Verification still reads the complete original page, never this collage.
 export function evidenceExcerpt(source:string,maxBytes=4000,priority:readonly RegExp[]=[],focus:'contact'|'event'='contact'):string {
@@ -90,7 +100,7 @@ export function evidenceExcerpt(source:string,maxBytes=4000,priority:readonly Re
  for(const pattern of [...priority, ...patterns]){
   let count=0
   const all=pattern.global?pattern:new RegExp(pattern.source,pattern.flags+'g')
-  for(const match of source.matchAll(all)){
+  for(const match of pattern===role&&focus==='contact'?namedFirst(source,all):source.matchAll(all)){
    if(++count>40)break
    const compact=shareWindow&&!priority.includes(pattern)
    let start=Math.max(0,match.index-(compact?150:180)),end=Math.min(source.length,match.index+match[0].length+(compact?175:300))

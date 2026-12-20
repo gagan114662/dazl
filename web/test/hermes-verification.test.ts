@@ -403,3 +403,22 @@ test('a proof sentence that is the page\'s own sentence is proof even when it co
  const absent=await verifyBuyerEvidence(base,[{...page,text:'Welcome. Each room has its own entrance.'}],record,new Date('2026-12-11T00:00:00Z'))
  assert.equal(absent.signal_seen,false,'a sentence the page does not print is still not proof')
 })
+
+// #1941. An opened team page is shown to the research in a short excerpt with room for one passage after the page's top.
+// It went to the first role word on the page, so "your trusted partner" in the introduction hid the owner named below it.
+const teamPage=(people:string)=>'Our Team | Fixture Works Home Services Areas Reviews Book Contact '+'We fix and fit things in the area every day of the week. '.repeat(20)+
+  'We are your trusted partner for every job and each property manager gets one clear price. '+'Our crew turns up on time and leaves the place tidy. '.repeat(20)+people+' '+'Call us today for a free visit and a written price. '.repeat(20)
+test('a short contact excerpt shows the role printed beside a name before a role word in prose (#1941)',()=>{
+  for(const people of ['Dana Ruiz President','Dana Ruiz CFP, CLU President','President Dana Ruiz','Dana Ruiz Co-Owner & Office Manager']){
+    const page=teamPage(people),shown=evidenceExcerpt(page,1600)
+    assert.ok(shown.includes(people),people)
+    assert.ok(Buffer.byteLength(shown,'utf8')<=1600+40)
+  }
+})
+test('a page that names nobody keeps the excerpt it had (#1941 control)',()=>{
+  assert.ok(evidenceExcerpt(teamPage('Ask for the office.'),1600).includes('trusted partner'))
+})
+test('an event excerpt still puts the dated event first (#1941 control)',()=>{
+  const page=teamPage('Dana Ruiz President')+'Open day on June 12, 2026 at the yard.'
+  assert.ok(evidenceExcerpt(page,1600,[],'event').includes('June 12, 2026'))
+})
