@@ -93,3 +93,47 @@ test('#1710 the LinkedIn note still reuses only the opening line', () => {
   const d = composeDraftCopy(lead({ evidence_excerpt: 'Cedar Studio opened a second office in Leeds' }), 'Northstar', 'HR software')
   assert.equal(linkedinStepText('connect', 'Bea Ross', d.body), 'Hi Bea, I saw that on October 30, 2025, Cedar Studio opened a second office in Leeds. I would be glad to connect.')
 })
+
+test('#1710 the event is connected to the offer only by a subject that the cited line and the offer both name', () => {
+  const why = (evidence_excerpt: string, offer: string, over: Record<string, unknown> = {}) => / (What that (?:news|posting|update) says about .*|That (?:news|posting|update) is .*)\n/.exec(body({ evidence_excerpt, ...over }, offer))?.[1]
+  const neutral = "That news is why I'm writing to you."
+  const job = { signal: 'Hiring in Leeds', signal_kind: null }
+  assert.equal(why('Cedar Studio opened a regional scheduling centre', 'Scheduling software for field crews'), "What that news says about scheduling is why I'm writing to you.")
+  assert.equal(why('Payroll and Logistics Coordinator', 'Logistics planning for manufacturers', job), "What that posting says about logistics is why I'm writing to you.")
+  assert.equal(why('Cedar Studio raised £2m to expand its recruitment team', 'We run recruitment campaigns'), "What that news says about recruitment is why I'm writing to you.")
+  // controls: one side is silent, or the word is only in who the offer is for, in the company's own name, or in the saved signal
+  assert.equal(why('Cedar Studio opened a second office in Leeds', 'Scheduling software for field crews'), neutral)
+  assert.equal(why('Cedar Studio opened a regional scheduling centre', 'HR software for scheduling teams'), neutral)
+  assert.equal(why('Clearway Cleaning opened a second branch', 'Cleaning supplies', { company: 'Clearway Cleaning' }), neutral)
+  assert.equal(why('Cedar Studio opened a second office in Leeds', 'Scheduling software', { signal: 'Expanding its scheduling team' }), neutral)
+  // controls: the same letters used as a verb, or a word that names no subject
+  assert.equal(why('Cedar Studio is marketing a new studio in Leeds', 'Marketing support'), neutral)
+  assert.equal(why('Cedar Studio raised £2m and leads the region', 'Leads from public signals'), neutral)
+  assert.equal(why('Cedar Studio expanded its services', 'Services and solutions for growing firms'), neutral)
+  // no checked event: no connection
+  assert.equal(why('Cedar Studio opened a regional scheduling centre', 'Scheduling software', { event_date_proof: null }), undefined)
+})
+
+test('#1710 a denied, stopped or disputed event is never turned into a reason or a positive claim', () => {
+  const tie = /is why I'm writing/
+  for (const [line, over] of [
+    ['Cedar Studio is not hiring any recruitment staff', { signal: 'Cedar Studio is hiring', signal_kind: null }],
+    ['Cedar Studio has paused its recruitment programme', {}],
+    ['Cedar Studio denied it opened a recruitment centre', {}],
+    ['Cedar Studio was accused of breaking recruitment rules', {}],
+  ] as const) {
+    const text = body({ evidence_excerpt: line, ...over }, 'Recruitment software')
+    assert.match(text, new RegExp(line.replace(/^Cedar Studio /, '')), 'the qualifying words stay')
+    assert.doesNotMatch(text, tie, line)
+  }
+  // the publisher says it is not hiring: there is no posting to have seen
+  for (const line of ["We're not hiring right now", 'We are no longer accepting applications', 'Not currently hiring']) {
+    assert.equal(opener({ evidence_excerpt: line, signal: 'Hiring an office manager', signal_kind: null }), 'I came across Cedar Studio and thought it was worth writing directly.', line)
+  }
+  // a first sentence is not repeated alone when what follows it takes it back
+  const filler = ' The studio works with clients across the north of England and has been based in the same building near the river for more than twenty years, where it runs a small gallery that is open to visitors on most weekdays.'
+  assert.doesNotMatch(opener({ evidence_excerpt: 'Cedar Studio opened a second office. The company denied the report.' + filler }), /opened/)
+  assert.match(opener({ evidence_excerpt: 'Cedar Studio opened a second office.' + filler }), /Cedar Studio opened a second office\./, 'control')
+  // control: "no experience needed" in a real posting is not a denial of the posting
+  assert.match(opener({ evidence_excerpt: 'Office Manager (no experience needed)', signal: 'Hiring an office manager', signal_kind: null }), /your job posting for Office Manager \(no experience needed\)/)
+})

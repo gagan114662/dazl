@@ -167,6 +167,29 @@ function postedRole(line: string, company: string): string {
   const notTitle = /[.!?]\s|[.!?]$|[$£€]|\b(?:19|20)\d{2}\b|\b(?:is|are|was|were|has|have|we|you|our|your|join|looking|seeking|posted|apply|employer|salary|hourly|per (?:hour|week|year)|ago|log ?in|sign ?in)\b/i
   return role && role.split(/\s+/).length <= 20 && !same(role) && !notTitle.test(role) ? role : ''
 }
+// Lines that deny, stop or dispute the event: their words are kept, and no reason for writing is drawn from them.
+const DISPUTED = /\b(?:not|never|no longer|without|den(?:y|ies|ied)|disput\w+|alleg\w+|accus\w+|lawsuit|rumou?r\w*|cancel\w*|paus(?:e|es|ed|ing)|halt\w*|stopp\w+|suspend\w*|withdr[ae]w\w*|clos(?:ed|ing|es)|layoffs?|laid off|cut(?:s|ting)?|false|incorrect|untrue|retract\w*|correction)\b|n['’]t\b/i
+// "We're not hiring": there is no posting to have seen.
+const NOT_HIRING = /(?:\bnot|\bno longer|\bnever|n['’]t)\b[^.]{0,30}\b(?:hiring|recruiting|accepting|taking)\b/i
+
+// The one connection between the event and the offer that can be stated: a subject both name. It says only that the
+// source speaks of that subject, never that the company needs anything. The offer is read up to who or what it is for; the word
+// must be one that stands alone as a subject (scheduling, logistics, recruitment), used as one in the cited line and
+// not part of the company's name. Anything else returns '' and the email keeps the neutral reason.
+const SUBJECT_WORD = /^\p{L}{4,}(?:ing|[^s]s|ment|tion|sion|ance|ence|ity)$/u
+const NO_SUBJECT = new Set(('services solutions products tools systems teams companies businesses clients customers users people things firms agencies signals leads sources links offers '
+  + 'something anything everything nothing during including following leading growing existing opening openings posting postings listing hiring being having making using working running '
+  + 'building providing offering helping getting finding management equipment department development position location information organization organisation corporation').split(' '))
+function sharedSubject(line: string, offer: string, company: string): string {
+  const core = offer.replace(/^we\s+/i, '').split(/[.;:]|\s(?:for|to|that|which|who|so|in|with|from|by|at|on)\s/i)[0] ?? ''
+  const own = new Set(company.split(/\s+/).map(nameWord))
+  const offered = new Set(core.split(/[\s,/-]+/).map(nameWord).filter(w => SUBJECT_WORD.test(w) && !NO_SUBJECT.has(w) && !own.has(w)))
+  const words = line.split(/[\s/]+/).map(nameWord)
+  // used as a verb: "is marketing a ...", "and leads the ..."
+  const verb = (i: number) => /^(?:is|are|was|were|be|been|am|who|that|which|it|he|she|they|we|to|not|by|of|for|after|before|while|when)$/.test(words[i - 1] ?? '') && /^(?:a|an|the|its|their|our|his|her|new|more|up|out|in|to|with)$/.test(words[i + 1] ?? '')
+    || /^(?:a|an|the|its|their|our|his|her)$/.test(words[i + 1] ?? '')
+  return words.find((w, i) => offered.has(w) && !verb(i)) ?? ''
+}
 const NEWS_KINDS = new Set(['news', 'press_mention', 'funding', 'raised_funding', 'expansion', 'launch', 'product_launch', 'contract'])
 
 // Offer lines that open with a verb read as "we <verb> ..."; a noun phrase forced into that frame reads
@@ -242,7 +265,8 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
   const budget = raw.slice(0, 400).split(/\s+/).slice(0, 40).join(' ')
   const end = short ? undefined : [...budget.matchAll(/[.!?](?=\s|$)/g)].find(m =>
     !NOT_SENTENCE_END.test(budget.slice(0, m.index! + 1)) && /\s/.test(raw[m.index! + 1] ?? ''))
-  const sentence = short ? raw : end ? budget.slice(0, end.index! + 1) : ''
+  // Never repeat a first sentence whose later words take it back.
+  const sentence = short ? raw : end && !DISPUTED.test(raw.slice(end.index! + 1)) ? budget.slice(0, end.index! + 1) : ''
   const seen = sentence.includes('?') ? '' : sentence.replace(/[.!]+$/, '')
   const signalDay = raw && lead.event_date && eventDayVerified(lead)
     ? new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(new Date(lead.event_date))
@@ -262,13 +286,15 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
         ? `I saw ${hiring ? 'from ' : ''}the ${signalDay} ${source} that ${said}.`
         : `I saw that on ${signalDay}, ${said}.`
       : `I saw ${company && seen.startsWith(company) ? '' : 'that '}${said}.`
-    : hiring && seen
+    : hiring && seen && !NOT_HIRING.test(seen)
       ? `I saw your job posting${role ? ` for ${role}` : ''}${signalDay ? `, dated ${signalDay}` : ''}.`
       : raw && !hiring && named
         ? `I saw the ${signalDay ? signalDay + ' ' : ''}${source} about ${company.replace(/\.+$/, '')}.`
         : `I came across ${company || 'your company'} and thought it was worth writing directly.`
   // Why the email was sent, and nothing more: the event is never said to create a need for the offer.
-  const tie = signalDay && opener.includes(signalDay) ? ` That ${source} is why I'm writing to you.` : ''
+  const about = sharedSubject(seen, offer, company)
+  const tie = !signalDay || !opener.includes(signalDay) || DISPUTED.test(raw) ? ''
+    : about ? ` What that ${source} says about ${about} is why I'm writing to you.` : ` That ${source} is why I'm writing to you.`
   return {
     subject: `Quick question for ${company || contactName || 'you'}`.slice(0, 150),
     body: `Hi ${who},\n\n${opener}\n\n${offerSentence(seller, offer)}${tie}\n\nOpen to a quick chat?\n\nThanks,${seller ? `\n${seller}` : ''}`,
