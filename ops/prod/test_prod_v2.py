@@ -50,14 +50,15 @@ PINNED = {
     # leave PROD_MIN_FREE_BYTES free, and 3 pre-deploy database copies are kept (was 10). NOT YET INSTALLED: Quest installs it.
     # #2253: read-only status and healthy promotion and rollback targets. Repository copy only.
     # #1189: candidate only, NOT YET INSTALLED. Verify the installed copy with check-installed.sh after review.
-    'deploy-prod.sh': '0e6a4667ec32b52da7aecf676f86597bf84c6e1f3b448c973271f38da68dc037',
+    # #1083, 2026-12-20: INSTALLED. deploy-prod.sh, pull-release.sh and run-release.sh are byte for byte the files the migration put on the box.
+    'deploy-prod.sh': 'e7dc5af9d75f2c2a4b30114b228a6c61208ed1534b923dfef0198626437eb897',
     'check-bridge.py': '7b6770d7cf7fcb69f9d7c4d2f970e47ec9cd4e5f271ffee7cfec54b0eaf6a4a2',
     'check-hydration.mjs': '0b0dd3a6bbc16870c2bdec5619febb8f4399e28a5d0c1ba8743c081d9657aa2e',
     'check-pages.py': 'c496397af58568d92012d816024058dda943f94fb9f8ae680b2eb2ff72aa918b',
-    'pull-release.sh': '029301eacd3ab83044e2d6cb58fd8206a8118af6c9cfe236cd0d3ac1e26a88d6',
+    'pull-release.sh': '209324679d0127f75dadac17420da7ab7ef84a2d74c7545386cde3cca79d699f',
     # #1463: run-release.sh sets UV_THREADPOOL_SIZE=32 before exec. NOT YET INSTALLED: this pin is this PR's file; the box keeps ea5a8de8
     # until the owner reviews the diff and installs it (check-installed.sh says so until then).
-    'run-release.sh': 'eea258663a01027865caa605ee5b799362e12107d763373b37d6a85eb71d66d9',
+    'run-release.sh': 'ed788200606b93a1b92fc4e3142b0811517971c5dfff87a6ac7f54feca6dfa15',
 }
 A = 'a' * 40
 BUILD_RE = re.compile(r'next build|npm ci\b|npm install|npm run build|\byarn\b|\bpnpm\b|\btsc\b')
