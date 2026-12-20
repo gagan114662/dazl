@@ -169,7 +169,9 @@ function localDayBound(eventDate: string, pageText: string, quote: string, compa
   if (name.length < 2) return false
   const days = datePositions(q), own = days.find(d => d.day === eventDate && d.local)
   if (!own) return false
-  const s = sentences(q, days.map(d => ({ start: d.index, end: d.end }))).find(x => own.index >= x.start && own.index < x.end)!
+  const all = sentences(q, days.map(d => ({ start: d.index, end: d.end }))), s = all.find(x => own.index >= x.start && own.index < x.end)!
+  // one event sentence only: "X a ouvert ... . X a signé ... le <day>." dates the signing, not the opening the lead is about
+  if (all.some(x => x !== s && LOCAL_EVENT.test(q.slice(x.start, x.end)))) return false
   if (days.some(d => d.index !== own.index && d.index >= s.start && d.index < s.end)) return false
   const sentence = q.slice(s.start, s.end).trim(), at = own.index - s.start
   const before = sentence.slice(0, at), after = sentence.slice(at + own.end - own.index)
@@ -180,6 +182,8 @@ function localDayBound(eventDate: string, pageText: string, quote: string, compa
     // "hat am <day> ... eröffnet": the verb of a compound tense stands after the day, in the same clause
     if (!LOCAL_EVENT.test(mid) && !(LOCAL_AUX.test(mid) && LOCAL_EVENT.test(after.split(LOCAL_BREAK)[0]))) return false
     if (LOCAL_BREAK.test(mid) || LOCAL_OTHER.test(mid) || LOCAL_STAMP.test(mid)) return false
+    // "<Company> zufolge eröffnet Zenith am ...": the company is the source of the news, another one is the subject
+    if (/(?:^|\s)(?:zufolge|laut|gemäß|nach\s+angaben|selon|según|segundo)(?=\s|$)/iu.test(mid)) return false
     if (!/\sam\s+$/i.test(before) && otherNameIn(mid)) return false
   } else {
     // "Am <day> eröffnete <Company> ...", "Le <day>, <Company> a ouvert ...": at most one verb stands between the day and the company
