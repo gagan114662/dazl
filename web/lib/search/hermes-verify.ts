@@ -7,7 +7,7 @@ import {nameBound,isGenericInbox} from '../outreach/generic-inbox.ts'
 import {emailsInHtml} from '../scan/emails-in-html.ts'
 import {classifyPurpose} from '../outreach/published-email.ts'
 import {contactContext} from '../outreach/contact-context.ts'
-import {dateMentions} from '../scan/date-in-text.ts'
+import {dateMentions,GERMAN_DAY,WRITTEN_DAY} from '../scan/date-in-text.ts'
 import {dayStatedForEvent} from '../scan/event-date-binding.ts'
 import {sameWebsite} from './buyer-candidate-filter.ts'
 import { getDomain } from 'tldts'
@@ -82,7 +82,7 @@ export function evidenceExcerpt(source:string,maxBytes=4000,priority:readonly Re
  let used=Buffer.byteLength(head,'utf8')
  const role=/\b(?:owner|principal|head(?:teacher)?|broker|coordinator|supervisor|administrator|hr|events? lead|people operations|ceo|cfo|coo|bursar|chair(?:man|woman|person)?|director|chief|president|founder|manager|partner)\b/gi
  const address=/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi
- const day=/\b(?:\d{4}-\d{2}-\d{2}|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember|t)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2},?\s+\d{4})\b/gi
+ const day=new RegExp(WRITTEN_DAY.join('|')+'|'+GERMAN_DAY,'gi')
  // A single staff title could consume the remainder of a short proof
  // excerpt. Keep the event and the person in view whenever both fit.
  const patterns=focus==='event'?[day,role,address]:[role,address,day]
