@@ -58,7 +58,12 @@ test('#2122 approving a sequence from an app-password mailbox is refused in a pl
   const src = read('../app/app/outreach/sequences-client.tsx')
   const m = /followups_need_google: ?'([^']+)'/.exec(src)
   assert.ok(m)
-  assert.match(m[1], /need a Google connection for now/)
-  assert.match(m[1], /Nothing was approved/)
+  // one sentence: why (follow-ups go out through Gmail only), what happened (nothing approved) and what to do
+  assert.match(m[1], /send only through a Gmail connection/)
+  assert.match(m[1], /nothing was approved/)
+  assert.match(m[1], /connect Gmail in Settings/)
+  assert.equal(m[1].split('. ').length, 1)
   assert.doesNotMatch(m[1], /imap|smtp|_/i)
+  // a set stopped because its first email left from that mailbox reads in words too, on either store
+  assert.match(src, /reason==='followups_need_google'\?'Follow-ups need a Gmail connection'/)
 })

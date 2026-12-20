@@ -12,7 +12,7 @@ import { migrateConnectors } from '../lib/connectors/store.ts'
 import { migrateAutopilot } from '../lib/outreach/autopilot.ts'
 import { migrateLedger } from '../lib/outreach/ledger.ts'
 import { migrateReplies, acceptReadConsent, revokeReadConsent } from '../lib/outreach/replies.ts'
-import { migrateSequences, createSequence, approveSequence, resumeSequences, enrollColdSequence, acceptAutoSequencePolicy, autoSequencePolicyAccepted, AUTO_SEQUENCE_POLICY } from '../lib/outreach/sequences.ts'
+import { migrateSequences, createSequence, approveSequence, resumeSequences, enrollColdSequence, acceptAutoSequencePolicy, autoSequencePolicyAccepted, sequenceStatusByLead, AUTO_SEQUENCE_POLICY } from '../lib/outreach/sequences.ts'
 import { migrateSchedulerRuns } from '../lib/ops/scheduler-runs.ts'
 import { replyReadAuthority, replySafetyStale } from '../lib/outreach/store.ts'
 import { imapProblemLine } from '../lib/email/imap-state-copy.ts'
@@ -21,6 +21,7 @@ import { imapMailboxStatus, migrateSmtpMailboxes, saveSmtpMailbox } from '../lib
 import { readingState, replyReadingOn } from '../lib/outreach/reply-reading.ts'
 import { approve, isSuppressed, saveSettings, sendMessage, type Deps } from '../lib/outreach/service.ts'
 import { imapReadTenants } from '../lib/outreach/mailbox.ts'
+import { completeOAuth, startOAuth, GMAIL_READ_SCOPE } from '../lib/gmail/oauth.ts'
 import { imapEndpoint, imapTlsOptions, openImap, verifyImapMailbox, ImapError, type ImapDial } from '../lib/email/imap-client.ts'
 import { mimeTree } from '../lib/email/mime-tree.ts'
 import { syncImapReplies, syncMailboxReplies, type ImapSyncDeps } from '../lib/email/imap-monitor.ts'
@@ -907,4 +908,52 @@ JVBERi0xLjQK
   for (let i = 0; i < 40; i++) deep = `Content-Type: multipart/mixed; boundary="d${i}"\n\n--d${i}\n${deep}\n--d${i}--\n`
   const depth = (p: ReturnType<typeof mimeTree>): number => 1 + Math.max(0, ...(p.parts ?? []).map(depth))
   assert.ok(depth(mimeTree(Buffer.from(crlf(deep)))) <= 13)
+})
+
+test('#2122 a workspace that sends from an app-password mailbox is never left with an approved sequence whose follow-ups cannot send', async () => {
+  const db = setup()
+  migrateSchedulerRuns(db)
+  await connect(db)
+  acceptReadConsent(db, 'A')
+  saveSettings(db, 'A', { sender_name: 'Pat Smith', postal_address: ADDRESS })
+  const job = createJob(db, 'A', { business_name: 'Acme', industry: 'x', location: 'y' })
+  db.prepare("UPDATE scan_jobs SET status = 'running' WHERE id = ?").run(job)
+  const lead = randomBytes(12).toString('hex'), mid = randomBytes(12).toString('hex')
+  db.prepare('INSERT INTO leads (id, scan_job_id, company, contact, signal, source_url, evidence_excerpt, confidence) VALUES (?,?,?,?,?,?,?,?)').run(lead, job, 'Acme', 'next@leadco.example', 'Hiring roofers', 'https://acme.example/jobs', 'Acme is hiring roofers', 90)
+  db.prepare("UPDATE leads SET human_confirmed_at = ?, human_confirmed_from = 'test_review' WHERE id = ?").run(NOW, lead)
+  db.prepare('INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body) VALUES (?, ?, ?, ?, ?, ?)').run(mid, 'A', lead, 'next@leadco.example', 'A quick question', 'This is a draft message for review, about your roofing crew.')
+  const seq = createSequence(db, 'A', mid)
+  const set = () => db.prepare('SELECT status, stop_reason FROM sequences WHERE id = ?').get(seq) as { status: string; stop_reason: string | null }
+
+  // the mailbox can be read (consent given, incoming server saved), so reading is not what stands in the way
+  assert.equal(replyReadAuthority(db, 'A'), true)
+  // approval is refused with its own reason, and leaves nothing behind: the set and its first email stay drafts, and no
+  // consent to follow up is recorded
+  let refusal: unknown
+  try { approveSequence(db, 'A', seq, id => approve(db, 'A', id, true), NOW) } catch (e) { refusal = e }
+  assert.equal((refusal as Error | undefined)?.message, 'followups_need_google')
+  assert.equal(String(refusal).includes(PASSWORD), false)
+  assert.equal(set().status, 'draft')
+  assert.equal((db.prepare('SELECT status FROM outreach_messages WHERE id = ?').get(mid) as { status: string }).status, 'draft')
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM consent_ledger WHERE tenant_id = 'A' AND scope = 'sequence'").get() as { n: number }).n, 0)
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM sequence_steps WHERE tenant_id = 'A' AND sequence_id = ? AND status = 'approved'").get(seq) as { n: number }).n, 0)
+
+  // a set approved earlier, while the workspace still sent through Gmail: its first email now goes out from the
+  // app-password mailbox, so the later steps have no Gmail thread to go out in. The email is sent, and the set is stopped
+  // with a reason the page can say, instead of waiting on steps that would never send.
+  const env = { GOOGLE_CLIENT_ID: 'client', GOOGLE_CLIENT_SECRET: 'secret', PUBLIC_BASE_URL: 'https://app.test' }
+  const state = new URL(startOAuth(db, 'A', { env, now: NOW })).searchParams.get('state')!
+  await completeOAuth(db, 'A', 'c', state, { env, master, now: NOW, fetchImpl: (async () => new Response(JSON.stringify({ refresh_token: 'test-token', scope: `https://www.googleapis.com/auth/gmail.send ${GMAIL_READ_SCOPE}`, id_token: 'x.' + Buffer.from(JSON.stringify({ email: 'pat@acme.example', email_verified: true })).toString('base64url') + '.y' }))) as typeof fetch })
+  approveSequence(db, 'A', seq, id => approve(db, 'A', id, true), NOW)
+  assert.equal(set().status, 'approved')
+  db.prepare("DELETE FROM gmail_accounts WHERE tenant_id = 'A'").run() // Gmail disconnected: the app-password mailbox is the sender again
+  db.prepare("INSERT INTO scheduler_progress (tenant_id, kind, last_attempt_at, last_success_at, last_outcome, consecutive_failures) VALUES ('A', 'reply_sync', ?, ?, 'success', 0)").run(NOW, NOW)
+  const smtp: Deps['smtp'] = { lookup, connect: (): SendingTransport => ({ sendMail: async m => ({ accepted: [m.envelope.to], messageId: '<relay@relay>' }), close: () => {} }) }
+  assert.equal(await sendMessage(db, 'A', mid, { master, now: NOW, baseUrl: 'https://app.test', smtp }), 'sent')
+  assert.deepEqual(set(), { status: 'stopped', stop_reason: 'followups_need_google' })
+  const shown = sequenceStatusByLead(db, 'A').get(lead)
+  assert.equal(shown?.status, 'stopped')
+  assert.equal(shown?.next_due_at, null)
+  assert.match(shown?.stop_reason ?? '', /^Follow-ups need a Gmail connection$/)
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM autopilot_audit WHERE tenant_id = 'A' AND action = 'sequence_stopped' AND detail = 'followups_need_google' AND message_id = ?").get(mid) as { n: number }).n, 1)
 })
