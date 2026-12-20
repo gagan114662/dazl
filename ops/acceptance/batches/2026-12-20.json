@@ -1,4 +1,8 @@
 [
   { "issue": 1672, "check": "ops/acceptance/checks/csp-report-only-1672.sh", "evidenceOnly": true },
-  { "issue": 2124, "check": "ops/acceptance/checks/interrupted-search-saved-leads.sh", "evidenceOnly": true }
+  { "issue": 2124, "check": "ops/acceptance/checks/interrupted-search-saved-leads.sh", "evidenceOnly": true },
+  { "issue": 2122, "check": "ops/acceptance/checks/mailbox-imap-2122.sh", "evidenceOnly": true },
+  { "issue": 1710, "check": "ops/acceptance/checks/draft-copy-1710.sh", "evidenceOnly": true },
+  { "issue": 2250, "check": "ops/acceptance/checks/localized-event-dates-2250.sh", "evidenceOnly": true },
+  { "issue": 2251, "check": "ops/acceptance/checks/localized-buyer-contacts-2251.sh", "evidenceOnly": true }
 ]
