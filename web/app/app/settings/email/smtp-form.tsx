@@ -25,6 +25,8 @@ async function loadMailbox(signal?: AbortSignal): Promise<Loaded> {
   return { mailbox: body.mailbox, incoming, consent: (await replies.json()).consent ?? null }
 }
 
+// A reload that failed is not an answer: reading may still be on, so the form never says it is off then.
+const UNKNOWN_LINE = 'Could not confirm whether reply reading is on. Reload the page before changing it.'
 function readingLine(incoming: Incoming, consent: Consent | null): string {
   if (!consent?.accepted) return 'Reading replies: off. dazl reads nothing in this mailbox until you turn reply reading on.'
   // the same sentence the Inbox shows: what happened, what is on hold, what to do
@@ -38,16 +40,28 @@ export default function SmtpForm() {
   const [saving, setSaving] = useState(false)
   const [loadingMailbox, setLoadingMailbox] = useState(true)
   const [status, setStatus] = useState('')
-  const [loaded, setLoaded] = useState<Loaded>(NONE)
+  const [loaded, setShown] = useState<Loaded>(NONE)
+  const [unknown, setUnknown] = useState(false) // the last reload failed: the consent shown may be out of date
+  const [imapEdited, setImapEdited] = useState(false) // the incoming server was typed, not left as the saved one
+  const setLoaded = (l: Loaded) => { setShown(l); setUnknown(false) }
   const { mailbox, incoming, consent } = loaded
+  // Loaded once, and again whenever another panel changes reply reading; only the newest load is shown.
   useEffect(() => {
     const controller = new AbortController()
-    loadMailbox(controller.signal).then(setLoaded).catch(() => {
-      if (!controller.signal.aborted) setStatus('Could not load mailbox status.')
-    }).finally(() => {
-      if (!controller.signal.aborted) setLoadingMailbox(false)
-    })
-    return () => controller.abort()
+    let latest = 0
+    const load = (first: boolean) => {
+      const n = ++latest
+      loadMailbox(controller.signal).then(l => { if (n === latest) { setShown(l); setUnknown(false) } }).catch(() => {
+        if (controller.signal.aborted || n !== latest) return
+        if (first) setStatus('Could not load mailbox status.'); else setUnknown(true)
+      }).finally(() => {
+        if (first && !controller.signal.aborted) setLoadingMailbox(false)
+      })
+    }
+    load(true)
+    const refresh = () => load(false)
+    window.addEventListener('reply-reading-updated', refresh)
+    return () => { controller.abort(); window.removeEventListener('reply-reading-updated', refresh) }
   }, [])
 
   async function disconnect() {
@@ -66,6 +80,7 @@ export default function SmtpForm() {
       } else if (response.ok) {
         setLoaded(NONE)
         setStatus('Mailbox disconnected.')
+        window.dispatchEvent(new Event('reply-reading-updated'))
       } else {
         const result = await response.json()
         setStatus(result.error === 'reauth_required'
@@ -134,12 +149,19 @@ export default function SmtpForm() {
           username: fields.get('username'),
           password,
           imapHost: fields.get('imapHost'),
+          imapHostConfirmed: imapEdited,
         }),
       })
       const result = await response.json()
       if (response.ok) {
-        setLoaded(await loadMailbox().catch(() => ({ mailbox: result.mailbox, incoming: result.imap ?? null, consent: null })))
+        try { setLoaded(await loadMailbox()) } catch {
+          setShown({ mailbox: result.mailbox, incoming: result.imap ?? null, consent: null }); setUnknown(true)
+        }
+        setImapEdited(false)
         setStatus('Mailbox connected.')
+        window.dispatchEvent(new Event('reply-reading-updated'))
+      } else if (result.error === 'incoming_server_from_other_mailbox') {
+        setStatus(`${String(fields.get('imapHost'))} is the incoming server saved for ${result.saved_for}. To use it with this address, type it in again; otherwise clear the field.`)
       } else if (result.error === 'reauth_required') {
         setStatus('Confirm your sign-in before connecting a mailbox.')
       } else if (response.status === 400) {
@@ -169,8 +191,8 @@ export default function SmtpForm() {
         <p className="text-[var(--ink-2)]">If Gmail is also connected and active, dazl sends from Gmail.</p>
       </div>}
       {mailbox && incoming && <div className="mb-4 text-sm" data-testid="smtp-reply-reading">
-        <p role="status">{readingLine(incoming, consent)}</p>
-        {consent && !consent.accepted && <>
+        <p role="status">{unknown ? UNKNOWN_LINE : readingLine(incoming, consent)}</p>
+        {!unknown && consent && !consent.accepted && <>
           <ul className="list-disc pl-5 mt-2 text-[var(--ink-2)]">
             {consent.text.map((line, n) => <li key={n}>{line}</li>)}
             <li>To find them in this mailbox, dazl looks at the sender and message-reference lines of new mail in the inbox. It downloads only replies to its own emails and delivery-failure notices, keeps nothing about other mail, and never marks, moves or deletes anything.</li>
@@ -179,7 +201,7 @@ export default function SmtpForm() {
         </>}
         <p className="mt-1 text-[var(--ink-2)]">Incoming mail server <span className="font-medium">{incoming.host}</span></p>
         <div className="mt-2 flex flex-wrap gap-3">
-          {consent?.accepted && <button type="button" disabled={saving} onClick={() => reading('revoke')} className="btn-ghost">Stop reading replies</button>}
+          {!unknown && consent?.accepted && <button type="button" disabled={saving} onClick={() => reading('revoke')} className="btn-ghost">Stop reading replies</button>}
           <button type="button" disabled={saving} onClick={removeIncoming} className="btn-ghost">Remove incoming server</button>
         </div>
       </div>}
@@ -213,7 +235,7 @@ export default function SmtpForm() {
         </div>
         <div>
           <label className="block mb-1" htmlFor="smtp-incoming">Incoming mail server (optional)</label>
-          <input id="smtp-incoming" aria-describedby="smtp-incoming-help" name="imapHost" key={incoming?.host ?? ''} defaultValue={incoming?.host ?? ''} maxLength={253} autoCapitalize="none" spellCheck={false} className={field} />
+          <input id="smtp-incoming" aria-describedby="smtp-incoming-help" name="imapHost" key={incoming?.host ?? ''} defaultValue={incoming?.host ?? ''} onChange={() => setImapEdited(true)} maxLength={253} autoCapitalize="none" spellCheck={false} className={field} />
           <p id="smtp-incoming-help" className="mt-1 text-xs text-[var(--ink-2)]">Add it to let dazl read replies and delivery notices for the emails it sends from this mailbox, with the same email address and app password. Look up “IMAP server” in your email provider’s help pages. dazl connects on port 993 and never marks, moves or deletes your mail. It reads replies that arrive after you turn this on (and the week before); older mail, mail outside the inbox (spam or another folder) and mail moved into the inbox later are not read. {incoming ? 'Saving keeps this server. To stop reading, use Remove incoming server above.' : 'Leave it empty to only send.'}</p>
         </div>
         <button type="submit" disabled={saving || loadingMailbox} className="btn-primary self-start">

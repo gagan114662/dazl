@@ -58,8 +58,17 @@ export default function RepliesPanel() {
       <p className="text-[#555] text-sm mb-3">Lets dazl stop emailing people who unsubscribe or bounce, and follow up with people who replied with interest. Needs read access to the threads dazl started.</p>
       {state === 'own_mailbox' ? (
         <div className="text-sm space-y-2">
-          <p className="text-[#555]">{i.consent.accepted ? 'dazl reads replies to the emails it sends from your own mailbox. How the last read went is shown with that mailbox on this page.' : 'Reading replies: off. Turn it on with your own mailbox on this page.'}</p>
-          {i.consent.accepted && <button className="underline underline-offset-2 min-h-11" onClick={() => act('sync')}>Check replies now</button>}
+          <p className="text-[#555]">{i.consent.accepted ? 'dazl reads replies to the emails it sends from your own mailbox. How the last read went is shown with that mailbox on this page.' : 'Reading replies: off.'}</p>
+          {i.consent.accepted ? (
+            <div className="flex gap-4">
+              <button className="underline underline-offset-2 min-h-11" onClick={() => act('sync')}>Check replies now</button>
+              <button className="underline underline-offset-2 min-h-11" onClick={() => act('revoke')}>Stop reading replies</button>
+            </div>
+          ) : <>
+            {/* operators may turn it on and off (send permission) without the mailbox form, which needs configure */}
+            <ul className="list-disc pl-5 text-[#555]">{i.consent.text.map((t, k) => <li key={k}>{t}</li>)}</ul>
+            <button className="btn-primary" onClick={() => act('consent', i.consent.version)}>Turn on reply reading</button>
+          </>}
         </div>
       ) : state === 'needs_reconnect' ? (
         <div className="text-sm space-y-2">

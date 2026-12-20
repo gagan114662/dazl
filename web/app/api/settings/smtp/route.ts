@@ -4,7 +4,7 @@ import { getDb } from '@/lib/db/client'
 import { verifySmtpMailbox } from '@/lib/email/smtp-connect'
 import { cleanAppPassword } from '@/lib/email/provider-notes'
 import { EMAIL_RE } from '@/lib/gmail/mime'
-import { disconnectSmtpMailbox, imapMailboxStatus, removeImapSettings, savedIncoming, saveSmtpMailbox, smtpMailboxStatus } from '@/lib/email/smtp-store'
+import { carriedIncoming, disconnectSmtpMailbox, imapMailboxStatus, removeImapSettings, savedIncoming, saveSmtpMailbox, smtpMailboxStatus } from '@/lib/email/smtp-store'
 import { IMAP_TLS_PORT, verifyImapMailbox } from '@/lib/email/imap-client'
 import { sameOriginJson } from '@/lib/same-origin'
 import { requireUser } from '@/lib/scan/service'
@@ -29,7 +29,7 @@ export async function PUT(req: NextRequest) {
 
   const body: unknown = await req.json().catch(() => null)
   if (!body || typeof body !== 'object') return NextResponse.json({ error: 'Invalid SMTP settings' }, { status: 400 })
-  const { host, port, username, password: typedPassword, imapHost } = body as Record<string, unknown>
+  const { host, port, username, password: typedPassword, imapHost, imapHostConfirmed } = body as Record<string, unknown>
   const password = typeof typedPassword === 'string' && typeof host === 'string' ? cleanAppPassword(typedPassword, host) : typedPassword
   // Optional: the mailbox's incoming server, so replies and delivery notices can be read (Refs #2122). Absent or empty,
   // the incoming server already saved for this address is kept (and signed in to again with these details); with none saved the
@@ -45,6 +45,12 @@ export async function PUT(req: NextRequest) {
     return NextResponse.json({ error: 'Invalid SMTP settings' }, { status: 400 })
   }
 
+  // The incoming server saved for another address, left in the form: nothing is signed in to with this password until the
+  // person types it for this address (the form sends imapHostConfirmed only after the field was edited).
+  if (typed && imapHostConfirmed !== true) {
+    const savedFor = await carriedIncoming(await getDb(), user.tenantId, username, typed)
+    if (savedFor) return NextResponse.json({ error: 'incoming_server_from_other_mailbox', part: 'incoming', saved_for: savedFor }, { status: 409 })
+  }
   const mailbox = { host: host.trim().toLowerCase(), port, username: username.trim(), password }
   try {
     await verifySmtpMailbox(mailbox)

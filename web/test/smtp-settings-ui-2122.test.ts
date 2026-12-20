@@ -35,7 +35,8 @@ test('#2122 the form offers the incoming server, shows how reading went in plain
   assert.match(form, /onClick=\{\(\) => reading\('consent'\)\}[^>]*>Turn on reply reading</)
   assert.match(form, /onClick=\{\(\) => reading\('revoke'\)\}[^>]*>Stop reading replies</)
   // a stored failure reason is never printed: each becomes a sentence, announced as a status
-  assert.match(form, /<p role="status">\{readingLine\(incoming, consent\)\}<\/p>/)
+  // a reload that failed says so instead (review of #2409): reading may still be on
+  assert.match(form, /<p role="status">\{unknown \? UNKNOWN_LINE : readingLine\(incoming, consent\)\}<\/p>/)
   assert.doesNotMatch(form, /\{incoming\.state\}/)
   assert.match(form, /never marks, moves or deletes/)
 })

@@ -96,6 +96,16 @@ export async function imapMailboxStatus(db: Db, workspaceId: string): Promise<Im
 
 // The incoming server saved for this address, or null. It is never kept for another address: the new sign-in must not be
 // sent to the old address's provider.
+// The address an incoming server was saved for, when the server typed with another address is that one (review of #2409):
+// the settings form shows the saved server, so leaving it as it is while connecting another mailbox would sign in there
+// with the new mailbox's app password. Null when it is the same address, another server, or none is saved.
+export async function carriedIncoming(db: Db, workspaceId: string, username: string, typedHost: string): Promise<string | null> {
+  const address = await imapReadingAddress(db, workspaceId)
+  if (!address || address.trim().toLowerCase() === username.trim().toLowerCase()) return null
+  const saved = await imapMailboxStatus(db, workspaceId)
+  return saved && saved.host.trim().toLowerCase() === typedHost.trim().toLowerCase() ? address : null
+}
+
 export async function savedIncoming(db: Db, workspaceId: string, username: string): Promise<{ host: string; port: number } | null> {
   const address = await imapReadingAddress(db, workspaceId)
   if (!address || address.trim().toLowerCase() !== username.trim().toLowerCase()) return null
