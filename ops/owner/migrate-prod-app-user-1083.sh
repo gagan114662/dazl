@@ -3,7 +3,7 @@
 #
 #   sudo bash migrate-prod-app-user-1083.sh            # dry run: prints every step and checks every precondition, changes nothing
 #   sudo bash migrate-prod-app-user-1083.sh --apply    # does it; dazl.ai is down from "stop" to "start" (measured: printed at the end)
-#   sudo bash migrate-prod-app-user-1083.sh --rollback # puts the ubuntu layout back (the old unit is kept as a .pre-1083 copy)
+#   sudo bash migrate-prod-app-user-1083.sh --rollback # puts the ubuntu layout back (the replaced files are kept in /var/lib/dazl-1083-rollback)
 #
 # Run it from a checkout of the commit that carries it (the new unit, runner, deploy script and journald file are taken from
 # ops/prod/ next to it), in a maintenance window, with no deploy running.
@@ -22,6 +22,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")/../prod" && pwd)
 OLD=/home/ubuntu NEW=/srv/dazl-prod U=dazl-prod
 UNIT=/etc/systemd/system/dazl-prod@.service LIB=/usr/local/lib/dazl-prod PORTCONF=/etc/dazl-prod/ports
 CADDY=/etc/caddy/Caddyfile
+KEEP=/var/lib/dazl-1083-rollback  # the replaced files; not in $LIB, where check-installed.sh refuses any extra file (#1191)
 log() { echo "$(date -u +%H:%M:%S) $*"; }
 die() { log "FAIL: $*"; exit 1; }
 run() { if [ "$MODE" = dry ]; then echo "  would: $*"; else "$@"; fi; }
@@ -32,7 +33,7 @@ live_port=$(sed -n '/^dazl.ai, www.dazl.ai/,/^}/s/^[[:space:]]*reverse_proxy[[:s
 health() { curl -fsS --max-time 5 "http://127.0.0.1:$live_port/api/health" 2>/dev/null | grep -o '"commit":"[0-9a-f]*"' || true; }
 
 if [ "$MODE" = rollback ]; then
-  [ -f "$UNIT.pre-1083" ] || die "no $UNIT.pre-1083 to roll back to"
+  for f in dazl-prod@.service run-release.sh deploy-prod.sh pull-release.sh; do [ -f "$KEEP/$f" ] || die "no $KEEP/$f to roll back to"; done
   [ -d "$NEW/dazl-data" ] && [ -L "$OLD/dazl-data" ] || die "the layout is not the migrated one; nothing done"
   t0=$(date +%s)
   for u in $(systemctl list-units --plain --no-legend 'dazl-prod@*' | awk '{print $1}'); do systemctl stop "$u"; done
@@ -44,8 +45,8 @@ if [ "$MODE" = rollback ]; then
   chgrp -R ubuntu /var/lib/dazl-ledger
   sed -i "s#$NEW/#$OLD/#" "$PORTCONF"/*.conf
   ln -sfn "$(readlink "$NEW/dazl-current" | sed "s#$NEW/#$OLD/#")" "$OLD/dazl-current"
-  cp -p "$UNIT.pre-1083" "$UNIT"; cp -p "$LIB/run-release.sh.pre-1083" "$LIB/run-release.sh"; cp -p "$LIB/deploy-prod.sh.pre-1083" "$LIB/deploy-prod.sh"
-  cp -p "$LIB/pull-release.sh.pre-1083" "$LIB/pull-release.sh"
+  cp -p "$KEEP/dazl-prod@.service" "$UNIT"; for f in run-release.sh deploy-prod.sh pull-release.sh; do cp -p "$KEEP/$f" "$LIB/$f"; done
+  rm -f "$NEW/dazl-current"
   rm -f /etc/systemd/system/dazl-backup.service.d/1083-umask.conf /etc/systemd/system/dazl-backup-check.service.d/1083-umask.conf
   systemctl daemon-reload; systemctl start "dazl-prod@$live_port"
   for _ in $(seq 60); do [ -n "$(health)" ] && break; sleep 1; done
@@ -74,8 +75,9 @@ run usermod -aG "$U" ubuntu
 run install -d -o "$U" -g "$U" -m 2770 "$NEW"
 run install -d -o "$U" -g "$U" -m 2770 "$NEW/home" "$NEW/home/.cache"
 [ -d "$OLD/.cache/ms-playwright" ] && run cp -a "$OLD/.cache/ms-playwright" "$NEW/home/.cache/"
-run cp -p "$UNIT" "$UNIT.pre-1083"
-for f in run-release.sh deploy-prod.sh pull-release.sh; do run cp -p "$LIB/$f" "$LIB/$f.pre-1083"; done
+run install -d -o root -g root -m 700 "$KEEP"
+run cp -p "$UNIT" "$KEEP/"
+for f in run-release.sh deploy-prod.sh pull-release.sh; do run cp -p "$LIB/$f" "$KEEP/"; done
 run install -d -m 755 /etc/systemd/journald.conf.d
 run install -o root -g root -m 644 "$HERE/journald-dazl.conf" /etc/systemd/journald.conf.d/dazl.conf
 for s in dazl-backup dazl-backup-check; do
