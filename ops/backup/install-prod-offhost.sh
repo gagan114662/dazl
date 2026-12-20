@@ -52,8 +52,11 @@ if [ -z "$ROOT" ]; then
   # shellcheck source=ops/backup/release-user.sh
   source "$HERE/release-user.sh"
   if owner=$(release_user "$USER_GIVEN"); then APP_USER=$owner
-  elif [ $? = 1 ]; then die "--user $USER_GIVEN does not own the live release, whose code the backup units and the restore test runs: nothing was changed" 2
-  elif [ -n "$USER_GIVEN" ]; then :; else echo "note: no live release to take the user from; using $APP_USER" >&2; fi
+  else case $? in
+    3) echo "note: no release exists yet (a first install): the units run as $APP_USER" >&2 ;;
+    1) die "--user ${USER_GIVEN:-?} is not the owner of the releases, whose code the backup units and the restore test run: nothing was changed" 2 ;;
+    *) die "cannot tell who owns the releases (see the line above): nothing was changed" 2 ;;
+  esac; fi
 fi
 command -v python3 >/dev/null || die "python3 is not installed" 2
 ETC=$ROOT/etc/dazl-backup; LIB=$ROOT/usr/local/lib/dazl-backup

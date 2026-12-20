@@ -26,8 +26,14 @@ test("the live release's code runs as its owner: no user given or the owner is f
   for (const given of ["", me]) { const r = releaseUser(env, given); assert.deepEqual([r.status, r.stdout.trim()], [0, me], `given "${given}"`) }
   const other = releaseUser(env, me === "root" ? "nobody" : "root")
   assert.equal(other.status, 1); assert.equal(other.stdout, ""); assert.match(other.stderr, /never run as/)
-  const none = releaseUser({ LIVE_CADDYFILE: "/nonexistent/Caddyfile", LIVE_PORTCONF_DIR: "/nonexistent" }, "")
-  assert.equal(none.status, 2, "no live release: told apart, so a first install is not blocked")
+  // no live record: the releases on disk decide, never a default
+  const empty = mkdtempSync(path.join(tmpdir(), "rel-none-"))
+  const noRecord = { LIVE_CADDYFILE: "/nonexistent/Caddyfile", LIVE_PORTCONF_DIR: "/nonexistent", RELEASE_ROOTS: empty }
+  assert.equal(releaseUser(noRecord, "").status, 3, "no release anywhere: a genuine first install, the caller keeps its default")
+  mkdirSync(path.join(empty, "dazl-89abcdef-prod"))
+  const found = releaseUser(noRecord, "")
+  assert.deepEqual([found.status, found.stdout.trim()], [0, me], "no live record, one owner on disk: that owner")
+  assert.equal(releaseUser(noRecord, me === "root" ? "nobody" : "root").status, 1, "and no other user")
 })
 
 test("both installers take the user from the release and refuse another one before changing anything", () => {
@@ -35,6 +41,8 @@ test("both installers take the user from the release and refuse another one befo
     const s = readFileSync(ops + f, "utf8")
     assert.match(s, /source "\$HERE\/release-user\.sh"/, f)
     assert.match(s, /if owner=\$\(release_user "\$USER_GIVEN"\); then APP_USER=\$owner/, f)
+    assert.match(s, /3\) echo "note: no release exists yet/, `${f}: only exit 3 keeps the default`)
+    assert.match(s, /\*\) die "cannot tell who owns the releases/, `${f}: anything else stops`)
     const firstChange = s.search(/^\s*(?:install -d|chown |own )/m) // the first step that changes the box
     assert.ok(firstChange > 0 && s.indexOf("release_user \"") < firstChange, `${f}: decided before anything is changed`)
   }

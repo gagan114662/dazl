@@ -70,8 +70,11 @@ if [ "$MODE" = install ]; then
     # shellcheck source=ops/backup/release-user.sh
     source "$HERE/release-user.sh"
     if owner=$(release_user "$USER_GIVEN"); then APP_USER=$owner
-    elif [ $? = 1 ]; then die "--user $USER_GIVEN does not own the live release, whose code the backup units runs: nothing was changed" 2
-    elif [ -n "$USER_GIVEN" ]; then :; else echo "note: no live release to take the user from; using $APP_USER" >&2; fi
+    else case $? in
+      3) echo "note: no release exists yet (a first install): the units run as $APP_USER" >&2 ;;
+      1) die "--user ${USER_GIVEN:-?} is not the owner of the releases, whose code the backup units run: nothing was changed" 2 ;;
+      *) die "cannot tell who owns the releases (see the line above): nothing was changed" 2 ;;
+    esac; fi
   fi
 fi
 [ -z "$ALERT" ] || [[ $ALERT == https://* && $ALERT != *[[:space:]]* ]] || die "--alert-url must be an https URL" 2
@@ -81,7 +84,7 @@ NAMES=(dazl-backup.service dazl-backup.timer dazl-backup-check.service dazl-back
 sysctl_() { if [ -n "$ROOT" ]; then echo "(--root: not run) systemctl $*"; else systemctl "$@"; fi; }
 
 if [ "$MODE" = status ]; then
-  for f in prod-run.sh live-release.sh; do
+  for f in prod-run.sh live-release.sh code-trust.sh; do
     if [ -f "$LIB/$f" ] && [ "$(sha256sum < "$LIB/$f")" = "$(sha256sum < "$HERE/$f")" ]; then echo "$f: installed = this checkout"; else echo "$f: MISSING or DIFFERS in $LIB"; fi
   done
   for n in "${NAMES[@]}"; do if [ -f "$UNITS/$n" ]; then echo "$n: installed"; else echo "$n: MISSING"; fi; done
@@ -97,7 +100,7 @@ fi
 if [ "$MODE" = uninstall ]; then
   sysctl_ disable --now dazl-backup.timer dazl-backup-check.timer || true
   for n in "${NAMES[@]}"; do rm -f -- "${UNITS:?}/${n:?}"; done
-  rm -f -- "${LIB:?}/prod-run.sh" "${LIB:?}/live-release.sh"; rmdir -- "$LIB" 2>/dev/null || true
+  rm -f -- "${LIB:?}/prod-run.sh" "${LIB:?}/live-release.sh" "${LIB:?}/code-trust.sh"; rmdir -- "$LIB" 2>/dev/null || true
   sysctl_ daemon-reload
   echo "install-prod: units and installed scripts removed; $ETC and every backup are kept"
   exit 0
@@ -158,6 +161,8 @@ own() { [ -n "$ROOT" ] || chown "$1" "$2"; }
 # --- the stable scripts
 install -d -m 755 "$LIB" "$UNITS"; install -d -m 750 "$ETC"; own "root:$GROUP" "$ETC"
 install -m 755 "$HERE/prod-run.sh" "$LIB/prod-run.sh"; install -m 755 "$HERE/live-release.sh" "$LIB/live-release.sh"
+install -m 644 "$HERE/code-trust.sh" "$LIB/code-trust.sh"   # prod-run.sh sources it: what the job may run (review of #2409)
+[ -n "$ROOT" ] || command -v getfacl >/dev/null || echo "WARNING: getfacl is missing (apt install acl): until it is installed prod-run.sh refuses to run, since extended ACLs cannot be checked" >&2
 
 # --- the env file: written once; an existing one is the operator's and is never rewritten
 want=$(cat <<EOF
@@ -246,7 +251,7 @@ EnvironmentFile=/etc/dazl-backup/env
 EnvironmentFile=-/etc/dazl-backup/s3.env
 ExecStart=/usr/bin/env bash /usr/local/lib/dazl-backup/prod-run.sh check"
 unit dazl-backup-check.timer "$(cat "$HERE/dazl-backup-check.timer")"
-echo "install-prod: installed ${NAMES[*]} and $LIB/{prod-run.sh,live-release.sh}"
+echo "install-prod: installed ${NAMES[*]} and $LIB/{prod-run.sh,live-release.sh,code-trust.sh}"
 [ -n "$OFFHOST" ] || echo "install-prod: WARNING: no --offhost destination: backups are LOCAL ONLY (same disk). The box is not protected against losing the disk until one is set."
 echo "$SPACE_NOTE"
 [ -z "$LEDGER_WARN" ] || echo "$LEDGER_WARN"
