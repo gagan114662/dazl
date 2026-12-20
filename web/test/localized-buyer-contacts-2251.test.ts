@@ -1,0 +1,62 @@
+// #2251: a work email the company's own page prints for a named person must not be lost because the name has letters an address
+// cannot carry. Wording follows real team pages, anonymised.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { htmlToText } from '../lib/scan/fetch-page.ts'
+import { publicPeople } from '../lib/contacts/public-schema.ts'
+import { verifyBuyerEvidence } from '../lib/search/hermes-verify.ts'
+import { isGenericInbox, nameBound, tiedToName } from '../lib/outreach/generic-inbox.ts'
+import type { CheckedLead } from '../lib/discover/check.ts'
+import type { SeenPage } from '../lib/discover/agent.ts'
+
+const COMPANY = 'Nordwind Atelier', SITE = 'nordwind.example', TEAM = `https://${SITE}/team`
+const card = (name: string, title: string, email: string) => `<div><h3>${name}</h3><p>${title}</p><a href="mailto:${email}">E-Mail</a></div>`
+const colleague = card('Eva Klein', 'Büroleitung', `eva.klein@${SITE}`)
+async function contact(html: string, person: string, title: string, email: string | null) {
+  const read = htmlToText(`<title>Team | ${COMPANY}</title><h1>${COMPANY}</h1>${html}`, true)
+  const page: SeenPage = { url: TEAM, title: read.title, page_age: null, text: read.text, structured_contacts: publicPeople(read.structured) }
+  const lead = { company: COMPANY, domain: SITE, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null,
+    signal: `${COMPANY} is opening a second studio`, signal_date: null, evidence_url: TEAM, evidence_quote: null, date: null } as unknown as CheckedLead
+  const r = await verifyBuyerEvidence(lead, [page], { domain: SITE, person, title, person_source_url: TEAM, email, email_source_url: email && TEAM },
+    new Date('2026-12-20T00:00:00Z'), { narrowQuote: true, recoverPrintedMailbox: true })
+  return { person: r.person, email: r.email }
+}
+
+for (const [person, title, local] of [
+  ['Jörg Müller', 'Geschäftsführer', 'joerg.mueller'],
+  ['Jörg Müller', 'Geschäftsführer', 'j.mueller'],
+  ['Jörg Müller', 'Geschäftsführer', 'jorg.muller'],
+  ['Nina Strauß', 'Inhaberin', 'strauss'],
+  ['Søren Møller', 'Direktør', 'soeren.moeller'],
+  ['Paweł Małecki', 'Właściciel', 'pmalecki'],
+]) test(`#2251 the address printed for ${person} (${local}@) is kept`, async () => {
+  const email = `${local}@${SITE}`
+  assert.deepEqual(await contact(card(person, title, email) + colleague, person, title, email), { person, email })
+})
+
+test('#2251 an address the research left out is recovered from the same card', async () => {
+  const email = `joerg.mueller@${SITE}`
+  assert.deepEqual(await contact(card('Jörg Müller', 'Geschäftsführer', email) + colleague, 'Jörg Müller', 'Geschäftsführer', null), { person: 'Jörg Müller', email })
+})
+
+const structured = (employee: object) => `<script type="application/ld+json">${JSON.stringify({ '@type': 'Organization', name: COMPANY, employee })}</script>`
+test('#2251 structured data that lists the role and the email keeps the person and their address', async () => {
+  const email = `dana.ruiz@${SITE}`
+  assert.deepEqual(await contact(structured({ '@type': 'Person', name: 'Dana Ruiz', jobTitle: ['Owner', 'Designer'], email: [email] }), 'Dana Ruiz', 'Owner', email), { person: 'Dana Ruiz', email })
+})
+test('#2251 control: several addresses in one structured record are not assigned to the person', () => {
+  const [p] = publicPeople([JSON.stringify({ '@type': 'Person', name: 'Dana Ruiz', jobTitle: 'Owner', email: [`dana@${SITE}`, `office@${SITE}`] })])
+  assert.equal(p.email, null)
+})
+
+test('#2251 control: a colleague with the same surname and initial keeps their own address', async () => {
+  const r = await contact('<div><h3>Jörg Müller</h3><p>Geschäftsführer</p></div>' + card('Jan Mueller', 'Büroleitung', `j.mueller@${SITE}`), 'Jörg Müller', 'Geschäftsführer', `j.mueller@${SITE}`)
+  assert.equal(r.email, null)
+})
+test('#2251 control: a shared desk, another name and a stray initial are never the person\'s', async () => {
+  assert.equal((await contact(card('Jörg Müller', 'Geschäftsführer', `kontakt@${SITE}`), 'Jörg Müller', 'Geschäftsführer', `kontakt@${SITE}`)).email, null)
+  assert.equal(isGenericInbox(`kontakt@${SITE}`), true)
+  assert.equal(nameBound('eva.klein', 'Jörg Müller'), false)
+  assert.equal(nameBound('s', 'Søren Møller'), false)
+  assert.equal(tiedToName('vertrieb', 'Jörg Müller'), false)
+})

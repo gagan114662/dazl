@@ -3,7 +3,7 @@ import type {SeenPage} from '../discover/agent.ts'
 import {parseEnriched,verifyContact,pickSeenProfile,verifiedCompanyNames,profileRole} from '../discover/enrich.ts'
 import {discoverContact,discoverEmailLabel,PAGE_BESIDE_NAME_EMAIL_LABEL,PAGE_PROVEN_EMAIL_LABEL} from '../discover/card.ts'
 import {addressBesideName,type Enriched} from '../discover/enrich.ts'
-import {nameBound,isGenericInbox} from '../outreach/generic-inbox.ts'
+import {nameBound,nameSpellings,isGenericInbox} from '../outreach/generic-inbox.ts'
 import {emailsInHtml} from '../scan/emails-in-html.ts'
 import {classifyPurpose} from '../outreach/published-email.ts'
 import {contactContext} from '../outreach/contact-context.ts'
@@ -45,9 +45,11 @@ function directlyAttributed(text:string,person:string,title:string,email:string)
 function printedMailbox(contact:Enriched, seen:ReadonlyMap<string,SeenPage>){
  const {domain,person,title}=contact
  if(!person||!title||!domain||!sameWebsite(domain,domain))return null
- const parts=person.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().match(/[\p{L}]+/gu)??[]
- const first=parts[0],last=parts.at(-1)
- if(parts.length<2||!first||!last||first.length<2||last.length<2)return null
+ const fullNames=nameSpellings(person).flatMap(parts=>{
+  const first=parts[0],last=parts.at(-1)
+  return parts.length<2||!first||!last||first.length<2||last.length<2?[]:[first+last,last+first]
+ })
+ if(!fullNames.length)return null
  let possible:string|undefined, sourceUrl:string|undefined
  for(const page of seen.values()){
   if(!page.text?.includes('@'))continue
@@ -64,7 +66,7 @@ function printedMailbox(contact:Enriched, seen:ReadonlyMap<string,SeenPage>){
    if(possible&&possible!==email)return null
    possible=email
    const full=local.replace(/[._-]/g,'')
-   if(full!==first+last&&full!==last+first)continue
+   if(!fullNames.includes(full))continue
    if(!sourceUrl&&directlyAttributed(page.text,person,title,email)&&addressBesideName(page.text,person,email))sourceUrl=page.url
   }
  }
