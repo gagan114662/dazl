@@ -1,5 +1,5 @@
 'use client'
-import { codeText } from '@/lib/plain-codes'
+import { codeText, sequenceStatusText } from '@/lib/plain-codes'
 import { useEffect, useState } from 'react'
 import GmailGate from '../gmail-gate'
 import { followupAsk } from '@/lib/outreach/followup-ask'
@@ -169,7 +169,7 @@ export default function FollowupsClient() {
                   <div key={`${m.thread_id}-${m.step}-${i}`} className={ROW}>
                     <div className={WHO}>
                       <div className="font-medium">{m.company || m.to_email}</div>
-                      <div className="text-[#666] text-xs">follow-up {m.step + 1} of 2 · {m.status}</div>
+                      <div className="text-[#666] text-xs">follow-up {m.step + 1} of 2 · {sequenceStatusText(m.status)}</div>
                     </div>
                     <div className={SIDE}>{day(m.created_at)}</div>
                   </div>

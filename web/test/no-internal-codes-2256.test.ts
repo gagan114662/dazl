@@ -11,11 +11,12 @@ const outreach = tsIn('lib/outreach/', /\.ts$/).map(read).join('\n')
 const found = (re: RegExp, src = outreach) => [...new Set([...src.matchAll(re)].map(m => m[1]))]
 
 // A code stripped of underscores, or inserted raw, in what a screen shows.
-const RAW = [/\.replace(?:All)?\((?:\/_\/g|'_'), ' '\)/, /\$\{j\.error \?\? r\.status\}/, /\(\$\{(?:s\.pause_reason|a\.detail|t\.stopped|x\.fail\?\?'error')\}\)/, /Failed \(\{s\.error\}\)/, /\(\{st\.status\}\)/, /\?\?j\.verdict\}/]
+const RAW = [/\.replace(?:All)?\((?:\/_\/g|'_'), ' '\)/, /\$\{j\.(?:error\b|state\})/, /\{m\.status\}/, /\(\$\{(?:s\.pause_reason|a\.detail|t\.stopped|x\.fail\?\?'error')\}\)/, /Failed \(\{s\.error\}\)/, /\(\{st\.status\}\)/, /\?\?j\.verdict\}/]
 const leaks = (src: string) => src.split('\n').filter(l => RAW.some(r => r.test(l)))
 
 test('control: the scan finds a screen that prints a stored code', () => {
   assert.equal(leaks("<p>{`Paused (${s.pause_reason.replace(/_/g, ' ')})`}</p>\n<p>{codeText(s.pause_reason)}</p>").length, 1)
+  assert.equal(leaks('setMsg(`Could not save: ${j.error || 1}`)\n<div>{m.status}</div>').length, 2)
 })
 
 test('#2256: no screen under /app prints a stored code', () => {
@@ -43,7 +44,7 @@ test('#2256: a held email says why, and the activity list never shows a code', (
     assert.notEqual(t, 'Autopilot activity', `${a} has no words`)
     if (a.startsWith('held_')) assert.match(t, /^Email held: \S+ \S+ \S+/, a)
   }
-  assert.match(activityText('held_stop_check_unavailable', 'stop_check_unavailable'), /could not check for replies.*try again later/)
+  assert.match(activityText('held_stop_check_unavailable', 'stop_check_unavailable'), /could not check for replies.*press Resume in Settings/)
 })
 
 test('#2256: an unknown code falls back to plain words; a server sentence is kept', () => {

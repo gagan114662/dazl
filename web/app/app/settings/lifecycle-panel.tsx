@@ -1,4 +1,5 @@
 'use client'
+import { errorText } from '@/lib/plain-codes'
 import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { DeleteControls, retainedSentence, confirmMatches, type LifecycleStatus } from './lifecycle-delete-controls'
@@ -42,8 +43,8 @@ export default function LifecyclePanel() {
     const r = await fetch('/api/tenant/lifecycle/delete', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm_tenant: s?.tenant ?? '', suppressions: sup }) })
     const j = await r.json().catch(() => ({}))
     if (r.ok && j.state === 'completed') { setDone({ retained: j.retained ?? null }); return } // no refetch: the session is gone with the account
-    if (r.ok) { setMsg(`Deletion is at "${j.state}" - press again to resume it.`) }
-    else setMsg(j.error === 'reauth_required' ? 'Confirm it is you first (top of this page).' : `${j.error || 'A step failed'}${j.state ? ` (at "${j.state}"; press again to resume)` : ''}`)
+    if (r.ok) { setMsg('Deletion is not finished yet. Press again to resume it.') }
+    else setMsg(j.error === 'reauth_required' ? 'Confirm it is you first (top of this page).' : `${errorText(j.error, 'A step failed')}${j.state ? ' (press again to resume)' : ''}`)
     await refresh()
   }
   async function signOut() { await fetch('/api/auth/signout', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => null); router.push('/') }
