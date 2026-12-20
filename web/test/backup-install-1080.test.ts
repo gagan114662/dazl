@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import Database from 'better-sqlite3'
+import { trustedReleaseRoot } from './helpers/trusted-release-root.mts'
 import { fixtureBackup } from './helpers/recovery-fixture.mts'
 
 const web = fileURLToPath(new URL('../', import.meta.url))
@@ -21,11 +22,13 @@ const hasAge = spawnSync('age', ['--version']).status === 0
 if (!hasAge && process.env.DAZL_REQUIRE_AGE === '1') throw new Error('DAZL_REQUIRE_AGE=1 but age is not installed')
 const skip = hasAge ? false : 'age is not installed (apt install age)'
 const T = mkdtempSync(path.join(tmpdir(), 'backup-install-'))
-test.after(() => rmSync(T, { recursive: true, force: true }))
+// the stand-in release lives where prod-run.sh's guard accepts it (not under /tmp: anyone can write there)
+const RT = trustedReleaseRoot('backup-install-')
+test.after(() => { rmSync(T, { recursive: true, force: true }); rmSync(RT, { recursive: true, force: true }) })
 
 // the box as the scripts see it: a Caddyfile, the port conf deploy-prod.sh writes, and a release directory
 const root = path.join(T, 'root'), etc = path.join(T, 'etc'), ports = path.join(etc, 'ports')
-const release = path.join(T, 'home', 'dazl-0123abcd-prod')
+const release = path.join(RT, 'home', 'dazl-0123abcd-prod')
 mkdirSync(ports, { recursive: true }); mkdirSync(release, { recursive: true })
 symlinkSync(web.replace(/\/$/, ''), path.join(release, 'web')); symlinkSync(path.join(repo, 'ops'), path.join(release, 'ops'))
 const caddy = path.join(etc, 'Caddyfile')

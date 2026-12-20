@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import Database from 'better-sqlite3'
+import { trustedReleaseRoot } from './helpers/trusted-release-root.mts'
 import { fixtureBackup } from './helpers/recovery-fixture.mts'
 import { parseS3, signS3 } from '../scripts/backup/s3.mts'
 import { openDest } from '../scripts/backup/offhost.mts'
@@ -43,7 +44,9 @@ test.before(async () => {
     server!.on('exit', c => rej(new Error(`fake-s3 exited ${c}`)))
   })
 })
-test.after(() => { server?.kill(); rmSync(T, { recursive: true, force: true }) })
+// stand-in releases live where prod-run.sh's guard accepts them (not under /tmp: anyone can write there)
+const RT = trustedReleaseRoot('offhost-s3-')
+test.after(() => { server?.kill(); rmSync(T, { recursive: true, force: true }); rmSync(RT, { recursive: true, force: true }) })
 
 const run = (cmd: string, args: string[], env: Record<string, string> = {}, cwd?: string) => {
   const r = spawnSync(cmd, args, { encoding: 'utf8', cwd, env: { PATH: process.env.PATH!, HOME: process.env.HOME!, ...env } as unknown as NodeJS.ProcessEnv, timeout: 180_000 })
@@ -395,7 +398,7 @@ test('install-prod-offhost.sh on a stand-in box: key file, timers, one backup no
   const fx = await fixtureBackup(path.join(T, 'fx-box'))
   const { pub } = keypair('box-identity.txt')
   // the box as the scripts see it: Caddy, the port conf, and a live release that is this checkout
-  const root = path.join(T, 'box'), etc = path.join(T, 'box-etc'), ports = path.join(etc, 'ports'), release = path.join(T, 'home', 'dazl-0123abcd-prod')
+  const root = path.join(T, 'box'), etc = path.join(T, 'box-etc'), ports = path.join(etc, 'ports'), release = path.join(RT, 'home', 'dazl-0123abcd-prod')
   mkdirSync(ports, { recursive: true }); mkdirSync(release, { recursive: true })
   symlinkSync(web.replace(/\/$/, ''), path.join(release, 'web')); symlinkSync(path.join(repo, 'ops'), path.join(release, 'ops'))
   const caddy = path.join(etc, 'Caddyfile'); writeFileSync(caddy, 'dazl.ai, www.dazl.ai {\n\tencode gzip\n\treverse_proxy localhost:3105\n}\n'); writeFileSync(path.join(ports, '3105.conf'), `DAZL_RELEASE=${release}\n`)

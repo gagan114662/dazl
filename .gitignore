@@ -4,6 +4,8 @@ worker/.dev.vars
 *.xcuserstate
 build/
 releases/
+# stand-in releases of the backup tests (web/test/helpers/trusted-release-root.mts), removed after each run
+.test-releases/
 # Claude Code: local state stays ignored; the shared skills and reviewer agents are committed (.claude/skills/README.md)
 .claude/*
 !.claude/skills/
