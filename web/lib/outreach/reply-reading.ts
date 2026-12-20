@@ -65,13 +65,15 @@ const NOTICE_WINDOW_S = 7 * 86400
 export async function readingState(db: Db, tenantId: string, now = Math.floor(Date.now() / 1000)): Promise<ReadingState> {
   const [gmail, consent] = await Promise.all([readGmailStatus(db, tenantId), hasReadConsentDb(db, tenantId)])
   const gmailReads = !!gmail && gmail.read_granted && gmail.status === 'active'
-  const imap = gmailReads ? null : await imapReadingAddress(db, tenantId)
+  // Both are read when both are connected (syncMailboxReplies): an IMAP failure holds sends even while Gmail reads, so its
+  // problem and notice are told either way. Gmail stays the account shown when it reads (review of #2409).
+  const imap = await imapReadingAddress(db, tenantId)
   const state = consent && imap ? (await imapMailboxStatus(db, tenantId))?.state : null
   const skipped = consent && imap
     ? await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM autopilot_audit WHERE tenant_id = ? AND action = 'imap_message_unreadable' AND created_at > ?", [tenantId, now - NOTICE_WINDOW_S]).catch(() => undefined)
     : undefined
   return {
-    consent_accepted: consent, read_granted: (gmail?.read_granted ?? false) || !!imap, account: imap ?? (gmail?.status === 'active' ? gmail.email : null),
+    consent_accepted: consent, read_granted: (gmail?.read_granted ?? false) || !!imap, account: gmailReads ? gmail.email : imap ?? (gmail?.status === 'active' ? gmail.email : null),
     reading_problem: imapProblemLine(state), reading_notice: imapUnreadableLine(Number(skipped?.n ?? 0)),
   }
 }
