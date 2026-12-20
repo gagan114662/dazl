@@ -4,6 +4,7 @@ import { CLAUDE_KEY_REQUIRED_COPY } from '../error-copy.ts'
 import { sourceEntryText, sourceName } from '../source-progress-copy.ts'
 import type { SignalReading } from './signal-wordings.ts'
 import { dropReasonText } from '../leads/drop-reasons-copy.ts'
+import { EMPTY_SEARCH_NOT_COUNTED } from '../trial-copy.ts'
 
 // What a past scan ended as, read only from what the scan job row records (status, error and the counts the runner
 // writes when it finishes), with one next step each. Used by the Leads history, the Home plays and the campaign page so
@@ -33,7 +34,7 @@ export type ScanOutcomeKind = 'running' | 'enriching' | 'leads' | 'review_only' 
 // wordings (#2084): how each buying-signal wording saved with the scan was read (the grammar, the multilingual table, the search's
 // model, or nothing), with a note on every one no rule could read. Present only when the caller read them for the record
 // (the scan status read does, from the job's stored request and profile) and the profile lists a signal. It never changes the kind, label, detail or next step.
-export interface ScanOutcome { kind: ScanOutcomeKind; label: string; detail?: string; next: { text: string; href: string; rerun?: true } | null; accounts_for_failed_source?: true; says_what_to_do?: true; service_unavailable?: true; spend_limit?: true; save_failed?: true; refusal?: 'service' | 'own_key' | 'request'; partial?: string; wordings?: SignalReading[] }
+export interface ScanOutcome { kind: ScanOutcomeKind; label: string; detail?: string; not_counted?: string; next: { text: string; href: string; rerun?: true } | null; accounts_for_failed_source?: true; says_what_to_do?: true; service_unavailable?: true; spend_limit?: true; save_failed?: true; refusal?: 'service' | 'own_key' | 'request'; partial?: string; wordings?: SignalReading[] }
 export interface ScanRecord {
   id: string; status: string; error: string | null; funded_by?: string | null
   candidates?: number | null; verified?: number | null; needs_review?: number | null; dropped?: number | null; lead_count?: number | null
@@ -72,6 +73,9 @@ export interface ScanRecord {
   // own stored request and profile. This module is loaded by client components and does not load the compiler itself.
   wordings?: SignalReading[] | null
   trial_attempt_restored?: boolean
+  // #1910: this free search ended with no lead saved and was given back (the account's one give-back, written when its reservation
+  // settled: lib/billing/trial-budget.ts emptySearchGivenBack). Read by the server caller; omitted when it was not.
+  trial_given_back?: boolean
 }
 // #1157: a definite answer for an interrupted paid step - counted as billed at the amount reserved for it - never "may have been
 // billed". The amount is shown rounded UP (to 1/100 of a cent when it is not a whole cent), so the page never names less than the
@@ -312,7 +316,9 @@ function baseOutcome(j: ScanRecord): ScanOutcome {
   const enrich = enrichState(j)
   if (j.status === 'enriching' || enrich === 'running') return { kind: 'enriching', label: 'Finishing - finding contacts and checking fit', next: null }
   if (j.status !== 'done') return { kind: 'running', label: 'Still running', next: null }
-  const o = finished(j, open)
+  const f = finished(j, open)
+  // #1910: said only once it is true (the give-back is on the reservation), beside whatever the search found
+  const o: ScanOutcome = j.trial_given_back === true ? { ...f, not_counted: EMPTY_SEARCH_NOT_COUNTED } : f
   return enrich === 'interrupted' ? { ...o, label: `${o.label}; contacts and fit checks did not finish` } : o
 }
 
