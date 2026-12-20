@@ -1,5 +1,5 @@
 import { tableExists } from './send-budget.ts'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import { getAccessToken, type OAuthDeps } from '../gmail/oauth.ts'
 import { gmailIsStubbed } from '../staging.ts'
@@ -55,6 +55,9 @@ export function migrateReplies(db: Database.Database): void {
       FROM inbox_thread_reads AS rd
       WHERE rd.tenant_id = m.tenant_id AND rd.thread_id = m.thread_id AND m.received_at <= rd.read_upto`)
   }).immediate()
+  // The message's own identity, the same through Gmail and over IMAP (PG 0103): see messageKeyOf
+  if (!columns.some(c => c.name === 'message_key')) db.exec('ALTER TABLE inbound_messages ADD COLUMN message_key TEXT')
+  db.exec('CREATE INDEX IF NOT EXISTS inbound_messages_key ON inbound_messages (tenant_id, message_key)')
   // #1040 Home's 30-day results: replies since a date, and a reply's sent message (PG 0067)
   db.exec('CREATE INDEX IF NOT EXISTS inbound_messages_tenant_received ON inbound_messages (tenant_id, received_at); CREATE INDEX IF NOT EXISTS inbound_messages_outreach ON inbound_messages (tenant_id, outreach_message_id)')
   migrateBounceLedger(db) // both notice paths account through the one ledger (idempotent DDL, also run by the migration list)
@@ -380,16 +383,21 @@ export function replySyncLimits(env: Record<string, string | undefined> = proces
 
 // ---------- what a reply does (shared by every way mail is read) ----------
 // One inbound row per message id, for replies and notices alike: a message already recorded changes nothing.
-interface InboundRow { id: string; thread: string; leadId: string | null; from: string; excerpt: string; cls: string; at: number; sendId: string | null }
+interface InboundRow { id: string; thread: string; leadId: string | null; from: string; excerpt: string; cls: string; at: number; sendId: string | null; key?: string | null }
 const logInbound = (db: Database.Database, tenantId: string, r: InboundRow) =>
-  db.prepare('INSERT OR IGNORE INTO inbound_messages (gmail_id, tenant_id, thread_id, lead_id, from_email, excerpt, classification, received_at, outreach_message_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(r.id, tenantId, r.thread, r.leadId, r.from, r.excerpt, r.cls, r.at, r.sendId)
+  db.prepare('INSERT OR IGNORE INTO inbound_messages (gmail_id, tenant_id, thread_id, lead_id, from_email, excerpt, classification, received_at, outreach_message_id, message_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(r.id, tenantId, r.thread, r.leadId, r.from, r.excerpt, r.cls, r.at, r.sendId, r.key ?? null)
+// A message's identity across readers: a hash of its Message-ID (as the IMAP reader keys it), or null when it has none.
+export function messageKeyOf(messageId: string | undefined | null): string | null {
+  const id = messageId?.trim()
+  return id ? createHash('sha256').update(`id:${id}`).digest('hex').slice(0, 40) : null
+}
 
 // A person's reply, already matched and classified by its reader (Gmail threads below; IMAP by Message-ID,
 // recordImapMessage). In one transaction: the message is logged once, the lead's sequence stops as replied, an opt-out
 // or a no suppresses and revokes, interest from the proven recipient grants follow-up consent, and anything unclear is
 // held for a person. Returns what it counted as, or null when the message was already recorded (or is an auto-reply).
 type ReplySend = { id: string; lead_id: string; to_email: string }
-interface InboundReply { id: string; thread: string; from: string; at: number; excerpt: string; cls: ReplyClass; target?: ReplySend; eligible: ReplySend[]; evidenceRef: string; reviewNote: string; now: number;
+interface InboundReply { id: string; key?: string | null; thread: string; from: string; at: number; excerpt: string; cls: ReplyClass; target?: ReplySend; eligible: ReplySend[]; evidenceRef: string; reviewNote: string; now: number;
   // The From line is not a recipient we wrote to nor on a recipient's domain (IMAP only: a Message-ID is not proof of
   // who is writing). The reply still stops the sequence and a stop request still stops mail to the address written to,
   // but nothing is recorded against or for the address in From, and no unsubscribe is attributed to anyone.
@@ -400,7 +408,11 @@ function recordReply(db: Database.Database, tenantId: string, r: InboundReply): 
   return db.transaction(() => {
     // A mailbox connected both ways is read twice: the same message, seen through the other one, is already recorded.
     const imap = (id: string) => id.startsWith('imap:') ? 1 : 0
-    if (from && db.prepare("SELECT 1 FROM inbound_messages WHERE tenant_id = ? AND from_email = ? AND received_at = ? AND classification = ? AND (CASE WHEN substr(gmail_id, 1, 5) = 'imap:' THEN 1 ELSE 0 END) <> ?").get(tenantId, from, at, cls, imap(r.id))) {
+    // Its Message-ID decides (review of #2409): two replies sent in the same second by one person are two messages. Only a
+    // message or an older row without one falls back to the same sender, second and kind seen through the other reader.
+    const key = r.key ?? null
+    if ((key && db.prepare('SELECT 1 FROM inbound_messages WHERE tenant_id = ? AND message_key = ?').get(tenantId, key)) ||
+      (from && db.prepare("SELECT 1 FROM inbound_messages WHERE tenant_id = ? AND from_email = ? AND received_at = ? AND classification = ? AND (CASE WHEN substr(gmail_id, 1, 5) = 'imap:' THEN 1 ELSE 0 END) <> ?" + (key ? ' AND message_key IS NULL' : '')).get(tenantId, from, at, cls, imap(r.id)))) {
       if (cls === 'auto') return null
       db.prepare('UPDATE followup_threads SET last_lead_reply_at = ? WHERE tenant_id = ? AND thread_id = ? AND (last_lead_reply_at IS NULL OR last_lead_reply_at < ?)').run(at, tenantId, threadId, at)
       // Not logged twice, but what this copy proves still counts (review of #2409): the copy read first may have had no
@@ -421,7 +433,7 @@ function recordReply(db: Database.Database, tenantId: string, r: InboundReply): 
       }
       return null
     }
-    if (!logInbound(db, tenantId, { id: r.id, thread: r.thread, leadId: target?.lead_id ?? null, from, excerpt: r.excerpt, cls, at, sendId: target?.id ?? null }).changes || cls === 'auto') return null
+    if (!logInbound(db, tenantId, { id: r.id, thread: r.thread, leadId: target?.lead_id ?? null, from, excerpt: r.excerpt, cls, at, sendId: target?.id ?? null, key: r.key }).changes || cls === 'auto') return null
     const candidates = target ? [target] : eligible
     if (tableExists(db,'sequences')) for (const send of candidates) db.prepare("UPDATE sequences SET status = 'replied', stop_reason = 'reply' WHERE tenant_id = ? AND lead_id = ? AND status IN ('approved','active')").run(tenantId,send.lead_id)
     db.prepare('UPDATE followup_threads SET last_lead_reply_at = ? WHERE tenant_id = ? AND thread_id = ? AND (last_lead_reply_at IS NULL OR last_lead_reply_at < ?)').run(at, tenantId, threadId, at)
@@ -575,7 +587,7 @@ export async function recordImapMessage(db: Database.Database, tenantId: string,
   const domainOf = (e: string) => e.split('@')[1] ?? ''
   const senderUnproven = !from || !sends.some(s => norm(s.to_email) === from || domainOf(norm(s.to_email)) === domainOf(from))
   const recorded = recordReply(db, tenantId, {
-    id: msg.id, thread: target ? target.thread_id ?? `dazl.${target.id}@${c.senderDomain}` : msg.id, from, at: msg.at ?? c.now, excerpt: body.text.slice(0, 200), cls, target, eligible: sends, evidenceRef: msg.id, now: c.now, senderUnproven,
+    id: msg.id, key: messageKeyOf(header(g, 'message-id')), thread: target ? target.thread_id ?? `dazl.${target.id}@${c.senderDomain}` : msg.id, from, at: msg.at ?? c.now, excerpt: body.text.slice(0, 200), cls, target, eligible: sends, evidenceRef: msg.id, now: c.now, senderUnproven,
     reviewNote: senderUnproven ? 'sender is not the recipient or on their domain' : unproven ? 'recipient mismatch' : body.status === 'ok' ? 'unclear wording' : `body ${body.status}`,
   })
   if (recorded) {
@@ -749,7 +761,7 @@ export async function syncReplies(db: Database.Database, tenantId: string, d: Sy
         // Never checkpoint a Gmail id if recording its suppression or consent
         // failed. A later sync must be able to retry the entire decision.
         const recorded = recordReply(db, tenantId, {
-          id: g.id, thread: threadId, from, at, excerpt: text.slice(0, 200), cls, target, eligible, evidenceRef: `gmail:${g.id}`, now,
+          id: g.id, key: messageKeyOf(header(g, 'message-id')), thread: threadId, from, at, excerpt: text.slice(0, 200), cls, target, eligible, evidenceRef: `gmail:${g.id}`, now,
           reviewNote: unproven ? 'recipient mismatch' : body.status === 'ok' ? 'unclear wording' : `body ${body.status}`,
         })
         if (recorded) {

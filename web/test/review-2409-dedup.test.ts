@@ -40,7 +40,7 @@ async function workspace() {
     db.prepare("INSERT INTO sequences (id, tenant_id, lead_id, message_id, to_email, status) VALUES (?, 'A', ?, ?, ?, 'active')").run(seq, lead, mid, to)
     return { mid, thread: 't-' + mid, seq }
   }
-  const message = (from: string, mid: string, text: string) => ({ mimeType: 'text/plain', headers: [{ name: 'From', value: from }, { name: 'Subject', value: 'Re: Quick question' }, { name: 'In-Reply-To', value: `<dazl.${mid}@${DOMAIN}>` }], body: { data: b64(text) } })
+  const message = (from: string, mid: string, text: string, messageId?: string) => ({ mimeType: 'text/plain', headers: [{ name: 'From', value: from }, { name: 'Subject', value: 'Re: Quick question' }, { name: 'In-Reply-To', value: `<dazl.${mid}@${DOMAIN}>` }, ...(messageId ? [{ name: 'Message-ID', value: messageId }] : [])], body: { data: b64(text) } })
   const imap = async (id: string, payload: unknown) => {
     const out: SyncResult = { threads: 0, replies: 0, optOuts: 0, bounces: 0, consents: 0, reviews: 0 }
     await recordImapMessage(db, 'A', { id, at: AT, payload: payload as never }, ctx, out)
@@ -113,6 +113,36 @@ test('two different replies of the same kind from one person in the same second,
   assert.equal(w.checked(b.mid), NOW, 'checkpointed only with its effect in place')
   assert.equal((w.thread(b.thread) as { at: number }).at, AT)
   assert.equal(w.reason(X), undefined, 'an unclear reply suppresses no one')
+})
+
+test('two distinct replies with their own Message-IDs, same sender, second and kind, one through each reader: both are logged', async () => {
+  const w = await workspace(), a = w.send(X), b = w.send(X)
+  await w.imap('imap:one', w.message(`Sam <${X}>`, a.mid, 'Who is this?', '<one@personal.example>'))
+  await w.gmail({ [b.thread]: [{ id: 'g-two', payload: w.message(`Sam <${X}>`, b.mid, 'Who is this?', '<two@personal.example>') }] })
+  assert.equal(w.logged(), 2, 'two messages, two rows in the inbox')
+  assert.deepEqual([w.seq(a.seq), w.seq(b.seq)], ['replied', 'replied'])
+  assert.equal(w.checked(b.mid), NOW)
+})
+
+test('one message with one Message-ID, seen through both readers: logged once', async () => {
+  const w = await workspace(), a = w.send(X), p = w.message(`Sam <${X}>`, a.mid, 'Who is this?', '<one@personal.example>')
+  await w.imap('imap:one', p)
+  await w.gmail({ [a.thread]: [{ id: 'g-one', payload: p }] })
+  assert.equal(w.logged(), 1)
+  // also when its seconds differ between the readers: the Message-ID decides, not the time
+  const v = await workspace(), c = v.send(X), q = v.message(`Sam <${X}>`, c.mid, 'Who is this?', '<three@personal.example>')
+  await v.gmail({ [c.thread]: [{ id: 'g-three', payload: q }] })
+  const out: SyncResult = { threads: 0, replies: 0, optOuts: 0, bounces: 0, consents: 0, reviews: 0 }
+  await recordImapMessage(v.db, 'A', { id: 'imap:three', at: AT + 1, payload: q as never }, ctx, out)
+  assert.equal(v.logged(), 1)
+})
+
+test('a row from before message keys: the same message through the other reader is still recognised by sender, second and kind', async () => {
+  const w = await workspace(), a = w.send(X), p = w.message(`Sam <${X}>`, a.mid, 'Who is this?', '<one@personal.example>')
+  await w.imap('imap:one', p)
+  w.db.prepare("UPDATE inbound_messages SET message_key = NULL WHERE tenant_id = 'A'").run()
+  await w.gmail({ [a.thread]: [{ id: 'g-one', payload: p }] })
+  assert.equal(w.logged(), 1)
 })
 
 test('CONTROL: Gmail alone, as before', async () => {

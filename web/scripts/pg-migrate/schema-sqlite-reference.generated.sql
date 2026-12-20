@@ -324,7 +324,7 @@ CREATE TABLE hiring_feed_crawl (
 
 CREATE TABLE inbound_messages (
       gmail_id TEXT NOT NULL, tenant_id TEXT NOT NULL, thread_id TEXT NOT NULL, lead_id TEXT, from_email TEXT NOT NULL,
-      excerpt TEXT NOT NULL CHECK (length(excerpt) <= 200), classification TEXT NOT NULL, received_at INTEGER NOT NULL, outreach_message_id TEXT, inbox_read_at INTEGER,
+      excerpt TEXT NOT NULL CHECK (length(excerpt) <= 200), classification TEXT NOT NULL, received_at INTEGER NOT NULL, outreach_message_id TEXT, inbox_read_at INTEGER, message_key TEXT,
       PRIMARY KEY (tenant_id, gmail_id)
     );
 
@@ -1390,6 +1390,8 @@ CREATE UNIQUE INDEX hiring_feed_crawl_company ON hiring_feed_crawl(tenant_id, co
 CREATE INDEX hiring_feed_crawl_job ON hiring_feed_crawl(tenant_id, job_id);
 
 CREATE INDEX idx_evidence_copies_tenant ON lead_evidence_copies(tenant_id, expires_at);
+
+CREATE INDEX inbound_messages_key ON inbound_messages (tenant_id, message_key);
 
 CREATE INDEX inbound_messages_outreach ON inbound_messages (tenant_id, outreach_message_id);
 
