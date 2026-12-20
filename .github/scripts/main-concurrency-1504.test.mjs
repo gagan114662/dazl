@@ -19,6 +19,7 @@ const evalExpr = (expr, ctx) => {
   if (!inner) return expr
   const js = inner[1]
     .replace(/github\.event\.pull_request\.number/g, 'ctx.pr')
+    .replace(/github\.event\.action/g, 'ctx.action')
     .replace(/github\.event_name/g, 'ctx.event').replace(/github\.run_id/g, 'ctx.runId').replace(/github\.sha/g, 'ctx.sha')
     .replace(/github\.ref/g, 'ctx.ref')
     .replace(/format\('([^']*)',\s*([^)]+)\)/g, (_m, f, a) => `(${JSON.stringify(f)}).replace('{0}', String(${a}))`)
@@ -30,7 +31,7 @@ const groupFor = (text, ctx) => {
 }
 const push = { event: 'push', pr: undefined, runId: 111, sha: 'aaa', ref: 'refs/heads/main' }
 const push2 = { ...push, runId: 222, sha: 'bbb' }
-const pr = { event: 'pull_request', pr: 1504, runId: 333, sha: 'ccc', ref: 'refs/pull/1504/merge' }
+const pr = { event: 'pull_request', action: 'synchronize', pr: 1504, runId: 333, sha: 'ccc', ref: 'refs/pull/1504/merge' }
 const dispatch = { event: 'workflow_dispatch', pr: undefined, runId: 444, sha: 'ddd', ref: 'refs/heads/main' }
 
 for (const [name, mainGroup] of [['web-ci', 'web-ci-main'], ['release-gate', 'release-gate-main'], ['release-preflight', 'release-preflight-main']]) {
@@ -44,6 +45,10 @@ for (const [name, mainGroup] of [['web-ci', 'web-ci-main'], ['release-gate', 're
     const text = wf(name)
     assert.equal(groupFor(text, pr), `${name}-1504`)
     assert.equal(evalExpr(concurrency(text).cancel, pr), 'true')
+    // #1906: a label change is the same commit; cancelling web-ci there would leave its required checks red without a failure
+    if (name === 'web-ci') for (const action of ['labeled', 'unlabeled', 'reopened']) {
+      assert.equal(evalExpr(concurrency(text).cancel, { ...pr, action }), 'false', `${action} must not cancel the run on the same commit`)
+    }
     if (/workflow_dispatch:/.test(text)) {
       assert.notEqual(groupFor(text, dispatch), mainGroup, 'a workflow_dispatch run is not in the main push group')
       assert.equal(evalExpr(concurrency(text).cancel, dispatch), 'false')
