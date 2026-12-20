@@ -1099,6 +1099,12 @@ const relay = (out: Sent[], o: { fail?: unknown; onLookup?: () => void } = {}): 
   lookup: async () => { o.onLookup?.(); return [{ address: '8.8.8.8', family: 4 }] },
   connect: (): SendingTransport => ({ sendMail: async m => { if (o.fail) throw o.fail; out.push({ to: m.envelope.to, from: m.envelope.from, raw: m.raw.toString('utf8') }); return { accepted: [m.envelope.to], messageId: '<relay@relay>' } }, close: () => {} }),
 })
+// The scheduled tick's leased handle refuses every db.pragma() as a write (lib/shared/lease.ts): a pass must not need one.
+const noPragma = (db: Database.Database) => new Proxy(db, { get(t, p) {
+  if (p === 'pragma') return () => { throw new Error('pragma on the leased handle') }
+  const v = Reflect.get(t, p, t) as unknown
+  return typeof v === 'function' ? v.bind(t) as unknown : v
+} })
 async function startedSequence(db: Database.Database) {
   migrateSchedulerRuns(db)
   await connect(db); acceptReadConsent(db, 'A')
@@ -1115,7 +1121,7 @@ async function startedSequence(db: Database.Database) {
   assert.equal(await sendMessage(db, 'A', mid, { master, now: NOW, baseUrl: 'https://app.test', smtp: relay(out) }), 'sent')
   const run = (at: number, mail: Mail[] = [], o: { smtp?: Deps['smtp']; server?: Partial<Server> } = {}) => {
     readOk(db, at) // the tick records the reply check it has just made
-    return runSequences(db, 'A', 'Acme', { master, now: at, baseUrl: 'https://app.test', flags: { SEQUENCES_ENABLED: '1' }, smtp: o.smtp ?? relay(out), mail: deps(imapServer({ uidValidity: 9, mail, ...o.server }), { now: at }) })
+    return runSequences(noPragma(db), 'A', 'Acme', { master, now: at, baseUrl: 'https://app.test', flags: { SEQUENCES_ENABLED: '1' }, smtp: o.smtp ?? relay(out), mail: deps(imapServer({ uidValidity: 9, mail, ...o.server }), { now: at }) })
   }
   const state = () => ({ ...(db.prepare('SELECT status, stop_reason FROM sequences WHERE id = ?').get(seq) as { status: string; stop_reason: string | null }), steps: (db.prepare('SELECT status FROM sequence_steps WHERE sequence_id = ? ORDER BY step').all(seq) as { status: string }[]).map(x => x.status).join(' ') })
   return { mid, seq, id, email, out, run, state, refs: `<dazl.${mid}@acme.example>` }

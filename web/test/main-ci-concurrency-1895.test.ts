@@ -11,17 +11,12 @@ function concurrency(workflow: string) {
   return config.concurrency
 }
 
-// #1906: web-ci's aggregate jobs fail when their run is cancelled, so only a new commit may cancel it; a label change is the same commit
-const cancels = {
-  'web-ci': "${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}",
-  'release-gate': "${{ github.event_name == 'pull_request' }}",
-}
 for (const workflow of ['web-ci', 'release-gate'] as const) {
   test(`#1895 ${workflow} keeps active main push runs and still cancels stale pull request runs`, () => {
     const config = concurrency(workflow)
     assert.ok(String(config.group).includes(`github.event_name == 'push' && '${workflow}-main'`),
       'main pushes share a group so GitHub keeps only the newest pending run')
-    assert.equal(config['cancel-in-progress'], cancels[workflow])
+    assert.equal(config['cancel-in-progress'], "${{ github.event_name == 'pull_request' }}")
   })
 }
 

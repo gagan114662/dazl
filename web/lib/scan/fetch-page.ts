@@ -1,5 +1,6 @@
 import { jsonLdBodies, stripHtml, visibleHtml } from '../page-markup.ts'
 import { publicPeople } from '../contacts/public-schema.ts'
+import { isPeoplePageExact } from '../search/people-pages.ts'
 import { reserveScanSpend, unitCostUsd } from './spend-cap.ts'
 import { scanLookupAll, scanLookupCb } from '../net/scan-dns.ts' // #1463: c-ares, never a libuv pool thread
 import https from 'node:https'
@@ -260,7 +261,8 @@ export function buyerNavigationLinks(html:string,base:string):string[]{
   try{
    const u=new URL(decode(href[1]??href[2]??href[3]),origin)
    if(u.protocol!=='https:'||u.username||u.password||u.port&&u.port!=='443'||u.hostname.replace(/^www\./,'')!==origin.hostname.replace(/^www\./,''))continue
-   if(!/staff|team|people|leadership|contact|about|news|press|blog|career|jobs|vacanc|events|project|portfolio|case.stud/i.test(u.pathname+' '+a[2]))continue
+   // Team, contact and about pages are known by name in other languages too (/zespol, /kontakt, /quem-somos) (#1941).
+   if(!isPeoplePageExact(u.pathname)&&!/staff|team|people|leadership|contact|about|news|press|blog|career|jobs|vacanc|events|project|portfolio|case.stud/i.test(u.pathname+' '+a[2]))continue
    out.add(u.href);if(out.size>=24)break
   }catch{ /* a malformed navigation target is not a request */ }
  }

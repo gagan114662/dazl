@@ -9,6 +9,7 @@ import { SearchRoom } from './search-room.ts'
 import { CODEX_MODEL, CODEX_TRANSPORT, onChatgptTest } from '../llm/chatgpt-test.ts'
 import { configuredTimeoutMs } from '../llm/timeout-env.ts'
 import { OWNER_POOL_LIMIT_REASON } from '../llm/spend-pool.ts'
+import { gatewayBusy, gatewayBusyPause, GATEWAY_BUSY_RETRIES, provenProviderLimit } from '../llm/gateway-busy.ts'
 import { sourceBatch, sourceWindow } from './source-batch.ts'
 import { sourceRounds, queryKey, prioritizeSources, recoveryReason, type RecoveryReport } from './recovery.ts'
 import type { DiscoverCounts } from '../discover/card.ts'
@@ -310,15 +311,31 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     // A retry shares the original deadline, including response bodies.
     const ms = configuredTimeoutMs(process.env.DAZL_SUBSCRIPTION_LINK_TIMEOUT_MS, 120_000, 'DAZL_SUBSCRIPTION_LINK_TIMEOUT_MS')
     const budget = Math.max(1, Math.min(120_000, Math.floor(ms)))
-    const dispatchHeaders = { ...headers, 'X-Dazl-Deadline-Ms': String(Date.now() + budget) }
+    let dispatchHeaders = { ...headers, 'X-Dazl-Deadline-Ms': String(Date.now() + budget) }
     requestSignal = boundedSignal(signal, budget)
-    for(let attempt=0;attempt<2;attempt++){
+    for(let attempt=0,busy=0;attempt<2;attempt++){
       // A sibling can lose its response during the health check or retry pause.
       checkAttempt(usage)
       requestSignal.throwIfAborted()
       dispatched = true
       response = await fetch(url, { method: 'POST', headers: dispatchHeaders, body: JSON.stringify({ prompt, model: useModel, max_tokens: useTokens, response_kind: responseKind, ...(codex?{transport:CODEX_TRANSPORT}:{}), ...(contract.prompt_cache===true&&stableChars>0&&stableChars<prompt.length?{cache_prefix_chars:stableChars}:{}) }), signal: requestSignal })
       if(response.ok)break
+      const full = await gatewayBusy(response)
+      if (full) {
+        // No model call was made: the question keeps its reservation and is asked again with a fresh deadline, since the old one
+        // was spent waiting for a slot. Still busy after that: it cost nothing and only this question goes unanswered.
+        dispatched = false
+        const retry = busy < GATEWAY_BUSY_RETRIES
+        console.warn(JSON.stringify({type:'buyer_completion_rejected',stage:responseKind,status:429,gateway_error:full,retry}))
+        if (!retry) { await hold?.settle(0); settled = true; checkAttempt(usage); throw new CompletionRejected(429, full) }
+        await gatewayBusyPause(busy++)
+        await beforeRetry?.()
+        signal?.throwIfAborted()
+        dispatchHeaders = { ...headers, 'X-Dazl-Deadline-Ms': String(Date.now() + budget) }
+        requestSignal = boundedSignal(signal, budget)
+        attempt--
+        continue
+      }
       if (research && flatPlan && await reapedCodexTurn(response)) {
         const eligible = retryAllowed && attempt === 0
         if (!eligible) interrupt(response.status, 'codex_turn_timeout')
@@ -360,7 +377,10 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
       }
       if (response.status < 500) {
         refusedRuns.add(usage)
-        hold?.rejected(response.status)
+        const limit = await provenProviderLimit(response)
+        hold?.rejected(response.status, limit)
+        if (limit) { await hold?.settle(0); settled = true }
+        console.warn(JSON.stringify({type:'buyer_completion_rejected',stage:responseKind,status:response.status,gateway_error:'provider_refused',retry:false}))
       } else if (research && flatPlan) interrupt(response.status, 'gateway_unavailable')
       throw Object.assign(new Error(response.status === 404 ? 'discovery_model_unavailable' : 'model_request_failed'), { status: response.status })
     }

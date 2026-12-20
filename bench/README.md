@@ -17,6 +17,8 @@ It runs every prompt through the real scan path (`createQueryJob -> runJob`) on 
 
 The optional `--luna` flag selects `gpt-6-luna` for a signed-in local CLI that supports it. Each invocation has a shared ceiling of 100 Codex turns across model and search requests. The default 22-case plan may therefore stop before its last case. A single search turn may contain several queries. Keep the generated JSON private and check the case status, CLI reason, turn counts and spend receipts together. A settled US$0 ledger still consumes subscription capacity.
 
+`npm run bench -- --claude` runs the same plan through Claude Code (`claude -p`) on a claude.ai subscription. It refuses to start on any other login, passes no API key or endpoint to the CLI, gives a model turn no tools and a search turn web search only, and stops at the plan's limit or after the first turn that reports paid extra usage. The report names the mode (`claude-cli`), the fixed model, its effort and the CLI version. Claude Code's search uses a smaller helper model, listed in the JSON report. `list_price_equivalent_usd` is what the tokens would cost on the API; nothing is charged and it is not in the spend ledger. Set `DAZL_BENCH_CLAUDE_CLI` when `claude` is not on PATH.
+
 For matched runs, pin both app revisions, the same QA transport and schemas, the CLI version, model, timeouts and discovery limits. Use separate workspaces and output directories. If a case stops, retain it as incomplete. Resolve billing uncertainty and inspect refusals before any further dispatch. Never combine a partial row with a later attempt.
 
 ## Personal ChatGPT QA

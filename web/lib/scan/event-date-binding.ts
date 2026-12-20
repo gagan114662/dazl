@@ -139,13 +139,77 @@ function subordinateMention(prefix: string): boolean {
   return /\b(?:with|of|for|by|from|to|alongside|beside|near|including|than|unlike|versus|vs)\s*$/i.test(prefix)
 }
 
+// #2250: a day written the French, German, Spanish or Portuguese way. The rules above find another subject or a second statement by English
+// words, so they cannot judge such a sentence. This one accepts a single shape and holds everything else: the evidence quote's own
+// sentence, standing whole on the page, has this company as its subject and the day introduced as the day it happened ("<Company> eröffnet
+// am <day> ...", "Le <day>, <Company> a ouvert ..."), with no other clause, second party or publication / edit stamp in between. Known
+// fail-closed losses: an aside in commas, and a subject other than the company's name ("La sede de la empresa fue inaugurada el <day>").
+const LOCAL_ARTICLE = String.raw`(?:(?:l['’]|(?:le|la|les|der|die|das|el|los|las|o|a|os|as)\s+)(?:(?:entreprise|soci[ée]t[ée]|firma|empresa|compa[ñn][íi]a)\s+)?)?`
+const LOCAL_ON = String.raw`(?:le|am|el(?:\s+d[íi]a)?|em|no\s+dia)(?:\s+(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche|lunes|martes|mi[ée]rcoles|jueves|viernes|s[áa]bado|domingo),?)?`
+const LOCAL_BREAK = /[,;:()–—!?]|\s-\s|(?<![\p{L}])(?:et|und|y|e|ou|oder|mais|aber|pero|mas|tandis|pendant|alors|apr[èe]s|avant|depuis|d[èe]s|lorsque|quand|puis|qui|que|qu|dont|o[ùu]|während|nachdem|bevor|sowie|als|wenn|dass|seit|bis|vor|nach|mientras|despu[ée]s|antes|tras|hasta|desde|cuando|quien|cuyo|enquanto|depois|ap[óo]s|at[ée]|quando|quem|cujo)(?![\p{L}])/iu
+const LOCAL_OTHER = /(?<![\p{L}])(?:clients?|clientes?|kund(?:e|en|in)|partenaires?|partner(?:s|in)?|socios?|parceir[oa]s?|concurrente?s?|konkurrent(?:en)?|f[ée]licite|gratuliert|felicita|parabeniza)(?![\p{L}])/iu
+const LOCAL_STAMP = /(?:publi[ée]+s?|mis(?:e|es)?\s+à\s+jour|modifi[ée]+s?|ver[öo]ffentlicht|aktualisiert|ge[äa]ndert|publicad[oa]s?|actualizad[oa]s?|modificad[oa]s?|atualizad[oa]s?|stand|abgerufen|gepr[üu]ft|\p{L}*schluss|\p{L}*frist|zahlbar|f[äa]llig)\s*$/iu
+// "am <day>" also introduces a stamp, a deadline or a due date ("Anmeldeschluss am ..."), so the statement must carry a verb that reports
+// something the company did: opened, launched, appointed, raised, acquired, signed, moved, announced. Any other verb holds the day.
+const LOCAL_EVENT = /(?<![\p{L}])(?:er[öo]ffne(?:t|te|ten|n)|startet(?:e|en)?|gestartet|lanciert(?:e|en)?|weiht(?:e|en)?|eingeweiht|bezieht|bezog|bezogen|zieht|zog|umgezogen|[üu]bernimmt|[üu]bernahm|[üu]bernommen|erwirbt|erwarb|erworben|ernennt|ernannte?|beruft|berief|berufen|erh[äa]lt|erhielt|erhalten|ouvre(?:nt)?|ouverte?s?|inaugur\p{L}+|lanc(?:e|ent|[ée]e?s?)|nomm(?:e|ent|[ée]e?s?)|lev[ée]|acquiert|acquis|rachet\p{L}+|sign(?:e|ent|[ée])|emm[ée]nag\p{L}+|annonc\p{L}+|abre|abri[óo]|abrieron|abriu|abriram|abierto|aberto|lanz\p{L}+|lan[çc]\p{L}+|nombr[óo]|nomeou|adquiri[óou]+|firm[óo]|assinou|anunci\p{L}+|recaud[óo]|captou|traslad[óo]|mudou)(?![\p{L}])/iu
+const LOCAL_AUX = /^\s*(?:(?:gruppe|groupe?|grupo)\s+)?(?:hat|haben|wurde|ist|a|ont|est|ha|han|fue|foi)$/iu
+// In French, Spanish and Portuguese a capitalised word inside the statement is a place or the company's own name only after a small word
+// ("à Laval", "en Cuenca"); standing on its own it is another party ("félicite Zenith"). German capitalises every noun, so it says nothing there.
+const otherNameIn = (mid: string): boolean => {
+  let allowed = true   // "Aurora Group a ouvert": still the company's own name
+  for (const w of mid.split(/\s+/).filter(Boolean)) {
+    if (/^(?:[ld]['’])?\p{Lu}/u.test(w)) { if (!allowed && !/^[ld]['’]/.test(w)) return true }
+    // an article keeps a place open only after its preposition ("sur la Place"), so "soutient la Clinique Zenith" is another party
+    else allowed = /^(?:à|a|au|aux|en|em|no|na|dans|de|du|des|del|do|da|dos|das|sur)$/i.test(w) || (allowed && /^(?:la|le|les|el|los|las|o|os|as)$/i.test(w))
+  }
+  return false
+}
+function localDayBound(eventDate: string, pageText: string, quote: string, company: string): boolean {
+  const q = normalise(quote).replace(/^(?:\.{3,}|…)+\s*/, ''), name = normalise(company)
+  if (name.length < 2) return false
+  const days = datePositions(q), own = days.find(d => d.day === eventDate && d.local)
+  if (!own) return false
+  const s = sentences(q, days.map(d => ({ start: d.index, end: d.end }))).find(x => own.index >= x.start && own.index < x.end)!
+  if (days.some(d => d.index !== own.index && d.index >= s.start && d.index < s.end)) return false
+  const sentence = q.slice(s.start, s.end).trim(), at = own.index - s.start
+  const before = sentence.slice(0, at), after = sentence.slice(at + own.end - own.index)
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), subject = LOCAL_ARTICLE + esc + String.raw`(?![\p{L}\p{N}])`
+  const companyFirst = new RegExp(String.raw`^${subject}(\s.*?)\s${LOCAL_ON}\s+$`, 'iu').exec(before)
+  if (companyFirst) {
+    const mid = companyFirst[1]
+    // "hat am <day> ... eröffnet": the verb of a compound tense stands after the day, in the same clause
+    if (!LOCAL_EVENT.test(mid) && !(LOCAL_AUX.test(mid) && LOCAL_EVENT.test(after.split(LOCAL_BREAK)[0]))) return false
+    if (LOCAL_BREAK.test(mid) || LOCAL_OTHER.test(mid) || LOCAL_STAMP.test(mid)) return false
+    if (!/\sam\s+$/i.test(before) && otherNameIn(mid)) return false
+  } else {
+    // "Am <day> eröffnete <Company> ...", "Le <day>, <Company> a ouvert ...": at most one verb stands between the day and the company
+    if (!new RegExp(String.raw`^${LOCAL_ON}\s+$`, 'iu').test(before)) return false
+    if (!new RegExp(String.raw`^,?\s+(?:\p{Ll}+\s+)?${subject}\s+\p{L}`, 'u').test(after)) return false
+    if (!LOCAL_EVENT.test(after.replace(/^,/, '').split(LOCAL_BREAK)[0])) return false
+    if (LOCAL_OTHER.test(after.split(/[,;]/)[after.startsWith(',') ? 1 : 0] ?? '')) return false
+  }
+  // The sentence stands on the page from its own beginning: a quote cut out of "Le cabinet qui conseille <Company> a ouvert ..." is another
+  // subject's statement. A page read as one line runs its heading into the first sentence, so a capitalised word before it is allowed.
+  const body = pageText.replace(/[^\S\n]+/g, ' ')
+  const there = new RegExp(sentence.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+'), 'gu')
+  return [...body.matchAll(there)].some(m => {
+    const lead = body.slice(Math.max(0, m.index - 80), m.index)
+    if (/(?:^|\n|[.!?»”"])\s*$/.test(lead)) return true
+    const words = lead.trim().split(/\s+/), last = words[words.length - 1], prev = words[words.length - 2] ?? ''
+    return /^[\p{Lu}\p{N}]/u.test(last) && !/[,;(–—-]$/.test(last) && !/^(?:der|des|du|de|del|do|da|von|vom)$/i.test(prev)
+  })
+}
+
 export function eventDateBound(eventDate: string | null, pageText: string, quote: string, company: string): { bound: boolean; why: string } {
   if (!eventDate || !/^\d{4}-\d{2}-\d{2}$/.test(eventDate)) return { bound: false, why: 'no event date' }
   const text = normalise(pageText), q = normalise(quote)
   const evYear = +eventDate.slice(0, 4), older = eventYears(q).filter(y => y <= evYear - 2)   // background years ("founded in 2020") do not date the event
   if (older.length) return { bound: false, why: `the quote itself names ${Math.min(...older)}, an earlier year than the claimed day` }
   const positions = datePositions(text)
-  const hits = positions.filter(d => d.day === eventDate && !d.ambiguous)
+  const stated = positions.filter(d => d.day === eventDate && !d.ambiguous)
+  if (stated.some(d => d.local) && localDayBound(eventDate, pageText, quote, company)) return { bound: true, why: 'stated in the evidence sentence, whose subject is this company' }
+  const hits = stated.filter(d => !d.local)
+  if (stated.length && !hits.length) return { bound: false, why: 'the day is stated on the page, but not for this company and event' }
   if (!hits.length) {
     // #780: a numeric date whose day/month order the page does not settle ("08/10/2026") is either reading, so it is no reading.
     const amb = positions.find(d => d.day === eventDate && d.ambiguous)

@@ -401,7 +401,7 @@ export function sequenceStepsView(db: Database.Database, tenantId: string, seq: 
 // do-not-contact, and neither is an unsubscribe. The tick's reply stop likewise ignores bounce notices:
 // a verified bounce stops the sequence through its suppression, and an unverified one (bounce_review /
 // bounce_unmatched) must not kill a sequence labelled as a reply.
-const PLAIN_STOP_REASONS: Record<string, string> = { reply: 'Replied', existing_reply: 'Replied', user_stopped: 'Stopped by you', followups_need_google: 'Follow-ups need a Gmail connection', smtp_rejected: 'The mail server refused the follow-up' }
+const PLAIN_STOP_REASONS: Record<string, string> = { reply: 'Replied', existing_reply: 'Replied', user_stopped: 'Stopped by you', followups_need_google: 'Stopped when follow-ups could only be sent through Gmail', smtp_rejected: 'The mail server refused the follow-up' }
 export function plainSequenceStopReason(db: Database.Database, tenantId: string, toEmail: string, status: string, reason: string | null): string | null {
   if (status === 'replied') return 'Replied'
   if (reason === 'suppressed') {

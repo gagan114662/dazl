@@ -94,6 +94,7 @@ import Caveat from '@/app/app/caveat'
 import SourceProgressList from './source-progress'
 import type { SourceProgress } from '@/lib/scan/progress'
 import { lastActivityNote } from '@/lib/scan/progress'
+import { errorText } from '@/lib/plain-codes'
 import { statedOffer } from '@/lib/scan/play-offer-text'
 import { runNewLabel } from '@/lib/run-new-label'
 import { trackClient } from '@/lib/analytics/track-client'
@@ -410,7 +411,7 @@ export default function LeadsClient() {
     setMonError('')
     try {
       const r = await fetch(`/api/monitors/${id}`, init)
-      if (!r.ok) { const j = await r.json().catch(() => ({})); setMonError(`Could not ${what} the monitor: ${j.error || `error ${r.status}`}. Try again.`) }
+      if (!r.ok) { const j = await r.json().catch(() => ({})); setMonError(`Could not ${what} the monitor: ${errorText(j.error, 'the change was not saved')}. Try again.`) }
     } catch { setMonError(`Could not reach dazl, so the monitor may not have been ${what === 'delete' ? 'deleted' : 'changed'}. The list shows the confirmed state.`) }
     void loadMonitors()
   }

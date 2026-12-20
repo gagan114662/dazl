@@ -197,6 +197,61 @@ class AuthenticatedGateway(unittest.IsolatedAsyncioTestCase):
         finally:
             await client.close()
 
+    async def test_only_a_proven_provider_limit_is_passed_on_as_one(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        def failure(body, headers, status=429):
+            error = RuntimeError('private diagnostic')
+            error.status_code, error.body, error.response, error.sent_once = status, body, SimpleNamespace(headers=headers), True
+            return error
+        proof = {'type': 'error', 'error': {'type': 'rate_limit_error', 'message': 'private message'}, 'request_id': 'req_1'}
+        head = {'request-id': 'req_1', 'retry-after': '90'}
+        unknown = (429, {'error': 'completion_unavailable'})
+        detail = lambda **extra: {**proof, 'error': {**proof['error'], **extra}}
+        cases = {
+            'proven': (failure(proof, head), (429, {'error': 'provider_rate_limited', 'retry_after_s': 90})),
+            'ramp': (failure(detail(details={'error_code': 'ramp_limit_exceeded'}), head), (429, {'error': 'provider_rate_limited', 'retry_after_s': 90})),
+            'no time': (failure(proof, {'request-id': 'req_1'}), (429, {'error': 'provider_rate_limited'})),
+            'a date': (failure(proof, {**head, 'retry-after': 'Wed, 21 Oct 2026 07:28:00 GMT'}), (429, {'error': 'provider_rate_limited'})),
+            'other id': (failure(proof, {'request-id': 'req_2'}), unknown),
+            'no id': (failure(proof, {}), unknown),
+            'usage': (failure({**proof, 'usage': {'input_tokens': 1}}, head), unknown),
+            'content': (failure({**proof, 'content': []}, head), unknown),
+            'other reason': (failure(detail(details={'error_code': 'credits'}), head), unknown),
+            'other type': (failure(detail(type='api_error'), head), unknown),
+            'no message': (failure(detail(message=''), head), unknown),
+            'text body': (failure('Too many requests', head), unknown),
+            'no body': (failure(None, head), unknown),
+            'other status': (failure(proof, head, 500), (502, {'error': 'accounting_uncertain'})),
+        }
+        def complete(payload):
+            raise cases[payload['prompt']][0]
+        client = TestClient(TestServer(gateway.create_app('fixture-service-token', complete, codex=complete, codex_ready=True)))
+        await client.start_server()
+        try:
+            for name, (_, expected) in cases.items():
+                with self.subTest(name=name):
+                    response = await client.post('/api/hermes/analyze', headers={'Authorization': 'Bearer fixture-service-token'}, json={'prompt': name})
+                    self.assertEqual((response.status, await response.json()), expected)
+            response = await client.post('/api/hermes/analyze', headers={'Authorization': 'Bearer fixture-service-token'}, json={'prompt': 'proven', 'transport': 'codex'})
+            self.assertEqual((response.status, await response.json()), unknown)
+        finally:
+            await client.close()
+
+    async def test_a_client_that_may_send_twice_never_proves_a_limit(self):
+        class Limited(RuntimeError):
+            status_code = 429
+            body = {'type': 'error', 'error': {'type': 'rate_limit_error', 'message': 'private message'}, 'request_id': 'req_1'}
+            response = SimpleNamespace(headers={'request-id': 'req_1'})
+        def create(**kwargs):
+            raise Limited()
+        for retries, proven in ((0, True), (2, False), (None, False)):
+            client = SimpleNamespace(messages=SimpleNamespace(create=create), close=lambda: None, **({} if retries is None else {'max_retries': retries}))
+            with self.subTest(retries=retries), self.assertRaises(Limited) as raised:
+                gateway.complete_once({'prompt': 'fixture'},
+                    resolve=lambda **kw: {'provider': 'anthropic', 'api_mode': 'anthropic_messages', 'api_key': 'fixture'},
+                    build=lambda *a, **kw: client, kwargs_for=lambda **kw: {k: kw[k] for k in ('model', 'messages', 'max_tokens')})
+            self.assertEqual(gateway.provider_limit(raised.exception), {'error': 'provider_rate_limited'} if proven else None)
+
     async def test_real_http_auth_precedes_dispatch_and_reports_bounded_contract(self):
         from aiohttp.test_utils import TestClient, TestServer
         calls = []

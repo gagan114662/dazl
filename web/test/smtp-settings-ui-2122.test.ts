@@ -1,3 +1,4 @@
+import { codeText } from '../lib/plain-codes.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
@@ -62,4 +63,7 @@ test('#1708 a sequence from an app-password mailbox that is not read is refused 
   assert.doesNotMatch(m[1], /imap|smtp|gmail|_/i)
   assert.match(src, /mailbox_reading_off: MAILBOX_READING_OFF/)
   assert.match(src, /g\.id==='mailbox_reading'&&!g\.ok\)&&<p[^>]*>\{MAILBOX_READING_OFF\}/)
+  // a set stopped before #1708 reads in words too, and no longer says that Gmail is needed
+  assert.match(src, /\$\{codeText\(reason\)\}/)
+  assert.equal(codeText('followups_need_google'), 'Stopped when follow-ups could only be sent through Gmail')
 })

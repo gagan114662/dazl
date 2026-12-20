@@ -24,8 +24,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: prod-prebuilt-${{ github.ref }}-${{ inputs.sha || github.sha }}
-  cancel-in-progress: false
+  group: prod-prebuilt-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, inputs.sha || github.sha) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   TAG: prod-prebuilt
 jobs:

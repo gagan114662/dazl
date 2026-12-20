@@ -3,11 +3,11 @@ import type {SeenPage} from '../discover/agent.ts'
 import {parseEnriched,verifyContact,pickSeenProfile,verifiedCompanyNames,profileRole} from '../discover/enrich.ts'
 import {discoverContact,discoverEmailLabel,PAGE_BESIDE_NAME_EMAIL_LABEL,PAGE_PROVEN_EMAIL_LABEL} from '../discover/card.ts'
 import {addressBesideName,type Enriched} from '../discover/enrich.ts'
-import {nameBound,isGenericInbox} from '../outreach/generic-inbox.ts'
+import {nameBound,nameSpellings,isGenericInbox} from '../outreach/generic-inbox.ts'
 import {emailsInHtml} from '../scan/emails-in-html.ts'
 import {classifyPurpose} from '../outreach/published-email.ts'
 import {contactContext} from '../outreach/contact-context.ts'
-import {dateMentions} from '../scan/date-in-text.ts'
+import {dateMentions,GERMAN_DAY,WRITTEN_DAY} from '../scan/date-in-text.ts'
 import {dayStatedForEvent} from '../scan/event-date-binding.ts'
 import {sameWebsite} from './buyer-candidate-filter.ts'
 import { getDomain } from 'tldts'
@@ -45,9 +45,11 @@ function directlyAttributed(text:string,person:string,title:string,email:string)
 function printedMailbox(contact:Enriched, seen:ReadonlyMap<string,SeenPage>){
  const {domain,person,title}=contact
  if(!person||!title||!domain||!sameWebsite(domain,domain))return null
- const parts=person.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().match(/[\p{L}]+/gu)??[]
- const first=parts[0],last=parts.at(-1)
- if(parts.length<2||!first||!last||first.length<2||last.length<2)return null
+ const fullNames=nameSpellings(person).flatMap(parts=>{
+  const first=parts[0],last=parts.at(-1)
+  return parts.length<2||!first||!last||first.length<2||last.length<2?[]:[first+last,last+first]
+ })
+ if(!fullNames.length)return null
  let possible:string|undefined, sourceUrl:string|undefined
  for(const page of seen.values()){
   if(!page.text?.includes('@'))continue
@@ -64,7 +66,7 @@ function printedMailbox(contact:Enriched, seen:ReadonlyMap<string,SeenPage>){
    if(possible&&possible!==email)return null
    possible=email
    const full=local.replace(/[._-]/g,'')
-   if(full!==first+last&&full!==last+first)continue
+   if(!fullNames.includes(full))continue
    if(!sourceUrl&&directlyAttributed(page.text,person,title,email)&&addressBesideName(page.text,person,email))sourceUrl=page.url
   }
  }
@@ -82,7 +84,7 @@ export function evidenceExcerpt(source:string,maxBytes=4000,priority:readonly Re
  let used=Buffer.byteLength(head,'utf8')
  const role=/\b(?:owner|principal|head(?:teacher)?|broker|coordinator|supervisor|administrator|hr|events? lead|people operations|ceo|cfo|coo|bursar|chair(?:man|woman|person)?|director|chief|president|founder|manager|partner)\b/gi
  const address=/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi
- const day=/\b(?:\d{4}-\d{2}-\d{2}|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember|t)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2},?\s+\d{4})\b/gi
+ const day=new RegExp(WRITTEN_DAY.join('|')+'|'+GERMAN_DAY,'gi')
  // A single staff title could consume the remainder of a short proof
  // excerpt. Keep the event and the person in view whenever both fit.
  const patterns=focus==='event'?[day,role,address]:[role,address,day]

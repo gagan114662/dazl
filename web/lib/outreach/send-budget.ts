@@ -8,9 +8,10 @@ export const ACCOUNT_SEND_CAP = 20
 export function tableExists(db: Database.Database, name: string): boolean {
   return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name)
 }
-// A store from before a column was added has nothing in it to count.
+// A store from before a column was added has nothing in it to count. A prepared read, not db.pragma(): the tick's leased
+// handle (lib/shared/lease.ts) refuses every pragma call as a write, which stopped the whole tick on Postgres.
 export function columnExists(db: Database.Database, table: string, column: string): boolean {
-  return tableExists(db, table) && (db.pragma(`table_info(${table})`) as { name: string }[]).some(c => c.name === column)
+  return !!db.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name = ?').get(table, column)
 }
 // #1618: the cap on emails a person sends by hand, by the age of the account, to protect their Gmail. 20 a day for the
 // first 14 days, then 10 more a day for each further week, up to 50. An account whose age cannot be read counts as new.

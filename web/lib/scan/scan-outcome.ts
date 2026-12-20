@@ -34,7 +34,9 @@ export type ScanOutcomeKind = 'running' | 'enriching' | 'leads' | 'review_only' 
 // wordings (#2084): how each buying-signal wording saved with the scan was read (the grammar, the multilingual table, the search's
 // model, or nothing), with a note on every one no rule could read. Present only when the caller read them for the record
 // (the scan status read does, from the job's stored request and profile) and the profile lists a signal. It never changes the kind, label, detail or next step.
-export interface ScanOutcome { kind: ScanOutcomeKind; label: string; detail?: string; not_counted?: string; next: { text: string; href: string; rerun?: true } | null; accounts_for_failed_source?: true; says_what_to_do?: true; service_unavailable?: true; spend_limit?: true; save_failed?: true; refusal?: 'service' | 'own_key' | 'request'; partial?: string; wordings?: SignalReading[] }
+// ended_early (#2124): the search stopped before it finished, and the person's step is to open it - it saved leads, or its charge is
+// unknown and the server refuses to repeat it (lib/scan/retry-same-search.ts).
+export interface ScanOutcome { kind: ScanOutcomeKind; label: string; detail?: string; not_counted?: string; next: { text: string; href: string; rerun?: true } | null; accounts_for_failed_source?: true; says_what_to_do?: true; service_unavailable?: true; spend_limit?: true; save_failed?: true; ended_early?: { saved: number; href: string }; refusal?: 'service' | 'own_key' | 'request'; partial?: string; wordings?: SignalReading[] }
 export interface ScanRecord {
   id: string; status: string; error: string | null; funded_by?: string | null
   candidates?: number | null; verified?: number | null; needs_review?: number | null; dropped?: number | null; lead_count?: number | null
@@ -53,6 +55,8 @@ export interface ScanRecord {
   // GetFoolish/dazl-qa#48, from the same stop block: what the person can do about a refusal the provider proved ('service',
   // 'own_key', 'own_key_credit', 'request'). Omitted or null when not recorded: then the service sentence stands, as before.
   provider_refusal?: string | null
+  // When the provider said to come back after its proven rate limit (epoch seconds); absent when it gave no time.
+  retry_at?: number | null
   // #1435, from the same stop block: what was left under the tightest limit and the least a search needs, when the search did not
   // start for lack of budget. Omitted or null when not recorded.
   stop_room?: { left_usd: number; needed_usd: number } | null
@@ -120,6 +124,15 @@ const OWN_KEY_REFUSED = (credit: boolean): ScanOutcome => ({ kind: 'failed', ref
   detail: credit ? 'The AI account connected to this workspace is out of credit, so this search did not run. Add credit to that account or change it in Settings, then search again.' : 'The AI account connected to this workspace refused this search, so it did not run. Check the connection in Settings, then search again.',
   next: { text: 'Open Settings', href: '/app/settings' } })
 const SERVICE_REFUSED: ScanOutcome = { kind: 'stopped', service_unavailable: true, refusal: 'service', label: SERVICE_UNAVAILABLE_LABEL, detail: SERVICE_UNAVAILABLE_COPY, next: { text: 'Try again', href: NEW_SCAN, rerun: true } }
+// The provider proved it refused the search for its rate limit (the recorded 'service' refusal). Free only when the search's recorded
+// cost is exactly zero: a refusal with no proof, or a step that ran, keeps its cost and is never called free.
+const LIMITED = (j: ScanRecord): ScanOutcome => {
+  const at = typeof j.retry_at === 'number' && Number.isSafeInteger(j.retry_at) && j.retry_at > 0 ? new Date(Math.ceil(j.retry_at / 60) * 60_000) : null
+  const when = at ? `Try again after ${at.toISOString().slice(11, 16)} UTC on ${at.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' })}.` : 'Try again later.'
+  const cost = Number.parseFloat(String(j.spend_usd)) // unread is NaN, never free; adding and taking back holds can leave a rounding crumb
+  if (cost >= 0 && cost < 1e-6) return { kind: 'stopped', service_unavailable: true, refusal: 'service', label: 'The search service is busy', detail: `The search service is busy, so this search did not run. You were not charged and nothing was used from your allowance. ${when}`, next: { text: 'Try again', href: NEW_SCAN, rerun: true } }
+  return { kind: 'stopped', label: 'Stopped - the search service is busy', detail: `The search service had no room for the next step, so the search stopped early. That step was not charged. The other steps of this search still count against your limits. Nothing was concluded about whether leads exist. ${when}`, next: { text: 'Start a new scan', href: NEW_SCAN } }
+}
 // A job known to be a free search (dazl's key) never gets the own-key words, whatever was recorded.
 const refusedOutcome = (j: ScanRecord): ScanOutcome => j.provider_refusal === 'request' ? REQUEST_REFUSED
   : (j.provider_refusal === 'own_key' || j.provider_refusal === 'own_key_credit') && j.funded_by !== 'trial' ? OWN_KEY_REFUSED(j.provider_refusal === 'own_key_credit') : SERVICE_REFUSED
@@ -163,14 +176,23 @@ export function scanOutcome(j: ScanRecord): ScanOutcome {
   const o = recordedOutcome(j)
   return Array.isArray(j.wordings) && j.wordings.length ? { ...o, wordings: j.wordings } : o
 }
+function endedEarly(j: ScanRecord, o: ScanOutcome): ScanOutcome {
+  const saved = j.lead_count ?? 0
+  if (j.status !== 'failed' || (o.kind !== 'failed' && o.kind !== 'stopped') || j.error === 'cancelled' || o.save_failed || o.spend_limit || o.refusal || o.says_what_to_do) return o
+  if (saved <= 0 && j.error !== 'accounting_uncertain' && j.error !== 'accounting_failed') return o
+  const ended_early = { saved, href: `/app/leads?job_id=${j.id}` }
+  if (saved <= 0) return { ...o, ended_early }
+  // The recorded words about the charge stay; the ones that say nothing was found or saved are not true of this search.
+  return { ...o, ended_early, label: o.label.replace(' - nothing was saved', ''), ...(o.detail ? { detail: o.detail.replace(/ ?(This is not an empty search: n|N)othing was concluded about whether leads exist\./i, '') } : {}) }
+}
 function recordedOutcome(j: ScanRecord): ScanOutcome {
   // Translate only the fields we display. Retain original IDs and counters in the report.
-  const o = baseOutcome({
+  const o = endedEarly(j, baseOutcome({
     ...j,
     failed_sources: j.failed_sources?.map(sourceEntryText),
     unknown_sources: j.unknown_sources?.map(sourceName),
     evidence_sources: j.evidence_sources?.map(e => ({ ...e, source: sourceName(e.source) })),
-  })
+  }))
   const partial = j.partial_sources ?? []
   if (partial.length === 0 || !PARTIAL_KINDS.includes(o.kind)) return o
   const cause = `${partial.map(sourceEntryText).join('; ')} - the result may be incomplete.`
@@ -238,7 +260,8 @@ function baseOutcome(j: ScanRecord): ScanOutcome {
       case 'spend_config_invalid': return { kind: 'failed', label: 'Failed - the spend configuration was invalid', detail: 'No paid step ran. Raising the budget would not help.', next: { text: 'Try again', href: NEW_SCAN, rerun: true } }
       case 'spend_refused': return { kind: 'stopped', label: 'Stopped - a paid step was refused before it was sent', detail: 'Nothing was concluded about whether leads exist.', next: { text: 'Try again', href: NEW_SCAN, rerun: true }, ...(j.stop_refusal_reason === 'scan_spend_cap' ? { spend_limit: true as const } : {}) }   // the search's own spending limit refused the next step
       case 'accounting_failed': return { kind: 'stopped', label: 'Stopped - the cost of one paid step could not be recorded', detail: 'dazl did not retry it automatically. That step may have been billed, so its worst-case cost stays counted against your limits. This is not an empty search: nothing was concluded about whether leads exist. A new scan runs paid steps again and may be charged again.', next: { text: 'Start a new scan', href: NEW_SCAN } }
-      case 'provider_rate_limited': return { kind: 'stopped', label: 'Stopped - the AI provider rate-limited a request', detail: 'The provider refused a request because of its rate limit. dazl did not retry it automatically, and it does not claim the request was free: it stays counted against your limits. Nothing was concluded about whether leads exist. A new scan runs paid steps again and may be charged again.', next: { text: 'Start a new scan', href: NEW_SCAN } }
+      case 'provider_rate_limited': if (j.provider_refusal === 'service') return LIMITED(j)
+        return { kind: 'stopped', label: 'Stopped - the AI provider rate-limited a request', detail: 'The provider refused a request because of its rate limit. dazl did not retry it automatically, and it does not claim the request was free: it stays counted against your limits. Nothing was concluded about whether leads exist. A new scan runs paid steps again and may be charged again.', next: { text: 'Start a new scan', href: NEW_SCAN } }
       case 'provider_rejected': {
         // #1932: a refusal the provider answered before running anything (no recorded spend on the caller's read)
         // billed nothing, and the release gives the charge and the trial search back - the copy says so. When any
