@@ -8,7 +8,7 @@ live=$(curl -fsS --max-time 30 "$BASE_URL/api/health" | node -e 'let s="";proces
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 git archive "$SHA" web/lib web/package.json | tar -x -C "$tmp"
 cat > "$tmp/web/check.mts" <<'JS'
-const { runStatusOf } = await import('./lib/run-status.ts')
+const { scanOutcome } = await import('./lib/scan/scan-outcome.ts')
 const { plainRun } = await import('./lib/plain-problem.ts')
 const id = 'a'.repeat(24), href = `/app/leads?job_id=${id}`
 let bad = 0
@@ -18,7 +18,7 @@ for (const [error, lead_count, label, text] of [
   ['accounting_uncertain', 0, 'This search ended early.', 'Open search'],
   ['source_error', 0, 'This search hit a problem. Try again', 'Try again'],   // control: passes before and after
 ]) {
-  const run = plainRun(runStatusOf({ id, status: 'failed', error, lead_count }))
+  const run = plainRun({ group: 'technical', ...scanOutcome({ id, status: 'failed', error, lead_count }) })
   const want = error === 'source_error' ? '/app/leads' : href
   const ok = run.label === label && run.next?.text === text && run.next?.href === want
   console.log(`${ok ? 'ok' : 'FAIL'}: ${error} with ${lead_count} saved -> "${run.label}" / ${run.next?.text} ${run.next?.href}`)
@@ -28,7 +28,7 @@ process.exit(bad ? 1 : 0)
 JS
 node --experimental-strip-types --no-warnings "$tmp/web/check.mts"
 # Home and the Campaigns list use the same step (their modules need installed packages, so the commit's text is read)
-for f in web/lib/journey.ts:endedEarlyStep web/app/app/campaigns/campaigns-client.tsx:plainCampaign; do
+for f in web/lib/run-status.ts:ended_early web/lib/journey.ts:endedEarlyStep web/app/app/campaigns/campaigns-client.tsx:plainCampaign; do
   git grep -q -F -e "${f##*:}" "$SHA" -- "${f%%:*}" || { echo "${f%%:*} in $SHA lacks ${f##*:}"; exit 1; }
 done
 echo "live commit $SHA: an interrupted search opens its saved leads and is never offered a refused repeat"
