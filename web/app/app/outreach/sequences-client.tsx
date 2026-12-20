@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import Caveat from '@/app/app/caveat'
 import { holdCopy, kindCopy, reasonCopy } from '@/lib/ops/scheduler-copy'
 import { sequenceGmailWaitLabel } from '@/lib/gmail/notice'
+import { codeText, sequenceStatusText } from '@/lib/plain-codes'
 
 type Step = { step: number; subject: string; body: string; status: string }
 type Sequence = { currentness_held?: boolean; id: string; message_id: string; lead_id: string; to_email: string; status: string; stop_reason: string | null; evidence_state?: 'machine' | 'human' | 'unverified'; steps: Step[] }
@@ -75,7 +76,7 @@ export default function SequencesClient() {
     try {
       const r=await fetch(target,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)})
       const j=await r.json()
-      if (!r.ok) {setNote(COPY[j.error]??(j.code==='autopilot_unavailable'?String(j.error):`Could not complete this action (${j.error ?? r.status}).`));return}
+      if (!r.ok) {setNote(COPY[j.error]??(j.code==='autopilot_unavailable'?String(j.error):`Could not complete this action: ${codeText(j.error, 'refresh the page and check it before trying again')}.`));return}
       setEdit(null);await load()
       setNote(body.action==='approve'?'All three steps approved. Send step 1 above when ready. Steps 2 and 3 then run on schedule unless a reply, bounce or opt-out stops them.': 'Saved.')
       window.dispatchEvent(new Event('sequences-updated'))
@@ -154,15 +155,15 @@ export default function SequencesClient() {
       const liOpen=['draft','approved','active','done'].includes(s.status)
       const gmailDown=!!data.gates?.some(g=>g.id==='gmail'&&!g.ok)
       const waitLabel=gmailDown&&(s.status==='active'||s.status==='approved')?sequenceGmailWaitLabel(gmailStatus):null
-      const label=waitLabel??(s.status==='active'?`Step ${state?.step??1} sent / awaiting step ${(state?.step??1)+1}`:s.status)
+      const label=waitLabel??(s.status==='active'?`Step ${state?.step??1} sent / awaiting step ${(state?.step??1)+1}`:sequenceStatusText(s.status))
       const reason=state?.stop_reason??s.stop_reason
       return <article key={s.id} className="card p-4 mt-4 text-sm">
-        <div className="font-medium">{s.to_email}{data?.test_addresses.map(a=>a.toLowerCase()).includes(s.to_email.toLowerCase()) ? <span className="ml-2 text-[10px] uppercase tracking-wide text-[#111] border border-[#999] px-1 py-0.5">test mode</span> : null}</div><div className="text-xs text-[#555] mt-1">{label}{reason?` (${reason==='evidence_withdrawn'?'lead confirmation withdrawn':reason==='policy_stop'?'stopped by policy':reason==='followups_need_google'?'Follow-ups need a Gmail connection':reason})`:''}{state?.next_due_at?` - due ${new Date(state.next_due_at*1000).toLocaleString()}`:''}</div>
+        <div className="font-medium">{s.to_email}{data?.test_addresses.map(a=>a.toLowerCase()).includes(s.to_email.toLowerCase()) ? <span className="ml-2 text-[10px] uppercase tracking-wide text-[#111] border border-[#999] px-1 py-0.5">test mode</span> : null}</div><div className="text-xs text-[#555] mt-1">{label}{reason?` (${codeText(reason)})`:''}{state?.next_due_at?` - due ${new Date(state.next_due_at*1000).toLocaleString()}`:''}</div>
         {s.currentness_held&&<p className="text-xs border-l-2 border-black pl-3 mt-2">Held: event timing and current need are unconfirmed. Unsent steps will not run. Sequence status and original words are preserved.</p>}
         {s.evidence_state==='human'&&['draft','approved'].includes(s.status)&&<p className="text-xs text-[#333] border-l-2 border-[#111] pl-3 mt-2">Lead confirmed by you - dazl did not verify the quote. Approving this set approves your own confirmation, not a dazl verification; withdrawing it stops unsent steps.</p>}
         {s.evidence_state==='unverified'&&['draft','approved'].includes(s.status)&&<p className="text-xs text-[#111] font-medium border-l-2 border-[#111] pl-3 mt-2">Lead confirmation withdrawn - this set cannot be approved or send further steps unless you re-confirm the lead or dazl verifies it.</p>}
         {s.steps.map(st=><div key={st.step} className="mt-4 border-t border-black/10 pt-3">
-          <h3 className="font-medium">Step {st.step}{st.step>1?` - ${st.step===2?'3':'7'} days after step 1`:''} ({st.status})</h3>
+          <h3 className="font-medium">Step {st.step}{st.step>1?` - ${st.step===2?'3':'7'} days after step 1`:''} ({sequenceStatusText(st.status)})</h3>
           {edit?.id===s.id&&edit.step===st.step?<div className="mt-2">
             <label className="block">Subject<input className="field w-full" value={edit.subject} maxLength={150} onChange={e=>setEdit({...edit,subject:e.target.value})}/></label>
             <label className="block mt-2">Message<textarea className="field w-full" rows={6} value={edit.body} maxLength={3000} onChange={e=>setEdit({...edit,body:e.target.value})}/></label>

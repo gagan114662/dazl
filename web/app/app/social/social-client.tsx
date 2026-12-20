@@ -1,6 +1,7 @@
 'use client'
 import { useState } from 'react'
 import { acknowledged, count, nullableText, postJson, record, string, useSnapshot, writeError } from '../request-state'
+import { platformStatusText } from '@/lib/plain-codes'
 import ThreadMetrics from './thread-metrics'
 import { Pill } from '../ui/bits'
 
@@ -63,7 +64,7 @@ export default function SocialClient() {
     setBusy('refresh'); setMsg('')
     try {
       const j = await postJson('/api/replies', { action: 'refresh' }, isRefresh)
-      const parts = Object.entries(j.platforms).map(([p, s]) => `${p === 'x' ? 'X' : 'Reddit'}: ${s === 'ok' ? 'checked' : s.replaceAll('_', ' ')}`)
+      const parts = Object.entries(j.platforms).map(([p, s]) => `${p === 'x' ? 'X' : 'Reddit'}: ${platformStatusText(s)}`)
       const kept = `${j.added} new thread${j.added === 1 ? '' : 's'} found`
       const dropped = j.filtered > 0 ? `, ${j.filtered} off-topic result${j.filtered === 1 ? '' : 's'} filtered out` : ''
       const gradedPart = j.graded > 0 ? ` Matches graded for buyer intent: ${j.graded}.` : ''

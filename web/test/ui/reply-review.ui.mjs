@@ -54,7 +54,7 @@ const run = async (width, label) => {
   assert.match(text, /needs your review/)
   assert.match(text, /Follow-ups stopped: this reply needs your review/)
   assert.match(text, /opted out/)
-  assert.match(text, /Follow-ups stopped \(opt out\)/)
+  assert.match(text, /Follow-ups stopped \(they opted out\)/)
   assert.match(text, /interested/)
   if (shots) await page.screenshot({ path: path.join(shots, `inbox-review-${label}.png`), fullPage: true })
   await ctx.close()

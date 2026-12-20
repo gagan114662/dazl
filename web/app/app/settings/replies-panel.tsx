@@ -1,4 +1,5 @@
 'use client'
+import { replyLabel } from '@/lib/plain-codes'
 import { useEffect, useState } from 'react'
 import { GMAIL_EXPLAINER_PATH } from '@/lib/auth-google-explainer'
 import { CONSENT_NEEDED_NOTICE, performReplyAction, replyReadingState, type GmailStatus } from '@/lib/outreach/replies-view'
@@ -110,7 +111,7 @@ export default function RepliesPanel() {
         </div>
       )}
       {msg && <p className="text-sm text-[#555] mt-2">{msg}</p>}
-      {i.inbound.length > 0 && <details className="mt-3 text-sm"><summary className="cursor-pointer text-[#555]">Recent replies ({i.inbound.length})</summary><ul className="mt-2 text-xs text-[#555] space-y-1">{i.inbound.map((m, n) => <li key={n}>{new Date(m.received_at * 1000).toLocaleString()}: {m.from_email}, {m.classification.replace(/_/g, ' ')}: {m.excerpt}</li>)}</ul></details>}
+      {i.inbound.length > 0 && <details className="mt-3 text-sm"><summary className="cursor-pointer text-[#555]">Recent replies ({i.inbound.length})</summary><ul className="mt-2 text-xs text-[#555] space-y-1">{i.inbound.map((m, n) => <li key={n}>{new Date(m.received_at * 1000).toLocaleString()}: {m.from_email}, {replyLabel(m.classification)}: {m.excerpt}</li>)}</ul></details>}
     </div>
   )
 }

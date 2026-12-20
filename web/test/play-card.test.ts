@@ -13,7 +13,7 @@ test('pace and status come from the play and a weekly watch on the same request,
   const job = { status: 'done', error: null, created_at: Date.UTC(2026, 9, 27) / 1000, query: 'Q' }
   assert.equal(playPace(job, []).status, 'done'); assert.match(playPace(job, []).pace, /^Ran once, /)
   assert.deepEqual(playPace(job, [{ query: 'Q', active: true, next_run_at: Date.UTC(2026, 10, 3) / 1000, paused_reason: null }]).label, 'Live')
-  assert.equal(playPace(job, [{ query: 'Q', active: false, next_run_at: null, paused_reason: 'quota_reached' }]).pace, 'Weekly, paused (quota reached)')
+  assert.equal(playPace(job, [{ query: 'Q', active: false, next_run_at: null, paused_reason: 'quota_reached' }]).pace, "Weekly, paused: this month's searches are used up")
   assert.equal(playPace(job, [{ query: 'Other', active: true, next_run_at: null, paused_reason: null }]).status, 'done', 'another request\'s watch does not count')
   assert.equal(playPace({ ...job, status: 'running' }, []).status, 'running')
   // The watch list could not be read: the schedule is unknown, never "Ran once".

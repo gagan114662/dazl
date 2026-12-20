@@ -4,7 +4,9 @@
 const SOURCE_LABEL: Record<string, string> = {
   query: 'Search', hiring_feed: 'Hiring feed', csv: 'CSV import', manual_source: 'Added by you',
   watch: 'Watched search', monitor: 'Monitor', commenter: 'Commenters on a post', first_party: 'Your site visitors',
+  discover: 'Search',
 }
+export const sourceLabel = (id: string): string => Object.hasOwn(SOURCE_LABEL, id) ? SOURCE_LABEL[id] : 'Other source'
 export function signalLabel(id: string): string {
   if (id === 'unknown') return 'No signal type'
   if (id.startsWith('source:')) { const s = id.slice(7); return `${SOURCE_LABEL[s] ?? `${s.charAt(0).toUpperCase()}${s.slice(1).replace(/_/g, ' ')}`} (signal type not graded)` }

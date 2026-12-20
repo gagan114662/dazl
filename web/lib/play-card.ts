@@ -2,6 +2,7 @@
 // and the next actions when a play found nothing useful. Pure and display-only: nothing here runs a scan; an action only
 // opens Leads, which links to the home page's search form (GetFoolish/dazl-qa#6).
 import type { ResearchCause } from './lead-state.ts'
+import { codeText } from './plain-codes.ts'
 export interface PlayIcp { summary?: string; who?: string[]; industries?: string[]; where?: string[]; sizes?: string[]; signals?: string[]; exclude?: string[]; window_days?: number }
 // #1042: auto = the first play's automatic repeat, which runs every day; skipped = a run the free plan's daily cap skipped
 export interface PlayWatch { query: string; active: boolean; next_run_at: number | null; paused_reason: string | null; last_job_id?: string | null; auto?: boolean; skipped?: { at: number; next_run_at: number | null } | null }
@@ -80,7 +81,7 @@ export function playPace(job: { status: string; error: string | null; created_at
     return { status: job.status === 'failed' && job.error !== 'no_candidates' ? 'failed' : 'done', label: last, pace: `Last run ${day(job.created_at)}; schedule unavailable` }
   }
   if (w && w.active) return { status: 'live', label: 'Live', pace: `Runs ${every}${w.next_run_at ? `, next ${day(w.next_run_at)}` : ''}` }
-  if (w) return { status: 'paused', label: 'Paused', pace: `${Every}, paused${w.paused_reason ? ` (${w.paused_reason.replace(/_/g, ' ')})` : ''}` }
+  if (w) return { status: 'paused', label: 'Paused', pace: `${Every}, paused${w.paused_reason ? `: ${codeText(w.paused_reason)}` : ''}` }
   if (job.status === 'failed' && job.error === 'no_candidates') return { status: 'done', label: 'No results', pace: `Ran once, ${day(job.created_at)}` }
   if (job.status === 'failed') return { status: 'failed', label: job.error === 'cancelled' ? 'Stopped' : 'Failed', pace: `Ran once, ${day(job.created_at)}` }
   return { status: 'done', label: 'Ran once', pace: `Ran once, ${day(job.created_at)}` }

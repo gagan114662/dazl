@@ -1,4 +1,5 @@
 'use client'
+import { codeText } from '@/lib/plain-codes'
 import { useEffect, useState } from 'react'
 import GmailGate from '../gmail-gate'
 import { followupAsk } from '@/lib/outreach/followup-ask'
@@ -184,7 +185,7 @@ export default function FollowupsClient() {
                   <div key={t.thread_id} data-testid="stopped-row" className={ROW}>
                     <div className={WHO}>
                       <div className="font-medium">{t.company || t.name || t.to_email}</div>
-                      <div className="text-[#666] text-xs">{STOPPED[t.stopped ?? ''] ?? `Stopped (${t.stopped})`}</div>
+                      <div className="text-[#666] text-xs">{STOPPED[t.stopped ?? ''] ?? `Stopped: ${codeText(t.stopped)}`}</div>
                     </div>
                     <div className={SIDE}>{t.followups_sent} of 2 sent</div>
                   </div>
