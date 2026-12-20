@@ -97,12 +97,12 @@ if (localCodex) {
   } catch { refuse('Local Codex requires Python 3 and the Dazl completion schemas.') }
   console.error('Private Codex CLI · ChatGPT login · no provider keys or paid contact passes')
 }
-let claude: { version: string; turn: ReturnType<typeof import('./claude-local.mts').claudeTurn>; model: string } | undefined
+let claude: { version: string; turn: ReturnType<typeof import('./claude-local.mts').claudeTurn>; model: string; effort: string } | undefined
 if (localClaude) {
-  const { subscriptionLogin, claudeTurn, CLAUDE_MODEL } = await import('./claude-local.mts')
+  const { subscriptionLogin, claudeTurn, CLAUDE_MODEL, CLAUDE_EFFORT } = await import('./claude-local.mts')
   const { personalTransport } = await import('./codex-local.mts')
   const login = await subscriptionLogin().catch((error: Error) => refuse(error.message))
-  try { claude = { version: login.version, turn: claudeTurn(), model: CLAUDE_MODEL } }
+  try { claude = { version: login.version, turn: claudeTurn(undefined, login.version), model: CLAUDE_MODEL, effort: CLAUDE_EFFORT } }
   catch { refuse('The Claude CLI run requires Python 3 and the Dazl completion schemas.') }
   personal = personalTransport(claude!.turn)
   Object.assign(process.env, personal.env)
@@ -293,13 +293,13 @@ const budgetStopped = results.some(r => r.error === 'budget_stopped')
 const stopped = costUnsettled ? 'cost_unsettled' : costOverCap ? 'cost_over_cap' : budgetStopped ? 'budget_stopped' : null
 const stopNote = stopped ? `Benchmark stopped after ${results.length}/${cases.length} cases: ${costUnsettled
   ? 'reconcile unsettled spend before running more.' : costOverCap ? 'settled spend exceeded the case cap.' : 'the scan stopped at its spending limit.'}\n\n` : ''
-const modeLine = claude ? `mode: claude-cli · ${claude.model} · Claude Code ${claude.version} · compare only with the same mode, model and CLI version` : ''
+const modeLine = claude ? `mode: claude-cli · ${claude.model} (${claude.effort} effort) · Claude Code ${claude.version} · compare only with the same mode, model and CLI version` : ''
 const table = stopNote + matrixTable(results, thresholds, { commit, date, contacts: contacts ? savedContactKeys : null })
 const outDir = path.resolve(expand(opt('out') ?? process.env.MATRIX_OUT ?? path.join(root, '..', 'matrix-local-results')))
 mkdirSync(outDir, { recursive: true })
 const stamp = `${new Date().toISOString().slice(0, 10)}-${commit}-${Date.now().toString(36)}`
 writeFileSync(path.join(outDir, `${stamp}.txt`), (modeLine ? modeLine + '\n' : '') + table + '\n')
-if (flag('json') || stopped || localCli) writeFileSync(path.join(outDir, `${stamp}.json`), JSON.stringify({ commit, date, engine, receipts, ...(localCodex ? { codex_model: flag('luna') ? 'gpt-6-luna' : 'cli-default' } : {}), ...(claude ? { claude_model: claude.model, claude_cli_version: claude.version, timeout_s: timeoutS, claude_usage: { ...claude.turn.report(), retried_turns: personal?.retried() } } : {}), mode: claude ? 'claude-cli' : localCodex ? 'codex-cli' : chatgpt ? 'chatgpt' : contacts ? 'contacts' : 'budget', cap_usd: cap, thresholds, planned_cases: cases.length, ...(stopped ? { stopped } : {}), results }, null, 2))
+if (flag('json') || stopped || localCli) writeFileSync(path.join(outDir, `${stamp}.json`), JSON.stringify({ commit, date, engine, receipts, ...(localCodex ? { codex_model: flag('luna') ? 'gpt-6-luna' : 'cli-default' } : {}), ...(claude ? { claude_model: claude.model, claude_effort: claude.effort, claude_cli_version: claude.version, timeout_s: timeoutS, claude_usage: { ...claude.turn.report(), retried_turns: personal?.retried() } } : {}), mode: claude ? 'claude-cli' : localCodex ? 'codex-cli' : chatgpt ? 'chatgpt' : contacts ? 'contacts' : 'budget', cap_usd: cap, thresholds, planned_cases: cases.length, ...(stopped ? { stopped } : {}), results }, null, 2))
 console.log(`engine: ${engine}`)
 if (claude) console.log(modeLine)
 console.log(table)

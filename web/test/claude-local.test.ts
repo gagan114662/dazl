@@ -15,8 +15,8 @@ const LOGIN = { loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstPart
 const url = 'https://example.org/opening'
 type Event = Record<string, unknown>
 const init = (tools: string[], over: Event = {}): Event => ({ type: 'system', subtype: 'init', model: CLAUDE_MODEL, tools, mcp_servers: [], apiKeySource: 'none', claude_code_version: '2.1.353', ...over })
-const called = (name: string): Event => ({ type: 'assistant', message: { model: CLAUDE_MODEL, content: [{ type: 'tool_use', name, input: {} }] } })
-const found = (text: string): Event => ({ type: 'user', message: { content: [{ type: 'tool_result', content: text }] } })
+const called = (name: string): Event => ({ type: 'assistant', message: { model: CLAUDE_MODEL, content: [{ type: 'tool_use', id: `id-${name}`, name, input: {} }] } })
+const found = (content: unknown, over: Event = {}): Event => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'id-WebSearch', content, ...over }] } })
 const limit = (over: Event = {}): Event => ({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', isUsingOverage: false, ...over } })
 const result = (over: Event = {}): Event => ({ type: 'result', subtype: 'success', is_error: false, result: 'answer', total_cost_usd: 0.05, modelUsage: { [CLAUDE_MODEL]: {} }, permission_denials: [], ...over })
 const groups = { groups: [[{ title: 'Opening', url, snippet: 'A clinic opened' }, { title: 'Made up', url: 'https://invented.example/', snippet: 'x' }]] }
@@ -100,13 +100,15 @@ test('#2249 a turn that is not subscription-paid, not the fixed model or used an
     ['another model', swap(0, init([], { model: 'claude-other-1' })), /codex_startup_denied/],
     ['a file tool was offered', swap(0, init(['Read'])), /codex_startup_denied/],
     ['an MCP server was loaded', swap(0, init([], { mcp_servers: [{ name: 'x' }] })), /codex_startup_denied/],
+    ['the CLI updated itself mid-run', swap(0, init([], { claude_code_version: '2.1.999' })), /codex_startup_denied/],
     ['a tool was used', lines([ok[0], called('Bash'), ok[2]]), /codex_incomplete/],
     ['the turn failed', swap(2, result({ is_error: true })), /codex_incomplete/],
     ['rate limited', swap(2, result({ is_error: true, api_error_status: 429 })), /codex_limit/],
+    ['another model did the work', swap(2, result({ modelUsage: { [CLAUDE_MODEL]: {}, 'claude-other-1': {} } })), /codex_incomplete/],
     ['cut short', lines(ok.slice(0, 2)), /codex_incomplete/],
     ['no start event', lines(ok.slice(1)), /codex_startup_denied/],
     ['not JSON', 'Not logged in', /codex_output_invalid/],
-  ] as [string, string, RegExp][]) assert.throws(() => parseClaudeTurn(out, false), code, why)
+  ] as [string, string, RegExp][]) assert.throws(() => parseClaudeTurn(out, false, '2.1.353'), code, why)
 })
 
 test('#2249 a search turn needs a real search, and a link the search never returned is dropped', () => {
@@ -114,6 +116,15 @@ test('#2249 a search turn needs a real search, and a link the search never retur
   assert.deepEqual(JSON.parse(parsed.answer), [[groups.groups[0][0]]])
   assert.deepEqual(parsed.models, [CLAUDE_MODEL, 'claude-haiku-5-5'])
   assert.throws(() => parseClaudeTurn(lines(searchEvents.filter(e => e !== searchEvents[1])), true), /codex_no_search/)
+  // the same result as text blocks keeps its link (review of this change)
+  const links = `Links: [{"title":"Opening","url":"${url}"}]`
+  const swap = (event: Event) => lines(searchEvents.map((e, i) => i === 3 ? event : e))
+  assert.deepEqual(JSON.parse(parseClaudeTurn(swap(found([{ type: 'text', text: links }])), true).answer), [[groups.groups[0][0]]])
+  // a search that failed, gave no result, or whose links cannot be matched is a failed turn, never a good one that found nothing
+  for (const bad of [found('Web search failed', { is_error: true }), limit(), found('[Opening](https://elsewhere.example/)')])
+    assert.throws(() => parseClaudeTurn(swap(bad), true), /codex_turn_failed/)
+  const none = searchEvents.map((e, i) => i === 3 ? found('No results') : i === 5 ? result({ structured_output: { groups: [[]] } }) : e)
+  assert.equal(parseClaudeTurn(lines(none), true).answer, '[[]]')
 })
 
 test('#2249 a search and a model turn pass through the shared transport; dollars are an equivalent, apart from spend', async t => {
@@ -130,6 +141,10 @@ test('#2249 a search and a model turn pass through the shared transport; dollars
     body: JSON.stringify({ transport: 'codex', prompt: 'plan', max_tokens: 4096 }) }), /codex_stopped/)
   assert.equal(limited.reason(), 'codex_limit')
   assert.deepEqual(limited.usage(), { search_turns: 0, model_turns: 1 }, 'a usage limit is never retried')
+
+  // words on a web page are not the CLI's own error
+  const page = claudeTurn(stub(t, { events: [init(['StructuredOutput', 'WebSearch']), called('WebSearch'), found('Too many requests for dentists')], code: 1 }).bin)
+  await assert.rejects(page('web_search', 'q', AbortSignal.timeout(20_000)), /codex_turn_failed/)
 })
 
 test('#2249 npm run bench -- --claude names its mode and refuses anything but the subscription', async t => {
