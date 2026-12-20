@@ -26,24 +26,31 @@ export function nameSpellings(name: string): string[][] {
 
 // Does the address's local part carry this person's own name (first, last, first.last, flast, firstl...)? A published
 // address shaped like the person's name is the only person binding read here; a shared inbox never is.
+// Through a spelling other than the plain letters of the name, only an address with both full names counts: joerg@ or j.mueller@ can be
+// another person's, and a wrong recipient is worse than a missing one (#2251).
+const carriesFullName = (l: string, name: string) => nameSpellings(name).some(parts => {
+  const first = parts[0] ?? '', last = parts.at(-1) ?? ''
+  return parts.length >= 2 && first.length >= 2 && last.length >= 2 && (l === first + last || l === last + first)
+})
 export function nameBound(local: string, name: string): boolean {
+  const parts = name.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').match(/[a-z]+/g) ?? []
+  if (parts.length === 0) return false
   const l = local.split('+')[0].replace(/[._-]/g, '')
-  return nameSpellings(name).some((parts, _, [plain]) => {
-    if (parts.length === 0) return false
-    const first = parts[0] ?? '', last = parts[parts.length - 1] ?? ''
-    const shapes = new Set([first, `${first}${last}`, `${first[0]}${last}`, `${first}${last[0]}`, `${last}${first}`, `${last}${first[0]}`])
-    if (parts.length === 1) return l === first && plain![0]!.length >= 3
-    return shapes.has(l) || (l === last && plain!.at(-1)!.length >= 4)
-  })
+  if (carriesFullName(l, name)) return true
+  if (l.length === 1 && /[ßøæœłđðþı]/i.test(name)) return false   // such a letter splits the plain reading: s@ is not Søren's
+  const first = parts[0] ?? '', last = parts[parts.length - 1] ?? ''
+  const shapes = new Set([first, `${first}${last}`, `${first[0]}${last}`, `${first}${last[0]}`, `${last}${first}`, `${last}${first[0]}`])
+  if (parts.length === 1) return l === first && first.length >= 3
+  return shapes.has(l) || (l === last && last.length >= 4)
 }
 // Beside the name is not enough for a department's mailbox (communications@ printed next to a director): the address must also
 // carry something of the person - their surname or first name (three letters or more), or their initials (dmr@ for Dana M. Ruiz).
 export function tiedToName(local: string, person: string): boolean {
+  const parts = person.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').match(/[a-z]+/g) ?? []
   const l = local.toLowerCase().split('+')[0].replace(/[^a-z]/g, '')
-  return nameSpellings(person).some((parts, _, [plain]) => {
-    if (parts.length < 2 || !l) return false
-    const first = parts[0]!, last = parts[parts.length - 1]!
-    if ((plain!.at(-1)!.length >= 3 && l.includes(last)) || (plain![0]!.length >= 3 && l.includes(first))) return true
-    return l.length >= 2 && l.length <= 4 && l[0] === first[0] && l[l.length - 1] === last[0]
-  })
+  if (parts.length < 2 || !l) return false
+  if (carriesFullName(l, person)) return true
+  const first = parts[0]!, last = parts[parts.length - 1]!
+  if ((last.length >= 3 && l.includes(last)) || (first.length >= 3 && l.includes(first))) return true
+  return l.length >= 2 && l.length <= 4 && l[0] === first[0] && l[l.length - 1] === last[0]
 }

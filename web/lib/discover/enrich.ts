@@ -231,24 +231,26 @@ function namesakeNearer(field: string, buyer: string, local: string): boolean {
   const isFirst = (w: string) => nameSpellings(w).some(p => p.length > 0 && mine.some(m => m[0] === p[0]))
   const isLast = (w: string) => nameSpellings(w).some(p => p.length > 0 && mine.some(m => m.at(-1) === p.at(-1)))
   const words = [...text.matchAll(/[\p{L}’'-]+/gu)].map(m => ({ w: m[0], at: m.index, end: m.index + m[0].length }))
-  const at = words.findLastIndex(x => /^\p{Lu}/u.test(x.w) && isLast(x.w))
-  if (at < 0) return false
-  let name = words[at].w
-  const names: string[] = []
-  for (let i = at - 1; i >= Math.max(0, at - 3) && NAME_WORD.test(words[i].w) && /^\.?\s+$/.test(text.slice(words[i].end, words[i + 1].at)); i--) {
-    if (isFirst(words[i].w)) {
-      // "Müller, Jörg" followed by the next entry: that first name is already spoken for
-      if (i > 0 && isLast(words[i - 1].w) && /^,\s*$/.test(text.slice(words[i - 1].end, words[i].at))) break
-      return false
+  for (let at = words.length - 1; at >= 0; at--) {
+    if (!/^\p{Lu}/u.test(words[at].w) || !isLast(words[at].w)) continue
+    let name = words[at].w, spoken = false
+    const names: string[] = []
+    for (let i = at - 1; i >= Math.max(0, at - 3) && NAME_WORD.test(words[i].w) && /^\.?\s+$/.test(text.slice(words[i].end, words[i + 1].at)); i--) {
+      if (isFirst(words[i].w)) {
+        if (i > 0 && isLast(words[i - 1].w) && /^,\s*$/.test(text.slice(words[i - 1].end, words[i].at))) { spoken = true; break }
+        return false
+      }
+      names.push(name = `${words[i].w} ${name}`)
     }
-    names.push(name = `${words[i].w} ${name}`)
+    const next = words[at + 1]
+    if (next && /^\p{Lu}/u.test(next.w) && /^,\s*$/.test(text.slice(words[at].end, next.at))) {
+      if (isFirst(next.w)) return false
+      names.push(`${next.w} ${words[at].w}`)
+    }
+    if (names.some(n => nameBound(local, n))) return true
+    if (spoken) return false
   }
-  const next = words[at + 1]
-  if (next && /^\p{Lu}/u.test(next.w) && /^,\s*$/.test(text.slice(words[at].end, next.at))) {   // "Müller, Jan"
-    if (isFirst(next.w)) return false
-    names.push(`${next.w} ${words[at].w}`)
-  }
-  return names.some(n => nameBound(local, n))
+  return false
 }
 // An initial or a first name can fit two coworkers. A model repeating the
 // requested buyer's name is not proof when the directory assigns the address

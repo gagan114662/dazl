@@ -24,11 +24,11 @@ async function contact(html: string, person: string, title: string, email: strin
 
 for (const [person, title, local] of [
   ['Jörg Müller', 'Geschäftsführer', 'joerg.mueller'],
-  ['Jörg Müller', 'Geschäftsführer', 'j.mueller'],
+  ['Jörg Müller', 'Geschäftsführer', 'mueller.joerg'],
   ['Jörg Müller', 'Geschäftsführer', 'jorg.muller'],
-  ['Nina Strauß', 'Inhaberin', 'strauss'],
+  ['Nina Strauß', 'Inhaberin', 'nina.strauss'],
   ['Søren Møller', 'Direktør', 'soeren.moeller'],
-  ['Paweł Małecki', 'Właściciel', 'pmalecki'],
+  ['Paweł Małecki', 'Właściciel', 'pawel.malecki'],
 ]) test(`#2251 the address printed for ${person} (${local}@) is kept`, async () => {
   const email = `${local}@${SITE}`
   assert.deepEqual(await contact(card(person, title, email) + colleague, person, title, email), { person, email })
@@ -90,4 +90,26 @@ test('#2251 the surname printed again as the business name does not take the add
 test('#2251 a practice named after the buyer does not take their address away', async () => {
   const email = `druiz@${SITE}`
   assert.deepEqual(await contact(`<p>Dana Ruiz, DDS</p><p>Owner</p><p>Dr. Ruiz Family Dental ${email}</p><p>Eva Klein eva.klein@${SITE}</p>`, 'Dana Ruiz', 'Owner', email), { person: 'Dana Ruiz', email })
+})
+
+// Two people can fit a short address; only one that carries both full names is read through a written-out spelling.
+test('#2251 control: a short address is not given to the buyer when a namesake is printed before it', async () => {
+  const j = `j.mueller@${SITE}`, page = (...lines: string[]) => ['Jörg Müller', 'Geschäftsführer', ...lines].map(l => `<p>${l}</p>`).join('')
+  for (const [email, ...lines] of [
+    [j, 'Jan Mueller', 'Leiter der Werkstatt', 'Autohaus Müller GmbH', j],
+    [j, 'Jan Mueller, Werkstatt, Autohaus Müller GmbH', j],
+    [j, 'Jan Mueller leitet die Werkstatt der Schreinerei Müller.', j],
+    [j, 'Mueller Jan', 'Werkstatt', j],
+    [j, 'Jan (Hansi) Mueller', 'Werkstatt', j],
+    [j, 'Jan Mueller', 'Werkstatt', 'er '.repeat(90), j],
+    [`joerg@${SITE}`, 'Jörg Klein', 'Werkstatt', `joerg@${SITE}`],
+  ]) assert.equal((await contact(page(...lines), 'Jörg Müller', 'Geschäftsführer', email)).email, null, lines.join(' / '))
+  const druiz = `druiz@${SITE}`
+  assert.equal((await contact(`<p>Dana Ruiz</p><p>Owner</p><p>Diego Ruiz</p><p>Head of the Workshop</p><p>Casa Ruiz LLC</p><p>${druiz}</p>`, 'Dana Ruiz', 'Owner', druiz)).email, null)
+})
+test('#2251 control: a written-out spelling needs both full names', () => {
+  for (const local of ['j.mueller', 'joerg', 'mueller', 'joergm']) { assert.equal(nameBound(local, 'Jörg Müller'), false, local); assert.equal(tiedToName(local, 'Jörg Müller'), false, local) }
+  assert.equal(nameBound('j.mueller', 'J. Müller'), false)
+  for (const local of ['joerg.mueller', 'muellerjoerg', 'j.muller']) assert.equal(nameBound(local, 'Jörg Müller'), true, local)
+  assert.equal(nameBound('nina', 'Nina Strauß'), true)
 })

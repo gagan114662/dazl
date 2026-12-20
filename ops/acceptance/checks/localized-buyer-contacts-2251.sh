@@ -17,6 +17,7 @@ const cases: [string, boolean][] = [
   ['joerg.mueller@ is Jörg Müller', nameBound('joerg.mueller', 'Jörg Müller')],
   ['nina.strauss@ is Nina Strauß', nameBound('nina.strauss', 'Nina Strauß')],
   ['eva.klein@ is not Jörg Müller', !nameBound('eva.klein', 'Jörg Müller')],
+  ['j.mueller@ is not taken for Jörg Müller', !nameBound('j.mueller', 'Jörg Müller')],
   ['s@ is not Søren Møller', !nameBound('s', 'Søren Møller')],
   ['kontakt@ is a shared desk', isGenericInbox('kontakt@nordwind.example')],
   ['a listed role and one listed email are read', person(['dana@nordwind.example']).email === 'dana@nordwind.example' && /Owner/.test(person([]).role ?? '')],
