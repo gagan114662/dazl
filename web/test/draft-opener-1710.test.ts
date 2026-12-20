@@ -178,3 +178,27 @@ test('#1710 a headline with the "was" left out, or a line about a longer-named c
     assert.equal(opener({ evidence_excerpt: line, signal: 'Hiring a nurse', signal_kind: null }), 'I saw your job posting, dated October 30, 2025.', line)
   }
 })
+
+test('#1710 a word that only names what was opened, won or hired for is not bad news; what happened to the company is', () => {
+  for (const line of ['Cedar Studio hired a new fraud analyst', 'Cedar Studio opened a new injury clinic', 'Cedar Studio opened a fine dining restaurant', 'Cedar Studio opened a fail-safe lab',
+    'Cedar Studio opened a new office in Leeds, creating 40 jobs and a loss-prevention team', 'Cedar Studio won a contract to build a fatal-accident reporting system']) {
+    assert.match(body({ evidence_excerpt: line }), new RegExp(`I saw that on October 30, 2025, ${line}\\.[^]*That news is why I'm writing`))
+  }
+  assert.equal(opener({ evidence_excerpt: 'Cedar Studio is hiring a Fraud Analyst', signal: 'Hiring an analyst', signal_kind: null }), 'I saw from the October 30, 2025 posting that Cedar Studio is hiring a Fraud Analyst.')
+  for (const line of ['Cedar Studio opened in 2019 and was fined £2m', 'Cedar Studio raised £2m after a data breach', 'Cedar Studio opened an office. It was fined in May.',
+    'Cedar Studio expanded but lost its main contract', 'Cedar Studio opened a clinic and lost its licence', 'Cedar Studio growth hit by fraud']) {
+    const text = body({ evidence_excerpt: line })
+    assert.equal(text.split('\n\n')[1], 'I came across Cedar Studio and thought it was worth writing directly.', line)
+    assert.doesNotMatch(text, /is why I'm writing/, line)
+  }
+})
+
+test('#1710 "X sold to Y" and "X set to open" are headlines, and a job title does not start with the company', () => {
+  for (const line of ['Cedar Studio sold to Harbour Group', 'Cedar Studio set to open in Leeds', 'Cedar Studio expected to open in Leeds']) {
+    assert.equal(opener({ evidence_excerpt: line }), 'I saw the October 30, 2025 news about Cedar Studio.', line)
+  }
+  const job = (evidence_excerpt: string) => opener({ signal: 'Hiring a nurse', signal_kind: null, evidence_excerpt })
+  assert.equal(job('Cedar Studio - Nurse'), 'I saw your job posting for Nurse, dated October 30, 2025.')
+  assert.equal(job('Cedar Studio: Nurse'), 'I saw your job posting for Nurse, dated October 30, 2025.')
+  assert.equal(job('Cedar Studio Nurse Practitioner - Leeds'), 'I saw your job posting, dated October 30, 2025.')
+})

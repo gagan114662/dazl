@@ -134,7 +134,7 @@ const OTHER_VOICE = /(?<![\p{L}\p{N}])(?:[Ww]e|[Oo]urs?|us|[Mm]y|[Yy]ours?|[Yy]o
 const LEGAL_SUFFIX = new Set('inc incorporated ltd limited llc llp lp plc corp corporation co company gmbh ag sa sas bv nv ab pty pte'.split(' '))
 const nameWord = (w: string) => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
 // "X named best studio", "X awarded £2m contract", "X acquired by Y", "X selected to supply ..." are passive headlines with the "was" left out.
-const PASSIVE_HEADLINE = /^(?:(?:named|awarded|selected|shortlisted|crowned|ranked|recogni[sz]ed|nominated)\b|(?:\p{L}+ed|hit|built|bought|sold|chosen|set) (?:by|as|among|for|of|over|at|to (?!(?:an?|the|its|their)\b)(?=\p{Ll}))(?![\p{L}\p{N}]))/u
+const PASSIVE_HEADLINE = /^(?:(?:named|awarded|selected|shortlisted|crowned|ranked|recogni[sz]ed|nominated)\b|(?:\p{L}+ed|hit|built|bought|sold|chosen|set) (?:by|as|among|for|of|over|at)\b|(?:sold|set|chosen) to\b|\p{L}+ed to (?!(?:an?|the|its|their)\b)\p{Ll})/u
 function statementVerb(line: string, company: string): string {
   const words = line.split(/\s+/).filter(Boolean)
   const name = company.split(/\s+/).map(nameWord).filter(Boolean)
@@ -162,17 +162,39 @@ function postedRole(line: string, company: string): string {
   let role = (line.split(/\s*[|•·]\s*/)[0] ?? '').trim()
   const tail = /^(.+?)(?:\s+[-–—]\s+|,\s+|\s+(?:at|@)\s+)([^-–—]+)$/i.exec(role)
   if (tail && same(tail[2])) role = tail[1].trim()
-  // "X seeks a nurse" is a sentence about the company, not a title; "X - Nurse" is one after the name is taken off.
-  if (own && role.toLowerCase().startsWith(own) && /^ ?\p{Ll}/u.test(role.slice(own.length))) return ''
+  // "X - Nurse" loses the name; "X seeks a nurse" is a sentence about the company, and "X Nurse" cannot be told apart.
+  const words = role.split(/\s+/)
+  const n = own ? own.split(' ').length : 0
+  if (n && words.length > n && words.slice(0, n).map(nameWord).join(' ') === own) {
+    if (/^[-–—]$/.test(words[n])) role = words.slice(n + 1).join(' ')
+    else if (/:$/.test(words[n - 1])) role = words.slice(n).join(' ')
+    else return ''
+  }
   const notTitle = /[.!?]\s|[.!?]$|[$£€]|\b(?:19|20)\d{2}\b|\b(?:is|are|was|were|has|have|we|you|our|your|join|looking|seeking|posted|apply|employer|salary|hourly|per (?:hour|week|year)|ago|log ?in|sign ?in)\b/i
   return role && role.split(/\s+/).length <= 20 && !same(role) && !notTitle.test(role) ? role : ''
 }
 // Lines that deny, stop or dispute the event: their words are kept, and no reason for writing is drawn from them.
-const DISPUTED = /\b(?:not|never|no longer|without|den(?:y|ies|ied)|disput\w+|alleg\w+|accus\w+|lawsuit|rumou?r\w*|cancel\w*|paus(?:e|es|ed|ing)|halt\w*|stopp\w+|suspend\w*|withdr[ae]w\w*|clos(?:ed|ing|es)|layoffs?|laid off|cut(?:s|ting)?|false|incorrect|untrue|retract\w*|correction|no one|nobody|critics?|claim(?:s|ed)|failed|fails?)\b|n['’]t\b/i
+const DISPUTED = /\b(?:not|never|no longer|without|den(?:y|ies|ied)|disput\w+|alleg\w+|accus\w+|lawsuit|rumou?r\w*|cancel\w*|paus(?:e|es|ed|ing)|halt\w*|stopp\w+|suspend\w*|withdr[ae]w\w*|clos(?:ed|ing|es)|layoffs?|laid off|cut(?:s|ting)?|false|incorrect|untrue|retract\w*|correction|no one|nobody|critics?|claim(?:s|ed)|failed|fails?(?!-))\b|n['’]t\b/i
 // Bad news about the company is neither an opener nor a reason to write.
 const ADVERSE = /\b(?:fine[sd]?|sue[sd]?|suing|lawsuits?|legal action|accus\w+|alleg\w+|hack(?:ed|ers?|ing)|breach\w*|cyber ?-?attack\w*|attack\w*|ransomware|bankrupt\w*|insolven\w*|liquidat\w*|(?:in|into|entered|enters) administration|administrators|receivership|investigat\w*|probe[sd]?|fraud\w*|penalt\w*|loss(?:es)?|lost|missed|liabilit\w*|collaps\w*|scandal\w*|recall(?:s|ed)|guilty|convict\w*|deaths?|died|killed|fatal\w*|injur\w*|redundanc\w*|layoffs?|laid off|lays off|job cuts|shut(?:s|ting)? down)\b/i
 // Words that say something began or grew. A saved event kind of that sort says the same.
 const GROWTH = /\b(?:open(?:s|ed|ing)?|rais(?:es|ed|ing)|w[io]n(?:s|ning)?|hir(?:es|ed|ing)|recruiting|launch\w*|expand\w*|expansion|grow(?:s|ing|th)?|grew|creat(?:es|ed|ing)|add(?:s|ed|ing)|appoint\w*|invest(?:s|ed|ing|ment)|buil(?:ds?|t|ding)|acquir(?:es|ed|ing)|bought|secur(?:es|ed|ing)|sign(?:s|ed)|mov(?:es|ed|ing)|partner(?:s|ed|ing))\b/i
+// "hired a fraud analyst", "opened an injury clinic": the word names what was opened or hired for. It is bad news again when it
+// comes in a later sentence or clause ("and was fined", "after a data breach").
+const TURN = /\b(?:after|following|amid|despite|over|due|because|but|was|were|been|being|later|then|before|when|while|until|as|hit|admit\w*)\b|\band (?!an?\b)|[.;]\s/i
+function badNews(text: string, company: string): boolean {
+  const bad = ADVERSE.exec(text)
+  if (!bad) return false
+  const grew = GROWTH.exec(text)
+  if (!grew || grew.index > bad.index || !statementVerb(text, company)) return true
+  let from = grew.index
+  for (let at = bad.index; ; ) {
+    if (TURN.test(text.slice(from, at))) return true
+    const next = ADVERSE.exec(text.slice(at + 1))
+    if (!next) return false
+    from = at; at += 1 + next.index
+  }
+}
 const GROWTH_KINDS = new Set(['funding', 'raised_funding', 'expansion', 'launch', 'product_launch', 'contract'])
 // "We're not hiring": there is no posting to have seen.
 const NOT_HIRING = /(?:\bnot|\bno longer|\bnever|n['’]t)\b[^.]{0,30}\b(?:hiring|recruiting|accepting|taking)\b/i
@@ -281,7 +303,7 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
     : null
   const hiring = isHiringTrigger(lead.signal ?? '', lead.signal_kind ?? null)
   // In a job title the same words describe the job ("Fraud Analyst"), and "no longer hiring" is no posting at all.
-  const barred = hiring ? NOT_HIRING.test(raw) || (ADVERSE.test(raw) && !postedRole(whole, company)) : ADVERSE.test(raw)
+  const barred = hiring ? NOT_HIRING.test(raw) || (badNews(raw, company) && !postedRole(whole, company)) : badNews(raw, company)
   const seen = barred ? '' : whole
   const verb = statementVerb(seen, company)
   // What the source is called when its line cannot be repeated. Without a saved event kind it is not called news.
