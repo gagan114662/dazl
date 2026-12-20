@@ -30,15 +30,15 @@ export function migrateSmtpMailboxes(db: Database.Database): void {
   // #2122 IMAP reading (PG migration mailbox_imap_cursor): where the last read stopped (the mailbox's UIDVALIDITY and the last UID handled), the
   // state of the last attempt ('ok' or why it failed) with its time, and the time of the last complete read.
   // Another process may add the same column first: that one error means it is there.
-  const addCol = (column: string, type: string) => {
+  const add = (column: string, run: () => void) => {
     if (columns.some(c => c.name === column)) return
-    try { db.exec(`ALTER TABLE mailbox_connections ADD COLUMN ${column} ${type}`) } catch (e) { if (!/duplicate column/i.test(String(e))) throw e }
+    try { run() } catch (e) { if (!/duplicate column/i.test(String(e))) throw e }
   }
-  addCol('imap_uidvalidity', 'INTEGER')
-  addCol('imap_last_uid', 'INTEGER')
-  addCol('imap_state_at', 'INTEGER')
-  addCol('imap_read_at', 'INTEGER')
-  addCol('imap_state', 'TEXT')
+  add('imap_uidvalidity', () => db.exec('ALTER TABLE mailbox_connections ADD COLUMN imap_uidvalidity INTEGER'))
+  add('imap_last_uid', () => db.exec('ALTER TABLE mailbox_connections ADD COLUMN imap_last_uid INTEGER'))
+  add('imap_state_at', () => db.exec('ALTER TABLE mailbox_connections ADD COLUMN imap_state_at INTEGER'))
+  add('imap_read_at', () => db.exec('ALTER TABLE mailbox_connections ADD COLUMN imap_read_at INTEGER'))
+  add('imap_state', () => db.exec('ALTER TABLE mailbox_connections ADD COLUMN imap_state TEXT'))
 }
 
 // The encryption context binds a stored app password to its workspace and connection: it never decrypts under another.
