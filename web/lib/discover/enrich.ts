@@ -5,7 +5,7 @@
 import { HIRING_CONTACT_RULE } from './hiring-role-plan.ts'
 import Anthropic from '@anthropic-ai/sdk'
 import { classifyProviderFailure } from '../llm/provider-refusal.ts'
-import { isGenericInbox, nameBound, tiedToName } from '../outreach/generic-inbox.ts'
+import { isGenericInbox, nameBound, nameSpellings, tiedToName } from '../outreach/generic-inbox.ts'
 import { isPersonName } from '../people/job-title-name.ts'
 import { configuredSearchAllowance, createSearchBudget, type SearchBudget } from './search-budget.ts'
 import { publishedEmail, type DiscoveredLead, type DiscoverUsage, type SeenPage } from './agent.ts'
@@ -241,7 +241,12 @@ function printedForBuyer(source: string, buyer: string, email: string): boolean 
     const field = left.slice(left.lastIndexOf('@') + 1)
     const names = field.matchAll(/(?:^|[\s;|.])([\p{Lu}][\p{L}’'-]+\s+[\p{Lu}][\p{L}’'-]+)\s*[,;:|–—]/gu)
     const holder = [...names].findLast(m => nameBound(local, m[1]))?.[1]
-    if (!holder || samePerson(buyer, holder)) return true
+    if (holder && !samePerson(buyer, holder)) continue
+    // Cards often print no punctuation after a name. When another person with the buyer's surname stands between the buyer's name and
+    // an address that fits them both (Jörg Müller ... Jan Mueller j.mueller@), it is the nearer person's (#2251).
+    const at = field.toLowerCase().lastIndexOf(buyer.toLowerCase()), surnames = nameSpellings(buyer).map(p => p.at(-1))
+    const nearer = at < 0 ? [] : [...field.slice(at + buyer.length).matchAll(/(?<![\p{L}’'-])(?=([\p{Lu}][\p{L}’'-]+\s+[\p{Lu}][\p{L}’'-]+))/gu)]
+    if (!nearer.some(m => nameBound(local, m[1]) && !samePerson(buyer, m[1]) && nameSpellings(m[1]).some(p => surnames.includes(p.at(-1))))) return true
   }
   return false
 }
@@ -509,8 +514,7 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     // Owner decision 2026-12-12: an address that does not spell the name is still this person's when the company's own page
     // prints it right beside their name, and no other address stands there.
     if (!nameBound(local, person)) return addressBesideName(source, person, address) ? address : null
-    const parts = fold(person).match(/[a-z]+/g) ?? [], surname = parts[parts.length - 1] ?? ''
-    const carriesSurname = parts.length >= 2 && surname.length >= 3 && mailbox.includes(surname)
+    const carriesSurname = nameSpellings(person).some((parts, _, [plain]) => parts.length >= 2 && plain!.at(-1)!.length >= 3 && mailbox.includes(parts.at(-1)!))
     const namePrinted = [...seen.values()].some(p => ownPage(p.url) && !!p.text && containsPhrase(p.text, person))
     return carriesSurname || namePrinted || addressDomain !== domain ? address : null
   })()

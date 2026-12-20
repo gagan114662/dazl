@@ -52,6 +52,8 @@ test('#2251 control: several addresses in one structured record are not assigned
 test('#2251 control: a colleague with the same surname and initial keeps their own address', async () => {
   const r = await contact('<div><h3>Jörg Müller</h3><p>Geschäftsführer</p></div>' + card('Jan Mueller', 'Büroleitung', `j.mueller@${SITE}`), 'Jörg Müller', 'Geschäftsführer', `j.mueller@${SITE}`)
   assert.equal(r.email, null)
+  const ascii = await contact('<div><h3>Dana Ruiz</h3><p>Owner</p></div>' + card('Diego Ruiz', 'Designer', `druiz@${SITE}`), 'Dana Ruiz', 'Owner', `druiz@${SITE}`)
+  assert.equal(ascii.email, null)
 })
 test('#2251 control: a shared desk, another name and a stray initial are never the person\'s', async () => {
   assert.equal((await contact(card('Jörg Müller', 'Geschäftsführer', `kontakt@${SITE}`), 'Jörg Müller', 'Geschäftsführer', `kontakt@${SITE}`)).email, null)
@@ -59,4 +61,16 @@ test('#2251 control: a shared desk, another name and a stray initial are never t
   assert.equal(nameBound('eva.klein', 'Jörg Müller'), false)
   assert.equal(nameBound('s', 'Søren Møller'), false)
   assert.equal(tiedToName('vertrieb', 'Jörg Müller'), false)
+})
+test('#2251 a directory that prints the surname first keeps the address that carries it', async () => {
+  const email = `joerg.mueller@${SITE}`
+  assert.deepEqual(await contact(`<p>Müller, Jörg ${email}</p><p>Klein, Eva eva.klein@${SITE}</p>`, 'Jörg Müller', 'Geschäftsführer', email), { person: 'Jörg Müller', email })
+})
+test('#2251 control: a written-out letter does not make a short name long enough, and spellings are not mixed', () => {
+  assert.equal(nameBound('joe', 'Jö'), false)
+  assert.equal(tiedToName('loewe', 'Anna Lö'), false)
+  assert.equal(nameBound('jorg.mueller', 'Jörg Müller'), false)
+  assert.equal(nameBound('eva.mueller', 'Jörg Müller'), false)
+  const [p] = publicPeople([JSON.stringify({ '@type': 'Person', name: 'Dana Ruiz', email: [`dana@${SITE}`, { value: 'office' }] })])
+  assert.equal(p.email, null)
 })

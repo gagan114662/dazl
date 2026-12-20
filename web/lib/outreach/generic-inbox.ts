@@ -13,7 +13,8 @@ export function isGenericInbox(email: string | null | undefined): boolean {
 }
 
 // A name as an address can spell it. Letters an address cannot carry are written without their mark (Müller: muller) or the way the
-// language writes them out (mueller); both are the same name (#2251). Each spelling is the list of the name's words.
+// language writes them out (mueller); both are the same name (#2251). Each spelling is the list of the name's words,
+// the plain one first: how long a name is, is always read from that one.
 const PLAIN: Record<string, string> = { ß: 'ss', ø: 'o', æ: 'ae', œ: 'oe', ł: 'l', đ: 'd', ð: 'd', þ: 'th', ı: 'i' }
 const WRITTEN_OUT: Record<string, string> = { ä: 'ae', ö: 'oe', ü: 'ue', ø: 'oe', å: 'aa' }
 export function nameSpellings(name: string): string[][] {
@@ -27,22 +28,22 @@ export function nameSpellings(name: string): string[][] {
 // address shaped like the person's name is the only person binding read here; a shared inbox never is.
 export function nameBound(local: string, name: string): boolean {
   const l = local.split('+')[0].replace(/[._-]/g, '')
-  return nameSpellings(name).some(parts => {
+  return nameSpellings(name).some((parts, _, [plain]) => {
     if (parts.length === 0) return false
     const first = parts[0] ?? '', last = parts[parts.length - 1] ?? ''
     const shapes = new Set([first, `${first}${last}`, `${first[0]}${last}`, `${first}${last[0]}`, `${last}${first}`, `${last}${first[0]}`])
-    if (parts.length === 1) return l === first && first.length >= 3
-    return shapes.has(l) || (l === last && last.length >= 4)
+    if (parts.length === 1) return l === first && plain![0]!.length >= 3
+    return shapes.has(l) || (l === last && plain!.at(-1)!.length >= 4)
   })
 }
 // Beside the name is not enough for a department's mailbox (communications@ printed next to a director): the address must also
 // carry something of the person - their surname or first name (three letters or more), or their initials (dmr@ for Dana M. Ruiz).
 export function tiedToName(local: string, person: string): boolean {
   const l = local.toLowerCase().split('+')[0].replace(/[^a-z]/g, '')
-  return nameSpellings(person).some(parts => {
+  return nameSpellings(person).some((parts, _, [plain]) => {
     if (parts.length < 2 || !l) return false
     const first = parts[0]!, last = parts[parts.length - 1]!
-    if ((last.length >= 3 && l.includes(last)) || (first.length >= 3 && l.includes(first))) return true
+    if ((plain!.at(-1)!.length >= 3 && l.includes(last)) || (plain![0]!.length >= 3 && l.includes(first))) return true
     return l.length >= 2 && l.length <= 4 && l[0] === first[0] && l[l.length - 1] === last[0]
   })
 }
