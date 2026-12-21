@@ -343,7 +343,7 @@ test('install-prod-offhost: a missing getfacl refuses before age, the key file o
   writeFileSync(cred, 'AWS_ACCESS_KEY_ID=AKIAEXAMPLEEXAMPLE1\nAWS_SECRET_ACCESS_KEY=0123456789abcdef0123456789abcdef01234567\nAWS_REGION=us-east-2\nDAZL_BACKUP_BUCKET=some-bucket\nDAZL_BACKUP_PREFIX=prod\nDAZL_BACKUP_AGE_RECIPIENT=age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n', { mode: 0o600 })
   mkdirSync(path.join(release, 'web/scripts/backup'), { recursive: true }); writeFileSync(path.join(release, 'web/scripts/backup/s3.mts'), '')
   const r = box.sh('install-prod-offhost.sh', ['--credentials', cred, '--db', box.db, '--backup-dir', path.join(box.dir, 'backups'), '--recipients', path.join(box.dir, 'recipients.txt'), '--app-env', cred])
-  assert.equal(r.code, 1, r.out); assert.match(r.out, /getfacl is not installed.*Nothing was changed/s)
+  assert.equal(r.code, 1, r.out); assert.match(r.out, /getfacl is not installed[^]*Nothing was changed/)
   assert.equal(box.mutations(), ''); untouched(r); assert.ok(!existsSync(path.join(box.dir, 'recipients.txt')))
 })
 test('install-prod-offhost: a recipient file holding another key is refused before age, the key file or anything else is written', () => {
@@ -352,7 +352,7 @@ test('install-prod-offhost: a recipient file holding another key is refused befo
   writeFileSync(recipients, 'age1zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n')
   mkdirSync(path.join(release, 'web/scripts/backup'), { recursive: true }); writeFileSync(path.join(release, 'web/scripts/backup/s3.mts'), '')
   const r = box.sh('install-prod-offhost.sh', ['--credentials', cred, '--db', box.db, '--backup-dir', path.join(box.dir, 'backups'), '--recipients', recipients, '--app-env', cred])
-  assert.equal(r.code, 1, r.out); assert.match(r.out, /already exists and does not hold the public key.*Nothing was changed/s)
+  assert.equal(r.code, 1, r.out); assert.match(r.out, /already exists and does not hold the public key[^]*Nothing was changed/)
   assert.equal(box.mutations(), ''); untouched(r); assert.match(readFileSync(recipients, 'utf8'), /^age1zzzz/)
 })
 test('install: settings that differ from an existing env file are refused before any script is installed', () => {
