@@ -7,7 +7,7 @@
 # checked to declare the report-only header and the report endpoint. This historical check rejects releases that enforce it;
 # a signed-in browser check is needed to validate those releases.
 set -euo pipefail
-if ! git grep -q -F -x "const CSP_HEADER = 'content-security-policy-report-only'" "$SHA" -- web/proxy.ts; then
+if ! git grep -q -e "^const CSP_HEADER = 'content-security-policy-report-only'$" "$SHA" -- web/proxy.ts; then
   echo "web/proxy.ts in $SHA does not declare the report-only policy; this historical check cannot validate it"
   exit 1
 fi
