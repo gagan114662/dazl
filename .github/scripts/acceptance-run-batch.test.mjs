@@ -1,4 +1,5 @@
 // Refusal control (Hermes-PC fix A3): healthy pages + a broken feature must FAIL, and only passing issues get a PASS line.
+import { inventory } from '../../ops/acceptance/coverage.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -77,4 +78,38 @@ test('a failed check shows every one of its FAIL lines, not only its last three 
   assert.equal(r.status, 1)
   assert.match(r.stdout, /#5 FAIL: step one/)
   assert.match(r.stdout, /#5 FAIL: step two/)
+})
+
+test('partial evidence never inflates the complete issue count, including a mixed failure', () => {
+  const partial = { issue: 2253, check: ok, evidenceOnly: true }
+  const only = run([partial])
+  assert.equal(only.status, 0)
+  assert.match(only.stdout, /0 complete checks passed, 1 supporting check passed, 0 failed/)
+  assert.doesNotMatch(only.stdout, /PASS #|1\/1 issue checks passed/)
+  const mixed = run([partial, { issue: 2, check: broken }, { issue: 3, check: ok }])
+  assert.equal(mixed.status, 1)
+  assert.match(mixed.stdout, /1 complete check passed, 1 supporting check passed, 1 failed/)
+})
+test('a reported failed step cannot earn credit even if the script exits zero', () => {
+  const script = join(dir, 'failed-step.sh')
+  writeFileSync(script, 'echo "FAIL: missing buyer" >&2; echo "done"; exit 0\n')
+  assert.equal(spawnSync('bash', [script]).status, 0)
+  for (const evidenceOnly of [true, false]) {
+    const r = run([{ issue: 5, check: script, evidenceOnly }])
+    assert.equal(r.status, 1)
+    assert.match(r.stdout, /FAIL #5/)
+    assert.doesNotMatch(r.stdout, /PASS #|Supporting evidence/)
+  }
+})
+
+test('coverage preserves unassigned issues and distinguishes partial checks from declarations', () => {
+  const issues = [{ number: 1 }, { issue_number: 2 }, { number: 3 }]
+  const manifest = [{ issue: 1, check: ok }, { issue: 2, check: ok, evidenceOnly: true }, { issue: 4, check: broken }]
+  assert.deepEqual(inventory(issues, manifest), {
+    open: 3, noEntry: [3], supportingOnly: [2], declaredComplete: [1], outsideOpenList: [4],
+  })
+  assert.throws(() => inventory([...issues, issues[0]], manifest), /Duplicate issue/)
+  assert.throws(() => inventory(issues, [...manifest, manifest[0]]), /Duplicate check/)
+  assert.throws(() => inventory(issues, [{ issue: 1, check: ok, evidenceOnly: 'true' }]), /Invalid check/)
+  assert.throws(() => inventory([{ number: 7, pull_request: {} }], manifest), /open issues/)
 })
