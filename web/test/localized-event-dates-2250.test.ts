@@ -105,3 +105,20 @@ test('#2250 the excerpt the research step reads keeps a day-first or localized e
   for (const day of ['December 10, 2026', '10 December 2026', '10 décembre 2026', '30. Oktober 2026'])
     assert.ok(evidenceExcerpt(`${filler}Aurora Clinic opened on ${day}. ${filler}`, 1600, [], 'event').includes(day), day)
 })
+
+test('#2250 the Spanish ordinal is not a source attribution', () => {
+  const quote = 'Redes Aurora abrió su segundo local el 10 de diciembre de 2026.'
+  assert.equal(eventDateBound('2026-12-10', quote, quote, 'Redes Aurora').bound, true)
+  const attributed = 'Redes Aurora segundo outra empresa abriu uma loja em 10 de dezembro de 2026.'
+  assert.equal(eventDateBound('2026-12-10', attributed, attributed, 'Redes Aurora').bound, false)
+})
+
+test('#2250 the founding month and year are background, but a competing event month still counts', async () => {
+  for (const [quote, expected] of [
+    ['Founded in March 2020, Aurora Clinic opened its second clinic in Laval.', true],
+    ['Founded in March 2020, Aurora Clinic opened its second clinic in Laval in November 2026.', false],
+  ] as const) {
+    const r = await check(lead('Aurora Clinic', quote, null), article('2026-12-12', `<p>${quote}</p>`))
+    assert.equal(r.date === '2026-12-12' && r.date_on_page, expected, quote)
+  }
+})

@@ -183,7 +183,7 @@ function localDayBound(eventDate: string, pageText: string, quote: string, compa
     if (!LOCAL_EVENT.test(mid) && !(LOCAL_AUX.test(mid) && LOCAL_EVENT.test(after.split(LOCAL_BREAK)[0]))) return false
     if (LOCAL_BREAK.test(mid) || LOCAL_OTHER.test(mid) || LOCAL_STAMP.test(mid)) return false
     // "<Company> zufolge eröffnet Zenith am ...": the company is the source of the news, another one is the subject
-    if (/(?:^|\s)(?:zufolge|laut|gemäß|nach\s+angaben|selon|según|segundo)(?=\s|$)/iu.test(mid)) return false
+    if (/(?:^|\s)(?:zufolge|laut|gemäß|nach\s+angaben|selon|según|(?<!\bsu\s)segundo)(?=\s|$)/iu.test(mid)) return false
     if (!/\sam\s+$/i.test(before) && otherNameIn(mid)) return false
   } else {
     // "Am <day> eröffnete <Company> ...", "Le <day>, <Company> a ouvert ...": at most one verb stands between the day and the company

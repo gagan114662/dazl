@@ -113,3 +113,36 @@ test('#2251 control: a written-out spelling needs both full names', () => {
   for (const local of ['joerg.mueller', 'muellerjoerg', 'j.muller']) assert.equal(nameBound(local, 'Jörg Müller'), true, local)
   assert.equal(nameBound('nina', 'Nina Strauß'), true)
 })
+
+// #2406: another person printed on the page who fits the address takes it away from the buyer, wherever they stand around it.
+const bio = 'She has run the workshop for many years and looks after every order that leaves the building, from the first sketch to delivery. '.repeat(4)
+const lines = (...l: string[]) => l.map(x => `<p>${x}</p>`).join('')
+const druiz = `druiz@${SITE}`, dana = `dana@${SITE}`, eva = `eva.klein@${SITE}`
+for (const [label, email, html, buyer = 'Dana Ruiz'] of [
+  ['1. nickname in brackets', `j.muller@${SITE}`, lines('Jan Muller', 'Owner', 'Jens (Hansi) Muller', 'Workshop', `j.muller@${SITE}`), 'Jan Muller'],
+  ['1. nickname in brackets, own card', druiz, lines('Dana Ruiz', 'Owner') + card('Diego (Dee) Ruiz', 'Designer', druiz)],
+  ['1. nickname in quotes', druiz, lines('Dana Ruiz', 'Owner') + card('Diego "Dee" Ruiz', 'Designer', druiz)],
+  ['2. same first name, first-name address, own card', dana, lines('Dana Ruiz', 'Owner') + card('Dana Klein', 'Designer', dana)],
+  ['2. same first name, first-name address', dana, lines('Dana Ruiz', 'Owner', 'Dana Klein', 'Designer', dana)],
+  ['3. long text before the address', druiz, lines('Dana Ruiz', 'Owner', 'Diego Ruiz', 'Designer', bio, druiz)],
+  ['3. long text in the colleague card', druiz, lines('Dana Ruiz', 'Owner') + card('Diego Ruiz', `Designer. ${bio}`, druiz)],
+  ['3. long text, same first name', dana, lines('Dana Ruiz', 'Owner', 'Dana Klein', 'Designer', bio, dana)],
+  ['4. address before the colleague', druiz, lines('Dana Ruiz', 'Owner', druiz, 'Diego Ruiz', 'Designer')],
+  ['4. address opens the colleague card', druiz, `<div><h3>Dana Ruiz</h3><p>Owner</p></div><div><a href="mailto:${druiz}">${druiz}</a><h3>Diego Ruiz</h3><p>Designer</p></div>`],
+  ['4. surname-first colleague after the address', druiz, lines('Dana Ruiz, Owner', `${druiz} Ruiz, Diego, Designer`)],
+  ['4. surname-first colleague before the address', druiz, lines('Dana Ruiz, Owner', 'Ruiz, Diego, Designer', druiz)],
+  ['4. address first in a list line', druiz, lines(`${druiz} Diego Ruiz, Designer`, 'Dana Ruiz, Owner')],
+  ['4. first-name address before the colleague', dana, lines('Dana Ruiz', 'Owner', dana, 'Dana Klein', 'Designer')],
+  ['4. address before the colleague, after a long text', druiz, lines('Dana Ruiz', 'Owner', bio, druiz, 'Diego Ruiz', 'Designer')],
+]) test(`#2406 control: a colleague who also fits the address keeps it from the buyer (${label})`, async () => {
+  assert.equal((await contact(html, buyer, 'Owner', email)).email, null, html)
+})
+for (const [label, email, html] of [
+  ['colleague does not fit', druiz, lines('Dana Ruiz', 'Owner', druiz, 'Eva Klein', 'Designer', eva)],
+  ['first-name address, colleague does not fit', dana, lines('Dana Ruiz', 'Owner', dana, 'Eva Klein', 'Designer', eva)],
+  ['long text, colleague does not fit', druiz, lines('Dana Ruiz', 'Owner', bio, druiz, 'Eva Klein', 'Designer', eva)],
+  ['namesake colleague has their own address', druiz, lines('Dana Ruiz', 'Owner', druiz, 'Diego Ruiz', 'Designer', `diego.ruiz@${SITE}`)],
+  ['the buyer with a nickname', druiz, lines('Dana (Dee) Ruiz', 'Owner', druiz, 'Eva Klein', 'Designer', eva)],
+]) test(`#2406 the buyer keeps their own address (${label})`, async () => {
+  assert.deepEqual(await contact(html, 'Dana Ruiz', 'Owner', email), { person: 'Dana Ruiz', email }, html)
+})

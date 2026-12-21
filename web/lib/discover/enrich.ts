@@ -252,6 +252,42 @@ function namesakeNearer(field: string, buyer: string, local: string): boolean {
   }
   return false
 }
+// Another person printed on the page who fits the address as well as the buyer does (Diego Ruiz for druiz@, Dana Klein for dana@,
+// Diego (Dee) Ruiz) keeps it from the buyer when the address is theirs by position: the first address after their name, or the last
+// one before it when the address after their name does not fit them. Looked at as far as a person's block reaches (#2406).
+// Pages often run cards together on one line ("Dana Ruiz Owner Diego (Dee) Ruiz Designer"), so every two capitalised words side by
+// side are read as a name, with a nickname in brackets or quotes or an initial allowed between them.
+const NAME_GAP = /^[^\S\n]+(?:(?:[("“'‘](\p{Lu}[\p{L}’'-]*)[)"”'’]|\p{Lu}\.)[^\S\n]+)?$/u
+function otherPersonFits(text: string, buyer: string, email: string): boolean {
+  const local = email.split('@')[0].replace(/\d+$/, ''), source = text.normalize('NFC')
+  const fits = (name: string) => nameSpellings(name).some(parts => nameBound(local, parts.join(' ')))
+  const buyerWords = nameSpellings(buyer), own = new Set(buyerWords.flat())
+  const words = [...source.matchAll(/(?<![\p{L}’'(“‘"-])\p{Lu}[\p{L}’'-]+/gu)].map(m => ({ w: m[0], at: m.index, end: m.index + m[0].length }))
+  const people = words.slice(1).flatMap((last, i) => {
+    const first = words[i], separator = source.slice(first.end, last.at)
+    // A directory can print surname first. Keep the printed span for proximity
+    // but use the given name for both mailbox matching and the surname guard.
+    if (/^[^\S\n]*,[^\S\n]*$/.test(separator) && NAME_WORD.test(last.w)) {
+      return [{ start: first.at, end: last.end, first: last.w, names: [`${last.w} ${first.w}`] }]
+    }
+    const gap = separator.match(NAME_GAP)
+    if (!gap || !NAME_WORD.test(first.w)) return []
+    return [{ start: first.at, end: last.end, first: first.w, names: [`${first.w} ${last.w}`, ...(gap[1] ? [`${gap[1]} ${last.w}`] : [])] }]
+  })
+  const buyerAt = people.filter(p => p.names.some(n => samePerson(buyer, n)))
+  const addresses = [...source.toLowerCase().matchAll(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g)]
+  for (const p of people) {
+    if (buyerAt.some(b => p.start < b.end && b.start < p.end) || !p.names.some(fits)) continue
+    // The buyer's own surname printed again as a business name ("Ruiz Design") is not another person.
+    if (nameSpellings(p.first).flat().some(w => own.has(w) && !buyerWords.some(parts => parts[0] === w))) continue
+    const after = addresses.find(a => a.index >= p.end && a.index - p.end <= PERSON_BLOCK)
+    if (after?.[0] === email) return true
+    if (after && nameBound(after[0].split('@')[0], p.names[0])) continue
+    const before = addresses.findLast(a => a.index + a[0].length <= p.start && p.start - a.index <= PERSON_BLOCK)
+    if (before?.[0] === email) return true
+  }
+  return false
+}
 // An initial or a first name can fit two coworkers. A model repeating the
 // requested buyer's name is not proof when the directory assigns the address
 // to someone else. Match a whole mailbox, then inspect the nearest printed
@@ -260,6 +296,7 @@ function printedForBuyer(source: string, buyer: string, email: string): boolean 
   const local = email.split('@')[0].replace(/\d+$/, '')
   const literal = email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const mailbox = new RegExp(`(?<![a-z0-9._%+@-])${literal}(?![a-z0-9_%+@-]|\\.[a-z0-9])`, 'gi')
+  if (otherPersonFits(source, buyer, email)) return false
   for (const match of source.matchAll(mailbox)) {
     // htmlToText renders multi-recipient mail links inside brackets.
     const left = source.slice(Math.max(0, match.index - 200), match.index)

@@ -180,7 +180,7 @@ const DISPUTED = /\b(?:not|never|no longer|without|den(?:y|ies|ied)|disput\w+|al
 const ADVERSE = /\b(?:fine[sd]?|sue[sd]?|suing|lawsuits?|legal action|accus\w+|alleg\w+|hack(?:ed|ers?|ing)|breach\w*|cyber ?-?attack\w*|attack\w*|ransomware|bankrupt\w*|insolven\w*|liquidat\w*|(?:in|into|entered|enters) administration|administrators|receivership|investigat\w*|probe[sd]?|fraud\w*|penalt\w*|loss(?:es)?|lost|missed|liabilit\w*|collaps\w*|scandal\w*|recall(?:s|ed)|guilty|convict\w*|deaths?|died|killed|fatal\w*|injur\w*|redundanc\w*|layoffs?|laid off|lays off|job cuts|shut(?:s|ting)? down|scrap\w*|abandon\w*|ditch\w*|postpon\w*|delay\w*|fired|sack(?:ed|s|ing)|w(?:ind(?:s|ing)?|ound) up|downsiz\w*|shr[aiu]nk\w*|exit\w*|went bust|quit\w*|resign\w*)\b/i
 // Words that say something began or grew. A saved event kind of that sort says the same.
 const GROWTH = /\b(?:open(?:s|ed|ing)?|rais(?:es|ed|ing)|w[io]n(?:s|ning)?|hir(?:es|ed|ing)|recruiting|launch\w*|expand\w*|expansion|grow(?:s|ing|th)?|grew|creat(?:es|ed|ing)|add(?:s|ed|ing)|appoint\w*|invest(?:s|ed|ing|ment)|buil(?:ds?|t|ding)|acquir(?:es|ed|ing)|bought|secur(?:es|ed|ing)|sign(?:s|ed)|mov(?:es|ed|ing)|partner(?:s|ed|ing))\b/i
-const GROWTH_KINDS = new Set(['funding', 'raised_funding', 'expansion', 'launch', 'product_launch', 'contract'])
+const GROWTH_KINDS = new Set(['funding', 'raised_funding', 'expansion', 'launch', 'product_launch', 'contract', 'customer_win'])
 // "We're not hiring": there is no posting to have seen.
 const NOT_HIRING = /(?:\bnot|\bno longer|\bnever|n['’]t)\b[^.]{0,30}\b(?:hiring|recruiting|accepting|taking)\b/i
 
@@ -202,7 +202,7 @@ function sharedSubject(line: string, offer: string, company: string): string {
     || /^(?:a|an|the|its|their|our|his|her)$/.test(words[i + 1] ?? '')
   return words.find((w, i) => offered.has(w) && !verb(i)) ?? ''
 }
-const NEWS_KINDS = new Set(['news', 'press_mention', 'funding', 'raised_funding', 'expansion', 'launch', 'product_launch', 'contract'])
+const NEWS_KINDS = new Set(['news', 'press_mention', 'funding', 'raised_funding', 'expansion', 'launch', 'product_launch', 'contract', 'customer_win'])
 
 // Offer lines that open with a verb read as "we <verb> ..."; a noun phrase forced into that frame reads
 // broken ("we sales prospecting software"), so only a known offer verb takes the verb frame. The set
@@ -284,8 +284,9 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
     : null
   const hiring = isHiringTrigger(lead.signal ?? '', lead.signal_kind ?? null)
   // In a job title the same words describe the job ("Fraud Analyst"), and "no longer hiring" is no posting at all.
-  const bad = ADVERSE.test(raw) || DISPUTED.test(raw)
-  const barred = hiring ? NOT_HIRING.test(raw) || (bad && !postedRole(whole, company)) : bad
+  const title = hiring ? postedRole(whole, company) : ''
+  const outsideTitle = title ? raw.replace(title, ' ') : raw
+  const barred = (hiring && NOT_HIRING.test(raw)) || ADVERSE.test(outsideTitle) || DISPUTED.test(outsideTitle)
   const seen = barred ? '' : whole
   const verb = statementVerb(seen, company)
   // What the source is called when its line cannot be repeated. Without a saved event kind it is not called news.

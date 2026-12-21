@@ -68,3 +68,10 @@ test('#2122 approving a sequence from an app-password mailbox is refused in a pl
   // a set stopped because its first email left from that mailbox reads in words too, on either store
   assert.match(src, /reason==='followups_need_google'\?'Follow-ups need a Gmail connection'/)
 })
+
+test('#2122 a typed incoming server is only confirmed for the same loaded settings, address and host', () => {
+  const form = read('../app/app/settings/email/smtp-form.tsx')
+  assert.match(form, /name="username"[^>]*onChange=\{\(\) => setConfirmation\(null\)/)
+  assert.ok(form.includes("imapHostConfirmed: confirmation?.snapshot === loaded && confirmation.username === fields.get('username')"))
+  assert.ok(form.includes("confirmation.host === fields.get('imapHost')"))
+})

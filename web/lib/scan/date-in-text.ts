@@ -130,10 +130,11 @@ const isPostcode = (t: string, at: number, end: number): boolean => {
   const m = POSTCODE_BEFORE.exec(t.slice(Math.max(0, at - 60), at))
   return !!m && !NOT_PLACE_WORD.test(m[1]) && ADDRESS_END.test(t.slice(end, end + 20)) && /[a-z]/.test(t.slice(Math.max(0, at - 60), end + 20))
 }
+const beforeYearMonth = new RegExp(`\\b(?:${MON})\\.?,?\\s+(?:(?:of|de)\\s+)?$`, 'iu')
 export function eventYears(text: string): number[] {
   const t = text.replace(/\s+/g, ' ')
   return [...t.matchAll(/\b(19[89]\d|20\d{2})\b/g)].filter(m => {
     const before = t.slice(Math.max(0, m.index! - 40), m.index!)
-    return !BACKGROUND.test(before) && !isPostcode(t, m.index!, m.index! + m[0].length)
+    return !BACKGROUND.test(before.replace(beforeYearMonth, '')) && !isPostcode(t, m.index!, m.index! + m[0].length)
   }).map(m => +m[1])
 }

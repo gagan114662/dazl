@@ -42,7 +42,8 @@ export default function SmtpForm() {
   const [status, setStatus] = useState('')
   const [loaded, setShown] = useState<Loaded>(NONE)
   const [unknown, setUnknown] = useState(false) // the last reload failed: the consent shown may be out of date
-  const [imapEdited, setImapEdited] = useState(false) // the incoming server was typed, not left as the saved one
+  // The typed incoming host belongs to one mailbox and one loaded settings snapshot.
+  const [confirmation, setConfirmation] = useState<{ username: string; host: string; snapshot: Loaded } | null>(null)
   const setLoaded = (l: Loaded) => { setShown(l); setUnknown(false) }
   const { mailbox, incoming, consent } = loaded
   // Loaded once, and again whenever another panel changes reply reading; only the newest load is shown.
@@ -149,7 +150,8 @@ export default function SmtpForm() {
           username: fields.get('username'),
           password,
           imapHost: fields.get('imapHost'),
-          imapHostConfirmed: imapEdited,
+          imapHostConfirmed: confirmation?.snapshot === loaded && confirmation.username === fields.get('username') &&
+            confirmation.host === fields.get('imapHost'),
         }),
       })
       const result = await response.json()
@@ -157,7 +159,7 @@ export default function SmtpForm() {
         try { setLoaded(await loadMailbox()) } catch {
           setShown({ mailbox: result.mailbox, incoming: result.imap ?? null, consent: null }); setUnknown(true)
         }
-        setImapEdited(false)
+        setConfirmation(null)
         setStatus('Mailbox connected.')
         window.dispatchEvent(new Event('reply-reading-updated'))
       } else if (result.error === 'incoming_server_from_other_mailbox') {
@@ -208,7 +210,7 @@ export default function SmtpForm() {
       <form method="post" onSubmit={submit} className="flex flex-col gap-4 text-sm">
         {mailbox && <p className="text-[#555]">To use a different mailbox, enter its details below.</p>}
         <label className="flex flex-col gap-1">Email address
-          <input name="username" type="email" required maxLength={320} autoComplete="email" inputMode="email" className={field} />
+          <input name="username" type="email" onChange={() => setConfirmation(null)} required maxLength={320} autoComplete="email" inputMode="email" className={field} />
         </label>
         <div>
           <label className="block mb-1" htmlFor="smtp-password">App password</label>
@@ -235,7 +237,12 @@ export default function SmtpForm() {
         </div>
         <div>
           <label className="block mb-1" htmlFor="smtp-incoming">Incoming mail server (optional)</label>
-          <input id="smtp-incoming" aria-describedby="smtp-incoming-help" name="imapHost" key={incoming?.host ?? ''} defaultValue={incoming?.host ?? ''} onChange={() => setImapEdited(true)} maxLength={253} autoCapitalize="none" spellCheck={false} className={field} />
+          <input id="smtp-incoming" aria-describedby="smtp-incoming-help" name="imapHost" key={incoming?.host ?? ''} defaultValue={incoming?.host ?? ''} onChange={event => {
+            const input = event.currentTarget
+            const username = input.form?.elements.namedItem('username')
+            setConfirmation(username instanceof HTMLInputElement && username.value && input.value
+              ? { username: username.value, host: input.value, snapshot: loaded } : null)
+          }} maxLength={253} autoCapitalize="none" spellCheck={false} className={field} />
           <p id="smtp-incoming-help" className="mt-1 text-xs text-[var(--ink-2)]">Add it to let dazl read replies and delivery notices for the emails it sends from this mailbox, with the same email address and app password. Look up “IMAP server” in your email provider’s help pages. dazl connects on port 993 and never marks, moves or deletes your mail. It reads replies that arrive after you turn this on (and the week before); older mail, mail outside the inbox (spam or another folder) and mail moved into the inbox later are not read. {incoming ? 'Saving keeps this server. To stop reading, use Remove incoming server above.' : 'Leave it empty to only send.'}</p>
         </div>
         <button type="submit" disabled={saving || loadingMailbox} className="btn-primary self-start">

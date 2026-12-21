@@ -203,3 +203,14 @@ test('#1710 "X sold to Y" and "X set to open" are headlines, and a job title doe
   assert.equal(job('Cedar Studio: Nurse'), 'I saw your job posting for Nurse, dated October 30, 2025.')
   assert.equal(job('Cedar Studio Nurse Practitioner - Leeds'), 'I saw your job posting, dated October 30, 2025.')
 })
+
+test('#1710 a stored contract win keeps its dated reason', () => {
+  const draft = body({ signal_kind: 'customer_win', evidence_excerpt: 'Cedar Studio awarded £2m contract' })
+  assert.match(draft, /That news is why I'm writing to you/)
+})
+
+test('#1710 a job title does not override a closed or cancelled listing', () => {
+  for (const evidence_excerpt of ['Office Manager | Applications closed', 'Fraud Analyst • Hiring paused', 'Office Manager | Posting cancelled']) {
+    assert.doesNotMatch(body({ signal: 'Hiring an office manager', signal_kind: null, evidence_excerpt }), /That posting is why|posting for /, evidence_excerpt)
+  }
+})
