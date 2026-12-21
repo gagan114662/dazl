@@ -5,6 +5,8 @@
 #
 #   sudo bash ops/backup/install-prod.sh                      # install with the production defaults below
 #   sudo bash ops/backup/install-prod.sh --status             # read-only: what is installed, timers, newest backup
+#   sudo bash ops/backup/install-prod.sh --preflight [options] # read-only: every check the install makes before it writes, then
+#                                                             # exit 0; install-prod-offhost.sh runs it before its own writes
 #   sudo bash ops/backup/install-prod.sh --uninstall          # stop and remove the units and the installed scripts
 #                                                             # (keeps /etc/dazl-backup and every backup)
 # Options (defaults are the production box; ops/prod/deploy-prod.sh uses the same ones):
@@ -58,13 +60,14 @@ while [ $# -gt 0 ]; do
     --keep-env) KEEP_ENV=1; shift ;;
     --no-retention) RETENTION=0; shift ;;
     --status) MODE=status; shift ;;
+    --preflight) MODE=preflight; shift ;;
     --uninstall) MODE=uninstall; shift ;;
     *) die "unknown option $1 (see the header of this file)" 2 ;;
   esac
 done
 for v in "$DB" "$BACKUP_DIR" "$RECIP" "${LEDGER:-$LEDGER_DEFAULT}" "$APP_ENV"; do [[ $v == /* && $v != *[[:space:]]* ]] || die "paths must be absolute with no spaces: '$v'" 2; done
 [[ $APP_USER =~ ^[a-z_][a-z0-9_-]*$ ]] || die "--user '$APP_USER' is not a user name" 2
-if [ "$MODE" = install ]; then
+if [ "$MODE" = install ] || [ "$MODE" = preflight ]; then
   # The live release's code runs only as its owner (release-user.sh). Without --user, that owner.
   if [ -z "$ROOT" ]; then
     # shellcheck source=ops/backup/release-user.sh
@@ -108,35 +111,32 @@ fi
 
 # --- checks before anything is written
 # A drop-in beats the unit file: one that sets another User= would keep the jobs on that account whatever this installs
-# (the #1083 move writes one; an early version of it set only UMask, which is how the jobs stayed on ubuntu).
-for f in "$UNITS"/dazl-backup.service.d/*.conf "$UNITS"/dazl-backup-check.service.d/*.conf; do
-  [ -f "$f" ] || continue
-  du=$(sed -n 's/^User=//p' "$f" | tail -1)
-  [ -z "$du" ] || [ "$du" = "$APP_USER" ] || die "$f sets User=$du but the jobs must run as $APP_USER (the owner of the live release): remove that drop-in or fix it. Nothing was changed."
+# (the #1083 move writes one; an early version of it set only UMask, which is how the jobs stayed on ubuntu). systemd reads
+# a unit's drop-ins in file-name order and the last User= wins, an empty one resetting it to root.
+for n in dazl-backup dazl-backup-check; do
+  du=; found=0
+  for f in "$UNITS/$n.service.d"/*.conf; do
+    [ -f "$f" ] || continue
+    if grep -q '^User=' "$f"; then du=$(sed -n 's/^User=//p' "$f" | tail -1); found=1; df=$f; fi
+  done
+  [ "$found" = 0 ] || [ "$du" = "$APP_USER" ] || die "$df sets User='$du' but the jobs must run as $APP_USER (the owner of the live release): remove that drop-in or fix it. Nothing was changed."
 done
 if [ -z "$ROOT" ]; then
   id -u "$APP_USER" >/dev/null 2>&1 || die "no user '$APP_USER' on this host"
   [ -f "$DB" ] || die "the database $DB does not exist (give --db)"
   # node as the units will find it: the app user, systemd's default PATH (an nvm-only node would fail every run)
   sudo -u "$APP_USER" env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sh -c 'command -v node >/dev/null' || die "node is not on the default PATH for $APP_USER (the units run /usr/bin/env node): link it into /usr/local/bin"
-  # prod-run.sh refuses every run when it cannot read extended ACLs: installing it without getfacl would stop every backup
-  command -v getfacl >/dev/null || die "getfacl is not installed (apt-get install -y acl): prod-run.sh refuses to run without it, so installing now would stop every backup. Nothing was changed."
-  # An existing backup directory is the operator's and is never re-owned, so it must already be writable by the job's user.
-  # Checked here, before anything below changes /etc/dazl-backup, so a refusal leaves nothing behind.
-  if [ -e "$BACKUP_DIR" ]; then
-    [ -d "$BACKUP_DIR" ] && [ ! -L "$BACKUP_DIR" ] || die "$BACKUP_DIR exists and is not a directory"
-    sudo -u "$APP_USER" test -w "$BACKUP_DIR" || die "$BACKUP_DIR exists but $APP_USER cannot write it: fix its owner, or give another --backup-dir. Nothing was changed."
-  fi
   if [ -n "$OFFHOST" ]; then
-    command -v age >/dev/null || die "age is not installed (apt-get install -y age): needed for the encrypted off-host copy"
+    # install-prod-offhost.sh installs age itself, after this read-only preflight
+    { [ "$MODE" = preflight ] && [[ $OFFHOST == s3:* ]]; } || command -v age >/dev/null || die "age is not installed (apt-get install -y age): needed for the encrypted off-host copy"
     case "$OFFHOST" in rclone:*) command -v rclone >/dev/null || die "rclone is not installed (apt-get install -y rclone)" ;; s3:*) ;; *) [ -d "$OFFHOST" ] || die "--offhost $OFFHOST is not a directory" ;; esac
   fi
 fi
 if [[ $OFFHOST == s3:* ]]; then
   [[ $OFFHOST =~ ^s3:[a-z0-9][a-z0-9-]{1,61}[a-z0-9]/[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "--offhost $OFFHOST is not s3:BUCKET/PREFIX" 2
-  [ -s "$ETC/s3.env" ] || die "--offhost s3: needs the upload-only key in /etc/dazl-backup/s3.env first: run ops/backup/install-prod-offhost.sh (it writes that file and calls this script)"
+  [ "$MODE" = preflight ] || [ -s "$ETC/s3.env" ] || die "--offhost s3: needs the upload-only key in /etc/dazl-backup/s3.env first: run ops/backup/install-prod-offhost.sh (it writes that file and calls this script)"
 fi
-if [ -n "$OFFHOST" ]; then
+if [ -n "$OFFHOST" ] && [ "$MODE" != preflight ]; then
   [ -s "$ROOT$RECIP" ] || die "--offhost needs the age PUBLIC keys in $RECIP (one age1... per line; the private key stays offline)"
   if grep -q 'AGE-SECRET-KEY' "$ROOT$RECIP"; then die "$RECIP holds a PRIVATE key: public keys (age1...) only"; fi
   grep -Eq '^age1[0-9a-z]+$' "$ROOT$RECIP" || die "$RECIP has no age1... public key line"
@@ -154,30 +154,6 @@ else
   LEDGER=${LEDGER:-$LEDGER_DEFAULT}
   LEDGER_WARN="install-prod: WARNING: $APP_ENV sets no DAZL_TOMBSTONE_LEDGER (or cannot be read): the app is not writing a deletion ledger. Add DAZL_TOMBSTONE_LEDGER=$LEDGER to it and deploy; until then the off-host ledger copy is an empty file, not proof of no deletions."
 fi
-for d in "$BACKUP_DIR" "$(dirname "$LEDGER")"; do d=$(realpath -m -- "$d"); case "$d" in /|/etc|/var|/var/lib|/var/backups|/home|/usr|/tmp|/root) die "refusing to use the system directory $d itself: give a directory of its own" 2 ;; esac; done
-# --- space: every backup is a full copy on this disk, and a full disk stops the database
-space_dir=$ROOT$BACKUP_DIR; while [ ! -d "$space_dir" ]; do space_dir=$(dirname "$space_dir"); done
-free_mb=$(( $(df -Pk -- "$space_dir" | awk 'NR==2 {print $4}') / 1024 ))
-db_mb=1; if [ -f "$DB" ]; then db_mb=$(( ($(stat -c %s -- "$DB") + 1048575) / 1048576 )); fi
-SPACE_NOTE=
-if [ "$RETENTION" = 1 ]; then
-  need_mb=$(( db_mb * 12 * 2 ))   # the 12 kept copies, twice over for growth and the copy being written
-  [ "$free_mb" -ge "$need_mb" ] || die "not enough room for the retained backups: $BACKUP_DIR has $free_mb MB free, 12 copies of a $db_mb MB database need $(( db_mb * 12 )) MB (want $need_mb MB free). Free space or give another --backup-dir."
-  SPACE_NOTE="install-prod: retention ON: at most 12 local copies (about $(( db_mb * 12 )) MB of $free_mb MB free); off-host 48 hourly + 14 daily + 8 weekly"
-  [[ $OFFHOST != s3:* ]] || SPACE_NOTE="install-prod: retention ON: at most 12 local copies (about $(( db_mb * 12 )) MB of $free_mb MB free); off-host: the bucket's own 30-day lifecycle rule (the box's key cannot delete)"
-else
-  days=$(( free_mb / (db_mb * 24) ))
-  [ "$days" -ge 7 ] || die "retention is OFF and $BACKUP_DIR would be full in about $days days ($free_mb MB free, $(( db_mb * 24 )) MB of backups a day): refusing. Install without --no-retention, or free space first."
-  SPACE_NOTE="install-prod: WARNING: retention is OFF (--no-retention): nothing is ever deleted. $(( db_mb * 24 )) MB of backups a day, $free_mb MB free: the disk is FULL in about $days days. The 15-minute check alerts when under 14 days or 1024 MB remain."
-fi
-GROUP=$APP_USER; [ -n "$ROOT" ] || GROUP=$(id -gn "$APP_USER")
-own() { [ -n "$ROOT" ] || chown "$1" "$2"; }
-
-# --- the stable scripts
-install -d -m 755 "$LIB" "$UNITS"; install -d -m 750 "$ETC"; own "root:$GROUP" "$ETC"
-install -m 755 "$HERE/prod-run.sh" "$LIB/prod-run.sh"; install -m 755 "$HERE/live-release.sh" "$LIB/live-release.sh"
-install -m 644 "$HERE/code-trust.sh" "$LIB/code-trust.sh"   # prod-run.sh sources it: what the job may run (review of #2409)
-
 # --- the env file: written once; an existing one is the operator's and is never rewritten
 want=$(cat <<EOF
 # /etc/dazl-backup/env, written by ops/backup/install-prod.sh. No secrets belong here. See ops/backup/env.example.
@@ -199,19 +175,67 @@ CONFIG_REQUIRED=0
 KEY_DRILL_REQUIRED=0
 EOF
 )
+ENV_NOTE=
 if [ -f "$ENVF" ]; then
-  if [ "$(cat "$ENVF")" = "$want" ]; then echo "install-prod: $ENVF already has these settings"
+  if [ "$(cat "$ENVF")" = "$want" ]; then ENV_NOTE="install-prod: $ENVF already has these settings"
   else
     differ=$( { diff <(grep -E '^[A-Z_]+=' "$ENVF" | sort) <(printf '%s\n' "$want" | grep -E '^[A-Z_]+=' | sort) || true; } | sed -n 's/^[<>] \([A-Z_]*\)=.*/\1/p' | sort -u | tr '\n' ' ' || true)
     have_ledger=$(sed -n 's/^DAZL_TOMBSTONE_LEDGER=//p' "$ENVF" | tail -1)
     [ -z "$app_ledger" ] || [ "$have_ledger" = "$app_ledger" ] || die "$ENVF copies the ledger '$have_ledger' but the app writes '$app_ledger' ($APP_ENV): fix DAZL_TOMBSTONE_LEDGER in $ENVF (--keep-env does not cover this)"
     [ "$KEEP_ENV" = 1 ] || die "$ENVF exists and differs from the options given in: ${differ}. Nothing was changed in it. Edit it by hand, move it away and run again, or pass --keep-env to install with the file as it is."
-    echo "install-prod: $ENVF exists and is KEPT as it is (--keep-env); it differs from the options given in: ${differ}"
+    ENV_NOTE="install-prod: $ENVF exists and is KEPT as it is (--keep-env); it differs from the options given in: ${differ}"
+    # the units read that file, so its directory is the one the jobs will use
+    kept_dir=$(sed -n 's/^BACKUP_DIR=//p' "$ENVF" | tail -1)
+    [[ $kept_dir == /* && $kept_dir != *[[:space:]]* ]] || die "BACKUP_DIR in $ENVF is not an absolute path with no spaces: '$kept_dir'"
+    BACKUP_DIR=$kept_dir
   fi
+fi
+for d in "$BACKUP_DIR" "$(dirname "$LEDGER")"; do d=$(realpath -m -- "$d"); case "$d" in /|/etc|/var|/var/lib|/var/backups|/home|/usr|/tmp|/root) die "refusing to use the system directory $d itself: give a directory of its own" 2 ;; esac; done
+# --- space: every backup is a full copy on this disk, and a full disk stops the database
+space_dir=$ROOT$BACKUP_DIR; while [ ! -d "$space_dir" ]; do space_dir=$(dirname "$space_dir"); done
+free_mb=$(( $(df -Pk -- "$space_dir" | awk 'NR==2 {print $4}') / 1024 ))
+db_mb=1; if [ -f "$DB" ]; then db_mb=$(( ($(stat -c %s -- "$DB") + 1048575) / 1048576 )); fi
+SPACE_NOTE=
+if [ "$RETENTION" = 1 ]; then
+  need_mb=$(( db_mb * 12 * 2 ))   # the 12 kept copies, twice over for growth and the copy being written
+  [ "$free_mb" -ge "$need_mb" ] || die "not enough room for the retained backups: $BACKUP_DIR has $free_mb MB free, 12 copies of a $db_mb MB database need $(( db_mb * 12 )) MB (want $need_mb MB free). Free space or give another --backup-dir."
+  SPACE_NOTE="install-prod: retention ON: at most 12 local copies (about $(( db_mb * 12 )) MB of $free_mb MB free); off-host 48 hourly + 14 daily + 8 weekly"
+  [[ $OFFHOST != s3:* ]] || SPACE_NOTE="install-prod: retention ON: at most 12 local copies (about $(( db_mb * 12 )) MB of $free_mb MB free); off-host: the bucket's own 30-day lifecycle rule (the box's key cannot delete)"
+else
+  days=$(( free_mb / (db_mb * 24) ))
+  [ "$days" -ge 7 ] || die "retention is OFF and $BACKUP_DIR would be full in about $days days ($free_mb MB free, $(( db_mb * 24 )) MB of backups a day): refusing. Install without --no-retention, or free space first."
+  SPACE_NOTE="install-prod: WARNING: retention is OFF (--no-retention): nothing is ever deleted. $(( db_mb * 24 )) MB of backups a day, $free_mb MB free: the disk is FULL in about $days days. The 15-minute check alerts when under 14 days or 1024 MB remain."
+fi
+GROUP=$APP_USER; [ -n "$ROOT" ] || GROUP=$(id -gn "$APP_USER")
+own() { [ -n "$ROOT" ] || chown "$1" "$2"; }
+
+# --- what the jobs need, checked as the job's user before anything is written
+if [ -z "$ROOT" ]; then
+  svc() { sudo -u "$APP_USER" env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sh -c "$1"; }
+  # prod-run.sh refuses every run when it cannot read extended ACLs: installing without getfacl would stop every backup
+  svc 'command -v getfacl >/dev/null' || die "getfacl is not installed for $APP_USER (apt-get install -y acl): prod-run.sh refuses to run without it, so installing now would stop every backup. Nothing was changed."
+  # the ledger flag is set and read back by tools that the installer would otherwise miss only after writing
+  command -v chattr >/dev/null && command -v lsattr >/dev/null || die "chattr or lsattr is missing (apt-get install -y e2fsprogs): the deletion ledger could not be made append-only. Nothing was changed."
+  # an existing backup directory is the operator's and is never re-owned: it must already be one the job can use
+  if [ -e "$BACKUP_DIR" ] || [ -L "$BACKUP_DIR" ]; then
+    [ -d "$BACKUP_DIR" ] && [ ! -L "$BACKUP_DIR" ] || die "$BACKUP_DIR exists and is not a directory (or is a link). Nothing was changed."
+    sudo -u "$APP_USER" test -w "$BACKUP_DIR" -a -x "$BACKUP_DIR" || die "$BACKUP_DIR exists but $APP_USER cannot write to it: fix its owner, or give another --backup-dir. Nothing was changed."
+  fi
+fi
+if [ "$MODE" = preflight ]; then echo "install-prod: preflight passed: nothing was changed"; exit 0; fi
+
+# --- the stable scripts
+install -d -m 755 "$LIB" "$UNITS"; install -d -m 750 "$ETC"; own "root:$GROUP" "$ETC"
+install -m 755 "$HERE/prod-run.sh" "$LIB/prod-run.sh"; install -m 755 "$HERE/live-release.sh" "$LIB/live-release.sh"
+install -m 644 "$HERE/code-trust.sh" "$LIB/code-trust.sh"   # prod-run.sh sources it: what the job may run (review of #2409)
+
+# --- the env file: written once; an existing one is the operator's and is never rewritten
+if [ -f "$ENVF" ]; then echo "$ENV_NOTE"
 else
   ( umask 027; printf '%s\n' "$want" > "$ENVF.tmp" ); chmod 640 "$ENVF.tmp"; own "root:$GROUP" "$ENVF.tmp"; mv -f "$ENVF.tmp" "$ENVF"
   echo "install-prod: wrote $ENVF"
 fi
+
 
 # --- directories the jobs need
 # created only when absent; something that already exists is the operator's: never re-owned, never re-moded
@@ -272,6 +296,8 @@ echo "$SPACE_NOTE"
 
 if [ "$START" = 0 ]; then echo "install-prod: --no-start: nothing enabled. To start: systemctl daemon-reload && systemctl enable --now dazl-backup.timer dazl-backup-check.timer && systemctl start dazl-backup.service"; exit 0; fi
 sysctl_ daemon-reload
+# a drop-in this check could not see would still win: read the user systemd will really use before enabling anything
+if [ -z "$ROOT" ]; then for n in dazl-backup dazl-backup-check; do [ "$(systemctl show -p User --value "$n.service")" = "$APP_USER" ] || die "$n.service runs as '$(systemctl show -p User --value "$n.service")', not $APP_USER (a unit drop-in overrides it): nothing was enabled or started"; done; fi
 sysctl_ enable --now dazl-backup.timer dazl-backup-check.timer
 # the first backup now, so a copy exists before this returns; its failure is this script's failure
 if sysctl_ start dazl-backup.service; then echo "install-prod: first backup run finished (journalctl -u dazl-backup -n 20)"

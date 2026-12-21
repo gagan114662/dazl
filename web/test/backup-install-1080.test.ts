@@ -262,46 +262,96 @@ test('install: usage errors change nothing', () => {
   }
 })
 
-// Owner's ask (DAZL-27 follow-up): outside --root, install-prod.sh exits before writing anything when getfacl is missing
-// or an existing backup directory is not writable by the job's user; and a drop-in with another User= is refused.
-// The box is stood in for by a PATH of the system's tools without getfacl, an `id -u` that says root and a `sudo` that
-// answers only `test -w`: every case below must die at a check, never reach a write under the real /usr or /etc.
-const stubBin = (withGetfacl: boolean) => {
-  const bin = mkdtempSync(path.join(T, 'bin-'))
-  for (const d of ['/usr/bin', '/bin']) for (const f of readdirSync(d)) { if (f === 'getfacl' || f === 'id' || f === 'sudo' || f === 'age' || existsSync(path.join(bin, f))) continue; try { symlinkSync(path.join(d, f), path.join(bin, f)) } catch { /* already linked */ } }
+// Owner's ask (DAZL-27 follow-up): outside --root, the installers exit before writing anything when getfacl is missing
+// or an existing backup directory is not usable by the job's user, and a unit drop-in that sets another User= is refused.
+// The box is a stand-in: the system's tools minus getfacl, an `id -u` that says root, a `sudo` that runs the job user's
+// probes against this bin directory as its PATH and judges folder access by the owner bits, and every command that
+// would write (install, chown, mv, systemctl, ...) replaced by one that only records it in mutations.log.
+const MUTATORS = ['install', 'chown', 'chmod', 'chgrp', 'mv', 'cp', 'ln', 'rm', 'mkdir', 'tee', 'systemctl', 'apt-get']
+const standIn = (withGetfacl: boolean) => {
+  const dir = mkdtempSync(path.join(T, 'box-')), bin = path.join(dir, 'bin'), log = path.join(dir, 'mutations.log')
+  mkdirSync(bin); writeFileSync(log, '')
+  const skip = new Set([...MUTATORS, 'getfacl', 'id', 'sudo', 'age', 'node', 'chattr', 'lsattr'])
+  for (const d of ['/usr/bin', '/bin']) for (const f of readdirSync(d)) { if (skip.has(f) || existsSync(path.join(bin, f))) continue; symlinkSync(path.join(d, f), path.join(bin, f)) }
   const stub = (name: string, body: string) => { writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`); chmodSync(path.join(bin, name), 0o755) }
+  for (const m of MUTATORS) stub(m, `echo "${m} $*" >> "${log}"`)
+  for (const t of ['age', 'node', 'chattr', 'lsattr']) stub(t, 'exit 0')
   stub('id', '[ "$*" = "-u" ] && { echo 0; exit 0; }\nexec /usr/bin/id "$@"')
-  stub('sudo', '[ "$1" = "-u" ] && shift 2\n# stands in for the job user, who owns the folder: it can write when the owner-write bit is set (a real root would bypass the bits)\n[ "$1" = test ] && { [ $(( 0$(stat -c %a "$3") & 0200 )) -ne 0 ]; exit $?; }\nexit 0')
-  stub('age', 'exit 0')
+  stub('sudo', `[ "$1" = "-u" ] && shift 2
+if [ "$1" = env ]; then shift; [ "$1" = -i ] && shift; shift; PATH="${bin}" exec "$@"; fi
+if [ "$1" = test ]; then m=$(stat -c %a "$3"); [ $(( 0$m & 0300 )) -eq 192 ]; exit $?; fi
+exit 0`)
   if (withGetfacl) stub('getfacl', 'exit 0')
-  return bin
+  const mutations = () => readFileSync(log, 'utf8')
+  const sh = (script: string, args: string[]) => {
+    const r = spawnSync('/usr/bin/bash', [path.join(ops, script), ...args], { encoding: 'utf8', env: { PATH: bin, HOME: process.env.HOME!, ...LIVE } as unknown as NodeJS.ProcessEnv, timeout: 60_000 })
+    return { code: r.status, out: r.stdout + r.stderr }
+  }
+  const db = path.join(dir, 'live.db'); writeFileSync(db, 'x')
+  return { dir, db, mutations, sh }
 }
-const asBox = (bin: string, backupDir: string, extra: string[] = []) => {
-  const db = path.join(T, 'live.db'); writeFileSync(db, 'x')
-  const r = spawnSync('/usr/bin/bash', [path.join(ops, 'install-prod.sh'), '--db', db, '--backup-dir', backupDir, ...extra], { encoding: 'utf8', env: { PATH: bin, HOME: process.env.HOME!, ...LIVE } as unknown as NodeJS.ProcessEnv, timeout: 60_000 })
-  return { code: r.status, out: r.stdout + r.stderr }
-}
+
 test('install: without getfacl it exits before writing anything', () => {
-  const backupDir = path.join(T, 'nogetfacl-backups')
-  const r = asBox(stubBin(false), backupDir)
-  assert.equal(r.code, 1, r.out); assert.match(r.out, /getfacl is not installed \(apt-get install -y acl\).*Nothing was changed/)
-  assert.ok(!existsSync(backupDir), 'the backup directory was not created')
+  const box = standIn(false), backupDir = path.join(box.dir, 'backups')
+  const r = box.sh('install-prod.sh', ['--db', box.db, '--backup-dir', backupDir])
+  assert.equal(r.code, 1, r.out); assert.match(r.out, /getfacl is not installed for .*apt-get install -y acl.*Nothing was changed/)
+  assert.equal(box.mutations(), ''); assert.ok(!existsSync(backupDir))
 })
-test('install: an existing backup directory the job user cannot write is refused before /etc/dazl-backup is touched', () => {
-  const backupDir = path.join(T, 'readonly-backups'); mkdirSync(backupDir); chmodSync(backupDir, 0o500)
-  const r = asBox(stubBin(true), backupDir)
-  assert.equal(r.code, 1, r.out); assert.match(r.out, /exists but .* cannot write it.*Nothing was changed/)
-  assert.ok(!/created|installed|wrote/.test(r.out), r.out)
+test('install: an existing backup directory the job user cannot write is refused before anything changes', () => {
+  const box = standIn(true), backupDir = path.join(box.dir, 'backups'); mkdirSync(backupDir); chmodSync(backupDir, 0o500)
+  const r = box.sh('install-prod.sh', ['--db', box.db, '--backup-dir', backupDir])
+  assert.equal(r.code, 1, r.out); assert.match(r.out, /exists but .* cannot write to it.*Nothing was changed/)
+  assert.equal(box.mutations(), '')
+})
+test('install: a backup directory that is a dangling link is refused before anything changes', () => {
+  const box = standIn(true), backupDir = path.join(box.dir, 'backups'); symlinkSync(path.join(box.dir, 'gone'), backupDir)
+  const r = box.sh('install-prod.sh', ['--db', box.db, '--backup-dir', backupDir])
+  assert.equal(r.code, 1, r.out); assert.match(r.out, /is not a directory \(or is a link\)/)
+  assert.equal(box.mutations(), '')
 })
 test('install: with getfacl and a writable backup directory the new checks pass and the next check decides', () => {
-  const backupDir = path.join(T, 'writable-backups'); mkdirSync(backupDir)
-  const r = asBox(stubBin(true), backupDir, ['--offhost', path.join(T, 'no-such-offhost-dir')])
+  const box = standIn(true), backupDir = path.join(box.dir, 'backups'); mkdirSync(backupDir)
+  const r = box.sh('install-prod.sh', ['--db', box.db, '--backup-dir', backupDir, '--offhost', path.join(box.dir, 'no-such-offhost-dir')])
   assert.equal(r.code, 1, r.out); assert.match(r.out, /is not a directory/); assert.ok(!/getfacl|cannot write/.test(r.out), r.out)
+  assert.equal(box.mutations(), '')
 })
-test('install: a unit drop-in that sets another User= is refused before anything is written', () => {
-  const r3 = path.join(T, 'root3'), dropin = path.join(r3, 'etc/systemd/system/dazl-backup.service.d')
-  mkdirSync(dropin, { recursive: true }); writeFileSync(path.join(dropin, '1083-umask.conf'), '[Service]\nUser=someone-else\nUMask=0007\n')
-  const r = run(path.join(ops, 'install-prod.sh'), ['--root', r3])
-  assert.equal(r.code, 1, r.out); assert.match(r.out, /sets User=someone-else but the jobs must run as ubuntu/)
-  assert.ok(!existsSync(path.join(r3, 'usr')), 'no scripts were installed')
+test('install --preflight: refuses without getfacl and passes, writing nothing, for an S3 install whose key file is not there yet', () => {
+  const bad = standIn(false), good = standIn(true)
+  const args = (b: ReturnType<typeof standIn>) => ['--preflight', '--db', b.db, '--backup-dir', path.join(b.dir, 'backups'), '--offhost', 's3:some-bucket/prod']
+  let r = bad.sh('install-prod.sh', args(bad)); assert.equal(r.code, 1, r.out); assert.match(r.out, /getfacl is not installed/)
+  r = good.sh('install-prod.sh', args(good)); assert.equal(r.code, 0, r.out); assert.match(r.out, /preflight passed: nothing was changed/)
+  assert.equal(bad.mutations() + good.mutations(), '')
+})
+test('install-prod-offhost: a missing getfacl refuses before age, the key file or the recipients are touched', () => {
+  const box = standIn(false), cred = path.join(box.dir, 'bucket.s3.env')
+  writeFileSync(cred, 'AWS_ACCESS_KEY_ID=AKIAEXAMPLEEXAMPLE1\nAWS_SECRET_ACCESS_KEY=0123456789abcdef0123456789abcdef01234567\nAWS_REGION=us-east-2\nDAZL_BACKUP_BUCKET=some-bucket\nDAZL_BACKUP_PREFIX=prod\nDAZL_BACKUP_AGE_RECIPIENT=age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n', { mode: 0o600 })
+  mkdirSync(path.join(release, 'web/scripts/backup'), { recursive: true }); writeFileSync(path.join(release, 'web/scripts/backup/s3.mts'), '')
+  const r = box.sh('install-prod-offhost.sh', ['--credentials', cred, '--db', box.db, '--backup-dir', path.join(box.dir, 'backups'), '--recipients', path.join(box.dir, 'recipients.txt'), '--app-env', cred])
+  assert.equal(r.code, 1, r.out); assert.match(r.out, /getfacl is not installed.*Nothing was changed/s)
+  assert.equal(box.mutations(), ''); assert.ok(!existsSync(path.join(box.dir, 'recipients.txt')))
+})
+for (const unit of ['dazl-backup', 'dazl-backup-check']) {
+  test(`install: a ${unit} drop-in whose last User= is another account is refused before anything is written`, () => {
+    const root = mkdtempSync(path.join(T, 'dropin-')), d = path.join(root, `etc/systemd/system/${unit}.service.d`)
+    mkdirSync(d, { recursive: true })
+    writeFileSync(path.join(d, '10-first.conf'), '[Service]\nUser=ubuntu\n'); writeFileSync(path.join(d, '20-later.conf'), '[Service]\nUser=someone-else\nUMask=0007\n')
+    const r = run(path.join(ops, 'install-prod.sh'), ['--root', root])
+    assert.equal(r.code, 1, r.out); assert.match(r.out, /sets User='someone-else' but the jobs must run as ubuntu/)
+    assert.ok(!existsSync(path.join(root, 'usr')), 'no scripts were installed')
+  })
+}
+test('install: a drop-in that only sets UMask, or sets the right User= last, is not refused', () => {
+  const root = mkdtempSync(path.join(T, 'dropin-ok-')), d = path.join(root, 'etc/systemd/system/dazl-backup.service.d'), d2 = path.join(root, 'etc/systemd/system/dazl-backup-check.service.d')
+  mkdirSync(d, { recursive: true }); mkdirSync(d2, { recursive: true })
+  writeFileSync(path.join(d, '1083-umask.conf'), '[Service]\nUMask=0007\n')
+  writeFileSync(path.join(d2, '10-a.conf'), '[Service]\nUser=someone-else\n'); writeFileSync(path.join(d2, '20-b.conf'), '[Service]\nUser=ubuntu\n')
+  const r = run(path.join(ops, 'install-prod.sh'), ['--root', root, '--no-start', '--db', path.join(root, 'x.db')])
+  assert.ok(!/sets User=/.test(r.out), r.out)
+})
+test('install: settings that differ from an existing env file are refused before any script is installed', () => {
+  const root = mkdtempSync(path.join(T, 'env-')), e = path.join(root, 'etc/dazl-backup')
+  mkdirSync(e, { recursive: true }); writeFileSync(path.join(e, 'env'), 'DB_PATH=/elsewhere/other.db\nBACKUP_DIR=/var/backups/other\n')
+  const r = run(path.join(ops, 'install-prod.sh'), ['--root', root, '--no-start'])
+  assert.equal(r.code, 1, r.out); assert.match(r.out, /exists and differs from the options given/)
+  assert.ok(!existsSync(path.join(root, 'usr')), 'no scripts were installed')
 })

@@ -10,7 +10,7 @@ restore drills) but nothing installed it, and the unit templates named a release
 `install-prod.sh` installs it in one command; the units run `/usr/local/lib/dazl-backup/prod-run.sh`, which asks
 `live-release.sh` which release Caddy serves and runs **that release's own** backup and check.
 
-Who runs this: Hermes, on the box, from the live release's checkout (never a hand edit under `/etc/systemd`).
+Who runs this: Hermes, on the box, from a root-owned checkout of the reviewed commit (not the live release, which the app user owns) (never a hand edit under `/etc/systemd`).
 
 **Prerequisites on the box:** the `acl` package (`sudo apt-get install -y acl`), which provides `getfacl`, and a backup
 directory the job's user can already write when it exists. `prod-run.sh` refuses to run without `getfacl`, so
@@ -164,7 +164,11 @@ alert each hour until it has caught up; that is the flood guard, not a fault.
 ## 1. Install (root, on the box)
 
 ```bash
-cd "$(bash ops/backup/live-release.sh)"        # the live release's checkout
+# A root-owned checkout of the reviewed commit: the installer runs as root, and the live release belongs to the app user
+# (#1083), who can change its files. Use the commit that is live, written by the person who reviewed it.
+sudo git clone <this repository's clone URL> /root/dazl-reviewed && sudo git -C /root/dazl-reviewed checkout <reviewed commit>
+sudo git -C /root/dazl-reviewed rev-parse HEAD      # must print that commit
+cd /root/dazl-reviewed
 sudo bash ops/backup/install-prod.sh --offhost rclone:dazl-s3:<bucket>/prod --alert-url <https webhook>
 ```
 
@@ -191,8 +195,8 @@ so it copies the file the app really writes. When the app's env sets none it ins
 `/var/lib/dazl-ledger/tombstones.jsonl` and prints a WARNING: add `DAZL_TOMBSTONE_LEDGER=/var/lib/dazl-ledger/tombstones.jsonl`
 to the app's run env and deploy, otherwise the app cannot ledger a tenant deletion and the copied ledger is only an empty file.
 
-Run the installer from a checkout of a reviewed commit (the live release is one: `deploy-prod.sh` clones the deployed
-commit). It runs as root, so do not run it from a directory someone else has edited. Without `--offhost` it
+Run the installer from a root-owned checkout of a reviewed commit, as above, not from the live release: after #1083 the app
+user owns the release and can change its files, and the installer runs as root. Without `--offhost` it
 installs local backups only and says so in capitals; without `--alert-url` alerts go to the journal only (#1088 wires the
 destination).
 

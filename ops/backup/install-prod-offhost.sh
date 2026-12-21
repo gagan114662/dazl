@@ -117,6 +117,8 @@ fi
 # ---- 1. checks
 RELEASE=$(bash "$HERE/live-release.sh") || die "cannot tell which release is live (see the line above): nothing was changed"
 [ -f "$RELEASE/web/scripts/backup/s3.mts" ] || die "the live release $RELEASE has no web/scripts/backup/s3.mts: deploy the release that contains this change to production first. Nothing was changed."
+# every check the installer makes before it writes, so a missing prerequisite refuses before age, s3.env or the recipients change
+bash "$HERE/install-prod.sh" --preflight "${INSTALL_ARGS[@]}" || die "the installer would refuse (see above). Nothing was changed."
 if ! command -v age >/dev/null; then
   [ -z "$ROOT" ] || die "age is not installed"
   say "1. installing age (apt-get install -y age)"

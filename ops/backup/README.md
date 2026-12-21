@@ -38,12 +38,16 @@ which. The secret access key is never printed: it is only in the `.s3.env` file.
 
 ## Step 2: on the production box — install, back up now, check
 
-Copy the one file over, then run the installer as root from a release that contains it:
+Copy the one file over, then run the installer as root from a root-owned checkout of the reviewed commit (never from the live release, which the app user can change):
 
 ```bash
 scp ~/dazl-backup-keys/dazl-prod-backups-<id>.s3.env ubuntu@<the box>:/home/ubuntu/dazl-backup.s3.env
 ssh ubuntu@<the box>
-REL=$(for d in $(sed -n 's/^DAZL_RELEASE=//p' /etc/dazl-prod/ports/*.conf); do [ -f "$d/ops/backup/install-prod-offhost.sh" ] && echo "$d"; done | head -1)
+# A root-owned checkout of the reviewed commit: the installer runs as root, and the live release belongs to the app user
+# (#1083), who can change its files. Use the commit that is live, written by the person who reviewed it.
+sudo git clone <this repository's clone URL> /root/dazl-reviewed && sudo git -C /root/dazl-reviewed checkout <reviewed commit>
+sudo git -C /root/dazl-reviewed rev-parse HEAD      # must print that commit
+REL=/root/dazl-reviewed
 sudo bash "$REL/ops/backup/install-prod-offhost.sh" --credentials /home/ubuntu/dazl-backup.s3.env --dry-run   # optional
 sudo bash "$REL/ops/backup/install-prod-offhost.sh" --credentials /home/ubuntu/dazl-backup.s3.env
 ```

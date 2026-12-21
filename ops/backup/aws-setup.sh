@@ -289,8 +289,8 @@ The backups are encrypted to this PUBLIC key (safe to show): $RECIPIENT
 Next (step 2 of 2), once this change is deployed to production (ops/backup/README.md has the same lines):
   scp $CRED_FILE ubuntu@<the box>:/home/ubuntu/dazl-backup.s3.env
   ssh ubuntu@<the box>
-  REL=\$(for d in \$(sed -n 's/^DAZL_RELEASE=//p' /etc/dazl-prod/ports/*.conf); do [ -f "\$d/ops/backup/install-prod-offhost.sh" ] && echo "\$d"; done | head -1)
-  sudo bash "\$REL/ops/backup/install-prod-offhost.sh" --credentials /home/ubuntu/dazl-backup.s3.env
+  (as root, from a root-owned checkout of the reviewed commit, never the live release: ops/backup/README.md step 2)
+  sudo bash /root/dazl-reviewed/ops/backup/install-prod-offhost.sh --credentials /home/ubuntu/dazl-backup.s3.env
 
 Keep OFF the box and OUT of the bucket (ops/backup/README.md says where):
   $ID_FILE   the PRIVATE key: without it no backup can ever be read
