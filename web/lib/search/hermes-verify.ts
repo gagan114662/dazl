@@ -73,13 +73,18 @@ function printedMailbox(contact:Enriched, seen:ReadonlyMap<string,SeenPage>){
 // A short excerpt has room for one role. A role printed beside a name ("Dana Ruiz, President") goes before one in prose or a
 // menu ("your trusted partner"). A name is two capitalised words in a row that the page never writes in lower case (#1941).
 function namedFirst(source:string,role:RegExp):RegExpExecArray[]{
- const words=/[\p{L}\p{M}'’-]+/gu,plain=new Set(source.match(/(?<![\p{L}\p{M}'’-])\p{Ll}[\p{L}\p{M}'’-]*/gu))
+ const plain=new Set(source.match(/(?<![\p{L}\p{M}'’-])\p{Ll}[\p{L}\p{M}'’-]*/gu))
  const nameWord=(w:string)=>/^\p{Lu}.*\p{Ll}/u.test(w)&&!plain.has(w.toLowerCase())&&!w.match(role)
- const named=(text:string)=>(text.match(words)??[]).some((w,i,all)=>i>0&&nameWord(all[i-1])&&nameWord(w))
+ // Require adjacency to the role, allowing credentials and a separator but
+ // never crossing sentence punctuation or picking up a nearby navigation label.
+ const left=/(?:^|[^\p{L}\p{M}'’-])([\p{Lu}][\p{L}\p{M}'’-]+)\s+([\p{Lu}][\p{L}\p{M}'’-]+)(?:[,\s]+\p{Lu}{2,7}){0,3}[\s,:|–—-]*$/u
+ const right=/^[\s,:|–—-]*(\p{Lu}[\p{L}\p{M}'’-]+)\s+(\p{Lu}[\p{L}\p{M}'’-]+)(?![\p{L}\p{M}'’-])/u
+ const navigation=/^(?:meet|our|team|learn|more|contact|us|about|welcome|services|home|resources)$/i
+ const named=(pair:RegExpExecArray|null)=>pair!==null&&pair.slice(1).every(w=>nameWord(w)&&!navigation.test(w))
  const beside:RegExpExecArray[]=[],rest:RegExpExecArray[]=[]
  for(const m of source.matchAll(role)){
   const after=m.index+m[0].length
-  if(named(source.slice(Math.max(0,m.index-40),m.index))||named(source.slice(after,after+40)))beside.push(m)
+  if(named(left.exec(source.slice(Math.max(0,m.index-40),m.index)))||named(right.exec(source.slice(after,after+40))))beside.push(m)
   else if(rest.length<40)rest.push(m)
   if(beside.length>=40)break // the caller tries 40 at most
  }
