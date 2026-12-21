@@ -46,22 +46,27 @@ for (const [index, entry] of list.entries()) {
 }
 
 let failed = 0
+let complete = 0
+let supporting = 0
 for (const { issue, check, evidenceOnly } of list) {
   const r = spawnSync(check.endsWith('.mjs') ? process.execPath : 'bash', [check], {
     env: { ...process.env, BASE_URL: base, SHA: sha }, encoding: 'utf8', timeout: 120_000,
   })
-  const lines = `${r.stdout || ''}${r.stderr || ''}`.trim().split('\n')
+  const lines = [r.stdout, r.stderr].flatMap(stream => (stream || '').trim().split(/\r?\n/)).filter(Boolean)
+  const fails = lines.filter(line => /^\s*FAIL\b/.test(line))
   const tail = lines.slice(-3).join(' | ')
-  if (r.status === 0) {
+  if (r.status === 0 && !r.error && !fails.length) {
+    if (evidenceOnly) supporting++
+    else complete++
     const prefix = evidenceOnly === true ? `Supporting evidence (prod ${sha}):` : `Quest live check (prod ${sha}): PASS`
     console.log(`${prefix} #${issue}  ${tail}`)
   } else {
     failed++
     // every FAIL line the check printed, not only its last three: a check reports each failed step on a line of its own
-    const fails = lines.filter(l => l.startsWith('FAIL'))
     console.log(`FAIL #${issue} (exit ${r.status ?? r.signal}): ${tail}`)
     for (const l of fails) console.log(`  #${issue} ${l}`)
   }
 }
-console.log(`${list.length - failed}/${list.length} issue checks passed`)
+const tally = (n, kind) => `${n} ${kind} check${n === 1 ? "" : "s"} passed`
+console.log(`${tally(complete, "complete")}, ${tally(supporting, "supporting")}, ${failed} failed`)
 process.exit(failed ? 1 : 0)
