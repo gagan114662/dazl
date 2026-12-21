@@ -118,12 +118,15 @@ function ThreadDetail({ threadId, unread, onRead }: { threadId: string; unread: 
     const unseen = new Set(pane.current.querySelectorAll<HTMLElement>('[data-receipt]'))
     if (!unseen.size) return
     const c = new AbortController()
+    // The window rectangle alone misses clipping inside a scroll container.
+    const intersecting = new Set<Element>()
     let saving = false
     // Only the replies that actually reached the visible viewport. A long conversation may need several
     // passes. Serialize them so a slow response cannot overwrite a newer count or start a duplicate write.
     async function acknowledge() {
       if (saving || c.signal.aborted || document.visibilityState !== 'visible') return
       const visible = [...unseen].filter(node => {
+        if (!intersecting.has(node)) return false
         const box = node.getBoundingClientRect()
         return node.isConnected && box.height > 0 && box.width > 0 && box.bottom > 0 && box.top < window.innerHeight &&
           box.right > 0 && box.left < window.innerWidth && getComputedStyle(node).visibility === 'visible'
@@ -150,8 +153,13 @@ function ThreadDetail({ threadId, unread, onRead }: { threadId: string; unread: 
     }
     const check = () => { void acknowledge() }
     const observer = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) check()
-    })
+      for (const entry of entries) {
+        if (entry.isIntersecting && entry.intersectionRatio > 0) intersecting.add(entry.target)
+        else intersecting.delete(entry.target)
+      }
+      check()
+    // Edge contact has zero area. Request another notification when pixels become visible.
+    }, { threshold: Number.EPSILON })
     for (const node of unseen) observer.observe(node)
     document.addEventListener('visibilitychange', check)
     return () => { c.abort(); observer.disconnect(); document.removeEventListener('visibilitychange', check) }
