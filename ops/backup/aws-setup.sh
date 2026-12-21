@@ -287,11 +287,10 @@ and /etc/dazl-backup/env will get: OFFHOST_DEST=s3:$BUCKET/$PREFIX
 The backups are encrypted to this PUBLIC key (safe to show): $RECIPIENT
 
 Next (step 2 of 2), once this change is deployed to production (ops/backup/README.md has the same lines):
-  scp $CRED_FILE ubuntu@<the box>:/home/ubuntu/dazl-backup.s3.env
-  ssh ubuntu@<the box>
-  Easiest: DAZL_SSH_HOST=<the box> ops/owner/install-offhost-backup.sh   (copies your reviewed checkout to the box)
-  By hand: make the root-owned checkout at the reviewed commit first, exactly as ops/backup/README.md step 2 says, then
-  sudo bash /root/dazl-reviewed/ops/backup/install-prod-offhost.sh --credentials /home/ubuntu/dazl-backup.s3.env
+  From your own computer, one command (copies your reviewed checkout to the box, never the live release):
+    DAZL_SSH_HOST=<the box> ops/owner/install-offhost-backup.sh $CRED_FILE
+  Or by hand on the box: scp $CRED_FILE ubuntu@<the box>:/home/ubuntu/dazl-backup.s3.env, then ssh in and run the single
+  clone-verify-install command of ops/backup/README.md step 2; it runs the installer only if the checkout is verified.
 
 Keep OFF the box and OUT of the bucket (ops/backup/README.md says where):
   $ID_FILE   the PRIVATE key: without it no backup can ever be read

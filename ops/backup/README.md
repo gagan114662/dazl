@@ -41,7 +41,7 @@ which. The secret access key is never printed: it is only in the `.s3.env` file.
 Either run `ops/owner/install-offhost-backup.sh` from your Mac, which copies **your reviewed checkout** to a private
 folder on the box and runs the installer from there, or do it by hand as below. Never run the installer from the live
 release: after #1083 the app user owns it and can change its files, and the installer runs as root.
-By hand, the root-owned checkout must exist at exactly the reviewed commit, or every line after it stops:
+By hand, one command clones, pins and verifies the reviewed commit and only then runs the installer:
 
 ```bash
 scp ~/dazl-backup-keys/dazl-prod-backups-<id>.s3.env ubuntu@<the box>:/home/ubuntu/dazl-backup.s3.env
@@ -50,10 +50,8 @@ REVIEWED=<the reviewed commit, 40 characters>
 sudo git clone <this repository's clone URL> /root/dazl-reviewed \
   && sudo git -C /root/dazl-reviewed checkout --detach "$REVIEWED" \
   && [ "$(sudo git -C /root/dazl-reviewed rev-parse HEAD)" = "$REVIEWED" ] \
-  || { echo "STOP: no reviewed checkout"; false; }   # on a failure run nothing below
-REL=/root/dazl-reviewed
-sudo bash "$REL/ops/backup/install-prod-offhost.sh" --credentials /home/ubuntu/dazl-backup.s3.env --dry-run   # optional
-sudo bash "$REL/ops/backup/install-prod-offhost.sh" --credentials /home/ubuntu/dazl-backup.s3.env
+  && sudo bash /root/dazl-reviewed/ops/backup/install-prod-offhost.sh --credentials /home/ubuntu/dazl-backup.s3.env
+# nothing runs unless the clone, the checkout and the commit check all succeed; add --dry-run to the last line to preview
 ```
 
 A pass is three `PASS` lines and `ALL PASS`:

@@ -7,8 +7,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import os, { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import Database from 'better-sqlite3'
@@ -267,16 +267,16 @@ test('install: usage errors change nothing', () => {
 // The box is a stand-in: the system's tools minus getfacl, an `id -u` that says root, a `sudo` that runs the job user's
 // probes against this bin directory as its PATH and judges folder access by the owner bits, and every command that
 // would write (install, chown, mv, systemctl, ...) replaced by one that only records it in mutations.log. Shell
-// redirections and Python writes cannot be trapped that way, so each run happens in a private mount namespace with
-// throwaway /etc and /usr/local (unshare -Urm) when the kernel allows it, and either way ends by comparing the real
-// /etc and /usr/local before and after: any difference fails the test (HOSTCHANGED).
-const jail = spawnSync('unshare', ['-Urm', 'true']).status === 0 ? ['unshare', '-Urm'] : []
+// redirections and Python writes cannot be trapped that way, so each run happens in a private mount namespace
+// (unshare -Urm) whose /etc and /usr/local are empty tmpfs mounts seeded with just the account lines the installer reads;
+// the run is refused (exit 97) unless both mounts are read back from /proc/self/mountinfo first, so the installers can
+// never reach the real host. A kernel that forbids the namespace fails these tests instead of running them unisolated.
 const MUTATORS = ['install', 'chown', 'chmod', 'chgrp', 'mv', 'cp', 'ln', 'rm', 'mkdir', 'tee', 'systemctl', 'apt-get']
 const standIn = (withGetfacl: boolean) => {
   const dir = mkdtempSync(path.join(T, 'box-')), bin = path.join(dir, 'bin'), log = path.join(dir, 'mutations.log')
   mkdirSync(bin); writeFileSync(log, '')
   const skip = new Set([...MUTATORS, 'getfacl', 'id', 'sudo', 'age', 'node', 'chattr', 'lsattr'])
-  for (const d of ['/usr/bin', '/bin']) for (const f of readdirSync(d)) { if (skip.has(f) || existsSync(path.join(bin, f))) continue; symlinkSync(path.join(d, f), path.join(bin, f)) }
+  for (const d of ['/usr/bin', '/bin']) for (const f of readdirSync(d)) { if (skip.has(f) || existsSync(path.join(bin, f))) continue; try { symlinkSync(realpathSync(path.join(d, f)), path.join(bin, f)) } catch { /* a dangling link in the system's bin */ } }  // resolved now: /etc/alternatives is not there in the box
   const stub = (name: string, body: string) => { writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`); chmodSync(path.join(bin, name), 0o755) }
   for (const m of MUTATORS) stub(m, `echo "${m} $*" >> "${log}"`)
   for (const t of ['age', 'node', 'chattr', 'lsattr']) stub(t, 'exit 0')
@@ -287,19 +287,21 @@ if [ "$1" = test ]; then m=$(stat -c %a "$3"); [ $(( 0$m & 0300 )) -eq 192 ]; ex
 exit 0`)
   if (withGetfacl) stub('getfacl', 'exit 0')
   const mutations = () => readFileSync(log, 'utf8')
+  const me = os.userInfo().username
   const inner = `
-    snap() { find /etc /usr/local -xdev -printf '%p %T@ %s %U %G %m\\n' 2>/dev/null | sort | sha256sum; }
-    if [ -n "$JAILED" ]; then c=$(mktemp -d); cp -a /etc/. "$c"/ 2>/dev/null; mount -t tmpfs t /etc && cp -a "$c"/. /etc/ 2>/dev/null; mount -t tmpfs t /usr/local; fi
-    before=$(snap); PATH="$BOXBIN" /usr/bin/bash "$@"; rc=$?; after=$(snap)
-    [ "$before" = "$after" ] || echo HOSTCHANGED
-    exit $rc`
+    mount -t tmpfs t /etc && mount -t tmpfs t /usr/local || exit 97
+    grep -Eq '^[0-9]+ [0-9]+ [0-9:]+ [^ ]+ /etc .* - tmpfs ' /proc/self/mountinfo && grep -Eq '^[0-9]+ [0-9]+ [0-9:]+ [^ ]+ /usr/local .* - tmpfs ' /proc/self/mountinfo || exit 97
+    printf 'root:x:0:0:root:/root:/bin/sh\\n%s:x:%s:%s::/home/x:/bin/sh\\n' "${me}" "$(/usr/bin/id -u)" "$(/usr/bin/id -g)" > /etc/passwd
+    printf 'root:x:0:\\n%s:x:%s:\\n' "${me}" "$(/usr/bin/id -g)" > /etc/group
+    PATH="$BOXBIN" exec /usr/bin/bash "$@"`
   const sh = (script: string, args: string[]) => {
-    const env = { PATH: process.env.PATH!, BOXBIN: bin, HOME: process.env.HOME!, JAILED: jail.length ? '1' : '', ...LIVE } as unknown as NodeJS.ProcessEnv
-    const r = spawnSync(jail[0] ?? 'bash', [...jail.slice(1), ...(jail.length ? ['bash'] : []), '-c', inner, 'box', path.join(ops, script), ...args], { encoding: 'utf8', env, timeout: 60_000 })
+    const env = { PATH: process.env.PATH!, BOXBIN: bin, HOME: process.env.HOME!, ...LIVE } as unknown as NodeJS.ProcessEnv
+    const r = spawnSync('unshare', ['-Urm', 'bash', '-c', inner, 'box', path.join(ops, script), ...args], { encoding: 'utf8', env, timeout: 60_000 })
+    assert.notEqual(r.status, 97, 'no private mount namespace: the installer was not run, so nothing here can touch the host\n' + r.stderr)
     return { code: r.status, out: r.stdout + r.stderr }
   }
   const db = path.join(dir, 'live.db'); writeFileSync(db, 'x')
-  return { dir, db, mutations, sh: (script: string, args: string[]) => { const r = sh(script, args); assert.ok(!r.out.includes('HOSTCHANGED'), 'the real /etc or /usr/local changed:\n' + r.out); return r } }
+  return { dir, db, mutations, sh }
 }
 
 test('install: without getfacl it exits before writing anything', () => {

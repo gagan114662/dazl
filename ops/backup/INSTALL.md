@@ -168,8 +168,7 @@ REVIEWED=<the reviewed commit, 40 characters>
 sudo git clone <this repository's clone URL> /root/dazl-reviewed \
   && sudo git -C /root/dazl-reviewed checkout --detach "$REVIEWED" \
   && [ "$(sudo git -C /root/dazl-reviewed rev-parse HEAD)" = "$REVIEWED" ] \
-  || { echo "STOP: no reviewed checkout"; false; }   # on a failure run nothing below
-sudo bash /root/dazl-reviewed/ops/backup/install-prod.sh --offhost rclone:dazl-s3:<bucket>/prod --alert-url <https webhook>
+  && sudo bash /root/dazl-reviewed/ops/backup/install-prod.sh --offhost rclone:dazl-s3:<bucket>/prod --alert-url <https webhook>
 ```
 
 Pull mode (section 0b): `--offhost /var/backups/dazl-offhost` instead of the bucket (no rclone needed).
