@@ -766,7 +766,10 @@ export const MAX_PROBES_PER_SCAN = MAX_SITES_PER_SCAN   // #1037: matches MAX_SI
 export const ROLE = /^(info|hello|hi|contact|contactus|enquiries|enquiry|inquiries|inquiry|sales|business|office|admin|general|mail|team|support|help|press|media|partnerships|partners|bookings|booking|reservations|hola|contacto|kontakt|bonjour|ciao|ola|connect)$/i
 export const sameSite = (emailDomain: string, site: string) => { const a = emailDomain.toLowerCase(); return a === site || a.endsWith('.' + site) }
 
-export interface Found { kind: 'email' | 'phone' | 'person'; value: string; label: string; url: string }
+export interface Found {
+  kind: 'email' | 'phone' | 'person'; value: string; label: string; url: string
+  additionalMainLinePages?: string[]
+}
 
 // JSON-LD blocks name contact emails in structured form (Organization/Person/contactPoint).
 // They live inside <script>, which the visible-text pass strips, so read them first.
@@ -1762,6 +1765,12 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
         const prior = found.get(key)
         if (!prior || (f.kind === 'phone' && f.label === 'Company main line' && prior.label !== f.label) ||
             (expectedValue === f.value && f.kind === 'person' && profileFromListedLabel(f.label))) found.set(key, f)
+        // Keep one contact slot, but retain an independent main-line citation
+        // if this page is the exact source for a lead sharing this crawl.
+        else if (f.kind === 'phone' && f.label === 'Company main line' && prior.url !== f.url && r.status === 200) {
+          const pages = prior.additionalMainLinePages ??= []
+          if (!pages.includes(f.url)) pages.push(f.url)
+        }
       }
       if (p !== citedAbout && buyerRoles && buyerPage && !name && !queuedBio) {
         // With a populated directory, spend the one bio slot only on an existing role match with a unique exact name.
@@ -2729,8 +2738,11 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         if (allowed || confirmedSite) {
           // Only retain numbers on pages checked for THIS company. The distinct
           // kind keeps a switchboard out of direct-contact and approval logic.
-          const lines = r.found.filter(f => f.kind === 'phone' && f.label === 'Company main line' &&
-            strictPages?.has(f.url) && f.url.length <= 500 && phonePageOnSite(f.url, site))
+          const checkedLinePage = (url: string) => strictPages?.has(url) && url.length <= 500 && phonePageOnSite(url, site)
+          const lines = r.found.filter(f => f.kind === 'phone' && f.label === 'Company main line')
+            .map(f => f.additionalMainLinePages?.includes(l.source_url) && checkedLinePage(l.source_url)
+              ? { ...f, url: l.source_url } : f)
+            .filter(f => checkedLinePage(f.url))
           const f = primaryCompanyLine(lines, site, l.source_url, row => row.value, row => row.url)
           if (f && strictPages) {
             addEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'company_phone', value: f.value,
