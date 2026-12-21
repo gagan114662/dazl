@@ -293,8 +293,8 @@ exit 0`)
   const inner = `
     mount -t tmpfs t /etc && mount -t tmpfs t /usr/local || exit 97
     grep -Eq '^[0-9]+ [0-9]+ [0-9:]+ [^ ]+ /etc .* - tmpfs ' /proc/self/mountinfo && grep -Eq '^[0-9]+ [0-9]+ [0-9:]+ [^ ]+ /usr/local .* - tmpfs ' /proc/self/mountinfo || exit 97
-    printf 'root:x:0:0:root:/root:/bin/sh\\n%s:x:%s:%s::/home/x:/bin/sh\\n' "${me}" "$(/usr/bin/id -u)" "$(/usr/bin/id -g)" > /etc/passwd
-    printf 'root:x:0:\\n%s:x:%s:\\n' "${me}" "$(/usr/bin/id -g)" > /etc/group
+    printf 'root:x:0:0:root:/root:/bin/sh\\n%s:x:%s:%s::/home/x:/bin/sh\\n' "${me}" "${'${ME_UID:-$(/usr/bin/id -u)}'}" "${'${ME_GID:-$(/usr/bin/id -g)}'}" > /etc/passwd
+    printf 'root:x:0:\\n%s:x:%s:\\n' "${me}" "${'${ME_GID:-$(/usr/bin/id -g)}'}" > /etc/group
     { mkdir -p /etc/dazl-backup /etc/systemd/system /usr/local/lib/dazl-backup \\
       && echo seed-key > /etc/dazl-backup/s3.env && echo seed-unit > /etc/systemd/system/dazl-backup.service \\
       && echo seed-script > /usr/local/lib/dazl-backup/prod-run.sh; } || exit 98
@@ -305,7 +305,11 @@ exit 0`)
     exit $rc`
   const sh = (script: string, args: string[]) => {
     const env = { PATH: process.env.PATH!, BOXBIN: bin, HOME: process.env.HOME!, ...LIVE } as unknown as NodeJS.ProcessEnv
-    const r = spawnSync('timeout', ['-k', '5', '45', 'unshare', '-Urm', 'bash', '-c', inner, 'box', path.join(ops, script), ...args], { encoding: 'utf8', env, timeout: 60_000 })
+    const run = (pre: string[], flags: string[]) => spawnSync('timeout', ['-k', '5', '45', ...pre, 'unshare', ...flags, 'bash', '-c', inner, 'box', path.join(ops, script), ...args], { encoding: 'utf8', env, timeout: 60_000 })
+    let r = run([], ['-Urm'])
+    // GitHub's runner image forbids unprivileged user namespaces (unshare: write failed /proc/self/uid_map); a private mount
+    // namespace made with passwordless sudo isolates the same way. Either way the script below proves /etc is a fresh tmpfs.
+    if (/unshare: .*Operation not permitted/.test(r.stderr)) r = run(['sudo', '-n', 'env', `ME_UID=${process.getuid!()}`, `ME_GID=${process.getgid!()}`, ...Object.entries(env).map(([k, v]) => `${k}=${v}`)], ['-m'])
     assert.notEqual(r.status, 124, 'the installer did not finish in 45 seconds (timeout kills its whole process group, so a hang is a failure, not a stuck run)\n' + r.stdout + r.stderr)
     assert.notEqual(r.status, 98, 'the disposable tree could not be seeded or observed, so a refusal proves nothing\n' + r.stderr)
     assert.notEqual(r.status, 97, 'no private mount namespace: the installer was not run, so nothing here can touch the host\n' + r.stderr)
