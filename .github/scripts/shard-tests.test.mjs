@@ -10,7 +10,7 @@ import { backupTests, partition, secondsTable } from './shard-tests.mjs'
 
 const repo = fileURLToPath(new URL('../../', import.meta.url))
 const all = [...readdirSync(path.join(repo, 'web/test')).filter(f => /\.test\.ts$/.test(f)).map(f => `test/${f}`), 'test/crm-webhook-unknown-ui.test.mjs'].sort()
-const shards = { sqlite: 4, postgres: 4 }
+const shards = { sqlite: 4, postgres: 6 }
 
 test('every test file runs exactly once per suite: the backup job or one shard', () => {
   const backup = backupTests()

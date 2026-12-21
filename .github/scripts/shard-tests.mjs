@@ -34,5 +34,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (!['sqlite', 'postgres'].includes(suite) || !Number.isInteger(n) || n < 1 || !Number.isInteger(i) || i < 1 || i > n || !files.length) {
     console.error('usage: shard-tests.mjs <sqlite|postgres> <shard> <count> <file>...'); process.exit(2)
   }
-  console.log(partition(files, secondsTable(suite), n, backupTests())[i - 1].files.join('\n'))
+  // no trailing blank line: an empty shard must print nothing, or the workflow would run a file named ''
+  process.stdout.write(partition(files, secondsTable(suite), n, backupTests())[i - 1].files.map(f => f + '\n').join(''))
 }

@@ -24,8 +24,9 @@ function runShards(cwd, selection) {
     const trace = join(cwd, `consumers-${lane}.log`)
     writeFileSync(trace, '')
     env.FIXTURE_CONSUMER_TRACE = trace
-    for (let shard = 1; shard <= 4; shard++) {
-      const command = body.replaceAll('${{ github.event_name }}', 'pull_request').replaceAll('${{ matrix.shard }}', String(shard)).replaceAll('${{ strategy.job-total }}', '4')
+    const count = lane === 0 ? 4 : 6   // sqlite lane, then postgres lane: their shard counts in web-ci.yml
+    for (let shard = 1; shard <= count; shard++) {
+      const command = body.replaceAll('${{ github.event_name }}', 'pull_request').replaceAll('${{ matrix.shard }}', String(shard)).replaceAll('${{ strategy.job-total }}', String(count))
       const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', command], {
         cwd: join(cwd, 'web'), env, encoding: 'utf8',
       })

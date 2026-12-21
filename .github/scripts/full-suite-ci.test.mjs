@@ -17,7 +17,7 @@ test('full shards keep the full test list, ceiling and partition', () => {
     assert.match(body, /timeout-minutes: 45/)
     assert.match(body, /SEL: ALL/)
     assert.ok(body.includes('all=$(ls test/*.test.ts test/crm-webhook-unknown-ui.test.mjs)'))
-    assert.match(body, /shard: \[1, 2, 3, 4\]/)
+    assert.match(body, name === 'sqlite-shard' ? /shard: \[1, 2, 3, 4\]/ : /shard: \[1, 2, 3, 4, 5, 6\]/)
     // the split is by measured seconds, one script for every shard; the shard count comes from the matrix
     assert.ok(body.includes(`shard-tests.mjs" ${name === 'sqlite-shard' ? 'sqlite' : 'postgres'} \${{ matrix.shard }} \${{ strategy.job-total }} "\${files[@]}"`))
   }

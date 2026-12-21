@@ -7,7 +7,7 @@
    not a draft reports the required checks `test-sqlite`, `test-postgres` and `full-suite` under their own names on its own, with
    no label step. Shared plumbing changes fall back to the full suite.
    The full suite (every pull request that is not a draft, a draft with the label `ready-to-merge`, and every push to main) is one job for the backup tests (`backup-tests`, the files in
-   `.github/ci/backup-tests.txt`) and four shards per database. Shards are a share of measured seconds
+   `.github/ci/backup-tests.txt`) and shards per database (four on SQLite, six on Postgres). Shards are a share of measured seconds
    (`.github/ci/test-seconds.json`, `.github/scripts/shard-tests.mjs`), not of file names; re-measure with
    `.github/scripts/measure-test-seconds.mjs` when a shard runs well over its siblings. On a PR the backup job runs only when
    `ops/backup/`, the backup tests or their helpers change (the `scope` job decides); on main it always runs. A full run must finish in
