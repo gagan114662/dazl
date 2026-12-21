@@ -1,5 +1,6 @@
 'use client'
 import { useEffect, useRef, useState } from 'react'
+import { reviewDrafts } from '@/lib/outreach/review-drafts'
 import { hasDraftPlaceholder, placeholderWarning } from '@/lib/outreach/draft-feedback'
 import type { PlayOffer } from '@/lib/scan/play-offer-text'
 import { PlayOfferCard } from '../play-offer'
@@ -105,6 +106,10 @@ export default function OutreachClient() {
   // #1679: with reply reading off (every new, send-only Gmail connection) a sequence can never be approved, so it is not offered
   const [sequencesOff,setSequencesOff] = useState(false)
   const [autopilotOn,setAutopilotOn] = useState(false) // whether autopilot may be offered at all (false during the beta); the server decides
+  const [selection, setSelection] = useState<Set<Msg>>(new Set())
+  const [batchReady, setBatchReady] = useState(false)
+  const [reviewing, setReviewing] = useState(false)
+  const [working, setWorking] = useState(false)
   const [creating,setCreating] = useState(false)
   // #1804: a Gmail connection that was there and is now revoked or expired (status needs_reconnect) gets one
   // plain banner: queued work is safe, nothing sent, reconnect to resume. Never-connected is SendReadiness's case.
@@ -144,6 +149,8 @@ export default function OutreachClient() {
       const j = r.ok ? await r.json() : null
       if (generation !== reads.current) return
       if (!Array.isArray(j?.messages)) throw new Error('missing drafts')
+      setSelection(new Set())
+      setReviewing(false)
       setMsgs(j.messages)
       const requested = new URLSearchParams(window.location.search).get('message_id')
       // A link from a lead opens the editor once. A save, cancel or status
@@ -161,8 +168,10 @@ export default function OutreachClient() {
     } catch { if (generation === reads.current) setLoadFailed(true) }
     finally { if (generation === reads.current) setLoaded(true) }
     if (messagesOnly || generation !== reads.current) return
-    try { const seq=await fetch('/api/outreach/sequences'); if(seq.ok) { const sj=await seq.json() as { sequences:{message_id:string}[]; gates?:{id:string;ok:boolean}[] }; if (generation !== reads.current) return; setSequenceMessages(sj.sequences.map(s=>s.message_id)); setSequencesOff((sj.gates??[]).some(g=>g.id==='read_consent'&&!g.ok)) } } catch { /* sequence markers are optional; the email list above still stands */ }
-    try { const sr=await fetch('/api/outreach/settings'); if (sr.ok) { const sj=await sr.json() as Mailboxes; if (generation !== reads.current) return; setGmailDown(gmailDownFor(sj)); setSendingFrom(typeof sj.mailbox?.email === 'string' ? sj.mailbox.email : null) } } catch { /* the banner is optional; SendReadiness still reports readiness */ }
+    setBatchReady(false)
+    let haveSequences = false
+    try { const seq=await fetch('/api/outreach/sequences'); if(seq.ok) { const sj=await seq.json() as { sequences:{message_id:string}[]; gates?:{id:string;ok:boolean}[] }; if (generation !== reads.current) return; setSequenceMessages(sj.sequences.map(s=>s.message_id)); haveSequences = true; setSequencesOff((sj.gates??[]).some(g=>g.id==='read_consent'&&!g.ok)) } } catch { /* sequence markers are optional; the email list above still stands */ }
+    try { const sr=await fetch('/api/outreach/settings'); if (sr.ok) { const sj=await sr.json() as Mailboxes; if (generation !== reads.current) return; setGmailDown(gmailDownFor(sj)); setSendingFrom(typeof sj.mailbox?.email === 'string' ? sj.mailbox.email : null); setBatchReady(haveSequences) } } catch { /* the banner is optional; SendReadiness still reports readiness */ }
   }
   useEffect(() => { void load(); const refresh=()=>void load(); window.addEventListener('sequences-updated',refresh); window.addEventListener('sender-updated',refresh); return ()=>{ window.removeEventListener('sequences-updated',refresh); window.removeEventListener('sender-updated',refresh) } }, []) // eslint-disable-line react-hooks/set-state-in-effect -- every setState in load() follows an await
 
@@ -311,6 +320,38 @@ export default function OutreachClient() {
   // the toggle counts what this view can actually reveal: the scan-filtered list, not every scan's skipped
   const skippedCount = base.filter(m => m.status === 'skipped').length
   const shown = showSkipped ? base : base.filter(m => m.status !== 'skipped')
+  // Selections belong to the loaded versions. Never act on refreshed or hidden rows.
+  const eligible = batchReady && !loadFailed && !creating ? shown.filter(m =>
+    m.status === 'draft' && Number.isSafeInteger(m.draft_revision) && !edit[m.id] && !busy[m.id] &&
+    !m.approval_hold && !m.currentness_held && m.evidence_state !== 'unverified' &&
+    !hasDraftPlaceholder(m.subject, m.body) && !sequenceMessages.includes(m.id)) : []
+  const selected = eligible.filter(m => selection.has(m))
+  async function reviewSelected(action: 'approve' | 'approve_copy' | 'skip') {
+    if (!selected.length || pending.current.size || working || !reviewing) return
+    const generation = reads.current
+    const ids = selected.map(m => m.id)
+    ids.forEach(id => pending.current.add(id))
+    setWorking(true)
+    setBusy(old => ({ ...old, ...Object.fromEntries(ids.map(id => [id, true])) }))
+    try {
+      const results = await reviewDrafts(selected, action, () => reads.current === generation)
+      for (const { id, ok, error } of results) {
+        tell(id, ok ? (action === 'skip' ? 'Skipped.' : 'Approved. No email was sent.')
+          : words(ERR, error, 'Check the current draft before trying again.'))
+      }
+      const count = results.filter(r => r.ok).length
+      const left = selected.length - count
+      setNote(`${action === 'skip' ? 'Skipped' : 'Approved'} ${count} of ${selected.length}. No emails sent.` +
+        (left ? ` Check the status of ${left} remaining draft${left === 1 ? '' : 's'}.` : ''))
+      setSelection(new Set())
+      setReviewing(false)
+      await load(true)
+    } finally {
+      ids.forEach(id => pending.current.delete(id))
+      setBusy(old => ({ ...old, ...Object.fromEntries(ids.map(id => [id, false])) }))
+      setWorking(false)
+    }
+  }
   // #1711: a list that failed to load (or has not loaded yet) is not "0 emails from one scan"
   const scanUnread = !!scan && (scan.leadIds === null || (loaded && loadFailed && msgs.length === 0))
   return (
@@ -330,6 +371,30 @@ export default function OutreachClient() {
         <a className="underline" href="/app/outreach">{scanUnread ? 'show all emails' : 'Show all emails'}</a>{scanUnread ? '.' : ''} <a className="underline" href={`/app/leads?job_id=${scan.id}`}>Back to its leads</a></p>}
       {scan && playOffer !== undefined && <div className="mb-4" data-testid="outreach-play-offer"><PlayOfferCard jobId={scan.id} offer={playOffer} onChange={setPlayOffer} /></div>}
       {loaded && !loadFailed && msgs.length === 0 && <p className="text-[#666] text-sm">No emails yet. Open Leads and choose Draft email on a lead with a published address.</p>}
+      {(eligible.length > 0 || working) && <section aria-label="Review drafts" className="card p-4 mb-4 text-sm">
+        {working ? <p role="status">Updating your drafts…</p> : <>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="inline-flex items-center gap-2">
+              <input type="checkbox" checked={selected.length === eligible.length} onChange={e => {
+                setSelection(new Set(e.target.checked ? eligible : []))
+                setReviewing(false)
+              }} /> Select all eligible drafts ({eligible.length})
+            </label>
+            {selected.length > 0 && !reviewing && <button type="button" className={btn} onClick={() => setReviewing(true)}>Review selected ({selected.length})</button>}
+          </div>
+          {reviewing && selected.length > 0 && <>
+            <ul className="my-3 max-h-48 overflow-y-auto divide-y divide-black/10">
+              {selected.map(m => <li key={m.id} className="py-2 break-words"><strong>{m.to_email}</strong> · {m.subject}</li>)}
+            </ul>
+            <p className="mb-3">Review the full wording below. Approval does not send email.</p>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className={btn} disabled={Object.values(busy).some(Boolean)} onClick={() => reviewSelected(sendingFrom ? 'approve' : 'approve_copy')}>Approve {selected.length}</button>
+              <button type="button" className={btn} disabled={Object.values(busy).some(Boolean)} onClick={() => reviewSelected('skip')}>Skip {selected.length}</button>
+              <button type="button" className={btn} onClick={() => { setSelection(new Set()); setReviewing(false) }}>Cancel</button>
+            </div>
+          </>}
+        </>}
+      </section>}
       {loaded && !loadFailed && skippedCount > 0 && <label className="flex items-center gap-2 text-xs text-[#555] mb-4 cursor-pointer"><input type="checkbox" checked={showSkipped} onChange={x => setShowSkipped(x.target.checked)} /> Show skipped ({skippedCount})</label>}
       <div className="flex flex-col gap-3">
         {shown.map(m => {
@@ -341,6 +406,15 @@ export default function OutreachClient() {
           const copy = !unavailable && !m.currentness_held && m.evidence_state !== 'unverified' && m.status === 'approved' ? m.copy_out : undefined
           return (
             <fieldset key={m.id} id={`draft-${m.id}`} className="card p-4 text-sm min-w-0" disabled={!!busy[m.id]} aria-busy={!!busy[m.id]}>
+              {eligible.includes(m) && <label className="mb-2 inline-flex items-center gap-2 text-xs">
+                <input type="checkbox" aria-label={`Select draft to ${m.to_email}: ${m.subject}`} checked={selection.has(m)} disabled={working} onChange={event => {
+                  const next = new Set(selection)
+                  if (event.target.checked) next.add(m)
+                  else next.delete(m)
+                  setSelection(next)
+                  setReviewing(false)
+                }} /> Select draft
+              </label>}
               <div className="flex justify-between text-[#555] text-xs mb-2"><span>To {m.to_email}{m.test ? <span className="ml-2 text-[10px] uppercase tracking-wide text-[#111] border border-[#999] px-1 py-0.5">test mode</span> : null}</span><span>{m.sent_manually_at ? 'sent by you' : words(STATUS_WORDS, m.status, 'Status unavailable')}</span></div>
               {m.error && m.status !== 'sent' && <p className="text-xs text-[#555] mb-2">{ERR[m.error] ?? 'The last try did not go through.'}</p>}
               {feedback[m.id] && <p role="status" className="mb-3 text-sm">{feedback[m.id]}</p>}
