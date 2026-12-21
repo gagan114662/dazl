@@ -8,6 +8,7 @@ gatewayEnv()
 const { runJob } = await import('../lib/scan/runner.ts')
 const { scansTodayStep } = await import('../lib/play-cadence.ts')
 const { sqliteDb } = await import('../lib/db/client.ts')
+const { writeRunReport } = await import('../lib/scan/run-report.ts')
 const HOUR = 3600, WEEK = 7 * 24 * HOUR
 const now = () => Math.floor(Date.now() / 1000)
 const limited = (wait: number | null = 1800) => Response.json({ error: 'provider_rate_limited', ...(wait === null ? {} : { retry_after_s: wait }) }, { status: 429 })
@@ -15,7 +16,7 @@ const unproven = () => Response.json({ error: 'completion_unavailable' }, { stat
 type Scan = Awaited<ReturnType<typeof scanOf>>
 
 // One scheduled run, with the schedule already moved on a week, as the scheduler leaves it.
-async function run(onModel: (call: ModelCall) => Response | void, o: { kind?: 'watch' | 'monitor' | 'none'; earlier?: string[]; next?: number; setUp?: (scan: Scan) => void } = {}) {
+async function run(onModel: (call: ModelCall) => Response | void, o: { kind?: 'watch' | 'monitor' | 'none'; earlier?: { error: string; putBack?: boolean }[]; next?: number; setUp?: (scan: Scan) => void } = {}) {
   const kind = o.kind ?? 'watch', next = o.next ?? now() + WEEK, previous = globalThis.fetch, w = world({ companies: 4, onModel })
   globalThis.fetch = w.fetch as typeof fetch
   try {
@@ -29,11 +30,12 @@ async function run(onModel: (call: ModelCall) => Response | void, o: { kind?: 'w
         db.prepare("INSERT INTO monitors (id, user_id, query, interval_hours, next_run_at, created_at) VALUES ('p', ?, 'bakery Oakville', 168, ?, 1)").run(user, next)
         db.prepare("INSERT INTO monitor_runs (id, monitor_id, job_id, ran_at) VALUES ('r', 'p', ?, ?)").run(job.id, now())
       }
-      for (const [i, error] of (o.earlier ?? []).entries()) {
-        const at = now() - (i + 1) * HOUR, id = `earlier${i}`
+      for (const [i, prior] of (o.earlier ?? []).entries()) {
+        const at = now() - (i + 1) * HOUR, id = `earlier${i}`, error = prior.error
         db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status, error, watch_id, created_at) VALUES (?, ?, 'b', 'i', 'l', ?, ?, ?, ?)")
           .run(id, user, error ? 'failed' : 'done', error || null, kind === 'watch' ? 'p' : null, at)
         if (kind === 'monitor') db.prepare("INSERT INTO monitor_runs (id, monitor_id, job_id, ran_at) VALUES (?, 'p', ?, ?)").run(`r${i}`, id, at)
+        if (prior.putBack) assert.equal(writeRunReport(db, id, 0, { stop: { code: error, put_back_at: at } }, {}), true)
       }
       o.setUp?.(scan)
       assert.equal(await runJob(db, job, scan.deps), 'failed')
@@ -58,12 +60,16 @@ test('it is never moved later than its own next run', async () => {
   assert.equal(at, next)
 })
 
-test('it is put back three times in a row, then waits for its own next run', async () => {
+test('only three actual consecutive put-backs use the cap; old rate-limit rows do not', async () => {
+  const moved = { error: 'provider_rate_limited', putBack: true }
   for (const kind of ['watch', 'monitor'] as const) {
-    near((await run(() => limited(), { kind, earlier: ['provider_rate_limited', 'provider_rate_limited'] })).at, now() + 1800)
-    const capped = await run(() => limited(), { kind, earlier: ['provider_rate_limited', 'provider_rate_limited', 'provider_rate_limited'] })
+    near((await run(() => limited(), { kind, earlier: [moved, moved] })).at, now() + 1800)
+    const capped = await run(() => limited(), { kind, earlier: [moved, moved, moved] })
     assert.equal(capped.at, capped.next)
-    near((await run(() => limited(), { kind, earlier: ['', 'provider_rate_limited', 'provider_rate_limited', 'provider_rate_limited'] })).at, now() + 1800)
+    near((await run(() => limited(), { kind, earlier: [{ error: '' }, moved, moved, moved] })).at, now() + 1800)
+    near((await run(() => limited(), { kind, earlier: [
+      { error: 'provider_rate_limited' }, { error: 'provider_rate_limited' }, { error: 'provider_rate_limited' },
+    ] })).at, now() + 1800)
   }
 })
 
