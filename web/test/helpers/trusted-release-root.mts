@@ -1,5 +1,5 @@
 import { mirrorExecutablePath } from './fixture-path-mirror.mts'
-import { validateFixtureSources } from './fixture-trusted-sources.mts'
+import { selectTrustedFixtureSources, validateFixtureSources } from './fixture-trusted-sources.mts'
 // Stand-in releases for tests that run ops/backup/prod-run.sh. Its guard (ops/backup/code-trust.sh, review of #2409) refuses
 // a release when anything it would execute or load, or any directory above that, can be changed by an account other than
 // the job's user or root: a directory anyone can write (/tmp), an untrusted owner, an extended ACL. The guard is not
@@ -46,13 +46,18 @@ export function jobPath(root: string, note: (s: string) => void): string {
   const acl = aclStandIn(root, note)
   const bin = path.join(root, 'node-bin'); mkdirSync(bin, { recursive: true, mode: 0o755 })
   const node = path.join(bin, 'node')
-  if (!existsSync(node)) { copyFileSync(realpathSync(process.execPath), node); chmodSync(node, 0o755) }
+  const nodeSource = realpathSync(process.execPath)
+  const copyNode = () => { if (!existsSync(node)) { copyFileSync(nodeSource, node); chmodSync(node, 0o755) } }
   const bootstrap = acl + SYSTEM_PATH.join(':')
   const probe = { env: { PATH: bootstrap } as unknown as NodeJS.ProcessEnv, stdio: 'ignore' as const }
   const gnu = spawnSync('find', ['/', '-maxdepth', '0', '-printf', '%u'], probe).status === 0 && spawnSync('stat', ['-c', '%U', '/'], probe).status === 0
-  if (!gnu) return acl + [bin, ...SYSTEM_PATH].join(':') // existing fail-closed path on non-GNU hosts
+  if (!gnu) { copyNode(); return acl + [bin, ...SYSTEM_PATH].join(':') } // existing fail-closed path on non-GNU hosts
   const tools = path.join(root, 'system-bin')
-  mirrorExecutablePath(SYSTEM_PATH, tools, sources => validateFixtureSources(path.join(repoRoot, 'ops/backup/code-trust.sh'), bootstrap, sources))
+  const validate = (sources: readonly string[]) => validateFixtureSources(path.join(repoRoot, 'ops/backup/code-trust.sh'), bootstrap, sources)
+  validate([nodeSource])
+  copyNode()
+  validate([node])
+  mirrorExecutablePath(SYSTEM_PATH, tools, validate, sources => selectTrustedFixtureSources(sources, validate))
   return acl + [bin, tools].join(':')
 }
 
