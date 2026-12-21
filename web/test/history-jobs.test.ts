@@ -3,7 +3,7 @@ import { sqliteDb } from '../lib/db/client.ts'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
 import { migrateScan, createJob } from '../lib/scan/store.ts'
-import { migrateRunReport } from '../lib/scan/run-report.ts'
+import { migrateRunReport, writeRunReport } from '../lib/scan/run-report.ts'
 import { historyJobs } from '../lib/scan/history-jobs.ts'
 import { retrySearchBody } from '../lib/scan/retry-same-search.ts'
 import { campaignDetail } from '../lib/outreach/campaign-detail.ts'
@@ -101,4 +101,23 @@ test('history reports a scan still enriching as enriching, and a stale enrichmen
   assert.equal(jobs.find(j => j.id === live)!.status, 'enriching')
   assert.equal(jobs.find(j => j.id === stale)!.status, 'done')
   assert.match(scanOutcome(jobs.find(j => j.id === stale)!).label, /contacts and fit checks did not finish$/)
+})
+
+test('#2124 past scans give the same retry time as the scan page, for the owner only', async () => {
+  const db = new Database(':memory:')
+  try {
+    migrateScan(db); migrateOutreach(db); migrateRunReport(db)
+    const store = sqliteDb(db)
+    for (const retry_at of [1_800_000_000, -1, 'later', 1e15]) {
+      const id = createJob(db, 'owner', { business_name: 'Example', industry: 'test', location: 'test' })
+      db.prepare("UPDATE scan_jobs SET query='Example search' WHERE id=?").run(id)
+      fail(db, id, 'provider_rate_limited')
+      assert.equal(writeRunReport(db, id, 1, { stop: { provider_refusal: 'service', retry_at } }, {}), true)
+      const row = (await historyJobs(store, 'owner')).find(j => j.id === id)
+      assert.ok(row)
+      assert.equal(row.provider_refusal, 'service')
+      assert.equal(row.retry_at, retry_at === 1_800_000_000 ? retry_at : undefined)
+    }
+    assert.deepEqual(await historyJobs(store, 'other'), [])
+  } finally { db.close() }
 })
