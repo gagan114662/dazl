@@ -45,7 +45,7 @@ export interface ReportParts {
   // staged classification, code is the FINAL job error and the staged one is kept as superseded_stop_code.
   // One stop is not a job error: a search that reached its own spending limit with companies already checked finishes done and
   // keeps them (lib/scan/runner.ts runDiscoverLane). Its block is code 'budget_stopped' with the limit that ended it as the reason.
-  stop?: { code: string; spend_refusal_reason: string | null; provider_refusal?: 'service' | 'own_key' | 'own_key_credit' | 'request' | null; superseded_refusal_reason?: string | null; superseded_stop_code?: string | null; room?: { left_usd: number; needed_usd: number } | null } | null
+  stop?: { code: string; spend_refusal_reason: string | null; provider_refusal?: 'service' | 'own_key' | 'own_key_credit' | 'request' | null; retry_at?: number; superseded_refusal_reason?: string | null; superseded_stop_code?: string | null; room?: { left_usd: number; needed_usd: number } | null } | null
   // #1205 (review F2): a source that was not used, why, and what to change, in the same plain words as its progress row ("'Europe' is a region. ...").
   source_skips?: { source: string; status: string; reason: string }[]
   // The Claude discovery lane's own account of its run (#1579, production job 1569fa9c: 0 leads and nothing saved to say why):

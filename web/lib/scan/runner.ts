@@ -75,14 +75,14 @@ import { eventDateBound, dayStatedForEvent } from './event-date-binding.ts'
 import { ownPlaceAgreement } from './own-block.ts'
 import { HeldText, COPY_ORIGIN, type HeldPage } from './held-text.ts'
 import { markHeldInProcess } from './held-state.ts'
-import { reconcileRunReport, type CandidateAudit, type JudgeReplyClass, type JudgeReplyCounts, type UrlRecord } from './run-report.ts'
+import { MAX_REPORT_CHARS, reconcileRunReport, type CandidateAudit, type JudgeReplyClass, type JudgeReplyCounts, type UrlRecord } from './run-report.ts'
 import { evidenceCopyRoom, storeEvidenceCopy } from './evidence-copies.ts'
 import { isJobPage, needsEventBeyondHiring } from '../search/page-class.ts'
 import { extractionNote } from './extraction-note.ts'
 import { canonicalUrl, limits as tfLimits, migrateTinyfish, pickFetchUrls, isLoginWalled, queryPlan, queryPrompt, windowAfter, tfFetch, tfFetchMany, tfSearch, tinyfishEnabled, sanitizeQueries, toEvidence, focusTerms, withGeography } from '../search/tinyfish.ts'
 import { buyerSourceCitation, companyHostsFromSearch, crawlConcurrency, crawlJob, defaultGet, hostNamesFor, MAX_SITES_PER_SCAN, ownSiteHost, sitecrawlEnabled, TECH_AUDIT } from '../connectors/sitecrawl.ts'
 import { freeCompanySitesDetailed, siteCompanyKey } from '../connectors/free-site-finder.ts'
-import { effectiveCapUsd, noteAccountLimitRefusal, reserveScanSpend, scanSpendContext, scanSpendRow, spendAttemptRejected, spendAttemptUncertain } from './spend-cap.ts'
+import { effectiveCapUsd, noteAccountLimitRefusal, reserveScanSpend, scanSpendContext, scanSpendRow, spendAttemptLimit, spendAttemptRejected, spendAttemptUncertain } from './spend-cap.ts'
 import { captureError } from '../ops/errors.ts'
 import { credentialStore, withModelKeyOwner } from '../ops/model-credential.ts'
 import { reportScanFailure } from './failure-report.ts'
@@ -109,6 +109,7 @@ import { badgeComplaintLeads, collectCompetitorComplaints, listCompetitors, type
 import { finishUndatedLeads } from './structured-date.ts'
 import { fetchPageDetailed, isFail, type FetchFail, type Page } from './fetch-page.ts'
 import { sourceCap } from './source-quality.ts'
+import { MAX_PUT_BACKS, nextRetryTime, onlyProvenRefusals, parsePutBackAt } from './put-back.ts'
 import { SourceRunLedger } from './source-runs.ts'
 import { collectLinkedInPeople, PEOPLE_CONNECTOR } from '../signals/linkedin-people.ts'
 import { addEnrichment, audit, enrichmentsForLeads, writeAudit } from '../connectors/store.ts'
@@ -869,7 +870,8 @@ function finish(db: Database.Database, job: Job, status: 'done' | 'failed' | 'pe
   // The report contract: stop.code IS the code written as the job error. The overrides above are authoritative, so a
   // stop block staged earlier (source_error, a refusal class, ...) is reconciled to the final terminal code here; the
   // staged classification survives as superseded_stop_code and the refusal reason is never touched.
-  if (ledger && status === 'failed' && error) ledger.finalizeStop(error)
+  const limit = status === 'failed' && error === 'provider_rate_limited' ? spendAttemptLimit() : null
+  if (ledger && status === 'failed' && error) ledger.finalizeStop(error, limit)
   // Provenance is recorded at each call site: a step refused BEFORE it ran (SpendRefused) reads skipped_hold; a step that
   // ran and failed reads error. A row still 'started' here can only come from a rethrown stop/auth/accounting failure - it
   // ran or was interrupted - and write() converts it to error. There is no finish-time blanket conversion.
@@ -920,6 +922,7 @@ function finish(db: Database.Database, job: Job, status: 'done' | 'failed' | 'pe
          finished_at = CASE WHEN ? = 'pending' THEN NULL ELSE CAST(strftime('%s','now') AS INTEGER) END WHERE id = ?`,
     ).run(status, error, candidates, status === 'done' ? leads.length : null, status === 'done' ? review.length : null, dropped, out ? JSON.stringify(out.dropped) : null, status, job.id)
     if (mode === 'discover' && status === 'done') publication?.markEnrichment()
+    if (limit) putBackScheduled(db, job, limit, Math.floor(Date.now() / 1000))
     return true
   }).immediate()
   if (!streaming && owned && status === 'done') void searchFinished(sqliteDb(db), job.user_id, job.id, leads.length, review.length) // #1616: counts only
@@ -4016,4 +4019,47 @@ export async function previewIcp(db: Database.Database, tenantId: string, query:
     // reply) is the provider not answering, and is said so. Recorded either way.
     return { error: e instanceof ProviderError && e.kind === 'auth' ? 'key_rejected' : 'provider_failed' }
   }
+}
+
+// Called inside the transaction that ends the job, after the job's own row says how it ended.
+function putBackScheduled(db: Database.Database, job: { id: string; user_id: string; attempts: number; watch_id?: string | null }, limit: { retryAt: number | null; calls: number }, now: number): boolean {
+  // 'refused' rows were stopped before they were sent. Anything else that is not one of the proven refusals may have run.
+  const { n } = db.prepare("SELECT count(*) AS n FROM scan_spend_calls WHERE scan_job_id = ? AND status <> 'refused'").get(job.id) as { n: number }
+  if (!onlyProvenRefusals(n, limit)) return false
+  const monitor = job.watch_id ? undefined : monitorOf(db, job.id)
+  if (!job.watch_id && !monitor) return false
+  // Count only a prior run whose own report says its schedule was actually moved.
+  // Old rate-limit rows and runs refused after paid work have no marker and reset the consecutive cap.
+  const recentRows = (job.watch_id
+    ? db.prepare(`SELECT (SELECT r.report FROM scan_run_report r WHERE r.job_id = j.id ORDER BY r.attempt DESC LIMIT 1) AS report
+        FROM scan_jobs j WHERE j.watch_id = ? AND j.user_id = ? AND j.id <> ?
+        ORDER BY j.created_at DESC, j.insert_seq DESC LIMIT ?`).all(job.watch_id, job.user_id, job.id, MAX_PUT_BACKS)
+    : db.prepare(`SELECT (SELECT rr.report FROM scan_run_report rr WHERE rr.job_id = j.id ORDER BY rr.attempt DESC LIMIT 1) AS report
+        FROM monitor_runs r JOIN scan_jobs j ON j.id = r.job_id
+        WHERE r.monitor_id = ? AND j.user_id = ? AND j.id <> ?
+        ORDER BY j.created_at DESC, j.insert_seq DESC LIMIT ?`).all(monitor, job.user_id, job.id, MAX_PUT_BACKS)) as { report: string | null }[]
+  const at = nextRetryTime(recentRows.map(row => ({ put_back_at: parsePutBackAt(row.report) })), limit.retryAt, now)
+  if (at === null) return false
+  // The schedule move and its provenance marker are in the caller's transaction.
+  // If there is no current report, leave the schedule alone instead of creating an uncounted retry.
+  const saved = db.prepare('SELECT report FROM scan_run_report WHERE job_id = ? AND attempt = ?').get(job.id, job.attempts) as { report: string } | undefined
+  if (!saved) return false
+  let report: { stop?: Record<string, unknown> | null }
+  try { report = JSON.parse(saved.report) as { stop?: Record<string, unknown> | null } } catch { return false }
+  if (!report.stop || typeof report.stop !== 'object' || Array.isArray(report.stop)) return false
+  report.stop.put_back_at = at
+  const marked = JSON.stringify(report)
+  if (marked.length > MAX_REPORT_CHARS) return false
+  const moved = job.watch_id
+    ? db.prepare('UPDATE watches SET next_run_at = ? WHERE id = ? AND user_id = ? AND active = 1 AND next_run_at > ?').run(at, job.watch_id, job.user_id, at)
+    : db.prepare('UPDATE monitors SET next_run_at = ? WHERE id = ? AND user_id = ? AND enabled = 1 AND next_run_at > ?').run(at, monitor, job.user_id, at)
+  if (moved.changes !== 1) return false
+  const savedMarker = db.prepare('UPDATE scan_run_report SET report = ? WHERE job_id = ? AND attempt = ?').run(marked, job.id, job.attempts)
+  if (savedMarker.changes !== 1) throw new Error('put-back report changed during the terminal transaction')
+  return true
+}
+
+function monitorOf(db: Database.Database, jobId: string): string | undefined {
+  try { return (db.prepare('SELECT monitor_id AS id FROM monitor_runs WHERE job_id = ?').get(jobId) as { id: string } | undefined)?.id }
+  catch (e) { if (/no such table/i.test(String(e))) return undefined; throw e } // a store without monitors has none to move
 }
