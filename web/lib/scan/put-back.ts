@@ -13,7 +13,15 @@ export function onlyProvenRefusals(n: number, limit: { calls: number }): boolean
   return true
 }
 
-export function nextRetryTime(recent: readonly { error: string | null }[], retryAt: number | null, now: number): number | null {
-  if (recent.length > MAX_PUT_BACKS && recent.every(r => r.error === 'provider_rate_limited')) return null
+export function parsePutBackAt(report: string | null): number | null {
+  if (!report) return null
+  try {
+    const at = (JSON.parse(report) as { stop?: { put_back_at?: unknown } }).stop?.put_back_at
+    return typeof at === 'number' && Number.isSafeInteger(at) && at > 0 ? at : null
+  } catch { return null }
+}
+
+export function nextRetryTime(recent: readonly { put_back_at: number | null }[], retryAt: number | null, now: number): number | null {
+  if (recent.length >= MAX_PUT_BACKS && recent.slice(0, MAX_PUT_BACKS).every(r => r.put_back_at !== null)) return null
   return Math.max(retryAt ?? now + UNKNOWN_WAIT_S, now)
 }
