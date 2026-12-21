@@ -305,7 +305,8 @@ exit 0`)
     exit $rc`
   const sh = (script: string, args: string[]) => {
     const env = { PATH: process.env.PATH!, BOXBIN: bin, HOME: process.env.HOME!, ...LIVE } as unknown as NodeJS.ProcessEnv
-    const r = spawnSync('unshare', ['-Urm', 'bash', '-c', inner, 'box', path.join(ops, script), ...args], { encoding: 'utf8', env, timeout: 60_000 })
+    const r = spawnSync('timeout', ['-k', '5', '45', 'unshare', '-Urm', 'bash', '-c', inner, 'box', path.join(ops, script), ...args], { encoding: 'utf8', env, timeout: 60_000 })
+    assert.notEqual(r.status, 124, 'the installer did not finish in 45 seconds (timeout kills its whole process group, so a hang is a failure, not a stuck run)\n' + r.stdout + r.stderr)
     assert.notEqual(r.status, 98, 'the disposable tree could not be seeded or observed, so a refusal proves nothing\n' + r.stderr)
     assert.notEqual(r.status, 97, 'no private mount namespace: the installer was not run, so nothing here can touch the host\n' + r.stderr)
     return { code: r.status, out: r.stdout + r.stderr }
