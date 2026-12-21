@@ -108,6 +108,8 @@ jobs:
           runnable=()
           for f in "${files[@]}"; do
             [[ "$f" =~ ^test/[a-zA-Z0-9_.-]+\.test\.(ts|mjs)$ ]] || { echo "::error::Invalid test selection"; exit 1; }
+            # the backup tests take minutes each; the backup-tests job runs them once the pull request is ready
+            if grep -qxF "$f" ../.github/ci/backup-tests.txt; then echo "Left to the backup-tests job: $f" >> "$GITHUB_STEP_SUMMARY"; continue; fi
             if [[ -f "$f" ]]; then runnable+=("$f"); fi
           done
           if (( ${#runnable[@]} )); then

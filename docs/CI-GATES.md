@@ -10,7 +10,7 @@
    `.github/ci/backup-tests.txt`) and shards per database (four on SQLite, six on Postgres). Shards are a share of measured seconds
    (`.github/ci/test-seconds.json`, `.github/scripts/shard-tests.mjs`), not of file names; re-measure with
    `.github/scripts/measure-test-seconds.mjs` when a shard runs well over its siblings. On a PR the backup job runs only when
-   `ops/backup/`, the backup tests or their helpers change (the `scope` job decides); on main it always runs. A full run must finish in
+   `ops/backup/`, the backup tests or their helpers change (the `scope` job decides); on main it always runs. A full run must finish in The quick `fast-pr` job leaves the backup tests out of its affected run (they take minutes each, which hit its 20-minute limit); the backup job runs them.
    under 15 minutes. What ships in one batch: `docs/PROCESS.md`, "Batching".
    An over-budget run fails with "PR CI over the 20-minute budget"; open an optimization issue/lane for it.
    The no-closing-keywords check is unchanged.

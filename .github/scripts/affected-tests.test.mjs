@@ -94,6 +94,10 @@ test('fast PR checks run explicitly changed tests when shared changes require th
   git(cwd, 'commit', '-m', 'add test to rename', '--', 'web/test/rename-source.test.ts')
   const beforeChanges = git(cwd, 'rev-parse', 'HEAD')
   git(cwd, 'mv', 'web/test/rename-source.test.ts', 'web/test/rename-target.test.ts')
+  // a changed backup test takes minutes under the trusted-root guard and has its own job, so fast-pr must leave it out
+  mkdirSync(join(cwd, '.github/ci'), { recursive: true })
+  writeFileSync(join(cwd, '.github/ci/backup-tests.txt'), 'test/slow-backup.test.ts\n')
+  writeFileSync(join(cwd, 'web/test/slow-backup.test.ts'), "console.log('backup test executed in fast-pr')")
   git(cwd, 'add', '.'); git(cwd, 'commit', '-m', 'shared and top-level changes')
   const start = workflow.indexOf('      - name: Run affected unit tests')
   assert.ok(start >= 0)
@@ -106,6 +110,7 @@ test('fast PR checks run explicitly changed tests when shared changes require th
   assert.equal(result.status, 0, result.stdout + result.stderr)
   assert.match(result.stdout, /changed test executed/)
   assert.match(result.stdout, /renamed test executed/)
+  assert.doesNotMatch(result.stdout, /backup test executed in fast-pr/)
   assert.match(readFileSync(env.GITHUB_STEP_SUMMARY, 'utf8'), /Shared changes require the full tier/)
 })
 
