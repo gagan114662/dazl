@@ -74,7 +74,8 @@ const capReq = opt('cap') === undefined ? HARD_CAP : Number(opt('cap'))
 const fileCap = Number(matrix.thresholds?.per_case_confirm_cap_usd ?? HARD_CAP)
 const cap = Math.min(capReq, fileCap, HARD_CAP)
 if (!(cap > 0 && cap <= HARD_CAP)) refuse(`the per-case cap must be a number above 0 and at most US$${HARD_CAP} (--cap ${opt('cap') ?? '-'}, matrix file ${matrix.thresholds?.per_case_confirm_cap_usd ?? '-'}). Not running.`)
-const timeoutS = Number(opt('timeout') ?? 300)
+// A CLI turn takes seconds and a search runs many of them in sequence, so a plan run gets longer than a keyed one.
+const timeoutS = Number(opt('timeout') ?? (localCli ? 1200 : 300))
 if (!Number.isFinite(timeoutS) || timeoutS <= 0) refuse('--timeout must be a number of seconds above 0. Not running.')
 const thresholds: MatrixThresholds = { ...matrix.thresholds, per_case_confirm_cap_usd: cap }
 
@@ -88,11 +89,18 @@ const contacts = flag('contacts')
 if (chatgpt && (contacts || process.env.DATABASE_URL)) refuse('ChatGPT QA requires the isolated local store and no contact pass.')
 const { chatgptRoute, chatgptReady, subscriptionOnly } = await import('./matrix-chatgpt.mts')
 let personal: ReturnType<typeof import('./codex-local.mts').personalTransport> | undefined
+let planLimits: Record<string, string> | undefined
+if (localCli) {
+  const { PLAN_SEARCH_LIMITS } = await import('./codex-local.mts')
+  planLimits = Object.fromEntries(Object.entries(PLAN_SEARCH_LIMITS).map(([k, v]) => [k, process.env[k] ||= v]))
+}
+const turnCeiling = opt('turns') === undefined ? undefined : Number(opt('turns'))
+if (turnCeiling !== undefined && !(Number.isInteger(turnCeiling) && turnCeiling > 0)) refuse('--turns must be a whole number above 0. Not running.')
 if (localCodex) {
   const { signedIn, loginFailure, cliTurn, personalTransport } = await import('./codex-local.mts')
   if (!await signedIn().catch(error => refuse(loginFailure(error)))) refuse('Sign in to Codex with ChatGPT. No API fallback.')
   try {
-    personal = personalTransport(cliTurn(flag('luna')))
+    personal = personalTransport(cliTurn(flag('luna')), turnCeiling)
     Object.assign(process.env, personal.env)
   } catch { refuse('Local Codex requires Python 3 and the Dazl completion schemas.') }
   console.error('Private Codex CLI · ChatGPT login · no provider keys or paid contact passes')
@@ -104,7 +112,7 @@ if (localClaude) {
   const login = await subscriptionLogin().catch((error: Error) => refuse(error.message))
   try { claude = { version: login.version, turn: claudeTurn(undefined, login.version), model: CLAUDE_MODEL, effort: CLAUDE_EFFORT } }
   catch { refuse('The Claude CLI run requires Python 3 and the Dazl completion schemas.') }
-  personal = personalTransport(claude!.turn)
+  personal = personalTransport(claude!.turn, turnCeiling)
   Object.assign(process.env, personal.env)
   console.error(`claude-cli · ${CLAUDE_MODEL} · Claude Code ${login.version} · claude.ai ${login.plan} subscription · no API keys or paid contact passes`)
 }
@@ -240,6 +248,7 @@ const results: CaseResult[] = []
 let crashed = false
 for await (const r of runMatrixCases(cases, async c => {
   const tenantId = tenantOf(c)
+  personal?.nextCase()
   const before = personal?.usage()
   if (chatgpt) process.env.DAZL_CHATGPT_TEST_USERS = tenantId
   let scanId: string | undefined
@@ -299,7 +308,7 @@ const outDir = path.resolve(expand(opt('out') ?? process.env.MATRIX_OUT ?? path.
 mkdirSync(outDir, { recursive: true })
 const stamp = `${new Date().toISOString().slice(0, 10)}-${commit}-${Date.now().toString(36)}`
 writeFileSync(path.join(outDir, `${stamp}.txt`), (modeLine ? modeLine + '\n' : '') + table + '\n')
-if (flag('json') || stopped || localCli) writeFileSync(path.join(outDir, `${stamp}.json`), JSON.stringify({ commit, date, engine, receipts, ...(localCodex ? { codex_model: flag('luna') ? 'gpt-6-luna' : 'cli-default' } : {}), ...(claude ? { claude_model: claude.model, claude_effort: claude.effort, claude_cli_version: claude.version, timeout_s: timeoutS, claude_usage: { ...claude.turn.report(), retried_turns: personal?.retried() } } : {}), mode: claude ? 'claude-cli' : localCodex ? 'codex-cli' : chatgpt ? 'chatgpt' : contacts ? 'contacts' : 'budget', cap_usd: cap, thresholds, planned_cases: cases.length, ...(stopped ? { stopped } : {}), results }, null, 2))
+if (flag('json') || stopped || localCli) writeFileSync(path.join(outDir, `${stamp}.json`), JSON.stringify({ commit, date, engine, receipts, ...(planLimits ? { search_limits: planLimits, timeout_s: timeoutS } : {}), ...(localCodex ? { codex_model: flag('luna') ? 'gpt-6-luna' : 'cli-default' } : {}), ...(claude ? { claude_model: claude.model, claude_effort: claude.effort, claude_cli_version: claude.version, claude_usage: { ...claude.turn.report(), retried_turns: personal?.retried() } } : {}), mode: claude ? 'claude-cli' : localCodex ? 'codex-cli' : chatgpt ? 'chatgpt' : contacts ? 'contacts' : 'budget', cap_usd: cap, thresholds, planned_cases: cases.length, ...(stopped ? { stopped } : {}), results }, null, 2))
 console.log(`engine: ${engine}`)
 if (claude) console.log(modeLine)
 console.log(table)
