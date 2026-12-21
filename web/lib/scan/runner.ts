@@ -109,7 +109,7 @@ import { badgeComplaintLeads, collectCompetitorComplaints, listCompetitors, type
 import { finishUndatedLeads } from './structured-date.ts'
 import { fetchPageDetailed, isFail, type FetchFail, type Page } from './fetch-page.ts'
 import { sourceCap } from './source-quality.ts'
-import { putBackScheduled } from './put-back.ts'
+import { MAX_PUT_BACKS, nextRetryTime, onlyProvenRefusals } from './put-back.ts'
 import { SourceRunLedger } from './source-runs.ts'
 import { collectLinkedInPeople, PEOPLE_CONNECTOR } from '../signals/linkedin-people.ts'
 import { addEnrichment, audit, enrichmentsForLeads, writeAudit } from '../connectors/store.ts'
@@ -4019,4 +4019,27 @@ export async function previewIcp(db: Database.Database, tenantId: string, query:
     // reply) is the provider not answering, and is said so. Recorded either way.
     return { error: e instanceof ProviderError && e.kind === 'auth' ? 'key_rejected' : 'provider_failed' }
   }
+}
+
+// Called inside the transaction that ends the job, after the job's own row says how it ended.
+function putBackScheduled(db: Database.Database, job: { id: string; user_id: string; watch_id?: string | null }, limit: { retryAt: number | null; calls: number }, now: number): boolean {
+  // 'refused' rows were stopped before they were sent. Anything else that is not one of the proven refusals may have run.
+  const { n } = db.prepare("SELECT count(*) AS n FROM scan_spend_calls WHERE scan_job_id = ? AND status <> 'refused'").get(job.id) as { n: number }
+  if (!onlyProvenRefusals(n, limit)) return false
+  const monitor = job.watch_id ? undefined : monitorOf(db, job.id)
+  if (!job.watch_id && !monitor) return false
+  const recent = (job.watch_id
+    ? db.prepare('SELECT error FROM scan_jobs WHERE watch_id = ? AND user_id = ? ORDER BY created_at DESC, insert_seq DESC LIMIT ?').all(job.watch_id, job.user_id, MAX_PUT_BACKS + 1)
+    : db.prepare('SELECT j.error FROM monitor_runs r JOIN scan_jobs j ON j.id = r.job_id WHERE r.monitor_id = ? AND j.user_id = ? ORDER BY j.created_at DESC, j.insert_seq DESC LIMIT ?').all(monitor, job.user_id, MAX_PUT_BACKS + 1)) as { error: string | null }[]
+  const at = nextRetryTime(recent, limit.retryAt, now)
+  if (at === null) return false
+  const moved = job.watch_id
+    ? db.prepare('UPDATE watches SET next_run_at = ? WHERE id = ? AND user_id = ? AND active = 1 AND next_run_at > ?').run(at, job.watch_id, job.user_id, at)
+    : db.prepare('UPDATE monitors SET next_run_at = ? WHERE id = ? AND user_id = ? AND enabled = 1 AND next_run_at > ?').run(at, monitor, job.user_id, at)
+  return moved.changes === 1
+}
+
+function monitorOf(db: Database.Database, jobId: string): string | undefined {
+  try { return (db.prepare('SELECT monitor_id AS id FROM monitor_runs WHERE job_id = ?').get(jobId) as { id: string } | undefined)?.id }
+  catch (e) { if (/no such table/i.test(String(e))) return undefined; throw e } // a store without monitors has none to move
 }
