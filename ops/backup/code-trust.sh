@@ -61,13 +61,31 @@ _ct_acl() {  # $@: getfacl options and paths. Unknown ACLs fail closed.
   o=$(getfacl -s -p "$@" 2>/dev/null) || { echo "getfacl failed on $*"; return; }
   [ -z "$o" ] || echo "extended ACLs on $(sed -n 's/^# file: //p' <<< "$o" | head -1)"
 }
+# Check the path exactly as supplied before readlink -f erases symlink components. Otherwise an untrusted directory can
+# replace an intermediate link and redirect a trusted-looking package between validation and execution.
+_ct_lexical() {
+  local d why
+  d=$(realpath -s -m -- "$1") || { echo "cannot inspect the path $1"; return; }
+  while :; do
+    [ -e "$d" ] || [ -L "$d" ] || { echo "the path component $d does not exist"; return; }
+    why=$(_ct_scan "$d" -maxdepth 0); [ -z "$why" ] || { echo "$why"; return; }
+    # A symlink's access bits and ACL do not control traversal. Its owner and parent are checked here; its target is
+    # checked after canonicalisation, and any raw target path discovered below is queued through this function too.
+    if [ ! -L "$d" ]; then
+      why=$(_ct_acl -- "$d"); [ -z "$why" ] || { echo "$why"; return; }
+    fi
+    [ "$d" = / ] && break
+    d=$(dirname -- "$d")
+  done
+}
 code_trust() {
-  local why='' r d seen q i
+  local why='' raw r d target seen q i
   _ct_init "$1"; shift
   q=("$@"); seen=" "; i=0
   while [ "$i" -lt "${#q[@]}" ]; do
-    r=$(readlink -f -- "${q[$i]}") && [ -e "$r" ] || { echo "cannot resolve ${q[$i]}"; return 1; }
-    i=$((i + 1))
+    raw=${q[$i]}; i=$((i + 1))
+    why=$(_ct_lexical "$raw"); [ -z "$why" ] || { echo "$why"; return 1; }
+    r=$(readlink -f -- "$raw") && [ -e "$r" ] || { echo "cannot resolve $raw"; return 1; }
     # already inside a root that was checked whole: its ancestors and entries are covered
     for d in $seen; do [[ $r == "$d" || $r == "$d"/* ]] && continue 2; done
     seen+="$r "
@@ -81,7 +99,11 @@ code_trust() {
     done
     # links are followed as roots of their own, so their targets and the directories above them are checked too
     mapfile -t -d '' _ct_found < <(find "$r" -type l -print0 2>/dev/null)
-    for d in "${_ct_found[@]}"; do q+=("$(readlink -f -- "$d")"); done
+    for d in "${_ct_found[@]}"; do
+      target=$(readlink -- "$d") || { echo "cannot read the link $d"; return 1; }
+      [[ $target = /* ]] || target=$(dirname -- "$d")/$target
+      q+=("$target")
+    done
   done
   return 0
 }
