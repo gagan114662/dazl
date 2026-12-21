@@ -38,15 +38,19 @@ which. The secret access key is never printed: it is only in the `.s3.env` file.
 
 ## Step 2: on the production box — install, back up now, check
 
-Copy the one file over, then run the installer as root from a root-owned checkout of the reviewed commit (never from the live release, which the app user can change):
+Either run `ops/owner/install-offhost-backup.sh` from your Mac, which copies **your reviewed checkout** to a private
+folder on the box and runs the installer from there, or do it by hand as below. Never run the installer from the live
+release: after #1083 the app user owns it and can change its files, and the installer runs as root.
+By hand, the root-owned checkout must exist at exactly the reviewed commit, or every line after it stops:
 
 ```bash
 scp ~/dazl-backup-keys/dazl-prod-backups-<id>.s3.env ubuntu@<the box>:/home/ubuntu/dazl-backup.s3.env
 ssh ubuntu@<the box>
-# A root-owned checkout of the reviewed commit: the installer runs as root, and the live release belongs to the app user
-# (#1083), who can change its files. Use the commit that is live, written by the person who reviewed it.
-sudo git clone <this repository's clone URL> /root/dazl-reviewed && sudo git -C /root/dazl-reviewed checkout <reviewed commit>
-sudo git -C /root/dazl-reviewed rev-parse HEAD      # must print that commit
+REVIEWED=<the reviewed commit, 40 characters>
+sudo git clone <this repository's clone URL> /root/dazl-reviewed \
+  && sudo git -C /root/dazl-reviewed checkout --detach "$REVIEWED" \
+  && [ "$(sudo git -C /root/dazl-reviewed rev-parse HEAD)" = "$REVIEWED" ] \
+  || { echo "STOP: no reviewed checkout"; false; }   # on a failure run nothing below
 REL=/root/dazl-reviewed
 sudo bash "$REL/ops/backup/install-prod-offhost.sh" --credentials /home/ubuntu/dazl-backup.s3.env --dry-run   # optional
 sudo bash "$REL/ops/backup/install-prod-offhost.sh" --credentials /home/ubuntu/dazl-backup.s3.env

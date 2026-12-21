@@ -164,12 +164,12 @@ alert each hour until it has caught up; that is the flood guard, not a fault.
 ## 1. Install (root, on the box)
 
 ```bash
-# A root-owned checkout of the reviewed commit: the installer runs as root, and the live release belongs to the app user
-# (#1083), who can change its files. Use the commit that is live, written by the person who reviewed it.
-sudo git clone <this repository's clone URL> /root/dazl-reviewed && sudo git -C /root/dazl-reviewed checkout <reviewed commit>
-sudo git -C /root/dazl-reviewed rev-parse HEAD      # must print that commit
-cd /root/dazl-reviewed
-sudo bash ops/backup/install-prod.sh --offhost rclone:dazl-s3:<bucket>/prod --alert-url <https webhook>
+REVIEWED=<the reviewed commit, 40 characters>
+sudo git clone <this repository's clone URL> /root/dazl-reviewed \
+  && sudo git -C /root/dazl-reviewed checkout --detach "$REVIEWED" \
+  && [ "$(sudo git -C /root/dazl-reviewed rev-parse HEAD)" = "$REVIEWED" ] \
+  || { echo "STOP: no reviewed checkout"; false; }   # on a failure run nothing below
+sudo bash /root/dazl-reviewed/ops/backup/install-prod.sh --offhost rclone:dazl-s3:<bucket>/prod --alert-url <https webhook>
 ```
 
 Pull mode (section 0b): `--offhost /var/backups/dazl-offhost` instead of the bucket (no rclone needed).
@@ -203,7 +203,7 @@ destination).
 ## 2. Verify live
 
 ```bash
-sudo bash ops/backup/install-prod.sh --status          # installed = this checkout; both timers with their next run
+sudo bash /root/dazl-reviewed/ops/backup/install-prod.sh --status          # installed = this checkout; both timers with their next run
 systemctl list-timers | grep dazl-backup
 journalctl -u dazl-backup -n 5 --no-pager              # {"type":"backup","ok":true,...,"offhost":true}
 rclone lsl dazl-s3:<bucket>/prod | tail -4             # an object less than 1 h old
