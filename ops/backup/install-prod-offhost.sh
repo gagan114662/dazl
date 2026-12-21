@@ -100,6 +100,7 @@ say "alerts: $([ -n "$ALERT" ] && echo "the OPS_ALERT_WEBHOOK_URL of $APP_ENV (n
 if [ "$DRY" = 1 ]; then
   say "DRY RUN: nothing is installed, written, started or uploaded. A real run does this, in order:"
   cat <<EOF
+  0. before anything is written: check the job user has getfacl, chattr and lsattr and can write the backup folder, and that $ROOT$RECIP (if it exists) holds the key in $CRED
   1. check that the live release (ops/backup/live-release.sh) has web/scripts/backup/s3.mts; apt-get install -y age (only if age is missing)
   2. write $ETC/s3.env (root:$APP_USER, 640): AWS_ACCESS_KEY_ID=$KEY_ID, AWS_SECRET_ACCESS_KEY=<from $CRED, not shown>, AWS_REGION=$REGION
   3. write $ROOT$RECIP: $RECIPIENT   (refused if that file exists with another key)
@@ -160,6 +161,7 @@ fi
 # ---- 3. the public key the copies are encrypted to
 mkdir -p "$(dirname "$RECIP_FILE")"
 if [ -s "$RECIP_FILE" ]; then
+  grep -qxF "$RECIPIENT" "$RECIP_FILE" || die "$RECIP_FILE changed during this install and no longer holds the public key in $CRED: refusing to change who can decrypt the backups."
   say "3. $RECIP_FILE already holds this public key: unchanged"
 else
   printf '%s\n' "$RECIPIENT" > "$RECIP_FILE"; chmod 644 "$RECIP_FILE"
