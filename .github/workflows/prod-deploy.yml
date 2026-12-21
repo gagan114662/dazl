@@ -23,6 +23,7 @@ on:
 permissions:
   contents: read
   statuses: read
+  issues: read
 concurrency:
   group: prod-deploy
   cancel-in-progress: false
@@ -35,6 +36,7 @@ jobs:
     permissions:
       contents: read
       statuses: read
+      issues: read
       id-token: write
     steps:
       - name: Secrets present
@@ -139,6 +141,11 @@ jobs:
           node-version: 22
       - name: Scripted acceptance (PASS for complete issue checks, supporting evidence for partial checks)
         env:
+          GH_TOKEN: ${{ github.token }}
           SHA: ${{ inputs.sha }}
           MANIFEST: ${{ inputs.manifest }}
-        run: node ops/acceptance/run-batch.mjs "$MANIFEST" https://dazl.ai "$SHA"
+        run: |
+          OPEN_ISSUES="$RUNNER_TEMP/open-issues.json"
+          gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 1000 --json number,state > "$OPEN_ISSUES"
+          node ops/acceptance/coverage.mjs "$MANIFEST" < "$OPEN_ISSUES"
+          node ops/acceptance/run-batch.mjs "$MANIFEST" https://dazl.ai "$SHA"
