@@ -304,6 +304,37 @@ try {
     await shot(page, 'inbox-play-mobile')
     await ctx.close()
   }
+  // #2329 A second reply can be inside the window but clipped by a scrolling parent.
+  for (const width of [390, 1280]) {
+    const { ctx, page } = await open(`/app/inbox?job_id=${OLD}`, width, 844)
+    const writes = []
+    const receipts = ['a'.repeat(64), 'b'.repeat(64)]
+    await page.route('**/api/outreach/inbox*', async route => {
+      const req = route.request()
+      if (req.method() === 'POST') {
+        writes.push(req.postDataJSON().receipts)
+        return route.fulfill({ json: { ok: true, unread: writes.length === 1 } })
+      }
+      if (!new URL(req.url()).searchParams.has('thread_id')) return route.fallback()
+      return route.fulfill({ json: { messages: receipts.map(receipt => ({
+        dir: 'in', kind: 'reply', subject: null, body: 'Yes - send details', at: now, classification: 'positive', receipt,
+      })) } })
+    })
+    await page.addStyleTag({ content: `
+      div:has(> [data-receipt]) { height: 80px; overflow-y: auto; }
+      [data-receipt] { height: 80px; margin: 0 !important; }
+    ` })
+    const saved = page.waitForResponse(r => r.url().includes('/api/outreach/inbox') && r.request().method() === 'POST')
+    await page.getByRole('button', { name: 'View thread' }).click()
+    const replies = page.locator('[data-receipt]')
+    await replies.first().scrollIntoViewIfNeeded()
+    await saved
+    assert.deepEqual(writes, [[receipts[0]]])
+    await replies.last().scrollIntoViewIfNeeded()
+    await page.waitForFunction(() => /Unread\s*0/.test(document.querySelector('[data-testid=inbox-filter-unread]')?.textContent ?? ''))
+    assert.deepEqual(writes, [[receipts[0]], [receipts[1]]])
+    await ctx.close()
+  }
   // Stale responses (Instinct #425 review): a response to an earlier query never shows under, or changes, a later one.
   {
     // #2329 Two real browser sessions share one disposable workspace. Only the local server's Inbox
