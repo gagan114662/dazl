@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react'
 import type { HomeResults } from '@/lib/outreach/home-results'
 import type { HomeReady } from '@/lib/outreach/home-ready'
 import { homeWindowHeading, homeWindowScope, latestLeadsCount } from '@/lib/outreach/hold-words'
+import { signalLabel, bySignalFootnote } from '@/lib/outreach/signal-label'
 import RetrySearch from './leads/retry-search'
 import { unfinishedRuns, type UnfinishedRun } from '@/lib/scan/unfinished-runs'
 import './home-results.css'
@@ -152,6 +153,17 @@ export default function HomeResultsPanel() {
         </div>
         {noneReady && partial && <p className="home-notice" role="status">{partial}. <Link href={readyHref}>View checked leads</Link></p>}
         {t.replied === null && <p className="home-notice" role="status" data-testid="reading-off">Reply counts are unknown. Check your inbox for replies. New Gmail connections allow sending only. <Link href="/app/settings#gmail">Review mailbox settings</Link>.</p>}
+        {r.by_signal.length > 0 && <div className="home-signals" data-testid="results-by-signal">
+          <h3>Results by signal</h3>
+          <div className="home-signals-scroll"><table>
+            <thead><tr><th scope="col">Signal</th><th scope="col">Leads</th><th scope="col">Contacted</th><th scope="col">Replied</th><th scope="col">Interested</th></tr></thead>
+            <tbody>{r.by_signal.map(s => <tr key={s.signal}>
+              <th scope="row">{signalLabel(s.signal)}</th><td>{s.leads}</td><td>{s.contacted}</td>
+              <td>{s.replied ?? 'Unknown'}</td><td>{s.interested ?? 'Unknown'}</td>
+            </tr>)}</tbody>
+          </table></div>
+          <p className="home-count">{bySignalFootnote(t.leads, r.companies, r.unnamed_leads)}</p>
+        </div>}
         <div className="home-activity">
           {r.latest_leads.length > 0 && <div className="home-column">
             <h3>Latest leads <span className="home-count" data-testid="new-leads">{latestLeadsCount(t.leads, ready)}</span></h3>

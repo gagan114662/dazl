@@ -42,7 +42,7 @@ export interface HomeResults {
   // false: Gmail reply reading is off, so a missing reply is unobserved: replied / interested are null (unknown), not 0
   reply_reading: boolean
   tiles: { leads: number; contacted: number; replied: number | null; interested: number | null }
-  by_signal: { signal: string; leads: number; contacted: number; replied: number | null }[]
+  by_signal: { signal: string; leads: number; contacted: number; replied: number | null; interested: number | null }[]
   // #1772: the by-signal Leads total counts lead rows; the rest of the app talks in companies. companies = distinct
   // companyKey values among the same shown leads (the key people-search and home-ready count with, lib/scan/evidence.ts),
   // so the numbers agree; unnamed_leads = shown leads with no company name, not attributed to any company.
@@ -97,12 +97,17 @@ export async function homeResults(db: Db, tenantId: string, now: number = Math.f
   // model, every hiring-feed / CSV / manual lead) is counted under the channel that produced it ("source:<kind>"), never under a
   // type it was not given. 'unknown': a lead with neither field (older rows), or a message whose lead is gone or another tenant's.
   const kind = (k: string | null, src: string | null) => k || (src ? `source:${src}` : 'unknown')
-  const by = new Map<string, { signal: string; leads: number; contacted: number; replied: number }>()
-  const row = (k: string) => { let r = by.get(k); if (!r) { r = { signal: k, leads: 0, contacted: 0, replied: 0 }; by.set(k, r) } return r }
+  const by = new Map<string, { signal: string; leads: number; contacted: number; replied: number; interested: number }>()
+  const row = (k: string) => { let r = by.get(k); if (!r) { r = { signal: k, leads: 0, contacted: 0, replied: 0, interested: 0 }; by.set(k, r) } return r }
   for (const l of leadsShown) row(kind(l.kind, l.src)).leads += 1
   let interested = 0
   for (const r of sentRows) row(kind(r.kind, r.src)).contacted += Number(r.sent)
-  for (const r of replyRows) { row(kind(r.kind, r.src)).replied += Number(r.replied); interested += Number(r.interested ?? 0) }
+  for (const r of replyRows) {
+    const signal = row(kind(r.kind, r.src))
+    signal.replied += Number(r.replied)
+    signal.interested += Number(r.interested ?? 0)
+    interested += Number(r.interested ?? 0)
+  }
   const by_signal = [...by.values()].sort((a, b) => b.replied - a.replied || b.contacted - a.contacted || b.leads - a.leads || a.signal.localeCompare(b.signal))
   // #1772: ONE company identity everywhere, home-ready's rule (lib/outreach/home-ready.ts): a lead's company keys
   // are its domain and its normalised name. (Name-key-only counting split one company under two name variants
@@ -149,7 +154,7 @@ export async function homeResults(db: Db, tenantId: string, now: number = Math.f
   // stored stay listed as what was seen
   if (!replyReading && tiles.contacted > 0) {
     tiles.replied = null; tiles.interested = null
-    return { window_days: RESULTS_WINDOW_DAYS, since, reply_reading: false, tiles, by_signal: by_signal.map(s => ({ ...s, replied: s.contacted > 0 ? null : 0 })), companies, unnamed_leads, latest_leads, latest_replies }
+    return { window_days: RESULTS_WINDOW_DAYS, since, reply_reading: false, tiles, by_signal: by_signal.map(s => ({ ...s, replied: s.contacted > 0 ? null : 0, interested: s.contacted > 0 ? null : 0 })), companies, unnamed_leads, latest_leads, latest_replies }
   }
   return { window_days: RESULTS_WINDOW_DAYS, since, reply_reading: replyReading, tiles, by_signal, companies, unnamed_leads, latest_leads, latest_replies }
 }
