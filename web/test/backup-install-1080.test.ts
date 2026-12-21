@@ -7,7 +7,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -53,6 +53,19 @@ test('live-release: the release Caddy points at; fails loudly when it cannot tel
   setLive(null)
   r = run(path.join(ops, 'live-release.sh'), [], LIVE); assert.equal(r.code, 1); assert.match(r.out, /names no reverse_proxy/)
   setLive(3105)
+})
+
+test('the code trust gate checks a mutable directory before resolving its link', t => {
+  const pkg = path.join(RT, 'trusted-package'), redirect = path.join(RT, 'mutable-redirect')
+  mkdirSync(pkg, { recursive: true, mode: 0o700 })
+  mkdirSync(redirect, { recursive: true, mode: 0o777 }); chmodSync(redirect, 0o777)
+  const through = path.join(redirect, 'current')
+  symlinkSync(pkg, through, 'dir')
+  const PATH = jobPath(RT, s => t.diagnostic(s))
+  const checked = spawnSync('bash', ['-c', '. "$1"; code_trust "$(id -un)" "$2"', 'trust', path.join(ops, 'code-trust.sh'), through],
+    { encoding: 'utf8', env: { PATH, HOME: process.env.HOME! } as unknown as NodeJS.ProcessEnv })
+  assert.equal(checked.status, 1, checked.stdout + checked.stderr)
+  assert.match(checked.stdout + checked.stderr, /anyone can write .*mutable-redirect/)
 })
 
 test('#825 failed live release lookup marks the scheduled producer only', () => {
