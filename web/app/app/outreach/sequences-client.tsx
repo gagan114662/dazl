@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import Caveat from '@/app/app/caveat'
 import { holdCopy, kindCopy, reasonCopy } from '@/lib/ops/scheduler-copy'
 import { sequenceGmailWaitLabel } from '@/lib/gmail/notice'
+import { FOLLOWUP_WAIT_COPY, followupWaitCopy } from '@/lib/outreach/followup-wait-copy'
 
 type Step = { step: number; subject: string; body: string; status: string }
 type Sequence = { currentness_held?: boolean; id: string; message_id: string; lead_id: string; to_email: string; status: string; stop_reason: string | null; evidence_state?: 'machine' | 'human' | 'unverified'; steps: Step[] }
@@ -15,16 +16,16 @@ type Analytics = { sent: number; delivered: number; replied: number; bounced: nu
 type Freshness = { scheduler: 'never_ran'|'running'|'fresh'|'stale'|'crashed'; state: 'healthy'|'idle'|'stale'|'blocked'|'held'; reasons: string[]; holds: string[]; work: { kind: string; last_success_at: number|null; consecutive_failures: number }[]; oldest_due: { due_at: number; overdue_s: number }|null }
 const ago = (t: number) => { const m = Math.max(0, Math.round((Date.now() / 1000 - t) / 60)); return m < 1 ? 'just now' : m < 120 ? `${m} min ago` : `${Math.round(m / 60)} h ago` }
 type AutoPolicy = { version: string; text: string[]; accepted: boolean; available?: boolean }
-type Data = { freshness?: Freshness; gates?: {id:string;ok:boolean;scope:string}[]; scheduler?: 'configured_on'|'operator_off'|'kill_switch'|'paused'; sequences: Sequence[]; linkedin_steps?: LinkedinStep[]; linkedin_steps_cut?: boolean; test_addresses: string[]; fixture_available?: boolean; fixture_eligible?: boolean; auto_policy?: AutoPolicy; status: Record<string,{status:string;step:number;next_due_at:number|null;stop_reason:string|null}>; campaigns: { id: string; query: string; analytics: Analytics }[] }
+type Data = { freshness?: Freshness; gates?: {id:string;ok:boolean;scope:string;why?:string}[]; scheduler?: 'configured_on'|'operator_off'|'kill_switch'|'paused'; sequences: Sequence[]; linkedin_steps?: LinkedinStep[]; linkedin_steps_cut?: boolean; test_addresses: string[]; fixture_available?: boolean; fixture_eligible?: boolean; auto_policy?: AutoPolicy; status: Record<string,{status:string;step:number;next_due_at:number|null;stop_reason:string|null;waiting?:string}>; campaigns: { id: string; query: string; analytics: Analytics }[] }
 // #1679: a new Gmail connection is send-only (#1603), so dazl cannot see replies and a sequence could never stop on one. The page said
 // that reply reading had to stay connected and to enable it in Settings, which no new account can do. One sentence, the same everywhere.
 const SEQUENCES_NEED_READING = 'Follow-up sequences are not available for your account: dazl connects to Gmail send-only and does not read replies, and a sequence has to stop when someone replies. Nothing is sent automatically. You can still approve and send each email yourself.'
 const COPY: Record<string,string> = {
+  ...Object.fromEntries(Object.entries(FOLLOWUP_WAIT_COPY).map(([code, why]) => [code, `Nothing was approved. ${why}`])),
   authority_unreadable: 'We couldn’t check whether it’s safe to send. Nothing was sent. Try again shortly.',
   undeliverable: 'This address can’t receive email. Nothing was sent.',
   not_sales_contact: 'The published address is for recruitment, support, privacy or another restricted purpose. Saved words remain unchanged; approval and sending are blocked.',
   reading_not_enabled: SEQUENCES_NEED_READING,
-  followups_need_google: 'Follow-up steps send only through a Gmail connection and your mailbox is connected with an app password, so nothing was approved: connect Gmail in Settings to use sequences, or approve and send each email yourself.',
   sender_identity_missing:'Add your sender name and mailing address in the form at the top of this page.',
   gmail_not_connected:'Connect Gmail in Settings.',
   uncertain_send:'A send with an unknown outcome is holding all sending on your account until it is reviewed. Check Gmail Sent and mark it sent or not sent above, then resume sending.',
@@ -75,7 +76,8 @@ export default function SequencesClient() {
     try {
       const r=await fetch(target,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)})
       const j=await r.json()
-      if (!r.ok) {setNote(COPY[j.error]??(j.code==='autopilot_unavailable'?String(j.error):`Could not complete this action (${j.error ?? r.status}).`));return}
+      const ownCopy: Record<string,string> = data?.gates?.some(g=>g.id==='mailbox') ? { reading_not_enabled: `Nothing was done. ${FOLLOWUP_WAIT_COPY.mailbox_reading_off}`, uncertain_send: COPY.uncertain_send.replace('Gmail Sent', 'your Sent folder') } : {}
+      if (!r.ok) {setNote(ownCopy[j.error]??COPY[j.error]??(j.code==='autopilot_unavailable'?String(j.error):`Could not complete this action (${j.error ?? r.status}).`));return}
       setEdit(null);await load()
       setNote(body.action==='approve'?'All three steps approved. Send step 1 above when ready. Steps 2 and 3 then run on schedule unless a reply, bounce or opt-out stops them.': 'Saved.')
       window.dispatchEvent(new Event('sequences-updated'))
@@ -86,6 +88,7 @@ export default function SequencesClient() {
     try { await navigator.clipboard.writeText(text); setNote('Copied.') } catch { setNote('Could not copy. Select the words and copy them yourself.') }
   }
   const dueLinkedin=(data?.linkedin_steps??[]).filter(t=>t.due)
+  const sentFolder=data?.gates?.some(g=>g.id==='mailbox')?'your Sent folder':'Gmail Sent'
   return <section className="mt-10 border-t border-black/20 pt-6">
     <h2 className="text-lg font-semibold">Cold sequences</h2>
     <Caveat className="text-sm text-[#555] mt-2" summary="For a sequence you create here, you approve every word of all three steps before anything sends. Automatic sequences you turned on below start by themselves instead. Both stop on any reply, bounce or opt-out.">Create a three-step sequence from a draft above. Review and edit every word, then approve the set once. Nothing in a sequence you create sends before that approval. Send step 1 yourself. If there is no reply, steps 2 and 3 send at 3 and 7 days after step 1, exactly as approved, and no content is generated after approval. Automatic sequences are the exception: if you accepted the automatic-sequences policy below, a first email you already sent starts a sequence by itself, without this review. That path is described in the policy, and you can turn it off there. Any human reply, bounce or opt-out stops either kind of sequence.</Caveat>
@@ -109,7 +112,7 @@ export default function SequencesClient() {
     {data?.freshness&&data.freshness.state==='held'&&<p className="text-xs text-[#666] mt-2" role="status" data-testid="scheduler-freshness">Scheduled work is on hold: {data.freshness.holds.map(h=>{const [kind,reason]=h.split(':');return `${kindCopy(kind)} (${holdCopy(reason??'unknown')})`}).join(', ')}.</p>}
     {data?.freshness&&data.freshness.state==='healthy'&&<p className="text-xs text-[#666] mt-2" role="status" data-testid="scheduler-freshness">Scheduler progress: {data.freshness.work.filter(w=>w.last_success_at).map(w=>`${w.kind==='reply_sync'?'replies read':kindCopy(w.kind)} ${ago(w.last_success_at!)}`).join(', ')||'no work yet'}.</p>}
     {data?.gates?.some(g=>g.id==='gmail'&&!g.ok)&&<p className="text-xs mt-2 text-[#555]">Follow-ups send on their own once Gmail is reconnected. You don&apos;t need to press Send for them.</p>}
-    {data?.gates&&data.gates.some(g=>!g.ok)&&<ul className="text-xs mt-2 list-disc pl-5" aria-label="Sending prerequisites not met">{data.gates.filter(g=>!g.ok).map(g=><li key={g.id}>{({gmail:'Gmail is not connected or needs reconnecting.',read_consent:'Reply reading is off: dazl connects to Gmail send-only.',sender_identity:'Sender name and mailing address are missing.',uncertain_send:'A send with an unknown outcome is holding all sending on your account until it is reviewed.'} as Record<string,string>)[g.id]}</li>)}</ul>}
+    {data?.gates&&data.gates.some(g=>!g.ok)&&<ul className="text-xs mt-2 list-disc pl-5" aria-label="Sending prerequisites not met">{data.gates.filter(g=>!g.ok).map(g=><li key={g.id}>{({gmail:'Gmail is not connected or needs reconnecting.',read_consent:'Reply reading is off: dazl connects to Gmail send-only.',sender_identity:'Sender name and mailing address are missing.',uncertain_send:'A send with an unknown outcome is holding all sending on your account until it is reviewed.'} as Record<string,string>)[g.id]??followupWaitCopy(g.why)}</li>)}</ul>}
     <button disabled={busy} className="btn-ghost text-xs mt-3" onClick={()=>void load().catch(()=>setNote('Could not refresh.'))}>Refresh sequence status</button>
     {fixtureEligible&&<details className="mt-4 text-sm"><summary>Test inbox allowlist</summary>
       <p className="text-xs text-[#555] mt-2">Enter only your own test inboxes. Listed addresses use 3-minute and 7-minute delays. Every other address always uses 3-day and 7-day delays. Removing an address restores normal delays. No email is sent by saving this list.</p>
@@ -158,6 +161,7 @@ export default function SequencesClient() {
       const reason=state?.stop_reason??s.stop_reason
       return <article key={s.id} className="card p-4 mt-4 text-sm">
         <div className="font-medium">{s.to_email}{data?.test_addresses.map(a=>a.toLowerCase()).includes(s.to_email.toLowerCase()) ? <span className="ml-2 text-[10px] uppercase tracking-wide text-[#111] border border-[#999] px-1 py-0.5">test mode</span> : null}</div><div className="text-xs text-[#555] mt-1">{label}{reason?` (${reason==='evidence_withdrawn'?'lead confirmation withdrawn':reason==='policy_stop'?'stopped by policy':reason==='followups_need_google'?'Follow-ups need a Gmail connection':reason})`:''}{state?.next_due_at?` - due ${new Date(state.next_due_at*1000).toLocaleString()}`:''}</div>
+        {state?.waiting&&<p className="text-xs border-l-2 border-black pl-3 mt-2" role="status" data-testid="follow-ups-waiting">Follow-ups are waiting. {followupWaitCopy(state.waiting)}</p>}
         {s.currentness_held&&<p className="text-xs border-l-2 border-black pl-3 mt-2">Held: event timing and current need are unconfirmed. Unsent steps will not run. Sequence status and original words are preserved.</p>}
         {s.evidence_state==='human'&&['draft','approved'].includes(s.status)&&<p className="text-xs text-[#333] border-l-2 border-[#111] pl-3 mt-2">Lead confirmed by you - dazl did not verify the quote. Approving this set approves your own confirmation, not a dazl verification; withdrawing it stops unsent steps.</p>}
         {s.evidence_state==='unverified'&&['draft','approved'].includes(s.status)&&<p className="text-xs text-[#111] font-medium border-l-2 border-[#111] pl-3 mt-2">Lead confirmation withdrawn - this set cannot be approved or send further steps unless you re-confirm the lead or dazl verifies it.</p>}
@@ -168,7 +172,7 @@ export default function SequencesClient() {
             <label className="block mt-2">Message<textarea className="field w-full" rows={6} value={edit.body} maxLength={3000} onChange={e=>setEdit({...edit,body:e.target.value})}/></label>
             <button disabled={busy} className="btn-ghost text-xs mt-2" onClick={()=>void action({action:'edit',...edit})}>Save and remove set approval</button>
           </div>:<><p className="mt-2 font-medium">{st.subject}</p><pre className="font-sans whitespace-pre-wrap text-[#333] mt-1">{st.body}</pre>{['draft','approved'].includes(s.status)&&<button disabled={busy} className="btn-ghost text-xs mt-2" onClick={()=>setEdit({id:s.id,step:st.step,subject:st.subject,body:st.body})}>Edit step {st.step}</button>}</>}
-          {st.status==='uncertain'&&<div className="mt-2"><p>Check Gmail Sent before resolving. The account remains paused until you explicitly resume sending below.</p><button disabled={busy} onClick={()=>void action({action:'mark_sent',id:s.id,step:st.step})}>I confirmed it was sent</button> / <button disabled={busy} onClick={()=>void action({action:'retry',id:s.id,step:st.step})}>I confirmed it was not sent</button></div>}
+          {st.status==='uncertain'&&<div className="mt-2"><p>Check {sentFolder} before resolving. The account remains paused until you explicitly resume sending below.</p><button disabled={busy} onClick={()=>void action({action:'mark_sent',id:s.id,step:st.step})}>I confirmed it was sent</button> / <button disabled={busy} onClick={()=>void action({action:'retry',id:s.id,step:st.step})}>I confirmed it was not sent</button></div>}
         </div>)}
         {li.map(t=><div key={t.id} className="mt-4 border-t border-black/10 pt-3" data-testid="linkedin-step">
           <h3 className="font-medium">{liKind(t)} ({liState(t)})</h3>
@@ -182,8 +186,8 @@ export default function SequencesClient() {
         {['draft','approved','active'].includes(s.status)&&<button disabled={busy} className="btn-ghost text-xs mt-4 ml-2" onClick={()=>void action({action:'stop',id:s.id})}>Stop sequence</button>}
       </article>
     })}
-    {(data?.sequences ?? []).some(s => s.steps.some(st => st.status === 'uncertain')) && <p className="text-xs text-[#555] mt-4">Sending stays paused while the outcome of a send is unknown. Check Gmail Sent and mark each unknown send above as sent or not sent; Resume sending works once all of them are resolved.</p>}
-    {data?.scheduler === 'paused' && data.gates?.some(g => g.id === 'read_consent' && g.ok) &&
+    {(data?.sequences ?? []).some(s => s.steps.some(st => st.status === 'uncertain')) && <p className="text-xs text-[#555] mt-4">Sending stays paused while the outcome of a send is unknown. Check {sentFolder} and mark each unknown send above as sent or not sent; Resume sending works once all of them are resolved.</p>}
+    {data?.scheduler === 'paused' && data.gates?.some(g => (g.id === 'read_consent' || g.id === 'mailbox') && g.ok) &&
       <button disabled={busy || data.gates.some(g => !g.ok)} className="btn-ghost text-xs mt-4" onClick={()=>void action({action:'resume'})}>Resume sending</button>}
     <h2 className="text-lg font-semibold mt-8">Campaign analytics</h2>
     <p className="text-xs text-[#555] mt-1">A campaign is a scan. &quot;No bounce reported&quot; is sent minus recorded permanent bounces, not confirmed delivery. Opens and bookings are not tracked.</p>

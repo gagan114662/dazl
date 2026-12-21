@@ -5,7 +5,7 @@ import { imapCredentialContext, smtpCredentialContext } from '../email/smtp-stor
 import { decryptSecret, getMasterKey } from '../secrets.ts'
 import { columnExists, tableExists } from './send-budget.ts'
 import { READ_CONSENT_VERSION } from './read-consent.ts'
-import { mailboxesRead, norm } from './store.ts'
+import { mailboxesRead, norm, REPLY_SAFETY_STALE_S } from './store.ts'
 
 // The mailbox an approved email goes out from (Refs #2122). Read synchronously from the raw store, so the send path can
 // re-read it as its last check before the handoff, after every await.
@@ -43,6 +43,19 @@ export function sendingMailboxIsRead(db: Database.Database, tenantId: string): b
   if (!via) return false
   const read = mailboxesRead(db, tenantId)
   return (via.kind === 'smtp' ? read.imap : read.gmail) === norm(via.email)
+}
+
+// Why a follow-up may not go out from the app-password mailbox that sent the first email, or null when it may
+// (Refs #2122). Follow-ups leave with no click, so they need more than reading switched on: the last complete read of
+// that mailbox has to be inside the window every send uses for stale replies.
+export type FollowupWait = 'mailbox_disconnected' | 'sender_changed' | 'mailbox_reading_off' | 'mailbox_read_failed' | 'mailbox_reading_stale'
+export function smtpFollowupWait(db: Database.Database, tenantId: string, sentFrom: string, now: number): FollowupWait | null {
+  const via = sendingMailbox(db, tenantId)
+  if (via?.kind !== 'smtp' || norm(via.email) !== norm(sentFrom)) return via && smtpMailboxRow(db, tenantId) ? 'sender_changed' : 'mailbox_disconnected'
+  const box = imapReadingMailbox(db, tenantId)
+  if (!box || norm(box.email) !== norm(via.email)) return 'mailbox_reading_off'
+  if (!sendingMailboxIsRead(db, tenantId)) return 'mailbox_read_failed'
+  return box.readAt === null || now - box.readAt > REPLY_SAFETY_STALE_S ? 'mailbox_reading_stale' : null
 }
 
 // When the oldest email still on record went out from this address (unix seconds), or null: how far back a new read

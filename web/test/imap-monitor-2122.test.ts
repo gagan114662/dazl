@@ -6,18 +6,14 @@ import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import Database from 'better-sqlite3'
-import { migrateScan, createJob } from '../lib/scan/store.ts'
-import { migrateOutreach } from '../lib/outreach/store.ts'
-import { migrateConnectors } from '../lib/connectors/store.ts'
-import { migrateAutopilot } from '../lib/outreach/autopilot.ts'
-import { migrateLedger } from '../lib/outreach/ledger.ts'
-import { migrateReplies, acceptReadConsent, revokeReadConsent } from '../lib/outreach/replies.ts'
-import { migrateSequences, createSequence, approveSequence, resumeSequences, enrollColdSequence, acceptAutoSequencePolicy, autoSequencePolicyAccepted, sequenceStatusByLead, AUTO_SEQUENCE_POLICY } from '../lib/outreach/sequences.ts'
+import { createJob } from '../lib/scan/store.ts'
+import { acceptReadConsent, revokeReadConsent } from '../lib/outreach/replies.ts'
+import { createSequence, approveSequence, resumeSequences, enrollColdSequence, acceptAutoSequencePolicy, autoSequencePolicyAccepted, sequenceStatusByLead, plainSequenceStopReason, AUTO_SEQUENCE_POLICY } from '../lib/outreach/sequences.ts'
 import { migrateSchedulerRuns } from '../lib/ops/scheduler-runs.ts'
 import { replyReadAuthority, replySafetyStale } from '../lib/outreach/store.ts'
 import { imapProblemLine } from '../lib/email/imap-state-copy.ts'
 import { sqliteDb } from '../lib/db/client.ts'
-import { disconnectSmtpMailbox, imapMailboxStatus, migrateSmtpMailboxes, removeImapSettings, saveSmtpMailbox } from '../lib/email/smtp-store.ts'
+import { disconnectSmtpMailbox, imapMailboxStatus, removeImapSettings } from '../lib/email/smtp-store.ts'
 import { readingState, repliesObserved, replyReadingOn } from '../lib/outreach/reply-reading.ts'
 import { approve, isSuppressed, saveSettings, sendMessage, type Deps } from '../lib/outreach/service.ts'
 import { imapReadTenants } from '../lib/outreach/mailbox.ts'
@@ -26,218 +22,14 @@ import { imapEndpoint, imapTlsOptions, openImap, verifyImapMailbox, ImapError, t
 import { mimeTree } from '../lib/email/mime-tree.ts'
 import { syncImapReplies, syncMailboxReplies, type ImapSyncDeps } from '../lib/email/imap-monitor.ts'
 import { messageText } from '../lib/outreach/reply-text.ts'
+import { followupWaitCopy } from '../lib/outreach/followup-wait-copy.ts'
 import type { SendingTransport } from '../lib/email/smtp-connect.ts'
+import { ADDRESS, bounce, connect, crlf, imapServer, lookup, MAILBOX, master, NOW, PASSWORD, reply, sendOne, setup, type Mail, type Server } from './helpers/imap-mailbox.ts'
 
-const NOW = 1_800_000_000, DAY = 86400
-const master = randomBytes(32)
-const PASSWORD = 'app password "quoted" \\ 1'
-const MAILBOX = { host: 'smtp.mailhost.example', port: 465, username: 'pat@acme.example', password: PASSWORD, imap: { host: 'imap.mailhost.example', port: 993 } }
-const ADDRESS = '100 Example Road, Suite 2, Exampletown EX 00000'
-const lookup = async () => [{ address: '8.8.8.8', family: 4 }]
+const DAY = 86400
 
-function setup() {
-  const db = new Database(':memory:')
-  migrateScan(db); migrateOutreach(db); migrateConnectors(db); migrateAutopilot(db); migrateLedger(db); migrateReplies(db); migrateSequences(db)
-  db.exec("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY); INSERT OR IGNORE INTO users (id) VALUES ('A'), ('B')")
-  migrateSmtpMailboxes(db)
-  return db
-}
-const connect = (db: Database.Database, tenant = 'A', mailbox: typeof MAILBOX | Omit<typeof MAILBOX, 'imap'> = MAILBOX) => saveSmtpMailbox(sqliteDb(db), tenant, mailbox, master)
-
-// One first email, approved and sent over the workspace's own mailbox through the real send path (a stub relay).
-async function sendOne(db: Database.Database, tenant = 'A', email = 'lead@leadco.example', over: Partial<Deps> = {}) {
-  saveSettings(db, tenant, { sender_name: 'Pat Smith', postal_address: ADDRESS })
-  const job = createJob(db, tenant, { business_name: 'Acme', industry: 'x', location: 'y' })
-  db.prepare("UPDATE scan_jobs SET status = 'running' WHERE id = ?").run(job)
-  const lead = randomBytes(12).toString('hex'), mid = randomBytes(12).toString('hex')
-  db.prepare('INSERT INTO leads (id, scan_job_id, company, contact, signal, source_url, evidence_excerpt, confidence) VALUES (?,?,?,?,?,?,?,?)')
-    .run(lead, job, 'Acme', email, 'Hiring roofers', 'https://acme.example/jobs', 'Acme is hiring roofers', 90)
-  db.prepare("UPDATE leads SET human_confirmed_at = ?, human_confirmed_from = 'test_review' WHERE id = ?").run(NOW, lead)
-  db.prepare('INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(mid, tenant, lead, email, 'A quick question', 'This is a draft message for review, about your roofing crew.')
-  const smtp: Deps['smtp'] = { lookup, connect: (): SendingTransport => ({ sendMail: async m => ({ accepted: [m.envelope.to], messageId: '<relay@relay>' }), close: () => {} }) }
-  approve(db, tenant, mid, true)
-  await sendMessage(db, tenant, mid, { master, now: NOW, baseUrl: 'https://app.test', smtp, ...over })
-  const sent = db.prepare('SELECT status, smtp_message_id FROM outreach_messages WHERE id = ?').get(mid) as { status: string; smtp_message_id: string }
-  assert.equal(sent.status, 'sent')
-  return { lead, mid, messageId: sent.smtp_message_id, email }
-}
-
-// ---------- the in-process IMAP server ----------
-interface Mail { uid: number; at: number; raw: string }
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-const internalDate = (at: number) => { const d = new Date(at * 1000); const p = (n: number) => String(n).padStart(2, '0'); return `${p(d.getUTCDate())}-${MONTHS[d.getUTCMonth()]}-${d.getUTCFullYear()} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())} +0000` }
-const crlf = (s: string) => s.replace(/\r?\n/g, '\r\n')
-
-// answer: what a misbehaving server says instead, for the commands it chooses to answer itself
-interface Server { uidValidity: number; mail: Mail[]; password?: string; silent?: string; omitUidNext?: boolean; onCommand?: (line: string) => void; answer?: (cmd: string, tag: string) => string | undefined; user?: string;
-  /** bytes per read (default 23) */ chunk?: number; /** messages the server sends whole, ignoring the size asked for */ whole?: number[] }
-function imapServer(s: Server) {
-  const commands: string[] = []
-  const endpoints: { host: string; port: number; servername: string }[] = []
-  let closes = 0
-  const dial: ImapDial = async endpoint => {
-    endpoints.push(endpoint)
-    let deliver: (chunk: Buffer) => void = () => {}
-    // Bytes arrive in small pieces, as they may from a real socket: a response and its literal are never one read.
-    const send = (text: string) => { const bytes = Buffer.from(text, 'utf8'); const n = s.chunk ?? 23; for (let i = 0; i < bytes.length; i += n) { const piece = bytes.subarray(i, i + n); setImmediate(() => deliver(piece)) } }
-    const handle = (line: string) => {
-      commands.push(line.replace(/\r\n$/, ''))
-      s.onCommand?.(line)
-      const m = /^(\S+) ([\s\S]*)\r\n$/.exec(line)
-      if (!m) return
-      const [, tag, cmd] = m
-      if (s.silent && cmd.startsWith(s.silent)) return // the server stops answering
-      const own = s.answer?.(cmd, tag)
-      if (own !== undefined) return send(own)
-      const ok = (text = 'done') => send(`${tag} OK ${text}\r\n`)
-      const sorted = [...s.mail].sort((a, b) => a.uid - b.uid)
-      const seq = (mail: Mail) => sorted.indexOf(mail) + 1
-      const login = /^LOGIN "((?:[^"\\]|\\.)*)" "((?:[^"\\]|\\.)*)"$/.exec(cmd)
-      if (login) {
-        const un = (v: string) => v.replace(/\\(.)/g, '$1')
-        // A real server's refusal can echo what it was sent: nothing of it may reach a log, a result or the store.
-        return un(login[1]) === (s.user ?? MAILBOX.username) && un(login[2]) === (s.password ?? PASSWORD) ? ok('LOGIN completed') : send(`${tag} NO [AUTHENTICATIONFAILED] Invalid credentials for ${login[1]} ${login[2]}\r\n`)
-      }
-      if (cmd === 'EXAMINE INBOX') {
-        const next = sorted.length ? sorted[sorted.length - 1].uid + 1 : 1
-        return send(`* ${sorted.length} EXISTS\r\n* OK [UIDVALIDITY ${s.uidValidity}] UIDs valid\r\n${s.omitUidNext ? '' : `* OK [UIDNEXT ${next}] Predicted next UID\r\n`}${tag} OK [READ-ONLY] EXAMINE completed\r\n`)
-      }
-      const after = /^UID SEARCH UID (\d+):\*$/.exec(cmd)
-      if (after) {
-        const hits = sorted.filter(x => x.uid >= Number(after[1]))
-        // RFC 3501: n:* always includes the last message, even when its UID is below n
-        const uids = hits.length ? hits.map(x => x.uid) : sorted.slice(-1).map(x => x.uid)
-        return send(`* SEARCH${uids.map(u => ` ${u}`).join('')}\r\n${tag} OK SEARCH completed\r\n`)
-      }
-      if (cmd === 'UID SEARCH UID *') return send(`* SEARCH${sorted.slice(-1).map(x => ` ${x.uid}`).join('')}\r\n${tag} OK SEARCH completed\r\n`)
-      const since = /^UID SEARCH SINCE (\d{1,2})-([A-Za-z]{3})-(\d{4})$/.exec(cmd)
-      if (since) {
-        const day = Date.UTC(Number(since[3]), MONTHS.indexOf(since[2]), Number(since[1])) / 1000
-        return send(`* SEARCH${sorted.filter(x => x.at >= day).map(x => ` ${x.uid}`).join('')}\r\n${tag} OK SEARCH completed\r\n`)
-      }
-      const fetch = /^UID FETCH ([\d,]+) \((.*)\)$/.exec(cmd)
-      if (fetch) {
-        const wanted = new Set(fetch[1].split(',').map(Number))
-        let out = ''
-        for (const mail of sorted.filter(x => wanted.has(x.uid))) {
-          const raw = crlf(mail.raw)
-          const fields = /BODY\.PEEK\[HEADER\.FIELDS \(([^)]*)\)\]/.exec(fetch[2])
-          if (fields) {
-            const names = fields[1].toLowerCase().split(' ')
-            const all = raw.split('\r\n\r\n')[0].split(/\r\n(?![ \t])/).filter(l => names.includes(l.split(':')[0].toLowerCase())).join('\r\n') + '\r\n\r\n'
-            const cut = /\]<0\.(\d+)>/.exec(fetch[2])
-            const head = cut ? Buffer.from(all, 'utf8').subarray(0, Number(cut[1])).toString('latin1') : all
-            out += `* ${seq(mail)} FETCH (UID ${mail.uid} INTERNALDATE "${internalDate(mail.at)}" RFC822.SIZE ${Buffer.byteLength(raw)} BODY[HEADER.FIELDS (${fields[1]})]${cut ? '<0>' : ''} {${Buffer.byteLength(head, 'latin1')}}\r\n${head})\r\n`
-          } else {
-            const part = /BODY\.PEEK\[\]<0\.(\d+)>/.exec(fetch[2])
-            if (!part) return send(`${tag} BAD only read-only fetches are served\r\n`)
-            const bytes = Buffer.from(raw, 'utf8').subarray(0, s.whole?.includes(mail.uid) ? undefined : Number(part[1]))
-            // the body first and the UID after it: a server may answer the items in any order
-            out += `* ${seq(mail)} FETCH (BODY[]<0> {${bytes.length}}\r\n${bytes.toString('utf8')} FLAGS (\\Recent) UID ${mail.uid} INTERNALDATE "${internalDate(mail.at)}")\r\n`
-          }
-        }
-        return send(`${out}${tag} OK FETCH completed\r\n`)
-      }
-      if (cmd === 'LOGOUT') return send(`* BYE logging out\r\n${tag} OK LOGOUT completed\r\n`)
-      send(`${tag} BAD not served\r\n`)
-    }
-    return {
-      write: handle,
-      onData: cb => { deliver = cb; send('* OK IMAP4rev1 ready\r\n') },
-      onEnd: () => {},
-      close: () => { closes++ },
-    }
-  }
-  return { dial, commands, endpoints, closes: () => closes }
-}
 const deps = (server: ReturnType<typeof imapServer>, over: ImapSyncDeps = {}): ImapSyncDeps => ({ master, now: NOW + 3600, lookup, dial: server.dial, resolveMxFor: async () => [], ...over })
 
-// ---------- messages, in the shapes real mailboxes deliver ----------
-// A person's reply from a webmail client: plain and HTML alternatives, the earlier email quoted under an "On … wrote:" line.
-const reply = (o: { from?: string; refs: string; text: string; id?: string; subject?: string; extra?: string }) => `Return-Path: <${o.from ?? 'lead@leadco.example'}>
-Received: from mail-ed1-f41.mailhost.example by mx.mailhost.example with ESMTPS id a1b2c3
-${o.extra ?? ''}MIME-Version: 1.0
-References: ${o.refs}
-In-Reply-To: ${o.refs.split(' ').pop()}
-From: Dana Lee <${o.from ?? 'lead@leadco.example'}>
-Date: Fri, 15 Jan 2027 08:11:02 -0500
-Message-ID: <${o.id ?? 'CAF=reply1'}@mail.leadco.example>
-Subject: ${o.subject ?? 'Re: A quick question'}
-To: Pat Smith <pat@acme.example>
-Content-Type: multipart/alternative; boundary="000000000000a1b2c3061f"
-
---000000000000a1b2c3061f
-Content-Type: text/plain; charset="UTF-8"
-
-${o.text}
-
-On Fri, Jan 15, 2027 at 8:02 AM Pat Smith <pat@acme.example> wrote:
-
-> This is a draft message for review, about your roofing crew.
->
-
---000000000000a1b2c3061f
-Content-Type: text/html; charset="UTF-8"
-Content-Transfer-Encoding: quoted-printable
-
-<div dir=3D"ltr">${o.text}</div><br><div class=3D"gmail_quote"><div dir=3D"=
-ltr" class=3D"gmail_attr">On Fri, Jan 15, 2027 at 8:02=E2=80=AFAM Pat Smith=
- &lt;pat@acme.example&gt; wrote:<br></div><blockquote class=3D"gmail_quote"=
->This is a draft message for review, about your roofing crew.</blockquote></div>
-
---000000000000a1b2c3061f--
-`
-// A delivery-status notice as a mail system returns it: human text, the per-recipient status block, the returned headers.
-const bounce = (o: { original: string; recipient: string; status?: string; action?: string }) => `Return-Path: <>
-Received: by mx.mailhost.example with SMTP id q9csor1234567
-From: Mail Delivery Subsystem <mailer-daemon@mailhost.example>
-To: pat@acme.example
-Auto-Submitted: auto-replied
-Subject: Delivery Status Notification (Failure)
-References: ${o.original}
-In-Reply-To: ${o.original}
-Message-ID: <665f1a2b.050a0220.1b2c3.0041.NOTIFY-${o.recipient.split('@')[0]}@mx.mailhost.example>
-Date: Fri, 15 Jan 2027 05:02:10 -0800 (PST)
-Content-Type: multipart/report; boundary="000000000000d4e5f6061f"; report-type=delivery-status
-
---000000000000d4e5f6061f
-Content-Type: text/plain; charset="UTF-8"
-
-** Address not found **
-
-Your message wasn't delivered to ${o.recipient} because the address couldn't be found, or is unable to receive mail.
-
-The response from the remote server was:
-550 5.1.1 The email account that you tried to reach does not exist.
-
---000000000000d4e5f6061f
-Content-Type: message/delivery-status
-
-Reporting-MTA: dns; mailhost.example
-Arrival-Date: Fri, 15 Jan 2027 05:02:09 -0800 (PST)
-X-Original-Message-ID: ${o.original}
-
-Final-Recipient: rfc822; ${o.recipient}
-Action: ${o.action ?? 'failed'}
-Status: ${o.status ?? '5.1.1'}
-Remote-MTA: dns; mx.leadco.example
-Diagnostic-Code: smtp; 550-5.1.1 The email account that you tried to reach does not exist.
-
---000000000000d4e5f6061f
-Content-Type: message/rfc822
-
-From: Pat Smith <pat@acme.example>
-To: ${o.recipient}
-Subject: A quick question
-Message-ID: ${o.original}
-MIME-Version: 1.0
-Content-Type: text/plain; charset="UTF-8"
-
-This is a draft message for review, about your roofing crew.
-
---000000000000d4e5f6061f--
-`
 const inbound = (db: Database.Database, tenant = 'A') => db.prepare('SELECT gmail_id, thread_id, lead_id, from_email, excerpt, classification, outreach_message_id FROM inbound_messages WHERE tenant_id = ? ORDER BY received_at, gmail_id').all(tenant) as { gmail_id: string; thread_id: string; lead_id: string | null; from_email: string; excerpt: string; classification: string; outreach_message_id: string | null }[]
 const cursor = (db: Database.Database, tenant = 'A') => db.prepare("SELECT imap_uidvalidity AS v, imap_last_uid AS uid, imap_state AS state, imap_read_at AS read_at FROM mailbox_connections WHERE tenant_id = ? AND provider = 'smtp'").get(tenant) as { v: number | null; uid: number | null; state: string | null; read_at: number | null }
 
@@ -655,7 +447,7 @@ test('#2122 an empty mailbox that was renumbered is noted once, not on every pas
   assert.deepEqual([cursor(db2).v, cursor(db2).uid, cursor(db2).state], [null, null, 'timeout'])
 })
 
-test('#2122 reading replies over IMAP is read authority like Gmail reading: sending can be resumed, a failing or stale mailbox holds exactly as stale Gmail reading does, and a sequence is refused in words while follow-ups need Google', async () => {
+test('#2122 reading replies over IMAP is read authority like Gmail reading: sending can be resumed, a failing or stale mailbox holds exactly as stale Gmail reading does, and a sequence is approved only once the mailbox has been read recently', async () => {
   const db = setup()
   migrateSchedulerRuns(db)
   await connect(db)
@@ -675,9 +467,8 @@ test('#2122 reading replies over IMAP is read authority like Gmail reading: send
 
   // no consent recorded: no authority, whatever the mailbox
   assert.equal(replyReadAuthority(db, 'A'), false)
-  // follow-up steps only go out through a Google connection, so a workspace that sends from an app-password mailbox
-  // is refused at approval, in words: a sequence is never approved to then send nothing
-  assert.equal(approving(), 'followups_need_google')
+  // a follow-up has to be able to stop on a reply, so a set is refused while the mailbox is not read
+  assert.equal(approving(), 'mailbox_reading_off')
   assert.equal(resuming(), 'reading_not_enabled')
   assert.equal(replySafetyStale(db, 'A', a.email, NOW + 100), true)
 
@@ -685,9 +476,9 @@ test('#2122 reading replies over IMAP is read authority like Gmail reading: send
   acceptReadConsent(db, 'A')
   assert.equal(replyReadAuthority(db, 'A'), true)
   assert.equal(resuming(), 'resumed')
-  assert.equal(approving(), 'followups_need_google')
+  assert.equal(approving(), 'mailbox_reading_stale')
   assert.equal((db.prepare('SELECT status FROM sequences WHERE id = ?').get(seq) as { status: string }).status, 'draft')
-  // the automatic enrolment of a just-sent first email is left out the same way: nothing is put in flight that cannot send
+  // an automatic set sends words nobody approved, so it is never started for this mailbox
   acceptAutoSequencePolicy(db, 'A', AUTO_SEQUENCE_POLICY)
   assert.equal(autoSequencePolicyAccepted(db, 'A'), true)
   assert.equal(enrollColdSequence(db, 'A', a.mid, { businessName: 'Acme', now: NOW }), null)
@@ -909,7 +700,7 @@ JVBERi0xLjQK
   assert.ok(depth(mimeTree(Buffer.from(crlf(deep)))) <= 13)
 })
 
-test('#2122 a workspace that sends from an app-password mailbox is never left with an approved sequence whose follow-ups cannot send', async () => {
+test('#2122 a set is never left approved while the mailbox cannot be read, and one approved under Gmail still follows up once the first email leaves from the app-password mailbox', async () => {
   const db = setup()
   migrateSchedulerRuns(db)
   await connect(db)
@@ -924,37 +715,34 @@ test('#2122 a workspace that sends from an app-password mailbox is never left wi
   const seq = createSequence(db, 'A', mid)
   const set = () => db.prepare('SELECT status, stop_reason FROM sequences WHERE id = ?').get(seq) as { status: string; stop_reason: string | null }
 
-  // the mailbox can be read (consent given, incoming server saved), so reading is not what stands in the way
-  assert.equal(replyReadAuthority(db, 'A'), true)
-  // approval is refused with its own reason, and leaves nothing behind: the set and its first email stay drafts, and no
-  // consent to follow up is recorded
+  // consent and an incoming server, but no read yet: approval is refused with its own reason, in words, and leaves
+  // nothing behind: the set and its first email stay drafts, and no consent to follow up is recorded
   let refusal: unknown
   try { approveSequence(db, 'A', seq, id => approve(db, 'A', id, true), NOW) } catch (e) { refusal = e }
-  assert.equal((refusal as Error | undefined)?.message, 'followups_need_google')
+  assert.equal((refusal as Error | undefined)?.message, 'mailbox_reading_stale')
+  assert.match(followupWaitCopy((refusal as Error).message) ?? '', /^dazl has not read your mailbox in the last two hours\./)
   assert.equal(String(refusal).includes(PASSWORD), false)
   assert.equal(set().status, 'draft')
   assert.equal((db.prepare('SELECT status FROM outreach_messages WHERE id = ?').get(mid) as { status: string }).status, 'draft')
   assert.equal((db.prepare("SELECT COUNT(*) AS n FROM consent_ledger WHERE tenant_id = 'A' AND scope = 'sequence'").get() as { n: number }).n, 0)
   assert.equal((db.prepare("SELECT COUNT(*) AS n FROM sequence_steps WHERE tenant_id = 'A' AND sequence_id = ? AND status = 'approved'").get(seq) as { n: number }).n, 0)
 
-  // a set approved earlier, while the workspace still sent through Gmail: its first email now goes out from the
-  // app-password mailbox, so the later steps have no Gmail thread to go out in. The email is sent, and the set is stopped
-  // with a reason the page can say, instead of waiting on steps that would never send.
+  // a set approved while the workspace still sent through Gmail: its first email now goes out from the app-password
+  // mailbox, so the set stays approved and waits for that mailbox, not for Gmail
   const env = { GOOGLE_CLIENT_ID: 'client', GOOGLE_CLIENT_SECRET: 'secret', PUBLIC_BASE_URL: 'https://app.test' }
   const state = new URL(startOAuth(db, 'A', { env, now: NOW })).searchParams.get('state')!
   await completeOAuth(db, 'A', 'c', state, { env, master, now: NOW, fetchImpl: (async () => new Response(JSON.stringify({ refresh_token: 'test-token', scope: `https://www.googleapis.com/auth/gmail.send ${GMAIL_READ_SCOPE}`, id_token: 'x.' + Buffer.from(JSON.stringify({ email: 'pat@acme.example', email_verified: true })).toString('base64url') + '.y' }))) as typeof fetch })
   approveSequence(db, 'A', seq, id => approve(db, 'A', id, true), NOW)
   assert.equal(set().status, 'approved')
   db.prepare("DELETE FROM gmail_accounts WHERE tenant_id = 'A'").run() // Gmail disconnected: the app-password mailbox is the sender again
-  db.prepare("INSERT INTO scheduler_progress (tenant_id, kind, last_attempt_at, last_success_at, last_outcome, consecutive_failures) VALUES ('A', 'reply_sync', ?, ?, 'success', 0)").run(NOW, NOW)
   const smtp: Deps['smtp'] = { lookup, connect: (): SendingTransport => ({ sendMail: async m => ({ accepted: [m.envelope.to], messageId: '<relay@relay>' }), close: () => {} }) }
   assert.equal(await sendMessage(db, 'A', mid, { master, now: NOW, baseUrl: 'https://app.test', smtp }), 'sent')
-  assert.deepEqual(set(), { status: 'stopped', stop_reason: 'followups_need_google' })
-  const shown = sequenceStatusByLead(db, 'A').get(lead)
-  assert.equal(shown?.status, 'stopped')
-  assert.equal(shown?.next_due_at, null)
-  assert.match(shown?.stop_reason ?? '', /^Follow-ups need a Gmail connection$/)
-  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM autopilot_audit WHERE tenant_id = 'A' AND action = 'sequence_stopped' AND detail = 'followups_need_google' AND message_id = ?").get(mid) as { n: number }).n, 1)
+  assert.deepEqual(set(), { status: 'approved', stop_reason: null })
+  const shown = sequenceStatusByLead(db, 'A', { now: NOW }).get(lead)
+  assert.equal(shown?.next_due_at, NOW + 3 * DAY)
+  assert.equal(shown?.waiting, 'mailbox_reading_stale')
+  // a set an earlier version stopped keeps its reason in words
+  assert.equal(plainSequenceStopReason(db, 'A', 'next@leadco.example', 'stopped', 'followups_need_google'), 'Follow-ups need a Gmail connection')
 })
 
 // ---------- which mailbox sent it, and is that one read ----------
