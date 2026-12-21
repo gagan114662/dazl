@@ -22,7 +22,7 @@ export async function verifyParity(base, sha, request = fetch) {
   const verifyHealth = async origin => {
     const response = await get(origin + '/api/health')
     const refused = verdict(response.status, await response.json(), { commit: sha })
-    assert.equal(refused, null, 'unhealthy or unexpected revision at ' + origin)
+    assert.ok(!refused, 'unhealthy or unexpected revision at ' + origin + ': ' + refused)
   }
   for (const origin of origins) {
     await verifyHealth(origin)

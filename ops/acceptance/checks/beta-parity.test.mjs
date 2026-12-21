@@ -84,7 +84,7 @@ test('#2253 rejects a release that changes while pricing parity is checked', asy
       if (publicEntry) return publicEntry
       const changedCommit = productionPricingRead && url === changed + '/api/health'
       return Response.json({ ok: true, commit: changedCommit ? 'b'.repeat(40) : sha })
-    }), { message: 'unhealthy or unexpected revision at ' + changed })
+    }), { message: `unhealthy or unexpected revision at ${changed}: serves commit "${'b'.repeat(40)}", expected ${sha}` })
   }
 })
 
