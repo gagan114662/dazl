@@ -53,7 +53,7 @@ test('a conflicting fax or mobile label vetoes every spelling and order of the s
 
 // Non-breaking hyphens are typography, including when a fax label vetoes
 // another occurrence of the same number shown as a main office line.
-test('a published office number keeps its digits with non-breaking hyphens', () => {
+test('#1640 #2251 a published office number keeps its digits with non-breaking hyphens', () => {
   for (const dash of ['\u2011', '&#8209;', '&#x2011;']) {
     const printed = ['416', '555', '0123'].join(dash)
     assert.deepEqual(main('<p>Phone: ' + printed + '</p>').map(r => r.value), ['416-555-0123'])
@@ -167,7 +167,7 @@ test('stored office phone evidence reaches the panel and table without unlocking
 })
 
 
-test('a repeated office line keeps the proof on the lead’s own page when another page was read first', async t => {
+test('#1640 #2251 a repeated office line keeps the proof on the lead’s own page when another page was read first', async t => {
   const db = new Database(':memory:')
   t.after(() => db.close())
   migrateAllSqlite(db)
