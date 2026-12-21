@@ -20,7 +20,19 @@ import { holdSlot, limitStore, type LimitKey } from '../shared/limits.ts'
 const key = Symbol.for('dazl.scan.local.slots')
 const counts = globalThis as unknown as Record<symbol, { active: number } | undefined>
 const slots = counts[key] ??= { active: 0 }
-export function maxConcurrent(): number { return Number(process.env.SCAN_MAX_CONCURRENT || 3) }
+export const DEFAULT_SCAN_MAX_CONCURRENT = 3
+export const MAX_SCAN_MAX_CONCURRENT = 64
+// Zero is an intentional test/operator off switch. Every enabled value is a small, finite integer: accepting NaN,
+// fractions, infinity or an unbounded value can either bypass the local guard or make a slot-acquisition loop never end.
+export function maxConcurrent(env: Record<string, string | undefined> = process.env): number {
+  const raw = env.SCAN_MAX_CONCURRENT
+  if (raw === undefined || raw.trim() === '') return DEFAULT_SCAN_MAX_CONCURRENT
+  const value = Number(raw)
+  if (!Number.isSafeInteger(value) || value < 0 || value > MAX_SCAN_MAX_CONCURRENT) {
+    throw new Error(`SCAN_MAX_CONCURRENT must be an integer from 0 to ${MAX_SCAN_MAX_CONCURRENT}`)
+  }
+  return value
+}
 export function slotAvailable(): boolean { return slots.active < maxConcurrent() }
 export function acquireSlot(): void { slots.active++ }
 export function releaseSlot(): void { slots.active-- }
@@ -36,8 +48,11 @@ export type Release = () => Promise<void>
 // One shared slot, without waiting: a release function, or null when every slot is held by a live process.
 // A store that cannot answer gives a release that frees nothing (the caller's own counter is then the only bound).
 export async function holdSharedScanSlot(store: DbLike, o: SlotOptions = {}): Promise<Release | null> {
+  // Configuration errors are not a shared-store outage and must never enter the process-local fallback.
+  const limit = maxConcurrent()
+  if (limit === 0) return null
   try {
-    const held = await holdSlot(await limitStore(store), SCAN_SLOTS, maxConcurrent(), { ttlMs: SCAN_SLOT_TTL_MS, clock: o.clock, heartbeat: o.heartbeat })
+    const held = await holdSlot(await limitStore(store), SCAN_SLOTS, limit, { ttlMs: SCAN_SLOT_TTL_MS, clock: o.clock, heartbeat: o.heartbeat })
     if (!held) return null
     let open = true
     return async () => {
@@ -69,6 +84,7 @@ export async function holdScanSlot(store: DbLike, o: SlotOptions = {}): Promise<
 // yielded between claims would pick up, in the same kick, a scan that had just gone back to pending). Fewer, or none,
 // when the limits allow fewer; the caller gives back what it does not use.
 export async function holdScanSlots(store: DbLike, want: number, o: SlotOptions = {}): Promise<Release[]> {
+  if (!Number.isSafeInteger(want) || want < 0) throw new Error('scan slot request must be a non-negative safe integer')
   const places: Release[] = []
   while (places.length < want) {
     const place = await holdScanSlot(store, o)

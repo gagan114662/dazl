@@ -93,7 +93,7 @@ export const NEWS_MAX_WAIT_MS = 600_000
 let last = 0
 let chain: Promise<unknown> = Promise.resolve()
 export const resetNewsQueue = () => { last = 0; chain = Promise.resolve(); learnedGapMs = 0 }
-interface QueueOptions { gapMs: number; sleep: (ms: number) => Promise<void>; clock: () => number; store?: Db; maxWaitMs: number; heartbeat?: boolean }
+interface QueueOptions { gapMs: number; sleep: (ms: number) => Promise<void>; clock: () => number; store?: Db; maxWaitMs: number; heartbeat?: boolean; beforeRequest?: () => void | Promise<void> }
 function queued<T>(f: () => Promise<T>, o: QueueOptions): Promise<T | null> {
   const run = chain.then(async () => {
     const wait = last + Math.max(o.gapMs, learnedGapMs) - o.clock()
@@ -104,7 +104,12 @@ function queued<T>(f: () => Promise<T>, o: QueueOptions): Promise<T | null> {
       catch (e) { console.error('news: shared spacing store unavailable; spacing requests within this process only', e instanceof Error ? e.message.slice(0, 120) : 'error') }
     }
     if (turn === null) return null
-    try { return await f() } finally {
+    try {
+      // A shared turn can wait longer than a scan lease. Renew and fence the attempt after that wait, immediately
+      // before the external request, so a reaped/reclaimed attempt never sends stale work.
+      await o.beforeRequest?.()
+      return await f()
+    } finally {
       if (turn) await turn.finish(Math.max(o.gapMs, learnedGapMs)).catch(() => { /* the hold runs out on its own */ })
       last = o.clock()
     }
@@ -122,7 +127,7 @@ export interface NewsFailureClasses { network: number; http: number; empty_body:
 // Every attempted query is exactly one of these: ok (usable hits), empty (a valid answer with nothing in it - a real zero), limited, failed.
 export interface NewsQueryClasses { ok: number; empty: number; limited: number; failed: number }
 export interface NewsSearchResult { retried?: number; gave_up?: boolean; hits: SearchHit[]; attempted: number; failed: number; limited: number; malformed: number; failure_classes: NewsFailureClasses; http_statuses: Record<string, number>; query_classes: NewsQueryClasses }   // limited: provider said over-rate (stopped early); never an outage   // malformed: invalid entries inside otherwise-valid answers (valid ones are kept; the result is partial)
-export async function newsSearch(http: SafeGet, queries: string[], language?: string, opts: { gapMs?: number; sleep?: (ms: number) => Promise<void>; retryBackoffMs?: number; store?: Db; clock?: () => number; maxWaitMs?: number; heartbeat?: boolean } = {}): Promise<NewsSearchResult> {
+export async function newsSearch(http: SafeGet, queries: string[], language?: string, opts: { gapMs?: number; sleep?: (ms: number) => Promise<void>; retryBackoffMs?: number; store?: Db; clock?: () => number; maxWaitMs?: number; heartbeat?: boolean; beforeRequest?: () => void | Promise<void> } = {}): Promise<NewsSearchResult> {
   const sleep = opts.sleep ?? (ms => new Promise<void>(r => setTimeout(r, ms)))
   const lang = gdeltLang(language)
   const hits: SearchHit[] = []
@@ -132,7 +137,7 @@ export async function newsSearch(http: SafeGet, queries: string[], language?: st
   const http_statuses: Record<string, number> = {}
   const query_classes: NewsQueryClasses = { ok: 0, empty: 0, limited: 0, failed: 0 }
   let retried = 0, gave_up = false
-  const queue: QueueOptions = { gapMs: opts.gapMs ?? GAP_MS, sleep, clock: opts.clock ?? Date.now, store: opts.store, maxWaitMs: opts.maxWaitMs ?? NEWS_MAX_WAIT_MS, heartbeat: opts.heartbeat }
+  const queue: QueueOptions = { gapMs: opts.gapMs ?? GAP_MS, sleep, clock: opts.clock ?? Date.now, store: opts.store, maxWaitMs: opts.maxWaitMs ?? NEWS_MAX_WAIT_MS, heartbeat: opts.heartbeat, beforeRequest: opts.beforeRequest }
   // The over-rate answer widens the spacing before this request's turn ends, so the gap it leaves in the store is the wide one.
   const get = (q: string) => queued(async () => {
     const r = await http(newsUrl(q, lang), { accept: 'application/json' }).catch(() => null)

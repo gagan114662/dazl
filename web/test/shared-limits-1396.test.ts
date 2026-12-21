@@ -14,7 +14,8 @@ import { sqliteDb } from '../lib/db/client.ts'
 import type { Db } from '../lib/db/client.ts'
 import { migratePlatform } from '../lib/db/platform-tables.ts'
 import { holdSlot, limitName, limitStore, takeTurn } from '../lib/shared/limits.ts'
-import { holdScanSlot, slotAvailable, SCAN_SLOTS, SCAN_SLOT_TTL_MS } from '../lib/scan/run-slots.ts'
+import { holdScanSlot, slotAvailable, maxConcurrent, SCAN_SLOTS, SCAN_SLOT_TTL_MS } from '../lib/scan/run-slots.ts'
+import { newsSearch, resetNewsQueue } from '../lib/search/news.ts'
 import { migrateKeys, saveKey } from '../lib/llm/key-store.ts'
 import type { Provider } from '../lib/llm/provider.ts'
 import { migrateScan, createJob } from '../lib/scan/store.ts'
@@ -301,6 +302,43 @@ function withLimit<T>(n: string | undefined, f: () => Promise<T>): Promise<T> {
   if (n === undefined) delete process.env.SCAN_MAX_CONCURRENT; else process.env.SCAN_MAX_CONCURRENT = n
   return f().finally(() => { if (saved === undefined) delete process.env.SCAN_MAX_CONCURRENT; else process.env.SCAN_MAX_CONCURRENT = saved })
 }
+
+test('#1396 scan concurrency accepts the zero off switch and bounded integers, and rejects unsafe config before fallback', async () => {
+  assert.equal(await withLimit(undefined, async () => maxConcurrent()), 3)
+  assert.equal(await withLimit('0', async () => maxConcurrent()), 0)
+  assert.equal(await withLimit('64', async () => maxConcurrent()), 64)
+  for (const invalid of ['-1', '1.5', 'Infinity', 'NaN', '65', '9007199254740992']) {
+    await withLimit(invalid, async () => {
+      assert.throws(() => maxConcurrent(), /SCAN_MAX_CONCURRENT must be an integer from 0 to 64/)
+      const raw = new Database(':memory:')
+      const original = console.error, logged: string[] = []
+      console.error = (...args: unknown[]) => { logged.push(args.map(String).join(' ')) }
+      try {
+        await assert.rejects(holdScanSlot(raw), /SCAN_MAX_CONCURRENT must be an integer from 0 to 64/)
+        assert.equal(logged.some(line => line.includes('shared store unavailable')), false, 'bad config is not mislabeled as a store outage')
+      } finally { console.error = original; raw.close() }
+    })
+  }
+})
+
+test('#1396 news rechecks ownership after a shared turn wait and immediately before sending', async () => {
+  const raw = new Database(':memory:'); migratePlatform(raw)
+  const store = sqliteDb(raw), w = world()
+  let requests = 0, checks = 0
+  const http = (async () => { requests++; return { status: 200, body: JSON.stringify({ articles: [] }) } }) as never
+  const opts = { gapMs: 100, sleep: w.sleep, clock: w.now, store, maxWaitMs: 1_000, heartbeat: false }
+  try {
+    resetNewsQueue()
+    await newsSearch(http, ['first'], 'en', { ...opts, beforeRequest: () => { checks++ } })
+    resetNewsQueue() // prove the wait below comes from the persisted shared turn, not the process-local queue
+    await assert.rejects(
+      newsSearch(http, ['stale'], 'en', { ...opts, beforeRequest: () => { checks++; throw new Error('lost scan ownership') } }),
+      /lost scan ownership/,
+    )
+    assert.deepEqual([requests, checks], [1, 2], 'the reclaimed attempt was fenced before its HTTP request')
+    assert.ok(w.slept.reduce((sum, ms) => sum + ms, 0) >= 100, 'the ownership check ran after the persisted gap wait')
+  } finally { resetNewsQueue(); raw.close() }
+})
 
 test('scan slots: one process keeps its limit of 3, and a release frees a slot at once', () => withLimit(undefined, async () => {
   const s = storeFile()
