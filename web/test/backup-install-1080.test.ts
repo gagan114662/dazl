@@ -295,8 +295,9 @@ exit 0`)
     grep -Eq '^[0-9]+ [0-9]+ [0-9:]+ [^ ]+ /etc .* - tmpfs ' /proc/self/mountinfo && grep -Eq '^[0-9]+ [0-9]+ [0-9:]+ [^ ]+ /usr/local .* - tmpfs ' /proc/self/mountinfo || exit 97
     printf 'root:x:0:0:root:/root:/bin/sh\\n%s:x:%s:%s::/home/x:/bin/sh\\n' "${me}" "$(/usr/bin/id -u)" "$(/usr/bin/id -g)" > /etc/passwd
     printf 'root:x:0:\\n%s:x:%s:\\n' "${me}" "$(/usr/bin/id -g)" > /etc/group
-    { mkdir -p /etc/dazl-backup /etc/systemd/system /usr/local/lib/dazl-backup
-    echo seed-key > /etc/dazl-backup/s3.env; echo seed-unit > /etc/systemd/system/dazl-backup.service; echo seed-script > /usr/local/lib/dazl-backup/prod-run.sh; } || exit 98
+    { mkdir -p /etc/dazl-backup /etc/systemd/system /usr/local/lib/dazl-backup \\
+      && echo seed-key > /etc/dazl-backup/s3.env && echo seed-unit > /etc/systemd/system/dazl-backup.service \\
+      && echo seed-script > /usr/local/lib/dazl-backup/prod-run.sh; } || exit 98
     tree() { set -o pipefail; find /etc/dazl-backup /etc/systemd/system /usr/local -printf '%p %y %m %U %G %s\\n' -type f -exec sha256sum {} + | sort | sha256sum; }
     before=$(tree) || exit 98
     PATH="$BOXBIN" /usr/bin/bash "$@"; rc=$?
