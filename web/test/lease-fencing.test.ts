@@ -6,7 +6,7 @@ import Database from 'better-sqlite3'
 import { tryLease, LeaseLost, StaleLeaseWrite, FENCE_SQL } from '../lib/shared/lease.ts'
 import type { Lease } from '../lib/shared/lease.ts'
 import { sqliteDb, pgDb, toPgPlaceholders } from '../lib/db/client.ts'
-import type { Db } from '../lib/db/client.ts'
+import type { Db, Param } from '../lib/db/client.ts'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { runPgMigrations } from '../lib/db/migrate-pg.ts'
 import { getPlan, setPlan } from './helpers/plan-fixture.ts'
@@ -66,7 +66,7 @@ test('#1396 a cooldown fences a heartbeat that was already in flight', async () 
   const db = new Proxy(real, {
     get(target, prop, receiver) {
       if (prop !== 'run') return Reflect.get(target, prop, receiver)
-      return async (sql: string, args?: unknown[]) => {
+      return async (sql: string, args?: Param[]) => {
         if (blockRenewal && sql.startsWith('UPDATE app_leases SET expires_at = CASE')) {
           entered()
           await unblocked
