@@ -265,13 +265,13 @@ test('install: usage errors change nothing', () => {
 // Owner's ask (DAZL-27 follow-up): outside --root, install-prod.sh exits before writing anything when getfacl is missing
 // or an existing backup directory is not writable by the job's user; and a drop-in with another User= is refused.
 // The box is stood in for by a PATH of the system's tools without getfacl, an `id -u` that says root and a `sudo` that
-// runs only `test`: every case below must die at a check, never reach a write under the real /usr or /etc.
+// answers only `test -w`: every case below must die at a check, never reach a write under the real /usr or /etc.
 const stubBin = (withGetfacl: boolean) => {
   const bin = mkdtempSync(path.join(T, 'bin-'))
   for (const d of ['/usr/bin', '/bin']) for (const f of readdirSync(d)) { if (f === 'getfacl' || f === 'id' || f === 'sudo' || f === 'age' || existsSync(path.join(bin, f))) continue; try { symlinkSync(path.join(d, f), path.join(bin, f)) } catch { /* already linked */ } }
   const stub = (name: string, body: string) => { writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`); chmodSync(path.join(bin, name), 0o755) }
   stub('id', '[ "$*" = "-u" ] && { echo 0; exit 0; }\nexec /usr/bin/id "$@"')
-  stub('sudo', '[ "$1" = "-u" ] && shift 2\n[ "$1" = test ] && exec "$@"\nexit 0')
+  stub('sudo', '[ "$1" = "-u" ] && shift 2\n# stands in for the job user, who owns the folder: it can write when the owner-write bit is set (a real root would bypass the bits)\n[ "$1" = test ] && { [ $(( 0$(stat -c %a "$3") & 0200 )) -ne 0 ]; exit $?; }\nexit 0')
   stub('age', 'exit 0')
   if (withGetfacl) stub('getfacl', 'exit 0')
   return bin
@@ -287,7 +287,7 @@ test('install: without getfacl it exits before writing anything', () => {
   assert.equal(r.code, 1, r.out); assert.match(r.out, /getfacl is not installed \(apt-get install -y acl\).*Nothing was changed/)
   assert.ok(!existsSync(backupDir), 'the backup directory was not created')
 })
-test('install: an existing backup directory the job user cannot write is refused before /etc/dazl-backup is touched', { skip: process.getuid?.() === 0 ? 'root can write anywhere' : false }, () => {
+test('install: an existing backup directory the job user cannot write is refused before /etc/dazl-backup is touched', () => {
   const backupDir = path.join(T, 'readonly-backups'); mkdirSync(backupDir); chmodSync(backupDir, 0o500)
   const r = asBox(stubBin(true), backupDir)
   assert.equal(r.code, 1, r.out); assert.match(r.out, /exists but .* cannot write it.*Nothing was changed/)
