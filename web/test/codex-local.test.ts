@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { publicQaPage, personalTransport, settings, parseTurn, cliFailure, loginFailure } from '../scripts/codex-local.mts'
+import { publicQaPage, personalTransport, CASE_TURN_CEILING, settings, parseTurn, cliFailure, loginFailure } from '../scripts/codex-local.mts'
 import { chatgptReady, chatgptRoute, subscriptionOnly } from '../scripts/matrix-chatgpt.mts'
 import { atsDate, atsList, atsPosting } from '../lib/discover/ats-dates.ts'
 import { fetchPublicHtml } from '../lib/net/public-fetch.ts'
@@ -236,22 +236,38 @@ test('private QA denies JSON requests outside the fixed public date endpoints be
   assert.equal((await publicQaPage(post, async () => assert.fail('must be GET'))).status, 400)
 })
 
-test('the shared CLI cap counts search batches and model turns and stops before dispatch', async () => {
+// Intent: the benchmark's 16 prompts must finish on a plan (2026-12-21: "one case stopped at the 100-turn ceiling"). The
+// ceiling still protects the plan, but it is each prompt's own, so one search cannot use up the run.
+test('the CLI ceiling counts search and model turns for each case on its own and stops before dispatch', async () => {
   let calls = 0
-  const local = personalTransport(async kind => { calls++; return kind === 'web_search' ? '[[],[]]' : '{}' })
+  const local = personalTransport(async kind => { calls++; return kind === 'web_search' ? '[[],[]]' : '{}' }, 3)
   const route = chatgptRoute(local.env)!
   const complete = () => local.send(route.gateway, { method: 'POST', headers: { Authorization: 'Bearer ' + route.token },
     body: JSON.stringify({ transport: 'codex', prompt: 'analysis', max_tokens: 32 }) })
   const search = () => local.send(new URL('/search', route.search), { method: 'POST', body: JSON.stringify({ queries: ['a', 'b'] }) })
-  const before = local.usage()
-  assert.equal((await search()).status, 200)
-  for (let i = 0; i < 99; i++) assert.equal((await complete()).status, 200)
-  assert.deepEqual(before, { model_turns: 0, search_turns: 0 })
+  const runCase = async () => {
+    local.nextCase()
+    assert.equal((await search()).status, 200)
+    for (let i = 0; i < 2; i++) assert.equal((await complete()).status, 200)
+  }
+  await runCase()
+  await runCase()
+  assert.deepEqual(local.usage(), { model_turns: 4, search_turns: 2 })
   assert.equal((await search()).status, 400)
   await assert.rejects(complete(), /codex_stopped/)
   assert.equal(local.reason(), 'codex_turn_cap')
-  assert.deepEqual(local.usage(), { model_turns: 99, search_turns: 1 })
-  assert.equal(calls, 100)
+  assert.equal(calls, 6)
+})
+
+test('a case given no ceiling stops after the shared default', async () => {
+  let calls = 0
+  const local = personalTransport(async () => { calls++; return '{}' })
+  const route = chatgptRoute(local.env)!
+  const complete = () => local.send(route.gateway, { method: 'POST', headers: { Authorization: 'Bearer ' + route.token },
+    body: JSON.stringify({ transport: 'codex', prompt: 'analysis', max_tokens: 32 }) })
+  for (let i = 0; i < CASE_TURN_CEILING; i++) assert.equal((await complete()).status, 200)
+  await assert.rejects(complete(), /codex_stopped/)
+  assert.equal(calls, CASE_TURN_CEILING)
 })
 
 // #2249 (2026-12-19): a real Toronto run was discarded at 178 s after 45 good turns because one CLI turn exited with an unclassified failure.

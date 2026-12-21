@@ -129,16 +129,25 @@ export async function publicQaPage(req: Request, read: typeof fetchPublicHtml): 
     : new Response(null, { status: 404 })
 }
 
-export function personalTransport(turn: ReturnType<typeof cliTurn>) {
+// A ceiling on the CLI turns one search may take, so a search that never ends cannot drain the plan. It is per search:
+// one count for a whole run let the first prompts use it all (2026-12-21: a run stopped on its first case at 100).
+export const CASE_TURN_CEILING = 600
+// How wide a benchmark search goes on a plan. A plan turn is booked at US$0, so the app's US$ cap never ends the search,
+// and at the product's defaults (400 companies) no ceiling or timeout lets it finish (24 companies took over 20 minutes, 2026-12-21). An operator's own setting wins.
+export const PLAN_SEARCH_LIMITS = {
+  DAZL_SEARCH_PLAN_QUERIES: '6', DAZL_SEARCH_QUERIES: '15', DAZL_SEARCH_ACCEPTED_STOP: '12', DAZL_SEARCH_CONFIRMED_STOP: '8',
+}
+export function personalTransport(turn: ReturnType<typeof cliTurn>, ceiling = CASE_TURN_CEILING) {
   const token = randomBytes(32).toString('hex')
   const env = { HERMES_GATEWAY_URL: model, HERMES_SEARCH_URL: sources, DAZL_HERMES_GATEWAY_TOKEN: token,
     HERMES_SEARCH_SINGLE_ATTEMPT: '1', DAZL_HERMES_SEARCH: '1', DAZL_DISCOVER_LANE: '1' }
   const stop = new AbortController()
   const usage = { search_turns: 0, model_turns: 0 }
-  let retried = 0
+  let retried = 0, before = 0
+  const total = () => usage.search_turns + usage.model_turns
   const count = (kind: string, signal: AbortSignal) => {
     signal.throwIfAborted()
-    if (usage.search_turns + usage.model_turns >= 100) throw new Error('codex_turn_cap')
+    if (total() - before >= ceiling) throw new Error('codex_turn_cap')
     if (kind === 'web_search') usage.search_turns++
     else usage.model_turns++
   }
@@ -209,7 +218,7 @@ export function personalTransport(turn: ReturnType<typeof cliTurn>) {
     }
   }
   return {
-    env, send, usage: () => ({ ...usage }), retried: () => retried, stopped: () => stop.signal.aborted,
+    env, send, nextCase: () => { before = total() }, usage: () => ({ ...usage }), retried: () => retried, stopped: () => stop.signal.aborted,
     reason: (): string | null => stop.signal.aborted ? stop.signal.reason : null,
     cancel: () => stop.abort('codex_cancelled'),
   }
