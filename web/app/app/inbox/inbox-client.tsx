@@ -8,7 +8,7 @@ import { count, nullableText, readError, record, requestJson, string } from '../
 // One row per thread (its deciding reply), paginated and filtered on the server (lib/outreach/inbox.ts).
 interface Row { gmail_id: string; thread_id: string; from_email: string; excerpt: string; classification: string; received_at: number; replies: number; company: string | null; lead_name: string | null; followups_sent: number | null; stopped: string | null; unread: boolean; needs_owner: boolean }
 interface Counts { threads: number; needs_owner: number; unread: number; unread_needs_owner: number }
-interface Info { available: boolean; consent_accepted: boolean; read_granted: boolean; account: string | null; threads: Row[]; next_cursor: string | null; counts: Counts; booking_url: string | null }
+interface Info { available: boolean; consent_accepted: boolean; read_granted: boolean; account: string | null; reading_problem?: string | null; reading_notice?: string | null; threads: Row[]; next_cursor: string | null; counts: Counts; booking_url: string | null }
 // A page of the list, tagged with the query it answers (status and play). Only the current query's page is shown or
 // changed: a response to an earlier query (a slow first filter, a load-more or a mark-read started before a switch)
 // is dropped, never merged into another filter's list or counts.
@@ -27,7 +27,7 @@ function isRow(v: unknown): v is Row {
 }
 function isPage(v: unknown): v is Info {
   return record(v) && typeof v.available === 'boolean' && typeof v.consent_accepted === 'boolean' &&
-    typeof v.read_granted === 'boolean' && nullableText(v.account) && nullableText(v.booking_url ?? null) &&
+    typeof v.read_granted === 'boolean' && nullableText(v.account) && nullableText(v.booking_url ?? null) && nullableText(v.reading_problem ?? null) && nullableText(v.reading_notice ?? null) &&
     (nullableText(v.next_cursor) || (!v.available && v.next_cursor === undefined)) &&
     Array.isArray(v.threads) && v.threads.every(isRow) && record(v.counts) && count(v.counts.threads) &&
     count(v.counts.needs_owner) && count(v.counts.unread) && count(v.counts.unread_needs_owner)
@@ -250,6 +250,8 @@ export default function InboxClient() {
       {i.consent_accepted && i.read_granted && i.account && (
         <p className="text-sm text-[var(--ink-2)] max-w-prose mb-5">Reading replies to your outreach as <span className="font-medium text-[var(--ink)]">{i.account}</span>. With your consent, dazl also checks delivery-failure notices for its sends. Unmatched notices are not kept as replies.</p>
       )}
+      {i.reading_problem && <p className="text-sm max-w-prose mb-5" role="status" data-testid="reading-problem">{i.reading_problem} <a className="underline underline-offset-2" href="/app/settings">Open Settings</a></p>}
+      {i.reading_notice && <p className="text-sm max-w-prose mb-5" role="status" data-testid="reading-notice">{i.reading_notice}</p>}
       {(!i.consent_accepted || !i.read_granted) && (
         <GmailGate intro="Check your reply settings. New Gmail connections can only send email. Look for replies and delivery notices in your own mailbox." />
       )}

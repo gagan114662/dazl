@@ -68,6 +68,9 @@ jobs:
           base=$(node .github/scripts/pr-merge-base.mjs "$GITHUB_SHA" "$PR_HEAD_SHA" "$PR_EVENT_BASE_SHA")
           echo "sha=$base" >> "$GITHUB_OUTPUT"
       - run: npm ci
+      - name: A trusted place for the backup tests' stand-in releases (outside /home, owned by the job user, 0700)
+        working-directory: .
+        run: bash .github/scripts/trusted-test-root.sh
       - name: Lint changed files and typecheck the full web project
         env:
           PR_BASE_SHA: ${{ steps.pr_base.outputs.sha }}
@@ -130,6 +133,9 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci
+      - name: A trusted place for the backup tests' stand-in releases (outside /home, owned by the job user, 0700)
+        working-directory: .
+        run: bash .github/scripts/trusted-test-root.sh
       - name: Full-repo typecheck on non-PR events
         if: matrix.shard == 1 && github.event_name != 'pull_request'
         run: npm run check:unused
@@ -200,6 +206,9 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci
+      - name: A trusted place for the backup tests' stand-in releases (outside /home, owned by the job user, 0700)
+        working-directory: .
+        run: bash .github/scripts/trusted-test-root.sh
       - name: Full test suite
         env:
           SEL: ALL

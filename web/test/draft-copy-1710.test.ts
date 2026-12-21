@@ -178,7 +178,7 @@ test('#1710 a job posting whose saved line is its title is named as a posting, n
 })
 test('#1710 the same posting with no verified day names the posting without a date', () => {
   const d = composeDraftCopy({ name: 'Jessica Gray', company: 'Buchanan Barry LLP', confidence: 85, signal: 'Hiring a Staff Accountant in Calgary', evidence_excerpt: 'Staff Accountant - Buchanan Barry LLP' }, 'Northstar Bookkeeping', OFFER)
-  assert.match(d.body, /I saw your job posting for Staff Accountant - Buchanan Barry LLP\./)
+  assert.match(d.body, /I saw your job posting for Staff Accountant\./)
 })
 test('#1710 control: a hiring line that is a statement about the company stays a sentence, and a non-hiring signal is untouched', () => {
   assert.match(composeDraftCopy(lead(), 'Northstar Bookkeeping', OFFER).body, /I saw MadeThis is hiring two SDRs/)

@@ -24,6 +24,7 @@ import { pickVendor } from '../scan/runner.ts'
 import { getMemory, memoryPromptBlock } from '../memory.ts'
 import { memoryForLead } from './play-memory.ts'
 import { norm, replySafetyStale } from './store.ts'
+import { sendingMailbox, sendingMailboxIsRead } from './mailbox.ts'
 
 // Multi-step sequences: step 1 is the normal approved outreach email; steps 2 and 3 are
 // follow-ups at +3 days and +7 days measured from the step-1 send, for leads who never
@@ -236,6 +237,9 @@ export function enrollColdSequence(db: Database.Database, tenantId: string, mess
   const now = d.now ?? Math.floor(Date.now() / 1000)
   const m = db.prepare("SELECT id, lead_id, to_email, subject, body, status, sent_at, gmail_id, thread_id, test FROM outreach_messages WHERE id = ? AND tenant_id = ?").get(messageId, tenantId) as { id: string; lead_id: string; to_email: string; subject: string; body: string; status: string; sent_at: number | null; gmail_id: string | null; thread_id: string | null; test: number } | undefined
   if (!m || m.status !== 'sent' || !m.sent_at) return null // only a proven send enrolls; never a draft/uncertain
+  // Later steps go out through the Gmail connection, in the first email's Gmail thread (runSequences): a first email
+  // that went out from an app-password mailbox has neither, so it is not enrolled into a set that could never send.
+  if (!m.gmail_id || sendingMailbox(db, tenantId)?.kind === 'smtp') return null
   const lead = db.prepare('SELECT l.company, l.name, l.signal, l.source_url FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ?').get(m.lead_id, tenantId) as { company: string; name: string; signal: string; source_url: string } | undefined
   if (!lead) return null
   if (likelyRecipient(db, tenantId, m.lead_id, m.to_email)) return null   // never an automatic follow-on to a likely email
@@ -337,7 +341,10 @@ export function approveSequence(db: Database.Database, tenantId: string, sequenc
   if (likelyRecipient(db, tenantId, s.lead_id, s.to_email)) throw new SequenceError(LIKELY_NEEDS_CLICK)
   const root = db.prepare('SELECT status FROM outreach_messages WHERE tenant_id = ? AND id = ? AND lead_id = ? AND to_email = ?').get(tenantId,s.message_id,s.lead_id,s.to_email) as {status:string} | undefined
   if (!root || !['draft','approved'].includes(root.status)) throw new SequenceError('not_a_draft')
-  if (!hasReadConsent(db,tenantId) || !gmailStatus(db,tenantId)?.read_granted) throw new SequenceError('reading_not_enabled')
+  // Later steps go out through the Gmail connection only (runSequences below). A workspace that sends from its own
+  // mailbox with an app password is told so here, rather than approving a set whose follow-ups would never send.
+  if (sendingMailbox(db, tenantId)?.kind === 'smtp') throw new SequenceError('followups_need_google')
+  if (!sendingMailboxIsRead(db,tenantId)) throw new SequenceError('reading_not_enabled')
   const steps = db.prepare('SELECT step, subject, body FROM sequence_steps WHERE tenant_id = ? AND sequence_id = ?').all(tenantId, sequenceId) as { step: number; subject: string; body: string }[]
   // Production sets are always exactly MAX_STEPS. A shorter set is accepted only for the
   // test-only fixture on the designated test tenant: exact hardcoded test inbox, allowlisted,
@@ -394,7 +401,7 @@ export function sequenceStepsView(db: Database.Database, tenantId: string, seq: 
 // do-not-contact, and neither is an unsubscribe. The tick's reply stop likewise ignores bounce notices:
 // a verified bounce stops the sequence through its suppression, and an unverified one (bounce_review /
 // bounce_unmatched) must not kill a sequence labelled as a reply.
-const PLAIN_STOP_REASONS: Record<string, string> = { reply: 'Replied', existing_reply: 'Replied', user_stopped: 'Stopped by you' }
+const PLAIN_STOP_REASONS: Record<string, string> = { reply: 'Replied', existing_reply: 'Replied', user_stopped: 'Stopped by you', followups_need_google: 'Follow-ups need a Gmail connection' }
 export function plainSequenceStopReason(db: Database.Database, tenantId: string, toEmail: string, status: string, reason: string | null): string | null {
   if (status === 'replied') return 'Replied'
   if (reason === 'suppressed') {
@@ -607,7 +614,7 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
       if (!currentStep || currentStep.body !== stepRow.body || currentStep.subject !== stepRow.subject || currentStep.approved_hash !== hash(s.to_email,currentStep.subject,currentStep.body)) {
         db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ?").run(tenantId,s.id,stepRow.step); return stop('changed_since_approval')
       }
-      if ((d.flags ?? process.env).SEQUENCES_ENABLED !== '1' || (d.flags ?? process.env).AUTOPILOT_KILL === '1' || current?.status !== 'active' || getState(db,tenantId).paused || isSuppressed(db,tenantId,s.to_email) || !hasReadConsent(db,tenantId) || !gmailStatus(db,tenantId)?.read_granted) {
+      if ((d.flags ?? process.env).SEQUENCES_ENABLED !== '1' || (d.flags ?? process.env).AUTOPILOT_KILL === '1' || current?.status !== 'active' || getState(db,tenantId).paused || isSuppressed(db,tenantId,s.to_email) || !sendingMailboxIsRead(db,tenantId)) {
         db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ?").run(tenantId,s.id,stepRow.step); continue
       }
       // Revocation can land during the token await: re-prove acceptance at the send boundary, after the
@@ -703,7 +710,7 @@ export function resolveSequenceUncertain(db: Database.Database, tenantId: string
 
 export function resumeSequences(db: Database.Database, tenantId: string): void {
   if (anyUncertainSend(db,tenantId)) throw new SequenceError('uncertain_send')
-  if (!hasReadConsent(db,tenantId) || !gmailStatus(db,tenantId)?.read_granted) throw new SequenceError('reading_not_enabled')
+  if (!sendingMailboxIsRead(db,tenantId)) throw new SequenceError('reading_not_enabled')
   db.prepare('UPDATE autopilot_settings SET paused = 0, pause_reason = NULL WHERE tenant_id = ?').run(tenantId)
   auditAt(db,tenantId,'sequence_resumed')
 }

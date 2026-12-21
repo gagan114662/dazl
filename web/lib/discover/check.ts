@@ -12,7 +12,7 @@ import { dateMentions, eventYears } from '../scan/date-in-text.ts'
 import { dayStatedForEvent, eventDateBound } from '../scan/event-date-binding.ts'
 import { discoveryHiringDateProven, isDiscoveryHiringLead } from '../scan/timing-proof.ts'
 import { atsDate, careersAtsDate, postingExpired } from './ats-dates.ts'
-import { dateRivals, reasonAgeDays, reasonLimitDays, reasonStale } from './reason-dates.ts'
+import { dateRivals, namesOtherMonth, reasonAgeDays, reasonLimitDays, reasonStale } from './reason-dates.ts'
 
 // confirmed: the page text (as Claude's reader returned it, or as dazl fetched it) names the company.
 // listed: the page came back in the run's search results with the company in its title, but nobody could read its text.
@@ -131,8 +131,11 @@ export type AskSignal = (signal: string, company: string, statements: string[], 
 // The page's own statements: a line or block, cut again where a full stop, question mark, exclamation mark or semicolon ends one.
 const statements = (page: string): string[] => page.split(/\n+/).flatMap(line => {
   const out: string[] = []; let start = 0
+  // "am 30. Oktober 2026" is one date, not the end of a sentence (#2250).
+  const localDays = /\d\.\s*\p{L}/u.test(line) ? dateMentions(line).filter(m => m.local) : []
   for (const boundary of line.matchAll(/[.!?…;]\s+/g)) {
     const at = boundary.index
+    if (localDays.some(m => at > m.index && at < m.end)) continue
     // A printed date such as "Sept. 10, 2026" is one lexical unit,
     // not two independent assertions. Do not join ordinary full stops.
     if (line[at] === '.' && /\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)$/i.test(line.slice(Math.max(0, at - 5), at)) && /^\s+(?:0?[1-9]|[12]\d|3[01])(?:,\s*|\s+)(?:19|20)\d{2}\b/.test(line.slice(at + 1))) continue
@@ -631,7 +634,7 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
     const evidence = [c.evidence_quote, c.signal, ...statements].join(' ')
     const conflicts = own && !hiring && (
       (c.signal_date && c.signal_date !== own.day) ||
-      dateMentions(evidence).some(m => m.day !== own.day) ||
+      dateMentions(evidence).some(m => m.day !== own.day) || namesOtherMonth(evidence, own.day) ||
       eventYears(evidence).some(year => year !== Number(own.day.slice(0, 4)))
     )
     if (own && !conflicts) out = { ...out, date: own.day, date_source: 'page', date_on_page: true, date_on_page_field: own.field, ...(out.date_certain === false ? { date_certain: undefined } : {}) }

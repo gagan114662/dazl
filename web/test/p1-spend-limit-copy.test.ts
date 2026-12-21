@@ -12,7 +12,7 @@ import { SpendRefused } from '../lib/llm/spend-guard.ts'
 const MAIL = 'mailto:support@dazl.ai?subject=Raise%20my%20search%20spending%20limit'
 const id = 'a'.repeat(24)
 const capped = { id, status: 'failed', error: 'spend_refused', stop_refusal_reason: 'scan_spend_cap', created_at: 100, query: 'q', lead_count: 1 } as unknown as ScanRecord
-const unknown = { ...capped, stop_refusal_reason: null } as unknown as ScanRecord
+const unknown = { ...capped, stop_refusal_reason: null, lead_count: 0 } as unknown as ScanRecord
 
 test('a search that stopped at its spending limit says so in plain words and points at where the limit is raised', () => {
   assert.equal(SPEND_LIMIT, 'This search hit its spending limit. Contact us to raise it.')
@@ -24,7 +24,7 @@ test('a search that stopped at its spending limit says so in plain words and poi
 })
 
 test('a refusal with no recorded limit is still only the plain problem with a rerun, never a claim about a limit', () => {
-  const run = plainRun(runStatus(scanOutcome(unknown), 1))
+  const run = plainRun(runStatus(scanOutcome(unknown), 0))
   assert.equal(run.label, SEARCH_PROBLEM); assert.equal(run.next?.rerun, true)
 })
 

@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { GMAIL_EXPLAINER_PATH } from '@/lib/auth-google-explainer'
 import { CONSENT_NEEDED_NOTICE, performReplyAction, replyReadingState, type GmailStatus } from '@/lib/outreach/replies-view'
 
-interface Info { available: boolean; gmail_connected: boolean; gmail_status?: GmailStatus; consent: { version: string; text: string[]; accepted: boolean }; bounce_scan: { version: string; text: string[]; accepted: boolean }; read_granted: boolean; followups_enabled: boolean; autopilot_available?: boolean; autopilot_on: boolean; inbound: { from_email: string; excerpt: string; classification: string; received_at: number }[] }
+interface Info { available: boolean; gmail_connected: boolean; gmail_status?: GmailStatus; consent: { version: string; text: string[]; accepted: boolean }; bounce_scan: { version: string; text: string[]; accepted: boolean }; read_granted: boolean; mailbox_reads?: boolean; followups_enabled: boolean; autopilot_available?: boolean; autopilot_on: boolean; inbound: { from_email: string; excerpt: string; classification: string; received_at: number }[] }
 
 export default function RepliesPanel() {
   const [i, setI] = useState<Info | null>(null)
@@ -56,7 +56,21 @@ export default function RepliesPanel() {
     <div className="card p-6 mb-4">
       <h2 className="font-semibold mb-1">Replies and follow-ups</h2>
       <p className="text-[#555] text-sm mb-3">Lets dazl stop emailing people who unsubscribe or bounce, and follow up with people who replied with interest. Needs read access to the threads dazl started.</p>
-      {state === 'needs_reconnect' ? (
+      {state === 'own_mailbox' ? (
+        <div className="text-sm space-y-2">
+          <p className="text-[#555]">{i.consent.accepted ? 'dazl reads replies to the emails it sends from your own mailbox. How the last read went is shown with that mailbox on this page.' : 'Reading replies: off.'}</p>
+          {i.consent.accepted ? (
+            <div className="flex gap-4">
+              <button className="underline underline-offset-2 min-h-11" onClick={() => act('sync')}>Check replies now</button>
+              <button className="underline underline-offset-2 min-h-11" onClick={() => act('revoke')}>Stop reading replies</button>
+            </div>
+          ) : <>
+            {/* operators may turn it on and off (send permission) without the mailbox form, which needs configure */}
+            <ul className="list-disc pl-5 text-[#555]">{i.consent.text.map((t, k) => <li key={k}>{t}</li>)}</ul>
+            <button className="btn-primary" onClick={() => act('consent', i.consent.version)}>Turn on reply reading</button>
+          </>}
+        </div>
+      ) : state === 'needs_reconnect' ? (
         <div className="text-sm space-y-2">
           <p className="text-[#555]">Gmail needs to be reconnected. dazl can&apos;t read replies or send until you reconnect.</p>
           <p className="text-[#555]">Reconnecting is send-only: dazl no longer asks Google for read access, so reply reading stays off afterwards.</p>

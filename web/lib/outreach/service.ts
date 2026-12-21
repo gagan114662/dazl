@@ -1213,6 +1213,8 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
   // that mailbox after every await.
   const via = sendingMailbox(db, tenantId)
   if (!via) release('gmail_not_connected')
+  // Written before anything can leave, so an email whose outcome stays unknown still names the mailbox a reply would go to.
+  db.prepare("UPDATE outreach_messages SET sent_from = ? WHERE id = ? AND status = 'sending'").run(via!.email, id)
   // This claim counts itself. #1618: a person's own send is held to the cap for the account's age, counted per
   // account day. #2054: the account's zone is resolved here, on the Db layer - this function is async, so the
   // synchronous count below takes it as an argument (an authorized send never reads it: it keeps the fixed
@@ -1313,6 +1315,11 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
     }
     if (m.test) console.log('outreach TEST MODE send', id, m.to_email)
     db.prepare("UPDATE outreach_messages SET status = 'sent', sent_at = ?, smtp_message_id = ?, error = NULL WHERE id = ? AND status = 'sending'").run(nowS(d), messageId, id)
+    // A sequence approved while the workspace still sent through Gmail: its later steps go out only through the Gmail
+    // connection, in the first email's Gmail thread (sequences.ts runSequences), and this email has neither. The set is
+    // stopped here with that reason, so it is not left waiting on steps that could never send.
+    if (tableExists(db, 'sequences') && db.prepare("UPDATE sequences SET status = 'stopped', stop_reason = 'followups_need_google' WHERE tenant_id = ? AND message_id = ? AND status IN ('approved','active')").run(tenantId, id).changes > 0 && tableExists(db, 'autopilot_audit'))
+      db.prepare("INSERT INTO autopilot_audit (id, tenant_id, lead_id, message_id, action, detail, created_at) VALUES (?, ?, ?, ?, 'sequence_stopped', 'followups_need_google', ?)").run(randomBytes(12).toString('hex'), tenantId, m.lead_id, id, nowS(d))
     return 'sent'
   }
 

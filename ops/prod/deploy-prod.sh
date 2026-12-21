@@ -54,13 +54,13 @@ CADDY_RELOAD=${PROD_CADDY_RELOAD:-systemctl reload caddy}
 OPS=${PROD_OPS_DIR:-/etc/dazl-ops}
 STATE=$OPS/prod-state
 PORTCONF=${PROD_PORTCONF_DIR:-/etc/dazl-prod/ports}             # fixed: the unit template reads it
-DB=${PROD_DB:-/home/ubuntu/dazl-data/dazl-pr16.db}
-RELEASE_ROOT=${PROD_RELEASE_ROOT:-/home/ubuntu}
+DB=${PROD_DB:-/srv/dazl-prod/dazl-data/dazl-pr16.db}
+RELEASE_ROOT=${PROD_RELEASE_ROOT:-/srv/dazl-prod}
 RELEASE_ROOT=${RELEASE_ROOT%/}
 BACKUPS=${PROD_BACKUP_DIR:-/var/lib/dazl-prod-backups}
 KEEP_BACKUPS=${PROD_KEEP_BACKUPS-3}
-APP_USER=${PROD_APP_USER:-ubuntu}
-RUN_ENV=${PROD_RUN_ENV:-/home/ubuntu/dazl-pr16-run.env}
+APP_USER=${PROD_APP_USER:-dazl-prod}               # #1083: no shell, no sudo (dazl-prod@.service User=)
+RUN_ENV=${PROD_RUN_ENV:-/srv/dazl-prod/dazl-pr16-run.env}
 REPO_URL=${PROD_REPO_URL:-https://github.com/gagan114662/dazl.git}
 PUBLIC_URL=${PROD_PUBLIC_URL:-https://dazl.ai}
 PORTS=${PROD_PORTS:-3104 3105}
@@ -721,7 +721,7 @@ if [ "$PRUNE" = 1 ]; then
     done
   fi
 fi
-# /home/ubuntu/dazl-current names the release dazl.ai serves (Quest, Dec 14: it pointed at a deleted folder). Kept true on every switch.
+# /srv/dazl-prod/dazl-current names the release dazl.ai serves (Quest, Dec 14: it pointed at a deleted folder). Kept true on every switch.
 point_current "$DIR"
 log "memory after: $(free -m | awk '/^Mem/{print "used "$3" MB, available "$7" MB"} /^Swap/{print "swap used "$3" MB"}' | tr '\n' ' ')"
 log "10/10 DONE: dazl.ai now $SHA on :$NEW (dazl-prod@$NEW, instance $NEW_INST). Switch at +$(( TSW - T0 ))s, total $(( $(date +%s) - T0 ))s. Previous ${OLD_SHA:-?} still running on :$LIVE: 'deploy-prod.sh --rollback' to switch back."

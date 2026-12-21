@@ -2,7 +2,7 @@
 // Pure and read-only. It never loosens a gate: a lead enters the preview only when every existing check already passed
 // (identity confirmed or not in doubt, a dated source whose day the cited source proves (day_verified), inside the requested window, not held, rejected or in
 // review). Everything else is counted separately as "needs review / research" and never adds to the opportunity count.
-import { SEARCH_PROBLEM, SEARCH_PROBLEM_NEXT, SPEND_LIMIT, SPEND_LIMIT_NEXT } from './plain-problem.ts'
+import { endedEarlyStep, SEARCH_PROBLEM, SEARCH_PROBLEM_NEXT, SPEND_LIMIT, SPEND_LIMIT_NEXT } from './plain-problem.ts'
 import { discoverNotReady, isDiscoverLead } from './discover/card.ts'
 import { evidenceStateOf } from './outreach/evidence-state.ts'
 import { domainReviewFor } from './outreach/domain-review-view.ts'
@@ -148,6 +148,7 @@ function journeyOf(i: JourneyInput): Journey {
   if (kind === 'running' || kind === 'enriching') return { ...base, play, stage: 'running', action: { label: 'See progress', href: leadsHref }, line: 'Your play is finishing.' }
   if (o.save_failed && o.next) return { ...base, play, stage: 'failed', action: { label: o.next.text, href: leadsHref }, line: o.label }
   if ((kind === 'failed' || kind === 'stopped') && o.spend_limit) return { ...base, play, stage: 'failed', action: { label: SPEND_LIMIT_NEXT.text, href: SPEND_LIMIT_NEXT.href }, line: SPEND_LIMIT }
+  if (o.ended_early) { const { label, next } = endedEarlyStep(o.ended_early); return { ...base, play, stage: 'failed', action: { label: next.text, href: next.href }, line: label } }
   if (kind === 'failed' || kind === 'stopped') return { ...base, play, stage: 'failed', action: { label: SEARCH_PROBLEM_NEXT.text, href: leadsHref, rerun_job: play.id }, line: SEARCH_PROBLEM }
   if (kind === 'none_extracted') return { ...base, play, stage: 'zero', action: { label: 'Try a broader play', href: '/app/leads' }, line: 'This play found 0 companies.' }
   // From here the scan saved leads (or recorded drops). The preview decides; a lead list that did not load is not a zero.
