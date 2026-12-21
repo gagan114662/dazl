@@ -9,13 +9,14 @@ export const norm = (email: string) => email.trim().toLowerCase()
 // Current read-consent text version (defined here so the send-side freshness gate can check read authority without
 // importing replies.ts - replies.ts -> autopilot.ts -> service.ts would cycle). Re-exported from replies.ts.
 import { READ_CONSENT_VERSION } from './read-consent.ts'
+import { unreadSend } from './sent-from.ts'
 export { READ_CONSENT_VERSION }
 
 // #413: a send must never rely on stale safety state, scoped per recipient: safety state about a recipient exists
 // only once this tenant has SENT to them (a reply or opt-out presupposes a thread). A first contact to a
 // never-contacted address is exempt from reply freshness - but never from suppression: global, tenant and imported
 // opt-outs are checked separately at every send boundary and bind regardless of history.
-// With read authority (current consent + an active read-granted mailbox), opt-outs and replies arrive only through
+// With read authority (replyReadAuthority below: current consent + a mailbox being read, through Gmail or over IMAP), opt-outs and replies arrive only through
 // reply_sync: no success inside the window leaves an unseen opt-out possible - hold until sync recovers. WITHOUT
 // read authority (revoked or never granted) freshness can never recover for a recipient already contacted: their
 // thread-bound sends hold until consent is restored, because an opt-out after the last sync stays invisible forever.
@@ -23,6 +24,30 @@ export { READ_CONSENT_VERSION }
 // The window is the single source for REPLY_SYNC_STALE_S in lib/ops/scheduler-runs.ts (ops re-exports this value;
 // importing ops back from here would cycle).
 export const REPLY_SAFETY_STALE_S = 2 * 60 * 60
+// Read authority, one rule for every way replies are read: the current read consent is recorded AND a mailbox is being
+// read - an active read-granted Gmail connection, or a mailbox connected with an app password whose incoming server is
+// saved and whose last read did not fail (Refs #2122; lib/email/imap-monitor.ts writes that state on every pass). Used
+// by the send-side freshness gate below and by sequence approval and resume, so IMAP reading stands exactly where Gmail
+// reading does. A store without the tables or columns has no authority.
+export function replyReadAuthority(db: Database.Database, tenantId: string): boolean {
+  const read = mailboxesRead(db, tenantId)
+  return !!(read.gmail || read.imap)
+}
+// The addresses being read under that rule (lower case), and when the IMAP one was last read in full.
+export function mailboxesRead(db: Database.Database, tenantId: string): { gmail: string | null; imap: string | null; imapReadAt: number | null } {
+  let gmail: string | null = null
+  try {
+    const g = db.prepare("SELECT g.email FROM mail_read_consent c JOIN gmail_accounts g ON g.tenant_id = c.tenant_id WHERE c.tenant_id = ? AND c.version = ? AND g.read_granted = 1 AND g.status = 'active' LIMIT 1").get(tenantId, READ_CONSENT_VERSION) as { email: string } | undefined
+    gmail = g ? norm(g.email) : null
+  } catch { /* no Gmail reading in this store */ }
+  try {
+    const m = db.prepare(`SELECT m.imap_username AS email, m.imap_read_at AS read_at FROM mail_read_consent c JOIN mailbox_connections m ON m.tenant_id = c.tenant_id
+      WHERE c.tenant_id = ? AND c.version = ? AND m.provider = 'smtp' AND m.imap_host IS NOT NULL AND m.imap_password_encrypted IS NOT NULL
+        AND (m.imap_state IS NULL OR m.imap_state = 'ok') LIMIT 1`).get(tenantId, READ_CONSENT_VERSION) as { email: string | null; read_at: number | null } | undefined
+    if (m?.email) return { gmail, imap: norm(m.email), imapReadAt: m.read_at === null ? null : Number(m.read_at) }
+  } catch { /* no IMAP reading in this store */ }
+  return { gmail, imap: null, imapReadAt: null }
+}
 export function replySafetyStale(db: Database.Database, tenantId: string, toEmail: string, now = Math.floor(Date.now() / 1000), excludeId?: string): boolean {
   const has = (name: string) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name)
   if (!has('scheduler_progress') || !has('mail_read_consent') || !has('gmail_accounts') || !has('outreach_messages')) return false
@@ -31,8 +56,14 @@ export function replySafetyStale(db: Database.Database, tenantId: string, toEmai
   // at the post-claim recheck whenever ingest is behind (the staging restart scenario caught exactly this).
   const prior = db.prepare("SELECT 1 FROM outreach_messages WHERE tenant_id = ? AND to_email = ? AND status IN ('sent','sending','uncertain') AND id <> COALESCE(?, '') LIMIT 1").get(tenantId, norm(toEmail), excludeId ?? null)
   if (!prior) return false // no history with this recipient: no reply-derived safety state to be stale
-  const reads = db.prepare("SELECT 1 FROM mail_read_consent c JOIN gmail_accounts g ON g.tenant_id = c.tenant_id WHERE c.tenant_id = ? AND c.version = ? AND g.read_granted = 1 AND g.status = 'active' LIMIT 1").get(tenantId, READ_CONSENT_VERSION)
-  if (!reads) return true // contacted before, and no reply ingest can ever recover freshness for them
+  const read = mailboxesRead(db, tenantId)
+  if (!read.gmail && !read.imap) return true // contacted before, and no reply ingest can ever recover freshness for them
+  // Every mailbox that wrote to them has to be one that is read (sent-from.ts): their stop request goes to that mailbox
+  // and no other. An IMAP mailbox counts only once it was itself read in full inside the window, whatever else was.
+  const imapFresh = read.imapReadAt !== null && now - read.imapReadAt <= REPLY_SAFETY_STALE_S
+  const unread = unreadSend({ gmail: read.gmail, imap: imapFresh ? read.imap : null })
+  if (db.prepare(`SELECT 1 FROM outreach_messages WHERE tenant_id = ? AND to_email = ? AND status IN ('sent','sending','uncertain') AND id <> COALESCE(?, '') AND ${unread.sql} LIMIT 1`)
+    .get(tenantId, norm(toEmail), excludeId ?? null, ...unread.params)) return true
   const row = db.prepare("SELECT last_success_at FROM scheduler_progress WHERE tenant_id = ? AND kind = 'reply_sync'").get(tenantId) as { last_success_at: number | null } | undefined
   return !row?.last_success_at || now - Number(row.last_success_at) > REPLY_SAFETY_STALE_S
 }
@@ -143,6 +174,14 @@ export function migrateOutreach(db: Database.Database): void {
   // under the same scope rule as suppressions (lib/outreach/opt-out-scope.ts): 'unsubscribe' blocks every workspace,
   // 'manual' stays with the workspace that recorded it. Numbers are stored as digits only (E.164 without the +).
   addCol('outreach_messages', 'whatsapp_to', 'TEXT')
+  // sent_from: the address the email went out from, written when a send is claimed (Refs #2122, sent-from.ts). Existing sends are
+  // filled in once, only where the connection on record is certainly the one that sent them; NULL = not known (PG migration 0101).
+  if (!(db.pragma('table_info(outreach_messages)') as { name: string }[]).some(c => c.name === 'sent_from')) {
+    addCol('outreach_messages', 'sent_from', 'TEXT')
+    db.exec(`UPDATE outreach_messages SET sent_from = (SELECT g.email FROM gmail_accounts g WHERE g.tenant_id = outreach_messages.tenant_id AND g.connected_at <= outreach_messages.sent_at) WHERE gmail_id IS NOT NULL`)
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mailbox_connections'").get()) db.exec(`UPDATE outreach_messages SET sent_from = (SELECT m.smtp_username FROM mailbox_connections m
+      WHERE m.tenant_id = outreach_messages.tenant_id AND m.provider = 'smtp' AND CAST(strftime('%s', m.updated_at) AS INTEGER) <= outreach_messages.sent_at) WHERE smtp_message_id IS NOT NULL`)
+  }
   db.exec(`CREATE TABLE IF NOT EXISTS phone_suppressions (
     tenant_id  TEXT NOT NULL,
     phone      TEXT NOT NULL CHECK (length(phone) BETWEEN 8 AND 15),

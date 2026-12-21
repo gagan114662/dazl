@@ -1,9 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireUser } from '@/lib/scan/service'
 import { getDb, type Db } from '@/lib/db/client'
-import { hasReadConsentDb } from '@/lib/outreach/reply-reading'
+import { readingState } from '@/lib/outreach/reply-reading'
 import { inboxPage, markThreadRead, parseInboxQuery, InboxQueryError, threadMessages } from '@/lib/outreach/inbox'
-import { readGmailStatus } from '@/lib/gmail/oauth'
 import { sameOriginJson } from '@/lib/same-origin'
 import { denied } from '@/lib/workspace-access'
 
@@ -42,16 +41,14 @@ export async function GET(req: NextRequest) {
     throw e
   }
 
-  const [gmail, consent, settings] = await Promise.all([
-    readGmailStatus(db, user.tenantId),
-    hasReadConsentDb(db, user.tenantId),
+  const [reading, settings] = await Promise.all([
+    // Gmail's read state, or the workspace's own mailbox read over IMAP (Refs #2122)
+    readingState(db, user.tenantId),
     db.get<{ booking_url: string | null }>('SELECT booking_url FROM outreach_settings WHERE tenant_id = ?', [user.tenantId]),
   ])
   return NextResponse.json({
     available: true,
-    consent_accepted: consent,
-    read_granted: gmail?.read_granted ?? false,
-    account: gmail?.status === 'active' ? gmail.email : null,
+    ...reading,
     ...page,
 
     // The tenant's own booking link, shown back only to that tenant. Validated https-only

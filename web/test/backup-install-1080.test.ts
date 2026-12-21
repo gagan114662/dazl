@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import Database from 'better-sqlite3'
+import { assertTrusted, copyRelease, jobPath, trustedReleaseRoot } from './helpers/trusted-release-root.mts'
 import { fixtureBackup } from './helpers/recovery-fixture.mts'
 
 const web = fileURLToPath(new URL('../', import.meta.url))
@@ -21,13 +22,22 @@ const hasAge = spawnSync('age', ['--version']).status === 0
 if (!hasAge && process.env.DAZL_REQUIRE_AGE === '1') throw new Error('DAZL_REQUIRE_AGE=1 but age is not installed')
 const skip = hasAge ? false : 'age is not installed (apt install age)'
 const T = mkdtempSync(path.join(tmpdir(), 'backup-install-'))
-test.after(() => rmSync(T, { recursive: true, force: true }))
+// the stand-in release lives where prod-run.sh's guard accepts it (not under /tmp: anyone can write there)
+const RT = trustedReleaseRoot('backup-install-')
+// jobPath creates system-bin exclusively. Build it once per private test root, even
+// when both the link control and the encrypted restore run. Never reuse another root.
+let fixturePath: string | undefined
+function backupJobPath(note: (message: string) => void): string {
+  return fixturePath ??= jobPath(RT, note)
+}
+test.after(() => { rmSync(T, { recursive: true, force: true }); rmSync(RT, { recursive: true, force: true }) })
 
 // the box as the scripts see it: a Caddyfile, the port conf deploy-prod.sh writes, and a release directory
 const root = path.join(T, 'root'), etc = path.join(T, 'etc'), ports = path.join(etc, 'ports')
-const release = path.join(T, 'home', 'dazl-0123abcd-prod')
+const release = path.join(RT, 'home', 'dazl-0123abcd-prod')
 mkdirSync(ports, { recursive: true }); mkdirSync(release, { recursive: true })
-symlinkSync(web.replace(/\/$/, ''), path.join(release, 'web')); symlinkSync(path.join(repo, 'ops'), path.join(release, 'ops'))
+// what live-release.sh looks for, copied (not linked); the job test below copies the whole release over it (copyRelease)
+for (const f of ['web/scripts/backup/create-backup.ts', 'ops/backup/run-backup.sh']) { mkdirSync(path.dirname(path.join(release, f)), { recursive: true }); copyFileSync(path.join(repo, f), path.join(release, f)) }
 const caddy = path.join(etc, 'Caddyfile')
 const setLive = (port: number | null) => writeFileSync(caddy, `staging.dazl.ai {\n\treverse_proxy localhost:3204\n}\ndazl.ai, www.dazl.ai {\n\tencode gzip\n${port ? `\treverse_proxy localhost:${port}\n` : ''}}\n`)
 setLive(3105); writeFileSync(path.join(ports, '3105.conf'), `DAZL_RELEASE=${release}\n`)
@@ -51,6 +61,19 @@ test('live-release: the release Caddy points at; fails loudly when it cannot tel
   setLive(3105)
 })
 
+test('the code trust gate checks a mutable directory before resolving its link', t => {
+  const pkg = path.join(RT, 'trusted-package'), redirect = path.join(RT, 'mutable-redirect')
+  mkdirSync(pkg, { recursive: true, mode: 0o700 })
+  mkdirSync(redirect, { recursive: true, mode: 0o777 }); chmodSync(redirect, 0o777)
+  const through = path.join(redirect, 'current')
+  symlinkSync(pkg, through, 'dir')
+  const PATH = backupJobPath(s => t.diagnostic(s))
+  const checked = spawnSync('bash', ['-c', '. "$1"; code_trust "$(id -un)" "$2"', 'trust', path.join(ops, 'code-trust.sh'), through],
+    { encoding: 'utf8', env: { PATH, HOME: process.env.HOME! } as unknown as NodeJS.ProcessEnv })
+  assert.equal(checked.status, 1, checked.stdout + checked.stderr)
+  assert.match(checked.stdout + checked.stderr, /anyone can write .*mutable-redirect/)
+})
+
 test('#825 failed live release lookup marks the scheduled producer only', () => {
   const dir = mkdtempSync(path.join(T, 'setup-'))
   const marker = path.join(dir, '.backup-run-failed')
@@ -66,7 +89,7 @@ test('#825 failed live release lookup marks the scheduled producer only', () => 
   assert.deepEqual(readdirSync(dir), ['.backup-run-failed'])
 })
 
-test('install -> hourly job -> check -> restore from the off-host copy, with the same counts as the source', { skip }, async () => {
+test('install -> hourly job -> check -> restore from the off-host copy, with the same counts as the source', { skip }, async t => {
   const fx = await fixtureBackup(path.join(T, 'fx'))
   const id = path.join(T, 'identity.txt'); spawnSync('age-keygen', ['-o', id]); chmodSync(id, 0o600)
   const backups = path.join(T, 'backups'), offhost = path.join(T, 'offhost'), ledger = path.join(T, 'ledger', 'tombstones.jsonl'), recipients = path.join(T, 'recipients.txt')
@@ -137,8 +160,11 @@ test('install -> hourly job -> check -> restore from the off-host copy, with the
 
   // the hourly job, exactly as the unit runs it: the INSTALLED entry point, the env file's settings, the live release
   mkdirSync(path.dirname(ledger), { recursive: true }); writeFileSync(ledger, '')   // on the box install-prod.sh creates it; under --root it is created inside the root
+  mkdirSync(backups, { recursive: true, mode: 0o700 })   // the same: on the box install-prod.sh creates it (700, the app user)
   assert.equal(env.DAZL_TOMBSTONE_LEDGER, ledger, "the app's own ledger path, read from its run env")
-  const jobEnv = { ...env, ...LIVE }
+  // the live release holds copies of this checkout's code, and the job runs with a trusted PATH, as on the box
+  copyRelease(release); const PATH = backupJobPath(s => t.diagnostic(s)); assertTrusted(release, PATH)
+  const jobEnv = { ...env, ...LIVE, PATH }
   const entry = path.join(root, 'usr/local/lib/dazl-backup/prod-run.sh')
   r = run(entry, ['backup'], jobEnv); assert.equal(r.code, 0, r.out); assert.match(r.out, /"type":"backup","ok":true,.*"offhost":true/)
   assert.equal(readdirSync(offhost).filter(f => /^dazl-backup-.*\.db\.age$/.test(f)).length, 1)

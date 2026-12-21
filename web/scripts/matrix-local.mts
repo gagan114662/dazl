@@ -7,6 +7,7 @@
 //   cd web && npm run matrix:local -- [--cases toronto-dental,berlin-fintech] [--contacts] [--apollo-budget N] [--dry] [--json] [--timeout 300]
 //        [--cap 0.50] [--env-file ~/.config/hermes/dazl_matrix.env] [--matrix path/to/matrix.json] [--out dir]
 //
+// --claude runs every model and web-search turn through `claude -p` on the operator's claude.ai subscription (scripts/claude-local.mts).
 // --chatgpt uses the operator's Codex gateway and search service, without model keys or paid contact passes.
 // Keys (never printed, never stored; the in-memory store dies with the process). Same ones the staging scans use:
 //   TINYFISH_API_KEY                         search and fetch; without it scans fall back to model web search, which no cap bounds: refused
@@ -40,12 +41,16 @@ const expand = (p: string) => p.replace(/^~(?=\/|$)/, os.homedir())
 const refuse = (msg: string): never => { console.error(msg); process.exit(2) }
 
 // npm run bench defaults to the personal CLI. --chatgpt explicitly chooses the private remote gateway.
-const localCodex = flag('codex') && !flag('chatgpt')
-const chatgpt = localCodex || flag('chatgpt')
+// --claude replaces it with the Claude CLI. A run in one mode never compares with a run in another, so the report names the mode.
+const localClaude = flag('claude')
+const localCodex = flag('codex') && !flag('chatgpt') && !localClaude
+const localCli = localCodex || localClaude
+const chatgpt = localCli || flag('chatgpt')
+if (localClaude && flag('chatgpt')) refuse('Choose one of --claude and --chatgpt.')
 if (flag('luna') && !localCodex) refuse('Luna requires the signed-in local Codex route.')
-if (localCodex && (flag('env-file') || process.env.MATRIX_ENV_FILE || process.env.CI || process.env.DATABASE_URL ||
+if (localCli && (flag('env-file') || process.env.MATRIX_ENV_FILE || process.env.CI || process.env.DATABASE_URL ||
     flag('contacts') || flag('apollo-budget') || flag('apollo-plan-db') || flag('apollo-plan-input'))) {
-  refuse('Local Codex needs a private shell without env files, CI, external databases or contact passes.')
+  refuse('A local CLI run needs a private shell without env files, CI, external databases or contact passes.')
 }
 const envFile = opt('env-file') ?? process.env.MATRIX_ENV_FILE
 if (envFile) {
@@ -92,6 +97,19 @@ if (localCodex) {
   } catch { refuse('Local Codex requires Python 3 and the Dazl completion schemas.') }
   console.error('Private Codex CLI · ChatGPT login · no provider keys or paid contact passes')
 }
+let claude: { version: string; turn: ReturnType<typeof import('./claude-local.mts').claudeTurn>; model: string; effort: string } | undefined
+if (localClaude) {
+  const { subscriptionLogin, claudeTurn, CLAUDE_MODEL, CLAUDE_EFFORT } = await import('./claude-local.mts')
+  const { personalTransport } = await import('./codex-local.mts')
+  const login = await subscriptionLogin().catch((error: Error) => refuse(error.message))
+  try { claude = { version: login.version, turn: claudeTurn(undefined, login.version), model: CLAUDE_MODEL, effort: CLAUDE_EFFORT } }
+  catch { refuse('The Claude CLI run requires Python 3 and the Dazl completion schemas.') }
+  personal = personalTransport(claude!.turn)
+  Object.assign(process.env, personal.env)
+  console.error(`claude-cli · ${CLAUDE_MODEL} · Claude Code ${login.version} · claude.ai ${login.plan} subscription · no API keys or paid contact passes`)
+}
+// The shared transport's stop codes, named for the CLI that ran.
+const cliCode = (code: string) => localClaude ? code.replace(/^codex_/, 'claude_') : code
 const route = chatgpt ? chatgptRoute(process.env) : null
 if (chatgpt) {
   process.env.DAZL_HERMES_SEARCH = '1'
@@ -162,7 +180,8 @@ if (flag('dry')) {
   console.log(`matrix:local --dry @ ${commit}: ${cases.length} case(s) from ${matrixPath}, cap US$${cap.toFixed(2)} each (total at most US$${(cap * cases.length).toFixed(2)}), timeout ${timeoutS}s each`)
   for (const c of cases) console.log(`  ${c.id.padEnd(24)} ${c.query}`)
   const knobs = ['TINYFISH_SEARCHES_PER_SCAN', 'TINYFISH_FETCHES_PER_SCAN', 'SITECRAWL_ENABLED', 'NEWS_SEARCH_ENABLED', 'EMAIL_GUESS_ENABLED']
-  if (chatgpt) console.log(route ? 'ChatGPT QA configured (offline check)' : 'ChatGPT QA needs HERMES_GATEWAY_URL, DAZL_HERMES_GATEWAY_TOKEN and HERMES_SEARCH_URL')
+  if (claude) console.log(`claude-cli ready: ${claude.model}, Claude Code ${claude.version} (login checked, no model call)`)
+  else if (chatgpt) console.log(route ? 'ChatGPT QA configured (offline check)' : 'ChatGPT QA needs HERMES_GATEWAY_URL, DAZL_HERMES_GATEWAY_TOKEN and HERMES_SEARCH_URL')
   else console.log(`keys: TINYFISH_API_KEY ${tinyfish ? 'set' : 'MISSING'}; Anthropic key ${anthropic ? 'set' : 'MISSING'} (MATRIX_ANTHROPIC_KEY / SCOREBOARD_ANTHROPIC_KEY / DAZL_TRIAL_ANTHROPIC_KEY)`)
   console.log(`mode: ${contacts ? `--contacts (no run dollar limit; contact pass on; PDL key ${pdlKey ? 'set' : 'MISSING'}, ${apolloBudget ? `Apollo budget ${apolloBudget}` : 'Apollo off'})` : 'run budget per case (paid contact pass OFF; use --contacts to measure it)'}`)
   console.log(`staging knobs: ${knobs.map(k => `${k}=${process.env[k] === undefined ? 'unset' : 'set'}`).join(' ')}`)
@@ -241,7 +260,7 @@ for await (const r of runMatrixCases(cases, async c => {
   // multiple queries and do not necessarily have a corresponding ledger row.
   const after = personal?.usage()
   const cli = before && after ? { search_turns: after.search_turns - before.search_turns, model_turns: after.model_turns - before.model_turns } : undefined
-  receipts.push({ id: c.id, cli, ...(personal?.reason() ? { cli_error: personal.reason() } : {}), calls: db.prepare(
+  receipts.push({ id: c.id, cli, ...(personal?.reason() ? { cli_error: cliCode(personal.reason()!) } : {}), calls: db.prepare(
     'SELECT status, COUNT(*) AS calls, SUM(actual_usd) AS actual_usd FROM scan_spend_calls WHERE user_id = ? GROUP BY status ORDER BY status'
   ).all(tenantId) })
   if (evidenceOutput) {
@@ -258,7 +277,7 @@ for await (const r of runMatrixCases(cases, async c => {
     crashed = true
     const cause = personal?.reason()
     const error = cause && cause !== 'codex_cancelled' && !r.cost_unsettled ? cause : r.error ?? (r.cost_over_cap ? 'cost_over_cap' : 'codex_stopped')
-    return { ...r, pass: false, status: 'INCOMPLETE', error } as CaseResult
+    return { ...r, pass: false, status: 'INCOMPLETE', error: cliCode(error) } as CaseResult
   }
   if (unexpectedModel) return { ...r, pass: false, status: 'INCOMPLETE', error: 'unexpected_model', usd: null, cost_unsettled: true } as CaseResult
   return r
@@ -274,13 +293,15 @@ const budgetStopped = results.some(r => r.error === 'budget_stopped')
 const stopped = costUnsettled ? 'cost_unsettled' : costOverCap ? 'cost_over_cap' : budgetStopped ? 'budget_stopped' : null
 const stopNote = stopped ? `Benchmark stopped after ${results.length}/${cases.length} cases: ${costUnsettled
   ? 'reconcile unsettled spend before running more.' : costOverCap ? 'settled spend exceeded the case cap.' : 'the scan stopped at its spending limit.'}\n\n` : ''
+const modeLine = claude ? `mode: claude-cli · ${claude.model} (${claude.effort} effort) · Claude Code ${claude.version} · compare only with the same mode, model and CLI version` : ''
 const table = stopNote + matrixTable(results, thresholds, { commit, date, contacts: contacts ? savedContactKeys : null })
 const outDir = path.resolve(expand(opt('out') ?? process.env.MATRIX_OUT ?? path.join(root, '..', 'matrix-local-results')))
 mkdirSync(outDir, { recursive: true })
 const stamp = `${new Date().toISOString().slice(0, 10)}-${commit}-${Date.now().toString(36)}`
-writeFileSync(path.join(outDir, `${stamp}.txt`), table + '\n')
-if (flag('json') || stopped || localCodex) writeFileSync(path.join(outDir, `${stamp}.json`), JSON.stringify({ commit, date, engine, receipts, ...(localCodex ? { codex_model: flag('luna') ? 'gpt-6-luna' : 'cli-default' } : {}), mode: localCodex ? 'codex-cli' : chatgpt ? 'chatgpt' : contacts ? 'contacts' : 'budget', cap_usd: cap, thresholds, planned_cases: cases.length, ...(stopped ? { stopped } : {}), results }, null, 2))
+writeFileSync(path.join(outDir, `${stamp}.txt`), (modeLine ? modeLine + '\n' : '') + table + '\n')
+if (flag('json') || stopped || localCli) writeFileSync(path.join(outDir, `${stamp}.json`), JSON.stringify({ commit, date, engine, receipts, ...(localCodex ? { codex_model: flag('luna') ? 'gpt-6-luna' : 'cli-default' } : {}), ...(claude ? { claude_model: claude.model, claude_effort: claude.effort, claude_cli_version: claude.version, timeout_s: timeoutS, claude_usage: { ...claude.turn.report(), retried_turns: personal?.retried() } } : {}), mode: claude ? 'claude-cli' : localCodex ? 'codex-cli' : chatgpt ? 'chatgpt' : contacts ? 'contacts' : 'budget', cap_usd: cap, thresholds, planned_cases: cases.length, ...(stopped ? { stopped } : {}), results }, null, 2))
 console.log(`engine: ${engine}`)
+if (claude) console.log(modeLine)
 console.log(table)
 console.error(`written: ${path.join(outDir, `${stamp}.txt`)}`)
-process.exit(crashed || stopped || (localCodex && results.some(r => !r.pass)) ? 1 : 0)
+process.exit(crashed || stopped || (localCli && results.some(r => !r.pass)) ? 1 : 0)

@@ -1,5 +1,5 @@
 'use client'
-import { plainRun, SEARCH_PROBLEM_NEXT } from '@/lib/plain-problem'
+import { plainCampaign } from '@/lib/plain-problem'
 import RetrySearch from '../leads/retry-search'
 import Link from 'next/link'
 import { useEffect, useState } from 'react'
@@ -16,7 +16,7 @@ import GoLink from '../ui/go-link'
 export default function CampaignsClient() {
   const [list, setList] = useState<(Campaign & { run?: RunStatus | null })[] | null>(null)
   const [failed, setFailed] = useState(false)
-  useEffect(() => { void fetch('/api/campaigns').then(r => r.ok ? r.json() : null).then(j => { if (j?.campaigns) setList((j.campaigns as (Campaign & { run?: RunStatus | null })[]).map(c => c.run?.group === 'technical' && !c.run.save_failed ? { ...c, run: plainRun(c.run), next: { ...c.next, label: SEARCH_PROBLEM_NEXT.text, rerun: true as const } } : c)); else setFailed(true) }).catch(() => setFailed(true)) }, [])
+  useEffect(() => { void fetch('/api/campaigns').then(r => r.ok ? r.json() : null).then(j => { if (j?.campaigns) setList((j.campaigns as (Campaign & { run?: RunStatus | null })[]).map(plainCampaign)); else setFailed(true) }).catch(() => setFailed(true)) }, [])
   const stage = (label: string, value: string, more?: string) => (
     <div className="min-w-0" data-testid={`stage-${label.toLowerCase()}`}><div className="text-[10px] uppercase tracking-wide text-[#666]">{label}</div><div className="text-sm">{value}</div>{more && <div className="text-xs text-[#555]">{more}</div>}</div>
   )

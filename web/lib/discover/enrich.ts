@@ -5,7 +5,7 @@
 import { HIRING_CONTACT_RULE } from './hiring-role-plan.ts'
 import Anthropic from '@anthropic-ai/sdk'
 import { classifyProviderFailure } from '../llm/provider-refusal.ts'
-import { isGenericInbox, nameBound, tiedToName } from '../outreach/generic-inbox.ts'
+import { isGenericInbox, nameBound, nameSpellings, tiedToName } from '../outreach/generic-inbox.ts'
 import { isPersonName } from '../people/job-title-name.ts'
 import { configuredSearchAllowance, createSearchBudget, type SearchBudget } from './search-budget.ts'
 import { publishedEmail, type DiscoveredLead, type DiscoverUsage, type SeenPage } from './agent.ts'
@@ -222,6 +222,72 @@ function addressInPersonBlock(text: string, name: string, email: string): boolea
 }
 // Mailboxes anyone can open: an address there says nothing about where a person works.
 const CONSUMER_MAIL = /^(?:gmail|googlemail|yahoo|ymail|hotmail|outlook|live|msn|icloud|me|mac|aol|proton|protonmail|pm|gmx|mail|zoho|yandex|rogers|bell|sympatico|shaw|telus|cogeco|comcast|verizon|att|btinternet)\.(?:[a-z]{2,}|co\.[a-z]{2})$/
+// A capitalised word or a surname particle, never a form of address ("Dr. Ruiz" says nothing about which Ruiz).
+const NAME_WORD = /^(?!(?:Dr|Prof|Mr|Mrs|Ms)$)(?:\p{Lu}|(?:van|von|de|der|den|zu|da|di|del)$)/u
+// Cards often print no punctuation after a name. Of the people with the buyer's surname, an address that fits them both belongs to
+// the one printed nearest before it (Jörg Müller ... Jan Peter Mueller j.mueller@ is Jan's) (#2251).
+function namesakeNearer(field: string, buyer: string, local: string): boolean {
+  const mine = nameSpellings(buyer), text = field.normalize('NFC')
+  const isFirst = (w: string) => nameSpellings(w).some(p => p.length > 0 && mine.some(m => m[0] === p[0]))
+  const isLast = (w: string) => nameSpellings(w).some(p => p.length > 0 && mine.some(m => m.at(-1) === p.at(-1)))
+  const words = [...text.matchAll(/[\p{L}’'-]+/gu)].map(m => ({ w: m[0], at: m.index, end: m.index + m[0].length }))
+  for (let at = words.length - 1; at >= 0; at--) {
+    if (!/^\p{Lu}/u.test(words[at].w) || !isLast(words[at].w)) continue
+    let name = words[at].w, spoken = false
+    const names: string[] = []
+    for (let i = at - 1; i >= Math.max(0, at - 3) && NAME_WORD.test(words[i].w) && /^\.?\s+$/.test(text.slice(words[i].end, words[i + 1].at)); i--) {
+      if (isFirst(words[i].w)) {
+        if (i > 0 && isLast(words[i - 1].w) && /^,\s*$/.test(text.slice(words[i - 1].end, words[i].at))) { spoken = true; break }
+        return false
+      }
+      names.push(name = `${words[i].w} ${name}`)
+    }
+    const next = words[at + 1]
+    if (next && /^\p{Lu}/u.test(next.w) && /^,\s*$/.test(text.slice(words[at].end, next.at))) {
+      if (isFirst(next.w)) return false
+      names.push(`${next.w} ${words[at].w}`)
+    }
+    if (names.some(n => nameBound(local, n))) return true
+    if (spoken) return false
+  }
+  return false
+}
+// Another person printed on the page who fits the address as well as the buyer does (Diego Ruiz for druiz@, Dana Klein for dana@,
+// Diego (Dee) Ruiz) keeps it from the buyer when the address is theirs by position: the first address after their name, or the last
+// one before it when the address after their name does not fit them. Looked at as far as a person's block reaches (#2406).
+// Pages often run cards together on one line ("Dana Ruiz Owner Diego (Dee) Ruiz Designer"), so every two capitalised words side by
+// side are read as a name, with a nickname in brackets or quotes or an initial allowed between them.
+const NAME_GAP = /^[^\S\n]+(?:(?:[("“'‘](\p{Lu}[\p{L}’'-]*)[)"”'’]|\p{Lu}\.)[^\S\n]+)?$/u
+function otherPersonFits(text: string, buyer: string, email: string): boolean {
+  const local = email.split('@')[0].replace(/\d+$/, ''), source = text.normalize('NFC')
+  const fits = (name: string) => nameSpellings(name).some(parts => nameBound(local, parts.join(' ')))
+  const buyerWords = nameSpellings(buyer), own = new Set(buyerWords.flat())
+  const words = [...source.matchAll(/(?<![\p{L}’'(“‘"-])\p{Lu}[\p{L}’'-]+/gu)].map(m => ({ w: m[0], at: m.index, end: m.index + m[0].length }))
+  const people = words.slice(1).flatMap((last, i) => {
+    const first = words[i], separator = source.slice(first.end, last.at)
+    // A directory can print surname first. Keep the printed span for proximity
+    // but use the given name for both mailbox matching and the surname guard.
+    if (/^[^\S\n]*,[^\S\n]*$/.test(separator) && NAME_WORD.test(last.w)) {
+      return [{ start: first.at, end: last.end, first: last.w, names: [`${last.w} ${first.w}`] }]
+    }
+    const gap = separator.match(NAME_GAP)
+    if (!gap || !NAME_WORD.test(first.w)) return []
+    return [{ start: first.at, end: last.end, first: first.w, names: [`${first.w} ${last.w}`, ...(gap[1] ? [`${gap[1]} ${last.w}`] : [])] }]
+  })
+  const buyerAt = people.filter(p => p.names.some(n => samePerson(buyer, n)))
+  const addresses = [...source.toLowerCase().matchAll(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g)]
+  for (const p of people) {
+    if (buyerAt.some(b => p.start < b.end && b.start < p.end) || !p.names.some(fits)) continue
+    // The buyer's own surname printed again as a business name ("Ruiz Design") is not another person.
+    if (nameSpellings(p.first).flat().some(w => own.has(w) && !buyerWords.some(parts => parts[0] === w))) continue
+    const after = addresses.find(a => a.index >= p.end && a.index - p.end <= PERSON_BLOCK)
+    if (after?.[0] === email) return true
+    if (after && nameBound(after[0].split('@')[0], p.names[0])) continue
+    const before = addresses.findLast(a => a.index + a[0].length <= p.start && p.start - a.index <= PERSON_BLOCK)
+    if (before?.[0] === email) return true
+  }
+  return false
+}
 // An initial or a first name can fit two coworkers. A model repeating the
 // requested buyer's name is not proof when the directory assigns the address
 // to someone else. Match a whole mailbox, then inspect the nearest printed
@@ -230,6 +296,7 @@ function printedForBuyer(source: string, buyer: string, email: string): boolean 
   const local = email.split('@')[0].replace(/\d+$/, '')
   const literal = email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const mailbox = new RegExp(`(?<![a-z0-9._%+@-])${literal}(?![a-z0-9_%+@-]|\\.[a-z0-9])`, 'gi')
+  if (otherPersonFits(source, buyer, email)) return false
   for (const match of source.matchAll(mailbox)) {
     // htmlToText renders multi-recipient mail links inside brackets.
     const left = source.slice(Math.max(0, match.index - 200), match.index)
@@ -241,7 +308,8 @@ function printedForBuyer(source: string, buyer: string, email: string): boolean 
     const field = left.slice(left.lastIndexOf('@') + 1)
     const names = field.matchAll(/(?:^|[\s;|.])([\p{Lu}][\p{L}’'-]+\s+[\p{Lu}][\p{L}’'-]+)\s*[,;:|–—]/gu)
     const holder = [...names].findLast(m => nameBound(local, m[1]))?.[1]
-    if (!holder || samePerson(buyer, holder)) return true
+    if (holder && !samePerson(buyer, holder)) continue
+    if (!namesakeNearer(field, buyer, local)) return true
   }
   return false
 }
@@ -509,8 +577,7 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     // Owner decision 2026-12-12: an address that does not spell the name is still this person's when the company's own page
     // prints it right beside their name, and no other address stands there.
     if (!nameBound(local, person)) return addressBesideName(source, person, address) ? address : null
-    const parts = fold(person).match(/[a-z]+/g) ?? [], surname = parts[parts.length - 1] ?? ''
-    const carriesSurname = parts.length >= 2 && surname.length >= 3 && mailbox.includes(surname)
+    const carriesSurname = nameSpellings(person).some((parts, _, [plain]) => parts.length >= 2 && plain!.at(-1)!.length >= 3 && mailbox.includes(parts.at(-1)!))
     const namePrinted = [...seen.values()].some(p => ownPage(p.url) && !!p.text && containsPhrase(p.text, person))
     return carriesSurname || namePrinted || addressDomain !== domain ? address : null
   })()

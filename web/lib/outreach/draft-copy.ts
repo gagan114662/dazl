@@ -124,6 +124,86 @@ const lowerFirstSafe = (s: string, company: string): string => {
   return first && first === word(company) ? s : lowerFirst(s)
 }
 
+// Only a line that is itself a statement about the company may follow "I saw that". Publishers' headlines ("X Opens
+// Second Office"), headings, menu text and lines in the publisher's own voice ("we", "our") are not; those are referred
+// to by day instead. The test is the line's grammar: the company's name (or "the company"), then at once a finite verb in
+// lower case. Returns that verb, or ''. When in doubt it returns '': the opener then says less, never something broken.
+const FINITE = '(?:is|are|was|were|has|have|had|will|won|began|grew|built|bought|sold|took|made|got|led|said|set|became|chose|hit|cut|put|brought|\\p{Ll}{2,}(?<!e)ed)'
+const PREDICATE = new RegExp(`^(?:(?:also|just|\\p{Ll}+ly) )?(${FINITE})\\b`, 'u')
+const OTHER_VOICE = /(?<![\p{L}\p{N}])(?:[Ww]e|[Oo]urs?|us|[Mm]y|[Yy]ours?|[Yy]ou|I(?:['’]m|['’]ve| am| have| was))(?![\p{L}\p{N}])/u
+const LEGAL_SUFFIX = new Set('inc incorporated ltd limited llc llp lp plc corp corporation co company gmbh ag sa sas bv nv ab pty pte'.split(' '))
+const nameWord = (w: string) => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+// "X named best studio", "X awarded £2m contract", "X acquired by Y", "X selected to supply ..." are passive headlines with the "was" left out.
+const PASSIVE_HEADLINE = /^(?:(?:named|awarded|selected|shortlisted|crowned|ranked|recogni[sz]ed|nominated)\b|(?:\p{L}+ed|hit|built|bought|sold|chosen|set) (?:by|as|among|for|of|over|at)\b|(?:sold|set|chosen) to\b|\p{L}+ed to (?!(?:an?|the|its|their)\b)\p{Ll})/u
+function statementVerb(line: string, company: string): string {
+  const words = line.split(/\s+/).filter(Boolean)
+  const name = company.split(/\s+/).map(nameWord).filter(Boolean)
+  while (name.length > 1 && LEGAL_SUFFIX.has(name.at(-1)!)) name.pop()
+  // The name may follow where the company is ("Leeds-based X opened ..."); a publisher may shorten it ("IBM" for "IBM Canada").
+  let at = -1, end = -1
+  for (let i = 0; i <= (/-based$/i.test(words[0] ?? '') ? 3 : 0) && name.length && at < 0; i++) if (name.every((w, k) => nameWord(words[i + k] ?? '') === w)) { at = i; end = i + name.length }
+  if (at < 0 && name.length && nameWord(words[0] ?? '') === name[0]) { at = 0; end = 1; while (end < name.length && nameWord(words[end] ?? '') === name[end]) end++ }
+  if (at < 0 && /^(?:the|this) (?:company|firm|business|team|group|practice|agency|studio|clinic)\b/i.test(line)) { at = 0; end = 2 }
+  if (at < 0) return ''
+  while (end < words.length && LEGAL_SUFFIX.has(nameWord(words[end]))) end++
+  const rest = words.slice(end).join(' ')
+  if (OTHER_VOICE.test(`${words.slice(0, at).join(' ')} ${rest}`) || /[|•·]|\s[-–—]\s*$/.test(line)) return ''
+  if (PASSIVE_HEADLINE.test(rest)) return ''
+  const direct = PREDICATE.exec(rest)
+  if (direct) return direct[1]
+  // "X, a design firm, opened ...". Further name words after the name ("X Hospitality opened ...") may be another company.
+  const aside = /,$/.test(words[end - 1]) ? /^[^,]{1,80}, (.+)$/.exec(rest)?.[1] : undefined
+  return PREDICATE.exec(aside ?? '')?.[1] ?? ''
+}
+// A posting's title line, without the job board's own text around it. '' when what is left is not a title.
+function postedRole(line: string, company: string): string {
+  const own = company.split(/\s+/).map(nameWord).filter(w => w && !LEGAL_SUFFIX.has(w)).join(' ')
+  const same = (s: string) => !!own && s.split(/\s+/).map(nameWord).filter(w => w && !LEGAL_SUFFIX.has(w)).join(' ') === own
+  let role = (line.split(/\s*[|•·]\s*/)[0] ?? '').trim()
+  const tail = /^(.+?)(?:\s+[-–—]\s+|,\s+|\s+(?:at|@)\s+)([^-–—]+)$/i.exec(role)
+  if (tail && same(tail[2])) role = tail[1].trim()
+  // "X - Nurse" loses the name; "X seeks a nurse" is a sentence about the company, and "X Nurse" cannot be told apart.
+  const words = role.split(/\s+/)
+  const n = own ? own.split(' ').length : 0
+  if (n && words.length > n && words.slice(0, n).map(nameWord).join(' ') === own) {
+    if (/^[-–—]$/.test(words[n])) role = words.slice(n + 1).join(' ')
+    else if (/:$/.test(words[n - 1])) role = words.slice(n).join(' ')
+    else return ''
+  }
+  const notTitle = /[.!?]\s|[.!?]$|[$£€]|\b(?:19|20)\d{2}\b|\b(?:is|are|was|were|has|have|we|you|our|your|join|looking|seeking|posted|apply|employer|salary|hourly|per (?:hour|week|year)|ago|log ?in|sign ?in)\b/i
+  return role && role.split(/\s+/).length <= 20 && !same(role) && !notTitle.test(role) ? role : ''
+}
+// Words that deny, stop or dispute an event, and bad news about the company. One of either anywhere in the cited line and the
+// line is not used at all: no opener and no reason for writing. A good line that happens to hold one loses its opener too;
+// that is the safe side.
+const DISPUTED = /\b(?:not|never|no longer|without|den(?:y|ies|ied)|disput\w+|alleg\w+|accus\w+|lawsuit|rumou?r\w*|cancel\w*|paus(?:e|es|ed|ing)|halt\w*|stopp\w+|suspend\w*|withdr[ae]w\w*|clos(?:ed|ing|es)|layoffs?|laid off|cut(?:s|ting)?|false|incorrect|untrue|retract\w*|correction|no one|nobody|critics?|claim(?:s|ed)|failed|fails?(?!-))\b|n['’]t\b/i
+const ADVERSE = /\b(?:fine[sd]?|sue[sd]?|suing|lawsuits?|legal action|accus\w+|alleg\w+|hack(?:ed|ers?|ing)|breach\w*|cyber ?-?attack\w*|attack\w*|ransomware|bankrupt\w*|insolven\w*|liquidat\w*|(?:in|into|entered|enters) administration|administrators|receivership|investigat\w*|probe[sd]?|fraud\w*|penalt\w*|loss(?:es)?|lost|missed|liabilit\w*|collaps\w*|scandal\w*|recall(?:s|ed)|guilty|convict\w*|deaths?|died|killed|fatal\w*|injur\w*|redundanc\w*|layoffs?|laid off|lays off|job cuts|shut(?:s|ting)? down|scrap\w*|abandon\w*|ditch\w*|postpon\w*|delay\w*|fired|sack(?:ed|s|ing)|w(?:ind(?:s|ing)?|ound) up|downsiz\w*|shr[aiu]nk\w*|exit\w*|went bust|quit\w*|resign\w*)\b/i
+// Words that say something began or grew. A saved event kind of that sort says the same.
+const GROWTH = /\b(?:open(?:s|ed|ing)?|rais(?:es|ed|ing)|w[io]n(?:s|ning)?|hir(?:es|ed|ing)|recruiting|launch\w*|expand\w*|expansion|grow(?:s|ing|th)?|grew|creat(?:es|ed|ing)|add(?:s|ed|ing)|appoint\w*|invest(?:s|ed|ing|ment)|buil(?:ds?|t|ding)|acquir(?:es|ed|ing)|bought|secur(?:es|ed|ing)|sign(?:s|ed)|mov(?:es|ed|ing)|partner(?:s|ed|ing))\b/i
+const GROWTH_KINDS = new Set(['funding', 'raised_funding', 'expansion', 'launch', 'product_launch', 'contract', 'customer_win'])
+// "We're not hiring": there is no posting to have seen.
+const NOT_HIRING = /(?:\bnot|\bno longer|\bnever|n['’]t)\b[^.]{0,30}\b(?:hiring|recruiting|accepting|taking)\b/i
+
+// The one connection between the event and the offer that can be stated: a subject both name. It says only that the
+// source speaks of that subject, never that the company needs anything. The offer is read up to who or what it is for; the word
+// must be one that stands alone as a subject (scheduling, logistics, recruitment), used as one in the cited line and
+// not part of the company's name. Anything else returns '' and the email keeps the neutral reason.
+const SUBJECT_WORD = /^\p{L}{4,}(?:ing|[^s]s|ment|tion|sion|ance|ence|ity)$/u
+const NO_SUBJECT = new Set(('services solutions products tools systems teams companies businesses clients customers users people things firms agencies signals leads sources links offers '
+  + 'something anything everything nothing during including following leading growing existing opening openings posting postings listing hiring being having making using working running '
+  + 'building providing offering helping getting finding management equipment department development position location information organization organisation corporation').split(' '))
+function sharedSubject(line: string, offer: string, company: string): string {
+  const core = offer.replace(/^we\s+/i, '').split(/[.;:]|\s(?:for|to|that|which|who|so|in|with|from|by|at|on)\s/i)[0] ?? ''
+  const own = new Set(company.split(/\s+/).map(nameWord))
+  const offered = new Set(core.split(/[\s,/-]+/).map(nameWord).filter(w => SUBJECT_WORD.test(w) && !NO_SUBJECT.has(w) && !own.has(w)))
+  const words = line.split(/[\s/]+/).map(nameWord)
+  // used as a verb: "is marketing a ...", "and leads the ..."
+  const verb = (i: number) => /^(?:is|are|was|were|be|been|am|who|that|which|it|he|she|they|we|to|not|by|of|for|after|before|while|when)$/.test(words[i - 1] ?? '') && /^(?:a|an|the|its|their|our|his|her|new|more|up|out|in|to|with)$/.test(words[i + 1] ?? '')
+    || /^(?:a|an|the|its|their|our|his|her)$/.test(words[i + 1] ?? '')
+  return words.find((w, i) => offered.has(w) && !verb(i)) ?? ''
+}
+const NEWS_KINDS = new Set(['news', 'press_mention', 'funding', 'raised_funding', 'expansion', 'launch', 'product_launch', 'contract', 'customer_win'])
+
 // Offer lines that open with a verb read as "we <verb> ..."; a noun phrase forced into that frame reads
 // broken ("we sales prospecting software"), so only a known offer verb takes the verb frame. The set
 // holds base forms only (Qodo): a third-person opener ("Helps sales teams...") is recognised by
@@ -198,45 +278,43 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
   const end = short ? undefined : [...budget.matchAll(/[.!?](?=\s|$)/g)].find(m =>
     !NOT_SENTENCE_END.test(budget.slice(0, m.index! + 1)) && /\s/.test(raw[m.index! + 1] ?? ''))
   const sentence = short ? raw : end ? budget.slice(0, end.index! + 1) : ''
-  const seen = sentence.includes('?') ? '' : sentence.replace(/[.!]+$/, '')
-  // Publishers often omit a legal suffix. Compare whole name tokens, never
-  // turn a planned action in an abbreviated headline into an assertion.
-  const nameTokens = (s: string) => s.toLowerCase().replace(/\./g, '').match(/[\p{L}\p{N}]+/gu) ?? []
-  const subject = nameTokens(/^(.+?)\s+to\s+\p{L}/iu.exec(raw)?.[1] ?? '')
-  const business = nameTokens(company)
-  const headline = subject.length > 0 && subject.every((token, i) => business[i] === token)
+  const whole = sentence.includes('?') ? '' : sentence.replace(/[.!]+$/, '')
   const signalDay = raw && lead.event_date && eventDayVerified(lead)
     ? new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(new Date(lead.event_date))
     : null
-  // A company name's first word is not proof of a sentence: "Staff Partners"
-  // and a "Staff Accountant" title share it. Require a real predicate after the
-  // full company name (or its abbreviated first-word subject) before clause copy.
-  const firstWord = (t: string) => (t.match(/[\p{L}\p{N}]+/u)?.[0] ?? '').toLowerCase()
-  const statementVerb = /^(?:is|are|was|were|has|have|announced|posted|opened|seeks|seek|hired|hires|recruits|plans|will|added|expanded)\b/i
-  const afterSubject = company && seen.toLowerCase().startsWith(company.toLowerCase())
-    ? seen.slice(company.length).trim()
-    : seen.replace(/^[\p{L}\p{N}]+[\s,]*/u, '')
-  const companyStatement = !!company && firstWord(seen) === firstWord(company) && statementVerb.test(afterSubject)
-  const postingLine = !!seen && !companyStatement && isHiringTrigger(lead.signal ?? '', lead.signal_kind ?? null)
-  // Role fragments can be named after "posting for". Recruitment prose cannot:
-  // "for Join our team..." is another broken sentence. Fall back to the verified
-  // posting itself rather than inventing a title or claiming it is still open.
-  const roleFragment = seen.split(/\s+/).length <= 20 && !/[.!?]/.test(seen)
-    && !/\b(?:is|are|was|were|has|have|we|you|our|your|join|looking|seeking)\b/i.test(seen)
-  const opener = raw && company && lead.signal_kind === 'news' && !sentence.includes('?') && (headline || !seen)
-    ? `I saw the ${signalDay ? signalDay + ' ' : ''}news about ${company.replace(/\.+$/, '')}.`
-    : !seen || headline
-      ? `I came across ${company || 'your company'} and thought it was worth writing directly.`
-    : postingLine
-      ? `I saw your job posting${roleFragment ? ` for ${seen}` : ''}${signalDay ? `, dated ${signalDay}` : ''}.`
-    : signalDay
-      ? `I saw that on ${signalDay}, ${company && seen.startsWith(company) ? seen : lowerFirstSafe(seen, company)}.`
-      : company && seen.startsWith(company)
-        ? `I saw ${seen}.`
-        : `I saw that ${lowerFirstSafe(seen, company)}.`
+  const hiring = isHiringTrigger(lead.signal ?? '', lead.signal_kind ?? null)
+  // In a job title the same words describe the job ("Fraud Analyst"), and "no longer hiring" is no posting at all.
+  const title = hiring ? postedRole(whole, company) : ''
+  const outsideTitle = title ? raw.replace(title, ' ') : raw
+  const barred = (hiring && NOT_HIRING.test(raw)) || ADVERSE.test(outsideTitle) || DISPUTED.test(outsideTitle)
+  const seen = barred ? '' : whole
+  const verb = statementVerb(seen, company)
+  // What the source is called when its line cannot be repeated. Without a saved event kind it is not called news.
+  const source = hiring ? 'posting' : NEWS_KINDS.has(lead.signal_kind ?? '') ? 'news' : 'update'
+  const role = verb || !hiring ? '' : postedRole(seen, company)
+  // "I saw that on <day>, X is hiring" clashes in tense: something still going on is dated by its source instead.
+  const ongoing = /^(?:is|are|has|have|will)$/.test(verb)
+  const named = company && !sentence.includes('?') && (signalDay || source === 'news')
+  const said = /^(?:the|this)\b/i.test(seen) ? lowerFirstSafe(seen, company) : seen
+  const opener = verb
+    ? signalDay
+      ? ongoing
+        ? `I saw ${hiring ? 'from ' : ''}the ${signalDay} ${source} that ${said}.`
+        : `I saw that on ${signalDay}, ${said}.`
+      : `I saw ${company && seen.startsWith(company) ? '' : 'that '}${said}.`
+    : hiring && seen
+      ? `I saw your job posting${role ? ` for ${role}` : ''}${signalDay ? `, dated ${signalDay}` : ''}.`
+      : raw && !barred && !hiring && named
+        ? `I saw the ${signalDay ? signalDay + ' ' : ''}${source} about ${company.replace(/\.+$/, '')}.`
+        : `I came across ${company || 'your company'} and thought it was worth writing directly.`
+  // Why the email was sent, and nothing more: the event is never said to create a need for the offer.
+  const about = sharedSubject(seen, offer, company)
+  const welcome = hiring || GROWTH_KINDS.has(lead.signal_kind ?? '') || GROWTH.test(seen)
+  const tie = !signalDay || !opener.includes(signalDay) || !welcome || barred ? ''
+    : about ? ` What that ${source} says about ${about} is why I'm writing to you.` : ` That ${source} is why I'm writing to you.`
   return {
     subject: `Quick question for ${company || contactName || 'you'}`.slice(0, 150),
-    body: `Hi ${who},\n\n${opener}\n\n${offerSentence(seller, offer)}\n\nOpen to a quick chat?\n\nThanks,${seller ? `\n${seller}` : ''}`,
+    body: `Hi ${who},\n\n${opener}\n\n${offerSentence(seller, offer)}${tie}\n\nOpen to a quick chat?\n\nThanks,${seller ? `\n${seller}` : ''}`,
   }
 }
 

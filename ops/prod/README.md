@@ -8,7 +8,7 @@ for byte, so what runs is a reviewed file in this repository (NEVER-AGAIN #1, #2
 | `deploy-prod.sh` | the **v2** deploy (blue/green on :3104/:3105, systemd units `dazl-prod@<port>`, rollback, `--stop-port`, `--status`). Run as root by the ops door. Never builds on the box. |
 | `run-release.sh` | `ExecStart` of `dazl-prod@<port>.service`: loads the release env and runs `next start` directly. |
 | `pull-release.sh` | downloads and verifies the prebuilt build that GitHub made (size, sha256, `.build-commit`) and unpacks it. |
-| `dazl-prod@.service` | the systemd unit template behind `dazl-prod@<port>`: the app user (never root), `Restart=on-failure`, enabled at boot by the deploy. See "Supervised process (#1083)" below. |
+| `dazl-prod@.service` | the systemd unit template behind `dazl-prod@<port>`: the app user `dazl-prod` (no shell, no sudo), `Restart=always`, enabled at boot by the deploy. See "Supervised process (#1083)" below. |
 | `check-pages.py`, `check-hydration.mjs` | run by `deploy-prod.sh` on the new release before and after the switch: the sign-up pages and their bundles load, and the forms hydrate (#1116). |
 | `check-bridge.py` | run by `deploy-prod.sh` after the switch and after a rollback: asks the home page's bridge which release its searches reach. See "The home page's bridge" below. |
 | `check-installed.sh` | read-only: compares the installed copies (and, on the box, the installed unit template) with these, by sha256. Exit 1 and the file's name when one differs or is missing. |
@@ -97,8 +97,8 @@ kept sending searches to the previous release, which the deploy leaves running a
 
 ## Supervised process (#1083)
 
-Production runs as `dazl-prod@<port>.service` (ports 3104 and 3105, blue/green): the app user, `Restart=on-failure`,
-logs in the journal. Nobody starts it by hand: `deploy-prod.sh` writes `/etc/dazl-prod/ports/<port>.conf`, starts the
+Production runs as `dazl-prod@<port>.service` (ports 3104 and 3105, blue/green): the app user `dazl-prod`, `Restart=always`,
+logs in the journal, a read-only filesystem except `/srv/dazl-prod` and the tombstone ledger, listening on 127.0.0.1 only. Nobody starts it by hand: `deploy-prod.sh` writes `/etc/dazl-prod/ports/<port>.conf`, starts the
 spare port's instance and verifies it will start at boot before switching Caddy. The old instance keeps running.
 After the public checks, the deploy disables the old instance at boot and verifies the new one is still enabled.
 Rollback follows the same order. A confirmed return to the original route restores the prior boot settings.
@@ -141,8 +141,12 @@ supervised: `systemctl kill -s KILL 'dazl-prod@<live port>.service'`, then `http
 within seconds and `systemctl show -p NRestarts 'dazl-prod@<live port>.service'` has gone up by one. A reboot test
 belongs in a maintenance window.
 
-Not covered by this unit (still open on #1083): binding to loopback only (`run-release.sh` starts `next start` without
-`-H`) and filesystem sandboxing (`ProtectSystem`).
+**Move from the ubuntu-owned layout (#1083, once, in a maintenance window):** `ops/owner/migrate-prod-app-user-1083.sh` is a
+dry run by default; `--apply` moves the data, releases and run env to `/srv/dazl-prod` and leaves links at the old data and
+run env paths. If a step fails after the stop and before the site answers on the new layout, `--apply` puts the old layout back and starts the site by itself; a check after that (boot enable, journal cap, backups, public HTTPS) only reports, exits 1 and leaves the new layout serving, so read the log and fix it or run `--rollback`; `--rollback`
+does the same by hand, from any half-done state. Every other `dazl-prod@` instance stays stopped, so `deploy-prod.sh --rollback` has
+no target until the next deploy. Rehearse any change to it with `ops/owner/rehearse-prod-app-user-1083.sh` (Docker, no network).
+It ran on production on 2026-12-20.
 
 **What the tests cannot run:** v2's happy path (the blue/green switch) needs the real host: systemd, `ss`, `/proc` cgroups, Caddy,
 and a guard that reads the real `/etc/caddy/Caddyfile`. `test_prod_v2.py` runs the refusals v2 makes before it changes anything.

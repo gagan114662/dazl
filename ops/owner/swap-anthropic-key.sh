@@ -39,7 +39,7 @@ esac
 [ -f "$FILE" ] || { echo "FAIL: $FILE is not there; nothing changed"; exit 1; }
 python3 - "$FILE" <<'PY' || exit 1
 import os, re, shutil, sys, time
-path = sys.argv[1]
+path = os.path.realpath(sys.argv[1])  # #1083: production's file may be reached through a link; replace the file, never the link
 new = os.environ['NEW_KEY']
 line_re = re.compile(r'^(\s*(?:export\s+)?)(DAZL_TRIAL_ANTHROPIC_KEY|ANTHROPIC_API_KEY)=(["\']?)([^"\'\r\n]*)(["\']?)(\r?\n?)$')
 lines = open(path).read().splitlines(keepends=True)

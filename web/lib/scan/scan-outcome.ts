@@ -34,7 +34,9 @@ export type ScanOutcomeKind = 'running' | 'enriching' | 'leads' | 'review_only' 
 // wordings (#2084): how each buying-signal wording saved with the scan was read (the grammar, the multilingual table, the search's
 // model, or nothing), with a note on every one no rule could read. Present only when the caller read them for the record
 // (the scan status read does, from the job's stored request and profile) and the profile lists a signal. It never changes the kind, label, detail or next step.
-export interface ScanOutcome { kind: ScanOutcomeKind; label: string; detail?: string; not_counted?: string; next: { text: string; href: string; rerun?: true } | null; accounts_for_failed_source?: true; says_what_to_do?: true; service_unavailable?: true; spend_limit?: true; save_failed?: true; refusal?: 'service' | 'own_key' | 'request'; partial?: string; wordings?: SignalReading[] }
+// ended_early (#2124): the search stopped before it finished, and the person's step is to open it - it saved leads, or its charge is
+// unknown and the server refuses to repeat it (lib/scan/retry-same-search.ts).
+export interface ScanOutcome { kind: ScanOutcomeKind; label: string; detail?: string; not_counted?: string; next: { text: string; href: string; rerun?: true } | null; accounts_for_failed_source?: true; says_what_to_do?: true; service_unavailable?: true; spend_limit?: true; save_failed?: true; ended_early?: { saved: number; href: string }; refusal?: 'service' | 'own_key' | 'request'; partial?: string; wordings?: SignalReading[] }
 export interface ScanRecord {
   id: string; status: string; error: string | null; funded_by?: string | null
   candidates?: number | null; verified?: number | null; needs_review?: number | null; dropped?: number | null; lead_count?: number | null
@@ -174,14 +176,23 @@ export function scanOutcome(j: ScanRecord): ScanOutcome {
   const o = recordedOutcome(j)
   return Array.isArray(j.wordings) && j.wordings.length ? { ...o, wordings: j.wordings } : o
 }
+function endedEarly(j: ScanRecord, o: ScanOutcome): ScanOutcome {
+  const saved = j.lead_count ?? 0
+  if (j.status !== 'failed' || (o.kind !== 'failed' && o.kind !== 'stopped') || j.error === 'cancelled' || o.save_failed || o.spend_limit || o.refusal || o.says_what_to_do) return o
+  if (saved <= 0 && j.error !== 'accounting_uncertain' && j.error !== 'accounting_failed') return o
+  const ended_early = { saved, href: `/app/leads?job_id=${j.id}` }
+  if (saved <= 0) return { ...o, ended_early }
+  // The recorded words about the charge stay; the ones that say nothing was found or saved are not true of this search.
+  return { ...o, ended_early, label: o.label.replace(' - nothing was saved', ''), ...(o.detail ? { detail: o.detail.replace(/ ?(This is not an empty search: n|N)othing was concluded about whether leads exist\./i, '') } : {}) }
+}
 function recordedOutcome(j: ScanRecord): ScanOutcome {
   // Translate only the fields we display. Retain original IDs and counters in the report.
-  const o = baseOutcome({
+  const o = endedEarly(j, baseOutcome({
     ...j,
     failed_sources: j.failed_sources?.map(sourceEntryText),
     unknown_sources: j.unknown_sources?.map(sourceName),
     evidence_sources: j.evidence_sources?.map(e => ({ ...e, source: sourceName(e.source) })),
-  })
+  }))
   const partial = j.partial_sources ?? []
   if (partial.length === 0 || !PARTIAL_KINDS.includes(o.kind)) return o
   const cause = `${partial.map(sourceEntryText).join('; ')} - the result may be incomplete.`

@@ -170,7 +170,7 @@ export function conversionNote(r: Pick<ConversionReportRow, 'approved' | 'sent' 
   const min = rep.min_sample, readable = r.sent - r.sent_by_hand
   if (r.approved < min) return `Too early to tell: fewer than ${min} approved`
   if (r.sent < min) return `Too early to tell for replies and bookings: fewer than ${min} sent`
-  if (!rep.reply_reading) return 'Reply reading is off: replies are unknown'
+  if (!rep.reply_reading) return 'Replies unknown: dazl is not reading replies in every mailbox these emails were sent from'
   if (readable === 0) return 'Replies unknown: every email was sent from your own email app where dazl cannot read replies'
   if (readable < min) return `Too early to tell for replies: fewer than ${min} sent emails whose replies dazl can read`
   return ''

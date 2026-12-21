@@ -9,11 +9,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import Database from 'better-sqlite3'
+import { assertTrusted, copyRelease, jobPath, trustedReleaseRoot } from './helpers/trusted-release-root.mts'
 import { fixtureBackup } from './helpers/recovery-fixture.mts'
 import { parseS3, signS3 } from '../scripts/backup/s3.mts'
 import { openDest } from '../scripts/backup/offhost.mts'
@@ -43,7 +44,9 @@ test.before(async () => {
     server!.on('exit', c => rej(new Error(`fake-s3 exited ${c}`)))
   })
 })
-test.after(() => { server?.kill(); rmSync(T, { recursive: true, force: true }) })
+// stand-in releases live where prod-run.sh's guard accepts them (not under /tmp: anyone can write there)
+const RT = trustedReleaseRoot('offhost-s3-')
+test.after(() => { server?.kill(); rmSync(T, { recursive: true, force: true }); rmSync(RT, { recursive: true, force: true }) })
 
 const run = (cmd: string, args: string[], env: Record<string, string> = {}, cwd?: string) => {
   const r = spawnSync(cmd, args, { encoding: 'utf8', cwd, env: { PATH: process.env.PATH!, HOME: process.env.HOME!, ...env } as unknown as NodeJS.ProcessEnv, timeout: 180_000 })
@@ -390,21 +393,23 @@ test('install-prod-offhost.sh: the dry run changes nothing and shows no secret; 
   r = sh('install-prod-offhost.sh', ['--credentials', path.join(T, 'nope')]); assert.equal(r.code, 2)
 })
 
-test('install-prod-offhost.sh on a stand-in box: key file, timers, one backup now, then PASS for backup, freshness and restore; safe to run again', { skip: skip || (gnu ? false : 'needs GNU stat and realpath -m (the production box is Linux)') }, async () => {
+test('install-prod-offhost.sh on a stand-in box: key file, timers, one backup now, then PASS for backup, freshness and restore; safe to run again', { skip: skip || (gnu ? false : 'needs GNU stat and realpath -m (the production box is Linux)') }, async t => {
   for (const f of objects()) rmSync(path.join(s3dir, BUCKET, 'prod', f))
   const fx = await fixtureBackup(path.join(T, 'fx-box'))
   const { pub } = keypair('box-identity.txt')
   // the box as the scripts see it: Caddy, the port conf, and a live release that is this checkout
-  const root = path.join(T, 'box'), etc = path.join(T, 'box-etc'), ports = path.join(etc, 'ports'), release = path.join(T, 'home', 'dazl-0123abcd-prod')
+  const root = path.join(T, 'box'), etc = path.join(T, 'box-etc'), ports = path.join(etc, 'ports'), release = path.join(RT, 'home', 'dazl-0123abcd-prod')
   mkdirSync(ports, { recursive: true }); mkdirSync(release, { recursive: true })
-  symlinkSync(web.replace(/\/$/, ''), path.join(release, 'web')); symlinkSync(path.join(repo, 'ops'), path.join(release, 'ops'))
+  copyRelease(release)   // copies of this checkout's code, not links back into it: the guard follows links
   const caddy = path.join(etc, 'Caddyfile'); writeFileSync(caddy, 'dazl.ai, www.dazl.ai {\n\tencode gzip\n\treverse_proxy localhost:3105\n}\n'); writeFileSync(path.join(ports, '3105.conf'), `DAZL_RELEASE=${release}\n`)
   const backups = path.join(T, 'box-backups'), ledger = path.join(T, 'box-ledger', 'tombstones.jsonl')
   const appEnv = path.join(T, 'box-app.env'); writeFileSync(appEnv, `DAZL_TOMBSTONE_LEDGER=${ledger}\nOPS_ALERT_WEBHOOK_URL=https://alerts.example/hook?token=TOPSECRETTOKEN\n`)
   mkdirSync(path.dirname(ledger), { recursive: true }); writeFileSync(ledger, '')   // on the box install-prod.sh creates it; under --root it is created inside the root
+  mkdirSync(backups, { recursive: true, mode: 0o700 })   // the same: on the box install-prod.sh creates it (700, the app user)
   const cred = path.join(T, 'box-real.s3.env')
   writeFileSync(cred, `AWS_ACCESS_KEY_ID=${KEY_ID}\nAWS_SECRET_ACCESS_KEY=${SECRET}\nAWS_REGION=us-east-2\nDAZL_BACKUP_BUCKET=${BUCKET}\nDAZL_BACKUP_PREFIX=prod\nDAZL_BACKUP_AGE_RECIPIENT=${pub}\n`, { mode: 0o600 })
-  const env = { LIVE_CADDYFILE: caddy, LIVE_PORTCONF_DIR: ports, S3_ENDPOINT: endpoint }
+  const PATH = jobPath(RT, s => t.diagnostic(s)); assertTrusted(release, PATH)
+  const env = { LIVE_CADDYFILE: caddy, LIVE_PORTCONF_DIR: ports, S3_ENDPOINT: endpoint, PATH }   // a trusted PATH, as on the box
   // under --root the jobs are run directly and S3_ENDPOINT (the stand-in bucket) is passed through to them
   // under --root the installer writes below the root; the jobs read the real paths, so the test puts the same public key there
   const recipients = path.join(T, 'box-recipients.txt'); writeFileSync(recipients, pub + '\n')

@@ -1,6 +1,6 @@
 #!/bin/bash
-# Installs dazl's downtime probe on the box (issue #1088) with the repo's own installer from the LIVE production
-# release, points it at the alert destination production already uses, and sends ONE test message there.
+# Installs dazl's downtime probe on the box (issue #1088) with the installer from THIS checkout (copied to a private
+# temp folder: never the live release's copy, which the app user can change, review of #2409), points it at the alert destination production already uses, and sends ONE test message there.
 # Run from the owner's Mac.
 #
 #   DAZL_SSH_HOST=<ssh alias or user@host of the box> ops/owner/install-downtime-alert.sh
@@ -11,12 +11,14 @@
 # A probe on the box itself does not see the box being off: issue #1586 is the off-host one.
 set -euo pipefail
 : "${DAZL_SSH_HOST:?set DAZL_SSH_HOST to the ssh alias or user@host of the box}"
-ssh -o ConnectTimeout=10 -o BatchMode=yes -- "$DAZL_SSH_HOST" 'sudo bash -s' <<'EOF' 2>&1 | sed -E 's#https?://[^ ]+#<url>#g'
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+D=$(tar -C "$REPO/ops" -czf - uptime | ssh -o ConnectTimeout=10 -o BatchMode=yes -- "$DAZL_SSH_HOST" 'umask 077; d=$(mktemp -d); tar -xzf - -C "$d" && echo "$d"')
+[[ $D =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "could not copy the installer to the server" >&2; exit 1; }
+ssh -o ConnectTimeout=10 -o BatchMode=yes -- "$DAZL_SSH_HOST" sudo bash -s -- "$D" <<'EOF' 2>&1 | sed -E 's#https?://[^ ]+#<url>#g'
 set -e
-REL=$(for d in $(sed -n 's/^DAZL_RELEASE=//p' /etc/dazl-prod/ports/*.conf); do [ -f "$d/ops/uptime/install.sh" ] && echo "$d"; done | head -1)
-[ -n "$REL" ] || { echo "FAIL: no live release contains ops/uptime/install.sh; nothing changed"; exit 1; }
-echo "installer from: $REL"
-bash "$REL/ops/uptime/install.sh"
+D=$1; trap 'rm -rf "$D"' EXIT
+echo "installer from: the owner's checkout ($D)"
+bash "$D/uptime/install.sh"
 if ! grep -qE '^OPS_ALERT_WEBHOOK_URL=.' /etc/dazl-uptime/env; then grep -E '^OPS_ALERT_WEBHOOK_URL=' /etc/dazl-ops/prod.env | head -1 > /etc/dazl-uptime/env; chmod 600 /etc/dazl-uptime/env; fi
 echo "env lines: $(grep -c . /etc/dazl-uptime/env), mode $(stat -c %a /etc/dazl-uptime/env)"
 echo "--- test alert ---"
