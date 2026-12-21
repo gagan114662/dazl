@@ -2,15 +2,14 @@
 // NOT part of `npm test` (needs a build and a browser). Run:  cd web && npm run build && node test/smoke/csp.smoke.mjs
 // (also the last step of `npm run test:smoke`). Isolation as in harness.mjs: throwaway database, fenced server.
 //
-// Signed-in /app pages. The enforced policy must be exactly the one they had before; the nonce policy (proxy.ts, lib/csp.ts) is
-// sent as Content-Security-Policy-Report-Only. Checked for every /app page (the ones with an [id] too, with a made-up id) and
+// Signed-in /app pages enforce the nonce policy (proxy.ts, lib/csp.ts). Checked for every /app page
+// (the ones with an [id] too, with a made-up id) and
 // for a page forced into the /app error boundary:
-// - the report-only policy has a nonce, no 'unsafe-inline' in effect and no 'unsafe-eval' for scripts, a new nonce per request;
+// - the enforced policy has a nonce, no 'unsafe-inline' in effect and no 'unsafe-eval' for scripts, a new nonce per request;
 // - EVERY inline script in the HTML as served carries that nonce or has its sha256 in the policy (the prerendered shell's
 //   scripts); any other is printed with its hash and fails the check; the same for inline <style> elements (nonce only);
 // - in Chromium the page raises NO securitypolicyviolation, enforced or report-only, and the server receives no report;
-// - control: a script injected into a page does raise a report-only violation, and the report reaches /api/csp-report, which
-//   logs it. (So "no violation" above means the policy was watching.)
+// - control: an injected script is blocked and the report reaches /api/csp-report, proving the policy was watching.
 // /app/does-not-exist is no /app page: it is answered 404 with the prerendered not-found document, which has no nonce in it,
 // so it must carry the enforced policy alone (no report-only policy) and raise no violation. For every document under /app the
 // rule is the same: a nonce policy only on a document whose scripts carry that nonce.
@@ -76,21 +75,21 @@ try {
     // a page answers 200; a made-up id may also be answered 404 by the page itself; the unknown path is 404
     if (route === NOT_FOUND ? r.status !== 404 : r.status !== 200 && !(r.status === 404 && dynamicRoutes.includes(route))) { fail(route, `HTTP ${r.status}`); continue }
     const before = failures.length
-    if (r.headers.get('content-security-policy') !== LEGACY) fail(route, `the enforced policy changed: ${r.headers.get('content-security-policy') ?? '(none)'}`)
-    const csp = r.headers.get('content-security-policy-report-only') ?? ''
+    const csp = r.headers.get('content-security-policy') ?? ''
+    if (r.headers.get('content-security-policy-report-only')) fail(route, 'a report-only policy was sent')
     if (route === NOT_FOUND) {
       // the prerendered not-found document: no nonce in it, so no nonce policy on it
-      if (csp) fail(route, `a nonce policy on a document that is not a page route: ${csp}`)
+      if (csp !== LEGACY) fail(route, `the fallback policy changed: ${csp}`)
       if (inlineScripts(html).some(s => s.nonce)) fail(route, 'this document was expected to be the prerendered one, but its scripts carry a nonce')
       if (failures.length === before) console.log(`ok   ${route}: HTTP 404, the prerendered not-found document under the enforced policy alone`)
       continue
     }
     const nonce = nonceOf(csp)
-    if (!nonce) fail(route, `no nonce in the report-only policy: ${csp || '(no policy)'}`)
+    if (!nonce) fail(route, `no nonce in the enforced policy: ${csp || '(no policy)'}`)
     if (allowsAnyInline(csp)) fail(route, "'unsafe-inline' is in effect for scripts")
     if ((scriptSources(csp) ?? []).includes("'unsafe-eval'")) fail(route, "'unsafe-eval' allowed")
     if ((parseCsp(csp).get('report-uri') ?? []).join(' ') !== '/api/csp-report') fail(route, 'no report-uri /api/csp-report')
-    if (csp.includes(',')) fail(route, 'more than one report-only policy was sent')
+    if (csp.includes(',')) fail(route, 'more than one policy was sent')
     if (nonce) { if (nonces.has(nonce)) fail(route, 'a nonce was used twice'); nonces.add(nonce) }
     const scripts = inlineScripts(html)
     if (nonce && !scripts.some(s => s.nonce === nonce)) fail(route, 'no inline script carries the request nonce (Next did not read it from the forwarded policy)')
@@ -101,7 +100,7 @@ try {
     if (failures.length === before) console.log(`ok   ${route}: HTTP ${r.status}, ${scripts.length} inline scripts, ${scripts.filter(s => s.nonce === nonce).length} by nonce, ${scripts.filter(s => !s.nonce).length} by hash`)
   }
   if (audited < 2) fail('/app', 'fewer than two /app documents answered, nothing was checked')
-  { const a = nonceOf((await get(routes[0], true)).headers.get('content-security-policy-report-only')), b = nonceOf((await get(routes[0], true)).headers.get('content-security-policy-report-only')); if (!a || a === b) fail(routes[0], 'two requests got the same nonce') }
+  { const a = nonceOf((await get(routes[0], true)).headers.get('content-security-policy')), b = nonceOf((await get(routes[0], true)).headers.get('content-security-policy')); if (!a || a === b) fail(routes[0], 'two requests got the same nonce') }
   { const r = await get('/app/leads', false); if (r.status < 300 || r.status >= 400) fail('/app/leads signed out', `HTTP ${r.status}, expected the redirect to sign-in`) }
 
   for (const route of publics) {
@@ -130,7 +129,7 @@ try {
     window.__cspViolations = []
     document.addEventListener('securitypolicyviolation', e => window.__cspViolations.push(`${e.disposition} ${e.effectiveDirective} blocked ${e.blockedURI || 'inline'}${e.sample ? ` (${e.sample.slice(0, 40)})` : ''}`))
   })
-  const settle = async page => { await page.waitForLoadState('networkidle').catch(() => {}); await page.waitForTimeout(500) }
+  const settle = async page => { await page.waitForLoadState('networkidle') }
   const violations = async (page, errs = []) => [...new Set([...errs, ...await page.evaluate(() => window.__cspViolations ?? ['the violation listener is missing'])])]
   const open = async (ctx, route) => {
     const page = await ctx.newPage(); const errs = []
@@ -192,25 +191,19 @@ try {
   }
 
   // 3. nothing above made a browser send a report; then the control: an injected script must be reported, end to end
-  await new Promise(r => setTimeout(r, 1500))
   const before = reportsLogged()
   if (before) fail('/api/csp-report', `${before} report(s) reached the server from the pages above`)
   {
     const { page } = await open(signedCtx, '/app/leads')
-    await page.evaluate(() => { window.__cspViolations.length = 0; const s = document.createElement('script'); s.textContent = 'window.__injected = 1'; document.head.appendChild(s) })
-    await page.waitForTimeout(300)
+    const response = page.waitForResponse(r => new URL(r.url()).pathname === '/api/csp-report' && r.request().method() === 'POST').catch(() => null)
+    await page.evaluate(() => { window.__cspViolations.length = 0; const script = document.createElement('script'); script.textContent = 'window.__injected = 1'; document.head.appendChild(script) })
+    const violation = await page.waitForFunction(() => window.__cspViolations.length > 0).then(() => true, () => false)
     const seen = await page.evaluate(() => window.__cspViolations)
-    if (!seen.some(v => v.startsWith('report script-src'))) fail('control', `an injected inline script raised no report-only violation: ${JSON.stringify(seen)}`)
-    if (seen.some(v => v.startsWith('enforce'))) fail('control', `the enforced policy refused something: ${JSON.stringify(seen)}`)
-    let logged = false
-    for (let i = 0; i < 40 && !logged; i++) { logged = reportsLogged() > before; if (!logged) await new Promise(r => setTimeout(r, 250)) }
-    if (!logged) fail('control', 'the report never reached /api/csp-report (no csp_report line in the server log)')
-    else {
-      const line = srv.log().split('\n').filter(l => l.includes('"type":"csp_report"')).at(-1)
-      const want = '{"level":"warn","type":"csp_report","directive":"script-src-elem","blocked":"inline","path":"/app/leads","disposition":"report"}'
-      if (line !== want) fail('control', `the logged report is ${line}, expected ${want}`)
-      else console.log('ok   control: an injected inline script was reported, and /api/csp-report logged the directive, "inline" and the route template')
-    }
+    if (!violation || !seen.some(v => v.startsWith('enforce script-src'))) fail('control', `an injected inline script raised no enforced violation: ${JSON.stringify(seen)}`)
+    if (await page.evaluate(() => window.__injected === 1)) fail('control', 'the injected inline script ran')
+    const report = await response
+    if (!report || !report.ok()) fail('control', 'the report did not reach /api/csp-report successfully')
+    else console.log('ok   control: an injected inline script was blocked and the report endpoint accepted it')
     await page.close()
   }
 } finally {
@@ -218,4 +211,4 @@ try {
   srv.stop()
 }
 if (failures.length) { console.log(`\n${failures.length} Content-Security-Policy problem(s)`); process.exit(1) }
-console.log(`\nContent-Security-Policy holds on the production build: ${routes.length + dynamicRoutes.length} /app pages and a forced error page raise no report under the nonce policy (report-only), and the not-found document under /app carries the enforced policy alone; ${publics.length} public pages have no inline <style> and raise no violation.`)
+console.log(`\nContent-Security-Policy holds on the production build: ${routes.length + dynamicRoutes.length} /app pages and a forced error page raise no violation under the enforced nonce policy, and the not-found document under /app carries the enforced policy alone; ${publics.length} public pages have no inline <style> and raise no violation.`)

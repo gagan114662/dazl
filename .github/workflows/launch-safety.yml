@@ -1,0 +1,130 @@
+name: launch-safety rehearsal
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/launch-safety.yml'
+      - 'web/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  production-build-and-reconnect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: web
+    env:
+      SITECRAWL_ENABLED: '0'
+      NEWS_SEARCH_ENABLED: '0'
+      NEXT_TELEMETRY_DISABLED: '1'
+      SHOTS: ${{ runner.temp }}/launch-safety-shots
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - name: Measure host memory during the production build
+        shell: bash
+        run: |
+          set -uo pipefail
+          baseline=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+          samples="$RUNNER_TEMP/build-memory-samples.txt"
+          printf '%s\n' "$baseline" > "$samples"
+          /usr/bin/time -v -o "$RUNNER_TEMP/build-time.txt" npm run build &
+          build=$!
+          while kill -0 "$build" 2>/dev/null; do
+            awk '/^MemAvailable:/ {print $2}' /proc/meminfo >> "$samples"
+            sleep 0.1
+          done
+          wait "$build"; result=$?
+          minimum=$(sort -n "$samples" | head -n 1)
+          test -n "$minimum" || exit 1
+          {
+            echo "Baseline host MemAvailable: $baseline KiB"
+            echo "Minimum sampled host MemAvailable: $minimum KiB"
+            echo "Peak host memory rise: $((baseline - minimum)) KiB"
+            if (( (baseline - minimum) * 1024 <= 300000000 )); then
+              echo 'The sampled host rise was at most 300 MB.'
+            else
+              echo 'The sampled host rise exceeded 300 MB.'
+            fi
+            echo 'This GitHub runner measurement is not a production deploy; other host activity affects it.'
+            cat "$RUNNER_TEMP/build-time.txt"
+          } | tee "$RUNNER_TEMP/build-memory-summary.txt"
+          exit "$result"
+      - name: Install browser for isolated production-build checks
+        run: npm install --no-save --package-lock=false playwright@1.63.0 && npx playwright install --with-deps chromium
+      - name: Check enforced CSP on the production build ten times
+        shell: bash
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 10); do
+            node test/smoke/csp.smoke.mjs
+            echo "Production CSP check $i passed"
+          done
+      - name: Rehearse reconnect detection and alerts ten times
+        shell: bash
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 10); do
+            node --experimental-strip-types --no-warnings --import ./test/helpers/net-fence.ts test/smoke/workspace-reconnect-1090.smoke.mjs
+            echo "Reconnect rehearsal $i passed"
+          done
+      - name: Verify the browser checks reject the old CSP and a missing stall notice
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp lib/ops/workspace-stalls.ts "$RUNNER_TEMP/workspace-stalls.ts"
+          cp proxy.ts "$RUNNER_TEMP/proxy.ts"
+          trap 'cp "$RUNNER_TEMP/workspace-stalls.ts" lib/ops/workspace-stalls.ts; cp "$RUNNER_TEMP/proxy.ts" proxy.ts' EXIT
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('lib/ops/workspace-stalls.ts')
+          s = p.read_text()
+          old = "if (gmail !== null && gmail <= now - RECONNECT_AFTER_S) reasons.push('gmail_reconnect')"
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, "if (false && gmail !== null && gmail <= now - RECONNECT_AFTER_S) reasons.push('gmail_reconnect')"))
+          p = Path('proxy.ts')
+          s = p.read_text()
+          old = "const CSP_HEADER = 'content-security-policy'"
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, "const CSP_HEADER = 'content-security-policy-report-only'"))
+          PY
+          npm run build
+          if node test/smoke/csp.smoke.mjs > "$RUNNER_TEMP/csp-broken.txt" 2>&1; then
+            cat "$RUNNER_TEMP/csp-broken.txt"
+            echo 'The CSP check unexpectedly passed with the policy set to report-only.'
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/csp-broken.txt"
+          grep -F 'a report-only policy was sent' "$RUNNER_TEMP/csp-broken.txt"
+          if SHOTS='' node --experimental-strip-types --no-warnings --import ./test/helpers/net-fence.ts test/smoke/workspace-reconnect-1090.smoke.mjs > "$RUNNER_TEMP/reconnect-broken.txt" 2>&1; then
+            cat "$RUNNER_TEMP/reconnect-broken.txt"
+            echo 'The rehearsal unexpectedly passed with the reconnect notice disabled.'
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/reconnect-broken.txt"
+          grep -F 'operator: 0' "$RUNNER_TEMP/reconnect-broken.txt"
+          echo 'The rehearsal rejected the disabled reconnect notice.'
+      - name: Keep build measurements and isolated screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: launch-safety-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/build-memory-summary.txt
+            ${{ runner.temp }}/build-time.txt
+            ${{ runner.temp }}/reconnect-broken.txt
+            ${{ runner.temp }}/csp-broken.txt
+            ${{ runner.temp }}/launch-safety-shots/*.png
+          if-no-files-found: warn
+          retention-days: 7
