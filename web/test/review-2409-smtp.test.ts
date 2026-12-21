@@ -31,8 +31,11 @@ test("the route refuses a carried server before any sign-in, unless the field wa
   const guard = route.indexOf("carriedIncoming(")
   assert.ok(guard > 0 && guard < route.indexOf("verifySmtpMailbox(") && guard < route.indexOf("verifyImapMailbox("))
   assert.match(route, /imapHostConfirmed !== true/)
-  assert.match(form, /imapHostConfirmed: imapEdited/)
-  assert.match(form, /name="imapHost"[^>]*onChange=\{\(\) => setImapEdited\(true\)\}/)
+  assert.match(form, /name="imapHost"[^>]*onChange=\{event => \{/)
+  assert.match(form, /setConfirmation\(username instanceof HTMLInputElement && username\.value && input\.value\s+\? \{ username: username\.value, host: input\.value, snapshot: loaded \} : null\)/)
+  assert.ok(form.includes("imapHostConfirmed: confirmation?.snapshot === loaded && confirmation.username === fields.get('username') &&"))
+  assert.ok(form.includes("confirmation.host === fields.get('imapHost')"))
+  assert.match(form, /name="username"[^>]*onChange=\{\(\) => setConfirmation\(null\)/)
   assert.match(form, /incoming_server_from_other_mailbox/)
 })
 
