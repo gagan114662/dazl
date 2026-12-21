@@ -23,9 +23,14 @@ export async function recordedStopRefusalReason(db: Db, tenantId: string, job: {
 
 // GetFoolish/dazl-qa#48: what the person can do about a refusal the provider proved, as the run recorded it in the stop block
 // (their key, our service, or the request itself). null when not recorded. Read-only and owner-scoped.
-export async function recordedProviderRefusal(db: Db, tenantId: string, job: { id: string; error: string | null }): Promise<string | null> {
-  if (job.error !== 'provider_rejected' && job.error !== 'key_rejected') return null
-  return outcomeInputs((await readRunReport(db, tenantId, job.id) as unknown[] | null)?.at(-1), [], 'failed').provider_refusal ?? null
+export async function recordedProviderStop(db: Db, tenantId: string, job: { id: string; error: string | null }) {
+  if (job.error !== 'provider_rejected' && job.error !== 'key_rejected' && job.error !== 'provider_rate_limited') return { provider_refusal: null }
+  const { provider_refusal, retry_at } = outcomeInputs((await readRunReport(db, tenantId, job.id) as unknown[] | null)?.at(-1), [], 'failed')
+  return {
+    provider_refusal: provider_refusal ?? null,
+    ...(job.error === 'provider_rate_limited' && provider_refusal === 'service' && Number.isSafeInteger(retry_at) &&
+      retry_at != null && retry_at > 0 && retry_at <= 8_640_000_000_000 ? { retry_at } : {}),
+  }
 }
 
 // GetFoolish/dazl-qa#14: what made a FINISHED scan's result partial, as recorded (a source that answered in part, or a discovery run
