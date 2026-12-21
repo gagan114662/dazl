@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const RUN = new URL('../../ops/acceptance/run-batch.mjs', import.meta.url).pathname
+const PROD_DEPLOY = new URL('../workflows/prod-deploy.yml', import.meta.url).pathname
 const dir = mkdtempSync(join(tmpdir(), 'acc-'))
 const ok = join(dir, 'pages-ok.sh'); writeFileSync(ok, 'echo "pages 200"; exit 0\n')
 const broken = join(dir, 'feature-broken.sh'); writeFileSync(broken, 'echo "pages 200 but feature returned no leads"; exit 1\n')
@@ -112,4 +113,15 @@ test('coverage preserves unassigned issues and distinguishes partial checks from
   assert.throws(() => inventory(issues, [...manifest, manifest[0]]), /Duplicate check/)
   assert.throws(() => inventory(issues, [{ issue: 1, check: ok, evidenceOnly: 'true' }]), /Invalid check/)
   assert.throws(() => inventory([{ number: 7, pull_request: {} }], manifest), /open issues/)
+})
+
+test('production acceptance reports every open issue coverage before running checks', () => {
+  const source = readFileSync(PROD_DEPLOY, 'utf8')
+  assert.equal(source.match(/^\s+issues: read$/gm)?.length, 2)
+  const fetchIssues = 'gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 1000 --json number,state > "$OPEN_ISSUES"'
+  const report = 'node ops/acceptance/coverage.mjs "$MANIFEST" < "$OPEN_ISSUES"'
+  const checks = 'node ops/acceptance/run-batch.mjs "$MANIFEST" https://dazl.ai "$SHA"'
+  assert.ok(source.includes(fetchIssues))
+  assert.ok(source.indexOf(report) > source.indexOf(fetchIssues))
+  assert.ok(source.indexOf(checks) > source.indexOf(report))
 })
