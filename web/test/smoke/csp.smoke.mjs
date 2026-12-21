@@ -129,7 +129,7 @@ try {
     window.__cspViolations = []
     document.addEventListener('securitypolicyviolation', e => window.__cspViolations.push(`${e.disposition} ${e.effectiveDirective} blocked ${e.blockedURI || 'inline'}${e.sample ? ` (${e.sample.slice(0, 40)})` : ''}`))
   })
-  const settle = async page => { await page.waitForLoadState('networkidle') }
+  const settle = async page => { await page.waitForLoadState('networkidle').catch(() => {}); await page.waitForTimeout(500) }
   const violations = async (page, errs = []) => [...new Set([...errs, ...await page.evaluate(() => window.__cspViolations ?? ['the violation listener is missing'])])]
   const open = async (ctx, route) => {
     const page = await ctx.newPage(); const errs = []
@@ -191,19 +191,25 @@ try {
   }
 
   // 3. nothing above made a browser send a report; then the control: an injected script must be reported, end to end
+  await new Promise(r => setTimeout(r, 1500))
   const before = reportsLogged()
   if (before) fail('/api/csp-report', `${before} report(s) reached the server from the pages above`)
   {
     const { page } = await open(signedCtx, '/app/leads')
-    const response = page.waitForResponse(r => new URL(r.url()).pathname === '/api/csp-report' && r.request().method() === 'POST').catch(() => null)
     await page.evaluate(() => { window.__cspViolations.length = 0; const script = document.createElement('script'); script.textContent = 'window.__injected = 1'; document.head.appendChild(script) })
     const violation = await page.waitForFunction(() => window.__cspViolations.length > 0).then(() => true, () => false)
     const seen = await page.evaluate(() => window.__cspViolations)
     if (!violation || !seen.some(v => v.startsWith('enforce script-src'))) fail('control', `an injected inline script raised no enforced violation: ${JSON.stringify(seen)}`)
     if (await page.evaluate(() => window.__injected === 1)) fail('control', 'the injected inline script ran')
-    const report = await response
-    if (!report || !report.ok()) fail('control', 'the report did not reach /api/csp-report successfully')
-    else console.log('ok   control: an injected inline script was blocked and the report endpoint accepted it')
+    let logged = false
+    for (let i = 0; i < 40 && !logged; i++) { logged = reportsLogged() > before; if (!logged) await new Promise(r => setTimeout(r, 250)) }
+    if (!logged) fail('control', 'the report never reached /api/csp-report (no csp_report line in the server log)')
+    else {
+      const line = srv.log().split('\n').filter(l => l.includes('"type":"csp_report"')).at(-1)
+      const want = '{"level":"warn","type":"csp_report","directive":"script-src-elem","blocked":"inline","path":"/app/leads","disposition":"enforce"}'
+      if (line !== want) fail('control', `the logged report is ${line}, expected ${want}`)
+      else console.log('ok   control: an injected inline script was blocked and the server logged its reduced report')
+    }
     await page.close()
   }
 } finally {
