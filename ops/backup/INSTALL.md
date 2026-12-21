@@ -165,11 +165,15 @@ alert each hour until it has caught up; that is the flood guard, not a fault.
 
 ```bash
 REVIEWED=<the reviewed commit, 40 characters>
-sudo git clone <this repository's clone URL> /root/dazl-reviewed \
-  && sudo git -C /root/dazl-reviewed checkout --detach "$REVIEWED" \
+{ sudo test -d /root/dazl-reviewed/.git || sudo git clone <this repository's clone URL> /root/dazl-reviewed; } \
+  && sudo git -C /root/dazl-reviewed fetch --quiet origin \
+  && sudo git -C /root/dazl-reviewed checkout --quiet --detach "$REVIEWED" \
   && [ "$(sudo git -C /root/dazl-reviewed rev-parse HEAD)" = "$REVIEWED" ] \
+  && [ -z "$(sudo git -C /root/dazl-reviewed status --porcelain)" ] \
   && sudo bash /root/dazl-reviewed/ops/backup/install-prod.sh --offhost rclone:dazl-s3:<bucket>/prod --alert-url <https webhook>
 ```
+
+Run the same command again to retry: it re-checks the checkout at the reviewed commit, with no local edits, before every run.
 
 Pull mode (section 0b): `--offhost /var/backups/dazl-offhost` instead of the bucket (no rclone needed).
 

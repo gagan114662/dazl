@@ -47,11 +47,14 @@ By hand, one command clones, pins and verifies the reviewed commit and only then
 scp ~/dazl-backup-keys/dazl-prod-backups-<id>.s3.env ubuntu@<the box>:/home/ubuntu/dazl-backup.s3.env
 ssh ubuntu@<the box>
 REVIEWED=<the reviewed commit, 40 characters>
-sudo git clone <this repository's clone URL> /root/dazl-reviewed \
-  && sudo git -C /root/dazl-reviewed checkout --detach "$REVIEWED" \
+{ sudo test -d /root/dazl-reviewed/.git || sudo git clone <this repository's clone URL> /root/dazl-reviewed; } \
+  && sudo git -C /root/dazl-reviewed fetch --quiet origin \
+  && sudo git -C /root/dazl-reviewed checkout --quiet --detach "$REVIEWED" \
   && [ "$(sudo git -C /root/dazl-reviewed rev-parse HEAD)" = "$REVIEWED" ] \
+  && [ -z "$(sudo git -C /root/dazl-reviewed status --porcelain)" ] \
   && sudo bash /root/dazl-reviewed/ops/backup/install-prod-offhost.sh --credentials /home/ubuntu/dazl-backup.s3.env
-# nothing runs unless the clone, the checkout and the commit check all succeed; add --dry-run to the last line to preview
+# The same command previews (add --dry-run to its last line), installs and retries: each time it re-checks the checkout at
+# the reviewed commit with no local edits, and runs nothing otherwise.
 ```
 
 A pass is three `PASS` lines and `ALL PASS`:

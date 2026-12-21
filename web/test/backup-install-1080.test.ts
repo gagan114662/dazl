@@ -272,14 +272,16 @@ test('install: usage errors change nothing', () => {
 // the run is refused (exit 97) unless both mounts are read back from /proc/self/mountinfo first, so the installers can
 // never reach the real host. A kernel that forbids the namespace fails these tests instead of running them unisolated.
 const MUTATORS = ['install', 'chown', 'chmod', 'chgrp', 'mv', 'cp', 'ln', 'rm', 'mkdir', 'tee', 'systemctl', 'apt-get']
-const standIn = (withGetfacl: boolean) => {
+// untouched(r): the seeded config, unit and script destinations were not written, truncated or replaced
+const untouched = (r: { out: string }) => assert.ok(!r.out.includes('TREECHANGED'), 'a seeded destination changed:\n' + r.out)
+const standIn = (withGetfacl: boolean, withAge = true) => {
   const dir = mkdtempSync(path.join(T, 'box-')), bin = path.join(dir, 'bin'), log = path.join(dir, 'mutations.log')
   mkdirSync(bin); writeFileSync(log, '')
   const skip = new Set([...MUTATORS, 'getfacl', 'id', 'sudo', 'age', 'node', 'chattr', 'lsattr'])
   for (const d of ['/usr/bin', '/bin']) for (const f of readdirSync(d)) { if (skip.has(f) || existsSync(path.join(bin, f))) continue; try { symlinkSync(realpathSync(path.join(d, f)), path.join(bin, f)) } catch { /* a dangling link in the system's bin */ } }  // resolved now: /etc/alternatives is not there in the box
   const stub = (name: string, body: string) => { writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`); chmodSync(path.join(bin, name), 0o755) }
   for (const m of MUTATORS) stub(m, `echo "${m} $*" >> "${log}"`)
-  for (const t of ['age', 'node', 'chattr', 'lsattr']) stub(t, 'exit 0')
+  for (const t of [...(withAge ? ['age'] : []), 'node', 'chattr', 'lsattr']) stub(t, 'exit 0')
   stub('id', '[ "$*" = "-u" ] && { echo 0; exit 0; }\nexec /usr/bin/id "$@"')
   stub('sudo', `[ "$1" = "-u" ] && shift 2
 if [ "$1" = env ]; then shift; [ "$1" = -i ] && shift; shift; PATH="${bin}" exec "$@"; fi
@@ -293,7 +295,13 @@ exit 0`)
     grep -Eq '^[0-9]+ [0-9]+ [0-9:]+ [^ ]+ /etc .* - tmpfs ' /proc/self/mountinfo && grep -Eq '^[0-9]+ [0-9]+ [0-9:]+ [^ ]+ /usr/local .* - tmpfs ' /proc/self/mountinfo || exit 97
     printf 'root:x:0:0:root:/root:/bin/sh\\n%s:x:%s:%s::/home/x:/bin/sh\\n' "${me}" "$(/usr/bin/id -u)" "$(/usr/bin/id -g)" > /etc/passwd
     printf 'root:x:0:\\n%s:x:%s:\\n' "${me}" "$(/usr/bin/id -g)" > /etc/group
-    PATH="$BOXBIN" exec /usr/bin/bash "$@"`
+    mkdir -p /etc/dazl-backup /etc/systemd/system /usr/local/lib/dazl-backup
+    echo seed-key > /etc/dazl-backup/s3.env; echo seed-unit > /etc/systemd/system/dazl-backup.service; echo seed-script > /usr/local/lib/dazl-backup/prod-run.sh
+    tree() { find /etc/dazl-backup /etc/systemd/system /usr/local -printf '%p %y %m %U %s\\n' -type f -exec sha256sum {} + | sort | sha256sum; }
+    before=$(tree)
+    PATH="$BOXBIN" /usr/bin/bash "$@"; rc=$?
+    [ "$(tree)" = "$before" ] || echo TREECHANGED >&2
+    exit $rc`
   const sh = (script: string, args: string[]) => {
     const env = { PATH: process.env.PATH!, BOXBIN: bin, HOME: process.env.HOME!, ...LIVE } as unknown as NodeJS.ProcessEnv
     const r = spawnSync('unshare', ['-Urm', 'bash', '-c', inner, 'box', path.join(ops, script), ...args], { encoding: 'utf8', env, timeout: 60_000 })
@@ -308,19 +316,19 @@ test('install: without getfacl it exits before writing anything', () => {
   const box = standIn(false), backupDir = path.join(box.dir, 'backups')
   const r = box.sh('install-prod.sh', ['--db', box.db, '--backup-dir', backupDir])
   assert.equal(r.code, 1, r.out); assert.match(r.out, /getfacl is not installed for .*apt-get install -y acl.*Nothing was changed/)
-  assert.equal(box.mutations(), ''); assert.ok(!existsSync(backupDir))
+  assert.equal(box.mutations(), ''); untouched(r); assert.ok(!existsSync(backupDir))
 })
 test('install: an existing backup directory the job user cannot write is refused before anything changes', () => {
   const box = standIn(true), backupDir = path.join(box.dir, 'backups'); mkdirSync(backupDir); chmodSync(backupDir, 0o500)
   const r = box.sh('install-prod.sh', ['--db', box.db, '--backup-dir', backupDir])
   assert.equal(r.code, 1, r.out); assert.match(r.out, /exists but .* cannot write to it.*Nothing was changed/)
-  assert.equal(box.mutations(), '')
+  assert.equal(box.mutations(), ''); untouched(r)
 })
 test('install: a backup directory that is a dangling link is refused before anything changes', () => {
   const box = standIn(true), backupDir = path.join(box.dir, 'backups'); symlinkSync(path.join(box.dir, 'gone'), backupDir)
   const r = box.sh('install-prod.sh', ['--db', box.db, '--backup-dir', backupDir])
   assert.equal(r.code, 1, r.out); assert.match(r.out, /is not a directory \(or is a link\)/)
-  assert.equal(box.mutations(), '')
+  assert.equal(box.mutations(), ''); untouched(r)
 })
 test('install: with getfacl, the tools and an existing writable backup directory the prerequisites pass and the first write is reached', () => {
   const box = standIn(true), backupDir = path.join(box.dir, 'backups'); mkdirSync(backupDir)
@@ -329,21 +337,21 @@ test('install: with getfacl, the tools and an existing writable backup directory
   assert.match(box.mutations(), /^install -d -m 755 .*usr\/local\/lib\/dazl-backup/m, 'the first write (the script directory) was attempted')
 })
 test('install-prod-offhost: a missing getfacl refuses before age, the key file or the recipients are touched', () => {
-  const box = standIn(false), cred = path.join(box.dir, 'bucket.s3.env')
+  const box = standIn(false, false), cred = path.join(box.dir, 'bucket.s3.env')
   writeFileSync(cred, 'AWS_ACCESS_KEY_ID=AKIAEXAMPLEEXAMPLE1\nAWS_SECRET_ACCESS_KEY=0123456789abcdef0123456789abcdef01234567\nAWS_REGION=us-east-2\nDAZL_BACKUP_BUCKET=some-bucket\nDAZL_BACKUP_PREFIX=prod\nDAZL_BACKUP_AGE_RECIPIENT=age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n', { mode: 0o600 })
   mkdirSync(path.join(release, 'web/scripts/backup'), { recursive: true }); writeFileSync(path.join(release, 'web/scripts/backup/s3.mts'), '')
   const r = box.sh('install-prod-offhost.sh', ['--credentials', cred, '--db', box.db, '--backup-dir', path.join(box.dir, 'backups'), '--recipients', path.join(box.dir, 'recipients.txt'), '--app-env', cred])
   assert.equal(r.code, 1, r.out); assert.match(r.out, /getfacl is not installed.*Nothing was changed/s)
-  assert.equal(box.mutations(), ''); assert.ok(!existsSync(path.join(box.dir, 'recipients.txt')))
+  assert.equal(box.mutations(), ''); untouched(r); assert.ok(!existsSync(path.join(box.dir, 'recipients.txt')))
 })
 test('install-prod-offhost: a recipient file holding another key is refused before age, the key file or anything else is written', () => {
-  const box = standIn(true), cred = path.join(box.dir, 'bucket.s3.env'), recipients = path.join(box.dir, 'recipients.txt')
+  const box = standIn(true, false), cred = path.join(box.dir, 'bucket.s3.env'), recipients = path.join(box.dir, 'recipients.txt')
   writeFileSync(cred, 'AWS_ACCESS_KEY_ID=AKIAEXAMPLEEXAMPLE1\nAWS_SECRET_ACCESS_KEY=0123456789abcdef0123456789abcdef01234567\nAWS_REGION=us-east-2\nDAZL_BACKUP_BUCKET=some-bucket\nDAZL_BACKUP_PREFIX=prod\nDAZL_BACKUP_AGE_RECIPIENT=age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n', { mode: 0o600 })
   writeFileSync(recipients, 'age1zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n')
   mkdirSync(path.join(release, 'web/scripts/backup'), { recursive: true }); writeFileSync(path.join(release, 'web/scripts/backup/s3.mts'), '')
   const r = box.sh('install-prod-offhost.sh', ['--credentials', cred, '--db', box.db, '--backup-dir', path.join(box.dir, 'backups'), '--recipients', recipients, '--app-env', cred])
   assert.equal(r.code, 1, r.out); assert.match(r.out, /already exists and does not hold the public key.*Nothing was changed/s)
-  assert.equal(box.mutations(), ''); assert.match(readFileSync(recipients, 'utf8'), /^age1zzzz/)
+  assert.equal(box.mutations(), ''); untouched(r); assert.match(readFileSync(recipients, 'utf8'), /^age1zzzz/)
 })
 test('install: settings that differ from an existing env file are refused before any script is installed', () => {
   const root = mkdtempSync(path.join(T, 'env-')), e = path.join(root, 'etc/dazl-backup')
