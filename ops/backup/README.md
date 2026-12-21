@@ -11,6 +11,8 @@ Older, more detailed notes (the rclone and pull-over-ssh variants, retention num
 ## Before you start
 
 - This change must be **deployed to production** first: the box runs the live release's own backup scripts.
+- On the box: the `acl` package (`sudo apt-get install -y acl`), which provides `getfacl`. The backup job refuses to run
+  without it, so the installer stops before changing anything when it is missing.
 - On your Mac: the AWS CLI, signed in to the dazl AWS account (`aws sts get-caller-identity` shows it), and `age`
   (`brew install age`).
 

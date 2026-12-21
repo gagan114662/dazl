@@ -107,11 +107,26 @@ if [ "$MODE" = uninstall ]; then
 fi
 
 # --- checks before anything is written
+# A drop-in beats the unit file: one that sets another User= would keep the jobs on that account whatever this installs
+# (the #1083 move writes one; an early version of it set only UMask, which is how the jobs stayed on ubuntu).
+for f in "$UNITS"/dazl-backup.service.d/*.conf "$UNITS"/dazl-backup-check.service.d/*.conf; do
+  [ -f "$f" ] || continue
+  du=$(sed -n 's/^User=//p' "$f" | tail -1)
+  [ -z "$du" ] || [ "$du" = "$APP_USER" ] || die "$f sets User=$du but the jobs must run as $APP_USER (the owner of the live release): remove that drop-in or fix it. Nothing was changed."
+done
 if [ -z "$ROOT" ]; then
   id -u "$APP_USER" >/dev/null 2>&1 || die "no user '$APP_USER' on this host"
   [ -f "$DB" ] || die "the database $DB does not exist (give --db)"
   # node as the units will find it: the app user, systemd's default PATH (an nvm-only node would fail every run)
   sudo -u "$APP_USER" env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sh -c 'command -v node >/dev/null' || die "node is not on the default PATH for $APP_USER (the units run /usr/bin/env node): link it into /usr/local/bin"
+  # prod-run.sh refuses every run when it cannot read extended ACLs: installing it without getfacl would stop every backup
+  command -v getfacl >/dev/null || die "getfacl is not installed (apt-get install -y acl): prod-run.sh refuses to run without it, so installing now would stop every backup. Nothing was changed."
+  # An existing backup directory is the operator's and is never re-owned, so it must already be writable by the job's user.
+  # Checked here, before anything below changes /etc/dazl-backup, so a refusal leaves nothing behind.
+  if [ -e "$BACKUP_DIR" ]; then
+    [ -d "$BACKUP_DIR" ] && [ ! -L "$BACKUP_DIR" ] || die "$BACKUP_DIR exists and is not a directory"
+    sudo -u "$APP_USER" test -w "$BACKUP_DIR" || die "$BACKUP_DIR exists but $APP_USER cannot write it: fix its owner, or give another --backup-dir. Nothing was changed."
+  fi
   if [ -n "$OFFHOST" ]; then
     command -v age >/dev/null || die "age is not installed (apt-get install -y age): needed for the encrypted off-host copy"
     case "$OFFHOST" in rclone:*) command -v rclone >/dev/null || die "rclone is not installed (apt-get install -y rclone)" ;; s3:*) ;; *) [ -d "$OFFHOST" ] || die "--offhost $OFFHOST is not a directory" ;; esac
@@ -162,7 +177,6 @@ own() { [ -n "$ROOT" ] || chown "$1" "$2"; }
 install -d -m 755 "$LIB" "$UNITS"; install -d -m 750 "$ETC"; own "root:$GROUP" "$ETC"
 install -m 755 "$HERE/prod-run.sh" "$LIB/prod-run.sh"; install -m 755 "$HERE/live-release.sh" "$LIB/live-release.sh"
 install -m 644 "$HERE/code-trust.sh" "$LIB/code-trust.sh"   # prod-run.sh sources it: what the job may run (review of #2409)
-[ -n "$ROOT" ] || command -v getfacl >/dev/null || echo "WARNING: getfacl is missing (apt install acl): until it is installed prod-run.sh refuses to run, since extended ACLs cannot be checked" >&2
 
 # --- the env file: written once; an existing one is the operator's and is never rewritten
 want=$(cat <<EOF
@@ -203,8 +217,7 @@ fi
 # created only when absent; something that already exists is the operator's: never re-owned, never re-moded
 if [ ! -e "$ROOT$BACKUP_DIR" ]; then install -d -m 700 "$ROOT$BACKUP_DIR"; own "$APP_USER:$GROUP" "$ROOT$BACKUP_DIR"; echo "install-prod: created $BACKUP_DIR (700, $APP_USER)"
 else
-  [ -d "$ROOT$BACKUP_DIR" ] && [ ! -L "$ROOT$BACKUP_DIR" ] || die "$BACKUP_DIR exists and is not a directory"
-  [ -n "$ROOT" ] || sudo -u "$APP_USER" test -w "$BACKUP_DIR" || die "$BACKUP_DIR exists but $APP_USER cannot write it (left as it is: fix its owner, or give another --backup-dir)"
+  [ -d "$ROOT$BACKUP_DIR" ] && [ ! -L "$ROOT$BACKUP_DIR" ] || die "$BACKUP_DIR exists and is not a directory"   # the job user's write access was checked before anything was written
   echo "install-prod: $BACKUP_DIR already exists: left as it is"
 fi
 if [ ! -e "$ROOT$LEDGER" ]; then

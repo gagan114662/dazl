@@ -12,6 +12,11 @@ restore drills) but nothing installed it, and the unit templates named a release
 
 Who runs this: Hermes, on the box, from the live release's checkout (never a hand edit under `/etc/systemd`).
 
+**Prerequisites on the box:** the `acl` package (`sudo apt-get install -y acl`), which provides `getfacl`, and a backup
+directory the job's user can already write when it exists. `prod-run.sh` refuses to run without `getfacl`, so
+`install-prod.sh` (except under `--root`) exits before writing anything when it is missing, and likewise when an
+existing backup directory is not writable by the job's user (before `/etc/dazl-backup` is changed).
+
 ## 0. Once: the off-host destination and the keys (free)
 
 | what | how | cost |
@@ -21,7 +26,7 @@ Who runs this: Hermes, on the box, from the live release's checkout (never a han
 | copy tool | `rclone` (open source) | free |
 
 ```bash
-sudo apt-get install -y age rclone        # on the box
+sudo apt-get install -y acl age rclone    # on the box (acl: getfacl, which the job needs)
 # The three `aws` commands below run where the AWS CLI and an admin profile are (the operator's machine or CloudShell),
 # NOT on the box: the box has no aws CLI and needs none.
 # the bucket (private, versioned so an overwritten or deleted copy can be recovered)
@@ -114,7 +119,7 @@ path would be refused.
 **On the box** (root, before the installer of section 1):
 
 ```bash
-sudo apt-get install -y age rsync                                  # no rclone in this mode
+sudo apt-get install -y acl age rsync                              # no rclone in this mode
 sudo install -d -m 700 -o ubuntu -g ubuntu /var/backups/dazl-offhost
 sudo install -d -m 750 -g ubuntu /etc/dazl-backup && echo 'age1...' | sudo tee /etc/dazl-backup/recipients.txt
 command -v rrsync || ls /usr/share/doc/rsync/scripts/                # rrsync: /usr/bin/rrsync (rsync >= 3.2.4)
