@@ -19,9 +19,18 @@ export function loginFailure(error: unknown) {
   if (failure?.code === 'ENOENT') return 'Codex CLI not found. No model calls made.'
   return 'Could not verify the Codex login. Sign in with ChatGPT. No API fallback.'
 }
+// A managed Mac can deny CLI alias creation even when login succeeds. Ignore
+// only that exact startup warning on stderr. Reject mixed or unknown logins.
+export function chatGptStatus(stdout: string, stderr: string): boolean {
+  const warning = 'WARNING: proceeding, even though we could not create PATH aliases: Operation not permitted (os error 1)'
+  const lines = stderr.trim().split(/\r?\n/)
+  if (lines[0] === warning) lines.shift()
+  return [stdout, ...lines].join('\n').trim() === 'Logged in using ChatGPT'
+}
+
 export async function signedIn() {
   const result = await run('codex', ['login', 'status'], { env: childEnv(), timeout: 15000 })
-  return (result.stdout + '\n' + result.stderr).trim() === 'Logged in using ChatGPT'
+  return chatGptStatus(result.stdout, result.stderr)
 }
 
 export function settings(search: boolean, luna = false) {
