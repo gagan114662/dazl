@@ -307,7 +307,7 @@ exit 0`)
       exit $rc' box "$@"`
   const sh = (script: string, args: string[]) => {
     const env = { PATH: process.env.PATH!, BOXBIN: bin, HOME: process.env.HOME!, ...LIVE } as unknown as NodeJS.ProcessEnv
-    const run = (pre: string[], flags: string[]) => spawnSync('timeout', ['-k', '5', '45', ...pre, 'unshare', ...flags, 'bash', '-c', inner, 'box', path.join(ops, script), ...args], { encoding: 'utf8', env, timeout: 60_000 })
+    const run = (pre: string[], flags: string[]) => spawnSync('/usr/bin/timeout', ['-k', '5', '45', ...pre, '/usr/bin/unshare', ...flags, '/usr/bin/bash', '-c', inner, 'box', path.join(ops, script), ...args], { encoding: 'utf8', env, timeout: 60_000 })
     let r = run([], ['-Urm'])
     // GitHub's runner image forbids unprivileged user namespaces (unshare: write failed /proc/self/uid_map). There a private
     // mount namespace made with passwordless sudo isolates the same way, but only the mounts and the seeding run as root:
@@ -315,7 +315,10 @@ exit 0`)
     // an ordinary run has. Either way the script proves /etc and /usr/local are fresh tmpfs before the installer starts.
     if (/unshare: .*Operation not permitted/.test(r.stderr)) {
       const uid = process.getuid!(), gid = process.getgid!()
-      r = run(['sudo', '-n', 'env', `ME_UID=${uid}`, `ME_GID=${gid}`, `DROP=setpriv --reuid=${uid} --regid=${gid} --clear-groups`, ...Object.entries(env).map(([k, v]) => `${k}=${v}`)], ['-m'])
+      assert.ok(uid !== 0 && gid !== 0, 'the sudo fallback needs a non-root test user to hand the installer to; run the tests unprivileged')
+      // the whole root phase runs with a fixed system PATH and absolute tools, never the caller's PATH
+      const rootEnv = Object.entries(env).filter(([k]) => k !== 'PATH').map(([k, v]) => `${k}=${v}`)
+      r = run(['/usr/bin/sudo', '-n', '/usr/bin/env', '-i', 'PATH=/usr/sbin:/usr/bin:/sbin:/bin', `ME_UID=${uid}`, `ME_GID=${gid}`, `DROP=/usr/bin/setpriv --reuid=${uid} --regid=${gid} --clear-groups`, ...rootEnv], ['-m'])
     }
     const why = r.stdout + r.stderr
     assert.ifError(r.error)
