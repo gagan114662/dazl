@@ -24,7 +24,9 @@ async function search(onModel: (call: ModelCall) => Response | void) {
       const cost = (scan.db.prepare('SELECT spend_cap_reserved_usd AS usd FROM scan_jobs WHERE id = ?').get(scan.job.id) as { usd: number }).usd
       const saved = scan.db.prepare('SELECT report FROM scan_run_report WHERE job_id = ?').get(scan.job.id) as { report: string } | undefined
       const report = saved ? JSON.parse(saved.report) : null
-      const outcome = scanOutcome({ id: scan.job.id, status: 'failed', error: scan.row().error, spend_usd: cost, ...outcomeInputs(report, [], 'failed') } as never)
+      // The saved-lead count changes the words (#2124): a stopped search that kept leads drops the sentence saying nothing was concluded.
+      const saved_leads = scan.leads().length
+      const outcome = scanOutcome({ id: scan.job.id, status: 'failed', error: scan.row().error, spend_usd: cost, lead_count: saved_leads, ...outcomeInputs(report, [], 'failed') } as never)
       const shown = (await scan.shown() as unknown as { outcome: { label: string; detail?: string } }).outcome
       assert.deepEqual([shown.label, shown.detail], [outcome.label, outcome.detail], 'the search page says the same')
       return { result, scan, w, cost, report, outcome }
