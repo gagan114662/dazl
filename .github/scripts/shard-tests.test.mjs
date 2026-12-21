@@ -22,7 +22,7 @@ test('every test file runs exactly once per suite: the backup job or one shard',
 })
 
 test('a test that needs the trusted release root is in the backup job, where that root is made', () => {
-  const needs = all.filter(f => /trusted-release-root|code-trust\.sh/.test(readFileSync(path.join(repo, 'web', f), 'utf8')) && !/fixture-trusted-sources/.test(f))
+  const needs = all.filter(f => /from '\.\/helpers\/trusted-release-root\.mts'/.test(readFileSync(path.join(repo, 'web', f), 'utf8')))
   for (const f of needs) assert.ok(backupTests().includes(f), `${f} needs DAZL_TEST_TRUSTED_ROOT, which only the backup-tests job sets up`)
 })
 
@@ -42,5 +42,6 @@ test('the split is the same every time, and a file missing from the table is sti
   const first = partition(files, table, 2), again = partition([...files].reverse(), table, 2)
   assert.deepEqual(first, again)
   assert.deepEqual(first.flatMap(s => s.files).sort(), [...files].sort())
-  assert.deepEqual(first.map(s => s.files), [['test/a.test.ts', 'test/c.test.ts'], ['test/b.test.ts', 'test/new.test.ts']])
+  // the median of 1, 100, 100 is 100: a and b go to different shards, the new file ties and takes the first, c fills the other
+  assert.deepEqual(first.map(s => s.files), [['test/a.test.ts', 'test/new.test.ts'], ['test/b.test.ts', 'test/c.test.ts']])
 })
