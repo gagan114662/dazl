@@ -58,6 +58,13 @@ export function smtpFollowupWait(db: Database.Database, tenantId: string, sentFr
   return box.readAt === null || now - box.readAt > REPLY_SAFETY_STALE_S ? 'mailbox_reading_stale' : null
 }
 
+// The address a set still waiting on follow-ups sent its first email from, when that email left an app-password mailbox.
+export function smtpSetSender(db: Database.Database, tenantId: string): string | null {
+  const row = db.prepare(`SELECT m.sent_from FROM sequences s JOIN outreach_messages m ON m.id = s.message_id AND m.tenant_id = s.tenant_id
+    WHERE s.tenant_id = ? AND s.status IN ('approved','active') AND m.smtp_message_id IS NOT NULL AND m.sent_from IS NOT NULL LIMIT 1`).get(tenantId) as { sent_from: string } | undefined
+  return row?.sent_from ?? null
+}
+
 // When the oldest email still on record went out from this address (unix seconds), or null: how far back a new read
 // position has to start so that no answer to any of them is left unread.
 export function oldestSendFrom(db: Database.Database, tenantId: string, email: string): number | null {
