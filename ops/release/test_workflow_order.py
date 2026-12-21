@@ -30,9 +30,11 @@ class WorkflowOrder(unittest.TestCase):
             (t / 'bin' / 'ssh').write_text('#!/bin/sh\nfor a; do last=$a; done\necho "ssh $last" >> "$LOG"\n')
             (t / 'bin' / 'curl').write_text('#!/bin/sh\necho 200\n')
             (t / 'bin' / 'node').write_text('#!/bin/sh\necho "node $*" >> "$LOG"\ncase "$*" in *"$FAIL"*) [ -n "$FAIL" ] && exit 1;; esac\nexit 0\n')
-            for n in ('ssh', 'curl', 'node'): (t / 'bin' / n).chmod(0o755)
+            (t / 'bin' / 'gh').write_text('#!/bin/sh\necho "[]"\n')
+            for n in ('ssh', 'curl', 'node', 'gh'): (t / 'bin' / n).chmod(0o755)
             env = {'PATH': f"{t / 'bin'}:{os.environ['PATH']}", 'LOG': str(log), 'FAIL': fail or '', 'H': 'host', 'U': 'u',
-                   'CMD': 'installer', 'SHA': SHA, 'MANIFEST': 'ops/acceptance/batches/x.json'}
+                   'CMD': 'installer', 'SHA': SHA, 'MANIFEST': 'ops/acceptance/batches/x.json',
+                   'RUNNER_TEMP': str(t), 'GITHUB_REPOSITORY': 'o/r'}
             failed = None
             for s in steps():
                 r = subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', s['run']], cwd=t, env=env, capture_output=True, text=True)
