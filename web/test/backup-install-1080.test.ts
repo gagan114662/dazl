@@ -24,6 +24,12 @@ const skip = hasAge ? false : 'age is not installed (apt install age)'
 const T = mkdtempSync(path.join(tmpdir(), 'backup-install-'))
 // the stand-in release lives where prod-run.sh's guard accepts it (not under /tmp: anyone can write there)
 const RT = trustedReleaseRoot('backup-install-')
+// jobPath creates system-bin exclusively. Build it once per private test root, even
+// when both the link control and the encrypted restore run. Never reuse another root.
+let fixturePath: string | undefined
+function backupJobPath(note: (message: string) => void): string {
+  return fixturePath ??= jobPath(RT, note)
+}
 test.after(() => { rmSync(T, { recursive: true, force: true }); rmSync(RT, { recursive: true, force: true }) })
 
 // the box as the scripts see it: a Caddyfile, the port conf deploy-prod.sh writes, and a release directory
@@ -61,7 +67,7 @@ test('the code trust gate checks a mutable directory before resolving its link',
   mkdirSync(redirect, { recursive: true, mode: 0o777 }); chmodSync(redirect, 0o777)
   const through = path.join(redirect, 'current')
   symlinkSync(pkg, through, 'dir')
-  const PATH = jobPath(RT, s => t.diagnostic(s))
+  const PATH = backupJobPath(s => t.diagnostic(s))
   const checked = spawnSync('bash', ['-c', '. "$1"; code_trust "$(id -un)" "$2"', 'trust', path.join(ops, 'code-trust.sh'), through],
     { encoding: 'utf8', env: { PATH, HOME: process.env.HOME! } as unknown as NodeJS.ProcessEnv })
   assert.equal(checked.status, 1, checked.stdout + checked.stderr)
@@ -157,7 +163,7 @@ test('install -> hourly job -> check -> restore from the off-host copy, with the
   mkdirSync(backups, { recursive: true, mode: 0o700 })   // the same: on the box install-prod.sh creates it (700, the app user)
   assert.equal(env.DAZL_TOMBSTONE_LEDGER, ledger, "the app's own ledger path, read from its run env")
   // the live release holds copies of this checkout's code, and the job runs with a trusted PATH, as on the box
-  copyRelease(release); const PATH = jobPath(RT, s => t.diagnostic(s)); assertTrusted(release, PATH)
+  copyRelease(release); const PATH = backupJobPath(s => t.diagnostic(s)); assertTrusted(release, PATH)
   const jobEnv = { ...env, ...LIVE, PATH }
   const entry = path.join(root, 'usr/local/lib/dazl-backup/prod-run.sh')
   r = run(entry, ['backup'], jobEnv); assert.equal(r.code, 0, r.out); assert.match(r.out, /"type":"backup","ok":true,.*"offhost":true/)
