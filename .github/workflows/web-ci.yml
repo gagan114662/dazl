@@ -1,7 +1,7 @@
 name: web-ci
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review, converted_to_draft]
     # Include the load harness and keep required checks reporting for every PR.
     paths: ["load/**", "**"]
   push:
@@ -27,6 +27,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       web: ${{ steps.scope.outputs.web }}
+      backup: ${{ steps.scope.outputs.backup }}
     steps:
       - if: github.event_name == 'pull_request'
         uses: actions/checkout@v4
@@ -34,12 +35,17 @@ jobs:
           fetch-depth: 2
       - id: scope
         run: |
-          web=true
+          web=true backup=true
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             files=$(git diff --name-only --no-renames HEAD^1 HEAD)
             if [ -n "$files" ] && ! grep -qvE '^((ops|docs)/|[^/]+\.md$)' <<< "$files"; then web=false; fi
+            # The backup tests (.github/ci/backup-tests.txt) get a job of their own. On a PR it runs only when something they
+            # run, copy or load changes; main always runs it, so no file goes unrun after a merge.
+            backup=false
+            if grep -qE '^(ops/backup/|web/scripts/backup/|web/test/helpers/|web/package(-lock)?\.json$|\.github/ci/backup-tests\.txt$|\.github/scripts/trusted-test-root\.sh$|\.github/workflows/web-ci\.yml$|web/test/(backup-install-1080|code-trust-memory|fixture-node-copy-guard|fixture-path-mirror-guard|offhost-s3-1080|prod-run-trust-2409)\.test\.ts$)' <<< "$files"; then backup=true; fi
           fi
           echo "web=$web" >> "$GITHUB_OUTPUT"
+          echo "backup=$backup" >> "$GITHUB_OUTPUT"
 
   fast-pr:
     if: github.event_name == 'pull_request'
@@ -85,7 +91,7 @@ jobs:
           if (( ${#files[@]} )); then npx eslint -- "${files[@]}"; fi
           npm run check:unused
       - name: Run affected unit tests
-        if: "needs.scope.outputs.web == 'false' || (!contains(github.event.pull_request.labels.*.name, 'ready-to-merge') && !contains(github.event.pull_request.labels.*.name, 'quest-approved'))"
+        if: "needs.scope.outputs.web == 'false' || (github.event.pull_request.draft == true && !contains(github.event.pull_request.labels.*.name, 'ready-to-merge') && !contains(github.event.pull_request.labels.*.name, 'quest-approved'))"
         env:
           PR_BASE_SHA: ${{ steps.pr_base.outputs.sha }}
         run: |
@@ -113,7 +119,7 @@ jobs:
   # test-postgres jobs below keep the required check names and fail unless every shard passed.
   sqlite-shard:
     needs: scope
-    if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) && needs.scope.outputs.web != 'false' }}
+    if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) && needs.scope.outputs.web != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -133,9 +139,6 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci
-      - name: A trusted place for the backup tests' stand-in releases (outside /home, owned by the job user, 0700)
-        working-directory: .
-        run: bash .github/scripts/trusted-test-root.sh
       - name: Full-repo typecheck on non-PR events
         if: matrix.shard == 1 && github.event_name != 'pull_request'
         run: npm run check:unused
@@ -162,8 +165,9 @@ jobs:
           (( ${#files[@]} > 0 )) || { echo "::error::Missing test selection (NONE must be explicit)"; exit 1; }
           selected=$(printf '%s\n' "${files[@]}" | LC_ALL=C sort)
           [[ $(printf '%s\n' "$selected" | uniq | wc -l) -eq ${#files[@]} ]] || { echo "::error::Duplicate test selection"; exit 1; }
-          mapfile -t mine < <(printf '%s\n' "$selected" | awk -v n=4 -v i=${{ matrix.shard }} 'NF && (NR-1)%n==i-1')
-          echo "shard ${{ matrix.shard }}/4: ${#mine[@]} of ${#files[@]} files"
+          # a share of measured seconds, not of names; the backup tests run in the backup-tests job instead (shard-tests.mjs)
+          mapfile -t mine < <(node "$GITHUB_WORKSPACE/.github/scripts/shard-tests.mjs" sqlite ${{ matrix.shard }} ${{ strategy.job-total }} "${files[@]}")
+          echo "shard ${{ matrix.shard }}/${{ strategy.job-total }}: ${#mine[@]} of ${#files[@]} files"
           if (( ${#mine[@]} > 0 )); then
             SITECRAWL_ENABLED=0 NEWS_SEARCH_ENABLED=0 node --experimental-strip-types --import ./test/helpers/net-fence.ts --test "${mine[@]}"
           fi
@@ -173,7 +177,7 @@ jobs:
   # Modules not yet moved to lib/db/client.ts still run on SQLite in this job (docs/PLATFORM.md step 2).
   postgres-shard:
     needs: scope
-    if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) && needs.scope.outputs.web != 'false' }}
+    if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) && needs.scope.outputs.web != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -206,9 +210,6 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci
-      - name: A trusted place for the backup tests' stand-in releases (outside /home, owned by the job user, 0700)
-        working-directory: .
-        run: bash .github/scripts/trusted-test-root.sh
       - name: Full test suite
         env:
           SEL: ALL
@@ -229,8 +230,9 @@ jobs:
           (( ${#files[@]} > 0 )) || { echo "::error::Missing test selection (NONE must be explicit)"; exit 1; }
           selected=$(printf '%s\n' "${files[@]}" | LC_ALL=C sort)
           [[ $(printf '%s\n' "$selected" | uniq | wc -l) -eq ${#files[@]} ]] || { echo "::error::Duplicate test selection"; exit 1; }
-          mapfile -t mine < <(printf '%s\n' "$selected" | awk -v n=4 -v i=${{ matrix.shard }} 'NF && (NR-1)%n==i-1')
-          echo "shard ${{ matrix.shard }}/4: ${#mine[@]} of ${#files[@]} files"
+          # a share of measured seconds, not of names; the backup tests run in the backup-tests job instead (shard-tests.mjs)
+          mapfile -t mine < <(node "$GITHUB_WORKSPACE/.github/scripts/shard-tests.mjs" postgres ${{ matrix.shard }} ${{ strategy.job-total }} "${files[@]}")
+          echo "shard ${{ matrix.shard }}/${{ strategy.job-total }}: ${#mine[@]} of ${#files[@]} files"
           if (( ${#mine[@]} > 0 )); then
             SITECRAWL_ENABLED=0 NEWS_SEARCH_ENABLED=0 node --experimental-strip-types --import ./test/helpers/net-fence.ts --test "${mine[@]}"
           fi
@@ -243,6 +245,42 @@ jobs:
         if: matrix.shard == 1
         run: DAZL_PG_ADMIN=$DAZL_TEST_PG_URL node --experimental-strip-types --test test/leads-read-pg-live.test.ts
 
+  # The backup tests (.github/ci/backup-tests.txt) run here and in no shard. They run the real ops/backup/code-trust.sh over a
+  # copied release and the system's executables, which takes minutes however it is split, and they need a trusted place outside
+  # /home. On a PR this job runs when scope says the backup code, its helpers or these files changed; on main, always.
+  backup-tests:
+    needs: scope
+    if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) && needs.scope.outputs.backup == 'true' }}
+    runs-on: ${{ github.event_name == 'pull_request' && vars.PR_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - name: A trusted place for the backup tests' stand-in releases (outside /home, owned by the job user, 0700)
+        working-directory: .
+        run: bash .github/scripts/trusted-test-root.sh
+      - run: bash "$GITHUB_WORKSPACE/.github/scripts/apt-install.sh" -q age
+      - name: Backup tests
+        env:
+          DAZL_REQUIRE_AGE: "1"
+        run: |
+          mapfile -t files < ../.github/ci/backup-tests.txt
+          (( ${#files[@]} > 0 )) || { echo "::error::No backup tests listed"; exit 1; }
+          for f in "${files[@]}"; do
+            [[ "$f" =~ ^test/[a-zA-Z0-9_.-]+\.test\.ts$ && -f "$f" ]] || { echo "::error::Invalid backup test entry"; exit 1; }
+          done
+          SITECRAWL_ENABLED=0 NEWS_SEARCH_ENABLED=0 node --experimental-strip-types --import ./test/helpers/net-fence.ts --test "${files[@]}"
+
   # Required check names are stable. A full run must pass every shard, and a PR must pass the fast checks.
   # Before the label these three jobs are SKIPPED, never red: a red check always means something failed. GitHub counts a
   # skipped required check as passed, so a deferred job must not carry the required name: it is skipped under its own name,
@@ -250,22 +288,29 @@ jobs:
   # GitHub shows the name of a skipped job as the raw expression (seen on #2394), so the expression starts with the plain words;
   # a non-empty string is true and changes nothing in the result.
   test-sqlite:
-    name: ${{ 'test-sqlite deferred until ready-to-merge' && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) && 'test-sqlite' || 'test-sqlite (deferred until ready-to-merge)' }}
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) }}
-    needs: [scope, fast-pr, sqlite-shard]
+    name: ${{ 'test-sqlite deferred until ready-to-merge' && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) && 'test-sqlite' || 'test-sqlite (deferred until ready-to-merge)' }}
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) }}
+    needs: [scope, fast-pr, sqlite-shard, backup-tests]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     env:
-      FULL_CI: ${{ github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved') }}
+      FULL_CI: ${{ github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved') }}
       EVENT: ${{ github.event_name }}
       WEB: ${{ needs.scope.outputs.web }}
       FAST: ${{ needs.fast-pr.result }}
       SHARDS: ${{ needs.sqlite-shard.result }}
+      BACKUP_NEEDED: ${{ needs.scope.outputs.backup }}
+      BACKUP: ${{ needs.backup-tests.result }}
     steps:
       - working-directory: .
         run: |
           if [ "$EVENT" = pull_request ] && [ "$FAST" != success ]; then
             echo "::error::Fast PR checks: $FAST"
+            exit 1
+          fi
+          # skipped is right only when the scope said no backup change; a skipped job that was needed is a failure
+          if [ "$FULL_CI" = true ] && ! { [ "$BACKUP" = success ] || { [ "$BACKUP" = skipped ] && [ "$BACKUP_NEEDED" = false ]; }; }; then
+            echo "::error::Backup tests: $BACKUP"
             exit 1
           fi
           if [ "$EVENT" = pull_request ] && [ "$FULL_CI" = true ] && [ "$WEB" = false ] && [ "$SHARDS" = skipped ]; then
@@ -274,13 +319,13 @@ jobs:
           [ "$FULL_CI" = true ] && [ "$SHARDS" = success ] || { echo "::error::Shards: $SHARDS"; exit 1; }
 
   test-postgres:
-    name: ${{ 'test-postgres deferred until ready-to-merge' && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) && 'test-postgres' || 'test-postgres (deferred until ready-to-merge)' }}
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) }}
+    name: ${{ 'test-postgres deferred until ready-to-merge' && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) && 'test-postgres' || 'test-postgres (deferred until ready-to-merge)' }}
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) }}
     needs: [scope, fast-pr, postgres-shard]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     env:
-      FULL_CI: ${{ github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved') }}
+      FULL_CI: ${{ github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved') }}
       EVENT: ${{ github.event_name }}
       WEB: ${{ needs.scope.outputs.web }}
       FAST: ${{ needs.fast-pr.result }}
@@ -299,20 +344,20 @@ jobs:
 
   # Reports the combined result of the two required database checks.
   full-suite:
-    name: ${{ 'full-suite deferred until ready-to-merge' && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) && 'full-suite' || 'full-suite (deferred until ready-to-merge)' }}
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) }}
+    name: ${{ 'full-suite deferred until ready-to-merge' && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) && 'full-suite' || 'full-suite (deferred until ready-to-merge)' }}
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) }}
     needs: [test-sqlite, test-postgres]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     env:
-      FULL_CI: ${{ github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved') }}
+      FULL_CI: ${{ github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved') }}
       SQLITE: ${{ needs.test-sqlite.result }}
       POSTGRES: ${{ needs.test-postgres.result }}
     steps:
       - name: Require the full tier and passing shards
         run: |
           if [ "$FULL_CI" != true ]; then
-            echo "::error::Add ready-to-merge or quest-approved to run the full suite before merging."
+            echo "::error::Mark the pull request ready for review, or add ready-to-merge or quest-approved, to run the full suite before merging."
             exit 1
           fi
           if [ "$SQLITE" != success ] || [ "$POSTGRES" != success ]; then
@@ -349,7 +394,7 @@ jobs:
   # A job that hit its own timeout does not make cancelled() true, so a real overrun is still reported.
   pr-budget:
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-    needs: [fast-pr, sqlite-shard, postgres-shard]
+    needs: [fast-pr, sqlite-shard, postgres-shard, backup-tests]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -358,9 +403,10 @@ jobs:
           FAST: ${{ needs.fast-pr.result }}
           R1: ${{ needs.sqlite-shard.result }}
           R2: ${{ needs.postgres-shard.result }}
+          R3: ${{ needs.backup-tests.result }}
         run: |
-          echo "fast-pr=$FAST test-sqlite=$R1 test-postgres=$R2"
-          if [ "$FAST" = cancelled ] || [ "$R1" = cancelled ] || [ "$R2" = cancelled ]; then
+          echo "fast-pr=$FAST test-sqlite=$R1 test-postgres=$R2 backup-tests=$R3"
+          if [ "$FAST" = cancelled ] || [ "$R1" = cancelled ] || [ "$R2" = cancelled ] || [ "$R3" = cancelled ]; then
             echo "::error::PR CI over the 20-minute budget (job cancelled by timeout). Open an optimization lane."
             exit 1
           fi

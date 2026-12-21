@@ -16,7 +16,7 @@ const workflow = readFileSync(new URL('../workflows/web-ci.yml', import.meta.url
 const blocks = [...workflow.matchAll(/^          # the full list[^\n]*\n(?:^          .*\n)+/gm)]
 function runShards(cwd, selection) {
   assert.equal(blocks.length, 2, 'each database lane must have its shard runner')
-  const env = {...process.env, SEL: selection}
+  const env = {...process.env, SEL: selection, GITHUB_WORKSPACE: fileURLToPath(new URL('../../', import.meta.url))}
   delete env.NODE_TEST_CONTEXT
   for (const [lane, [body]] of blocks.entries()) {
     // Count actual test callbacks, not reporter output: Node's TAP can print
@@ -25,7 +25,7 @@ function runShards(cwd, selection) {
     writeFileSync(trace, '')
     env.FIXTURE_CONSUMER_TRACE = trace
     for (let shard = 1; shard <= 4; shard++) {
-      const command = body.replaceAll('${{ github.event_name }}', 'pull_request').replaceAll('${{ matrix.shard }}', String(shard))
+      const command = body.replaceAll('${{ github.event_name }}', 'pull_request').replaceAll('${{ matrix.shard }}', String(shard)).replaceAll('${{ strategy.job-total }}', '4')
       const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', command], {
         cwd: join(cwd, 'web'), env, encoding: 'utf8',
       })
