@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { publicQaPage, personalTransport, settings, parseTurn, cliFailure, loginFailure } from '../scripts/codex-local.mts'
+import { publicQaPage, personalTransport, settings, parseTurn, cliFailure, loginFailure, chatGptStatus } from '../scripts/codex-local.mts'
 import { chatgptReady, chatgptRoute, subscriptionOnly } from '../scripts/matrix-chatgpt.mts'
 import { atsDate, atsList, atsPosting } from '../lib/discover/ats-dates.ts'
 import { fetchPublicHtml } from '../lib/net/public-fetch.ts'
@@ -281,4 +281,18 @@ test('#2249 one unclassified turn failure is tried once more and counted; a seco
     assert.equal(calls, 1, `${code} is never retried`)
     assert.equal(local.reason(), code)
   }
+})
+
+test('#2249 a denied PATH alias on macOS does not hide an unambiguous ChatGPT login', () => {
+  const warning = 'WARNING: proceeding, even though we could not create PATH aliases: Operation not permitted (os error 1)'
+  const ok = 'Logged in using ChatGPT'
+  assert.equal(chatGptStatus('', warning + '\r\n' + ok + '\r\n'), true)
+  assert.equal(chatGptStatus(ok, warning), true)
+  assert.equal(chatGptStatus('', ok), true)
+  assert.equal(chatGptStatus(ok, ''), true)
+  for (const bad of ['', 'Not logged in', 'Logged in using an API key', 'Unknown warning\n' + ok, ok + '\nLogged in using an API key', ok + '\n' + ok]) {
+    assert.equal(chatGptStatus('', warning + '\n' + bad), false)
+  }
+  assert.equal(chatGptStatus(ok, 'Unknown warning'), false)
+  assert.equal(chatGptStatus(warning + '\n' + ok, ''), false)
 })
