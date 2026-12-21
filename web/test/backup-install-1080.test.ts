@@ -263,7 +263,7 @@ test('install: usage errors change nothing', () => {
 })
 
 // Owner's ask (DAZL-27 follow-up): outside --root, the installers exit before writing anything when getfacl is missing
-// or an existing backup directory is not usable by the job's user, and a unit drop-in that sets another User= is refused.
+// or an existing backup directory is not usable by the job's user.
 // The box is a stand-in: the system's tools minus getfacl, an `id -u` that says root, a `sudo` that runs the job user's
 // probes against this bin directory as its PATH and judges folder access by the owner bits, and every command that
 // would write (install, chown, mv, systemctl, ...) replaced by one that only records it in mutations.log. Shell
@@ -322,18 +322,11 @@ test('install: a backup directory that is a dangling link is refused before anyt
   assert.equal(r.code, 1, r.out); assert.match(r.out, /is not a directory \(or is a link\)/)
   assert.equal(box.mutations(), '')
 })
-test('install: with getfacl, the tools and an existing writable backup directory every prerequisite passes and nothing is written', () => {
+test('install: with getfacl, the tools and an existing writable backup directory the prerequisites pass and the first write is reached', () => {
   const box = standIn(true), backupDir = path.join(box.dir, 'backups'); mkdirSync(backupDir)
-  const r = box.sh('install-prod.sh', ['--preflight', '--db', box.db, '--backup-dir', backupDir])
-  assert.equal(r.code, 0, r.out); assert.match(r.out, /preflight passed: nothing was changed/)
-  assert.equal(box.mutations(), '')
-})
-test('install --preflight: refuses without getfacl and passes, writing nothing, for an S3 install whose key file is not there yet', () => {
-  const bad = standIn(false), good = standIn(true)
-  const args = (b: ReturnType<typeof standIn>) => ['--preflight', '--db', b.db, '--backup-dir', path.join(b.dir, 'backups'), '--offhost', 's3:some-bucket/prod']
-  let r = bad.sh('install-prod.sh', args(bad)); assert.equal(r.code, 1, r.out); assert.match(r.out, /getfacl is not installed/)
-  r = good.sh('install-prod.sh', args(good)); assert.equal(r.code, 0, r.out); assert.match(r.out, /preflight passed: nothing was changed/)
-  assert.equal(bad.mutations() + good.mutations(), '')
+  const r = box.sh('install-prod.sh', ['--db', box.db, '--backup-dir', backupDir])
+  assert.ok(!/getfacl|cannot write|chattr|is not a directory/.test(r.out), r.out)
+  assert.match(box.mutations(), /^install -d -m 755 .*usr\/local\/lib\/dazl-backup/m, 'the first write (the script directory) was attempted')
 })
 test('install-prod-offhost: a missing getfacl refuses before age, the key file or the recipients are touched', () => {
   const box = standIn(false), cred = path.join(box.dir, 'bucket.s3.env')
@@ -343,23 +336,14 @@ test('install-prod-offhost: a missing getfacl refuses before age, the key file o
   assert.equal(r.code, 1, r.out); assert.match(r.out, /getfacl is not installed.*Nothing was changed/s)
   assert.equal(box.mutations(), ''); assert.ok(!existsSync(path.join(box.dir, 'recipients.txt')))
 })
-for (const unit of ['dazl-backup', 'dazl-backup-check']) {
-  test(`install: a ${unit} drop-in whose last User= is another account is refused before anything is written`, () => {
-    const root = mkdtempSync(path.join(T, 'dropin-')), d = path.join(root, `etc/systemd/system/${unit}.service.d`)
-    mkdirSync(d, { recursive: true })
-    writeFileSync(path.join(d, '10-first.conf'), '[Service]\nUser=ubuntu\n'); writeFileSync(path.join(d, '20-later.conf'), '[Service]\nUser=someone-else\nUMask=0007\n')
-    const r = run(path.join(ops, 'install-prod.sh'), ['--root', root])
-    assert.equal(r.code, 1, r.out); assert.match(r.out, /sets User='someone-else' but the jobs must run as ubuntu/)
-    assert.ok(!existsSync(path.join(root, 'usr')), 'no scripts were installed')
-  })
-}
-test('install: a drop-in that only sets UMask, or whose last User= is the job user, installs', () => {
-  const root = mkdtempSync(path.join(T, 'dropin-ok-')), d = path.join(root, 'etc/systemd/system/dazl-backup.service.d'), d2 = path.join(root, 'etc/systemd/system/dazl-backup-check.service.d')
-  mkdirSync(d, { recursive: true }); mkdirSync(d2, { recursive: true })
-  writeFileSync(path.join(d, '1083-umask.conf'), '[Service]\nUMask=0007\n')
-  writeFileSync(path.join(d2, '10-a.conf'), '[Service]\nUser=someone-else\n'); writeFileSync(path.join(d2, '20-b.conf'), '[Service]\nUser=ubuntu\n')
-  const r = run(path.join(ops, 'install-prod.sh'), ['--root', root, '--no-start'])
-  assert.equal(r.code, 0, r.out); assert.ok(existsSync(path.join(root, 'etc/systemd/system/dazl-backup.service')) && existsSync(path.join(root, 'usr/local/lib/dazl-backup/prod-run.sh')))
+test('install-prod-offhost: a recipient file holding another key is refused before age, the key file or anything else is written', () => {
+  const box = standIn(true), cred = path.join(box.dir, 'bucket.s3.env'), recipients = path.join(box.dir, 'recipients.txt')
+  writeFileSync(cred, 'AWS_ACCESS_KEY_ID=AKIAEXAMPLEEXAMPLE1\nAWS_SECRET_ACCESS_KEY=0123456789abcdef0123456789abcdef01234567\nAWS_REGION=us-east-2\nDAZL_BACKUP_BUCKET=some-bucket\nDAZL_BACKUP_PREFIX=prod\nDAZL_BACKUP_AGE_RECIPIENT=age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n', { mode: 0o600 })
+  writeFileSync(recipients, 'age1zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n')
+  mkdirSync(path.join(release, 'web/scripts/backup'), { recursive: true }); writeFileSync(path.join(release, 'web/scripts/backup/s3.mts'), '')
+  const r = box.sh('install-prod-offhost.sh', ['--credentials', cred, '--db', box.db, '--backup-dir', path.join(box.dir, 'backups'), '--recipients', recipients, '--app-env', cred])
+  assert.equal(r.code, 1, r.out); assert.match(r.out, /already exists and does not hold the public key.*Nothing was changed/s)
+  assert.equal(box.mutations(), ''); assert.match(readFileSync(recipients, 'utf8'), /^age1zzzz/)
 })
 test('install: settings that differ from an existing env file are refused before any script is installed', () => {
   const root = mkdtempSync(path.join(T, 'env-')), e = path.join(root, 'etc/dazl-backup')

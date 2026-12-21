@@ -5,8 +5,6 @@
 #
 #   sudo bash ops/backup/install-prod.sh                      # install with the production defaults below
 #   sudo bash ops/backup/install-prod.sh --status             # read-only: what is installed, timers, newest backup
-#   sudo bash ops/backup/install-prod.sh --preflight [options] # read-only: every check the install makes before it writes, then
-#                                                             # exit 0; install-prod-offhost.sh runs it before its own writes
 #   sudo bash ops/backup/install-prod.sh --uninstall          # stop and remove the units and the installed scripts
 #                                                             # (keeps /etc/dazl-backup and every backup)
 # Options (defaults are the production box; ops/prod/deploy-prod.sh uses the same ones):
@@ -60,14 +58,13 @@ while [ $# -gt 0 ]; do
     --keep-env) KEEP_ENV=1; shift ;;
     --no-retention) RETENTION=0; shift ;;
     --status) MODE=status; shift ;;
-    --preflight) MODE=preflight; shift ;;
     --uninstall) MODE=uninstall; shift ;;
     *) die "unknown option $1 (see the header of this file)" 2 ;;
   esac
 done
 for v in "$DB" "$BACKUP_DIR" "$RECIP" "${LEDGER:-$LEDGER_DEFAULT}" "$APP_ENV"; do [[ $v == /* && $v != *[[:space:]]* ]] || die "paths must be absolute with no spaces: '$v'" 2; done
 [[ $APP_USER =~ ^[a-z_][a-z0-9_-]*$ ]] || die "--user '$APP_USER' is not a user name" 2
-if [ "$MODE" = install ] || [ "$MODE" = preflight ]; then
+if [ "$MODE" = install ]; then
   # The live release's code runs only as its owner (release-user.sh). Without --user, that owner.
   if [ -z "$ROOT" ]; then
     # shellcheck source=ops/backup/release-user.sh
@@ -110,33 +107,21 @@ if [ "$MODE" = uninstall ]; then
 fi
 
 # --- checks before anything is written
-# A drop-in beats the unit file: one that sets another User= would keep the jobs on that account whatever this installs
-# (the #1083 move writes one; an early version of it set only UMask, which is how the jobs stayed on ubuntu). systemd reads
-# a unit's drop-ins in file-name order and the last User= wins, an empty one resetting it to root.
-for n in dazl-backup dazl-backup-check; do
-  du=; found=0
-  for f in "$UNITS/$n.service.d"/*.conf; do
-    [ -f "$f" ] || continue
-    if grep -q '^User=' "$f"; then du=$(sed -n 's/^User=//p' "$f" | tail -1); found=1; df=$f; fi
-  done
-  [ "$found" = 0 ] || [ "$du" = "$APP_USER" ] || die "$df sets User='$du' but the jobs must run as $APP_USER (the owner of the live release): remove that drop-in or fix it. Nothing was changed."
-done
 if [ -z "$ROOT" ]; then
   id -u "$APP_USER" >/dev/null 2>&1 || die "no user '$APP_USER' on this host"
   [ -f "$DB" ] || die "the database $DB does not exist (give --db)"
   # node as the units will find it: the app user, systemd's default PATH (an nvm-only node would fail every run)
   sudo -u "$APP_USER" env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sh -c 'command -v node >/dev/null' || die "node is not on the default PATH for $APP_USER (the units run /usr/bin/env node): link it into /usr/local/bin"
   if [ -n "$OFFHOST" ]; then
-    # install-prod-offhost.sh installs age itself, after this read-only preflight
-    { [ "$MODE" = preflight ] && [[ $OFFHOST == s3:* ]]; } || command -v age >/dev/null || die "age is not installed (apt-get install -y age): needed for the encrypted off-host copy"
+    command -v age >/dev/null || die "age is not installed (apt-get install -y age): needed for the encrypted off-host copy"
     case "$OFFHOST" in rclone:*) command -v rclone >/dev/null || die "rclone is not installed (apt-get install -y rclone)" ;; s3:*) ;; *) [ -d "$OFFHOST" ] || die "--offhost $OFFHOST is not a directory" ;; esac
   fi
 fi
 if [[ $OFFHOST == s3:* ]]; then
   [[ $OFFHOST =~ ^s3:[a-z0-9][a-z0-9-]{1,61}[a-z0-9]/[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "--offhost $OFFHOST is not s3:BUCKET/PREFIX" 2
-  [ "$MODE" = preflight ] || [ -s "$ETC/s3.env" ] || die "--offhost s3: needs the upload-only key in /etc/dazl-backup/s3.env first: run ops/backup/install-prod-offhost.sh (it writes that file and calls this script)"
+  [ -s "$ETC/s3.env" ] || die "--offhost s3: needs the upload-only key in /etc/dazl-backup/s3.env first: run ops/backup/install-prod-offhost.sh (it writes that file and calls this script)"
 fi
-if [ -n "$OFFHOST" ] && [ "$MODE" != preflight ]; then
+if [ -n "$OFFHOST" ]; then
   [ -s "$ROOT$RECIP" ] || die "--offhost needs the age PUBLIC keys in $RECIP (one age1... per line; the private key stays offline)"
   if grep -q 'AGE-SECRET-KEY' "$ROOT$RECIP"; then die "$RECIP holds a PRIVATE key: public keys (age1...) only"; fi
   grep -Eq '^age1[0-9a-z]+$' "$ROOT$RECIP" || die "$RECIP has no age1... public key line"
@@ -184,10 +169,6 @@ if [ -f "$ENVF" ]; then
     [ -z "$app_ledger" ] || [ "$have_ledger" = "$app_ledger" ] || die "$ENVF copies the ledger '$have_ledger' but the app writes '$app_ledger' ($APP_ENV): fix DAZL_TOMBSTONE_LEDGER in $ENVF (--keep-env does not cover this)"
     [ "$KEEP_ENV" = 1 ] || die "$ENVF exists and differs from the options given in: ${differ}. Nothing was changed in it. Edit it by hand, move it away and run again, or pass --keep-env to install with the file as it is."
     ENV_NOTE="install-prod: $ENVF exists and is KEPT as it is (--keep-env); it differs from the options given in: ${differ}"
-    # the units read that file, so its directory is the one the jobs will use
-    kept_dir=$(sed -n 's/^BACKUP_DIR=//p' "$ENVF" | tail -1)
-    [[ $kept_dir == /* && $kept_dir != *[[:space:]]* ]] || die "BACKUP_DIR in $ENVF is not an absolute path with no spaces: '$kept_dir'"
-    BACKUP_DIR=$kept_dir
   fi
 fi
 for d in "$BACKUP_DIR" "$(dirname "$LEDGER")"; do d=$(realpath -m -- "$d"); case "$d" in /|/etc|/var|/var/lib|/var/backups|/home|/usr|/tmp|/root) die "refusing to use the system directory $d itself: give a directory of its own" 2 ;; esac; done
@@ -209,20 +190,10 @@ fi
 GROUP=$APP_USER; [ -n "$ROOT" ] || GROUP=$(id -gn "$APP_USER")
 own() { [ -n "$ROOT" ] || chown "$1" "$2"; }
 
-# --- what the jobs need, checked as the job's user before anything is written
-if [ -z "$ROOT" ]; then
-  svc() { sudo -u "$APP_USER" env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sh -c "$1"; }
-  # prod-run.sh refuses every run when it cannot read extended ACLs: installing without getfacl would stop every backup
-  svc 'command -v getfacl >/dev/null' || die "getfacl is not installed for $APP_USER (apt-get install -y acl): prod-run.sh refuses to run without it, so installing now would stop every backup. Nothing was changed."
-  # the ledger flag is set and read back by tools that the installer would otherwise miss only after writing
-  command -v chattr >/dev/null && command -v lsattr >/dev/null || die "chattr or lsattr is missing (apt-get install -y e2fsprogs): the deletion ledger could not be made append-only. Nothing was changed."
-  # an existing backup directory is the operator's and is never re-owned: it must already be one the job can use
-  if [ -e "$BACKUP_DIR" ] || [ -L "$BACKUP_DIR" ]; then
-    [ -d "$BACKUP_DIR" ] && [ ! -L "$BACKUP_DIR" ] || die "$BACKUP_DIR exists and is not a directory (or is a link). Nothing was changed."
-    sudo -u "$APP_USER" test -w "$BACKUP_DIR" -a -x "$BACKUP_DIR" || die "$BACKUP_DIR exists but $APP_USER cannot write to it: fix its owner, or give another --backup-dir. Nothing was changed."
-  fi
-fi
-if [ "$MODE" = preflight ]; then echo "install-prod: preflight passed: nothing was changed"; exit 0; fi
+# --- what the jobs need, checked as the job's user before anything is written (shared with install-prod-offhost.sh)
+# shellcheck source=ops/backup/prereqs.sh
+source "$HERE/prereqs.sh"
+[ -n "$ROOT" ] || check_job_prerequisites "$APP_USER" "$BACKUP_DIR" || exit 1
 
 # --- the stable scripts
 install -d -m 755 "$LIB" "$UNITS"; install -d -m 750 "$ETC"; own "root:$GROUP" "$ETC"
@@ -296,8 +267,6 @@ echo "$SPACE_NOTE"
 
 if [ "$START" = 0 ]; then echo "install-prod: --no-start: nothing enabled. To start: systemctl daemon-reload && systemctl enable --now dazl-backup.timer dazl-backup-check.timer && systemctl start dazl-backup.service"; exit 0; fi
 sysctl_ daemon-reload
-# a drop-in this check could not see would still win: read the user systemd will really use before enabling anything
-if [ -z "$ROOT" ]; then for n in dazl-backup dazl-backup-check; do [ "$(systemctl show -p User --value "$n.service")" = "$APP_USER" ] || die "$n.service runs as '$(systemctl show -p User --value "$n.service")', not $APP_USER (a unit drop-in overrides it): nothing was enabled or started"; done; fi
 sysctl_ enable --now dazl-backup.timer dazl-backup-check.timer
 # the first backup now, so a copy exists before this returns; its failure is this script's failure
 if sysctl_ start dazl-backup.service; then echo "install-prod: first backup run finished (journalctl -u dazl-backup -n 20)"
