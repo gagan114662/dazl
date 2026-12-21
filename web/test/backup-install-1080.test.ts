@@ -298,19 +298,30 @@ exit 0`)
     { mkdir -p /etc/dazl-backup /etc/systemd/system /usr/local/lib/dazl-backup \\
       && echo seed-key > /etc/dazl-backup/s3.env && echo seed-unit > /etc/systemd/system/dazl-backup.service \\
       && echo seed-script > /usr/local/lib/dazl-backup/prod-run.sh; } || exit 98
-    tree() { set -o pipefail; find /etc/dazl-backup /etc/systemd/system /usr/local -printf '%p %y %m %U %G %s\\n' -type f -exec sha256sum {} + | sort | sha256sum; }
-    before=$(tree) || exit 98
-    PATH="$BOXBIN" /usr/bin/bash "$@"; rc=$?
-    after=$(tree) && [ "$after" = "$before" ] || echo TREECHANGED >&2
-    exit $rc`
+    [ -z "$ME_UID" ] || chown -R "$ME_UID:$ME_GID" /etc /usr/local || exit 98
+    exec $DROP /usr/bin/bash -c '
+      tree() { set -o pipefail; find /etc/dazl-backup /etc/systemd/system /usr/local -printf "%p %y %m %U %G %s\\n" -type f -exec sha256sum {} + | sort | sha256sum; }
+      before=$(tree) || exit 98
+      PATH="$BOXBIN" /usr/bin/bash "$@"; rc=$?
+      after=$(tree) && [ "$after" = "$before" ] || echo TREECHANGED >&2
+      exit $rc' box "$@"`
   const sh = (script: string, args: string[]) => {
     const env = { PATH: process.env.PATH!, BOXBIN: bin, HOME: process.env.HOME!, ...LIVE } as unknown as NodeJS.ProcessEnv
     const run = (pre: string[], flags: string[]) => spawnSync('timeout', ['-k', '5', '45', ...pre, 'unshare', ...flags, 'bash', '-c', inner, 'box', path.join(ops, script), ...args], { encoding: 'utf8', env, timeout: 60_000 })
     let r = run([], ['-Urm'])
-    // GitHub's runner image forbids unprivileged user namespaces (unshare: write failed /proc/self/uid_map); a private mount
-    // namespace made with passwordless sudo isolates the same way. Either way the script below proves /etc is a fresh tmpfs.
-    if (/unshare: .*Operation not permitted/.test(r.stderr)) r = run(['sudo', '-n', 'env', `ME_UID=${process.getuid!()}`, `ME_GID=${process.getgid!()}`, ...Object.entries(env).map(([k, v]) => `${k}=${v}`)], ['-m'])
-    assert.notEqual(r.status, 124, 'the installer did not finish in 45 seconds (timeout kills its whole process group, so a hang is a failure, not a stuck run)\n' + r.stdout + r.stderr)
+    // GitHub's runner image forbids unprivileged user namespaces (unshare: write failed /proc/self/uid_map). There a private
+    // mount namespace made with passwordless sudo isolates the same way, but only the mounts and the seeding run as root:
+    // the seeded trees are handed to the test's own user and the installer runs as that user, so the privilege is the one
+    // an ordinary run has. Either way the script proves /etc and /usr/local are fresh tmpfs before the installer starts.
+    if (/unshare: .*Operation not permitted/.test(r.stderr)) {
+      const uid = process.getuid!(), gid = process.getgid!()
+      r = run(['sudo', '-n', 'env', `ME_UID=${uid}`, `ME_GID=${gid}`, `DROP=setpriv --reuid=${uid} --regid=${gid} --clear-groups`, ...Object.entries(env).map(([k, v]) => `${k}=${v}`)], ['-m'])
+    }
+    const why = r.stdout + r.stderr
+    assert.ifError(r.error)
+    assert.equal(r.signal, null, 'the installer run was killed by a signal\n' + why)
+    assert.notEqual(r.status, null, 'the installer run did not finish\n' + why)
+    assert.ok(![124, 137].includes(r.status!), 'the installer did not finish in 45 seconds, or was killed (timeout ends its whole process group, so a hang fails here instead of stalling the suite)\n' + why)
     assert.notEqual(r.status, 98, 'the disposable tree could not be seeded or observed, so a refusal proves nothing\n' + r.stderr)
     assert.notEqual(r.status, 97, 'no private mount namespace: the installer was not run, so nothing here can touch the host\n' + r.stderr)
     return { code: r.status, out: r.stdout + r.stderr }
