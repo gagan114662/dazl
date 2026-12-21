@@ -133,7 +133,9 @@ try {
     }
     await ctx.close()
   }
-  { const { ctx, page } = await open(1280, ZERO)
+  for (const width of [1280, 390]) { const { ctx, page } = await open(width, ZERO)
+    await page.evaluate(() => document.fonts.ready)
+    if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `home-empty-${width}.png`) })
     assert.equal(await page.getByTestId('home-results').count(), 0)
     assert.equal(await page.locator('[data-testid^=tile-]').count(), 0)
     assert.ok(await page.getByTestId('app-search-start').getByRole('button', { name: 'Start search' }).isEnabled())
