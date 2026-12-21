@@ -51,7 +51,7 @@ REVIEWED=<the reviewed commit, 40 characters>
   && sudo git -C /root/dazl-reviewed fetch --quiet origin \
   && sudo git -C /root/dazl-reviewed checkout --quiet --detach "$REVIEWED" \
   && [ "$(sudo git -C /root/dazl-reviewed rev-parse HEAD)" = "$REVIEWED" ] \
-  && [ -z "$(sudo git -C /root/dazl-reviewed status --porcelain)" ] \
+  && CLEAN=$(sudo git -C /root/dazl-reviewed status --porcelain) && [ -z "$CLEAN" ] \
   && sudo bash /root/dazl-reviewed/ops/backup/install-prod-offhost.sh --credentials /home/ubuntu/dazl-backup.s3.env
 # The same command previews (add --dry-run to its last line), installs and retries: each time it re-checks the checkout at
 # the reviewed commit with no local edits, and runs nothing otherwise.

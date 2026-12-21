@@ -169,7 +169,7 @@ REVIEWED=<the reviewed commit, 40 characters>
   && sudo git -C /root/dazl-reviewed fetch --quiet origin \
   && sudo git -C /root/dazl-reviewed checkout --quiet --detach "$REVIEWED" \
   && [ "$(sudo git -C /root/dazl-reviewed rev-parse HEAD)" = "$REVIEWED" ] \
-  && [ -z "$(sudo git -C /root/dazl-reviewed status --porcelain)" ] \
+  && CLEAN=$(sudo git -C /root/dazl-reviewed status --porcelain) && [ -z "$CLEAN" ] \
   && sudo bash /root/dazl-reviewed/ops/backup/install-prod.sh --offhost rclone:dazl-s3:<bucket>/prod --alert-url <https webhook>
 ```
 

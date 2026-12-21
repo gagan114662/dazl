@@ -295,16 +295,17 @@ exit 0`)
     grep -Eq '^[0-9]+ [0-9]+ [0-9:]+ [^ ]+ /etc .* - tmpfs ' /proc/self/mountinfo && grep -Eq '^[0-9]+ [0-9]+ [0-9:]+ [^ ]+ /usr/local .* - tmpfs ' /proc/self/mountinfo || exit 97
     printf 'root:x:0:0:root:/root:/bin/sh\\n%s:x:%s:%s::/home/x:/bin/sh\\n' "${me}" "$(/usr/bin/id -u)" "$(/usr/bin/id -g)" > /etc/passwd
     printf 'root:x:0:\\n%s:x:%s:\\n' "${me}" "$(/usr/bin/id -g)" > /etc/group
-    mkdir -p /etc/dazl-backup /etc/systemd/system /usr/local/lib/dazl-backup
-    echo seed-key > /etc/dazl-backup/s3.env; echo seed-unit > /etc/systemd/system/dazl-backup.service; echo seed-script > /usr/local/lib/dazl-backup/prod-run.sh
-    tree() { find /etc/dazl-backup /etc/systemd/system /usr/local -printf '%p %y %m %U %s\\n' -type f -exec sha256sum {} + | sort | sha256sum; }
-    before=$(tree)
+    { mkdir -p /etc/dazl-backup /etc/systemd/system /usr/local/lib/dazl-backup
+    echo seed-key > /etc/dazl-backup/s3.env; echo seed-unit > /etc/systemd/system/dazl-backup.service; echo seed-script > /usr/local/lib/dazl-backup/prod-run.sh; } || exit 98
+    tree() { set -o pipefail; find /etc/dazl-backup /etc/systemd/system /usr/local -printf '%p %y %m %U %G %s\\n' -type f -exec sha256sum {} + | sort | sha256sum; }
+    before=$(tree) || exit 98
     PATH="$BOXBIN" /usr/bin/bash "$@"; rc=$?
-    [ "$(tree)" = "$before" ] || echo TREECHANGED >&2
+    after=$(tree) && [ "$after" = "$before" ] || echo TREECHANGED >&2
     exit $rc`
   const sh = (script: string, args: string[]) => {
     const env = { PATH: process.env.PATH!, BOXBIN: bin, HOME: process.env.HOME!, ...LIVE } as unknown as NodeJS.ProcessEnv
     const r = spawnSync('unshare', ['-Urm', 'bash', '-c', inner, 'box', path.join(ops, script), ...args], { encoding: 'utf8', env, timeout: 60_000 })
+    assert.notEqual(r.status, 98, 'the disposable tree could not be seeded or observed, so a refusal proves nothing\n' + r.stderr)
     assert.notEqual(r.status, 97, 'no private mount namespace: the installer was not run, so nothing here can touch the host\n' + r.stderr)
     return { code: r.status, out: r.stdout + r.stderr }
   }
