@@ -125,3 +125,28 @@ test('production acceptance reports every open issue coverage before running che
   assert.ok(source.indexOf(report) > source.indexOf(fetchIssues))
   assert.ok(source.indexOf(checks) > source.indexOf(report))
 })
+
+// Intent (task goal): "run-batch printing a failed check's real reason, since the four #2253 failures on Dec 19 left none".
+// The check below fails the way beta-parity.mjs does: an assertion, whose stack's last lines name no reason.
+test('a failed check shows the message of its assertion, not only the tail of its stack', () => {
+  const assertion = join(dir, 'assertion.mjs')
+  writeFileSync(assertion, "import assert from 'node:assert/strict'\nfunction deep() { assert.equal(1, 2, 'unhealthy or unexpected revision at https://staging.dazl.ai') }\nfunction a() { deep() }\nfunction b() { a() }\nb()\n")
+  const r = run([{ issue: 2253, check: assertion }])
+  assert.equal(r.status, 1)
+  assert.match(r.stdout, /#2253 .*unhealthy or unexpected revision at https:\/\/staging\.dazl\.ai/)
+})
+test('a check that cannot start says why', () => {
+  const noExec = join(dir, 'not-a-script.sh'); writeFileSync(noExec, 'exit 0\n')
+  const m = join(dir, 'm-timeout.json'); writeFileSync(m, JSON.stringify([{ issue: 6, check: noExec }]))
+  const r = spawnSync(process.execPath, [RUN, m, 'https://x.test', 'abc'], { encoding: 'utf8', env: { ...process.env, PATH: '/nonexistent' } })
+  assert.equal(r.status, 1)
+  assert.match(r.stdout, /#6 .*(ENOENT|spawn)/)
+})
+// Intent (task goal): the same check list runs on staging first; Quest closes issues on the "Quest live check (prod ...)" line.
+test('a pass on staging never prints the line issues are closed on', () => {
+  const m = join(dir, 'm-staging.json'); writeFileSync(m, JSON.stringify([{ issue: 1, check: ok }]))
+  const r = spawnSync(process.execPath, [RUN, m, 'https://staging.dazl.ai', 'abc'], { encoding: 'utf8' })
+  assert.equal(r.status, 0)
+  assert.match(r.stdout, /Staging check \(abc\): ok #1\b/)
+  assert.doesNotMatch(r.stdout, /Quest live check/)
+})

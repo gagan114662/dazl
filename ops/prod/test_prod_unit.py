@@ -17,7 +17,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 UNIT = HERE / 'dazl-prod@.service'
-SCRIPTS = ('deploy-prod.sh', 'pull-release.sh', 'run-release.sh', 'check-pages.py', 'check-hydration.mjs', 'check-bridge.py')
+# the hand-installed files, by their name on the box (the installer is installed as deploy-prod.sh)
+SCRIPTS = {'deploy-prod.sh': HERE.parent / 'release' / 'installer.sh', 'run-release.sh': HERE / 'run-release.sh'}
 
 
 def unit_settings():
@@ -109,8 +110,8 @@ class CheckInstalledKnowsTheUnit(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.lib, self.units = Path(self.tmp.name) / 'lib', Path(self.tmp.name) / 'units'
         self.lib.mkdir(); self.units.mkdir()
-        for name in SCRIPTS:
-            shutil.copy(HERE / name, self.lib / name)
+        for name, source in SCRIPTS.items():
+            shutil.copy(source, self.lib / name)
         (self.units / UNIT.name).write_bytes(UNIT.read_bytes())
 
     def tearDown(self):

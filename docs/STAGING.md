@@ -250,7 +250,7 @@ is `pull-prebuilt.sh`'s own unpack step. Only `ops/staging/e2e-test.sh` on a thr
   runner (`ubuntu-24.04-arm`, Node 22: the box's architecture and OS), with staging's public settings and no secrets. It
   attaches three assets to the `staging-prebuilt` prerelease: `staging-next-<sha>.tgz` (`.next` + `.build-commit`),
   `staging-modules-<sha>.tgz` (`node_modules`) and, last, the manifest `staging-prebuilt-<sha>.json` (commit, arch, Node
-  ABI, lockfile sha256, each file's sha256 and size). The assets of the newest 3 commits are kept, and a newer push cancels
+  ABI, lockfile sha256, each file's sha256 and size). The assets of the newest 5 commits are kept, and a newer push cancels
   an older build. The release is a prerelease named "Staging prebuilt builds (automatic)", never a product release.
 - **Deploy, on the box:** `dazl-staging-prebuilt.timer` runs `ops/staging/pull-prebuilt.sh` every 2 minutes, as root. It
   does nothing when main's head is already live, when its build is not published yet, or when it failed less than 30

@@ -1,7 +1,10 @@
 # ops/prod: the production deploy scripts
 
-These are the files the dazl.ai box runs. They are copies of what is installed in `/usr/local/lib/dazl-prod/`, taken byte
-for byte, so what runs is a reviewed file in this repository (NEVER-AGAIN #1, #2; #1140).
+These are the scripts a release runs on the dazl.ai box. Only two files are installed by hand, in `/usr/local/lib/dazl-prod/`:
+`deploy-prod.sh` (a copy of `ops/release/installer.sh`) and `run-release.sh`. The installer takes the commit it is given,
+refuses one that is not on `main`, unpacks that commit's `ops/` folder under `/usr/local/lib/dazl-release/<sha>/` and runs
+that release's own `ops/prod/deploy-prod.sh` from there (NEVER-AGAIN #1, #2; #1140). Every other file in this folder
+travels with the release it deploys.
 
 | file | what it is |
 | --- | --- |
@@ -15,16 +18,23 @@ for byte, so what runs is a reviewed file in this repository (NEVER-AGAIN #1, #2
 | `prebuilt-manifest.mjs` | builds the manifest the prebuilt workflow publishes. |
 | `legacy-v1/deploy-prod.sh` | the old v1 script from #1061. **Not what runs on the box. Never install it**: it refuses to run unless a test sets a variable. Kept only so `test_prod_prebuilt.py` can exercise `pull-release.sh` end to end. |
 
-**Inventory check (#1191).** Run `check-installed.sh` from the reviewed checkout. Only the six listed runtime files
+**Inventory check (#1191).** Run `check-installed.sh` from the reviewed checkout. Only the two hand-installed files
 belong in the deploy directory. Even a hidden file, stale backup, link, cache or test harness fails the check. Keep
 the checker, test tools and saved copies outside it. If an unexpected entry appears, review its ownership and callers
 before moving it to protected storage outside the runtime path. The checker lists the discrepancy without changing
 the host. The shared systemd directory is checked only for the template named here.
 
-**Changing a deploy script:** edit it here, review the diff, install it on the box, copy the installed file back, and update
-`PINNED` in `test_prod_v2.py`. `check-installed.sh` on the box then prints `installed = repo` for all six.
+**Changing a deploy script:** edit it here and merge it to `main`. The next release runs it, first on staging
+(`--staging <sha>`: syntax check of the prod scripts, then the release's staging scripts and the acceptance checks) and
+then on dazl.ai. Only a change to `ops/release/installer.sh` or `run-release.sh` needs a hand install (below), and
+`PINNED` in `test_prod_v2.py` names their sha256.
 
-**New-host provisioning:** before using the workflow fallback `sudo /usr/local/lib/dazl-prod/deploy-prod.sh`, provision the reviewed deploy script and its five siblings (`pull-release.sh`, `run-release.sh`, `check-pages.py`, `check-hydration.mjs`, `check-bridge.py`) in `/usr/local/lib/dazl-prod`, owned by root and not writable by the deploy account. Run `ops/prod/check-installed.sh` from the reviewed checkout to verify all six. The run environment is managed separately; do not overwrite it when installing scripts or pulling a release.
+**New-host provisioning (the one root step):** as root, install `ops/release/installer.sh` as
+`/usr/local/lib/dazl-prod/deploy-prod.sh` and `ops/prod/run-release.sh` as `/usr/local/lib/dazl-prod/run-release.sh`, both
+owned by root and not writable by the deploy account; remove the other files from that directory; then run
+`/usr/local/lib/dazl-prod/deploy-prod.sh --prepare <sha>` once for a commit on `main` so `--rollback` has a release to
+use. `ops/prod/check-installed.sh` from the reviewed checkout verifies the two files. The run environment is managed
+separately; do not overwrite it when installing scripts or pulling a release.
 
 ## The home page's bridge (GetFoolish/dazl-qa#49)
 

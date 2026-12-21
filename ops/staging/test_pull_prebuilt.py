@@ -78,8 +78,10 @@ printf '%s' "$STAGING_BUILD" > "$T/build-cmd"
 echo run >> "$T/deploy-runs"
 [ ! -e "$T/deploy-fail" ] || exit 3
 [ ! -e "$T/deploy-hang" ] || sleep 600
+# the real deploy.sh exits 0 without deploying when another deploy holds its lock or the disk is low
+[ ! -e "$T/deploy-noop" ] || exit 0
 STATE=${STAGING_STATE_ROOT:-/var/lib/dazl-staging-deploy}
-new=$(cat "$T/deploy-main" 2>/dev/null || cat "$T/main")
+new=${STAGING_SHA:-$(cat "$T/deploy-main" 2>/dev/null || cat "$T/main")}
 cur=$(cat "$STATE/current-sha" 2>/dev/null || true)
 [ "$new" != "$cur" ] || exit 0
 rel="$T/root/releases/$new"; rm -rf "$rel"; mkdir -p "$rel/web"
@@ -247,6 +249,52 @@ class PullPrebuiltTest(unittest.TestCase):
         r = self.run_pull()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn('nothing to back up', r.stdout); self.assertEqual(self.live(), B)
+
+    # --- a release check (ops/release/installer.sh): STAGING_SHA names the commit; the hold keeps the timer's runs off it --------
+    # Intent (the task's goal): "the same check list run on staging first": staging must serve exactly the release being checked,
+    # whether or not main has moved, and must not be moved off it by the timer while its checks run.
+    def test_a_named_commit_is_deployed_even_when_main_has_moved_on(self):
+        (self.t / 'main').write_text(C); self.publish(B); self.publish(C)
+        r = self.run_pull(STAGING_SHA=B)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.live(), B)
+        self.assertIn(f'staging-next-{B}.tgz', self.curl_log()); self.assertNotIn(C, self.curl_log())
+
+    def test_a_named_commit_that_is_already_live_succeeds_without_work(self):
+        self.publish(A)
+        r = self.run_pull(STAGING_SHA=A)
+        self.assertEqual(r.returncode, 0, r.stderr); self.assertFalse(self.deployed())
+
+    def test_a_named_commit_without_a_published_build_is_a_failure_not_a_wait(self):
+        r = self.run_pull(STAGING_SHA=B)
+        self.assert_refused(r, 'no prebuilt staging build of ' + B)
+
+    def test_a_named_commit_is_retried_even_when_it_failed_a_moment_ago(self):
+        self.publish(B); (self.t / 'pstate').mkdir(); (self.t / 'pstate' / f'failed-{B}').write_text('')
+        r = self.run_pull(STAGING_SHA=B)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertEqual(self.live(), B)
+
+    def test_a_named_commit_that_deploy_did_not_put_live_is_a_failure(self):
+        self.publish(B); (self.t / 'deploy-noop').write_text('')
+        r = self.run_pull(STAGING_SHA=B)
+        self.assertNotEqual(r.returncode, 0); self.assertIn('staging does not serve ' + B, r.stdout + r.stderr)
+
+    def test_a_malformed_named_commit_is_refused(self):
+        r = self.run_pull(STAGING_SHA='main')
+        self.assertNotEqual(r.returncode, 0); self.assertFalse(self.deployed()); self.assertEqual(self.curl_log(), '')
+
+    def test_the_timers_run_leaves_staging_alone_while_a_release_check_holds_it(self):
+        self.publish(B); (self.t / 'pstate').mkdir()
+        (self.t / 'pstate' / 'hold').write_text(str(int(__import__('time').time()) + 600))
+        r = self.run_pull()
+        self.assertEqual(r.returncode, 0, r.stderr); self.assertIn('held for a release check', r.stdout)
+        self.assertFalse(self.deployed()); self.assertEqual(self.live(), A)
+
+    def test_an_expired_hold_lets_the_timer_move_staging_again(self):
+        self.publish(B); (self.t / 'pstate').mkdir()
+        (self.t / 'pstate' / 'hold').write_text(str(int(__import__('time').time()) - 5))
+        r = self.run_pull()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertEqual(self.live(), B)
 
     # --- refusals: nothing deployed, the live release unchanged -------------------------------------------------------
     def assert_refused(self, r, why):

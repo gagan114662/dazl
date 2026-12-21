@@ -5,8 +5,7 @@
 # the status is accepted either way and the body is what is checked. The failure reporting cannot be triggered from
 # outside without failing a real scan: the commit is checked to carry it.
 set -euo pipefail
-live=$(curl -fsS --max-time 30 "$BASE_URL/api/health" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);if(j.ok!==true){console.error("plain health is not ok");process.exit(1)}console.log(j.commit||j.sha||j.build?.commit||"")})')
-[ "$live" = "$SHA" ] || { echo "live commit is ${live:-unknown}, expected $SHA"; exit 1; }
+node ops/health-smoke.mjs "$BASE_URL" "$SHA" 30000 || { echo "FAIL: $BASE_URL is not healthy on $SHA"; exit 1; }
 curl -sS --max-time 30 "$BASE_URL/api/health/deep" | node -e '
 let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
   let j; try { j = JSON.parse(s) } catch { console.error("deep health did not answer JSON"); process.exit(1) }

@@ -1,6 +1,7 @@
 name: prod-deploy
-# Gate 4 (Gagan, approved 2026-11-16): deploy one GREEN commit to dazl.ai, then one acceptance pass. docs/CI-GATES.md.
-# ops/prod/deploy-prod.sh on the box does the DB backup (step 1), the prebuilt pull, the blue/green switch, the page +
+# Gate 4 (Gagan, approved 2026-11-16): release one GREEN commit: staging first, the acceptance checks there, then dazl.ai
+# and the same checks again. A failed step stops the job, so a failed staging check leaves dazl.ai as it was. docs/CI-GATES.md.
+# The box's installer (ops/release/installer.sh) runs that commit's own deploy scripts. There ops/prod/deploy-prod.sh does the DB backup (step 1), the prebuilt pull, the blue/green switch, the page +
 # hydration smoke and the automatic rollback on any failure. Quest closes issues only on a
 # "Quest live check (prod <sha>): PASS" line. Evidence-only entries are required checks that leave the issue open.
 on:
@@ -30,7 +31,7 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     # A job-level block replaces the workflow-level one, so the two read permissions are repeated. id-token is what
     # lets this job, and only this job, ask AWS for the short-lived role below.
     permissions:
@@ -101,6 +102,28 @@ jobs:
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
           printf '%s\n' "$K" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
           printf '%s\n' "$KH" > ~/.ssh/known_hosts
+      - name: Release to staging with this commit's own scripts
+        env:
+          H: ${{ secrets.PROD_HOST }}
+          U: ${{ secrets.PROD_USER }}
+          CMD: ${{ secrets.PROD_DEPLOY_CMD || 'sudo /usr/local/lib/dazl-prod/deploy-prod.sh' }}
+          SHA: ${{ inputs.sha }}
+        run: ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD --staging $SHA"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Staging checks (dazl.ai is not touched unless these pass)
+        env:
+          SHA: ${{ inputs.sha }}
+          MANIFEST: ${{ inputs.manifest }}
+        run: |
+          node ops/health-smoke.mjs https://staging.dazl.ai "$SHA" 15000
+          for p in / /sign-in /sign-up; do c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "https://staging.dazl.ai$p"); echo "$p $c"; [ "$c" = 200 ] || exit 1; done
+          node ops/acceptance/run-batch.mjs "$MANIFEST" https://staging.dazl.ai "$SHA"
       - name: Deploy (box backs up DB, smoke-tests, auto-rolls back on failure)
         env:
           H: ${{ secrets.PROD_HOST }}
@@ -129,16 +152,8 @@ jobs:
         env:
           SHA: ${{ inputs.sha }}
         run: |
-          got=$(curl -fsS --max-time 15 https://dazl.ai/api/health | python3 -c 'import sys,json;print(json.load(sys.stdin)["commit"])')
-          [ "$got" = "$SHA" ] || { echo "::error::dazl.ai serves $got, not $SHA (the box rolled back?)"; exit 1; }
+          node ops/health-smoke.mjs https://dazl.ai "$SHA" 15000 || { echo "::error::dazl.ai is not healthy on $SHA (the box rolled back?)"; exit 1; }
           for p in / /sign-in /sign-up; do c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "https://dazl.ai$p"); echo "$p $c"; [ "$c" = 200 ] || exit 1; done
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
       - name: Scripted acceptance (PASS for complete issue checks, supporting evidence for partial checks)
         env:
           GH_TOKEN: ${{ github.token }}

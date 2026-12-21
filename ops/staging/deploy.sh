@@ -364,7 +364,9 @@ for d in "$RELS"/*; do [ -L "$d" ] && { rm -f "$d"; continue; }; [ -d "$d" ] && 
 
 [ -d "$ROOT/repo/.git" ] || as git clone -q --no-checkout "$REPO_URL" "$ROOT/repo"
 as git -C "$ROOT/repo" fetch -q origin main
-new=$(as git -C "$ROOT/repo" rev-parse origin/main)
+# STAGING_SHA: a release check asks for one commit on main instead of its head (ops/release/installer.sh).
+new=${STAGING_SHA:-$(as git -C "$ROOT/repo" rev-parse origin/main)}
+[[ $new =~ ^[0-9a-f]{40}$ ]] || fail "STAGING_SHA is not a full commit; nothing changed"
 # A deploy killed between its commit point and the worker's start left the worker stopped, with this script's stamp still
 # there. No recovery point is pending here (step 0 finished any), and the live release is a committed one, so an enabled
 # worker that is not running is started now, whether or not there is anything new to deploy; a real deploy then stops it
@@ -445,6 +447,9 @@ if [ "$after" -lt "$guard" ]; then
   alert low_disk_after_build "$after" "$est" "did not put $new live: $after bytes free after its build, below the floor plus reserve ($guard bytes); its release removed, the live release unchanged"
   fail "free space below the floor plus reserve ($guard bytes) after the build; release removed, live release unchanged"
 fi
+# The previous release's page files stay served after the switch (a copy of this script installed alone has no helper).
+carry=$(dirname -- "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)")/carry-static.sh
+if [ -n "$live" ] && [ -f "$carry" ] && [ -d "$rel/web/.next/static" ]; then as bash "$carry" "$live/web" "$rel/web"; fi
 trap - ERR INT TERM HUP
 
 # Recovery point, then the schema change (#908). The live service is stopped first so nothing writes between the copy and

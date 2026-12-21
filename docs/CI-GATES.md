@@ -8,7 +8,7 @@
    The no-closing-keywords check is unchanged.
 3. **Post-merge** (`web-ci.yml`, push to main): the full suite on SQLite and Postgres. When both pass, the commit gets
    the `main-green` commit status and the `main-green` tag moves to it. Only green commits deploy. Red on main: fix forward.
-4. **Prod deploy** (`prod-deploy.yml`, manual, input `sha`): refuses a commit without `main-green`; runs
+4. **Prod deploy** (`prod-deploy.yml`, manual, input `sha`): refuses a commit without `main-green`; first releases the commit to staging with its own scripts (`deploy-prod.sh --staging <sha>`) and runs the health check and `ops/acceptance/run-batch.mjs` there; only if they pass does it run
    `ops/prod/deploy-prod.sh <sha>` on the box over SSH, which backs up the DB first, smoke-tests (pages + hydration)
    and rolls back automatically on failure; then a separate page smoke, then `ops/acceptance/run-batch.mjs` runs each issue's own check from the `manifest` input. Only issues whose own check passed get a PASS line; Quest closes only those
    batch's issues with "Quest live check (prod <sha>): PASS". Needs repo secrets PROD_SSH_KEY, PROD_HOST, PROD_USER,

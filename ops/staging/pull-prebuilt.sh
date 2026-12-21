@@ -25,6 +25,7 @@
 # No secret is needed or stored: the assets are public downloads over https.
 # Usage: pull-prebuilt.sh             deploy main's prebuilt build if main changed
 #        pull-prebuilt.sh --dry-run   every read-only check, then print what it would do (downloads, backs up, deploys nothing)
+#        STAGING_SHA=<commit> pull-prebuilt.sh   deploy that commit of main; anything short of it live is a failure
 #        pull-prebuilt.sh --extract DIR   (deploy.sh's build step, in the release's web/ directory) unpack the verified build
 set -euo pipefail
 
@@ -98,6 +99,8 @@ extract() {
 }
 
 if [ "${1:-}" = --extract ]; then extract "${2:?usage: pull-prebuilt.sh --extract DIR}"; exit 0; fi
+WANT=${STAGING_SHA:-}
+[ -z "$WANT" ] || is_sha "$WANT" || fail "STAGING_SHA must be a full 40-hex commit; nothing done"
 dry=0
 case "${1:-}" in
   --dry-run) dry=1 ;;
@@ -147,11 +150,19 @@ started=$(date +%s)
 if [ $dry = 0 ]; then
   [ ! -L "$PSTATE" ] || fail "$PSTATE is a symlink; nothing done"
   install -d -m 700 "$PSTATE"
-  exec 8>"$PSTATE/.lock"; flock -n 8 || { log "another pull is running"; exit 0; }
+  exec 8>"$PSTATE/.lock"
+  if [ -n "$WANT" ]; then flock -w 900 8 || fail "another pull did not finish within 900s; nothing done"
+  else flock -n 8 || { log "another pull is running"; exit 0; }; fi
+fi
+# A release check holds staging on its commit until the hold's time; the timer's own runs leave it alone.
+if [ -z "$WANT" ]; then
+  until=$(cat "$PSTATE/hold" 2>/dev/null || true)
+  if [[ $until =~ ^[0-9]{1,12}$ ]] && [ "$(date +%s)" -lt "$until" ]; then log "held for a release check until $(date -d "@$until" -Is); nothing done"; exit 0; fi
 fi
 
-# 1. main's head
-main_sha=$(timeout --kill-after=5 60 git ls-remote "$REPO_URL" refs/heads/main 2>/dev/null | awk 'NR==1 {print $1}') || true
+# 1. the commit to deploy: main's head, or the one a release check asks for
+if [ -n "$WANT" ]; then main_sha=$WANT
+else main_sha=$(timeout --kill-after=5 60 git ls-remote "$REPO_URL" refs/heads/main 2>/dev/null | awk 'NR==1 {print $1}') || true; fi
 is_sha "$main_sha" || fail "could not read main's head commit from $REPO_URL; nothing done"
 
 # 2. already live, recently failed, or not built yet
@@ -160,7 +171,7 @@ if [ -f "$CURRENT_FILE" ] && [ "$(cat "$CURRENT_FILE" 2>/dev/null)" = "$main_sha
   exit 0
 fi
 stamp_path="$PSTATE/failed-$main_sha"
-if [ -e "$stamp_path" ] && [ $(( $(date +%s) - $(stat -c %Y "$stamp_path") )) -lt "$RETRY_AFTER_S" ]; then
+if [ -z "$WANT" ] && [ -e "$stamp_path" ] && [ $(( $(date +%s) - $(stat -c %Y "$stamp_path") )) -lt "$RETRY_AFTER_S" ]; then
   log "the deploy of $main_sha failed less than ${RETRY_AFTER_S}s ago; retrying later (delete $stamp_path to retry now)"
   exit 0
 fi
@@ -170,7 +181,10 @@ manifest_name="staging-prebuilt-$main_sha.json"
 # yet, benign) with 403/429/5xx (a real failure that should alert). Read the actual status code instead.
 st=0; http_code=$(curl -sSL --proto '=https' --max-time 60 --max-filesize 65536 -o "$tmp/manifest.json" -w '%{http_code}' "$BASE_URL/$manifest_name" 2>"$tmp/curl.err") || st=$?
 [ $st = 0 ] || fail "could not fetch $manifest_name (curl exit $st): $(head -c 300 "$tmp/curl.err")"
-if [ "$http_code" = 404 ]; then log "no prebuilt build published for main $main_sha yet; nothing to do"; exit 0; fi
+if [ "$http_code" = 404 ]; then
+  [ -z "$WANT" ] || fail "no prebuilt staging build of $main_sha is published (staging-prebuilt workflow); nothing deployed"
+  log "no prebuilt build published for main $main_sha yet; nothing to do"; exit 0
+fi
 [ "$http_code" = 200 ] || fail "could not fetch $manifest_name (HTTP $http_code): $(head -c 300 "$tmp/manifest.json")"
 
 # 3. the manifest names exactly this commit, well-formed files, this box's architecture and Node ABI
@@ -231,6 +245,7 @@ for n in $keep_names; do f="$DL/$n"; [ -f "$f" ] && [ ! -L "$f" ] && reuse_bytes
 avail=$(( $(df -B1 --output=avail "$probe" | tail -n 1 | tr -d ' ') + reuse_bytes ))
 if [ $(( avail - need )) -lt $(( MIN_FREE_BYTES + DISK_RESERVE_BYTES )) ]; then
   log "ALERT low_disk: skipped $main_sha: $avail bytes free, the download and backup need about $need, and the floor is $MIN_FREE_BYTES plus a reserve of $DISK_RESERVE_BYTES; nothing downloaded, the live release is unchanged"
+  [ -z "$WANT" ] || exit 1
   exit 0
 fi
 
@@ -308,5 +323,6 @@ if { [ $st = 124 ] || [ $st = 137 ]; } && [ -n "$now" ]; then log "deploy.sh was
 if [ -n "$now" ]; then
   rm -f -- "$PSTATE"/failed-* "$DL"/staging-*
   log "live: $main_sha"
+elif [ -n "$WANT" ]; then fail "deploy.sh made no change (another deploy running, or low disk); staging does not serve $main_sha"
 else log "deploy.sh made no change (another deploy running, low disk, or main moved); next run retries"; fi
 exit 0

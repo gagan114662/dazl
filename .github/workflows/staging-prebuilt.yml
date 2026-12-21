@@ -7,7 +7,7 @@ name: staging-prebuilt
 #   staging-modules-<sha>.tgz   node_modules (the box uses it only when the lockfile changed)
 #   staging-prebuilt-<sha>.json the manifest (commit, arch, Node ABI, lockfile sha256, each file's sha256 and size),
 #                               uploaded LAST, so a manifest always means a complete set
-# and keeps the assets of the newest 3 commits. The box (ops/staging/pull-prebuilt.sh, on a 2-minute timer) downloads the
+# and keeps the assets of the newest 5 commits (and of any commit built on request). The box (ops/staging/pull-prebuilt.sh, on a 2-minute timer) downloads the
 # set for main's head, verifies it and runs deploy.sh with it; it needs no token. Pull requests that change this
 # workflow run the build and manifest steps only (nothing is published).
 on:
@@ -16,11 +16,15 @@ on:
   pull_request:
     paths: ['.github/workflows/staging-prebuilt.yml']
   workflow_dispatch:
+    inputs:
+      sha:
+        description: 'Full commit on main to build (default: the head). Use it to release or roll back to an older commit.'
+        required: false
 permissions:
   contents: read
 concurrency:
   # only main's newest commit matters to the box: a newer push cancels an older build
-  group: staging-prebuilt-${{ github.ref }}
+  group: staging-prebuilt-${{ github.ref }}-${{ inputs.sha }}
   cancel-in-progress: true
 env:
   TAG: staging-prebuilt
@@ -32,6 +36,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          ref: ${{ inputs.sha || github.sha }}
+          fetch-depth: ${{ inputs.sha && '0' || '1' }}
+      - name: A requested commit must be a full commit of main
+        if: inputs.sha != ''
+        env:
+          SHA: ${{ inputs.sha }}
+        run: |
+          [[ $SHA =~ ^[0-9a-f]{40}$ ]] || { echo "::error::not a full commit: $SHA"; exit 1; }
+          git merge-base --is-ancestor "$SHA" origin/main || { echo "::error::$SHA is not on main"; exit 1; }
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -44,7 +57,7 @@ jobs:
           # #1616: PostHog's project key is a public write-only token; the browser half of the funnel is off unless it is set at build
           NEXT_PUBLIC_POSTHOG_KEY: ${{ vars.NEXT_PUBLIC_POSTHOG_KEY }}
           NEXT_PUBLIC_POSTHOG_HOST: ${{ vars.NEXT_PUBLIC_POSTHOG_HOST }}
-          SHA: ${{ github.sha }}
+          SHA: ${{ inputs.sha || github.sha }}
         run: |
           npm ci --no-audit --no-fund --loglevel=error
           echo "$SHA" > .build-commit
@@ -58,7 +71,7 @@ jobs:
           tar -czf "../prebuilt/staging-modules-$SHA.tgz" node_modules
       - name: Manifest
         env:
-          SHA: ${{ github.sha }}
+          SHA: ${{ inputs.sha || github.sha }}
         run: |
           node - <<'JS'
           const fs = require('fs'), crypto = require('crypto'), path = require('path')
@@ -88,7 +101,7 @@ jobs:
           ls -l prebuilt
       - uses: actions/upload-artifact@v4
         with:
-          name: staging-prebuilt-${{ github.sha }}
+          name: staging-prebuilt-${{ inputs.sha || github.sha }}
           path: prebuilt/
           retention-days: 1
           compression-level: 0
@@ -103,19 +116,19 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: staging-prebuilt-${{ github.sha }}
+          name: staging-prebuilt-${{ inputs.sha || github.sha }}
           path: prebuilt
       - name: Publish to the staging-prebuilt prerelease
         env:
           GH_TOKEN: ${{ github.token }}
-          SHA: ${{ github.sha }}
+          SHA: ${{ inputs.sha || github.sha }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           cd prebuilt
           gh release view "$TAG" -R "$REPO" >/dev/null 2>&1 || gh release create "$TAG" -R "$REPO" --prerelease --target "$SHA" \
             --title "Staging prebuilt builds (automatic)" \
-            --notes "Built by .github/workflows/staging-prebuilt.yml on every push to main and deployed to staging by ops/staging/pull-prebuilt.sh. Assets are named by commit; the newest 3 commits are kept. Not a product release."
+            --notes "Built by .github/workflows/staging-prebuilt.yml on every push to main and deployed to staging by ops/staging/pull-prebuilt.sh. Assets are named by commit; the newest 5 commits are kept. Not a product release."
           # A rerun for the same commit: remove that commit's manifest FIRST, so no box ever pairs an old manifest with
           # new archive bytes (and a run that dies before the manifest leaves no manifest, i.e. "not built yet", never a
           # permanently mismatched set) - #1061 review finding 8.
@@ -125,16 +138,16 @@ jobs:
           gh release upload "$TAG" -R "$REPO" --clobber "staging-next-$SHA.tgz" "staging-modules-$SHA.tgz"
           # the manifest last: the box acts only once it exists, so it never sees a half-uploaded set
           gh release upload "$TAG" -R "$REPO" --clobber "staging-prebuilt-$SHA.json"
-      - name: Keep the newest 3 commits' assets
+      - name: Keep the newest 5 commits' assets
         env:
           GH_TOKEN: ${{ github.token }}
-          SHA: ${{ github.sha }}
+          SHA: ${{ inputs.sha || github.sha }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           rid=$(gh api "repos/$REPO/releases/tags/$TAG" --jq .id)
           gh api --paginate "repos/$REPO/releases/$rid/assets?per_page=100" --jq '.[] | {id, name, created_at}' | jq -s . > assets.json
-          keep=$(jq -r '[.[] | select(.name | test("^staging-prebuilt-[0-9a-f]{40}\\.json$"))] | sort_by(.created_at) | reverse | .[0:3] | .[].name | capture("(?<s>[0-9a-f]{40})").s' assets.json | tr '\n' ' ')
+          keep=$(jq -r '[.[] | select(.name | test("^staging-prebuilt-[0-9a-f]{40}\\.json$"))] | sort_by(.created_at) | reverse | .[0:5] | .[].name | capture("(?<s>[0-9a-f]{40})").s' assets.json | tr '\n' ' ')
           keep="$keep $SHA"
           jq -r '.[] | "\(.id) \(.name)"' assets.json | while read -r id name; do
             s=$(printf '%s' "$name" | grep -oE '[0-9a-f]{40}' | head -n 1 || true)

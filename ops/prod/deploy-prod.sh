@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# dazl.ai production deploy, v2 (2026-11-13, after the 14:20Z outage). Run as root, normally by the ops door
-# (POST /__ops/deploy/prod?sha=..., POST /__ops/rollback/prod).
+# dazl.ai production deploy, v2 (2026-11-13, after the 14:20Z outage). Run as root by the installed installer
+# (ops/release/installer.sh), from the unpacked copy of the commit being released, so these scripts and the app
+# come from one commit.
 #
 #   deploy-prod.sh <40-hex sha>    blue/green deploy of the PREBUILT build of <sha> (never builds on the box)
 #   deploy-prod.sh --rollback      point dazl.ai back at the previous release (still running), verified; then the home page's
@@ -40,6 +41,9 @@ RUNNER=$HERE/run-release.sh
 PAGES=$HERE/check-pages.py   # #1116: can a stranger use /sign-up (the page, its form, every bundle it names)
 HYD=$HERE/check-hydration.mjs   # #1116: did React attach to the sign-up / sign-in forms (a real headless browser, as the app user)
 BRIDGE=$HERE/check-bridge.py   # GetFoolish/dazl-qa#49: do the home page's searches reach the release Caddy now serves
+OPS_DIR=$(dirname -- "$HERE")
+VERDICT=$OPS_DIR/health-smoke.mjs     # the one health verdict
+CARRY=$OPS_DIR/carry-static.sh        # the previous release's page files
 # The home page's bridge (GetFoolish/dazl-next, unit dazl-next-compat): it carries a visitor's search into this app on loopback and reads
 # the live port from $CADDY for every request. Nothing here restarts or reconfigures it; it is asked, on loopback, what it reaches.
 BRIDGE_URL=${PROD_BRIDGE_URL:-http://127.0.0.1:3110}
@@ -140,12 +144,7 @@ bridge_check() {
 health() {
   local response
   response=$(curl -s --connect-timeout 5 --max-time "${PROD_HEALTH_MAX_TIME:-10}" -w $'\n%{http_code}' "$1/api/health" 2>/dev/null) || response=''
-  python3 -c 'import sys,json
-body, _, status = sys.stdin.read().rstrip("\n").rpartition("\n")
-try: d=json.loads(body)
-except ValueError: d={}
-if not isinstance(d, dict) or (sys.argv[1] == "ready" and (status != "200" or d.get("ok") is not True)): d={}
-print(d.get("commit","") or "-", d.get("instance","") or "-")' "${2:-identity}" <<<"$response" 2>/dev/null || echo "- -"
+  node "$VERDICT" --judge "${2:-identity}" <<<"$response" 2>/dev/null || echo "- -"
 }
 health_sha() { health "$1" | cut -d" " -f1 | sed 's/^-$//'; }
 http_code() { curl -s -o /dev/null --connect-timeout 5 --max-time "${PROD_HEALTH_MAX_TIME:-10}" -w '%{http_code}' "$1" || echo 000; }
@@ -174,7 +173,7 @@ trusted_path() {
     dir=$(dirname -- "$dir")
   done
 }
-for f in "$SELF" "$PULL" "$RUNNER" "$PAGES" "$HYD" "$BRIDGE"; do
+for f in "$SELF" "$PULL" "$RUNNER" "$PAGES" "$HYD" "$BRIDGE" "$VERDICT" "$CARRY"; do
   trusted_path "$f" || die "$f is not root-owned / root-writable only; nothing done"
 done
 
@@ -599,6 +598,7 @@ as_app rm -rf -- "$DIR"
 as_app git clone -q --filter=blob:none "$REPO_URL" "$DIR" || die "git clone failed; prod untouched"
 as_app git -C "$DIR" checkout -q "$SHA" || die "git checkout $SHA failed; prod untouched"
 as_app bash "$PULL" extract "$SHA" "$DIR/web" "$LIVE_WEB" "$PROD_MIN_FREE_BYTES" 0 || { as_app rm -rf -- "$DIR"; die "the prebuilt build did not unpack; prod untouched"; }
+as_app bash "$CARRY" "$LIVE_WEB" "$DIR/web" || { as_app rm -rf -- "$DIR"; die "could not keep the live release's page files; prod untouched"; }
 as_app bash -c 'umask 077; cat > "$1"' _ "$DIR/.release.env" < "$OPS/prod.env.next"
 log "3/10 release ready in $DIR (no build ran on this box)"
 
@@ -616,7 +616,8 @@ if [ -f "$STATE" ] && grep -qx "PREV_PORT=$NEW" "$STATE"; then NEW_SHA=; NEW_POR
 log "5/10 spare :$NEW free"
 
 # --- 6. start the supervised unit
-printf 'DAZL_RELEASE=%s\n' "$DIR" > "$PORTCONF/$NEW.conf.tmp"; chmod 644 "$PORTCONF/$NEW.conf.tmp"; mv -f "$PORTCONF/$NEW.conf.tmp" "$PORTCONF/$NEW.conf"
+# DAZL_RUNNER: the installed run-release.sh hands over to this release's own.
+printf 'DAZL_RELEASE=%s\nDAZL_RUNNER=%s\n' "$DIR" "$RUNNER" > "$PORTCONF/$NEW.conf.tmp"; chmod 644 "$PORTCONF/$NEW.conf.tmp"; mv -f "$PORTCONF/$NEW.conf.tmp" "$PORTCONF/$NEW.conf"
 systemctl reset-failed "dazl-prod@$NEW.service" 2>/dev/null || true
 systemctl start "dazl-prod@$NEW.service" || { journalctl -u "dazl-prod@$NEW.service" -n 30 --no-pager || true; die "dazl-prod@$NEW did not start; NOT switching (dazl.ai still on :$LIVE)"; }
 MAINPID=; c=; NEW_INST=; ok=0

@@ -30,9 +30,7 @@ failed=0
 fail() { echo "FAIL: $1"; failed=$((failed + 1)); }
 ok() { echo "ok: $1"; }
 
-health=$(curl -fsS --max-time 30 "$BASE_URL/api/health" 2>/dev/null) || { echo "FAIL: $BASE_URL/api/health did not answer 2xx, so the live commit is unknown"; exit 1; }
-live=$(node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);console.log(j.commit||j.sha||j.build?.commit||"")}catch{console.log("")}})' <<<"$health")
-if [ "$live" = "$SHA" ]; then ok "the live commit is $SHA"; else fail "live commit is ${live:-unknown}, expected $SHA"; fi
+if node ops/health-smoke.mjs "$BASE_URL" "$SHA" 30000; then ok "the live commit is $SHA"; else fail "$BASE_URL is not healthy on $SHA"; fi
 
 gone() { if git cat-file -e "$SHA:$1" 2>/dev/null; then fail "$1 is still in $SHA"; fi; }
 has() { git grep -q -F -e "$2" "$SHA" -- "$1" 2>/dev/null || fail "$1 in $SHA lacks: $2"; }

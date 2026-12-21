@@ -1,0 +1,66 @@
+"""The release workflow's order: staging first, its checks, and only then dazl.ai.
+
+Intent (the task's goal): "a release with a deliberately failing check stops on staging and dazl.ai keeps its version". The `run:` text
+of .github/workflows/prod-deploy.yml is executed step by step the way Actions does (stop at the first failed step), with stand-ins for
+ssh, curl and node that log what they were asked to do. What the checks themselves find is not tested here, only what the workflow does with it.
+"""
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+WORKFLOW = Path(__file__).resolve().parents[2] / '.github' / 'workflows' / 'prod-deploy.yml'
+SHA = 'c' * 40
+
+
+def steps():
+    out = yaml.safe_load(WORKFLOW.read_text())['jobs']['deploy']['steps']
+    first = next(i for i, s in enumerate(out) if s.get('name', '').startswith('Release to staging'))
+    return [s for s in out[first:] if 'run' in s and not s.get('name', '').startswith('Close SSH')]
+
+
+class WorkflowOrder(unittest.TestCase):
+    def play(self, fail=None):
+        """Runs the steps; returns (calls the stand-ins logged, name of the step that failed or None)."""
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t); (t / 'bin').mkdir(); log = t / 'calls.log'
+            (t / 'bin' / 'ssh').write_text('#!/bin/sh\nfor a; do last=$a; done\necho "ssh $last" >> "$LOG"\n')
+            (t / 'bin' / 'curl').write_text('#!/bin/sh\necho 200\n')
+            (t / 'bin' / 'node').write_text('#!/bin/sh\necho "node $*" >> "$LOG"\ncase "$*" in *"$FAIL"*) [ -n "$FAIL" ] && exit 1;; esac\nexit 0\n')
+            for n in ('ssh', 'curl', 'node'): (t / 'bin' / n).chmod(0o755)
+            env = {'PATH': f"{t / 'bin'}:{os.environ['PATH']}", 'LOG': str(log), 'FAIL': fail or '', 'H': 'host', 'U': 'u',
+                   'CMD': 'installer', 'SHA': SHA, 'MANIFEST': 'ops/acceptance/batches/x.json'}
+            failed = None
+            for s in steps():
+                r = subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', s['run']], cwd=t, env=env, capture_output=True, text=True)
+                if r.returncode != 0:
+                    failed = s['name']; break
+            return (log.read_text().splitlines() if log.exists() else []), failed
+
+    def test_a_good_release_goes_to_staging_then_is_checked_then_goes_live_then_is_checked_again(self):
+        calls, failed = self.play()
+        self.assertIsNone(failed)
+        ssh = [c for c in calls if c.startswith('ssh')]
+        self.assertEqual(ssh, [f'ssh installer --staging {SHA}', f'ssh installer {SHA}'])
+        batches = [c for c in calls if 'run-batch' in c]
+        self.assertEqual([b.split()[3] for b in batches], ['https://staging.dazl.ai', 'https://dazl.ai'])
+        self.assertLess(calls.index(ssh[1]), calls.index(batches[1]))
+        self.assertLess(calls.index(batches[0]), calls.index(ssh[1]), 'staging is checked before production is touched')
+
+    def test_a_failing_staging_check_stops_before_production_is_touched(self):
+        calls, failed = self.play(fail='run-batch.mjs ops/acceptance/batches/x.json https://staging.dazl.ai')
+        self.assertTrue(failed.startswith('Staging checks'))
+        self.assertEqual([c for c in calls if c.startswith('ssh')], [f'ssh installer --staging {SHA}'])
+        self.assertFalse([c for c in calls if 'https://dazl.ai' in c])
+
+    def test_a_staging_that_does_not_serve_the_commit_stops_before_production_is_touched(self):
+        calls, failed = self.play(fail='health-smoke.mjs https://staging.dazl.ai')
+        self.assertTrue(failed.startswith('Staging checks'))
+        self.assertEqual([c for c in calls if c.startswith('ssh')], [f'ssh installer --staging {SHA}'])
+
+
+if __name__ == '__main__':
+    unittest.main()
