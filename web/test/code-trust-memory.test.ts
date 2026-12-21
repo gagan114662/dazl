@@ -21,14 +21,21 @@ function countingGetfacl(dir: string, note: (s: string) => void) {
   chmodSync(path.join(bin, 'getfacl'), 0o755)
   return { PATH: `${bin}:${standIn}/usr/sbin:/usr/bin:/sbin:/bin`, calls: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []) }
 }
+// Without GNU find and stat nothing can be inspected: the guard must then refuse everything, which is all these tests check there.
+function failsClosed(PATH: string, R: string) {
+  const dir = path.join(R, 'x'); mkdirSync(dir)
+  const r = trust(PATH, 'code_trust "$(id -un)" "$@"', dir)
+  assert.equal(r.code, 1, r.out)
+}
 const trust = (PATH: string, script: string, ...roots: string[]) => {
   const r = spawnSync('bash', ['-c', `. "$1"; shift; ${script}`, 'trust', guard, ...roots], { encoding: 'utf8', env: { PATH, HOME: process.env.HOME ?? '' } as unknown as NodeJS.ProcessEnv, timeout: 120_000 })
   return { code: r.status, out: (r.stdout + r.stderr).trim() }
 }
 
-test('code_trust checks the folders above many roots once, not once per root', { skip: !gnu }, t => {
+test('code_trust checks the folders above many roots once, not once per root', t => {
   const R = trustedReleaseRoot('code-trust-memory-'); t.after(() => rmSync(R, { recursive: true, force: true }))
   const { PATH, calls } = countingGetfacl(R, s => t.diagnostic(s))
+  if (!gnu) return failsClosed(PATH, R)
   const dir = path.join(R, 'a/b/c'); mkdirSync(dir, { recursive: true })
   const files = Array.from({ length: 20 }, (_, i) => { const f = path.join(dir, `tool-${i}`); writeFileSync(f, '#!/bin/sh\n'); chmodSync(f, 0o755); return f })
   const r = trust(PATH, 'code_trust "$(id -un)" "$@"', ...files)
@@ -38,9 +45,10 @@ test('code_trust checks the folders above many roots once, not once per root', {
   for (const f of files) assert.equal(asked(f), 1, `${f} itself is still checked`)
 })
 
-test('a remembered folder never lets through what the guard refused before', { skip: !gnu }, t => {
+test('a remembered folder never lets through what the guard refused before', t => {
   const R = trustedReleaseRoot('code-trust-memory-'); t.after(() => rmSync(R, { recursive: true, force: true }))
   const { PATH } = countingGetfacl(R, s => t.diagnostic(s))
+  if (!gnu) return failsClosed(PATH, R)
   const good = path.join(R, 'good'), open = path.join(R, 'open'), sub = path.join(good, 'sub')
   for (const d of [good, open, sub]) mkdirSync(d)
   writeFileSync(path.join(good, 'x'), ''); writeFileSync(path.join(open, 'y'), '')
@@ -67,9 +75,10 @@ test('a remembered folder never lets through what the guard refused before', { s
   r = trust(PATH, `code_trust ${me} "$@"`, good); assert.equal(r.code, 1, r.out); assert.match(r.out, /the link \S*\/good\/gone leads nowhere/)
 })
 
-test('what one call passed is not remembered by the next: a folder opened in between is refused', { skip: !gnu }, t => {
+test('what one call passed is not remembered by the next: a folder opened in between is refused', t => {
   const R = trustedReleaseRoot('code-trust-memory-'); t.after(() => rmSync(R, { recursive: true, force: true }))
   const { PATH } = countingGetfacl(R, s => t.diagnostic(s))
+  if (!gnu) return failsClosed(PATH, R)
   const dir = path.join(R, 'release'); mkdirSync(dir); writeFileSync(path.join(dir, 'f'), '')
   const r = trust(PATH, `me="$(id -un)"; code_trust "$me" "$1" || exit 10; chmod 777 "$1"; code_trust "$me" "$1/f"`, dir)
   assert.equal(r.code, 1, r.out); assert.match(r.out, /anyone can write \S*\/release$/)
