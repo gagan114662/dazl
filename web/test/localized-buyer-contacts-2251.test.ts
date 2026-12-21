@@ -129,6 +129,8 @@ for (const [label, email, html, buyer = 'Dana Ruiz'] of [
   ['3. long text, same first name', dana, lines('Dana Ruiz', 'Owner', 'Dana Klein', 'Designer', bio, dana)],
   ['4. address before the colleague', druiz, lines('Dana Ruiz', 'Owner', druiz, 'Diego Ruiz', 'Designer')],
   ['4. address opens the colleague card', druiz, `<div><h3>Dana Ruiz</h3><p>Owner</p></div><div><a href="mailto:${druiz}">${druiz}</a><h3>Diego Ruiz</h3><p>Designer</p></div>`],
+  ['4. surname-first colleague after the address', druiz, lines('Dana Ruiz, Owner', `${druiz} Ruiz, Diego, Designer`)],
+  ['4. surname-first colleague before the address', druiz, lines('Dana Ruiz, Owner', 'Ruiz, Diego, Designer', druiz)],
   ['4. address first in a list line', druiz, lines(`${druiz} Diego Ruiz, Designer`, 'Dana Ruiz, Owner')],
   ['4. first-name address before the colleague', dana, lines('Dana Ruiz', 'Owner', dana, 'Dana Klein', 'Designer')],
   ['4. address before the colleague, after a long text', druiz, lines('Dana Ruiz', 'Owner', bio, druiz, 'Diego Ruiz', 'Designer')],

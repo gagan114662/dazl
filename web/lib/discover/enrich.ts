@@ -264,7 +264,13 @@ function otherPersonFits(text: string, buyer: string, email: string): boolean {
   const buyerWords = nameSpellings(buyer), own = new Set(buyerWords.flat())
   const words = [...source.matchAll(/(?<![\p{L}’'(“‘"-])\p{Lu}[\p{L}’'-]+/gu)].map(m => ({ w: m[0], at: m.index, end: m.index + m[0].length }))
   const people = words.slice(1).flatMap((last, i) => {
-    const first = words[i], gap = source.slice(first.end, last.at).match(NAME_GAP)
+    const first = words[i], separator = source.slice(first.end, last.at)
+    // A directory can print surname first. Keep the printed span for proximity
+    // but use the given name for both mailbox matching and the surname guard.
+    if (/^[^\S\n]*,[^\S\n]*$/.test(separator) && NAME_WORD.test(last.w)) {
+      return [{ start: first.at, end: last.end, first: last.w, names: [`${last.w} ${first.w}`] }]
+    }
+    const gap = separator.match(NAME_GAP)
     if (!gap || !NAME_WORD.test(first.w)) return []
     return [{ start: first.at, end: last.end, first: first.w, names: [`${first.w} ${last.w}`, ...(gap[1] ? [`${gap[1]} ${last.w}`] : [])] }]
   })
