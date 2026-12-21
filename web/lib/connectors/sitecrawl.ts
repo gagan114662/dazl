@@ -849,6 +849,10 @@ function officePhones(html: string, site: string): string[] {
   return numbers
 }
 
+// Normalize the non-breaking hyphen in phone text only. Apply it before
+// extracting or comparing numbers so a conflicting fax or mobile still wins.
+const phoneText = (s: string) => s.replace(/\u2011|&#(?:8209|x2011);/gi, '-')
+
 export function extractContacts(html: string, pageUrl: string, site: string): Found[] {
   html = revealEmails(html) // #1036: Cloudflare-protected and [at]/[dot] addresses read as a visitor sees them
   const out = new Map<string, Found>()
@@ -880,7 +884,7 @@ export function extractContacts(html: string, pageUrl: string, site: string): Fo
   const officeLabel = /\b(?:main(?: line)?|switchboard|reception|front desk|head office)\b/i
   const lineContext = (s: string) => stripHtml(s).replace(/\s+/g, ' ').trim()
   const addPhone = (raw: string, context: string, office = false) => {
-    const value = raw.trim().replace(/^tel:/i, '').replace(/;ext=\d{1,8}$/i, '').trim()
+    const value = phoneText(raw).trim().replace(/^tel:/i, '').replace(/;ext=\d{1,8}$/i, '').trim()
     if (!/^\+?[\d() .-]{8,40}$/.test(value)) return
     const digits = value.replace(/\D/g, '')
     if (digits.length < 8 || digits.length > 15 || /^(\d)\1+$/.test(digits)) return
@@ -928,10 +932,10 @@ export function extractContacts(html: string, pageUrl: string, site: string): Fo
     const link = anchor[1] ?? ''
     const suffix = (anchor[2] ?? '').split(/<\/?(?:p|li|div|br|a)\b/i)[0]
     let target: string
-    try { target = decodeURIComponent(m[1]) } catch { continue }
+    try { target = phoneText(decodeURIComponent(m[1])) } catch { continue }
     // An icon description or an accessibility label copied from a different
     // office cannot prove this link is the company's switchboard.
-    const labels = Array.from(link.matchAll(/(?:aria-label|title)\s*=\s*["']([^"']{1,100})["']/gi), a => a[1])
+    const labels = Array.from(link.matchAll(/(?:aria-label|title)\s*=\s*["']([^"']{1,100})["']/gi), a => phoneText(a[1]))
     const usable = labels.filter(label => restricted.test(label) || (!/\b(?:icon|image|picture|silhouette|illustration)\b/i.test(label) &&
       !Array.from(label.matchAll(/\+?\d[\d(). -]{6,24}\d/g)).some(n => companyPhoneKey(n[0], site) !== companyPhoneKey(target, site))))
     addPhone(target, [lineContext(prefix), lineContext('<a' + link), lineContext(suffix), ...usable].join(' '))
@@ -947,7 +951,7 @@ export function extractContacts(html: string, pageUrl: string, site: string): Fo
   // "WhatsApp 082 555 0100"), which many small businesses print without a tel: link. Only a labelled number counts, so
   // dates, prices, references and registration numbers are left out. A number already read from a tel: link is not added
   // again in another format.
-  const text = stripHtml(body).replace(/&nbsp;|&#160;/gi, ' ').replace(/&#43;|&plus;/gi, '+')
+  const text = phoneText(stripHtml(body)).replace(/&nbsp;|&#160;/gi, ' ').replace(/&#43;|&plus;/gi, '+')
   const PHONE_LABEL = /(?:^|[^\p{L}])(?:t[eé]l[eé]?(?:f|ph)?[\p{L}]*|phone(?:\s+number)?|call(?:\s+us)?(?:\s+(?:now|today))?|main\s+line|switchboard|reception|front\s+desk|fax|mobile|cell|whats\s?app)\.?\s*(?:\([^)\d]{1,12}\))?\s*(?:(?:on|at)\s+)?[:.\-–]?\s*(\+?\s?\(?\+?\d[\d\s().\-]{6,18}\d)(?![\p{L}\p{N}])/giu
   for (const m of text.matchAll(PHONE_LABEL)) {
     const v = m[1].replace(/\s+/g, ' ').trim()

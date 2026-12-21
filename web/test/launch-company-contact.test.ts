@@ -51,6 +51,20 @@ test('a conflicting fax or mobile label vetoes every spelling and order of the s
   }
 })
 
+// Non-breaking hyphens are typography, including when a fax label vetoes
+// another occurrence of the same number shown as a main office line.
+test('a published office number keeps its digits with non-breaking hyphens', () => {
+  for (const dash of ['\u2011', '&#8209;', '&#x2011;']) {
+    const printed = ['416', '555', '0123'].join(dash)
+    assert.deepEqual(main('<p>Phone: ' + printed + '</p>').map(r => r.value), ['416-555-0123'])
+    assert.deepEqual(main('<a href="tel:' + printed + '">Call us</a>').map(r => r.value), ['416-555-0123'])
+    assert.deepEqual(main('<a href="tel:' + printed + '" aria-label="Call ' + printed + '"></a>').map(r => r.value), ['416-555-0123'])
+    assert.deepEqual(main('<p>Phone: 416-555-0123</p><p>Fax: ' + printed + '</p>'), [])
+    assert.deepEqual(main('<a href="tel:' + printed + '" aria-label="Call 416' + dash + '555' + dash + '0111"></a>'), [])
+    assert.deepEqual(main('<p>Reference: ' + printed + '</p>'), [])
+  }
+})
+
 test('the company homepage keeps one canonical main line across schema, links and printed formats', () => {
   const site = 'forestcare.example.ca'
   const home = 'https://www.' + site + '/site/home'
