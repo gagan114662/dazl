@@ -56,6 +56,39 @@ bothEngines('an expired lease nobody has taken over yet also refuses its holder\
   assert.equal(Number((await db.get<{ n: number }>('SELECT count(*) AS n FROM fenced_effects'))!.n), 0)
 })
 
+test('#1396 a cooldown fences a heartbeat that was already in flight', async () => {
+  const raw = new Database(':memory:'); migrateAllSqlite(raw)
+  const real = sqliteDb(raw)
+  let entered!: () => void, continueRenew!: () => void
+  const renewing = new Promise<void>(resolve => { entered = resolve })
+  const unblocked = new Promise<void>(resolve => { continueRenew = resolve })
+  let blockRenewal = true
+  const db = new Proxy(real, {
+    get(target, prop, receiver) {
+      if (prop !== 'run') return Reflect.get(target, prop, receiver)
+      return async (sql: string, args?: unknown[]) => {
+        if (blockRenewal && sql.startsWith('UPDATE app_leases SET expires_at = CASE')) {
+          entered()
+          await unblocked
+        }
+        return target.run(sql, args)
+      }
+    },
+  }) as Db
+  const clock = { now: T0 }
+  const lease = (await tryLease(db, 'news-gap', { ttlMs: 1_000, stepBudgetMs: 300, renewEveryMs: 1, heartbeat: false, clock: () => clock.now }))!
+  clock.now += 2
+  const keep = lease.keep()
+  await renewing
+  await lease.release(5_100)
+  blockRenewal = false
+  continueRenew()
+  await assert.rejects(keep, LeaseLost)
+  const row = await real.get<{ expires_at: number; generation: number }>('SELECT expires_at, generation FROM app_leases WHERE name = ?', ['news-gap'])
+  assert.deepEqual(row && { expires_at: Number(row.expires_at), generation: Number(row.generation) }, { expires_at: clock.now + 5_100, generation: 2 })
+  await real.close()
+})
+
 // The tick's modules use the raw SQLite handle: every write through the fenced view is checked, inside the module's own
 // transactions too; reads pass. Uses real module writers (setPlan) and raw prepare/exec.
 test('[sqlite] fenced raw handle: a module\'s writes are refused once the lease is lost; reads still work', async () => {

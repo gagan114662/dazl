@@ -1367,7 +1367,14 @@ export function newsStatus(leads: LeadDraft[] | null, note: NewsNote): string {
 }
 // Where the news source's spacing is shared with other processes (#1396, lib/search/news.ts). A store that cannot be
 // opened leaves this process on its own queue, as before.
-const newsSpacingStore = (db?: Database.Database): Promise<Db | undefined> => db ? limitStore(db).catch(() => undefined) : Promise.resolve(undefined)
+export const newsSpacingStore = async (db?: Database.Database): Promise<Db | undefined> => {
+  if (!db) return undefined
+  try { return await limitStore(db) }
+  catch (e) {
+    console.error('news spacing: shared store unavailable; using this process queue only', e instanceof Error ? e.message.slice(0, 120) : 'error')
+    return undefined
+  }
+}
 async function newsLeads(job: Job, icp: Icp, provider: Provider, key: string, http: SafeGet, fetchPage: PageFetcher, fetchImpl?: typeof fetch, note?: NewsNote, queries?: string[], store?: Database.Database): Promise<LeadDraft[] | null> {
   const complete = provider.complete!
   // `queries` (the corroboration search) replaces the model's query planning: they name the companies whose second half is missing.

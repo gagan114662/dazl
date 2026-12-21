@@ -18,7 +18,7 @@ import { holdScanSlot, slotAvailable, SCAN_SLOTS, SCAN_SLOT_TTL_MS } from '../li
 import { migrateKeys, saveKey } from '../lib/llm/key-store.ts'
 import type { Provider } from '../lib/llm/provider.ts'
 import { migrateScan, createJob } from '../lib/scan/store.ts'
-import { kickRunner } from '../lib/scan/runner.ts'
+import { kickRunner, newsSpacingStore } from '../lib/scan/runner.ts'
 import { kickQueueRunner } from '../lib/scan/queue-runner.ts'
 import { bothEngines } from './helpers/engines.ts'
 
@@ -48,7 +48,7 @@ const KEY = { scope: 'test-source' }
 
 // ---- takeTurn: at most one call per interval per key ----
 
-bothEngines('turn: one holder at a time; the next turn starts no sooner than the gap after the previous one ended', async ({ db }) => {
+bothEngines('#1396 turn: one holder at a time; the next turn starts no sooner than the gap after the previous one ended', async ({ db }) => {
   const w = world()
   const o = { holdMs: 30_000, maxWaitMs: 60_000, clock: w.now, sleep: w.sleep, heartbeat: false }
   const first = await takeTurn(db, KEY, o)
@@ -257,11 +257,45 @@ test('names: a fixed scope in clear, any subject only as a hash', async () => {
 // ---- scan slots (lib/scan/run-slots.ts) ----
 
 const childPath = path.join(import.meta.dirname, 'helpers', 'scan-slot-child.mts')
+function heldLine(child: ChildProcess, timeoutMs = 10_000): Promise<string> {
+  const stdout = child.stdout
+  if (!stdout) return Promise.reject(new Error('slot child has no stdout'))
+  return new Promise((resolve, reject) => {
+    let out = '', done = false
+    const finish = (error?: Error, line?: string) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      stdout.off('data', onData); child.off('error', onError); child.off('exit', onExit)
+      if (error) reject(error); else resolve(line!)
+    }
+    const onData = (chunk: Buffer | string) => {
+      out += String(chunk)
+      const newline = out.indexOf('\n')
+      if (newline >= 0) finish(undefined, out.slice(0, newline))
+    }
+    const onError = (error: Error) => finish(error)
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) => finish(new Error(`slot child exited before announcing its slots (code ${code ?? 'none'}, signal ${signal ?? 'none'})`))
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL')
+      finish(new Error(`slot child did not announce its slots within ${timeoutMs}ms`))
+    }, timeoutMs)
+    timer.unref()
+    stdout.on('data', onData); child.once('error', onError); child.once('exit', onExit)
+  })
+}
 async function otherProcess(file: string, slots: number): Promise<{ child: ChildProcess; held: number }> {
   const child = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', childPath], { env: { ...process.env, CHILD_SQLITE: file, CHILD_SLOTS: String(slots), SCAN_MAX_CONCURRENT: '3' }, stdio: ['pipe', 'pipe', 'inherit'] })
-  const [line] = await once(child.stdout!, 'data') as [Buffer]
-  return { child, held: Number(String(line).match(/held (\d+)/)?.[1]) }
+  const line = await heldLine(child)
+  const held = Number(line.match(/held (\d+)/)?.[1])
+  if (!Number.isSafeInteger(held)) { child.kill('SIGKILL'); throw new Error(`slot child gave an invalid announcement: ${line.slice(0, 120)}`) }
+  return { child, held }
 }
+
+test('#1396 child startup fails promptly when it exits before announcing slots', async () => {
+  const child = spawn(process.execPath, ['-e', 'process.exit(17)'], { stdio: ['ignore', 'pipe', 'ignore'] })
+  await assert.rejects(heldLine(child, 1_000), /exited before announcing.*code 17/)
+})
 function withLimit<T>(n: string | undefined, f: () => Promise<T>): Promise<T> {
   const saved = process.env.SCAN_MAX_CONCURRENT
   if (n === undefined) delete process.env.SCAN_MAX_CONCURRENT; else process.env.SCAN_MAX_CONCURRENT = n
@@ -343,6 +377,16 @@ test('limitStore: the caller\'s own handle (lease table made on first use) unles
   assert.equal(Number((raw.prepare('SELECT count(*) AS n FROM app_leases').get() as { n: number }).n), 1)
   assert.equal(await limitStore(db), db)
   raw.close()
+})
+
+test('#1396 news spacing reports a shared-store failure before using the process-local queue', async () => {
+  const raw = new Database(':memory:'); migratePlatform(raw); raw.close()
+  const original = console.error, logged: string[] = []
+  console.error = (...args: unknown[]) => { logged.push(args.map(String).join(' ')) }
+  try {
+    assert.equal(await newsSpacingStore(raw), undefined)
+    assert.equal(logged.filter(line => line.includes('news spacing: shared store unavailable')).length, 1)
+  } finally { console.error = original }
 })
 
 // The runner itself: while another process holds every scan slot, a kick starts nothing; once they are free it runs.
