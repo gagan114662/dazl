@@ -69,7 +69,7 @@ export async function readingState(db: Db, tenantId: string, now = Math.floor(Da
   const imap = await imapReadingAddress(db, tenantId)
   const state = consent && imap ? (await imapMailboxStatus(db, tenantId))?.state : null
   const skipped = consent && imap
-    ? await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM autopilot_audit WHERE tenant_id = ? AND action = 'imap_message_unreadable' AND message_id = ? AND created_at > ?", [tenantId, norm(imap), now - UNREADABLE_MESSAGE_HOLD_S]).catch(() => undefined)
+    ? await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM autopilot_audit WHERE tenant_id = ? AND action = 'imap_message_unreadable' AND created_at > ?", [tenantId, now - UNREADABLE_MESSAGE_HOLD_S]).catch(() => undefined)
     : undefined
   return {
     consent_accepted: consent, read_granted: (gmail?.read_granted ?? false) || !!imap, account: gmailReads ? gmail.email : imap ?? (gmail?.status === 'active' ? gmail.email : null),
