@@ -307,6 +307,35 @@ is `pull-prebuilt.sh`'s own unpack step. Only `ops/staging/e2e-test.sh` on a thr
   ```
   `journalctl -u dazl-staging-prebuilt` shows each run; a deploy ends with `live: <sha>`.
 
+## Release receipts, redeploys and holds (`ops/release/installer.sh`, `ops/staging/pull-prebuilt.sh`)
+A production release is allowed only after the same commit has been checked on staging. Staging keeps two records for that, and
+production trusts the pair, not one of them alone.
+
+- **App identity.** The commit and the digest of the staging build's manifest. The `live` receipt
+  (`<commit> <build digest> <attempt> <scripts>`) is written only once that commit is live.
+- **Script identity.** The sha256 of the `deploy.sh` and `pull-prebuilt.sh` that ran the release (`scripts`). The pass the
+  installer records also binds the `ops/` tree id, the unpacked bundle's digest, the check list and the production build's manifest.
+- **Verified separately.** An app commit from before release-carried scripts is certified with the current verified script bundle.
+  The scripts never stand in for the app build, and the app build never stands in for the scripts. The installer refuses a wrong
+  app manifest and a promotion with no certification, and a pass for one app commit does not release another.
+- **Redeploying a complete mismatched receipt.** When main's head is already live, its receipt names the build digest and the script
+  digest, the build digest matches the manifest on file, and the scripts differ from the release's verified scripts, the timer
+  redeploys the same commit with the verified scripts (`STAGING_REDEPLOY=1`). That needs a prebuilt build and a complete live
+  release. The new instance starts beside the old one. If the cutover is unhealthy, the previous complete release and its SQLite
+  database are restored, and the restored release is checked to be serving again.
+- **Refusing unknown receipts.** A live commit whose receipt is pending (`manifest-<sha>.pending`, written before a deploy and never
+  completed), missing, or incomplete is refused: `pull-prebuilt.sh` stops with "live without recorded build and script provenance;
+  deploy another commit and ask again". The production installer refuses a commit whose pass is missing, expired (`DAZL_PASS_TTL_S`,
+  six hours by default), spent by an earlier production release, or no longer matched by staging's live receipt.
+- **Promotion hold: 121 minutes.** Before the production driver runs, the installer renews the attempt's hold on staging to
+  7260 seconds (`PROMOTION_HOLD_S`). That covers the whole production workflow. A busy staging lock (10 seconds) or a hold owned by
+  another attempt stops promotion, and dazl.ai is untouched.
+- **Post-switch hold: 40 minutes.** After a successful switch, the hold becomes 2400 seconds (`POST_SWITCH_HOLD_S`). That covers the
+  SSH cleanup (3, 5, 5 and 20 minutes) and the post-switch checks, with a margin. Staging serves the certified app until the hold
+  ends, and then the timer resumes.
+- **Failure gives staging back.** If the production driver fails, the hold is removed at once, and the timer may move staging again.
+  The staging check that starts the release holds staging for `STAGING_HOLD_S` (one hour by default) until promotion renews it.
+
 ## Second scan worker and the shared work queue (#836)
 
 Staging can run scans through the shared work queue with two workers: the app and `dazl-staging-worker.service`, a second process on the same release, env file and database (`web/scripts/scan-worker.mts`; no port, no tick work, scans only). Each scan is claimed by one of them; a scan whose worker stops is finished once by the other. Production does not use this: the flag is unset there and no worker unit is installed.
