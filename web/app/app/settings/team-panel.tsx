@@ -81,7 +81,7 @@ export default function TeamPanel() {
           </li>
         ))}
       </ul>
-      {(admin || mine === 'operator') && (
+      {admin && (
         <div className="text-sm space-y-2">
           <div className="flex flex-wrap gap-2">
             <input className="field flex-1 min-w-[12rem]" type="email" aria-label="Teammate email" placeholder="teammate@company.com" value={email} onChange={e => setEmail(e.target.value)} />
