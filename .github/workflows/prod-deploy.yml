@@ -148,4 +148,11 @@ jobs:
           OPEN_ISSUES="$RUNNER_TEMP/open-issues.json"
           gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 1000 --json number,state > "$OPEN_ISSUES"
           node ops/acceptance/coverage.mjs "$MANIFEST" < "$OPEN_ISSUES"
-          node ops/acceptance/run-batch.mjs "$MANIFEST" https://dazl.ai "$SHA"
+          node ops/acceptance/run-batch.mjs "$MANIFEST" https://dazl.ai "$SHA" --receipts-out "$RUNNER_TEMP/proof-receipts.json"
+      # Shadow only (runs when the batch passed; a step condition here is refused by prod-ssh-per-run.test.mjs): receipts are kept for the run's reader; no job reads them to decide anything (docs/PROCESS.md, Closing issues).
+      - name: Keep per-criterion proof receipts
+        uses: actions/upload-artifact@v4
+        with:
+          name: proof-receipts
+          path: ${{ runner.temp }}/proof-receipts.json
+          if-no-files-found: ignore
