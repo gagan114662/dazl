@@ -60,12 +60,29 @@ export function buildScriptedReceipt({ issue, criterion, check, checkDigest, bas
 export const renderReceiptComment = r =>
   `<!-- ${MARKER} ${JSON.stringify(r)} -->\nProof receipt v${r.receipt}: #${r.issue} ${r.criterion.id} (${r.criterion.revision}) ${r.result} on ${r.environment.kind} at ${r.revision}`
 
+// Receipt markers count only from the maintainer's own prose. Quoted and code content is citation, not proof.
+const authoredText = body => {
+  const text = String(body).replace(/\r/g, '').replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
+    .replace(/<(pre|code|blockquote)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
+    .replace(/^[ \t]*(```+|~~~+)[\s\S]*?(?:^[ \t]*\1[^\n]*$|(?![\s\S]))/gm, '')
+    .replace(/(`+)(?!`)[\s\S]*?[^`]\1(?!`)/g, '')
+  const out = []
+  let quoted = false
+  for (const line of text.split('\n')) {
+    if (/^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)*>/.test(line)) { quoted = true; continue }
+    if (quoted && line.trim() !== '') continue
+    quoted = false
+    if (!/^(?: {4}|\t)/.test(line)) out.push(line)
+  }
+  return out.join('\n')
+}
+
 // Receipts from GitHub comments: only a maintainer's comment counts, and a reviewer receipt must name its own author.
 export function receiptsFromComments(comments) {
   const out = []
   for (const c of Array.isArray(comments) ? comments : []) {
     if (typeof c?.body !== 'string' || !TRUSTED.has(c.author_association)) continue
-    for (const m of c.body.matchAll(new RegExp(`<!--\\s*${MARKER}\\s+(\\{[\\s\\S]*?\\})\\s*-->`, 'g'))) {
+    for (const m of authoredText(c.body).matchAll(new RegExp(`<!--\\s*${MARKER}\\s+(\\{[\\s\\S]*?\\})\\s*-->`, 'g'))) {
       let r
       try { r = JSON.parse(m[1]) } catch { continue }
       if (r?.check?.kind === 'reviewer' && r.evidence?.reviewer !== c.user?.login) continue
@@ -102,14 +119,19 @@ export function rejections(r, ctx) {
   if (repo && !ctx.noDeploy) why.push(`wrong environment: a repo check counts only on an issue labelled ${NO_DEPLOY_LABEL}`)
   if (repo && ctx.noDeploy && FULL_SHA.test(r.revision ?? '') && r.revision !== ctx.mainCommit) why.push('wrong revision: not the main commit that holds the deliverable')
   if (live && ctx.noDeploy) why.push(`wrong environment: a ${NO_DEPLOY_LABEL} issue closes on a repo check`)
-  if (ctx.lastReopenedAt && Date.parse(r.observedAt) <= Date.parse(ctx.lastReopenedAt)) why.push(`pre-reopen: observed before the issue was reopened (${ctx.lastReopenedAt})`)
+  if (ctx.lastReopenedAt) {
+    const reopenedAt = Date.parse(ctx.lastReopenedAt)
+    if (!Number.isFinite(reopenedAt)) why.push('incomplete: invalid reopenedAt time')
+    else if (Number.isFinite(Date.parse(r.observedAt)) && Date.parse(r.observedAt) <= reopenedAt)
+      why.push(`pre-reopen: observed before the issue was reopened (${ctx.lastReopenedAt})`)
+  }
   return why
 }
 
 // ready: every criterion has an eligible receipt. partial: some do. blocked: none do, or the issue lists no criteria.
 export function reportIssue({ issue, labels = [], receipts = [], deployed = null, mainCommit = null, lastReopenedAt = null }) {
   const criteria = criteriaFromBody(issue.body)
-  const noDeploy = labels.map(l => String(l).toLowerCase()).includes(NO_DEPLOY_LABEL)
+  const noDeploy = labels.map(l => String(typeof l === 'string' ? l : l?.name ?? '').toLowerCase()).includes(NO_DEPLOY_LABEL)
   const ctx = { issue: issue.number, criteria, deployed, mainCommit, noDeploy, lastReopenedAt }
   const rows = criteria.map(c => {
     const rejected = []
