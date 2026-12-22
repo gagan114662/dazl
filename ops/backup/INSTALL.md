@@ -10,7 +10,12 @@ restore drills) but nothing installed it, and the unit templates named a release
 `install-prod.sh` installs it in one command; the units run `/usr/local/lib/dazl-backup/prod-run.sh`, which asks
 `live-release.sh` which release Caddy serves and runs **that release's own** backup and check.
 
-Who runs this: Hermes, on the box, from the live release's checkout (never a hand edit under `/etc/systemd`).
+Who runs this: Hermes, on the box, from a root-owned checkout of the reviewed commit (not the live release, which the app user owns) (never a hand edit under `/etc/systemd`).
+
+**Prerequisites on the box:** the `acl` package (`sudo apt-get install -y acl`), which provides `getfacl`, and a backup
+directory the job's user can already write when it exists. `prod-run.sh` refuses to run without `getfacl`, so
+`install-prod.sh` (except under `--root`) exits before writing anything when it is missing, and likewise when an
+existing backup directory is not writable by the job's user (before `/etc/dazl-backup` is changed).
 
 ## 0. Once: the off-host destination and the keys (free)
 
@@ -21,7 +26,7 @@ Who runs this: Hermes, on the box, from the live release's checkout (never a han
 | copy tool | `rclone` (open source) | free |
 
 ```bash
-sudo apt-get install -y age rclone        # on the box
+sudo apt-get install -y acl age rclone    # on the box (acl: getfacl, which the job needs)
 # The three `aws` commands below run where the AWS CLI and an admin profile are (the operator's machine or CloudShell),
 # NOT on the box: the box has no aws CLI and needs none.
 # the bucket (private, versioned so an overwritten or deleted copy can be recovered)
@@ -114,7 +119,7 @@ path would be refused.
 **On the box** (root, before the installer of section 1):
 
 ```bash
-sudo apt-get install -y age rsync                                  # no rclone in this mode
+sudo apt-get install -y acl age rsync                              # no rclone in this mode
 sudo install -d -m 700 -o ubuntu -g ubuntu /var/backups/dazl-offhost
 sudo install -d -m 750 -g ubuntu /etc/dazl-backup && echo 'age1...' | sudo tee /etc/dazl-backup/recipients.txt
 command -v rrsync || ls /usr/share/doc/rsync/scripts/                # rrsync: /usr/bin/rrsync (rsync >= 3.2.4)
@@ -159,9 +164,16 @@ alert each hour until it has caught up; that is the flood guard, not a fault.
 ## 1. Install (root, on the box)
 
 ```bash
-cd "$(bash ops/backup/live-release.sh)"        # the live release's checkout
-sudo bash ops/backup/install-prod.sh --offhost rclone:dazl-s3:<bucket>/prod --alert-url <https webhook>
+REVIEWED=<the reviewed commit, 40 characters>
+{ sudo test -d /root/dazl-reviewed/.git || sudo git clone <this repository's clone URL> /root/dazl-reviewed; } \
+  && sudo git -C /root/dazl-reviewed fetch --quiet origin \
+  && sudo git -C /root/dazl-reviewed checkout --quiet --detach "$REVIEWED" \
+  && [ "$(sudo git -C /root/dazl-reviewed rev-parse HEAD)" = "$REVIEWED" ] \
+  && CLEAN=$(sudo git -C /root/dazl-reviewed status --porcelain) && [ -z "$CLEAN" ] \
+  && sudo bash /root/dazl-reviewed/ops/backup/install-prod.sh --offhost rclone:dazl-s3:<bucket>/prod --alert-url <https webhook>
 ```
+
+Run the same command again to retry: it re-checks the checkout at the reviewed commit, with no local edits, before every run.
 
 Pull mode (section 0b): `--offhost /var/backups/dazl-offhost` instead of the bucket (no rclone needed).
 
@@ -186,15 +198,15 @@ so it copies the file the app really writes. When the app's env sets none it ins
 `/var/lib/dazl-ledger/tombstones.jsonl` and prints a WARNING: add `DAZL_TOMBSTONE_LEDGER=/var/lib/dazl-ledger/tombstones.jsonl`
 to the app's run env and deploy, otherwise the app cannot ledger a tenant deletion and the copied ledger is only an empty file.
 
-Run the installer from a checkout of a reviewed commit (the live release is one: `deploy-prod.sh` clones the deployed
-commit). It runs as root, so do not run it from a directory someone else has edited. Without `--offhost` it
+Run the installer from a root-owned checkout of a reviewed commit, as above, not from the live release: after #1083 the app
+user owns the release and can change its files, and the installer runs as root. Without `--offhost` it
 installs local backups only and says so in capitals; without `--alert-url` alerts go to the journal only (#1088 wires the
 destination).
 
 ## 2. Verify live
 
 ```bash
-sudo bash ops/backup/install-prod.sh --status          # installed = this checkout; both timers with their next run
+sudo bash /root/dazl-reviewed/ops/backup/install-prod.sh --status          # installed = this checkout; both timers with their next run
 systemctl list-timers | grep dazl-backup
 journalctl -u dazl-backup -n 5 --no-pager              # {"type":"backup","ok":true,...,"offhost":true}
 rclone lsl dazl-s3:<bucket>/prod | tail -4             # an object less than 1 h old
