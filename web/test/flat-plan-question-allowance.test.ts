@@ -41,6 +41,23 @@ test('on the flat plan a search with more companies than its questions allow end
   } finally { globalThis.fetch = real }
 })
 
+test('on the flat plan an allowance the plan and the first sorting already used still lets the search research a company', async () => {
+  const real = globalThis.fetch
+  const w = companyWorld(true)
+  globalThis.fetch = w.fetch
+  try {
+    // 10 is the lowest setting: the plan, the venue question and the first sorting leave 7, less than the 8 a company is taken to ask
+    // before any has finished.
+    const r = await withEnv({ DAZL_CHATGPT_TEST_USERS: 'private', DAZL_SEARCH_FLAT_PLAN_QUESTIONS: '10' }, () =>
+      withChatgptTest('private', () => runWithoutAccountSpend('test', () => runHermesDiscovery(input, { apiKey: 'fixture', maxUsd: 1, readPage: w.readPage }))))
+    assert.equal(r.stop, 'end_turn', r.note ?? '')
+    const started = researched(w)
+    assert.ok(started.size >= 1, 'a company was researched')
+    assert.deepEqual(r.leads.filter(l => l.proof === 'confirmed' && isShown(l)).map(l => l.company).sort(), [...started].sort())
+    assert.ok(w.calls.filter(c => c.kind !== 'buyer_same_places').length <= 10, 'still within the allowance')
+  } finally { globalThis.fetch = real }
+})
+
 test('control: the same search on a priced key has no question allowance and researches every company it found', async () => {
   const real = globalThis.fetch
   const w = companyWorld(false)
