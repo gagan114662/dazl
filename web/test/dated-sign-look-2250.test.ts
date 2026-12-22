@@ -1,0 +1,94 @@
+// #2250: production 2026-12-22 showed 127 of the last 135 leads undated, most proved by a sentence saying what the company does. The
+// research published such a buyer as soon as its contact was verified; nothing looked for a dated sign of it. The company's blog post
+// below is a public page as dazl's reader read it that day (fixtures/lead-dates-2250, names, ids and links replaced).
+import test, { type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import type { CheckedLead } from '../lib/discover/check.ts'
+import type { SeenPage } from '../lib/discover/agent.ts'
+import { discoveredLead } from '../lib/scan/runner.ts'
+import { datedSignQueries, researchBuyer } from '../lib/search/buyer-research-agent.ts'
+
+type Rec = { url: string; title: string; company: string; blocks: string[]; text: string }
+const rec = (name: string): Rec => JSON.parse(readFileSync(new URL(`./fixtures/lead-dates-2250/${name}`, import.meta.url), 'utf8')) as Rec
+const seen = (r: Rec): SeenPage => ({ url: r.url, title: r.title, page_age: null, text: r.text, structured: r.blocks })
+
+test('#2250 the dated-sign search asks for the kind of sign the request names first', () => {
+  const now = new Date('2026-12-22T00:00:00Z')
+  const first = (brief: string) => datedSignQueries('Fieldcrew', 'Toronto, ON', brief, now)[0]
+  assert.match(first('Accounting firms in Calgary that are hiring in the past 90 days'), /hiring/)
+  assert.match(first('Companies that raised a Series A in the last 60 days'), /funding/)
+  assert.match(first('Companies that recently announced opening a new office or facility in the past 90 days'), /new location/)
+  for (const brief of ['Austin marketing agencies', 'Companies that raised a Series A in the last 60 days']) {
+    const queries = datedSignQueries('Fieldcrew', 'Toronto, ON', brief, now)
+    assert.equal(queries.length, 2)
+    assert.ok(queries.every(q => q.startsWith('"Fieldcrew" ')))
+  }
+})
+
+// A buyer proved by a sentence about what it does, with its founder's address verified on its team page: the research ends, and the
+// one dated-sign look finds the company's own funding announcement. The model only picks the sentence; the check decides.
+const blog = rec('funding-blog.json')
+const home = 'https://www.fieldcrew.example/', team = 'https://www.fieldcrew.example/meet-the-team'
+const about = 'Today, Fieldcrew powers payroll , compliance , and workforce management for specialty contractors - replacing spreadsheets, paper time cards, and fragmented systems with a single platform built specifically for construction teams.'
+const announced = "I'm proud to announce Fieldcrew's $10M Series A led by Harbor Point Capital, with continued support from Keystone Ventures and Northgate Labs, and a new partnership with Meridian Properties."
+async function research(t: TestContext, pick: Record<string, unknown> | null, page: Rec = blog) {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-21T12:00:00Z') })
+  const seed = { company: 'Fieldcrew', domain: null, person: null, title: null, email: null, signal: about, why: 'Runs payroll for contractors.',
+    evidence_url: home, proof: 'listed', confidence: 'medium' } as CheckedLead
+  const record = { domain: 'fieldcrew.example', evidence_url: home, evidence_quote: about, signal: about, signal_date: null, person: 'Dana Ruiz',
+    title: 'Founder & CEO', person_source_url: team, email: 'dana.ruiz@fieldcrew.example', email_source_url: team, competitive_relation: 'end_buyer',
+    why: 'Runs payroll for contractors.', status: 'complete' }
+  const searched: string[][] = [], asked: string[] = [], published: CheckedLead[] = []
+  const lead = await researchBuyer(seed, { location: 'Toronto, ON', offer: 'Payroll outsourcing', roles: ['Founder'], brief: 'Companies that raised a Series A in the last 90 days' }, {
+    initialEvidence: [{ url: home, title: 'Fieldcrew', text: about, page_age: null },
+      { url: team, title: 'Meet the team | Fieldcrew', text: 'Meet the team. Dana Ruiz Founder & CEO dana.ruiz@fieldcrew.example', page_age: null }],
+    ask: async () => ({ action: 'finish', record }),
+    fitCheck: async prompt => {
+      if (!prompt.includes('\nREQUEST: ')) return null
+      asked.push(prompt)
+      return { action: 'finish', queries: null, url: null, domain: null, record: pick }
+    },
+    search: async queries => {
+      searched.push(queries)
+      return [{ url: blog.url, title: blog.title, search_title: blog.title, search_snippet: 'Fieldcrew raises $10M in Series A funding', text: null, page_age: null }]
+    },
+    read: async url => url === blog.url ? seen(page) : null,
+    mx: async () => false,
+    publish: l => { published.push(l) },
+  })
+  assert.deepEqual(published, [lead])
+  return { lead, searched, asked }
+}
+
+test.beforeEach(t => {
+  assert.ok('mock' in t)
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 404 }))
+})
+
+test('#2250 an undated buyer takes its own dated sign and keeps its verified contact', async t => {
+  const { lead, searched, asked } = await research(t, { signal: announced, evidence_quote: announced, evidence_url: blog.url, signal_date: null })
+  assert.equal(searched.length, 1)
+  assert.match(searched[0][0], /funding/)
+  assert.equal(asked.length, 1)
+  assert.ok(asked[0].includes(announced), 'the model is shown the sentence that names the company')
+  assert.deepEqual([lead.evidence_url, lead.evidence_quote, lead.date, lead.date_on_page, lead.proof], [blog.url, announced, '2026-03-25', true, 'confirmed'])
+  assert.deepEqual([lead.person, lead.title, lead.email, lead.email_source_url, lead.why],
+    ['Dana Ruiz', 'Founder & CEO', 'dana.ruiz@fieldcrew.example', team, 'Runs payroll for contractors.'])
+  assert.equal(discoveredLead(lead, Date.now()).date_status, 'verified')
+})
+
+test('#2250 with no dated sign, one the page does not print, or one printed without a day, the lead stays on its undated proof', async t => {
+  const invented = 'Fieldcrew opened a new office in Toronto on December 1, 2026.'
+  // The same announcement reprinted with neither its byline day nor its markup: the sentence is proved, its day is not.
+  const undated = { ...blog, blocks: [], text: blog.text.replace('Mar 25, 2026 ', '') }
+  const cases: [Record<string, unknown> | null, Rec][] = [[null, blog], [{ signal: invented, evidence_quote: invented, evidence_url: blog.url, signal_date: '2026-12-01' }, blog],
+    [{ signal: announced, evidence_quote: announced, evidence_url: blog.url, signal_date: null }, undated]]
+  for (const [pick, page] of cases) {
+    const { lead, asked } = await research(t, pick, page)
+    assert.equal(asked.length, 1)
+    assert.deepEqual([lead.evidence_url, lead.evidence_quote, lead.date, lead.date_on_page], [home, about, null, false])
+    assert.deepEqual([lead.person, lead.email], ['Dana Ruiz', 'dana.ruiz@fieldcrew.example'])
+    t.mock.timers.reset()
+  }
+})
