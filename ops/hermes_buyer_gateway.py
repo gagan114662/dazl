@@ -710,4 +710,4 @@ def create_app(token, complete=None, codex=None, codex_ready=None, plans=None):
 if __name__ == '__main__':
     import os
     from aiohttp import web
-    web.run_app(create_app(os.environ.get('DAZL_HERMES_GATEWAY_TOKEN')), host='127.0.0.1', port=8901, access_log=None, print=None)
+    web.run_app(create_app(os.environ.get('DAZL_HERMES_GATEWAY_TOKEN')), host='127.0.0.1', port=int(os.environ.get('DAZL_GATEWAY_PORT') or 8901), access_log=None, print=None)
