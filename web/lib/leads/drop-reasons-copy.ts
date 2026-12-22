@@ -21,6 +21,7 @@ const PHRASES: Record<string, [string, string]> = {
   url_refused: ['address was unsafe or unsupported', 'addresses were unsafe or unsupported'],
   duplicate: ['company was a duplicate', 'companies were duplicates'],
   excluded_competitor: ['company was a competitor you saved', 'companies were competitors you saved'],
+  public_sector_non_buyer: ['organization was a public-sector body outside your offer', 'organizations were public-sector bodies outside your offer'],
 }
 const FALLBACK: [string, string] = ['lead was dropped for another reason', 'leads were dropped for another reason']
 

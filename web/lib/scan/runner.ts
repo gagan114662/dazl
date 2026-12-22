@@ -1,4 +1,5 @@
 import { savedCompetitor } from './competitor-hold.ts'
+import { isPublicSectorBody } from '../non-buyer.ts'
 import { runClaudeWebSearch, ClaudeSearchError, CLAUDE_SEARCH_MODEL, CLAUDE_COMPANY_FIRST_MAX_CALLS, COMPANY_FIRST_MAX_PUBLISHER_READS, type ClaudeSearchEstimate, type ClaudeSearchUsage } from '../llm/claude-web-search.ts'
 import { skipKinds } from '../search/skip-kinds.ts'
 import type { LiveProgress } from './live-progress.ts'
@@ -1712,7 +1713,7 @@ export function bookedTrialReserve(db: Db, job: TrialJob): Promise<number | null
 }
 // Resolve the workspace’s explicit rules on the scan store before either writer runs.
 // Old stores without the tables have no settings, but a failed read must never clear them.
-function discoveryRules(db: Database.Database, job: Job) {
+function discoveryRules(db: Database.Database, job: Job, offer = db.prepare('SELECT COALESCE(offer, seller) FROM scan_jobs WHERE id = ? AND user_id = ?').pluck().get(job.id, job.user_id) as string | null | undefined) {
   const rejections = tableExists(db, 'lead_feedback')
     ? rejectionSet(db.prepare(ACTIVE_REJECTIONS_SQL).all(job.user_id) as FeedbackRow[])
     : NO_REJECTIONS
@@ -1728,7 +1729,8 @@ function discoveryRules(db: Database.Database, job: Job) {
   const competitors = tableExists(db, 'tenant_competitors') ? listCompetitors(db, job.user_id) : []
   const refOf = (l: CheckedLead) => ({ company: l.company, company_domain: l.domain, contact: l.email, source_url: l.evidence_url,
     event_date: l.proof === 'confirmed' && (l.date_on_page || (l.date_proof === 'ats_structured' && l.date_record_url)) && l.date_certain !== false ? l.date : null })
-  const accountHold = (l: CheckedLead): string | null => refHold(refOf(l))
+  const accountHold = (l: CheckedLead): string | null => isPublicSectorBody({ company: l.company, domain: l.domain, offer }).nonBuyer
+    ? 'public_sector_non_buyer' : refHold(refOf(l))
   // The rules read the account, never the run: a lead already saved is held to them by the same reference (#1402).
   function refHold(ref: ReturnType<typeof refOf>): string | null {
     const held = heldBy(rejections, ref)
@@ -2024,14 +2026,14 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
       return false
     }
   }
+  const sells = await scanDb.get<{ offer: string | null; seller: string | null; icp_inferred: number | null }>(
+    'SELECT offer, seller, icp_inferred FROM scan_jobs WHERE id = ? AND user_id = ?', [job.id, job.user_id])
   let rules: ReturnType<typeof discoveryRules>
-  try { rules = discoveryRules(db, job) } catch {
+  try { rules = discoveryRules(db, job, sells?.offer ?? sells?.seller ?? null) } catch {
     ledger.report({ stop: { code: 'feedback_unreadable', spend_refusal_reason: null } })
     finishDiscovery('feedback_unreadable')
     return 'failed'
   }
-  const sells = await scanDb.get<{ offer: string | null; seller: string | null; icp_inferred: number | null }>(
-    'SELECT offer, seller, icp_inferred FROM scan_jobs WHERE id = ? AND user_id = ?', [job.id, job.user_id])
   let profile = job.icp ? normalizeIcp(safeJson(job.icp)) : null
   const savedSource = sells?.icp_inferred
   const criteria = reviewedCriteria(savedSource, job.watch_id, profile)
