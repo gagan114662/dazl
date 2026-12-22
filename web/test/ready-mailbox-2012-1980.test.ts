@@ -13,11 +13,12 @@ const dated = {
   source_url: `https://${domain}/careers`, signal: 'Hiring a Senior Staff Accountant in Calgary',
   event_date: new Date((now - 86400) * 1000).toISOString().slice(0, 10), event_date_proof: 'page_bound' as const,
   fit: 4, intent: 4, why: 'The practice is hiring a Senior Staff Accountant to expand its advisory team.',
+  contact: null, evidence_excerpt: 'Hiring a Senior Staff Accountant in Calgary', date_status: null, review_reason: null, icp_match: null,
 }
-const person = { kind: 'person', connector: 'discover', value: `${buyer}, Managing Partner`, source_url: team }
+const person = { kind: 'person', connector: 'discover', value: `${buyer}, Managing Partner`, source_url: team, label: null }
 const published = { kind: 'email', connector: 'discover', value: address, label: PAGE_PROVEN_EMAIL_LABEL, source_url: team }
 const checked = (mailbox: string, verdict: string, at = now) => ({
-  kind: 'deliverability', connector: 'scan:deliverability', value: `${mailbox}|${verdict}`, retrieved_at: at,
+  kind: 'deliverability', connector: 'scan:deliverability', value: `${mailbox}|${verdict}`, retrieved_at: at, source_url: team, label: null,
 })
 
 // #1980: page evidence, a domain verdict and acceptance of a colleague's mailbox cannot prove this buyer's mailbox.
@@ -39,7 +40,7 @@ test('#1980 an accepted published alternate for the buyer becomes the displayed 
   const alternate = `druiz@${domain}`
   const lead = { ...dated, enrichments: [person, published, { ...published, value: alternate }, checked(address, 'rejected'), checked(alternate, 'accepted')] }
   assert.equal(discoverState(lead), 'ready_email')
-  assert.equal(leadCardSummary(lead as Parameters<typeof leadCardSummary>[0]).route?.email, alternate)
+  assert.equal(leadCardSummary(lead).route?.email, alternate)
 })
 
 test('#1980 a new refusal or catch-all cannot be treated as a confirmed mailbox', () => {
@@ -58,7 +59,8 @@ test('#2012 a public request is still answerable but never counts as Ready', () 
 })
 
 test('#2012 an unconfirmed address does not hide the manual LinkedIn route', () => {
-  const lead = { ...dated, enrichments: [person, published, { kind: 'linkedin', connector: 'discover', value: 'https://www.linkedin.com/in/dana-ruiz/' }] }
+  const profile = 'https://www.linkedin.com/in/dana-ruiz/'
+  const lead = { ...dated, enrichments: [person, published, { kind: 'linkedin', connector: 'discover', value: profile, source_url: team, label: null }] }
   assert.equal(discoverCounts([discoverState(lead)]).ready, 0)
-  assert.equal(leadCardSummary(lead as Parameters<typeof leadCardSummary>[0]).linkedin?.profile, 'https://www.linkedin.com/in/dana-ruiz/')
+  assert.equal(leadCardSummary(lead).linkedin?.profile, profile)
 })

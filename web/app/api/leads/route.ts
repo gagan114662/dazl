@@ -47,7 +47,7 @@ export async function GET(req: NextRequest) {
   const saved = scanDb.prepare('SELECT run_budget FROM scan_jobs WHERE id = ? AND user_id = ?').get(job.id, user.tenantId) as { run_budget: string | null } | undefined
   const companyFirst = hasCompanyFirstBudget(saved?.run_budget)
   const includeHidden = !companyFirst && req.nextUrl.searchParams.get('all') === '1'
-  const rows = await db.listLeads(user.tenantId, job.id, 200, includeHidden) as { id: string; quarantined_at?: number | null; name: string | null; source_kind: string | null; source_url: string; company: string; company_domain: string | null; event_date: string | null; event_date_proof?: string | null; signal_kind?: string | null; score: number; fit: number | null; intent: number | null; action: number | null; signal: string }[]
+  const rows = await db.listLeads(user.tenantId, job.id, 200, includeHidden) as { id: string; quarantined_at?: number | null; name: string | null; source_kind: string | null; source_url: string; company: string; company_domain: string | null; contact: string | null; evidence_excerpt: string | null; event_date: string | null; event_date_proof?: string | null; signal_kind?: string | null; score: number; fit: number | null; intent: number | null; action: number | null; signal: string }[]
   // The standard list for company-first jobs exposes only leads that still
   // pass the machine's existing currentness, targeting and contact proof.
   // Even all=1 cannot expose held hypotheses for these jobs.
