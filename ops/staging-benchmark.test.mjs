@@ -90,3 +90,12 @@ test('Staging packaging refuses a runtime link that resolves outside the build a
   assert.match(result.stderr, /resolves outside/)
   assert.equal(existsSync(join(web, '.next/staging-runtime-links.json')), false)
 })
+
+
+test('Matched staging runner uses the isolated ChatGPT Codex route only', () => {
+  const runner = readFileSync(new URL('../web/scripts/staging-benchmark.mts', import.meta.url), 'utf8')
+  assert.match(runner, /personalTransport\(cliTurn\(\)\)/)
+  assert.match(runner, /provider: 'openai'/)
+  assert.match(runner, /mode: 'chatgpt-codex-cli'/)
+  assert.doesNotMatch(runner, /from '\.\/claude-local\.mts'|claudeTurn|subscriptionLogin|provider: 'claude'|mode: 'claude-cli'/)
+})
