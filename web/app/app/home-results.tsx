@@ -127,8 +127,8 @@ export default function HomeResultsPanel() {
     </Link>)
   // A failed history read is unknown, never an empty workspace: do not invite a duplicate search.
   if (empty && jobs === 'failed') return <p className="home-notice" role="status" data-testid="history-unread">Recent search history could not be loaded. Refresh to retry.</p>
-  // An empty Home keeps the search field as its next step after history confirms there is no unfinished run.
-  if (empty && (jobs === null || unfinished.length === 0)) return null
+  // An empty Home keeps the search field as its next step.
+  if (empty && unfinished.length === 0) return null
   const noneReady = !!ready && ready !== 'failed' && ready.ready === 0
   return (
     <section className="home-results" aria-labelledby={empty ? undefined : 'h-results'} aria-label={empty ? 'Recent searches' : undefined} data-testid="home-results">
