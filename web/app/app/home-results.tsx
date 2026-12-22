@@ -125,8 +125,12 @@ export default function HomeResultsPanel() {
       <span className="home-label">{label}</span>
       <MetricArrow />
     </Link>)
-  // Nothing found, sent or failed yet: Home is the search field alone, with no headings, tiles or small print.
-  if (empty && unfinished.length === 0) return null
+  if (empty && unfinished.length === 0) {
+    if (jobs === null) return null
+    return <section className="home-results" aria-label="Recent results" data-testid="home-results-empty">
+      <p className="home-notice">No results in the last {r.window_days} days. <a href="#app-search-query">Start a search</a> to find leads.</p>
+    </section>
+  }
   const noneReady = !!ready && ready !== 'failed' && ready.ready === 0
   return (
     <section className="home-results" aria-labelledby={empty ? undefined : 'h-results'} aria-label={empty ? 'Recent searches' : undefined} data-testid="home-results">
