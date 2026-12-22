@@ -178,11 +178,12 @@ systemctl restart caddy
 CA=$(getent passwd caddy | cut -d: -f6)/.local/share/caddy/pki/authorities/local/root.crt
 for _ in $(seq 1 60); do [ -s "$CA" ] && break; sleep 0.5; done
 [ -s "$CA" ] || fail "Caddy made no local authority at $CA"
-install -m 644 "$CA" /usr/local/share/ca-certificates/dazl-rehearsal-caddy-local.crt
-update-ca-certificates >/dev/null
+TRUSTED=/usr/local/share/ca-certificates/dazl-rehearsal-caddy-local.crt
+install -m 644 "$CA" "$TRUSTED"
+update-ca-certificates >/dev/null 2>&1
 as_app install -d -m 700 "$APP_HOME/.pki" "$APP_HOME/.pki/nssdb"
 as_app certutil -d "sql:$APP_HOME/.pki/nssdb" -N --empty-password
-as_app certutil -d "sql:$APP_HOME/.pki/nssdb" -A -t C,, -n dazl-rehearsal-caddy-local -i "$CA"
+as_app certutil -d "sql:$APP_HOME/.pki/nssdb" -A -t C,, -n dazl-rehearsal-caddy-local -i "$TRUSTED"
 [ "$(ps -o user= -p "$(systemctl show -p MainPID --value caddy)" | tr -d ' ')" = caddy ] || fail "Caddy does not run as the caddy user"
 ok "Caddy runs as caddy; curl, Python and the app user's browser trust its local authority"
 
