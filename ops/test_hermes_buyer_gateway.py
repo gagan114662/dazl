@@ -821,5 +821,120 @@ class ClaudeCodeRoute(unittest.TestCase):
         self.assertEqual(ledger.spent_until('claude'), 400.0)
 
 
+# The gateway process under test: the shipped serve() with the box's two apps (model gateway and search bridge), on the
+# sockets the test passes the way systemd passes a .socket unit's. Its model call is a stand-in that, like the claude or
+# codex run of a plan call, works in a child process; a turn whose prompt starts with HOLD waits there for the test.
+RESTART_SERVICE = r'''
+import asyncio, importlib.util, os, subprocess, sys
+ops, release, started, model_port, search_port = sys.argv[1:6]
+sys.path.insert(0, ops)
+spec = importlib.util.spec_from_file_location('gateway_under_test', os.path.join(ops, 'hermes_buyer_gateway.py'))
+gateway = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gateway)
+import transport_launcher
+
+def complete(payload):
+    if payload['prompt'].startswith('HOLD'):
+        with open(started, 'w') as signal:
+            signal.write('1')
+        subprocess.run(['head', '-c1', release], check=True, capture_output=True)
+    return {'response': '{"companies": []}', 'model': gateway.MODEL, 'usage': {'input_tokens': 2140, 'output_tokens': 96}, 'stop_reason': 'end_turn'}
+
+async def fetch_source(client, source, query, upstream, locale=None):
+    return [{'title': 'Office relocation notice', 'url': 'https://www.example.org/news/relocation', 'snippet': query}]
+transport_launcher.fetch_source = fetch_source
+
+async def main():
+    await gateway.serve([(gateway.create_app('restart-fixture-token', complete=complete), int(model_port)),
+                         (transport_launcher.search_app('http://searx.invalid'), int(search_port))])
+asyncio.run(main())
+'''
+
+
+class RestartDrain(unittest.IsolatedAsyncioTestCase):
+    """#2124: on 2026-12-20 the box's gateways died mid-search; the app counts a lost answer as possibly billed and ended
+    the search with 0 leads. A restart (SIGTERM from systemd) must let the running call finish, and a question sent while
+    the old process has gone and the new one is starting must wait for the new one instead of being refused."""
+
+    async def test_a_restart_answers_the_running_call_and_the_next_process_answers_what_came_in_between(self):
+        import asyncio, signal, socket, subprocess, sys, tempfile
+        from aiohttp import ClientSession, ClientTimeout
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        script, release, started = (os.path.join(work.name, name) for name in ('service.py', 'release', 'started'))
+        with open(script, 'w') as f:
+            f.write(RESTART_SERVICE)
+        os.mkfifo(release)
+        os.mkfifo(started)
+        # The test holds the listening sockets as systemd does across a restart.
+        listeners = []
+        for _ in range(2):
+            sock = socket.socket()
+            sock.bind(('127.0.0.1', 0))
+            sock.listen(16)
+            self.addCleanup(sock.close)
+            listeners.append(sock)
+        model_port, search_port = (sock.getsockname()[1] for sock in listeners)
+        ops = str(Path(__file__).resolve().parent)
+
+        def start():
+            fds = [sock.fileno() for sock in listeners]
+            handoff = 'LISTEN_PID=$$ LISTEN_FDS=2 exec "$0" "$@" 3<&%d 4<&%d %d<&- %d<&-' % (*fds, *fds)
+            proc = subprocess.Popen(['sh', '-c', handoff, sys.executable, script, ops, release, started, str(model_port), str(search_port)],
+                                    pass_fds=fds, stderr=subprocess.PIPE, text=True)
+            self.addCleanup(proc.stderr.close)
+            self.addCleanup(lambda: proc.poll() is None and proc.kill())
+            return proc
+
+        def through_fifo(path, mode):
+            with open(path, mode) as fifo:
+                return fifo.write('1') if mode == 'w' else fifo.read()
+
+        def read_until(proc, word):
+            seen = []
+            for line in proc.stderr:
+                seen.append(line)
+                if line.startswith(word):
+                    return seen
+            self.fail('%s never logged; it wrote %r' % (word, seen))
+
+        client = ClientSession(headers={'Authorization': 'Bearer restart-fixture-token'}, timeout=ClientTimeout(total=30))
+        self.addAsyncCleanup(client.close)
+        model = 'http://127.0.0.1:%d' % model_port
+
+        async def ask(prompt):
+            async with client.post(model + '/api/hermes/analyze', json={'prompt': prompt, 'max_tokens': 1024}) as response:
+                return response.status, await response.json()
+
+        async def health():
+            async with client.get(model + '/health') as response:
+                return response.status, (await response.json())['draining']
+
+        old = start()
+        self.assertEqual(await health(), (200, False))
+        held = asyncio.create_task(ask('HOLD research turn for the company on the evidence page'))
+        await asyncio.to_thread(through_fifo, started, 'r')
+        old.send_signal(signal.SIGTERM)
+        await asyncio.to_thread(read_until, old, 'gateway_draining')
+
+        self.assertEqual(await health(), (200, True))
+        self.assertEqual(await ask('Research turn asked while the gateway stops'), (429, {'error': 'gateway_refused'}))
+        async with client.post('http://127.0.0.1:%d/search' % search_port, json={'queries': ['companies announcing a new office']}) as response:
+            self.assertEqual(response.status, 200)
+        self.assertFalse(held.done())
+
+        await asyncio.to_thread(through_fifo, release, 'w')
+        self.assertEqual((await held)[0], 200)
+        await asyncio.to_thread(read_until, old, 'gateway_drained')
+        self.assertEqual(await asyncio.to_thread(old.wait, 20), 0)
+
+        between = asyncio.create_task(ask('Research turn asked between the two processes'))
+        new = start()
+        status, answer = await between
+        self.assertEqual((status, answer['response']), (200, '{"companies": []}'))
+        new.send_signal(signal.SIGTERM)
+        self.assertEqual(await asyncio.to_thread(new.wait, 20), 0)
+
+
 if __name__ == '__main__':
     unittest.main()

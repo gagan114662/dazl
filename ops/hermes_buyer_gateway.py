@@ -9,6 +9,10 @@ SCHEMA_MAX_BYTES = 4096
 # timeout is 100 s, inside the client's normal 120 s budget.
 MAX_QUEUE_WAIT_S = 15
 DEADLINE_HEADER = 'X-Dazl-Deadline-Ms'
+# How long a stopping gateway waits for the calls it is running. The app gives up on an answer 120 s after asking
+# (web/lib/llm/subscription-provider.ts), and every running call was asked before the stop, so after this long nobody
+# is waiting for any of them. A unit's TimeoutStopSec must be longer (ops/install-buyer-gateway.sh).
+DRAIN_MAX_S = 120
 
 def object_schema(properties):
     return {'type': 'object', 'properties': properties, 'required': list(properties), 'additionalProperties': False}
@@ -561,6 +565,138 @@ def plans_complete(payload, *, claude, codex, ledger):
     raise PlansSpent(max(1, int(min(times) - ledger._clock())) if times else PLAN_SPENT_DEFAULT_S)
 
 
+class Drain:
+    """The requests one app is answering, and whether its server is stopping (serve). A request counts until its answer
+    has been written, so the server is never closed under an answer still on its way. While stopping, every answer
+    closes its connection, so no caller sends its next question down a connection that is about to close."""
+
+    def __init__(self):
+        import asyncio
+        self.draining = False
+        self.active = 0
+        self._idle = asyncio.Event()
+        self._idle.set()
+
+    def middleware(self):
+        from aiohttp import web
+
+        @web.middleware
+        async def counted(request, handler):
+            self.active += 1
+            self._idle.clear()
+            try:
+                response = await handler(request)
+                if self.draining:
+                    response.force_close()
+                try:
+                    await response.prepare(request)
+                    await response.write_eof()
+                except ConnectionError:
+                    pass  # the caller has gone; aiohttp's own write of this answer meets the same and handles it
+                return response
+            finally:
+                self.active -= 1
+                if not self.active:
+                    self._idle.set()
+        return counted
+
+    async def idle(self):
+        await self._idle.wait()
+
+
+def drain_key():
+    """The key under which an app keeps its Drain. aiohttp is imported only where it is used, as everywhere here."""
+    global _DRAIN_KEY
+    if _DRAIN_KEY is None:
+        from aiohttp import web
+        _DRAIN_KEY = web.AppKey('dazl_drain', Drain)
+    return _DRAIN_KEY
+
+
+_DRAIN_KEY = None
+
+
+def listening_sockets(environ=None):
+    """The listening sockets systemd passed to this process (a .socket unit), by the port each is bound to, and the
+    variables naming them removed so no child process takes them for its own."""
+    import os
+    import socket
+    environ = os.environ if environ is None else environ
+    pid, count = environ.pop('LISTEN_PID', ''), environ.pop('LISTEN_FDS', '')
+    environ.pop('LISTEN_FDNAMES', None)
+    if not (pid.isdecimal() and count.isdecimal()) or int(pid) != os.getpid():
+        return {}
+    sockets = {}
+    for fd in range(3, 3 + int(count)):
+        sock = socket.socket(fileno=fd)
+        sockets[sock.getsockname()[1]] = sock
+    return sockets
+
+
+async def serve(sites, *, drain_max_s=DRAIN_MAX_S, stop=None, environ=None):
+    """Serve each (app, port) on 127.0.0.1 until SIGTERM or SIGINT (or `stop` is set), then stop without cutting a call.
+
+    #2124: a restart that cut a running call ended the whole search, since the app counts a lost answer as possibly
+    billed. Stopping, the gateway goes on answering /health and turns each new question away with the busy answer
+    (gateway_refused: nothing ran, so the app asks again or goes on without that one answer), lets every running call
+    finish and be answered, and only then stops listening and exits. The search bridge goes on answering meanwhile.
+
+    A port systemd passed a socket for is served on that socket. systemd keeps it open across a restart, so a question
+    sent after the old process has gone and before the new one listens waits for the new one; on a port the process
+    opens itself it would be refused, and a refused question after a good /health counts as possibly billed too."""
+    import asyncio
+    import signal
+    import sys
+    from aiohttp import web
+    loop = asyncio.get_running_loop()
+    stop = asyncio.Event() if stop is None else stop
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, stop.set)
+    inherited = listening_sockets(environ)
+    unknown = set(inherited) - {port for _app, port in sites}
+    if unknown:
+        raise RuntimeError('listening_socket_unexpected ports=%s' % sorted(unknown))
+    drains, runners, started = [], [], []
+
+    async def all_idle():
+        while any(drain.active for drain in drains):
+            await asyncio.gather(*(drain.idle() for drain in drains))
+
+    async def finish():
+        await all_idle()
+        for site in started:
+            await site.stop()
+        await all_idle()  # anything accepted just before the listeners closed
+
+    try:
+        for app, port in sites:
+            drain = app.get(drain_key())
+            if drain is None:
+                drain = app[drain_key()] = Drain()
+                app.middlewares.insert(0, drain.middleware())
+            drains.append(drain)
+            runner = web.AppRunner(app, access_log=None)
+            await runner.setup()
+            runners.append(runner)
+            site = web.SockSite(runner, inherited.pop(port)) if port in inherited else web.TCPSite(runner, '127.0.0.1', port)
+            await site.start()
+            started.append(site)
+        await stop.wait()
+        for drain in drains:
+            drain.draining = True
+        print('gateway_draining active=%d' % sum(drain.active for drain in drains), file=sys.stderr, flush=True)
+        try:
+            await asyncio.wait_for(finish(), drain_max_s)
+            print('gateway_drained', file=sys.stderr, flush=True)
+        except asyncio.TimeoutError:
+            print('gateway_drain_timeout active=%d' % sum(drain.active for drain in drains), file=sys.stderr, flush=True)
+    finally:
+        for runner in reversed(runners):
+            await runner.cleanup()
+        for sock in inherited.values():
+            sock.close()
+
+
 def create_app(token, complete=None, codex=None, codex_ready=None, plans=None):
     import asyncio
     import hmac
@@ -587,6 +723,7 @@ def create_app(token, complete=None, codex=None, codex_ready=None, plans=None):
     import concurrent.futures
     import contextvars
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix='hermes-complete')
+    drain = Drain()
     def release():
         nonlocal admitted
         admitted -= 1
@@ -610,9 +747,11 @@ def create_app(token, complete=None, codex=None, codex_ready=None, plans=None):
             return web.json_response({'error': 'unauthorized'}, status=401)
         return await handler(request)
     async def health(_request):
-        return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0, 'structured_outputs': True, 'schema_max_bytes': SCHEMA_MAX_BYTES, 'competitive_scope': 'end-buyer-v1', 'qualify': 'v1', 'subscription_auth': subscription_auth, 'prompt_cache': True, 'models': list(MODELS), 'codex_test': codex_test, 'plan_handover': plans_ready, 'claude_code': claude_code, 'plans_spent_until': ledger.snapshot(), 'admission': counts})
+        return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0, 'structured_outputs': True, 'schema_max_bytes': SCHEMA_MAX_BYTES, 'competitive_scope': 'end-buyer-v1', 'qualify': 'v1', 'subscription_auth': subscription_auth, 'prompt_cache': True, 'models': list(MODELS), 'codex_test': codex_test, 'plan_handover': plans_ready, 'claude_code': claude_code, 'plans_spent_until': ledger.snapshot(), 'admission': counts, 'draining': drain.draining})
     async def analyze(request):
         nonlocal admitted
+        if drain.draining:
+            return refuse('refused')
         loop = asyncio.get_running_loop()
         deadline = loop.time() + MAX_QUEUE_WAIT_S
         # A caller can shorten, never extend, the queue deadline. Convert to
@@ -660,6 +799,8 @@ def create_app(token, complete=None, codex=None, codex_ready=None, plans=None):
                 return refuse('abandoned')
             if loop.time() >= deadline:
                 return refuse('expired')
+            if drain.draining:  # it waited for a slot while the gateway began to stop: nothing has run yet
+                return refuse('refused')
             try:
                 future = loop.run_in_executor(pool, contextvars.copy_context().run, call, payload)
                 dispatched = True
@@ -700,7 +841,8 @@ def create_app(token, complete=None, codex=None, codex_ready=None, plans=None):
                     admitted -= 1
     async def close_pool(_app):
         pool.shutdown(wait=False, cancel_futures=True)
-    app = web.Application(client_max_size=262144, middlewares=[authenticated])
+    app = web.Application(client_max_size=262144, middlewares=[drain.middleware(), authenticated])
+    app[drain_key()] = drain
     app.on_cleanup.append(close_pool)
     app.router.add_get('/health', health)
     app.router.add_post('/api/hermes/analyze', analyze)
@@ -708,6 +850,9 @@ def create_app(token, complete=None, codex=None, codex_ready=None, plans=None):
 
 
 if __name__ == '__main__':
+    import asyncio
     import os
-    from aiohttp import web
-    web.run_app(create_app(os.environ.get('DAZL_HERMES_GATEWAY_TOKEN')), host='127.0.0.1', port=int(os.environ.get('DAZL_GATEWAY_PORT') or 8901), access_log=None, print=None)
+
+    async def main():
+        await serve([(create_app(os.environ.get('DAZL_HERMES_GATEWAY_TOKEN')), int(os.environ.get('DAZL_GATEWAY_PORT') or 8901))])
+    asyncio.run(main())
