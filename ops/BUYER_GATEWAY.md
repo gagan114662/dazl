@@ -29,3 +29,39 @@ answers. The wait is 90 seconds at most for each outage, shared by every questio
 (`DAZL_GATEWAY_OUTAGE_WAIT_MS`, `0` turns it off). It applies on the operator's plans only (the Codex transport, or the Claude plan
 with `subscription_auth`); a stalled answer is not a restart and is never asked again. A gateway that stays down longer ends the
 research as before, keeping the companies already checked.
+## Restarts and stops
+
+A gateway asked to stop (SIGTERM, which is how systemd stops it) finishes the calls it is running before it exits, so a restart
+does not end a search in progress with no leads (#2124):
+
+- `/health` keeps answering 200, with `"draining": true`, and the search bridge (`ops/transport_launcher.py`) keeps answering.
+- A new `/api/hermes/analyze` waits until the running calls are done, but no longer than until 10 s before its caller gives up
+  (from `X-Dazl-Deadline-Ms`; its 15 s queue wait without one) or 10 s before the gateway's own wait below runs out. Then it
+  gets 429 `gateway_refused`, the answer a full gateway gives. The app asks again about 2 s later, by then of the next process;
+  if it is refused twice more it leaves that one question unanswered at no charge.
+- Every answer to `/health`, a question or a search closes its connection, and the gateway waits for connections a caller
+  kept open to close rather than closing them itself, since a question may already be on its way down one.
+- All of this takes at most 120 s (`DRAIN_MAX_S`, the app's own wait for an answer); then it closes its ports and exits.
+
+The unit that runs it must allow this. `install-buyer-gateway.sh` writes these settings; a hand-written unit needs them too:
+
+- A socket unit holds the port (`ListenStream=127.0.0.1:<port>`) and the service `Requires=` it. A question sent while one
+  process leaves and the next starts then waits for the next one instead of being refused. The gateway takes the socket systemd
+  passes it by port number, so start it with the file's own main (`python hermes_buyer_gateway.py`, or
+  `runpy.run_path(<file>, run_name='__main__')`) and `DAZL_GATEWAY_PORT`; a unit that calls `web.run_app` itself cannot use the
+  socket and cuts running calls on stop.
+- `KillMode=mixed`, so the stop reaches the gateway alone and not the `claude` or `codex` run of a call in progress.
+- `TimeoutStopSec=150`, longer than `DRAIN_MAX_S`, before systemd stops it by force.
+- `transport_launcher.py` and `hermes_buyer_gateway.py` from the same release: the launcher runs its two ports through the
+  gateway's `serve`.
+
+The first install of these units over a gateway installed before them stops the old gateway the old way, cutting any call it
+is running: run it when `/health` shows no call running (see below). Later installs and restarts let running calls finish.
+To move the gateway to another port, stop both units (below) before installing with the new `DAZL_GATEWAY_PORT`: a running
+socket unit keeps the old port, and the gateway refuses to start on a socket it was not configured for.
+
+To stop a gateway, stop its units: `systemctl --user stop dazl-buyer-gateway.socket dazl-buyer-gateway.service` (without the
+socket, the next question starts it again). Never stop it with `kill` or `pkill` by name: a gateway started through Hermes has
+Hermes in its command line, so a kill aimed at Hermes processes stops it too, and SIGKILL cuts its running calls with nothing
+logged by the gateway. Before planned work on the gateway host, `started` minus `finished` in `/health`'s `admission` is the
+number of calls running.
