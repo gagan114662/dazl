@@ -207,15 +207,13 @@ test('#1640 #2251 a repeated office line keeps the proof on the lead’s own pag
   assert.deepEqual(await read(proof + '<p>Call 416-555-0134</p>'), [])
   assert.deepEqual(await read(proof, cited, ['Owner']), [[local, cited]])
   assert.deepEqual(await read(proof), [[local, cited]])
+  // Not yet met: d88739e68 expected an unlinked authorized evidence page's
+  // exact phone citation to show here. The crawl reads that page only with
+  // buyer citation hints, so main shows no number. Follow-up: the crawl fix,
+  // filed as its own task.
   // A noncanonical About redirect cannot replace a checked Contact citation.
   assert.deepEqual(await read(proof, cited.replace(host, host.toUpperCase()), [], ''), [[local, url]])
 })
-
-// Expected by d88739e68 (an unlinked authorized evidence page keeps its exact
-// phone citation), but the crawl reads that page only with buyer citation
-// hints, so main does not show the number. Follow-up: the crawl fix, filed as
-// its own task. Kept as a todo so the expectation is not lost.
-test.todo('#1640 #2251 an unlinked authorized evidence page retains its exact phone citation')
 
 test('the first checked business gets its printed switchboard and inbox before other companies finish', async t => {
   const previous = process.env.SITECRAWL_ENABLED
