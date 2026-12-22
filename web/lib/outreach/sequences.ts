@@ -24,7 +24,7 @@ import { pickVendor } from '../scan/runner.ts'
 import { getMemory, memoryPromptBlock } from '../memory.ts'
 import { memoryForLead } from './play-memory.ts'
 import { norm, replySafetyStale } from './store.ts'
-import { sendingMailbox, sendingMailboxIsRead, smtpCredentials, smtpFollowupWait, type FollowupWait } from './mailbox.ts'
+import { sendingMailbox, sendingMailboxIsRead, smtpCredentials, smtpFollowupWait, unreadNotes, type FollowupWait } from './mailbox.ts'
 import { sendSmtpMessage, SmtpDeliveryError } from '../email/smtp-connect.ts'
 import { syncImapReplies, type ImapSyncDeps } from '../email/imap-monitor.ts'
 import { captureError } from '../ops/errors.ts'
@@ -416,13 +416,18 @@ export function plainSequenceStopReason(db: Database.Database, tenantId: string,
   return (reason && PLAIN_STOP_REASONS[reason]) || displayStopReason(reason)
 }
 
-export interface LeadSequenceStatus { status: string; step: number; next_due_at: number | null; stop_reason: string | null; waiting?: FollowupWait; mailbox?: true }
+// When the first email could first have left, for scoping the unread-message hold: an attempt the owner confirmed late
+// records the confirmation as its sent time, but mail passed over between the attempt and the confirmation may answer it.
+// Schedule timing keeps sent_at.
+const startedAt = (sentAt: number | null, claimedAt: number | null) => claimedAt !== null && (sentAt === null || claimedAt < sentAt) ? claimedAt : sentAt
+
+export interface LeadSequenceStatus { status: string; step: number; next_due_at: number | null; stop_reason: string | null; waiting?: FollowupWait; mailbox?: true; unread?: { mailbox: string; count: number } }
 export function sequenceStatusByLead(db: Database.Database, tenantId: string, d: Deps = {}): Map<string, LeadSequenceStatus> {
   const now = d.now ?? Math.floor(Date.now() / 1000)
   const out = new Map<string, LeadSequenceStatus>()
-  const rows = db.prepare(`SELECT s.lead_id, s.status, s.stop_reason, s.to_email, m.sent_at AS step1_sent, m.smtp_message_id, m.sent_from,
+  const rows = db.prepare(`SELECT s.lead_id, s.status, s.stop_reason, s.to_email, m.sent_at AS step1_sent, m.claimed_at, m.smtp_message_id, m.sent_from,
                             (SELECT count(*) FROM sequence_steps st WHERE st.tenant_id = s.tenant_id AND st.sequence_id = s.id AND st.step > 1 AND st.status = 'sent') + CASE WHEN m.status = 'sent' THEN 1 ELSE 0 END AS steps_sent
-                           FROM sequences s JOIN outreach_messages m ON m.id = s.message_id WHERE s.tenant_id = ?`).all(tenantId) as { lead_id: string; status: string; stop_reason: string | null; to_email: string; step1_sent: number | null; smtp_message_id: string | null; sent_from: string | null; steps_sent: number }[]
+                           FROM sequences s JOIN outreach_messages m ON m.id = s.message_id WHERE s.tenant_id = ?`).all(tenantId) as { lead_id: string; status: string; stop_reason: string | null; to_email: string; step1_sent: number | null; claimed_at: number | null; smtp_message_id: string | null; sent_from: string | null; steps_sent: number }[]
   for (const r of rows) {
     let nextDue: number | null = null
     if ((r.status === 'active' || r.status === 'approved') && r.step1_sent && r.steps_sent < MAX_STEPS) {
@@ -433,9 +438,9 @@ export function sequenceStatusByLead(db: Database.Database, tenantId: string, d:
     // mailbox. Each set says what it waits for by the transport it started on: a Gmail set while the workspace sends from
     // an app-password mailbox waits for Gmail, which the account's gates no longer show.
     const fromMailbox = !!(r.smtp_message_id && r.sent_from)
-    const waiting: FollowupWait | null = nextDue === null ? null : fromMailbox ? smtpFollowupWait(db, tenantId, r.sent_from!, now, r.step1_sent)
+    const waiting: FollowupWait | null = nextDue === null ? null : fromMailbox ? smtpFollowupWait(db, tenantId, r.sent_from!, now, startedAt(r.step1_sent, r.claimed_at))
       : sendingMailbox(db, tenantId)?.kind === 'smtp' ? 'gmail_disconnected' : null
-    out.set(r.lead_id, { ...(fromMailbox ? { mailbox: true as const } : {}), status: r.status, step: r.steps_sent, next_due_at: nextDue, stop_reason: plainSequenceStopReason(db, tenantId, r.to_email, r.status, r.stop_reason), ...(waiting ? { waiting } : {}) })
+    out.set(r.lead_id, { ...(fromMailbox ? { mailbox: true as const } : {}), status: r.status, step: r.steps_sent, next_due_at: nextDue, stop_reason: plainSequenceStopReason(db, tenantId, r.to_email, r.status, r.stop_reason), ...(waiting ? { waiting } : {}), ...(waiting === 'mailbox_message_unread' ? { unread: { mailbox: r.sent_from!, count: unreadNotes(db, tenantId, r.sent_from!).count } } : {}) })
   }
   return out
 }
@@ -527,9 +532,9 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
   const dailyCap = Math.min(ACCOUNT_SEND_CAP, st.daily_cap)
   const sentShared24h = () => accountSendCount(db,tenantId,now)
 
-  const active = db.prepare(`SELECT s.id, s.lead_id, s.message_id, s.to_email, s.policy, s.claims_hash, m.subject AS msg_subject, m.sent_at AS step1_sent, m.thread_id, m.smtp_message_id, m.sent_from, m.test AS msg_test
+  const active = db.prepare(`SELECT s.id, s.lead_id, s.message_id, s.to_email, s.policy, s.claims_hash, m.subject AS msg_subject, m.sent_at AS step1_sent, m.claimed_at, m.thread_id, m.smtp_message_id, m.sent_from, m.test AS msg_test
                              FROM sequences s JOIN outreach_messages m ON m.id = s.message_id AND m.tenant_id = s.tenant_id AND m.lead_id = s.lead_id AND m.to_email = s.to_email
-                             WHERE s.tenant_id = ? AND s.status = 'active' AND m.status = 'sent'`).all(tenantId) as { id: string; lead_id: string; message_id: string; to_email: string; policy: string | null; claims_hash: string | null; msg_subject: string; step1_sent: number | null; thread_id: string | null; smtp_message_id: string | null; sent_from: string | null; msg_test: number }[]
+                             WHERE s.tenant_id = ? AND s.status = 'active' AND m.status = 'sent'`).all(tenantId) as { id: string; lead_id: string; message_id: string; to_email: string; policy: string | null; claims_hash: string | null; msg_subject: string; step1_sent: number | null; claimed_at: number | null; thread_id: string | null; smtp_message_id: string | null; sent_from: string | null; msg_test: number }[]
   let relayRefused = false // a relay's refusal is retried next tick, and the pass still says it happened
   for (const s of active) {
     // #414 auto-enrolled sets only: re-prove the basis before ANY step sends. A policy version change or a
@@ -570,7 +575,7 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
     const skip = (why: string) => { out.skipped++; auditAt(db, tenantId, 'sequence_skipped', why, s.lead_id, s.message_id, now) }
     if (isSuppressed(db, tenantId, s.to_email)) { db.prepare("UPDATE sequences SET status = 'stopped', stop_reason = 'suppressed' WHERE tenant_id = ? AND id = ?").run(tenantId, s.id); skip('suppressed'); continue }
     if (smtpFrom) {
-      const wait = smtpFollowupWait(db, tenantId, smtpFrom, now, s.step1_sent)
+      const wait = smtpFollowupWait(db, tenantId, smtpFrom, now, startedAt(s.step1_sent, s.claimed_at))
       if (wait) { skip(wait); continue }
     } else if (overSmtp) { skip('gmail_not_connected'); continue }
     // #413: stale safety ingest holds the step (still approved) until reply_sync recovers - never send on it.
@@ -616,7 +621,7 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
     const recheck = (): Held | null => {
       // The mailbox must still be read recently on the clock of the handoff itself, whatever the last pass saw.
       if (smtpFrom) {
-        const wait = smtpFollowupWait(db, tenantId, smtpFrom, d.now ?? Math.floor(Date.now() / 1000), s.step1_sent)
+        const wait = smtpFollowupWait(db, tenantId, smtpFrom, d.now ?? Math.floor(Date.now() / 1000), startedAt(s.step1_sent, s.claimed_at))
         if (wait) { release(); skip(wait); return {} }
       }
       // Recheck after the last await (the token refresh for Gmail, the relay's lookup for SMTP):

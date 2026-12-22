@@ -302,9 +302,40 @@ test('a message the reader passed over unread keeps follow-ups waiting after the
   // a week on, the Inbox notice is gone but the message is still unread: the set stays held
   assert.equal((await w.tick(NOW + 3 * DAY + 8 * DAY)).sent, 0)
   assert.equal(sequenceStatusByLead(w.db, 'A', { now: NOW + 11 * DAY }).get(w.lead)?.waiting, 'mailbox_message_unread')
-  // only the person's word that they checked the mailbox releases it
-  assert.equal(markUnreadChecked(w.db, 'A', NOW + 11 * DAY + 30), true)
-  assert.equal((await w.tick(NOW + 11 * DAY + 60)).sent, 1)
+  // the page offers the mailbox and the number of notes it showed; the person's word covers only those
+  const shown = sequenceStatusByLead(w.db, 'A', { now: NOW + 11 * DAY }).get(w.lead)?.unread
+  assert.deepEqual(shown, { mailbox: MAILBOX.username, count: 1 })
+  assert.equal(markUnreadChecked(w.db, 'A', { mailbox: 'sam@acme.example', count: 1 }, NOW + 11 * DAY + 30), 'stale')
+  assert.equal(markUnreadChecked(w.db, 'A', { mailbox: MAILBOX.username, count: 0 }, NOW + 11 * DAY + 30), 'stale')
+  assert.equal((await w.tick(NOW + 11 * DAY + 40)).sent, 0)
+  assert.equal(markUnreadChecked(w.db, 'A', shown!, NOW + 11 * DAY + 50), 'ok')
+  // another message passed over in the same second as the confirmation is not covered by it
+  w.db.prepare("INSERT INTO autopilot_audit (id, tenant_id, action, detail, message_id, created_at) VALUES ('u2', 'A', 'imap_message_unreadable', 'one message was too large', ?, ?)").run(MAILBOX.username.toLowerCase(), NOW + 11 * DAY + 50)
+  assert.equal((await w.tick(NOW + 11 * DAY + 60)).sent, 0)
+  assert.equal(markUnreadChecked(w.db, 'A', shown!, NOW + 11 * DAY + 70), 'stale')
+  assert.equal(markUnreadChecked(w.db, 'A', { mailbox: MAILBOX.username, count: 2 }, NOW + 11 * DAY + 80), 'ok')
+  assert.equal((await w.tick(NOW + 11 * DAY + 90)).sent, 1)
+})
+
+test('a set the person stops because the skipped message was a reply sends nothing, with or without the confirmation', async () => {
+  const w = await workspace()
+  await w.start()
+  w.db.prepare("INSERT INTO autopilot_audit (id, tenant_id, action, detail, message_id, created_at) VALUES ('u1', 'A', 'imap_message_unreadable', 'one message was too large', ?, ?)").run(MAILBOX.username.toLowerCase(), NOW + 60)
+  w.db.prepare("UPDATE sequences SET status = 'stopped', stop_reason = 'user_stopped' WHERE id = ?").run(w.seq)
+  assert.equal(markUnreadChecked(w.db, 'A', { mailbox: MAILBOX.username, count: 1 }, NOW + 120), 'ok')
+  assert.equal((await w.tick(NOW + 3 * DAY)).sent, 0)
+  assert.equal(w.sent.length, 1)
+})
+
+test('a first email the owner confirms late is still held by a message passed over after the attempt', async () => {
+  const w = await workspace()
+  await w.start()
+  // the attempt was claimed at NOW; the owner confirmed it two hours later, after a message was passed over in between
+  w.db.prepare("INSERT INTO autopilot_audit (id, tenant_id, action, detail, message_id, created_at) VALUES ('u1', 'A', 'imap_message_unreadable', 'one message was too large', ?, ?)").run(MAILBOX.username.toLowerCase(), NOW + 3600)
+  w.db.prepare("UPDATE outreach_messages SET claimed_at = ?, sent_at = ? WHERE id = ?").run(NOW, NOW + 7200, w.mid)
+  const at = NOW + 7200 + 3 * DAY
+  assert.equal((await w.tick(at)).sent, 0)
+  assert.equal(sequenceStatusByLead(w.db, 'A', { now: at }).get(w.lead)?.waiting, 'mailbox_message_unread')
 })
 
 test('a message passed over unread holds only the sets that started in that mailbox before it', async () => {

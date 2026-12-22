@@ -67,20 +67,30 @@ export function smtpFollowupWait(db: Database.Database, tenantId: string, sentFr
 
 // A message the reader passed over unread may be a reply or an opt-out, and the read position has moved on, so no later
 // read rules it out. Every set that started in that mailbox before the pass waits until the person says they checked it:
-// the note and the confirmation are audit rows keyed by the mailbox address (message_id), so neither the notice's age nor
-// another mailbox connected later changes the answer.
+// the notes and the confirmations are audit rows keyed by the mailbox address (message_id), so neither the notice's age nor
+// another mailbox connected later changes the answer. A confirmation names how many notes the person was shown and covers
+// only those; a note written after, even in the same second, keeps the hold. Counting avoids comparing timestamps that tie.
+// A set that really got a reply is stopped by the person, which ends it; the confirmation says only that nothing else needs that.
 const unreadKey = (email: string) => norm(email)
-export function unreadMessageHold(db: Database.Database, tenantId: string, email: string, rootSentAt: number): boolean {
-  if (!tableExists(db, 'autopilot_audit')) return false
-  const at = (action: string) => (db.prepare('SELECT MAX(created_at) AS at FROM autopilot_audit WHERE tenant_id = ? AND action = ? AND message_id = ?').get(tenantId, action, unreadKey(email)) as { at: number | null }).at
-  const passedOver = at('imap_message_unreadable'), checked = at('imap_unread_checked')
-  return passedOver !== null && rootSentAt <= passedOver && (checked === null || passedOver > checked)
+const CHECKED_RE = /^checked (\d+)$/
+export function unreadNotes(db: Database.Database, tenantId: string, email: string): { count: number; newest: number | null; checked: number } {
+  if (!tableExists(db, 'autopilot_audit')) return { count: 0, newest: null, checked: 0 }
+  const skips = db.prepare("SELECT COUNT(*) AS n, MAX(created_at) AS at FROM autopilot_audit WHERE tenant_id = ? AND action = 'imap_message_unreadable' AND message_id = ?").get(tenantId, unreadKey(email)) as { n: number; at: number | null }
+  const rows = db.prepare("SELECT detail FROM autopilot_audit WHERE tenant_id = ? AND action = 'imap_unread_checked' AND message_id = ?").all(tenantId, unreadKey(email)) as { detail: string | null }[]
+  const checked = Math.max(0, ...rows.map(r => Number(CHECKED_RE.exec(r.detail ?? '')?.[1] ?? 0)))
+  return { count: Number(skips.n), newest: skips.at, checked }
 }
-export function markUnreadChecked(db: Database.Database, tenantId: string, now = Math.floor(Date.now() / 1000)): boolean {
+export function unreadMessageHold(db: Database.Database, tenantId: string, email: string, rootSentAt: number): boolean {
+  const u = unreadNotes(db, tenantId, email)
+  return u.newest !== null && rootSentAt <= u.newest && u.count > u.checked
+}
+// 'stale' when the page showed another mailbox or another number of notes than there are now: nothing is recorded.
+export function markUnreadChecked(db: Database.Database, tenantId: string, seen: { mailbox: unknown; count: unknown }, now = Math.floor(Date.now() / 1000)): 'ok' | 'stale' {
   const box = imapReadingMailbox(db, tenantId)
-  if (!box) return false
-  auditAt(db, tenantId, 'imap_unread_checked', 'the person checked the mailbox for the message that was passed over', undefined, unreadKey(box.email), now)
-  return true
+  if (!box || typeof seen.mailbox !== 'string' || norm(seen.mailbox) !== norm(box.email) || !Number.isInteger(seen.count)) return 'stale'
+  if (unreadNotes(db, tenantId, box.email).count !== seen.count) return 'stale'
+  auditAt(db, tenantId, 'imap_unread_checked', `checked ${seen.count}`, undefined, unreadKey(box.email), now)
+  return 'ok'
 }
 
 // The address a set still waiting on follow-ups sent its first email from, when that email left an app-password mailbox.

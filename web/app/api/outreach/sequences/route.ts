@@ -77,9 +77,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true })
     }
     if (b?.action === 'unread_checked') {
-      const done = markUnreadChecked(db, user.tenantId)
-      if (done) await audit(user, req, { action: 'sequence.unread_checked', resource: 'sequences' })
-      return NextResponse.json({ ok: done })
+      if (markUnreadChecked(db, user.tenantId, { mailbox: b.mailbox, count: b.count }) === 'stale') return NextResponse.json({ error: 'unread_changed' }, { status: 409 })
+      await audit(user, req, { action: 'sequence.unread_checked', resource: 'sequences' })
+      return NextResponse.json({ ok: true })
     }
     // #1039: manual LinkedIn steps. The person does them on LinkedIn; these only record what they say they did.
     if (typeof b?.action === 'string' && b.action.startsWith('linkedin_')) {
