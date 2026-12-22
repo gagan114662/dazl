@@ -10,7 +10,7 @@ ssh alias or `user@host` in the owner's `~/.ssh/config`) and stops with a usage 
 |---|---|---|---|
 | `reset-staging-trial.sh <email>` | Gives one test account its free trial searches back on **staging**, so a live check can be rerun. | Deletes that account's rows in `trial_reservations` in the staging database, after saving them to a root-only file. Never production. | owner, when Quest asks for a rerun |
 | `swap-anthropic-key.sh staging\|production` | Puts a new Anthropic key in place of an exposed one (issue #1617). Asks for the key with a hidden prompt; shows only the last 4 characters of the old and new key. | Staging: the key line in the staging env file, then restarts staging. Production: the key lines in the run env the deploy reads; no restart, the next deploy picks it up. Keeps the file from before the change next to it. | owner, once per environment, after creating the new key and before revoking the old one |
-| `install-offhost-backup.sh [key file]` | Step 2 of the off-host backup (`ops/backup/README.md`): copies the upload-only key file to the box and runs `ops/backup/install-prod-offhost.sh` from the live release. | Installs the hourly backup timers, takes one backup, removes the copied key file from the home folder. | owner, once, after `ops/backup/aws-setup.sh` |
+| `install-offhost-backup.sh [key file]` | Step 2 of the off-host backup (`ops/backup/README.md`): copies the upload-only key file to the box and runs `ops/backup/install-prod-offhost.sh` from your own checkout, copied to a private folder on the box (never the live release, which the app user can change). | Installs the hourly backup timers, takes one backup, removes the copied key file from the home folder. | owner, once, after `ops/backup/aws-setup.sh` |
 | `sample-deploy-memory.sh [seconds]` | Records the box's memory once a second while a production deploy runs and prints the peak above the level before it (issue #1084, criterion 4: under 300 MB). | Nothing: read-only, no sudo. | owner or lead, started just before a production deploy |
 | `install-downtime-alert.sh` | Runs `ops/uptime/install.sh` from the live release, points the probe at production's alert destination and sends one test message. | Adds `/usr/local/lib/dazl-uptime/`, `/etc/dazl-uptime/env`, `dazl-uptime.timer`. | owner, once |
 | `prove-prod-restart.sh [--kill]` | Shows how production is supervised (unit, user, restart and memory settings, starts at boot, boot time next to unit start time). With `--kill`, proves systemd restarts it (issue #1083). | Without `--kill`: nothing. With `--kill`: kills the live production process once; dazl.ai answers 502 until it is back (expected under 30 seconds). | owner, at a quiet moment; the report again after a reboot |
@@ -53,13 +53,13 @@ printed: anything shaped like a key in the output shows as `<key>`.
 
 ```
 key file copied to the server
-installer from: <the live release folder>
+installer from: the owner's checkout (<a private folder on the box>)
 ... the installer's own lines: three PASS lines, then ALL PASS (ops/backup/README.md, step 2) ...
 --- timers ---
 <next run> ... dazl-backup.timer  dazl-backup.service
 ```
 
-The exit code is the installer's. `FAIL: no live release contains ops/backup/install-prod-offhost.sh` means the
+The exit code is the installer's. Its refusal "the live release has no web/scripts/backup/s3.mts" means the
 change is not deployed to production yet. The secret key is never printed. Without an argument the script uses the
 only `*.s3.env` in `~/dazl-backup-keys` and stops when there are none or several.
 

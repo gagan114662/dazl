@@ -11,6 +11,8 @@ Older, more detailed notes (the rclone and pull-over-ssh variants, retention num
 ## Before you start
 
 - This change must be **deployed to production** first: the box runs the live release's own backup scripts.
+- On the box: the `acl` package (`sudo apt-get install -y acl`), which provides `getfacl`. The backup job refuses to run
+  without it, so the installer stops before changing anything when it is missing.
 - On your Mac: the AWS CLI, signed in to the dazl AWS account (`aws sts get-caller-identity` shows it), and `age`
   (`brew install age`).
 
@@ -36,14 +38,23 @@ which. The secret access key is never printed: it is only in the `.s3.env` file.
 
 ## Step 2: on the production box — install, back up now, check
 
-Copy the one file over, then run the installer as root from a release that contains it:
+Either run `ops/owner/install-offhost-backup.sh` from your Mac, which copies **your reviewed checkout** to a private
+folder on the box and runs the installer from there, or do it by hand as below. Never run the installer from the live
+release: after #1083 the app user owns it and can change its files, and the installer runs as root.
+By hand, one command clones, pins and verifies the reviewed commit and only then runs the installer:
 
 ```bash
 scp ~/dazl-backup-keys/dazl-prod-backups-<id>.s3.env ubuntu@<the box>:/home/ubuntu/dazl-backup.s3.env
 ssh ubuntu@<the box>
-REL=$(for d in $(sed -n 's/^DAZL_RELEASE=//p' /etc/dazl-prod/ports/*.conf); do [ -f "$d/ops/backup/install-prod-offhost.sh" ] && echo "$d"; done | head -1)
-sudo bash "$REL/ops/backup/install-prod-offhost.sh" --credentials /home/ubuntu/dazl-backup.s3.env --dry-run   # optional
-sudo bash "$REL/ops/backup/install-prod-offhost.sh" --credentials /home/ubuntu/dazl-backup.s3.env
+REVIEWED=<the reviewed commit, 40 characters>
+{ sudo test -d /root/dazl-reviewed/.git || sudo git clone <this repository's clone URL> /root/dazl-reviewed; } \
+  && sudo git -C /root/dazl-reviewed fetch --quiet origin \
+  && sudo git -C /root/dazl-reviewed checkout --quiet --detach "$REVIEWED" \
+  && [ "$(sudo git -C /root/dazl-reviewed rev-parse HEAD)" = "$REVIEWED" ] \
+  && CLEAN=$(sudo git -C /root/dazl-reviewed status --porcelain) && [ -z "$CLEAN" ] \
+  && sudo bash /root/dazl-reviewed/ops/backup/install-prod-offhost.sh --credentials /home/ubuntu/dazl-backup.s3.env
+# The same command previews (add --dry-run to its last line), installs and retries: each time it re-checks the checkout at
+# the reviewed commit with no local edits, and runs nothing otherwise.
 ```
 
 A pass is three `PASS` lines and `ALL PASS`:
