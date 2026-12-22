@@ -17,11 +17,20 @@ No scheduler setup or flag was changed as part of the implementation.
    available, otherwise fixed templates. Approval freezes the words. No model
    calls happen at send time.
 4. Enable reply reading in Settings, accepting the new October 21 consent text.
-   Existing read consent must be renewed. Gmail needs gmail.readonly scope.
+   Existing read consent must be renewed. Gmail needs gmail.readonly scope. A
+   mailbox connected with an app password needs its incoming server saved in
+   Settings, and approval is refused unless dazl read that mailbox in the last
+   two hours.
 5. Approve all three steps together, then click Send now on the original email.
 6. Steps 2/3 become due at 3/7 days from the first send. Any human reply, bounce,
    opt-out, manual stop, account pause, revoked read permission, or failed reply
    refresh blocks the later sends. Autoreplies do not count as human replies.
+   From an app-password mailbox a delivery failure notice that names the first
+   email or a follow-up also stops the set, but never suppresses the address,
+   because the notice cannot prove who sent it. Follow-ups wait, and nothing
+   sends, while the mailbox is disconnected, is not the one the first email left
+   from, is not being read, failed its last read, was not read in the last two
+   hours, or passed over a message it could not read (for a week).
 
 The original message and sequence share a single approval state. Editing any
 message before sending clears every approval. Active sequences cannot be edited.
@@ -60,10 +69,14 @@ A shared rolling budget reserves at most 20 emails per account in 24 hours acros
 first-touch, warm follow-ups and sequence steps. In-flight/uncertain attempts
 reserve slots. Each sender claims synchronously and checks the budget after its
 claim. Unknown outcomes never auto-retry. They pause the account. Resolve them
-against Gmail Sent, then explicitly resume. An interrupted claim older than 10
-minutes becomes uncertain.
+against Gmail Sent (or the Sent folder of the app-password mailbox the email left
+from; an empty Sent folder alone does not show it was not delivered), then
+explicitly resume. An interrupted claim older than 10 minutes becomes uncertain.
 
-Steps use the original Gmail thread and Message-ID. Every send adds the standard
+Steps use the original Gmail thread and Message-ID, or, for a first email sent
+from an app-password mailbox, reply to the Message-ID dazl gave that email
+(In-Reply-To and References). A set follows up only from the mailbox its first
+email left from. Every send adds the standard
 sender details and unsubscribe link. Suppression is checked again after token
 refresh. Reply sync reads only threads the product started, not the whole inbox.
 There is inevitably a narrow race between the final mailbox read and send; this

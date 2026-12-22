@@ -6,6 +6,7 @@ import { PlayOfferCard } from '../play-offer'
 import Provenance from './provenance'
 import type { OutreachProvenance } from '@/lib/outreach/provenance'
 import SequencesClient from './sequences-client'
+import { FOLLOWUP_WAIT_COPY } from '@/lib/outreach/followup-wait-copy'
 import SendReadiness from './send-readiness'
 import { gmailReconnectNotice } from '@/lib/gmail/notice'
 import { forScan, isJobId, listUrl } from '@/lib/outreach/scan-drafts'
@@ -55,7 +56,7 @@ const ERR: Record<string, string> = Object.assign(Object.create(null), {
   domain_unconfirmed: 'The website behind this draft is not confirmed as the right company. Confirm it on the Leads page ("This website is the right company"). That check is not need or consent. If the lead shows no check there, skip this draft and create a new one from the lead.',
   lead_evidence_withdrawn: 'The lead confirmation behind this draft was withdrawn. Re-confirm the lead on the Leads page - dazl has not verified it.',
   already_sending: 'This message is already being sent.',
-  send_outcome_unknown: 'Your mailbox did not confirm that send. Check your Sent folder before trying again.',
+  send_outcome_unknown: 'Your mailbox did not confirm that send. Check your Sent folder before trying again. An empty Sent folder alone does not show it was not delivered.',
   smtp_sign_in_failed: 'Your mailbox refused the sign-in. Nothing was sent. Check the app password in Settings, then try again.',
   smtp_rejected: 'Your mailbox refused this email before sending it. Nothing was sent.',
   smtp_unavailable: 'Your mailbox could not be reached just now. Nothing was sent. Try again in a minute.',
@@ -63,7 +64,12 @@ const ERR: Record<string, string> = Object.assign(Object.create(null), {
   reply_sync_stale: 'You have emailed this address before, and dazl cannot check for their reply or unsubscribe right now. Nothing was sent. Check your inbox before writing again.',
   gmail_unavailable: 'Gmail could not be reached just now. Nothing was sent. Try again in a minute.',
   connection_replaced: 'Your mailbox connection changed while sending. Nothing was sent. Check Settings, then try again.',
-  already_uncertain: 'We could not confirm whether this was sent. Check your Sent folder, then choose below.',
+  already_uncertain: 'We could not confirm whether this was sent. Check your Sent folder, then choose below. An empty Sent folder alone does not show it was not delivered.',
+  // The first email of an approved set is refused before anything is handed over: nothing was sent.
+  mailbox_reading_off: `Nothing was sent. ${FOLLOWUP_WAIT_COPY.mailbox_reading_off}`,
+  mailbox_read_failed: `Nothing was sent. ${FOLLOWUP_WAIT_COPY.mailbox_read_failed}`,
+  mailbox_reading_stale: `Nothing was sent. ${FOLLOWUP_WAIT_COPY.mailbox_reading_stale}`,
+  mailbox_message_unread: `Nothing was sent. ${FOLLOWUP_WAIT_COPY.mailbox_message_unread}`,
   copy_out_sequence: 'This email starts a 3-step sequence, which sends its later steps from a connected mailbox. Connect your mailbox to send it.',
 })
 // A date in the reader's own words and timezone, for the follow-up after an email they sent themselves.
@@ -253,7 +259,7 @@ export default function OutreachClient() {
           setMsgs(old => old.map(m => m.id === id ? { ...m, status: 'draft', approval_revision: null, approval_hold: 'refreshing' } : m))
           tell(id, 'Approval removed. Review the draft before approving again.')
         }
-        else if (j.result === 'uncertain') tell(id, 'Your mailbox did not confirm the send. Check your Sent folder before deciding what to do.')
+        else if (j.result === 'uncertain') tell(id, 'Your mailbox did not confirm the send. Check your Sent folder before deciding what to do. An empty Sent folder alone does not show it was not delivered.')
         else if (j.result === 'test_sent') tell(id, 'Test sent to your own inbox. This draft is unchanged.')
         else if (j.result === 'sent') tell(id, 'Sent.')
         else if (j.ok !== true || undo) tell(id, unknown)

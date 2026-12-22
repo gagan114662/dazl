@@ -983,7 +983,7 @@ export function resolveUncertain(db: Database.Database, tenantId: string, id: st
   if (!m) throw new OutreachError('not_found')
   if (m.status !== 'uncertain') throw new OutreachError('not_uncertain')
   if (as === 'sent') db.prepare("UPDATE outreach_messages SET status = 'sent', sent_at = ?, error = NULL WHERE id = ? AND status = 'uncertain'").run(nowS(d), id)
-  else db.prepare("UPDATE outreach_messages SET status = 'approved', error = NULL WHERE id = ? AND status = 'uncertain'").run(id) // approved_hash is still checked at send
+  else db.prepare("UPDATE outreach_messages SET status = 'approved', smtp_message_id = NULL, error = NULL WHERE id = ? AND status = 'uncertain'").run(id) // approved_hash is still checked at send; a retry names its own Message-ID
 }
 
 export function composeBody(body: string, s: Settings, unsubUrl: string): string {
@@ -1185,7 +1185,8 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
   const hadLaunch = tableExists(db, 'autopilot_launch_policy') && !!db.prepare('SELECT 1 FROM autopilot_launch_policy WHERE tenant_id = ?').get(tenantId)
   const hadSettings = tableExists(db, 'autopilot_settings') && !!db.prepare('SELECT 1 FROM autopilot_settings WHERE tenant_id = ?').get(tenantId)
   const release = (code: string): never => {
-    db.prepare("UPDATE outreach_messages SET status = 'approved', claimed_at = NULL, error = ? WHERE id = ? AND status = 'sending'").run(code, id)
+    // A released message did not leave, so it carries no Message-ID: a retry through another transport starts its own thread.
+    db.prepare("UPDATE outreach_messages SET status = 'approved', claimed_at = NULL, smtp_message_id = NULL, error = ? WHERE id = ? AND status = 'sending'").run(code, id)
     throw new OutreachError(code)
   }
   const m = getMsg(db, tenantId, id)!
@@ -1272,10 +1273,8 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
   }
   // The message may have gone out (a network error, a timeout, a 5xx, a dropped relay connection). Never retried blindly:
   // the person decides (resolveUncertain), and autopilot pauses.
-  // A message that may have gone out over SMTP keeps its Message-ID, so confirming later that it was sent still lets the
-  // follow-ups thread under it.
-  const uncertain = (smtpMessageId?: string): 'uncertain' => {
-    db.prepare("UPDATE outreach_messages SET status = 'uncertain', error = 'send_outcome_unknown', smtp_message_id = COALESCE(?, smtp_message_id) WHERE id = ? AND status = 'sending'").run(smtpMessageId ?? null, id)
+  const uncertain = (): 'uncertain' => {
+    db.prepare("UPDATE outreach_messages SET status = 'uncertain', error = 'send_outcome_unknown' WHERE id = ? AND status = 'sending'").run(id)
     if (tableExists(db,'autopilot_settings')) db.prepare("UPDATE autopilot_settings SET paused = 1, pause_reason = 'uncertain_send' WHERE tenant_id = ?").run(tenantId)
     return 'uncertain'
   }
@@ -1309,6 +1308,9 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
       fromName: settings!.sender_name, fromEmail: smtp.email, to: m.to_email, subject: m.subject,
       body: composeBody(m.body, settings!, unsubUrl), messageId, unsubscribeUrl: unsubUrl, date: new Date(nowS(d) * 1000),
     }), 'utf8')
+    // Recorded before the handoff, so an attempt whose outcome is never learned (an interrupted worker included) still names
+    // the Message-ID its follow-ups would thread under if the person confirms it was delivered.
+    db.prepare("UPDATE outreach_messages SET smtp_message_id = ? WHERE id = ? AND status = 'sending'").run(messageId, id)
     try {
       await sendSmtpMessage(creds, { envelope: { from: smtp.email, to: m.to_email }, raw }, {
         ...d.smtp,
@@ -1319,7 +1321,7 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
       if (e instanceof SmtpDeliveryError && e.outcome === 'sign_in') return release('smtp_sign_in_failed')
       if (e instanceof SmtpDeliveryError && e.outcome === 'not_sent') return release('smtp_rejected')
       if (e instanceof SmtpDeliveryError && e.outcome === 'unreachable') return release('smtp_unavailable')
-      return uncertain(messageId)
+      return uncertain()
     }
     if (m.test) console.log('outreach TEST MODE send', id, m.to_email)
     db.prepare("UPDATE outreach_messages SET status = 'sent', sent_at = ?, smtp_message_id = ?, error = NULL WHERE id = ? AND status = 'sending'").run(nowS(d), messageId, id)

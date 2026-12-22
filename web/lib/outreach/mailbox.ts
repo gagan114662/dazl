@@ -5,7 +5,7 @@ import { imapCredentialContext, smtpCredentialContext } from '../email/smtp-stor
 import { decryptSecret, getMasterKey } from '../secrets.ts'
 import { columnExists, tableExists } from './send-budget.ts'
 import { READ_CONSENT_VERSION } from './read-consent.ts'
-import { mailboxesRead, norm, REPLY_SAFETY_STALE_S } from './store.ts'
+import { mailboxesRead, norm, REPLY_SAFETY_STALE_S, UNREADABLE_MESSAGE_HOLD_S } from './store.ts'
 
 // The mailbox an approved email goes out from (Refs #2122). Read synchronously from the raw store, so the send path can
 // re-read it as its last check before the handoff, after every await.
@@ -48,14 +48,20 @@ export function sendingMailboxIsRead(db: Database.Database, tenantId: string): b
 // Why a follow-up may not go out from the app-password mailbox that sent the first email, or null when it may
 // (Refs #2122). Follow-ups leave with no click, so they need more than reading switched on: the last complete read of
 // that mailbox has to be inside the window every send uses for stale replies.
-export type FollowupWait = 'mailbox_disconnected' | 'sender_changed' | 'mailbox_reading_off' | 'mailbox_read_failed' | 'mailbox_reading_stale'
+// 'gmail_disconnected' is only ever shown for a set whose first email left through Gmail while the workspace now sends
+// from an app-password mailbox; smtpFollowupWait never returns it.
+export type FollowupWait = 'mailbox_disconnected' | 'sender_changed' | 'mailbox_reading_off' | 'mailbox_read_failed' | 'mailbox_reading_stale' | 'mailbox_message_unread' | 'gmail_disconnected'
 export function smtpFollowupWait(db: Database.Database, tenantId: string, sentFrom: string, now: number): FollowupWait | null {
   const via = sendingMailbox(db, tenantId)
   if (via?.kind !== 'smtp' || norm(via.email) !== norm(sentFrom)) return via && smtpMailboxRow(db, tenantId) ? 'sender_changed' : 'mailbox_disconnected'
   const box = imapReadingMailbox(db, tenantId)
   if (!box || norm(box.email) !== norm(via.email)) return 'mailbox_reading_off'
   if (!sendingMailboxIsRead(db, tenantId)) return 'mailbox_read_failed'
-  return box.readAt === null || now - box.readAt > REPLY_SAFETY_STALE_S ? 'mailbox_reading_stale' : null
+  if (box.readAt === null || now - box.readAt > REPLY_SAFETY_STALE_S) return 'mailbox_reading_stale'
+  // A message the reader passed over unread may be a reply or an opt-out, and the read position has moved on, so no later
+  // read rules it out: the set waits for as long as the person is told about it.
+  if (tableExists(db, 'autopilot_audit') && db.prepare("SELECT 1 FROM autopilot_audit WHERE tenant_id = ? AND action = 'imap_message_unreadable' AND created_at > ? LIMIT 1").get(tenantId, now - UNREADABLE_MESSAGE_HOLD_S)) return 'mailbox_message_unread'
+  return null
 }
 
 // The address a set still waiting on follow-ups sent its first email from, when that email left an app-password mailbox.

@@ -7,7 +7,7 @@ import type { Db } from '../db/client.ts'
 import { READ_CONSENT_VERSION } from './read-consent.ts'
 import { readGmailStatus } from '../gmail/oauth.ts'
 import { imapMailboxStatus, imapReadingAddress, type ImapMailboxStatus } from '../email/smtp-store.ts'
-import { norm } from './store.ts'
+import { norm, UNREADABLE_MESSAGE_HOLD_S } from './store.ts'
 import { unreadSend } from './sent-from.ts'
 import { imapProblemLine, imapUnreadableLine } from '../email/imap-state-copy.ts'
 
@@ -61,7 +61,6 @@ export async function ownMailboxReading(db: Db, tenantId: string): Promise<'on' 
 // reading_notice: one sentence when mail in that mailbox was passed over in the last week because it was too large to
 // read (lib/email/imap-monitor.ts notes each one), else null.
 export interface ReadingState { consent_accepted: boolean; read_granted: boolean; account: string | null; reading_problem: string | null; reading_notice: string | null }
-const NOTICE_WINDOW_S = 7 * 86400
 export async function readingState(db: Db, tenantId: string, now = Math.floor(Date.now() / 1000)): Promise<ReadingState> {
   const [gmail, consent] = await Promise.all([readGmailStatus(db, tenantId), hasReadConsentDb(db, tenantId)])
   const gmailReads = !!gmail && gmail.read_granted && gmail.status === 'active'
@@ -70,7 +69,7 @@ export async function readingState(db: Db, tenantId: string, now = Math.floor(Da
   const imap = await imapReadingAddress(db, tenantId)
   const state = consent && imap ? (await imapMailboxStatus(db, tenantId))?.state : null
   const skipped = consent && imap
-    ? await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM autopilot_audit WHERE tenant_id = ? AND action = 'imap_message_unreadable' AND created_at > ?", [tenantId, now - NOTICE_WINDOW_S]).catch(() => undefined)
+    ? await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM autopilot_audit WHERE tenant_id = ? AND action = 'imap_message_unreadable' AND created_at > ?", [tenantId, now - UNREADABLE_MESSAGE_HOLD_S]).catch(() => undefined)
     : undefined
   return {
     consent_accepted: consent, read_granted: (gmail?.read_granted ?? false) || !!imap, account: gmailReads ? gmail.email : imap ?? (gmail?.status === 'active' ? gmail.email : null),

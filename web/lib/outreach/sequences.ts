@@ -429,10 +429,12 @@ export function sequenceStatusByLead(db: Database.Database, tenantId: string, d:
       const gaps = isTestRecipient(db, tenantId, r.to_email) ? TEST_GAPS_S : GAPS_S
       nextDue = r.step1_sent + gaps[r.steps_sent] // steps_sent counts step 1: index of the NEXT step
     }
-    // `mailbox` marks a set whose first email left an app-password mailbox: only it says what it waits for here, and the
-    // page words its recovery steps for that mailbox. A Gmail set's wait is told by the account's Gmail gate.
+    // `mailbox` marks a set whose first email left an app-password mailbox, and the page words its recovery steps for that
+    // mailbox. Each set says what it waits for by the transport it started on: a Gmail set while the workspace sends from
+    // an app-password mailbox waits for Gmail, which the account's gates no longer show.
     const fromMailbox = !!(r.smtp_message_id && r.sent_from)
-    const waiting = nextDue !== null && fromMailbox ? smtpFollowupWait(db, tenantId, r.sent_from!, now) : null
+    const waiting: FollowupWait | null = nextDue === null ? null : fromMailbox ? smtpFollowupWait(db, tenantId, r.sent_from!, now)
+      : sendingMailbox(db, tenantId)?.kind === 'smtp' ? 'gmail_disconnected' : null
     out.set(r.lead_id, { ...(fromMailbox ? { mailbox: true as const } : {}), status: r.status, step: r.steps_sent, next_due_at: nextDue, stop_reason: plainSequenceStopReason(db, tenantId, r.to_email, r.status, r.stop_reason), ...(waiting ? { waiting } : {}) })
   }
   return out
@@ -441,12 +443,24 @@ export function sequenceStatusByLead(db: Database.Database, tenantId: string, d:
 export interface SequenceResult { started: number; sent: number; skipped: number; stopped?: string }
 
 // A delivery notice read over IMAP cannot prove who sent it, so it is never recorded as a bounce and never suppresses
-// (replies.ts recordDeliveryNotice). One naming this first email and its recipient still ends the follow-ups.
+// (replies.ts recordDeliveryNotice). One that names the set's first email or any of its follow-ups still ends the set.
 const bounceReported = (db: Database.Database, tenantId: string, messageId: string) =>
   !!db.prepare("SELECT 1 FROM inbound_messages WHERE tenant_id = ? AND outreach_message_id = ? AND classification = 'bounce_review'").get(tenantId, messageId)
 
 // A refusal at the last check before a handoff: `stop` ends the pass with that reason, none moves on to the next step.
 interface Held { stop?: string }
+
+// Whether a set that started in an app-password mailbox has a step approved and past its wait (a set whose first email
+// just left is activated in this same pass, and its first step reads as past its wait).
+function smtpStepDue(db: Database.Database, tenantId: string, now: number): boolean {
+  const rows = db.prepare(`SELECT s.id, s.to_email, m.sent_at FROM sequences s JOIN outreach_messages m ON m.id = s.message_id AND m.tenant_id = s.tenant_id
+    WHERE s.tenant_id = ? AND s.status IN ('approved','active') AND m.status = 'sent' AND m.thread_id IS NULL AND m.smtp_message_id IS NOT NULL`).all(tenantId) as { id: string; to_email: string; sent_at: number | null }[]
+  return rows.some(r => {
+    const next = db.prepare("SELECT step, status FROM sequence_steps WHERE tenant_id = ? AND sequence_id = ? AND status <> 'sent' ORDER BY step LIMIT 1").get(tenantId, r.id) as { step: number; status: string } | undefined
+    const gaps = isTestRecipient(db, tenantId, r.to_email) ? TEST_GAPS_S : GAPS_S
+    return !!next && next.status === 'approved' && !!r.sent_at && now - r.sent_at >= gaps[next.step - 1]
+  })
+}
 
 export async function runSequences(db: Database.Database, tenantId: string, businessName: string, d: Deps & { flags?: Record<string, string | undefined>; imap?: ImapSyncDeps } = {}): Promise<SequenceResult> {
   drainVerifiedPendingLifecycle(db) // #417: complete verified conversions before this pass's sends
@@ -470,7 +484,8 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
   if (!hasReadConsent(db,tenantId)) return stop('reading_not_enabled')
   const overSmtp = sendingMailbox(db, tenantId)?.kind === 'smtp'
   // An app-password mailbox is read over IMAP only: a Gmail read would find no connection to read.
-  const sync = overSmtp ? await syncImapReplies(db, tenantId, { ...d.imap, now: d.now }) : await syncReplies(db,tenantId,d)
+  // The tick already read this mailbox; a second read is for a step that could go out now over SMTP.
+  const sync = overSmtp ? (smtpStepDue(db, tenantId, now) ? await syncImapReplies(db, tenantId, { ...d.imap, now: d.now }) : ({} as { error?: string; remaining?: number })) : await syncReplies(db,tenantId,d)
   if (sync.error) return stop(sync.error)
   // A bounded IMAP pass can leave mail unread, and the unread part can hold the opt-out.
   if (overSmtp && sync.remaining) return stop('reply_sync_incomplete')
@@ -596,6 +611,11 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
     const from = smtpFrom ?? acct!.email
     // Everything that can change while a send is being prepared, read again with nothing left to await.
     const recheck = (): Held | null => {
+      // The mailbox must still be read recently on the clock of the handoff itself, whatever the last pass saw.
+      if (smtpFrom) {
+        const wait = smtpFollowupWait(db, tenantId, smtpFrom, d.now ?? Math.floor(Date.now() / 1000))
+        if (wait) { release(); skip(wait); return {} }
+      }
       // Recheck after the last await (the token refresh for Gmail, the relay's lookup for SMTP):
       // suppression/reply/pause/conversion can change during it.
       // #417: a conversion proven during the refresh stops the sequence terminally.
