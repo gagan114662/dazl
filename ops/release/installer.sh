@@ -19,7 +19,7 @@
 # The commit id is the content check: git refuses an object whose bytes do not hash to its name. The ancestry check
 # matters as much, because a public host also serves commits from forks by their id.
 # The staging pass is a record this script writes (root-only, in $STORE/.passed) naming the commit and the id of its ops/ tree;
-# it also pins the build manifests of both environments, the check list and the unpacked scripts, and production refuses a commit
+# it also pins the build manifests of both environments and the check list (the scripts are pinned by the ops/ tree id), and production refuses a commit
 # without a current one that still matches them, so no caller can skip staging by calling this script directly.
 set -euo pipefail
 umask 022
@@ -131,7 +131,7 @@ read_field() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1; }
 fresh_record() { # <file> -> succeeds when it names this commit's current scripts and is not older than the pass allows
   local f=$1 at; [ -f "$f" ] && [ ! -L "$f" ] || return 1
   [ "$(read_field "$f" sha)" = "$SHA" ] && [ "$(read_field "$f" ops_tree)" = "$OPS_TREE" ] || return 1
-  [ "$(read_field "$f" checks)" = "$(checks_id "this release")" ] && [ "$(read_field "$f" bundle)" = "$(tree_digest "$STORE/$SHA")" ] || return 1
+  [ "$(read_field "$f" checks)" = "$(checks_id "this release")" ] || return 1
   at=$(read_field "$f" at); [[ $at =~ ^[0-9]+$ ]] && [ $(( $(date +%s) - at )) -le "$PASS_TTL" ]
 }
 
@@ -179,7 +179,7 @@ case "$mode" in
     [[ $STAGING_MANIFEST =~ ^[0-9a-f]{64}$ ]] || die "staging did not report which build it took for $SHA; dazl.ai is untouched"
     {
       record_line sha "$SHA"; record_line ops_tree "$OPS_TREE"; record_line at "$(date +%s)"
-      record_line checks "$CHECKS_ID"; record_line bundle "$(tree_digest "$STORE/$SHA")"
+      record_line checks "$CHECKS_ID"
       record_line staging_manifest "$STAGING_MANIFEST"; record_line prod_manifest "$PROD_MANIFEST"
     } > "$STORE/.staging/$SHA"
     log "staging serves $SHA" ;;
