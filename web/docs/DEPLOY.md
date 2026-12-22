@@ -69,7 +69,9 @@ use. The first real run of a release's production scripts is its production depl
 **Rollback of this install:** put the saved copies back: `deploy-prod.sh`, `run-release.sh` and the unit in
 `/usr/local/lib/dazl-prod/` and `/etc/systemd/system/`, and `deploy.sh`, `pull-prebuilt.sh` and `recovery_point.py` in
 `/usr/local/lib/dazl-staging/` (remove `contain.py`, `carry-static.sh` and `health-smoke.mjs` there only if they were not there
-before), then `systemctl daemon-reload`. The releases already running keep serving; the installer's store under
+before). Also put back the helpers the block deletes from `/usr/local/lib/dazl-prod/` (`pull-release.sh`, `check-pages.py`,
+`check-hydration.mjs`, `check-bridge.py`) from the copies you kept, and take the restored files from the same reviewed commit as
+the scripts they came with, never from a newer one. Then `systemctl daemon-reload`. The releases already running keep serving; the installer's store under
 `/usr/local/lib/dazl-release/` can stay. The #1083 migration (`ops/owner/migrate-prod-app-user-1083.sh`) installs and, on
 `--rollback`, restores the same two production files; it is not a second bootstrap.
 
@@ -90,15 +92,17 @@ Next.js. Let v2 manage the instances, port files and boot settings.
 ### Serve page files ahead of the app (one-time, as root)
 
 Next lists its page files once, when it starts, so a running release cannot serve files a newer or older release built.
-Before each switch the deploy copies the page files of the live release and the new one into `/var/lib/dazl-static`,
-root-owned, and drops those of any older release. Caddy serves that folder first and sends misses to the app, so a
-tab opened on either version keeps working after a switch, and `--rollback` needs no restart, download or wait.
+After the new release has passed its local checks and before Caddy switches, the deploy adds the page files of the live
+release and the new one to `/var/lib/dazl-static`, as the app user (root never reads the release folders). After the switch has
+held it drops the files of older releases. Caddy serves that folder first and sends misses to the app, so a tab opened on either
+version keeps working after a switch, and `--rollback` needs no restart, download or wait. The deploy refuses to start without the
+folder, and refuses to switch if `https://dazl.ai/_next/static/dazl-static-probe` is not served from it.
 
 ```
-install -d -o root -g root -m 755 /var/lib/dazl-static
+install -d -o ubuntu -g ubuntu -m 755 /var/lib/dazl-static
 ```
 
-Put the file server in its own file and add `import /etc/caddy/dazl-static.caddy` as a line of the dazl.ai site block, before
+(`ubuntu` is the app user, `PROD_APP_USER`.) Put the file server in its own file and add `import /etc/caddy/dazl-static.caddy` as a line of the dazl.ai site block, before
 the `reverse_proxy localhost:<port>` line the deploy rewrites. The deploy's port reader stops at a closing brace, so the
 braces must live in the imported file. Then `caddy validate` and reload:
 
@@ -112,8 +116,7 @@ route /_next/static/* {
 }
 ```
 
-Without the folder the deploy says so and the page files stay with each app process (the previous release's files
-are still hard-linked into the new release). To undo, remove the `import` line and the folder.
+To undo, remove the `import` line and the folder; the deploy then stops at its first check until the folder is back.
 
 ### Deploy a reviewed release
 

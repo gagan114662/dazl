@@ -162,6 +162,17 @@ printf '%s' "$MANIFEST_BODY" > "$out"; echo 200
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.ran()[-1], f'new deploy {old}')
 
+    # Intent (review, seal the scripts that run): the pass names the bundle that runs the deploy, so an old commit checked with one
+    # release's scripts is not promoted with another's.
+    def test_an_old_commit_checked_with_one_releases_scripts_is_not_promoted_with_anothers(self):
+        old = self.commit('old', installer=False)
+        one = self.commit('one'); self.assertEqual(self.release(one).returncode, 0)
+        for step in ('--staging', '--staged'): self.assertEqual(self.run_installer(step, old).returncode, 0)
+        two = self.commit('two'); self.assertEqual(self.release(two).returncode, 0)
+        r = self.run_installer(old)
+        self.assertEqual(r.returncode, 1); self.assertIn('no current pass', r.stderr)
+        self.assertNotIn(f'two deploy {old}', self.ran())
+
     def test_an_edited_unpacked_copy_is_replaced_before_it_runs(self):
         sha = self.commit('one'); self.assertEqual(self.release(sha).returncode, 0)
         script = self.store / sha / 'ops/prod/deploy-prod.sh'
@@ -331,6 +342,13 @@ printf '%s' "$MANIFEST_BODY" > "$out"; echo 200
         r = self.run_installer(sha)
         self.assertEqual(r.returncode, 0, 'a fresh unpack replaces a planted copy before the pass is read')
         self.assertFalse((self.store / sha / 'ops' / 'staging' / 'extra.sh').exists())
+
+    # Intent (review): a failed staging check retires its own record, so a later --staged cannot certify it.
+    def test_a_failed_check_leaves_no_record_that_could_be_certified(self):
+        sha = self.commit('one'); self.assertEqual(self.run_installer('--staging', sha).returncode, 0)
+        self.assertEqual(self.run_installer('--unhold', sha).returncode, 0)
+        r = self.run_installer('--staged', sha)
+        self.assertEqual(r.returncode, 1); self.assertIn('run --staging first', r.stderr)
 
     def tree_of(self, sha):
         return git(self.repo, 'rev-parse', f'{sha}:ops')

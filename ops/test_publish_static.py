@@ -24,12 +24,12 @@ class PublishStatic(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_script(self, *webs):
-        return subprocess.run([sys.executable, '-I', str(SCRIPT), str(self.dest), *map(str, webs)], capture_output=True, text=True)
+    def run_script(self, *webs, flags=()):
+        return subprocess.run([sys.executable, '-I', str(SCRIPT), *flags, str(self.dest), *map(str, webs)], capture_output=True, text=True)
 
     def served(self):
         base = self.dest / '_next' / 'static'
-        return sorted(str(p.relative_to(base)) for p in base.rglob('*') if p.is_file()) if base.exists() else []
+        return sorted(str(p.relative_to(base)) for p in base.rglob('*') if p.is_file() and p.name != 'dazl-static-probe') if base.exists() else []
 
     def test_both_releases_files_are_served_and_a_third_ones_are_dropped(self):
         old = release(self.t, 'old', {'chunks/a-111.js': 'a', 'css/x-1.css': 'x'}, own=['chunks/a-111.js', 'css/x-1.css'])
@@ -41,6 +41,32 @@ class PublishStatic(unittest.TestCase):
         self.assertEqual(self.served(), ['chunks/a-111.js', 'chunks/b-222.js', 'css/x-1.css'])
         self.assertEqual((self.dest / '_next/static/chunks/b-222.js').read_text(), 'b')
         self.assertEqual(oct((self.dest / '_next/static/chunks/b-222.js').stat().st_mode & 0o777), '0o644')
+
+    # Intent (review): before a switch the publisher only adds, so a deploy that aborts leaves what the live release needs; it also
+    # leaves the marker the deploy asks the public site for.
+    def test_before_a_switch_nothing_is_dropped_and_the_marker_is_there(self):
+        old = release(self.t, 'old', {'chunks/a-111.js': 'a'}, own=['chunks/a-111.js'])
+        new = release(self.t, 'new', {'chunks/b-222.js': 'b'}, own=['chunks/b-222.js'])
+        older = release(self.t, 'older', {'chunks/z-000.js': 'z'}, own=['chunks/z-000.js'])
+        self.assertEqual(self.run_script(older).returncode, 0)
+        self.assertEqual(self.run_script(old, new, flags=['--no-prune']).returncode, 0)
+        self.assertEqual(self.served(), ['chunks/a-111.js', 'chunks/b-222.js', 'chunks/z-000.js'])
+        self.assertTrue((self.dest / '_next/static/dazl-static-probe').is_file())
+        self.assertEqual(self.run_script(old, new).returncode, 0)
+        self.assertEqual(self.served(), ['chunks/a-111.js', 'chunks/b-222.js'], 'pruned once the switch held')
+
+    # Intent (review, switch and rollback with served bytes): a tab of release A loads A's files after the switch to B and after
+    # the rollback to A, and a tab of B still does after the rollback.
+    def test_a_switch_and_its_rollback_keep_both_releases_files_served(self):
+        a = release(self.t, 'a', {'chunks/a-1.js': 'A'}, own=['chunks/a-1.js'])
+        b = release(self.t, 'b', {'chunks/b-2.js': 'B'}, own=['chunks/b-2.js'])
+        self.assertEqual(self.run_script(a).returncode, 0)
+        self.assertEqual(self.run_script(a, b, flags=['--no-prune']).returncode, 0)
+        self.assertEqual(self.run_script(a, b).returncode, 0)
+        self.assertEqual(self.run_script(b, a).returncode, 0)
+        base = self.dest / '_next/static/chunks'
+        self.assertEqual((base / 'a-1.js').read_text(), 'A')
+        self.assertEqual((base / 'b-2.js').read_text(), 'B')
 
     def test_a_release_without_its_own_list_publishes_everything_it_holds(self):
         old = release(self.t, 'old', {'chunks/a.js': 'a'})

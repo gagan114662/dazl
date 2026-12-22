@@ -16,14 +16,14 @@ const redirects = new Map([
 ])
 const pages = ['/', '/pricing', '/privacy', '/terms', '/sign-in', '/sign-up']
 
-async function fixture(broken: boolean, heading = 'Find leads worth <span>writing to.</span>', healthOk = true) {
+async function fixture(broken: boolean, heading = 'Find leads worth <span>writing to.</span>', healthOk = true, reported?: unknown) {
   const seen: string[] = []
   const server = createServer((req, res) => {
     const path = req.url ?? ''
     seen.push(path)
     if (path === '/api/health') {
       res.setHeader('Content-Type', 'application/json')
-      res.end(JSON.stringify({ ok: healthOk, commit: broken ? 'b'.repeat(40) : sha }))
+      res.end(JSON.stringify({ ok: healthOk, commit: reported ?? (broken ? 'b'.repeat(40) : sha) }))
       return
     }
     if (redirects.has(path) && !(broken && path === '/signup')) {
@@ -92,4 +92,14 @@ test('#1794 a health answer with ok false fails even on the expected commit', as
     assert.match(result.stdout, /^FAIL .*\/api\/health ok/m)
     return true
   })
+})
+
+// Intent (review, one health verdict): the reported commit must be a full commit; a short one, or a list holding it, is not ready.
+test('#1794 a short or listed commit in the health answer fails', async () => {
+  for (const reported of [sha.slice(0, 8), [sha], `${sha}\n`]) {
+    await assert.rejects(fixture(false, undefined, true, reported), (error: unknown) => {
+      assert.match((error as { stdout: string }).stdout, /^FAIL .*\/api\/health commit/m)
+      return true
+    })
+  }
 })

@@ -497,6 +497,8 @@ log "memory before: $(free -m | awk '/^Mem/{print "used "$3" MB, available "$7" 
 as_app test -w "$DB" || die "$DB is not writable by $APP_USER; nothing done"
 as_app test -w "$(dirname -- "$DB")" || die "$(dirname -- "$DB") is not writable by $APP_USER; nothing done"
 
+[ -d "$STATIC_DIR" ] && [ ! -L "$STATIC_DIR" ] && as_app test -w "$STATIC_DIR" || die "$STATIC_DIR is missing or not a folder $APP_USER can write: the page files of both releases are published there and served by Caddy (web/docs/DEPLOY.md, Serve page files ahead of the app); nothing done"
+
 # --- 0. disk preflight (Dec 2026): this deploy puts a database backup in $BACKUPS and a second release under $RELEASE_ROOT, and the
 # box keeps PROD_MIN_FREE_BYTES free. When that does not fit, stop HERE: before the backup, the download, any pruning or any switch.
 # (pull-release.sh fetch re-checks the download itself; this check is the one that runs before anything is written.)
@@ -602,10 +604,6 @@ as_app git -C "$DIR" checkout -q "$SHA" || die "git checkout $SHA failed; prod u
 as_app bash "$PULL" extract "$SHA" "$DIR/web" "$LIVE_WEB" "$PROD_MIN_FREE_BYTES" 0 || { as_app rm -rf -- "$DIR"; die "the prebuilt build did not unpack; prod untouched"; }
 as_app bash "$CARRY" "$LIVE_WEB" "$DIR/web" || { as_app rm -rf -- "$DIR"; die "could not keep the live release's page files; prod untouched"; }
 as_app bash -c 'umask 077; cat > "$1"' _ "$DIR/.release.env" < "$OPS/prod.env.next"
-# Next lists its page files once, at start: only files outside the app processes follow a switch, or a rollback, in either direction.
-if [ -d "$STATIC_DIR" ]; then
-  python3 -I "$PUBLISH" "$STATIC_DIR" "$LIVE_WEB" "$DIR/web" || { as_app rm -rf -- "$DIR"; die "could not publish the page files of both releases; prod untouched"; }
-else log "no $STATIC_DIR: page files stay with each app process (web/docs/DEPLOY.md, Serve page files ahead of the app)"; fi
 log "3/10 release ready in $DIR (no build ran on this box)"
 
 # --- 4. migrate
@@ -652,6 +650,11 @@ done
 python3 -I "$PAGES" "http://127.0.0.1:$NEW" || { stop_port "$NEW" "failed the sign-up pages check" || true; die "the sign-up pages check failed on :$NEW; NOT switching (dazl.ai still on :$LIVE)"; }
 hydration_check "http://127.0.0.1:$NEW" || { stop_port "$NEW" "failed the hydration check" || true; die "the hydration check failed on :$NEW (the sign-up / sign-in form did not hydrate); NOT switching (dazl.ai still on :$LIVE)"; }
 log "7/10 local smoke on :$NEW ok [$SMOKE_PATHS] + sign-up pages + hydration"
+
+# Next lists its page files once, at start: only files outside the app processes follow a switch, or a rollback, in either direction.
+# Added only now, after everything that can still abort the deploy, and never removed before the switch has held.
+as_app python3 -I "$PUBLISH" --no-prune "$STATIC_DIR" "$LIVE_WEB" "$DIR/web" || { stop_port "$NEW" "page files not published" || true; die "could not publish the page files of both releases; NOT switching (dazl.ai still on :$LIVE)"; }
+[ "$(http_code "$PUBLIC_URL/_next/static/dazl-static-probe")" = 200 ] || { stop_port "$NEW" "page files not served" || true; die "$PUBLIC_URL does not serve $STATIC_DIR ahead of the app (web/docs/DEPLOY.md, Serve page files ahead of the app); NOT switching (dazl.ai still on :$LIVE)"; }
 
 # --- 8+9. switch, public smoke, stability window; auto-rollback on any failure
 if ! boot_prepare "$NEW" "$LIVE"; then
@@ -710,6 +713,7 @@ mv -f "$OPS/prod.env.next" "$OPS/prod.env" || fail_back "could not record the re
 if [ -n "$OLD_SHA" ]; then write_state "$LIVE" "$OLD_SHA" "$SHA" "$NEW"
 else write_state none "" "$SHA" "$NEW"; fi || fail_back "could not record deploy state"
 boot_done
+as_app python3 -I "$PUBLISH" "$STATIC_DIR" "$LIVE_WEB" "$DIR/web" || log "WARNING: could not drop the page files of older releases (they stay; harmless)"
 if [ "$PRUNE" = 1 ]; then
   keep=" $DIR ${LIVE_WEB%/web} "
   cwds=$(for p in $(ss -l -t -n -p -H | grep -oP 'pid=\K[0-9]+' | sort -u); do readlink "/proc/$p/cwd" 2>/dev/null || echo '?'; done)

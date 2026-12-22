@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Copies the page files of the given releases into one root-owned folder that the web server serves ahead of the app.
+"""Copies the page files of the given releases into one folder that the web server serves ahead of the app.
 
-Usage: publish-static.py <dest> <web dir> [<web dir> ...]     (root; <dest>/_next/static/ holds exactly those releases' files)
+Usage: publish-static.py [--no-prune] <dest> <web dir> [<web dir> ...]     (run as the app user; <dest> belongs to it)
 
 A running Next server lists its page files once, at start, so only files outside the app processes can follow a switch in
-either direction without a restart. The release folders belong to the app user, so every read here is by file descriptor
-without following links: a link or a name leading out of the folder is refused, never followed as root.
+either direction without a restart. This runs with the app's own privileges, so it can read and write nothing the app could not:
+root never reads these trees. Before a switch it only adds (--no-prune), so an aborted deploy changes nothing the live release
+needs; after the switch it also drops the files of releases that are no longer live. The marker file lets the deploy ask the
+public site whether the web server really serves this folder.
 """
 import os, shutil, stat, sys
 
@@ -31,10 +33,13 @@ def own_files(web):
         return [os.path.relpath(os.path.join(d, n), os.path.join(base, 'static'))
                 for d, _, ns in os.walk(os.path.join(base, 'static')) for n in ns]
 
-def main(dest, webs):
+MARKER = 'dazl-static-probe'
+
+def main(dest, webs, prune):
     out = os.path.join(dest, '_next', 'static')
     os.makedirs(out, mode=0o755, exist_ok=True)
-    want = set()
+    want = {os.path.join(out, MARKER)}
+    with open(os.path.join(out, MARKER), 'w') as m: m.write('served from the published folder\n')
     for web in webs:
         root = os.open(os.path.join(web, '.next', 'static'), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
@@ -51,13 +56,14 @@ def main(dest, webs):
                     os.close(fd)
         finally:
             os.close(root)
-    for d, dirs, files in os.walk(out, topdown=False):
+    for d, dirs, files in os.walk(out, topdown=False) if prune else ():
         for n in files:
             if os.path.normpath(os.path.join(d, n)) not in want: os.remove(os.path.join(d, n))
         if d != out and not os.listdir(d): os.rmdir(d)
     print('publish-static: %d page files of %d releases' % (len(want), len(webs)))
 
 if __name__ == '__main__':
-    if len(sys.argv) < 3: sys.exit(__doc__)
-    try: main(sys.argv[1], sys.argv[2:])
+    args = sys.argv[1:]; prune = '--no-prune' not in args; args = [a for a in args if a != '--no-prune']
+    if len(args) < 2: sys.exit(__doc__)
+    try: main(args[0], args[1:], prune)
     except (OSError, ValueError) as e: sys.exit('publish-static: ' + str(e))

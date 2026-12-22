@@ -19,7 +19,7 @@
 # The commit id is the content check: git refuses an object whose bytes do not hash to its name. The ancestry check
 # matters as much, because a public host also serves commits from forks by their id.
 # The staging pass is a record this script writes (root-only, in $STORE/.passed) naming the commit and the id of its ops/ tree;
-# it also pins the build manifests of both environments and the check list (the scripts are pinned by the ops/ tree id), and production refuses a commit
+# it also pins the build manifests of both environments and the check list (the scripts are pinned by the ops/ tree id and by the unpacked bundle that runs them, which for a commit from before releases carried scripts is another release's), and production refuses a commit
 # without a current one that still matches them, so no caller can skip staging by calling this script directly.
 set -euo pipefail
 umask 022
@@ -131,7 +131,7 @@ read_field() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1; }
 fresh_record() { # <file> -> succeeds when it names this commit's current scripts and is not older than the pass allows
   local f=$1 at; [ -f "$f" ] && [ ! -L "$f" ] || return 1
   [ "$(read_field "$f" sha)" = "$SHA" ] && [ "$(read_field "$f" ops_tree)" = "$OPS_TREE" ] || return 1
-  [ "$(read_field "$f" checks)" = "$(checks_id "this release")" ] || return 1
+  [ "$(read_field "$f" checks)" = "$(checks_id "this release")" ] && [ "$(read_field "$f" bundle)" = "${BUNDLE##*/}:$(tree_digest "$BUNDLE")" ] || return 1
   at=$(read_field "$f" at); [[ $at =~ ^[0-9]+$ ]] && [ $(( $(date +%s) - at )) -le "$PASS_TTL" ]
 }
 
@@ -154,9 +154,9 @@ staging_pstate() {
   PSTATE=${ps:-$STAGING_PSTATE}
   [ ! -L "$PSTATE" ] || die "$PSTATE is a symlink; nothing released"
 }
-# Only the hold a release check of this commit took: a timer run that happens to be working is not touched, it just no longer
+# Only the hold a release check of this commit took, and with it that check's record, so a failed check certifies nothing: a timer run that happens to be working is not touched, it just no longer
 # finds a hold afterwards.
-unhold() { staging_pstate; if [ -f "$STORE/.staging/$SHA" ] || [ -f "$STORE/.passed/$SHA" ]; then rm -f -- "$PSTATE/hold"; fi; }
+unhold() { staging_pstate; if [ -f "$STORE/.staging/$SHA" ] || [ -f "$STORE/.passed/$SHA" ]; then rm -f -- "$PSTATE/hold" "$STORE/.staging/$SHA" "$STORE/.passed/$SHA"; fi; }
 
 case "$mode" in
   prepare) point_current "$BUNDLE"; log "prepared; nothing released" ;;
@@ -179,7 +179,7 @@ case "$mode" in
     [[ $STAGING_MANIFEST =~ ^[0-9a-f]{64}$ ]] || die "staging did not report which build it took for $SHA; dazl.ai is untouched"
     {
       record_line sha "$SHA"; record_line ops_tree "$OPS_TREE"; record_line at "$(date +%s)"
-      record_line checks "$CHECKS_ID"
+      record_line checks "$CHECKS_ID"; record_line bundle "${BUNDLE##*/}:$(tree_digest "$BUNDLE")"
       record_line staging_manifest "$STAGING_MANIFEST"; record_line prod_manifest "$PROD_MANIFEST"
     } > "$STORE/.staging/$SHA"
     log "staging serves $SHA" ;;

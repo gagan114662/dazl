@@ -136,7 +136,7 @@ function readStalls(c, body) {
 
 // Readiness judge, version 1 (ops/health-judge-vectors.json): a copy, so a missing shared file can never silence this probe.
 // Returns true when the answer is NOT ready. A change to the rule is made in the vectors and in every copy together.
-const readyJudge = (status, body) => status !== 200 || !body || typeof body !== 'object' || Array.isArray(body) || body.ok !== true || !/^[0-9a-f]{40}$/.test(body.commit ?? '')
+const readyJudge = (status, body) => status !== 200 || !body || typeof body !== 'object' || Array.isArray(body) || body.ok !== true || typeof body.commit !== 'string' || !/^[0-9a-f]{40}$/.test(body.commit)
 // one probe: null = up, else a short reason built here (never the response body); a deep check answers
 // { kind, reason, failing, keys } (readDeep) instead
 async function probe(c) {

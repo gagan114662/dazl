@@ -34,8 +34,8 @@ restart_proven() {
 }
 # One readiness verdict (ops/health-smoke.mjs --judge ready, ops/health-judge-vectors.json): prints "<commit> <instance>" for an answer that is
 # HTTP 200 with ok true and a full commit, and "- -" for anything else.
-JUDGE=${FIXTURE_HEALTH_JUDGE:-$(dirname -- "${BASH_SOURCE[0]}")/../../health-smoke.mjs}
-ready() { { curl -sS --max-time "$1" -w '\n%{http_code}' "$2" 2>/dev/null || true; } | node "$JUDGE" --judge ready 2>/dev/null || echo '- -'; }
+# The judge is a verified part of this package (lib/health-smoke.mjs, listed in SHA256SUMS), so it runs without a checkout.
+ready() { { curl -sS --max-time "$1" -w '\n%{http_code}' "$2" 2>/dev/null || true; } | node "${HERE_PKG:-$HERE}/lib/health-smoke.mjs" --judge ready 2>/dev/null || echo '- -'; }
 SERVICE=dazl-staging.service
 sv() { systemctl show "$SERVICE" -p "$1" --value 2>/dev/null; }
 # A pending systemd job: BOTH the unit's own Job property AND the manager's job list must say "none". A failed property read or a failed listing is never "none".

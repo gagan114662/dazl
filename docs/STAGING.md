@@ -267,6 +267,9 @@ is `pull-prebuilt.sh`'s own unpack step. Only `ops/staging/e2e-test.sh` on a thr
   (`--checks=<path>`, the workflow's manifest, by its content id), the unpacked scripts, the staging build's manifest digest and
   the production build's manifest digest, which it fetches from the published assets before staging starts. `dazl.ai` is refused
   for a pass whose check list, scripts or production build differ, or whose staging build is unknown, and one staging run gives one pass.
+  The staging run itself goes through the hand-installed `/usr/local/lib/dazl-staging/pull-prebuilt.sh`, a fixed entry point that is
+  not taken from the release; it can only unpack and deploy the commit's own `deploy.sh`. The pass binds the unpacked scripts (the
+  `ops/` tree id and the bundle name and content digest), so a different bundle of the same commit does not carry the pass.
 - **Deploy, on the box:** `dazl-staging-prebuilt.timer` runs `ops/staging/pull-prebuilt.sh` every 2 minutes, as root. It
   does nothing when main's head is already live, when its build is not published yet, or when it failed less than 30
   minutes ago (`STAGING_RETRY_AFTER_S`). Otherwise it checks the manifest (exact commit, `arm64`, the box's Node ABI), checks

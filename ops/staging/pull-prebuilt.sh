@@ -229,7 +229,8 @@ PY
 ) || true
 [[ $next_sha =~ ^[0-9a-f]{64}$ ]] || fail "the manifest of $main_sha was refused; nothing downloaded"
 [ $dry = 1 ] || stamp=$stamp_path
-[ $dry = 1 ] || sha256 "$tmp/manifest.json" > "$PSTATE/manifest-$main_sha.sha256"
+# the digest of the build that is live is recorded only once it is (below); a failed or interrupted run leaves the earlier record, which names the build still serving
+[ $dry = 1 ] || sha256 "$tmp/manifest.json" > "$PSTATE/manifest-$main_sha.pending"
 
 # lockfile unchanged from the live release: deploy.sh hard-links its node_modules, so only the build is downloaded
 live=; [ -L "$ROOT/current" ] && live=$(readlink -f -- "$ROOT/current")
@@ -331,6 +332,7 @@ if { [ $st = 124 ] || [ $st = 137 ]; } && [ -n "$now" ]; then log "deploy.sh was
 [ $st != 124 ] && [ $st != 137 ] || fail "deploy.sh was stopped (exit $st: ran past its ${DEPLOY_ALLOWANCE_S}s allowance, or was killed) for $main_sha; retrying after ${RETRY_AFTER_S}s"
 [ $st = 0 ] || fail "deploy.sh failed for $main_sha (exit $st); retrying after ${RETRY_AFTER_S}s; the downloaded build is kept"
 if [ -n "$now" ]; then
+  mv -f -- "$PSTATE/manifest-$main_sha.pending" "$PSTATE/manifest-$main_sha.sha256"
   rm -f -- "$PSTATE"/failed-* "$DL"/staging-*
   log "live: $main_sha"
 elif [ -n "$WANT" ]; then fail "deploy.sh made no change (another deploy running, or low disk); staging does not serve $main_sha"

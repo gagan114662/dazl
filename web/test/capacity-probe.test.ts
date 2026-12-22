@@ -436,16 +436,17 @@ test('the summary file is written without tokens', async () => {
   } finally { await s.close() }
 })
 
-// Intent (review, one health verdict): 200 alone is not ready; an answer that says ok false, or names no full commit, starts nothing.
-test('a 200 health answer that is not ready starts nothing', async () => {
-  for (const body of [{ ok: false, commit: STUB_COMMIT }, { ok: true }, { ok: true, commit: 'abc' }, { ok: 'true', commit: STUB_COMMIT }]) {
-    const odd = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); if (req.method === 'POST') posts++ })
+// Intent (review, one health verdict): every shared readiness vector decides whether the probe starts anything.
+test('the health answer is judged by the shared readiness vectors before anything starts', async () => {
+  const vectors = JSON.parse(readFileSync(new URL('../../ops/health-judge-vectors.json', import.meta.url), 'utf8')).vectors as { name: string; status: number; body: unknown; ready: boolean }[]
+  for (const v of vectors.filter(x => !x.ready)) {
+    const odd = http.createServer((req, res) => { if (req.method === 'POST') posts++; res.writeHead(v.status, { 'content-type': 'application/json' }); res.end(typeof v.body === 'string' ? v.body : JSON.stringify(v.body)) })
     await new Promise<void>(resolve => odd.listen(0, '127.0.0.1', resolve))
     let posts = 0
     try {
       const sum = await runProbe(fast(ok(base(`http://127.0.0.1:${(odd.address() as AddressInfo).port}`))))
-      assert.equal(sum.ended, 'not_started', JSON.stringify(body))
-      assert.equal(posts, 0)
+      assert.equal(sum.ended, 'not_started', v.name)
+      assert.equal(posts, 0, v.name)
     } finally { await new Promise<void>(resolve => odd.close(() => resolve())) }
   }
 })

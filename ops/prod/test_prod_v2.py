@@ -32,7 +32,7 @@ from test_prod_prebuilt import STUBS as V1_STUBS  # noqa: E402  (curl, git and s
 INSTALLER = HERE.parent / 'release' / 'installer.sh'   # installed as /usr/local/lib/dazl-prod/deploy-prod.sh
 SOURCE = {'deploy-prod.sh': INSTALLER, 'run-release.sh': HERE / 'run-release.sh'}
 PINNED = {
-    'deploy-prod.sh': '7dedeccd3e87f701c229c7703cb2fc0b3cd2ad0e2ba7d380dd8643ff7fd30c42',
+    'deploy-prod.sh': 'a087623654dddebbed7da99e7d974019c7ad452aa83b3ad461f5488374b7d9f0',
     'run-release.sh': 'c3868ee13a717e7598b343fe9257775b58ace6ebd798bc0cb017c901ef14b8aa',
 }
 # The scripts a release brings (ops/prod, with the two shared helpers one folder up): the sandbox lays them out like a release.
@@ -745,7 +745,7 @@ class V2Refusals(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); T = self.t = Path(self.tmp.name)
-        for d in ('bin', 'lib', 'ops', 'portconf', 'rel', 'health', 'listen', 'data'):
+        for d in ('bin', 'lib', 'ops', 'portconf', 'rel', 'health', 'listen', 'data', 'static'):
             (T / d).mkdir()
         (T / 'lib').chmod(0o755)
         for name in BUNDLE:
@@ -770,7 +770,7 @@ class V2Refusals(unittest.TestCase):
         T = self.t
         e = {'PATH': f"{T / 'bin'}:{os.environ['PATH']}", 'FAKE_T': str(T), 'HOME': str(T),
              'PROD_CADDYFILE': str(T / 'Caddyfile'), 'PROD_OPS_DIR': str(T / 'ops'), 'PROD_PORTCONF_DIR': str(T / 'portconf'),
-             'PROD_DB': str(T / 'data' / 'prod.db'), 'PROD_RELEASE_ROOT': str(T / 'rel'), 'PROD_BACKUP_DIR': str(T / 'backups'),
+             'PROD_DB': str(T / 'data' / 'prod.db'), 'PROD_STATIC_DIR': str(T / 'static'), 'PROD_RELEASE_ROOT': str(T / 'rel'), 'PROD_BACKUP_DIR': str(T / 'backups'),
              'PROD_APP_USER': getpass.getuser(), 'PROD_RUN_ENV': str(T / 'run.env'), 'PROD_PUBLIC_URL': 'https://dazl.test',
              'PROD_STABLE_S': '0', 'PROD_PRUNE': '0', 'PROD_ENABLE_AT_BOOT': '0', 'PROD_MIN_AVAIL_MB': '0',
              'PROD_REPO_URL': 'https://example.test/dazl.git', 'PROD_PREBUILT_BASE_URL': 'https://example.test/rel', 'PROD_PREBUILT_DIR': str(T / 'dl')}
@@ -888,6 +888,13 @@ class V2Refusals(unittest.TestCase):
         r = self.run_deploy('b' * 40)
         self.assertNotIn('SYSTEM_MAIL', r.stdout + r.stderr)
         self.assertIn('prebuilt fetch/verify failed', r.stdout + r.stderr, 'it reached the next step (no artifact exists in the sandbox)')
+
+    # Intent (review): the folder the page files are published to is part of the rollout, checked before anything is touched.
+    def test_a_missing_page_file_folder_stops_before_anything(self):
+        self._db(['SYSTEM_MAIL_SMTP_URL=smtps://u:p@smtp.example:465', 'SYSTEM_MAIL_FROM="dazl <leads@notify.example>"'])
+        r = self.run_deploy('b' * 40, PROD_STATIC_DIR=str(self.t / 'nowhere'))
+        self.assertEqual(r.returncode, 1); self.assertIn('page files of both releases', r.stdout + r.stderr); self.assertIn('nothing done', r.stdout + r.stderr)
+        self.assertFalse((self.t / 'backups').exists())
 
     def test_too_little_disk_for_the_backup_and_a_release_stops_before_anything(self):
         # Dec 2026 (prod-deploy #115 stopped on low_disk mid-run): the preflight runs before the backup, the download and any pruning
@@ -1136,8 +1143,9 @@ set -euo pipefail
 OPS=$1 PORTCONF=$1 STATE=$1/prod-state
 fault=$2 ENABLE_AT_BOOT=$3 origin=$6
 LIVE=3104 NEW=3105 OLD_SHA=$4 SHA=$5 NEW_INST=next
-T0=0 STABLE_S=1 MAINPID=0 PUBLIC_URL=https://fixture.invalid
+T0=0 STABLE_S=1 MAINPID=0 PUBLIC_URL=https://fixture.invalid PUBLISH=x STATIC_DIR=y LIVE_WEB=z DIR=w
 sleep() { :; }
+as_app() { echo "publish $*" >> "$OPS/commands"; }
 log() { echo "$*"; }
 die() { log "$*"; exit 1; }
 unit_active() { [[ $fault != legacy* ]]; }

@@ -18,7 +18,7 @@ export function verdict(status, body, { commit, instance } = {}) {
     const down = Object.entries(body.checks ?? {}).filter(([, c]) => c && c.ok === false).map(([k]) => k)
     return `HTTP ${status}, not ok${down.length ? ` (${down.join(', ')} not answering)` : ''}`
   }
-  if (!commit && !/^[0-9a-f]{40}$/.test(body.commit ?? '')) return `no full commit in the answer: ${JSON.stringify(body.commit ?? null)}`
+  if (!commit && typeof body.commit !== 'string' || !/^[0-9a-f]{40}$/.test(body.commit)) return `no full commit in the answer: ${JSON.stringify(body.commit ?? null)}`
   return null
 }
 

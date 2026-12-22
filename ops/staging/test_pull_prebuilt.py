@@ -299,6 +299,17 @@ class PullPrebuiltTest(unittest.TestCase):
         self.assertGreater(int((self.t / 'pstate' / 'hold').read_text()), int(__import__('time').time()))
         self.assertEqual((self.t / 'pstate' / f'manifest-{B}.sha256').read_text().strip().__len__(), 64)
 
+    # Intent (review): a release pass names the build that is live, so a run that did not take the commit records no digest for it
+    # and never replaces the digest of the build still serving.
+    def test_a_run_that_does_not_make_the_commit_live_records_no_build_digest(self):
+        self.publish(B); self.request(B); (self.t / 'deploy-noop').write_text('')
+        self.assertNotEqual(self.run_pull().returncode, 0)
+        self.assertFalse((self.t / 'pstate' / f'manifest-{B}.sha256').exists())
+        (self.t / 'pstate' / f'manifest-{B}.sha256').write_text('a' * 64 + '\n')
+        (self.t / 'pstate' / 'want').write_text(f'{B} {self.t / "rel" / B / "ops/staging/deploy.sh"}\n')
+        self.assertNotEqual(self.run_pull().returncode, 0)
+        self.assertEqual((self.t / 'pstate' / f'manifest-{B}.sha256').read_text().strip(), 'a' * 64)
+
     def test_a_request_for_a_script_outside_a_release_folder_is_refused(self):
         self.publish(B); (self.t / 'pstate').mkdir()
         (self.t / 'pstate' / 'want').write_text(f'{B} {self.t / "lib/deploy.sh"}\n')

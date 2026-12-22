@@ -32,7 +32,7 @@ function judge(rule, status, text) {
   const c = rule === 'deep' && obj(b) && obj(b.checks) ? Object.entries(b.checks) : []
   const bad = c.filter(([, v]) => !(obj(v) && v.ok === true))
   // plain health: readiness judge v1 (ops/health-judge-vectors.json), a copy kept in step with the vectors by its test
-  if (status === 200 && obj(b) && b.ok === true && (rule === 'deep' ? c.length && !bad.length : rule !== 'http' || /^[0-9a-f]{40}$/.test(b.commit))) return null
+  if (status === 200 && obj(b)?.ok === true && (rule === 'deep' ? c.length && !bad.length : /^"[0-9a-f]{40}"$/.test(JSON.stringify(b.commit)))) return null
   const late = ([k, v]) => obj(v) && (k === 'database' ? v.why === 'a check is still under way' || v.reason === 'busy' : v.reason === 'timeout' && /^(db_write|scan_progress|provider_credential)$/.test(k))
   const names = bad.map(([k]) => /^[a-z_]{1,30}$/.test(k) ? k : 'unnamed')
   return { k: bad.length && bad.every(late) ? 's' : 'd', what: `HTTP ${status}${names.length ? `, not ok: ${names.join(', ')}` : ''}: "${scrub(text)}"` }
