@@ -224,30 +224,27 @@ test('next action: leads held by the final checks are named in full, other resea
   assert.equal(at({ research: 1, heldByChecks: 1 }).label, '1 lead is held by checks (read-only): open the run to see why')
 })
 
-// #1571 (Quest on staging 8132d324): every Campaigns card said "0 with a contact" while the leads of those searches showed a
-// published address. A discovery lead keeps its address as its own stored row, not in leads.contact.
-test('a discovery lead with a published address counts as a lead with a contact; another workspace\'s row and an old-engine lead do not', () => {
+test('#1571 and #2012: Campaigns counts a published discovery address only with routing evidence owned by the search workspace', t => {
   const db = setup()
+  t.after(() => db.close())
   job(db, 'A', 'jd', 'dental clinics in Toronto')
   lead(db, 'jd', 'd-mail'); lead(db, 'jd', 'd-none'); lead(db, 'jd', 'old-mail')
   db.prepare("UPDATE leads SET source_kind = 'discover', name = 'Dana Ruiz' WHERE id IN ('d-mail', 'd-none')").run()
-  const mail = (tenant: string, leadId: string) => addEnrichment(db, tenant, leadId, { connector: 'discover', kind: 'email', value: 'dana.ruiz@co.example', label: 'email verified on source page', confidence: null, source_url: 'https://co.example/contact', source_date: '2026-11-22', retrieved_at: 1 })
+  const address = 'dana.ruiz@co.example'
+  const mail = (tenant: string, leadId: string) => addEnrichment(db, tenant, leadId, { connector: 'discover', kind: 'email', value: address, label: 'email verified on source page', confidence: null, source_url: 'https://co.example/contact', source_date: '2026-11-22', retrieved_at: 1 })
   mail('A', 'd-mail')
-  mail('A', 'old-mail')            // the discovery connector's row on a lead that is not a discovery lead
-  mail('B', 'd-none')              // a row carrying another workspace
+  mail('A', 'old-mail')
+  mail('B', 'd-none')
+  addEnrichment(db, 'B', 'd-none', acceptedMailbox(address))
+  addEnrichment(db, 'A', 'old-mail', acceptedMailbox(address))
   finish(db, 'jd')
-  const c = listCampaigns(db, 'A').find(x => x.id === 'jd')!
-  // #1238: "with a contact" means the lead is ready by email (lib/discover/card.ts discoverState), as the Leads card decides it.
-  // With no date and no website its Approve is off, so the card counted "1 with a contact" beside a lead no action was offered for.
-  assert.equal(c.contact.withContact, 0, 'an address stored on a lead its proof still holds is not a contact yet')
-  assert.equal(c.contact.readyWithContact, 0, 'with no confirmed date it is timing-held, as a lead with a stored contact is: a contact, not a ready one')
-  // dated, graded, with a specific reason, and the address is printed on the company's own website: now it is one, and only that
-  // lead. 4fb339bc (#2197): READY needs the fit grade and a reason of 20+ characters (the date only makes it HOT), so the
-  // proof that held it above is the missing grade and reason as much as the date.
-  db.prepare("UPDATE leads SET event_date = '2026-11-10', company_domain = 'co.example', fit = 4, why = 'Co opened a second office downtown this month.' WHERE scan_job_id = 'jd'").run()
-  const ready = listCampaigns(db, 'A').find(x => x.id === 'jd')!
-  assert.equal(ready.contact.withContact, 1, 'only the discovery lead with its own published address')
-  assert.equal(ready.contact.readyWithContact, 0, '#2012: publication does not verify the mailbox')
+  const contacts = () => listCampaigns(db, 'A').find(x => x.id === 'jd')!.contact
+  assert.equal(contacts().withContact, 0, 'proof-held leads do not count as contacts')
+  const day = new Date().toISOString().slice(0, 10)
+  db.prepare("UPDATE leads SET event_date = ?, company_domain = 'co.example', fit = 4, why = 'Co opened a second office downtown this month.' WHERE scan_job_id = 'jd'").run(day)
+  assert.equal(contacts().withContact, 0, 'publication alone does not count; foreign and legacy discovery evidence also do not count')
+  addEnrichment(db, 'A', 'd-mail', acceptedMailbox(address))
+  assert.equal(contacts().withContact, 1, 'only the discovery lead with this workspace’s accepted mailbox counts')
 })
 
 // A profile alone does not count as a Ready email contact.

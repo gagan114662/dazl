@@ -160,10 +160,11 @@ test('#1250: a shared inbox is never a discovery lead\'s contact; the person\'s 
   assert.deepEqual(both.approve, { ok: true })
 })
 
-test('#1250 at the server and in the counts: a shared inbox is not drafted to and not counted; the person\'s own address is', async () => {
+test('#1250 and #1583: a routed shared inbox is not a contact or draft recipient; the published personal work address can be drafted before routing', async t => {
   const { listCampaigns } = await import('../lib/outreach/campaigns.ts')
   process.env.DAZL_MASTER_KEY = randomBytes(32).toString('base64')
   const db = new Database(':memory:')
+  t.after(() => db.close())
   migrateAllSqlite(db)
   db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status, query, seller) VALUES ('j1', 'T', 'b', 'i', 'l', 'running', 'Dental clinics opening a new location', 'Clinic fit-out contractor')").run()
   const mk = (id: string) => db.prepare("INSERT INTO leads (id, scan_job_id, name, company, signal, source_url, score, evidence_excerpt, event_date, date_status, confidence, fit, intent, why, source_kind, company_domain) VALUES (?, 'j1', 'Dana Ruiz', 'Northwind Dental', 'Opening a second clinic', ?, 85, 'Northwind Dental will open its second clinic', '2026-10-14', 'verified', 85, 4, 4, 'expanding', 'discover', 'northwind-dental.example')").run(id, `https://news.example/${id}`)
@@ -172,14 +173,19 @@ test('#1250 at the server and in the counts: a shared inbox is not drafted to an
   db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = 'j1'").run()
   const now = Math.floor(Date.now() / 1000)
   const add = (lead: string, value: string, at: number) => addEnrichment(db, 'T', lead, { ...email, value, confidence: null, source_date: '2026-11-22', retrieved_at: at })
-  add(shared, 'info@northwind-dental.example', now)
-  add(own, 'reception@northwind-dental.example', now)      // stored first
-  add(own, 'dana@northwind-dental.example', now + 1)
+  const sharedAddress = 'info@northwind-dental.example'
+  add(shared, sharedAddress, now)
+  addEnrichment(db, 'T', shared, acceptedMailbox(sharedAddress, now))
+  add(own, 'reception@northwind-dental.example', now)
+  add(own, email.value, now + 1)
+  const contacts = () => listCampaigns(db, 'T').find(c => c.id === 'j1')!.contact
+  assert.equal(contacts().draftable, 1, 'the unchecked named address is the only one Campaigns offers to Approve')
   const code = (fn: () => unknown) => { try { fn(); return 'created' } catch (e) { if (e instanceof OutreachError) return e.code; throw e } }
   assert.equal(code(() => createDraft(db, 'T', shared, 'Fit-out Co', { manual: true })), 'no_email_contact', 'a shared inbox is nothing to draft to')
   assert.equal(code(() => createDraft(db, 'T', own, 'Fit-out Co', { manual: true })), 'created')
-  assert.equal((db.prepare("SELECT to_email FROM outreach_messages WHERE tenant_id = 'T' AND lead_id = ?").get(own) as { to_email: string }).to_email, 'dana@northwind-dental.example', 'the person\'s own address, not the shared inbox stored before it')
-  assert.equal(listCampaigns(db, 'T').find(c => c.id === 'j1')!.contact.withContact, 1, 'Campaigns counts the lead with a real address only')
+  assert.equal((db.prepare("SELECT to_email FROM outreach_messages WHERE tenant_id = 'T' AND lead_id = ?").get(own) as { to_email: string }).to_email, email.value, 'the person\'s own address, not the shared inbox stored before it')
+  addEnrichment(db, 'T', own, acceptedMailbox(email.value, now + 2))
+  assert.equal(contacts().withContact, 1, 'an accepted shared inbox is not a named contact')
 })
 
 // Review of #1596: after a shared inbox is skipped, the next stored address may be another employee's. The contact is the named
