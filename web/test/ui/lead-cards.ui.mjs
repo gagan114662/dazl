@@ -496,13 +496,14 @@ try {
   await detail.getByRole('button', { name: 'Reject', exact: true }).click()
   await detail.getByRole('button', { name: 'Not useful', exact: true }).click()
   await detail.getByRole('button', { name: 'Confirm reject' }).click()
+  await p390b.getByTestId('card-result').waitFor()
+  await closePanel(p390b)
   await p390b.getByTestId('card-result').getByRole('button', { name: 'Undo' }).click()
   assert.deepEqual(quarantineCalls.slice(beforeReject), [
     { method: 'POST', lead: research.id, body: { reason: 'Rejected: Not useful', feedback_reason: 'not_useful' } },
     { method: 'DELETE', lead: research.id, body: {} },
   ])
   await p390b.getByTestId('tab-research').waitFor()
-  await closePanel(p390b)
   await p390b.getByTestId('tab-research').click()
   await p390b.getByTestId('select-lead').check()
   await p390b.getByTestId('bulk-reject').click()

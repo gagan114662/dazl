@@ -70,6 +70,12 @@ await ctx.route('**/*', async route => {
   if (u.origin !== base) return route.abort()
   if (!u.pathname.startsWith('/api/')) return route.continue()
   const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
+  if (m === 'POST' && u.pathname === '/api/track') {
+    const data = req.postDataJSON()
+    assert.ok(['view', 'shown', 'ready', 'left'].includes(data.phase))
+    assert.deepEqual(data, { event: 'search_view', job_id: JOB, phase: data.phase })
+    return json({ ok: true })
+  }
   if (m !== 'GET') writes.push(`${m} ${u.pathname}`)
   if (u.pathname === '/api/scan/status') return json({ status: 'done', lead_count: 0, icp: ICP, icp_source: 'user', attempts: 1, max_attempts: 3, query: 'Dental practice owners in Ohio' })
   if (u.pathname === '/api/leads') return json({ job_id: JOB, status: 'done', hidden_count: 0, leads: current })
@@ -98,8 +104,10 @@ try {
   assert.ok(rows.every(r => !/Widen the window to draft it/.test(r[2])), 'the old false promise is gone everywhere')
   await page.getByText('Needs your review').scrollIntoViewIfNeeded()
   await shot('review')
-  await actions.nth(1).getByRole('button', { name: 'I checked the date - use it' }).click()
-  await page.waitForTimeout(500)
+  await Promise.all([
+    page.waitForResponse(response => response.url().endsWith(`/api/leads/${'2'.repeat(24)}/confirm`) && response.request().method() === 'POST'),
+    actions.nth(1).getByRole('button', { name: 'I checked the date - use it' }).click(),
+  ])
   assert.deepEqual(writes, [`POST /api/leads/${'2'.repeat(24)}/confirm`], 'only the existing confirm request')
   // The same source problem with no attributable buyer must never offer confirmation.
   current = [{ ...LEADS[0], contact: null, company_domain: null, enrichments: [] }]
