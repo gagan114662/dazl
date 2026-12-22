@@ -579,6 +579,26 @@ test('research that cannot say what an organisation mainly does keeps it when th
  assert.equal((await run('end_buyer','same_category')).contact_research?.reason,'buyer_fit_not_established','a rival found by the research is still refused')
 })
 
+// #1719: a small seller's leads were chain stores and national brands whose head office buys for them. Research is told such an
+// organisation is not a buyer; the first look at the page it was found on judges only rivals and place, so it must not bring it back.
+test('a chain outlet whose head office buys the offer stays refused when the first look at its page called it a buyer (#1719)',async()=>{
+ const outlet='Buyer Offices is one of 140 stores in a national chain. Flyers, advertising and store promotions for every location are planned by our head office.'
+ const store={...page,text:page.text+' '+outlet}
+ // A model that follows its brief: the word the research prompt gives an organisation that would not itself choose and pay for the offer.
+ const refuseWord=(prompt:string)=>/Use (\w+) when this organisation would not itself choose and pay for the offer/.exec(prompt)?.[1]
+ const run=(where:{located_in:string|null;area:string},siteSays:string|null)=>researchBuyer!(seed,{location:'Oakville',offer:'Local marketing and flyer design for small businesses',roles:['Owner']},{
+   search:async()=>[],read:async u=>u===url?store:null,mx:async()=>true,publish:()=>{},initialEvidence:[store],
+   fitCheck:async prompt=>/^Decide two things/.test(prompt)
+    ? {action:'finish',record:{competitive_relation:'end_buyer',located_in:null,area:'not_stated',primary_business_quote:null}}
+    : {action:'finish',record:{area:siteSays?'in_named_place':'elsewhere',located_in:siteSays?'Oakville':null,primary_business_quote:siteSays}},
+   ask:async prompt=>{const word=refuseWord(prompt);assert.ok(word,'the research prompt names a word for an organisation that does not itself buy');return {action:'finish',record:{...record,...where,competitive_relation:word}}}})
+ const here=await run({located_in:'Oakville',area:'in_named_place'},null)
+ assert.equal(here.contact_research?.reason,'buyer_fit_not_established');assert.notEqual(here.proof,'confirmed')
+ // Its own page placing a site in the town searched settles the area, never whether it buys.
+ const away=await run({located_in:'Toronto',area:'elsewhere'},quote)
+ assert.notEqual(away.proof,'confirmed');assert.ok(['buyer_fit_not_established','outside_service_area'].includes(String(away.contact_research?.reason)),String(away.contact_research?.reason))
+})
+
 test('the website of an organisation found on a directory is picked from search results only when its address is made of the organisation\'s own name words',async()=>{
  const {ownWebsiteAmong}=await import('../lib/search/buyer-research-agent.ts')
  const pick=(company:string,urls:string[])=>ownWebsiteAmong(company,'Smalltown',urls)
