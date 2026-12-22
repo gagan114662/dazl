@@ -34,8 +34,9 @@ for (const f of web) {
   const re = new RegExp(`[/'"]${mod.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\.[a-z]+)?['"]`)
   for (const t of tests) if (re.test(readFileSync(join(testDir, t), 'utf8'))) out.add(`test/${t}`)
 }
-// A change under ops/, docs/ or a top-level .md runs every web test that names the file: a PR with only such changes has no full suite.
-for (const f of changed.filter(f => /^((ops|docs)\/|[^/]+\.md$)/.test(f))) {
+// A change under ops/, docs/, .githooks/ or a top-level .md runs every web test that names the file. A PR with only ops, docs or
+// .md changes has no full suite, and a draft runs only this selection, so a hook-only draft would otherwise run no hook test.
+for (const f of changed.filter(f => /^((ops|docs|\.githooks)\/|[^/]+\.md$)/.test(f))) {
   for (const t of tests) if (readFileSync(join(testDir, t), 'utf8').includes(basename(f))) out.add(`test/${t}`)
 }
 // These tests inspect whole source trees or route inventories. A new file need not
