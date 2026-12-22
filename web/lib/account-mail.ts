@@ -14,7 +14,15 @@ const seconds = (options: Clock) => options.now ?? Math.floor(Date.now() / 1000)
 const backoff = [60, 180, 600]
 const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 
-const htmlEscape = (value: string) => value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]!))
+const htmlEscape = (value: string) => value.replace(/[&<>"']/g, char => {
+  switch (char) {
+    case '&': return '&amp;'
+    case '<': return '&lt;'
+    case '>': return '&gt;'
+    case '"': return '&quot;'
+    default: return '&#39;'
+  }
+})
 
 function accountLinkHtml(purpose: Purpose, link: string): string {
   const verify = purpose === 'verify'
