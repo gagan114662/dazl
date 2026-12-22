@@ -591,12 +591,13 @@ test('a chain outlet whose head office buys the offer stays refused when the fir
    fitCheck:async prompt=>/^Decide two things/.test(prompt)
     ? {action:'finish',record:{competitive_relation:'end_buyer',located_in:null,area:'not_stated',primary_business_quote:null}}
     : {action:'finish',record:{area:siteSays?'in_named_place':'elsewhere',located_in:siteSays?'Oakville':null,primary_business_quote:siteSays}},
-   ask:async prompt=>{const word=refuseWord(prompt);assert.ok(word,'the research prompt names a word for an organisation that does not itself buy');return {action:'finish',record:{...record,...where,competitive_relation:word}}}})
+   ask:async prompt=>{const word=refuseWord(prompt);assert.ok(word,'the research prompt names a word for an organisation that does not itself buy')
+    assert.equal(/a stated staff count outside the range is (\w+)/.exec(prompt)?.[1],word,'one far larger than a staff-size range the offer states gets the same answer');return {action:'finish',record:{...record,...where,competitive_relation:word}}}})
  const here=await run({located_in:'Oakville',area:'in_named_place'},null)
  assert.equal(here.contact_research?.reason,'buyer_fit_not_established');assert.notEqual(here.proof,'confirmed')
  // Its own page placing a site in the town searched settles the area, never whether it buys.
  const away=await run({located_in:'Toronto',area:'elsewhere'},quote)
- assert.notEqual(away.proof,'confirmed');assert.ok(['buyer_fit_not_established','outside_service_area'].includes(String(away.contact_research?.reason)),String(away.contact_research?.reason))
+ assert.equal(away.contact_research?.reason,'outside_service_area');assert.notEqual(away.proof,'confirmed')
 })
 
 test('the website of an organisation found on a directory is picked from search results only when its address is made of the organisation\'s own name words',async()=>{
