@@ -243,3 +243,38 @@ behave('behavior: a passing harness with clean output passes the step (no false 
   const r = run(`set -o pipefail\nnode -e "console.log('PASS real check')" | tee $D/out\n! grep -q '^SKIP' $D/out\n! grep -q '^NOT RUN' $D/out`)
   assert.equal(r.status, 0, `a real pass must pass (got ${r.status}: ${r.stderr})`)
 })
+
+// The rehearsal jobs in release-rehearsal.yml: the workflow's OWN guard text runs here, with the producer replaced by a fixed
+// log, so restoring a standalone negated grep (which bash -e ignores before the last command) or any loose condition fails.
+const rehearsalRuns = (() => {
+  const text = readFileSync(path.join(workflowDir, 'release-rehearsal.yml'), 'utf8')
+  const values = runValues(text)
+  const pick = (log: string) => {
+    const v = values.find(x => x.includes(`| tee ${log}`))
+    assert.ok(v, `release-rehearsal.yml has a run value that tees ${log}`)
+    return v
+  }
+  return { owner: { log: '/tmp/owner.log', body: pick('/tmp/owner.log') }, next: { log: '/tmp/e2e.log', body: pick('/tmp/e2e.log') } }
+})()
+const withLog = (r: { log: string; body: string }, content: string) =>
+  run(r.body.split('\n').map(l => l.includes(`| tee ${r.log}`) ? `printf '%b\\n' '${content.replaceAll('\n', '\\n')}' | tee ${r.log}` : l).join('\n'))
+
+behave('behavior: the real owner rehearsal guard passes a clean log and fails on a skip, a not-run or a failure marker', () => {
+  const banner = 'REHEARSAL PASSED'
+  assert.equal(withLog(rehearsalRuns.owner, banner).status, 0, 'clean output with the pass banner passes')
+  for (const marker of ['SKIP: no docker', 'NOT RUN: part', 'FAIL a case']) {
+    assert.notEqual(withLog(rehearsalRuns.owner, `${banner}\n${marker}`).status, 0, `${marker} must fail the step even beside the pass banner`)
+  }
+})
+
+behave('behavior: the real Next e2e guard passes a clean log and fails on a skip or a not-run marker', () => {
+  assert.equal(withLog(rehearsalRuns.next, 'ALL PASS').status, 0)
+  for (const marker of ['SKIP: no build', 'NOT RUN: part']) {
+    assert.notEqual(withLog(rehearsalRuns.next, `ALL PASS\n${marker}`).status, 0, `${marker} must fail the step`)
+  }
+})
+
+behave('control: the old standalone negated guards, run the same way, let a skip marker pass - the shape the real guards must not return to', () => {
+  const old = { log: '/tmp/e2e.log', body: "set -o pipefail\nsudo env bash e2e.sh 2>&1 | tee /tmp/e2e.log\n! grep -q '^SKIP' /tmp/e2e.log\n! grep -q '^NOT RUN' /tmp/e2e.log" }
+  assert.equal(withLog(old, 'SKIP: no build').status, 0)
+})
