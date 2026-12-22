@@ -1,0 +1,97 @@
+name: staging-benchmark
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/staging-benchmark.yml'
+      - 'ops/staging-benchmark*'
+      - 'web/scripts/staging-benchmark.mts'
+  workflow_dispatch:
+    inputs:
+      benchmark_pull:
+        description: Open pull request to build for the staging benchmark
+        type: string
+        required: true
+      benchmark_base:
+        description: Expected full SHA of main for the staging benchmark
+        type: string
+        required: true
+      benchmark_candidate:
+        description: Expected full SHA of the pull request head for the staging benchmark
+        type: string
+        required: true
+
+concurrency:
+  group: staging-benchmark-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  select:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.pair.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.3
+      - name: Check revision selection and checkout refusal
+        run: node --test ops/staging-benchmark.test.mjs
+      - id: pair
+        name: Pin both revisions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.benchmark_pull }}
+          BASE: ${{ inputs.benchmark_base }}
+          CANDIDATE: ${{ inputs.benchmark_candidate }}
+        run: |
+          set -euo pipefail
+          main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            [[ "$PR" =~ ^[1-9][0-9]*$ && -n "$BASE" && -n "$CANDIDATE" ]]
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > "$RUNNER_TEMP/benchmark-pr.json"
+            node ops/staging-benchmark-refs.mjs "$RUNNER_TEMP/benchmark-pr.json" "$main" "$BASE" "$CANDIDATE" >> "$GITHUB_OUTPUT"
+          else
+            node ops/staging-benchmark-refs.mjs "$GITHUB_EVENT_PATH" "$main" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-boot:
+    needs: select
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: tooling
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.commit }}
+          path: app
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.3
+      - name: Build, boot and verify the exact staging revision without provider access
+        env:
+          EXPECTED_COMMIT: ${{ matrix.commit }}
+          NEXT_TELEMETRY_DISABLED: '1'
+        run: bash tooling/ops/staging-benchmark-build.sh app "$EXPECTED_COMMIT" "$RUNNER_TEMP/staging-benchmark"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staging-benchmark-${{ matrix.side }}-${{ matrix.commit }}
+          path: ${{ runner.temp }}/staging-benchmark/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
