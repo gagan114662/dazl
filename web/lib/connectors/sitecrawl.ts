@@ -30,7 +30,7 @@ import { detectTech, observability, type Observability, type TechHit } from './t
 import { TECH_SCAN_KIND, TECH_CHANGE_KIND, encodeScan, decodeScan, techChanges, changeRow, scanOf, isScanDomain, type TechScan } from '../signals/tech-observations.ts'
 import { publishedDisplayCountry, recordPublishedDisplay, withdrawPublishedDisplay } from '../people/published-display.ts'
 import { qaClaudeOnlyJob } from '../scan/qa-provider-policy.ts'
-import { personalAddresses, publishedCandidateFor, publishedCandidateForDb, recordEmailGuesses, type AddressContext } from '../people/email-pattern.ts'
+import { migrateEmailGuess, personalAddresses, publishedCandidateFor, publishedCandidateForDb, recordEmailGuesses, type AddressContext } from '../people/email-pattern.ts'
 import { decodeEntities } from '../verifier/text.ts'
 import { revealEmails } from '../people/email-reveal.ts'
 import { SEARCHABLE_HOLDS } from '../people/searchable-holds.ts'
@@ -2845,7 +2845,7 @@ export async function crawlJob(d: DbLike, tenantId: string, jobId: string, deps:
       // or not it publishes contacts. Record it so leads link out and later runs skip the search.
       if (!phoneOnly && (r.reason === 'ok' || r.reason === 'none_published')) await db.run('UPDATE leads SET company_domain = ? WHERE id = ? AND scan_job_id = ? AND EXISTS (SELECT 1 FROM scan_jobs WHERE id = ? AND user_id = ?)', [site, l.id, jobId, jobId, tenantId])
       if (r.reason === 'ok' || r.reason === 'none_published') { try { await db.run('DELETE FROM lead_enrichments WHERE lead_id = ? AND tenant_id = ? AND connector = ? AND kind = ?', [l.id, tenantId, 'sitecrawl', DOMAIN_UNRESOLVED_KIND]) } catch { /* note only */ } }
-      if (!companyFirstContacts && (r.reason === 'ok' || r.reason === 'none_published')) { try { await recordEmailGuesses(candidateStore, tenantId, l.id, site, [...(localsBySite.get(site) ?? [])], r.found.filter(f => f.kind === 'person').map(f => f.value), { env: deps.env ?? process.env, homeText: r.homeText, where, seen: [...(seenBySite.get(site)?.values() ?? [])] }) } catch { /* never affects the crawl */ } }
+      if (!companyFirstContacts && (r.reason === 'ok' || r.reason === 'none_published')) { try { if (!('kind' in d)) migrateEmailGuess(d); await recordEmailGuesses(candidateStore, tenantId, l.id, site, [...(localsBySite.get(site) ?? [])], r.found.filter(f => f.kind === 'person').map(f => f.value), { env: deps.env ?? process.env, homeText: r.homeText, where, seen: [...(seenBySite.get(site)?.values() ?? [])] }) } catch { /* never affects the crawl */ } }
       if (!companyFirstContacts && displayCountry && (r.reason === 'ok' || r.reason === 'none_published') && publishedDisplayOffice(r.locationPages ?? [], where, l.company, displayCountry)) {
         try { await recordPublishedDisplay(db, tenantId, l.id, site, where, r.found.filter(f => f.kind === 'person'), [...(displaySeenBySite.get(site)?.values() ?? [])]) } catch { /* never affects the crawl */ }
       }

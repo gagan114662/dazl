@@ -31,7 +31,7 @@ test('the list has its own field, column and place in the search; the offer line
   assert.match(route, /'skip_kinds' in body/); assert.match(route, /under 600 characters/)
   assert.match(read('../lib/db/sqlite-store.ts'), /ALTER TABLE users ADD COLUMN skip_kinds TEXT/)
   assert.match(read('../lib/db/migrations/pg/0082_users_skip_kinds.sql'), /ALTER TABLE users ADD COLUMN skip_kinds TEXT;/)
-  assert.match(read('../lib/scan/runner.ts'), /skip: sellerSkipKinds\(db, job\.user_id\)/)
+  assert.match(read('../lib/scan/runner.ts'), /skip: await sellerSkipKinds\(db, job\.user_id\)/)
   const search = read('../lib/search/hermes-search.ts')
   assert.match(search, /NOT BUYERS, DO NOT APPROACH \(the seller says so\): /); assert.match(search, /rival_types: rivalKinds\(skip,strings\(p\.rival_types\)\)/)
 })
