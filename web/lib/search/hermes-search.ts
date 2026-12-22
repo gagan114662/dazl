@@ -7,7 +7,7 @@ import type { DiscoveryRun } from '../discover/run.ts'
 import { modelCostUsd, noteSearchBudgetRefusal, reserveScanSpend, servedCostUsd, scanModelPrice, spendAttemptRejected, spendAttemptUncertain } from '../scan/spend-cap.ts'
 import { SpendRefused } from '../llm/spend-guard.ts'
 import { SearchRoom } from './search-room.ts'
-import { CODEX_MODEL, CODEX_TRANSPORT, onChatgptTest } from '../llm/chatgpt-test.ts'
+import { CODEX_MODEL, CODEX_TRANSPORT, PLANS_TRANSPORT, onChatgptTest } from '../llm/chatgpt-test.ts'
 import { configuredTimeoutMs } from '../llm/timeout-env.ts'
 import { OWNER_POOL_LIMIT_REASON } from '../llm/spend-pool.ts'
 import { apiKeyAccess } from '../llm/model-access.ts'
@@ -307,7 +307,7 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
       throw new Error('gateway_unavailable')
     }
     const contract = await health.json()
-    // The operator's own test accounts (lib/llm/chatgpt-test.ts) go through the link's Codex transport, on the operator's ChatGPT plan.
+    // The operator's own test accounts (lib/llm/chatgpt-test.ts) go through the operator's own plans: Claude first and ChatGPT when Claude is at its limit, or ChatGPT alone on an older link.
     const codex = onChatgptTest()
     flatPlan = codex
     if(codex){ if(contract.codex_test!==true)throw new Error('chatgpt_test_unavailable') }
@@ -333,7 +333,7 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
       requestSignal.throwIfAborted()
       dispatched = true
       try {
-        response = await fetch(url, { method: 'POST', headers: dispatchHeaders, body: JSON.stringify({ prompt, model: useModel, max_tokens: useTokens, response_kind: responseKind, ...(codex?{transport:CODEX_TRANSPORT}:{}), ...(contract.prompt_cache===true&&stableChars>0&&stableChars<prompt.length?{cache_prefix_chars:stableChars}:{}) }), signal: requestSignal })
+        response = await fetch(url, { method: 'POST', headers: dispatchHeaders, body: JSON.stringify({ prompt, model: useModel, max_tokens: useTokens, response_kind: responseKind, ...(codex?{transport:contract.plan_handover===true?PLANS_TRANSPORT:CODEX_TRANSPORT}:{}), ...(contract.prompt_cache===true&&stableChars>0&&stableChars<prompt.length?{cache_prefix_chars:stableChars}:{}) }), signal: requestSignal })
       } catch (error) {
         // The gateway was killed or restarted while this question was open (#2124). On the operator's plans (flat, or the
         // Claude subscription the gateway proves with subscription_auth) a lost answer cannot have billed an API key, so the
