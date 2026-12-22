@@ -2135,7 +2135,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     // accepted (2xx: it may be billed whatever happens next) and one that got no answer at all are both counted.
     return (fetchImpl ?? fetch)(input, init).then(res => { if (res.ok) providerAccepted++; return res }, e => { providerUnanswered++; throw e })
   }
-  const market = resolveSearchMarket(job.query!, profile, await readAccountMarket(process.env.DATABASE_URL ? await getDb() : sqliteDb(db), job.user_id))
+  const market = resolveSearchMarket(job.query!, profile, await readAccountMarket(scanDb, job.user_id))
   // A reservation that is refused ends this attempt before the engine branch: a search an earlier attempt saved is stopped first.
   const loop = viaEngine ? undefined : { db, job: job.id, tenant: job.user_id, attempt: job.attempts }
   const reserve = async () => spendGuards.length
@@ -2167,7 +2167,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
       { apiKey: key, signal: undefined, jobId: job.id,
         readyTarget: configuredWantShown(),
         readYield: () => discoverJobCounts(sqliteDb(db), job.user_id, job.id),
-        onPlan: async plan=>{ await saveSearchBuyers(process.env.DATABASE_URL?await getDb():sqliteDb(db), job.user_id, sells?.offer ?? null, plan) }, onLeadVerified: websites.publish, onLeadWithdrawn: lead=>withdrawDiscoveryLead(db,job,lead), onDiscoveryProgress: progress=>saveLiveProgress(db,job,progress), onProgress: async()=>{ assertOwned(db,job); if(sharedScanQueue()){const queue=process.env.DATABASE_URL?await getDb():sqliteDb(db);await renewScanLeases(queue,sqliteDb(db),STALE_RUNNING_S)} }, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: hermesSearchEnabled() && (process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === job.user_id && id.trim() !== '*') ? Infinity : searchCapByUser(job.user_id) ?? Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8),
+        onPlan: async plan=>{ await saveSearchBuyers(scanDb, job.user_id, sells?.offer ?? null, plan) }, onLeadVerified: websites.publish, onLeadWithdrawn: lead=>withdrawDiscoveryLead(db,job,lead), onDiscoveryProgress: progress=>saveLiveProgress(db,job,progress), onProgress: async()=>{ assertOwned(db,job); if(sharedScanQueue()){const queue=process.env.DATABASE_URL?await getDb():sqliteDb(db);await renewScanLeases(queue,sqliteDb(db),STALE_RUNNING_S)} }, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: hermesSearchEnabled() && (process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === job.user_id && id.trim() !== '*') ? Infinity : searchCapByUser(job.user_id) ?? Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8),
         // A test hands in its own page reader (fetchPage), as every other step of a scan takes it; without one the search reads the web itself.
         ...(fetchPage ? { readPage: async (url: string) => { const page = await fetchPage(url); return page && 'text' in page ? seenPage(url, page) : null } } : {}) }
     ).then(async result => {
@@ -2628,7 +2628,7 @@ async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Pro
         ledger.record('search:tinyfish', 'started')
         assertOwned(db, job)
         // The capped first-play fallback does not repeat the news search the play already ran (or had switched off).
-        market ??= resolveSearchMarket(job.query!, icpForSources, await readAccountMarket(process.env.DATABASE_URL ? await getDb() : sqliteDb(db), job.user_id))
+        market ??= resolveSearchMarket(job.query!, icpForSources, await readAccountMarket(scanDb, job.user_id))
         leads = await tinyfishLeads(db, job, icpForSources!, market, providers_[vendor], key, deps.fetchImpl, diag, newsOn && !caps ? deps.newsHttp ?? safeGet : undefined, undefined, caps)
         if (leads?.length) partial.candidates = leads
         tfCandidates = leads?.length ?? 0
