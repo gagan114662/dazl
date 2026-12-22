@@ -137,7 +137,8 @@ export function acceptanceOutput(log, step) {
     const stamped = /^(\S+Z) (.*)$/.exec(raw)
     if (!stamped) continue
     const at = Date.parse(stamped[1]), line = stamped[2]
-    if (!(at >= from && at <= to)) { inHeader = false; header = ''; continue }
+    // the jobs API records whole seconds while the log is stamped to the tenth: a line counts through the step's last recorded second
+    if (!(Math.floor(at / 1000) * 1000 >= from && Math.floor(at / 1000) * 1000 <= to)) { inHeader = false; header = ''; continue }
     if (line.startsWith('##[group]Run ')) { inHeader = true; header = line; continue }
     if (inHeader) { if (line.startsWith('##[endgroup]')) inHeader = false; else header += '\n' + line; continue }
     if (/ops\/acceptance\/run-batch\.mjs/.test(header)) out.push({ line, at: stamped[1] })
@@ -194,6 +195,7 @@ export function rejections(r, ctx) {
   if (r.issue !== ctx.issue) return [`unlinked: receipt is for #${r.issue}, not #${ctx.issue}`]
   const current = ctx.criteria.find(c => c.id === r.criterion.id)
   if (!current) return [`unlinked: criterion ${r.criterion.id} is not on the issue`]
+  if (typeof r.revision !== 'string') return ['incomplete: revision must be a string']
   const live = r.environment?.kind === 'prod'
   const repo = r.environment?.kind === 'repo'
   need(['prod', 'staging', 'repo'].includes(r.environment?.kind), 'environment')
@@ -231,9 +233,11 @@ export function reportIssue({ issue, labels = [], receipts = [], deployed = null
     }
     return { c, ok, rejected }
   })
-  // A no-deploy issue closes at ONE main commit: the revision most criteria were verified at (ties: the later hash) is the
-  // only one that counts, so ready never mixes commits and the draft is released against the commit every criterion was seen at.
-  let anchor = deployed
+  // A no-deploy issue closes at ONE main commit, so ready never mixes commits. The commit counted is the one a draft names when
+  // exactly one fully covered commit matches its prefix; otherwise the one covering most criteria (a tie falls to the larger hash,
+  // an arbitrary but stable choice that says nothing about which commit is newer). A prefix matching several covered commits is
+  // `ambiguous` and no draft is released on it.
+  let anchor = deployed, ambiguous = false
   if (noDeploy) {
     const seen = new Map()
     for (const { ok } of per) for (const rev of new Set(ok.map(r => r.revision))) seen.set(rev, (seen.get(rev) ?? 0) + 1)
@@ -241,6 +245,7 @@ export function reportIssue({ issue, labels = [], receipts = [], deployed = null
     // a draft naming exactly one commit that covers every criterion is judged at that commit; mixed coverage never adds up
     const whole = best.filter(([rev, n]) => n === per.length && named && rev.startsWith(named))
     anchor = (whole.length === 1 ? whole[0] : best[0])?.[0] ?? null
+    ambiguous = whole.length > 1
   }
   const rows = per.map(({ c, ok, rejected }) => {
     const eligible = noDeploy ? ok.find(r => r.revision === anchor) ?? null : ok[0] ?? null
@@ -252,7 +257,7 @@ export function reportIssue({ issue, labels = [], receipts = [], deployed = null
   const verified = rows.filter(r => r.state === 'verified').length
   const status = rows.length === 0 ? 'blocked' : verified === rows.length ? 'ready' : verified > 0 ? 'partial' : 'blocked'
   return {
-    issue: issue.number, status, verified, criteria: rows.length, noDeploy, revision: anchor ?? null,
+    issue: issue.number, status, verified, criteria: rows.length, noDeploy, ambiguous, revision: anchor ?? null,
     missing: rows.filter(r => r.state === 'missing').map(r => r.id),
     ...(rows.length === 0 ? { reason: 'the issue lists no "- [ ]" acceptance criteria' } : {}),
     rows, unlinked,
@@ -268,6 +273,7 @@ export function draftProblem(draft, report) {
   const bad = passProblem({ body: draft, author_association: 'OWNER' }, null, re)
   if (bad) return `the real close gate would refuse the draft: ${bad}`
   if (!report.revision) return 'no verified revision to compare the draft with'
+  if (report.ambiguous) return 'the draft\'s commit prefix matches more than one fully verified commit; name more of the hash'
   const named = re.exec(ownText(draft))[1]
   if (!report.revision.startsWith(named)) return `the draft names ${named}, not the verified ${report.revision.slice(0, 12)}`
   return null
@@ -319,7 +325,7 @@ export async function buildReport({ repo, number, runIds = [], health = null, mo
   const deployed = health ? await observe(health) : null
   // a no-deploy receipt's revision counts only when GitHub says it is on main (the revision is an ancestor of, or is, main)
   const onMain = new Set()
-  for (const rev of new Set(receipts.filter(r => r?.environment?.kind === 'repo' && FULL_SHA.test(r.revision ?? '')).map(r => r.revision))) {
+  for (const rev of new Set(receipts.filter(r => r?.environment?.kind === 'repo' && typeof r.revision === 'string' && FULL_SHA.test(r.revision)).map(r => r.revision))) {
     try { if (['identical', 'ahead'].includes(JSON.parse(ghApi(`repos/${repo}/compare/${rev}...main`)).status)) onMain.add(rev) } catch { /* unverifiable: not on main */ }
   }
   const cutoff = lastReopened(events)

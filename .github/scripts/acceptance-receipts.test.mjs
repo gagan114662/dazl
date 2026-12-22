@@ -172,6 +172,13 @@ test('runner receipts count only when read from the acceptance step of a finishe
   }
 })
 
+test('the step window is read at the API\'s whole-second precision: a line in the step\'s last second counts, the next second\'s does not', () => {
+  const line = renderReceiptComment(receipt(c1, { observedAt: '2026-12-22T15:03:59.100Z' }))
+  const printedAt = t => ['2026-12-22T15:03:00.0Z ##[group]Run node ops/acceptance/run-batch.mjs "$MANIFEST"', '2026-12-22T15:03:00.0Z ##[endgroup]', `${t} ${line}`].join('\n')
+  assert.equal(receiptsFromRunLog(printedAt('2026-12-22T15:04:00.7Z'), realRun, ACC).accepted.length, 1)
+  assert.equal(receiptsFromRunLog(printedAt('2026-12-22T15:04:01.2Z'), realRun, ACC).accepted.length, 0)   // the neighbouring step's second
+})
+
 test('loadRun reads the deploy job of the run\'s own attempt, as GitHub documents it, and its acceptance step', () => {
   const jobs = [{ id: 1, name: 'other', run_id: 99, steps: [ACC] }, { id: 3, name: 'deploy', run_id: 99, steps: [{ ...ACC, name: 'Deploy' }] }]
   const gh = (list, attempt = 1) => p => /runs\/99$/.test(p) ? JSON.stringify({ ...realRun, run_attempt: attempt }) : /\/attempts\/\d+\/jobs$/.test(p) ? JSON.stringify({ jobs: p.includes(`/attempts/${attempt}/`) ? list : [] }) : `log of ${p}`
@@ -231,7 +238,8 @@ test('run-batch: a batch with a passing, a failing and a legacy entry keeps its 
     assert.match(r.stdout, /Supporting evidence \(prod a{40}\): #2250/)
     assert.match(r.stdout, /Quest live check \(prod a{40}\): PASS #4/)
     assert.match(r.stdout, /FAIL #3/)
-    const got = receiptsFromRunLog(liveStep(r.stdout), { ...realRun, id: 7, html_url: 'https://github.com/o/r/actions/runs/7' }, LIVE_ACC).accepted
+    const L = live(Date.now())
+    const got = receiptsFromRunLog(L.step(r.stdout), { ...realRun, id: 7, html_url: 'https://github.com/o/r/actions/runs/7' }, L.acc).accepted
     assert.deepEqual(got.map(x => [x.issue, x.criterion.id, x.scope, x.environment.kind, x.revision, x.evidence.runUrl]),
       [[2250, 'c1', 'complete', 'staging', DEPLOYED, 'https://github.com/o/r/actions/runs/7'], [2250, 'c2', 'supporting', 'staging', DEPLOYED, 'https://github.com/o/r/actions/runs/7']])
   })
@@ -437,14 +445,19 @@ const cli = (args, fixture, env = {}) => {
   const id = ++n, calls = join(dir, `calls${id}`)
   return run(CLI, args, { PATH: `${fakeBin}:${process.env.PATH}`, FIXTURE: write(`fixture${id}.json`, fixture), CALLS: calls, NODE_OPTIONS: `--import=${preload}`, ...env }).then(r => ({ ...r, calls: existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n') : [] }))
 }
-// A coherent clock for the process-level scenarios: the step runs around now and prints after the batch observed.
-const NOW = Date.now(), iso = ms => new Date(NOW + ms).toISOString()
-const LIVE_ACC = { ...ACC, started_at: iso(-60_000), completed_at: iso(60_000) }
-const liveStep = (out, ms = 5_000) => [`${iso(-30_000)} ##[group]Run node ops/acceptance/run-batch.mjs "$MANIFEST" https://dazl.ai "$SHA"`, `${iso(-30_000)} ##[endgroup]`, ...out.split('\n').filter(Boolean).map(l => `${iso(ms)} ${l}`)].join('\n')
-const fixtureFor = (log, extra = {}) => ({
+// A coherent clock for a process-level scenario: built from the moment its batch finished, so the step ends after the batch
+// observed and prints after it, however slow the runner. GitHub records step times in whole seconds and stamps lines to the tenth.
+const live = base => {
+  const iso = ms => new Date(base + ms).toISOString(), whole = ms => iso(ms).replace(/\.\d+Z$/, 'Z')
+  return {
+    acc: { ...ACC, started_at: whole(-60_000), completed_at: whole(60_000) },
+    step: (out, ms = 1_000) => [`${iso(-30_000)} ##[group]Run node ops/acceptance/run-batch.mjs "$MANIFEST" https://dazl.ai "$SHA"`, `${iso(-30_000)} ##[endgroup]`, ...out.split('\n').filter(Boolean).map(l => `${iso(ms)} ${l}`)].join('\n'),
+  }
+}
+const fixtureFor = (log, acc, extra = {}) => ({
   'repos/o/r/issues/2250': { number: 2250, body, labels: [] }, 'repos/o/r/issues/2250/events': [], 'repos/o/r/issues/2250/comments': [],
   'repos/o/r/actions/runs/7': { ...realRun, id: 7, html_url: 'https://github.com/o/r/actions/runs/7' },
-  'repos/o/r/actions/runs/7/attempts/1/jobs': { jobs: [{ id: 70, name: 'deploy', run_id: 7, steps: [LIVE_ACC] }] },
+  'repos/o/r/actions/runs/7/attempts/1/jobs': { jobs: [{ id: 70, name: 'deploy', run_id: 7, steps: [acc] }] },
   'repos/o/r/actions/jobs/70/logs': log, ...extra,
 })
 
@@ -453,13 +466,14 @@ test('real batch to captured step output to the report command: a whole-criterio
   const m = write('m9.json', [{ issue: 2250, check: ok, criteria: [{ id: 'c1', revision: c1.revision }, { id: 'c2', revision: c2.revision }] }])
   await health(DEPLOYED, async stub => {
     const batch = await run(RUN, [m, 'https://dazl.ai', DEPLOYED, '--receipts-out', '-'], { GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'o/r', GITHUB_RUN_ID: '7', NODE_OPTIONS: `--import=${preload}`, HEALTH_STUB: stub })
+    const L = live(Date.now())
     assert.equal(batch.status, 0); assert.equal((batch.stdout.match(/^Proof receipt v1:/gm) ?? []).length, 2)
-    const report = await cli(['report', '2250', '--repo', 'o/r', '--run-id', '7', '--health', 'https://dazl.ai'], fixtureFor(liveStep(batch.stdout)), { HEALTH_STUB: stub })
+    const report = await cli(['report', '2250', '--repo', 'o/r', '--run-id', '7', '--health', 'https://dazl.ai'], fixtureFor(L.step(batch.stdout), L.acc), { HEALTH_STUB: stub })
     assert.equal(report.status, 0); const out = JSON.parse(report.stdout)
     assert.deepEqual([out.status, out.verified, out.sources.deployed.commit], ['ready', 2, DEPLOYED])
         // the same lines stamped after the step finished, or before the batch observed anything, are not its output
     for (const ms of [90_000, -45_000]) {
-      const control = JSON.parse((await cli(['report', '2250', '--repo', 'o/r', '--run-id', '7', '--health', 'https://dazl.ai'], fixtureFor(liveStep(batch.stdout, ms)), { HEALTH_STUB: stub })).stdout)
+      const control = JSON.parse((await cli(['report', '2250', '--repo', 'o/r', '--run-id', '7', '--health', 'https://dazl.ai'], fixtureFor(L.step(batch.stdout, ms), L.acc), { HEALTH_STUB: stub })).stdout)
       assert.equal(control.status, 'blocked', String(ms))
     }
     // production served another commit than the one the check ran against: the runner made no receipts to find
@@ -472,7 +486,7 @@ test('the report command takes a no-deploy draft from a file and releases it onl
   const comment = (c, rev) => ({ body: renderReceiptComment(receipt(c, { environment: { kind: 'repo', host: '' }, revision: rev, check: { kind: 'reviewer', id: 'reviewer:rev' }, evidence: { reviewer: 'rev', url: 'https://github.com/o/r/pull/1' } })), author_association: 'OWNER', user: { login: 'rev' }, created_at: '2026-12-22T15:06:00Z' })
   const two = `- [ ] ${c1.text}\n- [ ] ${c2.text}`
   const draft = write('draft.txt', `Repo check (commit ${MAIN.slice(0, 10)}): PASS\n${EVIDENCE}`)
-  const fix = comments => ({ ...fixtureFor(''), 'repos/o/r/issues/2250': { number: 2250, body: two, labels: [{ name: 'no-deploy' }] }, 'repos/o/r/issues/2250/comments': comments, [`repos/o/r/compare/${MAIN}...main`]: { status: 'ahead' }, [`repos/o/r/compare/${OLD}...main`]: { status: 'ahead' } })
+  const fix = comments => ({ ...fixtureFor('', ACC), 'repos/o/r/issues/2250': { number: 2250, body: two, labels: [{ name: 'no-deploy' }] }, 'repos/o/r/issues/2250/comments': comments, [`repos/o/r/compare/${MAIN}...main`]: { status: 'ahead' }, [`repos/o/r/compare/${OLD}...main`]: { status: 'ahead' } })
   const args = ['report', '2250', '--repo', 'o/r', '--mode', 'enforce', '--draft', draft]
   const [x1, x2] = criteriaFromBody(two)
   const same = await cli(args, fix([comment(x1, MAIN), comment(x2, MAIN)]))
@@ -506,15 +520,18 @@ test('a criterion text under an indented heading stays in its item', () => {
   assert.notEqual(criteriaFromBody(b)[0].revision, criteriaFromBody(b.replace('cents', 'euros'))[0].revision)
 })
 
-test('a modelled partial: a supporting-only observation of one criterion leaves the issue blocked and names why (local fixture, not a historical attestation)', () => {
-  // Modelled on the "PARTIAL" live checks of DAZL-138 (#2329: the test workspace had no mailbox connection, so replies could not be
-  // seen). Issue text is paraphrased; the revision, times and receipt are local stand-ins and were never issued for that issue.
-  const modelled = { number: 2329, body: '- [ ] Replies from the connected mailbox are read\n- [ ] Unmatched replies are listed for review' }
-  const [r1] = criteriaFromBody(modelled.body)
-  const supporting = { ...receipt(r1, { scope: 'supporting' }), issue: 2329 }
-  const out = reportIssue({ issue: modelled, receipts: [supporting], deployed: DEPLOYED, lastReopenedAt: null })
-  assert.deepEqual([out.status, out.missing], ['blocked', ['c1', 'c2']])
-  assert.ok(out.rows[0].rejected[0].reasons.some(x => x.startsWith('supporting-only')))
+test('a modelled partial with observed and missing criteria, and a later reopen that voids the observed ones (local fixture, not a historical attestation)', () => {
+  // Modelled on DAZL-137's reading of #1038: an earlier live check covered the table, the panel and the bulk bar but not 15 visible
+  // rows, bulk push to the CRM or sort persistence, and the issue was reopened afterwards. The wording is paraphrased; revisions,
+  // times and receipts below are local stand-ins, never receipts issued for that issue.
+  const modelled = { number: 1038, body: ['The leads table lists leads', 'The detail panel opens from a row', 'The bulk bar appears on selection', '15 rows are visible without scrolling', 'Bulk push sends selected leads to the CRM', 'Sort order persists after reload'].map(t => `- [ ] ${t}`).join('\n') }
+  const cs = criteriaFromBody(modelled.body)
+  const observed = cs.slice(0, 3).map(c => ({ ...receipt(c), issue: 1038 }))
+  const before = reportIssue({ issue: modelled, receipts: observed, deployed: DEPLOYED, lastReopenedAt: null })
+  assert.deepEqual([before.status, before.verified, before.missing], ['partial', 3, ['c4', 'c5', 'c6']])
+  const reopened = reportIssue({ issue: modelled, receipts: observed, deployed: DEPLOYED, lastReopenedAt: '2026-12-22T16:00:00Z' })
+  assert.deepEqual([reopened.status, reopened.verified], ['blocked', 0])
+  assert.ok(reopened.rows[0].rejected[0].reasons.some(x => x.startsWith('pre-reopen')))
 })
 
 test('a criterion keeps whitespace inside inline code and its indented continuation paragraphs, and a flush paragraph ends it', () => {
@@ -537,9 +554,23 @@ test('a no-deploy issue is ready only at one main commit: criteria verified at d
   assert.ok(mixed.rows.some(r => r.rejected.some(x => x.reasons.some(w => w.startsWith('wrong revision')))))
 })
 
+test('a no-deploy draft prefix matching two fully verified commits, or a non-string revision, never releases a draft or aborts the report', () => {
+  const two = { number: 2250, body: `- [ ] ${c1.text}` }
+  const [x1] = criteriaFromBody(two.body)
+  const A = 'abcdef01' + '0'.repeat(32), B = 'abcdef01' + '1'.repeat(32)
+  const repoReceipt = (rev, over = {}) => receipt(x1, { environment: { kind: 'repo', host: '' }, revision: rev, check: { kind: 'reviewer', id: 'reviewer:rev' }, evidence: { reviewer: 'rev', url: 'https://github.com/o/r/pull/1' }, ...over })
+  const go = (receipts, named) => reportIssue({ issue: two, labels: ['no-deploy'], receipts, onMain: new Set([A, B]), lastReopenedAt: null, named })
+  const both = go([repoReceipt(A), repoReceipt(B)], 'abcdef01')
+  assert.equal(both.ambiguous, true)
+  assert.match(draftProblem(`Repo check (commit abcdef01): PASS\n${EVIDENCE}`, both), /more than one/)
+  assert.equal(go([repoReceipt(A), repoReceipt(B)], A.slice(0, 9)).ambiguous, false)
+  const odd = go([repoReceipt([A])], null)
+  assert.equal(odd.status, 'blocked'); assert.ok(odd.rows[0].rejected[0].reasons.some(x => /revision must be a string/.test(x)))
+})
+
 test('the report command refuses missing arguments and enforce without a draft before reading anything from GitHub', async () => {
   for (const args of [['report'], ['report', '2250'], ['report', 'x', '--repo', 'o/r'], ['report', '2250', '--repo', 'o/r', '--mode', 'enforce']]) {
-    const r = await cli(args, fixtureFor(''))
+    const r = await cli(args, fixtureFor('', ACC))
     assert.equal(r.status, 2, args.join(' ')); assert.deepEqual(r.calls, [], args.join(' '))
   }
 })
