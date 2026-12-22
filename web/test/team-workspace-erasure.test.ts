@@ -1,13 +1,11 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import pg from 'pg'
 import { createPasswordUser, createSession, getSessionUser, hashToken } from '../lib/auth-db.ts'
-import { pgDb, type Db } from '../lib/db/client.ts'
-import { runPgMigrations } from '../lib/db/migrate-pg.ts'
+import type { Db } from '../lib/db/client.ts'
 import { readScanQuota, savePlan } from '../lib/plans.ts'
 import { deleteTenant, tombstone, tombstoneLedgerEntry, reapplyTombstones } from '../lib/tenant/lifecycle.ts'
 import { acceptInvitation, changeRole, createInvitation, leave, listMembers, listWorkspaces, switchWorkspace } from '../lib/workspace-members.ts'
 import { bothEngines } from './helpers/engines.ts'
-import { freshSchema, PG_URL, pgSkip } from './helpers/pg-test.ts'
 
 const FOUNDER = 'northline-founder', SUCCESSOR = 'northline-successor', TEAM = 'northline-sales'
 const OWNER = { tenantId: TEAM, actorId: FOUNDER, role: 'owner' as const }
@@ -126,19 +124,24 @@ bothEngines('a pending team erasure cannot substitute for the owner’s remainin
 })
 
 // An invitation that is committing must be visible before deletion can tombstone the team.
-test('[pg] a team deletion waits for an invitation acceptance and refuses the resulting shared team', { skip: pgSkip }, async () => {
-  const schema = await freshSchema()
-  const db = pgDb({ connectionString: PG_URL!, searchPath: schema.schema })
-  const pending: Promise<unknown>[] = []
-  try {
-    await runPgMigrations(db.pool)
-    await team(db)
-    const email = 'devon@northline.example'
-    const invitation = await createInvitation(db, OWNER, email, 'operator')
-    await db.pool.query(`CREATE FUNCTION pause_invitation() RETURNS trigger LANGUAGE plpgsql AS $$
-      BEGIN PERFORM pg_advisory_xact_lock(hashtext(current_schema()), 1); RETURN NEW; END $$;
-      CREATE TRIGGER a_pause_invitation BEFORE INSERT ON memberships FOR EACH ROW EXECUTE FUNCTION pause_invitation()`)
-    const gate = await db.pool.connect()
+bothEngines('team deletion waits for an invitation acceptance or refuses the already shared team', async ({ db, kind, url, schema }) => {
+  await team(db)
+  const email = 'devon@northline.example'
+  const invitation = await createInvitation(db, OWNER, email, 'operator')
+  const accept = () => acceptInvitation(db, { actorId: SUCCESSOR, email }, invitation.token)
+  const erase = () => deleteTenant(db, TEAM, requests(FOUNDER))
+
+  if (kind === 'sqlite') {
+    assert.equal((await accept()).joined, true)
+    await assert.rejects(erase(), /Other members still use this workspace/)
+  } else {
+    assert.ok(url && schema, 'the PostgreSQL fixture must provide an isolated schema')
+    await db.run(`CREATE FUNCTION pause_invitation() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN PERFORM pg_advisory_xact_lock(hashtext(current_schema()), 1); RETURN NEW; END $$`)
+    await db.run('CREATE TRIGGER a_pause_invitation BEFORE INSERT ON memberships FOR EACH ROW EXECUTE FUNCTION pause_invitation()')
+    const gate = new pg.Client({ connectionString: url, options: `-c search_path=${schema}` })
+    await gate.connect()
+    const pending: Promise<unknown>[] = []
     const waitingFor = async (blocker: number): Promise<number> => {
       const deadline = Date.now() + 4000
       do {
@@ -150,26 +153,22 @@ test('[pg] a team deletion waits for an invitation acceptance and refuses the re
     }
     try {
       const { rows: [coordinator] } = await gate.query<{ pid: number }>('SELECT pg_backend_pid() AS pid, pg_advisory_lock(hashtext(current_schema()), 1)')
-      const join = acceptInvitation(db, { actorId: SUCCESSOR, email }, invitation.token)
+      const join = accept()
       pending.push(Promise.allSettled([join]))
       const joiningPid = await waitingFor(coordinator.pid)
-      const erase = deleteTenant(db, TEAM, requests(FOUNDER))
-      pending.push(Promise.allSettled([erase]))
+      const deleting = erase()
+      pending.push(Promise.allSettled([deleting]))
       await waitingFor(joiningPid)
       await gate.query('SELECT pg_advisory_unlock(hashtext(current_schema()), 1)')
       assert.equal((await join).joined, true)
-      await assert.rejects(erase, /Other members still use this workspace/)
-      assert.equal(await tombstone(db, TEAM), undefined)
-      assert.ok(await db.get('SELECT id FROM scan_jobs WHERE id = ?', [JOB]))
+      await assert.rejects(deleting, /Other members still use this workspace/)
     } finally {
-      await gate.query('SELECT pg_advisory_unlock_all()')
-      gate.release()
+      await gate.end()
+      await Promise.allSettled(pending)
     }
-  } finally {
-    await Promise.allSettled(pending)
-    await db.close()
-    await schema.drop()
   }
+  assert.equal(await tombstone(db, TEAM), undefined)
+  assert.ok(await db.get('SELECT id FROM scan_jobs WHERE id = ?', [JOB]))
 })
 
 // Restoring an older backup must not authorize a different owner's request.
