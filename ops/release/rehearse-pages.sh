@@ -13,8 +13,17 @@ fail() { echo "REHEARSAL FAILED: $*" >&2; exit 1; }
 step() { echo "== $*"; }
 
 step "identities: a publisher user and the caddy user are different"
-command -v caddy >/dev/null || { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq caddy >/dev/null; }
-systemctl stop caddy 2>/dev/null || true; systemctl disable caddy 2>/dev/null || true
+# This script only ever runs on a machine that is thrown away. A host that already runs a Caddy of its own is refused, and the
+# Caddy service is stopped only when this run installed the package or the host is a GitHub-hosted runner.
+OWNED=0
+[ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && OWNED=1
+if ! command -v caddy >/dev/null; then
+  apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq caddy >/dev/null; OWNED=1
+fi
+if [ "$OWNED" != 1 ] && { systemctl is-active --quiet caddy 2>/dev/null || systemctl is-enabled --quiet caddy 2>/dev/null; }; then
+  fail "this host already runs its own Caddy; refusing to touch it (run the rehearsal on a disposable machine)"
+fi
+if [ "$OWNED" = 1 ]; then systemctl stop caddy 2>/dev/null || true; systemctl disable caddy 2>/dev/null || true; fi
 id "$PUB" >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin "$PUB"
 id "$WEB" >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin "$WEB"
 [ "$(id -u "$PUB")" != "$(id -u "$WEB")" ] || fail "publisher and web server share an identity"
@@ -50,12 +59,15 @@ cat > "$ROOT/Caddyfile" <<C
 	auto_https off
 }
 http://127.0.0.1:$PORT {
-	import $ROOT/dazl-static.caddy
-	handle /api/health {
-		respond \`{"ok":true,"commit":"$COMMIT","instance":"$INSTANCE"}\` 200
-	}
-	handle {
-		respond 404
+	# one route: its directives run in the order written, so the static files answer before the catch-all
+	route {
+		import $ROOT/dazl-static.caddy
+		handle /api/health {
+			respond \`{"ok":true,"commit":"$COMMIT","instance":"$INSTANCE"}\` 200
+		}
+		handle {
+			respond 404
+		}
 	}
 }
 C
@@ -113,6 +125,15 @@ if node "$REPO/ops/health-smoke.mjs" "$URL" "$(printf 'd%.0s' $(seq 40))" 5000 -
 grep -q "expected" "$ROOT/c.txt" || fail "the wrong-commit refusal said nothing: $(cat "$ROOT/c.txt")"
 if node "$REPO/ops/health-smoke.mjs" "$URL" "$COMMIT" 5000 --instance ffffffffffff 2> "$ROOT/i.txt"; then fail "a wrong instance was accepted"; fi
 grep -q "expected" "$ROOT/i.txt" || fail "the wrong-instance refusal said nothing: $(cat "$ROOT/i.txt")"
+
+step "the packaged staging fixture's preflight comparison, run from the shipped package against the same answers"
+PKG=$ROOT/fixture-package; install -d "$PKG"; cp -a "$REPO/ops/staging/fixture-988/." "$PKG/"
+fixture_says() { # <expected commit> <expected instance> -> what the packaged comparison says about what the site reports
+  HERE_PKG=$PKG FIXTURE_988_SOURCE_ONLY=1 bash -c 'source "$1/fixture-988.sh"; read -r hc inst <<<"$(ready 5 "$2/api/health")"; identity_refusal "$3" "$4" "$hc" "$inst"' _ "$PKG" "$URL" "$1" "$2"
+}
+[ -z "$(fixture_says "$COMMIT" "$INSTANCE")" ] || fail "the packaged preflight refused the right commit and instance: $(fixture_says "$COMMIT" "$INSTANCE")"
+fixture_says "$(printf 'd%.0s' $(seq 40))" "$INSTANCE" | grep -q "health is not ready" || fail "the packaged preflight accepted a wrong commit"
+fixture_says "$COMMIT" ffffffffffff | grep -q "reports instance" || fail "the packaged preflight accepted a wrong instance"
 
 step "the web server's identity cannot write the folder it serves"
 if sudo -u "$WEB" sh -c "echo x > '$STATIC/_next/static/chunks/app-b1.js'" 2>/dev/null; then fail "$WEB can write the served folder"; fi

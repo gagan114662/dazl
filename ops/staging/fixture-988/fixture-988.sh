@@ -72,6 +72,11 @@ file_holders_clear() {   # all of the given files that exist: true only if every
     [ "$st" = none ] || { echo "open-file check for $f: $st (exit $rc) ${out:+[$out]}" >&2; return 1; }
   done
 }
+# The comparison of what /api/health says against the commit and instance the operator named: prints why it refuses, or nothing.
+identity_refusal() { # <expected commit> <expected instance> <reported commit> <reported instance>
+  [ "$3" = "$1" ] || { echo "health is not ready on $1 (it says: $3)"; return; }
+  [ "$4" = "$2" ] || echo "health reports instance $4, FIXTURE_EXPECT_INSTANCE=$2 (the service restarted or redeployed since it was read)"
+}
 [ "${FIXTURE_988_SOURCE_ONLY:-}" = 1 ] && return 0 2>/dev/null
 MODE=${1:-}; case "$MODE" in preflight|plan|apply) ;; *) echo "usage: $0 preflight|plan|apply" >&2; exit 2;; esac
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -135,8 +140,7 @@ assert_state() {
   [ "$(stat -c '%u' -- "$REL")" = 0 ] && [ -z "$(find "$REL" -maxdepth 1 -perm /022 -print -quit)" ] || fail "[$where] $REL is not root-owned and closed to writers"
   [ -d "$REL/web/node_modules/better-sqlite3" ] || fail "[$where] no better-sqlite3 in the release"
   read -r HC INST <<<"$(ready 5 "$LOCAL/api/health")"
-  [ "$HC" = "$EXPECT_BUILD" ] || fail "[$where] health is not ready on $EXPECT_BUILD (it says: $HC)"
-  [ "$INST" = "$EXPECT_INSTANCE" ] || fail "[$where] health reports instance $INST, FIXTURE_EXPECT_INSTANCE=$EXPECT_INSTANCE (the service restarted or redeployed since it was read)"
+  why=$(identity_refusal "$EXPECT_BUILD" "$EXPECT_INSTANCE" "$HC" "$INST"); [ -z "$why" ] || fail "[$where] $why"
   # the database, production, the lock
   [ -f "$STAGING_DB" ] && [ ! -L "$STAGING_DB" ] && [ "$(readlink -f -- "$STAGING_DB")" = "$STAGING_DB" ] || fail "[$where] $STAGING_DB is not a plain file at that path"
   S_ID=$(stat -c '%d:%i' -- "$STAGING_DB"); [ "$(stat -c '%h' -- "$STAGING_DB")" = 1 ] || fail "[$where] $STAGING_DB has more than one hard link"

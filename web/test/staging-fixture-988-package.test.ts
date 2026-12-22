@@ -75,6 +75,14 @@ test('#988 package: the packaged judge reads the FIRST (top-level) ok, so a nest
   assert.equal(judge(mk(true)), `${full} 6517513f7b26`, 'healthy control')
   assert.equal(judge(mk(false)), '- -', 'top-level ok false with every nested check ok is refused')
 })
+test('#988 package: the preflight comparison refuses a healthy answer with the wrong full commit or the wrong instance, and passes the named pair', () => {
+  const want = 'c'.repeat(40), other = 'd'.repeat(40), inst = '0123456789ab'
+  const why = (c: string, i: string) => bash(`identity_refusal ${want} ${inst} ${c} ${i}`).stdout.trim()
+  assert.equal(why(want, inst), '')
+  assert.match(why(other, inst), /health is not ready on c{40} \(it says: d{40}\)/)
+  assert.match(why(want, 'ffffffffffff'), /reports instance ffffffffffff/)
+  assert.match(why('-', '-'), /not ready/)
+})
 test('#988 package: should_start restarts only to restore a known-good state; a failed or unverified data check, or an unconfirmed stop, never restarts', () => {
   const ss = (stop: number, touched: number, verified: number) => bash(`should_start ${stop} ${touched} ${verified}`).status === 0
   assert.equal(ss(1, 1, 1), true, 'every check passed: start')
