@@ -145,11 +145,15 @@ test('#2259: a scan records an owner’s unwritten settlement failure before res
         },
       }
       await assert.rejects(ownerGuarded(db, 'A', losingStore).completeDetailed!(KEY, 'Polish this outreach draft', undefined, 100), SpendAccountingFailed)
-      db.exec('ALTER TABLE tsp_down RENAME TO tenant_spend_pools')
-      const marker = () => db.prepare("SELECT updated_at FROM tenant_spend_pools WHERE tenant_id = 'A' AND period LIKE 'p:%'").pluck().get()
-      assert.ok(Number(marker()) > 0, 'the failure did not reach the store')
-      // Age the untouched receipt instead of waiting for both the stale window and the in-memory retry timer.
-      db.prepare("UPDATE tenant_spend_pools SET updated_at = ? WHERE tenant_id = 'A' AND period LIKE 'p:%'").run(Math.floor(Date.now() / 1000) - PENDING_STALE_S - 1)
+      assert.ok(Number(db.prepare("SELECT updated_at FROM tsp_down WHERE tenant_id = 'A' AND period LIKE 'p:%'").pluck().get()) > 0, 'the failure did not reach the store')
+      db.prepare("UPDATE tsp_down SET updated_at = ? WHERE tenant_id = 'A' AND period LIKE 'p:%'").run(Math.floor(Date.now() / 1000) - PENDING_STALE_S - 1)
+      let counts = 0
+      const fetchImpl: typeof fetch = async input => {
+        if (String(input) !== 'https://api.anthropic.com/v1/messages/count_tokens') throw new Error('unexpected network request')
+        // Restore the table at the free count, just before reservation, so the background retry cannot write the mark first.
+        if (counts++ === 0) db.exec('ALTER TABLE tsp_down RENAME TO tenant_spend_pools')
+        return Response.json({ input_tokens: 400 })
+      }
       const id = createQueryJob(db, 'A', { query: 'Find companies opening a second warehouse' })
       const job = claimKeyedJob(db, id)
       assert.ok(job)
@@ -159,8 +163,10 @@ test('#2259: a scan records an owner’s unwritten settlement failure before res
         research: async () => { dispatches++; return { text: '[]', citedUrls: [] } },
         complete: async () => { dispatches++; return '[]' },
       }
-      await runJob(db, job, { master, discover: false, providers: { anthropic: provider, openai: provider } })
-      assert.equal(marker(), 0, 'the scan shares the pending failure with the draft and writes it before reserving')
+      await runJob(db, job, { master, discover: false, fetchImpl, providers: { anthropic: provider, openai: provider } })
+      assert.ok(counts > 0, 'the scan reached the token count before reserving')
+      const marker = db.prepare("SELECT updated_at FROM tenant_spend_pools WHERE tenant_id = 'A' AND period LIKE 'p:%'").pluck().get()
+      assert.equal(marker, 0, 'the scan shares the pending failure with the draft and writes it before reserving')
       assert.equal(dispatches, 0)
     })
   } finally { db.close() }
