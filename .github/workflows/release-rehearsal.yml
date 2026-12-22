@@ -55,3 +55,22 @@ jobs:
           sudo env "PATH=$PATH" bash ops/staging/e2e-test.sh 2>&1 | tee /tmp/e2e.log
           ! grep -q '^SKIP' /tmp/e2e.log
           ! grep -q '^NOT RUN' /tmp/e2e.log
+  # Started by hand only: the owner's app-user migration rehearsal (ops/owner/rehearse-prod-app-user-1083.sh) in throwaway
+  # containers with no network and a stubbed health judge; it touches nothing outside the runner.
+  owner-migration-rehearsal:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Rehearse the app-user migration, success and unusable-health cases
+        shell: bash
+        run: |
+          set -o pipefail
+          bash ops/owner/rehearse-prod-app-user-1083.sh 2>&1 | tee /tmp/owner.log
+          grep -qx 'REHEARSAL PASSED' /tmp/owner.log
+          ! grep -q '^SKIP' /tmp/owner.log
+          ! grep -q '^NOT RUN' /tmp/owner.log
+          ! grep -q '^FAIL' /tmp/owner.log

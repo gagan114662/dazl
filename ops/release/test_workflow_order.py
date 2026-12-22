@@ -131,3 +131,75 @@ class WorkflowOrder(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class StagingPrebuiltConcurrency(unittest.TestCase):
+    """Intent (staging runbook): a newer push to main cancels an older build; the publish step is never cancelled mid-upload and same-commit publishers take turns."""
+
+    @classmethod
+    def setUpClass(cls):
+        path = Path(__file__).resolve().parents[2] / '.github' / 'workflows' / 'staging-prebuilt.yml'
+        cls.wf = yaml.safe_load(path.read_text())
+
+    def test_no_workflow_level_group_can_cancel_a_publisher(self):
+        self.assertNotIn('concurrency', self.wf)
+
+    def test_successive_main_pushes_share_one_cancelling_build_group(self):
+        c = self.wf['jobs']['build']['concurrency']
+        self.assertTrue(c['cancel-in-progress'])
+        self.assertNotIn('github.sha', c['group'], 'a per-commit key would stop a newer push cancelling an older build')
+
+    def test_publishers_of_one_commit_serialize_without_cancelling_an_upload(self):
+        c = self.wf['jobs']['publish']['concurrency']
+        self.assertIs(c['cancel-in-progress'], False)
+        self.assertIn('inputs.sha || github.sha', c['group'])
+
+
+class StagingPrebuiltCheckerGate(unittest.TestCase):
+    """Intent (rollback rebuild, plan: release checks stay whole): only an explicit rebuild of a pinned historical commit may omit the fixture artifact checker; a current build without it, or with a failing one, is refused.
+
+    The workflow's own build step text is run in a scratch directory. git and node are small stand-ins that answer from the environment (HEAD, ancestry) or the checker file's content; nothing is built, uploaded or published.
+    """
+
+    OLD = 'a' * 40
+    TIP = 'b' * 40
+
+    @classmethod
+    def setUpClass(cls):
+        path = Path(__file__).resolve().parents[2] / '.github' / 'workflows' / 'staging-prebuilt.yml'
+        run = next(s for s in yaml.safe_load(path.read_text())['jobs']['build']['steps'] if s.get('name', '').startswith('Install and build'))['run']
+        start = run.index('if [[ -f scripts/check-fixture-route-artifact.mjs ]]')
+        cls.gate = run[start:run.index('rm -rf .next/cache')]
+
+    def run_gate(self, event, requested, sha, head, ancestor, checker=None):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / 'bin').mkdir()
+            (d / 'bin' / 'git').write_text('#!/bin/bash\n[ "$1" = rev-parse ] && { echo "$FAKE_HEAD"; exit 0; }\n[ "$1" = merge-base ] && exit "$FAKE_ANCESTOR"\nexit 99\n')
+            (d / 'bin' / 'node').write_text('#!/bin/bash\nexit "$(cat scripts/check-fixture-route-artifact.mjs)"\n')
+            (d / 'web' / 'scripts').mkdir(parents=True)
+            if checker is not None:
+                (d / 'web' / 'scripts' / 'check-fixture-route-artifact.mjs').write_text(str(checker))
+            for f in ('git', 'node'):
+                (d / 'bin' / f).chmod(0o755)
+            env = {**os.environ, 'PATH': f'{d}/bin:{os.environ["PATH"]}', 'GITHUB_EVENT_NAME': event, 'REQUESTED_SHA': requested, 'SHA': sha,
+                   'WORKFLOW_SHA': self.TIP, 'FAKE_HEAD': head, 'FAKE_ANCESTOR': str(ancestor)}
+            return subprocess.run(['bash', '-euo', 'pipefail', '-c', self.gate], cwd=d / 'web', env=env, capture_output=True, text=True)
+
+    def test_explicit_historical_rebuild_without_the_checker_is_allowed(self):
+        r = self.run_gate('workflow_dispatch', self.OLD, self.OLD, self.OLD, 0)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('Historical rollback rebuild', r.stdout)
+
+    def test_current_build_without_the_checker_is_refused(self):
+        for case in (('push', '', self.TIP, self.TIP, 0), ('workflow_dispatch', self.TIP, self.TIP, self.TIP, 0), ('workflow_dispatch', self.OLD, self.OLD, self.OLD, 1),
+                     ('workflow_dispatch', self.OLD, self.OLD, self.TIP, 0)):
+            r = self.run_gate(*case)
+            self.assertNotEqual(r.returncode, 0, case)
+            self.assertIn('checker missing', r.stderr)
+
+    def test_a_failing_checker_is_refused_even_for_a_historical_commit(self):
+        self.assertNotEqual(self.run_gate('workflow_dispatch', self.OLD, self.OLD, self.OLD, 0, checker=1).returncode, 0)
+
+    def test_a_passing_checker_is_accepted(self):
+        self.assertEqual(self.run_gate('push', '', self.TIP, self.TIP, 0, checker=0).returncode, 0)

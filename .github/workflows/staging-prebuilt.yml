@@ -22,17 +22,16 @@ on:
         required: false
 permissions:
   contents: read
-concurrency:
-  # only main's newest commit matters to the box: a newer push cancels an older build
-  # A push and an explicit rebuild of that same commit publish the same asset names.
-  group: staging-prebuilt-${{ inputs.sha || github.sha }}
-  cancel-in-progress: true
 env:
   TAG: staging-prebuilt
 jobs:
   build:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
+    concurrency:
+      # only main's newest commit matters to the box: a newer push cancels an older build
+      group: staging-prebuilt-${{ github.ref }}-${{ inputs.sha }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
         with:
@@ -125,6 +124,11 @@ jobs:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    concurrency:
+      # A push and an explicit rebuild of one commit write the same asset names: they take turns, and an upload
+      # in progress is never cancelled (a half-replaced set is what the manifest-last order guards against).
+      group: staging-prebuilt-publish-${{ inputs.sha || github.sha }}
+      cancel-in-progress: false
     permissions:
       contents: write # release assets of the staging-prebuilt prerelease, nothing else
     steps:
