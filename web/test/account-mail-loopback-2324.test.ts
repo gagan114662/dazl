@@ -34,7 +34,7 @@ bothEngines('#2324 real SMTP refusal, restart, one accepted verification and no 
           accepted++
           socket.write('250 accepted\r\n')
         } else if (/^(EHLO|HELO) /i.test(line)) socket.write('250 local.example.test\r\n')
-        else if (/^MAIL FROM:<sender@example\.test>/i.test(line)) socket.write('250 ok\r\n')
+        else if (/^MAIL FROM:<account@example.test>/i.test(line)) socket.write('250 ok\r\n')
         else if (/^RCPT TO:<owner@example\.test>/i.test(line)) socket.write('250 ok\r\n')
         else if (line === 'DATA') { message = ''; data = true; socket.write('354 continue\r\n') }
         else if (line === 'QUIT') socket.end('221 bye\r\n')

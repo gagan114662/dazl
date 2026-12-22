@@ -14,13 +14,30 @@ const seconds = (options: Clock) => options.now ?? Math.floor(Date.now() / 1000)
 const backoff = [60, 180, 600]
 const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 
+const escapeHtml = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+
+// Account mail: the text part is exactly `text`; the HTML part carries the same words. Remote content, images and
+// tracking are left out on purpose: a link-only, image-free message is what a transactional filter expects. With a
+// `link`, the paragraph holding the bare URL becomes a button and the URL is also written out beside it.
+export function accountMail(userId: string, to: string, subject: string, text: string, link?: { label: string; url: string }): SystemMail {
+  const paragraph = 'margin:0 0 16px;font-size:15px;line-height:1.5;color:#1a1a1a'
+  const body = text.split('\n\n').map(part => part === link?.url
+    ? `<p style="margin:0 0 16px"><a href="${escapeHtml(link.url)}" style="display:inline-block;padding:10px 20px;background:#1a1a1a;color:#ffffff;text-decoration:none;border-radius:6px;font-size:15px">${escapeHtml(link.label)}</a></p>` +
+      `<p style="margin:0 0 16px;font-size:13px;line-height:1.5;color:#555555">Or copy this link into your browser:<br>${escapeHtml(link.url)}</p>`
+    : `<p style="${paragraph}">${escapeHtml(part).replace(/\n/g, '<br>')}</p>`).join('')
+  const html = `<!doctype html><html><body style="margin:0;padding:24px;background:#ffffff;font-family:Arial,Helvetica,sans-serif">` +
+    `<div style="max-width:480px"><p style="margin:0 0 20px;font-size:20px;font-weight:bold;color:#1a1a1a">dazl</p>${body}</div></body></html>`
+  return { userId, to, subject, text, html, account: true }
+}
+
 export function accountLinkMail(userId: string, purpose: Purpose, to: string, token: string): SystemMail {
   const base = process.env.PUBLIC_BASE_URL || 'https://dazl.ai'
+  const url = `${base}/${purpose === 'verify' ? 'verify' : 'reset'}#t=${token}`
   return purpose === 'verify'
-    ? { userId, to, subject: 'Confirm your email for dazl',
-      text: `Confirm this is your email address for dazl:\n\n${base}/verify#t=${token}\n\nThe link works once, for up to 24 hours. If you did not create a dazl account, ignore this email.` }
-    : { userId, to, subject: 'Reset your dazl password',
-      text: `Someone asked to reset the password of your dazl account. To choose a new one:\n\n${base}/reset#t=${token}\n\nThe link works once, for up to 30 minutes, and signs your account out everywhere. If it was not you, ignore this email.` }
+    ? accountMail(userId, to, 'Confirm your email for dazl',
+      `Confirm this is your email address for dazl:\n\n${url}\n\nThe link works once, for up to 24 hours. If you did not create a dazl account, ignore this email.`, { label: 'Confirm email', url })
+    : accountMail(userId, to, 'Reset your dazl password',
+      `Someone asked to reset the password of your dazl account. To choose a new one:\n\n${url}\n\nThe link works once, for up to 30 minutes, and signs your account out everywhere. If it was not you, ignore this email.`, { label: 'Reset password', url })
 }
 
 // Used inside account creation too. The placeholder is unrelated to any future bearer.
