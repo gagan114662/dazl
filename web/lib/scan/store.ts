@@ -54,13 +54,6 @@ export function insertHeldLeadLegacy(db: Database.Database, jobId: string, l: Re
   return db.prepare(`INSERT OR IGNORE INTO leads ${HELD_LEAD_VALUES}`).run(...heldLeadArgs(jobId, l, now)).changes === 1
 }
 
-export function storedWebsiteReviewSnapshot(db: Database.Database, tenantId: string, jobId: string, action: string, auditId: string) {
-  return db.prepare(`SELECT j.query,j.offer,j.icp,a.summary FROM scan_jobs j JOIN audit_events a
-    ON a.tenant_id=j.user_id AND a.resource_id=j.id AND a.action=? AND a.resource_type='scan_job' AND a.decision='allowed'
-    WHERE a.id=? AND j.user_id=? AND j.id=?`).get(action, auditId, tenantId, jobId) as
-    {query:string;offer:string;icp:string;summary:string}|undefined
-}
-
 // Floor for the stale-running window / queue lease: it must outlive the longest single paid vendor call (a model
 // completion: LLM_TIMEOUT_MS, no retries) or a LIVE attempt holding a reservation could be reaped and re-run while its
 // call is in flight - a double bill. claimed_at is refreshed at reserve and at a real settle (spend-cap.ts), so the window

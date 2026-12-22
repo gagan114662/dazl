@@ -35,8 +35,11 @@ test('normal estimate and scan require exact website review plus price approval;
     const accepted=await scan(req('/api/scan',{...body,website_approval_receipt:receipt,estimate_ack:cost.ack}))
     assert.equal(accepted.status,202,await accepted.clone().text())
     const {job_id}=await accepted.json()
-    const shown=await status(new NextRequest('http://localhost/api/scan/status?readonly=1&job_id='+job_id))
-    assert.equal((await shown.json()).website_profile_review,'confirmed')
+    for (const mode of ['readonly=1', 'passive=1']) {
+      const shown = await status(new NextRequest(`http://localhost/api/scan/status?${mode}&job_id=${job_id}`))
+      assert.equal(shown.status, 200)
+      assert.equal((await shown.json()).website_profile_review, 'confirmed')
+    }
     assert.equal(db.prepare('SELECT buyer_profile FROM users WHERE id=?').pluck().get(tenant),saved)
   } finally{ db.close() }
 })

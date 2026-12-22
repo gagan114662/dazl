@@ -12,21 +12,18 @@ export async function GET(req: NextRequest) {
   if (!user) return NextResponse.json({ error: 'Not signed in' }, { status: 401 })
   const jobId = req.nextUrl.searchParams.get('job_id') ?? ''
   const raw = getScanDb()
-  // readonly=1 skips the job reap and the runner dispatch, and the domain reader (readScanStatus) only SELECTs
-  // (#1006: a read-only status surface for a terminal job). It is NOT a no-change endpoint: authentication can
-  // update the caller's own session metadata (throttled last_seen, as on every authenticated request), and first-use
-  // database initialization can write schema and data. Ordinary pollers (no readonly) keep the legacy reap +
-  // dispatch semantics below, unchanged. This comment documents behavior only.
+  const readApproval = () => readQueuedWebsiteApproval(sqliteDb(raw), user.tenantId, jobId)
+  // #1006: readonly polling skips the reaper and dispatch, not session bookkeeping or settlement of past reservations.
   if (req.nextUrl.searchParams.get('readonly') === '1') {
     const payload = /^[a-f0-9]{24}$/.test(jobId) ? await readScanStatus(sqliteDb(raw), user.tenantId, jobId) : null
-    if (payload && readQueuedWebsiteApproval(raw, user.tenantId, jobId)) Object.assign(payload, { website_profile_review: 'confirmed' })
+    if (payload && await readApproval()) Object.assign(payload, { website_profile_review: 'confirmed' })
     return payload ? NextResponse.json(payload) : tenantReadDenied('Not found')
   }
-  // Legacy getJob reaps before the owner read. Preserve that behavior and runner dispatch on this SAME raw scan store.
+  // Legacy getJob reaps before the owner read, on the same connection the runner uses for dispatch.
   const job = /^[a-f0-9]{24}$/.test(jobId) ? getJob(raw, user.tenantId, jobId) : undefined
   if (!job) return tenantReadDenied('Not found')
   if (job.status === 'pending' && req.nextUrl.searchParams.get('passive') !== '1') after(() => kickRunner(raw))
   const payload = await readScanStatus(sqliteDb(raw), user.tenantId, jobId)
-  if (payload && readQueuedWebsiteApproval(raw, user.tenantId, jobId)) Object.assign(payload, { website_profile_review: 'confirmed' })
+  if (payload && await readApproval()) Object.assign(payload, { website_profile_review: 'confirmed' })
   return payload ? NextResponse.json(payload) : tenantReadDenied('Not found')
 }

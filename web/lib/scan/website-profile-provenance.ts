@@ -1,8 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
-import type Database from 'better-sqlite3'
 import { siteKey } from './intelligence.ts'
-import { storedWebsiteReviewSnapshot } from './store.ts'
-import type { Tx, TxBody } from '../db/client.ts'
+import type { Db, Tx, TxBody } from '../db/client.ts'
 import { recordTx } from '../audit.ts'
 
 type Scope=Readonly<{tenantId:string;actorId:string}>
@@ -76,10 +74,13 @@ export function* recordQueuedWebsiteApprovalStep(t: Tx, proof: Approved, jobId: 
   return true
 }
 
-/** Canonical current read marker derived only from an actual bound atomic row. */
-export function readQueuedWebsiteApproval(db:Database.Database,tenantId:string,jobId:string):boolean{
-  try{
-    const row=storedWebsiteReviewSnapshot(db,tenantId,jobId,WEBSITE_PROFILE_REVIEW_ACTION,queuedAuditId(tenantId,jobId))
-    return !!row&&!!row.query&&!!row.offer&&!!row.icp&&JSON.parse(row.summary).snapshot==='v1:'+revision({query:row.query,offer:row.offer,icpJson:row.icp})
-  }catch{return false}
+export async function readQueuedWebsiteApproval(db: Db, tenantId: string, jobId: string): Promise<boolean> {
+  try {
+    const row = await db.get<{ query: string; offer: string; icp: string; summary: string }>(
+      `SELECT j.query, j.offer, j.icp, a.summary FROM scan_jobs j JOIN audit_events a
+       ON a.tenant_id = j.user_id AND a.resource_id = j.id AND a.action = ? AND a.resource_type = 'scan_job' AND a.decision = 'allowed'
+       WHERE a.id = ? AND j.user_id = ? AND j.id = ?`, [WEBSITE_PROFILE_REVIEW_ACTION, queuedAuditId(tenantId, jobId), tenantId, jobId])
+    return !!row?.query && !!row.offer && !!row.icp &&
+      JSON.parse(row.summary).snapshot === 'v1:' + revision({ query: row.query, offer: row.offer, icpJson: row.icp })
+  } catch { return false }
 }

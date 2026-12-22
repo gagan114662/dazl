@@ -2,15 +2,14 @@ import { spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import Database from 'better-sqlite3'
-import { sqliteTransaction } from '../lib/db/client.ts'
-import { AUDIT_DDL } from '../lib/audit.ts'
+import { getJob, queryJobStep } from '../lib/scan/store-db.ts'
 import {issueWebsiteApproval,issueWebsiteDraftReceipt,readQueuedWebsiteApproval,recordQueuedWebsiteApprovalStep,verifyWebsiteApproval} from '../lib/scan/website-profile-provenance.ts'
+import { bothEngines } from './helpers/engines.ts'
 
-test('an authenticated website review is same-site, same actor, exact snapshot, one-use and atomic with the job',()=>{
+bothEngines('#2259: an authenticated website review stays bound to its site, actor, exact job snapshot and one admission', async ({ db }) => {
   const k=Buffer.alloc(32,9), scope={tenantId:'a',actorId:'one'}, now=Date.now()
   const src=issueWebsiteDraftReceipt(k,scope,'https://fixture.example/about',now)!
-  const s={query:'Find prospects',offer:'Fixture offer',icpJson:JSON.stringify({research:{site:'fixture.example'},who:['operator']})}
+  const s={query:'Find dental groups opening a new clinic',offer:'Clinic fit-out services',icpJson:JSON.stringify({research:{site:'fixture.example'},who:['practice owner']})}
   assert.equal(issueWebsiteApproval(k,{...scope,actorId:'two'},src,s,now),null)
   assert.equal(issueWebsiteApproval(k,scope,src,{...s,icpJson:'{"research":{"site":"foreign.example"}}'},now),null)
   const token=issueWebsiteApproval(k,scope,src,s,now)!
@@ -20,20 +19,26 @@ test('an authenticated website review is same-site, same actor, exact snapshot, 
   assert.equal(verifyWebsiteApproval(k,{...scope,tenantId:'b'},token,s,now),null)
   assert.equal(verifyWebsiteApproval(k,scope,token,s,now+300001),null)
   const proof=verifyWebsiteApproval(k,scope,token,s,now)!
-  const db=new Database(':memory:')
-  db.exec(AUDIT_DDL+'CREATE TABLE scan_jobs(id TEXT PRIMARY KEY,user_id TEXT,status TEXT,query TEXT,offer TEXT,icp TEXT)')
-  const add=(id:string)=>db.prepare("INSERT INTO scan_jobs VALUES (?,?,'pending',?,?,?)").run(id,scope.tenantId,s.query,s.offer,s.icpJson)
-  assert.throws(() => sqliteTransaction(db, function* (t) { add('rolled'); assert.equal(yield* recordQueuedWebsiteApprovalStep(t, proof, 'rolled', now), true); throw Error('rollback') }),/rollback/)
-  assert.equal(readQueuedWebsiteApproval(db,scope.tenantId,'rolled'),false)
-  sqliteTransaction(db, function* (t) { add('good'); assert.equal(yield* recordQueuedWebsiteApprovalStep(t, proof, 'good', now), true) })
-  assert.equal(readQueuedWebsiteApproval(db,scope.tenantId,'good'),true)
-  assert.equal(readQueuedWebsiteApproval(db,'b','good'),false)
-  sqliteTransaction(db, function* (t) { add('dup'); assert.equal(yield* recordQueuedWebsiteApprovalStep(t, proof, 'dup', now), false) })
-  assert.equal(readQueuedWebsiteApproval(db,scope.tenantId,'dup'),false)
-  db.prepare("UPDATE scan_jobs SET offer='changed against approved choice' WHERE id='good'").run()
-  assert.equal(readQueuedWebsiteApproval(db,scope.tenantId,'good'),false)
-  assert.equal(db.prepare("SELECT count(*) n FROM audit_events").pluck().get(),1)
-  db.close()
+  const approve = (id: string, commit = true) => db.tx(function* (t) {
+    yield* queryJobStep(t, scope.tenantId, { id, query: s.query, offer: s.offer, icp: s.icpJson }, Math.floor(now / 1000))
+    const confirmed = yield* recordQueuedWebsiteApprovalStep(t, proof, id, now)
+    if (!commit) {
+      assert.equal(confirmed, true)
+      throw Error('rollback')
+    }
+    return confirmed
+  })
+  await assert.rejects(approve('rolled', false), /rollback/)
+  assert.equal(await getJob(db, scope.tenantId, 'rolled'), undefined)
+  assert.equal(await readQueuedWebsiteApproval(db, scope.tenantId, 'rolled'), false)
+  assert.equal(await approve('good'), true)
+  assert.equal(await readQueuedWebsiteApproval(db, scope.tenantId, 'good'), true)
+  assert.equal(await readQueuedWebsiteApproval(db, 'b', 'good'), false)
+  assert.equal(await approve('dup'), false)
+  assert.equal(await readQueuedWebsiteApproval(db, scope.tenantId, 'dup'), false)
+  await db.run("UPDATE scan_jobs SET offer = ? WHERE id = 'good'", ['Dental equipment leasing'])
+  assert.equal(await readQueuedWebsiteApproval(db, scope.tenantId, 'good'), false)
+  assert.equal((await db.get<{ n: number }>('SELECT count(*) AS n FROM audit_events'))?.n, 1)
 })
 
 test('real estimate, queue and readonly status handlers exercise website-review admission',()=>{
