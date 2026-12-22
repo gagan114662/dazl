@@ -25,7 +25,9 @@ const searchEvents = [init(['StructuredOutput', 'WebSearch']), called('WebSearch
 const lines = (events: Event[]) => events.map(e => JSON.stringify(e)).join('\n') + '\n'
 
 // A `claude` that records what it was given and prints the canned answer.
-function stub(t: TestContext, o: { login?: unknown; events?: Event[]; stderr?: string; code?: number } = {}) {
+// With keychain set it answers like Claude Code 2.1.353 on macOS, which finds its claude.ai login in the keychain under USER and
+// reports signed out when USER is not the account the login was saved under.
+function stub(t: TestContext, o: { login?: unknown; events?: Event[]; stderr?: string; code?: number; keychain?: string } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dazl-claude-stub-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const seen = join(dir, 'seen.jsonl'), bin = join(dir, 'claude')
@@ -36,7 +38,8 @@ const fs = require('node:fs'), args = process.argv.slice(2)
 const stdin = args[0] === '-p' ? fs.readFileSync(0, 'utf8') : ''
 fs.appendFileSync(${JSON.stringify(seen)}, JSON.stringify({ args, env: process.env, cwd: process.cwd(), files: fs.readdirSync('.'), stdin }) + '\\n')
 if (args[0] === '--version') console.log('2.1.353 (Claude Code)')
-else if (args[0] === 'auth') console.log(fs.readFileSync(${JSON.stringify(join(dir, 'login'))}, 'utf8'))
+else if (args[0] === 'auth') console.log(${o.keychain === undefined ? 'true' : `process.env.USER === ${JSON.stringify(o.keychain)}`}
+  ? fs.readFileSync(${JSON.stringify(join(dir, 'login'))}, 'utf8') : JSON.stringify({ loggedIn: false, authMethod: 'none', apiProvider: 'firstParty' }))
 else { process.stdout.write(fs.readFileSync(${JSON.stringify(join(dir, 'answer'))}, 'utf8')); process.stderr.write(${JSON.stringify(o.stderr ?? '')}); process.exitCode = ${o.code ?? 0} }
 `)
   chmodSync(bin, 0o755)
@@ -148,7 +151,7 @@ test('#2249 a search and a model turn pass through the shared transport; dollars
 })
 
 const bench = (cli: ReturnType<typeof stub>, ...args: string[]) => promisify(execFile)(process.execPath, ['--experimental-strip-types', '--no-warnings', 'scripts/matrix-local.mts', '--codex', '--matrix', '../bench/prompts.json', '--cases', 'toronto-dental-expanding', '--dry', '--claude', ...args],
-  { cwd: join(import.meta.dirname, '..'), env: { NODE_ENV: 'test', PATH: process.env.PATH, HOME: cli.dir, ...FORBIDDEN, DAZL_BENCH_CLAUDE_CLI: cli.bin } })
+  { cwd: join(import.meta.dirname, '..'), env: { NODE_ENV: 'test', PATH: process.env.PATH, HOME: cli.dir, USER: 'operator', ...FORBIDDEN, DAZL_BENCH_CLAUDE_CLI: cli.bin } })
   .then(r => ({ code: 0, out: r.stdout + r.stderr }), (e: { code: number; stdout: string; stderr: string }) => ({ code: e.code, out: e.stdout + e.stderr }))
 
 test('#2249 Claude benchmark dry check accepts only a subscription and checks it with one reply', async t => {
@@ -168,6 +171,19 @@ test('#2249 Claude benchmark dry check accepts only a subscription and checks it
   assert.match(key.out, /claude\.ai subscription/)
   assert.deepEqual(apiKey.calls().map(c => c.args[0]), ['--version', 'auth'])
   for (const other of ['--chatgpt', '--luna', '--contacts']) assert.equal((await bench(cli, other)).code, 2, other)
+})
+
+test('On a Mac the Claude dry check finds the keychain login: USER reaches the CLI, while keys and endpoints still do not', async t => {
+  const cli = stub(t, { keychain: 'operator' })
+  const checked = await bench(cli)
+  assert.equal(checked.code, 0, checked.out)
+  assert.match(checked.out, /claude-cli ready: .*login verified/)
+  assert.deepEqual(cli.calls().map(c => c.args[0]), ['--version', 'auth', '-p'])
+  for (const call of cli.calls()) {
+    assert.equal(call.env.USER, 'operator')
+    assert.deepEqual(Object.keys(call.env).filter(k => /ANTHROPIC|CLAUDE|BEDROCK|VERTEX/i.test(k)), [])
+    assert.doesNotMatch(JSON.stringify(call.env), /secret|proxy\.invalid/)
+  }
 })
 
 test('Claude Code dry check rejects the reported expired login despite cached subscription status', async t => {

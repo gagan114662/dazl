@@ -12,7 +12,9 @@ import type { fetchPublicHtml } from '../lib/net/public-fetch.ts'
 const model = 'https://codex-local.invalid'
 const sources = 'https://codex-search.invalid'
 const run = promisify(execFile)
-export const childEnv = () => ({ NODE_ENV: 'production' as const, PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR })
+// An allowlist. USER is on it because Claude Code on macOS finds its claude.ai login in the keychain under USER: without it,
+// `claude auth status` says loggedIn false on a signed-in Mac (Claude Code 2.1.353, 2026-12-22).
+export const childEnv = () => ({ NODE_ENV: 'production' as const, PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, USER: process.env.USER })
 // The command that starts Codex where its ChatGPT login lives. A machine that keeps that login under a separate user
 // sets the same DAZL_CODEX_COMMAND the buyer gateway reads (ops/BUYER_GATEWAY.md), e.g. `sudo -n -H -u dazl-codex codex`.
 // No shell runs it: it is split on spaces, so a path inside it cannot contain one.
