@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs'
 import type { CheckedLead } from '../lib/discover/check.ts'
 import type { SeenPage } from '../lib/discover/agent.ts'
 import { discoveredLead } from '../lib/scan/runner.ts'
-import { datedSignQueries, researchBuyer } from '../lib/search/buyer-research-agent.ts'
+import { datedSignQueries, researchBuyer, restPeopleLookup } from '../lib/search/buyer-research-agent.ts'
 
 type Rec = { url: string; title: string; company: string; blocks: string[]; text: string }
 const rec = (name: string): Rec => JSON.parse(readFileSync(new URL(`./fixtures/lead-dates-2250/${name}`, import.meta.url), 'utf8')) as Rec
@@ -32,17 +32,19 @@ const blog = rec('funding-blog.json')
 const home = 'https://www.fieldcrew.example/', team = 'https://www.fieldcrew.example/meet-the-team'
 const about = 'Today, Fieldcrew powers payroll , compliance , and workforce management for specialty contractors - replacing spreadsheets, paper time cards, and fragmented systems with a single platform built specifically for construction teams.'
 const announced = "I'm proud to announce Fieldcrew's $10M Series A led by Harbor Point Capital, with continued support from Keystone Ventures and Northgate Labs, and a new partnership with Meridian Properties."
-async function research(t: TestContext, pick: Record<string, unknown> | null, page: Rec = blog) {
-  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-21T12:00:00Z') })
+async function research(t: TestContext, pick: Record<string, unknown> | null, page: Rec = blog,
+  { now = '2026-12-21T12:00:00Z', proof = { url: home, quote: about } }: { now?: string; proof?: { url: string; quote: string } } = {}) {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(now) })
   const seed = { company: 'Fieldcrew', domain: null, person: null, title: null, email: null, signal: about, why: 'Runs payroll for contractors.',
     evidence_url: home, proof: 'listed', confidence: 'medium' } as CheckedLead
-  const record = { domain: 'fieldcrew.example', evidence_url: home, evidence_quote: about, signal: about, signal_date: null, person: 'Dana Ruiz',
+  const record = { domain: 'fieldcrew.example', evidence_url: proof.url, evidence_quote: proof.quote, signal: proof.quote, signal_date: null, person: 'Dana Ruiz',
     title: 'Founder & CEO', person_source_url: team, email: 'dana.ruiz@fieldcrew.example', email_source_url: team, competitive_relation: 'end_buyer',
     why: 'Runs payroll for contractors.', status: 'complete' }
   const searched: string[][] = [], asked: string[] = [], published: CheckedLead[] = []
   const lead = await researchBuyer(seed, { location: 'Toronto, ON', offer: 'Payroll outsourcing', roles: ['Founder'], brief: 'Companies that raised a Series A in the last 90 days' }, {
     initialEvidence: [{ url: home, title: 'Fieldcrew', text: about, page_age: null },
-      { url: team, title: 'Meet the team | Fieldcrew', text: 'Meet the team. Dana Ruiz Founder & CEO dana.ruiz@fieldcrew.example', page_age: null }],
+      { url: team, title: 'Meet the team | Fieldcrew', text: 'Meet the team. Dana Ruiz Founder & CEO dana.ruiz@fieldcrew.example', page_age: null },
+      ...(proof.url === blog.url ? [seen(blog)] : [])],
     ask: async () => ({ action: 'finish', record }),
     fitCheck: async prompt => {
       if (!prompt.includes('\nREQUEST: ')) return null
@@ -51,9 +53,9 @@ async function research(t: TestContext, pick: Record<string, unknown> | null, pa
     },
     search: async queries => {
       searched.push(queries)
-      return [{ url: blog.url, title: blog.title, search_title: blog.title, search_snippet: 'Fieldcrew raises $10M in Series A funding', text: null, page_age: null }]
+      return [{ url: page.url, title: page.title, search_title: page.title, search_snippet: 'Fieldcrew raises $10M in Series A funding', text: null, page_age: null }]
     },
-    read: async url => url === blog.url ? seen(page) : null,
+    read: async url => url === page.url ? seen(page) : null,
     mx: async () => false,
     publish: l => { published.push(l) },
   })
@@ -61,9 +63,10 @@ async function research(t: TestContext, pick: Record<string, unknown> | null, pa
   return { lead, searched, asked }
 }
 
+// The check's own read of each page is refused (403), as busy sites do: what the reader read is what the check has.
 test.beforeEach(t => {
   assert.ok('mock' in t)
-  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 404 }))
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 403 }))
 })
 
 test('#2250 an undated buyer takes its own dated sign and keeps its verified contact', async t => {
@@ -91,4 +94,29 @@ test('#2250 with no dated sign, one the page does not print, or one printed with
     assert.deepEqual([lead.person, lead.email], ['Dana Ruiz', 'dana.ruiz@fieldcrew.example'])
     t.mock.timers.reset()
   }
+})
+
+test('#2250 a dated sign on another website that names neither the buyer\'s site nor the place is not taken as this buyer\'s', async t => {
+  // Another organisation can carry the same name; this page gives nothing that ties it to this one.
+  const elsewhere = { ...blog, url: 'https://news.example/fieldcrew-raises-a-10m-series-a' }
+  const { lead, searched, asked } = await research(t, { signal: announced, evidence_quote: announced, evidence_url: elsewhere.url, signal_date: null }, elsewhere)
+  assert.equal(searched.length, 1)
+  assert.equal(asked.length, 0)
+  assert.deepEqual([lead.evidence_url, lead.date], [home, null])
+})
+
+test('#2250 the dated-sign look is not spent on a dated proof, a resting search source, or a sign older than the limit', async t => {
+  const dated = await research(t, null, blog, { proof: { url: blog.url, quote: announced } })
+  assert.deepEqual([dated.searched.length, dated.lead.date], [0, '2026-03-25'])
+  t.mock.timers.reset()
+  restPeopleLookup(Date.parse('2026-12-21T12:00:00Z'))
+  try {
+    const resting = await research(t, { signal: announced, evidence_quote: announced, evidence_url: blog.url, signal_date: null })
+    assert.deepEqual([resting.searched.length, resting.lead.date], [0, null])
+  } finally { restPeopleLookup(0, 0) }
+  t.mock.timers.reset()
+  // Read more than a year after the announcement: the sign is proved, its day is stale, and the lead keeps its own proof.
+  const late = await research(t, { signal: announced, evidence_quote: announced, evidence_url: blog.url, signal_date: null }, blog, { now: '2027-06-01T12:00:00Z' })
+  assert.equal(late.asked.length, 1)
+  assert.deepEqual([late.lead.evidence_url, late.lead.date, late.lead.reason_stale], [home, null, undefined])
 })

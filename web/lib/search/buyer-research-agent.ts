@@ -266,7 +266,7 @@ export function datedSignQueries(company:string,location:string,brief:string,now
  return [...new Set([...asked,hiring,launch,funding,newRole].filter((q):q is string=>!!q))].slice(0,MAX_QUERIES)
 }
 // What a dated sign replaces in a checked record: the proof and its day. The contact, why and everything else stays as verified.
-const PROOF_FIELDS=['signal','signal_date','evidence_url','evidence_quote','alternate_evidence','proof','proof_read_by','quote_on_page','signal_seen','signal_by',
+const PROOF_FIELDS=['signal','signal_date','event_kind','evidence_url','evidence_quote','alternate_evidence','proof','proof_read_by','quote_on_page','signal_seen','signal_by',
  'claim_lacks','proof_check','unconfirmed_conditions','contradicted_conditions','date_on_page','date_on_page_field','page_age','date','date_source','date_proof',
  'date_record_url','date_certain','reason_age_days','reason_stale','reason_date'] as const satisfies readonly (keyof CheckedLead)[]
 export function withDatedProof(current:CheckedLead,dated:CheckedLead):CheckedLead{
@@ -472,17 +472,24 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
     checked={...checked,likely_email:likely.address,likely_email_source_url:likely.learned_from}
    }
   }
-  // A shown buyer whose proof carries no day (production 2026-12: 127 of the last 135 leads, most proved by a sentence saying what
-  // the company does) gets one look for a dated sign of this organisation: one search, up to three results whose title or snippet
-  // names it, and the model's pick of one sentence from them. The usual check decides: only a confirmed proof whose day the page
-  // itself states replaces the undated one, and the contact stays as it was verified. It shares the people lookup's rest.
-  if(!signSearched&&deps.fitCheck&&checked.proof==='confirmed'&&isShown(checked)&&!checked.buyer_excluded&&!checked.date&&!checked.date_on_page){
+  // A shown buyer whose proof carries no day the page states (production 2026-12: 127 of the last 135 leads, most proved by a sentence
+  // saying what the company does) gets one look for a dated sign of this organisation: one search, up to three results whose title or
+  // snippet names it, and the model's pick of one sentence from them. The usual check decides: only a confirmed proof whose day the
+  // page itself states replaces the undated one, and the contact stays as it was verified. It shares the people lookup's rest, and a
+  // buyer whose research stopped on the scan's budget or whose proof left a condition of the request unconfirmed gets none.
+  if(!signSearched&&deps.fitCheck&&reason!=='research_budget_stopped'&&checked.proof==='confirmed'&&isShown(checked)&&!checked.buyer_excluded&&
+   !checked.unconfirmed_conditions?.length&&!(checked.date&&checked.date_source==='page')&&!checked.date_on_page){
    signSearched=true
    if(!peopleLookupResting())try{
     const found=await timed(()=>deps.search(datedSignQueries(checked.company,context.location,context.brief??'')));searches++
     const hits=found.filter(p=>webUrl(p.url)&&p.url!==checked.evidence_url&&!/linkedin\.com\/in\//i.test(p.url)&&companyOnPage(checked.company,`${p.search_title??p.title??''} ${p.search_snippet??''}`)).slice(0,3)
     for(const p of found)if(webUrl(p.url)&&!pages.has(p.url))pages.set(p.url,p)
-    const read=(await Promise.all(hits.map(p=>open(p.url).catch(()=>null)))).filter((p):p is SeenPage=>!!p?.text)
+    // Another organisation can carry the same name: a page counts as this one's only on its own website, or when it names this one's
+    // website or the place searched.
+    const site=checked.domain
+    const ours=(p:SeenPage)=>{let host='';try{host=new URL(p.url).hostname}catch{return false}
+     return (!!site&&(sameWebsite(host,site)||p.text!.toLowerCase().includes(site.toLowerCase().replace(/^www\./,''))))||namesPlace(p.text,context.location)}
+    const read=(await Promise.all(hits.map(p=>open(p.url).catch(()=>null)))).filter((p):p is SeenPage=>!!p?.text&&ours(p))
     const passages=read.map(p=>{
      const sentences=p.text!.split(/(?<=[.!?])\s+|\n+/u),at=sentences.map((t,i)=>companyOnPage(checked.company,t)?i:-1).filter(i=>i>=0).slice(0,6)
      return {url:p.url,title:p.title,text:[...new Set(at.flatMap(i=>[i-1,i,i+1]).filter(i=>i>=0&&i<sentences.length))].sort((x,y)=>x-y).map(i=>sentences[i]).join(' ').slice(0,1500)}
@@ -494,9 +501,9 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
      const quote=r&&typeof r.evidence_quote==='string'?r.evidence_quote.trim():'',url=r&&typeof r.evidence_url==='string'?r.evidence_url:''
      if(quote&&passages.some(p=>p.url===url)){
       const {domain,person,title,person_source_url,email,email_source_url,linkedin_url}=checked
-      const dated=await verifyBuyerEvidence(lead,[...pages.values()],{domain,person,title,person_source_url,email,email_source_url,linkedin_url,signal:quote,evidence_quote:quote,evidence_url:url,signal_date:typeof r!.signal_date==='string'?r!.signal_date:null},undefined,{narrowQuote:true})
+      const dated=await verifyBuyerEvidence({...lead,company:checked.company},[...pages.values()],{domain,person,title,person_source_url,email,email_source_url,linkedin_url,signal:quote,evidence_quote:quote,evidence_url:url,signal_date:typeof r!.signal_date==='string'?r!.signal_date:null},undefined,{narrowQuote:true})
       const day=!!dated.date&&dated.date_source==='page'&&(dated.date_on_page||(dated.date_proof==='ats_structured'&&!!dated.date_record_url))
-      const sound=dated.company===checked.company&&dated.evidence_url===url&&dated.proof==='confirmed'&&isShown(dated)&&dated.quote_on_page&&!dated.buyer_excluded&&
+      const sound=dated.company===checked.company&&dated.evidence_url===url&&companyOnPage(checked.company,quote)&&dated.proof==='confirmed'&&isShown(dated)&&dated.quote_on_page&&!dated.buyer_excluded&&
        !dated.proof_check&&!dated.unconfirmed_conditions?.length&&!dated.reason_stale&&dated.date_certain!==false
       if(day&&sound)checked=withDatedProof(checked,dated)
       deps.note?.({dated_sign:day&&sound})
