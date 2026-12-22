@@ -250,19 +250,20 @@ test('#1640 #2251 same-domain leads keep distinct unlinked office citations', as
   }
 })
 
-test('#1640 #2251 a hinted lead keeps ordinary cache citations for an unhinted lead', async t => {
+test('#1640 #2251 a hinted lead keeps ordinary cache citations for a later publisher lead', async t => {
   const db = new Database(':memory:')
   t.after(() => db.close())
   migrateAllSqlite(db)
   const job = createJob(db, 'owner', { business_name: 'Seller', industry: 'services', location: 'London' })
   db.prepare("UPDATE scan_jobs SET status='running', icp=? WHERE id=?").run(JSON.stringify({ who: ['Owner'], where: ['London'] }), job)
   const prose = 'Forest Care provides essential services in London. Our practice welcomes new clients and provides our community with advice and support at every step.'
-  const sources = [origin + '/about-us', origin + '/about']
+  const sources = [origin + '/about-us', 'https://publisher.example/forest-care-story']
   for (const [i, source] of sources.entries()) {
     db.prepare("INSERT INTO leads (id,scan_job_id,company,source_kind,signal,source_url,evidence_excerpt,confidence,score) VALUES (?,?,?,'discover','Accepting new clients',?,?,90,80)")
       .run('mixed-lead-' + i, job, 'Forest Care', source, prose)
   }
   const get: Get = async raw => {
+    if (raw === sources[1]) return { status: 200, body: '<p>' + prose + '</p><a href="' + origin + '/">Forest Care official website</a>', finalUrl: raw }
     const u = new URL(raw)
     const pages: Record<string, string> = {
       '/robots.txt': 'User-agent: *\\nAllow: /',
@@ -280,7 +281,7 @@ test('#1640 #2251 a hinted lead keeps ordinary cache citations for an unhinted l
   const lead = db.prepare('SELECT * FROM leads WHERE id=?').get(id) as Parameters<typeof leadCardSummary>[0]
   const rows = visibleLeadChannels(db, 'owner', enrichmentsForLeads(db, 'owner', [id]))[id]
   assert.deepEqual(displayedCompanyPhones({ ...lead, enrichments: rows }).map(p => [p.number, p.source]),
-    [['416-555-0123', sources[1]]])
+    [['416-555-0123', origin + '/about']])
 })
 
 test('#1640 #2251 a timed-out optional replay keeps the completed ordinary phone result', async t => {
@@ -289,10 +290,12 @@ test('#1640 #2251 a timed-out optional replay keeps the completed ordinary phone
   migrateAllSqlite(db)
   const timedHost = 'deadline-citation.example'
   const timedOrigin = 'https://' + timedHost
+  const publisher = 'https://publisher.example/deadline-forest-care'
+  const hint = timedOrigin + '/evidence-special'
   const job = createJob(db, 'owner', { business_name: 'Seller', industry: 'services', location: 'London' })
   db.prepare("UPDATE scan_jobs SET status='running', icp=? WHERE id=?").run(JSON.stringify({ who: ['Owner'], where: ['London'] }), job)
   const prose = 'Forest Care provides essential services in London. Our practice welcomes new clients and provides our community with advice and support at every step.'
-  const sources = [timedOrigin + '/about', timedOrigin + '/about-us']
+  const sources = [publisher, timedOrigin + '/about']
   for (const [i, source] of sources.entries()) {
     db.prepare("INSERT INTO leads (id,scan_job_id,company,source_kind,signal,source_url,evidence_excerpt,confidence,score) VALUES (?,?,?,'discover','Accepting new clients',?,?,90,80)")
       .run('deadline-lead-' + i, job, 'Forest Care', source, prose)
@@ -300,10 +303,11 @@ test('#1640 #2251 a timed-out optional replay keeps the completed ordinary phone
   const reads: string[] = []
   const get: Get = async (raw, opts) => {
     reads.push(raw)
+    if (raw === publisher) return { status: 200, body: '<p>' + prose + '</p><a href="' + timedOrigin + '/">Forest Care official website</a>', finalUrl: raw }
     const u = new URL(raw)
-    if (u.pathname === '/about-us') {
+    if (raw === hint) {
       return await new Promise(resolve => {
-        const timer = setTimeout(() => resolve({ status: 200, body: '<p>' + prose + '</p>', finalUrl: raw }), 500)
+        const timer = setTimeout(() => resolve({ status: 200, body: '<p>' + prose + '</p>', finalUrl: raw }), 1500)
         opts?.signal?.addEventListener('abort', () => { clearTimeout(timer); resolve(null) }, { once: true })
       })
     }
@@ -313,11 +317,10 @@ test('#1640 #2251 a timed-out optional replay keeps the completed ordinary phone
     return { status: 200, body, finalUrl: raw }
   }
   await crawlJob(db, 'owner', job, {
-    get, env: { SITECRAWL_CRAWL_BUDGET_MS: '150' }, gapMs: 0,
-    companyFirstContacts: true, buyerCitedUrls: [sources[1]],
+    get, env: { SITECRAWL_CRAWL_BUDGET_MS: '1000' }, gapMs: 0,
+    companyFirstContacts: true, buyerCitedUrls: [hint],
   })
-  assert.equal(reads.filter(raw => new URL(raw).pathname === '/about-us').length, 1,
-    'the second lead exercises one optional hinted replay')
+  assert.equal(reads.filter(raw => raw === hint).length, 1, 'the second lead exercises one optional hinted replay')
   const rows = visibleLeadChannels(db, 'owner',
     enrichmentsForLeads(db, 'owner', ['deadline-lead-1']))['deadline-lead-1']
   assert.ok(rows.some(row => row.kind === 'company_phone' && row.value.replace(/\\D/g, '').endsWith('4165550123')),
