@@ -2095,7 +2095,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   if (signalWords.length) {
     try {
       await assertOwned(scanDb, job)
-      const readings = await readModelSignals(signalWords, key, profileProvider.complete, fetchImpl)
+      const readings = await readModelSignals(signalWords, key, profileProvider.complete, fetchImpl, job.attempts)
       await assertOwned(scanDb, job)
       signalGuidance = signalInterpretationGuidance(readings)
       if (signalGuidance) criteria += '\n' + signalGuidance
