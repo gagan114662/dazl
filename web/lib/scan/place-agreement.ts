@@ -268,7 +268,7 @@ const WORLD_CITIES: Record<string, Region> = Object.fromEntries(([
 for (const [city, region] of Object.entries(WORLD_CITIES)) {
   const name = city.replace(/\b[a-z]/g, c => c.toUpperCase())
   const state = bareUsCity(name)?.abbr
-  const stateRegion = state && REGION_BY_ALIAS.get(state.toLowerCase())
+  const stateRegion = state ? REGION_BY_ALIAS.get(state.toLowerCase()) : undefined
   if (stateRegion?.state && stateRegion.country === region.country) WORLD_CITIES[city] = { ...region, state: stateRegion.state }
 }
 // Bare names match in any case, except names that are also ordinary lower-case words (eau de cologne): capitals only.
