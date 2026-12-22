@@ -24,7 +24,8 @@ permissions:
   contents: read
 concurrency:
   # only main's newest commit matters to the box: a newer push cancels an older build
-  group: staging-prebuilt-${{ github.ref }}-${{ inputs.sha }}
+  # A push and an explicit rebuild of that same commit publish the same asset names.
+  group: staging-prebuilt-${{ inputs.sha || github.sha }}
   cancel-in-progress: true
 env:
   TAG: staging-prebuilt
@@ -58,11 +59,24 @@ jobs:
           NEXT_PUBLIC_POSTHOG_KEY: ${{ vars.NEXT_PUBLIC_POSTHOG_KEY }}
           NEXT_PUBLIC_POSTHOG_HOST: ${{ vars.NEXT_PUBLIC_POSTHOG_HOST }}
           SHA: ${{ inputs.sha || github.sha }}
+          WORKFLOW_SHA: ${{ github.sha }}
+          REQUESTED_SHA: ${{ inputs.sha }}
         run: |
           npm ci --no-audit --no-fund --loglevel=error
           echo "$SHA" > .build-commit
           NODE_OPTIONS=--max-old-space-size=4096 npx next build
-          node scripts/check-fixture-route-artifact.mjs staging
+          if [[ -f scripts/check-fixture-route-artifact.mjs ]]; then
+            node scripts/check-fixture-route-artifact.mjs staging
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$REQUESTED_SHA" == "$SHA" && "$SHA" != "$WORKFLOW_SHA" && "$SHA" =~ ^[0-9a-f]{40}$ ]] &&
+               [[ "$(git rev-parse HEAD)" == "$SHA" ]] &&
+               git merge-base --is-ancestor "$SHA" 3353710ffa1a44c1f2b4e3ed1ff1358f01894b62; then
+            # This pinned main commit and its ancestors predate fixture isolation. Only an
+            # explicit historical rebuild may omit the checker; publication gates stay intact.
+            echo "Historical rollback rebuild: $SHA predates the staging fixture artifact checker"
+          else
+            echo "Staging fixture artifact checker missing for $SHA" >&2
+            exit 1
+          fi
           rm -rf .next/cache
           test -f .next/BUILD_ID
           node -e "for (const m of ['pg','better-sqlite3','next']) require.resolve(m)"
