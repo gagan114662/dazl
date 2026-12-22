@@ -230,8 +230,8 @@ test('#1640 #2251 same-domain leads keep distinct unlinked office citations', as
   const get: Get = async raw => {
     const u = new URL(raw)
     const pages: Record<string, string> = {
-      '/robots.txt': 'User-agent: *\\nAllow: /',
-      '/': '<p>' + prose + '</p>' + ld(org),
+      '/robots.txt': 'User-agent: *\nAllow: /',
+      '/': '<p>' + prose + '</p>' + ld({ ...org, telephone: undefined }),
       '/proof-a': '<p>' + prose + '</p><p>Office phone: 416-555-0123</p>',
       '/proof-b': '<p>' + prose + '</p><p>Office phone: 416-555-0123</p>',
     }
