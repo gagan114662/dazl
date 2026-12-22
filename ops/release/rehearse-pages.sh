@@ -184,7 +184,7 @@ NODE=$(command -v node)
 PKG=$ROOT/fixture-package; install -d -m 755 "$PKG"; cp -R "$REPO/ops/staging/fixture-988/." "$PKG/"; chown -R root:root "$PKG"; chmod -R go-w "$PKG"
 install -d -m 755 /srv/dazl-staging-releases /etc/dazl-staging /var/lib/dazl-staging; made /srv/dazl-staging-releases /etc/dazl-staging /var/lib/dazl-staging
 install -d -o "$SVC_USER" -g "$SVC_USER" -m 750 /srv/dazl-staging; made /srv/dazl-staging
-for rel in "$COMMIT" "$OTHER"; do
+for rel in "$COMMIT.redeploy" "$OTHER"; do
   install -d -m 755 "/srv/dazl-staging-releases/$rel" "/srv/dazl-staging-releases/$rel/web" "/srv/dazl-staging-releases/$rel/web/node_modules" "/srv/dazl-staging-releases/$rel/web/node_modules/better-sqlite3"
 done
 printf 'DAZL_ENV=staging\nDB_PATH=/var/lib/dazl-staging/app.db\n' > /etc/dazl-staging/env; chmod 644 /etc/dazl-staging/env
@@ -203,7 +203,7 @@ JS
 chmod 644 "$ROOT/standin.mjs"
 answer() { printf '{"ok":true,"commit":"%s","instance":"%s"}' "$1" "$2" > "$ROOT/health.json"; chmod 644 "$ROOT/health.json"; }
 answer "$COMMIT" "$INSTANCE"
-ln -sfn "/srv/dazl-staging-releases/$COMMIT" /srv/dazl-staging/current
+ln -sfn "/srv/dazl-staging-releases/$COMMIT.redeploy" /srv/dazl-staging/current
 UNIT_MADE=1
 cat > "/etc/systemd/system/$UNIT" <<U
 [Service]
@@ -227,7 +227,7 @@ ln -sfn "/srv/dazl-staging-releases/$OTHER" /srv/dazl-staging/current; release_e
 answer "$COMMIT" "$INSTANCE"
 preflight "$OTHER" "$INSTANCE"; refused "health is not ready on $OTHER (it says: $COMMIT)" || fail "the preflight did not refuse a healthy answer with the wrong commit (exit $PF_RC): $PF_OUT"
 # the wrong instance: the right commit is served, from another instance than the operator named
-ln -sfn "/srv/dazl-staging-releases/$COMMIT" /srv/dazl-staging/current; release_env "$COMMIT"
+ln -sfn "/srv/dazl-staging-releases/$COMMIT.redeploy" /srv/dazl-staging/current; release_env "$COMMIT"
 preflight "$COMMIT" ffffffffffff; refused "health reports instance $INSTANCE, FIXTURE_EXPECT_INSTANCE=ffffffffffff" || fail "the preflight did not refuse a healthy answer with the wrong instance (exit $PF_RC): $PF_OUT"
 # the control: the named pair is not refused for its identity, and the run got past the identity comparison to the check after it
 # (the synthetic database is deliberately absent, so that later check is the one that stops it)

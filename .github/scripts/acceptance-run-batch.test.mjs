@@ -107,7 +107,7 @@ test('coverage preserves unassigned issues and distinguishes partial checks from
   const issues = [{ number: 1 }, { issue_number: 2 }, { number: 3 }]
   const manifest = [{ issue: 1, check: ok }, { issue: 2, check: ok, evidenceOnly: true }, { issue: 4, check: broken }]
   assert.deepEqual(inventory(issues, manifest), {
-    open: 3, noEntry: [3], supportingOnly: [2], declaredComplete: [1], outsideOpenList: [4],
+    open: 3, noEntry: [3], supportingOnly: [2], declaredComplete: [1], outsideOpenList: [4], criterionLinked: [],
   })
   assert.throws(() => inventory([...issues, issues[0]], manifest), /Duplicate issue/)
   assert.throws(() => inventory(issues, [...manifest, manifest[0]]), /Duplicate check/)

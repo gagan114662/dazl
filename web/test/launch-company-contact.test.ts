@@ -179,7 +179,10 @@ test('#1640 #2251 a repeated office line keeps the proof on the lead’s own pag
   const proof = '<p>Office phone: ' + local + '</p>'
   const prose = 'Forest Care provides essential services in London. Our practice welcomes new clients and provides our community with advice and support at every step.'
   const cited = origin + '/about-us/'
-  const read = async (body: string, evidence = cited, who: string[] = [], home = ld(org), linkEvidence = true) => {
+  const read = async (body: string, options: {
+    evidence?: string; who?: string[]; home?: string; linkEvidence?: boolean; contact?: string; disallowEvidence?: boolean
+  } = {}) => {
+    const { evidence = cited, who = [], home = ld(org), linkEvidence = true, contact = proof, disallowEvidence = false } = options
     const about = evidence.toLowerCase() === cited ? evidence : cited
     const job = createJob(db, 'owner', { business_name: 'Seller', industry: 'services', location: 'London' })
     db.prepare("UPDATE scan_jobs SET status='running', icp=? WHERE id=?").run(JSON.stringify({ who, where: ['London'] }), job)
@@ -188,9 +191,9 @@ test('#1640 #2251 a repeated office line keeps the proof on the lead’s own pag
     const get: Get = async raw => {
       const u = new URL(raw)
       const pages: Record<string, string> = {
-        '/robots.txt': 'User-agent: *\nAllow: /',
+        '/robots.txt': 'User-agent: *\n' + (disallowEvidence ? 'Disallow: /about-us/' : 'Allow: /'),
         '/': '<p>' + prose + '</p>' + home + (linkEvidence ? '<a href="/about-us/">About us</a>' : ''),
-        '/contact': proof,
+        '/contact': contact,
         [new URL(about).pathname]: '<p>' + prose + '</p>' + body,
         '/news': '<p>' + prose + '</p>',
       }
@@ -205,18 +208,59 @@ test('#1640 #2251 a repeated office line keeps the proof on the lead’s own pag
   }
   // A generic domain cannot establish that a local number is equivalent
   // to an international one. Only the exact checked citation breaks the tie.
-  assert.deepEqual(await read(proof, origin + '/news'), [])
+  const bare = '<a href="tel:' + local + '">' + local + '</a>'
+  const unlinked = { linkEvidence: false }
+  assert.deepEqual(await read(proof, { evidence: origin + '/news' }), [])
   assert.deepEqual(await read('<p>Mobile: ' + local + '</p>'), [])
-  assert.deepEqual(await read('<a href="tel:' + local + '">' + local + '</a>'), [])
+  assert.deepEqual(await read(bare), [])
   assert.deepEqual(await read(proof + '<p>Call 416-555-0134</p>'), [])
-  assert.deepEqual(await read(proof, cited, ['Owner']), [[local, cited]])
+  assert.deepEqual(await read(proof, { who: ['Owner'] }), [[local, cited]])
   assert.deepEqual(await read(proof), [[local, cited]])
-  // Not yet met: d88739e68 expected an unlinked authorized evidence page's
-  // exact phone citation to show here. The crawl reads that page only with
-  // buyer citation hints, so main shows no number. Follow-up: the crawl fix,
-  // filed as its own task.
+  assert.deepEqual(await read(bare + ld(org), unlinked), [], 'repeated homepage schema does not prove a line on the evidence page')
+  assert.deepEqual(await read(proof, { ...unlinked, disallowEvidence: true }), [], 'robots still governs the cited path')
+  assert.deepEqual(await read(proof, { ...unlinked, home: '' }), [[local, url]], 'an already selected line keeps its source')
+  assert.deepEqual(await read(proof, unlinked), [[local, cited]], 'an unlinked source resolves otherwise ambiguous lines')
+  assert.deepEqual(await read(proof, { ...unlinked, home: '', contact: '' }), [[local, cited]], 'the unlinked source is the only phone record')
   // A noncanonical About redirect cannot replace a checked Contact citation.
-  assert.deepEqual(await read(proof, cited.replace(host, host.toUpperCase()), [], ''), [[local, url]])
+  assert.deepEqual(await read(proof, { evidence: cited.replace(host, host.toUpperCase()), home: '' }), [[local, url]])
+})
+
+test('#1640 #2251 an unlinked www office line needs robots rules from that exact origin', async t => {
+  const db = new Database(':memory:')
+  t.after(() => db.close())
+  migrateAllSqlite(db)
+  const www = 'https://www.' + host
+  const branch = 'https://locations.' + host
+  const cited = www + '/about-us/'
+  const local = '416-555-0123'
+  const prose = 'Forest Care provides essential services in London. Our practice welcomes new clients and provides our community with advice and support at every step.'
+  const companyPage = '<p>' + prose + '</p>'
+  const robotsFile = '/robots.txt'
+  const rules = 'User-agent: *\nAllow: /'
+  const read = async (robots: string, landing = www) => {
+    const job = createJob(db, 'owner', { business_name: 'Seller', industry: 'services', location: 'London' })
+    db.prepare("UPDATE scan_jobs SET status='running', icp=? WHERE id=?").run(JSON.stringify({ where: ['London'] }), job)
+    db.prepare("INSERT INTO leads (id,scan_job_id,company,source_kind,signal,source_url,evidence_excerpt,confidence,score) VALUES (?,?,'Forest Care','discover','Accepting new clients',?,?,90,80)")
+      .run(job, job, cited, prose)
+    const pages = new Map([
+      [origin + robotsFile, { finalUrl: robots, body: rules }],
+      [origin + '/', { finalUrl: landing + '/', body: companyPage }],
+      [branch + robotsFile, { finalUrl: branch + robotsFile, body: rules }],
+      [cited, { finalUrl: cited, body: companyPage + '<p>Office phone: ' + local + '</p>' }],
+    ])
+    const get: Get = async raw => {
+      const page = pages.get(raw)
+      return page ? { status: 200, ...page } : { status: 404, finalUrl: raw, body: '' }
+    }
+    await crawlJob(db, 'owner', job, { get, env: {}, gapMs: 0, companyFirstContacts: true })
+    const lead = db.prepare('SELECT * FROM leads WHERE id=?').get(job) as Parameters<typeof leadCardSummary>[0]
+    const rows = visibleLeadChannels(db, 'owner', enrichmentsForLeads(db, 'owner', [job]))[job]
+    return displayedCompanyPhones({ ...lead, enrichments: rows }).map(p => [p.number, p.source])
+  }
+  assert.deepEqual(await read(www + robotsFile), [[local, cited]], 'the canonical www robots and homepage retain the exact www citation')
+  assert.deepEqual(await read(origin + robotsFile), [], 'bare robots cannot authorize a www evidence page')
+  assert.deepEqual(await read(www + '/crawling-policy'), [], 'a non-robots path cannot authorize a www evidence page')
+  assert.deepEqual(await read(www + robotsFile, branch), [], 'the new landing origin’s robots supersedes the earlier www file')
 })
 
 test('#1640 #2251 same-domain leads keep distinct unlinked office citations', async t => {

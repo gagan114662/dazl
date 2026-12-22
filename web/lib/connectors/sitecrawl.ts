@@ -1607,7 +1607,7 @@ function siteLocationProof(pages: LocationPage[], where: string[], company: stri
 // always finite and positive (crawlBudgetBound): invalid or non-positive inputs become CRAWL_BUDGET_MS, never an unbounded crawl.
 // The return names which bound stopped the crawl (stoppedBy); a budget stop before the homepage reads reason 'time_budget', a caller
 // abort reads reason 'aborted', and both are treated as unread.
-export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(url, 0, TIMEOUT_MS, guardedLookup, opts?.signal, opts?.noRedirect), gapMs = GAP_MS, expectName?: string, social = false, signal?: AbortSignal, onPage?: (html: string, url: string, status: number) => void | Promise<void>, buyerRoles?: string, budgetMs: number = CRAWL_BUDGET_MS, buyerDiscovery: { ownAbout: boolean; authorizedHints?: readonly string[] } | null = null): Promise<{ found: Found[]; reason: string; pages: number; tech?: TechHit[]; homeObs?: Observability; homeNorm?: string; homeText?: string; homeHeading?: string; locationPages?: LocationPage[]; stoppedBy?: 'pages' | 'time' | 'aborted'; buyerPages?: number; linkedinPeople?: string | null; withoutHint?: { url: string; found: Found[]; reason: string } }> {
+export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(url, 0, TIMEOUT_MS, guardedLookup, opts?.signal, opts?.noRedirect), gapMs = GAP_MS, expectName?: string, social = false, signal?: AbortSignal, onPage?: (html: string, url: string, status: number) => void | Promise<void>, buyerRoles?: string, budgetMs: number = CRAWL_BUDGET_MS, buyerDiscovery: { ownAbout: boolean; authorizedHints?: readonly string[] } | null = null): Promise<{ found: Found[]; reason: string; pages: number; tech?: TechHit[]; homeObs?: Observability; homeNorm?: string; homeText?: string; homeHeading?: string; locationPages?: LocationPage[]; stoppedBy?: 'pages' | 'time' | 'aborted'; buyerPages?: number; linkedinPeople?: string | null; allowsExactPage?: (page: URL) => boolean; withoutHint?: { url: string; found: Found[]; reason: string } }> {
   const origin = `https://${site}`
   const stopped = () => signal?.aborted ?? false
   const deadline = Date.now() + crawlBudgetBound(budgetMs)
@@ -1660,6 +1660,7 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
     if (!rob) return timeStop ? { found: [], reason: 'time_budget', pages: 0, stoppedBy: 'time' } : (abortStop || stopped()) ? { found: [], reason: 'aborted', pages: 0, stoppedBy: 'aborted' } : { found: [], reason: 'robots_unreachable', pages: 0 }
     if (rob.status >= 500) return { found: [], reason: 'robots_error', pages: 0 }
     let robots: Robots = rob.status >= 400 ? { allows: () => true, delayMs: 0 } : parseRobots(rob.body, site)
+    let robotsResponse = rob
     if (!robots.allows('/')) return { found: [], reason: 'robots_disallow', pages: 0 }
     const home = await polite(`${origin}/`, robots.delayMs)
     if (!home || home.status >= 400) return timeStop ? { found: [], reason: 'time_budget', pages: 0, stoppedBy: 'time' } : (abortStop || stopped()) ? { found: [], reason: 'aborted', pages: 0, stoppedBy: 'aborted' } : { found: [], reason: 'site_unreachable', pages: 0 }
@@ -1679,6 +1680,7 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
         const rob2 = await polite(`${land.origin}/robots.txt`, 0)
         if (!rob2 || rob2.status >= 500) return { found: [], reason: rob2 ? 'robots_error' : 'robots_unreachable', pages: 1 }
         robots = rob2.status >= 400 ? { allows: () => true, delayMs: robots.delayMs } : parseRobots(rob2.body, land.hostname)
+        robotsResponse = rob2
         if (!robots.allows(land.pathname)) return { found: [], reason: 'robots_disallow', pages: 1 }
         crawlOrigin = land.origin
       } }
@@ -1688,10 +1690,14 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
     for (const f of [...extractContacts(home.body, home.finalUrl, site), ...extractPeople(home.body, home.finalUrl, buyerRoles)]) found.set(f.kind + f.value, f)
     const homePage = new URL(home.finalUrl)
     const paths: ({ path: string } & Partial<Pick<BuyerBio, 'name' | 'expectedValue'>>)[] = contactPaths(home.body, homePage, !!buyerRoles).map(path => ({ path }))
-    // The public robots response only authorizes this exact origin. A home
-    // redirect to a www alias (or redirected robots response) is not authority
-    // for direct exact buyer reads there. Ordinary crawl paths are unchanged.
+    // Direct buyer reads still require an unredirected origin and robots URL.
+    // The phone fallback reuses a read, so its rules can come from redirected
+    // robots.txt as long as that file governs the evidence page's own origin.
     const exactBuyerOrigin = homePage.origin === origin && rob.finalUrl === `${origin}/robots.txt`
+    const phoneRobots = URL.parse(robotsResponse.finalUrl)
+    const allowsExactPage = buyerDiscovery?.ownAbout && phoneRobots?.pathname === '/robots.txt'
+      ? (page: URL) => page.origin === phoneRobots.origin && robots.allows(page.pathname)
+      : undefined
     const linkedAbout = exactBuyerOrigin && buyerDiscovery?.ownAbout && buyerRoles ? linkedBuyerAboutPath(home.body, homePage) : null
     // The caller supplies hints only after an independent exact owned-origin
     // observation. Recheck origin after the normal homepage name check above.
@@ -1845,7 +1851,7 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
       return { found: [...contactSlots(contacts), ...people.sort(buyerRoles ? byBuyerThenSeniority(buyerRoles) : bySeniority).slice(0, 3)], reason: contacts.length ? 'ok' : 'none_published' }
     }
     const sb = stoppedBy ?? (timeStop ? 'time' as const : abortStop ? 'aborted' as const : undefined)
-    return { ...select(), ...(citedOnlyUrl ? { withoutHint: { url: citedOnlyUrl, ...select(citedOnlyUrl) } } : {}), buyerPages, pages, linkedinPeople: companyPeopleUrl(home.body), tech: detectTech(home.body), homeObs: observability(home.status, home.body), homeNorm, homeText, homeHeading: heading, locationPages, ...(sb ? { stoppedBy: sb } : {}) }
+    return { ...select(), ...(citedOnlyUrl ? { withoutHint: { url: citedOnlyUrl, ...select(citedOnlyUrl) } } : {}), ...(allowsExactPage ? { allowsExactPage } : {}), buyerPages, pages, linkedinPeople: companyPeopleUrl(home.body), tech: detectTech(home.body), homeObs: observability(home.status, home.body), homeNorm, homeText, homeHeading: heading, locationPages, ...(sb ? { stoppedBy: sb } : {}) }
   } finally {
     clearTimeout(deadlineTimer) // cleared on EVERY exit - return, throw or reject (#871 CI: a rejecting Get leaked the 45s budget timer and held the child past the 60s spawn timeout)
   }
@@ -2899,11 +2905,20 @@ export async function crawlJob(d: DbLike, tenantId: string, jobId: string, deps:
             .map(f => f.additionalMainLinePages?.includes(l.source_url) && checkedLinePage(l.source_url)
               ? { ...f, url: l.source_url } : f)
             .filter(f => checkedLinePage(f.url))
-          const f = primaryCompanyLine(lines, site, l.source_url, row => row.value, row => row.url)
+          let f = primaryCompanyLine(lines, site, l.source_url, row => row.value, row => row.url)
+          // Reuse the lead's own read, not the shared site's contacts: an unlinked
+          // source can prove a visible main line without supplying people or schema.
+          if (!f && allowed && ownOrigin && ev && !checkedLinePage(ev.finalUrl) && ev.finalUrl.length <= 500 && phonePageOnSite(ev.finalUrl, site)) {
+            const page = new URL(ev.finalUrl)
+            if (page.href === ev.finalUrl && r.allowsExactPage?.(page)) {
+              f = extractContacts(visibleMarkup(ev.body), ev.finalUrl, site)
+                .find(row => row.kind === 'phone' && row.label === 'Company main line')
+            }
+          }
           if (f && strictPages) {
             await writeEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'company_phone', value: f.value,
               label: f.label, confidence: null, source_url: f.url, source_date: today,
-              retrieved_at: strictPages.get(f.url)!.at })
+              retrieved_at: strictPages?.get(f.url)?.at ?? nowSec })
             n++
           }
         }

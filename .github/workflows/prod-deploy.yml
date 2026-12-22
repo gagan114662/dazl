@@ -1,7 +1,7 @@
 name: prod-deploy
 # Gate 4 (Gagan, approved 2026-11-16): release one GREEN commit: staging first, the acceptance checks there, then dazl.ai
 # and the same checks again. A failed step stops the job, so a failed staging check leaves dazl.ai as it was. docs/CI-GATES.md.
-# The box's installer (ops/release/installer.sh) runs that commit's own deploy scripts. There ops/prod/deploy-prod.sh does the DB backup (step 1), the prebuilt pull, the blue/green switch, the page +
+# The box's installer (ops/release/installer.sh) runs a verified script bundle for that app commit. There ops/prod/deploy-prod.sh does the DB backup (step 1), the prebuilt pull, the blue/green switch, the page +
 # hydration smoke and the automatic rollback on any failure. Quest closes issues only on a
 # "Quest live check (prod <sha>): PASS" line. Evidence-only entries are required checks that leave the issue open.
 on:
@@ -102,7 +102,7 @@ jobs:
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
           printf '%s\n' "$K" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
           printf '%s\n' "$KH" > ~/.ssh/known_hosts
-      - name: Release to staging with this commit's own scripts
+      - name: Release to staging with the verified scripts
         env:
           H: ${{ secrets.PROD_HOST }}
           U: ${{ secrets.PROD_USER }}
@@ -172,6 +172,7 @@ jobs:
           role-session-name: prod-deploy-close-${{ github.run_id }}
       - name: Close SSH to this runner (runs whether the deploy passed, failed or was cancelled)
         if: always() && vars.PROD_DEPLOY_ROLE_ARN != ''
+        timeout-minutes: 5
         env:
           GROUP: ${{ vars.PROD_SSH_GROUP_ID }}
           RUN_ID: ${{ github.run_id }}
