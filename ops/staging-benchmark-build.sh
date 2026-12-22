@@ -28,10 +28,12 @@ env -i PATH="$PATH" HOME="$scratch" DAZL_ENV=staging PUBLIC_BASE_URL="$public" N
 [[ $(cat .build-commit) == "$commit" && -s .next/BUILD_ID ]]
 node scripts/check-fixture-route-artifact.mjs staging
 rm -rf .next/cache
-[[ -z $(find .next \( -type l -o -name '.env*' -o -name '*.key' -o -name '*.pem' \) -print -quit) ]]
+node "$ops/staging-benchmark-links.mjs" pack .
 tar --hard-dereference --exclude='*.node' --exclude='*.so' --exclude='*.so.*' -czf "$scratch/staging-app.tgz" .next .build-commit
 rm -rf .next .build-commit
 tar -xzf "$scratch/staging-app.tgz"
+node "$ops/staging-benchmark-links.mjs" restore .
+echo 'staging benchmark: packaged staging build and restored runtime links'
 
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 base=http://127.0.0.1:$port
@@ -45,10 +47,16 @@ env -i PATH="$PATH" HOME="$scratch" NODE_ENV=production DAZL_ENV=staging PUBLIC_
 server=$!
 for ((i=0;i<60;i++)); do
   if curl --silent --fail --max-time 2 "$base/api/ready" >/dev/null; then break; fi
-  kill -0 "$server"
+  if ! kill -0 "$server" 2>/dev/null; then
+    echo 'staging benchmark: fenced server exited before readiness' >&2
+    exit 1
+  fi
   sleep 1
 done
-curl --silent --fail --max-time 2 "$base/api/ready" >/dev/null
+if ! curl --silent --fail --max-time 2 "$base/api/ready" >/dev/null; then
+  echo 'staging benchmark: fenced server did not become ready' >&2
+  exit 1
+fi
 node "$ops/health-smoke.mjs" "$base" "$commit"
 node "$ops/staging-variant-check.mjs" "$base" "$public" "$commit"
 

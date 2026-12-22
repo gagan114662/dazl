@@ -96,6 +96,7 @@ async function artifact(root: string, commit: string, bundle: string, env: NodeJ
   await exec('tar', ['-xzf', archive, '-C', cwd], { env })
   if ((await readFile(join(cwd, '.build-commit'), 'utf8')).trim() !== commit) throw new Refusal('artifact_commit_mismatch')
   await exec('npm', ['ci', '--include=dev', '--no-audit', '--no-fund'], { cwd, env, signal: interrupted.signal })
+  await exec(process.execPath, [join(repo, 'ops/staging-benchmark-links.mjs'), 'restore', cwd], { env, signal: interrupted.signal })
   return cwd
 }
 

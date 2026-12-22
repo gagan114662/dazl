@@ -28,7 +28,7 @@ For matched runs, pin both app revisions, the same QA transport and schemas, the
 
 ## Matched staging runs
 
-Dispatch the **release-gate** GitHub workflow with `benchmark_pull`, `benchmark_base` and `benchmark_candidate` from the matched run plan. Select the reviewed tooling ref in the dispatch. The workflow refuses to build if either app ref moved. A workflow change also rehearses the two builds on its pull request without sending any searches. The workflow boots both real staging variants under the network fence, verifies the commit and staging markers, and uploads separate artifacts. It does not publish to the shared staging release or deploy anything.
+Dispatch the **release-gate** GitHub workflow with `benchmark_pull`, `benchmark_base` and `benchmark_candidate` from the matched run plan. Select the reviewed tooling ref in the dispatch. The workflow refuses to build if either app ref moved. A workflow change also rehearses the two builds on its pull request without sending any searches. The workflow boots both real staging variants under the network fence, verifies the commit and staging markers, and uploads separate artifacts. Next runtime links are recorded and restored against the installed dependencies rather than carrying Linux-native files to the Mac. The workflow does not publish to the shared staging release or deploy anything.
 
 On the authorized Mac, fetch both Git commits and download the two artifacts from the same successful run into separate directories. Use only a reviewed workflow and reviewed commits: the Mac runs code from both. From the tooling checkout, with `npm ci` already run in `web/` and Claude Code signed in to the authorized subscription with paid extra usage off, run the case IDs from the matched run plan:
 
