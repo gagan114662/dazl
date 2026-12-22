@@ -39,7 +39,7 @@ import type { Vendor } from '../llm/vendors.ts'
 import { runAutopilot } from '../outreach/autopilot.ts'
 import { insertHeldLeadStep, insertVerifiedLeadStep, MAX_ATTEMPTS, STALE_RUNNING_S, reapStaleJobs, markSeenBefore } from './store.ts'
 import { KEEP_MODEL_CALLS_JOB_SQL, SETTLE_FREE_ORPHANS_JOB_SQL } from './free-orphans.ts'
-import { attemptFence, CLAIMED_JOB_COLUMNS, claimSelectedScanStep, finalizeScanStep, handBackScanStep, ownAttemptStep, renewOwnedAttempt, RENEW_OWNED_ATTEMPT, OWNED_ATTEMPT, type ScanAttempt } from './lifecycle-sql.ts'
+import { attemptFence, CLAIMED_JOB_COLUMNS, claimSelectedScanStep, finalizeScanStep, handBackScanStep, ownAttemptStep, ownStoredAttemptStep, renewOwnedAttempt, RENEW_OWNED_ATTEMPT, OWNED_ATTEMPT, type ScanAttempt } from './lifecycle-sql.ts'
 import { kickQueueRunner, queueTenants } from './queue-runner.ts'
 import { kickSharedScanQueue, sharedScanQueue, renewScanLeases } from '../queue/scan-claimer.ts'
 import { RELEASE_CREATION_RESERVE_SQL, RELEASE_REFUSAL_RESERVE_SQL, SETTLE_REAPED_TRIAL_SQL } from '../billing/trial-reap.ts'
@@ -62,7 +62,7 @@ import { resolveSearchProfile } from './profile-match.ts'
 import { isMissingSchema, draftOffer, cleanOffer } from './play-offer-text.ts'
 import { readTenantOffer } from '../outreach/play-memory.ts'
 import { collectAdvanced, xSearchQuery } from '../advanced/index.ts'
-import { markWatchLeads } from '../watch.ts'
+import { markWatchLeads, watchLeadsStep } from '../watch.ts'
 import type { AdvPlatform } from '../advanced/config.ts'
 import { beginScanTrace } from '../evals/capture.ts'
 import { buildSourcePrompt, canonUrl, collectEvidenceReport, normalizeSources, selfDescribedUrls } from '../sources/index.ts'
@@ -890,7 +890,8 @@ function* publishScanRows(t: Tx, job: Job, leads: VerifiedLead[], review: Review
       signal_kind: boundKind(signalKind, primarySignalKind(l.signals)) ?? (mode ? eventSignalKind(signalKind) : null),
       source_kind: sourceKind(job), evidence_copy_id: proof }, now, true)
     if (mode) yield* t.run(IDENTIFY_DISCOVERY_LEAD, [l.company_domain ?? null, job.id, key, l.source_url])
-    if (inserted || (!streaming && (yield* t.get("SELECT 1 FROM leads WHERE scan_job_id = ? AND dedup_key = ? AND source_kind = 'discover'", [job.id, key])))) insertedKeys.add(`${dedupKey(l)}|${l.source_url}`)
+    if (inserted || (!streaming && (yield* t.get("SELECT 1 FROM leads WHERE scan_job_id = ? AND dedup_key = ? AND source_url = ? AND source_kind = 'discover'",
+      [job.id, key, l.source_url])))) insertedKeys.add(`${dedupKey(l)}|${l.source_url}`)
   }
   for (const l of review) {
     const key = mode ? yield* discoveryKeyStep(t, job, l, true) : `review:${dedupKey(l)}`
@@ -902,7 +903,10 @@ function* publishScanRows(t: Tx, job: Job, leads: VerifiedLead[], review: Review
   return insertedKeys
 }
 
-function finish(db: Database.Database, job: Job, status: 'done' | 'failed' | 'pending', error: string | null, out: VerifyOutcome | null = null, candidates: number | null = null, ledger?: SourceRunLedger, mode?: 'discover', publication?: DiscoveryPublication): boolean {
+type FinishStatus = 'done' | 'failed' | 'pending'
+function finish(db: Database.Database, job: Job, status: FinishStatus, error: string | null, out?: VerifyOutcome | null, candidates?: number | null, ledger?: SourceRunLedger, mode?: 'discover', publication?: DiscoveryPublication): boolean
+function finish(db: Db, job: Job, status: FinishStatus, error: string | null, out?: VerifyOutcome | null, candidates?: number | null, ledger?: SourceRunLedger, mode?: 'discover', publication?: DiscoveryPublication): Promise<boolean>
+function finish(db: DbLike, job: Job, status: FinishStatus, error: string | null, out: VerifyOutcome | null = null, candidates: number | null = null, ledger?: SourceRunLedger, mode?: 'discover', publication?: DiscoveryPublication): boolean | Promise<boolean> {
   if (accountingFailed.has(job)) { status = 'failed'; error = 'accounting_failed'; out = null; candidates = null }
   else if (uncertainSpend.has(job) || spendAttemptUncertain()) { status = 'failed'; error = 'accounting_uncertain'; out = null; candidates = null }
   else if (spendAttemptRejected() !== null && status === 'done') { status = 'failed'; error = rejectionCode(spendAttemptRejected()!); out = null; candidates = null }
@@ -917,33 +921,55 @@ function finish(db: Database.Database, job: Job, status: 'done' | 'failed' | 'pe
   if (out) excludeSupplied(job, out)
   const leads = out?.leads ?? []
   const review = out?.review ?? []
-  // IMMEDIATE: the ownership read then the writes in one deferred transaction fail at once with SQLITE_BUSY (snapshot upgrade, busy_timeout does not apply) if another process committed in between.
-  const owned = sqliteTransaction(db, function* (t) {
+  const legacy = 'kind' in db ? null : db
+  function* publish(t: Tx): TxBody<boolean> {
     if (!(yield* ownAttemptStep(t, job))) return false
     const now = Math.floor(Date.now() / 1000)
     const insertedKeys = yield* publishScanRows(t, job, leads, review, now, mode)
-    // Save the contacts before the ledger acknowledges its pending model
-    // calls. A rejected contact write must not discard that usage record.
+    // Save contact evidence before recording the attempt's source counts.
     if (mode === 'discover' && out && publication) yield* publication.saveContacts(t)
-    // Only a finished, owned repeat consumes freshness. Never mark an early
-    // publication or a failed attempt as seen, or touch another tenant's watch.
-    if (mode === 'discover' && status === 'done' && job.watch_id &&
-        db.prepare('SELECT 1 FROM watches WHERE id = ? AND user_id = ?').get(job.watch_id, job.user_id)) {
-      markWatchLeads(db, job.watch_id, job.id)
+    if (mode === 'discover' && status === 'done' && job.watch_id) {
+      // A watch's freshness belongs to one workspace and must be read after the preceding publisher commits.
+      const lock = t.kind === 'pg' ? ' FOR UPDATE' : ''
+      if (yield* t.get(`SELECT 1 FROM watches WHERE id = ? AND user_id = ?${lock}`, [job.watch_id, job.user_id])) {
+        if (legacy) markWatchLeads(legacy, job.watch_id, job.id)
+        else yield* watchLeadsStep(t, job.watch_id, job.id)
+      }
     }
-    ledger?.write(db, job.id, job.attempts, out ? leads : null, out ? review : null, insertedKeys)
+    if (ledger) {
+      if (legacy) ledger.write(legacy, job.id, job.attempts, out ? leads : null, out ? review : null, insertedKeys)
+      else yield* ledger.writeAttributionStep(t, job.id, job.attempts, out ? leads : null, out ? review : null, insertedKeys)
+    }
     yield* finalizeScanStep(t, job, { status, error, candidates, verified: status === 'done' ? leads.length : null,
       needsReview: status === 'done' ? review.length : null, dropped: out?.dropped ?? null }, Math.floor(Date.now() / 1000))
     if (mode === 'discover' && status === 'done' && publication) yield* publication.markEnrichment(t)
-    if (limit) putBackScheduled(db, job, limit, Math.floor(Date.now() / 1000))
+    if (legacy && limit) yield* putBackScheduledStep(t, job, limit, Math.floor(Date.now() / 1000))
     return true
+  }
+  function recordEnd(store: Db, owned: boolean): boolean {
+    if (owned && status === 'done') void searchFinished(store, job.user_id, job.id, leads.length, review.length)
+    if (owned && status === 'failed' && error) reportScanFailure(job, error, failureCause.get(job) ?? null)
+    return owned
+  }
+  if (!('kind' in db)) return recordEnd(sqliteDb(db), sqliteTransaction(db, publish))
+  return db.tx(publish).then(async owned => {
+    if (owned && ledger) {
+      try { await ledger.writeStoredDiagnostics(db, job, out ? leads : null, out ? review : null) }
+      catch (e) { captureError(e, { source: 'worker', where: 'scan:diagnostics', tenantId: job.user_id, ref: job.id }) }
+    }
+    if (owned && limit) {
+      // The report's provenance marker and the schedule move still commit together, apart from the result.
+      try {
+        await db.tx(function* (t) {
+          if (yield* ownStoredAttemptStep(t, job)) yield* putBackScheduledStep(t, job, limit, Math.floor(Date.now() / 1000))
+        })
+      } catch (e) { captureError(e, { source: 'worker', where: 'scan:put-back', tenantId: job.user_id, ref: job.id }) }
+    }
+    return recordEnd(db, owned)
   })
-  if (owned && status === 'done') void searchFinished(sqliteDb(db), job.user_id, job.id, leads.length, review.length) // #1616: counts only
-  // A fault ending reports one event to the error reporter; an expected one (nothing found, a spending stop, no key) reports nothing
-  // (lib/scan/failure-report.ts lists every ending). After the write, only for the attempt that wrote it, and it can never change the result.
-  if (owned && status === 'failed' && error) reportScanFailure(job, error, failureCause.get(job) ?? null)
-  return owned
 }
+
+export { finish as finishScanPublication }
 
 // The honest ways a scan can stop when its sources gave it nothing and the paid fallback cannot run. Sources that ran
 // clean and found nothing (no_discovery) searched everything the run was allowed to use. Sources that could not conclude
@@ -4003,28 +4029,30 @@ export async function previewIcp(db: Database.Database, tenantId: string, query:
   }
 }
 
-// Called inside the transaction that ends the job, after the job's own row says how it ended.
-function putBackScheduled(db: Database.Database, job: { id: string; user_id: string; attempts: number; watch_id?: string | null }, limit: { retryAt: number | null; calls: number }, now: number): boolean {
-  // 'refused' rows were stopped before they were sent. Anything else that is not one of the proven refusals may have run.
-  const { n } = db.prepare("SELECT count(*) AS n FROM scan_spend_calls WHERE scan_job_id = ? AND status <> 'refused'").get(job.id) as { n: number }
-  if (!onlyProvenRefusals(n, limit)) return false
-  const monitor = job.watch_id ? undefined : monitorOf(db, job.id)
-  if (!job.watch_id && !monitor) return false
-  // Count only a prior run whose own report says its schedule was actually moved.
-  // Old rate-limit rows and runs refused after paid work have no marker and reset the consecutive cap.
-  const recentRows = (job.watch_id
-    ? db.prepare(`SELECT (SELECT r.report FROM scan_run_report r WHERE r.job_id = j.id ORDER BY r.attempt DESC LIMIT 1) AS report
+function* putBackScheduledStep(t: Tx, job: Pick<Job, 'id' | 'user_id' | 'attempts' | 'watch_id'>, limit: { retryAt: number | null; calls: number }, now: number): TxBody<boolean> {
+  // Rows other than the proven refusals may have incurred a charge.
+  const counted = yield* t.get<{ n: number }>("SELECT count(*) AS n FROM scan_spend_calls WHERE scan_job_id = ? AND status <> 'refused'", [job.id])
+  if (!counted || !onlyProvenRefusals(Number(counted.n), limit)) return false
+  let monitor: string | undefined
+  if (!job.watch_id) {
+    // Old SQLite stores can predate monitors. Postgres expects the migrated schema.
+    if (t.kind === 'sqlite' && !(yield* t.all<{ name: string; type: string }>('PRAGMA main.table_list')).some(r => r.name === 'monitor_runs' && r.type === 'table')) return false
+    monitor = (yield* t.get<{ id: string }>('SELECT monitor_id AS id FROM monitor_runs WHERE job_id = ?', [job.id]))?.id
+    if (!monitor) return false
+  }
+  // Only prior runs whose own report says their schedule moved count toward the cap.
+  const recentRows = job.watch_id
+    ? yield* t.all<{ report: string | null }>(`SELECT (SELECT r.report FROM scan_run_report r WHERE r.job_id = j.id ORDER BY r.attempt DESC LIMIT 1) AS report
         FROM scan_jobs j WHERE j.watch_id = ? AND j.user_id = ? AND j.id <> ?
-        ORDER BY j.created_at DESC, j.insert_seq DESC LIMIT ?`).all(job.watch_id, job.user_id, job.id, MAX_PUT_BACKS)
-    : db.prepare(`SELECT (SELECT rr.report FROM scan_run_report rr WHERE rr.job_id = j.id ORDER BY rr.attempt DESC LIMIT 1) AS report
+        ORDER BY j.created_at DESC, j.insert_seq DESC LIMIT ?`, [job.watch_id, job.user_id, job.id, MAX_PUT_BACKS])
+    : yield* t.all<{ report: string | null }>(`SELECT (SELECT rr.report FROM scan_run_report rr WHERE rr.job_id = j.id ORDER BY rr.attempt DESC LIMIT 1) AS report
         FROM monitor_runs r JOIN scan_jobs j ON j.id = r.job_id
         WHERE r.monitor_id = ? AND j.user_id = ? AND j.id <> ?
-        ORDER BY j.created_at DESC, j.insert_seq DESC LIMIT ?`).all(monitor, job.user_id, job.id, MAX_PUT_BACKS)) as { report: string | null }[]
+        ORDER BY j.created_at DESC, j.insert_seq DESC LIMIT ?`, [monitor ?? null, job.user_id, job.id, MAX_PUT_BACKS])
   const at = nextRetryTime(recentRows.map(row => ({ put_back_at: parsePutBackAt(row.report) })), limit.retryAt, now)
   if (at === null) return false
-  // The schedule move and its provenance marker are in the caller's transaction.
-  // If there is no current report, leave the schedule alone instead of creating an uncounted retry.
-  const saved = db.prepare('SELECT report FROM scan_run_report WHERE job_id = ? AND attempt = ?').get(job.id, job.attempts) as { report: string } | undefined
+  // Without a report, the schedule move could not count toward later retries.
+  const saved = yield* t.get<{ report: string }>('SELECT report FROM scan_run_report WHERE job_id = ? AND attempt = ?', [job.id, job.attempts])
   if (!saved) return false
   let report: { stop?: Record<string, unknown> | null }
   try { report = JSON.parse(saved.report) as { stop?: Record<string, unknown> | null } } catch { return false }
@@ -4033,15 +4061,10 @@ function putBackScheduled(db: Database.Database, job: { id: string; user_id: str
   const marked = JSON.stringify(report)
   if (marked.length > MAX_REPORT_CHARS) return false
   const moved = job.watch_id
-    ? db.prepare('UPDATE watches SET next_run_at = ? WHERE id = ? AND user_id = ? AND active = 1 AND next_run_at > ?').run(at, job.watch_id, job.user_id, at)
-    : db.prepare('UPDATE monitors SET next_run_at = ? WHERE id = ? AND user_id = ? AND enabled = 1 AND next_run_at > ?').run(at, monitor, job.user_id, at)
+    ? yield* t.run('UPDATE watches SET next_run_at = ? WHERE id = ? AND user_id = ? AND active = 1 AND next_run_at > ?', [at, job.watch_id, job.user_id, at])
+    : yield* t.run('UPDATE monitors SET next_run_at = ? WHERE id = ? AND user_id = ? AND enabled = 1 AND next_run_at > ?', [at, monitor ?? null, job.user_id, at])
   if (moved.changes !== 1) return false
-  const savedMarker = db.prepare('UPDATE scan_run_report SET report = ? WHERE job_id = ? AND attempt = ?').run(marked, job.id, job.attempts)
+  const savedMarker = yield* t.run('UPDATE scan_run_report SET report = ? WHERE job_id = ? AND attempt = ?', [marked, job.id, job.attempts])
   if (savedMarker.changes !== 1) throw new Error('put-back report changed during the terminal transaction')
   return true
-}
-
-function monitorOf(db: Database.Database, jobId: string): string | undefined {
-  try { return (db.prepare('SELECT monitor_id AS id FROM monitor_runs WHERE job_id = ?').get(jobId) as { id: string } | undefined)?.id }
-  catch (e) { if (/no such table/i.test(String(e))) return undefined; throw e } // a store without monitors has none to move
 }
