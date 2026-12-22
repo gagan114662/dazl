@@ -173,21 +173,75 @@ export function tombstoneLedgerEntry(t: Tombstone): string {
   return JSON.stringify({ kind: 'dazl-tenant-tombstone', deleted_tenant: t.deleted_tenant, requested_at: Number(t.requested_at), requested_by: t.requested_by, policy: JSON.parse(t.policy) })
 }
 
-// Workspaces (lib/workspaces.ts): the tenant is an organization, and a personal workspace's id is its founder's users.id,
-// whose row also holds the workspace profile. Deleting a workspace that is shared (a team workspace, other members in
-// it, or a founder who belongs to another workspace) would either delete a person still using dazl elsewhere or leave
-// this workspace's profile on their account. Until the owner decides how that works, it is refused, never guessed.
-// Runs with the tombstone, then again inside the first step (before anything is revoked) and the erase step. App
-// writes are READ COMMITTED, so a membership insert that straddles the tombstone is not refused by isolation; it is
-// waited for (the step holds the tenant's advisory lock, which that insert's guard shares) and then found by the
-// re-check: the deletion stops at 'requested' with nothing revoked, or at 'cancelled' if it arrives later, for the
-// operator to resolve and resume.
-function* refuseSharedWorkspace(tx: Tx, cols: Map<string, string[]>, tenant: string): TxBody<void> {
-  if (!cols.has('organizations') || !cols.has('memberships')) return
-  const org = yield* tx.get<{ kind: string }>('SELECT kind FROM organizations WHERE id = ?', [tenant])
-  if (org && org.kind !== 'personal') throw new Error('team workspaces cannot be deleted yet (docs/TENANT-LIFECYCLE.md, decision 9)')
-  if (yield* tx.get('SELECT 1 FROM memberships WHERE tenant_id = ? AND member_id <> ?', [tenant, tenant])) throw new Error('the workspace has other members: deletion refused (docs/TENANT-LIFECYCLE.md, decision 9)')
-  if (yield* tx.get('SELECT 1 FROM memberships WHERE member_id = ? AND tenant_id <> ?', [tenant, tenant])) throw new Error('the founder belongs to another workspace: deletion refused (docs/TENANT-LIFECYCLE.md, decision 9)')
+type WorkspaceTarget = { kind: 'personal' | 'team'; name: string }
+const LEGACY_TARGET: WorkspaceTarget = { kind: 'personal', name: '' }
+export async function workspaceDeletionTarget(db: DbLike, tenant: string): Promise<WorkspaceTarget> {
+  return await asDb(db).get<WorkspaceTarget>('SELECT kind, name FROM organizations WHERE id = ?', [tenant]) ?? LEGACY_TARGET
+}
+
+export class WorkspaceDeletionBlocked extends Error {}
+
+function* lockTeamDeletionAccounts(tx: Tx, cols: Map<string, string[]>, tenant: string): TxBody<void> {
+  if (tx.kind !== 'pg' || !cols.has('memberships') || !cols.has('organizations')) return
+  // Removals in other workspaces and simultaneous requests for the owner's last two workspaces must not
+  // race the fallback membership check. Membership changes already lock accounts before workspaces.
+  yield* tx.all(`SELECT u.id FROM users u JOIN memberships m ON m.member_id = u.id
+    JOIN organizations o ON o.id = m.tenant_id WHERE o.id = ? AND o.kind = 'team' AND m.role = 'owner'
+    ORDER BY u.id FOR UPDATE OF u`, [tenant])
+}
+
+// Check again under the exclusive lock before revoking and before erasing. At READ COMMITTED a membership
+// write can straddle the tombstone; the lock waits for it so the next check sees the committed membership.
+function* checkWorkspaceDeletion(tx: Tx, cols: Map<string, string[]>, tenant: string, actorId?: string, request = false): TxBody<WorkspaceTarget> {
+  if (!cols.has('organizations') || !cols.has('memberships')) return LEGACY_TARGET
+  const org = (yield* tx.get<WorkspaceTarget>('SELECT kind, name FROM organizations WHERE id = ?', [tenant])) ?? LEGACY_TARGET
+  if (org.kind === 'team') {
+    // At request time serialize with team membership changes. Take the shared advisory lock before the
+    // workspace row so a competing erase cannot hold the exclusive lock while waiting to delete that row.
+    if (request && tx.kind === 'pg') {
+      yield* tx.get('SELECT pg_advisory_xact_lock_shared(hashtext(?))', [tenant])
+      if (!(yield* tx.get('SELECT id FROM organizations WHERE id = ? FOR UPDATE', [tenant]))) {
+        throw new WorkspaceDeletionBlocked('This workspace no longer exists.')
+      }
+    }
+    if (yield* tx.get('SELECT 1 FROM users WHERE id = ?', [tenant])) throw new WorkspaceDeletionBlocked('This team workspace shares an account ID. Contact support before deleting it.')
+    const members = yield* tx.all<{ member_id: string; role: string }>('SELECT member_id, role FROM memberships WHERE tenant_id = ? LIMIT 2', [tenant])
+    if (members.length > 1) throw new WorkspaceDeletionBlocked('Other members still use this workspace. Hand off ownership and leave, or ask the other members to leave before deleting it.')
+    const owner = members[0]
+    if ((owner && owner.role !== 'owner') || (actorId !== undefined && owner?.member_id !== actorId)) throw new WorkspaceDeletionBlocked('Only the remaining owner can delete this workspace.')
+    if (owner && !(yield* tx.get(`SELECT 1 FROM memberships m JOIN organizations o ON o.id = m.tenant_id
+      WHERE m.member_id = ? AND m.tenant_id <> ? AND NOT EXISTS (SELECT 1 FROM tenant_tombstones t WHERE t.deleted_tenant = m.tenant_id)`, [owner.member_id, tenant]))) {
+      throw new WorkspaceDeletionBlocked('Keep access to another workspace before deleting this one.')
+    }
+    const planCols = cols.get('tenant_plans')
+    if (planCols) {
+      const ended = cols.has('stripe_ended_subscriptions') ? ' AND NOT EXISTS (SELECT 1 FROM stripe_ended_subscriptions e WHERE e.tenant_id = p.tenant_id AND e.subscription_id = p.stripe_subscription_id)' : ''
+      const checkout = planCols.includes('checkout_key') ? ' OR p.checkout_key IS NOT NULL OR p.checkout_session_id IS NOT NULL' : ''
+      if (yield* tx.get(`SELECT 1 FROM tenant_plans p WHERE p.tenant_id = ? AND (p.plan = 'pro' OR (p.stripe_subscription_id IS NOT NULL${ended})${checkout})`, [tenant])) {
+        throw new WorkspaceDeletionBlocked('This workspace still has a paid plan or checkout. Contact support to end billing before deleting it.')
+      }
+    }
+  } else {
+    if (yield* tx.get('SELECT 1 FROM memberships WHERE tenant_id = ? AND member_id <> ?', [tenant, tenant])) throw new WorkspaceDeletionBlocked('This workspace has other members. They must leave before you delete your account.')
+    if (actorId !== undefined && actorId !== tenant) throw new WorkspaceDeletionBlocked('Only the account holder can delete this account.')
+    if (yield* tx.get('SELECT 1 FROM memberships WHERE member_id = ? AND tenant_id <> ?', [tenant, tenant])) throw new WorkspaceDeletionBlocked('The founder belongs to another workspace. Leave your other workspaces before deleting your account.')
+    if (yield* tx.get(`SELECT 1 FROM organizations o WHERE o.kind = 'team' AND o.created_by = ? AND NOT EXISTS (
+      SELECT 1 FROM memberships m JOIN users u ON u.id = m.member_id WHERE m.tenant_id = o.id AND m.role = 'owner' AND m.member_id <> ?)`, [tenant, tenant])) {
+      throw new WorkspaceDeletionBlocked('A team you founded has no other owner. Hand it off or delete it before deleting your account.')
+    }
+  }
+  return org
+}
+
+export async function workspaceDeletionBlock(db: DbLike, tenant: string, actorId: string): Promise<string | null> {
+  const d = asDb(db), cols = await tableColumns(d)
+  try {
+    await d.tx(tx => checkWorkspaceDeletion(tx, cols, tenant, actorId))
+    return null
+  } catch (e) {
+    if (e instanceof WorkspaceDeletionBlocked) return e.message
+    throw e
+  }
 }
 
 // What a retention policy cannot keep, because deleting something else removes or rewrites the retained rows: a
@@ -216,6 +270,7 @@ function validPolicy(p: DeletionPolicy | undefined, scope: Map<string, Scope>): 
   for (const t of p.retainTables ?? []) {
     if (!scope.has(t)) throw new Error(`retainTables: ${t} is not a tenant-scoped table`)
     if (CREDENTIAL_TABLES.includes(t)) throw new Error(`retainTables: ${t} holds credentials and is always deleted`)
+    if (t === 'memberships') throw new Error('retainTables: memberships grant access and are always deleted')
   }
   return { suppressions: p.suppressions, retainTables: [...(p.retainTables ?? [])].sort() }
 }
@@ -224,7 +279,7 @@ function validPolicy(p: DeletionPolicy | undefined, scope: Map<string, Scope>): 
 // points). `requestedAt` is the time of the original request when a deletion is re-applied from the ledger (default:
 // now). `lockTimeoutMs` (Postgres) bounds how long the request and each step wait for the tenant's in-flight writers before
 // giving up with nothing changed (default 5 s). Returns the tombstone after the run.
-export async function deleteTenant(d: DbLike, tenant: string, o: { policy?: DeletionPolicy; requestedBy?: string; now?: number; requestedAt?: number; until?: DeletionState; lockTimeoutMs?: number } = {}): Promise<Tombstone> {
+export async function deleteTenant(d: DbLike, tenant: string, o: { policy?: DeletionPolicy; requestedBy?: string; actorId?: string; now?: number; requestedAt?: number; until?: DeletionState; lockTimeoutMs?: number } = {}): Promise<Tombstone> {
   const db = asDb(d)
   const now = o.now ?? Math.floor(Date.now() / 1000)
   const scope = new Map((await tenantScope(db)).map(s => [s.table, s]))
@@ -252,7 +307,8 @@ export async function deleteTenant(d: DbLike, tenant: string, o: { policy?: Dele
         // hung writer of this tenant would block a new request indefinitely. On timeout the whole request rolls
         // back: no tombstone, gate row or event survives.
         if (tx.kind === 'pg') yield* tx.get("SELECT set_config('lock_timeout', ?, true)", [`${lockTimeoutMs}ms`])
-        yield* refuseSharedWorkspace(tx, cols, tenant)
+        yield* lockTeamDeletionAccounts(tx, cols, tenant)
+        yield* checkWorkspaceDeletion(tx, cols, tenant, o.actorId, true)
         yield* tx.run("INSERT INTO tenant_tombstones (deleted_tenant, requested_at, requested_by, state, policy) VALUES (?, ?, ?, 'requested', ?) ON CONFLICT (deleted_tenant) DO NOTHING",
           [tenant, requestedAt, requestedBy, JSON.stringify(policy)])
         yield* closingEventTx(tx, tenant, requestedBy, 'tenant.deletion_requested', requestedAt)
@@ -281,6 +337,12 @@ export async function deleteTenant(d: DbLike, tenant: string, o: { policy?: Dele
       await db.tx(function* (tx) {
         if (db.kind === 'pg') {
           yield* tx.get("SELECT set_config('lock_timeout', ?, true)", [`${lockTimeoutMs}ms`])
+          if (to === 'erased') {
+            // Invitation acceptance locks the account before its workspace and the membership's advisory locks.
+            // Take that account lock first before erasing the account or clearing it from a team.
+            yield* tx.get('SELECT id FROM users WHERE id = ? FOR UPDATE', [tenant])
+            yield* lockTeamDeletionAccounts(tx, cols, tenant)
+          }
           yield* tx.get('SELECT pg_advisory_xact_lock(hashtext(?))', [tenant])
         }
         yield* body(tx)
@@ -299,8 +361,7 @@ export async function deleteTenant(d: DbLike, tenant: string, o: { policy?: Dele
   const erase = [...scope.keys()].filter(x => !retain.has(x) && !UNGUARDED.has(x)).sort((a, b) => depth(scope, b) - depth(scope, a) || a.localeCompare(b))
 
   if (!await advance('requested', 'revoked', function* (tx) {
-    // decision 9 with the rows as they are now, before anything is revoked (a membership that straddled the tombstone)
-    yield* refuseSharedWorkspace(tx, cols, tenant)
+    yield* checkWorkspaceDeletion(tx, cols, tenant, o.actorId)
     for (const x of CREDENTIAL_TABLES) if (has(x)) yield* del(tx, x)
   })) return t
   if (!await advance('revoked', 'cancelled', function* (tx) {
@@ -312,9 +373,7 @@ export async function deleteTenant(d: DbLike, tenant: string, o: { policy?: Dele
     }
   })) return t
   if (!await advance('cancelled', 'erased', function* (tx) {
-    // decision 9 once more, right before the erase (a membership that arrived between the first step and this one on
-    // a store without the member_id guard)
-    yield* refuseSharedWorkspace(tx, cols, tenant)
+    const target = yield* checkWorkspaceDeletion(tx, cols, tenant, o.actorId)
     // unexpired evidence copies may only be deleted under this tenant's purge gate (lib/scan/evidence-copies.ts)
     const gate = has('evidence_purge_gate') && has('lead_evidence_copies')
     if (gate) yield* tx.run('INSERT INTO evidence_purge_gate (tenant_id) VALUES (?) ON CONFLICT (tenant_id) DO NOTHING', [tenant])
@@ -323,8 +382,12 @@ export async function deleteTenant(d: DbLike, tenant: string, o: { policy?: Dele
     // rate-limit counters are global, but a key can carry the tenant id as one of its ':'-separated parts (lib/rate-limit.ts):
     // those go too, matched as a whole part, so another tenant whose id extends this one keeps its counters
     if (cols.has('rate_limits')) yield* tx.run("DELETE FROM rate_limits WHERE (':' || key || ':') LIKE ? ESCAPE '\\'", [`%:${tenant.replace(/[\\%_]/g, m => `\\${m}`)}:%`])
-    yield* tx.run('DELETE FROM users WHERE id = ?', [tenant])
-    if (has('memberships')) yield* tx.run('DELETE FROM organizations WHERE id = ?', [tenant])
+    if (target.kind === 'personal') {
+      // Founder attribution is not an ownership role. Clear it without minting a new trial principal from the successor.
+      if (cols.has('organizations')) yield* tx.run("UPDATE organizations SET created_by = '' WHERE kind = 'team' AND created_by = ?", [tenant])
+      yield* tx.run('DELETE FROM users WHERE id = ?', [tenant])
+    }
+    if (cols.has('organizations')) yield* tx.run('DELETE FROM organizations WHERE id = ?', [tenant])
     yield* closingEventTx(tx, tenant, t!.requested_by, 'tenant.deletion_erased', now)
   })) return t
   await advance('erased', 'completed', function* (tx) {
@@ -372,7 +435,8 @@ export async function reapplyTombstones(d: DbLike, ledgerLines: string[], now?: 
       const e = JSON.parse(line) as { kind: string; deleted_tenant: string; requested_at: number; requested_by: string; policy: DeletionPolicy }
       if (e.kind !== 'dazl-tenant-tombstone' || typeof e.deleted_tenant !== 'string') throw new Error('not a tenant tombstone ledger line')
       tenant = e.deleted_tenant
-      const t = await deleteTenant(d, e.deleted_tenant, { policy: e.policy, requestedBy: `${e.requested_by} (re-applied after restore)`, requestedAt: Number(e.requested_at) || undefined, now })
+      const actorId = /^user:([\w-]+)(?: \(re-applied after restore\))*$/.exec(e.requested_by)?.[1]
+      const t = await deleteTenant(d, e.deleted_tenant, { policy: e.policy, actorId, requestedBy: `${e.requested_by} (re-applied after restore)`, requestedAt: Number(e.requested_at) || undefined, now })
       applied.push({ tenant: e.deleted_tenant, state: t.state })
     } catch (err) {
       failed.push({ tenant, reason: err instanceof Error ? err.message : String(err) })

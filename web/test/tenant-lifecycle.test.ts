@@ -222,9 +222,9 @@ test('restored backup: a refused ledger line does not stop the later ones; every
   restored.close()
 })
 
-test('shared workspaces are refused, never guessed: a team workspace, other members, a founder in another workspace', async () => {
+test('shared workspaces are refused, never guessed: a team ID colliding with an account, other members, a founder in another workspace', async () => {
   const cases: [string, (db: Database.Database) => void, RegExp][] = [
-    ['team', db => db.prepare("UPDATE organizations SET kind = 'team' WHERE id = ?").run(A), /team workspaces cannot be deleted yet/],
+    ['ID collision', db => db.prepare("UPDATE organizations SET kind = 'team' WHERE id = ?").run(A), /team workspace shares an account ID/],
     ['member', db => db.prepare("INSERT INTO memberships (tenant_id, member_id, role, created_at) VALUES (?, ?, 'viewer', 1)").run(A, B), /other members/],
     ['elsewhere', db => db.prepare("INSERT INTO memberships (tenant_id, member_id, role, created_at) VALUES (?, ?, 'viewer', 1)").run(B, A), /founder belongs to another workspace/],
   ]

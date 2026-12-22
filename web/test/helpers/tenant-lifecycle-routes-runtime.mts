@@ -125,4 +125,31 @@ test('tenant lifecycle routes: request flow, gates, and isolation', async () => 
   assert.ok(!JSON.stringify(bx).includes('ta~'), "B's export holds nothing of A's rows")
 })
 
+// Team erasure must tell the owner why it was refused without starting a deletion.
+test('the delete route returns a safe 409 for a team with another member', async () => {
+  const db = new Database(':memory:')
+  try {
+    migrateAllSqlite(db)
+    setScanDb(db)
+    const teamId = 'northline-sales'
+    db.prepare("INSERT INTO users (id, email, password_hash, salt) VALUES (?, ?, 'x', 'y')").run(A, 'mara@northline.example')
+    db.prepare("INSERT INTO users (id, email, password_hash, salt) VALUES (?, ?, 'x', 'y')").run(B, 'devon@northline.example')
+    db.prepare("INSERT INTO organizations (id, name, kind, created_by, created_at) VALUES (?, 'Northline Sales', 'team', ?, 1)").run(teamId, A)
+    const join = db.prepare('INSERT INTO memberships (tenant_id, member_id, role, created_at) VALUES (?, ?, ?, 1)')
+    join.run(teamId, A, 'owner')
+    join.run(teamId, B, 'operator')
+    setUser({ id: teamId, actorId: A, business_name: 'Northline Sales' })
+    const response = await deleteRoute.POST(req('/api/tenant/lifecycle/delete', 'POST', { confirm_tenant: teamId, suppressions: 'retain' }))
+    assert.equal(response.status, 409)
+    const body = await response.json()
+    assert.equal(body.ok, false)
+    assert.match(body.error, /^Other members still use this workspace\./)
+    assert.equal(body.state, null)
+    assert.equal(await tombstone(sqliteDb(db), teamId), undefined)
+  } finally {
+    setUser(null)
+    db.close()
+  }
+})
+
 console.log('TENANT LIFECYCLE ROUTES ok')
