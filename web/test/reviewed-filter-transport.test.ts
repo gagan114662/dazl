@@ -88,6 +88,11 @@ test('#2084: status distinguishes a reviewed one-off from a repeated watch', asy
   try {
     const oneOff = await s.shown() as unknown as { outcome: { wordings: { path: string }[] } }
     assert.equal(oneOff.outcome.wordings[0].path, 'search_model')
+    const overLimit = JSON.stringify({ summary: 'Confirmed audience', ...filters, signals: [...Array(8).fill(recordedSignalWords[0]), recordedSignalWords[1]] })
+    s.db.prepare('UPDATE scan_jobs SET icp=? WHERE id=?').run(overLimit, s.id)
+    const limited = await s.shown() as unknown as { outcome: { wordings: { text: string; path: string }[] } }
+    assert.equal(limited.outcome.wordings.find(reading => reading.text === recordedSignalWords[1])?.path, 'unread')
+    s.db.prepare('UPDATE scan_jobs SET icp=? WHERE id=?').run(JSON.stringify({ summary: 'Confirmed audience', ...filters }), s.id)
     s.db.prepare('INSERT INTO watches (id, user_id, query, icp, next_run_at) VALUES (?, ?, ?, ?, ?)').run('watch-2084', account, s.job.query, s.job.icp, 1)
     s.db.prepare('UPDATE scan_jobs SET watch_id=? WHERE id=?').run('watch-2084', s.id)
     const watch = await s.shown() as unknown as { outcome: { wordings: { path: string }[] } }
