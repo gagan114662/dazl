@@ -13,7 +13,7 @@ import { migrateReplies, acceptReadConsent } from "../lib/outreach/replies.ts"
 import { migrateSequences } from "../lib/outreach/sequences.ts"
 import { sqliteDb } from "../lib/db/client.ts"
 import { migrateSmtpMailboxes, saveSmtpMailbox } from "../lib/email/smtp-store.ts"
-import { imapProblemLine } from "../lib/email/imap-state-copy.ts"
+import { imapProblemLine, imapUnreadableLine } from "../lib/email/imap-state-copy.ts"
 import { readingState } from "../lib/outreach/reply-reading.ts"
 import { completeOAuth, startOAuth, GMAIL_READ_SCOPE } from "../lib/gmail/oauth.ts"
 
@@ -46,4 +46,15 @@ test("Gmail and IMAP both read: an IMAP failure is told, and its recovery clears
 test("CONTROL: Gmail alone, as before", async () => {
   const db = await workspace(false)
   assert.deepEqual(await readingState(sqliteDb(db), "A", NOW), { consent_accepted: true, read_granted: true, account: "pat@gmail.example", reading_problem: null, reading_notice: null })
+})
+
+
+test("an unreadable-mail notice belongs only to the app-password mailbox connected now", async () => {
+  const db = await workspace(true)
+  const note = db.prepare("INSERT INTO autopilot_audit (id, tenant_id, message_id, action, detail, created_at) VALUES (?, 'A', ?, 'imap_message_unreadable', 'one message was too large', ?)")
+  note.run("old-mailbox-note", "old@acme.example", NOW - 60)
+  note.run("current-mailbox-note", MAILBOX.username.toLowerCase(), NOW - 30)
+  assert.equal((await readingState(sqliteDb(db), "A", NOW)).reading_notice, imapUnreadableLine(1))
+  db.prepare("DELETE FROM autopilot_audit WHERE id = 'current-mailbox-note'").run()
+  assert.equal((await readingState(sqliteDb(db), "A", NOW)).reading_notice, null, "an old mailbox's note is not shown after a replacement")
 })
