@@ -31,7 +31,6 @@ test('Home is one question, one field and Start search; what you sell and the se
 
 test('Home shows nothing under the field until there is something to show, and never a tile of zero', () => {
   const results = code('app/app/home-results.tsx')
-  assert.match(results, /if \(empty && unfinished\.length === 0\) return null/)
   assert.match(results, /=> n === 0 \? null : \(/)
   assert.match(results, /\{!noneReady && <Link href=\{readyHref\}/)
   assert.equal(results.includes('results-empty'), false, 'no "Nothing yet" line')

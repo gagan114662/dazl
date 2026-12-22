@@ -24,7 +24,7 @@ function component(path: string, imports: Record<string, unknown>) {
 const button = component('leads/retry-search.tsx', {})
 const empty = { since: 100, window_days: 30, tiles: { leads: 0, contacted: 0, replied: 0, interested: 0 }, by_signal: [], companies: 0, unnamed_leads: 0, latest_leads: [], latest_replies: [] }
 const failure = (i: number) => ({ id: String(i).repeat(24), created_at: 100 + i, status: 'failed', query: 'Request ' + i, has_retry_offer: true, error: 'provider_rejected' })
-function render(jobs: unknown[], results: unknown = empty, ready: unknown = { ready: 0, judged: 1 }) {
+function render(jobs: unknown[] | 'failed' | null, results: unknown = empty, ready: unknown = { ready: 0, judged: 1 }) {
   const state = [results, ready, jobs]
   const panel = component('home-results.tsx', {
     react: { useState: () => [state.shift()], useEffect: () => {} },
@@ -92,6 +92,14 @@ test('Home keeps eligible searches retryable alongside a missing offer and an un
 
 test('An empty workspace, cancellations and old failures stay quiet', () => {
   assert.equal(render([{ ...failure(1), error: 'cancelled' }, { ...failure(2), created_at: 99 }]), '')
+  assert.equal(render(null), '')
+})
+
+test('An empty Home reports an unread search history instead of treating it as empty', () => {
+  const html = render('failed')
+  assert.match(html, /data-testid="history-unread"/)
+  assert.match(html, /Recent search history could not be loaded\. Refresh to retry\./)
+  assert.doesNotMatch(html, /data-testid="home-results"/)
 })
 
 test('latest leads show readiness only for the exact checked lead and search, and reply status stays distinct', () => {
