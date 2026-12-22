@@ -1,0 +1,3 @@
+[
+  { "issue": 2259, "check": "ops/acceptance/checks/pro-offer-search-readiness.sh", "evidenceOnly": true }
+]
