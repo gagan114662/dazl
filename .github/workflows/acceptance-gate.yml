@@ -1,8 +1,6 @@
 name: acceptance-gate
-# docs/design/issue-closure-gate.md. Every job here reports what it actually did: success means the check ran and
-# passed, failure means it ran and failed, and a check with nothing to run is SKIPPED by a job-level `if` - never a
-# green step that only echoes "nothing to do". Nothing here closes an issue: the reviewer/owner closes issues after
-# deploy + live proof (docs/PROCESS.md § "Closing issues").
+# docs/design/issue-closure-gate.md. The required tagged-tests verdict distinguishes verified no work from missing
+# evidence. The worker runs only for selected issues. Nothing here replaces the evidence required to close an issue.
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened]
@@ -54,55 +52,43 @@ jobs:
             console.log("No closing keyword in the PR body or its commit messages.");
           '
 
-  # Which "Refs #N" issues declare at least one test NAMED with #N (static scan: runs no test, installs nothing).
   tag-scope:
     if: github.event_name == 'pull_request'
     runs-on: ${{ github.event_name == 'pull_request' && vars.PR_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
     outputs:
       numbers: ${{ steps.scope.outputs.numbers }}
+      revision: ${{ steps.scope.outputs.revision }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.sha }}
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Referenced issues that have a tagged test
+      - name: Resolve current pull request and tagged scope
         id: scope
-        working-directory: web
         env:
-          BODY: ${{ github.event.pull_request.body }}
-        run: |
-          set -euo pipefail
-          nums=$(node -e '
-            const b = process.env.BODY || "";
-            const re = /\brefs?\b\s*:?\s*(#[1-9]\d{0,6}\b(?:\s*(?:,|\/|&|and)?\s*#[1-9]\d{0,6}\b)*)/gi;
-            const s = new Set([...b.matchAll(re)].flatMap((m) => [...m[1].matchAll(/#(\d+)/g)].map((x) => x[1])));
-            console.log([...s].join(" "));
-          ')
-          if [ -z "$nums" ]; then
-            echo "numbers=" >> "$GITHUB_OUTPUT"
-            echo "No Refs #N in the PR body: tagged-tests will be SKIPPED."
-            exit 0
-          fi
-          node scripts/gate-check.mjs --list $nums | tee -a "$GITHUB_OUTPUT"
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/tagged-test-coverage.mjs scope
 
-  # Additive evidence: runs the tests named #N for each referenced issue with one; fails unless at least one tagged
-  # test executed and everything passed (counts printed). SKIPPED when no referenced issue has a tagged test.
-  tagged-tests:
+  tagged-test-worker:
     needs: tag-scope
-    if: needs.tag-scope.outputs.numbers != ''
+    if: needs.tag-scope.outputs.numbers != '' && needs.tag-scope.outputs.numbers != 'none'
     runs-on: ${{ github.event_name == 'pull_request' && vars.PR_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: web
+    outputs:
+      revision: ${{ steps.evidence.outputs.revision }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -110,10 +96,42 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci
-      - name: gate-check on the referenced issues (evidence only; a PASS never closes an issue)
+        working-directory: web
+      - name: Run selected tagged tests and record their evidence
+        id: evidence
         env:
-          NUMBERS: ${{ needs.tag-scope.outputs.numbers }}
-        run: node scripts/gate-check.mjs ${NUMBERS//,/ }
+          SCOPE_NUMBERS: ${{ needs.tag-scope.outputs.numbers }}
+          SCOPE_REVISION: ${{ needs.tag-scope.outputs.revision }}
+        run: node .github/scripts/tagged-test-coverage.mjs worker
+
+  # GitHub accepts a skipped required job, so the required name belongs to the verdict, not the conditional worker.
+  tagged-tests:
+    needs: [tag-scope, tagged-test-worker]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ${{ github.event_name == 'pull_request' && vars.PR_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify the scope and worker result for this revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCOPE_RESULT: ${{ needs.tag-scope.result }}
+          SCOPE_NUMBERS: ${{ needs.tag-scope.outputs.numbers }}
+          SCOPE_REVISION: ${{ needs.tag-scope.outputs.revision }}
+          WORKER_RESULT: ${{ needs.tagged-test-worker.result }}
+          WORKER_REVISION: ${{ needs.tagged-test-worker.outputs.revision }}
+        run: node .github/scripts/tagged-test-coverage.mjs verdict
 
   # Live sandbox-CRM check (scripts/crm-live-acceptance.mts, #634). Never runs on pull_request (SKIPPED there): a key
   # in a job that executes the PR head's own web/lib/crm code could be read by any same-repo PR that edits it

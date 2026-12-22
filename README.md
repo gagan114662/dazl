@@ -81,6 +81,12 @@ Worker tests run separately:
 
 A passing build does not prove that the deployed server serves matching HTML and static chunks. Check the live UI after deployment, and use only an explicitly approved test inbox for send tests.
 
+### Tagged-test coverage on pull requests
+
+Use `Refs #N` and name an issue's regression test with `#N`. The required `tagged-tests` verdict uses the pull request's current body, references removed by its latest body edit, tags in changed test files, and the base and proposed merge trees. An issue labelled `needs-tagged-tests` requires a tag even if it did not have one on the base. If the verdict cannot establish scope or a required issue has no tag left, it fails. Reviewers still check issue obligations that aren't visible in these inputs.
+
+When scope proves no tests are required, the verdict says so and skips the worker. Otherwise, each selected issue must have a passing, executed tagged test from the same workflow run and revision. If the verdict asks for fresh evidence after a selective rerun, rerun all jobs. A passing verdict does not replace live issue-closure checks. CRM sandbox jobs remain manual-only on `main`; this verdict does not establish tagged coverage for the merge queue.
+
 ## License and notices
 
 See [LICENSE](LICENSE). Existing copyright attribution is retained. Third-party notices in [web/NOTICE](web/NOTICE) also apply.

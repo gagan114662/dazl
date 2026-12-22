@@ -30,13 +30,22 @@ const tagIn = (n) => new RegExp(`#${n}(?![0-9])`)
 // A test()/it() call (incl. .only/.skip/.todo) whose first string-literal argument contains #N.
 const declRe = (n) => new RegExp(`\\b(?:test|it)(?:\\.\\w+)?\\(\\s*(['"\`])(?:(?!\\1)[^\\\\\\n]|\\\\.)*?#${n}(?![0-9])`)
 
+const testFile = /\.test\.(ts|mts|mjs)$/
+export const isTagTestPath = (path) => path.startsWith('test/') && testFile.test(path) &&
+  !path.split('/').slice(1, -1).some((part) => SKIP_DIRS.has(part))
+
+export function declaredIssues(source) {
+  const candidates = new Set([...source.matchAll(/#([1-9][0-9]{0,6})(?![0-9])/g)].map((match) => match[1]))
+  return [...candidates].filter((n) => declRe(n).test(source))
+}
+
 function listTestFiles(absDir, skipDirs) {
   const out = []
   for (const name of readdirSync(absDir)) {
     const p = join(absDir, name)
     const st = statSync(p)
     if (st.isDirectory()) { if (!skipDirs.has(name)) out.push(...listTestFiles(p, skipDirs)) }
-    else if (/\.test\.(ts|mts|mjs)$/.test(name)) out.push(relative(WEB_ROOT, p).split('\\').join('/'))
+    else if (testFile.test(name)) out.push(relative(WEB_ROOT, p).split('\\').join('/'))
   }
   return out
 }

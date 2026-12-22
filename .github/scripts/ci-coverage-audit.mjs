@@ -2,9 +2,25 @@
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
-export function audit({ head, required, expected, checks, statuses, staleChecks = [], staleStatuses = [] }) {
+const crmJobs = new Set(['crm-sandbox-preflight', 'crm-sandbox-acceptance'])
+function crmPrRunId(repo, head, check) {
+  if (!repo || !crmJobs.has(check.name) || check.head_sha !== head || check.status !== 'completed' || check.conclusion !== 'skipped') return null
+  const prefix = `https://github.com/${repo}/actions/runs/`
+  if (!check.details_url?.startsWith(prefix)) return null
+  const match = /^(\d+)\/job\/(\d+)$/.exec(check.details_url.slice(prefix.length))
+  return match?.[2] === String(check.id) ? match[1] : null
+}
+
+export function audit({ head, required, expected, checks, statuses, staleChecks = [], staleStatuses = [], repo, tier, runs = new Map() }) {
   const observations = [
-    ...checks.map(c => ({ name: c.name, sha: c.head_sha, app: c.app?.id, state: c.status === 'completed' ? c.conclusion : c.status, id: c.id })),
+    ...checks.map(c => {
+      const id = tier === 'draft' || tier === 'ready' ? crmPrRunId(repo, head, c) : null
+      const run = runs.get(id)
+      // GitHub may omit the PR list. The event, head and check suite prove this exact job ran under PR conditions.
+      const plannedSkip = id !== null && String(run?.id) === id && run?.head_sha === head && run.event === 'pull_request' &&
+        run.path === '.github/workflows/acceptance-gate.yml' && c.check_suite?.id != null && run.check_suite_id === c.check_suite.id
+      return { name: c.name, sha: c.head_sha, app: c.app?.id, state: c.status === 'completed' ? c.conclusion : c.status, id: c.id, plannedSkip }
+    }),
     ...statuses.map(s => ({ name: s.context, sha: s.sha, app: null, state: s.state, id: s.id })),
   ]
   const stale = [
@@ -19,7 +35,7 @@ export function audit({ head, required, expected, checks, statuses, staleChecks 
     const current = matching[0]
     const sources = new Set(matching.map(o => o.app ?? 'status'))
     const prior = stale.some(o => o.name === identity.name && o.sha !== head && (identity.app === null || identity.app === o.app))
-    const result = sources.size > 1 ? 'ambiguous identity' : current ? (current.state === 'success' ? 'success' : current.state === 'skipped' || current.state === 'neutral' ? 'unexpectedly skipped' : current.state || 'not run') : prior ? 'stale' : 'missing or not run'
+    const result = sources.size > 1 ? 'ambiguous identity' : current ? (current.plannedSkip ? 'skipped as planned' : current.state === 'skipped' || current.state === 'neutral' ? 'unexpectedly skipped' : current.state || 'not run') : prior ? 'stale' : 'missing or not run'
     return { ...identity, result, observed: current?.state ?? null }
   })
 }
@@ -54,7 +70,15 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     const coverage = JSON.parse(execFileSync(process.execPath, ['.github/scripts/ci-coverage-plan.mjs', base, head], { encoding: 'utf8' }))
     const expected = ['fast-pr', ...(coverage.team.run || tier === 'merge-group' ? ['team-journey'] : []), ...((coverage.backup.run || tier === 'merge-group') && tier !== 'draft' ? ['backup-tests'] : [])]
     if (tier === 'merge-group') expected.splice(expected.indexOf('fast-pr'), 1)
-    const rows = audit({ head, required, expected, ...current, staleChecks: previous.checks, staleStatuses: previous.statuses })
+    const runs = new Map()
+    if (tier !== 'merge-group') {
+      const ids = new Set(current.checks.map((check) => crmPrRunId(repo, head, check)).filter(Boolean))
+      for (const id of ids) {
+        try { runs.set(id, api(`${root}/actions/runs/${id}`)[0]) }
+        catch { console.warn(`Could not verify the workflow event for run ${id}; its CRM skips are not waived.`) }
+      }
+    }
+    const rows = audit({ head, required, expected, ...current, staleChecks: previous.checks, staleStatuses: previous.statuses, repo, tier, runs })
     const deferred = [
       ...(!coverage.team.run && tier !== 'merge-group' ? [{ name: 'team-journey', reason: 'No Team or shared path selected.' }] : []),
       ...(!coverage.backup.run && tier !== 'merge-group' ? [{ name: 'backup-tests', reason: 'No backup or shared path selected.' }] : tier === 'draft' ? [{ name: 'backup-tests', reason: 'Backup tests are deferred for this draft.' }] : []),
@@ -65,7 +89,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       result: row.result === 'unexpectedly skipped' ? 'skipped as planned' : row.result === 'missing or not run' ? 'not run' : row.result,
     }))
     console.log(JSON.stringify({ version: 1, repo, branch, head, tier, reference, coverage, rows, deferred: deferredRows }, null, 2))
-    if (rows.some(r => r.result !== 'success')) process.exitCode = 1
+    if (rows.some(r => r.result !== 'success' && r.result !== 'skipped as planned')) process.exitCode = 1
   } catch (error) {
     console.error(`CI coverage audit could not establish the hosted contract: ${error.message}`)
     process.exitCode = 2
