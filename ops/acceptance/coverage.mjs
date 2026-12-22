@@ -4,6 +4,7 @@
 // This never executes a check, evaluates its correctness, marks an issue passed or changes GitHub.
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { validCriteria } from './receipts.mjs'
 
 export function inventory(issues, manifest) {
   if (!Array.isArray(issues) || !Array.isArray(manifest)) throw new Error('Expected two arrays')
@@ -21,7 +22,8 @@ export function inventory(issues, manifest) {
   for (const entry of manifest) {
     const id = entry?.issue
     if (!Number.isSafeInteger(id) || id < 1 || typeof entry.check !== 'string' || !entry.check.trim() ||
-        (entry.evidenceOnly !== undefined && typeof entry.evidenceOnly !== 'boolean')) {
+        (entry.evidenceOnly !== undefined && typeof entry.evidenceOnly !== 'boolean') ||
+        (entry.criteria !== undefined && !validCriteria(entry.criteria))) {
       throw new Error('Invalid check entry')
     }
     if (checks.has(id)) throw new Error('Duplicate check for #' + id)
