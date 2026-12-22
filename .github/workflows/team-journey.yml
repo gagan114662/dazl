@@ -42,7 +42,6 @@ jobs:
       SITECRAWL_ENABLED: '0'
       NEWS_SEARCH_ENABLED: '0'
       NEXT_TELEMETRY_DISABLED: '1'
-      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/team-journey-browser
       RUNS: ${{ inputs.runs || '10' }}
     steps:
       - name: Check the number of runs
@@ -63,7 +62,7 @@ jobs:
       # what chromium.launch() starts in headless mode; --with-deps installs its OS libraries on this runner each time.
       - uses: actions/cache@v4
         with:
-          path: ${{ runner.temp }}/team-journey-browser
+          path: ~/.cache/ms-playwright
           key: playwright-team-journey-shell-v1-1.63.0-${{ runner.os }}-${{ runner.arch }}
       - name: Install Playwright for this job
         run: |
