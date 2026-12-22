@@ -34,3 +34,19 @@ jobs:
           node-version: 22
       - name: Rehearse the page files and the packaged fixture preflight
         run: sudo env "PATH=$PATH" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" bash ops/release/rehearse-pages.sh
+  # Started by hand only: the real Next build of the staging path, with an old-only page file requested after a second release
+  # (ops/staging/e2e-test.sh).  It builds the app twice, so it stays off ordinary pull requests.
+  real-next-e2e:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Staging deploy end to end on real Next builds
+        run: sudo env "PATH=$PATH" bash ops/staging/e2e-test.sh 2>&1 | tee /tmp/e2e.log

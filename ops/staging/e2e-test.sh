@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end test of ops/staging/deploy.sh as root on a throwaway machine (docs/STAGING.md). NOT run in CI: it creates
+# End-to-end test of ops/staging/deploy.sh as root on a throwaway machine (docs/STAGING.md). Not part of pull-request CI (the release-rehearsal workflow runs it on request): it creates
 # a system user and runs real npm/next builds. Everything lives under one temporary directory; the "service" is
 # next start launched as the service user with the env file's values passed by root (as systemd's EnvironmentFile and
 # User= would). Run from the repo root:  sudo bash ops/staging/e2e-test.sh
