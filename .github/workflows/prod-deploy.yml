@@ -148,5 +148,4 @@ jobs:
           OPEN_ISSUES="$RUNNER_TEMP/open-issues.json"
           gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 1000 --json number,state > "$OPEN_ISSUES"
           node ops/acceptance/coverage.mjs "$MANIFEST" < "$OPEN_ISSUES"
-          # Shadow: receipts are printed as log lines, so no extra step or upload can change the deploy result.
-          node ops/acceptance/run-batch.mjs "$MANIFEST" https://dazl.ai "$SHA" --receipts-out -
+          node ops/acceptance/run-batch.mjs "$MANIFEST" https://dazl.ai "$SHA"

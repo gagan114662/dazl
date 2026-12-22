@@ -74,11 +74,11 @@ async function observe() {
 }
 function collect(issue, check, criteria, evidenceOnly, before, after) {
   try {
-    if (!before || before !== after) { console.log(`::warning::#${issue}: no receipts, ${base} did not serve one readable commit before and after the check`); return }
+    if (!before || before !== sha || after !== sha) { console.log(`::warning::#${issue}: no receipts, ${base} did not serve the checked commit ${sha.slice(0, 8)} both before and after the check`); return }
     const checkDigest = createHash('sha256').update(readFileSync(check)).digest('hex')
     const { GITHUB_SERVER_URL: server, GITHUB_REPOSITORY: repo, GITHUB_RUN_ID: runId } = process.env
     const runUrl = server && repo && runId ? `${server}/${repo}/actions/runs/${runId}` : null
-    receipts.push(...receiptsFor({ issue, check, checkDigest, criteria, evidenceOnly, base, before, after, observedAt: new Date().toISOString(), runId, runUrl }))
+    receipts.push(...receiptsFor({ issue, check, checkDigest, criteria, evidenceOnly, base, sha, before, after, observedAt: new Date().toISOString(), runId, runUrl }))
   } catch (e) { console.log(`::warning::#${issue}: no receipts (${String(e?.message ?? e).slice(0, 160)})`) }
 }
 for (const { issue, check, evidenceOnly, criteria } of list) {

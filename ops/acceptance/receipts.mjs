@@ -33,25 +33,30 @@ export const CRITERIA_VERSION = 1
 // A criterion's revision changes whenever its words change, so a receipt for the old words cannot cover the new ones.
 // Only whitespace is folded (a reflow keeps proof); case and punctuation can matter in a literal, so they count. The
 // parser version is part of the hash: a change to how items are read makes older receipts stale rather than reused.
-export const criterionRevision = text => sha256(`criteria-v${CRITERIA_VERSION}\n${String(text).replace(/\s+/g, ' ').trim()}`).slice(0, 12)
+// Whitespace inside an inline code span is a literal and stays as written.
+const fold = text => String(text).replace(/(`+)[\s\S]*?\1|\s+/g, m => m[0] === '`' ? m : ' ').trim()
+export const criterionRevision = text => sha256(`criteria-v${CRITERIA_VERSION}\n${fold(text)}`).slice(0, 12)
 
 // The "- [ ]" checklist docs/PROCESS.md asks for. Hidden text (HTML comments, fenced and <pre>/<code> blocks) does not count;
-// everything else of an item does: its first line and every following line up to a blank line, a heading or the next
-// top-level item, nested items and lazy continuation included, so the revision covers the criterion's complete text.
+// everything else of an item does: its first line and every following line up to a heading or the next top-level item,
+// nested items, lazy continuation and indented paragraphs after a blank line included, so the revision covers the whole item.
 // Ids are positions: moving or editing a criterion changes its id or revision, which makes older receipts stale.
 // Only hidden text (HTML comments, fenced and <pre> blocks) is dropped; inline code and HTML are meaningful literals and stay.
 const withoutHidden = body => String(body ?? '').replace(/\r/g, '').replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
   .replace(/<!--[\s\S]*?(?:-->|$)/g, '').replace(/<pre\b[^>]*>[\s\S]*?(?:<\/pre\s*>|$)/gi, '')
   .replace(/^[ \t]*(```+|~~~+)[\s\S]*?(?:^[ \t]*\1[^\n]*$|(?![\s\S]))/gm, '')
 // A criterion is a task item at the top level (indent 0-1); deeper items, lazy lines and indented lines are its text; a
-// blank line, heading, quote or the next top-level item ends it. Quoted lines are someone else's words, never appended.
+// blank line followed by an unindented line, a heading, a quote or the next top-level item ends it. Quoted lines are
+// someone else's words, never appended.
 export function criteriaFromBody(body) {
   const out = []
-  let open = null
+  let open = null, blank = false
   for (const line of withoutHidden(body).split('\n')) {
     const m = /^[ \t]?[-*+][ \t]+\[[ xX]\][ \t]+(\S.*)$/.exec(line)
-    const ends = line.trim() === '' || /^[ \t]{0,3}(?:#{1,6}[ \t]|>)/.test(line) || /^[ \t]?[-*+][ \t]/.test(line)
+    if (line.trim() === '') { blank = true; continue }
+    const ends = /^[ \t]{0,3}(?:#{1,6}[ \t]|>)/.test(line) || /^[ \t]?[-*+][ \t]/.test(line) || (blank && !/^(?: {2,}|\t)\S/.test(line))
     if (m) { open = [m[1]]; out.push(open) } else if (open && !ends) { open.push(line.trim()) } else { open = null }
+    blank = false
   }
   return out.map((parts, i) => { const text = parts.join(' '); return { id: `c${i + 1}`, text, revision: criterionRevision(text) } })
 }
@@ -63,13 +68,13 @@ export const validCriteria = list => Array.isArray(list) && list.length > 0 &&
     typeof c.revision === 'string' && /^[0-9a-f]{12}$/.test(c.revision) &&
     (c.complete === undefined || typeof c.complete === 'boolean')) && new Set(list.map(c => c.id)).size === list.length
 
-export function environmentOf(baseUrl) {
-  let host = ''
-  try { host = new URL(baseUrl).host.toLowerCase() } catch { /* an unreadable URL is not prod */ }
-  return { kind: host === PROD_HOST ? 'prod' : 'staging', host }
-}
-
 export const PROD_ORIGIN = 'https://dazl.ai'
+// Production is the canonical HTTPS origin only: the same host over http or on another port is not the production site.
+export function environmentOf(baseUrl) {
+  let url = null
+  try { url = new URL(baseUrl) } catch { /* an unreadable URL is not prod */ }
+  return { kind: url?.origin === PROD_ORIGIN ? 'prod' : 'staging', host: url?.host.toLowerCase() ?? '' }
+}
 // The commit the site itself says it serves, read over the network; null when it cannot be read or the reply came from
 // somewhere else (a redirect is never followed). The deploy workflow's own smoke step reads the same field.
 export async function observeRevision(baseUrl, fetchImpl = fetch, timeoutMs = 15_000) {
@@ -81,11 +86,11 @@ export async function observeRevision(baseUrl, fetchImpl = fetch, timeoutMs = 15
   } catch { return null }
 }
 
-// Receipts for one passing check. The site must have served the same commit before and after the check ran, otherwise the
-// check cannot be tied to one release and no receipt is made. `complete` is per criterion: on an evidenceOnly entry only a
+// Receipts for one passing check. The site must have served the commit the check was given (`sha`, its SHA env) both before and
+// after it ran, otherwise the check cannot be tied to one release and no receipt is made. `complete` is per criterion: on an evidenceOnly entry only a
 // criterion the manifest marks complete is.
-export function receiptsFor({ issue, check, checkDigest, criteria, evidenceOnly, base, before, after, observedAt, runId, runUrl }) {
-  if (!before || before !== after) return []
+export function receiptsFor({ issue, check, checkDigest, criteria, evidenceOnly, base, sha, before, after, observedAt, runId, runUrl }) {
+  if (!FULL_SHA.test(sha ?? '') || before !== sha || after !== sha) return []
   return criteria.map(criterion => buildScriptedReceipt({ issue, criterion, check, checkDigest, baseUrl: base, revision: after, complete: !evidenceOnly || criterion.complete === true, observedAt, runId, runUrl }))
 }
 
@@ -119,16 +124,22 @@ export function receiptsFromComments(comments) {
   return out
 }
 
-// The lines a step printed: GitHub opens a step with "##[group]Run <script>" ... "##[endgroup]" and the output follows until the
-// next step. Only steps whose script runs the acceptance runner count, so an echo or another step cannot supply a receipt.
-export function acceptanceOutput(log) {
+// The lines the acceptance step printed. `step` is that step's own record from the jobs API (started_at, completed_at): a line
+// counts only when GitHub stamped it inside that window AND it follows a "##[group]Run" header that runs the acceptance runner,
+// so output of an earlier or later step, or a line outside the step's recorded time, never supplies a receipt.
+export function acceptanceOutput(log, step) {
+  const from = Date.parse(step?.started_at), to = Date.parse(step?.completed_at)
+  if (!Number.isFinite(from) || !Number.isFinite(to)) return []
   const out = []
   let inHeader = false, header = ''
   for (const raw of String(log ?? '').replace(/\r/g, '').split('\n')) {
-    const line = raw.replace(/^\S+Z /, '')
+    const stamped = /^(\S+Z) (.*)$/.exec(raw)
+    if (!stamped) continue
+    const at = Date.parse(stamped[1]), line = stamped[2]
+    if (!(at >= from && at <= to)) { inHeader = false; header = ''; continue }
     if (line.startsWith('##[group]Run ')) { inHeader = true; header = line; continue }
     if (inHeader) { if (line.startsWith('##[endgroup]')) inHeader = false; else header += '\n' + line; continue }
-    if (/ops\/acceptance\/run-batch\.mjs/.test(header)) out.push(raw)
+    if (/ops\/acceptance\/run-batch\.mjs/.test(header)) out.push(line)
   }
   return out
 }
@@ -137,11 +148,11 @@ export function acceptanceOutput(log) {
 // the run's own record and `log` its recorded output; each "Proof receipt v1: {...}" line must name that run. Log lines may
 // carry GitHub's leading timestamp. A run's existence alone proves nothing; its own printed lines are the evidence.
 // The run must have finished, and its acceptance step's own lines are what count; accepted receipts carry the run's finish time.
-export function receiptsFromRunLog(log, run) {
+export function receiptsFromRunLog(log, run, step) {
   const accepted = [], unverified = []
   if (!run || run.status !== 'completed' || !/(^|\/)prod-deploy\.yml$/.test(run.path ?? '') || !Number.isFinite(Date.parse(run.updated_at))) return { accepted, unverified, run: null }
-  for (const line of acceptanceOutput(log)) {
-    const m = new RegExp(`^(?:\\S+Z )?Proof receipt v${RECEIPT_VERSION}: (\\{.*\\})\\s*$`).exec(line)
+  for (const line of acceptanceOutput(log, step)) {
+    const m = new RegExp(`^Proof receipt v${RECEIPT_VERSION}: (\\{.*\\})\\s*$`).exec(line)
     if (!m) continue
     let r
     try { r = JSON.parse(m[1]) } catch { continue }
@@ -150,13 +161,16 @@ export function receiptsFromRunLog(log, run) {
   return { accepted, unverified, run }
 }
 
-// The run's own record and the log of each of its jobs that ran the acceptance step, read from GitHub. Throws when unreadable.
+// The run's own record, its `deploy` job of the same attempt, that job's "Scripted acceptance" step record and the job log, read
+// from GitHub. Throws when unreadable; `step` is null when the attempt has no finished acceptance step.
+export const DEPLOY_JOB = 'deploy'
 export function loadRun(repo, runId, ghApi) {
   const run = JSON.parse(ghApi(`repos/${repo}/actions/runs/${runId}`))
   if (String(run?.id) !== String(runId)) throw new Error(`run ${runId}: GitHub returned another run`)
   const jobs = JSON.parse(ghApi(`repos/${repo}/actions/runs/${runId}/jobs`)).jobs ?? []
-  const log = jobs.filter(j => (j.steps ?? []).some(st => /^Scripted acceptance/.test(st.name ?? '') && ['success', 'failure'].includes(st.conclusion))).map(j => ghApi(`repos/${repo}/actions/jobs/${j.id}/logs`)).join('\n')
-  return { run, log }
+  const job = jobs.find(j => j?.name === DEPLOY_JOB && String(j.run_id) === String(run.id) && j.run_attempt === run.run_attempt)
+  const step = (job?.steps ?? []).find(st => /^Scripted acceptance/.test(st?.name ?? '') && ['success', 'failure'].includes(st.conclusion)) ?? null
+  return { run, step, log: step ? ghApi(`repos/${repo}/actions/jobs/${job.id}/logs`) : '' }
 }
 
 // created_at of the last "reopened" event; null when there is none; undefined when the history was not read or is malformed.
@@ -204,14 +218,26 @@ export function reportIssue({ issue, labels = [], receipts = [], deployed = null
   const criteria = criteriaFromBody(issue.body)
   const noDeploy = labels.map(l => String(l).toLowerCase()).includes(NO_DEPLOY_LABEL)
   const ctx = { issue: issue.number, criteria, deployed, onMain, noDeploy, lastReopenedAt }
-  const rows = criteria.map(c => {
-    const rejected = []
-    let eligible = null
+  const per = criteria.map(c => {
+    const rejected = [], ok = []
     for (const r of receipts) {
       if (r?.issue === issue.number && r?.criterion?.id !== c.id) continue
       const why = rejections(r, ctx)
-      if (why.length === 0) { eligible ??= r } else if (r?.issue === issue.number) rejected.push({ check: r?.check?.id ?? null, reasons: why })
+      if (why.length === 0) ok.push(r); else if (r?.issue === issue.number) rejected.push({ check: r?.check?.id ?? null, reasons: why })
     }
+    return { c, ok, rejected }
+  })
+  // A no-deploy issue closes at ONE main commit: the revision most criteria were verified at (ties: the later hash) is the
+  // only one that counts, so ready never mixes commits and the draft is released against the commit every criterion was seen at.
+  let anchor = deployed
+  if (noDeploy) {
+    const seen = new Map()
+    for (const { ok } of per) for (const rev of new Set(ok.map(r => r.revision))) seen.set(rev, (seen.get(rev) ?? 0) + 1)
+    anchor = [...seen].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? 1 : -1))[0]?.[0] ?? null
+  }
+  const rows = per.map(({ c, ok, rejected }) => {
+    const eligible = noDeploy ? ok.find(r => r.revision === anchor) ?? null : ok[0] ?? null
+    if (noDeploy) for (const r of ok) if (r.revision !== anchor) rejected.push({ check: r.check?.id ?? null, reasons: [`wrong revision: ${r.revision.slice(0, 8)} is not the one main commit ${String(anchor).slice(0, 8)} the issue is verified at`] })
     return { id: c.id, revision: c.revision, text: c.text, state: eligible ? 'verified' : 'missing', receipt: eligible, rejected }
   })
   const unlinked = receipts.filter(r => rejections(r, ctx).some(x => x.startsWith('unlinked')))
@@ -219,7 +245,7 @@ export function reportIssue({ issue, labels = [], receipts = [], deployed = null
   const verified = rows.filter(r => r.state === 'verified').length
   const status = rows.length === 0 ? 'blocked' : verified === rows.length ? 'ready' : verified > 0 ? 'partial' : 'blocked'
   return {
-    issue: issue.number, status, verified, criteria: rows.length, noDeploy, revision: (noDeploy ? rows.find(r => r.receipt)?.receipt.revision : deployed) ?? null,
+    issue: issue.number, status, verified, criteria: rows.length, noDeploy, revision: anchor ?? null,
     missing: rows.filter(r => r.state === 'missing').map(r => r.id),
     ...(rows.length === 0 ? { reason: 'the issue lists no "- [ ]" acceptance criteria' } : {}),
     rows, unlinked,
@@ -277,8 +303,8 @@ export async function buildReport({ repo, number, runIds = [], health = null, mo
   try { events = pages(ghApi(`repos/${repo}/issues/${number}/events`)); comments = pages(ghApi(`repos/${repo}/issues/${number}/comments`)) } catch { events = undefined; comments = [] }
   const receipts = receiptsFromComments(comments), runs = [], unverified = []
   for (const id of runIds) {
-    const { run, log } = loadRun(repo, id, ghApi)
-    const got = receiptsFromRunLog(log, run)
+    const { run, log, step } = loadRun(repo, id, ghApi)
+    const got = receiptsFromRunLog(log, run, step)
     receipts.push(...got.accepted); unverified.push(...got.unverified)
     runs.push({ id: run.id, url: run.html_url, verified: got.run !== null, receipts: got.accepted.length })
   }
