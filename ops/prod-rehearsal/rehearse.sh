@@ -291,11 +291,13 @@ code=$(served "$FORGE_URL/prod-prebuilt/prod-prebuilt-${SHA[A]}.json" /dev/null)
 ok "the forge serves the origin and the prebuilt assets over https"
 
 step "generation A is live as production runs it: dazl-prod@3104, enabled at boot, behind the dazl.ai block"
+# the app user cannot enter the runner's checkout, so the setup runs a root-owned copy of the release's own script
+PULL=$WORK/pull-release.sh; install -m 755 "$REPO/ops/prod/pull-release.sh" "$PULL"
 A=${SHA[A]}; DIR_A=$RELEASE_ROOT/dazl-${A:0:8}-prod
-env PROD_PREBUILT_BASE_URL="$FORGE_URL/prod-prebuilt" bash "$REPO/ops/prod/pull-release.sh" fetch "$A"
+env PROD_PREBUILT_BASE_URL="$FORGE_URL/prod-prebuilt" bash "$PULL" fetch "$A"
 as_app git clone -q "$FORGE_URL/dazl.git" "$DIR_A"
 as_app git -C "$DIR_A" checkout -q "$A"
-as_app bash "$REPO/ops/prod/pull-release.sh" extract "$A" "$DIR_A/web"
+as_app bash "$PULL" extract "$A" "$DIR_A/web"
 as_app sh -c 'umask 077; cat > "$1"' _ "$DIR_A/.release.env" < "$WORK/run.env"
 install -d -m 755 /etc/dazl-prod /etc/dazl-prod/ports
 printf 'DAZL_RELEASE=%s\n' "$DIR_A" > /etc/dazl-prod/ports/3104.conf
