@@ -12,7 +12,9 @@ export function proOfferLines({ includedSearches, ready }: ProSearchOffer): stri
   return [
     'Import people who comment on posts.',
     includedSearches === 0
-      ? 'Dazl still pays for your free searches. Pro doesn’t add more.'
+      ? ready
+        ? 'Dazl still pays for your free searches. Pro doesn’t add more.'
+        : 'Dazl isn’t paying for free searches right now. Pro doesn’t add any.'
       : ready
         ? `Dazl pays for up to ${includedSearches} ${includedSearches === 1 ? 'search' : 'searches'} a month if your workspace has no connected AI provider. Only searches you start yourself are included. Searches Dazl already paid for this month count toward that limit.`
         : proSearchesUnavailableLine(includedSearches),

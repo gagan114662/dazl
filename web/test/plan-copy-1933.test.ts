@@ -38,3 +38,11 @@ test('a configured Pro allowance that cannot run says so instead of promising th
   assert.equal(funding, 'Pro includes up to 5 searches a month paid for by Dazl, but Dazl isn’t paying for searches right now. Upgrading adds none until it does.')
   assert.match(billing, /provider bills you separately, from your first search/)
 })
+
+// With no allowance configured and Dazl-funded searches off, the offer said "Dazl still pays for your free searches"
+// right under the free card's "Free searches are currently unavailable."
+test('with no Pro allowance and free searches off, the offer does not say Dazl still pays for them', () => {
+  const lines = proOfferLines({ includedSearches: 0, ready: false })
+  assert.equal(lines[1], 'Dazl isn’t paying for free searches right now. Pro doesn’t add any.')
+  assert.doesNotMatch(lines.join(' '), /Dazl (?:still )?pays/)
+})
