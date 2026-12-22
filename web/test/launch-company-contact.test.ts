@@ -322,6 +322,12 @@ test('#1640 #2251 a timed-out optional replay keeps checked hint observations on
   await crawlJob(db, 'owner', job, {
     get, env: { SITECRAWL_CRAWL_BUDGET_MS: '1000' }, gapMs: 0,
     companyFirstContacts: true, buyerCitedUrls: [hint],
+    // The ordinary publisher lead must establish the shared completed crawl;
+    // the own-site lead then exercises the bounded authorized replay.
+    leads: [
+      { id: 'deadline-lead-0', company: 'Forest Care', source_url: publisher },
+      { id: 'deadline-lead-1', company: 'Forest Care', source_url: hint },
+    ],
   })
   assert.equal(reads.filter(read => read.url === hint && read.exact).length, 1,
     'the second lead exercises one exact authorized hinted replay')
