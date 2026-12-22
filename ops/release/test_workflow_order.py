@@ -147,33 +147,17 @@ class StagingPrebuiltConcurrency(unittest.TestCase):
         c = self.wf['jobs']['build']['concurrency']
         self.assertTrue(c['cancel-in-progress'])
         self.assertNotIn('github.sha', c['group'], 'a per-commit key would stop a newer push cancelling an older build')
-        self.assertIn('github.ref', c['group'], 'branches and pull requests must not cancel main builds')
-        self.assertIn('inputs.sha', c['group'], 'a named rebuild must not cancel the head build')
 
-    @staticmethod
-    def admits(cond, event, ref):
-        from types import SimpleNamespace
-        return bool(eval(cond.replace('&&', ' and ').replace('||', ' or '), {'__builtins__': {}}, {'github': SimpleNamespace(event_name=event, ref=ref)}))
+    def test_publish_is_admitted_only_for_main_runs_that_are_not_pull_requests(self):
+        self.assertEqual(self.wf['jobs']['publish']['if'], "github.event_name != 'pull_request' && github.ref == 'refs/heads/main'")
 
-    def test_only_main_runs_that_are_not_pull_requests_can_publish(self):
-        cond = self.wf['jobs']['publish']['if']
-        main = 'refs/heads/main'
-        self.assertTrue(self.admits(cond, 'push', main))
-        self.assertTrue(self.admits(cond, 'workflow_dispatch', main))
-        for event, ref in (('pull_request', main), ('push', 'refs/heads/other'), ('workflow_dispatch', 'refs/heads/other'), ('pull_request', 'refs/pull/1/merge')):
-            self.assertFalse(self.admits(cond, event, ref), (event, ref))
-
-    def test_the_admission_check_rejects_a_loosened_condition_that_keeps_both_predicates(self):
-        loose = "github.event_name != 'pull_request' || github.ref == 'refs/heads/main'"
-        self.assertTrue(self.admits(loose, 'push', 'refs/heads/other'), 'the control admits the wrong run, so the real condition must be judged by behavior')
-
-    def test_build_and_publish_use_different_groups(self):
-        self.assertNotEqual(self.wf['jobs']['build']['concurrency']['group'], self.wf['jobs']['publish']['concurrency']['group'])
+    def test_build_and_publish_keys_partition_by_ref_input_and_commit(self):
+        self.assertEqual(self.wf['jobs']['build']['concurrency']['group'], 'staging-prebuilt-${{ github.ref }}-${{ inputs.sha }}')
+        self.assertEqual(self.wf['jobs']['publish']['concurrency']['group'], 'staging-prebuilt-publish-${{ inputs.sha || github.sha }}')
 
     def test_publishers_of_one_commit_serialize_without_cancelling_an_upload(self):
         c = self.wf['jobs']['publish']['concurrency']
         self.assertIs(c['cancel-in-progress'], False)
-        self.assertIn('inputs.sha || github.sha', c['group'])
 
 
 class StagingPrebuiltCheckerGate(unittest.TestCase):
@@ -233,7 +217,7 @@ class StagingPrebuiltCheckerGate(unittest.TestCase):
             d = Path(d)
             (d / 'bin').mkdir()
             (d / 'bin' / 'git').write_text('#!/bin/bash\n[ "$1" = rev-parse ] && { echo "$FAKE_HEAD"; exit 0; }\n[ "$1" = merge-base ] && exit "$FAKE_ANCESTOR"\nexit 99\n')
-            (d / 'bin' / 'node').write_text('#!/bin/bash\n[ "$1" = scripts/check-fixture-route-artifact.mjs ] && exit "$(cat scripts/check-fixture-route-artifact.mjs)"\nexec "$REAL_NODE" "$@"\n')
+            (d / 'bin' / 'node').write_text('#!/bin/bash\nif [ "$1" = scripts/check-fixture-route-artifact.mjs ]; then rc=$(cat scripts/check-fixture-route-artifact.mjs); [ "$rc" = 0 ] || echo "FIXTURE CHECKER REPORTED A LEAK" >&2; exit "$rc"; fi\nexec "$REAL_NODE" "$@"\n')
             for f in ('git', 'node'):
                 (d / 'bin' / f).chmod(0o755)
             web = d / 'web'
@@ -287,7 +271,7 @@ class StagingPrebuiltCheckerGate(unittest.TestCase):
     def test_a_refused_build_stops_at_the_gate_and_leaves_nothing_to_publish(self):
         for case, reason in ((('push', '', self.TIP, self.TIP, 0, None), 'checker missing'),
                              (('workflow_dispatch', self.OLD, self.OLD, self.OLD, 1, None), 'checker missing'),
-                             (('workflow_dispatch', self.OLD, self.OLD, self.OLD, 0, 1), '')):
+                             (('workflow_dispatch', self.OLD, self.OLD, self.OLD, 0, 1), 'FIXTURE CHECKER REPORTED A LEAK')):
             built, left = self.build_and_manifest(*case)
             self.assertNotEqual(built.returncode, 0, case)
             self.assertIn(reason, built.stderr, case)
