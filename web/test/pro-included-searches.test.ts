@@ -4,7 +4,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { Db } from '../lib/db/client.ts'
-import { admitTrialScan, trialRefusal } from '../lib/billing/trial-budget.ts'
+import { admitTrialScan, proSearchOffer, trialRefusal } from '../lib/billing/trial-budget.ts'
+import { readTrialStatus } from '../lib/scan/trial.ts'
 import { proAllowance, proMonthMaxUsd } from '../lib/billing/pro-allowance.ts'
 import { priceDisclosure, PRICE_DISCLOSURE, savePlan } from '../lib/plans.ts'
 import { TRIAL_REFUSAL_COPY } from '../lib/trial-copy.ts'
@@ -98,6 +99,25 @@ bothEngines('Pro: a saved play\'s run never draws on the included searches, and 
   await savePlan(db, v.id, 'pro')
   await db.run("INSERT INTO trial_reservations (id, tenant_id, job_id, reserve_usd, day, created_at) SELECT 'm' || id, ?, NULL, 2.4, day, created_at FROM trial_reservations WHERE tenant_id = ? LIMIT 2", [v.id, u.id])
   assert.deepEqual(await admitTrialScan(db, v, { ...START, env: PRO_ENV, now: DEC_19 + 20 }), { ok: false, reason: 'plan_month_cap' })
+})
+
+// The offer read the configured count alone, so it promised included searches a deployment without Dazl-funded searches refuses.
+bothEngines('Pro: the offer calls its included searches ready exactly when a Pro account\'s search is admitted', async ({ db }) => {
+  const u = await user(db, uid(7007), 'founder@adventure-works.example')
+  await savePlan(db, u.id, 'pro')
+  const cases: [string, Record<string, string | undefined>, boolean][] = [
+    ['configured and funded', PRO_ENV, true],
+    ['no operator key', { ...PRO_ENV, DAZL_TRIAL_ANTHROPIC_KEY: undefined }, false],
+    ['no day ceiling', { ...PRO_ENV, DAZL_TRIAL_GLOBAL_DAILY_USD: undefined }, false],
+  ]
+  for (const [name, env, ready] of cases) {
+    assert.deepEqual(proSearchOffer(env as NodeJS.ProcessEnv), { includedSearches: 5, ready }, name)
+    // POST /api/scan asks the trial status first, then admission
+    const status = await readTrialStatus(db, u.id, '203.0.113.9', new Date(DEC_19 * 1000), env as NodeJS.ProcessEnv)
+    const admitted = status.funded && (await admitTrialScan(db, u, { ...START, env, now: DEC_19 })).ok
+    assert.equal(admitted, ready, `${name}: admission agrees with the offer`)
+  }
+  assert.deepEqual(proSearchOffer(FREE_ENV as NodeJS.ProcessEnv), { includedSearches: 0, ready: true }, 'no allowance configured')
 })
 
 test('the runner holds a job to the reserve its admission booked, not to the plan as it is later', async () => {

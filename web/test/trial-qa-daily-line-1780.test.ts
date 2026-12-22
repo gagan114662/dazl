@@ -6,7 +6,7 @@ import vm from 'node:vm'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
 import * as plans from '../lib/plans.ts'
-import { proOfferLines } from '../lib/billing/pro-offer-copy.ts'
+import { proOfferLines, type ProSearchOffer } from '../lib/billing/pro-offer-copy.ts'
 import * as trialCopy from '../lib/trial-copy.ts'
 import { usageLine } from '../lib/plan-usage-copy.ts'
 import * as planInterestCopy from '../lib/plan-interest-copy.ts'
@@ -19,7 +19,7 @@ const panel = ts.transpileModule(source, {
 
 const qa: trialCopy.TrialBlock = { funded: true, remaining: 3, cap: 3, used: 29, exempt: true }
 
-function renderPlan(trial: trialCopy.TrialBlock | null, billingAvailable = false, plan = 'free', status: string | null = null, canManageBilling = true, hasKey = !trial, includedSearches = 0) {
+function renderPlan(trial: trialCopy.TrialBlock | null, billingAvailable = false, plan = 'free', status: string | null = null, canManageBilling = true, hasKey = !trial, searchOffer: ProSearchOffer = { includedSearches: 0, ready: true }) {
   const exports = {} as { default: (props: object) => React.ReactElement }
   const usage = { plan, has_key: hasKey, scans_used: 0, scan_limit: plan === 'pro' ? null : 50, billing_status: status, can_manage_billing: canManageBilling, trial }
   vm.runInNewContext(panel, {
@@ -38,7 +38,7 @@ function renderPlan(trial: trialCopy.TrialBlock | null, billingAvailable = false
       return require(id)
     },
   })
-  return renderToStaticMarkup(exports.default({ billingAvailable, includedSearches }))
+  return renderToStaticMarkup(exports.default({ billingAvailable, searchOffer }))
 }
 
 test('#1780 Settings Plan shows the shared daily limit while QA searches are unlimited', () => {
@@ -101,8 +101,15 @@ test('keyless owners see the search limitation before checkout and the right rec
 })
 
 test('Settings shows the configured Pro search allowance before checkout for a workspace without a provider', () => {
-  const html = renderPlan(null, true, 'free', null, true, false, 5)
+  const html = renderPlan(null, true, 'free', null, true, false, { includedSearches: 5, ready: true })
   assert.match(html, /Dazl pays for up to 5 searches a month/)
   assert.match(html, /Upgrading adds the 5 included searches a month and will not unlock bulk domain imports\./)
   assert.doesNotMatch(html, /Pro doesn’t add more/)
+})
+
+test('Settings says a configured Pro allowance cannot run before checkout while Dazl-funded searches are off', () => {
+  const html = renderPlan(null, true, 'free', null, true, false, { includedSearches: 5, ready: false })
+  assert.match(html, /Pro includes up to 5 searches a month paid for by Dazl, but Dazl isn’t paying for searches right now\. Upgrading adds none until it does\./)
+  assert.match(html, /no saved provider connection\. Upgrading will not unlock more searches or bulk domain imports\./)
+  assert.doesNotMatch(html, /Dazl pays for up to 5|Upgrading adds the 5/)
 })
