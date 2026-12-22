@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
 import { randomBytes } from 'node:crypto'
+import { CODEX_MODEL } from '../../lib/llm/chatgpt-test.ts'
 
 export const GATEWAY = 'http://hermes.fixture.test:8900/api/hermes/analyze'
 export const SEARCH = 'http://search.fixture.test:8001'
@@ -46,6 +47,9 @@ export interface WorldOptions {
   onModel?: (call: ModelCall) => Response | void | Promise<Response | void>
   // How long the gateway takes to answer, so that several requests are in flight at once.
   holdMs?: number
+  // The gateway is the operator's flat-plan link (lib/llm/chatgpt-test.ts): its health offers the route and every answer comes
+  // from the plan's model, which costs a search nothing. The search must also run inside withChatgptTest for a listed account.
+  flatPlan?: boolean
 }
 
 export function world(opts: WorldOptions): World {
@@ -55,10 +59,10 @@ export function world(opts: WorldOptions): World {
   })
   const calls: ModelCall[] = [], flight = { now: 0, peak: 0 }, turns = new Map<string, number>()
   const classifiedUrls = new Set<string>()
-  const answered = (value: unknown, tokens: Tokens) => Response.json({ text: JSON.stringify(value), model: 'claude-sonnet-4-6', usage: { ...tokens, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } })
+  const answered = (value: unknown, tokens: Tokens) => Response.json({ text: JSON.stringify(value), model: opts.flatPlan ? CODEX_MODEL : 'claude-sonnet-4-6', usage: { ...tokens, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } })
   const fake = (async (input: unknown, init?: RequestInit) => {
     const u = new URL(String(input))
-    if (u.pathname === '/health') return Response.json(CONTRACT)
+    if (u.pathname === '/health') return Response.json(opts.flatPlan ? { ...CONTRACT, codex_test: true } : CONTRACT)
     const b = JSON.parse(String(init?.body)) as { queries?: string[]; prompt?: string; response_kind?: string }
     if (u.hostname === 'search.fixture.test') return Response.json(Object.fromEntries((b.queries ?? []).map(q => [q, docs.map(({ url, title, snippet }) => ({ url, title, snippet }))])))
     assert.equal(u.hostname, 'hermes.fixture.test', 'no other service is called')
