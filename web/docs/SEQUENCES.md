@@ -34,9 +34,10 @@ No scheduler setup or flag was changed as part of the implementation.
    sets that started before it (counting from when the first email could first
    have left, even if the person confirmed it late). The person opens their
    mailbox, stops the sequence of anyone who replied, opted out or whose email
-   bounced, and presses Nothing else needs stopping. That covers only the messages the page showed; one passed over
-   after keeps the hold. It releases only the sets the page lists (the newest
-   200); an older set stays held, since nothing there can stop it.
+   bounced, and presses Nothing else needs stopping on this page. That covers only the sets the page listed (the newest
+   200, ties by id) and the messages it showed. A message passed over after, a set
+   outside the list or one that enters it later stays held until its own
+   confirmation.
 
 The original message and sequence share a single approval state. Editing any
 message before sending clears every approval. Active sequences cannot be edited.

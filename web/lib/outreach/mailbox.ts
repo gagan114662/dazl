@@ -61,42 +61,44 @@ export function smtpFollowupWait(db: Database.Database, tenantId: string, sentFr
   if (!box || norm(box.email) !== norm(via.email)) return 'mailbox_reading_off'
   if (!sendingMailboxIsRead(db, tenantId)) return 'mailbox_read_failed'
   if (box.readAt === null || now - box.readAt > REPLY_SAFETY_STALE_S) return 'mailbox_reading_stale'
-  if (rootSentAt != null && unreadMessageHold(db, tenantId, via.email, rootSentAt, setId)) return 'mailbox_message_unread'
+  if (rootSentAt != null && setId !== undefined && unreadMessageHold(db, tenantId, via.email, rootSentAt, setId)) return 'mailbox_message_unread'
   return null
 }
 
-// A message the reader passed over unread may be a reply or an opt-out, and the read position has moved on, so no later
-// read rules it out. Every set that started in that mailbox before the pass waits until the person says they checked it:
-// the notes and the confirmations are audit rows keyed by the mailbox address (message_id), so neither the notice's age nor
-// another mailbox connected later changes the answer. A confirmation names how many notes the person was shown and covers
-// only those; a note written after, even in the same second, keeps the hold. Counting avoids comparing timestamps that tie.
-// A set that really got a reply, an opt-out or a delivery failure notice is stopped by the person, which ends it; the
-// confirmation says only that nothing else needs that.
+// A message the reader passed over unread may be a reply, an opt-out or a delivery failure, and the read position has
+// moved on, so no later read rules it out. Every set that started in that mailbox before the pass waits until the person
+// says they checked it: the notes and the confirmations are audit rows keyed by the mailbox address (message_id), so
+// neither the notice's age nor another mailbox connected later changes the answer. A confirmation names the sets the page
+// showed and how many notes it showed, one row per set, and covers exactly those: a note written after (counting avoids
+// comparing timestamps that tie), a set the page did not show, or one that later enters the list stays held. A set that
+// really got a reply, opt-out or failure notice is stopped by the person, which ends it; the confirmation says only that
+// nothing else needs that.
 const unreadKey = (email: string) => norm(email)
-const CHECKED_RE = /^checked (\d+)$/
-export function unreadNotes(db: Database.Database, tenantId: string, email: string): { count: number; newest: number | null; checked: number } {
+const CHECKED_RE = /^checked (\d+) set (.+)$/
+export function unreadNotes(db: Database.Database, tenantId: string, email: string, setId?: string): { count: number; newest: number | null; checked: number } {
   if (!tableExists(db, 'autopilot_audit')) return { count: 0, newest: null, checked: 0 }
   const skips = db.prepare("SELECT COUNT(*) AS n, MAX(created_at) AS at FROM autopilot_audit WHERE tenant_id = ? AND action = 'imap_message_unreadable' AND message_id = ?").get(tenantId, unreadKey(email)) as { n: number; at: number | null }
-  const rows = db.prepare("SELECT detail FROM autopilot_audit WHERE tenant_id = ? AND action = 'imap_unread_checked' AND message_id = ?").all(tenantId, unreadKey(email)) as { detail: string | null }[]
-  const checked = Math.max(0, ...rows.map(r => Number(CHECKED_RE.exec(r.detail ?? '')?.[1] ?? 0)))
+  const rows = setId === undefined ? [] : db.prepare("SELECT detail FROM autopilot_audit WHERE tenant_id = ? AND action = 'imap_unread_checked' AND message_id = ?").all(tenantId, unreadKey(email)) as { detail: string | null }[]
+  const checked = Math.max(0, ...rows.map(r => { const m = CHECKED_RE.exec(r.detail ?? ''); return m && m[2] === setId ? Number(m[1]) : 0 }))
   return { count: Number(skips.n), newest: skips.at, checked }
 }
-// The sequences page lists this many sets, newest first (GET /api/outreach/sequences). The person's confirmation covers
-// only sets they could see and stop there: a set past the list stays held, because nothing on the page can stop it.
+// The sequences page lists this many sets, newest first, ties broken by id (GET /api/outreach/sequences and this one
+// share the order). A confirmation can only name sets in that list, the ones the person could see and stop.
 export const SEQUENCES_LISTED = 200
-const listed = (db: Database.Database, tenantId: string, setId: string) =>
-  !!db.prepare('SELECT 1 FROM (SELECT id FROM sequences WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?) WHERE id = ?').get(tenantId, SEQUENCES_LISTED, setId)
-export function unreadMessageHold(db: Database.Database, tenantId: string, email: string, rootSentAt: number, setId?: string): boolean {
-  const u = unreadNotes(db, tenantId, email)
-  if (u.newest === null || rootSentAt > u.newest) return false
-  return u.count > u.checked || (setId !== undefined && !listed(db, tenantId, setId))
+export const LISTED_SEQUENCES_SQL = `SELECT id FROM sequences WHERE tenant_id = ? ORDER BY created_at DESC, id DESC LIMIT ${SEQUENCES_LISTED}`
+export function unreadMessageHold(db: Database.Database, tenantId: string, email: string, rootSentAt: number, setId: string): boolean {
+  const u = unreadNotes(db, tenantId, email, setId)
+  return u.newest !== null && rootSentAt <= u.newest && u.count > u.checked
 }
-// 'stale' when the page showed another mailbox or another number of notes than there are now: nothing is recorded.
-export function markUnreadChecked(db: Database.Database, tenantId: string, seen: { mailbox: unknown; count: unknown }, now = Math.floor(Date.now() / 1000)): 'ok' | 'stale' {
+// 'stale' when the page showed another mailbox, another number of notes or a set outside the list: nothing is recorded.
+export function markUnreadChecked(db: Database.Database, tenantId: string, seen: { mailbox: unknown; count: unknown; ids: unknown }, now = Math.floor(Date.now() / 1000)): 'ok' | 'stale' {
   const box = imapReadingMailbox(db, tenantId)
   if (!box || typeof seen.mailbox !== 'string' || norm(seen.mailbox) !== norm(box.email) || !Number.isInteger(seen.count)) return 'stale'
+  if (!Array.isArray(seen.ids) || seen.ids.length > SEQUENCES_LISTED || !seen.ids.every((i: unknown) => typeof i === 'string')) return 'stale'
   if (unreadNotes(db, tenantId, box.email).count !== seen.count) return 'stale'
-  auditAt(db, tenantId, 'imap_unread_checked', `checked ${seen.count}`, undefined, unreadKey(box.email), now)
+  const listed = new Set((db.prepare(LISTED_SEQUENCES_SQL).all(tenantId) as { id: string }[]).map(r => r.id))
+  if (!seen.ids.every((i: string) => listed.has(i))) return 'stale'
+  for (const id of seen.ids as string[]) auditAt(db, tenantId, 'imap_unread_checked', `checked ${seen.count} set ${id}`, undefined, unreadKey(box.email), now)
   return 'ok'
 }
 
