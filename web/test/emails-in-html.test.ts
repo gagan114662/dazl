@@ -29,9 +29,11 @@ test('for ordinary pages it finds what the parser it replaces found', async () =
 // and nothing else takes about 16 times as long on a page 16 times larger; the limit is 64 times, a quarter of the 256 times a reader
 // growing with the square of the page would take. Both sizes are timed side by side, so a slow or busy runner slows both alike: each
 // is the fastest of three alternating runs, in CPU time, which leaves out time spent waiting for a processor. Each run reads a fresh
-// page because the engine flattens a built-up string on its first read and keeps the result.
+// page because the engine flattens a built-up string on its first read and keeps the result. A large page must also take under five
+// seconds of CPU, ten times the half second the slowest sample takes on one quiet core of a small Linux server, so a reader that is
+// slower at every size still fails.
 const cpuMs = (run: () => void) => { const start = process.cpuUsage(); run(); const used = process.cpuUsage(start); return (used.user + used.system) / 1000 }
-test('reading a page of twenty thousand small rows, or long unbroken runs of characters, takes time in proportion to its size', () => {
+test('reading a page of twenty thousand small rows, or long unbroken runs of characters, takes time in proportion to its size and under five seconds', () => {
   const rowsOf = (n: number) => { let rows = ''; for (let i = 0; i < n; i++) rows += `<div class="row"><span>Item ${i}</span><a href="/p/${i}">link ${i}</a></div>`; return `<html><body>${rows}<p>last@buyer.example</p></body></html>` }
   const shapes: [(n: number) => string, number][] = [[rowsOf, 20_000], [n => '<p>' + 'a'.repeat(n) + '</p>', 1_400_000], [n => '<p>' + 'ab.'.repeat(n) + '</p>', 450_000], [n => '<p>' + 'a@'.repeat(n) + '</p>', 600_000], [n => '<' + 'x'.repeat(n), 1_400_000], [n => 'mailto:'.repeat(n), 180_000]]
   for (const [page, n] of shapes) {
@@ -43,6 +45,7 @@ test('reading a page of twenty thousand small rows, or long unbroken runs of cha
       label = `${large.slice(0, 20)}…`
     }
     assert.ok(largeMs < 64 * smallMs, `${label} took ${largeMs.toFixed(1)} ms of CPU, ${Math.round(largeMs / smallMs)} times the ${smallMs.toFixed(1)} ms for a page a sixteenth its size`)
+    assert.ok(largeMs < 5000, `${label} took ${largeMs.toFixed(1)} ms of CPU`)
     assert.ok(found <= 200, label)
   }
   assert.deepEqual(emailsInHtml(rowsOf(20_000)), ['last@buyer.example'])
