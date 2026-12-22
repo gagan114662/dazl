@@ -6,7 +6,8 @@ import { writeSourceStats, type SourceStats } from '../search/trace.ts'
 import { buildRunReport, writeRunReport, type ReportParts } from './run-report.ts'
 import { skipNote } from './progress.ts'
 import { writeModelCalls, type ModelCall } from './model-usage.ts'
-import { OWNED_ATTEMPT, type ScanAttempt } from './lifecycle-sql.ts'
+import { attemptFence, OWNED_ATTEMPT, type ScanAttempt } from './lifecycle-sql.ts'
+import type { LiveProgress } from './live-progress.ts'
 
 // Discovery-stage provenance, not URL-domain classification. Counters are per
 // collector and may overlap: one candidate can be credited to several collectors.
@@ -114,6 +115,21 @@ export class SourceRunLedger {
   private liveWrites: Promise<void> | null = null
   constructor(live?: { db: Db; job: ScanAttempt }) { this.live = live }
   flushLive(): Promise<void> { return this.liveWrites ?? Promise.resolve() }
+  private writeLive(db: Db, write: () => Promise<void>): Promise<void> {
+    // SQLite applies the write immediately. A later PostgreSQL snapshot must not finish before an earlier one on another connection.
+    if (db.kind === 'sqlite') return write()
+    const pending = this.flushLive().then(write)
+    this.liveWrites = pending.catch(() => {})
+    return pending
+  }
+  recordDiscoveryProgress(progress: LiveProgress): Promise<void> {
+    const live = this.live
+    if (!live) return Promise.resolve()
+    const snapshot = JSON.stringify(progress)
+    return this.writeLive(live.db, async () => {
+      await live.db.run(`UPDATE scan_jobs SET live_progress = ? WHERE ${OWNED_ATTEMPT}`, [snapshot, ...attemptFence(live.job)])
+    })
+  }
   private persist(collector: string): void {
     const l = this.live, run = this.runs.get(collector)
     if (!l || !run) return
@@ -121,9 +137,7 @@ export class SourceRunLedger {
       jobId: l.job.id, tenantId: l.job.user_id, attempt: l.job.attempts, collector,
       status: run.status, evidence: run.evidence, candidates: run.observed || run.evidence === 0 ? run.candidates.size : null,
     }
-    // SQLite commits inside db.tx before returning its promise. Order writes on PG so a slow 'started' cannot overwrite a completed source.
-    if (l.db.kind === 'sqlite') void writeLiveSourceRun(l.db, snapshot)
-    else this.liveWrites = this.flushLive().then(async () => { await writeLiveSourceRun(l.db, snapshot) })
+    void this.writeLive(l.db, async () => { await writeLiveSourceRun(l.db, snapshot) })
   }
   has(collector: string): boolean { return this.runs.has(collector) }
   // The status a source last recorded (as the run stands now), or null when it never reported. Read-only; used by the stop classification.

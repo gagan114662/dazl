@@ -2,6 +2,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { LiveProgressTracker, liveProgressLine, parseLiveProgress, type LiveProgress } from '../lib/scan/live-progress.ts'
+import { bindPendingScan, handBackScanStep } from '../lib/scan/lifecycle-sql.ts'
+import { SourceRunLedger } from '../lib/scan/source-runs.ts'
+import { readScanStatus } from '../lib/scan/status-read-service.ts'
+import { MAX_ATTEMPTS } from '../lib/scan/store.ts'
+import { createQueryJob, finishJob } from '../lib/scan/store-db.ts'
+import { bothEngines } from './helpers/engines.ts'
 
 test('the tracker counts found, checking and confirmed, and lists only companies still being checked or waiting', async () => {
   const said: LiveProgress[] = []
@@ -15,9 +21,15 @@ test('the tracker counts found, checking and confirmed, and lists only companies
   await t.found(['C Offices'])
   assert.equal(said.at(-1)!.found, 3, 'a company found twice is counted once')
 })
-test('a failing listener never fails the search', async () => {
-  const t = new LiveProgressTracker(() => { throw new Error('store is busy') })
-  await t.found(['A Offices']); await t.checking('A Offices')
+test('a failed progress write does not interrupt the next candidate observation', async () => {
+  const written: LiveProgress[] = []
+  const tracker = new LiveProgressTracker(progress => {
+    if (!progress.checking) throw new Error('store is busy')
+    written.push(progress)
+  })
+  await tracker.found(['Alderbrook Joinery'])
+  await tracker.checking('Alderbrook Joinery')
+  assert.deepEqual(written, [{ found: 1, checking: 1, confirmed: 0, companies: [{ name: 'Alderbrook Joinery', state: 'checking' }] }])
 })
 test('the line reads like a person reporting in, and says nothing before a company is found', () => {
   assert.equal(liveProgressLine(null), null)
@@ -34,32 +46,58 @@ test('stored progress is read back only when it is well formed', () => {
   assert.deepEqual(parseLiveProgress(JSON.stringify({ ...p, companies: [{ name: 'A', state: 'confirmed' }, { name: 5, state: 'waiting' }] }))!.companies, [], 'only companies still open are listed')
 })
 
-// Stored by the running attempt only, and served by the status read while the search runs.
-import Database from 'better-sqlite3'
-import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
-import { sqliteDb } from '../lib/db/client.ts'
-import { readScanStatus } from '../lib/scan/status-read-service.ts'
-import * as runner from '../lib/scan/runner.ts'
-// Module functions reached by name in a test: called with fixture rows, and what they return is not read.
-type Internal = (...args: unknown[]) => unknown
-const JOB = 'a'.repeat(24)
-const seed = () => {
-  const db = new Database(':memory:'); migrateAllSqlite(db)
-  db.prepare("INSERT INTO scan_jobs(id,user_id,business_name,industry,location,status,attempts,query,claimed_at) VALUES(?,'owner-a','Buyer search','offices','Oakville','running',1,'offices Oakville',CAST(strftime('%s','now') AS INTEGER))").run(JOB)
-  return { db, job: { id: JOB, user_id: 'owner-a', attempts: 1, query: 'offices Oakville', icp: null, csv_domain: null } }
-}
-const progress: LiveProgress = { found: 14, checking: 6, confirmed: 0, companies: [{ name: 'A Offices', state: 'checking' }, { name: 'B Offices', state: 'waiting' }] }
-test('the running attempt saves its progress and the status read serves it; a stale attempt or another tenant cannot write it', async () => {
-  const save = (runner as unknown as Record<string, Internal>).saveLiveProgress
-  assert.equal(typeof save, 'function')
-  const { db, job } = seed()
-  for (const change of [{ attempts: 2 }, { user_id: 'owner-b' }]) save(db, { ...job, ...change }, progress)
-  assert.equal(db.prepare('SELECT live_progress FROM scan_jobs').pluck().get(), null)
-  assert.equal((await readScanStatus(sqliteDb(db), 'owner-a', JOB))!.live, null, 'nothing to say yet')
-  save(db, job, progress)
-  assert.deepEqual((await readScanStatus(sqliteDb(db), 'owner-a', JOB))!.live, progress)
-  assert.equal(await readScanStatus(sqliteDb(db), 'owner-b', JOB), undefined, 'another tenant sees nothing')
-  db.prepare("UPDATE scan_jobs SET status='done', finished_at=CAST(strftime('%s','now') AS INTEGER) WHERE id=?").run(JOB)
-  assert.equal((await readScanStatus(sqliteDb(db), 'owner-a', JOB))!.live, null, 'a finished search shows its leads, not progress')
-  db.close()
+bothEngines('#2259: only the current workspace and running attempt can publish candidate progress', async ({ db }) => {
+  const now = Math.floor(Date.now() / 1000)
+  const owner = 'office-supplier', neighbor = 'industrial-supplier'
+  const role = { live: true, build: null }
+  const query = 'Find offices opening new locations near Oakville, Ontario'
+  const id = await createQueryJob(db, owner, { query }, now)
+  const first = await bindPendingScan(db, id, owner, role, now)
+  assert.ok(first)
+  assert.equal((await db.tx(t => handBackScanStep(t, first, MAX_ATTEMPTS, false, now + 1))).requeued, true)
+  const retry = await bindPendingScan(db, id, owner, role, now + 1)
+  assert.ok(retry)
+
+  const firstWriter = new SourceRunLedger({ db, job: first })
+  const wrongWorkspace = new SourceRunLedger({ db, job: { ...retry, user_id: neighbor } })
+  const waiting: LiveProgress = { found: 1, checking: 0, confirmed: 0, companies: [{ name: 'Bronte Workspace', state: 'waiting' }] }
+  const checking: LiveProgress = { found: 1, checking: 1, confirmed: 0, companies: [{ name: 'Bronte Workspace', state: 'checking' }] }
+  const writer = new SourceRunLedger({ db, job: retry })
+  const ownerStatus = () => readScanStatus(db, owner, id)
+  await firstWriter.recordDiscoveryProgress(waiting)
+  assert.equal((await ownerStatus())?.live, null, 'attempt one no longer holds the scan')
+  await wrongWorkspace.recordDiscoveryProgress(waiting)
+  assert.equal((await ownerStatus())?.live, null, 'the neighboring workspace cannot write the scan')
+  await writer.recordDiscoveryProgress(checking)
+  assert.deepEqual((await ownerStatus())?.live, checking)
+  assert.equal(await readScanStatus(db, neighbor, id), undefined)
+
+  assert.equal((await finishJob(db, retry, { status: 'done', error: null, now: now + 2 })).owned, true)
+  await writer.recordDiscoveryProgress(waiting)
+  assert.equal((await ownerStatus())?.live, null, 'the finished scan reports its outcome instead')
+  assert.deepEqual(await db.get('SELECT live_progress FROM scan_jobs WHERE id = ?', [id]), { live_progress: JSON.stringify(checking) })
+})
+
+bothEngines('#2259: older candidate progress cannot overwrite a newer observation', async ({ db }) => {
+  const now = Math.floor(Date.now() / 1000), tenant = 'office-supplier'
+  const id = await createQueryJob(db, tenant, { query: 'Find offices opening new locations near Oakville, Ontario' }, now)
+  const job = await bindPendingScan(db, id, tenant, { live: true, build: null }, now)
+  assert.ok(job)
+  const waiting: LiveProgress = { found: 1, checking: 0, confirmed: 0, companies: [{ name: 'Bronte Workspace', state: 'waiting' }] }
+  const confirmed: LiveProgress = { found: 1, checking: 0, confirmed: 1, companies: [] }
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+  let newerDispatched = false
+  const delayed: typeof db = { ...db, async run(sql, params) {
+    if (params?.[0] === JSON.stringify(waiting)) { entered.resolve(); await release.promise }
+    if (params?.[0] === JSON.stringify(confirmed)) newerDispatched = true
+    return db.run(sql, params)
+  } }
+  // The synchronous SQLite handle cannot reorder writes. Pause a PostgreSQL write before it reaches its connection.
+  const writer = new SourceRunLedger({ db: db.kind === 'pg' ? delayed : db, job })
+  const first = writer.recordDiscoveryProgress(waiting)
+  if (db.kind === 'pg') await entered.promise
+  const second = writer.recordDiscoveryProgress(confirmed)
+  try { if (newerDispatched) await second } finally { release.resolve() }
+  await Promise.all([first, second])
+  assert.deepEqual((await readScanStatus(db, tenant, id))?.live, confirmed)
 })
