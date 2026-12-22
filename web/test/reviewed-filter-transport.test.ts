@@ -80,6 +80,21 @@ test('the built-in finder keeps the same audience and asks for reviewed signals 
   } finally { s.db.close() }
 })
 
+test('#2084: status distinguishes a reviewed one-off from a repeated watch', async () => {
+  const account = 'reviewed-status'
+  const s = await scanOf(world({ companies: 1 }), account, (db, id) => {
+    db.prepare('UPDATE scan_jobs SET icp=?, icp_inferred=4 WHERE id=?').run(JSON.stringify({ summary: 'Confirmed audience', ...filters }), id)
+  })
+  try {
+    const oneOff = await s.shown() as unknown as { outcome: { wordings: { path: string }[] } }
+    assert.equal(oneOff.outcome.wordings[0].path, 'search_model')
+    s.db.prepare('INSERT INTO watches (id, user_id, query, icp, next_run_at) VALUES (?, ?, ?, ?, ?)').run('watch-2084', account, s.job.query, s.job.icp, 1)
+    s.db.prepare('UPDATE scan_jobs SET watch_id=? WHERE id=?').run('watch-2084', s.id)
+    const watch = await s.shown() as unknown as { outcome: { wordings: { path: string }[] } }
+    assert.equal(watch.outcome.wordings[0].path, 'unread')
+  } finally { s.db.close() }
+})
+
 test('#2084: unreviewed signals absent from the request do not trigger a reading', async () => {
   const w = world({ companies: 1 })
   const s = await scanOf(w, 'unreviewed-reading', (db, id) => {
