@@ -308,11 +308,14 @@ test('run-batch: receipt collection stays inside its time budget when the site h
 })
 
 test('run-batch refuses a malformed criteria list before running any check', () => {
-  const ok = write('ok4.sh', 'echo fine\n')
+  // the first entry is valid; it must not even start: its script leaves a marker only if it ran
+  const marker = join(dir, 'ran-before-validation')
+  const first = write('first.sh', `touch ${marker}\necho fine\n`)
   for (const criteria of [[{ id: 'c1' }], [{ id: 'x', revision: '0123456789ab' }], [{ id: ['c1'], revision: '0123456789ab' }], []]) {
-    const m = write('m5.json', [{ issue: 1, check: ok }, { issue: 2, check: ok, criteria }])
+    const m = write('m5.json', [{ issue: 1, check: first }, { issue: 2, check: first, criteria }])
     const r = spawnSync(process.execPath, [RUN, m, 'http://127.0.0.1:1', DEPLOYED], { encoding: 'utf8' })
-    assert.equal(r.status, 1); assert.match(r.stdout, /FAIL #2: criteria must be/); assert.doesNotMatch(r.stdout, /PASS/)
+    assert.equal(r.status, 1); assert.match(r.stdout, /FAIL #2: criteria must be/); assert.doesNotMatch(r.stdout, /Staging check|PASS/)
+    assert.equal(existsSync(marker), false, 'the first check ran before the manifest was validated')
   }
 })
 
@@ -517,7 +520,7 @@ test('production acceptance isolation: collecting receipts leaves the batch verd
   const staging = legacy(n => `Staging check (${DEPLOYED}): ok #${n}  fine`, `Staging check (${DEPLOYED}): ok #3  fine`)
   const prod = legacy(n => `Quest live check (prod ${DEPLOYED}): PASS #${n}  fine`, `Supporting evidence (prod ${DEPLOYED}): #3  fine`)
   const verdict = out => out.split('\n').filter(l => l && !/receipt|^::warning/i.test(l)).sort()
-  // loopback checks report as staging; production output appears only at the canonical origin (served here by a stand-in)
+  // two cases are compared: a loopback base, whose passes print the staging line, and the canonical production origin (served here by a stand-in), whose passes print the legacy production lines
   for (const [site, receipted, canonical] of [[DEPLOYED, true, false], [OLD, false, false], [DEPLOYED, true, true], [OLD, false, true]]) await health(site, async stub => {
     const at = canonical ? 'https://dazl.ai' : stub, env = canonical ? { NODE_OPTIONS: `--import=${preload}`, HEALTH_STUB: stub } : {}
     const plain = await run(RUN, [m, at, DEPLOYED], env), withReceipts = await run(RUN, [m, at, DEPLOYED, '--receipts-out', '-'], env)
