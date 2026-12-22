@@ -36,6 +36,11 @@ test('#2084: an unrelated recorded model response is not used as a signal interp
   assert.deepEqual(readings, [])
 })
 
+test('#2084: a reclaimed search does not pay for the same reading again', async () => {
+  const readings = await readModelSignals(original, '', async () => { throw new Error('unexpected reading') }, undefined, 2)
+  assert.deepEqual(readings, [])
+})
+
 test('#2084: already understood wording needs no extra reading', async () => {
   const readings = await readModelSignals(['Wir stellen SDRs ein'], '', undefined)
   assert.deepEqual(readings, [])

@@ -6,7 +6,9 @@ export interface ModelSignalReading { index: number; original: string; interpret
 const MAX_INTERPRETATION_CHARS = 240
 const MAX_READING_TOKENS = 2048
 
-export async function readModelSignals(signals: string[], key: string, complete: Provider['complete'], fetchImpl?: typeof fetch): Promise<ModelSignalReading[]> {
+export async function readModelSignals(signals: string[], key: string, complete: Provider['complete'], fetchImpl?: typeof fetch, attempt = 1): Promise<ModelSignalReading[]> {
+  // A reclaimed scan has no durable reading to reuse, so it must not pay for this reading again.
+  if (attempt > 1) return []
   const unread = signalReadings('', JSON.stringify({ signals })).flatMap((reading, index) => reading.path === 'unread' ? [{ index, text: reading.text }] : [])
   if (!unread.length) return []
   if (!complete) throw new Error('signal_reading_unavailable')
