@@ -70,8 +70,8 @@ export const isPeoplePage = (url: string): boolean => peoplePageKindOf(url) >= 0
 
 // Stricter: a path segment that is exactly the name of a team, staff, contact or about page (/team, /our-team, /zespol,
 // /kontakt, /o-nas, /quem-somos, /impressum), never a page whose slug merely contains such a word (/blog/people-of-the-year).
-// Used where the page being one of these is taken as evidence that the people it names work for the site's company
-// (discover/enrich.ts); peoplePageKind above only decides which pages research opens.
+// This list admits localized links (scan/fetch-page.ts) and supports employer attribution (discover/enrich.ts).
+// Widening it for navigation also widens the evidence accepted for employment.
 const EXACT = new Set([
   'team', 'our-team', 'meet-the-team', 'staff', 'people', 'leadership', 'contact', 'contact-us', 'about', 'about-us',
   'zespol', 'nasz-zespol', 'kadra', 'kontakt', 'kontakty', 'o-nas', 'o-firmie',
