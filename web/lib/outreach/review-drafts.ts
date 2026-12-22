@@ -4,6 +4,16 @@ type Result = { id: string; ok: boolean; error: string }
 
 export type BatchReviewState = { messageIds: string[]; sequencesOff: boolean }
 
+// The draft routes refuse an ended session with 401 { error: 'Not signed in' } and a role that may only view with
+// 403 { error: 'forbidden' } (lib/workspace-access.ts). Neither carries a code the page can word, so both used to read
+// as an unknown outcome; they are named here because the same refusal repeats for every draft until the person acts.
+export function refusalCode(status: number, body: unknown): string {
+  if (status === 401) return 'signed_out'
+  const error = body && typeof body === 'object' ? (body as { error?: unknown }).error : undefined
+  if (status === 403 && error === 'forbidden') return 'view_only'
+  return typeof error === 'string' ? error : ''
+}
+
 // Batch review needs the message list and authoritative sequence membership. Settings only adds
 // banners and the sender address; a transient settings failure must not hide already-loaded drafts.
 export async function readBatchReviewState(request: typeof fetch = fetch): Promise<BatchReviewState | null> {
@@ -46,7 +56,7 @@ export async function reviewDrafts(rows: readonly Row[], action: Review, current
       })
       const data = await response.json()
       const ok = response.ok && data?.ok === true
-      results.push({ id, ok, error: typeof data?.error === 'string' ? data.error : '' })
+      results.push({ id, ok, error: refusalCode(response.status, data) })
       if (!ok && ![409, 422].includes(response.status)) break
     } catch {
       results.push({ id, ok: false, error: '' })

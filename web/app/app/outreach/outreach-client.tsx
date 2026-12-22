@@ -1,6 +1,6 @@
 'use client'
 import { useEffect, useRef, useState } from 'react'
-import { readBatchReviewState, reviewDrafts } from '@/lib/outreach/review-drafts'
+import { readBatchReviewState, refusalCode, reviewDrafts } from '@/lib/outreach/review-drafts'
 import { hasDraftPlaceholder, placeholderWarning } from '@/lib/outreach/draft-feedback'
 import type { PlayOffer } from '@/lib/scan/play-offer-text'
 import { PlayOfferCard } from '../play-offer'
@@ -66,7 +66,16 @@ const ERR: Record<string, string> = Object.assign(Object.create(null), {
   connection_replaced: 'Your mailbox connection changed while sending. Nothing was sent. Check Settings, then try again.',
   already_uncertain: 'We could not confirm whether this was sent. Check your Sent folder, then choose below.',
   copy_out_sequence: 'This email starts a 3-step sequence, which sends its later steps from a connected mailbox. Connect your mailbox to send it.',
+  signed_out: 'You are signed out, so nothing was changed or sent. Sign in again, then try again.',
+  view_only: 'Your access to this workspace is view-only, so nothing was changed or sent. Ask a workspace admin to make you an operator.',
+  not_found: 'This email is no longer in your workspace. Reload the page to see the current list.',
+  not_skippable: 'This email has changed. Review its latest status.',
 })
+// Why a review of selected drafts stopped early, when the same refusal would repeat for every draft left.
+const BATCH_STOP: Record<string, string> = {
+  signed_out: 'Stopped because you are signed out. Sign in again, then review the rest.',
+  view_only: 'Stopped because your access to this workspace is view-only. Ask a workspace admin to make you an operator.',
+}
 // A date in the reader's own words and timezone, for the follow-up after an email they sent themselves.
 const day = (at: number) => new Date(at * 1000).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })
 
@@ -263,7 +272,7 @@ export default function OutreachClient() {
           body: JSON.stringify(undo || needsReview ? { action, words_rev: reviewed } : { action }), signal: AbortSignal.timeout(30000),
         })
         const j = await r.json()
-        if (!r.ok) tell(id, j.error === 'daily_cap' && Number.isInteger(j.cap) ? sendCapNote(j.cap, Number.isInteger(j.resets_at) ? j.resets_at : null) : words(ERR, j.error, unknown))
+        if (!r.ok) tell(id, j.error === 'daily_cap' && Number.isInteger(j.cap) ? sendCapNote(j.cap, Number.isInteger(j.resets_at) ? j.resets_at : null) : words(ERR, refusalCode(r.status, j), unknown))
         else if (undo && j.ok === true && j.status === 'draft') {
           // Hide every old send affordance immediately, including during a failed reload.
           setMsgs(old => old.map(m => m.id === id ? { ...m, status: 'draft', approval_revision: null, approval_hold: 'refreshing' } : m))
@@ -288,6 +297,8 @@ export default function OutreachClient() {
     draft_changed: 'Someone changed this draft. Your edits are still here. Copy any changes you want to keep, then cancel to review the latest version.',
     not_editable: 'This message can no longer be edited.',
     not_found: 'This message is no longer there. Reload the page.',
+    signed_out: 'You are signed out, so nothing was saved. Your edits are still here: sign in again in a new tab, then press Save.',
+    view_only: 'Your access to this workspace is view-only, so nothing was saved. Ask a workspace admin to make you an operator.',
   }
   function closeEditor(id: string) {
     setEdit(current => { const next = { ...current }; delete next[id]; return next })
@@ -306,7 +317,7 @@ export default function OutreachClient() {
         const r = await fetch(`/api/outreach/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(e), signal: AbortSignal.timeout(20000) })
         const j = await r.json()
         if (!r.ok || j?.ok !== true) {
-          problem(words(SAVE_ERR, j?.error, unknown))
+          problem(words(SAVE_ERR, refusalCode(r.status, j), unknown))
           if (j?.error === 'draft_changed') await load(true)
           return
         }
@@ -348,8 +359,9 @@ export default function OutreachClient() {
       }
       const count = results.filter(r => r.ok).length
       const left = selected.length - count
+      const stop = results.find(r => Object.hasOwn(BATCH_STOP, r.error))?.error
       setNote(`${action === 'skip' ? 'Skipped' : 'Approved'} ${count} of ${selected.length}. No emails sent.` +
-        (left ? ` Check the status of ${left} remaining draft${left === 1 ? '' : 's'}.` : ''))
+        (stop ? ` ${BATCH_STOP[stop]}` : left ? ` Check the status of ${left} remaining draft${left === 1 ? '' : 's'}.` : ''))
       setSelection(new Set())
       setReviewing(false)
       await load(true)
@@ -438,7 +450,7 @@ export default function OutreachClient() {
                   <input disabled={!!busy[m.id]} className="bg-white border border-black/20 rounded px-3 py-2" value={e.subject} maxLength={150} onChange={x => setEdit({ ...edit, [m.id]: { ...e, subject: x.target.value } })} aria-label="Subject" />
                   <textarea disabled={!!busy[m.id]} className="bg-white border border-black/20 rounded px-3 py-2" rows={9} value={e.body} maxLength={3000} onChange={x => setEdit({ ...edit, [m.id]: { ...e, body: x.target.value } })} aria-label="Message" />
                   <div className="flex gap-2"><button disabled={!!busy[m.id]} className={btn} onClick={() => save(m.id)}>{busy[m.id] ? 'Saving…' : 'Save'}</button><button disabled={!!busy[m.id]} className={btn} onClick={() => closeEditor(m.id)}>Cancel</button></div>
-                  {editError[m.id] && <p className="text-xs text-[#111] border-l-2 border-[#111] pl-3" role="alert">{editError[m.id]}</p>}
+                  {editError[m.id] && <p className="text-xs text-[#111] border-l-2 border-[#111] pl-3" role="alert">{editError[m.id]}{editError[m.id] === SAVE_ERR.signed_out && <> <a className="underline" href="/sign-in" target="_blank" rel="noopener">Sign in in a new tab</a></>}</p>}
                 </div>
               ) : (
                 <>
