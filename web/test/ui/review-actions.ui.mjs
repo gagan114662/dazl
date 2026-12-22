@@ -2,7 +2,7 @@
 // Run:  cd web && npm run build && node test/ui/review-actions.ui.mjs   (SHOTS=<dir> also saves screenshots)
 // Real production build, throwaway database, server under test/helpers/net-fence.ts, EVERY /api/* call stubbed in the
 // browser: nothing is confirmed, drafted or sent for real. Off-host requests are aborted. It proves:
-//   1. each review card has two labelled actions - Open source (its own source link) and a confirm button - and a hint
+//   1. each review card has Open source, Reject and a confirm button, with a hint
 //      saying exactly what confirming unlocks for that lead;
 //   2. a quote problem: "I checked the source - use it" (confirmed by you, never source-checked, can be drafted);
 //      a date problem: "I checked the date - use it" (dazl has not verified the date); held by the time window:
@@ -84,7 +84,7 @@ try {
   const actions = page.getByTestId('review-actions'); await actions.first().waitFor({ timeout: 15000 })
   assert.equal(await actions.count(), 5)
   const rows = await actions.evaluateAll(els => els.map(e => [[...e.querySelectorAll('a,button')].map(x => x.textContent), e.querySelector('a').getAttribute('href'), e.querySelector('[data-testid=review-hint]')?.textContent ?? null]))
-  assert.deepEqual(rows.map(r => r[0]), [['Open source', 'I checked the source - use it'], ['Open source', 'I checked the date - use it'], ['Open source', 'Keep as research'], ['Open source', 'Keep as research'], ['Open source', 'Keep as research']])
+  assert.deepEqual(rows.map(r => r[0]), [['Open source', 'Reject', 'I checked the source - use it'], ['Open source', 'Reject', 'I checked the date - use it'], ['Open source', 'Reject', 'Keep as research'], ['Open source', 'Reject', 'Keep as research'], ['Open source', 'Reject', 'Keep as research']])
   assert.deepEqual(rows.map(r => r[1]), ['https://news.example/quote', 'https://news.example/stale', 'https://news.example/window', 'https://news.example/undated', 'https://news.example/future'])
   assert.match(rows[0][2], /Confirm only after checking the source yourself/)
   assert.match(rows[1][2], /Dazl could not verify the date or current need/)
@@ -104,7 +104,8 @@ try {
   await page.reload({ waitUntil: 'networkidle' })
   await page.getByTestId('research-heading').waitFor({ timeout: 15000 })
   assert.equal(await actions.count(), 1)
-  assert.equal(await actions.getByRole('button').count(), 0)
+  assert.equal(await actions.getByRole('button', { name: 'Reject', exact: true }).count(), 1)
+  assert.equal(await actions.getByRole('button').count(), 1)
   assert.equal(await actions.getByRole('link').getAttribute('href'), LEADS[0].source_url)
   // #352: with nothing a source check can settle, the section is research, not a review task: it never asks the user to check sources or confirm, and each row says what dazl already tried.
   current = RESEARCH_ONLY
@@ -113,8 +114,8 @@ try {
   assert.equal(await page.getByText('Needs your review', { exact: true }).count(), 0, 'no review heading when nothing is reviewable')
   const intro = await page.getByTestId('research-intro').textContent()
   assert.doesNotMatch(intro, /check them yourself|confirm it/i); assert.match(intro, /checking their sources does not make them ready/)
-  const research = await page.getByTestId('review-actions').evaluateAll(els => els.map(e => [e.querySelector('button').textContent, e.querySelector('[data-testid=review-hint]')?.textContent ?? null]))
-  assert.deepEqual(research.map(r => r[0]), ['Keep as research', 'Keep as research', 'Keep as research'])
+  const research = await page.getByTestId('review-actions').evaluateAll(els => els.map(e => [[...e.querySelectorAll('button')].map(button => button.textContent), e.querySelector('[data-testid=review-hint]')?.textContent ?? null]))
+  assert.deepEqual(research.map(r => r[0]), [['Reject', 'Keep as research'], ['Reject', 'Keep as research'], ['Reject', 'Keep as research']])
   assert.match(research[2][1], /evidence names a different place, which checking the source cannot change, so it stays out of drafting\./); assert.doesNotMatch(research[2][1], /can be drafted/)
   assert.deepEqual(await page.getByTestId('review-recovery').allTextContents(), ['dazl already searched other press for a source about the company itself; none verified.', 'dazl already searched other press for a dated source; none verified.'])
   await page.getByTestId('research-heading').scrollIntoViewIfNeeded()

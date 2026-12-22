@@ -1,3 +1,5 @@
+// Presets record structured account, person or event feedback that Undo resets; free text alone teaches nothing.
+// Person and event feedback need a named person or dated event, respectively.
 export const REJECT_PRESETS: { label: string; code: string; needs?: 'person' | 'date' }[] = [
   { label: 'Wrong industry', code: 'wrong_industry' }, { label: 'Wrong location', code: 'wrong_location' },
   { label: 'Wrong person', code: 'wrong_person', needs: 'person' }, { label: 'Wrong timing', code: 'wrong_timing', needs: 'date' },

@@ -30,14 +30,16 @@ export function LeadsBulkBar({ chosen, actions, scope, note, onDone, onClear, re
     else if (cancelled.current) { cancelled.current = false; reject.current?.focus() }
   }, [confirming])
 
+  const effectiveReason = reason && reasons?.some(option => option.label === reason) ? reason : ''
+
   async function run(kind: BulkKind) {
     const act = actions[kind]
-    if (!act || runner.busy() || chosen.length === 0 || (kind === 'reject' && reason && reasons && !reasons.some(option => option.label === reason))) return
+    if (!act || runner.busy() || chosen.length === 0) return
     const started = scope
     const ids = [...chosen]
     setProgress(bulkProgress(kind, 0, ids.length))
     try {
-      const out = await runner.run(ids, id => act(id, kind === 'reject' && reasons ? reason : undefined), { onStep: (n, total) => setProgress(bulkProgress(kind, n, total)) })
+      const out = await runner.run(ids, id => act(id, kind === 'reject' && reasons ? effectiveReason : undefined), { onStep: (n, total) => setProgress(bulkProgress(kind, n, total)) })
       if (out) onDone(started, out.results, bulkSummary(kind, ids.length, out.results, out))
       // The rows acted on may have left the list, and the bar's buttons with them: focus goes to the result, never to
       // nowhere. Not after the person left for another tab or search: their focus is theirs.
@@ -59,11 +61,11 @@ export function LeadsBulkBar({ chosen, actions, scope, note, onDone, onClear, re
         {confirming
           ? <>
             <span>Reject {chosen.length === 1 ? 'this lead' : `these ${chosen.length} leads`}? You can undo each one under Rejected.</span>
-            {reasons && <label>Reason <select aria-label="Reason for rejection" value={reason} disabled={running} onChange={e => setReason(e.target.value)}>
+            {reasons && <label>Reason <select aria-label="Reason for rejection" value={effectiveReason} disabled={running} onChange={e => setReason(e.target.value)}>
               <option value="">No reason</option>
               {reasons.map(option => <option key={option.code} value={option.label}>{option.label}</option>)}
             </select></label>}
-            <button {...quiet} ref={confirm} data-testid="bulk-reject-confirm" disabled={!!(reason && reasons && !reasons.some(option => option.label === reason))} className="btn-primary btn-sm" onClick={() => void run('reject')}>Reject {chosen.length}</button>
+            <button {...quiet} ref={confirm} data-testid="bulk-reject-confirm" className="btn-primary btn-sm" onClick={() => void run('reject')}>Reject {chosen.length}</button>
             <button {...quiet} data-testid="bulk-reject-cancel" className="btn-ghost btn-sm" onClick={() => { if (!running) { cancelled.current = true; setConfirming(false); setReason('') } }}>Cancel</button>
           </>
           : <>

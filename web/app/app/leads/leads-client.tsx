@@ -1817,7 +1817,7 @@ export default function LeadsClient() {
                   </div>
                   {l.quarantined_at && <p className="text-xs mt-2">{l.quarantine_reason || 'Rejected'}</p>}
                   {rejectForm(l)}
-                  {contactMsg[l.id] && <p role="status" className="text-xs mt-2">{contactMsg[l.id]}</p>}
+                  {rejecting?.id !== l.id && contactMsg[l.id] && <p role="status" className="text-xs mt-2">{contactMsg[l.id]}</p>}
                   {showAction && <p className="text-xs text-[#555] mt-1" data-testid="review-hint">{a.hint}</p>}
                 </div> })()}
               </div>

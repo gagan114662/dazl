@@ -80,7 +80,7 @@ function blocked(status: number, body: { error?: unknown } | null): BulkResult |
 const post = (request: typeof fetch, url: string, body: unknown) =>
   request(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) })
 
-// Reject = the card's reversible quarantine, with the same reason the card records when none is typed.
+// Use the card’s quarantine reason and, for a preset, its structured feedback reason.
 export async function rejectOne(leadId: string, reason: string, request: typeof fetch = fetch, feedbackReason?: string): Promise<BulkResult> {
   try {
     const r = await post(request, `/api/leads/${leadId}/quarantine`, feedbackReason ? { reason, feedback_reason: feedbackReason } : { reason })
