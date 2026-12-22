@@ -44,6 +44,8 @@ BRIDGE=$HERE/check-bridge.py   # GetFoolish/dazl-qa#49: do the home page's searc
 OPS_DIR=$(dirname -- "$HERE")
 VERDICT=$OPS_DIR/health-smoke.mjs     # the one health verdict
 CARRY=$OPS_DIR/carry-static.sh        # the previous release's page files
+PUBLISH=$OPS_DIR/publish-static.py    # both live releases' page files, in a folder the web server serves ahead of the app processes
+STATIC_DIR=${PROD_STATIC_DIR:-/var/lib/dazl-static}
 # The home page's bridge (GetFoolish/dazl-next, unit dazl-next-compat): it carries a visitor's search into this app on loopback and reads
 # the live port from $CADDY for every request. Nothing here restarts or reconfigures it; it is asked, on loopback, what it reaches.
 BRIDGE_URL=${PROD_BRIDGE_URL:-http://127.0.0.1:3110}
@@ -173,7 +175,7 @@ trusted_path() {
     dir=$(dirname -- "$dir")
   done
 }
-for f in "$SELF" "$PULL" "$RUNNER" "$PAGES" "$HYD" "$BRIDGE" "$VERDICT" "$CARRY"; do
+for f in "$SELF" "$PULL" "$RUNNER" "$PAGES" "$HYD" "$BRIDGE" "$VERDICT" "$CARRY" "$PUBLISH"; do
   trusted_path "$f" || die "$f is not root-owned / root-writable only; nothing done"
 done
 
@@ -600,6 +602,10 @@ as_app git -C "$DIR" checkout -q "$SHA" || die "git checkout $SHA failed; prod u
 as_app bash "$PULL" extract "$SHA" "$DIR/web" "$LIVE_WEB" "$PROD_MIN_FREE_BYTES" 0 || { as_app rm -rf -- "$DIR"; die "the prebuilt build did not unpack; prod untouched"; }
 as_app bash "$CARRY" "$LIVE_WEB" "$DIR/web" || { as_app rm -rf -- "$DIR"; die "could not keep the live release's page files; prod untouched"; }
 as_app bash -c 'umask 077; cat > "$1"' _ "$DIR/.release.env" < "$OPS/prod.env.next"
+# Next lists its page files once, at start: only files outside the app processes follow a switch, or a rollback, in either direction.
+if [ -d "$STATIC_DIR" ]; then
+  python3 -I "$PUBLISH" "$STATIC_DIR" "$LIVE_WEB" "$DIR/web" || { as_app rm -rf -- "$DIR"; die "could not publish the page files of both releases; prod untouched"; }
+else log "no $STATIC_DIR: page files stay with each app process (web/docs/DEPLOY.md, Serve page files ahead of the app)"; fi
 log "3/10 release ready in $DIR (no build ran on this box)"
 
 # --- 4. migrate

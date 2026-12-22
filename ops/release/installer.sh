@@ -12,12 +12,15 @@
 #   deploy-prod.sh --prepare <40-hex sha>    unpack <sha>'s scripts without releasing (first install)
 #   deploy-prod.sh --rollback | --status | --stop-port P
 #                                            run with the scripts of the last release; no network needed
+#   --checks=<path>                          with --staging, --staged and a production release: the batch file of the checks, as a path
+#                                            in the release; its content id is recorded and must be the same at every step
 #   --bridge-check=fatal|warn|off            passed on to deploy-prod.sh
 #
 # The commit id is the content check: git refuses an object whose bytes do not hash to its name. The ancestry check
 # matters as much, because a public host also serves commits from forks by their id.
 # The staging pass is a record this script writes (root-only, in $STORE/.passed) naming the commit and the id of its ops/ tree;
-# production refuses a commit without a current one, so no caller can skip staging by calling this script directly.
+# it also pins the build manifests of both environments, the check list and the unpacked scripts, and production refuses a commit
+# without a current one that still matches them, so no caller can skip staging by calling this script directly.
 set -euo pipefail
 umask 022
 REPO_URL=${DAZL_REPO_URL:-https://github.com/gagan114662/dazl.git}
@@ -40,13 +43,14 @@ is_sha() { [[ ${1:-} =~ ^[0-9a-f]{40}$ ]]; }
 # The deploy key's forced command hands everything after the script's path over as ONE argument.
 if [ $# -eq 1 ] && [[ $1 == *[[:space:]]* ]] && [[ $1 != *$'\n'* ]]; then
   read -r -a WORDS <<<"$1"; split=0; [ ${#WORDS[@]} -ge 2 ] && split=1
-  for w in ${WORDS[@]+"${WORDS[@]}"}; do [[ $w =~ ^([0-9a-f]{40}|--bridge-check=(fatal|warn|off)|--staging|--staged|--unhold)$ ]] || split=0; done
+  for w in ${WORDS[@]+"${WORDS[@]}"}; do [[ $w =~ ^([0-9a-f]{40}|--bridge-check=(fatal|warn|off)|--checks=[A-Za-z0-9._/-]+|--staging|--staged|--unhold)$ ]] || split=0; done
   [ "$split" = 1 ] && set -- "${WORDS[@]}"
 fi
-FLAGS=(); ARGS=(); mode=prod
+FLAGS=(); ARGS=(); mode=prod; CHECKS=
 for a in "$@"; do
   case "$a" in
     --bridge-check=*) FLAGS+=("$a") ;;
+    --checks=*) CHECKS=${a#--checks=} ;;
     --staging) mode=staging ;;
     --staged) mode=staged ;;
     --unhold) mode=unhold ;;
@@ -127,7 +131,21 @@ read_field() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1; }
 fresh_record() { # <file> -> succeeds when it names this commit's current scripts and is not older than the pass allows
   local f=$1 at; [ -f "$f" ] && [ ! -L "$f" ] || return 1
   [ "$(read_field "$f" sha)" = "$SHA" ] && [ "$(read_field "$f" ops_tree)" = "$OPS_TREE" ] || return 1
+  [ "$(read_field "$f" checks)" = "$(checks_id "this release")" ] && [ "$(read_field "$f" bundle)" = "$(tree_digest "$STORE/$SHA")" ] || return 1
   at=$(read_field "$f" at); [[ $at =~ ^[0-9]+$ ]] && [ $(( $(date +%s) - at )) -le "$PASS_TTL" ]
+}
+
+# What a pass is bound to besides the commit: the check list's content id in the release, and the production build's manifest.
+checks_id() {
+  [[ $CHECKS =~ ^[A-Za-z0-9._/-]+$ && $CHECKS != /* && $CHECKS != *..* ]] || die "$1 needs --checks=<the batch file of the checks, a path in the release>"
+  [ "$(git -C "$MIRROR" cat-file -t "$SHA:$CHECKS" 2>/dev/null)" = blob ] || die "$CHECKS is not a file in $SHA; nothing done"
+  git -C "$MIRROR" rev-parse "$SHA:$CHECKS"
+}
+prod_manifest_digest() {
+  local f st=0 code; f=$(mktemp "$STORE/.tmp-XXXXXX")
+  code=$(curl -sSL --proto '=https' --max-time 60 --max-filesize 65536 -o "$f" -w '%{http_code}' "${PROD_PREBUILT_BASE_URL:-https://github.com/${PROD_PREBUILT_REPO:-gagan114662/dazl}/releases/download/${PROD_PREBUILT_TAG:-prod-prebuilt}}/prod-prebuilt-$SHA.json" 2>/dev/null) || st=$?
+  [ "$st" = 0 ] && [ "$code" = 200 ] || { rm -f -- "$f"; die "no production build is published for $SHA (run the prod-prebuilt workflow for it); dazl.ai is untouched"; }
+  sha256sum -- "$f" | cut -c1-64; rm -f -- "$f"
 }
 
 # The staging unit's own state folder, read from its settings; the release hold lives there.
@@ -144,6 +162,7 @@ case "$mode" in
   prepare) point_current "$BUNDLE"; log "prepared; nothing released" ;;
   staging)
     rm -f -- "$STORE/.staging/$SHA" "$STORE/.passed/$SHA"
+    CHECKS_ID=$(checks_id --staging); PROD_MANIFEST=$(prod_manifest_digest)
     # Staging never runs the production scripts, so at least refuse ones that do not parse before anything moves.
     for f in "$BUNDLE"/ops/prod/*.sh; do bash -n "$f" || die "$f does not parse; nothing released"; done
     # The staging unit has its own settings, lock and time limit; this only asks it to deploy this commit with this release's
@@ -156,9 +175,12 @@ case "$mode" in
       rm -f -- "$PSTATE/want" "$PSTATE/hold"; [ "$st" != 124 ] || systemctl stop "$STAGING_UNIT" 2>/dev/null || true
       die "staging did not take $SHA (exit $st); dazl.ai is untouched"
     fi
+    STAGING_MANIFEST=$(cat -- "$PSTATE/manifest-$SHA.sha256" 2>/dev/null || true)
+    [[ $STAGING_MANIFEST =~ ^[0-9a-f]{64}$ ]] || die "staging did not report which build it took for $SHA; dazl.ai is untouched"
     {
       record_line sha "$SHA"; record_line ops_tree "$OPS_TREE"; record_line at "$(date +%s)"
-      record_line staging_manifest "$(cat -- "$PSTATE/manifest-$SHA.sha256" 2>/dev/null || echo unknown)"
+      record_line checks "$CHECKS_ID"; record_line bundle "$(tree_digest "$STORE/$SHA")"
+      record_line staging_manifest "$STAGING_MANIFEST"; record_line prod_manifest "$PROD_MANIFEST"
     } > "$STORE/.staging/$SHA"
     log "staging serves $SHA" ;;
   unhold) unhold; log "staging is given back to its timer" ;;
@@ -170,7 +192,9 @@ case "$mode" in
     log "the staging checks of $SHA are on record" ;;
   prod)
     fresh_record "$STORE/.passed/$SHA" || die "$SHA has no current pass on staging (same commit, same scripts); run --staging, its checks and --staged first; dazl.ai is untouched"
-    st=0; bash "$BUNDLE/ops/prod/deploy-prod.sh" "$SHA" ${FLAGS[@]+"${FLAGS[@]}"} 7>&- || st=$?
+    verify_bundle "$BUNDLE"
+    PM=$(read_field "$STORE/.passed/$SHA" prod_manifest); [[ $PM =~ ^[0-9a-f]{64}$ ]] || die "the pass of $SHA names no production build; dazl.ai is untouched"
+    st=0; PROD_EXPECT_MANIFEST_SHA256=$PM bash "$BUNDLE/ops/prod/deploy-prod.sh" "$SHA" ${FLAGS[@]+"${FLAGS[@]}"} 7>&- || st=$?
     if [ "$st" != 0 ]; then unhold; exit "$st"; fi
     rm -f -- "$STORE/.passed/$SHA"
     # The checks after the switch compare staging with dazl.ai, so staging stays on this commit a little longer, then goes back.

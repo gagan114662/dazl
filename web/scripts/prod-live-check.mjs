@@ -64,6 +64,7 @@ async function main() {
       return
     }
     const health = await response.json()
+    check(health?.ok === true, '/api/health ok', 'the answer does not say ok: true')   // readiness judge v1 (ops/health-judge-vectors.json): 200, ok true, a commit
     const commit = health?.commit
     check(typeof commit === 'string' && /^[a-f0-9]{8,40}$/i.test(commit) && commit.toLowerCase().startsWith(expected),
       '/api/health commit', `expected commit ${expected}`)

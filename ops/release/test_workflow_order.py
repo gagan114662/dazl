@@ -13,6 +13,7 @@ from pathlib import Path
 import yaml
 
 WORKFLOW = Path(__file__).resolve().parents[2] / '.github' / 'workflows' / 'prod-deploy.yml'
+CHECKS = '--checks=ops/acceptance/batches/x.json'
 SHA = 'c' * 40
 
 
@@ -46,7 +47,7 @@ class WorkflowOrder(unittest.TestCase):
         calls, failed = self.play()
         self.assertIsNone(failed)
         ssh = [c for c in calls if c.startswith('ssh')]
-        self.assertEqual(ssh, [f'ssh installer --staging {SHA}', f'ssh installer --staged {SHA}', f'ssh installer {SHA}'])
+        self.assertEqual(ssh, [f'ssh installer --staging {SHA} {CHECKS}', f'ssh installer --staged {SHA} {CHECKS}', f'ssh installer {SHA} {CHECKS}'])
         batches = [c for c in calls if 'run-batch' in c]
         self.assertEqual([b.split()[3] for b in batches], ['https://staging.dazl.ai', 'https://dazl.ai'])
         self.assertLess(calls.index(ssh[2]), calls.index(batches[1]))
@@ -55,14 +56,14 @@ class WorkflowOrder(unittest.TestCase):
     def test_a_failing_staging_check_stops_before_production_is_touched(self):
         calls, failed = self.play(fail='run-batch.mjs ops/acceptance/batches/x.json https://staging.dazl.ai')
         self.assertTrue(failed.startswith('Staging checks'))
-        self.assertEqual([c for c in calls if c.startswith('ssh')], [f'ssh installer --staging {SHA}', f'ssh installer --unhold {SHA}'],
+        self.assertEqual([c for c in calls if c.startswith('ssh')], [f'ssh installer --staging {SHA} {CHECKS}', f'ssh installer --unhold {SHA}'],
                          'a failed check gives staging back to its timer and nothing reaches production')
         self.assertFalse([c for c in calls if 'https://dazl.ai' in c])
 
     def test_a_staging_that_does_not_serve_the_commit_stops_before_production_is_touched(self):
         calls, failed = self.play(fail='health-smoke.mjs https://staging.dazl.ai')
         self.assertTrue(failed.startswith('Staging checks'))
-        self.assertEqual([c for c in calls if c.startswith('ssh')], [f'ssh installer --staging {SHA}', f'ssh installer --unhold {SHA}'])
+        self.assertEqual([c for c in calls if c.startswith('ssh')], [f'ssh installer --staging {SHA} {CHECKS}', f'ssh installer --unhold {SHA}'])
 
 
 if __name__ == '__main__':

@@ -1,0 +1,104 @@
+{
+ "about": "One readiness judge, version 1: a health answer is ready only with HTTP 200, a JSON object whose ok is true, and a full 40-hex commit. Every reader of /api/health that cannot know the commit in advance carries a copy of this rule (ops/health-smoke.mjs, ops/uptime/probe.mjs, ops/offhost-aws/template.yaml, .github/workflows/offhost-uptime.yml, web/scripts/prod-live-check.mjs, web/scripts/capacity-probe.mts) and its own test runs every vector here. Change the rule here, bump the version and change every copy together. Identity-only reads (which commit is serving) stay separate.",
+ "version": 1,
+ "vectors": [
+  {
+   "name": "healthy",
+   "status": 200,
+   "body": {
+    "ok": true,
+    "commit": "1f3a5c7e9b0d2f4a6c8e0b1d3f5a7c9e1b3d5f70",
+    "instance": "a1b2c3d4e5f6"
+   },
+   "ready": true
+  },
+  {
+   "name": "healthy without an instance id",
+   "status": 200,
+   "body": {
+    "ok": true,
+    "commit": "1f3a5c7e9b0d2f4a6c8e0b1d3f5a7c9e1b3d5f70"
+   },
+   "ready": true
+  },
+  {
+   "name": "not ok",
+   "status": 200,
+   "body": {
+    "ok": false,
+    "commit": "1f3a5c7e9b0d2f4a6c8e0b1d3f5a7c9e1b3d5f70"
+   },
+   "ready": false
+  },
+  {
+   "name": "ok but HTTP 503",
+   "status": 503,
+   "body": {
+    "ok": true,
+    "commit": "1f3a5c7e9b0d2f4a6c8e0b1d3f5a7c9e1b3d5f70"
+   },
+   "ready": false
+  },
+  {
+   "name": "ok but redirected",
+   "status": 301,
+   "body": {
+    "ok": true,
+    "commit": "1f3a5c7e9b0d2f4a6c8e0b1d3f5a7c9e1b3d5f70"
+   },
+   "ready": false
+  },
+  {
+   "name": "ok written as a string",
+   "status": 200,
+   "body": {
+    "ok": "true",
+    "commit": "1f3a5c7e9b0d2f4a6c8e0b1d3f5a7c9e1b3d5f70"
+   },
+   "ready": false
+  },
+  {
+   "name": "no commit",
+   "status": 200,
+   "body": {
+    "ok": true
+   },
+   "ready": false
+  },
+  {
+   "name": "commit too short",
+   "status": 200,
+   "body": {
+    "ok": true,
+    "commit": "1f3a5c7e"
+   },
+   "ready": false
+  },
+  {
+   "name": "commit not hex",
+   "status": 200,
+   "body": {
+    "ok": true,
+    "commit": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+   },
+   "ready": false
+  },
+  {
+   "name": "a proxy's error page",
+   "status": 200,
+   "body": "<html>Bad gateway</html>",
+   "ready": false
+  },
+  {
+   "name": "a list",
+   "status": 200,
+   "body": [
+    {
+     "ok": true,
+     "commit": "1f3a5c7e9b0d2f4a6c8e0b1d3f5a7c9e1b3d5f70"
+    }
+   ],
+   "ready": false
+  }
+ ]
+}

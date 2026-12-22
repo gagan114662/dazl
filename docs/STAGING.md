@@ -263,6 +263,10 @@ is `pull-prebuilt.sh`'s own unpack step. Only `ops/staging/e2e-test.sh` on a thr
   staging on it for `STAGING_HOLD_S` (default one hour) so the 2-minute timer does not move staging while the checks run. A failed
   release check removes the hold at once; an interrupted one expires. The hold is only honoured by the updated `pull-prebuilt.sh`:
   reinstall it with the install line above. Staging keeps the builds of the newest 5 commits, so a rollback target is still there.
+  The pass the installer records (`--staged`) is bound to what was checked: the commit and its `ops/` tree, the check list's file
+  (`--checks=<path>`, the workflow's manifest, by its content id), the unpacked scripts, the staging build's manifest digest and
+  the production build's manifest digest, which it fetches from the published assets before staging starts. `dazl.ai` is refused
+  for a pass whose check list, scripts or production build differ, or whose staging build is unknown, and one staging run gives one pass.
 - **Deploy, on the box:** `dazl-staging-prebuilt.timer` runs `ops/staging/pull-prebuilt.sh` every 2 minutes, as root. It
   does nothing when main's head is already live, when its build is not published yet, or when it failed less than 30
   minutes ago (`STAGING_RETRY_AFTER_S`). Otherwise it checks the manifest (exact commit, `arm64`, the box's Node ABI), checks

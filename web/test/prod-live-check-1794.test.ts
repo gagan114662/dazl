@@ -16,14 +16,14 @@ const redirects = new Map([
 ])
 const pages = ['/', '/pricing', '/privacy', '/terms', '/sign-in', '/sign-up']
 
-async function fixture(broken: boolean, heading = 'Find leads worth <span>writing to.</span>') {
+async function fixture(broken: boolean, heading = 'Find leads worth <span>writing to.</span>', healthOk = true) {
   const seen: string[] = []
   const server = createServer((req, res) => {
     const path = req.url ?? ''
     seen.push(path)
     if (path === '/api/health') {
       res.setHeader('Content-Type', 'application/json')
-      res.end(JSON.stringify({ commit: broken ? 'b'.repeat(40) : sha }))
+      res.end(JSON.stringify({ ok: healthOk, commit: broken ? 'b'.repeat(40) : sha }))
       return
     }
     if (redirects.has(path) && !(broken && path === '/signup')) {
@@ -80,6 +80,16 @@ test('#1794 rejects a stale homepage even on the expected healthy commit', async
     assert.equal(result.code, 1)
     assert.match(result.stdout, /^PASS \/api\/health commit/m)
     assert.match(result.stdout, /^FAIL \/ h1/m)
+    return true
+  })
+})
+
+// Intent (review, one health verdict): the right commit on an answer that says it is not ok is not a pass.
+test('#1794 a health answer with ok false fails even on the expected commit', async () => {
+  await assert.rejects(fixture(false, undefined, false), (error: unknown) => {
+    const result = error as { code: number; stdout: string }
+    assert.equal(result.code, 1)
+    assert.match(result.stdout, /^FAIL .*\/api\/health ok/m)
     return true
   })
 })

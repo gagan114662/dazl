@@ -108,7 +108,11 @@ jobs:
           U: ${{ secrets.PROD_USER }}
           CMD: ${{ secrets.PROD_DEPLOY_CMD || 'sudo /usr/local/lib/dazl-prod/deploy-prod.sh' }}
           SHA: ${{ inputs.sha }}
-        run: ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD --staging $SHA"
+          MANIFEST: ${{ inputs.manifest }}
+        run: |
+          # the box records this check list's content id and refuses a pass for any other
+          [[ $MANIFEST =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "the manifest path may hold letters, digits and . _ / - only"; exit 1; }
+          ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD --staging $SHA --checks=$MANIFEST"
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.sha }}
@@ -140,7 +144,8 @@ jobs:
           U: ${{ secrets.PROD_USER }}
           CMD: ${{ secrets.PROD_DEPLOY_CMD || 'sudo /usr/local/lib/dazl-prod/deploy-prod.sh' }}
           SHA: ${{ inputs.sha }}
-        run: ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD --staged $SHA"
+          MANIFEST: ${{ inputs.manifest }}
+        run: ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD --staged $SHA --checks=$MANIFEST"
       - name: Deploy (box backs up DB, smoke-tests, auto-rolls back on failure)
         env:
           H: ${{ secrets.PROD_HOST }}
@@ -148,7 +153,8 @@ jobs:
           # the flag comes from a fixed expression on the input's value (the input's own text never reaches the shell); deploy-prod.sh takes it anywhere on its command line
           CMD: ${{ secrets.PROD_DEPLOY_CMD || 'sudo /usr/local/lib/dazl-prod/deploy-prod.sh' }}${{ inputs.bridge_check == 'warn' && ' --bridge-check=warn' || '' }}
           SHA: ${{ inputs.sha }}
-        run: ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD $SHA"
+          MANIFEST: ${{ inputs.manifest }}
+        run: ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD $SHA --checks=$MANIFEST"
       - name: Close SSH to this runner (runs whether the deploy passed, failed or was cancelled)
         if: always() && vars.PROD_DEPLOY_ROLE_ARN != ''
         env:

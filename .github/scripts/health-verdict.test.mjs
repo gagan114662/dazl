@@ -83,3 +83,17 @@ test('refused: a redirect is never followed to a healthy answer', async () => {
     assert.equal(r.code, 1); assert.match(r.err, /HTTP 302/)
   } finally { redirect = false }
 })
+
+// Intent (review, one health verdict): the readiness rule is one versioned list of answers; this copy of it, and the copy in each standalone probe, agree on every one.
+import { readFileSync } from 'node:fs'
+import { JUDGE_VERSION } from '../../ops/health-smoke.mjs'
+const VECTORS = JSON.parse(readFileSync(new URL('../../ops/health-judge-vectors.json', import.meta.url), 'utf8'))
+test('the readiness judge answers every shared vector, by function and by --judge ready', () => {
+  assert.equal(JUDGE_VERSION, VECTORS.version)
+  for (const v of VECTORS.vectors) {
+    assert.equal(verdict(v.status, v.body) === null, v.ready, v.name)
+    const input = `${typeof v.body === 'string' ? v.body : JSON.stringify(v.body)}\n${v.status}`
+    const out = spawnSync(process.execPath, [SMOKE, '--judge', 'ready'], { input }).stdout.toString().trim()
+    assert.equal(out !== '- -', v.ready, `${v.name}: ${out}`)
+  }
+})

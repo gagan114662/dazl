@@ -14,12 +14,14 @@ const T = mkdtempSync(path.join(tmpdir(), 'uptime-'))
 test.after(() => rmSync(T, { recursive: true, force: true }))
 
 // the stand-in: /health and /scheduler answer whatever `mode` says
-const mode = { health: 'ok' as 'ok' | '500' | 'notok' | 'hang', scheduler: 'fresh', search: '' }
+const COMMIT = '1f3a5c7e9b0d2f4a6c8e0b1d3f5a7c9e1b3d5f70'
+const mode = { health: 'ok' as 'ok' | '500' | 'notok' | 'hang', scheduler: 'fresh', search: '', answer: null as null | { status: number; body: unknown } }
 const server = createServer((req, res) => {
   if (req.url === '/health') {
     if (mode.health === 'hang') return   // never answers
+    if (mode.answer) { res.writeHead(mode.answer.status, { 'content-type': 'application/json' }); res.end(typeof mode.answer.body === 'string' ? mode.answer.body : JSON.stringify(mode.answer.body)); return }
     if (mode.health === '500') { res.writeHead(500); res.end('{"ok":false,"secret":"SHOULD-NOT-LEAK"}'); return }
-    res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: mode.health === 'ok', commit: 'abc' })); return
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: mode.health === 'ok', commit: COMMIT })); return
   }
   if (req.url === '/scheduler') { res.writeHead(mode.scheduler === 'fresh' ? 200 : 503, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: false, operational: { state: mode.scheduler }, search_health: mode.search, problems: ['1 tenant(s) with stale reply sync'] })); return }
   res.writeHead(404); res.end()
@@ -135,4 +137,16 @@ test('#2326 search degradation, deduplication, low-volume guard and observed rec
   assert.equal(events[0].issue, 'slow_or_empty')
   assert.match(events[0].text, /two minutes/)
   assert.doesNotMatch(JSON.stringify(events), /unknown-private-field/)
+})
+
+// Intent (review, one health verdict): the probe's copy of the readiness rule gives the shared vectors' answers.
+test('the plain health rule is the shared readiness judge: every vector is up or down as listed', async () => {
+  const vectors = JSON.parse(readFileSync(fileURLToPath(new URL('../../ops/health-judge-vectors.json', import.meta.url)), 'utf8'))
+  assert.equal(vectors.version, 1)
+  for (const v of vectors.vectors) {
+    mode.answer = { status: v.status, body: v.body }
+    const r = await run(path.join(T, `vec-${v.name.replace(/\W+/g, '-')}.json`))
+    assert.equal(r.code === 0, v.ready, `${v.name}: ${r.out}`)
+  }
+  mode.answer = null
 })

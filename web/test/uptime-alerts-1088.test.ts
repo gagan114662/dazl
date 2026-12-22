@@ -23,7 +23,7 @@ test.after(() => rmSync(T, { recursive: true, force: true }))
 // the app's stand-in: /health and /scheduler answer whatever `mode` says
 const mode = { health: 200, stalls: { needs_reconnect: 0, held_over_24h: 0, scans_stuck: 0 } as Record<string, unknown> | null }
 const app = createServer((req, res) => {
-  if (req.url === '/health') { res.writeHead(mode.health, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: mode.health === 200 })); return }
+  if (req.url === '/health') { res.writeHead(mode.health, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: mode.health === 200, commit: '1f3a5c7e9b0d2f4a6c8e0b1d3f5a7c9e1b3d5f70' })); return }
   if (req.url === '/scheduler') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: true, operational: { state: 'fresh' }, stalls: mode.stalls, tenant: 'SHOULD-NOT-LEAK' })); return }
   res.writeHead(404); res.end()
 })

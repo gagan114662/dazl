@@ -35,11 +35,18 @@ case "$1" in
          read sha dep < "$P/want" || exit 1; rm -f "$P/want"
          echo "staging sha=$sha deploy=$dep" >> "$RAN"
          [ "${STAGING_EXIT:-0}" = 0 ] || exit 1
-         echo "manifest-of-$sha" > "$P/manifest-$sha.sha256" ;;
+         printf "%s000000000000000000000000\n" "$sha" > "$P/manifest-$sha.sha256" ;;
   stop) echo "stop $2" >> "$RAN" ;;
 esac
 ''')
         (self.t / 'bin' / 'systemctl').chmod(0o755)
+        # the published production build manifest: `curl -o FILE` gets MANIFEST_BODY, or a 404 when none is published
+        (self.t / 'bin' / 'curl').write_text('''#!/bin/sh
+while [ $# -gt 0 ]; do [ "$1" != -o ] || out=$2; shift; done
+[ -n "${MANIFEST_BODY+x}" ] || { echo 404; exit 0; }
+printf '%s' "$MANIFEST_BODY" > "$out"; echo 200
+''')
+        (self.t / 'bin' / 'curl').chmod(0o755)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -47,9 +54,10 @@ esac
     def commit(self, label, installer=True, prod_exit=0, branch=None):
         """A commit whose ops/ tells which commit's copy ran. installer=False models a commit from before releases carried their scripts."""
         files = {
-            'ops/prod/deploy-prod.sh': f'#!/usr/bin/env bash\necho "{label} deploy $*" >> "$RAN"\nexit {prod_exit}\n',
+            'ops/prod/deploy-prod.sh': f'#!/usr/bin/env bash\necho "{label} deploy $*" >> "$RAN"\necho "$PROD_EXPECT_MANIFEST_SHA256" > "$RAN.expect"\nexit {prod_exit}\n',
             'ops/staging/pull-prebuilt.sh': f'#!/usr/bin/env bash\necho "{label} staging sha=$STAGING_SHA deploy=$STAGING_DEPLOY_SH env=$PROD_ENV_FILE,$MIN_FREE_BYTES" >> "$RAN"\nexit ${{STAGING_EXIT:-0}}\n',
             'ops/staging/deploy.sh': '#!/usr/bin/env bash\n',
+            'ops/acceptance/batch.json': '[{"issue": 1, "check": "one.sh"}]\n',
         }
         if installer:
             files['ops/release/installer.sh'] = INSTALLER.read_text()
@@ -69,11 +77,14 @@ esac
     def sha_of(self, ref):
         return git(self.repo, 'rev-parse', ref)
 
-    def run_installer(self, *args, repo=None, **env):
+    def run_installer(self, *args, repo=None, checks='ops/acceptance/batch.json', **env):
+        # every step of a release names the same check list, as the workflow does
+        if checks and args and args[0] not in ('--unhold', '--rollback', '--status', '--stop-port', '--prepare') and not args[0].startswith('--prepare'):
+            args = (*args[:-1], f'{args[-1]} --checks={checks}') if len(args) == 1 and ' ' in args[0] else (*args, f'--checks={checks}')
         e = {'PATH': f"{self.t / 'bin'}:{os.environ['PATH']}", 'HOME': str(self.t), 'RAN': str(self.t / 'ran.log'),
              'DAZL_REPO_URL': str(repo or self.repo), 'DAZL_RELEASE_STORE': str(self.store), 'DAZL_RELEASE_MIRROR': str(self.mirror),
              'DAZL_RELEASE_LOCK': str(self.t / 'lock'), 'PROD_PORTCONF_DIR': str(self.t / 'portconf'),
-             'DAZL_STAGING_PSTATE': str(self.t / 'pstate'), 'STUB_PSTATE': str(self.t / 'pstate')}
+             'DAZL_STAGING_PSTATE': str(self.t / 'pstate'), 'STUB_PSTATE': str(self.t / 'pstate'), 'MANIFEST_BODY': '{"build": "A"}'}
         e.update(env)
         return subprocess.run(['bash', str(INSTALLER), *args], env=e, capture_output=True, text=True, timeout=120)
 
@@ -167,7 +178,7 @@ esac
         self.assertIsNone(self.current(), 'staging does not move the production scripts')
         record = (self.store / '.staging' / sha).read_text()
         self.assertIn(f'ops_tree={self.tree_of(sha)}', record)
-        self.assertIn(f'staging_manifest=manifest-of-{sha}', record)
+        self.assertIn(f'staging_manifest={sha}000000000000000000000000', record)
 
     def test_the_single_argument_form_of_staging_is_split(self):
         sha = self.commit('one')
@@ -273,6 +284,53 @@ esac
         self.hold().write_text('9999999999')
         self.assertEqual(self.run_installer(bad).returncode, 1)
         self.assertFalse(self.hold().exists())
+
+    # Intent (review, bind the release pack): a pass names both builds, the exact check list and the unpacked scripts; a changed or
+    # unknown one is refused.
+    def test_production_gets_the_build_manifest_staging_was_checked_against(self):
+        import hashlib
+        sha = self.commit('one')
+        self.assertEqual(self.release(sha).returncode, 0)
+        self.assertEqual((self.t / 'ran.log.expect').read_text().strip(), hashlib.sha256(b'{"build": "A"}').hexdigest())
+
+    def test_a_commit_with_no_published_production_build_is_not_released_to_staging(self):
+        sha = self.commit('one')
+        (self.t / 'bin' / 'curl').write_text('#!/bin/sh\necho 404\n'); (self.t / 'bin' / 'curl').chmod(0o755)
+        r = self.run_installer('--staging', sha)
+        self.assertEqual(r.returncode, 1); self.assertIn('no production build is published', r.stderr)
+        self.assertEqual(self.ran(), [], 'staging was not touched')
+
+    def test_staging_that_does_not_name_its_build_gives_no_pass(self):
+        sha = self.commit('one')
+        (self.t / 'bin' / 'systemctl').write_text(((self.t / 'bin' / 'systemctl').read_text()).replace('printf', 'true'))
+        r = self.run_installer('--staging', sha)
+        self.assertEqual(r.returncode, 1); self.assertIn('did not report which build', r.stderr)
+        self.assertFalse((self.store / '.staging' / sha).exists())
+
+    def test_a_pass_is_for_the_check_list_it_was_recorded_with(self):
+        sha = self.commit('one')
+        self.assertEqual(self.run_installer('--staging', sha).returncode, 0)
+        r = self.run_installer('--staged', sha, checks='ops/staging/deploy.sh')
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(self.run_installer('--staged', sha, checks='ops/acceptance/batch.json').returncode, 0)
+        r = self.run_installer(sha, checks='ops/staging/deploy.sh')
+        self.assertEqual(r.returncode, 1); self.assertIn('no current pass', r.stderr)
+        self.assertEqual(self.ran(), [f'staging sha={sha} deploy={self.store}/{sha}/ops/staging/deploy.sh'])
+
+    def test_a_check_list_outside_the_release_or_unnamed_is_refused(self):
+        sha = self.commit('one')
+        for bad in ('ops/nothing.json', '../x', '/etc/passwd'):
+            self.assertEqual(self.run_installer('--staging', sha, checks=bad).returncode, 1, bad)
+        self.assertEqual(self.run_installer('--staging', sha, checks=None).returncode, 1)
+        self.assertEqual(self.ran(), [])
+
+    def test_unpacked_scripts_changed_after_staging_are_not_run_for_production(self):
+        sha = self.commit('one')
+        for step in ('--staging', '--staged'): self.assertEqual(self.run_installer(step, sha).returncode, 0)
+        (self.store / sha / 'ops' / 'staging' / 'extra.sh').write_text('echo planted\n')
+        r = self.run_installer(sha)
+        self.assertEqual(r.returncode, 0, 'a fresh unpack replaces a planted copy before the pass is read')
+        self.assertFalse((self.store / sha / 'ops' / 'staging' / 'extra.sh').exists())
 
     def tree_of(self, sha):
         return git(self.repo, 'rev-parse', f'{sha}:ops')

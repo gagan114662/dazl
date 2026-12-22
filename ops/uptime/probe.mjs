@@ -134,6 +134,9 @@ function readStalls(c, body) {
   if (st && STALLS.every(([k]) => Number.isSafeInteger(st[k]) && st[k] >= 0)) stallsSeen.set(c.name, Object.fromEntries(STALLS.map(([k]) => [k, st[k]])))
 }
 
+// Readiness judge, version 1 (ops/health-judge-vectors.json): a copy, so a missing shared file can never silence this probe.
+// Returns true when the answer is NOT ready. A change to the rule is made in the vectors and in every copy together.
+const readyJudge = (status, body) => status !== 200 || !body || typeof body !== 'object' || Array.isArray(body) || body.ok !== true || !/^[0-9a-f]{40}$/.test(body.commit ?? '')
 // one probe: null = up, else a short reason built here (never the response body); a deep check answers
 // { kind, reason, failing, keys } (readDeep) instead
 async function probe(c) {
@@ -150,7 +153,7 @@ async function probe(c) {
       return s === 'fresh' || s === 'running' ? null : `scheduler state ${s}`
     }
     if (r.status !== 200) return `HTTP ${r.status}`
-    return body && typeof body === 'object' && body.ok === true ? null : 'HTTP 200 but not {"ok":true}'
+    return readyJudge(r.status, body) ? 'HTTP 200 but not ready ({"ok":true} with a full commit)' : null
   } catch (e) {
     const n = e instanceof Error ? e.name : 'Error', code = e instanceof Error && e.cause && typeof e.cause === 'object' && typeof e.cause.code === 'string' && /^[A-Z_0-9]{1,40}$/.test(e.cause.code) ? ` ${e.cause.code}` : ''
     const reason = n === 'TimeoutError' ? `no answer in ${timeoutMs} ms` : `${['TypeError', 'AbortError'].includes(n) ? 'connection failed' : 'error'}${code}`

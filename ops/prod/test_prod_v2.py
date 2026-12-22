@@ -32,12 +32,12 @@ from test_prod_prebuilt import STUBS as V1_STUBS  # noqa: E402  (curl, git and s
 INSTALLER = HERE.parent / 'release' / 'installer.sh'   # installed as /usr/local/lib/dazl-prod/deploy-prod.sh
 SOURCE = {'deploy-prod.sh': INSTALLER, 'run-release.sh': HERE / 'run-release.sh'}
 PINNED = {
-    'deploy-prod.sh': '84c457c0a6e970473041d27466ad34d9087c52a756ae98f772201a3dc8df0aa2',
+    'deploy-prod.sh': '5651c5f2c3908b2830c8d04b7b2154d50132f54f016504efac9eefdc46593560',
     'run-release.sh': 'c3868ee13a717e7598b343fe9257775b58ace6ebd798bc0cb017c901ef14b8aa',
 }
 # The scripts a release brings (ops/prod, with the two shared helpers one folder up): the sandbox lays them out like a release.
 BUNDLE = ('deploy-prod.sh', 'pull-release.sh', 'run-release.sh', 'check-pages.py', 'check-hydration.mjs', 'check-bridge.py')
-SHARED = ('health-smoke.mjs', 'carry-static.sh')
+SHARED = ('health-smoke.mjs', 'carry-static.sh', 'publish-static.py')
 A = 'a' * 40
 BUILD_RE = re.compile(r'next build|npm ci\b|npm install|npm run build|\byarn\b|\bpnpm\b|\btsc\b')
 
@@ -112,7 +112,7 @@ class RepoCopiesAreTheBoxCopies(unittest.TestCase):
         # the switch rolls back, when check-hydration.mjs fails; it runs as the app user, fatal by default, never with the proof-only block.
         src = (HERE / 'deploy-prod.sh').read_text()
         self.assertIn('HYD=$HERE/check-hydration.mjs', src)
-        self.assertIn('for f in "$SELF" "$PULL" "$RUNNER" "$PAGES" "$HYD" "$BRIDGE" "$VERDICT" "$CARRY"; do', src)
+        self.assertIn('for f in "$SELF" "$PULL" "$RUNNER" "$PAGES" "$HYD" "$BRIDGE" "$VERDICT" "$CARRY" "$PUBLISH"; do', src)
         fn = src[src.index('hydration_check() {'):]
         fn = fn[:fn.index('\n}\n')]
         self.assertIn('as_app timeout -k 5 120 env -u HYDRATION_CHECK_BLOCK', fn)
@@ -451,7 +451,7 @@ switch_caddy() { echo "switch:$1"; }
         # the flag is added to the command by a fixed expression on the input's value: the input's text never reaches the shell
         self.assertIn("}}${{ inputs.bridge_check == 'warn' && ' --bridge-check=warn' || '' }}\n", step)
         self.assertEqual(wf.count('inputs.bridge_check'), 1)
-        self.assertIn('        run: ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD $SHA"\n', step)
+        self.assertIn('        run: ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD $SHA --checks=$MANIFEST"\n', step)
 
     def caddy(self, body, *args):
         # the script's own functions, cut out of it and run on their own (its happy path cannot run in this sandbox)

@@ -62,7 +62,7 @@ jobs:
           if [ "${TEST_ALERT:-}" = true ]; then
             send "dazl test alert from the off-server check (GitHub): alerts reach this destination" || { echo "::error::the test alert was NOT delivered"; exit 1; }
           fi
-          # Up requires a successful HTTP 200 and one healthy JSON response with a full commit.
+          # Up requires a successful HTTP 200 and one healthy JSON response with a full commit: readiness judge v1 (ops/health-judge-vectors.json), a copy kept in step by .github/scripts/offhost-uptime.test.mjs.
           up=0; why=
           for try in 1 2 3; do
             code=$(curl -s -o health.json -w '%{http_code}' --connect-timeout 10 --max-time 20 "$HEALTH_URL") || code=000

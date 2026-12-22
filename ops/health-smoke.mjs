@@ -7,14 +7,18 @@
 import { readFileSync, realpathSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
+// The readiness rule is version 1 of ops/health-judge-vectors.json; the standalone probes carry a copy and test it against the same vectors.
+export const JUDGE_VERSION = 1
+
 export function verdict(status, body, { commit, instance } = {}) {
-  if (!body || typeof body !== 'object') return `HTTP ${status}, body is not JSON`
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return `HTTP ${status}, body is not a JSON object`
   if (commit && body.commit !== commit) return `serves commit ${JSON.stringify(body.commit ?? null)}, expected ${commit}`
   if (instance && body.instance !== instance) return `serves instance ${JSON.stringify(body.instance ?? null)}, expected ${instance}`
   if (status !== 200 || body.ok !== true) {
     const down = Object.entries(body.checks ?? {}).filter(([, c]) => c && c.ok === false).map(([k]) => k)
     return `HTTP ${status}, not ok${down.length ? ` (${down.join(', ')} not answering)` : ''}`
   }
+  if (!commit && !/^[0-9a-f]{40}$/.test(body.commit ?? '')) return `no full commit in the answer: ${JSON.stringify(body.commit ?? null)}`
   return null
 }
 

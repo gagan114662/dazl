@@ -87,6 +87,34 @@ The blue/green pair uses **:3104 and :3105**. Before starting the spare instance
 `/usr/local/lib/dazl-prod/run-release.sh %i` as `ubuntu`. The runner loads the release's `.release.env` and starts
 Next.js. Let v2 manage the instances, port files and boot settings.
 
+### Serve page files ahead of the app (one-time, as root)
+
+Next lists its page files once, when it starts, so a running release cannot serve files a newer or older release built.
+Before each switch the deploy copies the page files of the live release and the new one into `/var/lib/dazl-static`,
+root-owned, and drops those of any older release. Caddy serves that folder first and sends misses to the app, so a
+tab opened on either version keeps working after a switch, and `--rollback` needs no restart, download or wait.
+
+```
+install -d -o root -g root -m 755 /var/lib/dazl-static
+```
+
+Put the file server in its own file and add `import /etc/caddy/dazl-static.caddy` as a line of the dazl.ai site block, before
+the `reverse_proxy localhost:<port>` line the deploy rewrites. The deploy's port reader stops at a closing brace, so the
+braces must live in the imported file. Then `caddy validate` and reload:
+
+```
+# /etc/caddy/dazl-static.caddy
+route /_next/static/* {
+	file_server {
+		root /var/lib/dazl-static
+		pass_thru
+	}
+}
+```
+
+Without the folder the deploy says so and the page files stay with each app process (the previous release's files
+are still hard-linked into the new release). To undo, remove the `import` line and the folder.
+
 ### Deploy a reviewed release
 
 The tools assume Caddy already routes dazl.ai to a running release. Verify the live port and current commit with
@@ -117,6 +145,11 @@ the ops door. Never use the script directly to bypass that check. Run only one d
    keep both releases running and confirm the routing before retrying.
 
 ### Health probes
+
+One rule decides whether an answer is ready: HTTP 200, a JSON object whose `ok` is true, and a full 40-hex `commit`
+(`ops/health-judge-vectors.json`, version 1). `ops/health-smoke.mjs` holds it for the deploys and checks; the independent
+probes (`ops/uptime/probe.mjs`, the off-host check, its AWS function, the capacity and live-check scripts) each carry a copy
+so none depends on another's files, and each one's test runs every vector. Reading only which commit is serving stays separate.
 
 Probes for a process manager or load balancer: liveness `/api/health/live` (no store touched); `/api/health` adds whether each configured database (SQLite, Postgres when `DATABASE_URL` is set) answers, 503 if not (`node ops/health-smoke.mjs http://127.0.0.1:<live-port> <sha>` exits 0 only when it is ok with that commit); readiness `/api/ready` (same as `/api/health/ready`: store, schema, scan queue). Deep health `/api/health/deep` (not read by any deploy; answered from a 15 s cache): 200 only when the store accepts a write, no scan is stuck in `running` past the reaper limit, and a model-provider credential is present and the provider has not refused the app's own key on its most recent real call (rejected key or no credit; `web/lib/ops/health-deep.ts`). The provider itself is asked only when `DAZL_HEALTH_MODEL_PROBE=anthropic` is set (off by default: one no-cost request at most every `DAZL_HEALTH_MODEL_PROBE_EVERY_S`, default 300 s); a 503 names the failing checks. Errors are JSON lines on stderr (`"level":"error"`) and each request is a JSON line on stdout (`"type":"request"`); both carry `request_id`, also returned to the client as the `x-request-id` response header. E.g. `journalctl -u <service> | grep '<request id>'`.
 

@@ -217,8 +217,10 @@ export async function runProbe(plan: Plan, deps: { signal?: AbortSignal; fetchIm
   // 1. The target must answer its health address before anything is started.
   const h = await call('health', null, 'GET', '/api/health')
   const health = { http_status: h.status, commit: typeof h.json?.commit === 'string' ? h.json.commit.slice(0, 40) : null, db: typeof h.json?.db === 'string' ? h.json.db.slice(0, 20) : null }
-  if (h.status !== 200 || deps.signal?.aborted) {
-    notes.push(h.status === 200 ? 'Interrupted before any search was started.' : 'The target did not answer /api/health with 200, so no search was started.')
+  // readiness judge v1 (ops/health-judge-vectors.json): 200, ok true and a full commit
+  const ready = h.status === 200 && h.json?.ok === true && typeof h.json?.commit === 'string' && /^[0-9a-f]{40}$/.test(h.json.commit)
+  if (!ready || deps.signal?.aborted) {
+    notes.push(ready ? 'Interrupted before any search was started.' : 'The target did not answer /api/health as ready (200, ok true, a commit), so no search was started.')
     return summary('not_started', health)
   }
 

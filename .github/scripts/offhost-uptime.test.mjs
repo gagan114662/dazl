@@ -67,17 +67,22 @@ test('#2253 off-host alert logs success only when Telegram acknowledges the requ
 test('#2253 off-host ping requires one healthy JSON response from a successful request', () => {
   const dir = mkdtempSync(join(tmpdir(), 'offhost-ping-'))
   try {
-    writeFileSync(join(dir, 'curl'), '#!/bin/sh\nprintf "%s" "$FIXTURE_BODY" > health.json\nprintf "200"\nexit "$FIXTURE_EXIT"\n', { mode: 0o755 })
+    writeFileSync(join(dir, 'curl'), '#!/bin/sh\nprintf "%s" "$FIXTURE_BODY" > health.json\nprintf "%s" "${FIXTURE_CODE:-200}"\nexit "$FIXTURE_EXIT"\n', { mode: 0o755 })
     writeFileSync(join(dir, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
     writeFileSync(join(dir, 'gh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
-    const run = (body, code = 0) => spawnSync('bash', ['-c', ping], {
+    const run = (body, code = 0, httpCode = 200) => spawnSync('bash', ['-c', ping], {
       cwd: dir, encoding: 'utf8', timeout: 3000,
-      env: { PATH: dir + delimiter + process.env.PATH, FIXTURE_BODY: body, FIXTURE_EXIT: String(code),
+      env: { PATH: dir + delimiter + process.env.PATH, FIXTURE_BODY: body, FIXTURE_EXIT: String(code), FIXTURE_CODE: String(httpCode),
         HEALTH_URL: 'https://fixture.invalid', GITHUB_REPOSITORY: 'example/repo' },
     })
     const good = run(green)
     assert.equal(good.status, 0, good.stdout + good.stderr)
     assert.match(good.stdout, /production is up/)
+    // Intent (review, one health verdict): this job's jq rule gives the shared readiness vectors' answers
+    for (const v of JSON.parse(readFileSync(new URL('../../ops/health-judge-vectors.json', import.meta.url), 'utf8')).vectors) {
+      const r = run(typeof v.body === 'string' ? v.body : JSON.stringify(v.body), 0, v.status)
+      assert.equal(r.status === 0, v.ready, `${v.name}: ${r.stdout}`)
+    }
     for (const [body, code] of [[red, 0], [`<html>${green}</html>`, 0], [`${red}\n${green}`, 0],
       [`${green}\n${green}`, 0], [`${green}\n${red}`, 0], [JSON.stringify({ ok: true, commit: 'g'.repeat(40) }), 0],
       [JSON.stringify({ ok: 'true', commit: sha }), 0], [JSON.stringify({ ok: true, commit: sha + '\n' }), 0], [green, 28]]) {
