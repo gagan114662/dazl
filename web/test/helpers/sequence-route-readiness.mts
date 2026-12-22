@@ -9,7 +9,10 @@ import { migrateLedger } from '../../lib/outreach/ledger.ts'
 import { migrateReplies } from '../../lib/outreach/replies.ts'
 import { migrateSequences } from '../../lib/outreach/sequences.ts'
 import { migrateSchedulerRuns } from '../../lib/ops/scheduler-runs.ts'
-import { GET } from '../../app/api/outreach/sequences/route.ts'
+import { GET, POST } from '../../app/api/outreach/sequences/route.ts'
+import { setup as mailboxWorkspace, connect, MAILBOX } from './imap-mailbox.ts'
+import { acceptReadConsent } from '../../lib/outreach/replies.ts'
+import { NextRequest } from 'next/server'
 
 // Real GET route; the stubbed requireUser is tenant 'A'. No network, no provider.
 globalThis.fetch = (async (u: unknown) => { throw new Error('Unexpected network attempt: ' + String(u)) }) as typeof fetch
@@ -34,4 +37,28 @@ test('GET returns scheduler and account-scoped gates; another tenant uncertain s
   assert.equal((await get()).gates.find(g => g.id === 'uncertain_send')!.ok, false, 'own uncertain row blocks')
   process.env.AUTOPILOT_KILL = '1'
   assert.equal((await get()).scheduler, 'kill_switch')
+})
+
+// Intent: a confirmation of passed-over mail is bound to what the page showed (review of the unread-message hold).
+test('POST unread_checked answers 409 and records nothing for a stale mailbox, count or set', async () => {
+  const db = mailboxWorkspace()
+  await connect(db)
+  acceptReadConsent(db, 'A')
+  setScanDb(db)
+  process.env.SEQUENCES_ENABLED = '1'
+  const note = (id: string) => db.prepare("INSERT INTO autopilot_audit (id, tenant_id, action, detail, message_id, created_at) VALUES (?, 'A', 'imap_message_unreadable', 'one message was too large', ?, 1800000000)").run(id, MAILBOX.username)
+  const post = async (body: unknown) => POST(new NextRequest('https://app.test/api/outreach/sequences', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }))
+  const confirmed = () => (db.prepare("SELECT count(*) AS n FROM autopilot_audit WHERE action = 'imap_unread_checked'").get() as { n: number }).n
+  note('u1')
+  // the page showed one note, then a second one arrived
+  note('u2')
+  const stale = await post({ action: 'unread_checked', mailbox: MAILBOX.username, count: 1, ids: [] })
+  assert.equal(stale.status, 409)
+  assert.deepEqual(await stale.json(), { error: 'unread_changed' })
+  assert.equal(confirmed(), 0)
+  const other = await post({ action: 'unread_checked', mailbox: 'sam@acme.example', count: 2, ids: [] })
+  assert.equal(other.status, 409)
+  const unlisted = await post({ action: 'unread_checked', mailbox: MAILBOX.username, count: 2, ids: ['not-a-listed-set'] })
+  assert.equal(unlisted.status, 409)
+  assert.equal(confirmed(), 0)
 })
