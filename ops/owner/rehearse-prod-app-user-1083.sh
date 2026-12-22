@@ -53,7 +53,7 @@ printf '#!/bin/bash\nexit 1\n' > $S/sudo
 printf '#!/bin/bash\nexit 0\n' > $S/systemd-run; cp $S/systemd-run $S/journalctl
 cat > /usr/local/bin/node <<'X'
 #!/bin/bash
-if [ "$1" = /ops/health-smoke.mjs ] && [ "$2" = --judge ]; then
+if [ "${1##*/}" = health-smoke.mjs ] && [ "$2" = --judge ]; then
   input=$(cat)
   case "$input" in *'"ok":true'*200) echo '2222222222222222222222222222222222fd9c13 -' ;; *) echo '- -' ;; esac
   exit 0

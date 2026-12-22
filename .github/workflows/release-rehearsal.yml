@@ -53,5 +53,7 @@ jobs:
         run: |
           set -o pipefail
           sudo env "PATH=$PATH" bash ops/staging/e2e-test.sh 2>&1 | tee /tmp/e2e.log
-          ! grep -q '^SKIP' /tmp/e2e.log
-          ! grep -q '^NOT RUN' /tmp/e2e.log
+          if grep -Eq '^(SKIP|NOT RUN)' /tmp/e2e.log; then
+            echo "::error::staging E2E did not run to completion"
+            exit 1
+          fi
