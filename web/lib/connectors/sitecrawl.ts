@@ -1765,6 +1765,18 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
         if (label) boundPeople[0] = { ...boundPeople[0], label }
       }
       for (const f of [...extractContacts(r.body, r.finalUrl, site), ...boundPeople]) {
+        // An authorized evidence page may not be independently linked, so its
+        // cited-only key is intentionally separate. Preserve its exact URL on
+        // every matching ordinary main-line record before value deduplication.
+        if (citedOnly && r.status === 200 && f.kind === 'phone' && f.label === 'Company main line') {
+          const citedPhone = companyPhoneKey(f.value, site)
+          for (const [ordinaryKey, ordinary] of found) {
+            if (ordinaryKey.startsWith('cited:') || ordinary.kind !== 'phone' || ordinary.label !== 'Company main line' ||
+                companyPhoneKey(ordinary.value, site) !== citedPhone || ordinary.url === f.url) continue
+            const pages = ordinary.additionalMainLinePages ??= []
+            if (!pages.includes(f.url)) pages.push(f.url)
+          }
+        }
         const key = (citedOnly ? 'cited:' : '') + f.kind + f.value
         const prior = found.get(key)
         if (!prior || (f.kind === 'phone' && f.label === 'Company main line' && prior.label !== f.label) ||
@@ -1810,7 +1822,14 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
     // Addresses and phones keep their cap; listed people ride separately so they never crowd an address out, and never turn 'none_published' into 'ok'.
     const select = (omit?: string) => {
       const unique = new Map<string, Found>()
-      for (const f of found.values()) if (f.url !== omit && !unique.has(f.kind + f.value)) unique.set(f.kind + f.value, f)
+      for (const row of found.values()) {
+        if (row.url === omit) continue
+        // The unhinted cache must not retain any citation learned only from an
+        // authorized hint. Clone away that per-hint metadata on this path.
+        const f: Found = omit ? { ...row } : row
+        if (omit) delete f.additionalMainLinePages
+        if (!unique.has(f.kind + f.value)) unique.set(f.kind + f.value, f)
+      }
       const all = [...unique.values()], contacts = all.filter(f => f.kind !== 'person'), people = all.filter(f => f.kind === 'person')
       return { found: [...contactSlots(contacts), ...people.sort(buyerRoles ? byBuyerThenSeniority(buyerRoles) : bySeniority).slice(0, 3)], reason: contacts.length ? 'ok' : 'none_published' }
     }

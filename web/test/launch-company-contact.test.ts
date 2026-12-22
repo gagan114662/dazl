@@ -175,7 +175,7 @@ test('#1640 #2251 a repeated office line keeps the proof on the lead’s own pag
   const proof = '<p>Office phone: ' + local + '</p>'
   const prose = 'Forest Care provides essential services in London. Our practice welcomes new clients and provides our community with advice and support at every step.'
   const cited = origin + '/about-us/'
-  const read = async (body: string, evidence = cited, who: string[] = [], home = ld(org)) => {
+  const read = async (body: string, evidence = cited, who: string[] = [], home = ld(org), linkEvidence = true) => {
     const about = evidence.toLowerCase() === cited ? evidence : cited
     const job = createJob(db, 'owner', { business_name: 'Seller', industry: 'services', location: 'London' })
     db.prepare("UPDATE scan_jobs SET status='running', icp=? WHERE id=?").run(JSON.stringify({ who, where: ['London'] }), job)
@@ -185,7 +185,7 @@ test('#1640 #2251 a repeated office line keeps the proof on the lead’s own pag
       const u = new URL(raw)
       const pages: Record<string, string> = {
         '/robots.txt': 'User-agent: *\nAllow: /',
-        '/': '<p>' + prose + '</p>' + home + '<a href="/about-us/">About us</a>',
+        '/': '<p>' + prose + '</p>' + home + (linkEvidence ? '<a href="/about-us/">About us</a>' : ''),
         '/contact': proof,
         [new URL(about).pathname]: '<p>' + prose + '</p>' + body,
         '/news': '<p>' + prose + '</p>',
@@ -207,6 +207,8 @@ test('#1640 #2251 a repeated office line keeps the proof on the lead’s own pag
   assert.deepEqual(await read(proof + '<p>Call 416-555-0134</p>'), [])
   assert.deepEqual(await read(proof, cited, ['Owner']), [[local, cited]])
   assert.deepEqual(await read(proof), [[local, cited]])
+  assert.deepEqual(await read(proof, cited, [], ld(org), false), [[local, cited]],
+    'an unlinked authorized evidence page retains its exact phone citation')
   // A noncanonical About redirect cannot replace a checked Contact citation.
   assert.deepEqual(await read(proof, cited.replace(host, host.toUpperCase()), [], ''), [[local, url]])
 })
