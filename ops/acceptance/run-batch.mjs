@@ -84,7 +84,8 @@ for (const { issue, check, evidenceOnly, criteria } of list) {
   if (r.status === 0 && !r.error && !fails.length) {
     if (evidenceOnly) supporting++
     else complete++
-    if (criteria) await collect(issue, check, criteria, evidenceOnly === true)
+    // nothing is read from the site or written unless the caller asked for receipts
+    if (criteria && receiptsOut) await collect(issue, check, criteria, evidenceOnly === true)
     const prefix = evidenceOnly === true ? `Supporting evidence (prod ${sha}):` : `Quest live check (prod ${sha}): PASS`
     console.log(`${prefix} #${issue}  ${tail}`)
   } else {

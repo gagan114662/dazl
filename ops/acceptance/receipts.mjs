@@ -5,12 +5,13 @@
 // or touches a deploy. Close preparation reads receipts; a person still writes the comment and closes the issue.
 //
 // usage: node ops/acceptance/receipts.mjs report <issue.json> --events <events.json> [--comments f.json]
-//          [--receipts f.json --runs runs.json] [--health <base-url>] [--main-commit <sha>] [--mode shadow|enforce --draft f.txt]
+//          [--run-log log.txt --run-id N --runs runs.json] [--health <base-url>] [--main-commit <sha>] [--mode shadow|enforce --draft f.txt]
 //   issue.json  the GitHub issue as read from the API: number, body, labels
 //   --events    the issue's GitHub events; the last "reopened" one is the cutoff. Without it the reopen history is unread and
 //               nothing verifies.
 //   --comments  the issue's GitHub comments; a receipt counts from them only when a maintainer posted it on a line of its own
-//   --receipts  run-batch --receipts-out output; each counts only when --runs (GitHub workflow runs) holds the run it names
+//   --run-log   the recorded output of one deploy run, with --run-id and --runs (GitHub workflow runs): its "Proof receipt" lines
+//               count only when that run finished, is a production deploy, and each line names it
 //   --health    the site to read the served commit from (/api/health); the deployed revision is observed, never typed
 // README: ops/acceptance/README.md. Exits 1 only in enforce mode when the issue is not ready.
 import { createHash } from 'node:crypto'
@@ -99,15 +100,21 @@ export function receiptsFromComments(comments) {
   return out
 }
 
-// Runner receipts count only when the GitHub workflow run they name exists, finished, and is a production deploy run.
-export function receiptsFromRuns(receipts, runs) {
-  const real = new Map((Array.isArray(runs) ? runs : []).filter(r => r?.status === 'completed' && /(^|\/)prod-deploy\.yml$/.test(r.path ?? '')).map(r => [String(r.id), r.html_url]))
+// Runner receipts are read from the recorded output of a finished production deploy run: the run must exist on GitHub
+// (`runs`, the workflow-run records) and each "Proof receipt v1: {...}" log line must name that same run. Log lines may carry
+// GitHub's leading timestamp. A run's existence alone proves nothing; its own printed lines are the evidence.
+export function receiptsFromRunLog(log, runId, runs) {
+  const run = (Array.isArray(runs) ? runs : []).find(r => String(r?.id) === String(runId) && r.status === 'completed' && /(^|\/)prod-deploy\.yml$/.test(r.path ?? ''))
   const accepted = [], unverified = []
-  for (const r of Array.isArray(receipts) ? receipts : []) {
-    const id = String(r?.evidence?.runId ?? '')
-    ;(real.has(id) && real.get(id) === r.evidence.runUrl ? accepted : unverified).push(r)
+  if (!run) return { accepted, unverified, run: null }
+  for (const line of String(log ?? '').replace(/\r/g, '').split('\n')) {
+    const m = new RegExp(`^(?:\\S+Z )?Proof receipt v${RECEIPT_VERSION}: (\\{.*\\})\\s*$`).exec(line)
+    if (!m) continue
+    let r
+    try { r = JSON.parse(m[1]) } catch { continue }
+    ;(String(r?.evidence?.runId) === String(run.id) && r.evidence.runUrl === run.html_url ? accepted : unverified).push(r)
   }
-  return { accepted, unverified }
+  return { accepted, unverified, run }
 }
 
 // created_at of the last "reopened" event; null when there is none; undefined when the history was not read or is malformed.
@@ -204,7 +211,7 @@ async function main(argv) {
   const mode = opt('mode') ?? 'shadow'
   if (mode === 'enforce' && !opt('draft')) { console.error('enforce needs --draft <file>: the close comment to release'); return 2 }
   const issue = json(issueFile)
-  const fromRuns = opt('receipts') ? receiptsFromRuns(json(opt('receipts')), opt('runs') ? json(opt('runs')) : []) : { accepted: [], unverified: [] }
+  const fromRuns = opt('run-log') ? receiptsFromRunLog(readFileSync(opt('run-log'), 'utf8'), opt('run-id'), opt('runs') ? json(opt('runs')) : []) : { accepted: [], unverified: [] }
   const receipts = [...fromRuns.accepted, ...(opt('comments') ? receiptsFromComments(json(opt('comments'))) : [])]
   const labels = (issue.labels ?? []).map(l => typeof l === 'string' ? l : l?.name)
   const report = reportIssue({

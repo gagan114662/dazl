@@ -18,10 +18,10 @@ output has matched reviewed cases. `--mode enforce` is not used before that.
 ## Reading the report
 
 `node ops/acceptance/receipts.mjs report <issue.json> --events <events.json> --health https://dazl.ai [--comments c.json]
-[--receipts receipts.json --runs runs.json] [--main-commit <sha>]` reads GitHub's own issue, events, comments and
+[--run-log run.log --run-id <N> --runs runs.json] [--main-commit <sha>]` reads GitHub's own issue, events, comments and
 workflow-run records. It prints `ready`, `partial` or `blocked`, the missing criteria, and why each receipt was rejected.
 A receipt counts only for the criterion's current wording, on production, at the served commit, observed after the last
-reopen, from a maintainer's own comment line (`Proof receipt v1: {...}`) or a finished production deploy run it names. With
+reopen, from a maintainer's own comment line (`Proof receipt v1: {...}`) or from the recorded log of a finished production deploy run (`--run-log`, with that run's GitHub record in `--runs`; every line must name the run). Without `--receipts-out` the runner reads and writes nothing for receipts. With
 no `--events` the reopen history is unread and nothing verifies.
 
 An issue labelled `no-deploy` has nothing on production: its receipts are `repo` receipts whose revision is the main commit

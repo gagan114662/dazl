@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { inventory } from '../../ops/acceptance/coverage.mjs'
 import {
-  criteriaFromBody, criterionRevision, validCriteria, reportIssue, prepareClose, receiptsFromComments, receiptsFromRuns, lastReopened,
+  criteriaFromBody, criterionRevision, validCriteria, reportIssue, prepareClose, receiptsFromComments, receiptsFromRunLog, lastReopened,
   renderReceiptComment, buildScriptedReceipt, observeRevision, rejections,
 } from '../../ops/acceptance/receipts.mjs'
 
@@ -129,13 +129,18 @@ test('receipts from comments: a maintainer\'s own line counts; quoted, fenced, c
   assert.ok(rejections({ ...r, evidence: { reviewer: 'rev', url: 'http://elsewhere.test/x' } }, ctx).some(x => x.startsWith('incomplete')))
 })
 
-test('runner receipts count only when the finished production deploy run they name exists', () => {
+test('runner receipts count only when read from the recorded log of a finished production deploy run, naming that run', () => {
   const real = { id: 99, html_url: 'https://github.com/o/r/actions/runs/99', status: 'completed', path: '.github/workflows/prod-deploy.yml' }
-  const mine = receipt(c1)
-  assert.equal(receiptsFromRuns([mine], [real]).accepted.length, 1)
-  for (const runs of [[], [{ ...real, id: 98 }], [{ ...real, html_url: 'https://github.com/o/r/actions/runs/1' }], [{ ...real, status: 'in_progress' }], [{ ...real, path: '.github/workflows/other.yml' }]]) {
-    const got = receiptsFromRuns([mine], runs)
-    assert.equal(got.accepted.length, 0); assert.equal(got.unverified.length, 1)
+  const line = r => renderReceiptComment(r)
+  const log = [`2026-12-22T15:03:45.9Z ${line(receipt(c1))}`, 'noise', line(receipt(c2))].join('\r\n')
+  assert.equal(receiptsFromRunLog(log, 99, [real]).accepted.length, 2)
+  // a line naming another run, or in text no step printed, does not count; the run's existence alone counts for nothing
+  const other = receiptsFromRunLog(line(receipt(c1, { evidence: { runId: '98', runUrl: 'https://github.com/o/r/actions/runs/98' } })), 99, [real])
+  assert.equal(other.accepted.length, 0); assert.equal(other.unverified.length, 1)
+  assert.equal(receiptsFromRunLog('no receipts printed here', 99, [real]).accepted.length, 0)
+  assert.equal(receiptsFromRunLog(`echo "${line(receipt(c1))}"`, 99, [real]).accepted.length, 0)
+  for (const runs of [[], [{ ...real, id: 98 }], [{ ...real, status: 'in_progress' }], [{ ...real, path: '.github/workflows/other.yml' }]]) {
+    assert.equal(receiptsFromRunLog(line(receipt(c1)), 99, runs).accepted.length, 0)
   }
 })
 
@@ -208,6 +213,19 @@ test('run-batch: an unreadable site or an unwritable receipts file never changes
   })
 })
 
+test('run-batch does nothing about receipts unless --receipts-out is set: it never contacts the site', async () => {
+  const ok = write('ok5.sh', 'echo fine\n')
+  const m = write('m7.json', [{ issue: 2250, check: ok, criteria: [{ id: 'c1', revision: c1.revision }] }])
+  let hits = 0
+  const srv = createServer((req, res) => { hits++; res.end('{}') })
+  await new Promise(r => srv.listen(0, '127.0.0.1', r))
+  try {
+    const r = await run(RUN, [m, `http://127.0.0.1:${srv.address().port}`, DEPLOYED])
+    assert.equal(r.status, 0); assert.match(r.stdout, /PASS #2250/); assert.doesNotMatch(r.stdout, /receipt/)
+    assert.equal(hits, 0)
+  } finally { srv.close() }
+})
+
 test('run-batch refuses a malformed criteria list before running any check', () => {
   const ok = write('ok4.sh', 'echo fine\n')
   for (const criteria of [[{ id: 'c1' }], [{ id: 'x', revision: '0123456789ab' }], []]) {
@@ -243,6 +261,13 @@ test('the report command reads GitHub records: partial in shadow, blocked from e
     const both = write('c2.json', [c1, c2].map(c => ({ body: renderReceiptComment(receipt(c)), author_association: 'OWNER', user: { login: 'm' } })))
     const done = await run(CLI, ['report', f.issue, '--events', f.events, '--comments', both, '--health', base, '--mode', 'enforce', '--draft', f.draft])
     assert.equal(done.status, 0); assert.equal(JSON.parse(done.stdout).draft, readFileSync(f.draft, 'utf8'))
+    // the same receipts read from a deploy run's recorded log
+    const runs = write('runs.json', [{ id: 99, html_url: 'https://github.com/o/r/actions/runs/99', status: 'completed', path: '.github/workflows/prod-deploy.yml' }])
+    const log = write('run.log', `2026-12-22T15:03:45.9Z ${renderReceiptComment(receipt(c1))}\n${renderReceiptComment(receipt(c2))}\n`)
+    const viaLog = JSON.parse((await run(CLI, ['report', f.issue, '--events', f.events, '--run-log', log, '--run-id', '99', '--runs', runs, '--health', base])).stdout)
+    assert.equal(viaLog.status, 'ready')
+    const wrongRun = JSON.parse((await run(CLI, ['report', f.issue, '--events', f.events, '--run-log', log, '--run-id', '98', '--runs', runs, '--health', base])).stdout)
+    assert.equal(wrongRun.status, 'blocked')
     // no events file: the reopen history is unread, so nothing verifies
     const unread = JSON.parse((await run(CLI, ['report', f.issue, '--comments', both, '--health', base])).stdout)
     assert.equal(unread.status, 'blocked')
