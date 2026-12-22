@@ -77,7 +77,7 @@ test('#2250 a related job with the same printed title cannot date a different po
 
 test('#2250 a printed vacancy title on a detail page keeps its own typed date without needing a verb or a particular URL', async () => {
   const title = 'Regional Partnerships Associate'
-  const url = 'https://board.example.test/job/782'
+  const url = 'https://board.example.test/p/782'
   const record = {
     '@type':'JobPosting', title, hiringOrganization:{ '@type':'Organization', name:'Northwind' },
     datePosted:'2026-11-20', validThrough:'2026-12-01',

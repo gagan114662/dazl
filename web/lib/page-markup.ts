@@ -128,10 +128,12 @@ export function unwrapCdata(xml: string): string {
   return cursor ? out.join('') + xml.slice(cursor) : xml
 }
 
-// Metadata is distinct from visible text. Read only complete, explicitly typed JSON-LD blocks.
+// Metadata is distinct from visible text. Read only complete, explicitly typed JSON-LD blocks. Some sites write the "+" of the media
+// type as an HTML entity (application/ld&#x2B;json); a browser reads it as the same type, so it counts.
+const JSON_LD_TYPE = /\stype\s*=\s*["']application\/ld(?:\+|&#x2b;|&#43;|&plus;)json["']/i
 export function* jsonLdBodies(html: string): Generator<string> {
   for (const tag of tags(html, {})) {
-    if (tag.name === 'script' && tag.bodyEnd !== undefined && /\stype\s*=\s*["']application\/ld\+json["']/i.test(tag.opening)) {
+    if (tag.name === 'script' && tag.bodyEnd !== undefined && JSON_LD_TYPE.test(tag.opening)) {
       yield html.slice(tag.start + tag.opening.length, tag.bodyEnd)
     }
   }
