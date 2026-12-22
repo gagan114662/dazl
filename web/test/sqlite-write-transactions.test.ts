@@ -188,7 +188,6 @@ const WRITE_FIRST_DEFERRED: Record<string, string[]> = {
   'lib/scan/commenter-import.ts': ['db.prepare("INSERT INTO scan_jobs (id, user_id, business', 'if (batch.job_id) {'],
   'lib/scan/csv-import.ts': ["db.prepare('INSERT INTO csv_batches (id, user_id, total,", 'db.prepare("INSERT INTO scan_jobs (id, user_id, business'],
   'lib/scan/ranking-fixture.ts': ['db.prepare("INSERT INTO scan_jobs (id, user_id, business'],
-  'lib/scan/runner.ts': ['const now = Math.floor(Date.now() / 1000)'],
   'lib/scan/store.ts': ['for (const o of dependents) if (o.tbl_name !== table) db'],
   'lib/scan/verification-fixture.ts': ['db.prepare("INSERT INTO scan_jobs (id, user_id, business', 'if (ids.leadId) {'],
   'lib/scan/work-email-fixture.ts': ["db.prepare('DELETE FROM work_email_lookups WHERE tenant_"],

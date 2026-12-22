@@ -58,7 +58,7 @@ export async function admitTrialRun(db: Db, principal: Principal, now: number, e
 }
 
 // Inside the job's transaction, right after the job row: the funding mark and the trial counter row, as POST /api/scan
-// writes them (recordTrialScan). A scheduled run has no visitor IP: one fixed hash, so it never counts against a real
+// writes them. A scheduled run has no visitor IP: one fixed hash, so it never counts against a real
 // network's daily throttle.
 export const SCHEDULED_IP_HASH = ipHash('scheduled-play-run')
 export function* markTrialJobStep(t: Tx, userId: string, jobId: string): TxBody<void> {

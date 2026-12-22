@@ -3,7 +3,7 @@
 // admission path (admitTrialScan, trialRefusal) on both engines. Synthetic accounts; no provider call, no fetch, no spend.
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import type { Db } from '../lib/db/client.ts'
+import { sqliteDb, type Db } from '../lib/db/client.ts'
 import { admitTrialScan, trialRefusal } from '../lib/billing/trial-budget.ts'
 import { proAllowance, proMonthMaxUsd } from '../lib/billing/pro-allowance.ts'
 import { priceDisclosure, PRICE_DISCLOSURE, savePlan } from '../lib/plans.ts'
@@ -107,10 +107,11 @@ test('the runner holds a job to the reserve its admission booked, not to the pla
   const raw = new Database(':memory:')
   try {
     migrateTrialBudget(raw)
+    const db = sqliteDb(raw)
     raw.prepare("INSERT INTO trial_reservations (id, tenant_id, job_id, reserve_usd, day, created_at) VALUES ('r1', 'T', 'J', 1, 1, 1), ('r2', 'OTHER', 'J', 9, 1, 1)").run()
-    assert.equal(bookedTrialReserve(raw, { id: 'J', user_id: 'T' }), 1, "this workspace's own reservation for this job")
-    assert.equal(bookedTrialReserve(raw, { id: 'none', user_id: 'T' }), null, 'no reservation: the caller uses the configured reserve')
+    assert.equal(await bookedTrialReserve(db, { id: 'J', user_id: 'T' }), 1, "this workspace's own reservation for this job")
+    assert.equal(await bookedTrialReserve(db, { id: 'none', user_id: 'T' }), null, 'no reservation: the caller uses the configured reserve')
     raw.exec('DROP TABLE trial_reservations')
-    assert.equal(bookedTrialReserve(raw, { id: 'J', user_id: 'T' }), null, 'an unreadable store never raises the limit')
+    assert.equal(await bookedTrialReserve(db, { id: 'J', user_id: 'T' }), null, 'an unreadable store never raises the limit')
   } finally { raw.close() }
 })

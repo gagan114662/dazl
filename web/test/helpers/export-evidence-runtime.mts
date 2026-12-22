@@ -1,3 +1,4 @@
+import { sqliteTransaction } from '../../lib/db/client.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes, createHash } from 'node:crypto'
@@ -5,7 +6,7 @@ import Database from 'better-sqlite3'
 import { NextRequest } from 'next/server'
 import { setScanDb, setUser } from './tenant-route-db.ts'
 import { migrateScan, createJob, listLeads } from '../../lib/scan/store.ts'
-import { storeEvidenceCopy, purgeTenantEvidence } from '../../lib/scan/evidence-copies.ts'
+import { storeEvidenceCopyStep, purgeTenantEvidence } from '../../lib/scan/evidence-copies.ts'
 import { GET as exportGET } from '../../app/api/leads/export/route.ts'
 import { GET as evidenceGET } from '../../app/api/leads/evidence/route.ts'
 
@@ -27,7 +28,7 @@ test('export route: copied evidence is labelled as a copy; unreadable and user-c
   const db = new Database(':memory:'); migrateScan(db); setScanDb(db)
   const job = createJob(db, 'A', { business_name: 'Acme', industry: 'x', location: 'y' }); db.prepare("UPDATE scan_jobs SET status='running', attempts=1 WHERE id=?").run(job)
   const page = { url: 'https://jobs.example/hf', title: 'Harbor Freight Supply \u2014 Careers', text: TEXT, sha256: createHash('sha256').update(TEXT).digest('hex'), heldAt: 1_700_000_000 }
-  const copyId = storeEvidenceCopy(db, 'A', job, 1, page)
+  const copyId = sqliteTransaction(db, tx => storeEvidenceCopyStep(tx, 'A', job, 1, page))
   const ins = db.prepare('INSERT INTO leads(id,scan_job_id,company,signal,source_url,confidence,review_reason,human_confirmed_at,human_confirmed_from,evidence_origin,own_fetch_failure,evidence_copy_sha256,evidence_copy_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
   const ids = { copy: hex(), review: hex(), confirmed: hex(), plain: hex() }
   ins.run(ids.copy, job, 'CopyCo', 's', 'https://jobs.example/hf', 70, null, null, null, 'tinyfish_copy', 'blocked_by_site', page.sha256, copyId)

@@ -14,6 +14,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import Database from 'better-sqlite3'
+import { sqliteDb } from '../lib/db/client.ts'
 import { bothEngines } from './helpers/engines.ts'
 import * as S from '../lib/scan/store-db.ts'
 import { reapStaleScans } from '../lib/queue/scan-claimer.ts'
@@ -111,6 +112,29 @@ test('sync reaper, queue runner bind and shutdown handoff (SQLite): a free reser
   assert.deepEqual(st(h, 'both'), { status: 'failed', error: 'accounting_uncertain' }, 'a priced non-model call beside the model call keeps the scan closed')
   assert.deepEqual(st(h, 'old'), { status: 'failed', error: 'accounting_uncertain' }, "an EARLIER attempt's reserved model call is not this process's to keep: still closed")
   assert.equal((h.prepare("SELECT status FROM scan_spend_calls WHERE id = 'old-c'").get() as { status: string }).status, 'reserved')
+})
+
+test('#1157 shutdown settles its attempt’s calls even after the job returns to pending', async () => {
+  const raw = new Database(':memory:')
+  migrateScan(raw)
+  const db = sqliteDb(raw)
+  try {
+    const id = await stale(db, A, 1, [])
+    await S.reapStaleJobs(db, T0 + 3600)
+    assert.deepEqual(await row(db, id), { status: 'pending', error: null })
+    for (const [i, c] of [FREE_FETCH, MODEL].entries()) {
+      await db.run(`INSERT INTO scan_spend_calls (id, user_id, scan_job_id, attempt, kind, reserve_usd, status, created_at)
+        VALUES (?, ?, ?, 1, ?, ?, 'reserved', ?)`, [`${id}-${i}`, A, id, c.kind, c.reserve, T0 + 3601])
+    }
+    const stop = trackInFlight({ id, user_id: A, attempts: 1 })
+    try { assert.equal(requeueInFlightForShutdown(raw), 0, 'the job was already returned') } finally { stop() }
+    assert.deepEqual(await spend(db, id), [
+      { kind: 'tinyfish.fetch', status: 'settled', actual_usd: 0, reason: 'interrupted_free' },
+      { kind: 'llm.anthropic', status: 'kept', actual_usd: null, reason: 'interrupted_kept' },
+    ])
+    Legacy.reapStaleJobs(raw)
+    assert.deepEqual(await row(db, id), { status: 'pending', error: null })
+  } finally { raw.close() }
 })
 
 test('#1157 the default stale-scan window is one paid call plus a margin (about 3 minutes), not 20; the env override still works and never goes below the floor', () => {
