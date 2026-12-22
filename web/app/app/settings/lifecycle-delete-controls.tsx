@@ -12,7 +12,7 @@ export const confirmMatches = (name: string | null | undefined, typed: string): 
 const RETAINED_LABEL: Record<string, string> = { audit_events: 'the record of account changes', evidence_purge_audit: 'the record of evidence clean-ups', onboarding_audit: 'the record of email opt-ins', suppressions: 'the opt-out list' }
 export const retainedLabel = (t: string, n: number): string => `${RETAINED_LABEL[t] ?? 'other required records'} (${n})`
 export const retainedSentence = (r: Record<string, number>): string => Object.entries(r).map(([t, n]) => retainedLabel(t, n)).join(', ')
-export type LifecycleStatus = { tenant: string; tables: Record<string, number>; always_retained: string[]; deletion: LifecycleDeletion | null; can_delete?: boolean; deletion_available?: boolean }
+export type LifecycleStatus = { tenant: string; tables: Record<string, number>; always_retained: string[]; deletion: LifecycleDeletion | null; can_delete?: boolean; deletion_available?: boolean; workspace_kind?: 'personal' | 'team'; workspace_name?: string; deletion_blocked?: string | null }
 
 export const OWNER_ONLY_DELETE_MESSAGE = 'Only a workspace owner can delete this account.'
 // Same wording as the delete route's 503, so the panel and the route never disagree about why.
@@ -34,39 +34,38 @@ export function DeleteControls({ s, sup, setSup, confirm, setConfirm, onDelete, 
   onDelete: () => void
   name?: string | null
 }) {
+  const team = s.workspace_kind === 'team'
+  const noun = team ? 'workspace' : 'account'
+  const title = `Delete this ${noun}`
+  const reason = s.can_delete === false ? (team ? 'Only a workspace owner can delete this workspace.' : OWNER_ONLY_DELETE_MESSAGE)
+    : s.deletion_available === false ? (team ? 'Workspace deletion is not available yet. Contact support to delete this workspace.' : UNAVAILABLE_DELETE_MESSAGE)
+      : s.deletion_blocked
   const d = s.deletion
   if (d) return (
     <div className="mt-4 text-sm">
       <p>Deletion requested {new Date(d.requested_at * 1000).toLocaleString()} - {d.state === 'completed' ? 'completed' : `at "${d.state}"`}.</p>
-      {d.retained && <p className="text-xs text-[#666] mt-1">Kept after deletion: {retainedSentence(d.retained)}. The opt-out list was {d.policy.suppressions === 'retain' ? 'kept, and stays suppressed if this account is ever restored' : 'erased with everything else'}.</p>}
-      {s.can_delete === false
-        ? <p className="text-xs text-[#666] mt-1">{OWNER_ONLY_DELETE_MESSAGE}</p>
-        : s.deletion_available === false
-          ? <p className="text-xs text-[#666] mt-1">{UNAVAILABLE_DELETE_MESSAGE}</p>
-          : d.state !== 'completed' && <button className="btn-primary mt-2" onClick={onDelete}>Resume deletion</button>}
+      {d.retained && <p className="text-xs text-[#666] mt-1">Kept after deletion: {retainedSentence(d.retained)}. The opt-out list was {d.policy.suppressions === 'retain' ? `kept, and stays suppressed if this ${noun} is ever restored` : 'erased with everything else'}.</p>}
+      {reason ? <p className="text-xs text-[#666] mt-1">{reason}</p>
+        : d.state !== 'completed' && <button className="btn-primary mt-2" onClick={onDelete}>Resume deletion</button>}
     </div>
   )
-  if (s.can_delete === false) return (
+  if (reason) return (
     <div className="mt-4 text-sm border-t border-[#e5e2dc] pt-3">
-      <p className="text-xs text-[#666]">{OWNER_ONLY_DELETE_MESSAGE}</p>
-    </div>
-  )
-  if (s.deletion_available === false) return (
-    <div className="mt-4 text-sm border-t border-[#e5e2dc] pt-3">
-      <p className="text-xs text-[#666]">{UNAVAILABLE_DELETE_MESSAGE}</p>
+      {s.deletion_blocked && s.can_delete && s.deletion_available && <p className="font-medium">{title}</p>}
+      <p className="text-xs text-[#666]">{reason}</p>
     </div>
   )
   return (
     <div className="mt-4 text-sm border-t border-[#e5e2dc] pt-3">
-      <p className="font-medium">Delete this account</p>
-      <p className="text-xs text-[#666] mt-1">This deletes the records this workspace holds. Kept after deletion: a few records that can never be erased (the record of account changes and of email opt-ins) - plus the opt-out list if you choose to keep it below. This cannot be undone.</p>
+      <p className="font-medium">{title}</p>
+      <p className="text-xs text-[#666] mt-1">{team ? 'This deletes this workspace and its records. Your account and other workspaces stay. ' : 'This deletes the records this workspace holds. '}Kept after deletion: a few records that can never be erased (the record of account changes and of email opt-ins) - plus the opt-out list if you choose to keep it below. This cannot be undone.</p>
       <div className="flex flex-wrap items-center gap-2 mt-2">
-        <label className="text-xs"><input type="radio" name="sup" checked={sup === 'retain'} onChange={() => setSup('retain')} /> Keep the opt-out list (stays suppressed if this account is ever restored)</label>
+        <label className="text-xs"><input type="radio" name="sup" checked={sup === 'retain'} onChange={() => setSup('retain')} /> Keep the opt-out list (stays suppressed if this {noun} is ever restored)</label>
         <label className="text-xs"><input type="radio" name="sup" checked={sup === 'erase'} onChange={() => setSup('erase')} /> Erase the opt-out list too</label>
       </div>
       <div className="flex flex-col sm:flex-row gap-2 mt-2">
         <input className="field flex-1 min-w-0 w-full" aria-label="Confirm deletion" placeholder={`Type ${confirmWord(name)} to confirm`} value={confirm} onChange={e => setConfirm(e.target.value)} />
-        <button className="btn-primary" disabled={!confirmMatches(name, confirm)} onClick={onDelete}>Delete this account</button>
+        <button className="btn-primary" disabled={!confirmMatches(name, confirm)} onClick={onDelete}>{title}</button>
       </div>
     </div>
   )
