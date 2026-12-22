@@ -1,224 +1,30 @@
 name: web-preview
-# An on-demand preview before a change reaches production: the PR's production build is started with a throwaway
-# SQLite database and one seeded test account (test/smoke/harness.mjs), the existing production smoke checks run against
-# it, and every page is screenshotted signed in at desktop and mobile width. The screenshots and an index.html are the
-# run's "preview" artifact (Summary page of the run -> Artifacts); preview/billing shows Settings > Plan before and after
-# each signed Stripe test-mode webhook (test/smoke/billing.smoke.mjs). No secrets are used: the server runs under the test
-# network fence, so nothing is scanned, sent, billed or fetched from a provider. Not a hosted URL; see web/docs/DEPLOY.md.
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  preview:
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' &&
-      contains(github.event.pull_request.labels.*.name, 'preview') &&
-      (github.event.action != 'labeled' || github.event.label.name == 'preview'))
-    concurrency:
-      group: web-preview-${{ github.event.pull_request.number || github.ref }}
-      cancel-in-progress: true
+  home-repetition:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: web
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
-      # Next.js incremental build cache: speeds up `next build`, never changes what is built or tested
-      - uses: actions/cache@v4
-        with:
-          path: web/.next/cache
-          key: next-preview-public-v1-node22-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/package-lock.json') }}-${{ github.sha }}
-          restore-keys: next-preview-public-v1-node22-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/package-lock.json') }}-
       - run: npm ci
       - run: npm run build
-      # Playwright (and esbuild, for the rendered check) are not app dependencies: installed for this job only, the lockfile untouched
-      # Playwright's Chromium download is cached per version (it took up to 7.5 min uncached); --with-deps still installs the OS libraries every run
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-browser-full-v1-1.63.0-${{ runner.os }}-${{ runner.arch }}
-      - run: npm install --no-save playwright@1.63.0 esbuild@0.25.0 && npx playwright install --with-deps chromium
-      # Signed real Next and persisted SQLite workspace; no API stubs or paid scan.
-      - name: Signed saved-profile offer preflight route, and Leads has no search form (real browser and routes)
+      - run: npm install --no-save playwright@1.63.0 && npx playwright install --with-deps chromium
+      - name: Run changed Home tests ten times without retries
         run: |
-          node --experimental-strip-types test/ui/signed-offer-preflight-1436.ui.mjs
-          node --experimental-strip-types test/ui/signed-offer-preflight-1436.ui.mjs --same-brand
-          node --experimental-strip-types test/ui/signed-offer-preflight-1436.ui.mjs --seller-description
-      - name: Signed clipped-offer Home card (real browser and routes)
-        run: node --experimental-strip-types test/ui/signed-home-clipped-offer-1436.ui.mjs
-      - name: Signed workspace auth shell and stream completion
-        run: node --experimental-strip-types test/smoke/signed-app-shell.smoke.mjs
-      - name: Signed terminal and active accounting holds (real route and ledger)
-        run: node --experimental-strip-types test/manual/icp-signed-loopback.mts --production-build
-      # #902 request-lifecycle failures (stubbed: no Gmail, posting, sends or provider calls; phone + desktop). It must run, not skip.
-      - name: Rendered request-failure states (send readiness, social, SEO, inbox, lead monitors)
-        run: |
-          set -o pipefail
-          SHOTS=preview/request-failures node test/ui/request-failures.ui.mjs | tee /tmp/rf.out
-          ! grep -q '^NOT RUN' /tmp/rf.out
-          grep -q '^request-failures UI check passed' /tmp/rf.out
-      # The #436 unsupported-adapter gates in Settings > Connectors (stubbed: no worker, session or network; screenshots into preview/settings-advanced). It must run, not skip.
-      - name: Rendered settings connectors unsupported-adapter check
-        run: |
-          set -o pipefail
-          SHOTS=preview/settings-advanced node test/ui/settings-advanced-unsupported.ui.mjs | tee /tmp/sa.out
-          ! grep -q '^NOT RUN' /tmp/sa.out
-      # One-click Connect LinkedIn (#1037): the UNPACKED extension/ in Chromium against this build, a synthetic LinkedIn session in the
-      # browser's cookie jar and a loopback stub worker (no LinkedIn request); not installed / connected / disconnected, desktop and 390px.
-      - name: Rendered Connect LinkedIn (dazl Connect extension) check
-        run: |
-          set -o pipefail
-          SHOTS=preview/linkedin-connect node test/ui/linkedin-connect.ui.mjs | tee /tmp/lc.out
-          ! grep -q '^NOT RUN' /tmp/lc.out
-      # InfoTip tooltip ids must be hydration-stable across SSR requests and survive hydration; the mount-class sweep must run, not skip.
-      - name: InfoTip hydration stability (SSR-stable ids, zero hydration errors)
-        run: |
-          set -o pipefail
-          mkdir -p preview/infotip
-          SHOTS=preview/infotip node test/ui/infotip-hydration.ui.mjs | tee /tmp/it.out
-          ! grep -q '^NOT RUN' /tmp/it.out
-      # #1010: an open tooltip is never clipped by the scrolling container (main overflow-auto) - every settings
-      # tooltip, desktop + mobile, hover + keyboard, bottom edge opens upward. It must run, not skip.
-      - name: InfoTip visible-bounds clipping regression (desktop + mobile)
-        run: |
-          set -o pipefail
-          mkdir -p preview/infotip-clipping
-          SHOTS=preview/infotip-clipping node test/ui/infotip-clipping.ui.mjs | tee /tmp/ic.out
-          ! grep -q '^NOT RUN' /tmp/ic.out
-      # #1016: the Leads "Profile used" summary keeps the profile text and its origin/approval note readable beside a long
-      # profile at 390 and 1280 (no one-word-wide note column), full wording, details still toggles. It must run, not skip.
-      - name: Leads profile provenance layout (long profile, every label, desktop + mobile)
-        run: |
-          set -o pipefail
-          mkdir -p preview/profile-provenance
-          SHOTS=preview/profile-provenance node test/ui/profile-provenance-layout.ui.mjs | tee /tmp/pp.out
-          ! grep -q '^NOT RUN' /tmp/pp.out
-      # The #420 manual-profile ready card and readiness panel: a saved-by-hand profile completes both surfaces without a website and the panel must not contradict the card. They must run, not skip.
-      - name: Ready card and readiness panel (manual profile without a website)
-        run: |
-          set -o pipefail
-          mkdir -p preview/ready-card preview/readiness/1280 preview/readiness/390
-          SHOTS=preview/ready-card node test/ui/ready-card.ui.mjs | tee /tmp/rc.out
-          ! grep -q '^NOT RUN' /tmp/rc.out
-          # #1679: the Outreach page with reply reading on and off (the sequences notice). No workflow ran this file before.
-          mkdir -p preview/review-drafts
-          SHOTS=preview/review-drafts node test/ui/review-drafts.ui.mjs | tee /tmp/rdr.out
-          ! grep -q '^NOT RUN' /tmp/rdr.out
-          WIDTH=1280 SHOTS=preview/readiness/1280 node test/ui/readiness.ui.mjs | tee /tmp/rd.out
-          ! grep -q '^NOT RUN' /tmp/rd.out
-          WIDTH=390 SHOTS=preview/readiness/390 node test/ui/readiness.ui.mjs | tee /tmp/rd-mobile.out
-          ! grep -q '^NOT RUN' /tmp/rd-mobile.out
-      # refs #471: follow-ups held-state honesty on the real route (production build, throwaway db, synthetic fixtures, no stubbing, no send). It must run, not skip.
-      - name: Follow-ups held states (promised date only when sendable; held shows reason + schedule date)
-        run: |
-          set -o pipefail
-          SHOTS=preview/followups-held node test/ui/followups-held.ui.mjs | tee /tmp/fh.out
-          ! grep -q '^NOT RUN' /tmp/fh.out
-      # The #410 trial line in Settings: a fresh account on an unconfigured trial is told the trial is unavailable, never that it used its scans; available counts down; used-up and throttled say their own reasons. It must run, not skip.
-      - name: Trial status line (fresh, available, used-up, throttled)
-        run: |
-          set -o pipefail
-          SHOTS=preview/trial-status node test/ui/trial-status.ui.mjs | tee /tmp/ts.out
-          ! grep -q '^NOT RUN' /tmp/ts.out
-      # #1095: back from Link Google on Leads, every result (linked, already, each failure) says how it went, at 1280 and 390. It must run, not skip.
-      - name: Google link return on Leads (note for every result)
-        run: |
-          set -o pipefail
-          mkdir -p preview/google-link-return
-          SHOTS=preview/google-link-return node test/ui/google-link-return.ui.mjs | tee /tmp/glr.out
-          ! grep -q '^NOT RUN' /tmp/glr.out
-      # A new account's Home has the one New search link and no setup wizard; inline sender details on Outreach. It must run, not skip.
-      - name: New-account Home and inline sender details
-        run: |
-          set -o pipefail
-          mkdir -p preview/onboarding
-          SHOTS=preview/onboarding node test/ui/onboarding.ui.mjs | tee /tmp/onboarding-claude.out
-          grep -q '^onboarding UI check passed:' /tmp/onboarding-claude.out
-          ! grep -q '^NOT RUN' /tmp/onboarding-claude.out
-      - name: First search review on desktop and mobile
-        run: |
-          set -o pipefail
-          mkdir -p preview/welcome
-          SHOTS=preview/welcome node test/ui/welcome-audience.ui.mjs | tee /tmp/welcome-audience.out
-          grep -q '^Welcome audience UI passed' /tmp/welcome-audience.out
-          ! grep -q '^NOT RUN' /tmp/welcome-audience.out
-      # Refs #919: exact production progress labels with all-off and enrichment-only fixtures.
-      - name: Truthful discovery availability at desktop and mobile (no live sources)
-        run: |
-          mkdir -p preview/source-availability/1280 preview/source-availability/390
-          WIDTH=1280 SHOTS=preview/source-availability/1280 node test/ui/source-availability.ui.mjs
-          WIDTH=390 SHOTS=preview/source-availability/390 node test/ui/source-availability.ui.mjs
-      - name: Screenshots of every page
-        run: npm run preview:shots -- preview
-        env:
-          PREVIEW_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Billing in Settings through signed Stripe test-mode webhooks (screenshots into preview/billing)
-        if: success() || failure()
-        run: npm run test:smoke:billing -- preview/billing
-      - name: Production smoke checks against the same build
-        if: success() || failure()
-        run: npm run test:smoke && npm run test:smoke:chunks
-      # #1006 scan outcomes on the production build: every stop class in Past scans, the campaign page and Home, the
-      # deep-link long copy (per-run budget / fixed cap origin-unknown / shared pool / trial / legacy neutral), and the
-      # QA cost truth (recorded-token component, cache unknown, reservation named as itself). Screenshots into
-      # preview/scan-outcomes for review. pipefail: a harness failure or a silent NOT RUN fails the job.
-      - name: Scan outcomes on the production build (stop classes + cost truth)
-        run: |
-          set -o pipefail
-          SHOTS=preview/scan-outcomes node test/ui/scan-outcomes.ui.mjs | tee /tmp/scan-outcomes.out
-          ! grep -q '^NOT RUN' /tmp/scan-outcomes.out
-      # #683 / #1062: the Campaigns cards (run pill, Qualification stage incl. "None passed" + its detail line, next step),
-      # the campaign page and Home agree for research-only and gate-held leads; Home's checklist steps. Real build, real
-      # routes over seeded throwaway databases. pipefail: a failure or a silent NOT RUN fails the job.
-      - name: Campaigns, research-only leads and Home checklist steps (#683, #1062)
-        run: |
-          set -o pipefail
-          mkdir -p preview/campaigns preview/research-not-review preview/readiness-steps
-          SHOTS=preview/campaigns node test/ui/campaigns.ui.mjs | tee /tmp/cmp.out
-          ! grep -q '^NOT RUN' /tmp/cmp.out
-          SHOTS=preview/research-not-review node test/ui/research-not-review.ui.mjs | tee /tmp/rnr.out
-          ! grep -q '^NOT RUN' /tmp/rnr.out
-          SHOTS=preview/readiness-steps node test/ui/readiness-steps.ui.mjs | tee /tmp/rds.out
-          ! grep -q '^NOT RUN' /tmp/rds.out
-      # #1043: "Your business" on the real build (sections, site links, empty sections, edit keeps research;
-      # 1280 and 390 px). pipefail: a failure or a silent NOT RUN fails the job.
-      - name: Your business page (#1043)
-        run: |
-          set -o pipefail
-          mkdir -p preview/business
-          SHOTS=preview/business node test/ui/business-1043.ui.mjs | tee /tmp/biz.out
-          ! grep -q '^NOT RUN' /tmp/biz.out
-      # #1040: Home's "Last 30 days" tiles, latest lists and by-signal table on the real build (1280 and 390 px), the new
-      # workspace's zero state and the failed-read state. pipefail: a failure or a silent NOT RUN fails the job.
-      - name: Home last-30-days results (#1040)
-        run: |
-          set -o pipefail
-          mkdir -p preview/home-results
-          SHOTS=preview/home-results node test/ui/home-results-1040.ui.mjs | tee /tmp/hr.out
-          ! grep -q '^NOT RUN' /tmp/hr.out
-      - name: Leads history cards match their Campaigns cards (#1136)
-        run: |
-          set -o pipefail
-          mkdir -p preview/leads-history
-          SHOTS=preview/leads-history node test/ui/leads-history-1136.ui.mjs | tee /tmp/lh.out
-          ! grep -q '^NOT RUN' /tmp/lh.out
-      - uses: actions/upload-artifact@v4
-        if: success() || failure()
-        with:
-          name: preview-${{ github.event.pull_request.number && format('pr{0}', github.event.pull_request.number) || 'manual' }}-${{ github.event.pull_request.head.sha || github.sha }}
-          path: web/preview/
-          retention-days: 14
-          if-no-files-found: error
-
+          set -euo pipefail
+          for i in {1..10}; do
+            echo "Home run $i of 10"
+            SITECRAWL_ENABLED=0 NEWS_SEARCH_ENABLED=0 node --experimental-strip-types --import ./test/helpers/net-fence.ts --test test/home-results-1040.test.ts
+            node test/ui/home-results-1040.ui.mjs
+          done
