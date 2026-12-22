@@ -823,10 +823,11 @@ class ClaudeCodeRoute(unittest.TestCase):
 
 # The gateway process under test: the shipped serve() with the box's two apps (model gateway and search bridge), on the
 # sockets the test passes the way systemd passes a .socket unit's. Its model call is a stand-in that, like the claude or
-# codex run of a plan call, works in a child process; a turn whose prompt starts with HOLD waits there for the test.
+# codex run of a plan call, works in a child process; a turn whose prompt starts with HOLD waits there for the test. A
+# search whose query starts with HOLD waits until the test creates its release file.
 RESTART_SERVICE = r'''
 import asyncio, importlib.util, os, subprocess, sys
-ops, release, started, model_port, search_port = sys.argv[1:6]
+ops, release, started, search_started, search_release, model_port, search_port = sys.argv[1:8]
 sys.path.insert(0, ops)
 spec = importlib.util.spec_from_file_location('gateway_under_test', os.path.join(ops, 'hermes_buyer_gateway.py'))
 gateway = importlib.util.module_from_spec(spec)
@@ -841,6 +842,11 @@ def complete(payload):
     return {'response': '{"companies": []}', 'model': gateway.MODEL, 'usage': {'input_tokens': 2140, 'output_tokens': 96}, 'stop_reason': 'end_turn'}
 
 async def fetch_source(client, source, query, upstream, locale=None):
+    if query.startswith('HOLD'):
+        open(search_started, 'w').close()
+        while not os.path.exists(search_release):
+            await asyncio.sleep(0.05)
+        print('search_answered', file=sys.stderr, flush=True)
     return [{'title': 'Office relocation notice', 'url': 'https://www.example.org/news/relocation', 'snippet': query}]
 transport_launcher.fetch_source = fetch_source
 
@@ -856,15 +862,17 @@ class RestartDrain(unittest.IsolatedAsyncioTestCase):
     the search with 0 leads. A restart (SIGTERM from systemd) must let the running call finish; a new question must wait
     for it before getting the busy answer, so the app's next try finds the next process (a drill of 2026-12-22 that
     turned questions away at once lost three of six companies); a question sent down a connection the caller kept open
-    from before the stop must be answered, not cut (the same drill lost one that way, ending the search); and a question
-    sent while the old process has gone and the new one is starting must wait for the new one instead of being refused."""
+    from before the stop must be answered, not cut (the same drill lost one that way, ending the search); a search the
+    bridge is still working on when the calls are done must be answered too; and a question sent while the old process
+    has gone and the new one is starting must wait for the new one instead of being refused."""
 
     async def test_a_restart_answers_the_running_call_and_the_next_process_answers_what_came_in_between(self):
         import asyncio, contextlib, json, re, signal, socket, subprocess, sys, tempfile
         from aiohttp import ClientSession, ClientTimeout, TCPConnector
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
-        script, release, started = (os.path.join(work.name, name) for name in ('service.py', 'release', 'started'))
+        script, release, started, search_started, search_release = (
+            os.path.join(work.name, name) for name in ('service.py', 'release', 'started', 'search-started', 'search-release'))
         with open(script, 'w') as f:
             f.write(RESTART_SERVICE)
         os.mkfifo(release)
@@ -883,7 +891,8 @@ class RestartDrain(unittest.IsolatedAsyncioTestCase):
         def start():
             fds = [sock.fileno() for sock in listeners]
             handoff = 'LISTEN_PID=$$ LISTEN_FDS=2 exec "$0" "$@" 3<&%d 4<&%d %d<&- %d<&-' % (*fds, *fds)
-            proc = subprocess.Popen(['sh', '-c', handoff, sys.executable, script, ops, release, started, str(model_port), str(search_port)],
+            proc = subprocess.Popen(['sh', '-c', handoff, sys.executable, script, ops, release, started, search_started,
+                                     search_release, str(model_port), str(search_port)],
                                     pass_fds=fds, stderr=subprocess.PIPE, text=True)
             self.addCleanup(proc.stderr.close)
             self.addCleanup(lambda: proc.poll() is None and proc.kill())
@@ -937,6 +946,10 @@ class RestartDrain(unittest.IsolatedAsyncioTestCase):
             async with client.post(model + '/api/hermes/analyze', json={'prompt': prompt, 'max_tokens': 1024}) as response:
                 return response.status, await response.json()
 
+        async def search(query):
+            async with client.post('http://127.0.0.1:%d/search' % search_port, json={'queries': [query]}) as response:
+                return response.status
+
         async def health():
             async with client.get(model + '/health') as response:
                 return response.status, (await response.json())['draining']
@@ -954,8 +967,16 @@ class RestartDrain(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(await health(), (200, True))
         turned = asyncio.create_task(ask('Research turn asked while the gateway stops'))
-        async with client.post('http://127.0.0.1:%d/search' % search_port, json={'queries': ['companies announcing a new office']}) as response:
-            self.assertEqual(response.status, 200)
+        self.assertEqual(await search('companies announcing a new office'), 200)
+        # The bridge asks its sources one search at a time, so the search it is still working on when the call is
+        # answered starts after the one above.
+        slow = asyncio.create_task(search('HOLD companies opening a second warehouse'))
+        for _ in range(600):
+            if os.path.exists(search_started):
+                break
+            await asyncio.sleep(0.05)
+        else:
+            self.fail('the held search never reached the search bridge')
         self.assertFalse(held.done())
         self.assertFalse(turned.done())
 
@@ -966,6 +987,11 @@ class RestartDrain(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await kept_send(b'POST', b'/api/hermes/analyze', question.encode()),
                          ('429', True, {'error': 'gateway_refused'}))
         self.assertEqual(await asyncio.wait_for(kept_reader.read(), 30), b'')
+        open(search_release, 'w').close()
+        self.assertEqual(await slow, 200)
+        # In this order: a stop that did not wait for the search would log gateway_drained first and leave the search to
+        # the few seconds aiohttp's shutdown grants a handler.
+        await logged(old, 'search_answered')
         await logged(old, 'gateway_drained')
         self.assertEqual(await asyncio.to_thread(old.wait, 20), 0)
 

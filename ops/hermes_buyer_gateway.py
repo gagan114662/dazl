@@ -637,7 +637,10 @@ async def serve(sites, *, drain_max_s=DRAIN_MAX_S, stop=None, environ=None):
 
     A port systemd passed a socket for is served on that socket. systemd keeps it open across a restart, so a question
     sent after the old process has stopped listening and before the new one listens waits for the new one; on a port the
-    process opens itself it would be refused."""
+    process opens itself it would be refused. Every port stays served until the process is quiet, even once the calls are
+    done and only a search is left: a question that then reaches the old process gets the busy answer, which costs
+    nothing, while one left waiting at a socket nobody serves can outlive its caller's deadline and be counted as possibly
+    billed."""
     import asyncio
     import signal
     import sys

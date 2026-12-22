@@ -34,7 +34,8 @@ research as before, keeping the companies already checked.
 A gateway asked to stop (SIGTERM, which is how systemd stops it) finishes the calls it is running before it exits, so a restart
 does not end a search in progress with no leads (#2124):
 
-- `/health` keeps answering 200, with `"draining": true`, and the search bridge (`ops/transport_launcher.py`) keeps answering.
+- `/health` keeps answering 200, with `"draining": true`, and the search bridge (`ops/transport_launcher.py`) keeps answering,
+  including a search it is still working on when the calls are done.
 - A new `/api/hermes/analyze` waits until the running calls are done, but no longer than until 10 s before its caller gives up
   (from `X-Dazl-Deadline-Ms`; its 15 s queue wait without one) or 10 s before the gateway's own wait below runs out. Then it
   gets 429 `gateway_refused`, the answer a full gateway gives. The app asks again about 2 s later, by then of the next process;
@@ -42,6 +43,10 @@ does not end a search in progress with no leads (#2124):
 - Every answer to `/health`, a question or a search closes its connection, and the gateway waits for connections a caller
   kept open to close rather than closing them itself, since a question may already be on its way down one.
 - All of this takes at most 120 s (`DRAIN_MAX_S`, the app's own wait for an answer); then it closes its ports and exits.
+- Its ports stay served until it is done. Under the launcher, a slow search on the bridge therefore keeps the model port
+  answering busy after the calls are done, and a question retried meanwhile can be skipped at no charge. A port closed
+  earlier would leave such a question waiting at systemd's socket instead, where nothing can answer it busy before its
+  caller gives up and counts it as possibly billed.
 
 The unit that runs it must allow this. `install-buyer-gateway.sh` writes these settings; a hand-written unit needs them too:
 
@@ -53,7 +58,8 @@ The unit that runs it must allow this. `install-buyer-gateway.sh` writes these s
 - `KillMode=mixed`, so the stop reaches the gateway alone and not the `claude` or `codex` run of a call in progress.
 - `TimeoutStopSec=150`, longer than `DRAIN_MAX_S`, before systemd stops it by force.
 - `transport_launcher.py` and `hermes_buyer_gateway.py` from the same release: the launcher runs its two ports through the
-  gateway's `serve`.
+  gateway's `serve`. Its socket unit lists both ports (a `ListenStream=` line each), so a search sent during a restart also
+  waits for the next process.
 
 The first install of these units over a gateway installed before them stops the old gateway the old way, cutting any call it
 is running: run it when `/health` shows no call running (see below). Later installs and restarts let running calls finish.
