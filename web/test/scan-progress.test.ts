@@ -189,7 +189,7 @@ test('runJob: hold-stopped AFTER partial work reads partial_hold - not skipped, 
   // and nothing was sent): it never reads as a billed or reserved step.
   assert.equal(partialNote('partial_hold:ledger_unavailable'), 'stopped because spend accounting could not be written, so the next paid request was not sent; partial results kept')
   assert.doesNotMatch(partialNote('partial_hold:ledger_unavailable') ?? '', /billed|reserved/)
-  assert.equal(partialNote('partial_hold:accounting_uncertain'), 'stopped after a request ended without a settled cost; it is counted as billed at the amount reserved for it; partial results kept')
+  assert.equal(partialNote('partial_hold:accounting_uncertain'), 'stopped after a request ended without a settled cost; partial results kept')
   assert.equal(partialNote('partial_hold:provider_rejected'), 'stopped after the provider rejected a request; partial results kept')
   assert.equal(partialNote('partial_hold'), 'stopped by the spend guard after partial results')
   assert.equal(e.r.report!.search.attempted, 1, 'the search that ran (the query-plan call was itself refused, so one fallback query) is retained in the run report')

@@ -68,7 +68,7 @@ export interface ScanRecord {
   uncertain_usd?: number | null
   uncertain_steps?: number | null
   // #1727/#1862: what the scan's paid calls actually settled at (scan_spend_calls 'settled' rows' actual_usd sum), read
-  // by the caller. Omitted (or null) when not read: then the billed claim below falls back to the #1157 definite answer.
+  // by the caller. Omitted (or null) when not read.
   settled_usd?: number | null
   // #1727: how many spend rows the scan has in total (any status), read by the caller; omitted when not read.
   spend_rows?: number | null
@@ -284,7 +284,7 @@ function baseOutcome(j: ScanRecord): ScanOutcome {
           // nothing: no provider, charge or free-search wording. Which of the three texts depends on what they can do about it.
           return refusedOutcome(j)
         }
-        return { kind: 'stopped', label: 'Stopped - the AI provider refused a request', detail: `The provider answered a request with a refusal. dazl did not retry it by itself. ${failedNoCharge(j)} Nothing was concluded about whether leads exist.`, next: TRY_AGAIN }
+        return { kind: 'stopped', label: 'Stopped - the AI provider refused a request', detail: `The provider answered a request with a refusal. dazl did not retry it by itself. ${failedNoCharge(j)} Nothing was concluded about whether leads exist.`, next: refusedOutcome(j).next }
       }
       case 'native_search_accounting_pending': return { kind: 'stopped', label: 'Claude Web Search did not start', detail: 'A previous search for this workspace has not settled. Dazl did not send another search that could add charges.', next: null }
       case 'native_search_provider_limit': return { kind: 'stopped', label: 'Stopped after an unexpected Claude Web Search response', detail: 'Claude reported more searches or output than requested. Dazl recorded the usage and did not start any more paid steps.', next: null }

@@ -78,7 +78,7 @@ bothEngines('a settled interruption with zero saved leads returns the attempt on
   assert.ok(job && 'spend_usd' in job)
   assert.equal(job.spend_usd, 0.8)
   const status = await readScanStatus(db, tenant.id, id)
-  assert.match(status?.outcome.detail ?? '', /does not count toward your free scans/)
+  assert.match(status?.outcome.detail ?? '', /You weren't charged, and it didn't use a free search\./)
   assert.doesNotMatch(status?.outcome.detail ?? '', /reserved cost.*returned/i)
 })
 

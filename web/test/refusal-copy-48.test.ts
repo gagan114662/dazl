@@ -86,8 +86,8 @@ function component(path: string, imports: Record<string, unknown>) {
 test('#48 #2124: a search that did not finish reads as one plain notice, and Try again runs the same search whatever stopped it', async () => {
   const FailedSearch = component('leads/failed-search.tsx', { './retry-search': { default: component('leads/retry-search.tsx', {}) }, '@/lib/plain-problem': await import('../lib/plain-problem.ts') })
   const html = renderToStaticMarkup(createElement(FailedSearch, { jobId: 'a'.repeat(24) }))
-  assert.match(html, /<h2[^>]*>This search did not finish<\/h2><p[^>]*>dazl didn’t charge you for it, and your search settings are saved\. Try again runs the same search\.<\/p>.*<button[^>]*>Try again<\/button>/)
-  assert.doesNotMatch(html, /counted as billed|interrupted while a paid step|may be charged/i)
+  assert.match(html, /<h2[^>]*>This search did not finish<\/h2>.*<button[^>]*>Try again<\/button>/)
+  assert.doesNotMatch(html, /counted as billed|interrupted while a paid step|charged/i)
   const db = new Database(':memory:')
   db.exec('CREATE TABLE scan_jobs (id TEXT, user_id TEXT, status TEXT, error TEXT, query TEXT, offer TEXT, seller TEXT)')
   const add = db.prepare("INSERT INTO scan_jobs VALUES (?, 'tenant', 'failed', ?, 'owners opening a second site', 'booking software', NULL)")

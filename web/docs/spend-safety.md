@@ -241,8 +241,8 @@ Afterwards the row is settled to the vendor-reported cost. The failure classes a
 | Process died before the request was sent | 'reserved' | Indistinguishable from the line above, so it is treated the same: a conservative false positive in dazl's own ledger. |
 
 The worst-case reservation of an uncertain call stays counted in every window (no automatic release). The owner starts a new scan on purpose.
-That amount is dazl's cost, never the person's charge (#2124; owner rule 2026-12-12, a failed search is never charged): the stopped search
-tells the person dazl did not charge them, and its Try again is that new scan on purpose, through the same reservation and limits as any search.
+That amount is dazl's cost, never the person's charge (#2124; owner rule 2026-12-12, a failed search is never charged): the stopped search's
+outcome says dazl did not charge the person, and its Try again is that new scan on purpose, through the same reservation and limits as any search.
 Every paid vendor path follows the same rule (model, TinyFish search/fetch, Apollo org/people, PDL, render): a timeout/dropped connection after send, a 5xx, an unlisted
 status or an unreadable answer leaves the row 'reserved' (maybe billed; any later retry, reap or re-claim of that scan fails closed). Only the statuses
 the vendors document as rejections (400, 401, 403, 404, 413, 429; PDL 404 = no match, not billed) settle as 'kept'. That list is a reviewed ASSUMPTION: the

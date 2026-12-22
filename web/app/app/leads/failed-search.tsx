@@ -13,11 +13,9 @@ export default function FailedSearch({ jobId, spendLimit = false, clarify }: { j
     <p role="status" className="text-sm mb-4">We couldn’t confirm the audience or the buying signal. You can describe both in your own language.</p>
     <RetrySearch jobId={jobId} clarify={clarify} label="Start revised search" wrap="" />
   </section>
-  // #2124: a failed search is never charged to the person (owner rule 2026-12-12, lib/billing/trial-budget.ts failedUncharged);
-  // a search on the workspace's own AI account may still be billed by that provider, so only dazl's charge is ruled out.
   return <section role="alert" data-testid="scan-failure" className="border border-red-300 bg-red-50 text-red-950 rounded-lg p-5 mb-4">
     <h2 className="font-semibold mb-2">This search did not finish</h2>
-    <p className="text-sm mb-4">dazl didn’t charge you for it, and your search settings are saved. Try again runs the same search.</p>
+    <p className="text-sm mb-4">Your search settings are saved. Try again runs the same search.</p>
     <RetrySearch jobId={jobId} />
   </section>
 }
