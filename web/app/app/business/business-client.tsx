@@ -20,7 +20,7 @@ function SignalPreview({ value }: { value: string }) {
     <button className="btn-ghost btn-sm" type="button" onClick={() => setRows(previewSignals(value))}>Check signal wording</button>
     <div role="status" className="break-words">
       {rows && <>
-        <p className="mt-2">These are the conditions Dazl recognized. Check for missing locations, dates and exclusions before saving. This check does not save or run a search.</p>
+        <p className="mt-2">Review the result for each signal below. Check for missing locations, dates and exclusions before saving. This check does not save or run a search.</p>
         <ul className="mt-1 space-y-1">{rows.map(row => <li key={row.line}>
           {row.line > 0 && <strong>Line {row.line} · </strong>}{row.message}
         </li>)}</ul>
