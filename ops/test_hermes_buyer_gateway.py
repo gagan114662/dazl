@@ -863,8 +863,8 @@ class RestartDrain(unittest.IsolatedAsyncioTestCase):
     for it before getting the busy answer, so the app's next try finds the next process (a drill of 2026-12-22 that
     turned questions away at once lost three of six companies); a question sent down a connection the caller kept open
     from before the stop must be answered, not cut (the same drill lost one that way, ending the search); a search the
-    bridge is still working on when the calls are done must be answered too; and a question sent while the old process
-    has gone and the new one is starting must wait for the new one instead of being refused."""
+    bridge is still working on when the calls are done must be answered too; and a question or search sent while the old
+    process has gone and the new one is starting must wait for the new one instead of being refused."""
 
     async def test_a_restart_answers_the_running_call_and_the_next_process_answers_what_came_in_between(self):
         import asyncio, contextlib, json, re, signal, socket, subprocess, sys, tempfile
@@ -987,18 +987,22 @@ class RestartDrain(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await kept_send(b'POST', b'/api/hermes/analyze', question.encode()),
                          ('429', True, {'error': 'gateway_refused'}))
         self.assertEqual(await asyncio.wait_for(kept_reader.read(), 30), b'')
+        # The model port has just gone quiet. A stop that waited for it but not for the bridge would log gateway_drained
+        # within this second, before the search is answered, and leave the search to the few seconds aiohttp's shutdown
+        # grants a handler; the log order below catches that.
+        await asyncio.sleep(1)
         open(search_release, 'w').close()
         self.assertEqual(await slow, 200)
-        # In this order: a stop that did not wait for the search would log gateway_drained first and leave the search to
-        # the few seconds aiohttp's shutdown grants a handler.
         await logged(old, 'search_answered')
         await logged(old, 'gateway_drained')
         self.assertEqual(await asyncio.to_thread(old.wait, 20), 0)
 
         between = asyncio.create_task(ask('Research turn asked between the two processes'))
+        searched = asyncio.create_task(search('companies moving their headquarters'))
         new = start()
         status, answer = await between
         self.assertEqual((status, answer['response']), (200, '{"companies": []}'))
+        self.assertEqual(await searched, 200)
         new.send_signal(signal.SIGTERM)
         self.assertEqual(await asyncio.to_thread(new.wait, 20), 0)
 
