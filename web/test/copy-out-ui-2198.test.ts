@@ -70,7 +70,7 @@ test('the copy-out panel: Connect your mailbox first, then Copy, Open in my emai
 
 test('the Outreach page: copy-out replaces Send now while no mailbox can send, approval works without one, and nothing shows a raw code', () => {
   const page = read('../app/app/outreach/outreach-client.tsx')
-  assert.match(page, /act\(m\.id, sendingFrom \? 'approve' : 'approve_copy'\)/, 'with no mailbox, Approve approves for sending yourself')
+  assert.match(page, /act\(m\.id, mailboxReady \? 'approve' : 'approve_copy'\)/, 'with no mailbox, Approve approves for sending yourself')
   assert.match(page, /m\.status === 'approved' && !copy && <span/, 'Send now is not offered while the email is to be sent by hand')
   assert.match(page, /<CopyOut email=\{copy\.email\} title="No mailbox is connected"/)
   assert.match(page, /onSent=\{\(\) => recordSent\(m\.id, 'sent_manually', copy\.words_rev\)\}/, 'I sent it names the words that were copied')
