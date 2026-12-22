@@ -288,7 +288,7 @@ test('#1640 #2251 a timed-out optional replay keeps checked hint observations on
   const db = new Database(':memory:')
   t.after(() => db.close())
   migrateAllSqlite(db)
-  const timedHost = 'deadline-citation.example'
+  const timedHost = 'forest-care.example'
   const timedOrigin = 'https://' + timedHost
   const publisher = 'https://publisher.example/deadline-forest-care'
   const hint = timedOrigin + '/evidence-special'
