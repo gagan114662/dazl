@@ -214,7 +214,9 @@ function exportLeadRows(db:Db,userId:string,jobId:string|undefined,limit:number,
 // the legal pending -> running -> failed path). Every later runner write is fenced on status='running' AND attempts.
 export function cancelJob(db: Db, userId: string, id: string, now = nowS()): Promise<CancelResult> {
   return db.tx(function* (t): TxBody<CancelResult> {
-    const j = yield* t.get<{ status: string; csv_domain: string | null }>('SELECT status, csv_domain FROM scan_jobs WHERE id = ? AND user_id = ?', [id, userId])
+    // Serialize the result count with the publisher, not just the final status update.
+    const lock = t.kind === 'pg' ? ' FOR UPDATE' : ''
+    const j = yield* t.get<{ status: string; csv_domain: string | null }>(`SELECT status, csv_domain FROM scan_jobs WHERE id = ? AND user_id = ?${lock}`, [id, userId])
     if (!j) return { ok: false, reason: 'not_found' }
     if (j.status === 'done' || j.status === 'failed') return { ok: false, reason: 'already_finished' }
     if (j.csv_domain !== null) return { ok: false, reason: 'not_cancellable' }
