@@ -40,7 +40,7 @@ function build() {
   const profile = (id: string) => row(id, 'linkedin', 'https://www.linkedin.com/in/dana-ruiz/')
 
   lead('email'); person('email'); ownEmail('email')
-  row('email', 'deliverability', 'dana.ruiz@email.example|accepted')
+  row('email', 'deliverability', '@email.example|mx_found')
   lead('linkedin'); person('linkedin'); profile('linkedin')                             // manual LinkedIn action, with no email for Ready
   lead('nobody')                                                                        // no contact: dated proof, nobody named
   lead('inbox'); person('inbox'); row('inbox', 'email', 'info@inbox.example'); row('inbox', 'linkedin', 'https://www.linkedin.com/company/inbox/')   // no contact: a shared inbox and a company page reach nobody
@@ -59,7 +59,7 @@ function apiLeads(db: Database.Database) {
   return rows.map(l => ({ ...l, stored_intent: l.intent, gate_held: false, enrichments: enr[l.id] ?? [] })) as unknown as PreviewLead[]
 }
 
-test('#2012 Home, Leads, Campaigns and past scans count the same accepted work mailbox, not the manual LinkedIn route', async t => {
+test('#2012 Home, Leads, Campaigns and past scans count the same routing-checked work address, not the manual LinkedIn route', async t => {
   const db = build()
   t.after(() => db.close())
   const leads = apiLeads(db)
@@ -73,7 +73,6 @@ test('#2012 Home, Leads, Campaigns and past scans count the same accepted work m
   const split = previewSplit(leads)
   assert.deepEqual({ ready: split.opportunities.length, review: split.review.length, research: split.research.length, no_contact: split.noContact.length, rejected: split.rejected.length },
     { ready: WANT.ready, review: WANT.review, research: WANT.research, no_contact: WANT.no_contact + WANT.ready_linkedin, rejected: WANT.rejected }, 'Home card')
-  assert.ok(split.opportunities.every(l => l.contactReady), 'every ready lead on Home has its contact')
 
   // Home's "Ready leads" tile and the checked list (lib/outreach/home-ready.ts judges each lead with leadHoldReason).
   const job = getJob(db, T, J) as { id: string; query: string | null; icp: string | null }
@@ -99,7 +98,7 @@ test('#2012 Home, Leads, Campaigns and past scans count the same accepted work m
     [WANT.ready, WANT.review, WANT.research, WANT.no_contact, WANT.rejected, 0, 0], 'Campaigns list: the same leads in the funnel\'s own columns')
   assert.equal(card.contact.withContact, WANT.ready + WANT.ready_linkedin, 'manual contact stays listed separately from Ready')
   assert.equal(card.contact.readyWithContact, WANT.ready)
-  assert.deepEqual(qualificationLines(card.qualification, card.discovery.leads), ['1 ready by verified work email', '1 on LinkedIn, 2 with no confirmed work email, 1 needs your review, 3 research only, 1 rejected'])
+  assert.deepEqual(qualificationLines(card.qualification, card.discovery.leads), ['1 ready by work email', '1 on LinkedIn, 2 with no confirmed work email, 1 needs your review, 3 research only, 1 rejected'])
 
   // Leads > Past scans (GET /api/campaigns/history).
   const past = campaignStatus((await historyCampaigns(db, sqliteDb(db), T, [J]))[0], recorded as never)
@@ -113,7 +112,7 @@ test('#2012 Home, Leads, Campaigns and past scans count the same accepted work m
   const page = currentRun(runStatusOf(recorded as never), q)
 
   // One sentence for the search, the same on all three.
-  const line = '9 leads found: 1 ready by verified work email, 1 on LinkedIn, 2 with no confirmed work email, 1 needs your review, 3 research only, 1 rejected'
+  const line = '9 leads found: 1 ready by work email, 1 on LinkedIn, 2 with no confirmed work email, 1 needs your review, 3 research only, 1 rejected'
   assert.equal(discoverCountsLine(WANT), line)
   assert.deepEqual([card.run?.label, past.run?.label, page.label], [line, line, line])
   assert.deepEqual([card.run?.tag, past.run?.tag, page.tag], ['Leads found', 'Leads found', 'Leads found'])

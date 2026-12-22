@@ -7,7 +7,7 @@ import { discoverNotReady, emailOnCompanySite, isDiscoverLead } from './discover
 import { evidenceStateOf } from './outreach/evidence-state.ts'
 import { domainReviewFor } from './outreach/domain-review-view.ts'
 import { readContextLabel } from './outreach/contact-context.ts'
-import { EMAIL_CANNOT_RECEIVE_MAIL, mailboxReadiness, WORK_EMAIL_UNCONFIRMED } from './outreach/contact-route.ts'
+import { EMAIL_CANNOT_RECEIVE_MAIL, mailboxReadiness, positiveMailRoute, WORK_EMAIL_UNCONFIRMED } from './outreach/contact-route.ts'
 import { NO_CONFIRMED_WORK_EMAIL, personalMailbox, WORK_EMAIL_CHECK_UNAVAILABLE } from './outreach/work-mailbox.ts'
 import { isGenericInbox, nameBound } from './outreach/generic-inbox.ts'
 import { classifyPurpose, displayedEmailSource, PUBLISHED_EMAIL_RE, publishedEmail } from './outreach/published-email.ts'
@@ -39,18 +39,18 @@ export function publishedAddressRefused(lead: Pick<CardLead, 'contact' | 'source
   return !crawledAddresses.some(row => {
     const alternate = row.value.trim().toLowerCase()
     return alternate !== email && PUBLISHED_EMAIL_RE.test(alternate) && !restricted.has(alternate)
-      && !!displayedEmailSource(lead, alternate) && verdict(alternate) === 'accepted'
+      && !!displayedEmailSource(lead, alternate) && positiveMailRoute(verdict(alternate))
   })
 }
 
 export type LegacyEmailLead = Pick<PreviewLead, 'id' | 'contact' | 'company_domain' | 'source_url' | 'evidence_excerpt' | 'enrichments' | 'source_kind'> & { icp?: string | null }
-export function legacyReadyEmails(lead: LegacyEmailLead): string[] {
+export function legacyPublishedEmails(lead: LegacyEmailLead): { address: string; source: string }[] {
   const buyer = ownSiteBuyer(lead, buyerRolesOf(lead.icp))
   if (!buyer) return []
   const rows = lead.enrichments ?? []
   const site = identityOf(lead, rows)
   const companyDomain = site?.state === 'fact' || site?.state === 'user_confirmed' ? site.site : lead.company_domain
-  const emails: string[] = []
+  const emails: { address: string; source: string }[] = []
   const primary = publishedEmail(lead)
   const crawled = rows.filter(row => row.connector === 'sitecrawl' && row.kind === 'email')
   const candidates = new Set([primary, ...crawled.map(row => row.value.trim().toLowerCase())])
@@ -59,9 +59,13 @@ export function legacyReadyEmails(lead: LegacyEmailLead): string[] {
     if (classifyPurpose(address).purpose === 'non-sales' ||
       crawled.some(row => row.value.trim().toLowerCase() === address && classifyPurpose(address, readContextLabel(row.label, row.source_url)).purpose === 'non-sales')) continue
     const source = displayedEmailSource(lead, address)
-    if (source && emailOnCompanySite(address, source, companyDomain) && mailboxReadiness(address, rows) === 'accepted') emails.push(address)
+    if (source && emailOnCompanySite(address, source, companyDomain)) emails.push({ address, source })
   }
   return emails
+}
+
+export function legacyReadyEmails(lead: LegacyEmailLead): string[] {
+  return legacyPublishedEmails(lead).flatMap(({ address }) => positiveMailRoute(mailboxReadiness(address, lead.enrichments ?? [])) ? [address] : [])
 }
 
 // Why a lead is not an opportunity (first failing check), or null when it is one.
@@ -94,7 +98,7 @@ export const countedOnHome = (l: { fit?: number | null; source_kind?: string | n
 export const playLeads = <T extends PreviewLead>(rows: T[]): T[] => rows.filter(l => countedOnHome(l as { fit?: number | null; source_kind?: string | null }))
 
 // A missing Ready mailbox does not turn a lead’s signal evidence into research.
-export interface PreviewSplit { opportunities: (PreviewLead & { contactReady: boolean })[]; held: { lead: PreviewLead; reason: string }[]; review: PreviewLead[]; research: { lead: PreviewLead; cause: ResearchCause }[]; rejected: PreviewLead[]; noContact: PreviewLead[] }
+export interface PreviewSplit { opportunities: PreviewLead[]; held: { lead: PreviewLead; reason: string }[]; review: PreviewLead[]; research: { lead: PreviewLead; cause: ResearchCause }[]; rejected: PreviewLead[]; noContact: PreviewLead[] }
 export function previewSplit(leads: PreviewLead[]): PreviewSplit {
   const out: PreviewSplit = { opportunities: [], held: [], review: [], research: [], rejected: [], noContact: [] }
   for (const l of leads) {
@@ -107,7 +111,7 @@ export function previewSplit(leads: PreviewLead[]): PreviewSplit {
       else if (h?.cause === 'contact') out.noContact.push(l)
       else out.research.push({ lead: l, cause: h?.cause ?? 'unsupported' })
     }
-    else out.opportunities.push({ ...l, contactReady: true })
+    else out.opportunities.push(l)
   }
   return out
 }

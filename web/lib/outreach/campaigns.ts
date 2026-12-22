@@ -44,7 +44,7 @@ export interface Campaign {
   // research or heldResearch (its window, an uncheckable cause) keeps that verdict. No check a person can do releases them, so they are
   // never "needs your review", and the next step names them all (live check on prod 23c6533: "2 research-only leads" beside 3 held).
   // A lead from the new engine (source_kind 'discover') is counted by its ONE state (lib/discover/card.ts discoverState), never by the rules
-  // above: ready by verified work email is in sourceChecked, review in needsReview, research in research, rejected in rejected, and
+  // above: ready by work email is in sourceChecked, review in needsReview, research in research, rejected in rejected, and
   // noContact holds the ones whose proof is fine but nobody can be reached yet. discover = those leads' own counts, as every page says them.
   qualification: { sourceChecked: number; confirmedByYou: number; needsReview: number; research: number; unverified: number; held: number; heldResearch: number; heldResearchSourceChecked: number; rejected: number; heldByChecks?: number; noContact?: number; discover?: DiscoverCounts }
   // withContact: any live lead with a stored contact. readyWithContact: of those, the qualified ones (source-checked

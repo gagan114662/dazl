@@ -40,7 +40,7 @@ export default function OutcomesClient() {
     // This play's conversations that need the owner, filtered and counted on the server (not the newest replies account-wide).
     void get(`/api/outreach/inbox?job_id=${id}&status=needs_owner&limit=100`).then(i => setReplies(Array.isArray(i?.threads) && typeof i?.counts?.needs_owner === 'number'
       ? { threads: i.threads, complete: i.next_cursor === null, needsOwner: i.counts.needs_owner } : 'failed'))
-  }, [id]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [id])
 
   const shell = (body: React.ReactNode) => <div className="p-4 sm:p-8 max-w-5xl mx-auto">
     <p className="text-sm mb-3"><Link className="btn-ghost btn-sm" href="/app"><Icon name="home" className="w-3.5 h-3.5" />Home</Link></p>
@@ -82,7 +82,7 @@ export default function OutcomesClient() {
     </Section>
 
     <Section title="Qualified opportunities" testid="outcomes-opportunities" empty="0 opportunities in this play." state={o.split ? o.split.opportunities.length : null} loading={loading} action={{ label: 'Open leads', href: leadsHref }}>
-      {o.split?.opportunities.slice(0, 5).map(l => <Row key={l.id} name={l.company} sub={l.why ?? l.signal} right={<Pill tone={l.contactReady ? 'mint' : 'plain'}>{l.contactReady ? 'Contact ready' : 'No published contact yet'}</Pill>} href={leadsHref} />)}
+      {o.split?.opportunities.slice(0, 5).map(l => <Row key={l.id} name={l.company} sub={l.why ?? l.signal} right={<Pill tone="mint">Contact ready</Pill>} href={leadsHref} />)}
     </Section>
 
     <Section title="Exceptions" testid="outcomes-exceptions" empty="Nothing needs attention." state={o.exceptions ? o.exceptions.length : null} loading={loading}

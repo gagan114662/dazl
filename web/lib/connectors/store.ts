@@ -370,12 +370,21 @@ export function readRecentAudit(db: Db, tenantId: string, limit = 20) {
 
 export interface Enrichment { connector: string; kind: string; value: string; label: string | null; confidence: number | null; source_url: string; source_date: string; retrieved_at: number }
 
-const ADD_ENRICHMENT_SQL = `INSERT INTO lead_enrichments (id, lead_id, tenant_id, connector, kind, value, label, confidence, source_url, source_date, retrieved_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT (lead_id, connector, kind, value) DO NOTHING`
+const INSERT_ENRICHMENT_SQL = `INSERT INTO lead_enrichments (id, lead_id, tenant_id, connector, kind, value, label, confidence, source_url, source_date, retrieved_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+const ADD_ENRICHMENT_SQL = `${INSERT_ENRICHMENT_SQL} ON CONFLICT (lead_id, connector, kind, value) DO NOTHING`
 const addEnrichmentParams = (tenantId: string, leadId: string, e: Enrichment): Param[] =>
   [randomBytes(12).toString('hex'), leadId, tenantId, e.connector, e.kind, e.value, e.label, e.confidence, e.source_url, e.source_date, e.retrieved_at]
 export function addEnrichment(db: Database.Database, tenantId: string, leadId: string, e: Enrichment): void {
   db.prepare(ADD_ENRICHMENT_SQL).run(...addEnrichmentParams(tenantId, leadId, e))
+}
+
+// A repeated routing verdict must carry its new observation time to supersede the opposite result.
+export function refreshEnrichment(db: Database.Database, tenantId: string, leadId: string, e: Enrichment): void {
+  db.prepare(`${INSERT_ENRICHMENT_SQL}
+    ON CONFLICT (lead_id, connector, kind, value) DO UPDATE SET
+      source_url = excluded.source_url, source_date = excluded.source_date, retrieved_at = excluded.retrieved_at
+    WHERE lead_enrichments.tenant_id = excluded.tenant_id AND lead_enrichments.retrieved_at < excluded.retrieved_at`)
+    .run(...addEnrichmentParams(tenantId, leadId, e))
 }
 
 const ADD_CRAWL_PAGE_SQL = `INSERT INTO crawl_pages (id, tenant_id, scan_job_id, site, url, status, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?)

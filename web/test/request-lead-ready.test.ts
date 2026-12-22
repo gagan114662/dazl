@@ -26,8 +26,8 @@ test('a request is not ready without a reply route, when rejected, or when it is
 test('the scan summary counts replies and LinkedIn separately from verified work email', () => {
   const c = discoverCounts(['ready_request', 'ready_request', 'ready_linkedin', 'ready_email', 'no_contact'])
   assert.deepEqual([c.found, c.ready, c.ready_request, c.ready_email, c.ready_linkedin, c.no_contact], [5, 1, 2, 1, 1, 1])
-  assert.match(discoverCountsLine(c), /1 ready by verified work email, 1 on LinkedIn, 2 to answer on their public post/)
-  assert.match(discoverCountsLine(discoverCounts(['ready_email', 'ready_linkedin'])), /1 ready by verified work email, 1 on LinkedIn/)
-  assert.match(discoverCountsLine(discoverCounts(['ready_email'])), /1 ready by verified work email/, 'unchanged')
+  assert.match(discoverCountsLine(c), /1 ready by work email, 1 on LinkedIn, 2 to answer on their public post/)
+  assert.match(discoverCountsLine(discoverCounts(['ready_email', 'ready_linkedin'])), /1 ready by work email, 1 on LinkedIn/)
+  assert.match(discoverCountsLine(discoverCounts(['ready_email'])), /1 ready by work email/, 'unchanged')
 })
 test('the stored rows every counter reads include the reply route', () => { assert.match(discoverStoredSql(1), /'request_reply'/) })

@@ -1022,7 +1022,7 @@ export default function LeadsClient() {
   const readyCandidates = leads.filter(l => !unconfirmedIds.has(l.id))
   // #1238: repeats are collapsed only when something new remains (lib/scan/leads-view.ts visibleReadyLeads)
   const decisionLeads = visibleReadyLeads(readyCandidates, showSeen).sort((a, b) => discoverHeatRank(a) - discoverHeatRank(b))
-  // The READY badge and count require verified work email; manual routes get their own line.
+  // The READY badge and count require published work email with positive routing; manual routes get their own line.
   const routes = readyRoutes(leads)
   const readyToContact = routes.ready
   const routesLine = readyRoutesLine(routes)

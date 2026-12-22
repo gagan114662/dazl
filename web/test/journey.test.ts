@@ -13,9 +13,9 @@ const lead = (o: Partial<PreviewLead> = {}): PreviewLead => ({
 const job = (o: Partial<JourneyJob> = {}): JourneyJob => ({ id: 'a'.repeat(24), status: 'done', error: null, query: 'Dental owners in Ohio', csv_domain: null, created_at: 100, candidates: 3, verified: 1, needs_review: 1, dropped: 1, lead_count: 2, test_only: false, ...o })
 const profile = { sells: 'Booking software', website: 'brightsmile.example' }
 
-test('a verified, dated, in-window lead needs an accepted work mailbox to be an opportunity', () => {
+test('a verified, dated, in-window lead needs a positively checked work address to be an opportunity', () => {
   const s = previewSplit([lead(), lead({ id: 'l2', contact: null })])
-  assert.deepEqual(s.opportunities.map(l => [l.id, l.contactReady]), [['l1', true]])
+  assert.deepEqual(s.opportunities.map(l => l.id), ['l1'])
   assert.deepEqual(s.held.map(({ lead, reason }) => [lead.id, reason]), [['l2', 'no published email']])
   assert.deepEqual(s.noContact.map(l => l.id), ['l2'])
   assert.deepEqual(s.research, [])

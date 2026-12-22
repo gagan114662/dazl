@@ -48,25 +48,26 @@ export function legacyMailboxStates(
     return { lead: withEvidence, addresses }
   })
   const addresses = new Set(prepared.flatMap(row => row.addresses))
+  const contexts = new Map<string, ContactContext | null>()
   let blocked: Set<string>
   try {
     blocked = new Set(addresses.size ? (db.prepare(`SELECT email FROM suppressions WHERE ${OPTED_OUT_SCOPE}
       AND email IN (SELECT value FROM json_each(?))`).all(tenantId, JSON.stringify([...addresses])) as { email: string }[]).map(row => row.email) : [])
+
+    const directIds = prepared.filter(({ lead, addresses }) => addresses.includes(lead.contact?.trim().toLowerCase() ?? '')).map(({ lead }) => lead.id)
+    if (directIds.length && tableExists(db, 'source_reviews')) {
+      const rows = db.prepare(`SELECT r.lead_id, r.input_json FROM source_reviews r
+        JOIN leads l ON l.id = r.lead_id AND l.scan_job_id = r.job_id
+        JOIN scan_jobs j ON j.id = l.scan_job_id AND j.user_id = ?
+        WHERE r.tenant_id = ? AND r.lead_id IN (SELECT value FROM json_each(?))
+        ORDER BY r.checked_at DESC, r.id DESC`).all(tenantId, tenantId, JSON.stringify(directIds)) as { lead_id: string; input_json: string }[]
+      for (const row of rows) if (!contexts.has(row.lead_id)) contexts.set(row.lead_id, readContactContext(row.input_json))
+    }
   } catch (error) {
     captureError(error, { source: 'route', where: 'legacyMailboxStates' })
     return new Map(prepared.map(({ lead, addresses }) => [lead.id, {
       email: null, refused: publishedAddressRefused(lead), ...(addresses.length ? { unreadable: true } : {}),
     }]))
-  }
-  const directIds = prepared.filter(({ lead, addresses }) => addresses.includes(lead.contact?.trim().toLowerCase() ?? '')).map(({ lead }) => lead.id)
-  const contexts = new Map<string, ContactContext | null>()
-  if (directIds.length && tableExists(db, 'source_reviews')) {
-    const rows = db.prepare(`SELECT r.lead_id, r.input_json FROM source_reviews r
-      JOIN leads l ON l.id = r.lead_id AND l.scan_job_id = r.job_id
-      JOIN scan_jobs j ON j.id = l.scan_job_id AND j.user_id = ?
-      WHERE r.tenant_id = ? AND r.lead_id IN (SELECT value FROM json_each(?))
-      ORDER BY r.checked_at DESC, r.id DESC`).all(tenantId, tenantId, JSON.stringify(directIds)) as { lead_id: string; input_json: string }[]
-    for (const row of rows) if (!contexts.has(row.lead_id)) contexts.set(row.lead_id, readContactContext(row.input_json))
   }
   return new Map(prepared.map(({ lead, addresses }) => {
     const email = addresses.find(address => !blocked.has(address) && !restrictedContactFromRows(lead, address,
