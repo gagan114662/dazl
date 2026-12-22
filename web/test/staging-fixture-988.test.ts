@@ -24,7 +24,7 @@ async function world() {
   const job = await createQueryJob(sdb, 'OTHER', { query: 'unrelated real-shaped query' }, NOW - 5000)
   await sdb.run("UPDATE scan_jobs SET status = 'running', attempts = 1, claimed_at = ? WHERE id = ?", [NOW - 5000, job])
   const lead: LeadRow = { name: 'n', company: 'c', contact: null, signal: 's', source_url: 'https://c.example.test/', score: 50, evidence_excerpt: 'e', event_date: '2026-01-01', date_status: 'verified', retrieved_at: NOW - 6000, confidence: 70, dedup_key: 'unrelated:1' }
-  await finishJob(sdb, { id: job, attempts: 1 }, { status: 'done', error: null, leads: [lead], candidates: 1, dropped: { off_profile: 0 }, now: NOW - 4000 })
+  await finishJob(sdb, { id: job, user_id: 'OTHER', attempts: 1 }, { status: 'done', error: null, leads: [lead], candidates: 1, dropped: { off_profile: 0 }, now: NOW - 4000 })
   return db
 }
 const dump = (db: Database.Database) => {

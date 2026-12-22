@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { Db } from '../db/client.ts'
+import type { Db, Tx, TxBody } from '../db/client.ts'
 import type Database from 'better-sqlite3'
 import { migrateTrialBudget, proAllowanceFor, trialQaExempt, trialQaExemptAccount, trialScanAllowance } from '../billing/trial-budget.ts'
 import { monthStartSeconds, PRO_PLAN_SQL, proAllowance, type ProAllowance } from '../billing/pro-allowance.ts'
@@ -104,25 +104,40 @@ export function trialStatus(db: Database.Database, tenantId: string, ip: string,
   return trialDecision(used, () => (db.prepare(TRIAL_IP_SQL).get(ipHash(ip || 'unknown'), dayStartS(now)) as { n: number }).n, qaExemptSync(db, tenantId, env))
 }
 
-// trialStatus on the Db layer (SQLite or Postgres): the same counts and the same decision.
-export async function readTrialStatus(db: Db, tenantId: string, ip: string, now = new Date(), env: NodeJS.ProcessEnv = process.env): Promise<TrialState> {
-  if (!operatorKey(env)) return { funded: false, reason: 'not_configured', used: 0, remaining: 0 }
+async function readTrialDecision(db: Db, tenantId: string, ip: string, now: Date, env: NodeJS.ProcessEnv): Promise<{ state: TrialState; checkGoogleAllowance: boolean }> {
+  if (!operatorKey(env)) return { state: { funded: false, reason: 'not_configured', used: 0, remaining: 0 }, checkGoogleAllowance: false }
   const pro = await proAllowanceFor(db, tenantId, env)
-  if (pro) return proDecision(pro, Number((await db.get<{ n: number }>(PRO_MONTH_USED_SQL, [tenantId, monthStartSeconds(Math.floor(now.getTime() / 1000))]))!.n))
+  if (pro) return { state: proDecision(pro, Number((await db.get<{ n: number }>(PRO_MONTH_USED_SQL, [tenantId, monthStartSeconds(Math.floor(now.getTime() / 1000))]))!.n)), checkGoogleAllowance: false }
   const used = Number((await db.get<{ n: number }>(TRIAL_USED_SQL, [tenantId]))!.n)
   const exempt = await trialQaExemptAccount(db, tenantId, env)
   const ipUsed = used >= TRIAL_SCANS_PER_ACCOUNT || exempt ? 0 : Number((await db.get<{ n: number }>(TRIAL_IP_SQL, [ipHash(ip || 'unknown'), dayStartS(now)]))!.n)
-  const state = trialDecision(used, () => ipUsed, exempt)
-  if (exempt) return state
+  return { state: trialDecision(used, () => ipUsed, exempt), checkGoogleAllowance: !exempt }
+}
+
+// The admission preflight keeps the original refusal codes. Google or password eligibility is decided by admitTrialScan.
+export async function readTrialAdmissionStatus(db: Db, tenantId: string, ip: string, now = new Date(), env: NodeJS.ProcessEnv = process.env): Promise<TrialState> {
+  return (await readTrialDecision(db, tenantId, ip, now, env)).state
+}
+
+export async function readTrialStatus(db: Db, tenantId: string, ip: string, now = new Date(), env: NodeJS.ProcessEnv = process.env): Promise<TrialState> {
+  const { state, checkGoogleAllowance } = await readTrialDecision(db, tenantId, ip, now, env)
+  if (!checkGoogleAllowance) return state
+  const { used } = state
   // #1095: an account without Google has one free scan, not three; the counter says so (admission enforces it, lib/billing/trial-budget.ts)
   // Past that one, nothing changes here: the refusal (google_required) and its Link Google step speak, as they did before.
   const allowance = state.remaining > 0 ? await trialScanAllowance(db, tenantId, env) : TRIAL_SCANS_PER_ACCOUNT
   return used < allowance ? { ...state, remaining: Math.min(state.remaining, allowance - used) } : state
 }
 
+const RECORD_TRIAL_SCAN = 'INSERT INTO trial_scans (tenant_id, job_id, ip_hash, created_at) VALUES (?, ?, ?, ?)'
+// The acceptance account keeps its attempt and spend records without consuming the network allowance.
+const trialNetwork = (ip: string, exempt: boolean) => exempt ? '' : ipHash(ip || 'unknown')
+
 export function recordTrialScan(db: Database.Database, tenantId: string, jobId: string, ip: string, env: NodeJS.ProcessEnv = process.env): void {
-  // The acceptance account keeps its attempt and spend records, but never consumes another account's network allowance.
-  // An empty marker cannot match ipHash (a SHA-256 hex string); ordinary scans retain their real network hash.
-  const networkHash = qaExemptSync(db, tenantId, env) ? '' : ipHash(ip || 'unknown')
-  db.prepare('INSERT INTO trial_scans (tenant_id, job_id, ip_hash) VALUES (?, ?, ?)').run(tenantId, jobId, networkHash)
+  db.prepare(RECORD_TRIAL_SCAN).run(tenantId, jobId, trialNetwork(ip, qaExemptSync(db, tenantId, env)), Math.floor(Date.now() / 1000))
+}
+
+export function* recordTrialScanStep(t: Tx, tenantId: string, jobId: string, ip: string, now: number, env: NodeJS.ProcessEnv = process.env): TxBody<void> {
+  const account = (env.DAZL_TRIAL_QA_EXEMPT ?? '').trim() ? yield* t.get<{ email: string }>('SELECT email FROM users WHERE id = ?', [tenantId]) : undefined
+  yield* t.run(RECORD_TRIAL_SCAN, [tenantId, jobId, trialNetwork(ip, typeof account?.email === 'string' && trialQaExempt(account.email, env)), now])
 }

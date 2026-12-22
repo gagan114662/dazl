@@ -69,7 +69,7 @@ export async function seedStaging(raw: Database.Database, password: string, now 
     const at = now - s.daysAgo * DAY
     const job = await createQueryJob(db, id, { query: s.query, icp: JSON.stringify(icp) }, at)
     await db.run("UPDATE scan_jobs SET status = 'running', attempts = 1, claimed_at = ? WHERE id = ?", [at, job])
-    await finishJob(db, { id: job, attempts: 1 }, { status: 'done', error: null, leads: s.leads, candidates: s.leads.length + 3, dropped: { off_profile: 3 }, now: at + 300 })
+    await finishJob(db, { id: job, user_id: id, attempts: 1 }, { status: 'done', error: null, leads: s.leads, candidates: s.leads.length + 3, dropped: { off_profile: 3 }, now: at + 300 })
     // A proven event day is the PROOF column (the scanner has not written date_status 'verified' since 2026-10-23, #1176): the demo leads' days are
     // synthetic page-tied dates, so Home and the Leads page read them as the card does.
     raw.prepare("UPDATE leads SET date_status = 'unverified', event_date_proof = 'page_bound' WHERE scan_job_id = ? AND event_date IS NOT NULL").run(job)

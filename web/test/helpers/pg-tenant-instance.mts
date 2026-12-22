@@ -115,7 +115,7 @@ const me = (await db.get<{ id: string }>('SELECT id FROM users WHERE email = ?',
 const job = await S.createJob(db, me, { business_name: `Biz ${tag}`, industry: 'software', location: 'Toronto' }, null, now)
 await db.run("UPDATE scan_jobs SET status = 'running', attempts = 1, claimed_at = ? WHERE id = ?", [now, job])
 const lead = (n: number) => ({ name: `Pat ${n}`, company: `SECRET-${tag}-CO-${n}`, contact: `pat${n}@${tag}.example`, signal: 'Hiring', source_url: `https://${tag}.example/${n}`, score: 70, evidence_excerpt: `quote ${tag} ${n}`, event_date: '2026-10-01', date_status: 'verified', retrieved_at: now, confidence: 80, dedup_key: `${tag}${n}`, fit: 4, published_at: '2026-09-30', timing_note: `note ${tag}` })
-const fin = await S.finishJob(db, { id: job, attempts: 1 }, { status: 'done', error: null, now: now + 1, leads: [lead(1), lead(2)] })
+const fin = await S.finishJob(db, { id: job, user_id: me, attempts: 1 }, { status: 'done', error: null, now: now + 1, leads: [lead(1), lead(2)] })
 expect(fin.owned && fin.inserted.length === 2, `finish: ${JSON.stringify(fin)}`)
 const leads = (await db.all<{ id: string }>('SELECT id FROM leads WHERE scan_job_id = ? ORDER BY company', [job])).map(r => r.id)
 const query = await S.createQueryJob(db, me, { query: `SECRET-${tag}-PLAY`, icp: JSON.stringify({ summary: `icp ${tag}` }), runBudget: null }, now + 2)

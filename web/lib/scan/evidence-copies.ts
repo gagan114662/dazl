@@ -4,7 +4,7 @@
 // preserved whole), rows expire after RETENTION_DAYS and a tenant holds at most MAX_TENANT_COPIES unexpired rows.
 import { randomBytes, createHash } from 'node:crypto'
 import type Database from 'better-sqlite3'
-import type { Db } from '../db/client.ts'
+import { sqliteTransaction, type Db, type Tx, type TxBody } from '../db/client.ts'
 import { canonicalUrl } from './evidence-origin.ts'
 
 export interface HeldPageRecord { url: string; title: string; text: string; sha256: string; heldAt: number }
@@ -103,7 +103,7 @@ export function evidenceCopyRoom(db: Database.Database, tenantId: string): numbe
   } catch { return 0 } // no table / storage trouble: no room, so no copy is used
 }
 
-export function storeEvidenceCopy(db: Database.Database, tenantId: string, jobId: string, attempt: number, page: HeldPageRecord, now = Math.floor(Date.now() / 1000)): string {
+export function* storeEvidenceCopyStep(t: Tx, tenantId: string, jobId: string, attempt: number, page: HeldPageRecord, now = Math.floor(Date.now() / 1000)): TxBody<string> {
   const canon = canonicalUrl(page.url)
   if (!canon) throw new Error('evidence copy url invalid')
   const sha = createHash('sha256').update(page.text).digest('hex')
@@ -112,9 +112,16 @@ export function storeEvidenceCopy(db: Database.Database, tenantId: string, jobId
   // beside the body in the same immutable row.
   const title = page.title ?? ''
   const titleSha = createHash('sha256').update(title).digest('hex')
-  db.prepare('INSERT OR IGNORE INTO lead_evidence_copies (id, tenant_id, job_id, attempt, source_url, canonical_url, title, title_sha256, sha256, text, byte_length, fetched_at, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(randomBytes(12).toString('hex'), tenantId, jobId, attempt, page.url, canon, title, titleSha, sha, page.text, Buffer.byteLength(page.text), page.heldAt, now, now + RETENTION_DAYS * 86_400)
-  return (db.prepare('SELECT id FROM lead_evidence_copies WHERE tenant_id = ? AND job_id = ? AND attempt = ? AND canonical_url = ?').get(tenantId, jobId, attempt, canon) as { id: string }).id
+  yield* t.run(`INSERT INTO lead_evidence_copies (id, tenant_id, job_id, attempt, source_url, canonical_url, title, title_sha256, sha256, text, byte_length, fetched_at, created_at, expires_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (tenant_id, job_id, attempt, canonical_url) DO NOTHING`,
+    [randomBytes(12).toString('hex'), tenantId, jobId, attempt, page.url, canon, title, titleSha, sha, page.text, Buffer.byteLength(page.text), page.heldAt, now, now + RETENTION_DAYS * 86_400])
+  const row = yield* t.get<{ id: string }>('SELECT id FROM lead_evidence_copies WHERE tenant_id = ? AND job_id = ? AND attempt = ? AND canonical_url = ?', [tenantId, jobId, attempt, canon])
+  if (!row) throw new Error('evidence copy was not stored')
+  return row.id
+}
+
+export function storeEvidenceCopy(db: Database.Database, tenantId: string, jobId: string, attempt: number, page: HeldPageRecord, now?: number): string {
+  return sqliteTransaction(db, t => storeEvidenceCopyStep(t, tenantId, jobId, attempt, page, now))
 }
 
 export interface EvidenceCopyView { id: string; lead_id: string; job_id: string; attempt: number; source_url: string; title: string; title_sha256: string; sha256: string; fetched_at: number; expires_at: number; text: string; own_fetch_failure: string | null; integrity: 'ok' | 'mismatch' }

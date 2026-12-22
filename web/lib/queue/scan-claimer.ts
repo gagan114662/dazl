@@ -27,8 +27,9 @@
 //      reaped and re-claimed meanwhile changes nothing.
 import type { Db } from '../db/client.ts'
 import { captureError } from '../ops/errors.ts'
-import { MAX_ATTEMPTS, STALE_RUNNING_S } from '../scan/store.ts'
-import { parkPendingReservedJobs } from '../scan/store-db.ts'
+import { STALE_RUNNING_S } from '../scan/store.ts'
+import { parkPendingReservedJobs, reapExpiredAttempts } from '../scan/store-db.ts'
+import { bindPendingScan } from '../scan/lifecycle-sql.ts'
 import { DbQueue } from './db.ts'
 import { mirrorWindow, finishClosedScans, SCAN_PAGE } from './scan-mirror.ts'
 import { instanceId } from '../ops/instance.ts'
@@ -76,8 +77,6 @@ export function stagingScanHoldMs(env: Record<string, string | undefined> = proc
   return n >= 1 && n <= 120_000 ? n : 0
 }
 
-// The row claimKeyedJob returns, column for column.
-const JOB_COLUMNS = 'id, user_id, business_name, industry, location, attempts, query, icp, sources, funded_by, watch_id, csv_domain, run_budget, spend_reserved_usd'
 export interface ClaimedScan { id: string; user_id: string; attempts: number }
 
 export interface SharedScanDeps<J extends ClaimedScan> {
@@ -104,26 +103,13 @@ export interface SharedScanDeps<J extends ClaimedScan> {
 }
 
 import { settleReapedTrial } from '../billing/trial-reap.ts'
-import { reportReapedScans } from '../scan/failure-report.ts'
-import { SETTLE_FREE_ORPHANS_STALE_SQL, STALE_SCANS_SQL } from '../scan/free-orphans.ts'
 const nowS = () => Math.floor(Date.now() / 1000)
 
 // The legacy reaper (reapStaleJobs in lib/scan/store.ts and store-db.ts), with the lease as a parameter. As there, a
 // reserved paid call of ANY attempt ends the scan accounting_uncertain: an earlier attempt's unsettled call may have been
 // billed just the same, and a scan parked for one (parkPendingReservedJobs) must end here, not bounce back to pending.
 export async function reapStaleScans(domain: Db, leaseSeconds: number, now: number): Promise<number> {
-  // #1157: a free (US$0) call left reserved is not 'maybe billed'. Stale scans via scan_jobs' status index, then each scan's rows by (user_id, scan_job_id).
-  for (const j of await domain.all<{ id: string; user_id: string }>(STALE_SCANS_SQL, [now - leaseSeconds])) await domain.run(SETTLE_FREE_ORPHANS_STALE_SQL, [now, j.user_id, j.id, j.id, j.user_id, now - leaseSeconds])
-  const reaped = await domain.all<{ id: string; attempts: number | string; status: string; error: string | null }>(
-    `UPDATE scan_jobs SET status = CASE WHEN EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved') OR attempts >= ? THEN 'failed' ELSE 'pending' END,
-       error = CASE WHEN EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved') THEN 'accounting_uncertain' WHEN attempts >= ? THEN 'timeout' ELSE error END,
-       finished_at = CASE WHEN EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved') OR attempts >= ? THEN ? ELSE finished_at END,
-       claimed_at = NULL
-     WHERE status = 'running' AND claimed_at < ?
-     RETURNING id, attempts, status, error`,
-    [MAX_ATTEMPTS, MAX_ATTEMPTS, MAX_ATTEMPTS, now, now - leaseSeconds])
-  const changes = reaped.length
-  reportReapedScans(reaped) // GetFoolish/dazl-qa#32: a scan the reaper ended is reported as the runner reports its own endings
+  const changes = await reapExpiredAttempts(domain, now, now - leaseSeconds)
   if (changes > 0) await settleReapedTrial(domain, now)
   return changes
 }
@@ -192,12 +178,7 @@ export async function kickSharedScanQueue<J extends ClaimedScan>(d: SharedScanDe
       // The bind is scoped to the item's tenant as well as its id: an item whose tenant is not the scan's owner (a
       // corrupted or hand-made row) binds nothing and completes, so the per-tenant limit is never charged to the wrong
       // tenant and the scan is re-mirrored under its owner on the next kick.
-      const job = await d.domain.get<J>(
-        `UPDATE scan_jobs SET status = 'running', attempts = attempts + 1, claimed_at = ?, ran_on = ?
-         WHERE id = ? AND user_id = ? AND status = 'pending' AND (run_on = ? OR (? = 1 AND run_on IS NULL))
-           AND NOT EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved')
-         RETURNING ${JOB_COLUMNS}`,
-        [clock(), role.build, claim.item.id, claim.item.tenantId, role.build, role.live ? 1 : 0])
+      const job = await bindPendingScan<J>(d.domain, claim.item.id, claim.item.tenantId, role, clock())
       if (!job) {
         const row = await d.domain.get<{ status: string }>('SELECT status FROM scan_jobs WHERE id = ? AND user_id = ?', [claim.item.id, claim.item.tenantId])
         // No scan was started under this claim; the journal says why, so a queue item that ends without a "claimed" line is

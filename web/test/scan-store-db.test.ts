@@ -141,7 +141,7 @@ const L = (key: string, o: Partial<S.LeadRow> = {}): S.LeadRow => ({ name: 'Pat'
 async function claimed(db: Db, attempts = 1) {
   const id = await S.createJob(db, A, { business_name: 'Biz', industry: 'software', location: 'Toronto' }, null, T0)
   await db.run("UPDATE scan_jobs SET status = 'running', attempts = ?, claimed_at = ? WHERE id = ?", [attempts, T0, id])
-  return { id, attempts }
+  return { id, user_id: A, attempts }
 }
 
 bothEngines('finishJob: the attempt that holds the job writes its leads, review rows and counts in one transaction; duplicates are skipped', async ({ db }) => {
@@ -166,7 +166,7 @@ bothEngines('finishJob: the attempt that holds the job writes its leads, review 
 
 bothEngines('finishJob: an attempt that no longer holds the job (re-claimed, cancelled, finished) writes nothing', async ({ db }) => {
   const job = await claimed(db, 2)
-  assert.deepEqual(await S.finishJob(db, { id: job.id, attempts: 1 }, { status: 'done', error: null, leads: [L('late')] }), { owned: false })
+  assert.deepEqual(await S.finishJob(db, { ...job, attempts: 1 }, { status: 'done', error: null, leads: [L('late')] }), { owned: false })
   assert.deepEqual(await S.cancelJob(db, A, job.id, T0 + 5), { ok: true, was_running: true })
   assert.deepEqual(await S.finishJob(db, job, { status: 'done', error: null, leads: [L('late')] }), { owned: false })
   const j = (await S.getJob(db, A, job.id))!
@@ -190,7 +190,7 @@ bothEngines('failOrRequeue: retryable errors requeue until the last attempt, the
   const c = await claimed(db, 1)
   assert.equal(await S.failOrRequeue(db, c, 'key_rejected', { retryable: false, now: T0 + 3 }), 'failed')
   assert.deepEqual([(await S.getJob(db, A, c.id))!.status, (await S.getJob(db, A, c.id))!.error], ['failed', 'key_rejected'])
-  assert.equal(await S.failOrRequeue(db, { id: c.id, attempts: 1 }, 'late', { retryable: true }), 'stale')
+  assert.equal(await S.failOrRequeue(db, { ...c, attempts: 1 }, 'late', { retryable: true }), 'stale')
   assert.equal((await S.getJob(db, A, c.id))!.error, 'key_rejected')
 })
 

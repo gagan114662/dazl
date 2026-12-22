@@ -3,7 +3,8 @@
 // And every search records the build that actually ran it, so a scorecard row can say which build it measured.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import type { Db } from '../lib/db/client.ts'
 import { DbQueue } from '../lib/queue/db.ts'
 import { kickSharedScanQueue, type ClaimedScan } from '../lib/queue/scan-claimer.ts'
@@ -77,10 +78,11 @@ test('which release is live is read from the link the deploy switches; with no l
   assert.equal(runOnTag({ DAZL_LIVE_LINK: '/srv/current', DAZL_RELEASE: '/srv/rel-b', DAZL_COMMIT_SHA: CANDIDATE }, real), null, 'the live release tags nothing')
 })
 
-test('a search asked of a release that is not live is tagged in the transaction that creates it', () => {
-  const route = readFileSync(new URL('../app/api/scan/route.ts', import.meta.url), 'utf8')
-  const created = route.indexOf('else createJob(db, user.tenantId, { id: jid, business_name, industry, location }, runBudget)')
-  const tagged = route.indexOf("if (reserved) db.prepare('UPDATE scan_jobs SET run_on = ? WHERE id = ? AND user_id = ?').run(reserved, jid, user.tenantId)")
-  const bound = route.indexOf('if (operation) yield* bindOperationKey(')
-  assert.ok(created > 0 && tagged > created && bound > tagged, 'tagged right after the row is created, inside the admission transaction')
+test('a search asked of a release that is not live records its build in the admitted job', () => {
+  const env = { ...process.env }; delete env.NODE_TEST_CONTEXT
+  const out = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', '--import', './test/helpers/net-fence.ts',
+    '--loader', './test/helpers/scan-route-loader.mjs', '--test', './test/helpers/release-admission-runtime.mts'],
+  { cwd: fileURLToPath(new URL('..', import.meta.url)), env, encoding: 'utf8', timeout: 60_000 })
+  assert.equal(out.status, 0, out.stdout + out.stderr)
+  assert.match(out.stdout, /# pass 1\b/)
 })
