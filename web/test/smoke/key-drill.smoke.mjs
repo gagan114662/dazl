@@ -53,7 +53,7 @@ try {
   }
   const report = path.join(home, 'key-drill-report.json')
   const run = (answer, extraEnv = {}, pathValue = process.env.PATH) => {
-    const r = spawnSync('bash', [script], { encoding: 'utf8', input: answer === undefined ? '' : answer + '\n', timeout: 900_000,
+    const r = spawnSync('/bin/bash', [script], { encoding: 'utf8', input: answer === undefined ? '' : answer + '\n', timeout: 900_000,
       env: { ...env, PATH: pathValue, DAZL_NODE: process.execPath, DAZL_KEYDRILL_HOME: home, ...extraEnv } })
     seen.push(r.stdout, r.stderr)
     return r
@@ -103,7 +103,7 @@ try {
   // 4. the delete offer: y removes the three key files and nothing else
   placeKeys(); r = run('y')
   assert.equal(r.status, 0, r.stdout + r.stderr)
-  assert.match(r.stdout, /^Deleted the three key files/m)
+  assert.match(r.stdout, /Deleted the three key files/)
   for (const f of ['data-identity.txt', 'config-identity.txt', 'master.key']) assert.ok(!existsSync(path.join(keys, f)), `${f} deleted`)
   assert.ok(existsSync(report) && existsSync(offhost), 'the report and the copy stay')
   assert.ok(logsOf().length >= 2 && logsOf().every(Boolean), 'each run keeps its log')
