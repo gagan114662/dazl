@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The one production deploy script installed by hand (as /usr/local/lib/dazl-prod/deploy-prod.sh, so the deploy key's
-# command stays the same). Everything else a release needs travels with the release: this fetches main, refuses a commit
-# that is not on it, unpacks that commit's ops/ into a root-only folder and runs the scripts from there.
+# command stays the same). This fetches main and refuses an app commit that is not on it. A historical app can use the
+# current verified script bundle; certifying those scripts never substitutes for certifying the app build.
 #
 #   deploy-prod.sh --staging <40-hex sha>    release <sha> to staging with its verified script bundle, and hold
 #                                            staging on it while its checks run
@@ -205,8 +205,8 @@ case "$mode" in
     SCRIPTS_ID=$(scripts_id); [ -n "$SCRIPTS_ID" ] || die "the verified bundle lacks staging scripts; nothing released"
     # Staging never runs the production scripts, so at least refuse ones that do not parse before anything moves.
     for f in "$BUNDLE"/ops/prod/*.sh; do bash -n "$f" || die "$f does not parse; nothing released"; done
-    # The staging unit has its own settings, lock and time limit; this only asks it to deploy this commit with this release's
-    # own deploy.sh. The state folder is the unit's own, read from its settings.
+    # Starting the existing unit preserves its settings, lock and time limit. Its state folder carries both the app
+    # commit and the separate verified deploy path, since a historical app need not carry those scripts.
     staging_pstate
     install -d -m 700 "$PSTATE"
     ATTEMPT=$(cat /proc/sys/kernel/random/uuid); GIVEN_ATTEMPT=$ATTEMPT

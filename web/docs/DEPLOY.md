@@ -38,24 +38,27 @@ instead, and the box only downloads, verifies and unpacks it.
 
 ### Install the release installer (the one step that needs root)
 
-Only two files are installed by hand: the installer and the runner. Every other script travels with the release it
-deploys: the installer fetches `main`, refuses a commit that is not on it, unpacks that commit's `ops/` folder under
-`/usr/local/lib/dazl-release/<sha>/`, and runs that release's own scripts, first on staging and then on production.
-The workflow and `ops/prod/README.md` describe the same steps.
+Install the production installer and runner and the fixed staging receiver and its helpers from the same commit.
+The installer refuses an app commit that is not on `main` and unpacks its `ops/` folder under `/usr/local/lib/dazl-release/<sha>/`.
+An app from before release-carried scripts uses the verified current bundle, but still needs a staging pass on its own build.
+A live app put there by different scripts is redeployed when its receipt is complete; unknown build or script provenance is refused.
+The staging hold covers promotion and stays in place for 40 minutes after cutover, including SSH cleanup and post-switch checks.
 
 Run once as root from the top of a reviewed checkout protected from changes by other users, taking every file below from that one commit (the same commit gives the `<sha>` the block ends with, and the one any rollback copies back from). Compare any existing
 scripts and unit with the reviewed files before replacing them, and keep a copy of every file the block below replaces or deletes, and note the ones that did not exist (for the
-rollback of this install, below). Keep the run environment separate. Then, with `<sha>` the commit to start from:
+rollback of this install, below). Keep the run environment separate. Wait for any staging deploy to finish before replacing the
+staging scripts. Install them before the production installer so the timer can recover a same-commit alternate release slot.
+Use the matching fixture-988 package for release checks. Then, with `<sha>` the commit to start from:
 
 ```bash
 (
   set -eu
-  install -d -o root -g root -m 755 /usr/local/lib/dazl-prod /etc/dazl-prod/ports
+  install -d -o root -g root -m 755 /usr/local/lib/dazl-staging /usr/local/lib/dazl-prod /etc/dazl-prod/ports
+  install -o root -g root -m 755 ops/staging/deploy.sh ops/staging/pull-prebuilt.sh ops/staging/recovery_point.py \
+    ops/staging/contain.py ops/carry-static.sh ops/health-smoke.mjs /usr/local/lib/dazl-staging/
   install -o root -g root -m 755 ops/release/installer.sh /usr/local/lib/dazl-prod/deploy-prod.sh
   install -o root -g root -m 755 ops/prod/run-release.sh /usr/local/lib/dazl-prod/run-release.sh
   install -o root -g root -m 644 'ops/prod/dazl-prod@.service' /etc/systemd/system/
-  install -o root -g root -m 755 ops/staging/deploy.sh ops/staging/pull-prebuilt.sh ops/staging/recovery_point.py \
-    ops/staging/contain.py ops/carry-static.sh ops/health-smoke.mjs /usr/local/lib/dazl-staging/
   for old in pull-release.sh check-pages.py check-hydration.mjs check-bridge.py; do rm -f "/usr/local/lib/dazl-prod/$old"; done
   systemctl daemon-reload
   /usr/local/lib/dazl-prod/deploy-prod.sh --prepare <sha>
@@ -66,7 +69,8 @@ rollback of this install, below). Keep the run environment separate. Then, with 
 `--prepare` unpacks the commit's scripts without releasing anything, so `--rollback` and `--status` have a release to
 use. The first real run of a release's production scripts is its production deploy; staging only checks that they parse.
 
-**Rollback of this install:** put the saved copies back: `deploy-prod.sh`, `run-release.sh` and the unit in
+**Rollback of this install:** before restoring a staging driver that predates alternate slots, use the matching installed driver
+until staging is serving from a plain commit-named release directory. Put the saved copies back: `deploy-prod.sh`, `run-release.sh` and the unit in
 `/usr/local/lib/dazl-prod/` and `/etc/systemd/system/`, and `deploy.sh`, `pull-prebuilt.sh` and `recovery_point.py` in
 `/usr/local/lib/dazl-staging/` (remove `contain.py`, `carry-static.sh` and `health-smoke.mjs` there only if they were not there
 before). Also put back the helpers the block deletes from `/usr/local/lib/dazl-prod/` (`pull-release.sh`, `check-pages.py`,

@@ -8,9 +8,10 @@ from before release-carried scripts uses the verified current bundle but must pa
 Emergency rollback still uses the installed current bundle without fetching anything. Every other file in this folder
 travels with the release it deploys.
 
-For the same-commit redeploy path, install the matching staging `pull-prebuilt.sh` and `deploy.sh` alongside the existing
-helpers. A timer-deployed commit with a complete receipt but different scripts is redeployed by the staging unit before
-its checks run. A missing or interrupted receipt is still refused. Promotion keeps staging held through production cutover;
+Before using this release, install the matching staging `pull-prebuilt.sh` and `deploy.sh` before replacing the production
+installer, and use the matching fixture-988 package for release checks. An older staging driver cannot recover the app
+commit from the alternate slot's name. A timer-deployed commit with a complete receipt but different scripts is redeployed
+before its checks run. A missing or interrupted receipt is still refused. Promotion renews the attempt's hold for 121 minutes;
 the successful switch starts a 40-minute expiry covering SSH cleanup and post-switch checks. No extra SSH access is used.
 
 | file | what it is |

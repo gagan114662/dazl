@@ -6,8 +6,8 @@
 #   1. reads main's head commit (git ls-remote, no token: the repo is public);
 #   0. refuses to run unless the installed deploy.sh is trusted (root-owned, root-writable only, no symlink, in
 #      root-owned directories; the #908 layout) and `deploy.sh --check-env` accepts the env file;
-#   2. does nothing when that commit is already live (deploy.sh's $STAGING_STATE_ROOT/current-sha) or failed less than
-#      STAGING_RETRY_AFTER_S ago (any failure after the manifest is accepted), or when no prebuilt build is published yet;
+#   2. a timer run does nothing when the commit is already live or failed less than STAGING_RETRY_AFTER_S ago. A release
+#      request can redeploy a live app commit only when its receipt names a verified build put there by different scripts;
 #   3. reads the build's manifest (staging-prebuilt-<sha>.json, uploaded last, so a manifest means a complete set) and
 #      checks it names exactly that commit, this box's CPU architecture and Node ABI;
 #   4. skips (journal ALERT) when the downloads plus a database backup would take free space below the 2 GiB floor
@@ -101,8 +101,8 @@ extract() {
 
 if [ "${1:-}" = --extract ]; then extract "${2:?usage: pull-prebuilt.sh --extract DIR}"; exit 0; fi
 WANT=${STAGING_SHA:-}; ATTEMPT=-
-# The release installer starts this unit (so its settings, lock and time limit apply) and names the commit and the release's own
-# deploy.sh in a root-written request file; a request is read once and removed. A timer run finds none.
+# The installer can request a historical app with a later, verified deploy path. The root-written request keeps both
+# identities; the unit consumes it once so the timer cannot repeat the attempt.
 if [ -z "$WANT" ] && [ -f "$PSTATE/want" ] && [ ! -L "$PSTATE/want" ]; then
   read -r want_sha want_deploy want_attempt < "$PSTATE/want" || true; rm -f -- "$PSTATE/want"
   [[ ${want_attempt:-} =~ ^[0-9a-f-]{36}$ ]] || fail "the release request names no attempt; nothing done"

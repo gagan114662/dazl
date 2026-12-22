@@ -1,15 +1,14 @@
 // The off-server uptime check that runs in AWS (dazl-qa#31, #32): the probe function, once a minute. It asks the
 // health addresses and decides what to say; saying it is the other function's job (alert.js), the only one that may
 // read the alert address.
-// template.yaml carries a copy of this file with the comment lines and the indentation removed, because CloudFormation
-// takes at most 4096 characters of inline code: after any change here run `node ops/offhost-aws/embed.mjs`
-// (web/test/offhost-aws-probe-32.test.ts tests the copy, and fails while the two differ). So: comments on their own
-// lines only, no multi-line strings, Node's standard library and the AWS SDK the Lambda runtime already has.
+// CloudFormation's 4096-character inline Lambda cannot load repository files. `node ops/offhost-aws/embed.mjs`
+// folds the shared readiness predicate into template.yaml and removes comments and indentation. Regenerate after
+// editing this file or the predicate. Keep comments on their own lines and avoid multi-line strings for the embed step.
 const { isMap, isReady } = require('../health-smoke.mjs')
 const NAME = { app: 'app health', deep: 'app deep health', engine: 'lead engine deep health' }
 const utc = t => new Date(t).toISOString().slice(0, 16).replace('T', ' ') + ' UTC'
 
-// What an address answered, safe to put in an email: anything that looks like a token or a key is removed (a value
+// What an address answered, safe to include in an alert: anything that looks like a token or a key is removed (a value
 // after "Bearer", a Telegram bot token, a value whose name says token/key/secret/password..., any run of 20 or more
 // key-like characters), then the first 200 characters are kept.
 const scrub = s => String(s)
@@ -19,10 +18,8 @@ const scrub = s => String(s)
   .replace(/[\w+/=-]{20,}/g, m => /\d/.test(m) || !m.includes('/') ? '[removed]' : m)
   .replace(/\s+/g, ' ').trim().slice(0, 200)
 
-// One answer: null = healthy, else { k: 's' slow or 'd' down, what: what answered }. The rules are those of
-// ops/uptime/probe.mjs, and a test gives both probes the same answers, so they agree:
-// healthy = HTTP 200 with a JSON object whose ok is true; deep healthy = that, and `checks` names at least one
-// component and every component in it is an object whose ok is true.
+// Plain health uses the shared verdict, which also requires a full commit ID. Deep checks can serve components without
+// an app commit, so their contract is HTTP 200, top-level ok, and at least one check with all components ok.
 // Slow, not down (the other probe's SLOW) = a deep answer whose components that are not ok are all only late: the
 // engine's database saying "a check is still under way", or a component the app reports as "timeout". Anything else
 // that is not healthy is down. A component that is not ok is named.
