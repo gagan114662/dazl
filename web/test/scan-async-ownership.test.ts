@@ -1,8 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
-import { pgDb, sqliteDb, type Db } from '../lib/db/client.ts'
-import { runPgMigrations } from '../lib/db/migrate-pg.ts'
+import { sqliteDb, type Db } from '../lib/db/client.ts'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { runLeadEngine } from '../lib/lead-engine/run.ts'
 import { SpendGuard } from '../lib/llm/spend-guard.ts'
@@ -12,7 +11,7 @@ import { assertOwned, type Job } from '../lib/scan/runner.ts'
 import { runWithScanSpend, scanCapConfig } from '../lib/scan/spend-cap.ts'
 import { cancelJob, createQueryJob } from '../lib/scan/store-db.ts'
 import { engine, SID, viewMeasured } from './helpers/lead-engine-fixture.ts'
-import { freshSchema, PG_URL, pgSkip } from './helpers/pg-test.ts'
+import { bothEngines } from './helpers/engines.ts'
 
 async function claimedScan(db: Db) {
   const user = 'showroom-inventory'
@@ -39,21 +38,16 @@ test('[sqlite] #2259: native dispatch waits for the attempt fence after stop', a
   } finally { await db.close() }
 })
 
-test('[pg] #2259: a claim can await its store before resuming the saved engine search', { skip: pgSkip }, async () => {
-  const schema = await freshSchema()
-  const db = pgDb({ connectionString: PG_URL!, searchPath: schema.schema, max: 1 })
-  try {
-    await runPgMigrations(db.pool)
-    const job = await claimedScan(db)
-    const gateway = engine({ views: [viewMeasured()] })
-    const run = await runLeadEngine(gateway.client, {
-      customer: 'acct-showroom-inventory', request: job.query ?? '', want: 5, maxUsd: 1, deadlineAt: Date.now() + 120_000,
-      searchId: SID, idempotencyKey: job.id, onStarted: () => assert.fail('an existing search must not start again'),
-      owned: async (): Promise<'yes'> => { await assertOwned(db, job); return 'yes' },
-    })
-    assert.equal(gateway.posts(), 0)
-    assert.equal(run.stop, 'end_turn')
-    assert.equal(run.requests, 1)
-    assert.equal(run.accountingUncertain, false)
-  } finally { await db.close(); await schema.drop() }
-})
+bothEngines('#2259: a claim can await its store before resuming the saved engine search', async ({ db }) => {
+  const job = await claimedScan(db)
+  const gateway = engine({ views: [viewMeasured()] })
+  const run = await runLeadEngine(gateway.client, {
+    customer: 'acct-showroom-inventory', request: job.query ?? '', want: 5, maxUsd: 1, deadlineAt: Date.now() + 120_000,
+    searchId: SID, idempotencyKey: job.id, onStarted: () => assert.fail('an existing search must not start again'),
+    owned: async (): Promise<'yes'> => { await assertOwned(db, job); return 'yes' },
+  })
+  assert.equal(gateway.posts(), 0)
+  assert.equal(run.stop, 'end_turn')
+  assert.equal(run.requests, 1)
+  assert.equal(run.accountingUncertain, false)
+}, { pgMax: 1 })

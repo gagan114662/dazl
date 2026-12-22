@@ -1,14 +1,12 @@
-import test from 'node:test'
 import assert from 'node:assert/strict'
 import { pgDb, type Db } from '../lib/db/client.ts'
-import { runPgMigrations } from '../lib/db/migrate-pg.ts'
 import type { CheckedLead } from '../lib/discover/check.ts'
 import { writeMemory } from '../lib/memory.ts'
 import { bindPendingScan } from '../lib/scan/lifecycle-sql.ts'
 import { streamDiscoveryLeadProgress, withdrawDiscoveryLead, type Job } from '../lib/scan/runner.ts'
 import { readScanStatus } from '../lib/scan/status-read-service.ts'
 import { createQueryJob, listLeads } from '../lib/scan/store-db.ts'
-import { freshSchema, PG_URL, pgSkip } from './helpers/pg-test.ts'
+import { bothEngines } from './helpers/engines.ts'
 
 const tenant = 'lakefront-inventory'
 const other = 'riverview-inventory'
@@ -29,12 +27,11 @@ const enriched: CheckedLead = {
   contact_research: { reason: 'verified_work_email', pages_read: 2, team_pages_read: 1, linkedin_match: false },
 }
 
-async function onPostgres(body: (publisher: Db, reader: Db) => Promise<void>) {
-  const schema = await freshSchema()
-  const options = { connectionString: PG_URL!, searchPath: schema.schema, max: 1 }
-  const publisher = pgDb(options), reader = pgDb(options)
-  try { await runPgMigrations(publisher.pool); await body(publisher, reader) }
-  finally { await Promise.all([publisher.close(), reader.close()]); await schema.drop() }
+function withPublicationReader(name: string, body: (publisher: Db, reader: Db) => Promise<void>) {
+  bothEngines(name, async ({ db, url, schema }) => {
+    const reader = url ? pgDb({ connectionString: url, searchPath: schema, max: 1 }) : db
+    try { await body(db, reader) } finally { if (reader !== db) await reader.close() }
+  }, { pgMax: 1 })
 }
 
 async function claim(db: Db, owner = tenant) {
@@ -48,49 +45,43 @@ async function claim(db: Db, owner = tenant) {
 const contacts = (db: Db, owner: string, lead: string) => db.all(`SELECT kind, value, source_url FROM lead_enrichments
   WHERE tenant_id = ? AND lead_id = ? AND connector = 'discover' ORDER BY kind`, [owner, lead])
 
-test('[pg] #2259: streamed proof is visible before completion; replay updates the same lead and contact', { skip: pgSkip }, async () => {
-  await onPostgres(async (publisher, reader) => {
-    const job = await claim(publisher)
-    const first = await streamDiscoveryLeadProgress(publisher, job, published)
-    assert.ok(first)
-    assert.equal((await readScanStatus(reader, tenant, job.id))?.status, 'running')
-    assert.deepEqual((await listLeads(reader, tenant, job.id)).map(l => [l.id, l.name, l.evidence_excerpt]), [[first, '', published.evidence_quote]])
-    assert.deepEqual(await contacts(reader, tenant, first), [{ kind: 'contact_research', value: 'Still researching this company', source_url: published.evidence_url }])
-    for (let replay = 0; replay < 2; replay++) assert.equal(await streamDiscoveryLeadProgress(publisher, job, enriched), first)
-    assert.deepEqual((await listLeads(reader, tenant, job.id)).map(l => [l.id, l.name]), [[first, 'Riley Chen']])
-    assert.deepEqual(await contacts(reader, tenant, first), [
-      { kind: 'contact_research', value: 'Named buyer’s work email verified', source_url: published.evidence_url },
-      { kind: 'email', value: 'riley.chen@alderbrook.example.test', source_url: contactPage },
-      { kind: 'person', value: 'Riley Chen, Operations Manager', source_url: contactPage },
-    ])
-  })
+withPublicationReader('#2259: streamed proof is visible before completion; replay updates the same lead and contact', async (publisher, reader) => {
+  const job = await claim(publisher)
+  const first = await streamDiscoveryLeadProgress(publisher, job, published)
+  assert.ok(first)
+  assert.equal((await readScanStatus(reader, tenant, job.id))?.status, 'running')
+  assert.deepEqual((await listLeads(reader, tenant, job.id)).map(l => [l.id, l.name, l.evidence_excerpt]), [[first, '', published.evidence_quote]])
+  assert.deepEqual(await contacts(reader, tenant, first), [{ kind: 'contact_research', value: 'Still researching this company', source_url: published.evidence_url }])
+  for (let replay = 0; replay < 2; replay++) assert.equal(await streamDiscoveryLeadProgress(publisher, job, enriched), first)
+  assert.deepEqual((await listLeads(reader, tenant, job.id)).map(l => [l.id, l.name]), [[first, 'Riley Chen']])
+  assert.deepEqual(await contacts(reader, tenant, first), [
+    { kind: 'contact_research', value: 'Named buyer’s work email verified', source_url: published.evidence_url },
+    { kind: 'email', value: 'riley.chen@alderbrook.example.test', source_url: contactPage },
+    { kind: 'person', value: 'Riley Chen, Operations Manager', source_url: contactPage },
+  ])
 })
 
-test('[pg] #2259: another workspace and a stale attempt cannot publish or withdraw a streamed lead', { skip: pgSkip }, async () => {
-  await onPostgres(async (publisher, reader) => {
-    const job = await claim(publisher)
-    const first = await streamDiscoveryLeadProgress(publisher, job, published)
-    assert.ok(first)
-    for (const unauthorized of [{ ...job, user_id: other }, { ...job, attempts: job.attempts - 1 }]) {
-      await assert.rejects(streamDiscoveryLeadProgress(publisher, unauthorized, enriched), /scan_stopped/)
-      await assert.rejects(withdrawDiscoveryLead(publisher, unauthorized, published), /scan_stopped/)
-    }
-    assert.deepEqual((await listLeads(reader, tenant, job.id)).map(l => [l.id, l.name]), [[first, '']])
-    assert.deepEqual(await listLeads(reader, other, job.id), [])
-  })
+withPublicationReader('#2259: another workspace and a stale attempt cannot publish or withdraw a streamed lead', async (publisher, reader) => {
+  const job = await claim(publisher)
+  const first = await streamDiscoveryLeadProgress(publisher, job, published)
+  assert.ok(first)
+  for (const unauthorized of [{ ...job, user_id: other }, { ...job, attempts: job.attempts - 1 }]) {
+    await assert.rejects(streamDiscoveryLeadProgress(publisher, unauthorized, enriched), /scan_stopped/)
+    await assert.rejects(withdrawDiscoveryLead(publisher, unauthorized, published), /scan_stopped/)
+  }
+  assert.deepEqual((await listLeads(reader, tenant, job.id)).map(l => [l.id, l.name]), [[first, '']])
+  assert.deepEqual(await listLeads(reader, other, job.id), [])
 })
 
-test('[pg] #2259: a workspace exclusion withdraws only its own early lead and its contacts', { skip: pgSkip }, async () => {
-  await onPostgres(async (publisher, reader) => {
-    const job = await claim(publisher), neighbor = await claim(publisher, other)
-    const first = await streamDiscoveryLeadProgress(publisher, job, published)
-    const untouched = await streamDiscoveryLeadProgress(publisher, neighbor, published)
-    assert.ok(first && untouched)
-    await writeMemory(reader, tenant, { exclusions: [domain] })
-    assert.equal(await streamDiscoveryLeadProgress(publisher, job, published), undefined)
-    assert.deepEqual(await listLeads(reader, tenant, job.id), [])
-    assert.deepEqual(await contacts(reader, tenant, first), [])
-    assert.equal(await streamDiscoveryLeadProgress(publisher, neighbor, published), untouched)
-    assert.deepEqual((await listLeads(reader, other, neighbor.id)).map(l => l.id), [untouched])
-  })
+withPublicationReader('#2259: a workspace exclusion withdraws only its own early lead and its contacts', async (publisher, reader) => {
+  const job = await claim(publisher), neighbor = await claim(publisher, other)
+  const first = await streamDiscoveryLeadProgress(publisher, job, published)
+  const untouched = await streamDiscoveryLeadProgress(publisher, neighbor, published)
+  assert.ok(first && untouched)
+  await writeMemory(reader, tenant, { exclusions: [domain] })
+  assert.equal(await streamDiscoveryLeadProgress(publisher, job, published), undefined)
+  assert.deepEqual(await listLeads(reader, tenant, job.id), [])
+  assert.deepEqual(await contacts(reader, tenant, first), [])
+  assert.equal(await streamDiscoveryLeadProgress(publisher, neighbor, published), untouched)
+  assert.deepEqual((await listLeads(reader, other, neighbor.id)).map(l => l.id), [untouched])
 })
