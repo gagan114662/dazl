@@ -48,18 +48,24 @@ test('controlled clock: past the budget the NEXT phase is refused once as scan_t
   assert.equal(getJob(db, 'A', id)!.error, 'scan_timeout')
 })
 
-test('NEVER-resolving provider: the budget does NOT release the run (admission guard only); job stays running', async () => {
+test('an in-flight provider call holds the run past its admission budget', async () => {
   const { db, master, id } = rig()
   const job = claimKeyedJob(db)!
   let t = 0
-  const never = new Promise<never>(() => {})
-  let settled = false
-  const run = runJob(db, job, { providers: wrap(() => never), master, jobBudgetMs: 10, clock: () => t, score: false }).then(r => { settled = true; return r })
-  t += 10_000_000
-  await flush()
-  assert.equal(settled, false, 'an awaited call that never settles holds runJob; the budget cannot end it')
-  assert.equal(getJob(db, 'A', id)!.status, 'running')
-  void run
+  const entered = deferred<'provider entered'>()
+  const reply = deferred<typeof found>()
+  const providers = wrap(() => { entered.resolve('provider entered'); return reply.promise })
+  const run = runJob(db, job, { providers, master, jobBudgetMs: 10, clock: () => t, score: false })
+  try {
+    assert.equal(await Promise.race([entered.promise, run]), 'provider entered')
+    t += 10_000_000
+    const checkpoint = new Promise<'still in flight'>(resolve => setImmediate(resolve, 'still in flight'))
+    assert.equal(await Promise.race([run, checkpoint]), 'still in flight')
+    assert.equal(getJob(db, 'A', id)!.status, 'running')
+  } finally {
+    reply.resolve(found)
+    try { await run } finally { db.close() }
+  }
 })
 
 // #1154: a direct live-provider call outside any scan or account context is refused (no_spend_context); this check uses the test escape hatch
