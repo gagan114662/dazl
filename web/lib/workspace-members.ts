@@ -69,7 +69,12 @@ function* roleOf(t: Tx, tenantId: string, memberId: string): TxBody<Role | null>
 // Lock account before workspace, matching acceptance/recovery. This serializes
 // removals across workspaces without reversing the account -> workspace lock order.
 function* lockAccount(t:Tx,id:string):TxBody<void>{yield* t.run('UPDATE users SET email=email WHERE id=?',[id])}
-function* lastWorkspace(t:Tx,id:string):TxBody<boolean>{return Number((yield* t.get<{n:number}>('SELECT count(*) AS n FROM memberships WHERE member_id=?',[id]))?.n??0)<=1}
+function* lastWorkspace(t: Tx, id: string): TxBody<boolean> {
+  // Membership in a workspace already being erased cannot be the account's fallback.
+  const row = yield* t.get<{ n: number }>(`SELECT count(*) AS n FROM memberships m WHERE member_id = ?
+    AND NOT EXISTS (SELECT 1 FROM tenant_tombstones d WHERE d.deleted_tenant = m.tenant_id)`, [id])
+  return Number(row?.n ?? 0) <= 1
+}
 
 function* owners(t: Tx, tenantId: string): TxBody<number> {
   return Number((yield* t.get<{ n: number }>("SELECT count(*) AS n FROM memberships WHERE tenant_id = ? AND role = 'owner'", [tenantId]))?.n ?? 0)

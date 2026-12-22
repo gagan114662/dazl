@@ -9,8 +9,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { migrateScan, createJob, exportLeads } from '../lib/scan/store.ts'
-import { storeEvidenceCopy, purgeTenantEvidence, evidenceCopyForLead, evidencePurgedAt, purgeExpiredEvidenceCopies, evidenceCopyForLeadDb, evidencePurgedAtDb } from '../lib/scan/evidence-copies.ts'
-import { sqliteDb } from '../lib/db/client.ts'
+import { storeEvidenceCopyStep, purgeTenantEvidence, evidenceCopyForLead, evidencePurgedAt, purgeExpiredEvidenceCopies, evidenceCopyForLeadDb, evidencePurgedAtDb } from '../lib/scan/evidence-copies.ts'
+import { sqliteDb, sqliteTransaction } from '../lib/db/client.ts'
 import { exportEvidenceOrigin } from '../lib/scan/evidence-origin.ts'
 
 const hex = () => randomBytes(12).toString('hex')
@@ -19,7 +19,7 @@ function fixture(file = ':memory:') {
   const db = new Database(file); migrateScan(db)
   const mk = (tenant: string, n: string) => {
     const job = createJob(db, tenant, { business_name: tenant, industry: 'x', location: 'y' }); db.prepare("UPDATE scan_jobs SET status='running', attempts=1 WHERE id=?").run(job)
-    const copy = storeEvidenceCopy(db, tenant, job, 1, page(n)); const lead = hex()
+    const copy = sqliteTransaction(db, tx => storeEvidenceCopyStep(tx, tenant, job, 1, page(n))); const lead = hex()
     db.prepare("INSERT INTO leads(id,scan_job_id,company,signal,source_url,confidence,evidence_origin,own_fetch_failure,evidence_copy_id) VALUES (?,?,?,?,?,70,'tinyfish_copy','blocked_by_site',?)").run(lead, job, `${n}Co`, 's', `https://src.example/${n}`, copy)
     return { job, copy, lead }
   }

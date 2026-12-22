@@ -4,7 +4,7 @@ import { monthStartS, planQuota, SCANS_THIS_MONTH_SQL, type PlanId } from '../pl
 export interface ScanAdmissionOptions {
   plan: PlanId
   quotaLifted?: boolean
-  check?: () => void
+  check?: (t: Tx) => TxBody<void>
   now?: Date
 }
 
@@ -16,7 +16,7 @@ export function admitScan<T>(db: Db, tenantId: string, options: ScanAdmissionOpt
     if (t.kind === 'pg') {
       yield* t.get("SELECT pg_advisory_xact_lock(hashtextextended('scan_quota:' || ?, 0))", [tenantId])
     }
-    options.check?.()
+    if (options.check) yield* options.check(t)
     const row = yield* t.get<{ n: number }>(SCANS_THIS_MONTH_SQL, [tenantId, monthStartS(options.now)])
     const quota = planQuota(options.plan, Number(row!.n))
     if (!quota.allowed && !options.quotaLifted) return { ok: false as const, quota }

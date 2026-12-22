@@ -139,31 +139,6 @@ else
   LEDGER=${LEDGER:-$LEDGER_DEFAULT}
   LEDGER_WARN="install-prod: WARNING: $APP_ENV sets no DAZL_TOMBSTONE_LEDGER (or cannot be read): the app is not writing a deletion ledger. Add DAZL_TOMBSTONE_LEDGER=$LEDGER to it and deploy; until then the off-host ledger copy is an empty file, not proof of no deletions."
 fi
-for d in "$BACKUP_DIR" "$(dirname "$LEDGER")"; do d=$(realpath -m -- "$d"); case "$d" in /|/etc|/var|/var/lib|/var/backups|/home|/usr|/tmp|/root) die "refusing to use the system directory $d itself: give a directory of its own" 2 ;; esac; done
-# --- space: every backup is a full copy on this disk, and a full disk stops the database
-space_dir=$ROOT$BACKUP_DIR; while [ ! -d "$space_dir" ]; do space_dir=$(dirname "$space_dir"); done
-free_mb=$(( $(df -Pk -- "$space_dir" | awk 'NR==2 {print $4}') / 1024 ))
-db_mb=1; if [ -f "$DB" ]; then db_mb=$(( ($(stat -c %s -- "$DB") + 1048575) / 1048576 )); fi
-SPACE_NOTE=
-if [ "$RETENTION" = 1 ]; then
-  need_mb=$(( db_mb * 12 * 2 ))   # the 12 kept copies, twice over for growth and the copy being written
-  [ "$free_mb" -ge "$need_mb" ] || die "not enough room for the retained backups: $BACKUP_DIR has $free_mb MB free, 12 copies of a $db_mb MB database need $(( db_mb * 12 )) MB (want $need_mb MB free). Free space or give another --backup-dir."
-  SPACE_NOTE="install-prod: retention ON: at most 12 local copies (about $(( db_mb * 12 )) MB of $free_mb MB free); off-host 48 hourly + 14 daily + 8 weekly"
-  [[ $OFFHOST != s3:* ]] || SPACE_NOTE="install-prod: retention ON: at most 12 local copies (about $(( db_mb * 12 )) MB of $free_mb MB free); off-host: the bucket's own 30-day lifecycle rule (the box's key cannot delete)"
-else
-  days=$(( free_mb / (db_mb * 24) ))
-  [ "$days" -ge 7 ] || die "retention is OFF and $BACKUP_DIR would be full in about $days days ($free_mb MB free, $(( db_mb * 24 )) MB of backups a day): refusing. Install without --no-retention, or free space first."
-  SPACE_NOTE="install-prod: WARNING: retention is OFF (--no-retention): nothing is ever deleted. $(( db_mb * 24 )) MB of backups a day, $free_mb MB free: the disk is FULL in about $days days. The 15-minute check alerts when under 14 days or 1024 MB remain."
-fi
-GROUP=$APP_USER; [ -n "$ROOT" ] || GROUP=$(id -gn "$APP_USER")
-own() { [ -n "$ROOT" ] || chown "$1" "$2"; }
-
-# --- the stable scripts
-install -d -m 755 "$LIB" "$UNITS"; install -d -m 750 "$ETC"; own "root:$GROUP" "$ETC"
-install -m 755 "$HERE/prod-run.sh" "$LIB/prod-run.sh"; install -m 755 "$HERE/live-release.sh" "$LIB/live-release.sh"
-install -m 644 "$HERE/code-trust.sh" "$LIB/code-trust.sh"   # prod-run.sh sources it: what the job may run (review of #2409)
-[ -n "$ROOT" ] || command -v getfacl >/dev/null || echo "WARNING: getfacl is missing (apt install acl): until it is installed prod-run.sh refuses to run, since extended ACLs cannot be checked" >&2
-
 # --- the env file: written once; an existing one is the operator's and is never rewritten
 want=$(cat <<EOF
 # /etc/dazl-backup/env, written by ops/backup/install-prod.sh. No secrets belong here. See ops/backup/env.example.
@@ -185,26 +160,59 @@ CONFIG_REQUIRED=0
 KEY_DRILL_REQUIRED=0
 EOF
 )
+ENV_NOTE=
 if [ -f "$ENVF" ]; then
-  if [ "$(cat "$ENVF")" = "$want" ]; then echo "install-prod: $ENVF already has these settings"
+  if [ "$(cat "$ENVF")" = "$want" ]; then ENV_NOTE="install-prod: $ENVF already has these settings"
   else
     differ=$( { diff <(grep -E '^[A-Z_]+=' "$ENVF" | sort) <(printf '%s\n' "$want" | grep -E '^[A-Z_]+=' | sort) || true; } | sed -n 's/^[<>] \([A-Z_]*\)=.*/\1/p' | sort -u | tr '\n' ' ' || true)
     have_ledger=$(sed -n 's/^DAZL_TOMBSTONE_LEDGER=//p' "$ENVF" | tail -1)
     [ -z "$app_ledger" ] || [ "$have_ledger" = "$app_ledger" ] || die "$ENVF copies the ledger '$have_ledger' but the app writes '$app_ledger' ($APP_ENV): fix DAZL_TOMBSTONE_LEDGER in $ENVF (--keep-env does not cover this)"
     [ "$KEEP_ENV" = 1 ] || die "$ENVF exists and differs from the options given in: ${differ}. Nothing was changed in it. Edit it by hand, move it away and run again, or pass --keep-env to install with the file as it is."
-    echo "install-prod: $ENVF exists and is KEPT as it is (--keep-env); it differs from the options given in: ${differ}"
+    ENV_NOTE="install-prod: $ENVF exists and is KEPT as it is (--keep-env); it differs from the options given in: ${differ}"
   fi
+fi
+for d in "$BACKUP_DIR" "$(dirname "$LEDGER")"; do d=$(realpath -m -- "$d"); case "$d" in /|/etc|/var|/var/lib|/var/backups|/home|/usr|/tmp|/root) die "refusing to use the system directory $d itself: give a directory of its own" 2 ;; esac; done
+# --- space: every backup is a full copy on this disk, and a full disk stops the database
+space_dir=$ROOT$BACKUP_DIR; while [ ! -d "$space_dir" ]; do space_dir=$(dirname "$space_dir"); done
+free_mb=$(( $(df -Pk -- "$space_dir" | awk 'NR==2 {print $4}') / 1024 ))
+db_mb=1; if [ -f "$DB" ]; then db_mb=$(( ($(stat -c %s -- "$DB") + 1048575) / 1048576 )); fi
+SPACE_NOTE=
+if [ "$RETENTION" = 1 ]; then
+  need_mb=$(( db_mb * 12 * 2 ))   # the 12 kept copies, twice over for growth and the copy being written
+  [ "$free_mb" -ge "$need_mb" ] || die "not enough room for the retained backups: $BACKUP_DIR has $free_mb MB free, 12 copies of a $db_mb MB database need $(( db_mb * 12 )) MB (want $need_mb MB free). Free space or give another --backup-dir."
+  SPACE_NOTE="install-prod: retention ON: at most 12 local copies (about $(( db_mb * 12 )) MB of $free_mb MB free); off-host 48 hourly + 14 daily + 8 weekly"
+  [[ $OFFHOST != s3:* ]] || SPACE_NOTE="install-prod: retention ON: at most 12 local copies (about $(( db_mb * 12 )) MB of $free_mb MB free); off-host: the bucket's own 30-day lifecycle rule (the box's key cannot delete)"
+else
+  days=$(( free_mb / (db_mb * 24) ))
+  [ "$days" -ge 7 ] || die "retention is OFF and $BACKUP_DIR would be full in about $days days ($free_mb MB free, $(( db_mb * 24 )) MB of backups a day): refusing. Install without --no-retention, or free space first."
+  SPACE_NOTE="install-prod: WARNING: retention is OFF (--no-retention): nothing is ever deleted. $(( db_mb * 24 )) MB of backups a day, $free_mb MB free: the disk is FULL in about $days days. The 15-minute check alerts when under 14 days or 1024 MB remain."
+fi
+GROUP=$APP_USER; [ -n "$ROOT" ] || GROUP=$(id -gn "$APP_USER")
+own() { [ -n "$ROOT" ] || chown "$1" "$2"; }
+
+# --- what the jobs need, checked as the job's user before anything is written (shared with install-prod-offhost.sh)
+# shellcheck source=ops/backup/prereqs.sh
+source "$HERE/prereqs.sh"
+[ -n "$ROOT" ] || check_job_prerequisites "$APP_USER" "$BACKUP_DIR" || exit 1
+
+# --- the stable scripts
+install -d -m 755 "$LIB" "$UNITS"; install -d -m 750 "$ETC"; own "root:$GROUP" "$ETC"
+install -m 755 "$HERE/prod-run.sh" "$LIB/prod-run.sh"; install -m 755 "$HERE/live-release.sh" "$LIB/live-release.sh"
+install -m 644 "$HERE/code-trust.sh" "$LIB/code-trust.sh"   # prod-run.sh sources it: what the job may run (review of #2409)
+
+# --- the env file: written once; an existing one is the operator's and is never rewritten
+if [ -f "$ENVF" ]; then echo "$ENV_NOTE"
 else
   ( umask 027; printf '%s\n' "$want" > "$ENVF.tmp" ); chmod 640 "$ENVF.tmp"; own "root:$GROUP" "$ENVF.tmp"; mv -f "$ENVF.tmp" "$ENVF"
   echo "install-prod: wrote $ENVF"
 fi
 
+
 # --- directories the jobs need
 # created only when absent; something that already exists is the operator's: never re-owned, never re-moded
 if [ ! -e "$ROOT$BACKUP_DIR" ]; then install -d -m 700 "$ROOT$BACKUP_DIR"; own "$APP_USER:$GROUP" "$ROOT$BACKUP_DIR"; echo "install-prod: created $BACKUP_DIR (700, $APP_USER)"
 else
-  [ -d "$ROOT$BACKUP_DIR" ] && [ ! -L "$ROOT$BACKUP_DIR" ] || die "$BACKUP_DIR exists and is not a directory"
-  [ -n "$ROOT" ] || sudo -u "$APP_USER" test -w "$BACKUP_DIR" || die "$BACKUP_DIR exists but $APP_USER cannot write it (left as it is: fix its owner, or give another --backup-dir)"
+  [ -d "$ROOT$BACKUP_DIR" ] && [ ! -L "$ROOT$BACKUP_DIR" ] || die "$BACKUP_DIR exists and is not a directory"   # the job user's write access was checked before anything was written
   echo "install-prod: $BACKUP_DIR already exists: left as it is"
 fi
 if [ ! -e "$ROOT$LEDGER" ]; then

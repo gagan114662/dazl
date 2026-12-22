@@ -42,9 +42,14 @@ test('requeue returns an in-flight scan to pending, the next claim takes it at o
   assert.equal(getJob(db, 'A', id)!.status, 'running'); assert.equal(getJob(db, 'A', id)!.attempts, 2)
 })
 
-test('requeue is a no-op for rows it does not own: finished, re-claimed, or at MAX_ATTEMPTS', () => {
+test('#2259: shutdown does not requeue a finished attempt, a reclaimed attempt, or another workspace’s scan', () => {
   const { db, id } = rig()
   const job = claimKeyedJob(db)!
+  const untrackOtherWorkspace = trackInFlight({ ...job, user_id: 'B' })
+  try {
+    assert.equal(requeueInFlightForShutdown(db), 0)
+    assert.equal(getJob(db, 'A', id)!.status, 'running')
+  } finally { untrackOtherWorkspace() }
   const done = trackInFlight(job)
   db.prepare("UPDATE scan_jobs SET attempts=2 WHERE id=?").run(id) // reaped and re-claimed elsewhere
   assert.equal(requeueInFlightForShutdown(db), 0); assert.equal(getJob(db, 'A', id)!.status, 'running')

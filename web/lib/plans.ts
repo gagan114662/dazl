@@ -68,16 +68,16 @@ export function monthStartS(now = new Date()): number {
 
 // Scans started this UTC month. Genuine failures do not count (the user gets the slot back); cancelled scans keep their charge because their provider work may already have run.
 export const SCANS_THIS_MONTH_SQL = "SELECT count(*) AS n FROM scan_jobs WHERE user_id = ? AND created_at >= ? AND (status != 'failed' OR error = 'cancelled') AND funded_by != 'trial'"
-// The quota for a plan and a count of scans. The scan route takes the plan from the shared store (getDb(), where the
-// Stripe webhook writes it) and the count from the store its scans are written to, which is still the raw SQLite
-// handle (lib/billing/plans-sqlite.ts); on SQLite both are the same connection.
 export const planQuota = (plan: PlanId, used: number) => {
   const limit = PLAN_LIMITS[plan].scansPerMonth
   return { plan, used, limit, allowed: limit === null || used < limit }
 }
-// The plan, this month's scans and the limit, on the Db layer (SQLite or Postgres).
+export async function countScansThisMonth(db: Db, tenantId: string, now = new Date()): Promise<number> {
+  return Number((await db.get<{ n: number }>(SCANS_THIS_MONTH_SQL, [tenantId, monthStartS(now)]))!.n)
+}
+
 export async function readScanQuota(db: Db, tenantId: string, now = new Date()) {
-  const used = Number((await db.get<{ n: number }>(SCANS_THIS_MONTH_SQL, [tenantId, monthStartS(now)]))!.n)
+  const used = await countScansThisMonth(db, tenantId, now)
   return planQuota(await readPlan(db, tenantId), used)
 }
 

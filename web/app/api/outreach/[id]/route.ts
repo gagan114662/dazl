@@ -84,6 +84,9 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
         else if (action === 'approve_copy') approve(db, g.user.tenantId, id, false, { copyOut: true })
       })
     }
+    else if (action === 'skip' && body.words_rev !== undefined) {
+      changeReviewedDraft(db, g.user.tenantId, id, body.words_rev, 'draft', () => skip(db, g.user.tenantId, id))
+    }
     else if (action === 'skip') skip(db, g.user.tenantId, id)
     else if (action === 'mark_sent') resolveUncertain(db, g.user.tenantId, id, 'sent')
     else if (action === 'retry') resolveUncertain(db, g.user.tenantId, id, 'retry')

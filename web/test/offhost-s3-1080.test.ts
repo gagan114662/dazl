@@ -326,7 +326,7 @@ test('aws-setup.sh: the dry run makes no call; a first run makes the bucket, the
   const cred = Object.fromEntries(readFileSync(credFile, 'utf8').split('\n').filter(l => /^[A-Z_]+=/.test(l)).map(l => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]))
   const pub = spawnSync('age-keygen', ['-y', idFile], { encoding: 'utf8' }).stdout.trim()
   assert.deepEqual(cred, { AWS_ACCESS_KEY_ID: 'AKIAFAKE000000000001', AWS_SECRET_ACCESS_KEY: NEW_SECRET, AWS_REGION: 'us-east-2', DAZL_BACKUP_BUCKET: BUCKET, DAZL_BACKUP_PREFIX: 'prod', DAZL_BACKUP_AGE_RECIPIENT: pub })
-  assert.match(r.out, new RegExp(`OFFHOST_DEST=s3:${BUCKET}/prod`)); assert.match(r.out, /install-prod-offhost\.sh" --credentials/)
+  assert.match(r.out, new RegExp(`OFFHOST_DEST=s3:${BUCKET}/prod`)); assert.ok(r.out.split('\n').includes(`    DAZL_SSH_HOST=<the box> ops/owner/install-offhost-backup.sh ${credFile}`))
 
   // run again: nothing is created, no key is made, the files are the same
   const idBefore = readFileSync(idFile, 'utf8'), credBefore = readFileSync(credFile, 'utf8'), n = calls().length

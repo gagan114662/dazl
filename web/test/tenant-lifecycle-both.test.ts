@@ -86,11 +86,11 @@ bothEngines('restored store: every ledger line is re-applied with its original r
   assert.deepEqual(await f.snap(A), aBefore, 'and nothing of it changed')
 })
 
-bothEngines('shared workspaces are refused, never guessed: a team workspace, other members, a founder in another workspace; nothing changes', async c => {
+bothEngines('shared workspaces are refused, never guessed: a team ID colliding with an account, other members, a founder in another workspace; nothing changes', async c => {
   const f = await fixture(c)
   await c.db.run("INSERT INTO organizations (id, name, kind, created_by, created_at) VALUES (?, 'c', 'team', 'someone', 1)", [C])
   const cases: [string, () => Promise<unknown>, RegExp][] = [
-    ['team', () => c.db.run("UPDATE organizations SET kind = 'team' WHERE id = ?", [A]), /team workspaces cannot be deleted yet/],
+    ['ID collision', () => c.db.run("UPDATE organizations SET kind = 'team' WHERE id = ?", [A]), /team workspace shares an account ID/],
     ['member', () => c.db.run("INSERT INTO memberships (tenant_id, member_id, role, created_at) VALUES (?, ?, 'viewer', 1)", [A, B]), /other members/],
     ['elsewhere', () => c.db.run("INSERT INTO memberships (tenant_id, member_id, role, created_at) VALUES (?, ?, 'viewer', 1)", [C, A]), /founder belongs to another workspace/],
   ]
