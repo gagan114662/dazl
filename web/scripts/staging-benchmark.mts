@@ -11,8 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import Database from 'better-sqlite3'
 import { saveKey } from '../lib/llm/key-store.ts'
-import { CLAUDE_EFFORT, CLAUDE_MODEL, claudeTurn, subscriptionLogin } from './claude-local.mts'
-import { personalTransport } from './codex-local.mts'
+import { childEnv, cliTurn, codexCommand, personalTransport, signedIn } from './codex-local.mts'
 import { sellerLineFor, spentUsd } from './matrix-run.mts'
 import { measureCase, type MatrixCase, type MatrixThresholds } from './matrix-score.mts'
 
@@ -103,15 +102,7 @@ async function artifact(root: string, commit: string, bundle: string, env: NodeJ
 async function runCase(cwd: string, commit: string, entry: MatrixCase, cap: number, version: string, work: string, env: NodeJS.ProcessEnv) {
   const local = await mkdtemp(join(work, 'case-'))
   const signal = AbortSignal.any([AbortSignal.timeout(timeoutS * 1000), interrupted.signal])
-  const turn = claudeTurn(undefined, version)
-  const transport = personalTransport(async (...args) => {
-    try { return await turn(...args) }
-    catch (error) {
-      // A child error cannot prove Claude did not consume the turn.
-      if (error instanceof Error && error.message === 'codex_turn_failed') throw new Error('codex_incomplete')
-      throw error
-    }
-  })
+  const transport = personalTransport(cliTurn())
   const gateway = await bridge(transport, signal)
   let proc: ChildProcess | undefined
   let db: Database.Database | undefined
@@ -161,7 +152,7 @@ async function runCase(cwd: string, commit: string, entry: MatrixCase, cap: numb
     if (typeof job !== 'string' || !/^[a-f0-9]{24}$/.test(job)) throw new Refusal('scan_job_missing')
     for (;;) {
       signal.throwIfAborted()
-      if (transport.stopped()) throw new Refusal((transport.reason() ?? 'codex_stopped').replace(/^codex_/, 'claude_'))
+      if (transport.stopped()) throw new Refusal(transport.reason() ?? 'codex_stopped')
       const reading = await Promise.race([processExit, get(`/api/scan/status?job_id=${job}`, { headers })])
       if (!reading.ok) throw new Refusal(`scan_status_http_${reading.status}`)
       const state = await reading.json()
@@ -173,13 +164,12 @@ async function runCase(cwd: string, commit: string, entry: MatrixCase, cap: numb
         throw new Refusal('incomplete_scan')
       const spend = db.prepare(`SELECT COUNT(*) AS calls, SUM(CASE WHEN status = 'settled' AND actual_usd IS NOT NULL THEN 1 ELSE 0 END) AS settled
         FROM scan_spend_calls WHERE scan_job_id = ?`).get(job) as { calls: number; settled: number | null }
-      const modelUse = turn.report()
-      if (!spend.calls || spend.calls !== spend.settled || modelUse.unpriced_turns) throw new Refusal('unsettled_or_refused_spend')
+      if (!spend.calls || spend.calls !== spend.settled) throw new Refusal('unsettled_or_refused_spend')
       const usd = spentUsd(db, job)
       if (usd > cap) throw new Refusal('scan_over_cap')
       const { candidates, leads, ready, domain_pct, named_pct, dated_pct } = measureCase(db, tenant, job, entry)
       console.log(JSON.stringify({ commit, case: entry.id, status: 'done', candidates, leads, ready, domain_pct, named_pct, dated_pct,
-        seconds: Math.round((Date.now() - started) / 1000), usd, settled_calls: spend.settled, ...usage, ...modelUse }))
+        seconds: Math.round((Date.now() - started) / 1000), usd, settled_calls: spend.settled, ...usage }))
       return
     }
   } catch (error) {
@@ -209,9 +199,12 @@ async function main() {
     const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, HOME: work, TMPDIR: work, NODE_ENV: 'production', NEXT_TELEMETRY_DISABLED: '1' }
     const before = await artifact(join(work, 'base'), base, baseBundle, env)
     const after = await artifact(join(work, 'candidate'), candidate, candidateBundle, env)
-    const { version } = await subscriptionLogin().catch(() => { throw new Refusal('claude_subscription_login_unavailable') })
-    console.log(JSON.stringify({ base, candidate, environment: 'staging', provider: 'claude', mode: 'claude-cli', cli_version: version,
-      model: CLAUDE_MODEL, effort: CLAUDE_EFFORT, prompt_set: createHash('sha256').update(source).digest('hex'), cases: selected, cap_usd: cap,
+    if (!await signedIn().catch(() => false)) throw new Refusal('chatgpt_codex_login_unavailable')
+    const [command, ...commandArgs] = codexCommand()
+    const version = (await exec(command, [...commandArgs, '--version'], { env: childEnv(), timeout: 15_000 })).stdout.trim()
+    if (!/^codex-cli \d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/.test(version)) throw new Refusal('codex_cli_version_unavailable')
+    console.log(JSON.stringify({ base, candidate, environment: 'staging', provider: 'openai', mode: 'chatgpt-codex-cli', cli_version: version,
+      model: 'chatgpt-codex', effort: 'low', prompt_set: createHash('sha256').update(source).digest('hex'), cases: selected, cap_usd: cap,
       timeout_s: timeoutS, limits }))
     for (const entry of cases as MatrixCase[]) {
       await runCase(before, base, entry, cap, version, work, env)
