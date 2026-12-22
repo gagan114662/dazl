@@ -155,6 +155,6 @@ every pull request that changes `ops/prod/` (`ops/prod-rehearsal/rehearse.sh`). 
 template byte for byte at the paths above, with a real Caddy for `dazl.ai` pinned to the runner itself, and checks the exact
 bytes `https://dazl.ai` serves after each step. The app, its git origin, its prebuilt builds and the database are synthetic,
 and the certificates come from Caddy's local authority. The bridge is not installed, so its check is the "no bridge" branch.
-The switch back after a failed public smoke, the stability window, `--stop-port` and the boot-state recovery still run only
-against fakes (`test_prod_prebuilt.py`, `test_prod_v2.py`). The real box's own first run of a changed script is still the proof
-for the box.
+The switch back after a failed public smoke, `--stop-port` and the boot-state recovery still run only against fakes
+(`test_prod_prebuilt.py`, `test_prod_v2.py`), and a release that fails during the stability window is not rehearsed. The real
+box's own first run of a changed script is still the proof for the box.
