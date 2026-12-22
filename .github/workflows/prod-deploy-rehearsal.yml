@@ -38,6 +38,12 @@ jobs:
           /usr/local/bin/node --version
       - name: Install Caddy and the browser certificate tool
         run: bash .github/scripts/apt-install.sh -qq --no-install-recommends caddy libnss3-tools
+      # The box's hydration check runs Playwright's Chromium headless shell from the app user's ~/.cache/ms-playwright
+      - name: Download the browser the box uses
+        working-directory: ${{ runner.temp }}
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
+        run: npm install --no-save --package-lock=false playwright@1.63.0 && npx playwright install chromium-headless-shell
       # The guards keep the rehearsal off a real box: on a self-hosted runner, or where a production path exists, it must stop
       # before any change
       - name: Refuse a machine that is not throwaway
@@ -57,4 +63,4 @@ jobs:
           refuses '/etc/dazl-ops already exists' GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted
           sudo rmdir /etc/dazl-ops
       - name: Rehearse a deploy, a rollback and a refused cutover
-        run: sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" bash ops/prod-rehearsal/rehearse.sh
+        run: sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" REHEARSAL_BROWSERS="$RUNNER_TEMP/ms-playwright" bash ops/prod-rehearsal/rehearse.sh

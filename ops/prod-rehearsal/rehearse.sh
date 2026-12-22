@@ -21,7 +21,8 @@
 # but a GitHub-hosted runner (GITHUB_ACTIONS=true, RUNNER_ENVIRONMENT=github-hosted) or a container marked
 # DAZL_REHEARSAL_CONTAINER=1, and refuses any machine that already has a dazl production path.
 # Needs: root, systemd, Caddy (the caddy package), certutil (libnss3-tools), Node 22 at /usr/local/bin, git, curl, python3,
-# and a Chromium the hydration check finds. Workflow: .github/workflows/prod-deploy-rehearsal.yml.
+# and REHEARSAL_BROWSERS: a Playwright browsers folder holding the Chromium headless shell, which becomes the app user's
+# ~/.cache/ms-playwright, where the box keeps the hydration check's browser. Workflow: .github/workflows/prod-deploy-rehearsal.yml.
 set -euo pipefail
 umask 022
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -59,6 +60,7 @@ for p in "$LIB" "$UNIT" "$RELEASE_ROOT" /etc/dazl-prod /etc/dazl-ops /var/lib/da
 done
 if grep -qs dazl "$CADDYFILE"; then fail "$CADDYFILE already names dazl; nothing done"; fi
 for c in caddy certutil git curl ss systemctl sudo python3 flock tar; do command -v "$c" >/dev/null || fail "$c is missing"; done
+compgen -G "${REHEARSAL_BROWSERS:-/nonexistent}/chromium_headless_shell-*" >/dev/null || fail "REHEARSAL_BROWSERS must name a Playwright browsers folder with the Chromium headless shell"
 # root (through sudo's PATH), the app user and the unit (PATH=/usr/local/bin:...) all take node from here
 [ -x /usr/local/bin/node ] && [ -x /usr/local/bin/npm ] || fail "Node 22 and npm must be in /usr/local/bin"
 [ "$(/usr/local/bin/node -p 'process.versions.node.split(".")[0]')" -ge 22 ] || fail "/usr/local/bin/node is older than 22 (the hydration check needs its WebSocket)"
@@ -137,11 +139,12 @@ useradd --system --user-group --home-dir "$APP_HOME" --no-create-home --shell /u
 install -d -o "$APP_USER" -g "$APP_USER" -m 2770 "$RELEASE_ROOT" "$APP_HOME" "$APP_HOME/.cache" "$RELEASE_ROOT/dazl-data"
 install -d -o "$APP_USER" -g "$APP_USER" -m 750 /var/lib/dazl-ledger
 install -d -m 755 "$WORK" "$WORK/logs" "$WORK/expect" "$FORGE" "$FORGE/prod-prebuilt"
-# The runner image puts its own XDG_CONFIG_HOME (/home/runner/.config) in /etc/environment, which every sudo session applies:
-# the app user's Chromium aborts when it cannot write there, so the hydration check could never run. A stock Ubuntu box, as
-# production is, has no such line.
-sed -i '/^XDG_CONFIG_HOME=/d' /etc/environment
-[ -z "$(sudo -u "$APP_USER" printenv XDG_CONFIG_HOME)" ] || fail "the app user's sessions still get XDG_CONFIG_HOME"
+# The runner image puts the runner user's XDG_CONFIG_HOME and XDG_RUNTIME_DIR in /etc/environment, which every sudo session
+# applies: the app user's browser aborts when it cannot write there. A stock Ubuntu box, as production is, has neither line.
+sed -i '/^XDG_[A-Z_]*=/d' /etc/environment
+[ -z "$(sudo -u "$APP_USER" env | grep '^XDG_' || true)" ] || fail "the app user's sessions still get the runner's XDG_ settings"
+cp -a "$REHEARSAL_BROWSERS" "$APP_HOME/.cache/ms-playwright"
+chown -R "$APP_USER:$APP_USER" "$APP_HOME/.cache/ms-playwright"
 ok "$APP_USER (uid $(id -u "$APP_USER")) owns $RELEASE_ROOT"
 
 step "the deploy scripts and the unit template, byte for byte, where production has them"
