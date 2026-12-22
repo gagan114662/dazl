@@ -59,7 +59,7 @@ const LATER = { label: 'Try again later', href: '/app/leads' }, TOMORROW = { lab
 
 export function trialCopy(t: TrialBlock, billing = false): TrialCopy {
   const used = Math.max(0, t.cap - t.remaining)
-  // The cap counts admitted attempts, failed ones included (lib/billing/trial-budget.ts), not finished searches.
+  // The cap counts admitted attempts, not finished searches: a failed one is given back, one the person stopped is not (lib/billing/trial-budget.ts releasedBeforeCost).
   const usedText = `You have used ${used} of ${t.cap} free search attempts.`
   switch (t.blocked ?? null) {
     case null:
@@ -72,7 +72,7 @@ export function trialCopy(t: TrialBlock, billing = false): TrialCopy {
       return { state: 'unavailable', text: "Free searches aren't available here right now.", next: LATER }
     case 'account_cap':
     case 'attempts_cap':
-      return { state: 'exhausted', text: `You have used all ${t.cap} free search attempts (a failed attempt that cost something counts; one that stopped after an interruption, or at its spending limit before finding any company, does not). ${noOtherWay(billing)}`, next: PLAN }
+      return { state: 'exhausted', text: `You have used all ${t.cap} free search attempts (a search that failed, or stopped at its spending limit before finding any company, does not count; one you stopped yourself does). ${noOtherWay(billing)}`, next: PLAN }
     case 'account_total_cap':
       // The money ceiling, not the attempt count: website reads on the trial (#409) draw on the same allowance, so this
       // can be reached with attempts left. The attempt count is stated as it is, never as "used up".

@@ -16,3 +16,21 @@ test('data attributes and script strings are not observed navigation anchors',()
  assert.deepEqual(links(`<a data-href="/staff/">Fake staff</a><script>const s='<a href="/team/">Fake</a>'</script>`,'https://company.example/'),[])
 })
 
+
+// Seen on a staging search: research opened these three links under the news
+// article's path, where each answers 404, while the page's base address puts
+// them under /en/, where each answers 200.
+test('buyer navigation resolves relative links against the page\'s declared base address',()=>{
+ const page='https://giorno-dentale.pl/en/aktualnosci/druga-stomatologia-giorno-dentale-zostala-otwarta-w-krakowie'
+ const html=`<head><base href="https://giorno-dentale.pl/en/"></head><body><ul class="menu-list">
+    <li ><a href="o-nas">About us</a></li>
+    <li ><a href="uslugi">Services</a></li>
+    <li ><a href="zespol">Doctors</a></li>
+    <li ><a href="kontakt">Dentistry and contacts</a></li>
+  </ul></body>`
+ assert.deepEqual(links(html,page),[
+  'https://giorno-dentale.pl/en/o-nas',
+  'https://giorno-dentale.pl/en/zespol',
+  'https://giorno-dentale.pl/en/kontakt',
+ ])
+})

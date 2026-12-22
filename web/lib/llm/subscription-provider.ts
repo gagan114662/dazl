@@ -4,6 +4,7 @@
 // a link that is down, or that does not state the bounded subscription contract, fails the call - it never falls back to a key.
 import { ProviderError, type DetailedCompletion, type Provider } from './provider.ts'
 import { SpendRefused } from './spend-guard.ts'
+import { connectionLost, waitForGateway } from './gateway-outage.ts'
 import { gatewayBusy, gatewayBusyPause, GATEWAY_BUSY_RETRIES, provenProviderLimit } from './gateway-busy.ts'
 import { configuredTimeoutMs } from './timeout-env.ts'
 import { modelCostUsd, reserveScanSpend, servedCostUsd } from '../scan/spend-cap.ts'
@@ -36,10 +37,20 @@ async function linkCompletion(prompt: string, fetchImpl: typeof fetch, maxTokens
   const codex = onChatgptTest() // the operator's own test accounts: the link's Codex transport (lib/llm/chatgpt-test.ts)
   const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${link.token}` }
   let handover = false // the link takes 'plans': Claude first, ChatGPT when Claude is at its limit (ops/hermes_buyer_gateway.py plans_complete)
-  try {
-    const health = await fetchImpl(new URL('/health', link.url), { headers, signal: AbortSignal.timeout(10_000) })
+  const healthUrl = new URL('/health', link.url)
+  const check = async () => {
+    const health = await fetchImpl(healthUrl, { headers, signal: AbortSignal.timeout(10_000) })
     const c = health.ok ? await health.json() as Record<string, unknown> : null
     if (!c || (codex ? c.codex_test !== true : c.subscription_auth !== true) || c.completion_contract !== 'single-anthropic-v1' || c.model !== SUBSCRIPTION_MODEL || c.max_tokens !== LINK_MAX_TOKENS || c.tool_calls !== false || c.retries !== 0) throw new Error('unbounded')
+    return c
+  }
+  try {
+    let c: Record<string, unknown>
+    // A gateway being restarted refuses connections for a while: wait for it before the step fails (lib/llm/gateway-outage.ts, #2124).
+    try { c = await check() } catch (e) {
+      if (!connectionLost(e) || !await waitForGateway(hold ?? link, healthUrl, headers)) throw e
+      c = await check()
+    }
     handover = codex && c.plan_handover === true
   } catch { await hold?.settle(0); throw new ProviderError('retry', 'subscription_link_unavailable', 'none') } // nothing was sent
   let res: Response, busy: string | null = null
