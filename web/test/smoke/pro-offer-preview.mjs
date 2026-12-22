@@ -32,7 +32,7 @@ const after = {
   },
   unready: {
     lines: [COMMON[0], 'Pro includes up to 5 searches a month paid for by Dazl, but Dazl isn’t paying for searches right now. Upgrading adds none until it does.', COMMON[1], 'Your provider bills you separately, from your first search. Spending limits still apply. You can’t add a new key.'],
-    faq: 'No. Pro includes up to 5 searches a month paid for by Dazl, but Dazl isn’t paying for searches right now. Upgrading adds none until it does. Review the optional Pro plan',
+    faq: 'Not at the moment. Pro includes up to 5 searches a month paid for by Dazl, but Dazl isn’t paying for searches right now. Upgrading adds none until it does. Review the optional Pro plan',
     upgrade: 'This workspace has no saved provider connection. Upgrading will not unlock more searches or bulk domain imports.',
   },
   ready: {
