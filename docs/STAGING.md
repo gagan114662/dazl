@@ -268,8 +268,9 @@ is `pull-prebuilt.sh`'s own unpack step. Only `ops/staging/e2e-test.sh` on a thr
   the production build's manifest digest, which it fetches from the published assets before staging starts. `dazl.ai` is refused
   for a pass whose check list, scripts or production build differ, or whose staging build is unknown, and one staging run gives one pass.
   The staging run itself goes through the hand-installed `/usr/local/lib/dazl-staging/pull-prebuilt.sh`, a fixed entry point that is
-  not taken from the release; it can only unpack and deploy the commit's own `deploy.sh`. The pass binds the unpacked scripts (the
-  `ops/` tree id and the bundle name and content digest), so a different bundle of the same commit does not carry the pass.
+  not taken from the release: it downloads and unpacks the build itself and runs the commit's own `deploy.sh`, so a change to the pull or
+  extract script of a release takes effect only after that file is installed again by hand. The pass binds the unpacked scripts (the
+  `ops/` tree id and the bundle name and content digest), so a different bundle of the same commit does not carry the pass. It also names the installed receiver's content and the staging build `live` file (`<sha> <manifest digest>`, written only once the commit is live), and both are compared again at certification and at promotion. A commit that is live with no recorded build is refused until another commit has been deployed.
 - **Deploy, on the box:** `dazl-staging-prebuilt.timer` runs `ops/staging/pull-prebuilt.sh` every 2 minutes, as root. It
   does nothing when main's head is already live, when its build is not published yet, or when it failed less than 30
   minutes ago (`STAGING_RETRY_AFTER_S`). Otherwise it checks the manifest (exact commit, `arm64`, the box's Node ABI), checks

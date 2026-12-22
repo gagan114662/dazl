@@ -29,9 +29,12 @@ class FixtureJudge(unittest.TestCase):
             body = v['body'] if isinstance(v['body'], str) else json.dumps(v['body'])
             out = self.run_ready(f"#!/bin/sh\nprintf '%s\\n%s' '{body}' {v['status']}\n")
             self.assertEqual(out != '- -', v['ready'], f"{v['name']}: {out}")
+            if v['ready']: self.assertEqual(out.split()[0], v['body']['commit'], 'the packaged read names the commit it judged')
 
     def test_a_failed_transport_is_not_a_healthy_answer(self):
         self.assertEqual(self.run_ready('#!/bin/sh\nexit 7\n'), '- -')
+        good = '{"ok":true,"commit":"1f3a5c7e9b0d2f4a6c8e0b1d3f5a7c9e1b3d5f70"}'
+        self.assertEqual(self.run_ready(f"#!/bin/sh\nprintf '%s\\n200' '{good}'\nexit 18\n"), '- -', 'a 200 body after a failed transfer')
 
 
 if __name__ == '__main__':

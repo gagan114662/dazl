@@ -68,6 +68,29 @@ class PublishStatic(unittest.TestCase):
         self.assertEqual((base / 'a-1.js').read_text(), 'A')
         self.assertEqual((base / 'b-2.js').read_text(), 'B')
 
+    # Intent (review): a refused publication changes nothing already served, and what it adds is readable by the web server's identity.
+    def test_a_name_with_other_bytes_is_refused_before_anything_is_changed(self):
+        a = release(self.t, 'a', {'chunks/a-1.js': 'A'}, own=['chunks/a-1.js'])
+        self.assertEqual(self.run_script(a).returncode, 0)
+        b = release(self.t, 'b', {'chunks/new-2.js': 'N', 'chunks/a-1.js': 'DIFFERENT'}, own=['chunks/new-2.js', 'chunks/a-1.js'])
+        r = self.run_script(a, b, flags=['--no-prune'])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.served(), ['chunks/a-1.js'], 'the new file was not added by a refused publication')
+        self.assertEqual((self.dest / '_next/static/chunks/a-1.js').read_text(), 'A')
+
+    def test_files_are_readable_whatever_the_callers_umask_and_the_marker_is_fresh_each_time(self):
+        a = release(self.t, 'a', {'chunks/a-1.js': 'A'}, own=['chunks/a-1.js'])
+        env = dict(os.environ)
+        def publish():
+            return subprocess.run(['sh', '-c', 'umask 077; exec "$0" -I "$1" "$2" "$3"', sys.executable, str(SCRIPT), str(self.dest), str(a)], capture_output=True, text=True, env=env)
+        self.assertEqual(publish().returncode, 0)
+        base = self.dest / '_next/static'
+        first = (base / 'dazl-static-probe').read_text()
+        for p in [base, base / 'chunks', base / 'chunks/a-1.js', base / 'dazl-static-probe']:
+            self.assertTrue(p.stat().st_mode & 0o004, f'{p} is not world-readable')
+        self.assertEqual(publish().returncode, 0)
+        self.assertNotEqual((base / 'dazl-static-probe').read_text(), first)
+
     def test_a_release_without_its_own_list_publishes_everything_it_holds(self):
         old = release(self.t, 'old', {'chunks/a.js': 'a'})
         self.assertEqual(self.run_script(old).returncode, 0)

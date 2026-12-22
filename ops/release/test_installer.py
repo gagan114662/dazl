@@ -35,7 +35,8 @@ case "$1" in
          read sha dep < "$P/want" || exit 1; rm -f "$P/want"
          echo "staging sha=$sha deploy=$dep" >> "$RAN"
          [ "${STAGING_EXIT:-0}" = 0 ] || exit 1
-         printf "%s000000000000000000000000\n" "$sha" > "$P/manifest-$sha.sha256" ;;
+         printf "%s000000000000000000000000\n" "$sha" > "$P/manifest-$sha.sha256"
+         [ -n "$STUB_NOLIVE" ] || echo "$sha $(cat "$P/manifest-$sha.sha256")" > "$P/live" ;;
   stop) echo "stop $2" >> "$RAN" ;;
 esac
 ''')
@@ -272,27 +273,32 @@ printf '%s' "$MANIFEST_BODY" > "$out"; echo 200
 
     def test_failed_staging_checks_give_staging_back(self):
         sha = self.commit('one'); self.assertEqual(self.run_installer('--staging', sha).returncode, 0)
-        self.hold().write_text('9999999999')
+        self.hold().write_text('9999999999 ' + sha)
         self.assertEqual(self.run_installer('--unhold', sha).returncode, 0)
         self.assertFalse(self.hold().exists())
 
     def test_a_hold_is_only_given_back_for_a_commit_that_took_it(self):
         sha = self.commit('one'); other = self.commit('two')
         self.assertEqual(self.run_installer('--staging', sha).returncode, 0)
-        self.hold().write_text('9999999999')
+        self.assertEqual(self.run_installer('--staging', other).returncode, 0)
+        self.hold().write_text('9999999999 ' + other)
+        self.assertEqual(self.run_installer('--unhold', sha).returncode, 0)
+        self.assertTrue(self.hold().exists(), 'an older attempt releases nothing of the newer one')
+        self.assertFalse((self.t / 'store' / '.staging' / sha).exists())
+        self.hold().write_text('9999999999 ' + sha)
         self.assertEqual(self.run_installer('--unhold', other).returncode, 0)
         self.assertTrue(self.hold().exists())
 
     def test_a_promotion_shortens_the_hold_and_a_failed_one_gives_staging_back(self):
         good = self.commit('good')
         for step in ('--staging', '--staged'): self.assertEqual(self.run_installer(step, good).returncode, 0)
-        self.hold().write_text('9999999999')
+        self.hold().write_text('9999999999 ' + good)
         self.assertEqual(self.run_installer(good, DAZL_HOLD_AFTER_SWITCH_S='100').returncode, 0)
         import time
-        self.assertLess(int(self.hold().read_text()), int(time.time()) + 200)
+        self.assertLess(int(self.hold().read_text().split()[0]), int(time.time()) + 200)
         bad = self.commit('bad', prod_exit=1)
         for step in ('--staging', '--staged'): self.assertEqual(self.run_installer(step, bad).returncode, 0)
-        self.hold().write_text('9999999999')
+        self.hold().write_text('9999999999 ' + bad)
         self.assertEqual(self.run_installer(bad).returncode, 1)
         self.assertFalse(self.hold().exists())
 
@@ -352,6 +358,31 @@ printf '%s' "$MANIFEST_BODY" > "$out"; echo 200
 
     def tree_of(self, sha):
         return git(self.repo, 'rev-parse', f'{sha}:ops')
+
+    # Intent (review, staging pass matches the live build): staging replaced or never confirmed between the steps gives no pass and no promotion.
+    def test_a_staging_that_moved_on_after_the_run_certifies_and_promotes_nothing(self):
+        sha = self.commit('one'); self.assertEqual(self.run_installer('--staging', sha).returncode, 0)
+        (self.t / 'pstate' / 'live').write_text('f' * 40 + ' ' + '0' * 64 + '\n')
+        r = self.run_installer('--staged', sha); self.assertNotEqual(r.returncode, 0); self.assertIn('no longer serves', r.stderr + r.stdout)
+        sha2 = self.commit('two'); self.assertEqual(self.run_installer('--staging', sha2).returncode, 0)
+        self.assertEqual(self.run_installer('--staged', sha2).returncode, 0)
+        (self.t / 'pstate' / 'live').write_text('f' * 40 + ' ' + '0' * 64 + '\n')
+        self.assertNotEqual(self.run_installer(sha2).returncode, 0)
+        self.assertNotIn('deploy', ' '.join(l for l in self.ran() if l.startswith('two')))
+
+    # Intent (review, seal the scripts that run): the receiver the staging unit actually ran is part of the pass.
+    def test_a_staging_receiver_replaced_after_the_run_gives_no_pass(self):
+        puller = self.t / 'puller.sh'; puller.write_text('one\n')
+        sha = self.commit('one'); self.assertEqual(self.run_installer('--staging', sha, DAZL_STAGING_PULLER=str(puller)).returncode, 0)
+        puller.write_text('two\n')
+        self.assertNotEqual(self.run_installer('--staged', sha, DAZL_STAGING_PULLER=str(puller)).returncode, 0)
+        puller.write_text('one\n')
+        self.assertEqual(self.run_installer('--staged', sha, DAZL_STAGING_PULLER=str(puller)).returncode, 0)
+
+    def test_a_run_that_never_made_the_commit_live_records_no_build(self):
+        sha = self.commit('one')
+        r = self.run_installer('--staging', sha, STUB_NOLIVE='1'); self.assertNotEqual(r.returncode, 0)
+        self.assertFalse((self.store / '.staging' / sha).exists())
 
 
 if __name__ == '__main__':

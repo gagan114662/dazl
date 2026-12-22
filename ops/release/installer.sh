@@ -32,6 +32,7 @@ STAGING_UNIT=${DAZL_STAGING_UNIT:-dazl-staging-prebuilt.service}
 STAGING_PSTATE=${DAZL_STAGING_PSTATE:-/var/lib/dazl-staging-prebuilt}
 # A pass is for one release: it expires, so a commit that waited a day is checked on staging again.
 PASS_TTL=${DAZL_PASS_TTL_S:-21600}
+STAGING_PULLER=${DAZL_STAGING_PULLER:-/usr/local/lib/dazl-staging/pull-prebuilt.sh}
 # Under the workflow's 60 minutes, and below the unit's own limit.
 STAGING_RUN_S=${DAZL_STAGING_RUN_S:-3000}
 KEEP=5
@@ -132,8 +133,13 @@ fresh_record() { # <file> -> succeeds when it names this commit's current script
   local f=$1 at; [ -f "$f" ] && [ ! -L "$f" ] || return 1
   [ "$(read_field "$f" sha)" = "$SHA" ] && [ "$(read_field "$f" ops_tree)" = "$OPS_TREE" ] || return 1
   [ "$(read_field "$f" checks)" = "$(checks_id "this release")" ] && [ "$(read_field "$f" bundle)" = "${BUNDLE##*/}:$(tree_digest "$BUNDLE")" ] || return 1
+  [ "$(read_field "$f" puller)" = "$(puller_id)" ] || return 1
   at=$(read_field "$f" at); [[ $at =~ ^[0-9]+$ ]] && [ $(( $(date +%s) - at )) -le "$PASS_TTL" ]
 }
+
+# The staging unit runs the hand-installed receiver, not the release's copy: its content is part of what the pass names, so a receiver
+# replaced between the checks and production, or a pass made with another one, is refused.
+puller_id() { sha256sum -- "$STAGING_PULLER" 2>/dev/null | cut -c1-64 || true; }
 
 # What a pass is bound to besides the commit: the check list's content id in the release, and the production build's manifest.
 checks_id() {
@@ -156,7 +162,20 @@ staging_pstate() {
 }
 # Only the hold a release check of this commit took, and with it that check's record, so a failed check certifies nothing: a timer run that happens to be working is not touched, it just no longer
 # finds a hold afterwards.
-unhold() { staging_pstate; if [ -f "$STORE/.staging/$SHA" ] || [ -f "$STORE/.passed/$SHA" ]; then rm -f -- "$PSTATE/hold" "$STORE/.staging/$SHA" "$STORE/.passed/$SHA"; fi; }
+hold_owner() { sed -n 's/^[0-9]* //p' "$PSTATE/hold" 2>/dev/null | head -n 1; }
+unhold() {
+  staging_pstate
+  if [ -f "$STORE/.staging/$SHA" ] || [ -f "$STORE/.passed/$SHA" ]; then
+    # A hold names the commit that took it, so a late cleanup of an older attempt never releases a newer one.
+    [ "$(hold_owner)" != "$SHA" ] || rm -f -- "$PSTATE/hold"
+    rm -f -- "$STORE/.staging/$SHA" "$STORE/.passed/$SHA"
+  fi
+}
+# Staging must still serve exactly the build the pass was recorded for: pull-prebuilt writes `live` only once a commit is live.
+staging_still_serves() { # <record file>
+  staging_pstate
+  [ "$(cat -- "$PSTATE/live" 2>/dev/null)" = "$SHA $(read_field "$1" staging_manifest)" ] || die "staging no longer serves the build $SHA was checked on; run --staging again; dazl.ai is untouched"
+}
 
 case "$mode" in
   prepare) point_current "$BUNDLE"; log "prepared; nothing released" ;;
@@ -176,16 +195,18 @@ case "$mode" in
       die "staging did not take $SHA (exit $st); dazl.ai is untouched"
     fi
     STAGING_MANIFEST=$(cat -- "$PSTATE/manifest-$SHA.sha256" 2>/dev/null || true)
+    [ "$(cat -- "$PSTATE/live" 2>/dev/null)" = "$SHA $STAGING_MANIFEST" ] || STAGING_MANIFEST=
     [[ $STAGING_MANIFEST =~ ^[0-9a-f]{64}$ ]] || die "staging did not report which build it took for $SHA; dazl.ai is untouched"
     {
       record_line sha "$SHA"; record_line ops_tree "$OPS_TREE"; record_line at "$(date +%s)"
       record_line checks "$CHECKS_ID"; record_line bundle "${BUNDLE##*/}:$(tree_digest "$BUNDLE")"
-      record_line staging_manifest "$STAGING_MANIFEST"; record_line prod_manifest "$PROD_MANIFEST"
+      record_line puller "$(puller_id)"; record_line staging_manifest "$STAGING_MANIFEST"; record_line prod_manifest "$PROD_MANIFEST"
     } > "$STORE/.staging/$SHA"
     log "staging serves $SHA" ;;
   unhold) unhold; log "staging is given back to its timer" ;;
   staged)
     fresh_record "$STORE/.staging/$SHA" || die "$SHA was not released to staging with these scripts a short while ago; run --staging first"
+    staging_still_serves "$STORE/.staging/$SHA"
     # One staging run authorises one pass: the run's record is spent here, so a second check needs a second staging run.
     { cat -- "$STORE/.staging/$SHA"; record_line passed_at "$(date +%s)"; } > "$STORE/.passed/$SHA.new"
     mv -f -- "$STORE/.passed/$SHA.new" "$STORE/.passed/$SHA"; rm -f -- "$STORE/.staging/$SHA"
@@ -193,11 +214,12 @@ case "$mode" in
   prod)
     fresh_record "$STORE/.passed/$SHA" || die "$SHA has no current pass on staging (same commit, same scripts); run --staging, its checks and --staged first; dazl.ai is untouched"
     verify_bundle "$BUNDLE"
+    staging_still_serves "$STORE/.passed/$SHA"
     PM=$(read_field "$STORE/.passed/$SHA" prod_manifest); [[ $PM =~ ^[0-9a-f]{64}$ ]] || die "the pass of $SHA names no production build; dazl.ai is untouched"
     st=0; PROD_EXPECT_MANIFEST_SHA256=$PM bash "$BUNDLE/ops/prod/deploy-prod.sh" "$SHA" ${FLAGS[@]+"${FLAGS[@]}"} 7>&- || st=$?
     if [ "$st" != 0 ]; then unhold; exit "$st"; fi
     rm -f -- "$STORE/.passed/$SHA"
     # The checks after the switch compare staging with dazl.ai, so staging stays on this commit a little longer, then goes back.
-    staging_pstate; [ ! -f "$PSTATE/hold" ] || echo $(( $(date +%s) + ${DAZL_HOLD_AFTER_SWITCH_S:-900} )) > "$PSTATE/hold"
+    staging_pstate; [ "$(hold_owner)" != "$SHA" ] || echo "$(( $(date +%s) + ${DAZL_HOLD_AFTER_SWITCH_S:-900} )) $SHA" > "$PSTATE/hold"
     point_current "$BUNDLE"; prune ;;
 esac

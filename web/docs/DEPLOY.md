@@ -43,8 +43,8 @@ deploys: the installer fetches `main`, refuses a commit that is not on it, unpac
 `/usr/local/lib/dazl-release/<sha>/`, and runs that release's own scripts, first on staging and then on production.
 The workflow and `ops/prod/README.md` describe the same steps.
 
-Run once as root from the top of a reviewed checkout protected from changes by other users. Compare any existing
-scripts and unit with the reviewed files before replacing them, and keep a copy of every file the block below replaces (for the
+Run once as root from the top of a reviewed checkout protected from changes by other users, taking every file below from that one commit (the same commit gives the `<sha>` the block ends with, and the one any rollback copies back from). Compare any existing
+scripts and unit with the reviewed files before replacing them, and keep a copy of every file the block below replaces or deletes, and note the ones that did not exist (for the
 rollback of this install, below). Keep the run environment separate. Then, with `<sha>` the commit to start from:
 
 ```bash
@@ -96,13 +96,13 @@ After the new release has passed its local checks and before Caddy switches, the
 release and the new one to `/var/lib/dazl-static`, as the app user (root never reads the release folders). After the switch has
 held it drops the files of older releases. Caddy serves that folder first and sends misses to the app, so a tab opened on either
 version keeps working after a switch, and `--rollback` needs no restart, download or wait. The deploy refuses to start without the
-folder, and refuses to switch if `https://dazl.ai/_next/static/dazl-static-probe` is not served from it.
+folder, and refuses to switch unless `https://dazl.ai/_next/static/dazl-static-probe` answers with the value the publisher just wrote there. A page file whose name is already served with other bytes stops the deploy before anything is added.
 
 ```
-install -d -o ubuntu -g ubuntu -m 755 /var/lib/dazl-static
+install -d -o dazl-prod -g dazl-prod -m 755 /var/lib/dazl-static
 ```
 
-(`ubuntu` is the app user, `PROD_APP_USER`.) Put the file server in its own file and add `import /etc/caddy/dazl-static.caddy` as a line of the dazl.ai site block, before
+(`dazl-prod` is the app user the service unit runs as, `PROD_APP_USER`; the web server only needs to read the folder, and the publisher sets world-readable modes itself.) Put the file server in its own file and add `import /etc/caddy/dazl-static.caddy` as a line of the dazl.ai site block, before
 the `reverse_proxy localhost:<port>` line the deploy rewrites. The deploy's port reader stops at a closing brace, so the
 braces must live in the imported file. Then `caddy validate` and reload:
 

@@ -296,8 +296,20 @@ class PullPrebuiltTest(unittest.TestCase):
         r = self.run_pull()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertEqual(self.live(), B, 'the requested commit, not main, reaches deploy.sh')
         self.assertFalse((self.t / 'pstate' / 'want').exists())
-        self.assertGreater(int((self.t / 'pstate' / 'hold').read_text()), int(__import__('time').time()))
-        self.assertEqual((self.t / 'pstate' / f'manifest-{B}.sha256').read_text().strip().__len__(), 64)
+        self.assertGreater(int((self.t / 'pstate' / 'hold').read_text().split()[0]), int(__import__('time').time()))
+        digest = (self.t / 'pstate' / f'manifest-{B}.sha256').read_text().strip()
+        self.assertEqual(len(digest), 64)
+        self.assertEqual((self.t / 'pstate' / 'live').read_text().strip(), f'{B} {digest}', 'one record of which build is live')
+        self.assertEqual((self.t / 'pstate' / 'hold').read_text().split()[1], B, 'the hold names the commit that took it')
+
+    # Intent (review): a commit live with no record of which build it is stays unconfirmed; a named release check refuses it.
+    def test_a_live_commit_with_an_unrecorded_build_is_not_confirmed_to_a_release_check(self):
+        self.publish(B); (self.t / 'pstate').mkdir(exist_ok=True)
+        (self.t / 'state/current-sha').write_text(B + '\n')
+        (self.t / 'pstate' / f'manifest-{B}.pending').write_text('b' * 64 + '\n')
+        self.request(B)
+        self.assertNotEqual(self.run_pull().returncode, 0)
+        self.assertFalse((self.t / 'pstate' / 'live').exists())
 
     # Intent (review): a release pass names the build that is live, so a run that did not take the commit records no digest for it
     # and never replaces the digest of the build still serving.
@@ -324,7 +336,7 @@ class PullPrebuiltTest(unittest.TestCase):
 
     def test_the_timers_run_leaves_staging_alone_while_a_release_check_holds_it(self):
         self.publish(B); (self.t / 'pstate').mkdir()
-        (self.t / 'pstate' / 'hold').write_text(str(int(__import__('time').time()) + 600))
+        (self.t / 'pstate' / 'hold').write_text(str(int(__import__('time').time()) + 600) + ' ' + B)
         r = self.run_pull()
         self.assertEqual(r.returncode, 0, r.stderr); self.assertIn('held for a release check', r.stdout)
         self.assertFalse(self.deployed()); self.assertEqual(self.live(), A)

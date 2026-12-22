@@ -163,9 +163,9 @@ if [ $dry = 0 ]; then
   else flock -n 8 || { log "another pull is running"; exit 0; }; fi
 fi
 # A release check holds staging on its commit until the hold's time (an interrupted check cannot keep it for ever); the timer's own runs leave it alone.
-if [ -n "$WANT" ] && [ $dry = 0 ]; then echo $(( $(date +%s) + ${STAGING_HOLD_S:-3600} )) > "$PSTATE/hold"; fi
+if [ -n "$WANT" ] && [ $dry = 0 ]; then echo "$(( $(date +%s) + ${STAGING_HOLD_S:-3600} )) $WANT" > "$PSTATE/hold"; fi
 if [ -z "$WANT" ]; then
-  until=$(cat "$PSTATE/hold" 2>/dev/null || true)
+  until=$(cut -d" " -f1 "$PSTATE/hold" 2>/dev/null || true)
   if [[ $until =~ ^[0-9]{1,12}$ ]] && [ "$(date +%s)" -lt "$until" ]; then log "held for a release check until $(date -d "@$until" -Is); nothing done"; exit 0; fi
 fi
 
@@ -177,6 +177,8 @@ is_sha "$main_sha" || fail "could not read main's head commit from $REPO_URL; no
 # 2. already live, recently failed, or not built yet
 if [ -f "$CURRENT_FILE" ] && [ "$(cat "$CURRENT_FILE" 2>/dev/null)" = "$main_sha" ]; then
   [ $dry = 0 ] || log "dry run: $main_sha (main) is already live ($CURRENT_FILE); nothing to do"
+  # A leftover .pending digest means an earlier run died between making the commit live and recording which build it was.
+  [ -z "$WANT" ] || [ ! -e "$PSTATE/manifest-$main_sha.pending" ] || fail "$main_sha is live but which build it is was never recorded; deploy another commit and ask again"
   exit 0
 fi
 stamp_path="$PSTATE/failed-$main_sha"
@@ -333,6 +335,7 @@ if { [ $st = 124 ] || [ $st = 137 ]; } && [ -n "$now" ]; then log "deploy.sh was
 [ $st = 0 ] || fail "deploy.sh failed for $main_sha (exit $st); retrying after ${RETRY_AFTER_S}s; the downloaded build is kept"
 if [ -n "$now" ]; then
   mv -f -- "$PSTATE/manifest-$main_sha.pending" "$PSTATE/manifest-$main_sha.sha256"
+  echo "$main_sha $(cat -- "$PSTATE/manifest-$main_sha.sha256")" > "$PSTATE/live"
   rm -f -- "$PSTATE"/failed-* "$DL"/staging-*
   log "live: $main_sha"
 elif [ -n "$WANT" ]; then fail "deploy.sh made no change (another deploy running, or low disk); staging does not serve $main_sha"

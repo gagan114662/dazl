@@ -652,9 +652,10 @@ hydration_check "http://127.0.0.1:$NEW" || { stop_port "$NEW" "failed the hydrat
 log "7/10 local smoke on :$NEW ok [$SMOKE_PATHS] + sign-up pages + hydration"
 
 # Next lists its page files once, at start: only files outside the app processes follow a switch, or a rollback, in either direction.
-# Added only now, after everything that can still abort the deploy, and never removed before the switch has held.
+# Publishing here only adds files under names no live release uses with other bytes, so a deploy that aborts later (boot, switch
+# or public smoke) leaves every file the live release serves as it was; older releases' files are dropped only after the switch held.
 as_app python3 -I "$PUBLISH" --no-prune "$STATIC_DIR" "$LIVE_WEB" "$DIR/web" || { stop_port "$NEW" "page files not published" || true; die "could not publish the page files of both releases; NOT switching (dazl.ai still on :$LIVE)"; }
-[ "$(http_code "$PUBLIC_URL/_next/static/dazl-static-probe")" = 200 ] || { stop_port "$NEW" "page files not served" || true; die "$PUBLIC_URL does not serve $STATIC_DIR ahead of the app (web/docs/DEPLOY.md, Serve page files ahead of the app); NOT switching (dazl.ai still on :$LIVE)"; }
+[ "$(curl -fsS --max-time 10 "$PUBLIC_URL/_next/static/dazl-static-probe" 2>/dev/null || true)" = "$(cat -- "$STATIC_DIR/_next/static/dazl-static-probe" 2>/dev/null || echo unreadable)" ] || { stop_port "$NEW" "page files not served" || true; die "$PUBLIC_URL does not serve $STATIC_DIR ahead of the app (web/docs/DEPLOY.md, Serve page files ahead of the app); NOT switching (dazl.ai still on :$LIVE)"; }
 
 # --- 8+9. switch, public smoke, stability window; auto-rollback on any failure
 if ! boot_prepare "$NEW" "$LIVE"; then
