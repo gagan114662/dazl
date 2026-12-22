@@ -1707,13 +1707,8 @@ const BOOKED_TRIAL_RESERVE = "SELECT MAX(reserve_usd) AS r FROM trial_reservatio
 type TrialJob = Pick<Job, 'id' | 'user_id'>
 type BookedReserve = { r: number | null }
 const reserveIfReadable = (row: BookedReserve | undefined) => typeof row?.r === 'number' && Number.isFinite(row.r) && row.r > 0 ? row.r : null
-export function bookedTrialReserve(db: Db, job: TrialJob): Promise<number | null>
-export function bookedTrialReserve(db: Database.Database, job: TrialJob): number | null
-export function bookedTrialReserve(db: DbLike, job: TrialJob): number | null | Promise<number | null> {
-  const args = [job.user_id, job.id]
-  if ('kind' in db) return db.get<BookedReserve>(BOOKED_TRIAL_RESERVE, args).then(reserveIfReadable, () => null)
-  try { return reserveIfReadable(db.prepare(BOOKED_TRIAL_RESERVE).get(...args) as BookedReserve | undefined) }
-  catch { return null }
+export function bookedTrialReserve(db: Db, job: TrialJob): Promise<number | null> {
+  return db.get<BookedReserve>(BOOKED_TRIAL_RESERVE, [job.user_id, job.id]).then(reserveIfReadable, () => null)
 }
 // Resolve the workspace’s explicit rules on the scan store before either writer runs.
 // Old stores without the tables have no settings, but a failed read must never clear them.

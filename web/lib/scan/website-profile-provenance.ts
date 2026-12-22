@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import type Database from 'better-sqlite3'
 import { siteKey } from './intelligence.ts'
 import { storedWebsiteReviewSnapshot } from './store.ts'
-import { sqliteTransaction, type Tx, type TxBody } from '../db/client.ts'
+import type { Tx, TxBody } from '../db/client.ts'
 import { recordTx } from '../audit.ts'
 
 type Scope=Readonly<{tenantId:string;actorId:string}>
@@ -74,10 +74,6 @@ export function* recordQueuedWebsiteApprovalStep(t: Tx, proof: Approved, jobId: 
   yield* recordTx(t, { tenantId, actorId, action: WEBSITE_PROFILE_REVIEW_ACTION, resourceType: 'scan_job', resourceId: jobId,
     summary: { receipt_id: proof.nonce, snapshot: 'v1:' + proof.digest } }, Math.floor(now / 1000), queuedAuditId(tenantId, jobId))
   return true
-}
-
-export function recordQueuedWebsiteApproval(db: Database.Database, proof: Approved, jobId: string, now = Date.now()): boolean {
-  return db.inTransaction && sqliteTransaction(db, t => recordQueuedWebsiteApprovalStep(t, proof, jobId, now))
 }
 
 /** Canonical current read marker derived only from an actual bound atomic row. */

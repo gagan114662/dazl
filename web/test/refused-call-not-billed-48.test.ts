@@ -8,12 +8,12 @@ import test from 'node:test'
 import Database from 'better-sqlite3'
 import { claimKeyedJob, runJob } from '../lib/scan/runner.ts'
 import { admitTrialScan, linkTrialReservation, trialAllowanceLeft, trialRefusal } from '../lib/billing/trial-budget.ts'
-import { sqliteDb } from '../lib/db/client.ts'
+import { sqliteDb, sqliteTransaction } from '../lib/db/client.ts'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { readScanStatus } from '../lib/scan/status-read-service.ts'
 import { historyJobs } from '../lib/scan/history-jobs.ts'
 import { createQueryJob } from '../lib/scan/store.ts'
-import { recordTrialScan, trialStatus } from '../lib/scan/trial.ts'
+import { recordTrialScanStep, trialStatus } from '../lib/scan/trial.ts'
 import { resetScanFailureReports, setScanFailureReporter, type ScanFailureEvent } from '../lib/scan/failure-report.ts'
 import { scanOutcome } from '../lib/scan/scan-outcome.ts'
 
@@ -48,7 +48,7 @@ async function runTrial(answers: Answer[], discoverImpl?: Parameters<typeof runJ
     const id = createQueryJob(raw, user.id, { query: 'Small businesses in Bristol, UK that signed a new office lease', seller: 'Office removals and relocation for small businesses' }) as string
     await linkTrialReservation(db, user.id, admitted.reservation, id)
     await db.run("UPDATE scan_jobs SET funded_by = 'trial' WHERE id = ?", [id])
-    recordTrialScan(raw, user.id, id, '203.0.113.9', env as never)
+    sqliteTransaction(raw, t => recordTrialScanStep(t, user.id, id, '203.0.113.9', Math.floor(Date.now() / 1000), env))
     const job = claimKeyedJob(raw, id)
     assert.ok(job)
     let sent = 0

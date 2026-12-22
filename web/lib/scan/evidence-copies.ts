@@ -4,7 +4,7 @@
 // preserved whole), rows expire after RETENTION_DAYS and a tenant holds at most MAX_TENANT_COPIES unexpired rows.
 import { randomBytes, createHash } from 'node:crypto'
 import type Database from 'better-sqlite3'
-import { sqliteTransaction, type Db, type Tx, type TxBody } from '../db/client.ts'
+import type { Db, Tx, TxBody } from '../db/client.ts'
 import { canonicalUrl } from './evidence-origin.ts'
 
 export interface HeldPageRecord { url: string; title: string; text: string; sha256: string; heldAt: number }
@@ -118,10 +118,6 @@ export function* storeEvidenceCopyStep(t: Tx, tenantId: string, jobId: string, a
   const row = yield* t.get<{ id: string }>('SELECT id FROM lead_evidence_copies WHERE tenant_id = ? AND job_id = ? AND attempt = ? AND canonical_url = ?', [tenantId, jobId, attempt, canon])
   if (!row) throw new Error('evidence copy was not stored')
   return row.id
-}
-
-export function storeEvidenceCopy(db: Database.Database, tenantId: string, jobId: string, attempt: number, page: HeldPageRecord, now?: number): string {
-  return sqliteTransaction(db, t => storeEvidenceCopyStep(t, tenantId, jobId, attempt, page, now))
 }
 
 export interface EvidenceCopyView { id: string; lead_id: string; job_id: string; attempt: number; source_url: string; title: string; title_sha256: string; sha256: string; fetched_at: number; expires_at: number; text: string; own_fetch_failure: string | null; integrity: 'ok' | 'mismatch' }

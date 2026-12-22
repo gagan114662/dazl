@@ -65,9 +65,9 @@ export function decisionRows(input: unknown, research: IcpResearch | undefined,
       source_url: h.u, source_quote: h.q, source_checked_at: h.at, created_at: scope.now, version: 1 as const }
   })
 }
-export const SELLER_DECISION_INSERT = `INSERT INTO seller_decisions (id,tenant_id,actor_id,job_id,site,offer_id,hypothesis_id,kind,text,action,source_url,source_quote,source_checked_at,created_at,version)
+const SELLER_DECISION_INSERT = `INSERT INTO seller_decisions (id,tenant_id,actor_id,job_id,site,offer_id,hypothesis_id,kind,text,action,source_url,source_quote,source_checked_at,created_at,version)
  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
-export const sellerDecisionArgs = (r: SellerDecision): Param[] => [r.id,r.tenant_id,r.actor_id,r.job_id,r.site,r.offer_id,r.hypothesis_id,r.kind,r.text,r.action,r.source_url,r.source_quote,r.source_checked_at,r.created_at,r.version]
+const sellerDecisionArgs = (r: SellerDecision): Param[] => [r.id,r.tenant_id,r.actor_id,r.job_id,r.site,r.offer_id,r.hypothesis_id,r.kind,r.text,r.action,r.source_url,r.source_quote,r.source_checked_at,r.created_at,r.version]
 export function* writeSellerDecisionsStep(t: Tx, rows: SellerDecision[]): TxBody<void> {
   for (const row of rows) yield* t.run(SELLER_DECISION_INSERT, sellerDecisionArgs(row))
 }

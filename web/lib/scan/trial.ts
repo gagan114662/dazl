@@ -133,10 +133,6 @@ const RECORD_TRIAL_SCAN = 'INSERT INTO trial_scans (tenant_id, job_id, ip_hash, 
 // The acceptance account keeps its attempt and spend records without consuming the network allowance.
 const trialNetwork = (ip: string, exempt: boolean) => exempt ? '' : ipHash(ip || 'unknown')
 
-export function recordTrialScan(db: Database.Database, tenantId: string, jobId: string, ip: string, env: NodeJS.ProcessEnv = process.env): void {
-  db.prepare(RECORD_TRIAL_SCAN).run(tenantId, jobId, trialNetwork(ip, qaExemptSync(db, tenantId, env)), Math.floor(Date.now() / 1000))
-}
-
 export function* recordTrialScanStep(t: Tx, tenantId: string, jobId: string, ip: string, now: number, env: NodeJS.ProcessEnv = process.env): TxBody<void> {
   const account = (env.DAZL_TRIAL_QA_EXEMPT ?? '').trim() ? yield* t.get<{ email: string }>('SELECT email FROM users WHERE id = ?', [tenantId]) : undefined
   yield* t.run(RECORD_TRIAL_SCAN, [tenantId, jobId, trialNetwork(ip, typeof account?.email === 'string' && trialQaExempt(account.email, env)), now])

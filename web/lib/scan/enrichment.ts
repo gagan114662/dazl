@@ -3,7 +3,7 @@
 // route and history report 'enriching' (see effectiveStatus). The stored status never changes, so retries, slots and queue completion
 // are untouched; only these two timestamps record the stage.
 import type Database from 'better-sqlite3'
-import { sqliteTransaction, type Tx, type TxBody } from '../db/client.ts'
+import type { Tx, TxBody } from '../db/client.ts'
 
 // A crashed process cannot clear the flag. After this long without an end mark the stage is reported as interrupted (not enriching),
 // so the page never waits forever. Well above the post-finish budget (90 s default) plus people search and buyer-fit.
@@ -14,10 +14,6 @@ export const ENRICH_STALE_S = 10 * 60
 export function* recordInlineVerificationStep(t: Tx, job: string, tenant: string, attempt: number, start: number, end: number): TxBody<number> {
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start <= 0 || end < start) return 0
   return (yield* t.run("UPDATE scan_jobs SET enrich_started_at = ?, enrich_finished_at = ? WHERE id = ? AND user_id = ? AND status = 'done' AND attempts = ? AND enrich_started_at IS NULL", [start, end, job, tenant, attempt])).changes
-}
-
-export function recordInlineVerification(db: Database.Database, job: string, tenant: string, attempt: number, start: number, end: number): number {
-  return sqliteTransaction(db, t => recordInlineVerificationStep(t, job, tenant, attempt, start, end))
 }
 
 export interface EnrichFields { status: string; enrich_started_at?: number | null; enrich_finished_at?: number | null }

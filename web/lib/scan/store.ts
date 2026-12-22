@@ -10,7 +10,6 @@ import { APOLLO_TIMEOUT_MS } from '../enrich/apollo.ts'
 import { sqliteTransaction, type Param, type Tx, type TxBody } from '../db/client.ts'
 import { parkPendingReservedStep, reapExpiredStep } from './lifecycle-sql.ts'
 import { PDL_TIMEOUT_MS } from '../enrich/pdl.ts'
-import { SELLER_DECISION_INSERT, sellerDecisionArgs, type SellerDecision } from './intelligence.ts'
 import { migrateSellerDecisions } from './intelligence-schema.ts'
 import { randomBytes } from 'node:crypto'
 import { migrateSpendPools } from '../llm/spend-pool.ts'
@@ -630,10 +629,4 @@ export function cancelJob(db: Database.Database, userId: string, id: string, now
       : db.prepare("UPDATE scan_jobs SET status='failed', error='cancelled', claimed_at=NULL, finished_at=? WHERE id = ? AND user_id = ? AND status='running'").run(now, id, userId)
     return r.changes === 1 ? { ok: true, was_running: wasRunning, ...(kept > 0 ? { kept_leads: kept } : {}) } : { ok: false, reason: 'already_finished' }
   }).immediate()
-}
-
-// Called only in the existing atomic scan-admission transaction. This raw write stays at that legacy boundary;
-// intelligence retrieval and standalone persistence use Db and the same SQL on both engines.
-export function captureSellerDecisions(db: Database.Database, rows: SellerDecision[]): void {
-  for (const r of rows) db.prepare(SELLER_DECISION_INSERT).run(...sellerDecisionArgs(r))
 }
