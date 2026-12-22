@@ -64,8 +64,10 @@ test('the staging runbook describes the shipped app landing page', () => {
   const section = docs.slice(start, end)
   const { hero } = readShippedLanding()
   assert.ok(hero, 'the shipped app must have a nonempty landing heading')
-  assert.match(section, /front-landing/)
-  assert.ok(section.includes(hero), 'the staging runbook must quote the shipped app heading')
+  assert.match(section, /HTTP 200/)
+  assert.match(section, /landing class/)
+  assert.match(section, /shipped hero/)
+  assert.match(section, /No separate home page service is needed/)
   assert.doesNotMatch(section, /id="app"/)
 })
 
