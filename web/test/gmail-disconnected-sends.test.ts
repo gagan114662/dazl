@@ -27,11 +27,15 @@ const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { sta
 const idToken = (email: string) => 'x.' + Buffer.from(JSON.stringify({ email, email_verified: true })).toString('base64url') + '.y'
 const oauthOk = (async () => json({ refresh_token: 'test-token', scope: `https://www.googleapis.com/auth/gmail.send ${GMAIL_READ_SCOPE}`, id_token: idToken('me@acme.example') })) as unknown as typeof fetch
 
+async function connect(db: Database.Database, now = NOW) {
+  const state = new URL(startOAuth(db, 'A', { env, now })).searchParams.get('state')!
+  await completeOAuth(db, 'A', 'c', state, { env, master, now, fetchImpl: oauthOk })
+}
+
 async function setup() {
   const db = new Database(':memory:')
   migrateScan(db); migrateOutreach(db); migrateConnectors(db); migrateAutopilot(db); migrateLedger(db); migrateReplies(db); migrateSequences(db)
-  const state = new URL(startOAuth(db, 'A', { env, now: NOW })).searchParams.get('state')!
-  await completeOAuth(db, 'A', 'c', state, { env, master, now: NOW, fetchImpl: oauthOk })
+  await connect(db)
   saveSettings(db, 'A', { sender_name: 'Pat Smith', postal_address: '1 King St W, Toronto ON M5H 1A1, Canada' })
   enable(db, 'A', { version: CONSENT_VERSION, attestations: [...ATTESTATIONS], daily_cap: 25 })
   acceptReadConsent(db, 'A')
@@ -77,6 +81,30 @@ test('invalid_grant on a manual send: the draft stays queued, nothing is marked 
   assert.equal(gmailStatus(db, 'A')?.status, 'needs_reconnect', 'the account state the banner reads is on')
   assert.equal(schedulerReadiness(db, 'A').gates.find(g => g.id === 'gmail')?.ok, false, 'the gmail gate every surface reads agrees')
 })
+
+for (const status of [401, 403]) {
+  for (const replaced of [false, true]) {
+    test(`#1804: first send HTTP ${status} only marks the Gmail connection that sent it (${replaced ? 'reconnected' : 'unchanged'})`, async t => {
+      const db = await setup(); t.after(() => db.close())
+      const { mid } = addDraft(db)
+      approve(db, 'A', mid)
+      let sends = 0
+      const fetchImpl: typeof fetch = async (url, init) => {
+        if (String(url) === 'https://oauth2.googleapis.com/token') return json({ access_token: 'fixture-access' })
+        assert.equal(String(url), 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send')
+        assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer fixture-access')
+        sends++
+        if (replaced) await connect(db, NOW + 1)
+        return json({ error: { code: status, status: status === 401 ? 'UNAUTHENTICATED' : 'PERMISSION_DENIED' } }, status)
+      }
+      const code = replaced ? 'connection_replaced' : 'gmail_reconnect_needed'
+      await assert.rejects(sendMessage(db, 'A', mid, { env, master, now: NOW, fetchImpl }), { code })
+      assert.deepEqual(msgRow(db, mid), { status: 'approved', error: code })
+      assert.equal(gmailStatus(db, 'A')?.status, replaced ? 'active' : 'needs_reconnect')
+      assert.equal(sends, 1)
+    })
+  }
+}
 
 test('invalid_grant on a sequence tick: the due step stays queued and the sequence stays alive', async () => {
   const db = await setup()
