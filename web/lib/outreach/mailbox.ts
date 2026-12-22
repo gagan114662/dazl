@@ -54,14 +54,14 @@ export function sendingMailboxIsRead(db: Database.Database, tenantId: string): b
 export type FollowupWait = 'mailbox_disconnected' | 'sender_changed' | 'mailbox_reading_off' | 'mailbox_read_failed' | 'mailbox_reading_stale' | 'mailbox_message_unread' | 'gmail_disconnected'
 // `rootSentAt` is when the set's first email left: given, a message the reader passed over unread since holds the set
 // until the person says they checked their mailbox (see unreadMessageHold); a set not yet started has nothing to hold.
-export function smtpFollowupWait(db: Database.Database, tenantId: string, sentFrom: string, now: number, rootSentAt?: number | null): FollowupWait | null {
+export function smtpFollowupWait(db: Database.Database, tenantId: string, sentFrom: string, now: number, rootSentAt?: number | null, setId?: string): FollowupWait | null {
   const via = sendingMailbox(db, tenantId)
   if (via?.kind !== 'smtp' || norm(via.email) !== norm(sentFrom)) return via && smtpMailboxRow(db, tenantId) ? 'sender_changed' : 'mailbox_disconnected'
   const box = imapReadingMailbox(db, tenantId)
   if (!box || norm(box.email) !== norm(via.email)) return 'mailbox_reading_off'
   if (!sendingMailboxIsRead(db, tenantId)) return 'mailbox_read_failed'
   if (box.readAt === null || now - box.readAt > REPLY_SAFETY_STALE_S) return 'mailbox_reading_stale'
-  if (rootSentAt != null && unreadMessageHold(db, tenantId, via.email, rootSentAt)) return 'mailbox_message_unread'
+  if (rootSentAt != null && unreadMessageHold(db, tenantId, via.email, rootSentAt, setId)) return 'mailbox_message_unread'
   return null
 }
 
@@ -70,7 +70,8 @@ export function smtpFollowupWait(db: Database.Database, tenantId: string, sentFr
 // the notes and the confirmations are audit rows keyed by the mailbox address (message_id), so neither the notice's age nor
 // another mailbox connected later changes the answer. A confirmation names how many notes the person was shown and covers
 // only those; a note written after, even in the same second, keeps the hold. Counting avoids comparing timestamps that tie.
-// A set that really got a reply is stopped by the person, which ends it; the confirmation says only that nothing else needs that.
+// A set that really got a reply, an opt-out or a delivery failure notice is stopped by the person, which ends it; the
+// confirmation says only that nothing else needs that.
 const unreadKey = (email: string) => norm(email)
 const CHECKED_RE = /^checked (\d+)$/
 export function unreadNotes(db: Database.Database, tenantId: string, email: string): { count: number; newest: number | null; checked: number } {
@@ -80,9 +81,15 @@ export function unreadNotes(db: Database.Database, tenantId: string, email: stri
   const checked = Math.max(0, ...rows.map(r => Number(CHECKED_RE.exec(r.detail ?? '')?.[1] ?? 0)))
   return { count: Number(skips.n), newest: skips.at, checked }
 }
-export function unreadMessageHold(db: Database.Database, tenantId: string, email: string, rootSentAt: number): boolean {
+// The sequences page lists this many sets, newest first (GET /api/outreach/sequences). The person's confirmation covers
+// only sets they could see and stop there: a set past the list stays held, because nothing on the page can stop it.
+export const SEQUENCES_LISTED = 200
+const listed = (db: Database.Database, tenantId: string, setId: string) =>
+  !!db.prepare('SELECT 1 FROM (SELECT id FROM sequences WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?) WHERE id = ?').get(tenantId, SEQUENCES_LISTED, setId)
+export function unreadMessageHold(db: Database.Database, tenantId: string, email: string, rootSentAt: number, setId?: string): boolean {
   const u = unreadNotes(db, tenantId, email)
-  return u.newest !== null && rootSentAt <= u.newest && u.count > u.checked
+  if (u.newest === null || rootSentAt > u.newest) return false
+  return u.count > u.checked || (setId !== undefined && !listed(db, tenantId, setId))
 }
 // 'stale' when the page showed another mailbox or another number of notes than there are now: nothing is recorded.
 export function markUnreadChecked(db: Database.Database, tenantId: string, seen: { mailbox: unknown; count: unknown }, now = Math.floor(Date.now() / 1000)): 'ok' | 'stale' {

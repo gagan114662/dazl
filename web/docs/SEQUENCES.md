@@ -33,9 +33,10 @@ No scheduler setup or flag was changed as part of the implementation.
    hours, or passed over a message it could not read. A passed-over message holds the
    sets that started before it (counting from when the first email could first
    have left, even if the person confirmed it late). The person opens their
-   mailbox, stops the sequence of anyone who answered, and presses Nothing else
-   needs stopping. That covers only the messages the page showed; one passed over
-   after keeps the hold.
+   mailbox, stops the sequence of anyone who replied, opted out or whose email
+   bounced, and presses Nothing else needs stopping. That covers only the messages the page showed; one passed over
+   after keeps the hold. It releases only the sets the page lists (the newest
+   200); an older set stays held, since nothing there can stop it.
 
 The original message and sequence share a single approval state. Editing any
 message before sending clears every approval. Active sequences cannot be edited.

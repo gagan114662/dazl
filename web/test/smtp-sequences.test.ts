@@ -11,7 +11,7 @@ import { migrateSchedulerRuns } from '../lib/ops/scheduler-runs.ts'
 import { acceptReadConsent } from '../lib/outreach/replies.ts'
 import { approveSequence, createSequence, runSequences, sequenceStatusByLead } from '../lib/outreach/sequences.ts'
 import { approve, composeBody, TEST_INBOX, type Deps, getSettings, isSuppressed, resolveUncertain, saveSettings, sendMessage, suppress, unsubToken } from '../lib/outreach/service.ts'
-import { markUnreadChecked, smtpFollowupWait, unreadMessageHold } from '../lib/outreach/mailbox.ts'
+import { markUnreadChecked, SEQUENCES_LISTED, smtpFollowupWait, unreadMessageHold } from '../lib/outreach/mailbox.ts'
 import { schedulerReadiness } from '../lib/outreach/scheduler-readiness.ts'
 import { syncImapReplies, type ImapSyncDeps } from '../lib/email/imap-monitor.ts'
 import { disconnectSmtpMailbox } from '../lib/email/smtp-store.ts'
@@ -309,9 +309,11 @@ test('a message the reader passed over unread keeps follow-ups waiting after the
   assert.equal(markUnreadChecked(w.db, 'A', { mailbox: MAILBOX.username, count: 0 }, NOW + 11 * DAY + 30), 'stale')
   assert.equal((await w.tick(NOW + 11 * DAY + 40)).sent, 0)
   assert.equal(markUnreadChecked(w.db, 'A', shown!, NOW + 11 * DAY + 50), 'ok')
-  // another message passed over in the same second as the confirmation is not covered by it
-  w.db.prepare("INSERT INTO autopilot_audit (id, tenant_id, action, detail, message_id, created_at) VALUES ('u2', 'A', 'imap_message_unreadable', 'one message was too large', ?, ?)").run(MAILBOX.username.toLowerCase(), NOW + 11 * DAY + 50)
+  // a second oversized message arrives and the scheduler's read passes over it too: a second note, which the confirmation does not cover
+  w.serve.whole = [1, 2]
+  w.arrives(NOW + 11 * DAY + 55, reply({ refs: `<${firstId}>`, text: 'y'.repeat(1500 * 1024), id: 'huge2' }))
   assert.equal((await w.tick(NOW + 11 * DAY + 60)).sent, 0)
+  assert.equal((w.db.prepare("SELECT COUNT(*) AS n FROM autopilot_audit WHERE action = 'imap_message_unreadable'").get() as { n: number }).n, 2)
   assert.equal(markUnreadChecked(w.db, 'A', shown!, NOW + 11 * DAY + 70), 'stale')
   assert.equal(markUnreadChecked(w.db, 'A', { mailbox: MAILBOX.username, count: 2 }, NOW + 11 * DAY + 80), 'ok')
   assert.equal((await w.tick(NOW + 11 * DAY + 90)).sent, 1)
@@ -457,4 +459,18 @@ test('the sequence pass opens its own read of the mailbox only when a step could
   w.db.prepare('UPDATE outreach_messages SET sent_from = ? WHERE id = ?').run('other@acme.example', w.mid)
   await pass(NOW + 3 * DAY + 60)
   assert.equal(dials, 1)
+})
+
+test('the confirmation does not release a set past the sequences the page lists', async () => {
+  const w = await workspace()
+  await w.start()
+  w.db.prepare("INSERT INTO autopilot_audit (id, tenant_id, action, detail, message_id, created_at) VALUES ('u1', 'A', 'imap_message_unreadable', 'one message was too large', ?, ?)").run(MAILBOX.username.toLowerCase(), NOW + 60)
+  assert.equal(markUnreadChecked(w.db, 'A', { mailbox: MAILBOX.username, count: 1 }, NOW + 120), 'ok')
+  assert.equal(unreadMessageHold(w.db, 'A', MAILBOX.username, NOW, w.seq), false) // listed: the person could review and stop it
+  // 200 newer sets push it off the page, where nothing can stop it
+  const ins = w.db.prepare("INSERT INTO sequences (id, tenant_id, lead_id, message_id, to_email, status, created_at) VALUES (?, 'A', ?, ?, 'x@example.test', 'stopped', ?)")
+  for (let i = 0; i < SEQUENCES_LISTED; i++) ins.run(`filler${i}`, `l${i}`, `m${i}`, NOW + 1000 + i)
+  assert.equal(unreadMessageHold(w.db, 'A', MAILBOX.username, NOW, w.seq), true)
+  assert.equal((await w.tick(NOW + 3 * DAY)).sent, 0)
+  assert.equal(sequenceStatusByLead(w.db, 'A', { now: NOW + 3 * DAY }).get(w.lead)?.waiting, 'mailbox_message_unread')
 })
