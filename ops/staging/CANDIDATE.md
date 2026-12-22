@@ -2,7 +2,7 @@
 
 Use this rehearsal to interrupt a candidate's scan worker and inspect what that attempt left in the database. It does not deploy to `staging.dazl.ai` or use the shared service, its database, or its systemd units. It is not a real-provider benchmark.
 
-Run from a dazl checkout on a disposable Linux host with Git, Bash, OpenSSL, and the local Docker Engine and Compose v2 plugin. Allow about 5 GiB of RAM and enough disk for a Next build and dependencies. The dependency install needs access to npm and the base image's package repository; the build, app, worker, and reader have no network except their own loopback. Do not mount credentials or copy any shared database into the run. `DAZL_CANDIDATE_EXTRA_BOX_MARKER` can add a deployed-host marker for a nonstandard installation; it cannot replace the default markers.
+Run from a dazl checkout on a disposable Linux host with Git, Bash, OpenSSL, and the local Docker Engine and Compose v2 plugin. Allow about 5 GiB of RAM and enough disk for a Next build and dependencies. The dependency container downloads the locked packages from npm without running their install scripts. It uses the host's default Docker bridge, so use a host where the bridge cannot reach sensitive services or cloud instance metadata. Native SQLite compilation, the app build, the app, the worker, and the reader have no network except their own loopback. Do not mount credentials or copy any shared database into the run. `DAZL_CANDIDATE_EXTRA_BOX_MARKER` can add a deployed-host marker for a nonstandard installation; it cannot replace the default markers.
 
 ```sh
 run=$(openssl rand -hex 8)

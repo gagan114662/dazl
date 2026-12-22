@@ -1,5 +1,5 @@
 x-sandbox: &sandbox
-  image: node:22-slim
+  image: node:22-bookworm-slim
   cpus: 2
   mem_limit: 4300m
   security_opt: [no-new-privileges:true]
@@ -22,11 +22,13 @@ x-offline: &offline
 services:
   dependencies:
     <<: *sandbox
+    cap_drop: [ALL]
     network_mode: bridge
     working_dir: /candidate
     volumes: [checkout:/candidate]
   build:
     <<: *offline
+    image: node:22-bookworm
     volumes: [checkout:/candidate]
   app:
     <<: *offline

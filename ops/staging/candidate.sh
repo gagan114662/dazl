@@ -60,13 +60,10 @@ case $action in
       test ! -e web
       tar -xf -
       cd web
-      if ! command -v python3 >/dev/null || ! command -v g++ >/dev/null || ! command -v make >/dev/null; then
-        apt-get update -qq
-        apt-get install -y -qq --no-install-recommends python3 g++ make
-      fi
-      npm_config_nodedir=/usr/local npm ci --no-audit --no-fund
+      npm ci --ignore-scripts --no-audit --no-fund
     '
     compose run --rm --no-deps -T build sh -euc '
+      npm_config_build_from_source=true npm_config_nodedir=/usr/local npm rebuild better-sqlite3 --offline --no-audit --no-fund
       printf "%s\n" "$1" > .build-commit
       node node_modules/next/dist/bin/next build
       node scripts/check-fixture-route-artifact.mjs staging

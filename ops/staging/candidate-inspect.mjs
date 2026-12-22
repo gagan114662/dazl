@@ -16,7 +16,7 @@ try {
     if (!scan) throw new Error('scan not found in this run')
     const queue = db.prepare(`SELECT status, attempts, claimed_by, lease_expires_at, claim_log
       FROM work_queue WHERE kind = 'scan' AND id = ?`).get(scanId)
-    if (queue) queue.claim_log = JSON.parse(queue.claim_log ?? '[]')
+    if (queue) queue.claim_log = JSON.parse(queue.claim_log ?? '[]').map(({ attempt, by, at }) => ({ attempt, by, at }))
     const calls = db.prepare(`SELECT id, attempt, kind, status, reason, reserve_usd, actual_usd, created_at, settled_at
       FROM scan_spend_calls WHERE scan_job_id = ? ORDER BY created_at, id`).all(scanId)
     const searches = db.prepare(`SELECT id, attempt, allowance, used FROM scan_native_search_calls
