@@ -13,7 +13,8 @@ import { reserveNativeSearch } from './native-search-reserve.ts'
 import { discoverLeads, discoverProfileCarried, type EventKind } from '../discover/agent.ts'
 import { CONDITION_CONTRADICTED, CONDITION_UNCONFIRMED, discoverEmailLabel, LIKELY_EMAIL_LABEL, PAGE_PROVEN_EMAIL_LABEL, COMPANY_INBOX_LABEL, STILL_RESEARCHING, ROLE_NOT_CONFIRMED } from '../discover/card.ts'
 import { isShown, type CheckedLead } from '../discover/check.ts'
-import { enrichLeads, samePerson } from '../discover/enrich.ts'
+import { enrichLeads } from '../discover/enrich.ts'
+import { carryCrawledContact } from './crawled-contact.ts'
 import { DATE_UNCERTAIN_NOTE, reasonDateCounts, reasonLimitDays, reasonStaleNote } from '../discover/reason-dates.ts'
 import { discoverJobCounts } from '../discover/state-db.ts'
 import { configuredWantShown, runDiscovery, type DiscoveryRun } from '../discover/run.ts'
@@ -1761,35 +1762,6 @@ function discoveryRules(db: Database.Database, job: Job) {
   return { accountHold, checkPerson, hasPersonRule, personHeld, allowContact, refHold, allowRef }
 }
 
-// What the strict website read stored for one lead (connector 'sitecrawl'), carried onto the rows its card reads (connector
-// 'discover'): the company's own published inbox, the single buyer the site names and an address printed beside that buyer on
-// their own page. `only` (#1402, one field looked up again for a saved lead) carries just that field and leaves the other alone.
-export function carryCrawledContact(db: Database.Database, tenantId: string, id: string, person: string | null,
-  denied: (name: string | null, email: string | null) => boolean, only?: 'person' | 'email'): void {
-  const stored = enrichmentsForLeads(db, tenantId, [id])[id] ?? []
-  const siteRows = stored.filter(row => row.connector === 'sitecrawl')
-  // Contact depth (product call 2026-12-14): the company's own published inbox, read on its own site, is its contact when no
-  // named person's own address is published. The card uses it only then (lib/discover/card.ts discoverContact).
-  const route = siteRows.find(row => row.kind === 'company_route' && row.value && row.source_url)
-  if (only !== 'person' && route && !denied(null, route.value) && !stored.some(row => row.connector === 'discover' && row.kind === 'email' && row.label === COMPANY_INBOX_LABEL))
-    addEnrichment(db, tenantId, id, { ...route, connector: 'discover', kind: 'email', label: COMPANY_INBOX_LABEL })
-  const buyers = siteRows.filter(row => row.kind === 'person')
-  if (buyers.length !== 1) return
-  const [buyer] = buyers
-  if (person && !samePerson(person, buyer.value.split(',')[0])) return
-  const addresses = siteRows.filter(row => row.kind === 'email' && row.source_url === buyer.source_url)
-  const name = buyer.value.split(',')[0]
-  if (denied(name, null) || addresses.some(row => denied(name, row.value))) return
-  if (!person && only !== 'email') addEnrichment(db, tenantId, id, { ...buyer, connector: 'discover' })
-  // One field only: an address is its buyer's, so it is carried only for the person the lead already names.
-  if (addresses.length === 1 && only !== 'person' && (only !== 'email' || person)) {
-    // Read on the buyer's own page beside them: stored under the same verified-on-source-page label the discovery writer
-    // gives such an address (discoverEmailLabel), the only label that makes it a usable work email (4fb339bc).
-    const comma = buyer.value.indexOf(', ')
-    const label = discoverEmailLabel(addresses[0].value, comma < 0 ? buyer.value : buyer.value.slice(0, comma), comma < 0 ? null : buyer.value.slice(comma + 2))
-    addEnrichment(db, tenantId, id, { ...addresses[0], connector: 'discover', label })
-  }
-}
 // #1402: the account and person rules of a search (discoveryRules), for one lead it already saved.
 // The lead's day counts as the search counts it (refOf above): only a day whose proof was confirmed, which is exactly when the
 // stored lead carries how it was established (discoveredLead writes event_date_proof then, and only then). Any other day is
@@ -2411,7 +2383,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
           if (!lead) continue
           // Also check records already stored before this crawl. A rejected pair's
           // address and name are inseparable, even if only the address was rejected.
-          carryCrawledContact(db, job.user_id, id, person, (name, email) =>
+          await carryCrawledContact(scanDb, job.user_id, id, person, (name, email) =>
             rules.personHeld(lead.company, lead.domain, name, email) || !!rules.accountHold({ ...lead, email }))
         }
         if (onApolloEvidence) {

@@ -22,7 +22,8 @@ import { sqliteDb, type Db } from '../db/client.ts'
 import { migrateAllSqlite } from '../db/sqlite-migrations.ts'
 import { crawlJob, sitecrawlEnabled, type Get } from '../connectors/sitecrawl.ts'
 import { addEnrichment, enrichmentsForLeads, type Enrichment } from '../connectors/store.ts'
-import { carryCrawledContact, savedLeadContactRules, type Job } from '../scan/runner.ts'
+import { carryCrawledContact } from '../scan/crawled-contact.ts'
+import { savedLeadContactRules, type Job } from '../scan/runner.ts'
 import { tryLease } from '../shared/lease.ts'
 import { discoverContact, discoverSite } from './card.ts'
 import { fieldValue, missingFieldOffers, rerunRefusal, type FieldOffer, type RerunField } from './missing-field.ts'
@@ -121,7 +122,7 @@ export async function rerunLeadField(db: Database.Database, tenantId: string, le
     // Success means the website answered: a page of it was read, in time. Anything else is not an answer.
     const read = await sqliteDb(scratch).get<{ n: number }>('SELECT count(*) AS n FROM crawl_pages WHERE tenant_id = ? AND scan_job_id = ? AND status = 200', [tenantId, row.scan_job_id])
     if (deps.signal?.aborted || !read || Number(read.n) === 0) return answer('unreadable', lead)
-    carryCrawledContact(scratch, tenantId, leadId, named, rules.denied, field)
+    await carryCrawledContact(sqliteDb(scratch), tenantId, leadId, named, rules.denied, field)
     const kind = field === 'person' ? 'person' : 'email'
     const fresh: Enrichment[] = (enrichmentsForLeads(scratch, tenantId, [leadId])[leadId] ?? []).filter(e => e.connector === 'discover' && e.kind === kind)
     // The lead as it is NOW, checked and written in one transaction: one that was rejected, sent to review, moved to another
