@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { feedbackCode, presetsFor, rejectReason } from '../app/app/leads/reject-reasons.ts'
 import { rejectOne } from '../app/app/leads/leads-bulk.ts'
 
-// #754: anonymized December founder-search lead from discover-posting-validity.test.ts.
+// #754: anonymized founder-search and staging leads from discover-posting-validity.test.ts and people-company-tie-1037.test.ts.
 const researchLead = { company: 'Northwind', signal: 'Northwind is hiring a GTM Account Executive for KYC Solutions', name: '', contact: null, event_date: null }
 
 test('#754 reason choices only offer person and event feedback when the lead supports them', () => {
@@ -12,9 +12,10 @@ test('#754 reason choices only offer person and event feedback when the lead sup
   assert.ok(options.includes('Not useful'))
   assert.ok(!options.includes('Wrong person'))
   assert.ok(!options.includes('Wrong timing'))
-  const complete = presetsFor({ ...researchLead, name: 'A buyer', event_date: '2026-10-09' }).map(p => p.label)
-  assert.ok(complete.includes('Wrong person'))
-  assert.ok(complete.includes('Wrong timing'))
+  const named = presetsFor({ company: 'Garage', name: 'Casey Flynn', contact: null, event_date: null }).map(p => p.label)
+  assert.ok(named.includes('Wrong person'))
+  const dated = presetsFor({ ...researchLead, event_date: '2026-10-09' }).map(p => p.label)
+  assert.ok(dated.includes('Wrong timing'))
 })
 
 test('#754 bulk rejection sends the selected account reason to the existing quarantine route', async () => {
