@@ -88,11 +88,21 @@ for (const guarded of [true, false]) for (const sent of [0, 1, 2]) {
         await blocked('other')
         underfund.run(old.reserve_usd, owner)
         assert.equal(await pending(expiry), 0)
-        await pool('other').reserve(0.01)
-        for (const row of await poolRows(db, owner)) {
-          const prior = before.find(r => r.period === row.period)!
-          if (row.period.startsWith('p:')) assert.deepEqual(row, prior)
-          else assert.ok(Math.abs(row.reserved_usd - prior.reserved_usd - 0.01) < 1e-9)
+        const retryUsd = 0.01
+        await pool('other').reserve(retryUsd)
+        // The retry can land in a new UTC day or month even when the runner's clock never crosses midnight.
+        const retryDay = new Date(expiry * 1000).toISOString().slice(0, 10)
+        const retryPeriods = new Set([`d:${retryDay}`, `m:${retryDay.slice(0, 7)}`])
+        const after = await poolRows(db, owner)
+        assert.deepEqual(new Set(after.map(r => r.period)), new Set([...before.map(r => r.period), ...retryPeriods]))
+        for (const row of after) {
+          const prior = before.find(r => r.period === row.period)
+          if (retryPeriods.has(row.period)) {
+            const expected = (prior?.reserved_usd ?? 0) + retryUsd
+            assert.ok(Math.abs(row.reserved_usd - expected) < 1e-9, `${row.period}: expected ${expected}, got ${row.reserved_usd}`)
+          } else {
+            assert.deepEqual(row, prior)
+          }
         }
       }
       resume.resolve()
