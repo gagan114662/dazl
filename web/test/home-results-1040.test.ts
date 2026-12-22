@@ -5,6 +5,7 @@ import type { Db } from '../lib/db/client.ts'
 import { homeResults, signalLabel, bySignalFootnote } from '../lib/outreach/home-results.ts'
 import { inboxPage } from '../lib/outreach/inbox.ts'
 import { test } from 'node:test'
+import { readFileSync } from 'node:fs'
 
 const NOW = 1_800_000_000, DAY = 86400
 const OLD = NOW - 40 * DAY, IN = NOW - 5 * DAY
@@ -323,4 +324,13 @@ bothEngines("#1760 review: a company named only with legal-form words still coun
   const r = await homeResults(db, 'A', NOW)
   assert.equal(r.companies, 2, 'The Co. and Named Co are two named companies')
   assert.equal(r.unnamed_leads, 1, 'only a company blank after trimming counts as without a company name')
+})
+
+test('#1040 Home does not turn unread search history into an empty workspace and names every signal unit', () => {
+  const ui = readFileSync(new URL('../app/app/home-results.tsx', import.meta.url), 'utf8')
+  assert.match(ui, /catch\(\(\) => setJobs\('failed'\)\)/)
+  assert.match(ui, /empty && jobs === 'failed'/)
+  assert.match(ui, /data-testid="history-unread"/)
+  assert.doesNotMatch(ui, /catch\(\(\) => setJobs\(\[\]\)\)/)
+  assert.match(ui, /Contacted counts sent emails\. Replied and Interested count reply threads\./)
 })
