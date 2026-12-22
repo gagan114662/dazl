@@ -25,6 +25,9 @@ set -euo pipefail
 umask 022
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 HERE=$REPO/ops/prod-rehearsal
+# Everything below, the deploy included, runs from /: commands run as the app user inherit this directory, and git (2.56) refuses
+# to start in one it cannot read, such as the runner's checkout.
+cd /
 LIB=/usr/local/lib/dazl-prod
 UNIT=/etc/systemd/system/dazl-prod@.service
 CADDYFILE=/etc/caddy/Caddyfile
