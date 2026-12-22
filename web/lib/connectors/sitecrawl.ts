@@ -766,7 +766,10 @@ export const MAX_PROBES_PER_SCAN = MAX_SITES_PER_SCAN   // #1037: matches MAX_SI
 export const ROLE = /^(info|hello|hi|contact|contactus|enquiries|enquiry|inquiries|inquiry|sales|business|office|admin|general|mail|team|support|help|press|media|partnerships|partners|bookings|booking|reservations|hola|contacto|kontakt|bonjour|ciao|ola|connect)$/i
 export const sameSite = (emailDomain: string, site: string) => { const a = emailDomain.toLowerCase(); return a === site || a.endsWith('.' + site) }
 
-export interface Found { kind: 'email' | 'phone' | 'person'; value: string; label: string; url: string }
+export interface Found {
+  kind: 'email' | 'phone' | 'person'; value: string; label: string; url: string
+  additionalMainLinePages?: string[]
+}
 
 // JSON-LD blocks name contact emails in structured form (Organization/Person/contactPoint).
 // They live inside <script>, which the visible-text pass strips, so read them first.
@@ -846,6 +849,10 @@ function officePhones(html: string, site: string): string[] {
   return numbers
 }
 
+// Normalize the non-breaking hyphen in phone text only. Apply it before
+// extracting or comparing numbers so a conflicting fax or mobile still wins.
+const phoneText = (s: string) => s.replace(/\u2011|&#(?:8209|x2011);/gi, '-')
+
 export function extractContacts(html: string, pageUrl: string, site: string): Found[] {
   html = revealEmails(html) // #1036: Cloudflare-protected and [at]/[dot] addresses read as a visitor sees them
   const out = new Map<string, Found>()
@@ -877,7 +884,7 @@ export function extractContacts(html: string, pageUrl: string, site: string): Fo
   const officeLabel = /\b(?:main(?: line)?|switchboard|reception|front desk|head office)\b/i
   const lineContext = (s: string) => stripHtml(s).replace(/\s+/g, ' ').trim()
   const addPhone = (raw: string, context: string, office = false) => {
-    const value = raw.trim().replace(/^tel:/i, '').replace(/;ext=\d{1,8}$/i, '').trim()
+    const value = phoneText(raw).trim().replace(/^tel:/i, '').replace(/;ext=\d{1,8}$/i, '').trim()
     if (!/^\+?[\d() .-]{8,40}$/.test(value)) return
     const digits = value.replace(/\D/g, '')
     if (digits.length < 8 || digits.length > 15 || /^(\d)\1+$/.test(digits)) return
@@ -925,10 +932,10 @@ export function extractContacts(html: string, pageUrl: string, site: string): Fo
     const link = anchor[1] ?? ''
     const suffix = (anchor[2] ?? '').split(/<\/?(?:p|li|div|br|a)\b/i)[0]
     let target: string
-    try { target = decodeURIComponent(m[1]) } catch { continue }
+    try { target = phoneText(decodeURIComponent(m[1])) } catch { continue }
     // An icon description or an accessibility label copied from a different
     // office cannot prove this link is the company's switchboard.
-    const labels = Array.from(link.matchAll(/(?:aria-label|title)\s*=\s*["']([^"']{1,100})["']/gi), a => a[1])
+    const labels = Array.from(link.matchAll(/(?:aria-label|title)\s*=\s*["']([^"']{1,100})["']/gi), a => phoneText(a[1]))
     const usable = labels.filter(label => restricted.test(label) || (!/\b(?:icon|image|picture|silhouette|illustration)\b/i.test(label) &&
       !Array.from(label.matchAll(/\+?\d[\d(). -]{6,24}\d/g)).some(n => companyPhoneKey(n[0], site) !== companyPhoneKey(target, site))))
     addPhone(target, [lineContext(prefix), lineContext('<a' + link), lineContext(suffix), ...usable].join(' '))
@@ -944,7 +951,7 @@ export function extractContacts(html: string, pageUrl: string, site: string): Fo
   // "WhatsApp 082 555 0100"), which many small businesses print without a tel: link. Only a labelled number counts, so
   // dates, prices, references and registration numbers are left out. A number already read from a tel: link is not added
   // again in another format.
-  const text = stripHtml(body).replace(/&nbsp;|&#160;/gi, ' ').replace(/&#43;|&plus;/gi, '+')
+  const text = phoneText(stripHtml(body)).replace(/&nbsp;|&#160;/gi, ' ').replace(/&#43;|&plus;/gi, '+')
   const PHONE_LABEL = /(?:^|[^\p{L}])(?:t[eé]l[eé]?(?:f|ph)?[\p{L}]*|phone(?:\s+number)?|call(?:\s+us)?(?:\s+(?:now|today))?|main\s+line|switchboard|reception|front\s+desk|fax|mobile|cell|whats\s?app)\.?\s*(?:\([^)\d]{1,12}\))?\s*(?:(?:on|at)\s+)?[:.\-–]?\s*(\+?\s?\(?\+?\d[\d\s().\-]{6,18}\d)(?![\p{L}\p{N}])/giu
   for (const m of text.matchAll(PHONE_LABEL)) {
     const v = m[1].replace(/\s+/g, ' ').trim()
@@ -1758,10 +1765,28 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
         if (label) boundPeople[0] = { ...boundPeople[0], label }
       }
       for (const f of [...extractContacts(r.body, r.finalUrl, site), ...boundPeople]) {
+        // An authorized evidence page may not be independently linked, so its
+        // cited-only key is intentionally separate. Preserve its exact URL on
+        // every matching ordinary main-line record before value deduplication.
+        if (citedOnly && r.status === 200 && f.kind === 'phone' && f.label === 'Company main line') {
+          const citedPhone = companyPhoneKey(f.value, site)
+          for (const [ordinaryKey, ordinary] of found) {
+            if (ordinaryKey.startsWith('cited:') || ordinary.kind !== 'phone' || ordinary.label !== 'Company main line' ||
+                companyPhoneKey(ordinary.value, site) !== citedPhone || ordinary.url === f.url) continue
+            const pages = ordinary.additionalMainLinePages ??= []
+            if (!pages.includes(f.url)) pages.push(f.url)
+          }
+        }
         const key = (citedOnly ? 'cited:' : '') + f.kind + f.value
         const prior = found.get(key)
         if (!prior || (f.kind === 'phone' && f.label === 'Company main line' && prior.label !== f.label) ||
             (expectedValue === f.value && f.kind === 'person' && profileFromListedLabel(f.label))) found.set(key, f)
+        // Keep one contact slot, but retain an independent main-line citation
+        // if this page is the exact source for a lead sharing this crawl.
+        else if (f.kind === 'phone' && f.label === 'Company main line' && prior.url !== f.url && r.status === 200) {
+          const pages = prior.additionalMainLinePages ??= []
+          if (!pages.includes(f.url)) pages.push(f.url)
+        }
       }
       if (p !== citedAbout && buyerRoles && buyerPage && !name && !queuedBio) {
         // With a populated directory, spend the one bio slot only on an existing role match with a unique exact name.
@@ -1797,7 +1822,14 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
     // Addresses and phones keep their cap; listed people ride separately so they never crowd an address out, and never turn 'none_published' into 'ok'.
     const select = (omit?: string) => {
       const unique = new Map<string, Found>()
-      for (const f of found.values()) if (f.url !== omit && !unique.has(f.kind + f.value)) unique.set(f.kind + f.value, f)
+      for (const row of found.values()) {
+        if (row.url === omit) continue
+        // The unhinted cache must not retain any citation learned only from an
+        // authorized hint. Clone away that per-hint metadata on this path.
+        const f: Found = omit ? { ...row } : row
+        if (omit) delete f.additionalMainLinePages
+        if (!unique.has(f.kind + f.value)) unique.set(f.kind + f.value, f)
+      }
       const all = [...unique.values()], contacts = all.filter(f => f.kind !== 'person'), people = all.filter(f => f.kind === 'person')
       return { found: [...contactSlots(contacts), ...people.sort(buyerRoles ? byBuyerThenSeniority(buyerRoles) : bySeniority).slice(0, 3)], reason: contacts.length ? 'ok' : 'none_published' }
     }
@@ -2729,8 +2761,11 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         if (allowed || confirmedSite) {
           // Only retain numbers on pages checked for THIS company. The distinct
           // kind keeps a switchboard out of direct-contact and approval logic.
-          const lines = r.found.filter(f => f.kind === 'phone' && f.label === 'Company main line' &&
-            strictPages?.has(f.url) && f.url.length <= 500 && phonePageOnSite(f.url, site))
+          const checkedLinePage = (url: string) => strictPages?.has(url) && url.length <= 500 && phonePageOnSite(url, site)
+          const lines = r.found.filter(f => f.kind === 'phone' && f.label === 'Company main line')
+            .map(f => f.additionalMainLinePages?.includes(l.source_url) && checkedLinePage(l.source_url)
+              ? { ...f, url: l.source_url } : f)
+            .filter(f => checkedLinePage(f.url))
           const f = primaryCompanyLine(lines, site, l.source_url, row => row.value, row => row.url)
           if (f && strictPages) {
             addEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'company_phone', value: f.value,

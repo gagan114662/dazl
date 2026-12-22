@@ -51,6 +51,20 @@ test('a conflicting fax or mobile label vetoes every spelling and order of the s
   }
 })
 
+// Non-breaking hyphens are typography, including when a fax label vetoes
+// another occurrence of the same number shown as a main office line.
+test('#1640 #2251 a published office number keeps its digits with non-breaking hyphens', () => {
+  for (const dash of ['\u2011', '&#8209;', '&#x2011;']) {
+    const printed = ['416', '555', '0123'].join(dash)
+    assert.deepEqual(main('<p>Phone: ' + printed + '</p>').map(r => r.value), ['416-555-0123'])
+    assert.deepEqual(main('<a href="tel:' + printed + '">Call us</a>').map(r => r.value), ['416-555-0123'])
+    assert.deepEqual(main('<a href="tel:' + printed + '" aria-label="Call ' + printed + '"></a>').map(r => r.value), ['416-555-0123'])
+    assert.deepEqual(main('<p>Phone: 416-555-0123</p><p>Fax: ' + printed + '</p>'), [])
+    assert.deepEqual(main('<a href="tel:' + printed + '" aria-label="Call 416' + dash + '555' + dash + '0111"></a>'), [])
+    assert.deepEqual(main('<p>Reference: ' + printed + '</p>'), [])
+  }
+})
+
 test('the company homepage keeps one canonical main line across schema, links and printed formats', () => {
   const site = 'forestcare.example.ca'
   const home = 'https://www.' + site + '/site/home'
@@ -152,6 +166,52 @@ test('stored office phone evidence reaches the panel and table without unlocking
   assert.equal(db.prepare('SELECT count(*) FROM leads WHERE scan_job_id=?').pluck().get(job), 1)
 })
 
+
+test('#1640 #2251 a repeated office line keeps the proof on the lead’s own page when another page was read first', async t => {
+  const db = new Database(':memory:')
+  t.after(() => db.close())
+  migrateAllSqlite(db)
+  const local = '416-555-0123'
+  const proof = '<p>Office phone: ' + local + '</p>'
+  const prose = 'Forest Care provides essential services in London. Our practice welcomes new clients and provides our community with advice and support at every step.'
+  const cited = origin + '/about-us/'
+  const read = async (body: string, evidence = cited, who: string[] = [], home = ld(org), linkEvidence = true) => {
+    const about = evidence.toLowerCase() === cited ? evidence : cited
+    const job = createJob(db, 'owner', { business_name: 'Seller', industry: 'services', location: 'London' })
+    db.prepare("UPDATE scan_jobs SET status='running', icp=? WHERE id=?").run(JSON.stringify({ who, where: ['London'] }), job)
+    db.prepare("INSERT INTO leads (id,scan_job_id,company,source_kind,signal,source_url,evidence_excerpt,confidence,score) VALUES (?,?,'Forest Care','discover','Accepting new clients',?,?,90,80)")
+      .run(job, job, evidence, prose)
+    const get: Get = async raw => {
+      const u = new URL(raw)
+      const pages: Record<string, string> = {
+        '/robots.txt': 'User-agent: *\nAllow: /',
+        '/': '<p>' + prose + '</p>' + home + (linkEvidence ? '<a href="/about-us/">About us</a>' : ''),
+        '/contact': proof,
+        [new URL(about).pathname]: '<p>' + prose + '</p>' + body,
+        '/news': '<p>' + prose + '</p>',
+      }
+      const finalUrl = raw === cited ? about : raw
+      const page = u.origin === origin ? pages[new URL(finalUrl).pathname] : undefined
+      return { status: page ? 200 : 404, body: page ?? '', finalUrl }
+    }
+    await crawlJob(db, 'owner', job, { get, env: {}, gapMs: 0, companyFirstContacts: true })
+    const lead = db.prepare('SELECT * FROM leads WHERE id=?').get(job) as Parameters<typeof leadCardSummary>[0]
+    const rows = visibleLeadChannels(db, 'owner', enrichmentsForLeads(db, 'owner', [job]))[job]
+    return displayedCompanyPhones({ ...lead, enrichments: rows }).map(p => [p.number, p.source])
+  }
+  // A generic domain cannot establish that a local number is equivalent
+  // to an international one. Only the exact checked citation breaks the tie.
+  assert.deepEqual(await read(proof, origin + '/news'), [])
+  assert.deepEqual(await read('<p>Mobile: ' + local + '</p>'), [])
+  assert.deepEqual(await read('<a href="tel:' + local + '">' + local + '</a>'), [])
+  assert.deepEqual(await read(proof + '<p>Call 416-555-0134</p>'), [])
+  assert.deepEqual(await read(proof, cited, ['Owner']), [[local, cited]])
+  assert.deepEqual(await read(proof), [[local, cited]])
+  assert.deepEqual(await read(proof, cited, [], ld(org), false), [[local, cited]],
+    'an unlinked authorized evidence page retains its exact phone citation')
+  // A noncanonical About redirect cannot replace a checked Contact citation.
+  assert.deepEqual(await read(proof, cited.replace(host, host.toUpperCase()), [], ''), [[local, url]])
+})
 
 test('the first checked business gets its printed switchboard and inbox before other companies finish', async t => {
   const previous = process.env.SITECRAWL_ENABLED
