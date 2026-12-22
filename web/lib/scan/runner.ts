@@ -1711,8 +1711,7 @@ const reserveIfReadable = (row: BookedReserve | undefined) => typeof row?.r === 
 export function bookedTrialReserve(db: Db, job: TrialJob): Promise<number | null> {
   return db.get<BookedReserve>(BOOKED_TRIAL_RESERVE, [job.user_id, job.id]).then(reserveIfReadable, () => null)
 }
-// Resolve the workspace’s explicit rules on the scan store before either writer runs.
-// Old stores without the tables have no settings, but a failed read must never clear them.
+// Missing settings tables are allowed in old stores; a failed read must not waive a saved restriction.
 function discoveryRules(db: Database.Database, job: Job, offer = db.prepare('SELECT COALESCE(offer, seller) FROM scan_jobs WHERE id = ? AND user_id = ?').pluck().get(job.id, job.user_id) as string | null | undefined) {
   const rejections = tableExists(db, 'lead_feedback')
     ? rejectionSet(db.prepare(ACTIVE_REJECTIONS_SQL).all(job.user_id) as FeedbackRow[])
@@ -1731,7 +1730,7 @@ function discoveryRules(db: Database.Database, job: Job, offer = db.prepare('SEL
     event_date: l.proof === 'confirmed' && (l.date_on_page || (l.date_proof === 'ats_structured' && l.date_record_url)) && l.date_certain !== false ? l.date : null })
   const accountHold = (l: CheckedLead): string | null => isPublicSectorBody({ company: l.company, domain: l.domain, offer }).nonBuyer
     ? 'public_sector_non_buyer' : refHold(refOf(l))
-  // The rules read the account, never the run: a lead already saved is held to them by the same reference (#1402).
+  // Saved-lead contact rechecks (#1402) use this reference without the publication-only buyer filter.
   function refHold(ref: ReturnType<typeof refOf>): string | null {
     const held = heldBy(rejections, ref)
     if (held) return `previously_rejected:${held.reason}:${held.id}`
