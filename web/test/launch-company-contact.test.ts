@@ -222,7 +222,7 @@ test('#1640 #2251 same-domain leads keep distinct unlinked office citations', as
   const job = createJob(db, 'owner', { business_name: 'Seller', industry: 'services', location: 'London' })
   db.prepare("UPDATE scan_jobs SET status='running', icp=? WHERE id=?").run(JSON.stringify({ who: ['Owner'], where: ['London'] }), job)
   const prose = 'Forest Care provides essential services in London. Our practice welcomes new clients and provides our community with advice and support at every step.'
-  const sources = [origin + '/about-us', origin + '/company']
+  const sources = [origin + '/about-us', origin + '/about']
   for (const [i, source] of sources.entries()) {
     db.prepare("INSERT INTO leads (id,scan_job_id,company,source_kind,signal,source_url,evidence_excerpt,confidence,score) VALUES (?,?,?,'discover','Accepting new clients',?,?,90,80)")
       .run('lead-' + i, job, 'Forest Care', source, prose)
@@ -233,7 +233,7 @@ test('#1640 #2251 same-domain leads keep distinct unlinked office citations', as
       '/robots.txt': 'User-agent: *\nAllow: /',
       '/': '<p>' + prose + '</p>' + ld({ ...org, telephone: undefined }),
       '/about-us': '<p>' + prose + '</p><p>Office phone: 416-555-0123</p>',
-      '/company': '<p>' + prose + '</p><p>Office phone: 416-555-0123</p>',
+      '/about': '<p>' + prose + '</p><p>Office phone: 416-555-0123</p>',
     }
     const body = u.origin === origin ? pages[u.pathname] : undefined
     return { status: body ? 200 : 404, body: body ?? '', finalUrl: raw }
