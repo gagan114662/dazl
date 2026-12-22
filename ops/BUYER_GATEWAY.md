@@ -27,9 +27,12 @@ A gateway asked to stop (SIGTERM from systemd, or Ctrl-C) finishes the calls it 
 not end a search in progress with no leads (#2124):
 
 - `/health` keeps answering 200, with `"draining": true`, and the search bridge (`ops/transport_launcher.py`) keeps answering.
-- A new `/api/hermes/analyze` gets 429 `gateway_refused`, the answer a full gateway gives. The app asks again after about 2 s and
-  4 s and, if the gateway is still refusing, leaves that one question unanswered at no charge.
-- It waits up to 120 s (`DRAIN_MAX_S`, the app's own wait for an answer) for the running calls, then closes its ports and exits.
+- A new `/api/hermes/analyze` waits until the running calls are done (at most its 15 s queue wait), then gets 429
+  `gateway_refused`, the answer a full gateway gives. The app asks again about 2 s later, by then of the next process; if it is
+  refused twice more it leaves that one question unanswered at no charge.
+- Every answer closes its connection, and the gateway waits for connections a caller kept open to close rather than closing
+  them itself, since a question may already be on its way down one.
+- All of this takes at most 120 s (`DRAIN_MAX_S`, the app's own wait for an answer); then it closes its ports and exits.
 
 The unit that runs it must allow this. `install-buyer-gateway.sh` writes these settings; a hand-written unit needs them too:
 

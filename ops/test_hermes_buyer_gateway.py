@@ -853,12 +853,15 @@ asyncio.run(main())
 
 class RestartDrain(unittest.IsolatedAsyncioTestCase):
     """#2124: on 2026-12-20 the box's gateways died mid-search; the app counts a lost answer as possibly billed and ended
-    the search with 0 leads. A restart (SIGTERM from systemd) must let the running call finish, and a question sent while
-    the old process has gone and the new one is starting must wait for the new one instead of being refused."""
+    the search with 0 leads. A restart (SIGTERM from systemd) must let the running call finish; a new question must wait
+    for it before getting the busy answer, so the app's next try finds the next process (a drill of 2026-12-22 that
+    turned questions away at once lost three of six companies); a question sent down a connection the caller kept open
+    from before the stop must be answered, not cut (the same drill lost one that way, ending the search); and a question
+    sent while the old process has gone and the new one is starting must wait for the new one instead of being refused."""
 
     async def test_a_restart_answers_the_running_call_and_the_next_process_answers_what_came_in_between(self):
-        import asyncio, signal, socket, subprocess, sys, tempfile
-        from aiohttp import ClientSession, ClientTimeout
+        import asyncio, json, re, signal, socket, subprocess, sys, tempfile
+        from aiohttp import ClientSession, ClientTimeout, TCPConnector
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
         script, release, started = (os.path.join(work.name, name) for name in ('service.py', 'release', 'started'))
@@ -898,9 +901,18 @@ class RestartDrain(unittest.IsolatedAsyncioTestCase):
                     return seen
             self.fail('%s never logged; it wrote %r' % (word, seen))
 
-        client = ClientSession(headers={'Authorization': 'Bearer restart-fixture-token'}, timeout=ClientTimeout(total=30))
+        # This client opens a connection per request; the connection kept open between requests is `kept` below.
+        client = ClientSession(headers={'Authorization': 'Bearer restart-fixture-token'}, timeout=ClientTimeout(total=30),
+                               connector=TCPConnector(force_close=True))
         self.addAsyncCleanup(client.close)
         model = 'http://127.0.0.1:%d' % model_port
+
+        async def kept_health():
+            kept_writer.write(b'GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer restart-fixture-token\r\n\r\n')
+            await kept_writer.drain()
+            head = (await asyncio.wait_for(kept_reader.readuntil(b'\r\n\r\n'), 30)).decode().lower()
+            body = json.loads(await kept_reader.readexactly(int(re.search(r'content-length: (\d+)', head).group(1))))
+            return head.split(' ')[1], 'connection: close' in head, body['draining']
 
         async def ask(prompt):
             async with client.post(model + '/api/hermes/analyze', json={'prompt': prompt, 'max_tokens': 1024}) as response:
@@ -912,19 +924,26 @@ class RestartDrain(unittest.IsolatedAsyncioTestCase):
 
         old = start()
         self.assertEqual(await health(), (200, False))
+        kept_reader, kept_writer = await asyncio.open_connection('127.0.0.1', model_port)
+        self.addCleanup(kept_writer.close)
+        self.assertEqual(await kept_health(), ('200', False, False))
         held = asyncio.create_task(ask('HOLD research turn for the company on the evidence page'))
         await asyncio.to_thread(through_fifo, started, 'r')
         old.send_signal(signal.SIGTERM)
         await asyncio.to_thread(read_until, old, 'gateway_draining')
 
         self.assertEqual(await health(), (200, True))
-        self.assertEqual(await ask('Research turn asked while the gateway stops'), (429, {'error': 'gateway_refused'}))
+        turned = asyncio.create_task(ask('Research turn asked while the gateway stops'))
         async with client.post('http://127.0.0.1:%d/search' % search_port, json={'queries': ['companies announcing a new office']}) as response:
             self.assertEqual(response.status, 200)
         self.assertFalse(held.done())
+        self.assertFalse(turned.done())
 
         await asyncio.to_thread(through_fifo, release, 'w')
         self.assertEqual((await held)[0], 200)
+        self.assertEqual(await turned, (429, {'error': 'gateway_refused'}))
+        self.assertEqual(await kept_health(), ('200', True, True))
+        self.assertEqual(await asyncio.wait_for(kept_reader.read(), 30), b'')
         await asyncio.to_thread(read_until, old, 'gateway_drained')
         self.assertEqual(await asyncio.to_thread(old.wait, 20), 0)
 
