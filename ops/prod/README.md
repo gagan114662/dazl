@@ -170,3 +170,7 @@ and the certificates come from Caddy's local authority. The bridge is not instal
 The switch back after a failed public smoke, `--stop-port` and the boot-state recovery still run only against fakes
 (`test_prod_prebuilt.py`, `test_prod_v2.py`), and a release that fails during the stability window is not rehearsed. The real
 box's own first run of a changed script is still the proof for the box.
+
+The [installer regression](../release/test_installer.py) checks the pass binding with two commits that share the same
+release scripts and check list. The installer refuses the unchecked commit before running the production driver, even
+with the checked commit's current attempt. It then accepts that same pass for the checked commit.
