@@ -18,6 +18,7 @@ import { contactTotals, type ResultContactLead } from './result-contacts'
 import { readLeadsSort, writeLeadsSort, sortLeads, type LeadsSort, type LeadsSortKey } from './leads-table-sort.ts'
 import { BULK_MAX, NO_BULK_VIEW, afterBulk, rowResultText, toggle, prune, selectAll, type BulkActions, type BulkView } from './leads-bulk.ts'
 import { LeadsBulkBar } from './leads-bulk-bar'
+import { REJECT_PRESETS, presetsFor } from './reject-reasons.ts'
 import { sourceQuoteDisplay } from './source-quote-display'
 
 type TableLead = Parameters<typeof leadCardSummary>[0] & ResultContactLead & { lookalike_fit?: LookalikeFit | null }
@@ -71,7 +72,7 @@ export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approve
   const scope = jobId + '/' + tab
   // Ticked rows (#1038), kept per search and tab. Only rows still in the list count, so a lead that was approved,
   // rejected or filtered away is never acted on unseen.
-  const selectable = !!bulk && (tab === 'review' || tab === 'approved')
+  const selectable = !!bulk && (tab === 'review' || tab === 'approved' || tab === 'research')
   const [bulkViews, setBulkViews] = useState<Record<string, BulkView>>({})
   const mine = bulkViews[scope] ?? NO_BULK_VIEW
   const rowIds = rows.map(({ l }) => l.id)
@@ -129,7 +130,8 @@ export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approve
         </div>
       </div>
       {totals.lines > 0 && <p className="result-consent">Before calling or texting a U.S. or Canadian number, check consent and do-not-call rules.</p>}
-      {selectable && <LeadsBulkBar scope={scope} actions={bulk} note={mine.note}
+      {selectable && <LeadsBulkBar scope={scope} actions={tab === 'research' ? { reject: bulk.reject } : bulk} note={mine.note}
+        reasons={tab === 'research' ? REJECT_PRESETS.filter(p => picked.every(id => { const lead = leads.find(l => l.id === id); return lead && presetsFor(lead).some(option => option.code === p.code) })) : undefined}
         chosen={picked}
         onClear={() => pick([])}
         onDone={(done, results, note) => setBulkViews(views => afterBulk(views, done, results, note))} />}
