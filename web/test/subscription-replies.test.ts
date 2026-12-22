@@ -8,6 +8,7 @@ import { randomBytes } from 'node:crypto'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { saveKey } from '../lib/llm/key-store.ts'
 import { draftReply, gradeBuyerIntent, listThreads } from '../lib/replies/threads.ts'
+import { modelKeyOwner } from '../lib/ops/model-credential.ts'
 
 const master = randomBytes(32)
 const KEY = 'sk-ant-' + 'k'.repeat(90) + 'AAAA'
@@ -67,9 +68,9 @@ const withEnv = async <T>(vars: Record<string, string>, fn: () => Promise<T>): P
 }
 const PLATFORM = 'sk-ant-' + 'p'.repeat(90) + 'BBBB'
 function anthropic(text: string) {
-  const seen: { url: string; key: string | null }[] = []
+  const seen: { url: string; key: string | null; owner: ReturnType<typeof modelKeyOwner> }[] = []
   const fetchImpl = (async (input: unknown, init?: RequestInit) => {
-    seen.push({ url: String(input), key: new Headers(init?.headers).get('x-api-key') })
+    seen.push({ url: String(input), key: new Headers(init?.headers).get('x-api-key'), owner: modelKeyOwner() })
     return Response.json({ content: [{ type: 'text', text }], usage: { input_tokens: 100, output_tokens: 30 }, model: 'claude-sonnet-4-6', stop_reason: 'end_turn' })
   }) as unknown as typeof fetch
   return { seen, fetchImpl }
@@ -79,9 +80,25 @@ test('with the api_key setting on, an account without a key is drafted for with 
   const out = await draftReply(d, 't1', listThreads(d, 't1', 10)[0].id, { sells: 'Sales software', website: '' }, { fetchImpl: a.fetchImpl, master, now: 1_800_000_000 })
   assert.deepEqual(out, { draft: 'Shared inbox plus a light sequencer works for a team that size.', status: 'draft' })
   assert.deepEqual(a.seen.map(s => s.key), [PLATFORM])
+  assert.deepEqual(a.seen.map(s => s.owner), ['platform'])
+  const judged = anthropic('yes')
+  assert.equal(await gradeBuyerIntent(d, 't1', thread, { fetchImpl: judged.fetchImpl, master }), 'yes')
+  assert.deepEqual(judged.seen.map(s => s.owner), ['platform'])
 }))
-test('with the setting off, an account without a key still gets no_key even when a platform key is configured', () => withEnv({ DAZL_TRIAL_ANTHROPIC_KEY: PLATFORM }, async () => {
+test('with the setting off, an account without a key still gets no_key even when a platform key is configured', () => withEnv({
+  DAZL_MODEL_ACCESS: 'off', DAZL_TRIAL_ANTHROPIC_KEY: PLATFORM,
+  HERMES_GATEWAY_URL: '', DAZL_HERMES_GATEWAY_TOKEN: '', DAZL_HERMES_SEARCH: '0',
+}, async () => {
   const d = setup(false), a = anthropic('x')
   assert.deepEqual(await draftReply(d, 't1', listThreads(d, 't1', 10)[0].id, { sells: '', website: '' }, { fetchImpl: a.fetchImpl, master }), { error: 'no_key' })
   assert.equal(a.seen.length, 0)
+}))
+
+test('a tenant key stays customer-owned after the platform path', () => withEnv({
+  DAZL_MODEL_ACCESS: 'off', HERMES_GATEWAY_URL: '', DAZL_HERMES_GATEWAY_TOKEN: '', DAZL_HERMES_SEARCH: '0',
+}, async () => {
+  const d = setup(true), a = anthropic('A useful reply with enough detail to be accepted.')
+  const out = await draftReply(d, 't1', listThreads(d, 't1', 10)[0].id, { sells: 'Sales software', website: '' }, { fetchImpl: a.fetchImpl, master })
+  assert.deepEqual(out, { draft: 'A useful reply with enough detail to be accepted.', status: 'draft' })
+  assert.deepEqual(a.seen.map(s => [s.key, s.owner]), [[KEY, 'customer']])
 }))
