@@ -288,10 +288,10 @@ test('#1640 #2251 a timed-out optional replay keeps checked hint observations on
   const db = new Database(':memory:')
   t.after(() => db.close())
   migrateAllSqlite(db)
-  const timedHost = 'forest-care.example'
+  const timedHost = 'forestcare.example'
   const timedOrigin = 'https://' + timedHost
   const publisher = 'https://publisher.example/deadline-forest-care'
-  const hint = timedOrigin + '/evidence-special'
+  const hint = timedOrigin + '/about-us'
   const job = createJob(db, 'owner', { business_name: 'Seller', industry: 'services', location: 'London' })
   db.prepare("UPDATE scan_jobs SET status='running', icp=? WHERE id=?").run(JSON.stringify({ who: ['Owner'], where: ['London'] }), job)
   const prose = 'Forest Care provides essential services in London. Our practice welcomes new clients and provides our community with advice and support at every step.'
@@ -314,6 +314,10 @@ test('#1640 #2251 a timed-out optional replay keeps checked hint observations on
       if (exact) clock += 2000
       return { status: 200, body: '<p>' + prose + '</p><p>Office phone: +1 416 555 0123</p>', finalUrl: raw }
     }
+    // A small site has only its home page. Each 200 page spends the host's
+    // five-page cap, and the ordinary crawl must leave a slot free for the
+    // cited about page's replay, so every other path answers 404.
+    if (u.pathname !== '/' && u.pathname !== '/robots.txt') return { status: 404, body: '', finalUrl: raw }
     const body = u.pathname === '/robots.txt' ? 'User-agent: *\\nAllow: /' :
       u.pathname === '/' ? '<p>' + prose + '</p>' + ld({ ...org, url: timedOrigin + '/', telephone: '+1 416 555 0123' }) :
       '<p>' + prose + '</p>'

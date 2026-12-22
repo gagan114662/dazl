@@ -2320,6 +2320,13 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
                 ...(row.additionalMainLinePages ?? []), prior.url, ...(prior.additionalMainLinePages ?? []),
               ])].filter(url => url !== row.url)
               found.set(key, { ...row, ...(additionalMainLinePages.length ? { additionalMainLinePages } : {}) })
+            } else if (row.kind === 'phone' && row.label === 'Company main line' && prior.kind === 'phone' &&
+                prior.label === 'Company main line' && prior.url === row.url) {
+              // The same line on the same page: the replay's checked hint
+              // citation rides on the row's additional pages, so keep it.
+              const pages = [...new Set([...(prior.additionalMainLinePages ?? []), ...(row.additionalMainLinePages ?? [])])]
+                .filter(url => url !== prior.url && strictSeen.has(url))
+              if (pages.length) found.set(key, { ...prior, additionalMainLinePages: pages })
             }
           }
           const completed = { ...c, found: [...found.values()] }
