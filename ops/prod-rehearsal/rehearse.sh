@@ -293,6 +293,7 @@ ok "the forge serves the origin and the prebuilt assets over https"
 step "generation A is live as production runs it: dazl-prod@3104, enabled at boot, behind the dazl.ai block"
 # the app user cannot enter the runner's checkout, so the setup runs a root-owned copy of the release's own script
 PULL=$WORK/pull-release.sh; install -m 755 "$REPO/ops/prod/pull-release.sh" "$PULL"
+install -m 755 "$REPO/ops/prod/check-hydration.mjs" "$WORK/check-hydration.mjs"
 A=${SHA[A]}; DIR_A=$RELEASE_ROOT/dazl-${A:0:8}-prod
 env PROD_PREBUILT_BASE_URL="$FORGE_URL/prod-prebuilt" bash "$PULL" fetch "$A"
 as_app git clone -q "$FORGE_URL/dazl.git" "$DIR_A"
@@ -307,7 +308,7 @@ for _ in $(seq 1 60); do read -r c A_INST < <(identity "$PUBLIC"); [ "$c" = "$A"
 [ "$(ps -o user= -p "$(systemctl show -p MainPID --value dazl-prod@3104.service)" | tr -d ' ')" = "$APP_USER" ] || fail "dazl-prod@3104 does not run as $APP_USER"
 serves "$PUBLIC" A
 # the deploy's own browser check, as the app user, through Caddy: proves a browser is found and trusts the local authority
-as_app timeout -k 5 120 /usr/local/bin/node "$LIB/check-hydration.mjs" "$PUBLIC" || fail "the hydration check does not pass on generation A"
+as_app timeout -k 5 120 /usr/local/bin/node "$WORK/check-hydration.mjs" "$PUBLIC" || fail "the hydration check does not pass on generation A"
 expect_unit 3104 active enabled
 ok "$PUBLIC answers generation A, instance $A_INST, from dazl-prod@3104 running as $APP_USER"
 
