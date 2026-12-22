@@ -14,7 +14,7 @@
 // already alerted is not new, so it is not listed and not counted; a run left with nothing new mails nothing. A run
 // that is not mailed (paused or deleted play, no confirmed address, outside MAIL_WINDOW_S) claims nothing, so another
 // play that finds its companies still mails them; a send that fails gives back what the run claimed.
-// To whom: the account's own verified address (the founder of the workspace; never an unverified address).
+// To whom: the workspace founder's verified address; after erasure, the oldest verified team owner.
 // Once only, across ticks, instances and crashes: the run is claimed in the same transaction that reads it, by a
 // reserved row in the play's own memory (watch_seen 'mail:<job id>'; a company key is a domain or [a-z0-9] name and
 // never contains ':'). The claim commits before the send, so a crash or a send failure can lose one email but never
@@ -33,6 +33,7 @@ import { savedPlayTitle } from './play-card.ts'
 import { createHash } from 'node:crypto'
 import { LeaseLost, StaleLeaseWrite } from './shared/lease.ts'
 import { captureError } from './ops/errors.ts'
+import { verifiedWorkspaceRecipientStep } from './workspace-recipient.ts'
 import { isFirstPlayRepeatStep } from './play-funding.ts'
 import { sourceEntryText } from './source-progress-copy.ts'
 
@@ -51,9 +52,6 @@ const DUE_SQL = `SELECT j.id AS job_id, j.user_id, w.id AS watch_id, j.finished_
   ORDER BY j.finished_at, j.id LIMIT ${BATCH}`
 const NEW_LEADS_SQL = `SELECT l.company, l.signal FROM leads l WHERE l.scan_job_id = ? AND l.watch_new = 1 AND ${VISIBLE_LEAD} ORDER BY l.score DESC, l.id LIMIT ?`
 const NEW_COUNT_SQL = `SELECT count(*) AS n FROM leads l WHERE l.scan_job_id = ? AND l.watch_new = 1 AND ${VISIBLE_LEAD}`
-// the workspace's founder (a personal workspace's id is its founder's user id), verified addresses only
-const TO_SQL = `SELECT u.email FROM users u WHERE u.email_verified_at IS NOT NULL AND u.id = COALESCE((SELECT o.created_by FROM organizations o WHERE o.id = ?), ?)`
-
 type Due = { job_id: string; user_id: string; watch_id: string; finished_at: number }
 export interface PlayRunMail { userId: string; to: string; subject: string; text: string }
 
@@ -105,7 +103,7 @@ function* claimRun(t: Tx, d: Due, fence: Fence, base: string, now: number, parti
   // read under the claim: a play paused or deleted since the list was read mails nothing (the claim stays: once only)
   const w = yield* t.get<{ query: string; active: number }>('SELECT query, active FROM watches WHERE id = ? AND user_id = ?', [d.watch_id, d.user_id])
   if (!w || Number(w.active) !== 1) return null
-  const to = (yield* t.get<{ email: string }>(TO_SQL, [d.user_id, d.user_id]))?.email
+  const to = (yield* verifiedWorkspaceRecipientStep(t, d.user_id))?.email
   if (typeof to !== 'string' || !to.includes('@') || /[\r\n]/.test(to)) return null
   // #883: only a run that is about to be mailed claims its companies; one another play already alerted leaves the list
   yield* claimWatchAlertsStep(t, d.watch_id, d.job_id, now)
