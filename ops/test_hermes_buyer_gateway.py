@@ -9,6 +9,12 @@ assert spec is not None and spec.loader is not None
 gateway = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gateway)
 
+CODEX_NOTICE = (b'WARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately '
+                b'rejects approval requests it receives.\n- To review requests yourself, run this turn from the TUI.\n'
+                b"- To change the thread's saved reviewer, pass `--config 'approvals_reviewer=\"auto_review\"'` to `codex exec resume`.\n"
+                b'- To disable approval prompts for this and future turns, pass `--config` to `codex exec resume`.\n')
+
+
 class BoundedCompletion(unittest.TestCase):
     def fixture(self, reply_error=False):
         calls = []
@@ -482,6 +488,11 @@ class CodexTestRoute(unittest.TestCase):
                 (b'{"type":"thread.started","thread_id":"abc"}\n' + start, b'', True, 504),
                 (start + b'{"type":"item.completed","item":{"text":"API rate limits"}}', b'', True, 502),
                 (start, b'Authentication required', True, 502),
+                # Codex prints this notice on every non-interactive run (seen on the box, 2026-12-22): it is not an error.
+                (start, CODEX_NOTICE, True, 504),
+                (start, CODEX_NOTICE + b'Authentication required\n', True, 502),
+                (start, CODEX_NOTICE + b'HTTP 429\n', True, 429),
+                (start, CODEX_NOTICE, False, 502),
                 (start, b'', False, 502),
                 (b'', b'', True, 502),
                 (start + b'{"type":"error","message":"usage_limit_reached"}', b'', True, 429),
@@ -811,6 +822,27 @@ class ClaudeCodeRoute(unittest.TestCase):
             run, _ = self.run_with(self.stream(init, self.RESULT), code)
             with self.assertRaises(gateway.ClaudeFailed):
                 gateway.claude_code_complete({'prompt': 'x'}, run=run, environ=self.ENV)
+
+    def test_a_slow_research_turn_can_be_asked_again_and_other_slow_answers_cannot(self):
+        import subprocess
+        limits = []
+        def run(command, **kwargs):
+            limits.append(kwargs['timeout'])
+            raise subprocess.TimeoutExpired(command, kwargs['timeout'])
+        for kind in ('buyer_research_turn', 'buyer_qualify'):
+            with self.assertRaises(gateway.CodexTurnTimeout):
+                gateway.claude_code_complete({'prompt': 'x', 'response_kind': kind}, run=run, environ=self.ENV)
+        for kind in ('buyer_candidates', None):
+            with self.assertRaises(gateway.ClaudeFailed):
+                gateway.claude_code_complete({'prompt': 'x', **({'response_kind': kind} if kind else {})}, run=run, environ=self.ENV)
+        self.assertEqual(limits, [45, 45, 100, 100], 'two research turns must fit in the time the app waits')
+
+    def test_the_model_asked_is_the_one_the_gateway_says_it_serves(self):
+        # dazl stops a search whose answer comes from a model it has no price for.
+        run, seen = self.run_with(self.stream(self.INIT, self.RESULT))
+        gateway.claude_code_complete({'prompt': 'x'}, run=run, environ=self.ENV)
+        command = seen[0][0]
+        self.assertEqual(command[command.index('--model') + 1], gateway.MODEL)
 
     def test_a_proven_claude_code_limit_hands_over_to_chatgpt(self):
         ledger = gateway.PlanLedger(lambda: 100.0)
