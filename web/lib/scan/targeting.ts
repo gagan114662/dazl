@@ -428,7 +428,7 @@ function unprovenSignals(icp: string | null | undefined, conds: Condition[]): Un
 // #2084: how each wording saved as a buying signal was read for this request, for the scan outcome. Nothing is dropped silently:
 //   grammar        the English grammar above read it into a condition;
 //   wording_table  the multilingual table (signal-wordings.ts) read it as hiring / not hiring, then the same grammar compiled it;
-//   search_model   neither read it, but the request or separately reviewed signals give it to the search's model as written;
+//   search_model   neither read it, but the request or separately reviewed signals will give it to the search model as written;
 //                  the plan checks nothing for it, and no lead counts as proven by it;
 //   unread         neither read it and the search model is not given the wording.
 // Pure and deterministic from the job's own stored request and profile, so the outcome can say it for any scan, past or running.
@@ -437,7 +437,7 @@ export const MAX_SIGNAL_READINGS = 20
 // the request as the search's model receives it is cut at this length (lib/discover/agent.ts userMessage)
 const REQUEST_SENT_CHARS = 1000
 export const UNREAD_WORDING = (text: string): string => `“${text}”: this wording couldn't be turned into a search; try rewording it`
-const SENT_AS_WRITTEN = (text: string): string => `“${text}”: given to the search's model as written. It could not be turned into a condition dazl checks, so no lead is counted as proven by it; reword it to have it checked`
+const SENT_AS_WRITTEN = (text: string): string => `“${text}”: the search model receives this wording as written if the search runs. It could not be turned into a condition dazl checks, so no lead is counted as proven by it; reword it to have it checked`
 export function signalReadings(query: string | null | undefined, icp: string | null | undefined, reviewed: readonly string[] = []): SignalReading[] {
   let list: unknown = []
   try { list = icp ? (JSON.parse(icp) as { signals?: unknown } | null)?.signals ?? [] : [] } catch { list = [] }
