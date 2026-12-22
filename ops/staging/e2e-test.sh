@@ -49,7 +49,7 @@ export DAZL_ALLOW_HOST_BUILD=throwaway-machine
 export STAGING_ROOT="$T/root" STAGING_ENV_FILE="$T/etc/env" STAGING_PORT=$PORT STAGING_USER=$U STAGING_REPO_URL="file://$T/origin.git" STAGING_RESTART="$T/restart.sh" STAGING_STOP="$T/stop.sh" PROD_DB_PATH="$T/prod/app.db"
 mkdir -p "$T/root"; chown "$U" "$T/root"
 # installed as docs/STAGING.md says: root-owned scripts outside the service account's home, a root-only recovery root
-install -d -m 755 "$T/lib"; install -m 755 "$SRC/ops/staging/deploy.sh" "$SRC/ops/staging/recovery_point.py" "$SRC/ops/staging/contain.py" "$SRC/ops/carry-static.sh" "$T/lib/"
+install -d -m 755 "$T/lib"; install -m 755 "$SRC/ops/staging/deploy.sh" "$SRC/ops/staging/recovery_point.py" "$SRC/ops/staging/contain.py" "$SRC/ops/carry-static.sh" "$SRC/ops/health-smoke.mjs" "$T/lib/"
 install -d -m 700 "$T/recovery" "$T/state"; export STAGING_RECOVERY_ROOT="$T/recovery" STAGING_STATE_ROOT="$T/state"
 D="bash $T/lib/deploy.sh"
 sha() { git -C "$T/origin.git" rev-parse main; }

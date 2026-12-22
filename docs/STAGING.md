@@ -85,7 +85,7 @@ Nothing in staging uses production data or keys: a fresh master key, test-mode S
 4. **Units and the deploy script.** From a checkout of `main`:
    ```sh
    install -d -o root -g root -m 755 /usr/local/lib/dazl-staging
-   install -o root -g root -m 755 ops/staging/deploy.sh ops/staging/pull-prebuilt.sh ops/staging/recovery_point.py ops/staging/contain.py ops/carry-static.sh /usr/local/lib/dazl-staging/
+   install -o root -g root -m 755 ops/staging/deploy.sh ops/staging/pull-prebuilt.sh ops/staging/recovery_point.py ops/staging/contain.py ops/carry-static.sh ops/health-smoke.mjs /usr/local/lib/dazl-staging/
    install -d -o root -g root -m 700 /var/lib/dazl-staging-recovery /var/lib/dazl-staging-deploy
    install -m 644 ops/staging/dazl-staging.service ops/staging/dazl-staging-prebuilt.service ops/staging/dazl-staging-prebuilt.timer /etc/systemd/system/
    # set PROD_ENV_FILE in dazl-staging-prebuilt.service to production's real env file

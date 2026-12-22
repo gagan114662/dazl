@@ -55,13 +55,14 @@ class WorkflowOrder(unittest.TestCase):
     def test_a_failing_staging_check_stops_before_production_is_touched(self):
         calls, failed = self.play(fail='run-batch.mjs ops/acceptance/batches/x.json https://staging.dazl.ai')
         self.assertTrue(failed.startswith('Staging checks'))
-        self.assertEqual([c for c in calls if c.startswith('ssh')], [f'ssh installer --staging {SHA}'])
+        self.assertEqual([c for c in calls if c.startswith('ssh')], [f'ssh installer --staging {SHA}', f'ssh installer --unhold {SHA}'],
+                         'a failed check gives staging back to its timer and nothing reaches production')
         self.assertFalse([c for c in calls if 'https://dazl.ai' in c])
 
     def test_a_staging_that_does_not_serve_the_commit_stops_before_production_is_touched(self):
         calls, failed = self.play(fail='health-smoke.mjs https://staging.dazl.ai')
         self.assertTrue(failed.startswith('Staging checks'))
-        self.assertEqual([c for c in calls if c.startswith('ssh')], [f'ssh installer --staging {SHA}'])
+        self.assertEqual([c for c in calls if c.startswith('ssh')], [f'ssh installer --staging {SHA}', f'ssh installer --unhold {SHA}'])
 
 
 if __name__ == '__main__':

@@ -232,6 +232,48 @@ esac
         r = self.run_installer('--status', repo=self.t / 'gone')
         self.assertEqual(r.returncode, 1); self.assertIn('someone else owns or can write', r.stderr)
 
+    # Intent (review): one successful staging run authorises one promotion; another needs another run.
+    def test_a_staging_run_authorises_one_pass_only(self):
+        sha = self.commit('one')
+        for step in ('--staging', '--staged'): self.assertEqual(self.run_installer(step, sha).returncode, 0)
+        again = self.run_installer('--staged', sha)
+        self.assertEqual(again.returncode, 1, 'the spent staging record cannot issue a second pass')
+        self.assertEqual(self.run_installer(sha).returncode, 0)
+        self.assertEqual(self.run_installer('--staged', sha).returncode, 1)
+        self.assertEqual(self.run_installer(sha).returncode, 1)
+        for step in ('--staging', '--staged'): self.assertEqual(self.run_installer(step, sha).returncode, 0)
+        self.assertEqual(self.run_installer(sha).returncode, 0, 'a new check authorises a new promotion')
+
+    # Intent (review): the hold lasts through the checks and then ends, whichever way they end.
+    def hold(self):
+        return self.t / 'pstate' / 'hold'
+
+    def test_failed_staging_checks_give_staging_back(self):
+        sha = self.commit('one'); self.assertEqual(self.run_installer('--staging', sha).returncode, 0)
+        self.hold().write_text('9999999999')
+        self.assertEqual(self.run_installer('--unhold', sha).returncode, 0)
+        self.assertFalse(self.hold().exists())
+
+    def test_a_hold_is_only_given_back_for_a_commit_that_took_it(self):
+        sha = self.commit('one'); other = self.commit('two')
+        self.assertEqual(self.run_installer('--staging', sha).returncode, 0)
+        self.hold().write_text('9999999999')
+        self.assertEqual(self.run_installer('--unhold', other).returncode, 0)
+        self.assertTrue(self.hold().exists())
+
+    def test_a_promotion_shortens_the_hold_and_a_failed_one_gives_staging_back(self):
+        good = self.commit('good')
+        for step in ('--staging', '--staged'): self.assertEqual(self.run_installer(step, good).returncode, 0)
+        self.hold().write_text('9999999999')
+        self.assertEqual(self.run_installer(good, DAZL_HOLD_AFTER_SWITCH_S='100').returncode, 0)
+        import time
+        self.assertLess(int(self.hold().read_text()), int(time.time()) + 200)
+        bad = self.commit('bad', prod_exit=1)
+        for step in ('--staging', '--staged'): self.assertEqual(self.run_installer(step, bad).returncode, 0)
+        self.hold().write_text('9999999999')
+        self.assertEqual(self.run_installer(bad).returncode, 1)
+        self.assertFalse(self.hold().exists())
+
     def tree_of(self, sha):
         return git(self.repo, 'rev-parse', f'{sha}:ops')
 

@@ -27,7 +27,9 @@ CADDY=/etc/caddy/Caddyfile JOURNALD=/etc/systemd/journald.conf.d/dazl.conf
 KEEP=/var/lib/dazl-1083-rollback  # not in $LIB, where check-installed.sh refuses any extra file (#1191)
 LEDGER_DIR=/var/lib/dazl-ledger LEDGER=/var/lib/dazl-ledger/tombstones.jsonl
 # Only these two are installed by hand; the installer (ops/release/installer.sh, installed as deploy-prod.sh) unpacks every other script with the release it deploys.
-SCRIPTS='run-release.sh'
+SCRIPTS='run-release.sh deploy-prod.sh'
+# deploy-prod.sh on the box is the installer, not the script of that name in ops/prod
+src() { if [ "$1" = deploy-prod.sh ]; then echo "$HERE/../release/installer.sh"; else echo "$HERE/$1"; fi; }
 JOBS='dazl-backup dazl-backup-check dazl-staging-prebuilt'  # timers that read the database or the run env
 BACKUPS='dazl-backup dazl-backup-check'  # units that run code from the live release
 BACKUP_ETC=/etc/dazl-backup
@@ -147,7 +149,7 @@ done
 [ -f "$OLD/dazl-pr16-run.env" ] && [ ! -L "$OLD/dazl-pr16-run.env" ] || die "$OLD/dazl-pr16-run.env is missing or already a link"
 live_rel=$(sed -n 's/^DAZL_RELEASE=//p' "$PORTCONF/$live_port.conf")
 [[ $live_rel == "$OLD"/dazl-*-prod && -d $live_rel ]] || die "the live release '$live_rel' is not under $OLD"
-for f in dazl-prod@.service $SCRIPTS journald-dazl.conf; do [ -f "$HERE/$f" ] || die "$HERE/$f missing"; done
+for f in dazl-prod@.service $SCRIPTS journald-dazl.conf; do [ -f "$(src "$f")" ] || die "$(src "$f") missing"; done
 grep -q '^User=dazl-prod$' "$HERE/dazl-prod@.service" || die "$HERE/dazl-prod@.service is not the #1083 unit"
 grep -q -- '-H 127.0.0.1' "$HERE/run-release.sh" || die "$HERE/run-release.sh is not the #1083 runner"
 grep -q '^User=ubuntu$' "$UNIT" || die "$UNIT is not the old unit (a half-done rollback?): run --rollback first"
@@ -172,7 +174,7 @@ log "journal now: $(journalctl --disk-usage 2>/dev/null | grep -oE '[0-9.]+[KMGT
 run install -d -o root -g root -m 700 "$KEEP"
 run cp -p "$UNIT" "$KEEP/"
 # never replace a kept original with the new file an unfinished rollback may have left installed
-for f in $SCRIPTS; do if [ -f "$KEEP/$f" ] && cmp -s "$LIB/$f" "$HERE/$f"; then log "keeping the earlier copy of $f"; else run cp -p "$LIB/$f" "$KEEP/"; fi; done
+for f in $SCRIPTS; do if [ -f "$KEEP/$f" ] && cmp -s "$LIB/$f" "$(src "$f")"; then log "keeping the earlier copy of $f"; else run cp -p "$LIB/$f" "$KEEP/"; fi; done
 id "$U" >/dev/null 2>&1 || run useradd --system --user-group --home-dir "$NEW/home" --no-create-home --shell /usr/sbin/nologin "$U"
 run usermod -aG "$U" ubuntu
 run install -d -o "$U" -g "$U" -m 2770 "$NEW" "$NEW/home" "$NEW/home/.cache"
@@ -201,8 +203,7 @@ ledger_to "$U"
 run ln -sfn "$NEW/$(basename "$live_rel")" "$NEW/dazl-current"
 run rm -f "$OLD/dazl-current"
 run install -o root -g root -m 644 "$HERE/dazl-prod@.service" "$UNIT"
-for f in $SCRIPTS; do run install -o root -g root -m 755 "$HERE/$f" "$LIB/$f"; done
-run install -o root -g root -m 755 "$HERE/../release/installer.sh" "$LIB/deploy-prod.sh"
+for f in $SCRIPTS; do run install -o root -g root -m 755 "$(src "$f")" "$LIB/$f"; done
 run chown -R "$U:$U" "$backup_dir"
 run chgrp "$U" "$BACKUP_ETC"; [ -z "$recip" ] || run chgrp "$U" "$recip"
 for s in $BACKUPS; do
@@ -231,5 +232,7 @@ listen=$(ss -ltnH "sport = :$live_port" | awk '{print $4}' | sort -u | tr '\n' '
 if runuser -u "$U" -- sudo -n true 2>/dev/null; then warn "$U has sudo"; fi
 systemctl start dazl-backup.service || warn "a backup run as $U (journalctl -u dazl-backup)"
 systemctl start dazl-backup-check.service || warn "the backup check (journalctl -u dazl-backup-check)"
-[ "$(curl -sS --max-time 15 --max-redirs 0 -w '\n%{http_code}' https://dazl.ai/api/health | node "$HERE/../health-smoke.mjs" --judge ready | cut -d' ' -f1)" != - ] || warn "https://dazl.ai/api/health is not healthy"
+# the shared verdict (ops/health-smoke.mjs): the request and the judge must both succeed and name a commit
+public_healthy() { local got; got=$(curl -sS --max-time 15 --max-redirs 0 -w '\n%{http_code}' https://dazl.ai/api/health | node "$HERE/../health-smoke.mjs" --judge ready) || return 1; [[ ${got%% *} =~ ^[0-9a-f]{40}$ ]]; }
+public_healthy || warn "https://dazl.ai/api/health is not healthy"
 [ "$bad" = 0 ] && log "all checks passed" || { log "the site is up, but fix the checks above or run --rollback"; exit 1; }

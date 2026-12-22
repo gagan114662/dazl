@@ -5,6 +5,7 @@
 #
 #   deploy-prod.sh --staging <40-hex sha>    release <sha> to staging with that commit's ops/staging scripts, and hold
 #                                            staging on it while its checks run
+#   deploy-prod.sh --unhold <40-hex sha>     the staging checks failed: give staging back to its timer
 #   deploy-prod.sh --staged <40-hex sha>     record that the checks on staging passed (the caller runs them after --staging)
 #   deploy-prod.sh <40-hex sha>              release <sha> to dazl.ai with that commit's ops/prod/deploy-prod.sh; refused
 #                                            unless the same commit, with the same scripts, passed on staging
@@ -39,7 +40,7 @@ is_sha() { [[ ${1:-} =~ ^[0-9a-f]{40}$ ]]; }
 # The deploy key's forced command hands everything after the script's path over as ONE argument.
 if [ $# -eq 1 ] && [[ $1 == *[[:space:]]* ]] && [[ $1 != *$'\n'* ]]; then
   read -r -a WORDS <<<"$1"; split=0; [ ${#WORDS[@]} -ge 2 ] && split=1
-  for w in ${WORDS[@]+"${WORDS[@]}"}; do [[ $w =~ ^([0-9a-f]{40}|--bridge-check=(fatal|warn|off)|--staging|--staged)$ ]] || split=0; done
+  for w in ${WORDS[@]+"${WORDS[@]}"}; do [[ $w =~ ^([0-9a-f]{40}|--bridge-check=(fatal|warn|off)|--staging|--staged|--unhold)$ ]] || split=0; done
   [ "$split" = 1 ] && set -- "${WORDS[@]}"
 fi
 FLAGS=(); ARGS=(); mode=prod
@@ -48,6 +49,7 @@ for a in "$@"; do
     --bridge-check=*) FLAGS+=("$a") ;;
     --staging) mode=staging ;;
     --staged) mode=staged ;;
+    --unhold) mode=unhold ;;
     --prepare) mode=prepare ;;
     *) ARGS+=("$a") ;;
   esac
@@ -74,7 +76,7 @@ case "${1:-}" in
     verify_bundle "$b"
     exec bash "$b/ops/prod/deploy-prod.sh" "$@" ${FLAGS[@]+"${FLAGS[@]}"} ;;
 esac
-[ $# -eq 1 ] && is_sha "$1" || die "usage: deploy-prod.sh [--staging|--staged|--prepare] <40-hex sha> | --rollback | --status | --stop-port <port>"
+[ $# -eq 1 ] && is_sha "$1" || die "usage: deploy-prod.sh [--staging|--staged|--unhold|--prepare] <40-hex sha> | --rollback | --status | --stop-port <port>"
 SHA=$1
 
 mkdir -p "$STORE" "$(dirname -- "$MIRROR")"
@@ -128,6 +130,16 @@ fresh_record() { # <file> -> succeeds when it names this commit's current script
   at=$(read_field "$f" at); [[ $at =~ ^[0-9]+$ ]] && [ $(( $(date +%s) - at )) -le "$PASS_TTL" ]
 }
 
+# The staging unit's own state folder, read from its settings; the release hold lives there.
+staging_pstate() {
+  local ps; ps=$(systemctl show -p Environment --value "$STAGING_UNIT" 2>/dev/null | tr ' ' '\n' | sed -n 's/^STAGING_PREBUILT_STATE=//p' | head -n 1 || true)
+  PSTATE=${ps:-$STAGING_PSTATE}
+  [ ! -L "$PSTATE" ] || die "$PSTATE is a symlink; nothing released"
+}
+# Only the hold a release check of this commit took: a timer run that happens to be working is not touched, it just no longer
+# finds a hold afterwards.
+unhold() { staging_pstate; if [ -f "$STORE/.staging/$SHA" ] || [ -f "$STORE/.passed/$SHA" ]; then rm -f -- "$PSTATE/hold"; fi; }
+
 case "$mode" in
   prepare) point_current "$BUNDLE"; log "prepared; nothing released" ;;
   staging)
@@ -136,9 +148,7 @@ case "$mode" in
     for f in "$BUNDLE"/ops/prod/*.sh; do bash -n "$f" || die "$f does not parse; nothing released"; done
     # The staging unit has its own settings, lock and time limit; this only asks it to deploy this commit with this release's
     # own deploy.sh. The state folder is the unit's own, read from its settings.
-    ps=$(systemctl show -p Environment --value "$STAGING_UNIT" 2>/dev/null | tr ' ' '\n' | sed -n 's/^STAGING_PREBUILT_STATE=//p' | head -n 1 || true)
-    PSTATE=${ps:-$STAGING_PSTATE}
-    [ ! -L "$PSTATE" ] || die "$PSTATE is a symlink; nothing released"
+    staging_pstate
     install -d -m 700 "$PSTATE"
     echo "$SHA $BUNDLE/ops/staging/deploy.sh" > "$PSTATE/want"; chmod 600 "$PSTATE/want"
     st=0; timeout --kill-after=30 "$STAGING_RUN_S" systemctl start "$STAGING_UNIT" 7>&- || st=$?
@@ -151,15 +161,19 @@ case "$mode" in
       record_line staging_manifest "$(cat -- "$PSTATE/manifest-$SHA.sha256" 2>/dev/null || echo unknown)"
     } > "$STORE/.staging/$SHA"
     log "staging serves $SHA" ;;
+  unhold) unhold; log "staging is given back to its timer" ;;
   staged)
     fresh_record "$STORE/.staging/$SHA" || die "$SHA was not released to staging with these scripts a short while ago; run --staging first"
+    # One staging run authorises one pass: the run's record is spent here, so a second check needs a second staging run.
     { cat -- "$STORE/.staging/$SHA"; record_line passed_at "$(date +%s)"; } > "$STORE/.passed/$SHA.new"
-    mv -f -- "$STORE/.passed/$SHA.new" "$STORE/.passed/$SHA"
+    mv -f -- "$STORE/.passed/$SHA.new" "$STORE/.passed/$SHA"; rm -f -- "$STORE/.staging/$SHA"
     log "the staging checks of $SHA are on record" ;;
   prod)
     fresh_record "$STORE/.passed/$SHA" || die "$SHA has no current pass on staging (same commit, same scripts); run --staging, its checks and --staged first; dazl.ai is untouched"
     st=0; bash "$BUNDLE/ops/prod/deploy-prod.sh" "$SHA" ${FLAGS[@]+"${FLAGS[@]}"} 7>&- || st=$?
-    [ "$st" = 0 ] || exit "$st"
+    if [ "$st" != 0 ]; then unhold; exit "$st"; fi
     rm -f -- "$STORE/.passed/$SHA"
+    # The checks after the switch compare staging with dazl.ai, so staging stays on this commit a little longer, then goes back.
+    staging_pstate; [ ! -f "$PSTATE/hold" ] || echo $(( $(date +%s) + ${DAZL_HOLD_AFTER_SWITCH_S:-900} )) > "$PSTATE/hold"
     point_current "$BUNDLE"; prune ;;
 esac

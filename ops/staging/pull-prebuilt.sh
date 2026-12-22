@@ -322,7 +322,7 @@ else log "no staging database at $db yet; nothing to back up"; fi
 # 7. deploy.sh does the rest, with the verified build as its build step
 self=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
 build="bash '$self' --extract '$DL'"
-st=0; STAGING_BUILD=$build timeout --kill-after=60 "$DEPLOY_ALLOWANCE_S" bash "$DEPLOY" 8>&- || st=$?
+st=0; STAGING_SHA=$WANT STAGING_BUILD=$build timeout --kill-after=60 "$DEPLOY_ALLOWANCE_S" bash "$DEPLOY" 8>&- || st=$?
 now=
 [ -f "$CURRENT_FILE" ] && [ "$(cat "$CURRENT_FILE" 2>/dev/null)" = "$main_sha" ] && now=1
 # stopped by the allowance after deploy.sh found the new release healthy and recorded it (deploy.sh writes current-sha

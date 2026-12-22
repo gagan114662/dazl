@@ -292,9 +292,9 @@ class PullPrebuiltTest(unittest.TestCase):
         (self.t / 'pstate').mkdir(exist_ok=True); (self.t / 'pstate' / 'want').write_text(f'{sha} {d / "deploy.sh"}\n')
 
     def test_a_request_file_names_the_commit_and_is_taken_once_and_holds_staging(self):
-        self.publish(B); self.request(B)
+        (self.t / 'main').write_text(C); self.publish(B); self.publish(C); self.request(B)
         r = self.run_pull()
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertEqual(self.live(), B)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertEqual(self.live(), B, 'the requested commit, not main, reaches deploy.sh')
         self.assertFalse((self.t / 'pstate' / 'want').exists())
         self.assertGreater(int((self.t / 'pstate' / 'hold').read_text()), int(__import__('time').time()))
         self.assertEqual((self.t / 'pstate' / f'manifest-{B}.sha256').read_text().strip().__len__(), 64)

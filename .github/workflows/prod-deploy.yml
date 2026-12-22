@@ -118,12 +118,22 @@ jobs:
           node-version: 22
       - name: Staging checks (dazl.ai is not touched unless these pass)
         env:
+          H: ${{ secrets.PROD_HOST }}
+          U: ${{ secrets.PROD_USER }}
+          CMD: ${{ secrets.PROD_DEPLOY_CMD || 'sudo /usr/local/lib/dazl-prod/deploy-prod.sh' }}
           SHA: ${{ inputs.sha }}
           MANIFEST: ${{ inputs.manifest }}
         run: |
-          node ops/health-smoke.mjs https://staging.dazl.ai "$SHA" 15000
-          for p in / /sign-in /sign-up; do c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "https://staging.dazl.ai$p"); echo "$p $c"; [ "$c" = 200 ] || exit 1; done
-          node ops/acceptance/run-batch.mjs "$MANIFEST" https://staging.dazl.ai "$SHA"
+          # A failed check gives staging back to its timer at once; the box's hold would otherwise last until it expires.
+          checks() {
+            node ops/health-smoke.mjs https://staging.dazl.ai "$SHA" 15000 || return 1
+            for p in / /sign-in /sign-up; do c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "https://staging.dazl.ai$p"); echo "$p $c"; [ "$c" = 200 ] || return 1; done
+            node ops/acceptance/run-batch.mjs "$MANIFEST" https://staging.dazl.ai "$SHA" || return 1
+          }
+          if ! checks; then
+            ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD --unhold $SHA" || true
+            exit 1
+          fi
       - name: Record the staging pass (the box refuses dazl.ai for a commit without it)
         env:
           H: ${{ secrets.PROD_HOST }}

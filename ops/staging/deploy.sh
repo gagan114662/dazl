@@ -302,11 +302,13 @@ write_pending() { # rp manifest-sha prev new: written whole, fsynced, then renam
   printf 'rp=%s\nmanifest=%s\nprev=%s\nnew=%s\n' "$1" "$2" "$3" "$4" > "$t" && sync "$t" && mv -f "$t" "$pending" && sync "$RROOT"
 }
 clear_pending() { rm -f "$pending"; sync "$RROOT"; }
-# The smoke check: /api/health answers 200, ok, with commit $1, run with that release's own ops/health-smoke.mjs. A
-# release from before the smoke check existed (only ever a rollback target) is checked for its commit alone.
-# A rollback target from before the smoke check existed has no copy of it: the verdict of the newest release that has one judges.
+# The smoke check: /api/health answers 200, ok, with commit $1: run with that release's own ops/health-smoke.mjs. A release from
+# before the smoke check existed (only ever a rollback target) is judged by the copy this deploy brought, beside this script (or one
+# folder up in a release's ops/), so the verdict never depends on which release folders recovery has just removed.
 judge_old() {
-  local any got; any=$(ls -1dt "$RELS"/*/ops/health-smoke.mjs 2>/dev/null | head -n 1) || true; [ -n "$any" ] || return 1
+  local here any got; here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+  for any in "$here/health-smoke.mjs" "$here/../health-smoke.mjs"; do [ -f "$any" ] && break; any=; done
+  [ -n "$any" ] || return 1
   got=$(curl -sS --max-time 5 -o - -w '\n%{http_code}' --max-redirs 0 "http://127.0.0.1:$PORT/api/health" 2>/dev/null | as node "$any" --judge ready) || return 1
   [ "${got%% *}" = "$1" ]
 }

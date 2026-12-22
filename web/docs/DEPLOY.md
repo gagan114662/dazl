@@ -44,7 +44,7 @@ deploys: the installer fetches `main`, refuses a commit that is not on it, unpac
 The workflow and `ops/prod/README.md` describe the same steps.
 
 Run once as root from the top of a reviewed checkout protected from changes by other users. Compare any existing
-scripts and unit with the reviewed files before replacing them, and keep a copy of what is installed now (for the
+scripts and unit with the reviewed files before replacing them, and keep a copy of every file the block below replaces (for the
 rollback of this install, below). Keep the run environment separate. Then, with `<sha>` the commit to start from:
 
 ```bash
@@ -55,7 +55,7 @@ rollback of this install, below). Keep the run environment separate. Then, with 
   install -o root -g root -m 755 ops/prod/run-release.sh /usr/local/lib/dazl-prod/run-release.sh
   install -o root -g root -m 644 'ops/prod/dazl-prod@.service' /etc/systemd/system/
   install -o root -g root -m 755 ops/staging/deploy.sh ops/staging/pull-prebuilt.sh ops/staging/recovery_point.py \
-    ops/staging/contain.py ops/carry-static.sh /usr/local/lib/dazl-staging/
+    ops/staging/contain.py ops/carry-static.sh ops/health-smoke.mjs /usr/local/lib/dazl-staging/
   for old in pull-release.sh check-pages.py check-hydration.mjs check-bridge.py; do rm -f "/usr/local/lib/dazl-prod/$old"; done
   systemctl daemon-reload
   /usr/local/lib/dazl-prod/deploy-prod.sh --prepare <sha>
@@ -66,9 +66,12 @@ rollback of this install, below). Keep the run environment separate. Then, with 
 `--prepare` unpacks the commit's scripts without releasing anything, so `--rollback` and `--status` have a release to
 use. The first real run of a release's production scripts is its production deploy; staging only checks that they parse.
 
-**Rollback of this install:** put the saved copies of the old files back into `/usr/local/lib/dazl-prod/` and run
-`systemctl daemon-reload`. The releases already running keep serving; the installer's store under
-`/usr/local/lib/dazl-release/` can stay.
+**Rollback of this install:** put the saved copies back: `deploy-prod.sh`, `run-release.sh` and the unit in
+`/usr/local/lib/dazl-prod/` and `/etc/systemd/system/`, and `deploy.sh`, `pull-prebuilt.sh` and `recovery_point.py` in
+`/usr/local/lib/dazl-staging/` (remove `contain.py`, `carry-static.sh` and `health-smoke.mjs` there only if they were not there
+before), then `systemctl daemon-reload`. The releases already running keep serving; the installer's store under
+`/usr/local/lib/dazl-release/` can stay. The #1083 migration (`ops/owner/migrate-prod-app-user-1083.sh`) installs and, on
+`--rollback`, restores the same two production files; it is not a second bootstrap.
 
 **Who does what:** the root commands above are the only part a person runs on the box. Dispatching the production
 workflow and reading its result need no root and can be done by anyone allowed to run workflows.

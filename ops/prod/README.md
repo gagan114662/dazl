@@ -29,12 +29,11 @@ the host. The shared systemd directory is checked only for the template named he
 then on dazl.ai. Only a change to `ops/release/installer.sh` or `run-release.sh` needs a hand install (below), and
 `PINNED` in `test_prod_v2.py` names their sha256.
 
-**New-host provisioning (the one root step):** as root, install `ops/release/installer.sh` as
-`/usr/local/lib/dazl-prod/deploy-prod.sh` and `ops/prod/run-release.sh` as `/usr/local/lib/dazl-prod/run-release.sh`, both
-owned by root and not writable by the deploy account; remove the other files from that directory; then run
-`/usr/local/lib/dazl-prod/deploy-prod.sh --prepare <sha>` once for a commit on `main` so `--rollback` has a release to
-use. `ops/prod/check-installed.sh` from the reviewed checkout verifies the two files. The run environment is managed
-separately; do not overwrite it when installing scripts or pulling a release.
+**Installing and rolling back the installer (the one root step):** one pinned procedure, in
+[`web/docs/DEPLOY.md`](../../web/docs/DEPLOY.md#install-the-release-installer-the-one-step-that-needs-root). It installs the installer
+(as `deploy-prod.sh`), `run-release.sh`, the unit and the staging scripts, and says how to put every replaced file back.
+`ops/prod/check-installed.sh` verifies the two files in `/usr/local/lib/dazl-prod`. The run environment is managed separately;
+do not overwrite it when installing scripts or pulling a release.
 
 ## The home page's bridge (GetFoolish/dazl-qa#49)
 
