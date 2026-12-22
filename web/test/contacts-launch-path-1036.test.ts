@@ -11,6 +11,7 @@ import { workEmailTargets, targetKey } from '../lib/people/work-email-eligible.t
 import { findWorkEmail, workEmailPageRead } from '../lib/people/work-email.ts'
 import { mailboxCheckUsage } from '../lib/people/verify-usage.ts'
 import { sqliteDb } from '../lib/db/client.ts'
+import { migrateEmailGuess } from '../lib/people/email-pattern.ts'
 import { verifiedLeads } from '../lib/scan/first5.ts'
 
 const SITE = 'brightloop.example', SRC = `https://${SITE}/news/seed`
@@ -73,6 +74,7 @@ test('#1036 #1250 real first-play runner -> ready named US lead -> one click on 
   assert.equal('guess' in result,false,'no guess is returned')
   assert.equal(s.providerCalls.length,0,'no mailbox check and no provider call')
   assert.equal(usage.day.used,0)
+  migrateEmailGuess(s.r.db)
   assert.equal(s.r.db.prepare("SELECT count(*) FROM email_candidates WHERE tier = 'guessed'").pluck().get(),0,'no guessed candidate is written')
   const stored = s.r.db.prepare('SELECT contact FROM leads WHERE id = ?').get(s.lead.id) as {contact: string | null}
   assert.equal(stored.contact,s.lead.contact,'no new recipient authority')
