@@ -461,15 +461,40 @@ test('the sequence pass opens its own read of the mailbox only when a step could
   assert.equal(dials, 1)
 })
 
-test('an oversized message keeps its arrival time, so an older import does not hold a later sequence', async () => {
+test('an oversized message is dated by when it was found, so an older provider date still holds the set until it is checked', async () => {
   const w = await workspace()
   const firstId = await w.start()
   w.serve.whole = [1]; w.serve.chunk = 16 * 1024
   w.arrives(NOW - 60, reply({ refs: `<${firstId}>`, text: 'z'.repeat(1500 * 1024), id: 'old-huge' }))
-  const out = await syncImapReplies(w.db, 'A', w.imap({ now: NOW + 3 * DAY }))
+  const readAt = NOW + 3 * DAY
+  const out = await syncImapReplies(w.db, 'A', w.imap({ now: readAt }))
   assert.equal(out.reviews, 1)
-  assert.equal(unreadNotes(w.db, 'A', MAILBOX.username).newest, NOW - 60)
-  assert.equal(unreadMessageHold(w.db, 'A', MAILBOX.username, NOW, w.seq), false)
+  assert.equal(unreadNotes(w.db, 'A', MAILBOX.username).newest, readAt)
+  assert.equal(unreadMessageHold(w.db, 'A', MAILBOX.username, NOW, w.seq), true)
+  assert.notEqual(out.freshAsOf, NOW - 60, 'the unread message gives the partial pass no freshness of its own')
+})
+
+test('a confirmation covers only the sets it named: one omitted from the page stays held when it later enters the list', async () => {
+  const w = await workspace()
+  await w.start()
+  w.db.prepare("INSERT INTO autopilot_audit (id, tenant_id, action, detail, message_id, created_at) VALUES ('u1', 'A', 'imap_message_unreadable', 'one message was too large', ?, ?)").run(MAILBOX.username.toLowerCase(), NOW + 60)
+  // 200 newer open sets push it off the page, where it cannot be seen or stopped
+  const ins = w.db.prepare("INSERT INTO sequences (id, tenant_id, lead_id, message_id, to_email, status, created_at) VALUES (?, 'A', ?, ?, 'x@example.test', 'draft', ?)")
+  for (let i = 0; i < SEQUENCES_LISTED; i++) ins.run(`filler${i}`, `l${i}`, `m${i}`, NOW + 1000 + i)
+  const seen = { mailbox: MAILBOX.username, count: 1 }
+  assert.equal(markUnreadChecked(w.db, 'A', { ...seen, ids: [w.seq] }, NOW + 120), 'stale') // not a set the page lists
+  assert.equal(markUnreadChecked(w.db, 'A', { ...seen, ids: ['filler5'] }, NOW + 120), 'ok')
+  assert.equal(unreadMessageHold(w.db, 'A', MAILBOX.username, NOW, 'filler5'), false) // the set it named
+  assert.equal(unreadMessageHold(w.db, 'A', MAILBOX.username, NOW, w.seq), true) // the one it did not
+  // a newer set is removed and it moves into the list: the earlier confirmation never named it
+  w.db.prepare("DELETE FROM sequences WHERE id = 'filler0'").run()
+  assert.equal(unreadMessageHold(w.db, 'A', MAILBOX.username, NOW, w.seq), true)
+  const at = NOW + 3 * DAY
+  assert.equal((await w.tick(at)).sent, 0)
+  assert.equal(sequenceStatusByLead(w.db, 'A', { now: at }).get(w.lead)?.waiting, 'mailbox_message_unread')
+  // the person, now seeing it, names it
+  assert.equal(markUnreadChecked(w.db, 'A', { ...seen, ids: [w.seq] }, at + 10), 'ok')
+  assert.equal((await w.tick(at + 20)).sent, 1)
 })
 
 test('stopped history does not hide an older active set from unread confirmation', async () => {

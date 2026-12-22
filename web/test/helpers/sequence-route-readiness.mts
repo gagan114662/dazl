@@ -13,10 +13,11 @@ import { GET, POST } from '../../app/api/outreach/sequences/route.ts'
 import { setup as mailboxWorkspace, connect, MAILBOX } from './imap-mailbox.ts'
 import { acceptReadConsent } from '../../lib/outreach/replies.ts'
 import { NextRequest } from 'next/server'
+import { LISTED_SEQUENCES_SQL } from '../../lib/outreach/mailbox.ts'
 
 // Real GET route; the stubbed requireUser is tenant 'A'. No network, no provider.
 globalThis.fetch = (async (u: unknown) => { throw new Error('Unexpected network attempt: ' + String(u)) }) as typeof fetch
-type Resp = { scheduler: string; gates: { id: string; ok: boolean; scope: string }[] }
+type Resp = { sequences: { id: string }[]; scheduler: string; gates: { id: string; ok: boolean; scope: string }[] }
 const get = async () => { const r = await GET(); assert.equal(r.status, 200); return await r.json() as Resp }
 const row = (db: Database.Database, tenant: string, id: string) =>
   db.prepare("INSERT INTO outreach_messages (id,tenant_id,lead_id,to_email,subject,body,status) VALUES (?,?,?,?,?,?,'uncertain')").run(id, tenant, 'l' + id, 'x@example.test', 's', 'This is a synthetic body for the route test.')
@@ -68,4 +69,19 @@ test('POST unread_checked answers 409 and records nothing for a stale mailbox, c
   const ok = await post({ action: 'unread_checked', mailbox: MAILBOX.username, count: 2, ids: ['set1'] })
   assert.equal(ok.status, 200)
   assert.equal(confirmed(), 1)
+})
+
+test('the page lists the newest draft above 200 older approved sets, and its list is the one a confirmation may name', async () => {
+  const db = mailboxWorkspace()
+  await connect(db)
+  acceptReadConsent(db, 'A')
+  migrateSchedulerRuns(db)
+  setScanDb(db)
+  const ins = db.prepare("INSERT INTO sequences (id, tenant_id, lead_id, message_id, to_email, status, created_at) VALUES (?, 'A', ?, ?, 'x@example.test', ?, ?)")
+  for (let i = 0; i < 200; i++) ins.run(`appr${i}`, `l${i}`, `m${i}`, 'approved', 1800000000 + i)
+  ins.run('newest-draft', 'ld', 'md', 'draft', 1800009999)
+  const listed = (await get()).sequences.map(s => s.id)
+  assert.equal(listed.length, 200)
+  assert.ok(listed.includes('newest-draft'))
+  assert.deepEqual(listed, (db.prepare(LISTED_SEQUENCES_SQL).all('A') as { id: string }[]).map(r => r.id))
 })

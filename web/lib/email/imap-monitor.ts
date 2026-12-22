@@ -127,15 +127,15 @@ export async function syncImapReplies(db: Database.Database, tenantId: string, d
       saveImapPosition(db, tenantId, box.id, { ...done }, attempt)
     }
     // One message bigger than this reader accepts even in part (the server ignored the size asked for). Nothing of it is
-    // kept: it is noted for a person and passed over. When its header was read, the note keeps the provider's internal
-    // arrival date so an old imported message cannot hold a sequence that started later. If even the header was unreadable,
-    // the note uses this read's time and fails closed. The message does not count as read. The connection is closed by then.
-    const unreadable = (uid: number, arrivedAt?: number | null) => {
-      // A fetched header binds the hold to when the message arrived. If no header was readable, fail closed at read time.
-      auditAt(db, tenantId, 'imap_message_unreadable', 'one message in the mailbox was too large to read and was skipped; if you are expecting a reply, check the mailbox', undefined, box.email.trim().toLowerCase(), arrivedAt ?? now)
+    // kept: it is noted for a person and passed over. The note is dated by when dazl found it, never by the provider's
+    // date for the message: that date can predate a send (an import, clock skew) and would let the set's send checks
+    // ignore the unread item. Nor does it count as a read of anything: it gives the cursor no date. The connection is
+    // closed by then.
+    const unreadable = (uid: number) => {
+      auditAt(db, tenantId, 'imap_message_unreadable', 'one message in the mailbox was too large to read and was skipped; if you are expecting a reply, check the mailbox', undefined, box.email.trim().toLowerCase(), now)
       out.reviews++
       skipped++
-      past(uid, arrivedAt)
+      past(uid)
     }
     const tooLarge = (e: unknown) => e instanceof ImapError && e.tooLarge
     let ended = false // the pass stopped before the end of what it meant to scan
@@ -160,7 +160,7 @@ export async function syncImapReplies(db: Database.Database, tenantId: string, d
           let message: ImapMessage | undefined
           try { [message] = await session.fetchBodies([uid], limits.bodyBytes) } catch (e) {
             if (!tooLarge(e) || lost()) throw e
-            unreadable(uid, head.internalDate)
+            unreadable(uid)
             ended = true
             break scanning
           }
