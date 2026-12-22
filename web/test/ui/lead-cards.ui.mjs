@@ -472,7 +472,9 @@ try {
   if (process.env.SHOTS) { await p390b.getByTestId('leads-table').scrollIntoViewIfNeeded(); await p390b.screenshot({ path: path.join(process.env.SHOTS, 'leads-table-390.png') }) }
   // A search with only one published channel opens on that research result.
   const site = 'clinic.example', contactUrl = 'https://' + site + '/contact'
-  const research = lead('d'.repeat(24), 'Harbour Clinic', {
+  // Anonymized founder-search wording recorded in discover-posting-validity.test.ts.
+  const research = lead('d'.repeat(24), 'Northwind', {
+    signal: 'Northwind is hiring a GTM Account Executive for KYC Solutions',
     source_kind: 'discover', company_domain: site, source_url: contactUrl, event_date: null,
     enrichments: [
       { ...row('domain_check', site + '|identity_checked'), source_url: contactUrl },
@@ -488,9 +490,46 @@ try {
   await rowsOf(p390b).first().getByTestId('open-lead').click()
   const detail = p390b.getByTestId('research-details')
   await detail.getByTestId('company-phone').waitFor()
-  assert.equal(await detail.getByRole('button').count(), 0)
+  assert.equal(await detail.getByRole('button', { name: 'Reject', exact: true }).count(), 1)
   assert.equal(await p390b.evaluate(() => document.documentElement.scrollWidth <= 390), true)
+  const beforeReject = quarantineCalls.length
+  await detail.getByRole('button', { name: 'Reject', exact: true }).click()
+  await detail.getByRole('button', { name: 'Not useful', exact: true }).click()
+  await detail.getByRole('button', { name: 'Confirm reject' }).click()
+  await p390b.getByTestId('card-result').waitFor()
   await closePanel(p390b)
+  await Promise.all([
+    p390b.waitForResponse(response => response.url().endsWith(`/api/leads/${research.id}/quarantine`) && response.request().method() === 'DELETE'),
+    p390b.getByTestId('card-result').getByRole('button', { name: 'Undo' }).click(),
+  ])
+  assert.deepEqual(quarantineCalls.slice(beforeReject), [
+    { method: 'POST', lead: research.id, body: { reason: 'Rejected: Not useful', feedback_reason: 'not_useful' } },
+    { method: 'DELETE', lead: research.id, body: {} },
+  ])
+  await p390b.getByTestId('tab-research').waitFor()
+  await p390b.getByTestId('tab-research').click()
+  await p390b.getByTestId('select-lead').check()
+  await p390b.getByTestId('bulk-reject').click()
+  await p390b.getByLabel('Reason for rejection').selectOption({ label: 'Wrong industry' })
+  await Promise.all([
+    p390b.waitForResponse(response => response.url().endsWith(`/api/leads/${research.id}/quarantine`) && response.request().method() === 'POST'),
+    p390b.getByTestId('bulk-reject-confirm').click(),
+  ])
+  assert.deepEqual(quarantineCalls.at(-1), { method: 'POST', lead: research.id, body: { reason: 'Rejected: Wrong industry', feedback_reason: 'wrong_industry' } })
+  await p390b.waitForFunction(() => document.querySelector('[data-testid=bulk-result]')?.textContent?.includes('Rejected 1 of 1.'))
+  assert.equal(await p390b.getByTestId('tab-research').getAttribute('aria-selected'), 'true')
+  assert.equal(await rowsOf(p390b).count(), 0)
+  await p390b.getByTestId('tab-rejected').click()
+  await rowOf(p390b, 'Northwind').getByTestId('open-lead').click()
+  await Promise.all([
+    p390b.waitForResponse(response => response.url().endsWith(`/api/leads/${research.id}/quarantine`) && response.request().method() === 'DELETE'),
+    p390b.getByTestId('lead-panel').getByRole('button', { name: 'Undo', exact: true }).click(),
+  ])
+  await closePanel(p390b)
+  await p390b.getByTestId('tab-research').waitFor()
+  await p390b.getByTestId('tab-research').click()
+  await rowOf(p390b, 'Northwind').waitFor()
+  assert.equal(await p390b.getByTestId('bulk-row-result').count(), 0, 'Undo must not leave a Rejected note on the restored research lead')
   await p390b.getByTestId('tab-review').click()
   await rowOf(p390b, 'Another Clinic').waitFor()
   assert.equal(await rowsOf(p390b).count(), 1)

@@ -49,6 +49,12 @@ async function ownMailbox(db: Db, tenantId: string): Promise<{ address: string; 
   const state = address ? await imapMailboxStatus(db, tenantId) : null
   return address && state ? { address, state, reading: state.state === null || state.state === 'ok' ? 'on' : 'failing' } : null
 }
+
+export async function freshOwnReplyAddress(db: Db, tenantId: string, since: number): Promise<string | null> {
+  const own = await ownMailbox(db, tenantId)
+  return own?.reading === 'on' && own.state.read_at !== null && own.state.read_at >= since ? norm(own.address) : null
+}
+
 // What the Outreach page says about it.
 export async function ownMailboxReading(db: Db, tenantId: string): Promise<'on' | 'failing' | 'off'> {
   return (await ownMailbox(db, tenantId))?.reading ?? 'off'

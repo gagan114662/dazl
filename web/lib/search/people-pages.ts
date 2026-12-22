@@ -86,7 +86,8 @@ export function isPeopleNavigationPath(pathname: string): boolean {
   const parts = segments(pathname)
   const last = parts.at(-1)
   // An index can be the page itself, but an article below a people page must not take its crawl slot.
-  return EXACT.has((last === 'index' ? parts.at(-2) : last) ?? '')
+  const page = (last === 'index' ? parts.at(-2) : last) ?? ''
+  return EXACT.has(page) || CONTACT_PHRASES.includes(page)
 }
 
 /** Whether some segment of the page's path is exactly a team, staff, contact or about page name, in any language above. */
