@@ -4,20 +4,19 @@
 // issue gate (.github/scripts/live-check-gate.mjs) and never replaces it: nothing here posts a comment, closes an issue
 // or touches a deploy. Close preparation reads receipts; a person still writes the comment and closes the issue.
 //
-// usage: node ops/acceptance/receipts.mjs report <issue.json> --events <events.json> [--comments f.json]
-//          [--run-log log.txt --run-id N --runs runs.json] [--health <base-url>] [--main-commit <sha>] [--mode shadow|enforce --draft f.txt]
-//   issue.json  the GitHub issue as read from the API: number, body, labels
-//   --events    the issue's GitHub events; the last "reopened" one is the cutoff. Without it the reopen history is unread and
-//               nothing verifies.
-//   --comments  the issue's GitHub comments; a receipt counts from them only when a maintainer posted it on a line of its own
-//   --run-log   the recorded output of one deploy run, with --run-id and --runs (GitHub workflow runs): its "Proof receipt" lines
-//               count only when that run finished, is a production deploy, and each line names it
-//   --health    the site to read the served commit from (/api/health); the deployed revision is observed, never typed
-// README: ops/acceptance/README.md. Exits 1 only in enforce mode when the issue is not ready.
+// usage: node ops/acceptance/receipts.mjs report <issue-number> --repo <owner/repo> [--run-id <N> ...] [--health <base-url>]
+//          [--main-commit <sha>] [--mode shadow|enforce --draft f.txt]
+// Everything the verdict rests on is read from its source by this tool, never from a file someone supplies:
+//   issue, events, comments   GitHub, through `gh api` (the last "reopened" event is the cutoff; unreadable history verifies nothing)
+//   --run-id (repeatable)     that deploy run's record and its job log, through `gh api`; its "Proof receipt" lines count only
+//                             when the run finished, is a production deploy, and each line names it. Several runs combine.
+//   --health                  the site to read the served commit from (/api/health); the deployed revision is observed, never typed
+// A maintainer's reviewer receipt comment also counts. README: ops/acceptance/README.md. Exits 1 only in enforce mode when not ready.
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { ownText } from '../../.github/scripts/live-check-gate.mjs'
+import { ownText, PASS_RE, REPO_PASS_RE } from '../../.github/scripts/live-check-gate.mjs'
 
 export const RECEIPT_VERSION = 1
 export const MARKER = 'dazl-proof-receipt'
@@ -35,15 +34,20 @@ export const CRITERIA_VERSION = 1
 // parser version is part of the hash: a change to how items are read makes older receipts stale rather than reused.
 export const criterionRevision = text => sha256(`criteria-v${CRITERIA_VERSION}\n${String(text).replace(/\s+/g, ' ').trim()}`).slice(0, 12)
 
-// The "- [ ]" checklist docs/PROCESS.md asks for. Only the issue's own text counts (no quoted, fenced, commented or code
-// examples, same reading as the live-check gate) and an item is its first line plus the indented lines that continue it.
+// The "- [ ]" checklist docs/PROCESS.md asks for. Hidden text (HTML comments, fenced and <pre>/<code> blocks) does not count;
+// everything else of an item does: its first line and every following line up to a blank line, a heading or the next
+// top-level item, nested items and lazy continuation included, so the revision covers the criterion's complete text.
 // Ids are positions: moving or editing a criterion changes its id or revision, which makes older receipts stale.
+const withoutHidden = body => String(body ?? '').replace(/\r/g, '').replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
+  .replace(/<!--[\s\S]*?(?:-->|$)/g, '').replace(/<(pre|code)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
+  .replace(/^[ \t]*(```+|~~~+)[\s\S]*?(?:^[ \t]*\1[^\n]*$|(?![\s\S]))/gm, '')
 export function criteriaFromBody(body) {
   const out = []
   let open = null
-  for (const line of ownText(String(body ?? '')).split('\n')) {
+  for (const line of withoutHidden(body).split('\n')) {
     const m = /^[ \t]{0,3}[-*+][ \t]+\[[ xX]\][ \t]+(\S.*)$/.exec(line)
-    if (m) { open = [m[1]]; out.push(open) } else if (open && /^[ \t]{2,}\S/.test(line)) { open.push(line.trim()) } else { open = null }
+    const ends = line.trim() === '' || /^[ \t]{0,3}#{1,6}[ \t]/.test(line) || /^[ \t]?[-*+][ \t]/.test(line)
+    if (m) { open = [m[1]]; out.push(open) } else if (open && !ends) { open.push(line.trim()) } else { open = null }
   }
   return out.map((parts, i) => { const text = parts.join(' '); return { id: `c${i + 1}`, text, revision: criterionRevision(text) } })
 }
@@ -51,7 +55,8 @@ export function criteriaFromBody(body) {
 // One definition of a valid manifest "criteria" list, used by the runner and by the coverage inventory so the inventory
 // never promises a link the runner cannot use. `complete` marks criteria a check proves whole on an evidenceOnly entry.
 export const validCriteria = list => Array.isArray(list) && list.length > 0 &&
-  list.every(c => c && typeof c === 'object' && /^c[1-9]\d*$/.test(c.id) && /^[0-9a-f]{12}$/.test(c.revision) &&
+  list.every(c => c && typeof c === 'object' && typeof c.id === 'string' && /^c[1-9]\d*$/.test(c.id) &&
+    typeof c.revision === 'string' && /^[0-9a-f]{12}$/.test(c.revision) &&
     (c.complete === undefined || typeof c.complete === 'boolean')) && new Set(list.map(c => c.id)).size === list.length
 
 export function environmentOf(baseUrl) {
@@ -62,9 +67,9 @@ export function environmentOf(baseUrl) {
 
 // The commit the site itself says it serves, read over the network; null when it cannot be read. The deploy workflow's own
 // smoke step reads the same field, so a receipt is bound to what was observed, not to the revision the caller asked for.
-export async function observeRevision(baseUrl, fetchImpl = fetch) {
+export async function observeRevision(baseUrl, fetchImpl = fetch, timeoutMs = 15_000) {
   try {
-    const r = await fetchImpl(new URL('/api/health', baseUrl), { signal: AbortSignal.timeout(15_000) })
+    const r = await fetchImpl(new URL('/api/health', baseUrl), { signal: AbortSignal.timeout(timeoutMs) })
     const commit = r.ok ? (await r.json())?.commit : null
     return FULL_SHA.test(commit ?? '') ? commit : null
   } catch { return null }
@@ -84,8 +89,9 @@ export function buildScriptedReceipt({ issue, criterion, check, checkDigest, bas
 // A receipt line for a person to review and post. This module never posts it.
 export const renderReceiptComment = r => `Proof receipt v${r.receipt}: ${JSON.stringify(r)}`
 
-// Receipts from GitHub comments: only a maintainer's comment counts, only on a line of the comment's own text (a quoted,
-// fenced or commented example is someone citing the format), and a reviewer receipt must name the comment's own author.
+// Reviewer receipts from GitHub comments: only a maintainer's comment counts, only on a line of the comment's own text (a quoted,
+// fenced or commented example is someone citing the format), and the receipt must name the comment's own author. Scripted
+// receipts never come from a comment: they come from the deploy run's own log (receiptsFromRunLog), the one scripted source.
 export function receiptsFromComments(comments) {
   const out = []
   for (const c of Array.isArray(comments) ? comments : []) {
@@ -93,28 +99,35 @@ export function receiptsFromComments(comments) {
     for (const m of ownText(c.body).matchAll(new RegExp(`^ {0,3}Proof receipt v${RECEIPT_VERSION}: (\\{.*\\})[ \\t]*$`, 'gm'))) {
       let r
       try { r = JSON.parse(m[1]) } catch { continue }
-      if (r?.check?.kind === 'reviewer' && r.evidence?.reviewer !== c.user?.login) continue
-      out.push(r)
+      if (r?.check?.kind === 'reviewer' && r.evidence?.reviewer === c.user?.login) out.push(r)
     }
   }
   return out
 }
 
-// Runner receipts are read from the recorded output of a finished production deploy run: the run must exist on GitHub
-// (`runs`, the workflow-run records) and each "Proof receipt v1: {...}" log line must name that same run. Log lines may carry
-// GitHub's leading timestamp. A run's existence alone proves nothing; its own printed lines are the evidence.
-export function receiptsFromRunLog(log, runId, runs) {
-  const run = (Array.isArray(runs) ? runs : []).find(r => String(r?.id) === String(runId) && r.status === 'completed' && /(^|\/)prod-deploy\.yml$/.test(r.path ?? ''))
+// Scripted receipts are read from the job log of a finished production deploy run, fetched from GitHub by this tool: `run` is
+// the run's own record and `log` its recorded output; each "Proof receipt v1: {...}" line must name that run. Log lines may
+// carry GitHub's leading timestamp. A run's existence alone proves nothing; its own printed lines are the evidence.
+export function receiptsFromRunLog(log, run) {
   const accepted = [], unverified = []
-  if (!run) return { accepted, unverified, run: null }
+  if (!run || run.status !== 'completed' || !/(^|\/)prod-deploy\.yml$/.test(run.path ?? '')) return { accepted, unverified, run: null }
   for (const line of String(log ?? '').replace(/\r/g, '').split('\n')) {
     const m = new RegExp(`^(?:\\S+Z )?Proof receipt v${RECEIPT_VERSION}: (\\{.*\\})\\s*$`).exec(line)
     if (!m) continue
     let r
     try { r = JSON.parse(m[1]) } catch { continue }
-    ;(String(r?.evidence?.runId) === String(run.id) && r.evidence.runUrl === run.html_url ? accepted : unverified).push(r)
+    ;(r?.check?.kind === 'scripted' && String(r.evidence?.runId) === String(run.id) && r.evidence.runUrl === run.html_url ? accepted : unverified).push(r)
   }
   return { accepted, unverified, run }
+}
+
+// The run's own record and the log of each of its jobs that ran the acceptance step, read from GitHub. Throws when unreadable.
+export function loadRun(repo, runId, ghApi) {
+  const run = JSON.parse(ghApi(`repos/${repo}/actions/runs/${runId}`))
+  if (String(run?.id) !== String(runId)) throw new Error(`run ${runId}: GitHub returned another run`)
+  const jobs = JSON.parse(ghApi(`repos/${repo}/actions/runs/${runId}/jobs`)).jobs ?? []
+  const log = jobs.filter(j => (j.steps ?? []).some(st => /Scripted acceptance/.test(st.name ?? ''))).map(j => ghApi(`repos/${repo}/actions/jobs/${j.id}/logs`)).join('\n')
+  return { run, log }
 }
 
 // created_at of the last "reopened" event; null when there is none; undefined when the history was not read or is malformed.
@@ -177,20 +190,33 @@ export function reportIssue({ issue, labels = [], receipts = [], deployed = null
   const verified = rows.filter(r => r.state === 'verified').length
   const status = rows.length === 0 ? 'blocked' : verified === rows.length ? 'ready' : verified > 0 ? 'partial' : 'blocked'
   return {
-    issue: issue.number, status, verified, criteria: rows.length,
+    issue: issue.number, status, verified, criteria: rows.length, noDeploy, revision: (noDeploy ? mainCommit : deployed) ?? null,
     missing: rows.filter(r => r.state === 'missing').map(r => r.id),
     ...(rows.length === 0 ? { reason: 'the issue lists no "- [ ]" acceptance criteria' } : {}),
     rows, unlinked,
   }
 }
 
+// Why the existing close comment cannot be released with this report; null when it can. Its PASS line must name the commit
+// the receipts were verified at (a prefix of it): a draft written for another commit is not this issue's proof.
+export function draftProblem(draft, report) {
+  if (typeof draft !== 'string') return 'no draft'
+  const m = (report.noDeploy ? REPO_PASS_RE : PASS_RE).exec(ownText(draft))
+  if (!m) return `the draft has no ${report.noDeploy ? '"Repo check (commit <commit>)' : '"Live check (prod <commit>)'}: PASS" line`
+  if (!report.revision) return 'no observed revision to compare the draft with'
+  if (!report.revision.startsWith(m[1])) return `the draft names ${m[1]}, not the verified ${report.revision.slice(0, 12)}`
+  return null
+}
+
 // Gate in front of the existing close comment. `draft` is the comment text the caller already has; this never writes
-// one. Shadow keeps today's behaviour and only reports what enforce would do; enforce releases the draft only when ready.
+// one. Shadow keeps today's behaviour and only reports what enforce would do; enforce releases the draft only when every
+// criterion is verified and the draft names the verified revision.
 export function prepareClose({ report, draft, mode = 'shadow' }) {
   if (mode !== 'shadow' && mode !== 'enforce') throw new Error(`unknown mode ${mode}`)
-  const wouldBlock = report.status !== 'ready'
-  if (mode === 'shadow') return { mode, draft, status: report.status, missing: report.missing, wouldBlock }
-  return { mode, draft: wouldBlock ? null : draft, status: report.status, missing: report.missing, wouldBlock }
+  const problem = typeof draft === 'string' ? draftProblem(draft, report) : null
+  const wouldBlock = report.status !== 'ready' || problem !== null
+  const base = { mode, status: report.status, missing: report.missing, wouldBlock, ...(problem ? { draftProblem: problem } : {}) }
+  return mode === 'shadow' ? { ...base, draft } : { ...base, draft: wouldBlock ? null : draft }
 }
 
 // The report as the operator reads it: each criterion's binding (id, revision) and the receipt that verified it, or why
@@ -203,25 +229,53 @@ export const describe = (report, unverified = []) => ({
   unlinked: report.unlinked, unverified: unverified.length,
 })
 
+export const ghApiCli = path => {
+  const r = spawnSync('gh', ['api', ...(/\/(events|comments)$/.test(path) ? ['--paginate', '--slurp'] : []), path], { encoding: 'utf8', maxBuffer: 256 * 2 ** 20, timeout: 120_000 })
+  if (r.status !== 0) throw new Error(`gh api ${path}: ${(r.stderr || r.error?.message || '').trim().slice(0, 200)}`)
+  return r.stdout
+}
+const pages = text => { const v = JSON.parse(text); return Array.isArray(v) && v.every(Array.isArray) ? v.flat() : v }
+
+// The whole report, with every input fetched from its source (`ghApi` for GitHub, `observe` for the site). Returns
+// { code, out }; `out.sources` says what each part of the verdict was bound to.
+export async function buildReport({ repo, number, runIds = [], health = null, mainCommit = null, mode = 'shadow', draft = null }, { ghApi = ghApiCli, observe = observeRevision } = {}) {
+  const issue = JSON.parse(ghApi(`repos/${repo}/issues/${number}`))
+  if (issue?.number !== number || issue.pull_request) throw new Error(`#${number} is not an issue of ${repo}`)
+  let events, comments
+  try { events = pages(ghApi(`repos/${repo}/issues/${number}/events`)); comments = pages(ghApi(`repos/${repo}/issues/${number}/comments`)) } catch { events = undefined; comments = [] }
+  const receipts = receiptsFromComments(comments), runs = [], unverified = []
+  for (const id of runIds) {
+    const { run, log } = loadRun(repo, id, ghApi)
+    const got = receiptsFromRunLog(log, run)
+    receipts.push(...got.accepted); unverified.push(...got.unverified)
+    runs.push({ id: run.id, url: run.html_url, verified: got.run !== null, receipts: got.accepted.length })
+  }
+  const deployed = health ? await observe(health) : null
+  const cutoff = lastReopened(events)
+  const report = reportIssue({ issue, labels: (issue.labels ?? []).map(l => typeof l === 'string' ? l : l?.name), receipts, deployed, mainCommit, lastReopenedAt: cutoff })
+  const close = prepareClose({ report, draft, mode })
+  return {
+    code: mode === 'enforce' && close.wouldBlock ? 1 : 0,
+    out: {
+      mode, wouldBlock: close.wouldBlock, ...(close.draftProblem ? { draftProblem: close.draftProblem } : {}), ...describe(report, unverified),
+      sources: { issue: `${repo}#${number}`, reopen: events === undefined ? 'unread' : { events: events.length, cutoff }, deployed: health ? { site: health, commit: deployed } : null, mainCommit, runs },
+      ...(mode === 'enforce' ? { draft: close.draft } : {}),
+    },
+  }
+}
+
 async function main(argv) {
-  const [cmd, issueFile, ...rest] = argv
-  if (cmd !== 'report' || !issueFile) { console.error('usage: receipts.mjs report <issue.json> [options]'); return 2 }
-  const opt = name => { const i = rest.indexOf(`--${name}`); return i >= 0 ? rest[i + 1] : null }
-  const json = f => JSON.parse(readFileSync(f, 'utf8'))
+  const [cmd, number, ...rest] = argv
+  const all = name => rest.flatMap((a, i) => a === `--${name}` ? [rest[i + 1]] : [])
+  const opt = name => all(name)[0] ?? null
+  if (cmd !== 'report' || !/^[1-9]\d*$/.test(number ?? '') || !/^[\w.-]+\/[\w.-]+$/.test(opt('repo') ?? '')) { console.error('usage: receipts.mjs report <issue-number> --repo <owner/repo> [options]'); return 2 }
   const mode = opt('mode') ?? 'shadow'
   if (mode === 'enforce' && !opt('draft')) { console.error('enforce needs --draft <file>: the close comment to release'); return 2 }
-  const issue = json(issueFile)
-  const fromRuns = opt('run-log') ? receiptsFromRunLog(readFileSync(opt('run-log'), 'utf8'), opt('run-id'), opt('runs') ? json(opt('runs')) : []) : { accepted: [], unverified: [] }
-  const receipts = [...fromRuns.accepted, ...(opt('comments') ? receiptsFromComments(json(opt('comments'))) : [])]
-  const labels = (issue.labels ?? []).map(l => typeof l === 'string' ? l : l?.name)
-  const report = reportIssue({
-    issue, labels, receipts, mainCommit: opt('main-commit'),
-    deployed: opt('health') ? await observeRevision(opt('health')) : null,
-    lastReopenedAt: opt('events') ? lastReopened(json(opt('events'))) : undefined,
-  })
-  const close = prepareClose({ report, draft: opt('draft') ? readFileSync(opt('draft'), 'utf8') : null, mode })
-  console.log(JSON.stringify({ mode, wouldBlock: close.wouldBlock, ...describe(report, fromRuns.unverified), ...(mode === 'enforce' ? { draft: close.draft } : {}) }, null, 2))
-  return mode === 'enforce' && close.wouldBlock ? 1 : 0
+  try {
+    const { code, out } = await buildReport({ repo: opt('repo'), number: Number(number), runIds: all('run-id'), health: opt('health'), mainCommit: opt('main-commit'), mode, draft: opt('draft') ? readFileSync(opt('draft'), 'utf8') : null })
+    console.log(JSON.stringify(out, null, 2))
+    return code
+  } catch (e) { console.error(String(e?.message ?? e)); return 2 }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) process.exit(await main(process.argv.slice(2)))

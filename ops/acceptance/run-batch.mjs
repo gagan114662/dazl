@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Gate 4 scripted acceptance (Hermes-PC review of #1298, fix A2). Runs each issue's OWN check against a deployed base URL.
-// usage: node ops/acceptance/run-batch.mjs <manifest.json> <base-url> <sha> [--receipts-out <file>|-]
+// usage: node ops/acceptance/run-batch.mjs <manifest.json> <base-url> <sha> [--receipts-out <file>|-] [--receipts-budget-ms <n>]
 // manifest: [{ "issue": 1116, "check": "ops/acceptance/checks/signup-hydrates.sh" }, ...]  (path relative to repo root)
 // Use "evidenceOnly": true when a check verifies part of an issue. It still must pass, but cannot mark the issue passed.
 // Each issue has one entry. Validate the entire manifest before running any check or reporting a PASS.
@@ -18,8 +18,14 @@ import { buildScriptedReceipt, observeRevision, renderReceiptComment, validCrite
 const args = process.argv.slice(2)
 const outAt = args.indexOf('--receipts-out')
 const receiptsOut = outAt >= 0 ? args.splice(outAt, 2)[1] : null
+// Receipt collection is shadow work: all of it together gets this much time (default 30 s), each site read at most 5 s, and
+// whatever is not done by then is skipped with a warning. It can never change a verdict or hold the deploy.
+const budgetAt = args.indexOf('--receipts-budget-ms')
+const budgetMs = budgetAt >= 0 ? Number(args.splice(budgetAt, 2)[1]) : 30_000
+if (!Number.isFinite(budgetMs) || budgetMs < 0) { console.error('--receipts-budget-ms needs a number of milliseconds'); process.exit(2) }
+let spentMs = 0   // time spent collecting receipts; the checks' own time does not count
 const [manifestPath, base, sha] = args
-if (!manifestPath || !base || !sha || (outAt >= 0 && !receiptsOut)) { console.error('usage: run-batch.mjs <manifest.json> <base-url> <sha> [--receipts-out <file>|-]'); process.exit(2) }
+if (!manifestPath || !base || !sha || (outAt >= 0 && !receiptsOut)) { console.error('usage: run-batch.mjs <manifest.json> <base-url> <sha> [--receipts-out <file>|-] [--receipts-budget-ms <n>]'); process.exit(2) }
 let list
 try { list = JSON.parse(readFileSync(manifestPath, 'utf8')) } catch (e) { console.error(`bad manifest: ${e.message}`); process.exit(2) }
 if (!Array.isArray(list) || list.length === 0) { console.error('FAIL: empty manifest, nothing proven'); process.exit(1) }
@@ -63,8 +69,11 @@ const receipts = []
 // Receipts are shadow evidence: reading the served commit or writing them can fail without changing a check's verdict.
 // On an evidenceOnly entry (the issue stays open) a criterion is complete only when the entry says this check proves it whole.
 async function collect(issue, check, criteria, evidenceOnly) {
+  const started = Date.now()
   try {
-    const revision = await observeRevision(base)
+    const left = budgetMs - spentMs
+    if (left <= 0) { console.log(`::warning::#${issue}: no receipts, the ${budgetMs} ms collection budget is spent`); return }
+    const revision = await observeRevision(base, fetch, Math.min(5_000, left))
     if (!revision) { console.log(`::warning::#${issue}: no receipts, ${base} did not report a served commit`); return }
     const checkDigest = createHash('sha256').update(readFileSync(check)).digest('hex')
     const { GITHUB_SERVER_URL: server, GITHUB_REPOSITORY: repo, GITHUB_RUN_ID: runId } = process.env
@@ -73,6 +82,7 @@ async function collect(issue, check, criteria, evidenceOnly) {
       receipts.push(buildScriptedReceipt({ issue, criterion, check, checkDigest, baseUrl: base, revision, complete: !evidenceOnly || criterion.complete === true, observedAt: new Date().toISOString(), runId, runUrl }))
     }
   } catch (e) { console.log(`::warning::#${issue}: no receipts (${String(e?.message ?? e).slice(0, 160)})`) }
+  finally { spentMs += Date.now() - started }
 }
 for (const { issue, check, evidenceOnly, criteria } of list) {
   const r = spawnSync(check.endsWith('.mjs') ? process.execPath : 'bash', [check], {
