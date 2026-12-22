@@ -2188,7 +2188,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
     const strictSeenForRead = new WeakMap<Crawled, Map<string, { cards: ReturnType<typeof strictOwnContactCards>; at: number }>>()
     type SharedReads = { deadline: number; pages: number; responses: Map<string, Awaited<ReturnType<Get>>>; fetchedAt: Map<string, number> }
     const sharedReads = new Map<string, SharedReads>()
-    const hintedRead = new Map<string, { key: string; crawl: Crawled }>()
+    const hintedRead = new Map<string, Map<string, Crawled>>()
     const scopedBuyerHints = (deps.buyerCitedUrls ?? []).slice(0, 50).map(buyerSourceCitation).filter((u): u is URL => !!u)
     // Email finder part 1 (off by default): personal local parts published on each confirmed site, never shown or sent.
     const localsBySite = new Map<string, Set<string>>()
@@ -2205,9 +2205,9 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
     const readSite = async (cand: string, company: string, authorizedHints?: readonly string[]): Promise<Crawled> => {
       while (inflight.has(cand)) await inflight.get(cand)!.catch(() => undefined)
       const hintKey = authorizedHints?.join('\n') ?? ''
-      const alreadyHinted = hintedRead.get(cand)
-      const c = hintKey && alreadyHinted?.key === hintKey ? alreadyHinted.crawl : siteRead.get(cand)
-      const canReplay = !!hintKey && !!c && c.reason !== 'name_mismatch' && !alreadyHinted &&
+      const hinted = hintKey ? hintedRead.get(cand)?.get(hintKey) : undefined
+      const c = hinted ?? siteRead.get(cand)
+      const canReplay = !!hintKey && !!c && c.reason !== 'name_mismatch' && !hinted &&
         (sharedReads.get(cand)?.deadline ?? 0) > Date.now()
       if (c) {
         if (c.homeNorm === undefined) return c
@@ -2289,7 +2289,9 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
           companyFirstContacts ? { ownAbout: true, authorizedHints } : null)
         if (companyFirstContacts) strictSeenForRead.set(r, strictSeen)
         if (hintKey) {
-          hintedRead.set(cand, { key: hintKey, crawl: r })
+          const variants = hintedRead.get(cand) ?? new Map<string, Crawled>()
+          variants.set(hintKey, r)
+          hintedRead.set(cand, variants)
           if (!siteRead.has(cand) && r.homeNorm !== undefined && r.reason !== 'name_mismatch') {
             const { withoutHint, ...rest } = r
             const unhinted = withoutHint ? { ...rest, found: withoutHint.found, reason: withoutHint.reason,
@@ -2592,10 +2594,19 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
             } catch { return null }
           })() : null
           const reviewed = currentReviewedDomain(db, tenantId, l.id) === cand
-          if (sourceOrigin || reviewed) hints = deps.buyerCitedUrls.slice(0, 200).filter(raw => {
-            const u = buyerSourceCitation(raw)
-            return !!u && (sourceOrigin ? u.origin === sourceOrigin : u.hostname.replace(/^www\./, '') === cand)
-          })
+          if (sourceOrigin || reviewed) {
+            const authorized = deps.buyerCitedUrls.slice(0, 200).filter(raw => {
+              const u = buyerSourceCitation(raw)
+              return !!u && (sourceOrigin ? u.origin === sourceOrigin : u.hostname.replace(/^www\./, '') === cand)
+            })
+            // A shared-host crawl must try this lead's own checked evidence page
+            // before other authorized pages. Its ordered key also gives a later
+            // lead a bounded replay under the same host deadline and page cap.
+            const own = buyerSourceCitation(l.source_url)?.href
+            hints = own && authorized.some(raw => buyerSourceCitation(raw)?.href === own)
+              ? [...authorized].sort((a, b) => Number(buyerSourceCitation(b)?.href === own) - Number(buyerSourceCitation(a)?.href === own))
+              : authorized
+          }
         }
         r = await readSite(cand, l.company, hints)
         // #1122: a name-built or searched domain that only FORWARDS to another site (queenstreetdentalcentre.ca -> qsdc.ca). The crawl's fetch

@@ -215,6 +215,41 @@ test('#1640 #2251 a repeated office line keeps the proof on the lead’s own pag
   assert.deepEqual(await read(proof, cited.replace(host, host.toUpperCase()), [], ''), [[local, url]])
 })
 
+test('#1640 #2251 same-domain leads keep distinct unlinked office citations', async t => {
+  const db = new Database(':memory:')
+  t.after(() => db.close())
+  migrateAllSqlite(db)
+  const job = createJob(db, 'owner', { business_name: 'Seller', industry: 'services', location: 'London' })
+  db.prepare("UPDATE scan_jobs SET status='running', icp=? WHERE id=?").run(JSON.stringify({ who: ['Owner'], where: ['London'] }), job)
+  const prose = 'Forest Care provides essential services in London. Our practice welcomes new clients and provides our community with advice and support at every step.'
+  const sources = [origin + '/proof-a', origin + '/proof-b']
+  for (const [i, source] of sources.entries()) {
+    db.prepare("INSERT INTO leads (id,scan_job_id,company,source_kind,signal,source_url,evidence_excerpt,confidence,score) VALUES (?,?,?,'discover','Accepting new clients',?,?,90,80)")
+      .run('lead-' + i, job, 'Forest Care', source, prose)
+  }
+  const get: Get = async raw => {
+    const u = new URL(raw)
+    const pages: Record<string, string> = {
+      '/robots.txt': 'User-agent: *\\nAllow: /',
+      '/': '<p>' + prose + '</p>' + ld(org),
+      '/proof-a': '<p>' + prose + '</p><p>Office phone: 416-555-0123</p>',
+      '/proof-b': '<p>' + prose + '</p><p>Office phone: 416-555-0123</p>',
+    }
+    const body = u.origin === origin ? pages[u.pathname] : undefined
+    return { status: body ? 200 : 404, body: body ?? '', finalUrl: raw }
+  }
+  await crawlJob(db, 'owner', job, {
+    get, env: {}, gapMs: 0, companyFirstContacts: true, buyerCitedUrls: sources,
+  })
+  for (const [i, source] of sources.entries()) {
+    const id = 'lead-' + i
+    const lead = db.prepare('SELECT * FROM leads WHERE id=?').get(id) as Parameters<typeof leadCardSummary>[0]
+    const rows = visibleLeadChannels(db, 'owner', enrichmentsForLeads(db, 'owner', [id]))[id]
+    assert.deepEqual(displayedCompanyPhones({ ...lead, enrichments: rows }).map(p => [p.number, p.source]),
+      [['416-555-0123', source]])
+  }
+})
+
 test('the first checked business gets its printed switchboard and inbox before other companies finish', async t => {
   const previous = process.env.SITECRAWL_ENABLED
   process.env.SITECRAWL_ENABLED = '1'
