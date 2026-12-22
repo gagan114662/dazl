@@ -21,7 +21,7 @@ const raw = new Database(':memory:'); migrateAllSqlite(raw); setScanDb(raw)
 const { GET } = await import('../../app/api/outreach/replies/route.ts')
 
 // The component as shipped, with its loaded answer already in its first state slot (effects do not run in a static render).
-function render(file: string, info: unknown): string {
+function render(file: string, info: unknown, props: Record<string, string> = {}): string {
   const { outputText } = ts.transpileModule(readFileSync(new URL(`../../app/app/${file}`, import.meta.url), 'utf8'), {
     compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }, fileName: file })
   let slot = 0
@@ -29,9 +29,16 @@ function render(file: string, info: unknown): string {
     react: { useEffect: () => {}, useState: (initial: unknown) => [slot++ === 0 ? info : initial, () => {}] },
     'react/jsx-runtime': jsx, '@/lib/auth-google-explainer': explainer, '@/lib/outreach/replies-view': view, './ui/icons': { Icon: () => null },
   }
-  const exports = {} as { default: ComponentType<{ intro: string }> }
+  const exports = {} as { default: ComponentType<Record<string, string>> }
   runInNewContext(outputText, { exports, require: (key: string) => { assert.ok(key in modules, key); return modules[key] } })
-  return renderToStaticMarkup(createElement(exports.default, { intro: '' }))
+  return renderToStaticMarkup(createElement(exports.default, { intro: '', ...props }))
+}
+
+// What the Follow-ups page really hands the notice.
+function followupsGateProps(): Record<string, string> {
+  const tag = readFileSync(new URL('../../app/app/follow-ups/followups-client.tsx', import.meta.url), 'utf8').match(/<GmailGate ([^>]*)\/>/)
+  assert.ok(tag, 'the Follow-ups page shows the notice')
+  return Object.fromEntries([...tag[1].matchAll(/(\w+)="([^"]*)"/g)].map(m => [m[1], m[2]]))
 }
 
 async function shown(tenant: string, o: { own?: 'send' | 'read'; gmail?: 'active' | 'needs_reconnect'; consent?: boolean }) {
@@ -44,7 +51,7 @@ async function shown(tenant: string, o: { own?: 'send' | 'read'; gmail?: 'active
   const response = await GET()
   assert.equal(response.status, 200)
   const info = await response.json()
-  return { gate: render('gmail-gate.tsx', info), panel: render('settings/replies-panel.tsx', info) }
+  return { gate: render('gmail-gate.tsx', info), followups: render('gmail-gate.tsx', info, followupsGateProps()), panel: render('settings/replies-panel.tsx', info) }
 }
 
 test('an own mailbox that can be read, reading not turned on: told to turn it on, not to open Gmail', async () => {
@@ -67,8 +74,10 @@ test('an own mailbox beside a Gmail connection that stopped working: the own mai
 })
 
 test('an own mailbox that is read says so and leads to the Inbox', async () => {
-  const { gate } = await shown('on', { own: 'read', consent: true })
+  const { gate, followups } = await shown('on', { own: 'read', consent: true })
   assert.match(gate, /Reply reading is on.*href="\/app\/inbox"/)
+  assert.match(followups, /Automatic follow-ups to people who replied are not sent from this mailbox/, 'reading being on is not why follow-ups are off')
+  assert.doesNotMatch(gate, /follow-ups/)
   assert.doesNotMatch(gate, /Gmail/)
 })
 

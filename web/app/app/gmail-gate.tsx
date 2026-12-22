@@ -10,7 +10,8 @@ interface RepliesInfo extends RepliesViewInput { available: boolean; consent: { 
 // (#1603), so a mailbox without the old read grant is told plainly that replies are not read here; one that still has
 // it (connected before #1603) is sent to Settings to accept the reply-reading terms. A workspace that sends from its own
 // mailbox (app password, #2122) is told about that mailbox, never about Gmail.
-export default function GmailGate({ intro }: { intro: string }) {
+// ownMailboxNote: what else the page has to say to such a workspace.
+export default function GmailGate({ intro, ownMailboxNote }: { intro: string; ownMailboxNote?: string }) {
   const [i, setI] = useState<RepliesInfo | null | undefined>(undefined)
   // #1603 (Qodo): the unverified-app note below is only true until Google verifies the app; the settings
   // read carries that state (googleAppVerified on the server), so the note retires itself like the
@@ -54,6 +55,7 @@ export default function GmailGate({ intro }: { intro: string }) {
         <Icon name="inbox" className="w-6 h-6 mb-4 text-[var(--rust)]" />
         <h2 className="text-xl font-semibold mb-2 text-[var(--ink)]">{title}</h2>
         <p>{text}</p>
+        {ownMailboxNote && <p className="mt-2">{ownMailboxNote}</p>}
         <a href={href} className="btn-primary min-h-11 mt-5">{link}</a>
       </div>
     )
