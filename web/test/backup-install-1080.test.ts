@@ -7,8 +7,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import os, { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import Database from 'better-sqlite3'
@@ -260,4 +260,124 @@ test('install: usage errors change nothing', () => {
   for (const a of [['--db', 'relative.db'], ['--user', 'bad user'], ['--alert-url', 'http://plain.example/x'], ['--nonsense'], ['--db']]) {
     const r = run(path.join(ops, 'install-prod.sh'), ['--root', r2, ...a]); assert.equal(r.code, 2, `${a.join(' ')}: ${r.out}`); assert.ok(!existsSync(r2))
   }
+})
+
+// Owner's ask (DAZL-27 follow-up): outside --root, the installers exit before writing anything when getfacl is missing
+// or an existing backup directory is not usable by the job's user.
+// The box is a stand-in: the system's tools minus getfacl, an `id -u` that says root, a `sudo` that runs the job user's
+// probes against this bin directory as its PATH and judges folder access by the owner bits, and every command that
+// would write (install, chown, mv, systemctl, ...) replaced by one that only records it in mutations.log. Shell
+// redirections and Python writes cannot be trapped that way, so each run happens in a private mount namespace
+// (unshare -Urm) whose /etc and /usr/local are empty tmpfs mounts seeded with just the account lines the installer reads;
+// the run is refused (exit 97) unless both mounts are read back from /proc/self/mountinfo first, so the installers can
+// never reach the real host. A kernel that forbids the namespace fails these tests instead of running them unisolated.
+const MUTATORS = ['install', 'chown', 'chmod', 'chgrp', 'mv', 'cp', 'ln', 'rm', 'mkdir', 'tee', 'systemctl', 'apt-get']
+// untouched(r): the seeded config, unit and script destinations were not written, truncated or replaced
+const untouched = (r: { out: string }) => assert.ok(!r.out.includes('TREECHANGED'), 'a seeded destination changed:\n' + r.out)
+const standIn = (withGetfacl: boolean, withAge = true) => {
+  const dir = mkdtempSync(path.join(T, 'box-')), bin = path.join(dir, 'bin'), log = path.join(dir, 'mutations.log')
+  mkdirSync(bin); writeFileSync(log, '')
+  const skip = new Set([...MUTATORS, 'getfacl', 'id', 'sudo', 'age', 'node', 'chattr', 'lsattr'])
+  for (const d of ['/usr/bin', '/bin']) for (const f of readdirSync(d)) { if (skip.has(f) || existsSync(path.join(bin, f))) continue; try { symlinkSync(realpathSync(path.join(d, f)), path.join(bin, f)) } catch { /* a dangling link in the system's bin */ } }  // resolved now: /etc/alternatives is not there in the box
+  const stub = (name: string, body: string) => { writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`); chmodSync(path.join(bin, name), 0o755) }
+  for (const m of MUTATORS) stub(m, `echo "${m} $*" >> "${log}"`)
+  for (const t of [...(withAge ? ['age'] : []), 'node', 'chattr', 'lsattr']) stub(t, 'exit 0')
+  stub('id', '[ "$*" = "-u" ] && { echo 0; exit 0; }\nexec /usr/bin/id "$@"')
+  stub('sudo', `[ "$1" = "-u" ] && shift 2
+if [ "$1" = env ]; then shift; [ "$1" = -i ] && shift; shift; PATH="${bin}" exec "$@"; fi
+if [ "$1" = test ]; then m=$(stat -c %a "$3"); [ $(( 0$m & 0300 )) -eq 192 ]; exit $?; fi
+exit 0`)
+  if (withGetfacl) stub('getfacl', 'exit 0')
+  const mutations = () => readFileSync(log, 'utf8')
+  const me = os.userInfo().username
+  const inner = `
+    mount -t tmpfs t /etc && mount -t tmpfs t /usr/local || exit 97
+    grep -Eq '^[0-9]+ [0-9]+ [0-9:]+ [^ ]+ /etc .* - tmpfs ' /proc/self/mountinfo && grep -Eq '^[0-9]+ [0-9]+ [0-9:]+ [^ ]+ /usr/local .* - tmpfs ' /proc/self/mountinfo || exit 97
+    printf 'root:x:0:0:root:/root:/bin/sh\\n%s:x:%s:%s::/home/x:/bin/sh\\n' "${me}" "${'${ME_UID:-$(/usr/bin/id -u)}'}" "${'${ME_GID:-$(/usr/bin/id -g)}'}" > /etc/passwd
+    printf 'root:x:0:\\n%s:x:%s:\\n' "${me}" "${'${ME_GID:-$(/usr/bin/id -g)}'}" > /etc/group
+    { mkdir -p /etc/dazl-backup /etc/systemd/system /usr/local/lib/dazl-backup \\
+      && echo seed-key > /etc/dazl-backup/s3.env && echo seed-unit > /etc/systemd/system/dazl-backup.service \\
+      && echo seed-script > /usr/local/lib/dazl-backup/prod-run.sh; } || exit 98
+    [ -z "$ME_UID" ] || chown -R "$ME_UID:$ME_GID" /etc /usr/local || exit 98
+    exec $DROP /usr/bin/bash -c '
+      tree() { set -o pipefail; find /etc/dazl-backup /etc/systemd/system /usr/local -printf "%p %y %m %U %G %s\\n" -type f -exec sha256sum {} + | sort | sha256sum; }
+      before=$(tree) || exit 98
+      PATH="$BOXBIN" /usr/bin/bash "$@"; rc=$?
+      after=$(tree) && [ "$after" = "$before" ] || echo TREECHANGED >&2
+      exit $rc' box "$@"`
+  const sh = (script: string, args: string[]) => {
+    const env = { PATH: process.env.PATH!, BOXBIN: bin, HOME: process.env.HOME!, ...LIVE } as unknown as NodeJS.ProcessEnv
+    const run = (pre: string[], flags: string[]) => spawnSync('/usr/bin/timeout', ['-k', '5', '45', ...pre, '/usr/bin/unshare', ...flags, '/usr/bin/bash', '-c', inner, 'box', path.join(ops, script), ...args], { encoding: 'utf8', env, timeout: 60_000 })
+    let r = run([], ['-Urm'])
+    // GitHub's runner image forbids unprivileged user namespaces (unshare: write failed /proc/self/uid_map). There a private
+    // mount namespace made with passwordless sudo isolates the same way, but only the mounts and the seeding run as root:
+    // the seeded trees are handed to the test's own user and the installer runs as that user, so the privilege is the one
+    // an ordinary run has. Either way the script proves /etc and /usr/local are fresh tmpfs before the installer starts.
+    if (/unshare: .*Operation not permitted/.test(r.stderr)) {
+      const uid = process.getuid!(), gid = process.getgid!()
+      assert.ok(uid !== 0 && gid !== 0, 'the sudo fallback needs a non-root test user to hand the installer to; run the tests unprivileged')
+      // the whole root phase runs with a fixed system PATH and absolute tools, never the caller's PATH
+      const rootEnv = Object.entries(env).filter(([k]) => k !== 'PATH').map(([k, v]) => `${k}=${v}`)
+      r = run(['/usr/bin/sudo', '-n', '/usr/bin/env', '-i', 'PATH=/usr/sbin:/usr/bin:/sbin:/bin', `ME_UID=${uid}`, `ME_GID=${gid}`, `DROP=/usr/bin/setpriv --reuid=${uid} --regid=${gid} --clear-groups`, ...rootEnv], ['-m'])
+    }
+    const why = r.stdout + r.stderr
+    assert.ifError(r.error)
+    assert.equal(r.signal, null, 'the installer run was killed by a signal\n' + why)
+    assert.notEqual(r.status, null, 'the installer run did not finish\n' + why)
+    assert.ok(![124, 137].includes(r.status!), 'the installer did not finish in 45 seconds, or was killed (timeout ends its whole process group, so a hang fails here instead of stalling the suite)\n' + why)
+    assert.notEqual(r.status, 98, 'the disposable tree could not be seeded or observed, so a refusal proves nothing\n' + r.stderr)
+    assert.notEqual(r.status, 97, 'no private mount namespace: the installer was not run, so nothing here can touch the host\n' + r.stderr)
+    return { code: r.status, out: r.stdout + r.stderr }
+  }
+  const db = path.join(dir, 'live.db'); writeFileSync(db, 'x')
+  return { dir, db, mutations, sh }
+}
+
+test('install: without getfacl it exits before writing anything', () => {
+  const box = standIn(false), backupDir = path.join(box.dir, 'backups')
+  const r = box.sh('install-prod.sh', ['--db', box.db, '--backup-dir', backupDir])
+  assert.equal(r.code, 1, r.out); assert.match(r.out, /getfacl is not installed for .*apt-get install -y acl.*Nothing was changed/)
+  assert.equal(box.mutations(), ''); untouched(r); assert.ok(!existsSync(backupDir))
+})
+test('install: an existing backup directory the job user cannot write is refused before anything changes', () => {
+  const box = standIn(true), backupDir = path.join(box.dir, 'backups'); mkdirSync(backupDir); chmodSync(backupDir, 0o500)
+  const r = box.sh('install-prod.sh', ['--db', box.db, '--backup-dir', backupDir])
+  assert.equal(r.code, 1, r.out); assert.match(r.out, /exists but .* cannot write to it.*Nothing was changed/)
+  assert.equal(box.mutations(), ''); untouched(r)
+})
+test('install: a backup directory that is a dangling link is refused before anything changes', () => {
+  const box = standIn(true), backupDir = path.join(box.dir, 'backups'); symlinkSync(path.join(box.dir, 'gone'), backupDir)
+  const r = box.sh('install-prod.sh', ['--db', box.db, '--backup-dir', backupDir])
+  assert.equal(r.code, 1, r.out); assert.match(r.out, /is not a directory \(or is a link\)/)
+  assert.equal(box.mutations(), ''); untouched(r)
+})
+test('install: with getfacl, the tools and an existing writable backup directory the prerequisites pass and the first write is reached', () => {
+  const box = standIn(true), backupDir = path.join(box.dir, 'backups'); mkdirSync(backupDir)
+  const r = box.sh('install-prod.sh', ['--db', box.db, '--backup-dir', backupDir])
+  assert.ok(!/getfacl|cannot write|chattr|is not a directory/.test(r.out), r.out)
+  assert.match(box.mutations(), /^install -d -m 755 .*usr\/local\/lib\/dazl-backup/m, 'the first write (the script directory) was attempted')
+})
+test('install-prod-offhost: a missing getfacl refuses before age, the key file or the recipients are touched', () => {
+  const box = standIn(false, false), cred = path.join(box.dir, 'bucket.s3.env')
+  writeFileSync(cred, 'AWS_ACCESS_KEY_ID=AKIAEXAMPLEEXAMPLE1\nAWS_SECRET_ACCESS_KEY=0123456789abcdef0123456789abcdef01234567\nAWS_REGION=us-east-2\nDAZL_BACKUP_BUCKET=some-bucket\nDAZL_BACKUP_PREFIX=prod\nDAZL_BACKUP_AGE_RECIPIENT=age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n', { mode: 0o600 })
+  mkdirSync(path.join(release, 'web/scripts/backup'), { recursive: true }); writeFileSync(path.join(release, 'web/scripts/backup/s3.mts'), '')
+  const r = box.sh('install-prod-offhost.sh', ['--credentials', cred, '--db', box.db, '--backup-dir', path.join(box.dir, 'backups'), '--recipients', path.join(box.dir, 'recipients.txt'), '--app-env', cred])
+  assert.equal(r.code, 1, r.out); assert.match(r.out, /getfacl is not installed[^]*Nothing was changed/)
+  assert.equal(box.mutations(), ''); untouched(r); assert.ok(!existsSync(path.join(box.dir, 'recipients.txt')))
+})
+test('install-prod-offhost: a recipient file holding another key is refused before age, the key file or anything else is written', () => {
+  const box = standIn(true, false), cred = path.join(box.dir, 'bucket.s3.env'), recipients = path.join(box.dir, 'recipients.txt')
+  writeFileSync(cred, 'AWS_ACCESS_KEY_ID=AKIAEXAMPLEEXAMPLE1\nAWS_SECRET_ACCESS_KEY=0123456789abcdef0123456789abcdef01234567\nAWS_REGION=us-east-2\nDAZL_BACKUP_BUCKET=some-bucket\nDAZL_BACKUP_PREFIX=prod\nDAZL_BACKUP_AGE_RECIPIENT=age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n', { mode: 0o600 })
+  writeFileSync(recipients, 'age1zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n')
+  mkdirSync(path.join(release, 'web/scripts/backup'), { recursive: true }); writeFileSync(path.join(release, 'web/scripts/backup/s3.mts'), '')
+  const r = box.sh('install-prod-offhost.sh', ['--credentials', cred, '--db', box.db, '--backup-dir', path.join(box.dir, 'backups'), '--recipients', recipients, '--app-env', cred])
+  assert.equal(r.code, 1, r.out); assert.match(r.out, /already exists and does not hold the public key[^]*Nothing was changed/)
+  assert.equal(box.mutations(), ''); untouched(r); assert.match(readFileSync(recipients, 'utf8'), /^age1zzzz/)
+})
+test('install: settings that differ from an existing env file are refused before any script is installed', () => {
+  const root = mkdtempSync(path.join(T, 'env-')), e = path.join(root, 'etc/dazl-backup')
+  mkdirSync(e, { recursive: true }); writeFileSync(path.join(e, 'env'), 'DB_PATH=/elsewhere/other.db\nBACKUP_DIR=/var/backups/other\n')
+  const r = run(path.join(ops, 'install-prod.sh'), ['--root', root, '--no-start'])
+  assert.equal(r.code, 1, r.out); assert.match(r.out, /exists and differs from the options given/)
+  assert.ok(!existsSync(path.join(root, 'usr')), 'no scripts were installed')
 })
