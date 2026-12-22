@@ -57,7 +57,7 @@ test('an unreadable answer is ignored, a spending refusal still stops the search
 
 test('the search asks the question for every researched company unless the operator switches it off', () => {
   const search = fs.readFileSync(new URL('../lib/search/hermes-search.ts', import.meta.url), 'utf8')
-  assert.match(search, /fitCheck:process\.env\.DAZL_BUYER_FIT_CHECK==='0'\?undefined:prompt=>\{fitChecks\+\+;return analyze\(prompt,deps\.signal,usage,deps\.maxUsd\?\?1,'buyer_research_turn',0,\{beforeRetry\}\)\}/)
+  assert.match(search, /fitCheck:process\.env\.DAZL_BUYER_FIT_CHECK==='0'\?undefined:prompt=>\{fitChecks\+\+;return answered\(analyze\(prompt,deps\.signal,usage,deps\.maxUsd\?\?1,'buyer_research_turn',0,\{beforeRetry\}\)\)\}/)
   assert.match(search, /fit_checks:fitChecks/)
 })
 
