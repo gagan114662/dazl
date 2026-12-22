@@ -15,7 +15,7 @@ import https from 'node:https'
 import zlib from 'node:zlib'
 import { Transform, type Readable } from 'node:stream'
 import type Database from 'better-sqlite3'
-import { asDb } from '../db/client.ts'
+import { asDb, type Db } from '../db/client.ts'
 import robotsParser from 'robots-parser'
 import { getDomain, getDomainWithoutSuffix } from 'tldts'
 import { parse, type DefaultTreeAdapterMap } from 'parse5'
@@ -2087,20 +2087,53 @@ export function crawlEligibleHolds(): string[] {
   return [...new Set(['outside_window_undated', ...SEARCHABLE_HOLDS])].filter(r => !EVENT_OVER_HOLDS.has(r))
 }
 
-export async function crawlJob(db: Database.Database, tenantId: string, jobId: string, deps: { citedUrls?: string[]; textSites?: { company: string; website: string; leadId?: string }[]; allowContact?: (leadId: string, site: string, value: { name?: string; email?: string | null } | 'site' | 'people') => boolean; buyerCitedUrls?: readonly string[]; atsLookup?: boolean; atsFetch?: typeof fetch; redirectOf?: (host: string) => Promise<string | null>; get?: Get; gapMs?: number; env?: Record<string, string | undefined>; now?: number; leads?: { id: string; company: string; source_url: string; review_reason?: string | null; signal?: string | null; evidence_excerpt?: string | null }[]; skipEvidenceFetch?: boolean; signal?: AbortSignal; concurrency?: number; nativeOnly?: boolean; companyFirstContacts?: boolean; onlySite?: string; phoneOnlyIds?: ReadonlySet<string>; onBuyerRead?: (event: { site: string; pages: number; stored: number }) => void; onContactReadComplete?: (leadId: string) => void; findSites?: ((company: string, where: string[], leadId: string) => Promise<string[]>) & { recordSite?: (site: string, company: string) => boolean } } = {}): Promise<void> {
+type CrawlLead = { id: string; company: string; source_url: string; review_reason?: string | null; signal?: string | null; evidence_excerpt?: string | null }
+type CrawlSearch = { run_budget?: string | null; attempts?: number; icp?: string | null; icp_inferred?: number | null; location?: string | null; query?: string | null }
+
+export async function readCrawlTargets(db: Db, tenantId: string, jobId: string, supplied?: readonly CrawlLead[], limit = MAX_SITES_PER_SCAN) {
+  // Neither the supplied job nor the supplied lead subset can authorize a crawl.
+  let job: CrawlSearch | undefined
+  try {
+    job = await db.get<CrawlSearch>('SELECT run_budget, attempts, icp, icp_inferred, location, query FROM scan_jobs WHERE id = ? AND user_id = ?', [jobId, tenantId])
+  } catch (e) {
+    if (db.kind !== 'sqlite' || !(e instanceof Error) || !/^no such column: (?:run_budget|attempts|icp|icp_inferred|location|query)$/i.test(e.message)) throw e
+    job = await db.get<CrawlSearch>('SELECT * FROM scan_jobs WHERE id = ? AND user_id = ?', [jobId, tenantId])
+  }
+  if (!job) return
+  const { attempts, run_budget } = job
+  const owned = attempts === undefined || run_budget === undefined
+    ? { ...job, attempts: -1, run_budget: null }
+    : { ...job, attempts, run_budget }
+  if (supplied) {
+    const leads: CrawlLead[] = []
+    for (const lead of supplied) {
+      if (await db.get('SELECT 1 FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.id = ? AND j.user_id = ?', [lead.id, jobId, tenantId])) leads.push(lead)
+    }
+    return { job: owned, leads }
+  }
+  const holds = crawlEligibleHolds()
+  const placeholders = holds.map(() => '?').join(', ')
+  const pick = (cols: string) => db.all<CrawlLead>(`SELECT ${cols} FROM leads WHERE scan_job_id = ?
+    AND EXISTS (SELECT 1 FROM scan_jobs j WHERE j.id = leads.scan_job_id AND j.user_id = ?)
+    AND ((review_reason IS NULL AND confidence IS NOT NULL) OR review_reason IN (${placeholders}))
+    AND company <> '' ORDER BY (review_reason IS NOT NULL), score DESC LIMIT ?`, [jobId, tenantId, ...holds, limit])
+  let leads: CrawlLead[]
+  try { leads = await pick('id, company, source_url, review_reason, signal, evidence_excerpt') }
+  catch (e) {
+    // Only the optional display columns can be absent on an old SQLite store.
+    if (db.kind !== 'sqlite' || !(e instanceof Error) || !/^no such column: (?:signal|evidence_excerpt)$/i.test(e.message)) throw e
+    leads = await pick('id, company, source_url')
+  }
+  return { job: owned, leads }
+}
+
+export async function crawlJob(db: Database.Database, tenantId: string, jobId: string, deps: { citedUrls?: string[]; textSites?: { company: string; website: string; leadId?: string }[]; allowContact?: (leadId: string, site: string, value: { name?: string; email?: string | null } | 'site' | 'people') => boolean; buyerCitedUrls?: readonly string[]; atsLookup?: boolean; atsFetch?: typeof fetch; redirectOf?: (host: string) => Promise<string | null>; get?: Get; gapMs?: number; env?: Record<string, string | undefined>; now?: number; leads?: CrawlLead[]; skipEvidenceFetch?: boolean; signal?: AbortSignal; concurrency?: number; nativeOnly?: boolean; companyFirstContacts?: boolean; onlySite?: string; phoneOnlyIds?: ReadonlySet<string>; onBuyerRead?: (event: { site: string; pages: number; stored: number }) => void; onContactReadComplete?: (leadId: string) => void; findSites?: ((company: string, where: string[], leadId: string) => Promise<string[]>) & { recordSite?: (site: string, company: string) => boolean } } = {}): Promise<void> {
   try {
     if (!sitecrawlEnabled(deps.env)) return
-    // Caller-supplied jobs and lead subsets are not an ownership boundary. Fail closed before any network or write.
-    let ownedJob: { run_budget: string | null; attempts: number } | undefined
-    try {
-      ownedJob = db.prepare('SELECT run_budget, attempts FROM scan_jobs WHERE id = ? AND user_id = ?').get(jobId, tenantId) as typeof ownedJob
-    } catch (error) {
-      // A legacy database without this column cannot contain a flagged job.
-      // Keep its ordinary crawl, but do not treat any other read error as unflagged.
-      if (!(error instanceof Error) || !/^no such column: (?:run_budget|attempts)$/i.test(error.message)) throw error
-      if (db.prepare('SELECT 1 FROM scan_jobs WHERE id = ? AND user_id = ?').get(jobId, tenantId)) ownedJob = { run_budget: null, attempts: -1 }
-    }
-    if (!ownedJob) return
+    const targets = await readCrawlTargets(asDb(db), tenantId, jobId, deps.leads)
+    if (!targets) return
+    const { job: ownedJob, leads } = targets
+    const supplied = deps.leads !== undefined
     const companyFirstContacts = !!deps.companyFirstContacts || hasCompanyFirstBudget(ownedJob.run_budget)
     const nativeOnly = companyFirstContacts || !!deps.nativeOnly
     // The per-site crawl budget resolves per call (env-overridable, #871); an unparseable value falls back to the default bound.
@@ -2110,36 +2143,21 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
     const get = deps.get ?? (deps.signal && (nativeOnly || (!deps.env?.CRAWL4AI_URL && !process.env.CRAWL4AI_URL))
       ? (url, opts) => rawGet(url, 0, TIMEOUT_MS, guardedLookup, opts?.signal ?? deps.signal, opts?.noRedirect)
       : defaultGet(deps.env, nativeOnly))
-    // signal and evidence_excerpt feed the location check; a leads table without them (older schema) still crawls.
-    // Held leads whose evidence page could not be READ (blocked_by_site / needs_javascript) get the same identity attempt as the
-    // date/quote classes: a blocked article says nothing about the company's own site. This never re-fetches the blocked evidence
-    // page (below) and never clears the hold: identity/contact discovery only, qualification unchanged. Classes where the hold is
-    // the event itself (job_closed, no_event_evidence, counterparty_signal, ...) are NOT selected - identity cannot change them.
-    // #1122/#1037: every held lead whose company is still the named one gets a company website (and so a buyer search): the holds the
-    // people search reads (searchable-holds.ts), plus outside_window_undated, except the classes where the hold is the event itself being
-    // over (a closed job, a stale or out-of-window date, no event at all). Identity/contact discovery only: the hold is never cleared.
-    // #1334-F1: ONE list decides both which held leads the crawl picks and, for leads past the top-lead cap, whether the note says
-    // "did not reach this company" (eligible) or "the check does not run for this hold" (excluded), so the two can never drift apart.
-    const CRAWL_HOLD_LIST = crawlEligibleHolds()
-    const CRAWL_HOLDS = CRAWL_HOLD_LIST.map(r => `'${r.replace(/'/g, "''")}'`).join(',')
-    const pick = (cols: string) => db.prepare(`SELECT ${cols} FROM leads WHERE scan_job_id = ? AND ((review_reason IS NULL AND confidence IS NOT NULL) OR review_reason IN (${CRAWL_HOLDS})) AND company <> '' ORDER BY (review_reason IS NOT NULL), score DESC LIMIT ?`).all(jobId, MAX_SITES_PER_SCAN)
-    const supplied = deps.leads?.filter(l => !!db.prepare('SELECT 1 FROM leads WHERE id = ? AND scan_job_id = ?').get(l.id, jobId))
-    const leads = (supplied ?? (() => { try { return pick('id, company, source_url, review_reason, signal, evidence_excerpt') } catch { return pick('id, company, source_url') } })()) as { id: string; company: string; source_url: string; review_reason?: string | null; signal?: string | null; evidence_excerpt?: string | null }[]
     // The scan's geography, for the location check on guessed domains.
     let where: string[] = []
     // Use the stored request location only for absent or request-derived profiles.
     let placeRequested = true
     try {
-      const j = db.prepare('SELECT * FROM scan_jobs WHERE id = ? AND user_id = ?').get(jobId, tenantId) as { icp?: string | null; icp_inferred?: number | null; location?: string | null; query?: string | null } | undefined
-      const w = j?.icp ? (JSON.parse(j.icp) as { where?: unknown }).where : null
+      const { icp, icp_inferred, location, query } = ownedJob
+      const w = icp ? (JSON.parse(icp) as { where?: unknown }).where : null
       const usablePlace = (x: string) => !!x.trim() && x.trim() !== '-'
       if (Array.isArray(w)) where = w.filter((x): x is string => typeof x === 'string' && usablePlace(x))
       if (!where.length) {
-        if (j?.icp && j.icp_inferred !== 2) placeRequested = false
-        else if (j && j.location !== undefined) {
-          const location = j.location?.trim() ?? ''
-          placeRequested = usablePlace(location)
-          if (placeRequested && j.query?.trim()) where = [location]
+        if (icp && icp_inferred !== 2) placeRequested = false
+        else if (location !== undefined) {
+          const place = location?.trim() ?? ''
+          placeRequested = usablePlace(place)
+          if (placeRequested && query?.trim()) where = [place]
         }
       }
     } catch { /* no ICP: evidence places only */ }
@@ -2166,7 +2184,10 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
     const seenBySite = new Map<string, Map<string, { address: string; url: string; ctx?: AddressContext[] }>>() // email finder: printed addresses + page
     // The scan's buyer roles (ICP "who"), so the 3 people kept per site are the ones the seller wants to reach.
     let buyerRoles: string | undefined
-    try { const j = db.prepare('SELECT icp FROM scan_jobs WHERE id = ?').get(jobId) as { icp: string | null } | undefined; const who = j?.icp ? (JSON.parse(j.icp) as { who?: unknown }).who : null; if (Array.isArray(who) && who.length) buyerRoles = who.filter(x => typeof x === 'string').join('; ').slice(0, 600) } catch { /* no ICP: seniority only */ }
+    try {
+      const who = ownedJob.icp ? (JSON.parse(ownedJob.icp) as { who?: unknown }).who : null
+      if (Array.isArray(who) && who.length) buyerRoles = who.filter(x => typeof x === 'string').join('; ').slice(0, 600)
+    } catch { /* no ICP: seniority only */ }
     // #1037: with leads read concurrently, two leads on the same site never crawl it twice at once: the second waits for the first read and
     // then takes the cached path below (same per-lead name check), so per-host politeness and the one-crawl-per-site rule both hold.
     const inflight = new Map<string, Promise<unknown>>()
@@ -2869,7 +2890,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
       try {
         const picked = new Set(leads.map(l => l.id))
         const rest = db.prepare("SELECT id, source_url, review_reason, confidence FROM leads WHERE scan_job_id = ? AND company <> '' AND company_domain IS NULL AND quarantined_at IS NULL LIMIT 200").all(jobId) as { id: string; source_url: string; review_reason: string | null; confidence: number | null }[]
-        const eligible = (x: { review_reason: string | null; confidence: number | null }) => (x.review_reason === null && x.confidence !== null) || (x.review_reason !== null && CRAWL_HOLD_LIST.includes(x.review_reason))
+        const eligible = (x: { review_reason: string | null; confidence: number | null }) => (x.review_reason === null && x.confidence !== null) || (x.review_reason !== null && crawlEligibleHolds().includes(x.review_reason))
         for (const x of rest) {
           if (picked.has(x.id) || db.prepare('SELECT 1 FROM lead_enrichments WHERE lead_id = ? AND tenant_id = ? AND connector = ? AND kind = ?').get(x.id, tenantId, 'sitecrawl', DOMAIN_UNRESOLVED_KIND)) continue
           // a lead the crawl would check but did not reach (it reads the scan's top leads only) is told that, not that it is "held"
