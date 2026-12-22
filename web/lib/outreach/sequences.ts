@@ -3,6 +3,8 @@ import { checkedFollowup, followupPrompt } from './draft-llm.ts'
 import {contactPurposeRestricted} from './contact-purpose-db.ts'
 import { subscriptionLink, subscriptionProvider } from '../llm/subscription-provider.ts'
 import { ownerGuarded } from '../llm/owner-guard.ts'
+import { platformKey } from '../llm/model-access.ts'
+import { credentialStore, setModelKeyOwner, withModelKeyOwner } from '../ops/model-credential.ts'
 import {currentnessHeld} from './currentness.ts'
 import { accountSendCount, ACCOUNT_SEND_CAP, anyUncertainSend } from './send-budget.ts'
 import { conversionBlockedNow, displayStopReason, drainVerifiedPendingLifecycle } from './lifecycle.ts'
@@ -169,11 +171,15 @@ export function sequenceStepText(step: 2 | 3, lead: { company: string; name: str
 }
 
 async function llmStepText(db: Database.Database, tenantId: string, step: 2 | 3, lead: { company: string; name: string; signal: string; source_url: string; lead_id?: string }, businessName: string, bookingUrl: string | null | undefined, d: Deps): Promise<string | null> {
+  return withModelKeyOwner({ owner: 'customer', db: credentialStore(db) }, async () => {
   // The operator's subscription link, when configured, writes the step (lib/llm/subscription-provider.ts): no API key is read or sent.
   const viaLink = subscriptionLink() !== null
-  const vendor = viaLink ? 'anthropic' as const : pickVendor(db, tenantId)
+  const own = viaLink ? null : pickVendor(db, tenantId)
+  const platform = viaLink || own ? null : platformKey()
+  const vendor = viaLink ? 'anthropic' as const : own ?? platform?.vendor ?? null
   if (!vendor) return null
-  const read = viaLink ? { unreadable: false, key: '' } : readKey(db, tenantId, vendor, d.master)
+  if (platform) setModelKeyOwner('platform') // the operator's key, not the workspace's (lib/ops/model-credential.ts)
+  const read = viaLink ? { unreadable: false, key: '' } : platform ? { unreadable: false, key: platform.key } : readKey(db, tenantId, vendor, d.master)
   if (read.unreadable || (!viaLink && !read.key)) return null
   // The owner's spend pool (lib/llm/owner-guard.ts): a refused reservation makes no call and the template is used.
   const raw = viaLink ? subscriptionProvider : providers[vendor]
@@ -183,6 +189,7 @@ async function llmStepText(db: Database.Database, tenantId: string, step: 2 | 3,
     const text = (await provider.complete(read.key ?? '', followupPrompt(false, step === 3, businessName, lead.name, bookingUrl, memoryPromptBlock(lead.lead_id ? memoryForLead(db, tenantId, lead.lead_id) : getMemory(db, tenantId))), d.fetchImpl, 400)).trim()
     return checkedFollowup(db, tenantId, text, lead.name, bookingUrl)
   } catch { return null }
+  })
 }
 
 // ---------- lifecycle ----------

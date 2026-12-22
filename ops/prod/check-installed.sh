@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Compares the production deploy scripts INSTALLED on the box with the copies in this repository (ops/prod/), by sha256.
+# Compares the hand-installed deploy files (the installer and run-release.sh) on the box with the copies in this repository, by sha256.
 # Checks the entire deploy directory, including hidden entries. The systemd directory is shared.
 # Read-only: it changes nothing and installs nothing. Exit 0 = every file matches and the direct entry points are
 # accessible; exit 1 names a discrepancy; exit 2 = bad usage. Run it on the box (or give it a directory to check):
 #
-#   ops/prod/check-installed.sh                 # compares /usr/local/lib/dazl-prod/* with this checkout's ops/prod/*
+#   ops/prod/check-installed.sh                 # compares /usr/local/lib/dazl-prod/* with this checkout
 #   ops/prod/check-installed.sh /some/dir       # compares /some/dir/* instead
 #
 # With no argument, run as root or the service user. It also compares /etc/systemd/system/dazl-prod@.service (#1083).
@@ -17,7 +17,10 @@
 set -euo pipefail
 REPO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 INSTALLED=${1:-/usr/local/lib/dazl-prod}
-FILES=(deploy-prod.sh pull-release.sh run-release.sh check-pages.py check-hydration.mjs check-bridge.py)
+# The only files installed by hand; every other deploy script travels with the release it deploys.
+# deploy-prod.sh is the installer, installed under that name so the deploy key's command stays the same.
+FILES=(deploy-prod.sh run-release.sh)
+source_of() { [ "$1" = deploy-prod.sh ] && echo "$REPO_DIR/../release/installer.sh" || echo "$REPO_DIR/$1"; }
 UNIT=dazl-prod@.service
 UNIT_DIR=${PROD_UNIT_DIR:-}; [ $# -ge 1 ] || UNIT_DIR=${UNIT_DIR:-/etc/systemd/system}
 [ $# -le 1 ] || { echo "usage: check-installed.sh [installed-dir]" >&2; exit 2; }
@@ -30,7 +33,7 @@ fi
 bad=0
 compare() {  # $1 = file name, $2 = the directory it is installed in
   local f=$1 dir=$2 want have
-  want=$(sha256sum -- "$REPO_DIR/$f" | cut -c1-64)
+  want=$(sha256sum -- "$(source_of "$f")" | cut -c1-64)
   if [ ! -f "$dir/$f" ] || [ -L "$dir/$f" ]; then
     echo "$f: MISSING in $dir (repo $want)"; bad=1; return 0
   fi

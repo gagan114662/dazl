@@ -10,14 +10,19 @@ The one measure of progress: how many good leads a real request returns.
 ```
 cd web && npm run bench                 # plan all 22, at most US$1 each
 cd web && npm run bench -- --cases toronto-dental-expanding,london-fintech-funding
-cd web && npm run bench -- --dry        # no network, checks the plan and login
+cd web && npm run bench -- --dry        # Codex: checks the plan and local login status
+cd web && npm run bench -- --claude --dry # Claude: checks login with one model reply; no benchmark cases
 ```
 
-It runs every prompt through the real scan path (`createQueryJob -> runJob`) on a throwaway in-memory store, with real search and model calls. The default uses the local Codex CLI signed into ChatGPT, Python 3 for the existing response schemas, and Codex web search. No provider keys, remote gateway, paid enrichment or API fallback. Use a trusted checkout on your own machine. A dry run checks login and schemas only. A failed turn stops the run. The JSON report names this mode `codex-cli`. Compare only runs made in the same mode. Subscription limits apply.
+It runs every prompt through the real scan path (`createQueryJob -> runJob`) on a throwaway in-memory store, with real search and model calls. The default uses the local Codex CLI signed into ChatGPT, Python 3 for the existing response schemas, and Codex web search. No provider keys, remote gateway, paid enrichment or API fallback. Use a trusted checkout on your own machine. A Codex dry run checks local login status and schemas only. A failed turn stops the run. The JSON report names this mode `codex-cli`. Compare only runs made in the same mode. Subscription limits apply.
+
+On a machine that keeps the ChatGPT login under a separate user, as the buyer gateway does (`ops/BUYER_GATEWAY.md`), `codex login status` reads `Not logged in` for you and the bench refuses to start. Give the bench the gateway's command instead of signing in again: `DAZL_CODEX_COMMAND='sudo -n -H -u dazl-codex codex' npm run bench -- --dry`. The bench then starts Codex that way for the login check and every turn. The command is split on spaces and never run through a shell. Each turn's folder holds only the response schema, which that user is allowed to read; the prompt goes on standard input.
 
 The optional `--luna` flag selects `gpt-6-luna` for a signed-in local CLI that supports it. Each invocation has a shared ceiling of 100 Codex turns across model and search requests. The default 22-case plan may therefore stop before its last case. A single search turn may contain several queries. Keep the generated JSON private and check the case status, CLI reason, turn counts and spend receipts together. A settled US$0 ledger still consumes subscription capacity.
 
 `npm run bench -- --claude` runs the same plan through Claude Code (`claude -p`) on a claude.ai subscription. It refuses to start on any other login, passes no API key or endpoint to the CLI, gives a model turn no tools and a search turn web search only, and stops at the plan's limit or after the first turn that reports paid extra usage. The report names the mode (`claude-cli`), the fixed model, its effort and the CLI version. Claude Code's search uses a smaller helper model, listed in the JSON report. `list_price_equivalent_usd` is what the tokens would cost on the API; nothing is charged and it is not in the spend ledger. Set `DAZL_BENCH_CLAUDE_CLI` when `claude` is not on PATH.
+
+Claude dry mode uses one short prompt with no tools or search because cached login status can outlive a subscription sign-in. It checks the reply before printing the plan. If Claude Code reports that the login expired, run `claude auth login`, then retry the dry check. Other failures stop the check without labelling the login expired. The reply consumes subscription allowance; turn off paid extra usage before running it.
 
 For matched runs, pin both app revisions, the same QA transport and schemas, the CLI version, model, timeouts and discovery limits. Use separate workspaces and output directories. If a case stops, retain it as incomplete. Resolve billing uncertainty and inspect refusals before any further dispatch. Never combine a partial row with a later attempt.
 

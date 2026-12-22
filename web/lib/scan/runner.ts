@@ -27,9 +27,8 @@ import { qaClaudeOnlyNativeSearchJob } from './qa-provider-policy.ts'
 import { qaClaudeOnlyJob, qaPinnedLocalJob, QA_SPEND_MAX_USD } from './qa-provider-policy.ts'
 import { counterpartySignal } from './counterparty.ts'
 import { closedJobEvidence } from './closed-job.ts'
-import { randomBytes } from 'node:crypto'
 import type Database from 'better-sqlite3'
-import { defaultVendor, readKey } from '../llm/key-store.ts'
+import { defaultVendor, readDefaultVendor, readKey, readTenantKey } from '../llm/key-store.ts'
 import { operatorKey, trialStatus } from './trial.ts'
 import { proAllowance } from '../billing/pro-allowance.ts'
 import { ProviderError, providers, anthropicModel, type Provider } from '../llm/provider.ts'
@@ -38,17 +37,19 @@ import { buyerFitWorstCaseUsd } from './price-estimate.ts'
 import { readRequestPlan, cachedRequestPlan, planPrompt, PLAN_MAX_TOKENS } from './request-plan.ts'
 import type { Vendor } from '../llm/vendors.ts'
 import { runAutopilot } from '../outreach/autopilot.ts'
-import { MAX_ATTEMPTS, STALE_RUNNING_S, reapStaleJobs, markSeenBefore } from './store.ts'
+import { insertHeldLeadLegacy, insertVerifiedLeadLegacy, MAX_ATTEMPTS, STALE_RUNNING_S, reapStaleJobs, markSeenBefore } from './store.ts'
 import { KEEP_MODEL_CALLS_JOB_SQL, SETTLE_FREE_ORPHANS_JOB_SQL } from './free-orphans.ts'
+import { attemptFence, CLAIMED_JOB_COLUMNS, claimSelectedScanStep, finalizeScanStep, handBackScanStep, ownAttemptStep, renewOwnedAttempt, RENEW_OWNED_ATTEMPT, OWNED_ATTEMPT, type ScanAttempt } from './lifecycle-sql.ts'
 import { kickQueueRunner, queueTenants } from './queue-runner.ts'
 import { kickSharedScanQueue, sharedScanQueue, renewScanLeases } from '../queue/scan-claimer.ts'
 import { RELEASE_CREATION_RESERVE_SQL, RELEASE_REFUSAL_RESERVE_SQL, SETTLE_REAPED_TRIAL_SQL } from '../billing/trial-reap.ts'
-import { getDb, sqliteDb } from '../db/client.ts'
+import { getDb, sqliteDb, sqliteTransaction, type Db, type DbLike, type Tx, type TxBody } from '../db/client.ts'
 import { readAccountMarket } from '../settings/search-market-store.ts'
 import { MARKET_NOTICE, resolveSearchMarket, tinyfishMarket, type SearchMarket } from './search-market.ts'
 import { SqliteQueue } from '../queue/sqlite.ts'
 import { failCrashedJob } from './crash.ts'
-import { slotAvailable, acquireSlot, releaseSlot } from './run-slots.ts'
+import { slotAvailable, acquireSlot, releaseSlot, holdScanSlots } from './run-slots.ts'
+import { limitStore } from '../shared/limits.ts'
 import { getDomain } from 'tldts'
 import { hiringPostingVerdict } from './hiring-posting-check.ts'
 import { requestedHiringRoles, matchedHiringRole, type RequestedHiringRole } from './hiring-role-match.ts'
@@ -75,14 +76,14 @@ import { eventDateBound, dayStatedForEvent } from './event-date-binding.ts'
 import { ownPlaceAgreement } from './own-block.ts'
 import { HeldText, COPY_ORIGIN, type HeldPage } from './held-text.ts'
 import { markHeldInProcess } from './held-state.ts'
-import { reconcileRunReport, type CandidateAudit, type JudgeReplyClass, type JudgeReplyCounts, type UrlRecord } from './run-report.ts'
-import { evidenceCopyRoom, storeEvidenceCopy } from './evidence-copies.ts'
+import { MAX_REPORT_CHARS, reconcileRunReport, type CandidateAudit, type JudgeReplyClass, type JudgeReplyCounts, type UrlRecord } from './run-report.ts'
+import { evidenceCopyRoom, storeEvidenceCopyStep } from './evidence-copies.ts'
 import { isJobPage, needsEventBeyondHiring } from '../search/page-class.ts'
 import { extractionNote } from './extraction-note.ts'
 import { canonicalUrl, limits as tfLimits, migrateTinyfish, pickFetchUrls, isLoginWalled, queryPlan, queryPrompt, windowAfter, tfFetch, tfFetchMany, tfSearch, tinyfishEnabled, sanitizeQueries, toEvidence, focusTerms, withGeography } from '../search/tinyfish.ts'
 import { buyerSourceCitation, companyHostsFromSearch, crawlConcurrency, crawlJob, defaultGet, hostNamesFor, MAX_SITES_PER_SCAN, ownSiteHost, sitecrawlEnabled, TECH_AUDIT } from '../connectors/sitecrawl.ts'
 import { freeCompanySitesDetailed, siteCompanyKey } from '../connectors/free-site-finder.ts'
-import { effectiveCapUsd, noteAccountLimitRefusal, reserveScanSpend, scanSpendContext, scanSpendRow, spendAttemptRejected, spendAttemptUncertain } from './spend-cap.ts'
+import { effectiveCapUsd, noteAccountLimitRefusal, reserveScanSpend, scanSpendContext, scanSpendRow, spendAttemptLimit, spendAttemptRejected, spendAttemptUncertain } from './spend-cap.ts'
 import { captureError } from '../ops/errors.ts'
 import { credentialStore, withModelKeyOwner } from '../ops/model-credential.ts'
 import { reportScanFailure } from './failure-report.ts'
@@ -98,7 +99,7 @@ import { enrichJobSignals } from '../signals/index.ts'
 import { techQueries } from '../signals/tech-observations.ts'
 import { compileTargeting, planConditions } from './targeting.ts'
 import { applySalesHiringGate, requestedGateRoles, failClosedSalesHiring, persistHeldState, postingKey, type QuoteEvidence, type HeldLead } from './sales-hiring-gate.ts'
-import { beginDiscoveryEnrichment, beginEnrichment, endEnrichment, recordInlineVerification, ENRICH_STALE_S } from './enrichment.ts'
+import { beginDiscoveryEnrichmentStep, beginEnrichment, endEnrichment, recordInlineVerificationStep, ENRICH_STALE_S } from './enrichment.ts'
 import { snapshotLeads, completeLeads } from './completion.ts'
 import { regradeFromKeptContacts, enforceContactSource } from './contact-agreement.ts'
 import { primarySignalKind, type SignalId } from './score.ts'
@@ -109,9 +110,10 @@ import { badgeComplaintLeads, collectCompetitorComplaints, listCompetitors, type
 import { finishUndatedLeads } from './structured-date.ts'
 import { fetchPageDetailed, isFail, type FetchFail, type Page } from './fetch-page.ts'
 import { sourceCap } from './source-quality.ts'
+import { MAX_PUT_BACKS, nextRetryTime, onlyProvenRefusals, parsePutBackAt } from './put-back.ts'
 import { SourceRunLedger } from './source-runs.ts'
 import { collectLinkedInPeople, PEOPLE_CONNECTOR } from '../signals/linkedin-people.ts'
-import { addEnrichment, audit, enrichmentsForLeads, writeAudit } from '../connectors/store.ts'
+import { addEnrichment, addEnrichmentTx, audit, enrichmentsForLeads, writeAudit, type Enrichment } from '../connectors/store.ts'
 import { newsEnabled, newsSearch, NEWS_PER_SCAN, NEWS_SOURCE, type NewsFailureClasses, type NewsQueryClasses } from '../search/news.ts'
 import { safeGet } from '../sources/http.ts'
 import type { SafeGet } from '../sources/types.ts'
@@ -625,7 +627,7 @@ export function claimKeyedJob(db: Database.Database, jobId?: string, excludeTena
   // by the queue bridge instead, so the legacy claimer must skip them
   // (mixed-mode coherence; every kicker funnels through kickRunner).
   const excl = excludeTenants?.length ? `AND user_id NOT IN (${excludeTenants.map(() => '?').join(',')})` : ''
-  return db.transaction(() => {
+  return sqliteTransaction(db, function* (t) {
     // An explicit claim may target any eligible job, not just the tenant's head.
     const target = jobId
       ? `id = ? AND status = 'pending' AND (user_id IN (SELECT tenant_id FROM tenant_llm_keys) OR funded_by = 'trial') ${excl}`
@@ -664,15 +666,15 @@ export function claimKeyedJob(db: Database.Database, jobId?: string, excludeTena
          ORDER BY COALESCE(r.n, 0), e.recent, e.at, e.created_at, e.rid
          LIMIT 1)`
     const row = db.prepare(
-      `SELECT id, user_id, business_name, industry, location, attempts, query, icp, sources, funded_by, watch_id, csv_domain, run_budget, spend_reserved_usd
+      `SELECT ${CLAIMED_JOB_COLUMNS}
        FROM scan_jobs WHERE ${target}`,
     ).get(...(jobId ? [jobId] : []), ...(excludeTenants ?? [])) as Job | undefined
     if (!row) return null
     // Never claim a pending row holding ANY attempt's reserved (possibly billed) call (pre-#594 shape): re-running it
     // could bill twice. The reaper's pending+reserved step ends it accounting_uncertain instead.
-    const ch = db.prepare("UPDATE scan_jobs SET status='running', attempts = attempts + 1, claimed_at = CAST(strftime('%s','now') AS INTEGER) WHERE id = ? AND status='pending' AND NOT EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved')").run(row.id)
-    return ch.changes === 1 ? { ...row, attempts: row.attempts + 1 } : null
-  }).immediate()
+    const claimed = yield* claimSelectedScanStep(t, row.id, row.user_id, Math.floor(Date.now() / 1000))
+    return claimed ? { ...row, attempts: row.attempts + 1 } : null
+  })
 }
 
 function safeJson(t: string): unknown { try { return JSON.parse(t) } catch { return null } }
@@ -714,10 +716,17 @@ export function scanJobBudgetMs(env: Record<string, string | undefined> = proces
 // would have been reaped and run again while still running. Every phase boundary now renews it, under the same fence (this
 // attempt, still running), so a live scan keeps its claim and one whose process is gone, or that is stuck inside one await,
 // stops renewing and is reaped.
-export function assertOwned(db: Database.Database, job: Job): void {
-  if (db.prepare("UPDATE scan_jobs SET claimed_at = ? WHERE id = ? AND status = 'running' AND attempts = ?").run(Math.floor(Date.now() / 1000), job.id, job.attempts).changes !== 1) throw new ScanStopped()
-  const d = jobDeadlines.get(job)
-  if (d && d.now() > d.at) throw new ScanTimedOut()
+export function assertOwned(db: Db, job: Job): Promise<void>
+export function assertOwned(db: Database.Database, job: Job): void
+export function assertOwned(db: DbLike, job: Job): void | Promise<void> {
+  const now = Math.floor(Date.now() / 1000)
+  const check = (renewed: boolean) => {
+    if (!renewed) throw new ScanStopped()
+    const d = jobDeadlines.get(job)
+    if (d && d.now() > d.at) throw new ScanTimedOut()
+  }
+  if ('kind' in db) return renewOwnedAttempt(db, job, now).then(check)
+  check(db.prepare(RENEW_OWNED_ATTEMPT).run(now, ...attemptFence(job)).changes === 1)
 }
 
 // Company-first keeps searching new angles while fewer than this many distinct candidates survive dropKnown (or a spend,
@@ -848,18 +857,32 @@ export const boundKind = (bound: string | null | undefined, graded: string | nul
 // Keep the usual company key for a single site, including a streamed company that
 // gains its domain later. Only two distinct explicit sites need separate records.
 // Stabilize a suffixed key if the first record was subsequently withdrawn.
-function discoveryKey(db: Database.Database, job: Job, lead: LeadDraft, review: boolean): string {
-  const base = (review ? 'review:' : '') + dedupKey(lead)
-  const host = accountHost(lead.company_domain)
-  if (!host) return base
-  const other = base + '|' + host
-  const rows = db.prepare('SELECT dedup_key, company_domain FROM leads WHERE scan_job_id = ? AND dedup_key IN (?, ?)').all(job.id, base, other) as { dedup_key: string; company_domain: string | null }[]
+type PublishedIdentity = { dedup_key: string; company_domain: string | null }
+const DISCOVERY_IDENTITIES = 'SELECT dedup_key, company_domain FROM leads WHERE scan_job_id = ? AND dedup_key IN (?, ?)'
+const baseDiscoveryKey = (lead: LeadDraft, review: boolean) => (review ? 'review:' : '') + dedupKey(lead)
+function keyForIdentity(base: string, host: string, other: string, rows: PublishedIdentity[]): string {
   if (rows.some(r => r.dedup_key === other)) return other
   const first = accountHost(rows[0]?.company_domain)
   return first && first !== host ? other : base
 }
 
-type DiscoveryPublication = { saveContacts: () => void; markEnrichment: () => void }
+function discoveryKey(db: Database.Database, job: Job, lead: LeadDraft, review: boolean): string {
+  const base = baseDiscoveryKey(lead, review), host = accountHost(lead.company_domain)
+  if (!host) return base
+  const other = `${base}|${host}`
+  return keyForIdentity(base, host, other, db.prepare(DISCOVERY_IDENTITIES).all(job.id, base, other) as PublishedIdentity[])
+}
+
+function* discoveryKeyStep(t: Tx, job: Job, lead: LeadDraft, review: boolean): TxBody<string> {
+  const base = baseDiscoveryKey(lead, review), host = accountHost(lead.company_domain)
+  if (!host) return base
+  const other = `${base}|${host}`
+  return keyForIdentity(base, host, other, yield* t.all<PublishedIdentity>(DISCOVERY_IDENTITIES, [job.id, base, other]))
+}
+
+const IDENTIFY_DISCOVERY_LEAD = "UPDATE leads SET source_kind = 'discover', company_domain = COALESCE(?, company_domain) WHERE scan_job_id = ? AND dedup_key = ? AND source_url = ?"
+
+type DiscoveryPublication = { saveContacts: (t: Tx) => TxBody<void>; markEnrichment: (t: Tx) => TxBody<void> }
 
 function finish(db: Database.Database, job: Job, status: 'done' | 'failed' | 'pending', error: string | null, out: VerifyOutcome | null = null, candidates: number | null = null, ledger?: SourceRunLedger, mode?: 'stream' | 'discover', publication?: DiscoveryPublication): boolean {
   const streaming = mode === 'stream'
@@ -869,7 +892,8 @@ function finish(db: Database.Database, job: Job, status: 'done' | 'failed' | 'pe
   // The report contract: stop.code IS the code written as the job error. The overrides above are authoritative, so a
   // stop block staged earlier (source_error, a refusal class, ...) is reconciled to the final terminal code here; the
   // staged classification survives as superseded_stop_code and the refusal reason is never touched.
-  if (ledger && status === 'failed' && error) ledger.finalizeStop(error)
+  const limit = status === 'failed' && error === 'provider_rate_limited' ? spendAttemptLimit() : null
+  if (ledger && status === 'failed' && error) ledger.finalizeStop(error, limit)
   // Provenance is recorded at each call site: a step refused BEFORE it ran (SpendRefused) reads skipped_hold; a step that
   // ran and failed reads error. A row still 'started' here can only come from a rethrown stop/auth/accounting failure - it
   // ran or was interrupted - and write() converts it to error. There is no finish-time blanket conversion.
@@ -877,37 +901,33 @@ function finish(db: Database.Database, job: Job, status: 'done' | 'failed' | 'pe
   if (out) excludeSupplied(job, out)
   const leads = out?.leads ?? []
   const review = out?.review ?? []
-  const dropped = out ? Object.values(out.dropped).reduce((a, b) => a + b, 0) : null
   // IMMEDIATE: the ownership read then the writes in one deferred transaction fail at once with SQLITE_BUSY (snapshot upgrade, busy_timeout does not apply) if another process committed in between.
-  const owned = db.transaction((): boolean => {
-    const own = db.prepare("SELECT 1 FROM scan_jobs WHERE id = ? AND user_id = ? AND status = 'running' AND attempts = ?").get(job.id, job.user_id, job.attempts)
-    if (!own) return false
-    const ins = db.prepare(
-      'INSERT OR IGNORE INTO leads (id, scan_job_id, name, company, contact, signal, source_url, score, evidence_excerpt, event_date, date_status, retrieved_at, confidence, dedup_key, fit, intent, action, why, signals, icp_match, signal_kind, source_kind, evidence_origin, own_fetch_failure, evidence_copy_sha256, evidence_copy_id, timing_note, published_at, event_date_proof, event_date_proof_note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    )
+  const owned = sqliteTransaction(db, function* (t) {
+    if (!(yield* ownAttemptStep(t, job))) return false
+    const now = Math.floor(Date.now() / 1000)
     const insertedKeys = new Set<string>()
-    // Publish the checked identity in the same transaction as the row. This also
-    // lets a later record from this batch see the first site's actual identity.
-    const identify = mode && db.prepare("UPDATE leads SET source_kind='discover', company_domain=COALESCE(?,company_domain) WHERE scan_job_id=? AND dedup_key=? AND source_url=?")
+    // Publish the checked identity before evaluating the next result from the same company.
     for (const l of leads) {
-      const key = mode ? discoveryKey(db, job, l, false) : dedupKey(l)
-      const result = ins.run(randomBytes(12).toString('hex'), job.id, l.name, l.company, l.contact, l.signal, l.source_url, l.score, l.excerpt, l.event_date, l.date_status, l.retrieved_at, l.confidence, key, l.fit ?? null, l.intent ?? null, l.action ?? null, l.why ?? null, l.signals ?? null, l.icp_match ?? null, boundKind((l as VerifiedLead & { signal_kind?: string | null }).signal_kind, primarySignalKind(l.signals)) ?? (mode ? eventSignalKind((l as VerifiedLead & { signal_kind?: string | null }).signal_kind) : null), sourceKind(job), l.evidence_origin ?? null, l.own_fetch_failure ?? null, l.evidence_copy_sha256 ?? null, l.evidence_copy_page ? storeEvidenceCopy(db, job.user_id, job.id, job.attempts, l.evidence_copy_page) : null, l.timing_note ?? null, l.published_at ?? null, l.event_date_proof ?? null, l.event_date_proof_note ?? null)
-      identify?.run(l.company_domain ?? null, job.id, key, l.source_url)
-      if (result.changes || (!streaming && db.prepare("SELECT 1 FROM leads WHERE scan_job_id=? AND dedup_key=? AND source_kind='discover'").get(job.id,key))) insertedKeys.add(`${dedupKey(l)}|${l.source_url}`)
+      const key = mode ? yield* discoveryKeyStep(t, job, l, false) : dedupKey(l)
+      const proof = l.evidence_copy_page ? yield* storeEvidenceCopyStep(t, job.user_id, job.id, job.attempts, l.evidence_copy_page, now) : null
+      const signalKind = (l as VerifiedLead & { signal_kind?: string | null }).signal_kind
+      const inserted = insertVerifiedLeadLegacy(db, job.id, { ...l, evidence_excerpt: l.excerpt, dedup_key: key,
+        signal_kind: boundKind(signalKind, primarySignalKind(l.signals)) ?? (mode ? eventSignalKind(signalKind) : null),
+        source_kind: sourceKind(job), evidence_copy_id: proof }, now)
+      if (mode) yield* t.run(IDENTIFY_DISCOVERY_LEAD, [l.company_domain ?? null, job.id, key, l.source_url])
+      if (inserted || (!streaming && (yield* t.get("SELECT 1 FROM leads WHERE scan_job_id = ? AND dedup_key = ? AND source_kind = 'discover'", [job.id, key])))) insertedKeys.add(`${dedupKey(l)}|${l.source_url}`)
     }
-    const insReview = db.prepare(
-      'INSERT OR IGNORE INTO leads (id, scan_job_id, name, company, contact, signal, source_url, score, evidence_excerpt, event_date, date_status, retrieved_at, confidence, dedup_key, review_reason, source_kind, timing_note, published_at, event_date_proof, event_date_proof_note, signal_kind) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)',
-    )
     for (const l of review) {
-      const key = mode ? discoveryKey(db, job, l, true) : `review:${dedupKey(l)}`
-      const result = insReview.run(randomBytes(12).toString('hex'), job.id, l.name, l.company, l.signal, l.source_url, l.score, l.excerpt, l.event_date, l.event_date ? 'unverified' : 'undated', key, l.review_reason, sourceKind(job), l.timing_note ?? null, l.published_at ?? null, l.event_date_proof ?? null, l.event_date_proof_note ?? null, (l as ReviewLead & { signal_kind?: string | null }).signal_kind === 'hiring' ? 'hiring' : null)
-      identify?.run(l.company_domain ?? null, job.id, key, l.source_url)
-      if (result.changes) insertedKeys.add(`${dedupKey(l)}|${l.source_url}`)
+      const key = mode ? yield* discoveryKeyStep(t, job, l, true) : `review:${dedupKey(l)}`
+      const inserted = insertHeldLeadLegacy(db, job.id, { ...l, evidence_excerpt: l.excerpt, dedup_key: key,
+        source_kind: sourceKind(job), signal_kind: (l as ReviewLead & { signal_kind?: string | null }).signal_kind === 'hiring' ? 'hiring' : null }, now)
+      if (mode) yield* t.run(IDENTIFY_DISCOVERY_LEAD, [l.company_domain ?? null, job.id, key, l.source_url])
+      if (inserted) insertedKeys.add(`${dedupKey(l)}|${l.source_url}`)
     }
     if (streaming) return true
     // Save the contacts before the ledger acknowledges its pending model
     // calls. A rejected contact write must not discard that usage record.
-    if (mode === 'discover' && out) publication?.saveContacts()
+    if (mode === 'discover' && out && publication) yield* publication.saveContacts(t)
     // Only a finished, owned repeat consumes freshness. Never mark an early
     // publication or a failed attempt as seen, or touch another tenant's watch.
     if (mode === 'discover' && status === 'done' && job.watch_id &&
@@ -915,13 +935,12 @@ function finish(db: Database.Database, job: Job, status: 'done' | 'failed' | 'pe
       markWatchLeads(db, job.watch_id, job.id)
     }
     ledger?.write(db, job.id, job.attempts, out ? leads : null, out ? review : null, insertedKeys)
-    db.prepare(
-      `UPDATE scan_jobs SET status = ?, error = ?, claimed_at = NULL, candidates = ?, verified = ?, needs_review = ?, dropped = ?, drop_reasons = ?,
-         finished_at = CASE WHEN ? = 'pending' THEN NULL ELSE CAST(strftime('%s','now') AS INTEGER) END WHERE id = ?`,
-    ).run(status, error, candidates, status === 'done' ? leads.length : null, status === 'done' ? review.length : null, dropped, out ? JSON.stringify(out.dropped) : null, status, job.id)
-    if (mode === 'discover' && status === 'done') publication?.markEnrichment()
+    yield* finalizeScanStep(t, job, { status, error, candidates, verified: status === 'done' ? leads.length : null,
+      needsReview: status === 'done' ? review.length : null, dropped: out?.dropped ?? null }, Math.floor(Date.now() / 1000))
+    if (mode === 'discover' && status === 'done' && publication) yield* publication.markEnrichment(t)
+    if (limit) putBackScheduled(db, job, limit, Math.floor(Date.now() / 1000))
     return true
-  }).immediate()
+  })
   if (!streaming && owned && status === 'done') void searchFinished(sqliteDb(db), job.user_id, job.id, leads.length, review.length) // #1616: counts only
   // A fault ending reports one event to the error reporter; an expected one (nothing found, a spending stop, no key) reports nothing
   // (lib/scan/failure-report.ts lists every ending). After the write, only for the attempt that wrote it, and it can never change the result.
@@ -1278,7 +1297,7 @@ async function tinyfishLeads(db: Database.Database, job: Job, icp: Icp, market: 
   // An adaptive round reads only pages round one never saw: a page already read cannot change the result, and is not paid for twice.
   if (round) { const seen = new Set([...round.skipUrls].map(u => canonicalUrl(u) ?? u)); for (let i = hits.length - 1; i >= 0; i--) if (seen.has(canonicalUrl(hits[i].url) ?? hits[i].url)) hits.splice(i, 1) }
   // Free news search beside TinyFish (lib/search/news.ts): the same queries minus site: restrictions, the ICP's market.
-  if (newsHttp && hits.length > 0) { const seen = new Set(hits.map(h => h.url)); for (const h of (await newsSearch(newsHttp, q.filter(x => !/site:/i.test(x)), icp.language)).hits) if (!seen.has(h.url)) { seen.add(h.url); hits.push(h); diag?.newsUrls?.push(h.url) } }
+  if (newsHttp && hits.length > 0) { const seen = new Set(hits.map(h => h.url)); for (const h of (await newsSearch(newsHttp, q.filter(x => !/site:/i.test(x)), icp.language, { store: await newsSpacingStore(db), beforeRequest: () => assertOwned(db, job) })).hits) if (!seen.has(h.url)) { seen.add(h.url); hits.push(h); diag?.newsUrls?.push(h.url) } }
   if (hits.length === 0) {
     // Every search answered and none returned a result: the evidence really is 0. If any search failed it stays unknown (null).
     if (diag && summarizeTrace(diag.trace).hits_complete === true) Object.assign(diag.info, { evidence_items: 0, evidence_with_page_text: 0, evidence_snippet_only: 0 })
@@ -1364,13 +1383,23 @@ export function newsStatus(leads: LeadDraft[] | null, note: NewsNote): string {
   }
   return partial ?? 'unavailable'   // hits but no usable page evidence: unknown (named as partial when some requests also failed)
 }
-async function newsLeads(job: Job, icp: Icp, provider: Provider, key: string, http: SafeGet, fetchPage: PageFetcher, fetchImpl?: typeof fetch, note?: NewsNote, queries?: string[]): Promise<LeadDraft[] | null> {
+// Where the news source's spacing is shared with other processes (#1396, lib/search/news.ts). A store that cannot be
+// opened leaves this process on its own queue, as before.
+export const newsSpacingStore = async (db?: Database.Database): Promise<Db | undefined> => {
+  if (!db) return undefined
+  try { return await limitStore(db) }
+  catch (e) {
+    console.error('news spacing: shared store unavailable; using this process queue only', e instanceof Error ? e.message.slice(0, 120) : 'error')
+    return undefined
+  }
+}
+async function newsLeads(job: Job, icp: Icp, provider: Provider, key: string, http: SafeGet, fetchPage: PageFetcher, fetchImpl?: typeof fetch, note?: NewsNote, queries?: string[], store?: Database.Database): Promise<LeadDraft[] | null> {
   const complete = provider.complete!
   // `queries` (the corroboration search) replaces the model's query planning: they name the companies whose second half is missing.
   const plan = queries ? { queries, source: 'model' as const } : queryPlan(await complete.call(provider, key, queryPrompt(job.query!, icp, NEWS_PER_SCAN), fetchImpl, 300).catch(e => { if (e instanceof SpendAccountingFailed) throw e; if (e instanceof ProviderError && e.kind === 'auth') throw e; return '' }), job.query!, NEWS_PER_SCAN)
   const q = (queries ? plan.queries : withGeography(sanitizeQueries(plan.queries, job.query!), icp.where)).filter(x => !/site:/i.test(x)) // news search has no site: operator
   if (q.length === 0) return null
-  const found = await newsSearch(http, q, icp.language), hits = found.hits
+  const found = await newsSearch(http, q, icp.language, { store: await newsSpacingStore(store), beforeRequest: store ? () => assertOwned(store, job) : undefined }), hits = found.hits
   if (note) { note.searched = true; note.hits = hits.length; note.attempted = found.attempted; note.failed = found.failed; note.malformed = found.malformed; note.limited = found.limited; note.classes = found.failure_classes; note.http_statuses = found.http_statuses; note.query_classes = found.query_classes; note.retried = found.retried ?? 0; note.gave_up = found.gave_up === true }
   if (hits.length === 0) return null
   const pages = (await Promise.all(hits.slice(0, NEWS_PAGES).map(async h => {
@@ -1665,20 +1694,21 @@ export function saveLiveProgress(db: Database.Database, job: Job, progress: Live
   db.prepare("UPDATE scan_jobs SET live_progress = ? WHERE id = ? AND user_id = ? AND status = 'running' AND attempts = ?").run(JSON.stringify(progress), job.id, job.user_id, job.attempts)
 }
 
-function saveProfileMatch(db: Database.Database, tenant: string, id: string, q: NonNullable<CheckedLead['qualification']>, now: number) {
-  addEnrichment(db, tenant, id, { connector: 'discover', kind: 'qualification',
+function profileMatch(q: NonNullable<CheckedLead['qualification']>, now: number): Enrichment {
+  return { connector: 'discover', kind: 'qualification',
     value: `${q.verdict} ${q.score}/100: ${q.quote}`.slice(0, 254), label: 'Qualified against your customer profile',
-    confidence: null, source_url: q.url.slice(0, 500), source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
+    confidence: null, source_url: q.url.slice(0, 500), source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now }
 }
 
 // A search can publish rows before the final result and can stop after any of them.
 // What this job's free-search or included-plan admission reserved, or null when no reservation names the job (an old job):
 // the caller then uses the smaller configured reserve. A store that cannot be read gives null too.
-export function bookedTrialReserve(db: Database.Database, job: { id: string; user_id: string }): number | null {
-  try {
-    const r = db.prepare("SELECT MAX(reserve_usd) AS r FROM trial_reservations WHERE tenant_id = ? AND job_id = ? AND kind = 'scan'").get(job.user_id, job.id) as { r: number | null } | undefined
-    return typeof r?.r === 'number' && Number.isFinite(r.r) && r.r > 0 ? r.r : null
-  } catch { return null }
+const BOOKED_TRIAL_RESERVE = "SELECT MAX(reserve_usd) AS r FROM trial_reservations WHERE tenant_id = ? AND job_id = ? AND kind = 'scan'"
+type TrialJob = Pick<Job, 'id' | 'user_id'>
+type BookedReserve = { r: number | null }
+const reserveIfReadable = (row: BookedReserve | undefined) => typeof row?.r === 'number' && Number.isFinite(row.r) && row.r > 0 ? row.r : null
+export function bookedTrialReserve(db: Db, job: TrialJob): Promise<number | null> {
+  return db.get<BookedReserve>(BOOKED_TRIAL_RESERVE, [job.user_id, job.id]).then(reserveIfReadable, () => null)
 }
 // Resolve the workspace’s explicit rules on the scan store before either writer runs.
 // Old stores without the tables have no settings, but a failed read must never clear them.
@@ -1828,7 +1858,7 @@ export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, can
         db.prepare("DELETE FROM lead_enrichments WHERE tenant_id=? AND lead_id=? AND connector='discover' AND kind='qualification'").run(job.user_id, row.id)
         if (lead.qualification && lead.qualification.url.length <= 500 && lead.quote_on_page && !lead.buyer_excluded && !lead.proof_check &&
             !lead.unconfirmed_conditions?.length && lead.contact_research.reason !== 'wrong_person')
-          saveProfileMatch(db, job.user_id, row.id, lead.qualification, now)
+          addEnrichment(db, job.user_id, row.id, profileMatch(lead.qualification, now))
       }
     }
     if (hasCompanyFirstBudget(job.run_budget)) db.prepare("UPDATE scan_jobs SET run_budget=? WHERE id=? AND user_id=? AND attempts=? AND status='running'").run(unmarkCompanyFirstBudget(job.run_budget??null),job.id,job.user_id,job.attempts)
@@ -1974,6 +2004,7 @@ function interruptedCompanies(db: Database.Database, job: Job, offer: string | n
 }
 
 async function runDiscoverLane(db: Database.Database, job: Job, key: string, spendGuards: SpendGuard[], ledger: SourceRunLedger, profileProvider: Provider, { fetchImpl, fetchPage, crawlGet, freeSiteFetch, onApolloEvidence, leadEngine, leadEngineSleep }: Pick<RunDeps, 'fetchImpl' | 'fetchPage' | 'crawlGet' | 'freeSiteFetch' | 'onApolloEvidence' | 'leadEngine' | 'leadEngineSleep'>, discover: typeof discoverLeads = discoverLeads, enrich: typeof enrichLeads | null = enrichLeads, trialReserveUsd: number | null = null): Promise<'done' | 'failed'> {
+  const scanDb = sqliteDb(db)
   // Once discovery is over, a storage error must not requeue provider work.
   // Preserve a known stop when only its report failed, especially an unknown
   // charge. A failed result write gets one local attempt to keep the companies.
@@ -1999,7 +2030,8 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     finishDiscovery('feedback_unreadable')
     return 'failed'
   }
-  const sells = db.prepare('SELECT offer, seller, icp_inferred FROM scan_jobs WHERE id = ? AND user_id = ?').get(job.id, job.user_id) as { offer: string | null; seller: string | null; icp_inferred: number | null } | undefined
+  const sells = await scanDb.get<{ offer: string | null; seller: string | null; icp_inferred: number | null }>(
+    'SELECT offer, seller, icp_inferred FROM scan_jobs WHERE id = ? AND user_id = ?', [job.id, job.user_id])
   let profile = job.icp ? normalizeIcp(safeJson(job.icp)) : null
   const savedSource = sells?.icp_inferred
   const criteria = reviewedCriteria(savedSource, job.watch_id, profile)
@@ -2007,7 +2039,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   let profileCarried = savedSource !== 1 && savedSource !== 2 && discoverProfileCarried(savedSource, job.watch_id)
   let saveSource: number | null | undefined
   if (job.query && profile && profileCarried) {
-    assertOwned(db, job)
+    await assertOwned(scanDb, job)
     let resolved: Awaited<ReturnType<typeof resolveSearchProfile>> | { source: 'request_only'; profile: Icp }
     try {
       if (!profileProvider.complete) throw new Error('search_profile:completion_unavailable')
@@ -2040,14 +2072,15 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     profile = { ...(profile ?? fallbackIcp(job.query!)), window_days: requestedWindow }
   }
   if (saveSource !== undefined) {
-    assertOwned(db, job)
-    db.prepare("UPDATE scan_jobs SET icp = ?, icp_inferred = ? WHERE id = ? AND user_id = ? AND status = 'running' AND attempts = ?")
-      .run(JSON.stringify(profile), saveSource, job.id, job.user_id, job.attempts)
+    await assertOwned(scanDb, job)
+    const saved = await scanDb.run(`UPDATE scan_jobs SET icp = ?, icp_inferred = ? WHERE ${OWNED_ATTEMPT}`,
+      [JSON.stringify(profile), saveSource, ...attemptFence(job)])
+    if (saved.changes !== 1) throw new ScanStopped()
   }
   // The lead engine answers this scan when it is switched on, the scan has no spend guard, and it has the money and the time for one
   // engine search. Such a scan that already started a search (an earlier attempt saved its id) always goes back to that search.
   const engineCfg = leadEngine === undefined ? leadEngineConfig() : leadEngine
-  const engineSearchId = engineCfg ? (db.prepare('SELECT engine_search_id FROM scan_jobs WHERE id = ? AND user_id = ?').get(job.id, job.user_id) as { engine_search_id: string | null } | undefined)?.engine_search_id ?? null : null
+  const engineSearchId = engineCfg ? (await scanDb.get<{ engine_search_id: string | null }>('SELECT engine_search_id FROM scan_jobs WHERE id = ? AND user_id = ?', [job.id, job.user_id]))?.engine_search_id ?? null : null
   // A search an earlier attempt started that this attempt will not poll is asked to stop (once, best effort) rather than left running.
   const stopSavedSearch = async () => { if (engineCfg && engineSearchId) await leadEngineClient(engineCfg, fetchImpl ?? fetch).stop(engineSearchId).catch(() => {}) }
   // What this run may still spend: the tightest of the job's own budget, the account's limits and the scan's cap. With room for a full
@@ -2095,7 +2128,8 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     const signal = init && 'signal' in init ? init.signal : input instanceof Request ? input.signal : null
     if (signal?.aborted) return Promise.reject(signal.reason)
     if (hold && 'beforeDispatch' in hold) await hold.beforeDispatch()
-    assertOwned(db, job)
+    await assertOwned(scanDb, job)
+    if (signal?.aborted) return Promise.reject(signal.reason)
     providerDispatchStarted = true
     // GetFoolish/dazl-qa#48: what became of each request that left, for the refusal rule in the catch below. A request the provider
     // accepted (2xx: it may be billed whatever happens next) and one that got no answer at all are both counted.
@@ -2174,7 +2208,9 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
         customer: engineCustomer(job.user_id), request: engineRequest(job.query!, sells?.offer ?? sells?.seller ?? null) + criteria, want: ENGINE_WANT,
         maxUsd: reserveUsd * 0.8, deadlineAt: engineDeadlineAt, searchId: engineSearchId, idempotencyKey: job.id, owned, now: clockNow, ...(leadEngineSleep ? { sleep: leadEngineSleep } : {}),
         // Saved on the scan before the first poll, under the same fence as every other write of this attempt.
-        onStarted: id => { if (db.prepare("UPDATE scan_jobs SET engine_search_id = ? WHERE id = ? AND user_id = ? AND status = 'running' AND attempts = ?").run(id, job.id, job.user_id, job.attempts).changes !== 1) throw new ScanStopped() },
+        onStarted: async id => {
+          if ((await scanDb.run(`UPDATE scan_jobs SET engine_search_id = ? WHERE ${OWNED_ATTEMPT}`, [id, ...attemptFence(job)])).changes !== 1) throw new ScanStopped()
+        },
       }) } catch (e) {
         // The engine refused to start a search (it is full: 429; or another 4xx): no search exists and nothing was spent. The
         // built-in finder answers the scan on the reservation already made, as if the engine had not been asked.
@@ -2294,7 +2330,8 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   ledger.record(source, 'ok')
   // #1579 (production, 2026-11-23): a request accepted as company-first and answered here is the lane's scan. Left marked, every page, the
   // leads API and the spreadsheet hold its leads for the older rollout's final checks, which this lane never runs: 7 and 5 paid leads, none shown.
-  if (hasCompanyFirstBudget(job.run_budget)) db.prepare("UPDATE scan_jobs SET run_budget = ? WHERE id = ? AND user_id = ? AND status = 'running' AND attempts = ?").run(unmarkCompanyFirstBudget(job.run_budget ?? null), job.id, job.user_id, job.attempts)
+  if (hasCompanyFirstBudget(job.run_budget)) await scanDb.run(`UPDATE scan_jobs SET run_budget = ? WHERE ${OWNED_ATTEMPT}`,
+    [unmarkCompanyFirstBudget(job.run_budget ?? null), ...attemptFence(job)])
   const byId = new Map<string, CheckedLead>()
   const forLinkedIn: LaneLead[] = []
   const needsContactCrawl: { id: string; company: string; source_url: string; signal: string; evidence_excerpt: string | null; person: string | null }[] = []
@@ -2305,11 +2342,12 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   // must never see 'done' between the job commit and the contact writes.
   // Publish the initial contacts and any pending website pass atomically.
   // No network reads run in this transaction.
-  const saveContacts = () => {
+  function* saveContacts(t: Tx): TxBody<void> {
     // Keep each page's contacts on its own company, even when two names coincide.
-    const rows = db.prepare('SELECT id, company, source_url, dedup_key FROM leads WHERE scan_job_id = ?').all(job.id) as { id: string; company: string; source_url: string; dedup_key: string }[]
+    const rows = yield* t.all<{ id: string; company: string; source_url: string; dedup_key: string }>(
+      'SELECT id, company, source_url, dedup_key FROM leads WHERE scan_job_id = ?', [job.id])
     for (const l of checked) {
-      const key = discoveryKey(db, job, discoveredLead(l, now), !isShown(l))
+      const key = yield* discoveryKeyStep(t, job, discoveredLead(l, now), !isShown(l))
       const row = rows.find(r => r.dedup_key === key && r.source_url === l.evidence_url && r.company === l.company.slice(0, 150))
       if (!row) continue
       byId.set(row.id, l)
@@ -2327,39 +2365,39 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
       }
       // GetFoolish/dazl-qa#15: the request's conditions this lead's proof did not show, or contradicts, each in the request's own words.
       for (const [kind, label, list] of [[CONDITION_UNCONFIRMED, 'Not confirmed on the proof page', l.unconfirmed_conditions], [CONDITION_CONTRADICTED, 'The evidence appears to contradict this', l.contradicted_conditions]] as const)
-        for (const value of list ?? []) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind, value: value.slice(0, 254), label, confidence: null,
+        for (const value of list ?? []) yield* addEnrichmentTx(t, job.user_id, row.id, { connector: 'discover', kind, value: value.slice(0, 254), label, confidence: null,
           source_url: l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
       if (!isShown(l) && l.quote_on_page && l.claim_lacks.length > 0) {
         const missingWords = l.claim_lacks.join(', ')
         const preview = missingWords.slice(0, 253)
         const boundary = preview.lastIndexOf(', ')
         const value = missingWords.length <= 254 ? missingWords : `${boundary > 0 ? preview.slice(0, boundary) : preview}…`
-        addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'claim_lacks',
+        yield* addEnrichmentTx(t, job.user_id, row.id, { connector: 'discover', kind: 'claim_lacks',
           // An engine lead's claim_lacks are the request's conditions its reviewer could not confirm, not words absent from a quote.
           value, label: usedEngine ? 'Conditions in the request that were not confirmed' : 'Words missing from the cited evidence', confidence: null,
           source_url: l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
       }
       // Contact depth (2026-12-14): how the company qualified against the seller's customer profile, with the sentence it rests on.
-      if (l.qualification) saveProfileMatch(db, job.user_id, row.id, l.qualification, now)
-      if (l.request_reply) addEnrichment(db,job.user_id,row.id,{connector:'discover',kind:'request_reply',value:l.request_reply.slice(0,254),label:REQUEST_REPLY_LABEL,confidence:null,source_url:l.evidence_url,source_date:new Date(now*1000).toISOString().slice(0,10),retrieved_at:now})
-      if (l.contact_research) addEnrichment(db,job.user_id,row.id,{connector:'discover',kind:'contact_research',value:publicContactResearchReason(l.contact_research.reason),label:'Contact research result',confidence:null,source_url:l.evidence_url,source_date:new Date(now*1000).toISOString().slice(0,10),retrieved_at:now})
-      if (l.person) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'person', value: [l.person, l.title].filter(Boolean).join(', ').slice(0, 254), label: buyerPersonLabel(l), confidence: null,
+      if (l.qualification) yield* addEnrichmentTx(t, job.user_id, row.id, profileMatch(l.qualification, now))
+      if (l.request_reply) yield* addEnrichmentTx(t,job.user_id,row.id,{connector:'discover',kind:'request_reply',value:l.request_reply.slice(0,254),label:REQUEST_REPLY_LABEL,confidence:null,source_url:l.evidence_url,source_date:new Date(now*1000).toISOString().slice(0,10),retrieved_at:now})
+      if (l.contact_research) yield* addEnrichmentTx(t,job.user_id,row.id,{connector:'discover',kind:'contact_research',value:publicContactResearchReason(l.contact_research.reason),label:'Contact research result',confidence:null,source_url:l.evidence_url,source_date:new Date(now*1000).toISOString().slice(0,10),retrieved_at:now})
+      if (l.person) yield* addEnrichmentTx(t, job.user_id, row.id, { connector: 'discover', kind: 'person', value: [l.person, l.title].filter(Boolean).join(', ').slice(0, 254), label: buyerPersonLabel(l), confidence: null,
         source_url: l.person_source_url ?? l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
-      if (l.email && l.email_source_url) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'email', value: l.email.slice(0, 254), label: PAGE_PROVEN_EMAIL_LABEL, confidence: null,
+      if (l.email && l.email_source_url) yield* addEnrichmentTx(t, job.user_id, row.id, { connector: 'discover', kind: 'email', value: l.email.slice(0, 254), label: PAGE_PROVEN_EMAIL_LABEL, confidence: null,
         source_url: l.email_source_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
-      if (l.linkedin_url) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'linkedin', value: l.linkedin_url.slice(0, 254), label: 'linked from a public page', confidence: null,
+      if (l.linkedin_url) yield* addEnrichmentTx(t, job.user_id, row.id, { connector: 'discover', kind: 'linkedin', value: l.linkedin_url.slice(0, 254), label: 'linked from a public page', confidence: null,
         source_url: l.person_source_url ?? l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
-      if (l.likely_email && !l.email) addEnrichment(db, job.user_id, row.id, { connector: 'discover', kind: 'likely_email', value: l.likely_email.slice(0, 254), label: LIKELY_EMAIL_LABEL, confidence: null,
+      if (l.likely_email && !l.email) yield* addEnrichmentTx(t, job.user_id, row.id, { connector: 'discover', kind: 'likely_email', value: l.likely_email.slice(0, 254), label: LIKELY_EMAIL_LABEL, confidence: null,
         source_url: l.likely_email_source_url ?? l.person_source_url ?? l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
     }
   }
   let crawlPending = false
-  const markEnrichment = () => {
+  function* markEnrichment(t: Tx): TxBody<void> {
     if ((needsContactCrawl.length || phoneOnly.length) && sitecrawlEnabled()) {
-      beginDiscoveryEnrichment(db, job.id, job.user_id, job.attempts)
+      yield* beginDiscoveryEnrichmentStep(t, job.id, job.user_id, job.attempts, Math.floor(Date.now() / 1000))
       crawlPending = true
     } else if (verificationStarted !== null && verificationFinished !== null) {
-      recordInlineVerification(db, job.id, job.user_id, job.attempts, verificationStarted, verificationFinished)
+      yield* recordInlineVerificationStep(t, job.id, job.user_id, job.attempts, verificationStarted, verificationFinished)
     }
   }
   const published = finishDiscovery(run.discoveryUncertain ? 'accounting_uncertain' : null,
@@ -2424,6 +2462,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
 }
 
 async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Promise<'done' | 'failed' | 'retry'> {
+  const scanDb = sqliteDb(db)
   const partial: { candidates: LeadDraft[] | null; outcome: VerifyOutcome | null } = { candidates: null, outcome: null } // what a trial scan stopped by its budget keeps
   let trialGuard: SpendGuard | null = null
   const companyFirst = hasCompanyFirstBudget(job.run_budget)
@@ -2444,11 +2483,9 @@ async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Pro
 
   const op = job.funded_by === 'trial' ? operatorKey() : null
   // When hermes-search is enabled, use 'anthropic' as vendor for compatibility but skip key read
-  const vendor: Vendor = useHermesSearch ? 'anthropic' : (job.funded_by === 'trial' ? op?.vendor ?? null : pickVendor(db, job.user_id)) as Vendor
-  // readKey, not getKey: a getKey throw here escaped runJob's try, the runner swallowed
-  // it, and the job crash-looped in 'running' forever instead of failing visibly.
-  // Skip key read entirely when hermes-search is enabled - it uses the subscription, not user API keys
-  const read = !useHermesSearch && vendor && job.funded_by !== 'trial' ? readKey(db, job.user_id, vendor, deps.master) : { key: null, unreadable: false }
+  const vendor: Vendor = useHermesSearch ? 'anthropic' : (job.funded_by === 'trial' ? op?.vendor ?? null : await readDefaultVendor(scanDb, job.user_id)) as Vendor
+  // Subscription searches do not open tenant keys. A saved key that cannot be read ends the attempt without a dispatch.
+  const read = !useHermesSearch && vendor && job.funded_by !== 'trial' ? await readTenantKey(scanDb, job.user_id, vendor, deps.master) : { key: null, unreadable: false }
   const key: string = useHermesSearch ? 'hermes-search' : (job.funded_by === 'trial' ? op?.key ?? null : read.key) as string
   if (claudeOnly && vendor !== 'anthropic') {
     finish(db, job, 'failed', companyFirst ? 'no_api_key' : 'qa_provider_disabled', null, null, ledger)
@@ -2461,7 +2498,7 @@ async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Pro
   if (!useHermesSearch && (!vendor || !key)) {
     // #1665: a workspace whose only saved key is one dazl may not call (an OpenAI key with OpenAI switched off) has a key, just not a
     // usable one. It ends with the reason the person can act on (add an Anthropic key), as it did when that key reached the lane check.
-    const hasUnusableKey = !vendor && job.funded_by !== 'trial' && !!db.prepare('SELECT 1 FROM tenant_llm_keys WHERE tenant_id = ? LIMIT 1').get(job.user_id)
+    const hasUnusableKey = !vendor && job.funded_by !== 'trial' && !!(await scanDb.get('SELECT 1 FROM tenant_llm_keys WHERE tenant_id = ? LIMIT 1', [job.user_id]))
     finish(db, job, 'failed', hasUnusableKey ? 'claude_key_required' : 'no_api_key')
     return 'failed'
   }
@@ -2476,7 +2513,7 @@ async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Pro
     // The limit is the reserve this job's admission booked (an included Pro search books the Pro reserve,
     // lib/billing/pro-allowance.ts), not the plan or configuration as it is when the worker picks the job up.
     const baseTrial = job.funded_by === 'trial' ? trialCaps() : null
-    const booked = baseTrial ? bookedTrialReserve(db, job) : null
+    const booked = baseTrial ? await bookedTrialReserve(scanDb, job) : null
     // No readable reservation: the smaller of the configured reserves, so a missing row can never raise a job's limit.
     const trial = baseTrial ? { ...baseTrial, reserveUsd: booked ?? Math.min(baseTrial.reserveUsd, proAllowance()?.reserveUsd ?? Infinity) } : baseTrial
     if (job.funded_by === 'trial' && !trial) { finish(db, job, 'failed', 'trial_unavailable', null, null, ledger); return 'failed' }
@@ -2495,6 +2532,7 @@ async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Pro
     // flight up to its deadline rather than stopping, and stops (budget_stopped) on one that never settled.
     // The pool guard's label is its typed refusal reason: a pool refusal reports owner_pool_limit, never the per-run
     // budget's over_limit, so the stop provenance says WHICH numeric control refused (#1006).
+    // Use the same handle as ownerGuarded so a failed settlement still blocks this owner before its marker is durable.
     const poolGuard = owner ? new PooledGuard(sharedPool(db, job.user_id, owner, undefined, PENDING_STALE_S * 1000, job.id)) : null
     if (poolGuard) poolGuard.label = OWNER_POOL_LIMIT_REASON
     const spendGuards = [...(jobGuard ? [jobGuard] : []), ...(poolGuard ? [poolGuard] : [])]
@@ -2656,7 +2694,7 @@ async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Pro
       try {
         ledger.record('search:news', 'started')
         assertOwned(db, job)
-        leads = await newsLeads(job, icpForSources, providers_[vendor], key, deps.newsHttp ?? safeGet, fetchP, deps.fetchImpl, note)
+        leads = await newsLeads(job, icpForSources, providers_[vendor], key, deps.newsHttp ?? safeGet, fetchP, deps.fetchImpl, note, undefined, db)
         if (leads?.length) partial.candidates = leads
         // 'empty' only when the news search ran and returned zero hits; hits with no usable page evidence, or no query to run, stay 'unavailable' (unknown, never a zero).
         ledger.record('search:news', newsStatus(leads, note), note.searched ? note.hits : null)
@@ -3147,7 +3185,7 @@ async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Pro
           ledger.record('corroborate:news', 'started')
           let found: LeadDraft[] | null = null
           let caught = false
-          try { found = await newsLeads(job, icpForSources, providers_[vendor], key, deps.newsHttp ?? safeGet, fetchP, deps.fetchImpl, note, withGeography(targets.map(t => t.query), icpForSources.where)) }
+          try { found = await newsLeads(job, icpForSources, providers_[vendor], key, deps.newsHttp ?? safeGet, fetchP, deps.fetchImpl, note, withGeography(targets.map(t => t.query), icpForSources.where), db) }
           catch (e) { caught = true; if (e instanceof SpendRefused) ledger.record('corroborate:news', note.searched ? partialHold(e) : 'skipped_hold'); else if (!(e instanceof ScanStopped || e instanceof ScanTimedOut || e instanceof SpendAccountingFailed) && !(e instanceof ProviderError && e.kind === 'auth')) ledger.record('corroborate:news', 'error'); if (e instanceof ScanStopped || e instanceof ScanTimedOut || e instanceof SpendRefused || e instanceof SpendAccountingFailed) throw e; if (e instanceof ProviderError && e.kind === 'auth') throw e }
           if (!caught) ledger.record('corroborate:news', newsStatus(found, note), note.searched ? note.hits : null) // never overwrite the catch's provenance
           if (found?.length) { ledger.candidates('corroborate:news', found); for (const l of found) leads.push(l) }
@@ -3257,7 +3295,7 @@ async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Pro
       ledger.record('fallback:news', 'started')
       try {
         assertOwned(db, job)
-        const found = await newsLeads(job, icpForSources!, providers_[vendor], key, deps.newsHttp ?? safeGet, fetchP, deps.fetchImpl, note, blocked.map(b => b.query))
+        const found = await newsLeads(job, icpForSources!, providers_[vendor], key, deps.newsHttp ?? safeGet, fetchP, deps.fetchImpl, note, blocked.map(b => b.query), db)
         const recoveryStatus = newsStatus(found, note)
         ledger.record('fallback:news', recoveryStatus, note.searched ? note.hits : null)
         recoveryRan = RECOVERY_COMPLETE.has(recoveryStatus) ? { searched: true } : { searched: false, why: `the other-press search did not complete: ${recoveryStatus}` }
@@ -3848,77 +3886,48 @@ export async function runPostFinishBounded(db: Database.Database, job: Job, deps
 // claims it at once rather than after the lease (#355). Only when the queue is on this handle (no DATABASE_URL); on
 // Postgres the lease still returns it. A claim the token no longer owns (reaped, re-claimed) is untouched.
 const IN_FLIGHT_KEY = Symbol.for('dazl.scan.inflight')
-function inFlightSet(): Map<Job, number | null> {
-  const g = globalThis as unknown as Record<symbol, Map<Job, number | null> | undefined>
-  return (g[IN_FLIGHT_KEY] ??= new Map<Job, number | null>())
+type InFlightAttempt = ScanAttempt & Pick<Partial<Job>, 'run_budget'>
+function inFlightSet(): Map<InFlightAttempt, number | null> {
+  const g = globalThis as unknown as Record<symbol, Map<InFlightAttempt, number | null> | undefined>
+  return (g[IN_FLIGHT_KEY] ??= new Map())
 }
 // #1463 / Qodo #1529: each scan's span is noted for the event-loop stall line (lib/ops/loop-stall.ts)
-export function trackInFlight(job: Job, queueToken?: number): () => void { const m = inFlightSet(); m.set(job, queueToken ?? null); scanStarted(job.id.slice(0, 8)); return () => { m.delete(job); scanEnded(job.id.slice(0, 8)) } }
+export function trackInFlight(job: InFlightAttempt, queueToken?: number): () => void { const m = inFlightSet(); m.set(job, queueToken ?? null); scanStarted(job.id.slice(0, 8)); return () => { m.delete(job); scanEnded(job.id.slice(0, 8)) } }
 export function hasInFlight(): boolean { return inFlightSet().size > 0 }
 export function requeueInFlightForShutdown(db: Database.Database): number {
   let n = 0
-  const upd = db.prepare("UPDATE scan_jobs SET status = 'pending', claimed_at = NULL WHERE id = ? AND status = 'running' AND attempts = ? AND attempts < ? AND NOT EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved')") // ANY attempt's reserved (unsettled, possibly billed) call blocks the hand-back: never a silent rebill
-  // A scan this process cannot hand back is ended here, at once, with the outcome the lease reaper would give it 20
-  // minutes later (reapStaleRunningJobs, lib/scan/store.ts): 'accounting_uncertain' when a paid call is still reserved
-  // (it may have been billed: the call stays recorded as reserved and the scan is never run again, so nothing is charged
-  // twice), 'timeout' when this was its last attempt. Waiting for the lease changed nothing about the outcome; it only
-  // left the scan 'running' with nobody running it and, through the queue's per-tenant limit, kept the account from
-  // starting another scan until the lease passed (#836, decision of 2026-11-13: a deploy must not lock an account out).
-  // Same fence as the hand-back: only this process's own attempt (status running AND this attempt number).
-  const end = db.prepare(
-    `UPDATE scan_jobs SET status = 'failed',
-       error = CASE WHEN EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved') THEN 'accounting_uncertain' ELSE 'timeout' END,
-       finished_at = ?, claimed_at = NULL
-     WHERE id = ? AND status = 'running' AND attempts = ?
-       AND (attempts >= ? OR ? = 1 OR EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved'))
-     RETURNING error`)
   const queueHere = !process.env.DATABASE_URL
   for (const [job, token] of inFlightSet()) {
     try {
-      let endedAs = null as string | null // set inside the transaction; read only after it committed
-      n += db.transaction((): number => {
+      const { requeued, endedAs } = sqliteTransaction(db, function* (t) {
+        const row = yield* t.get<{ status: string }>('SELECT status FROM scan_jobs WHERE id = ? AND user_id = ? AND attempts = ?', attemptFence(job))
         const now = Math.floor(Date.now() / 1000)
-        // #1157 (lib/scan/free-orphans.ts): this attempt's free (US$0) call is settled at $0, and the MODEL call this process is abandoning
-        // right now is recorded 'kept' (charged at its reserved worst case), so the scan goes back to pending and runs again on the next
-        // process instead of ending accounting_uncertain with everything it found lost (the staging scan #1157 was filed for).
-        db.prepare(SETTLE_FREE_ORPHANS_JOB_SQL).run(now, job.user_id, job.id, job.attempts)
-        db.prepare(KEEP_MODEL_CALLS_JOB_SQL).run(now, job.user_id, job.id, job.attempts)
-        const pinned = qaPinnedLocalJob(job.run_budget)
-        const c = pinned ? 0 : upd.run(job.id, job.attempts, MAX_ATTEMPTS).changes
-        if (c === 1 && token !== null && queueHere) {
-          db.prepare("UPDATE work_queue SET status = 'pending', not_before = ?, claimed_at = NULL, lease_expires_at = NULL, claim_token = NULL WHERE id = ? AND kind = 'scan' AND status = 'claimed' AND claim_token = ?")
-            .run(now, job.id, token)
-        }
-        const ended = c === 0 ? end.get(now, job.id, job.attempts, MAX_ATTEMPTS, pinned ? 1 : 0) as { error: string } | undefined : undefined
-        if (ended) {
-          endedAs = ended.error
-          // a trial scan's reservation is settled as the reaper settles it; the queue claim is closed by its token, so
-          // the account's next scan is claimable at once
-          try { db.prepare(SETTLE_REAPED_TRIAL_SQL).run(now); db.prepare(RELEASE_CREATION_RESERVE_SQL).run(); db.prepare(RELEASE_REFUSAL_RESERVE_SQL).run() } catch (e) { if (!/no such table/i.test((e as Error).message)) throw e } // a store with no trial tables has nothing to settle; anything else rolls this scan's ending back (the lease reaper then does both)
-          // The queue item is closed 'done', as the claimer closes any item whose scan already ended ("nothing to run":
-          // the scan row has the outcome). Only when the queue is on this handle; with the queue on Postgres the
-          // claim waits for its lease (no kick can tell this row from one whose run is still going).
-          if (token !== null && queueHere) {
-            db.prepare("UPDATE work_queue SET status = 'done', last_error = NULL, claimed_at = NULL, lease_expires_at = NULL, claim_token = NULL, dedupe_key = NULL WHERE id = ? AND kind = 'scan' AND status = 'claimed' AND claim_token = ?")
-              .run(job.id, token)
+        // The lease may already have returned the job; the spend rows still belong to this attempt.
+        yield* t.run(SETTLE_FREE_ORPHANS_JOB_SQL, [now, job.user_id, job.id, job.attempts])
+        yield* t.run(KEEP_MODEL_CALLS_JOB_SQL, [now, job.user_id, job.id, job.attempts])
+        let result = { requeued: false, endedAs: null as string | null }
+        if (row?.status === 'running') {
+          result = yield* handBackScanStep(t, job, MAX_ATTEMPTS, qaPinnedLocalJob(job.run_budget), now)
+          if (result.endedAs) {
+            // Legacy stores without trial tables have no reservation to settle. Other errors roll back the handoff.
+            try { db.prepare(SETTLE_REAPED_TRIAL_SQL).run(now); db.prepare(RELEASE_CREATION_RESERVE_SQL).run(); db.prepare(RELEASE_REFUSAL_RESERVE_SQL).run() }
+            catch (e) { if (!/no such table/i.test((e as Error).message)) throw e }
           }
         }
-        // A scan whose row already ended under this attempt (its search finished and its post-finish stage was still
-        // running here, or the runner had marked it failed and was unwinding): the run dies with this process, so its
-        // queue claim is closed too, by token, instead of holding the account's slot until the lease.
-        if (c === 0 && token !== null && queueHere) {
-          const row = db.prepare('SELECT status FROM scan_jobs WHERE id = ? AND attempts = ?').get(job.id, job.attempts) as { status: string } | undefined
-          if (row && row.status !== 'running' && row.status !== 'pending') {
-            db.prepare("UPDATE work_queue SET status = 'done', last_error = NULL, claimed_at = NULL, lease_expires_at = NULL, claim_token = NULL, dedupe_key = NULL WHERE id = ? AND kind = 'scan' AND status = 'claimed' AND claim_token = ?")
-              .run(job.id, token)
+        if (token !== null && queueHere) {
+          if (result.requeued) {
+            yield* t.run("UPDATE work_queue SET status = 'pending', not_before = ?, claimed_at = NULL, lease_expires_at = NULL, claim_token = NULL WHERE id = ? AND tenant_id = ? AND kind = 'scan' AND status = 'claimed' AND claim_token = ?",
+              [now, job.id, job.user_id, token])
+          } else if (result.endedAs || row?.status === 'done' || row?.status === 'failed') {
+            yield* t.run("UPDATE work_queue SET status = 'done', last_error = NULL, claimed_at = NULL, lease_expires_at = NULL, claim_token = NULL, dedupe_key = NULL WHERE id = ? AND tenant_id = ? AND kind = 'scan' AND status = 'claimed' AND claim_token = ?",
+              [job.id, job.user_id, token])
           }
         }
-        return c
-      })()
-      // GetFoolish/dazl-qa#32: the ending is committed (a rolled-back one never gets here), so it is reported as the
-      // runner reports its own endings, once for this job and attempt. A scan handed back to pending is not an ending.
+        return result
+      })
+      if (requeued) n++
       if (endedAs) reportScanFailure(job, endedAs, null)
-    } catch (e) { console.error(`[scan] stop: scan ${job.id} could not be handed back or ended (${e instanceof Error ? e.message.slice(0, 120) : 'error'}); the lease reaper will end it`) } // shutting down: the lease reaper is the fallback
+    } catch (e) { console.error(`[scan] stop: scan ${job.id} could not be handed back or ended (${e instanceof Error ? e.message.slice(0, 120) : 'error'}); the lease reaper will end it`) }
   }
   return n
 }
@@ -3945,19 +3954,26 @@ export async function kickRunner(db: Database.Database, deps: RunDeps = {}): Pro
   const qt = queueTenants()
   if (qt !== null) await kickQueueRunner(db, deps, runJob, { tenants: qt })
   reapStaleJobs(db)
-  while (slotAvailable()) {
-    const job = claimKeyedJob(db, undefined, qt ?? undefined)
-    if (!job) return
-    acquireSlot()
-    const untrack = trackInFlight(job)
-    void runJob(db, job, deps)
-      .catch(e => { failCrashedJob(db, job, e, 'scan-runner') })
-      .finally(() => {
-        untrack()
-        releaseSlot()
-        // a retry may have gone back to pending; the next kick or status poll picks it up
-      })
-  }
+  // The places come first (this process's counter and a shared slot each, #1396): one per waiting scan, so a kick with
+  // nothing waiting writes nothing. From here to the last claim nothing is awaited, as before: a scan that ends or goes
+  // back to pending while this kick runs waits for the next kick. Places not used are given back.
+  const waiting = Number((db.prepare("SELECT count(*) AS n FROM scan_jobs WHERE status = 'pending'").get() as { n: number }).n)
+  const places = await holdScanSlots(db, waiting)
+  try {
+    while (places.length > 0) {
+      const job = claimKeyedJob(db, undefined, qt ?? undefined)
+      if (!job) return
+      const release = places.pop()!
+      const untrack = trackInFlight(job)
+      void runJob(db, job, deps)
+        .catch(e => { failCrashedJob(db, job, e, 'scan-runner') })
+        .finally(() => {
+          untrack()
+          void release()
+          // a retry may have gone back to pending; the next kick or status poll picks it up
+        })
+    }
+  } finally { await Promise.all(places.map(unused => unused())) }
 }
 
 // Preview for the "what are you looking for" form: infers the ICP with the tenant's own key
@@ -4016,4 +4032,47 @@ export async function previewIcp(db: Database.Database, tenantId: string, query:
     // reply) is the provider not answering, and is said so. Recorded either way.
     return { error: e instanceof ProviderError && e.kind === 'auth' ? 'key_rejected' : 'provider_failed' }
   }
+}
+
+// Called inside the transaction that ends the job, after the job's own row says how it ended.
+function putBackScheduled(db: Database.Database, job: { id: string; user_id: string; attempts: number; watch_id?: string | null }, limit: { retryAt: number | null; calls: number }, now: number): boolean {
+  // 'refused' rows were stopped before they were sent. Anything else that is not one of the proven refusals may have run.
+  const { n } = db.prepare("SELECT count(*) AS n FROM scan_spend_calls WHERE scan_job_id = ? AND status <> 'refused'").get(job.id) as { n: number }
+  if (!onlyProvenRefusals(n, limit)) return false
+  const monitor = job.watch_id ? undefined : monitorOf(db, job.id)
+  if (!job.watch_id && !monitor) return false
+  // Count only a prior run whose own report says its schedule was actually moved.
+  // Old rate-limit rows and runs refused after paid work have no marker and reset the consecutive cap.
+  const recentRows = (job.watch_id
+    ? db.prepare(`SELECT (SELECT r.report FROM scan_run_report r WHERE r.job_id = j.id ORDER BY r.attempt DESC LIMIT 1) AS report
+        FROM scan_jobs j WHERE j.watch_id = ? AND j.user_id = ? AND j.id <> ?
+        ORDER BY j.created_at DESC, j.insert_seq DESC LIMIT ?`).all(job.watch_id, job.user_id, job.id, MAX_PUT_BACKS)
+    : db.prepare(`SELECT (SELECT rr.report FROM scan_run_report rr WHERE rr.job_id = j.id ORDER BY rr.attempt DESC LIMIT 1) AS report
+        FROM monitor_runs r JOIN scan_jobs j ON j.id = r.job_id
+        WHERE r.monitor_id = ? AND j.user_id = ? AND j.id <> ?
+        ORDER BY j.created_at DESC, j.insert_seq DESC LIMIT ?`).all(monitor, job.user_id, job.id, MAX_PUT_BACKS)) as { report: string | null }[]
+  const at = nextRetryTime(recentRows.map(row => ({ put_back_at: parsePutBackAt(row.report) })), limit.retryAt, now)
+  if (at === null) return false
+  // The schedule move and its provenance marker are in the caller's transaction.
+  // If there is no current report, leave the schedule alone instead of creating an uncounted retry.
+  const saved = db.prepare('SELECT report FROM scan_run_report WHERE job_id = ? AND attempt = ?').get(job.id, job.attempts) as { report: string } | undefined
+  if (!saved) return false
+  let report: { stop?: Record<string, unknown> | null }
+  try { report = JSON.parse(saved.report) as { stop?: Record<string, unknown> | null } } catch { return false }
+  if (!report.stop || typeof report.stop !== 'object' || Array.isArray(report.stop)) return false
+  report.stop.put_back_at = at
+  const marked = JSON.stringify(report)
+  if (marked.length > MAX_REPORT_CHARS) return false
+  const moved = job.watch_id
+    ? db.prepare('UPDATE watches SET next_run_at = ? WHERE id = ? AND user_id = ? AND active = 1 AND next_run_at > ?').run(at, job.watch_id, job.user_id, at)
+    : db.prepare('UPDATE monitors SET next_run_at = ? WHERE id = ? AND user_id = ? AND enabled = 1 AND next_run_at > ?').run(at, monitor, job.user_id, at)
+  if (moved.changes !== 1) return false
+  const savedMarker = db.prepare('UPDATE scan_run_report SET report = ? WHERE job_id = ? AND attempt = ?').run(marked, job.id, job.attempts)
+  if (savedMarker.changes !== 1) throw new Error('put-back report changed during the terminal transaction')
+  return true
+}
+
+function monitorOf(db: Database.Database, jobId: string): string | undefined {
+  try { return (db.prepare('SELECT monitor_id AS id FROM monitor_runs WHERE job_id = ?').get(jobId) as { id: string } | undefined)?.id }
+  catch (e) { if (/no such table/i.test(String(e))) return undefined; throw e } // a store without monitors has none to move
 }

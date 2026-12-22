@@ -1,7 +1,10 @@
 # ops/prod: the production deploy scripts
 
-These are the files the dazl.ai box runs. They are copies of what is installed in `/usr/local/lib/dazl-prod/`, taken byte
-for byte, so what runs is a reviewed file in this repository (NEVER-AGAIN #1, #2; #1140).
+These are the scripts a release runs on the dazl.ai box. Only two files are installed by hand, in `/usr/local/lib/dazl-prod/`:
+`deploy-prod.sh` (a copy of `ops/release/installer.sh`) and `run-release.sh`. The installer takes the commit it is given,
+refuses one that is not on `main`, unpacks that commit's `ops/` folder under `/usr/local/lib/dazl-release/<sha>/` and runs
+that release's own `ops/prod/deploy-prod.sh` from there (NEVER-AGAIN #1, #2; #1140). Every other file in this folder
+travels with the release it deploys.
 
 | file | what it is |
 | --- | --- |
@@ -15,16 +18,22 @@ for byte, so what runs is a reviewed file in this repository (NEVER-AGAIN #1, #2
 | `prebuilt-manifest.mjs` | builds the manifest the prebuilt workflow publishes. |
 | `legacy-v1/deploy-prod.sh` | the old v1 script from #1061. **Not what runs on the box. Never install it**: it refuses to run unless a test sets a variable. Kept only so `test_prod_prebuilt.py` can exercise `pull-release.sh` end to end. |
 
-**Inventory check (#1191).** Run `check-installed.sh` from the reviewed checkout. Only the six listed runtime files
+**Inventory check (#1191).** Run `check-installed.sh` from the reviewed checkout. Only the two hand-installed files
 belong in the deploy directory. Even a hidden file, stale backup, link, cache or test harness fails the check. Keep
 the checker, test tools and saved copies outside it. If an unexpected entry appears, review its ownership and callers
 before moving it to protected storage outside the runtime path. The checker lists the discrepancy without changing
 the host. The shared systemd directory is checked only for the template named here.
 
-**Changing a deploy script:** edit it here, review the diff, install it on the box, copy the installed file back, and update
-`PINNED` in `test_prod_v2.py`. `check-installed.sh` on the box then prints `installed = repo` for all six.
+**Changing a deploy script:** edit it here and merge it to `main`. The next release runs it, first on staging
+(`--staging <sha>`: syntax check of the prod scripts, then the release's staging scripts and the acceptance checks) and
+then on dazl.ai. Only a change to `ops/release/installer.sh` or `run-release.sh` needs a hand install (below), and
+`PINNED` in `test_prod_v2.py` names their sha256.
 
-**New-host provisioning:** before using the workflow fallback `sudo /usr/local/lib/dazl-prod/deploy-prod.sh`, provision the reviewed deploy script and its five siblings (`pull-release.sh`, `run-release.sh`, `check-pages.py`, `check-hydration.mjs`, `check-bridge.py`) in `/usr/local/lib/dazl-prod`, owned by root and not writable by the deploy account. Run `ops/prod/check-installed.sh` from the reviewed checkout to verify all six. The run environment is managed separately; do not overwrite it when installing scripts or pulling a release.
+**Installing and rolling back the installer (the one root step):** one pinned procedure, in
+[`web/docs/DEPLOY.md`](../../web/docs/DEPLOY.md#install-the-release-installer-the-one-step-that-needs-root). It installs the installer
+(as `deploy-prod.sh`), `run-release.sh`, the unit and the staging scripts, and says how to put every replaced file back.
+`ops/prod/check-installed.sh` verifies the two files in `/usr/local/lib/dazl-prod`. Each release then runs as `deploy-prod.sh --staging <sha> --checks=<batch file>`, the checks, `deploy-prod.sh --staged <sha> --checks=<batch file> --attempt=<id the staging step printed>` and `deploy-prod.sh <sha> --checks=<batch file> --attempt=<id>`; the workflow does this. The run environment is managed separately;
+do not overwrite it when installing scripts or pulling a release.
 
 ## The home page's bridge (GetFoolish/dazl-qa#49)
 
@@ -130,7 +139,7 @@ it answers.
 ```bash
 /usr/local/lib/dazl-prod/deploy-prod.sh --status                   # the live port, and unit=inactive for a hand-started process
 curl -s https://dazl.ai/api/health                                 # "commit": the 40-hex sha that is live now
-/usr/local/lib/dazl-prod/deploy-prod.sh <that sha>                 # same release on the spare port, as dazl-prod@<spare>; Caddy switches after the smoke checks
+# release that same commit through the prod-deploy workflow (staging first, then the switch); the installer refuses a direct run without a staging pass
 /usr/local/lib/dazl-prod/deploy-prod.sh --status                   # live port: unit=active enabled=enabled
 ps -o user= -p "$(systemctl show -p MainPID --value 'dazl-prod@<new port>.service')"   # the app user, not root
 /usr/local/lib/dazl-prod/deploy-prod.sh --stop-port <old port>     # later: stops the hand-started process (refused while Caddy points at it)
@@ -148,5 +157,16 @@ does the same by hand, from any half-done state. Every other `dazl-prod@` instan
 no target until the next deploy. Rehearse any change to it with `ops/owner/rehearse-prod-app-user-1083.sh` (Docker, no network).
 It ran on production on 2026-12-20.
 
-**What the tests cannot run:** v2's happy path (the blue/green switch) needs the real host: systemd, `ss`, `/proc` cgroups, Caddy,
-and a guard that reads the real `/etc/caddy/Caddyfile`. `test_prod_v2.py` runs the refusals v2 makes before it changes anything.
+**Where the switch is tested:** v2's blue/green switch needs a real host: systemd, `ss`, `/proc` cgroups, Caddy, and a guard
+that reads the real `/etc/caddy/Caddyfile`. `test_prod_v2.py` runs the refusals v2 makes before it changes anything. The
+`prod-deploy-rehearsal` workflow runs a deploy, a `--rollback` and a refused cutover on a throwaway GitHub-hosted runner, on
+every pull request that changes `ops/prod/` or `ops/release/` (`ops/prod-rehearsal/rehearse.sh`). Two jobs, each with its own scope:
+
+- **`prod-deploy-rehearsal` (the production job)** installs the installer, `run-release.sh` and the unit template byte for byte at the paths above, with a real Caddy for `dazl.ai` pinned to the runner. It runs each release through the installed staged entry point (`--staging`, the batch, `--staged` or `--unhold`, then the production call with `--checks` and `--attempt`): a synthetic staging service (the repository's own puller, deploy script and unit, on a synthetic build) stages it, a synthetic batch runs against it, and only a pass lets production switch routing. It checks the exact bytes `https://dazl.ai` serves after each step, and that both generations' page files stay served from the app user's static folder through the switch, the refusal and the rollback. It has no home-page bridge.
+- **`release-rehearsal` (the component job)** checks the fixed-route page publisher, the packaged fixture's identity refusals, and a staging switch and rollback of its own on synthetic builds. It installs no installer and never switches production routing.
+
+Staging and the synthetic batch's output are labelled as staging evidence, never as the production issue-pass line. The app, its git origin, its prebuilt builds and the database are synthetic,
+and the certificates come from Caddy's local authority. The bridge is not installed, so its check is the "no bridge" branch.
+The switch back after a failed public smoke, `--stop-port` and the boot-state recovery still run only against fakes
+(`test_prod_prebuilt.py`, `test_prod_v2.py`), and a release that fails during the stability window is not rehearsed. The real
+box's own first run of a changed script is still the proof for the box.

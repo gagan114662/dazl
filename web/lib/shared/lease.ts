@@ -38,7 +38,9 @@ export interface Lease {
   keep(now?: number): Promise<void>
   fence(t: Tx): TxBody<void>
   fenceSqlite(raw: Database.Database): Database.Database
-  release(): Promise<void>
+  // Frees the lease. With cooldownMs > 0 the row is kept, unowned by anyone, until that long from now: nobody can take
+  // the name before then (lib/shared/limits.ts spaces calls to an outside service this way).
+  release(cooldownMs?: number): Promise<void>
 }
 
 export interface LeaseOptions { ttlMs: number; stepBudgetMs: number; renewEveryMs?: number; heartbeat?: boolean; clock?: () => number }
@@ -90,10 +92,15 @@ export async function tryLease(db: Db, name: string, o: LeaseOptions, now?: numb
     fenceSqlite(raw: Database.Database): Database.Database {
       return fencedSqlite(raw, () => checkRaw(raw))
     },
-    release: async () => {
+    release: async (cooldownMs = 0) => {
       if (timer) clearInterval(timer)
       lost = true
-      await db.run('DELETE FROM app_leases WHERE name = ? AND owner = ? AND generation = ?', [name, owner, generation])
+      // The cool-down is written even when this holder's lease has just run out (a slow call): the name is still its
+      // row until someone takes it over, and a takeover changes the generation, so this then matches nothing.
+      // Advancing the generation fences a heartbeat that entered renew() before lost was set but reaches the store
+      // after this write. If it lands first, this write wins last; if it lands later, its old generation matches nothing.
+      if (cooldownMs > 0) await db.run('UPDATE app_leases SET expires_at = ?, generation = generation + 1 WHERE name = ? AND owner = ? AND generation = ?', [clock() + cooldownMs, name, owner, generation])
+      else await db.run('DELETE FROM app_leases WHERE name = ? AND owner = ? AND generation = ?', [name, owner, generation])
     },
   }
 }

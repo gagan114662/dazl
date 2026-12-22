@@ -197,6 +197,61 @@ class AuthenticatedGateway(unittest.IsolatedAsyncioTestCase):
         finally:
             await client.close()
 
+    async def test_only_a_proven_provider_limit_is_passed_on_as_one(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        def failure(body, headers, status=429):
+            error = RuntimeError('private diagnostic')
+            error.status_code, error.body, error.response, error.sent_once = status, body, SimpleNamespace(headers=headers), True
+            return error
+        proof = {'type': 'error', 'error': {'type': 'rate_limit_error', 'message': 'private message'}, 'request_id': 'req_1'}
+        head = {'request-id': 'req_1', 'retry-after': '90'}
+        unknown = (429, {'error': 'completion_unavailable'})
+        detail = lambda **extra: {**proof, 'error': {**proof['error'], **extra}}
+        cases = {
+            'proven': (failure(proof, head), (429, {'error': 'provider_rate_limited', 'retry_after_s': 90})),
+            'ramp': (failure(detail(details={'error_code': 'ramp_limit_exceeded'}), head), (429, {'error': 'provider_rate_limited', 'retry_after_s': 90})),
+            'no time': (failure(proof, {'request-id': 'req_1'}), (429, {'error': 'provider_rate_limited'})),
+            'a date': (failure(proof, {**head, 'retry-after': 'Wed, 21 Oct 2026 07:28:00 GMT'}), (429, {'error': 'provider_rate_limited'})),
+            'other id': (failure(proof, {'request-id': 'req_2'}), unknown),
+            'no id': (failure(proof, {}), unknown),
+            'usage': (failure({**proof, 'usage': {'input_tokens': 1}}, head), unknown),
+            'content': (failure({**proof, 'content': []}, head), unknown),
+            'other reason': (failure(detail(details={'error_code': 'credits'}), head), unknown),
+            'other type': (failure(detail(type='api_error'), head), unknown),
+            'no message': (failure(detail(message=''), head), unknown),
+            'text body': (failure('Too many requests', head), unknown),
+            'no body': (failure(None, head), unknown),
+            'other status': (failure(proof, head, 500), (502, {'error': 'accounting_uncertain'})),
+        }
+        def complete(payload):
+            raise cases[payload['prompt']][0]
+        client = TestClient(TestServer(gateway.create_app('fixture-service-token', complete, codex=complete, codex_ready=True)))
+        await client.start_server()
+        try:
+            for name, (_, expected) in cases.items():
+                with self.subTest(name=name):
+                    response = await client.post('/api/hermes/analyze', headers={'Authorization': 'Bearer fixture-service-token'}, json={'prompt': name})
+                    self.assertEqual((response.status, await response.json()), expected)
+            response = await client.post('/api/hermes/analyze', headers={'Authorization': 'Bearer fixture-service-token'}, json={'prompt': 'proven', 'transport': 'codex'})
+            self.assertEqual((response.status, await response.json()), unknown)
+        finally:
+            await client.close()
+
+    async def test_a_client_that_may_send_twice_never_proves_a_limit(self):
+        class Limited(RuntimeError):
+            status_code = 429
+            body = {'type': 'error', 'error': {'type': 'rate_limit_error', 'message': 'private message'}, 'request_id': 'req_1'}
+            response = SimpleNamespace(headers={'request-id': 'req_1'})
+        def create(**kwargs):
+            raise Limited()
+        for retries, proven in ((0, True), (2, False), (None, False)):
+            client = SimpleNamespace(messages=SimpleNamespace(create=create), close=lambda: None, **({} if retries is None else {'max_retries': retries}))
+            with self.subTest(retries=retries), self.assertRaises(Limited) as raised:
+                gateway.complete_once({'prompt': 'fixture'},
+                    resolve=lambda **kw: {'provider': 'anthropic', 'api_mode': 'anthropic_messages', 'api_key': 'fixture'},
+                    build=lambda *a, **kw: client, kwargs_for=lambda **kw: {k: kw[k] for k in ('model', 'messages', 'max_tokens')})
+            self.assertEqual(gateway.provider_limit(raised.exception), {'error': 'provider_rate_limited'} if proven else None)
+
     async def test_real_http_auth_precedes_dispatch_and_reports_bounded_contract(self):
         from aiohttp.test_utils import TestClient, TestServer
         calls = []
@@ -627,6 +682,144 @@ class CodexRouting(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status, 429)
         finally:
             await client.close()
+
+class PlanHandover(unittest.IsolatedAsyncioTestCase):
+    """Intent (brief, 2026-12-21): a test account uses the Claude plan first and the ChatGPT plan when Claude is at its limit; when
+    both are spent the refusal says when the search can run, and a spent plan is not asked again before then."""
+    HEAD = {'Authorization': 'Bearer fixture-service-token'}
+
+    @staticmethod
+    def claude_limit(wait):
+        error = RuntimeError('private diagnostic')
+        body = {'type': 'error', 'error': {'type': 'rate_limit_error', 'message': 'private message'}, 'request_id': 'req_1'}
+        error.status_code, error.body, error.sent_once = 429, body, True
+        error.response = SimpleNamespace(headers={'request-id': 'req_1', 'retry-after': str(wait)})
+        return error
+
+    async def serve(self, claude, codex, clock):
+        from aiohttp.test_utils import TestClient, TestServer
+        client = TestClient(TestServer(gateway.create_app('fixture-service-token', claude, codex=codex, codex_ready=True, plans=gateway.PlanLedger(clock))))
+        await client.start_server()
+        return client
+
+    async def ask(self, client):
+        r = await client.post('/api/hermes/analyze', headers=self.HEAD, json={'prompt': 'p', 'transport': 'plans'})
+        return r.status, await r.json()
+
+    async def test_claude_first_then_chatgpt_at_its_limit_then_both_spent_with_the_time(self):
+        now, calls = [1000.0], []
+        def claude(payload):
+            calls.append('claude')
+            if now[0] < 1000.0:
+                return {'response': 'c', 'model': gateway.MODEL}
+            raise self.claude_limit(600)
+        def codex(payload):
+            calls.append('codex')
+            if len(calls) > 3:
+                raise gateway.CodexFailed(429)
+            return {'response': 'x', 'model': 'chatgpt-codex'}
+        client = await self.serve(claude, codex, lambda: now[0])
+        try:
+            self.assertEqual((await self.ask(client))[1]['model'], 'chatgpt-codex')
+            self.assertEqual(calls, ['claude', 'codex'])
+            now[0] = 1100.0
+            self.assertEqual((await self.ask(client))[1]['model'], 'chatgpt-codex')
+            self.assertEqual(calls, ['claude', 'codex', 'codex'])  # Claude is known spent until 1600: not asked again
+            now[0] = 1700.0  # Claude's reset has passed, so it is asked again, refuses again, and ChatGPT is at its limit
+            status, body = await self.ask(client)
+            self.assertEqual(calls[3:], ['claude', 'codex'])
+            self.assertEqual((status, body['error']), (429, 'provider_rate_limited'))
+            self.assertEqual(body['retry_after_s'], 600)  # Claude's own reset is the earlier of the two
+            now[0] = 1800.0
+            calls.clear()
+            self.assertEqual((await self.ask(client))[0], 429)
+            self.assertEqual(calls, [])  # both known spent: nothing is asked
+        finally:
+            await client.close()
+
+    async def test_a_failure_that_is_not_a_proven_limit_hands_nothing_over(self):
+        calls = []
+        def claude(payload):
+            calls.append('claude')
+            raise gateway.CodexFailed(500)
+        def codex(payload):
+            calls.append('codex')
+            return {'response': 'x', 'model': 'chatgpt-codex'}
+        client = await self.serve(claude, codex, lambda: 1000.0)
+        try:
+            self.assertEqual((await self.ask(client))[0], 502)
+            self.assertEqual((await self.ask(client))[0], 502)
+            self.assertEqual(calls, ['claude', 'claude'])
+        finally:
+            await client.close()
+
+    async def test_health_says_whether_the_handover_is_on(self):
+        client = await self.serve(lambda p: {}, lambda p: {}, lambda: 1000.0)
+        try:
+            health = await (await client.get('/health', headers=self.HEAD)).json()
+            self.assertIs(health['plan_handover'], True)
+            self.assertEqual(health['plans_spent_until'], {'claude': None, 'codex': None})
+        finally:
+            await client.close()
+
+
+class ClaudeCodeRoute(unittest.TestCase):
+    """Intent (brief, 2026-12-21): prefer calling Claude Code itself on the plan; a limit it reports is proof of a spent plan and
+    carries its reset, and a login that is not a plan (an API key in use) is never answered."""
+    ENV = {'PATH': '/usr/bin:/bin', 'HOME': '/home/tester'}
+
+    @staticmethod
+    def stream(*events):
+        import json
+        return '\n'.join(json.dumps(e) for e in events)
+
+    INIT = {'type': 'system', 'subtype': 'init', 'apiKeySource': 'none', 'tools': [], 'model': 'claude-sonnet-5-5'}
+    RESULT = {'type': 'result', 'subtype': 'success', 'is_error': False, 'result': 'hello', 'usage': {'input_tokens': 12, 'output_tokens': 3}, 'modelUsage': {'claude-sonnet-5-5': {}}}
+
+    def run_with(self, stdout, code=0):
+        seen = []
+        def run(command, **kwargs):
+            seen.append((command, kwargs))
+            return SimpleNamespace(returncode=code, stdout=stdout, stderr='')
+        return run, seen
+
+    def test_one_plain_answer_with_no_tools_no_session_and_only_path_and_home(self):
+        run, seen = self.run_with(self.stream(self.INIT, self.RESULT))
+        out = gateway.claude_code_complete({'prompt': 'say hi'}, run=run, environ=self.ENV)
+        self.assertEqual(out, {'response': 'hello', 'model': 'claude-sonnet-5-5', 'usage': {'input_tokens': 12, 'output_tokens': 3}, 'stop_reason': 'end_turn'})
+        command, kwargs = seen[0]
+        self.assertEqual(command[command.index('--tools') + 1], '')
+        for flag in ('--no-session-persistence', '--restricted', '--safe-mode'):
+            self.assertIn(flag, command)
+        self.assertEqual(kwargs['env'], self.ENV)
+        self.assertEqual(kwargs['input'], 'say hi')
+
+    def test_a_rejected_rate_limit_event_is_a_spent_plan_with_the_time_it_resets(self):
+        info = {'status': 'rejected', 'resetsAt': 5000}
+        run, _ = self.run_with(self.stream(self.INIT, {'type': 'rate_limit_event', 'rate_limit_info': info}, {**self.RESULT, 'is_error': True}))
+        with self.assertRaises(gateway.ClaudeLimited) as caught:
+            gateway.claude_code_complete({'prompt': 'x'}, run=run, environ=self.ENV, now=lambda: 4000)
+        self.assertEqual(caught.exception.retry_after_s, 1000)
+
+    def test_paid_overage_counts_as_the_limit(self):
+        run, _ = self.run_with(self.stream(self.INIT, {'type': 'rate_limit_event', 'rate_limit_info': {'status': 'allowed', 'isUsingOverage': True}}, self.RESULT))
+        with self.assertRaises(gateway.ClaudeLimited):
+            gateway.claude_code_complete({'prompt': 'x'}, run=run, environ=self.ENV)
+
+    def test_an_api_key_in_use_or_a_failed_run_is_never_an_answer(self):
+        for init, code in (({**self.INIT, 'apiKeySource': 'ANTHROPIC_API_KEY'}, 0), (self.INIT, 1)):
+            run, _ = self.run_with(self.stream(init, self.RESULT), code)
+            with self.assertRaises(gateway.ClaudeFailed):
+                gateway.claude_code_complete({'prompt': 'x'}, run=run, environ=self.ENV)
+
+    def test_a_proven_claude_code_limit_hands_over_to_chatgpt(self):
+        ledger = gateway.PlanLedger(lambda: 100.0)
+        def claude(payload):
+            raise gateway.ClaudeLimited(300)
+        out = gateway.plans_complete({'prompt': 'x'}, claude=claude, codex=lambda p: {'model': 'chatgpt-codex'}, ledger=ledger)
+        self.assertEqual(out, {'model': 'chatgpt-codex'})
+        self.assertEqual(ledger.spent_until('claude'), 400.0)
+
 
 if __name__ == '__main__':
     unittest.main()

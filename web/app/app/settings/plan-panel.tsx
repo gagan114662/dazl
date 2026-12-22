@@ -1,6 +1,7 @@
 'use client'
 import { useEffect, useState } from 'react'
-import { PLAN_PRICE_USD_MONTHLY, PRICE_DISCLOSURE } from '@/lib/plans'
+import { PLAN_PRICE_USD_MONTHLY } from '@/lib/plans'
+import { proOfferLines, type ProSearchOffer } from '@/lib/billing/pro-offer-copy'
 import { panelError } from './panel-error'
 import { trialCopy, trialSummary, unlimitedTrialDailyCap, type TrialBlock } from '@/lib/trial-copy'
 import { usageLine } from '@/lib/plan-usage-copy'
@@ -24,7 +25,7 @@ const STATUS_NOTE: Record<string, string> = {
 const OWNER_ONLY = 'Ask a workspace owner to manage billing.'
 
 // The server controls which plans are offered. Only a workspace owner can open Stripe.
-export default function PlanPanel({ billingAvailable = false, disclosure = PRICE_DISCLOSURE, includedSearches = 0 }: { billingAvailable?: boolean; disclosure?: string; includedSearches?: number }) {
+export default function PlanPanel({ billingAvailable = false, searchOffer = { includedSearches: 0, ready: false } }: { billingAvailable?: boolean; searchOffer?: ProSearchOffer }) {
   const [u, setU] = useState<Usage | null>(null)
   const [opening, setOpening] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -99,8 +100,8 @@ export default function PlanPanel({ billingAvailable = false, disclosure = PRICE
       {trialDailyCap && <p className="text-[#555] text-sm mb-4" data-testid="trial-daily-cap">{trialDailyCap}</p>}
       {owner && billingAvailable && !manage && <div className="mb-3 space-y-2 text-sm">
         <p>Dazl Pro · US${PLAN_PRICE_USD_MONTHLY.pro} per month. Renews monthly until canceled.</p>
-        <p>{disclosure}</p>
-        {u.has_key === false && <p className="font-semibold">This workspace has no saved provider connection. {includedSearches > 0 ? `Upgrading adds the ${includedSearches} included searches a month and will not unlock bulk domain imports.` : 'Upgrading will not unlock more searches or bulk domain imports.'}</p>}
+        {proOfferLines(searchOffer).map(line => <p key={line}>{line}</p>)}
+        {u.has_key === false && <p className="font-semibold">This workspace has no saved provider connection. {searchOffer.includedSearches > 0 && searchOffer.ready ? `Upgrading adds the ${searchOffer.includedSearches} included searches a month and will not unlock bulk domain imports.` : 'Upgrading will not unlock more searches or bulk domain imports.'}</p>}
         <p>Review the total in Stripe before you subscribe. You can stay on Free.</p>
       </div>}
       {!owner && (billingAvailable || manage)

@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto'
 import Database from 'better-sqlite3'
 import { bothEngines } from './helpers/engines.ts'
 import { saveKey } from '../lib/llm/key-store.ts'
-import { sharedPool, poolRows } from '../lib/llm/spend-pool.ts'
+import { PENDING_STALE_S, sharedPool, poolRows } from '../lib/llm/spend-pool.ts'
 import { ownerGuarded } from '../lib/llm/owner-guard.ts'
 import { completionCost, SpendAccountingFailed } from '../lib/llm/spend-guard.ts'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
@@ -18,6 +18,7 @@ import { saveSettings, createDraft } from '../lib/outreach/service.ts'
 import { saveMemory } from '../lib/memory.ts'
 import { polishDraft, llmFollowupText } from '../lib/outreach/draft-llm.ts'
 import { createQueryJob } from '../lib/scan/store.ts'
+import { claimKeyedJob, runJob } from '../lib/scan/runner.ts'
 import { runQualification, storedQualifications } from '../lib/scan/qualify-run.ts'
 import { DEFAULT_LIMITS } from '../lib/scan/lead-qualify.ts'
 import { qualifyPreview } from '../lib/scan/qualify-preview.ts'
@@ -129,6 +130,46 @@ bothEngines('another instance is refused at once after a known accounting failur
     await assert.rejects(ownerGuarded(other, 'U', stub(async () => {}), { DAZL_RUN_MAX_USD_USERS: 'U:5' }).completeDetailed!(KEY, 'hi', undefined, 100), /spend_refused:accounting_unsettled/)
     assert.equal(calls, 2, 'no call after either failure')
   } finally { if (other !== db) await other.close() }
+})
+
+test('#2259: a scan records an owner’s unwritten settlement failure before reserving again', async () => {
+  const db = outreachDb()
+  try {
+    await withEnv({ ...NONE, DAZL_RUN_MAX_USD_USERS: 'A:5', TINYFISH_ENABLED: '0' }, async () => {
+      const losingStore: Provider = {
+        configuredModel: () => MODEL,
+        research: async () => ({ text: '', citedUrls: [] }),
+        completeDetailed: async () => {
+          db.exec('ALTER TABLE tenant_spend_pools RENAME TO tsp_down')
+          return { text: POLISHED, model: MODEL, usage: OVERRUN }
+        },
+      }
+      await assert.rejects(ownerGuarded(db, 'A', losingStore).completeDetailed!(KEY, 'Polish this outreach draft', undefined, 100), SpendAccountingFailed)
+      assert.ok(Number(db.prepare("SELECT updated_at FROM tsp_down WHERE tenant_id = 'A' AND period LIKE 'p:%'").pluck().get()) > 0, 'the failure did not reach the store')
+      db.prepare("UPDATE tsp_down SET updated_at = ? WHERE tenant_id = 'A' AND period LIKE 'p:%'").run(Math.floor(Date.now() / 1000) - PENDING_STALE_S - 1)
+      let counts = 0
+      const fetchImpl: typeof fetch = async input => {
+        if (String(input) !== 'https://api.anthropic.com/v1/messages/count_tokens') throw new Error('unexpected network request')
+        // Restore the table at the free count, just before reservation, so the background retry cannot write the mark first.
+        if (counts++ === 0) db.exec('ALTER TABLE tsp_down RENAME TO tenant_spend_pools')
+        return Response.json({ input_tokens: 400 })
+      }
+      const id = createQueryJob(db, 'A', { query: 'Find companies opening a second warehouse' })
+      const job = claimKeyedJob(db, id)
+      assert.ok(job)
+      let dispatches = 0
+      const provider: Provider = {
+        configuredModel: () => MODEL,
+        research: async () => { dispatches++; return { text: '[]', citedUrls: [] } },
+        complete: async () => { dispatches++; return '[]' },
+      }
+      await runJob(db, job, { master, discover: false, fetchImpl, providers: { anthropic: provider, openai: provider } })
+      assert.ok(counts > 0, 'the scan reached the token count before reserving')
+      const marker = db.prepare("SELECT updated_at FROM tenant_spend_pools WHERE tenant_id = 'A' AND period LIKE 'p:%'").pluck().get()
+      assert.equal(marker, 0, 'the scan shares the pending failure with the draft and writes it before reserving')
+      assert.equal(dispatches, 0)
+    })
+  } finally { db.close() }
 })
 
 // Lead qualification (lib/scan/qualify-run.ts) with the owner's pool on.

@@ -45,12 +45,21 @@ esac
 X
 cat > $S/curl <<'X'
 #!/bin/bash
-case "$*" in *https://*) echo -n 200 ;; *) p=$(grep -oE '127.0.0.1:[0-9]+' <<<"$*" | cut -d: -f2); [ -f /stubstate/dazl-prod@$p.pid ] && echo '{"commit":"22fd9c13"}' && exit 0
+case "$*" in *https://*) if [ -f /stubstate/unhealthy ]; then printf '{"ok":false}\n503\n'; else printf '{"ok":true,"commit":"2222222222222222222222222222222222fd9c13"}\n200\n'; fi ;; *) p=$(grep -oE '127.0.0.1:[0-9]+' <<<"$*" | cut -d: -f2); [ -f /stubstate/dazl-prod@$p.pid ] && echo '{"commit":"22fd9c13"}' && exit 0
   [ -f /stubstate/slow ] && sleep "$(grep -oE 'max-time [0-9]+' <<<"$*" | cut -d' ' -f2)"; exit 7 ;; esac
 X
 printf '#!/bin/bash\necho "LISTEN 0 511 127.0.0.1:3105 *:*"\n' > $S/ss
 printf '#!/bin/bash\nexit 1\n' > $S/sudo
-printf '#!/bin/bash\nexit 0\n' > $S/systemd-run; cp $S/systemd-run $S/journalctl; cp $S/systemd-run /usr/local/bin/node
+printf '#!/bin/bash\nexit 0\n' > $S/systemd-run; cp $S/systemd-run $S/journalctl
+cat > /usr/local/bin/node <<'X'
+#!/bin/bash
+if [ "${1##*/}" = health-smoke.mjs ] && [ "$2" = --judge ]; then
+  input=$(cat)
+  case "$input" in *'"ok":true'*200) echo '2222222222222222222222222222222222fd9c13 -' ;; *) echo '- -' ;; esac
+  exit 0
+fi
+exit 0
+X
 # every command that changes something counts; the Nth one after the stop fails, is interrupted, or kills the script outright
 for c in mv ln chown chgrp chmod sed install chattr find rm systemctl; do
   if [ $c = systemctl ]; then real=$S/systemctl.real; mv $S/systemctl $real; else real=$(command -v $c); fi
@@ -114,6 +123,8 @@ setup; touch $ST/broken; t0=$(date +%s); bash $M --apply > /out 2>&1 && r=1 || r
 setup; touch $ST/broken $ST/slow; t0=$(date +%s); MIGRATE_WAIT_UP_S=6 bash $M --apply > /out 2>&1 && r=1 || r=0; slow=$(( $(date +%s) - t0 )); restored || r=1
 [ $slow -le $(( fast + 6 + 3 )) ] || { echo "a hanging health check: $slow s against $fast s, with a 6 s wait" >> /out; r=1; }
 say $r "a health check that hangs: the wait is a deadline, not a count of tries"
+setup; touch $ST/unhealthy; r=0; bash $M --apply > /out 2>&1 && r=1; grep -q 'https://dazl.ai/api/health is not healthy' /out || r=1; grep -q 'all checks passed' /out && r=1
+say $r "an unusable public health answer (503, ok false) is reported and apply does not claim success"
 elif [ $PART = mount ]; then
 setup; r=0; { bash $M > /out 2>&1; } && r=1; grep -q 'different filesystems' /out || r=1; restored || r=1; say $r "/srv/dazl-prod on its own mount: the dry run refuses"
 r=0; { bash $M --apply > /out 2>&1; } && r=1; grep -q 'different filesystems' /out || r=1; grep -q 'putting the old layout back' /out && r=1; restored || r=1; jobs_on || r=1

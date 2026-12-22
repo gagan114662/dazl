@@ -5,8 +5,7 @@
 # held. What this cannot show from outside is a real search on production returning such a lead with its source: that needs an account
 # that can search, so it does not close the issue.
 set -euo pipefail
-live=$(curl -fsS --max-time 30 "$BASE_URL/api/health" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(j.commit||"")})')
-[ "$live" = "$SHA" ] || { echo "live commit is ${live:-unknown}, expected $SHA"; exit 1; }
+node ops/health-smoke.mjs "$BASE_URL" "$SHA" 30000 || { echo "FAIL: $BASE_URL is not healthy on $SHA"; exit 1; }
 has() { git grep -q -F -e "$2" "$SHA" -- "$1" 2>/dev/null || { echo "$1 in $SHA lacks: $2"; exit 1; }; }
 has web/lib/discover/check.ts "namesOtherMonth(evidence, own.day)"
 dir=$(mktemp -d); trap 'rm -rf "$dir"' EXIT

@@ -45,23 +45,43 @@ for (const [index, entry] of list.entries()) {
   seenIssues.add(issue)
 }
 
+// Why a check failed: every FAIL line it printed (one per failed step), and each error message with the lines under it,
+// up to its stack. A stack's last lines alone name no reason. Bounded, so a check cannot flood the log.
+const FAIL_LINE = /^\s*FAIL\b/
+function reasons(lines) {
+  const picked = []
+  for (let i = 0; i < lines.length && picked.length < 30; i++) {
+    if (FAIL_LINE.test(lines[i])) picked.push(lines[i])
+    else if (/^\s*(?:Uncaught )?[A-Za-z]*Error\b/.test(lines[i])) {
+      for (let j = i; j < lines.length && j < i + 8 && !/^\s+at /.test(lines[j]); j++, i = j - 1) if (lines[j].trim()) picked.push(lines[j])
+    }
+  }
+  return picked.map(l => l.slice(0, 300))
+}
+
 let failed = 0
+let complete = 0
+let supporting = 0
 for (const { issue, check, evidenceOnly } of list) {
   const r = spawnSync(check.endsWith('.mjs') ? process.execPath : 'bash', [check], {
     env: { ...process.env, BASE_URL: base, SHA: sha }, encoding: 'utf8', timeout: 120_000,
   })
-  const lines = `${r.stdout || ''}${r.stderr || ''}`.trim().split('\n')
+  const lines = [r.stdout, r.stderr, r.error?.message].flatMap(stream => (stream || '').trim().split(/\r?\n/)).filter(Boolean)
+  const fails = lines.filter(line => FAIL_LINE.test(line))
   const tail = lines.slice(-3).join(' | ')
-  if (r.status === 0) {
-    const prefix = evidenceOnly === true ? `Supporting evidence (prod ${sha}):` : `Quest live check (prod ${sha}): PASS`
+  if (r.status === 0 && !r.error && !fails.length) {
+    if (evidenceOnly) supporting++
+    else complete++
+    // A pass on staging (or on a loopback service, as a disposable rehearsal runs it) must never print the line issues are closed on: only a check of the live site may.
+    const prefix = /^https:\/\/staging\.|^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/.test(base) ? `Staging check (${sha}): ok`
+      : evidenceOnly === true ? `Supporting evidence (prod ${sha}):` : `Quest live check (prod ${sha}): PASS`
     console.log(`${prefix} #${issue}  ${tail}`)
   } else {
     failed++
-    // every FAIL line the check printed, not only its last three: a check reports each failed step on a line of its own
-    const fails = lines.filter(l => l.startsWith('FAIL'))
     console.log(`FAIL #${issue} (exit ${r.status ?? r.signal}): ${tail}`)
-    for (const l of fails) console.log(`  #${issue} ${l}`)
+    for (const l of reasons(lines)) console.log(`  #${issue} ${l}`)
   }
 }
-console.log(`${list.length - failed}/${list.length} issue checks passed`)
+const tally = (n, kind) => `${n} ${kind} check${n === 1 ? "" : "s"} passed`
+console.log(`${tally(complete, "complete")}, ${tally(supporting, "supporting")}, ${failed} failed`)
 process.exit(failed ? 1 : 0)

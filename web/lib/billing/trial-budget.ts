@@ -51,6 +51,7 @@ import { FALLBACK_ZONE, dateInZone, dayNumber, dayStartUnix } from '../account-z
 import { trialIdentity } from '../auth/email-identity.ts'
 import { registrable } from '../verifier/text.ts'
 import { monthStartSeconds, PRO_PLAN_SQL, proAllowance, proMonthMaxUsd, type ProAllowance } from './pro-allowance.ts'
+import type { ProSearchOffer } from './pro-offer-copy.ts'
 
 export function migrateTrialBudget(db: Database.Database): void {
   db.exec(`
@@ -123,6 +124,10 @@ export function trialWalletCaps(env: Record<string, string | undefined> = proces
 // config absent (production was in exactly that state). The one helper every "is the trial on" copy/claim must share,
 // so the sign-up page, Settings and admission itself cannot drift from each other.
 export const trialFundable = (env: NodeJS.ProcessEnv = process.env): boolean => !!operatorKey(env) && trialCaps(env) !== null
+// The Pro offer's included searches are admitted on this same path (admitTrialScan with includedPlan), so the configured count
+// is offered as runnable only while trialFundable is. The offer takes its count and its readiness from here together.
+export const proSearchOffer = (env: NodeJS.ProcessEnv = process.env): ProSearchOffer =>
+  ({ includedSearches: proAllowance(env)?.searchesPerMonth ?? 0, ready: trialFundable(env) })
 
 // Mailbox providers anyone can sign up to: the one-trial-per-domain rule would lock out everyone else on them, so these
 // count per account only (a verified Google account each). This list is only the fast path: it can never name every

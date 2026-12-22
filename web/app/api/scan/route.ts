@@ -1,13 +1,14 @@
 import { getMasterKey } from '@/lib/secrets'
-import { recordQueuedWebsiteApproval, verifyWebsiteApproval, WEBSITE_PROFILE_REVIEW_MODE } from '@/lib/scan/website-profile-provenance'
+import { verifyWebsiteApproval, WEBSITE_PROFILE_REVIEW_MODE } from '@/lib/scan/website-profile-provenance'
 import { decisionRows } from '@/lib/scan/intelligence'
-import { captureSellerDecisions } from '@/lib/scan/store'
+import { WebsiteApprovalStale, writeAdmittedScan } from '@/lib/scan/admission-db'
 import { randomBytes } from 'node:crypto'
 import { after, NextRequest, NextResponse } from 'next/server'
 import { cleanText } from '@/lib/validate'
 import { clientIp, rateLimit } from '@/lib/rate-limit'
 import { searchStarted } from '@/lib/analytics/funnel'
-import { getScanDb, requireUser } from '@/lib/scan/service'
+import { getScanDb, interactiveScanDb, requireUser } from '@/lib/scan/service'
+import { onWaitingList, WAITING_LIST_COPY } from '@/lib/scan/waiting-list'
 import { isHistoricalSearch } from '@/lib/scan/retry-same-search'
 import { saveTypedOffer } from '@/lib/scan/typed-offer'
 import { sameOriginJson } from '@/lib/same-origin'
@@ -16,18 +17,19 @@ import { applyCarriedExclusions, carryAdmission } from '@/lib/scan/carry-exclusi
 import { requestTarget } from '@/lib/scan/request-target'
 import { retainedReviewedTarget } from '@/lib/scan/request-target-history'
 import { applyReviewedDraft } from '@/lib/scan/seller-research'
-import { countActiveJobs, createJob, createQueryJob, pinAdmittedStrictJob } from '@/lib/scan/store'
-import { hasKey } from '@/lib/llm/key-store'
-import { planQuota, readPlan, scansThisMonth } from '@/lib/plans'
-import { getDb, sqliteDb } from '@/lib/db/client'
+import { pinAdmittedStrictJob } from '@/lib/scan/store'
+import { countActiveJobs, countActiveJobsStep } from '@/lib/scan/store-db'
+import { defaultVendorStep, readDefaultVendor, readHasKey } from '@/lib/llm/key-store'
+import { countScansThisMonth, planQuota, readPlan } from '@/lib/plans'
+import { getDb } from '@/lib/db/client'
 import { admitScan } from '@/lib/db/admit-scan'
 import { companyFirstDiscoveryEnabled, markCompanyFirstBudget } from '@/lib/company-first/product-discovery'
 import { normalizeSources } from '@/lib/sources'
 import { reserveStrictLocalSlot, runStrictLocalJob } from '@/lib/scan/strict-local-launch'
 import type { Job } from '@/lib/scan/runner'
-import { kickRunner, pickVendor } from '@/lib/scan/runner'
+import { kickRunner } from '@/lib/scan/runner'
 import { runOnTag } from '@/lib/ops/release-role'
-import { recordTrialScan, trialStatus } from '@/lib/scan/trial'
+import { readTrialAdmissionStatus } from '@/lib/scan/trial'
 import { readSellerLine } from '@/lib/auth-db'
 import { isFirst5NativeSearchRequest, isManualNativeTargetRequest, QA_NATIVE_WEB_SEARCH_OWN_KEY_MESSAGE, QA_NATIVE_WEB_SEARCH_POLICY, QA_CLAUDE_ONLY, QA_LOCAL_EXECUTION, isFirst5RequestMode, qaClaudeOnlyBudget, strictLocalTopologySupported } from '@/lib/scan/qa-provider-policy'
 import { describeRunBudget, normalizeScanBudget } from '@/lib/scan/run-budget'
@@ -39,11 +41,10 @@ import { estimateForBody, keyedModel } from '@/lib/scan/estimate-request'
 import { admitTrialScan, linkTrialReservation, releaseTrialReservation, trialPrincipal, trialQaExempt } from '@/lib/billing/trial-budget'
 
 import { denied } from '@/lib/workspace-access'
-import { completeOffer, confirmedPlayOffer, effectiveOffer } from '@/lib/scan/play-offer'
-import { readTenantOffer } from '@/lib/outreach/play-memory'
+import { completeOffer, confirmedPlayOffer, effectiveOffer, profileOffer } from '@/lib/scan/play-offer'
 import { captureError } from '@/lib/ops/errors'
 import { requestIdOf } from '@/lib/ops/request-log'
-import { bindOperationKey, briefHash, OPERATION_KEY_HEADER, requestOperationKey, startedOperation, startedOperationTx, type StartedOperation } from '@/lib/scan/operation-key'
+import { briefHash, OPERATION_KEY_HEADER, requestOperationKey, startedOperation, startedOperationTx, type StartedOperation } from '@/lib/scan/operation-key'
 
 export async function POST(req: NextRequest) {
   const user = await requireUser()
@@ -116,12 +117,15 @@ function operationOf(tenantId: string, header: string | null, body: Body): Opera
     return NextResponse.json({ job_id: first.job_id, status: first.status, repeat: true }, { status: 200 })
   }
   // read from the store the admission transaction writes the job and its key to
-  return { key, hash, answer, repeated: async () => answer(await startedOperation(sqliteDb(getScanDb()), tenantId, key, hash)) }
+  return { key, hash, answer, repeated: async () => answer(await startedOperation(interactiveScanDb(), tenantId, key, hash)) }
 }
 
 type Body = Awaited<ReturnType<NextRequest['json']>> // the parsed JSON body, read field by field below as it always was
 
 async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<typeof requireUser>>>, body: Body, operation: Operation | null) {
+  // An accepted operation is replayed in POST before start. Only a genuinely new admission reaches this owner-only plan gate.
+  if (await onWaitingList(await getDb(), user.tenantId)) return NextResponse.json({ error: 'waiting_list', message: WAITING_LIST_COPY }, { status: 403 })
+
   // Preferred input: free text, plus an optional profile the user already reviewed or edited.
   const query = cleanText(body?.query, MAX_QUERY)
   const websiteReview = body?.mode === WEBSITE_PROFILE_REVIEW_MODE
@@ -151,6 +155,7 @@ async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<type
   // What the tenant sells for THIS play (lib/scan/play-offer.ts): the offer reviewed with the profile, stored with the
   // play. Without one, the play records the business profile's offer; a request that states a different offer is
   // refused until the caller chooses which one this play is for, before anything is queued or counted.
+  const scanDb = interactiveScanDb()
   const seller = await readSellerLine(await getDb(), user.tenantId)
   let inheritedOffer = ''
   let recordedOffer: string | null = null
@@ -161,7 +166,7 @@ async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<type
   // profile says what it says now, is this run's offer too. Nothing confirmed: the checks below, unchanged.
   if (!offerSupplied && query.length >= 3) {
     try {
-      const confirmed = await confirmedPlayOffer(getScanDb(), user.tenantId, query, seller)
+      const confirmed = await confirmedPlayOffer(scanDb, user.tenantId, query, seller)
       if (confirmed?.offer === null) return NextResponse.json({ error: 'offer_conflict', stated: null, saved: '', incomplete: true }, { status: 409 })
       offer = confirmed?.offer ?? ''
     } catch (e) { captureError(e, { source: 'route', where: '/api/scan', method: 'POST', tenantId: user.tenantId, requestId: requestIdOf(req) }); return NextResponse.json({ error: 'offer_unreadable' }, { status: 503 }) }
@@ -170,7 +175,7 @@ async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<type
     // the same inputs drafting reads later (draftOffer: this play's seller snapshot, then the tenant's Memory positioning or
     // profile offer), so a conflict surfaces here, at creation, for a Memory-only tenant too
     let tenant: string | null
-    try { tenant = readTenantOffer(getScanDb(), user.tenantId) } catch (e) { captureError(e, { source: 'route', where: '/api/scan', method: 'POST', tenantId: user.tenantId, requestId: requestIdOf(req) }); return NextResponse.json({ error: 'offer_unreadable' }, { status: 503 }) }
+    try { tenant = (await profileOffer(scanDb, user.tenantId)) || null } catch (e) { captureError(e, { source: 'route', where: '/api/scan', method: 'POST', tenantId: user.tenantId, requestId: requestIdOf(req) }); return NextResponse.json({ error: 'offer_unreadable' }, { status: 503 }) }
     const e = effectiveOffer({ seller, query }, tenant, { newPlay: true })
     const conflict = e.conflict ?? (!e.offer || e.source === 'request'
       ? { stated: e.offer, recorded: '', incomplete: true as const } : null)
@@ -189,13 +194,13 @@ async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<type
   let bindOffer = offer || inheritedOffer
   if (icp && !bindOffer) {
     let tenantContext: string | null
-    try { tenantContext = readTenantOffer(getScanDb(), user.tenantId) } catch (e) { captureError(e, { source: 'route', where: '/api/scan', method: 'POST', tenantId: user.tenantId, requestId: requestIdOf(req) }); return NextResponse.json({ error: 'offer_unreadable' }, { status: 503 }) }
+    try { tenantContext = (await profileOffer(scanDb, user.tenantId)) || null } catch (e) { captureError(e, { source: 'route', where: '/api/scan', method: 'POST', tenantId: user.tenantId, requestId: requestIdOf(req) }); return NextResponse.json({ error: 'offer_unreadable' }, { status: 503 }) }
     bindOffer = effectiveOffer({ seller, query }, tenantContext).offer ?? ''
   }
   // reviewed: false = the profile is carried exactly as stored (a saved business profile reused for a first scan):
   // nothing in it is confirmed or rejected by this request alone (applyReviewedDraft).
   const reviewedProfile = icp && bindOffer ? applyReviewedDraft(icp, bindOffer, { reviewed: body?.reviewed === true }) : icp
-  const retained = body?.reviewed !== true && !manualTarget && await retainedReviewedTarget(getScanDb(), user.tenantId, query, reviewedProfile)
+  const retained = body?.reviewed !== true && !manualTarget && await retainedReviewedTarget(scanDb, user.tenantId, query, reviewedProfile)
   const projected = reviewedProfile ? requestTarget(query, reviewedProfile, body?.reviewed === true || manualTarget || retained) : null
   const fromQuery = projected !== reviewedProfile
   const effective = projected && carry.stub ? applyCarriedExclusions(projected, carry.stub) : projected
@@ -250,11 +255,11 @@ async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<type
   // Keyless accounts fall back to the shared trial key: 3 scans per account, throttled per IP
   // per day. With no trial configured, queuing a keyless job would hang forever and burn a scan.
   const nativeKeyRefusal = () => NextResponse.json({ error: 'qa_search_requires_own_key', message: QA_NATIVE_WEB_SEARCH_OWN_KEY_MESSAGE }, { status: 409 })
-  if ((nativeSearch || companyFirst) && pickVendor(db, user.tenantId) !== 'anthropic') return nativeKeyRefusal()
+  if ((nativeSearch || companyFirst) && (await readDefaultVendor(scanDb, user.tenantId)) !== 'anthropic') return nativeKeyRefusal()
   let funded: 'user' | 'trial' = 'user'
   let principal: { id: string; email: string } | null = null
   const ip = clientIp(req)
-  if (!hasKey(db, user.tenantId)) {
+  if (!(await readHasKey(scanDb, user.tenantId))) {
     if (nativeSearch || companyFirst) return nativeKeyRefusal()
     // The free trial belongs to the account that founded this workspace (its Google sign-in and email are what the
     // trial's abuse limits check), so only that account, acting in its own workspace, can draw on it.
@@ -263,7 +268,7 @@ async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<type
     // read on the server (lib/billing/trial-budget.ts trialPrincipal), never taken from the session.
     principal = await trialPrincipal(await getDb(), user)
     if (!principal) return NextResponse.json({ error: 'no_api_key' }, { status: 400 })
-    const t = trialStatus(db, user.tenantId, ip)
+    const t = await readTrialAdmissionStatus(scanDb, user.tenantId, ip)
     if (!t.funded) {
       // GetFoolish/dazl-qa#2: the two are told apart. The account's own count is final; the network's count resets tomorrow,
       // so it is a refusal with its reason (as admission's are), never "exhausted".
@@ -276,15 +281,15 @@ async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<type
     funded = 'trial'
   }
   if (claudeOnly && query.length < 3) return NextResponse.json({ error: 'invalid_mode', message: 'Claude-only first play requires a search query. Nothing was started.' }, { status: 400 })
-  if (claudeOnly && funded === 'user' && pickVendor(db, user.tenantId) !== 'anthropic') return NextResponse.json({ error: 'qa_provider_disabled', message: 'Claude-only first play is unavailable for this workspace. Nothing was started.' }, { status: 409 })
+  if (claudeOnly && funded === 'user' && (await readDefaultVendor(scanDb, user.tenantId)) !== 'anthropic') return NextResponse.json({ error: 'qa_provider_disabled', message: 'Claude-only first play is unavailable for this workspace. Nothing was started.' }, { status: 409 })
   // One scan at a time per account: a scan that is running, queued OR still enriching (contacts, people, fit) is active. The Find leads button is
   // disabled for the same reason, but this is the guard: a second paid scan must not start beside an unfinished one.
-  if (countActiveJobs(db, user.tenantId) >= 1) {
+  if (await countActiveJobs(scanDb, user.tenantId) >= 1) {
     return NextResponse.json({ error: 'scan_active', message: 'A scan is still running or finishing. Wait for it to end before starting another.' }, { status: 409 })
   }
   // the plan from the shared store (the Stripe webhook writes it there); the count from where this route writes scans
   const plan = await readPlan(await getDb(), user.tenantId)
-  const q = planQuota(plan, scansThisMonth(db, user.tenantId))
+  const q = planQuota(plan, await countScansThisMonth(scanDb, user.tenantId))
   // #1579: the operator's acceptance account (DAZL_TRIAL_QA_EXEMPT, lib/billing/trial-budget.ts) is not stopped by the plan's monthly
   // scan count. Only the founder acting in its own workspace (trialPrincipal); no lookup at all while the switch is unset.
   const quotaLifted = !!(process.env.DAZL_TRIAL_QA_EXEMPT ?? '').trim() && trialQaExempt((principal ?? await trialPrincipal(await getDb(), user))?.email ?? '')
@@ -323,7 +328,7 @@ async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<type
   try {
     let launched: Job | null = null
     if (claudeOnly) {
-      releaseLocalSlot = reserveStrictLocalSlot()
+      releaseLocalSlot = await reserveStrictLocalSlot(await getDb())
       if (!releaseLocalSlot) {
         refused = NextResponse.json({ error: 'qa_local_busy', message: 'The Claude-only worker is busy. Nothing was started.' }, { status: 503 })
         throw new AdmissionRefused()
@@ -350,12 +355,12 @@ async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<type
     // before any write, so no job, no trial count, and (below) the linked reservation is released.
     // Keep the legacy scan writers on the same SQLite connection while the
     // scan store is being ported. The Db adapter owns the admission transaction.
-    const admission = await admitScan(sqliteDb(db), user.tenantId, {
+    const admission = await admitScan(scanDb, user.tenantId, {
       plan,
       quotaLifted,
-      check() {
-        if ((nativeSearch || companyFirst) && pickVendor(db, user.tenantId) !== 'anthropic') { refused = nativeKeyRefusal(); throw new AdmissionRefused() }
-        if (countActiveJobs(db, user.tenantId) >= 1) { refused = NextResponse.json({ error: 'scan_active', message: 'A scan is still running or finishing. Wait for it to end before starting another.' }, { status: 409 }); throw new AdmissionRefused() }
+      *check(t) {
+        if ((nativeSearch || companyFirst) && (yield* defaultVendorStep(t, user.tenantId)) !== 'anthropic') { refused = nativeKeyRefusal(); throw new AdmissionRefused() }
+        if ((yield* countActiveJobsStep(t, user.tenantId)) >= 1) { refused = NextResponse.json({ error: 'scan_active', message: 'A scan is still running or finishing. Wait for it to end before starting another.' }, { status: 409 }); throw new AdmissionRefused() }
       },
     }, function* (t) {
       // Inside the write lock, before any write: a start with this key that committed since the lookup above (and may have
@@ -365,33 +370,23 @@ async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<type
         const again = operation.answer(yield* startedOperationTx(t, user.tenantId, operation.key, operation.hash, nowS))
         if (again) { refused = again; throw new AdmissionRefused() }
       }
-      if (query.length >= 3) {
-        const snapshot = completeOffer(recordedOffer)
-        // Previously admitted short positioning is valid as a seller snapshot, below the offer field's review minimum.
-        const sellerSnapshot = snapshot ? seller : recordedOffer ?? seller
-        createQueryJob(db, user.tenantId, { id: jid, query, icp: sized ? sized.json : carry.stub, sources: sel ? JSON.stringify(sel) : null, seller: sellerSnapshot, offer: offer || null, inheritedOffer: snapshot, runBudget, icpReviewed: body?.reviewed === true, icpFromQuery: fromQuery, icpRetained: retained })
-      }
-      else createJob(db, user.tenantId, { id: jid, business_name, industry, location }, runBudget)
-      // #2326. Rolled back with a refused admission. An idempotent repeat
-      // returns the original job without restarting its clock.
-      yield* t.run('UPDATE scan_jobs SET search_accepted_at = created_at WHERE user_id = ? AND id = ?', [user.tenantId, jid])
-      // A release that is not the live one keeps the searches it is asked for: tagged with its build in this same
-      // transaction, so the live release never sees an untagged copy to claim (lib/ops/release-role.ts).
-      const reserved = runOnTag()
-      if (reserved) db.prepare('UPDATE scan_jobs SET run_on = ? WHERE id = ? AND user_id = ?').run(reserved, jid, user.tenantId)
-      if (operation) yield* bindOperationKey(t, user.tenantId, jid, operation.key, operation.hash, nowS)
-      if (websiteApproval && !recordQueuedWebsiteApproval(db, websiteApproval, jid)) {
-        refused = NextResponse.json({ error: 'website_review_stale' }, { status: 409 })
-        throw new AdmissionRefused()
-      }
-      // Rebuild IDs with the committed job anchor; no lossy profile projection can drop the source decisions.
-      if (decisions.length) captureSellerDecisions(db, decisionRows(body.research_decisions, reviewedProfile!.research, { tenant: user.tenantId, actor: user.actorId, job: jid, now: Date.now() }, reviewedProfile ?? undefined))
-      // Kept with the job so the finished scan can show actual against what was confirmed.
-      if (est.ok) db.prepare('UPDATE scan_jobs SET estimate = ? WHERE id = ?').run(JSON.stringify({ total: est.estimate.total, rows: est.estimate.rows, payer: est.estimate.payer, cap: est.estimate.cap, ack: est.estimate.ack, ...(est.estimate.trial_scan_cap_usd ? { trial_scan_cap_usd: est.estimate.trial_scan_cap_usd } : {}) }), jid)
-      if (funded === 'trial') {
-        db.prepare("UPDATE scan_jobs SET funded_by = 'trial' WHERE id = ?").run(jid)
-        recordTrialScan(db, user.tenantId, jid, ip)
-      }
+      const snapshot = completeOffer(recordedOffer)
+      // Previously admitted short positioning is valid as a seller snapshot, below the offer field's review minimum.
+      const sellerSnapshot = snapshot ? seller : recordedOffer ?? seller
+      yield* writeAdmittedScan(t, {
+        id: jid,
+        tenantId: user.tenantId,
+        input: query.length >= 3
+          ? { query: { query, icp: sized ? sized.json : carry.stub, sources: sel ? JSON.stringify(sel) : null, seller: sellerSnapshot, offer: offer || null, inheritedOffer: snapshot, runBudget, icpReviewed: body?.reviewed === true, icpFromQuery: fromQuery, icpRetained: retained } }
+          : { business: { business_name, industry, location }, runBudget },
+        runOn: runOnTag(),
+        operation,
+        websiteApproval,
+        // Re-anchor the seller's recorded decisions to the job this transaction creates.
+        decisions: decisions.length ? decisionRows(body.research_decisions, reviewedProfile!.research, { tenant: user.tenantId, actor: user.actorId, job: jid, now: Date.now() }, reviewedProfile ?? undefined) : [],
+        estimate: est.ok ? JSON.stringify({ total: est.estimate.total, rows: est.estimate.rows, payer: est.estimate.payer, cap: est.estimate.cap, ack: est.estimate.ack, ...(est.estimate.trial_scan_cap_usd ? { trial_scan_cap_usd: est.estimate.trial_scan_cap_usd } : {}) }) : null,
+        funding: funded === 'trial' ? { kind: 'trial', ip } : { kind: 'user' },
+      }, nowS)
       return claudeOnly ? pinAdmittedStrictJob(db, user.tenantId, jid, runBudget) : null
     })
     if (!admission.ok) {
@@ -412,6 +407,7 @@ async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<type
     releaseLocalSlot?.()
     if (reservation) await releaseTrialReservation(await getDb(), user.tenantId, reservation, job_id ?? undefined).catch(() => { /* stays at its full reserve (never less than it could spend) */ })
     if (e instanceof AdmissionRefused && refused) return refused
+    if (e instanceof WebsiteApprovalStale) return NextResponse.json({ error: 'website_review_stale' }, { status: 409 })
     throw e
 
   }

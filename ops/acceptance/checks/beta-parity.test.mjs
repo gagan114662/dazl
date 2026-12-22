@@ -84,7 +84,7 @@ test('#2253 rejects a release that changes while pricing parity is checked', asy
       if (publicEntry) return publicEntry
       const changedCommit = productionPricingRead && url === changed + '/api/health'
       return Response.json({ ok: true, commit: changedCommit ? 'b'.repeat(40) : sha })
-    }), { message: 'unhealthy or unexpected revision at ' + changed })
+    }), { message: `unhealthy or unexpected revision at ${changed}: serves commit "${'b'.repeat(40)}", expected ${sha}` })
   }
 })
 
@@ -156,4 +156,18 @@ test('#2253 a missing or mismatched offer boundary cannot be filled by hidden te
     response.replace('<div hidden id="S:2">', '<!--<div hidden id="S:2">') + '-->',
     response.replace('With Google: up to 3 free searches.', 'Subscribe to continue.'),
   ]) await assert.rejects(compare(invalid))
+})
+
+// Intent (task goal): "the same check list run on staging first": with staging as the base, only staging is read and it stays free-only.
+const stagingOnly = (pricing, seen = []) => verifyParity('https://staging.dazl.ai', sha, async url => {
+  seen.push(new URL(url).origin)
+  return entry(url) ?? (url.endsWith('/pricing') ? new Response(pricing) : Response.json({ ok: true, commit: sha }))
+})
+test('before the switch the release is checked on staging alone', async () => {
+  const seen = []
+  await stagingOnly(page, seen)
+  assert.deepEqual([...new Set(seen)], ['https://staging.dazl.ai'])
+})
+test('before the switch a staging page that offers Pro is refused', async () => {
+  await assert.rejects(stagingOnly(render(true)), /unexpected public pricing at https:\/\/staging\.dazl\.ai/)
 })

@@ -4,9 +4,11 @@
 // a link that is down, or that does not state the bounded subscription contract, fails the call - it never falls back to a key.
 import { ProviderError, type DetailedCompletion, type Provider } from './provider.ts'
 import { SpendRefused } from './spend-guard.ts'
+import { gatewayBusy, gatewayBusyPause, GATEWAY_BUSY_RETRIES, provenProviderLimit } from './gateway-busy.ts'
 import { configuredTimeoutMs } from './timeout-env.ts'
 import { modelCostUsd, reserveScanSpend, servedCostUsd } from '../scan/spend-cap.ts'
-import { CODEX_MODEL, CODEX_TRANSPORT, onChatgptTest } from './chatgpt-test.ts'
+import { CODEX_MODEL, CODEX_TRANSPORT, PLANS_TRANSPORT, onChatgptTest } from './chatgpt-test.ts'
+import { apiKeyAccess } from './model-access.ts'
 
 export const SUBSCRIPTION_MODEL = 'claude-sonnet-4-6'
 const LINK_MAX_TOKENS = 4096
@@ -15,7 +17,7 @@ const LINK_MAX_PROMPT_BYTES = 32000
 export interface SubscriptionLink { url: string; token: string }
 export function subscriptionLink(env: Record<string, string | undefined> = process.env): SubscriptionLink | null {
   const raw = env.HERMES_GATEWAY_URL?.trim(), token = env.DAZL_HERMES_GATEWAY_TOKEN?.trim()
-  if (!raw || !token || env.DAZL_HERMES_SEARCH !== '1') return null
+  if (!raw || !token || env.DAZL_HERMES_SEARCH !== '1' || apiKeyAccess(env)) return null
   let u: URL
   try { u = new URL(raw) } catch { return null }
   if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password) return null
@@ -33,21 +35,30 @@ async function linkCompletion(prompt: string, fetchImpl: typeof fetch, maxTokens
   const hold = await reserveScanSpend('llm.anthropic', () => modelCostUsd(SUBSCRIPTION_MODEL, prompt, maxTokens))
   const codex = onChatgptTest() // the operator's own test accounts: the link's Codex transport (lib/llm/chatgpt-test.ts)
   const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${link.token}` }
+  let handover = false // the link takes 'plans': Claude first, ChatGPT when Claude is at its limit (ops/hermes_buyer_gateway.py plans_complete)
   try {
     const health = await fetchImpl(new URL('/health', link.url), { headers, signal: AbortSignal.timeout(10_000) })
     const c = health.ok ? await health.json() as Record<string, unknown> : null
     if (!c || (codex ? c.codex_test !== true : c.subscription_auth !== true) || c.completion_contract !== 'single-anthropic-v1' || c.model !== SUBSCRIPTION_MODEL || c.max_tokens !== LINK_MAX_TOKENS || c.tool_calls !== false || c.retries !== 0) throw new Error('unbounded')
+    handover = codex && c.plan_handover === true
   } catch { await hold?.settle(0); throw new ProviderError('retry', 'subscription_link_unavailable', 'none') } // nothing was sent
-  let res: Response
-  try {
-    const ms = configuredTimeoutMs(process.env.DAZL_SUBSCRIPTION_LINK_TIMEOUT_MS, 120_000, 'DAZL_SUBSCRIPTION_LINK_TIMEOUT_MS')
-    const budget = Math.max(1, Math.floor(ms))
-    const dispatchHeaders = { ...headers, 'X-Dazl-Deadline-Ms': String(Date.now() + budget) }
-    res = await fetchImpl(link.url, { method: 'POST', headers: dispatchHeaders, body: JSON.stringify({ prompt, model: SUBSCRIPTION_MODEL, max_tokens: maxTokens, ...(codex ? { transport: CODEX_TRANSPORT } : {}) }), signal: AbortSignal.timeout(budget) })
-  } catch { hold?.uncertain(); throw new ProviderError('retry', 'subscription_link_failed', 'uncertain') }
+  let res: Response, busy: string | null = null
+  for (let retry = 0; ; retry++) {
+    try {
+      const ms = configuredTimeoutMs(process.env.DAZL_SUBSCRIPTION_LINK_TIMEOUT_MS, 120_000, 'DAZL_SUBSCRIPTION_LINK_TIMEOUT_MS')
+      const budget = Math.max(1, Math.floor(ms))
+      const dispatchHeaders = { ...headers, 'X-Dazl-Deadline-Ms': String(Date.now() + budget) }
+      res = await fetchImpl(link.url, { method: 'POST', headers: dispatchHeaders, body: JSON.stringify({ prompt, model: SUBSCRIPTION_MODEL, max_tokens: maxTokens, ...(codex ? { transport: handover ? PLANS_TRANSPORT : CODEX_TRANSPORT } : {}) }), signal: AbortSignal.timeout(budget) })
+    } catch { hold?.uncertain(); throw new ProviderError('retry', 'subscription_link_failed', 'uncertain') }
+    busy = await gatewayBusy(res)
+    if (!busy || retry >= GATEWAY_BUSY_RETRIES) break
+    await gatewayBusyPause(retry)
+  }
+  if (busy) { await hold?.settle(0); throw new ProviderError('retry', 'subscription_link_busy', 'none') } // no model call was made
   if (!res.ok) {
     if (res.status >= 500) { hold?.uncertain(); throw new ProviderError('retry', 'subscription_link_failed', 'uncertain', res.status) }
-    await hold?.settle(null); hold?.rejected(res.status)
+    const limit = await provenProviderLimit(res)
+    await hold?.settle(limit ? 0 : null); hold?.rejected(res.status, limit)
     throw new ProviderError('retry', 'subscription_link_refused', 'rejected', res.status)
   }
   let data: Record<string, unknown>

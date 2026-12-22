@@ -148,8 +148,8 @@ const DISCOVER_CUT_SHORT_WORDS: Record<string, string> = Object.assign(Object.cr
   spend_limit: 'the search reached its spending limit, so it finished with the companies it had already checked',
   account_spend_limit: "the account reached its daily or monthly AI limit, so the search finished with the companies it had already checked",
 })
-export function outcomeInputs(report: unknown, rows: SourceRunRow[], jobStatus: string): { failed_sources: string[]; reject_reasons: Record<string, number> | null; search_hits: number | null; partial_sources: string[]; stop_refusal_reason: string | null; provider_refusal?: 'service' | 'own_key' | 'own_key_credit' | 'request'; empty_reason?: string; stop_room?: { left_usd: number; needed_usd: number } } & SourceFindings {
-  const rep = (report && typeof report === 'object' ? report : {}) as { discover?: { stop?: string; searches?: number; returned?: number; shown?: number; cut_short?: unknown; people_not_looked_up?: unknown } | null; funnel?: { review_reasons?: Record<string, number>; drop_reasons?: Record<string, number> }; search?: { hits_unique_urls?: number | null; hits_raw?: number | null; ok?: number | null; attempted?: number | null } | null; stop?: { code?: string | null; spend_refusal_reason?: string | null; room?: { left_usd?: unknown; needed_usd?: unknown } | null } | null }
+export function outcomeInputs(report: unknown, rows: SourceRunRow[], jobStatus: string): { failed_sources: string[]; reject_reasons: Record<string, number> | null; search_hits: number | null; partial_sources: string[]; stop_refusal_reason: string | null; provider_refusal?: 'service' | 'own_key' | 'own_key_credit' | 'request'; retry_at?: number; empty_reason?: string; stop_room?: { left_usd: number; needed_usd: number } } & SourceFindings {
+  const rep = (report && typeof report === 'object' ? report : {}) as { discover?: { stop?: string; searches?: number; returned?: number; shown?: number; cut_short?: unknown; people_not_looked_up?: unknown } | null; funnel?: { review_reasons?: Record<string, number>; drop_reasons?: Record<string, number> }; search?: { hits_unique_urls?: number | null; hits_raw?: number | null; ok?: number | null; attempted?: number | null } | null; stop?: { code?: string | null; spend_refusal_reason?: string | null; room?: { left_usd?: unknown; needed_usd?: unknown } | null; retry_at?: unknown } | null }
   const partial = new Map(rows.map(r => [String(r.collector ?? ''), /^error_partial:(\d+)_of_(\d+)/.exec(String(r.status ?? ''))] as const))
   const failed = progressOf(rows, jobStatus).filter(p => p.status === 'failed').map(p => { const m = partial.get(p.source); return m ? `${p.source} (${m[1]} of ${m[2]} requests failed)` : p.note ? `${p.source} (${p.note})` : p.source })
   const search = rep.search ?? null
@@ -179,6 +179,7 @@ export function outcomeInputs(report: unknown, rows: SourceRunRow[], jobStatus: 
   // lib/llm/provider-refusal.ts, repeated here because this file imports nothing). An unknown word in a saved report is ignored.
   const pr = (rep.stop as { provider_refusal?: unknown } | null | undefined)?.provider_refusal
   const provider_refusal = pr === 'service' || pr === 'own_key' || pr === 'own_key_credit' || pr === 'request' ? pr : null
+  const retry_at = rep.stop?.retry_at
   // #1435: a search that did not start because too little budget was left records what was left and the least a search needs.
   // Present only when recorded, so every other outcome's inputs are exactly what they were.
   const r = rep.stop?.room, amount = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
@@ -196,6 +197,7 @@ export function outcomeInputs(report: unknown, rows: SourceRunRow[], jobStatus: 
   return { failed_sources: failed, partial_sources, reject_reasons: Object.keys(reasons).length ? reasons : null, search_hits: hits, stop_refusal_reason,
     ...(stop_room ? { stop_room } : {}),
     ...(provider_refusal ? { provider_refusal } : {}),
+    ...(amount(retry_at) ? { retry_at } : {}),
     // #1910: a search its spending limit ended before any company's check was finished did not come back empty: it stopped. Rewording is not the remedy.
     ...(searchedWithoutCandidates ? { empty_reason: rep.stop?.code === 'budget_stopped'
       ? 'The search reached its spending limit before it finished checking any company it had found. This does not show that no matching companies exist. A narrower request costs less to search.'

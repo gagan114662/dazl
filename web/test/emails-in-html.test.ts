@@ -24,12 +24,33 @@ test('for ordinary pages it finds what the parser it replaces found', async () =
   }
 })
 
-// The page shape that froze the app: many small elements. The old parser took 36 seconds on this; a page must take a moment.
-test('a page of twenty thousand small rows is read in well under a second, and so are long unbroken runs of characters', () => {
-  let rows = ''; for (let i = 0; i < 20000; i++) rows += `<div class="row"><span>Item ${i}</span><a href="/p/${i}">link ${i}</a></div>`
-  const shapes = [`<html><body>${rows}<p>last@buyer.example</p></body></html>`, '<p>' + 'a'.repeat(1_400_000) + '</p>', '<p>' + 'ab.'.repeat(450_000) + '</p>', '<p>' + 'a@'.repeat(600_000) + '</p>', '<' + 'x'.repeat(1_400_000), 'mailto:'.repeat(180_000)]
-  for (const html of shapes) { const t = Date.now(); const got = emailsInHtml(html); const ms = Date.now() - t; assert.ok(ms < 800, `${html.slice(0, 20)}… took ${ms} ms`); assert.ok(got.length <= 200) }
-  assert.deepEqual(emailsInHtml(shapes[0]), ['last@buyer.example'])
+// The page shape that froze the app (lib/scan/emails-in-html.ts): many small elements. The old parser took 36 seconds on 20,000 rows,
+// and its time grew faster than the page: 8,000 rows took nearly six times as long as 4,000. A reader whose time grows with the page
+// and nothing else takes about 16 times as long on a page 16 times larger; the limit is 64 times, a quarter of the 256 times a reader
+// growing with the square of the page would take. Both sizes are timed side by side in CPU time, which leaves out time spent waiting
+// for a processor, so a slow or busy runner slows both alike. CPU time also counts the engine's garbage-collection and compiler
+// threads, whose share grows under load (one loaded run added 30 ms to a 5 ms read), so each size is read until the large pages have
+// taken 100 ms, and the fastest of three runs counts. The main thread's own clock leaves those threads out, but on Linux it moves only
+// at scheduler ticks and read 0 ms for a half-millisecond read. Every read is of a fresh page because the engine flattens a built-up
+// string on its first read and keeps the result. A large page must also take under five seconds of CPU, ten times the half second the
+// slowest sample takes on one quiet core of a small Linux server, so a reader that is slower at every size fails.
+const cpuMs = (run: () => void) => { const start = process.cpuUsage(); run(); const used = process.cpuUsage(start); return (used.user + used.system) / 1000 }
+test('reading a page of twenty thousand small rows, or long unbroken runs of characters, takes time in proportion to its size and under five seconds', () => {
+  const rowsOf = (n: number) => { let rows = ''; for (let i = 0; i < n; i++) rows += `<div class="row"><span>Item ${i}</span><a href="/p/${i}">link ${i}</a></div>`; return `<html><body>${rows}<p>last@buyer.example</p></body></html>` }
+  const shapes: [(n: number) => string, number][] = [[rowsOf, 20_000], [n => '<p>' + 'a'.repeat(n) + '</p>', 1_400_000], [n => '<p>' + 'ab.'.repeat(n) + '</p>', 450_000], [n => '<p>' + 'a@'.repeat(n) + '</p>', 600_000], [n => '<' + 'x'.repeat(n), 1_400_000], [n => 'mailto:'.repeat(n), 180_000]]
+  for (const [page, n] of shapes) {
+    let smallMs = Infinity, largeMs = Infinity, found = 0, label = ''
+    for (let run = 0; run < 3; run++) {
+      let largeTotal = 0, smallTotal = 0, reads = 0
+      while (largeTotal < 100) { const large = page(n); largeTotal += cpuMs(() => { found = emailsInHtml(large).length }); reads++; label = `${large.slice(0, 20)}…` }
+      for (let i = 0; i < reads; i++) { const small = page(n / 16); smallTotal += cpuMs(() => emailsInHtml(small)) }
+      largeMs = Math.min(largeMs, largeTotal / reads); smallMs = Math.min(smallMs, smallTotal / reads)
+    }
+    assert.ok(largeMs < 64 * smallMs, `${label} took ${largeMs.toFixed(1)} ms of CPU, ${Math.round(largeMs / smallMs)} times the ${smallMs.toFixed(1)} ms for a page a sixteenth its size`)
+    assert.ok(largeMs < 5000, `${label} took ${largeMs.toFixed(1)} ms of CPU`)
+    assert.ok(found <= 200, label)
+  }
+  assert.deepEqual(emailsInHtml(rowsOf(20_000)), ['last@buyer.example'])
 })
 
 test('nothing in the app calls the parser that froze it', async () => {

@@ -4,8 +4,7 @@
 # own modules are then run on sample names, with a colleague, a shared desk and a stray initial that must stay refused. It does not show
 # a real search on production returning such a contact: that needs an account that can search, so it does not close the issue.
 set -euo pipefail
-live=$(curl -fsS --max-time 30 "$BASE_URL/api/health" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(j.commit||"")})')
-[ "$live" = "$SHA" ] || { echo "live commit is ${live:-unknown}, expected $SHA"; exit 1; }
+node ops/health-smoke.mjs "$BASE_URL" "$SHA" 30000 || { echo "FAIL: $BASE_URL is not healthy on $SHA"; exit 1; }
 dir=$(mktemp -d); trap 'rm -rf "$dir"' EXIT
 git show "$SHA:web/lib/outreach/generic-inbox.ts" > "$dir/generic-inbox.ts"
 git show "$SHA:web/lib/contacts/public-schema.ts" > "$dir/public-schema.ts"

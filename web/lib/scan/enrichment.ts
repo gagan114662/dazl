@@ -3,6 +3,7 @@
 // route and history report 'enriching' (see effectiveStatus). The stored status never changes, so retries, slots and queue completion
 // are untouched; only these two timestamps record the stage.
 import type Database from 'better-sqlite3'
+import type { Tx, TxBody } from '../db/client.ts'
 
 // A crashed process cannot clear the flag. After this long without an end mark the stage is reported as interrupted (not enriching),
 // so the page never waits forever. Well above the post-finish budget (90 s default) plus people search and buyer-fit.
@@ -10,9 +11,9 @@ export const ENRICH_STALE_S = 10 * 60
 
 // Inline proof/contact work runs before persistence; attach its actual times only
 // after this attempt successfully finishes. This does not confirm any lead.
-export function recordInlineVerification(db:Database.Database,job:string,tenant:string,attempt:number,start:number,end:number):number{
- if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<=0||end<start)return 0
- return db.prepare("UPDATE scan_jobs SET enrich_started_at=?,enrich_finished_at=? WHERE id=? AND user_id=? AND status='done' AND attempts=? AND enrich_started_at IS NULL").run(start,end,job,tenant,attempt).changes
+export function* recordInlineVerificationStep(t: Tx, job: string, tenant: string, attempt: number, start: number, end: number): TxBody<number> {
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start <= 0 || end < start) return 0
+  return (yield* t.run("UPDATE scan_jobs SET enrich_started_at = ?, enrich_finished_at = ? WHERE id = ? AND user_id = ? AND status = 'done' AND attempts = ? AND enrich_started_at IS NULL", [start, end, job, tenant, attempt])).changes
 }
 
 export interface EnrichFields { status: string; enrich_started_at?: number | null; enrich_finished_at?: number | null }
@@ -28,9 +29,9 @@ export const effectiveStatus = (job: EnrichFields, nowS?: number): string => enr
 
 // Inside discovery's publication transaction, a missing marker would let
 // readers see a completed search before the website pass has even started.
-export function beginDiscoveryEnrichment(db: Database.Database, jobId: string, tenant: string, attempt: number): void {
-  const result = db.prepare(`UPDATE scan_jobs SET enrich_started_at = ?, enrich_finished_at = NULL
-    WHERE id = ? AND user_id = ? AND status = 'done' AND attempts = ?`).run(Math.floor(Date.now() / 1000), jobId, tenant, attempt)
+export function* beginDiscoveryEnrichmentStep(t: Tx, jobId: string, tenant: string, attempt: number, now: number): TxBody<void> {
+  const result = yield* t.run(`UPDATE scan_jobs SET enrich_started_at = ?, enrich_finished_at = NULL
+    WHERE id = ? AND user_id = ? AND status = 'done' AND attempts = ?`, [now, jobId, tenant, attempt])
   if (result.changes !== 1) throw new Error('discovery_enrichment_not_started')
 }
 

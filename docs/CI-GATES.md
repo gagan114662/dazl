@@ -3,15 +3,24 @@
 1. **Pre-commit** (`.githooks/pre-commit`): eslint on staged files, then tsc (`npm run check:unused`).
    Install once per clone: `git config core.hooksPath .githooks`.
 2. **PR CI** (`web-ci.yml`, pull_request): lint plus only the tests affected by the changed files
-   (`.github/scripts/affected-tests.mjs`), hard 20-minute budget per job. Shared plumbing changes fall back to the full suite.
+   (`.github/scripts/affected-tests.mjs`) while a pull request is a draft, hard 20-minute budget per job. A pull request that is
+   not a draft reports the required checks `test-sqlite`, `test-postgres` and `full-suite` under their own names on its own, with
+   no label step. Shared plumbing changes fall back to the full suite.
+   The full suite (every pull request that is not a draft, a draft with the label `ready-to-merge`, and every push to main) is one job for the backup tests (`backup-tests`, the files in
+   `.github/ci/backup-tests.txt`) and shards per database (four on SQLite, six on Postgres). Shards are a share of measured seconds
+   (`.github/ci/test-seconds.json`, `.github/scripts/shard-tests.mjs`), not of file names; re-measure with
+   `.github/scripts/measure-test-seconds.mjs` when a shard runs well over its siblings. On a PR the backup job runs only when
+   `ops/backup/`, the backup tests or their helpers change (the `scope` job decides); on main it always runs. A full run must finish in
+   under 15 minutes. What ships in one batch: `docs/PROCESS.md`, "Batching".
+   The quick `fast-pr` job leaves the backup tests out of its affected run (they take minutes each and hit its 20-minute limit); the backup job runs them.
    An over-budget run fails with "PR CI over the 20-minute budget"; open an optimization issue/lane for it.
    The no-closing-keywords check is unchanged.
 3. **Post-merge** (`web-ci.yml`, push to main): the full suite on SQLite and Postgres. When both pass, the commit gets
    the `main-green` commit status and the `main-green` tag moves to it. Only green commits deploy. Red on main: fix forward.
-4. **Prod deploy** (`prod-deploy.yml`, manual, input `sha`): refuses a commit without `main-green`; runs
-   `ops/prod/deploy-prod.sh <sha>` on the box over SSH, which backs up the DB first, smoke-tests (pages + hydration)
+4. **Prod deploy** (`prod-deploy.yml`, manual, input `sha`): refuses a commit without `main-green`; first releases the commit to staging with its own scripts (`deploy-prod.sh --staging <sha> --checks=<manifest>`, which prints `attempt=<id>`, then `--staged <sha> --checks=<manifest> --attempt=<id>` once those checks pass, which records the pass the production deploy needs) and runs the health check and `ops/acceptance/run-batch.mjs` there; only if they pass does it run
+   the installer (`deploy-prod.sh <sha> --checks=<manifest> --attempt=<id>`, which runs the release's own `ops/prod/deploy-prod.sh`) on the box over SSH, which backs up the DB first, smoke-tests (pages + hydration)
    and rolls back automatically on failure; then a separate page smoke, then `ops/acceptance/run-batch.mjs` runs each issue's own check from the `manifest` input. Only issues whose own check passed get a PASS line; Quest closes only those
    batch's issues with "Quest live check (prod <sha>): PASS". Needs repo secrets PROD_SSH_KEY, PROD_HOST, PROD_USER,
-   PROD_KNOWN_HOSTS (optional PROD_DEPLOY_CMD, default `sudo /home/ubuntu/dazl-ops/ops/prod/deploy-prod.sh`).
+   PROD_KNOWN_HOSTS (optional PROD_DEPLOY_CMD, default `sudo /usr/local/lib/dazl-prod/deploy-prod.sh`, the installer: it refuses a commit that is not on main or has no pass on staging).
    Optional repo variables PROD_DEPLOY_ROLE_ARN and PROD_SSH_GROUP_ID: when set, the job opens port 22 to its own
    runner for the run and closes it after (`ops/aws/prod-deploy-ssh-role.md`); unset, nothing changes.

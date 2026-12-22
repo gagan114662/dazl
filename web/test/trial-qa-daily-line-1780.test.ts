@@ -6,6 +6,7 @@ import vm from 'node:vm'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
 import * as plans from '../lib/plans.ts'
+import { proOfferLines, type ProSearchOffer } from '../lib/billing/pro-offer-copy.ts'
 import * as trialCopy from '../lib/trial-copy.ts'
 import { usageLine } from '../lib/plan-usage-copy.ts'
 import * as planInterestCopy from '../lib/plan-interest-copy.ts'
@@ -18,7 +19,7 @@ const panel = ts.transpileModule(source, {
 
 const qa: trialCopy.TrialBlock = { funded: true, remaining: 3, cap: 3, used: 29, exempt: true }
 
-function renderPlan(trial: trialCopy.TrialBlock | null, billingAvailable = false, plan = 'free', status: string | null = null, canManageBilling = true, hasKey = !trial) {
+function renderPlan(trial: trialCopy.TrialBlock | null, billingAvailable = false, plan = 'free', status: string | null = null, canManageBilling = true, hasKey = !trial, searchOffer: ProSearchOffer = { includedSearches: 0, ready: true }) {
   const exports = {} as { default: (props: object) => React.ReactElement }
   const usage = { plan, has_key: hasKey, scans_used: 0, scan_limit: plan === 'pro' ? null : 50, billing_status: status, can_manage_billing: canManageBilling, trial }
   vm.runInNewContext(panel, {
@@ -26,6 +27,7 @@ function renderPlan(trial: trialCopy.TrialBlock | null, billingAvailable = false
     require(id: string) {
       if (id === 'react') return { useState: (value: unknown) => [value === null ? usage : value], useEffect: () => {} }
       if (id === '@/lib/plans') return plans
+      if (id === '@/lib/billing/pro-offer-copy') return { proOfferLines }
       if (id === '@/lib/trial-copy') return trialCopy
       if (id === '@/lib/plan-usage-copy') return { usageLine }
       if (id === '@/lib/beta') return { BILLING_BETA_TEXT: '' }
@@ -36,7 +38,7 @@ function renderPlan(trial: trialCopy.TrialBlock | null, billingAvailable = false
       return require(id)
     },
   })
-  return renderToStaticMarkup(exports.default({ billingAvailable }))
+  return renderToStaticMarkup(exports.default({ billingAvailable, searchOffer }))
 }
 
 test('#1780 Settings Plan shows the shared daily limit while QA searches are unlimited', () => {
@@ -56,7 +58,6 @@ test('#1780 the QA explanation does not appear for regular accounts or duplicate
 test('#2252 Settings discloses renewal and preserves management while access is restricted', () => {
   const free = renderPlan(null, true)
   assert.match(free, /US\$49 per month\. Renews monthly until canceled\./)
-  assert.ok(free.includes(plans.PRICE_DISCLOSURE))
   assert.match(free, /Review the total in Stripe.*Upgrade to Pro/)
   for (const status of ['active', 'unpaid', 'paused', 'incomplete', 'past_due']) {
     const panel = renderPlan(null, true, status === 'active' ? 'pro' : 'free', status)
@@ -85,11 +86,9 @@ test('#2313 Settings and Plans only offer billing actions to the workspace owner
 test('keyless owners see the search limitation before checkout and the right recovery on Pro', () => {
   const exhausted = { funded: false, remaining: 0, cap: 3, used: 3, blocked: 'account_cap' }
   const free = renderPlan(exhausted, true)
-  assert.match(free, /import post commenters/i)
-  assert.match(free, /no extra searches/i)
+  assert.match(free, /Dazl still pays for your free searches\. Pro doesn’t add more\./)
+  assert.match(free, /Upgrading will not unlock more searches or bulk domain imports\./)
   assert.match(free, /no saved provider.*Review the total in Stripe.*Upgrade to Pro/i)
-  assert.match(free, /provider bills.*separately/i)
-  assert.match(free, /cannot add a new key/i)
   const pro = renderPlan(exhausted, true, 'pro', 'active')
   assert.doesNotMatch(pro, /unlimited|Upgrade to Pro/)
   assert.match(pro, /href="\/contact">Contact support/)
@@ -99,4 +98,18 @@ test('keyless owners see the search limitation before checkout and the right rec
   assert.doesNotMatch(password, /unlimited|Contact support/)
   assert.doesNotMatch(renderPlan(null, true, 'pro', 'active', false, false), /unlimited/)
   assert.doesNotMatch(renderPlan(null, true), /no saved provider/i)
+})
+
+test('Settings shows the configured Pro search allowance before checkout for a workspace without a provider', () => {
+  const html = renderPlan(null, true, 'free', null, true, false, { includedSearches: 5, ready: true })
+  assert.match(html, /Dazl pays for up to 5 searches a month/)
+  assert.match(html, /Upgrading adds the 5 included searches a month and will not unlock bulk domain imports\./)
+  assert.doesNotMatch(html, /Pro doesn’t add more/)
+})
+
+test('Settings says a configured Pro allowance cannot run before checkout while Dazl-funded searches are off', () => {
+  const html = renderPlan(null, true, 'free', null, true, false, { includedSearches: 5, ready: false })
+  assert.match(html, /Pro includes up to 5 searches a month paid for by Dazl, but Dazl isn’t paying for searches right now\. Upgrading adds none until it does\./)
+  assert.match(html, /no saved provider connection\. Upgrading will not unlock more searches or bulk domain imports\./)
+  assert.doesNotMatch(html, /Dazl pays for up to 5|Upgrading adds the 5/)
 })

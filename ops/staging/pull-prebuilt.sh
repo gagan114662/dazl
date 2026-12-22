@@ -25,6 +25,7 @@
 # No secret is needed or stored: the assets are public downloads over https.
 # Usage: pull-prebuilt.sh             deploy main's prebuilt build if main changed
 #        pull-prebuilt.sh --dry-run   every read-only check, then print what it would do (downloads, backs up, deploys nothing)
+#        STAGING_SHA=<commit> pull-prebuilt.sh   deploy that commit of main; anything short of it live is a failure
 #        pull-prebuilt.sh --extract DIR   (deploy.sh's build step, in the release's web/ directory) unpack the verified build
 set -euo pipefail
 
@@ -67,7 +68,8 @@ log() { echo "staging-prebuilt: $*"; }
 # After the manifest is accepted, every fatal failure writes the retry stamp (finding 4), so a bad asset or a failing
 # backup is not retried every tick; a build not published yet and low disk are not failures and write none.
 stamp=
-fail() { echo "staging-prebuilt: $*" >&2; [ -z "$stamp" ] || touch "$stamp" 2>/dev/null || true; exit 1; }
+# A release check that did not get its commit live gives staging back to the timer at once.
+fail() { echo "staging-prebuilt: $*" >&2; [ -z "$stamp" ] || touch "$stamp" 2>/dev/null || true; [ -z "${WANT:-}" ] || [ "$(cut -d" " -f2- "$PSTATE/hold" 2>/dev/null || true)" != "$WANT $ATTEMPT" ] || rm -f -- "$PSTATE/hold"; exit 1; }
 is_sha() { [[ ${1:-} =~ ^[0-9a-f]{40}$ ]]; }
 sha256() { sha256sum -- "$1" | cut -c1-64; }
 val() { sed -n "s/^\(export \)\{0,1\}$1=//p" "$2" | tail -n 1 | sed "s/^[\"']//; s/[\"']$//"; }
@@ -98,6 +100,17 @@ extract() {
 }
 
 if [ "${1:-}" = --extract ]; then extract "${2:?usage: pull-prebuilt.sh --extract DIR}"; exit 0; fi
+WANT=${STAGING_SHA:-}; ATTEMPT=-
+# The release installer starts this unit (so its settings, lock and time limit apply) and names the commit and the release's own
+# deploy.sh in a root-written request file; a request is read once and removed. A timer run finds none.
+if [ -z "$WANT" ] && [ -f "$PSTATE/want" ] && [ ! -L "$PSTATE/want" ]; then
+  read -r want_sha want_deploy want_attempt < "$PSTATE/want" || true; rm -f -- "$PSTATE/want"
+  [[ ${want_attempt:-} =~ ^[0-9a-f-]{36}$ ]] || fail "the release request names no attempt; nothing done"
+  ATTEMPT=$want_attempt
+  [[ ${want_deploy:-} =~ ^/[A-Za-z0-9._/-]+/${want_sha:-x}/ops/staging/deploy\.sh$ ]] || fail "the release request names no release deploy script; nothing done"
+  WANT=$want_sha; DEPLOY=$want_deploy
+fi
+[ -z "$WANT" ] || is_sha "$WANT" || fail "STAGING_SHA must be a full 40-hex commit; nothing done"
 dry=0
 case "${1:-}" in
   --dry-run) dry=1 ;;
@@ -147,20 +160,46 @@ started=$(date +%s)
 if [ $dry = 0 ]; then
   [ ! -L "$PSTATE" ] || fail "$PSTATE is a symlink; nothing done"
   install -d -m 700 "$PSTATE"
-  exec 8>"$PSTATE/.lock"; flock -n 8 || { log "another pull is running"; exit 0; }
+  exec 8>"$PSTATE/.lock"
+  if [ -n "$WANT" ]; then flock -w 900 8 || fail "another pull did not finish within 900s; nothing done"
+  else flock -n 8 || { log "another pull is running"; exit 0; }; fi
+fi
+# A release check holds staging on its commit until the hold's time (an interrupted check cannot keep it for ever); the timer's own runs leave it alone.
+if [ -n "$WANT" ] && [ $dry = 0 ]; then echo "$(( $(date +%s) + ${STAGING_HOLD_S:-3600} )) $WANT $ATTEMPT" > "$PSTATE/hold"; fi
+if [ -z "$WANT" ]; then
+  until=$(cut -d" " -f1 "$PSTATE/hold" 2>/dev/null || true)
+  if [[ $until =~ ^[0-9]{1,12}$ ]] && [ "$(date +%s)" -lt "$until" ]; then log "held for a release check until $(date -d "@$until" -Is); nothing done"; exit 0; fi
 fi
 
-# 1. main's head
-main_sha=$(timeout --kill-after=5 60 git ls-remote "$REPO_URL" refs/heads/main 2>/dev/null | awk 'NR==1 {print $1}') || true
+# The code that puts a commit on staging: the deploy script and the extractor it is given. A release request runs the release's own
+# pair (the extractor beside its deploy.sh when the release carries one); a timer run uses the installed pair.
+self=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
+[ -z "$WANT" ] || [ "$ATTEMPT" = - ] || ! [ -f "$(dirname "$DEPLOY")/pull-prebuilt.sh" ] || self=$(dirname "$DEPLOY")/pull-prebuilt.sh
+scripts_id() { cat -- "$DEPLOY" "$self" 2>/dev/null | sha256sum | cut -c1-64; }
+# What is live, in one line written only after a commit is on staging: "<commit> <build digest> <attempt> <scripts>".
+write_live() { echo "$main_sha $(cat -- "$PSTATE/manifest-$main_sha.sha256") $ATTEMPT $(scripts_id)" > "$PSTATE/live"; }
+
+# 1. the commit to deploy: main's head, or the one a release check asks for
+if [ -n "$WANT" ]; then main_sha=$WANT
+else main_sha=$(timeout --kill-after=5 60 git ls-remote "$REPO_URL" refs/heads/main 2>/dev/null | awk 'NR==1 {print $1}') || true; fi
 is_sha "$main_sha" || fail "could not read main's head commit from $REPO_URL; nothing done"
 
 # 2. already live, recently failed, or not built yet
 if [ -f "$CURRENT_FILE" ] && [ "$(cat "$CURRENT_FILE" 2>/dev/null)" = "$main_sha" ]; then
   [ $dry = 0 ] || log "dry run: $main_sha (main) is already live ($CURRENT_FILE); nothing to do"
+  # A leftover .pending digest means an earlier run died between making the commit live and recording which build it was.
+  if [ "$ATTEMPT" != - ] && [ $dry = 0 ]; then
+    # A release check may reuse a commit that is already live only when what put it there was this release's own code and build.
+    [ ! -e "$PSTATE/manifest-$main_sha.pending" ] || fail "$main_sha is live but which build it is was never recorded; deploy another commit and ask again"
+    [ ! -f "$PSTATE/live" ] || read -r l_sha l_dig l_att l_scr < "$PSTATE/live" || true
+    [ "${l_sha:-}" = "$main_sha" ] && [ "$l_dig" = "$(cat -- "$PSTATE/manifest-$main_sha.sha256" 2>/dev/null)" ] && [ "${l_scr:-}" = "$(scripts_id)" ] \
+      || fail "$main_sha is live but was put there by other scripts or an unrecorded build; deploy another commit and ask again"
+    write_live
+  fi
   exit 0
 fi
 stamp_path="$PSTATE/failed-$main_sha"
-if [ -e "$stamp_path" ] && [ $(( $(date +%s) - $(stat -c %Y "$stamp_path") )) -lt "$RETRY_AFTER_S" ]; then
+if [ -z "$WANT" ] && [ -e "$stamp_path" ] && [ $(( $(date +%s) - $(stat -c %Y "$stamp_path") )) -lt "$RETRY_AFTER_S" ]; then
   log "the deploy of $main_sha failed less than ${RETRY_AFTER_S}s ago; retrying later (delete $stamp_path to retry now)"
   exit 0
 fi
@@ -170,7 +209,10 @@ manifest_name="staging-prebuilt-$main_sha.json"
 # yet, benign) with 403/429/5xx (a real failure that should alert). Read the actual status code instead.
 st=0; http_code=$(curl -sSL --proto '=https' --max-time 60 --max-filesize 65536 -o "$tmp/manifest.json" -w '%{http_code}' "$BASE_URL/$manifest_name" 2>"$tmp/curl.err") || st=$?
 [ $st = 0 ] || fail "could not fetch $manifest_name (curl exit $st): $(head -c 300 "$tmp/curl.err")"
-if [ "$http_code" = 404 ]; then log "no prebuilt build published for main $main_sha yet; nothing to do"; exit 0; fi
+if [ "$http_code" = 404 ]; then
+  [ -z "$WANT" ] || fail "no prebuilt staging build of $main_sha is published (staging-prebuilt workflow); nothing deployed"
+  log "no prebuilt build published for main $main_sha yet; nothing to do"; exit 0
+fi
 [ "$http_code" = 200 ] || fail "could not fetch $manifest_name (HTTP $http_code): $(head -c 300 "$tmp/manifest.json")"
 
 # 3. the manifest names exactly this commit, well-formed files, this box's architecture and Node ABI
@@ -206,6 +248,8 @@ PY
 ) || true
 [[ $next_sha =~ ^[0-9a-f]{64}$ ]] || fail "the manifest of $main_sha was refused; nothing downloaded"
 [ $dry = 1 ] || stamp=$stamp_path
+# the digest of the build that is live is recorded only once it is (below); a failed or interrupted run leaves the earlier record, which names the build still serving
+[ $dry = 1 ] || sha256 "$tmp/manifest.json" > "$PSTATE/manifest-$main_sha.pending"
 
 # lockfile unchanged from the live release: deploy.sh hard-links its node_modules, so only the build is downloaded
 live=; [ -L "$ROOT/current" ] && live=$(readlink -f -- "$ROOT/current")
@@ -231,6 +275,7 @@ for n in $keep_names; do f="$DL/$n"; [ -f "$f" ] && [ ! -L "$f" ] && reuse_bytes
 avail=$(( $(df -B1 --output=avail "$probe" | tail -n 1 | tr -d ' ') + reuse_bytes ))
 if [ $(( avail - need )) -lt $(( MIN_FREE_BYTES + DISK_RESERVE_BYTES )) ]; then
   log "ALERT low_disk: skipped $main_sha: $avail bytes free, the download and backup need about $need, and the floor is $MIN_FREE_BYTES plus a reserve of $DISK_RESERVE_BYTES; nothing downloaded, the live release is unchanged"
+  [ -z "$WANT" ] || exit 1
   exit 0
 fi
 
@@ -295,9 +340,9 @@ PY
 else log "no staging database at $db yet; nothing to back up"; fi
 
 # 7. deploy.sh does the rest, with the verified build as its build step
-self=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
 build="bash '$self' --extract '$DL'"
-st=0; STAGING_BUILD=$build timeout --kill-after=60 "$DEPLOY_ALLOWANCE_S" bash "$DEPLOY" 8>&- || st=$?
+rm -f -- "$PSTATE/live"   # unknown until this deploy finishes: an interrupted switch leaves no receipt of the old build
+st=0; STAGING_SHA=$WANT STAGING_BUILD=$build timeout --kill-after=60 "$DEPLOY_ALLOWANCE_S" bash "$DEPLOY" 8>&- || st=$?
 now=
 [ -f "$CURRENT_FILE" ] && [ "$(cat "$CURRENT_FILE" 2>/dev/null)" = "$main_sha" ] && now=1
 # stopped by the allowance after deploy.sh found the new release healthy and recorded it (deploy.sh writes current-sha
@@ -306,7 +351,10 @@ if { [ $st = 124 ] || [ $st = 137 ]; } && [ -n "$now" ]; then log "deploy.sh was
 [ $st != 124 ] && [ $st != 137 ] || fail "deploy.sh was stopped (exit $st: ran past its ${DEPLOY_ALLOWANCE_S}s allowance, or was killed) for $main_sha; retrying after ${RETRY_AFTER_S}s"
 [ $st = 0 ] || fail "deploy.sh failed for $main_sha (exit $st); retrying after ${RETRY_AFTER_S}s; the downloaded build is kept"
 if [ -n "$now" ]; then
+  mv -f -- "$PSTATE/manifest-$main_sha.pending" "$PSTATE/manifest-$main_sha.sha256"
+  write_live
   rm -f -- "$PSTATE"/failed-* "$DL"/staging-*
   log "live: $main_sha"
+elif [ -n "$WANT" ]; then fail "deploy.sh made no change (another deploy running, or low disk); staging does not serve $main_sha"
 else log "deploy.sh made no change (another deploy running, low disk, or main moved); next run retries"; fi
 exit 0

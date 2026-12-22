@@ -44,6 +44,7 @@ interface StubOpts {
   status?: (job: Job) => { status?: number; body: unknown }
   holdStartsUntil?: number   // answer no start until this many have arrived: proves they were sent together
 }
+const STUB_COMMIT = '1f3a5c7e9b0d2f4a6c8e0b1d3f5a7c9e1b3d5f70'
 async function stub(o: StubOpts = {}) {
   const jobs = new Map<string, Job>()
   const seen = { starts: [] as { token: string; body: Record<string, unknown>; contentType: string; origin: string | undefined }[], cancels: [] as { token: string; job_id: string }[], health: 0, lists: 0, maxStartsWaiting: 0 }
@@ -54,7 +55,7 @@ async function stub(o: StubOpts = {}) {
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://stub')
     const token = tokenOf(req)
-    if (req.method === 'GET' && url.pathname === '/api/health') { seen.health++; return json(res, 200, { ok: true, commit: 'stubcommit', db: 'sqlite' }) }
+    if (req.method === 'GET' && url.pathname === '/api/health') { seen.health++; return json(res, 200, { ok: true, commit: STUB_COMMIT, db: 'sqlite' }) }
     if (!TOKENS.includes(token)) return json(res, 401, { error: 'Not signed in' })
     if (req.method === 'POST' && url.pathname === '/api/scan') {
       const body = JSON.parse(await read(req)) as Record<string, unknown>
@@ -222,7 +223,7 @@ test('summary: starts, refusals by code, status counts, first result and complet
     assert.equal(sum.concurrency, 4)
     assert.equal(sum.max_usd, 4)
     assert.equal(sum.per_search_max_usd, 1)
-    assert.equal(sum.health?.commit, 'stubcommit')
+    assert.equal(sum.health?.commit, STUB_COMMIT)
     assert.deepEqual(sum.starts, { attempted: 4, started: 2, refused: 2, errors: 0, unknown: 0 })
     assert.deepEqual(sum.refusals_by_code, { scan_active: 1, http_429: 1 })
     assert.deepEqual(sum.errors_by_kind, {})
@@ -433,4 +434,19 @@ test('the summary file is written without tokens', async () => {
     assert.equal(sum.completed, 2)
     for (const t of TOKENS) assert.ok(!text.includes(t) && !printed.includes(t), 'no token in the file or on the terminal')
   } finally { await s.close() }
+})
+
+// Intent (review, one health verdict): every shared readiness vector decides whether the probe starts anything.
+test('the health answer is judged by the shared readiness vectors before anything starts', async () => {
+  const vectors = JSON.parse(readFileSync(new URL('../../ops/health-judge-vectors.json', import.meta.url), 'utf8')).vectors as { name: string; status: number; body: unknown; ready: boolean }[]
+  for (const v of vectors.filter(x => !x.ready)) {
+    const odd = http.createServer((req, res) => { if (req.method === 'POST') posts++; res.writeHead(v.status, { 'content-type': 'application/json' }); res.end(typeof v.body === 'string' ? v.body : JSON.stringify(v.body)) })
+    await new Promise<void>(resolve => odd.listen(0, '127.0.0.1', resolve))
+    let posts = 0
+    try {
+      const sum = await runProbe(fast(ok(base(`http://127.0.0.1:${(odd.address() as AddressInfo).port}`))))
+      assert.equal(sum.ended, 'not_started', v.name)
+      assert.equal(posts, 0, v.name)
+    } finally { await new Promise<void>(resolve => odd.close(() => resolve())) }
+  }
 })

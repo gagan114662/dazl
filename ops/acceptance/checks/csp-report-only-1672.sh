@@ -4,11 +4,14 @@
 # the one under check; the public pages answer 200 with the enforced policy that commit's own next.config.ts declares for them
 # (read from the commit, never copied here), no report-only one, and no inline <style> element, which that policy would block;
 # an anonymous /app request is still sent to sign-in. A signed-in /app page cannot be fetched from here, so the commit is
-# checked to carry the report-only header and the report endpoint. Enforcing the nonce policy is a later one-line change once
-# production reports are clean; that later change closes #1672.
+# checked to declare the report-only header and the report endpoint. This historical check rejects releases that enforce it;
+# a signed-in browser check is needed to validate those releases.
 set -euo pipefail
-live=$(curl -fsS --max-time 30 "$BASE_URL/api/health" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(j.commit||"")})')
-[ "$live" = "$SHA" ] || { echo "live commit is ${live:-unknown}, expected $SHA"; exit 1; }
+if ! git grep -q -e "^const CSP_HEADER = 'content-security-policy-report-only'$" "$SHA" -- web/proxy.ts; then
+  echo "web/proxy.ts in $SHA does not declare the report-only policy; this historical check cannot validate it"
+  exit 1
+fi
+node ops/health-smoke.mjs "$BASE_URL" "$SHA" 30000 || { echo "FAIL: $BASE_URL is not healthy on $SHA"; exit 1; }
 # the release (non-development) value of PUBLIC_CONTENT_SECURITY_POLICY in the commit under check
 POLICY=$(git show "$SHA:web/next.config.ts" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
   const m=[...s.matchAll(/^const PUBLIC_CONTENT_SECURITY_POLICY = process\.env\.NODE_ENV === .development. \? LEGACY_CONTENT_SECURITY_POLICY\s*:\s*"([^"\n]+)"/gm)]
@@ -28,6 +31,5 @@ done
 loc=$(curl -sS -D - -o /dev/null --max-time 30 "$BASE_URL/app" | tr -d '\r' | sed -n 's/^[Ll]ocation: //p')
 [ "$loc" = "/sign-in" ] || { echo "anonymous /app went to '${loc:-nowhere}', expected /sign-in"; exit 1; }
 has() { git grep -q -F -e "$2" "$SHA" -- "$1" 2>/dev/null || { echo "$1 in $SHA lacks: $2"; exit 1; }; }
-has web/proxy.ts "content-security-policy-report-only"
 has web/app/api/csp-report/route.ts "export"
 echo "live commit $SHA: 4 public pages answer 200 with the policy that commit declares and 0 inline <style> elements, anonymous /app goes to sign-in, the commit sends the nonce policy report-only on signed-in /app pages"

@@ -6,8 +6,7 @@
 # NOT proven here: how a draft reads in production. #1710 asks for five new drafts from a real search, read by a person.
 set -euo pipefail
 : "${BASE_URL:?}" "${SHA:?}"
-live=$(curl -fsS --max-time 30 "$BASE_URL/api/health" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(j.commit||"")})')
-[ "$live" = "$SHA" ] || { echo "FAIL: live commit is ${live:-unknown}, expected $SHA"; exit 1; }
+node ops/health-smoke.mjs "$BASE_URL" "$SHA" 30000 || { echo "FAIL: $BASE_URL is not healthy on $SHA"; exit 1; }
 for m in GET POST; do
   code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 -X "$m" "$BASE_URL/api/outreach")
   [ "$code" = 401 ] || { echo "FAIL: signed-out $m /api/outreach answered $code, expected 401"; exit 1; }

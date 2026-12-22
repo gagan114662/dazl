@@ -1,8 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
-import { migrateScan, createQueryJob, captureSellerDecisions } from '../lib/scan/store.ts'
-import { assembleDecisionPack, decisionRows, recallSellerDecisions, reuseSellerDecisions, siteKey, writeSellerDecisions, RECALL_LIMIT } from '../lib/scan/intelligence.ts'
+import { sqliteTransaction } from '../lib/db/client.ts'
+import { migrateScan } from '../lib/scan/store.ts'
+import { queryJobStep } from '../lib/scan/store-db.ts'
+import { assembleDecisionPack, decisionRows, recallSellerDecisions, reuseSellerDecisions, siteKey, writeSellerDecisions, writeSellerDecisionsStep, RECALL_LIMIT } from '../lib/scan/intelligence.ts'
 import { budgetedIcp, type Icp } from '../lib/scan/icp.ts'
 import { bothEngines } from './helpers/engines.ts'
 const profile = (): Icp => ({ summary: 'Buyer search', who: ['clinic managers'], industries: [], sizes: [], where: [], signals: [], exclude: [], research: {v:1,site:'seller.example',offers:[{i:'booking',n:'Booking'},{i:'payroll',n:'Payroll'}],q:null,ans:null,hyps:[{i:'booking:persona:1',o:'booking',k:'persona',t:'clinic managers',s:'reviewed',u:'https://seller.example/customers',q:'Our customers include clinics',at:1700000000}]}})
@@ -49,10 +51,17 @@ test('atomic scan creation and decisions rollback together; full decisions survi
  const raw=new Database(':memory:');migrateScan(raw)
  const p=profile();p.signals=Array(8).fill('x'.repeat(160));p.summary='x'.repeat(300);p.industries=Array(6).fill('x'.repeat(160))
  const fitted=budgetedIcp(p);assert.ok(fitted.ok)
- assert.throws(()=>raw.transaction(()=>{createQueryJob(raw,'A',{id:'bad',query:'buyers'});captureSellerDecisions(raw,rows('confirm','bad'));throw Error('fail')})())
+ assert.throws(() => sqliteTransaction(raw, function* (t) {
+  yield* queryJobStep(t, 'A', { id: 'bad', query: 'buyers' }, Math.floor(scope.now / 1000))
+  yield* writeSellerDecisionsStep(t, rows('confirm', 'bad'))
+  throw Error('rollback')
+ }), /rollback/)
  assert.equal((raw.prepare('SELECT count(*) n FROM scan_jobs').get() as {n:number}).n,0)
  assert.equal((raw.prepare('SELECT count(*) n FROM seller_decisions').get() as {n:number}).n,0)
- raw.transaction(()=>{createQueryJob(raw,'A',{id:'good',query:'buyers',icp:fitted.ok?fitted.json:null});captureSellerDecisions(raw,rows('confirm','good'))})()
+ sqliteTransaction(raw, function* (t) {
+  yield* queryJobStep(t, 'A', { id: 'good', query: 'buyers', icp: fitted.json }, Math.floor(scope.now / 1000))
+  yield* writeSellerDecisionsStep(t, rows('confirm', 'good'))
+ })
  assert.equal((raw.prepare('SELECT count(*) n FROM seller_decisions').get() as {n:number}).n,1);raw.close()
 })
 bothEngines('seller decision durable recall after unrelated play, foreign tenant excluded before candidate limit',async({db})=>{

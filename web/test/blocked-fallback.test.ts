@@ -45,17 +45,21 @@ async function run(o: Opt) {
   // Keep the real queue, queries, replies and assertions; skip only its wall-clock delay.
   // news-search.test.ts asserts the real spacing, retry, and adaptive backoff contract.
   const realTimeout = globalThis.setTimeout
-  let paced = 0
+  const realNow = Date.now
+  let now = realNow(), paced = 0
   const mockTimeout = ((fn: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
     const frames = new Error().stack?.split('\n').slice(1) ?? []
     // Node 22 may omit the inferred function name in this frame. The fixture
     // distinguishes the news module by source location, not display name.
     const newsPacing = frames.some(frame => /[\\/]lib[\\/]search[\\/]news\.ts:\d/.test(frame))
-    if (newsPacing) paced++
+    if (newsPacing) { paced++; now += delay ?? 0 }
     return realTimeout(fn, newsPacing ? 0 : delay, ...args)
   }) as typeof setTimeout
+  // Shared news spacing stores an absolute expiry. Advance the same clock as the mocked pacing sleep so the fixture
+  // waits out that persisted gap instead of exhausting NEWS_MAX_WAIT_MS while wall time stands still.
   globalThis.setTimeout = mockTimeout
-  const x = await runFixture(f).finally(() => { globalThis.setTimeout = realTimeout })
+  Date.now = () => now
+  const x = await runFixture(f).finally(() => { globalThis.setTimeout = realTimeout; Date.now = realNow })
   const jobId = (x.db.prepare('SELECT id FROM scan_jobs').get() as { id: string }).id
   const lead = x.db.prepare("SELECT id, review_reason, confidence, source_url FROM leads WHERE company = 'Clera'").get() as { id: string; review_reason: string | null; confidence: number | null; source_url: string } | undefined
   const rows = sourceRuns(x.db, 'A', jobId) as { collector: string; status: string }[]

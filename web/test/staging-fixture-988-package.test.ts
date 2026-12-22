@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const pkg = (p: string) => readFileSync(`${root}ops/staging/fixture-988/${p}`)
 const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex')
-const PAIRS: [string, string][] = [['scripts/staging-fixture-988.mts', 'web/scripts/staging-fixture-988.mts'], ['scripts/staging-fixture-988-checks.mts', 'web/scripts/staging-fixture-988-checks.mts'], ['lib/staging.ts', 'web/lib/staging.ts']]
+const PAIRS: [string, string][] = [['lib/health-smoke.mjs', 'ops/health-smoke.mjs'], ['scripts/staging-fixture-988.mts', 'web/scripts/staging-fixture-988.mts'], ['scripts/staging-fixture-988-checks.mts', 'web/scripts/staging-fixture-988-checks.mts'], ['lib/staging.ts', 'web/lib/staging.ts']]
 
 test('#988 package: every shipped file is byte-identical to its reviewed source (no drift), and SHA256SUMS lists exactly them', () => {
   for (const [a, b] of PAIRS) assert.equal(sha(pkg(a)), sha(readFileSync(root + b)), `${a} == ${b}`)
@@ -68,9 +68,20 @@ test('#988 package: restart_proven needs EVERY proof: running as a new process, 
     assert.equal(proven({ [k]: v }), false, `${k}=${v}`)
   assert.equal(bash('restart_proven').status === 0, false, 'with nothing set, nothing is proven')
 })
-test('#988 package: jfield returns the FIRST (top-level) field, so a nested passing check can never make a failing health look ok', () => {
-  const body = '{"ok":false,"commit":"c17b","instance":"6517513f7b26","db":"sqlite","checks":{"sqlite":{"ok":false,"ms":0},"postgres":{"ok":true,"skipped":"not_configured"}}}'
-  const r = bash(`h='${body}'; echo "$(jfield ok "$h")|$(jfield commit "$h")|$(jfield instance "$h")"`); assert.equal(r.stdout.trim(), 'false|c17b|6517513f7b26')
+test('#988 package: the packaged judge reads the FIRST (top-level) ok, so a nested passing check can never make a failing health look ready', () => {
+  const full = 'c'.repeat(40)
+  const mk = (ok: boolean) => JSON.stringify({ ok, commit: full, instance: '6517513f7b26', db: 'sqlite', checks: { sqlite: { ok: true, ms: 0 }, postgres: { ok: true, skipped: 'not_configured' } } })
+  const judge = (body: string) => spawnSync('node', [`${root}ops/staging/fixture-988/lib/health-smoke.mjs`, '--judge', 'ready'], { input: `${body}\n200`, encoding: 'utf8', timeout: 10_000 }).stdout.trim()
+  assert.equal(judge(mk(true)), `${full} 6517513f7b26`, 'healthy control')
+  assert.equal(judge(mk(false)), '- -', 'top-level ok false with every nested check ok is refused')
+})
+test('#988 package: the preflight comparison refuses a healthy answer with the wrong full commit or the wrong instance, and passes the named pair', () => {
+  const want = 'c'.repeat(40), other = 'd'.repeat(40), inst = '0123456789ab'
+  const why = (c: string, i: string) => bash(`identity_refusal ${want} ${inst} ${c} ${i}`).stdout.trim()
+  assert.equal(why(want, inst), '')
+  assert.match(why(other, inst), /health is not ready on c{40} \(it says: d{40}\)/)
+  assert.match(why(want, 'ffffffffffff'), /reports instance ffffffffffff/)
+  assert.match(why('-', '-'), /not ready/)
 })
 test('#988 package: should_start restarts only to restore a known-good state; a failed or unverified data check, or an unconfirmed stop, never restarts', () => {
   const ss = (stop: number, touched: number, verified: number) => bash(`should_start ${stop} ${touched} ${verified}`).status === 0

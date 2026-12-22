@@ -156,7 +156,7 @@ test('the state the first version wrote ({ fails, since, alerted }) is read as w
 })
 
 test('healthy: 200 with {"ok":true}; a 200 with unhealthy JSON, another status or a page that is not JSON is down', () => {
-  assert.equal(judgeWhat('http', 200, '{"ok":true,"commit":"abc"}'), null)
+  assert.equal(judgeWhat('http', 200, '{"ok":true,"commit":"1f3a5c7e9b0d2f4a6c8e0b1d3f5a7c9e1b3d5f70"}'), null)
   assert.equal(judgeWhat('http', 200, '{"ok":false}'), 'HTTP 200: "{"ok":false}"')
   assert.equal(judgeWhat('http', 200, '{"ok":"true"}'), 'HTTP 200: "{"ok":"true"}"')
   assert.equal(judgeWhat('http', 200, '<html>hello</html>'), 'HTTP 200: "<html>hello</html>"')
@@ -275,7 +275,7 @@ test('timeout: an address that does not answer in time, or stalls in the middle 
 
 test('a redirect is not followed: the address is down, and the place it points to is never asked', async () => {
   let asked = 0
-  const other = await standIn((_req, res) => { asked++; res.writeHead(200); res.end('{"ok":true}') })
+  const other = await standIn((_req, res) => { asked++; res.writeHead(200); res.end('{"ok":true,"commit":"1f3a5c7e9b0d2f4a6c8e0b1d3f5a7c9e1b3d5f70"}') })
   const s = await standIn((_req, res) => { res.writeHead(302, { location: `${other.url}/api/health` }); res.end('moved') })
   try {
     assert.deepEqual(await probe.check(`${s.url}/api/health`, 'http', 2000), { k: 'd', what: 'HTTP 302: "moved"' })
@@ -530,4 +530,15 @@ test('the template: least privilege (the probe cannot read the address; decrypti
   assert.deepEqual([...alertRole.matchAll(/^ +- (\w+:\w+)$|Action: (\w+:\w+)$/gm)].map(m => m[1] ?? m[2]).sort(), ['kms:Decrypt', 'logs:CreateLogStream', 'logs:PutLogEvents', 'ssm:GetParameter', 'ssm:GetParameter', 'ssm:PutParameter', 'sts:AssumeRole'])
   assert.match(alertRole, /Action: kms:Decrypt\n(?: +.*\n)*? +kms:ViaService: !Sub 'ssm\.\$\{AWS::Region\}\.amazonaws\.com'\n(?: +.*\n)*? +kms:ResourceAliases: alias\/aws\/ssm\n/)
   assert.match(alertRole, /parameter\$\{AlertUrlParameter\}'\n/)
+})
+
+// Intent (review, one health verdict): the function's copy of the app's plain-health rule answers every shared vector.
+test('the app health rule is the shared readiness judge: every vector is up or down as listed', async () => {
+  const { readFileSync } = await import('node:fs')
+  const vectors = JSON.parse(readFileSync(new URL('../../ops/health-judge-vectors.json', import.meta.url), 'utf8'))
+  assert.equal(vectors.version, 1)
+  for (const v of vectors.vectors) {
+    const text = typeof v.body === 'string' ? v.body : JSON.stringify(v.body)
+    assert.equal(judgeWhat('http', v.status, text) === null, v.ready, v.name)
+  }
 })

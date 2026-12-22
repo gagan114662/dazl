@@ -1,18 +1,53 @@
 #!/usr/bin/env node
-// Deploy-time smoke check (ops/staging/deploy.sh; docs/STAGING.md): one GET of /api/health, exit 0 only when it answers
-// 200 with ok: true and the expected commit. Anything else (not reachable, 503 because a database does not answer, the
-// old commit, a body that is not JSON) exits 1 with the reason on stderr, and the deploy rolls back. Loopback only;
-// reports nowhere else. Usage: node ops/health-smoke.mjs <base url> <commit> [timeout ms]
-const [base, commit, timeoutMs = '5000'] = process.argv.slice(2)
-if (!base || !commit) { console.error('usage: health-smoke.mjs <base url> <commit> [timeout ms]'); process.exit(2) }
-const no = (why) => { console.error(`health-smoke: ${why}`); process.exit(1) }
-let res, body
-try { res = await fetch(new URL('/api/health', base), { signal: AbortSignal.timeout(Number(timeoutMs)), cache: 'no-store' }) }
-catch (e) { no(`not reachable (${e?.name ?? 'error'})`) }
-try { body = await res.json() } catch { no(`HTTP ${res.status}, body is not JSON`) }
-if (body?.commit !== commit) no(`serves commit ${JSON.stringify(body?.commit ?? null)}, expected ${commit}`)
-if (res.status !== 200 || body.ok !== true) {
-  const down = Object.entries(body.checks ?? {}).filter(([, c]) => c && c.ok === false).map(([k]) => k)
-  no(`HTTP ${res.status}, not ok${down.length ? ` (${down.join(', ')} not answering)` : ''}`)
+// The one verdict on an /api/health answer, shared by the deploys, the release workflow and the acceptance checks: healthy
+// is HTTP 200 with ok: true, and the commit (and instance) asked for. Anything else is refused, with the reason.
+// Usage: health-smoke.mjs <base url> <commit> [timeout ms] [--instance <id>]   one GET; exit 0 only when healthy
+//        health-smoke.mjs --judge ready|identity    judge "<body>\n<status>" from stdin and print "<commit> <instance>",
+//                                                   "- -" when refused; identity reports even an unhealthy build
+import { readFileSync, realpathSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
+
+// The one readiness rule, version 1 of ops/health-judge-vectors.json. Every reader that decides ready or not imports this file or is
+// handed it packaged beside it (the uptime probe's installer, the staging fixture, the off-host Lambda's embedded copy); each keeps
+// its own transport, alerts and expected-identity checks.
+export const JUDGE_VERSION = 1
+export const isReady = (status, body) => status === 200 && !!body && typeof body === 'object' && !Array.isArray(body) && body.ok === true && typeof body.commit === 'string' && /^[0-9a-f]{40}$/.test(body.commit)
+
+export function verdict(status, body, { commit, instance } = {}) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return `HTTP ${status}, body is not a JSON object`
+  if (commit && body.commit !== commit) return `serves commit ${JSON.stringify(body.commit ?? null)}, expected ${commit}`
+  if (instance && body.instance !== instance) return `serves instance ${JSON.stringify(body.instance ?? null)}, expected ${instance}`
+  if (status !== 200 || body.ok !== true) {
+    const down = Object.entries(body.checks ?? {}).filter(([, c]) => c && c.ok === false).map(([k]) => k)
+    return `HTTP ${status}, not ok${down.length ? ` (${down.join(', ')} not answering)` : ''}`
+  }
+  if (!isReady(status, body)) return `no full commit in the answer: ${JSON.stringify(body.commit ?? null)}`
+  return null
 }
-console.log(`health-smoke: ok, commit ${commit}`)
+
+async function main(argv) {
+  if (argv[0] === '--judge') {
+    const text = readFileSync(0, 'utf8').replace(/\n+$/, '')
+    const at = text.lastIndexOf('\n')
+    let body = null
+    try { body = JSON.parse(text.slice(0, at)) } catch { /* not JSON: nothing to report */ }
+    const refused = argv[1] === 'ready' && verdict(Number(text.slice(at + 1)), body)
+    console.log(`${(!refused && body?.commit) || '-'} ${(!refused && body?.instance) || '-'}`)
+    return
+  }
+  const i = argv.indexOf('--instance')
+  const instance = i < 0 ? undefined : argv.splice(i, 2)[1]
+  const [base, commit, timeoutMs = '5000'] = argv
+  if (!base || !commit) { console.error('usage: health-smoke.mjs <base url> <commit> [timeout ms] [--instance <id>]'); process.exit(2) }
+  const no = (why) => { console.error(`health-smoke: ${why}`); process.exit(1) }
+  let res, body = null
+  try { res = await fetch(new URL('/api/health', base), { signal: AbortSignal.timeout(Number(timeoutMs)), cache: 'no-store', redirect: 'manual' }) }
+  catch (e) { no(`not reachable (${e?.name ?? 'error'})`) }
+  try { body = await res.json() } catch { /* told by the verdict */ }
+  const refused = verdict(res.status, body, { commit, instance })
+  if (refused) no(refused)
+  console.log(`health-smoke: ok, commit ${commit}`)
+}
+
+// realpath: run through a symlinked folder, a plain path comparison would skip main() and exit 0, a false pass.
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) await main(process.argv.slice(2))
