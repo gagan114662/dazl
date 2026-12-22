@@ -28,7 +28,7 @@ test('GET returns scheduler and account-scoped gates; another tenant uncertain s
   delete process.env.SEQUENCES_ENABLED; delete process.env.AUTOPILOT_KILL
   assert.equal((await get()).scheduler, 'operator_off')
   process.env.SEQUENCES_ENABLED = '1'
-  let b = await get()
+  const b = await get()
   assert.equal(b.scheduler, 'configured_on')
   assert.deepEqual(b.gates.map(g => [g.id, g.scope]), [['gmail', 'account'], ['read_consent', 'account'], ['sender_identity', 'account'], ['uncertain_send', 'account']])
   row(db, 'B', 'b1')
