@@ -24,7 +24,7 @@ const srv = await startServer()
 const { base } = srv
 let browser
 const fits = async page => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), `horizontal scroll on ${page.url()}`)
-const team = page => page.locator('.card', { has: page.locator('h2', { hasText: 'Team' }) })
+const team = page => page.locator('#team > .card')
 const ownRole = (page, role) => team(page).getByRole('listitem').filter({ hasText: '(you)' }).getByText(role, { exact: true })
 async function shot(page, name) {
   for (const [label, size] of [['desktop', { width: 1280, height: 900 }], ['mobile', { width: 390, height: 844 }]]) {
