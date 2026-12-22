@@ -11,7 +11,9 @@ import { configuredTimeoutMs } from '../llm/timeout-env.ts'
 import { OWNER_POOL_LIMIT_REASON } from '../llm/spend-pool.ts'
 import { apiKeyAccess } from '../llm/model-access.ts'
 import { gatewayBusy, gatewayBusyPause, GATEWAY_BUSY_RETRIES, provenProviderLimit } from '../llm/gateway-busy.ts'
-import { sourceBatch, sourceWindow } from './source-batch.ts'
+import { sourceWindow } from './source-batch.ts'
+import { freeQueries, type HermesSearchResult, type HermesSearchResponse } from '../discover/search-service.ts'
+export { searchServiceReachable, type HermesSearchResult, type HermesSearchResponse } from '../discover/search-service.ts'
 import { sourceRounds, queryKey, prioritizeSources, recoveryReason, type RecoveryReport } from './recovery.ts'
 import type { DiscoverCounts } from '../discover/card.ts'
 import { searchLimits } from './search-limits.ts'
@@ -42,66 +44,6 @@ import {placeIn} from '../sources/jobboards.ts'
 import {regionName,storedPlace} from '../scan/stored-placeholders.ts'
 import {appointmentQuery,describesPeople,rolesIn,peopleQueries,combinePeopleQueries,peopleFrom,employerFitPrompt,fittingPeople,personLead,type ProfileLine} from './people-first.ts'
 
-// Is anything listening at the search service's address? One plain GET of its root: a live service answers at once, with
-// any status (the search app answers 404 there), so an answer of any kind is "reachable". Only a connection that could not be
-// made (refused, no route, a name that does not resolve) or that did not connect within SEARCH_PROBE_MS is "unreachable".
-// On 2026-12-14 prod's HERMES_SEARCH_URL named a port where nothing listened: every batch sat in its 20 s timeout and its
-// retries, and a search spent 15 minutes on "Search and read sources" before it failed. A dead address now fails a search
-// in seconds, with the reason in the log. A reachable answer is kept for SEARCH_PROBE_KEEP_MS, so a search asks once.
-const SEARCH_PROBE_MS = 4000, SEARCH_PROBE_KEEP_MS = 60_000
-const UNREACHABLE_CODES = new Set(['ECONNREFUSED','EHOSTUNREACH','ENETUNREACH','ENOTFOUND','EAI_AGAIN','UND_ERR_CONNECT_TIMEOUT','ECONNRESET'])
-const searchReachable = new Map<string,number>()
-export async function searchServiceReachable(base:string,signal?:AbortSignal,now=Date.now()):Promise<boolean>{
- if((searchReachable.get(base)??0)>now)return true
- try{
-  const response=await fetch(`${base}/`,{method:'GET',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(SEARCH_PROBE_MS)]):AbortSignal.timeout(SEARCH_PROBE_MS)})
-  await response.body?.cancel().catch(()=>{})
- }catch(error){
-  if(signal?.aborted)throw error
-  const code=(error as {cause?:{code?:unknown}})?.cause?.code
-  const unreachable=error instanceof Error&&(error.name==='TimeoutError'||(error.name==='TypeError'&&typeof code==='string'&&UNREACHABLE_CODES.has(code)))
-  if(unreachable){console.warn(JSON.stringify({type:'buyer_search_unreachable',reason:error.name==='TimeoutError'?'timeout':String(code)}));return false}
- }
- searchReachable.set(base,now+SEARCH_PROBE_KEEP_MS)
- return true
-}
-
-// locale: the place's language and country (search-locale.ts), so the engines answer with that country's pages.
-async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSignal,onProgress?:()=>Promise<void>,onBatch?:(data:HermesSearchResponse)=>void,locale?:string|null,cooldown={until:0},followup=false,deadline=Infinity):Promise<HermesSearchResponse>{
- // A signed-in personal search runs the whole turn locally. Unlike the shared
- // search service, there is no cached answer to retrieve after a timeout.
- const singleTurn=onChatgptTest()&&process.env.HERMES_SEARCH_SINGLE_ATTEMPT==='1'
- const window=sourceWindow(followup&&!singleTurn,cooldown)
- window.deadline=Math.min(window.deadline,deadline)
- const data:HermesSearchResponse={};let answered=0,next=0
- // Nothing listening at the search address: the search fails now, not after every batch's retries (searchServiceReachable).
- if(queries.length&&!await searchServiceReachable((process.env.HERMES_SEARCH_URL||SEARCH).replace(/\/$/,''),signal))throw new Error('search_sources_unavailable')
- const batches:Array<string[]>=[];for(let i=0;i<queries.length;i+=3)batches.push(queries.slice(i,i+3))
- // A batch the search service did not answer in time loses its pages: say so, so a thin search is never a silent one.
- const dropped=(batch:string[],status:number|string)=>console.warn(JSON.stringify({type:'buyer_search_batch_dropped',queries:batch.length,status}))
- await Promise.all(Array.from({length:Math.min(3,batches.length)},async()=>{
-  for(let i=next++;i<batches.length;i=next++){
-   signal?.throwIfAborted();const batch=batches[i];usage.searches+=batch.length;await onProgress?.()
-   try{
-    const ask=(waitMs:number)=>fetch(`${(process.env.HERMES_SEARCH_URL||SEARCH).replace(/\/$/,'')}/search`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(locale?{queries:batch,locale}:{queries:batch}),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(waitMs)]):AbortSignal.timeout(waitMs)})
-    const response=await sourceBatch(ask,{
-     size:batch.length,singleTurn,followup,window,answered:()=>answered>0,signal,progress:onProgress,
-    })
-    if(typeof response!=='object')dropped(batch,response)
-    else {
-     answered++
-     const received:HermesSearchResponse={}
-     for(const q of batch){const rows=response.data[q];data[q]=received[q]=Array.isArray(rows)?rows:[]}
-     onBatch?.(received)
-    }
-   }catch(error){if(signal?.aborted)throw error;dropped(batch,error instanceof Error&&error.name==='TimeoutError'?'timeout':'unreachable')}
-   await onProgress?.()
-  }
- }))
- if(!answered)throw new Error('search_sources_unavailable')
- return data
-}
-
 // People-first: the profile searches put ahead of the company searches, and the people whose employers are asked about at once.
 const PEOPLE_QUERIES = 24, PEOPLE_GROUP = 20
 // This many companies in a row breaking, with none researched, is the search itself failing, not one bad company.
@@ -124,11 +66,6 @@ export const stoppedAtBudgetNote=(checked:number,unchecked:number,reason='scan_s
 const RESEARCH_LOOKAHEAD = 6
 const MODEL = 'claude-sonnet-4-6'
 const MAX_TOKENS = 4096
-// prod's private search tunnel (127.0.0.1:18902 forwards to the search app, ops/transport_launcher.py :48903). Port 8001 on
-// the search host was never listening there (2026-12-14); a release env that names a dead address is refused at deploy.
-const SEARCH = process.env.HERMES_SEARCH_URL || 'http://127.0.0.1:18902'
-export interface HermesSearchResult { title: string; url: string; snippet: string; date?: string }
-export interface HermesSearchResponse { [query: string]: HermesSearchResult[] }
 interface BuyerPlan { seller_category: string; buyer_types: string[]; buyer_contacts: string[]; location: string; search_queries: string[]; buyer_kind: 'organisations'|'individuals'|'both'; request_queries: string[]; rival_types: string[]; venues: Promise<Venue[]>; localCompanies?: boolean }
 interface Candidate { entity?: unknown; company: string; evidence_url: string; signal: string; buyer_fit: boolean; is_competitor: boolean; competitive_relation:'end_buyer'|'same_category'|'close_substitute'|'unknown' }
 export const hermesSearchEnabled = (env: Record<string, string | undefined> = process.env): boolean => env.DAZL_HERMES_SEARCH === '1' && !apiKeyAccess(env)
