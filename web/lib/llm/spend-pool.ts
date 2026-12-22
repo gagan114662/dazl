@@ -18,6 +18,7 @@ import { asDb, type DbLike, type Tx, type TxBody } from '../db/client.ts'
 import { SpendRefused } from './spend-guard.ts'
 import { qaClaudeOnlyNativeSearchJob } from '../scan/qa-provider-policy.ts'
 import { CLAUDE_SEARCH_MODEL, claudeSearchEstimate } from './claude-web-search-estimate.ts'
+import { apiKeyAccess } from './model-access.ts'
 
 export type PoolWindow = 'day' | 'month'
 export interface PoolLimits { day?: number | null; month?: number | null }
@@ -490,7 +491,7 @@ export const OWNER_POOL_LIMIT_REASON = 'owner_pool_limit'
 // Subscription identities are operator-authorized after verifying the gateway's OAuth route.
 // This removes only their daily AI window; API routes and other customers keep their caps.
 export function accountLimits(userId: string, env: Env = process.env): { day: number | null; month: number } {
-  const subscription = env.DAZL_HERMES_SEARCH === '1' &&
+  const subscription = !apiKeyAccess(env) && env.DAZL_HERMES_SEARCH === '1' &&
     (env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === userId && id.trim() !== '*')
   return { day: subscription ? null : windowCap('day', userId, env).usd, month: windowCap('month', userId, env).usd }
 }
