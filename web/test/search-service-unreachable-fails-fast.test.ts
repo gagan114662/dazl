@@ -5,20 +5,20 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import net from 'node:net'
 import http from 'node:http'
-import { searchServiceReachable } from '../lib/search/hermes-search.ts'
+import { searchServiceReachable } from '../lib/discover/search-service.ts'
 
 const closedPort = async (): Promise<number> => {
   const s = net.createServer(); await new Promise<void>(r => s.listen(0, '127.0.0.1', r))
   const port = (s.address() as net.AddressInfo).port; await new Promise<void>(r => s.close(() => r())); return port
 }
 
-test('a search address nothing listens on is reported unreachable within seconds', async () => {
+test('DAZL-22 preserves the dead-address fail-fast guard', async () => {
   const port = await closedPort(), started = Date.now()
   assert.equal(await searchServiceReachable(`http://127.0.0.1:${port}`, undefined, 1), false)
   assert.ok(Date.now() - started < 5000, 'fails fast instead of waiting out the retries')
 })
 
-test('a live search server counts as reachable even when / answers 404, and the answer is kept for a minute', async () => {
+test('DAZL-22 keeps a live search service reachable even when its probe answers 404', async () => {
   let hits = 0
   const server = http.createServer((_, res) => { hits++; res.statusCode = 404; res.end('no') })
   await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
@@ -30,7 +30,7 @@ test('a live search server counts as reachable even when / answers 404, and the 
   } finally { await new Promise<void>(r => server.close(() => r())) }
 })
 
-test('a cancelled search stays cancelled rather than being reported as unreachable', async () => {
+test('DAZL-22 preserves cancellation during a search-service probe', async () => {
   const port = await closedPort(), ctl = new AbortController(); ctl.abort()
   await assert.rejects(searchServiceReachable(`http://127.0.0.1:${port}`, ctl.signal, 2))
 })

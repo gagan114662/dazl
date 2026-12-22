@@ -1,6 +1,6 @@
 import {searchPlace} from './wide-area.ts'
 import {endsInTitleNoun} from '../scan/hiring-role-match.ts'
-import type {HermesSearchResult} from './hermes-search.ts'
+import type {HermesSearchResult} from '../discover/search-service.ts'
 let geoTail:Promise<unknown>=Promise.resolve(),lastGeo=0
 const geoCache=new Map<string,Promise<unknown>>()
 // A planner can attach a vacancy to the employer category. Keep the vacancy in

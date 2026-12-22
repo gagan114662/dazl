@@ -1,6 +1,6 @@
 import { dateMentions } from '../scan/date-in-text.ts'
 import { reasonAgeDays, reasonLimitDays } from '../discover/reason-dates.ts'
-import type {HermesSearchResult,HermesSearchResponse} from './hermes-search.ts'
+import type {HermesSearchResult,HermesSearchResponse} from '../discover/search-service.ts'
 export function interleaveBuyerResults(queries:string[],results:HermesSearchResponse,limit:number):HermesSearchResult[]{
  const out:HermesSearchResult[]=[],seen=new Set<string>()
  const maximum=Math.max(0,...queries.map(q=>Array.isArray(results[q])?results[q].length:0))
