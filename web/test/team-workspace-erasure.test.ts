@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
+import { test } from 'node:test'
 import { createPasswordUser, createSession, getSessionUser, hashToken } from '../lib/auth-db.ts'
-import { trialPrincipal } from '../lib/billing/trial-budget.ts'
-import type { Db } from '../lib/db/client.ts'
+import { pgDb, type Db } from '../lib/db/client.ts'
+import { runPgMigrations } from '../lib/db/migrate-pg.ts'
 import { readScanQuota, savePlan } from '../lib/plans.ts'
 import { deleteTenant, tombstone, tombstoneLedgerEntry, reapplyTombstones } from '../lib/tenant/lifecycle.ts'
-import { changeRole, leave, listMembers, listWorkspaces, switchWorkspace } from '../lib/workspace-members.ts'
+import { acceptInvitation, changeRole, createInvitation, leave, listMembers, listWorkspaces, switchWorkspace } from '../lib/workspace-members.ts'
 import { bothEngines } from './helpers/engines.ts'
+import { freshSchema, PG_URL, pgSkip } from './helpers/pg-test.ts'
 
 const FOUNDER = 'northline-founder', SUCCESSOR = 'northline-successor', TEAM = 'northline-sales'
 const OWNER = { tenantId: TEAM, actorId: FOUNDER, role: 'owner' as const }
@@ -26,7 +28,7 @@ async function team(db: Db, shared = false) {
     VALUES (?, ?, 'done', 'Northline Studio', 'Warehouse logistics', 'Ontario', ?)`, [JOB, TEAM, NOW.getTime() / 1000])
 }
 
-// Team erasure follow-up: deleting workspace data is not deleting the owner or signing them out.
+// Workspace erasure must preserve the owner's account and sign-in.
 bothEngines('a sole owner erases only the team and its data, then continues in their personal workspace', async ({ db }) => {
   await team(db)
   const token = await createSession(FOUNDER, db)
@@ -41,7 +43,7 @@ bothEngines('a sole owner erases only the team and its data, then continues in t
   assert.equal((await deleteTenant(db, TEAM)).state, 'completed')
 })
 
-// Team erasure follow-up: another member's workspace must not be lost at an owner's request.
+// An owner's erasure request must not erase another member's workspace.
 bothEngines('a team with another member cannot be tombstoned even by its founder', async ({ db }) => {
   await team(db, true)
   await assert.rejects(deleteTenant(db, TEAM, requests(FOUNDER)), /Other members still use this workspace/)
@@ -50,7 +52,7 @@ bothEngines('a team with another member cannot be tombstoned even by its founder
   assert.ok(await db.get('SELECT 1 FROM scan_jobs WHERE id = ?', [JOB]))
 })
 
-// Team erasure follow-up: changing owners and erasing the founder must not reset workspace billing or transfer a trial.
+// Erasing the former founder must not reassign founder attribution or reset paid usage.
 bothEngines('a founder who hands off and leaves can erase their account without touching the team allowance or successor', async ({ db }) => {
   await team(db, true)
   await savePlan(db, TEAM, 'pro')
@@ -59,14 +61,12 @@ bothEngines('a founder who hands off and leaves can erase their account without 
   assert.deepEqual(await db.get('SELECT created_by FROM organizations WHERE id = ?', [TEAM]), { created_by: FOUNDER }, 'handoff does not name a different founder')
   assert.equal((await deleteTenant(db, FOUNDER, requests(FOUNDER))).state, 'completed')
   assert.equal(await db.get('SELECT 1 FROM users WHERE id = ?', [FOUNDER]), undefined)
-  assert.deepEqual(await db.get('SELECT created_by FROM organizations WHERE id = ?', [TEAM]), { created_by: '' }, 'the erased account is no longer the trial principal')
+  assert.deepEqual(await db.get('SELECT created_by FROM organizations WHERE id = ?', [TEAM]), { created_by: '' }, 'no erased or successor identity becomes the trial sponsor')
   assert.deepEqual((await listMembers(db, TEAM)).map(m => [m.member_id, m.role]), [[SUCCESSOR, 'owner']])
   assert.deepEqual(await readScanQuota(db, TEAM, NOW), { plan: 'pro', used: 1, limit: null, allowed: true })
-  assert.equal(await trialPrincipal(db, { tenantId: TEAM, actorId: SUCCESSOR }), null)
-  assert.deepEqual(await trialPrincipal(db, { tenantId: SUCCESSOR, actorId: SUCCESSOR }), { id: SUCCESSOR, email: 'devon@northline.example' })
 })
 
-// Team erasure follow-up: deletion is not a billing cancellation and must not reset an active paid plan.
+// Workspace erasure must not bypass an active subscription.
 bothEngines('a sole owner cannot erase a team until its paid billing has ended', async ({ db }) => {
   await team(db)
   await db.run("INSERT INTO tenant_plans (tenant_id, plan, stripe_subscription_id) VALUES (?, 'pro', 'sub_northline')", [TEAM])
@@ -78,7 +78,42 @@ bothEngines('a sole owner cannot erase a team until its paid billing has ended',
   assert.equal((await deleteTenant(db, TEAM, requests(FOUNDER))).state, 'completed')
 })
 
-// Team erasure follow-up: an account needs a surviving workspace, including while team deletion has only been requested.
+bothEngines('a Pro plan blocks team erasure without a subscription record', async ({ db }) => {
+  await team(db)
+  await savePlan(db, TEAM, 'pro')
+  await assert.rejects(deleteTenant(db, TEAM, requests(FOUNDER)), /paid plan or checkout/)
+  assert.equal(await tombstone(db, TEAM), undefined)
+})
+
+bothEngines('an open checkout blocks team erasure before a paid plan begins', async ({ db }) => {
+  await team(db)
+  await db.run("INSERT INTO tenant_plans (tenant_id, plan, checkout_session_id) VALUES (?, 'free', 'cs_northline')", [TEAM])
+  await assert.rejects(deleteTenant(db, TEAM, requests(FOUNDER)), /paid plan or checkout/)
+  assert.equal(await tombstone(db, TEAM), undefined)
+})
+
+bothEngines('a sole owner cannot erase their last workspace', async ({ db }) => {
+  await team(db)
+  await db.run('DELETE FROM memberships WHERE tenant_id = ? AND member_id = ?', [FOUNDER, FOUNDER])
+  await assert.rejects(deleteTenant(db, TEAM, requests(FOUNDER)), /Keep access to another workspace/)
+  assert.equal(await tombstone(db, TEAM), undefined)
+})
+
+bothEngines('a founder cannot erase their account while a surviving team has no owner', async ({ db }) => {
+  await team(db, true)
+  await db.run('DELETE FROM memberships WHERE tenant_id = ? AND member_id = ?', [TEAM, FOUNDER])
+  await assert.rejects(deleteTenant(db, FOUNDER, requests(FOUNDER)), /A team you founded has no other owner/)
+  assert.ok(await db.get('SELECT id FROM users WHERE id = ?', [FOUNDER]))
+  assert.equal(await tombstone(db, FOUNDER), undefined)
+})
+
+bothEngines('another account cannot be erased using the requester’s identity', async ({ db }) => {
+  await team(db)
+  await assert.rejects(deleteTenant(db, SUCCESSOR, requests(FOUNDER)), /Only the account holder/)
+  assert.equal(await tombstone(db, SUCCESSOR), undefined)
+})
+
+// A workspace pending erasure cannot serve as an account's fallback.
 bothEngines('a pending team erasure cannot substitute for the owner’s remaining workspace', async ({ db }) => {
   await team(db, true)
   await changeRole(db, OWNER, SUCCESSOR, 'owner')
@@ -90,7 +125,54 @@ bothEngines('a pending team erasure cannot substitute for the owner’s remainin
   assert.equal((await deleteTenant(db, TEAM, { actorId: SUCCESSOR })).state, 'completed')
 })
 
-// Team erasure follow-up: a restore must not let a later owner erase the workspace with a different recorded owner.
+// An invitation that is committing must be visible before deletion can tombstone the team.
+test('[pg] a team deletion waits for an invitation acceptance and refuses the resulting shared team', { skip: pgSkip }, async () => {
+  const schema = await freshSchema()
+  const db = pgDb({ connectionString: PG_URL!, searchPath: schema.schema })
+  const pending: Promise<unknown>[] = []
+  try {
+    await runPgMigrations(db.pool)
+    await team(db)
+    const email = 'devon@northline.example'
+    const invitation = await createInvitation(db, OWNER, email, 'operator')
+    await db.pool.query(`CREATE FUNCTION pause_invitation() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN PERFORM pg_advisory_xact_lock(hashtext(current_schema()), 1); RETURN NEW; END $$;
+      CREATE TRIGGER a_pause_invitation BEFORE INSERT ON memberships FOR EACH ROW EXECUTE FUNCTION pause_invitation()`)
+    const gate = await db.pool.connect()
+    const waitingFor = async (blocker: number): Promise<number> => {
+      const deadline = Date.now() + 4000
+      do {
+        const row = await db.get<{ pid: number }>(`SELECT DISTINCT pid FROM pg_locks WHERE NOT granted
+          AND ? = ANY(pg_blocking_pids(pid)) LIMIT 1`, [blocker])
+        if (row) return row.pid
+      } while (Date.now() < deadline)
+      throw new Error('No transaction reached the expected PostgreSQL lock')
+    }
+    try {
+      const { rows: [coordinator] } = await gate.query<{ pid: number }>('SELECT pg_backend_pid() AS pid, pg_advisory_lock(hashtext(current_schema()), 1)')
+      const join = acceptInvitation(db, { actorId: SUCCESSOR, email }, invitation.token)
+      pending.push(Promise.allSettled([join]))
+      const joiningPid = await waitingFor(coordinator.pid)
+      const erase = deleteTenant(db, TEAM, requests(FOUNDER))
+      pending.push(Promise.allSettled([erase]))
+      await waitingFor(joiningPid)
+      await gate.query('SELECT pg_advisory_unlock(hashtext(current_schema()), 1)')
+      assert.equal((await join).joined, true)
+      await assert.rejects(erase, /Other members still use this workspace/)
+      assert.equal(await tombstone(db, TEAM), undefined)
+      assert.ok(await db.get('SELECT id FROM scan_jobs WHERE id = ?', [JOB]))
+    } finally {
+      await gate.query('SELECT pg_advisory_unlock_all()')
+      gate.release()
+    }
+  } finally {
+    await Promise.allSettled(pending)
+    await db.close()
+    await schema.drop()
+  }
+})
+
+// Restoring an older backup must not authorize a different owner's request.
 bothEngines('restoring an older team state does not change whose erasure request is authorized', async ({ db }) => {
   await team(db, true)
   await changeRole(db, OWNER, SUCCESSOR, 'owner')

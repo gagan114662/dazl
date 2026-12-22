@@ -190,6 +190,8 @@ function* lockTeamDeletionAccounts(tx: Tx, cols: Map<string, string[]>, tenant: 
     ORDER BY u.id FOR UPDATE OF u`, [tenant])
 }
 
+// Check again under the exclusive lock before revoking and before erasing. At READ COMMITTED a membership
+// write can straddle the tombstone; the lock waits for it so the next check sees the committed membership.
 function* checkWorkspaceDeletion(tx: Tx, cols: Map<string, string[]>, tenant: string, actorId?: string, request = false): TxBody<WorkspaceTarget> {
   if (!cols.has('organizations') || !cols.has('memberships')) return LEGACY_TARGET
   const org = (yield* tx.get<WorkspaceTarget>('SELECT kind, name FROM organizations WHERE id = ?', [tenant])) ?? LEGACY_TARGET

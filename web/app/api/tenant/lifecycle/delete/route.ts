@@ -47,10 +47,11 @@ export async function POST(req: NextRequest) {
     const t = await deleteTenant(db, user.tenantId, { actorId: user.actorId })
     return NextResponse.json({ ok: true, state: t.state, workspace_kind: kind, suppressions: JSON.parse(t.policy).suppressions, retained: t.retained ? JSON.parse(t.retained) : null, completed_at: t.completed_at, always_retained: Object.keys(ALWAYS_RETAINED) })
   } catch (e) {
+    const blocked = e instanceof WorkspaceDeletionBlocked
+    // Keep the original failure if the subsequent database lookup also fails.
+    if (!blocked) captureError(e, { source: 'route', where: '/api/tenant/lifecycle/delete', method: 'POST', tenantId: user.tenantId })
     const t = await tombstone(db, user.tenantId)
-    if (e instanceof WorkspaceDeletionBlocked) return NextResponse.json({ ok: false, error: e.message, state: t?.state ?? null }, { status: 409 })
-    // driver/SQL details never reach the client; the full error goes to the server error record
-    captureError(e, { source: 'route', where: '/api/tenant/lifecycle/delete', method: 'POST', tenantId: user.tenantId })
-    return NextResponse.json({ ok: false, error: 'A deletion step failed before completing. Nothing half-applied: press again to resume it, and contact support if it keeps failing.', state: t?.state ?? null }, { status: 409 })
+    const error = blocked ? e.message : 'A deletion step failed before completing. Nothing half-applied: press again to resume it, and contact support if it keeps failing.'
+    return NextResponse.json({ ok: false, error, state: t?.state ?? null }, { status: 409 })
   }
 }
