@@ -63,7 +63,7 @@ class StagingPromotion(unittest.TestCase):
         self.t = t = Path(tmp.name)
         t.chmod(0o755)
         for d in ('origin', 'stage', 'data', 'bin', 'assets', 'installed'):
-            (t / d).mkdir()
+            (t / d).mkdir(mode=0o755)
         self.user = pwd.getpwnam('nobody') if os.getuid() == 0 else pwd.getpwuid(os.getuid())
         self.repo = t / 'origin'
         git(self.repo, 'init', '-q', '-b', 'main')
@@ -78,7 +78,9 @@ class StagingPromotion(unittest.TestCase):
                 os.chown(path, self.user.pw_uid, self.user.pw_gid)
         (t / 'stage.env').write_text(f'DAZL_ENV=staging\nPUBLIC_BASE_URL=https://staging.rehearsal.test\nDB_PATH={self.db}\n')
         for name in ('pull-prebuilt.sh', 'deploy.sh', 'contain.py', 'recovery_point.py'):
-            shutil.copyfile(OPS / 'staging' / name, t / 'installed' / name)
+            target = t / 'installed' / name
+            shutil.copyfile(OPS / 'staging' / name, target)
+            target.chmod(0o644)
         shutil.copyfile(OPS / 'health-smoke.mjs', t / 'installed/health-smoke.mjs')
         shutil.copyfile(OPS / 'carry-static.sh', t / 'carry-static.sh')
         installed = t / 'installed/deploy.sh'
@@ -126,7 +128,8 @@ if [ "$*" = +%s ]; then cat "$T/clock"; else exec /bin/date "$@"; fi
         self.start(app)
         self.health_url = f'http://127.0.0.1:{app.server_port}/api/health'
         base = f'https://localhost:{forge.server_port}'
-        env = {'T': t, 'HOME': t, 'STAGING_USER': self.user.pw_name, 'STAGING_ROOT': t / 'stage',
+        env = {'T': t, 'HOME': t, 'STAGING_USER': self.user.pw_name, 'STAGING_TRUSTED_UID': os.getuid(),
+               'STAGING_ROOT': t / 'stage',
                'STAGING_STATE_ROOT': t / 'state', 'STAGING_RECOVERY_ROOT': t / 'recovery',
                'STAGING_BACKUP_DIR': t / 'backups', 'STAGING_PREBUILT_STATE': t / 'pstate',
                'STAGING_PREBUILT_DIR': t / 'downloads', 'STAGING_ENV_FILE': t / 'stage.env',
@@ -200,9 +203,9 @@ if [ "$*" = +%s ]; then cat "$T/clock"; else exec /bin/date "$@"; fi
     def node(self, expression):
         return subprocess.check_output(['node', '-p', expression], text=True).strip()
 
-    def operate(self, script, *args, want=0):
-        r = subprocess.run(['bash', str(script), *args], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           text=True, timeout=100, cwd=self.t)
+    def operate(self, script, *args, want=0, env=None):
+        r = subprocess.run(['bash', str(script), *args], env={**self.env, **(env or {})},
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=100, cwd=self.t)
         self.assertEqual(r.returncode, want, r.stdout)
         return r.stdout
 
@@ -244,6 +247,17 @@ if [ "$*" = +%s ]; then cat "$T/clock"; else exec /bin/date "$@"; fi
         scripts = hashlib.sha256((bundle / 'deploy.sh').read_bytes() + (bundle / 'pull-prebuilt.sh').read_bytes()).hexdigest()
         self.assertEqual((self.t / 'pstate/live').read_text().split()[-1], scripts)
         print(f'timer first: {sha} instance {first["instance"]} -> {second["instance"]}; verified scripts {scripts}')
+
+        # The staging reset recipe says deleting current-sha does not redeploy the live commit.
+        current_sha = self.t / 'state/current-sha'
+        current_sha.unlink()
+        self.operate(bundle / 'deploy.sh', env={'STAGING_SHA': sha,
+                     'STAGING_BUILD': f"bash '{bundle / 'pull-prebuilt.sh'}' --extract '{self.t / 'downloads'}'"})
+        self.assertEqual(self.health(sha, 'app')['instance'], second['instance'])
+        self.assertEqual(self.deploys(), 2)
+        self.assertFalse(current_sha.exists())
+        print('staging reset: removing current-sha did not restart or migrate the serving release')
+        current_sha.write_text(f'{sha}\n')
 
         # A later bundle mismatch must use the other slot and roll back if the new build starts but is unhealthy.
         self.publish(sha, 'refused', unhealthy=True)
