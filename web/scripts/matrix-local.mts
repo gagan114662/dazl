@@ -240,6 +240,7 @@ const results: CaseResult[] = []
 let crashed = false
 for await (const r of runMatrixCases(cases, async c => {
   const tenantId = tenantOf(c)
+  personal?.startCase()
   const before = personal?.usage()
   if (chatgpt) process.env.DAZL_CHATGPT_TEST_USERS = tenantId
   let scanId: string | undefined
