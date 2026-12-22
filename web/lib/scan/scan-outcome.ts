@@ -35,7 +35,7 @@ export type ScanOutcomeKind = 'running' | 'enriching' | 'leads' | 'review_only' 
 // model, or nothing), with a note on every one no rule could read. Present only when the caller read them for the record
 // (the scan status read does, from the job's stored request and profile) and the profile lists a signal. It never changes the kind, label, detail or next step.
 // ended_early (#2124): the search stopped before it finished after saving leads, and the person's step is to open them.
-export interface ScanOutcome { kind: ScanOutcomeKind; label: string; detail?: string; not_counted?: string; next: { text: string; href: string; rerun?: true } | null; accounts_for_failed_source?: true; says_what_to_do?: true; service_unavailable?: true; spend_limit?: true; save_failed?: true; ended_early?: { saved: number; href: string }; refusal?: 'service' | 'own_key' | 'request'; partial?: string; wordings?: SignalReading[] }
+export interface ScanOutcome { kind: ScanOutcomeKind; label: string; detail?: string; not_counted?: string; next: { text: string; href: string; rerun?: true } | null; accounts_for_failed_source?: true; says_what_to_do?: true; service_unavailable?: true; spend_limit?: true; save_failed?: true; ended_early?: { saved: number; href: string }; refusal?: 'service' | 'own_key' | 'request'; partial?: string; wordings?: SignalReading[]; free_search_kept?: true }
 export interface ScanRecord {
   id: string; status: string; error: string | null; funded_by?: string | null
   candidates?: number | null; verified?: number | null; needs_review?: number | null; dropped?: number | null; lead_count?: number | null
@@ -80,6 +80,8 @@ export interface ScanRecord {
   // #1910: this free search ended with no lead saved and was given back (the account's one give-back, written when its reservation
   // settled: lib/billing/trial-budget.ts emptySearchGivenBack). Read by the server caller; omitted when it was not.
   trial_given_back?: boolean
+  // #1862 #1727: this failed free search was given back (free-search-kept.ts). Read by the server caller; omitted when it was not.
+  free_search_kept?: boolean
 }
 // An amount is shown rounded UP (to 1/100 of a cent when it is not a whole cent), so the page never names less than the ledger holds.
 const usd = (v: number) => { const up = Math.ceil(v * 1e4 - 1e-9) / 1e4; return `$${Math.abs(up * 100 - Math.round(up * 100)) < 1e-9 ? up.toFixed(2) : up.toFixed(4)}` }
@@ -179,7 +181,8 @@ export function outcomeOwnCopy(o: unknown): string | null {
 }
 
 export function scanOutcome(j: ScanRecord): ScanOutcome {
-  const o = recordedOutcome(j)
+  const r = recordedOutcome(j)
+  const o: ScanOutcome = j.status === 'failed' && j.free_search_kept === true ? { ...r, free_search_kept: true } : r
   return Array.isArray(j.wordings) && j.wordings.length ? { ...o, wordings: j.wordings } : o
 }
 function endedEarly(j: ScanRecord, o: ScanOutcome): ScanOutcome {

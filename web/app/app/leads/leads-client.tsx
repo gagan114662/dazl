@@ -15,6 +15,7 @@ import { SEARCH_FORM_HREF } from '@/lib/search-entry'
 import { proNote } from '@/lib/trial-copy'
 import { zeroResultReason } from '@/lib/zero-result-reason'
 import FailedSearch from './failed-search'
+import SignalNotes from './signal-notes'
 import RetrySearch from './retry-search'
 import StopSearch from './stop-search'
 import { interruptedSearch, validProgress } from './search-recovery'
@@ -42,7 +43,7 @@ import { undatedProofProspects } from '@/lib/scan/proof-undated'
 import { OpportunityCardView } from './opportunity-card'
 import { discoverDateHold, discoverHeatRank, discoverLikelyReady, discoverRoleUnconfirmed } from '@/lib/discover/card'
 import { LeadHeatBadge } from './lead-heat-badge'
-import { plainRun, SAVE_FAILED_LABEL, SAVE_FAILED_DETAIL } from '@/lib/plain-problem'
+import { FREE_SEARCH_NOT_USED, plainRun, SAVE_FAILED_LABEL, SAVE_FAILED_DETAIL } from '@/lib/plain-problem'
 import { approveState, cardCounts, leadCardSummary } from '@/lib/scan/lead-card'
 import LeadsTable from './leads-table'
 import { rejectOne, pushOne, type BulkResult } from './leads-bulk.ts'
@@ -350,6 +351,8 @@ export default function LeadsClient() {
   // Provider failures during THIS scan (rejected/rate-limited key etc.). null = audit store unreadable: not recorded, never read as 'no issues'.
   const [providerIssues, setProviderIssues] = useState<ProviderIssue[] | null>(null)
   const [providerIssuesUnknown, setProviderIssuesUnknown] = useState(false) // API said null: record unreadable - not an all-clear
+  // #1862 #1727 #2084: what the open search's outcome says beside its result: a failed free search given back, signals to reword
+  const [outcomeNotes, setOutcomeNotes] = useState<{ job: string; freeSearchKept: boolean; wordings: ScanOutcome['wordings'] | null } | null>(null)
   const [clarification, setClarification] = useState<{ job: string; query: string } | null>(null)
   const [stopReason, setJobError] = useState('')
 
@@ -710,6 +713,8 @@ export default function LeadsClient() {
       const notice = report?.attempt === s.attempts ? report?.market_notice : null
       setMarketNotice(typeof notice === 'string' ? { job: jobId, text: notice } : null)
       if (!stop) setZeroResultStatus((s.status === 'done' || (s.status === 'failed' && s.error === 'no_candidates')) && s.lead_count === 0 ? { jobId, scan: s } : null)
+      const said = s.outcome as ScanOutcome | null | undefined
+      setOutcomeNotes({ job: jobId, freeSearchKept: s.status === 'failed' && said?.free_search_kept === true, wordings: s.status === 'done' ? said?.wordings ?? null : null })
       setClarification(jobId && s.status === 'failed' && s.error === 'buyer_intent_unresolved' && typeof s.query === 'string'
         ? { job: jobId, query: s.query } : null)
       setStatus(s.status); setLive(s.status === 'running' && s.live && typeof s.live === 'object' ? s.live as LiveProgress : null); setEnrichInterrupted(s.enrichment?.state === 'interrupted'); setEmptyReason(typeof s.empty_reason === 'string' ? s.empty_reason : null); setCapacityNote(typeof s.capacity_note === 'string' ? { job: jobId!, text: s.capacity_note } : null); setStopRefusalReason(typeof s.stop_refusal_reason === 'string' ? s.stop_refusal_reason : null); setJobError(s.error ?? ''); setFailedRefusal(s.status === 'failed' ? (s.outcome as ScanOutcome | null)?.refusal ?? null : null); setSpendLimit(s.status === 'failed' && (s.outcome as ScanOutcome | null)?.spend_limit === true); setDoneNotice(doneNotice(s)); setLeadsSoFar(s.lead_count ?? 0); setProgress(Array.isArray(s.progress) ? s.progress : null); setStartedAt(typeof s.running_since === 'number' ? s.running_since : null); setLastProgressAt(typeof s.last_progress_at === 'number' ? s.last_progress_at : null); setCreatedAt(s.created_at ?? null); setAttempt(s.attempts ? [s.attempts, s.max_attempts ?? 3] : null); setNow(Math.floor(Date.now() / 1000))
@@ -1563,12 +1568,14 @@ export default function LeadsClient() {
       )}
       {jobId && (!recovery || spendLimit) && status === 'failed' && <FailedSearch key={jobId} jobId={jobId} spendLimit={spendLimit}
         clarify={stopReason === 'buyer_intent_unresolved' && clarification?.job === jobId ? clarification.query : undefined} />}
+      {jobId && status === 'failed' && outcomeNotes?.job === jobId && outcomeNotes.freeSearchKept && <p className="text-sm mb-4" role="status" data-testid="free-search-not-used">{FREE_SEARCH_NOT_USED}</p>}
 
       {/* A retry reads this tenant's original brief on the server and goes through ordinary admission and spending gates. */}
       {jobId && status === 'failed' && failedRefusal === 'own_key' && <p className="text-sm mb-4"><a className="underline" href="/app/settings" data-testid="scan-refused-key">Open Settings</a></p>}
       {jobId && marketNotice?.job === jobId && <p className="card p-3 mb-4 text-sm" role="status">{marketNotice.text}</p>}
       {jobId && capacityNote?.job === jobId && <p className="card p-3 mb-4 text-sm" role="status" data-testid="capacity-note">{capacityNote.text}</p>}
       {jobId && status === 'done' && !awaitingResults && doneNote && (!zeroResultScan || visibleLeads.length > 0) && <ScanDoneNotice notice={doneNote} />}
+      {jobId && status === 'done' && outcomeNotes?.job === jobId && <SignalNotes wordings={outcomeNotes.wordings} />}
       {jobId && statusError && (
         <p role="status" className="text-[var(--ink-2)] text-sm mb-4" data-testid="scan-status-error">{statusError === 'not_found'
           ? <>That scan was not found in this account. <Link className="underline text-[#111]" href="/app/leads">View your past scans</Link>.</>
@@ -1630,7 +1637,7 @@ export default function LeadsClient() {
             const interrupted = interruptedSearch(j.status, j.error, j.lead_count > 0)
             const plain = plainRun(h0.run)
             const h = interrupted && !h0.run.spend_limit
-              ? { ...h0, run: { ...h0.run, tag: j.lead_count > 0 ? 'Partial results' : 'Stopped', label: interrupted === 'storage' ? SAVE_FAILED_LABEL : interrupted === 'stopped' ? 'Search stopped' : 'This search ended early', detail: null }, next: null }
+              ? { ...h0, run: { ...h0.run, tag: j.lead_count > 0 ? 'Partial results' : 'Stopped', label: interrupted === 'storage' ? SAVE_FAILED_LABEL : interrupted === 'stopped' ? 'Search stopped' : 'This search ended early', detail: h0.run.free_search_kept ? FREE_SEARCH_NOT_USED : null }, next: null }
               : h0.run.group === 'technical' ? { ...h0, run: plain, next: plain.next } : h0
             // until the current counts arrive, no verdict at all: never the scan-time "N need your review" for a moment
             const pending = currentRuns === null && o.kind !== 'running' && o.kind !== 'enriching'
