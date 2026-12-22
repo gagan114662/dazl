@@ -256,21 +256,24 @@ const rehearsalRuns = (() => {
   }
   return { owner: { log: '/tmp/owner.log', body: pick('/tmp/owner.log') }, next: { log: '/tmp/e2e.log', body: pick('/tmp/e2e.log') } }
 })()
-const withLog = (r: { log: string; body: string }, content: string) =>
-  run(r.body.split('\n').map(l => l.includes(`| tee ${r.log}`) ? `printf '%b\\n' '${content.replaceAll('\n', '\\n')}' | tee ${r.log}` : l).join('\n'))
+// Both the producer and the guard read the log inside run()'s private directory, so parallel runs never share a file.
+const withLog = (r: { log: string; body: string }, content: string) => {
+  const scratch = `$D/${path.basename(r.log)}`
+  return run(r.body.replaceAll(r.log, scratch).split('\n').map(l => l.includes(`| tee ${scratch}`) ? `printf '%b\\n' '${content.replaceAll('\n', '\\n')}' | tee ${scratch}` : l).join('\n'))
+}
 
 behave('behavior: the real owner rehearsal guard passes a clean log and fails on a skip, a not-run or a failure marker', () => {
   const banner = 'REHEARSAL PASSED'
   assert.equal(withLog(rehearsalRuns.owner, banner).status, 0, 'clean output with the pass banner passes')
   for (const marker of ['SKIP: no docker', 'NOT RUN: part', 'FAIL a case']) {
-    assert.notEqual(withLog(rehearsalRuns.owner, `${banner}\n${marker}`).status, 0, `${marker} must fail the step even beside the pass banner`)
+    assert.equal(withLog(rehearsalRuns.owner, `${banner}\n${marker}`).status, 1, `${marker} must fail the step even beside the pass banner`)
   }
 })
 
 behave('behavior: the real Next e2e guard passes a clean log and fails on a skip or a not-run marker', () => {
   assert.equal(withLog(rehearsalRuns.next, 'ALL PASS').status, 0)
   for (const marker of ['SKIP: no build', 'NOT RUN: part']) {
-    assert.notEqual(withLog(rehearsalRuns.next, `ALL PASS\n${marker}`).status, 0, `${marker} must fail the step`)
+    assert.equal(withLog(rehearsalRuns.next, `ALL PASS\n${marker}`).status, 1, `${marker} must fail the step`)
   }
 })
 
