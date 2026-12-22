@@ -596,35 +596,20 @@ export function discoverRecipientRefusal(db: Database.Database, tenantId: string
   }
 }
 
-// Display-only projection. The caller supplies the visible leads read from this owned job.
-export function discoverRecipientRefusalsForJob(
-  db: Database.Database, tenantId: string, jobId: string | readonly string[], leads: readonly DiscoveryRecipientLead[],
+// The caller has already read these rows from the tenant's owned leads. Dispatch still reads its own evidence.
+export function discoverRecipientRefusals(
+  db: Database.Database, tenantId: string, leads: readonly DiscoveryRecipientLead[],
+  byLead: Readonly<Record<string, DiscoveryContactEvidence[]>>,
 ): Map<string, RecipientRefusal> {
   const verdicts = new Map<string, RecipientRefusal>()
   if (!leads.length) return verdicts
 
-  const keys = (values: Iterable<string>) => JSON.stringify(Object.fromEntries(Array.from(values, value => [value, true])))
   try {
-    const jobs = typeof jobId === 'string' ? '= ?' : 'IN (SELECT key FROM json_each(?))'
-    const jobScope = typeof jobId === 'string' ? jobId : keys(jobId)
-    const evidence = db.prepare(`SELECT lead_id, kind, connector, value, label, source_url, retrieved_at
-      FROM lead_enrichments
-      WHERE tenant_id = ? AND ${DISCOVERY_CONTACT_EVIDENCE}
-        AND lead_id IN (SELECT l.id FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
-          WHERE j.user_id = ? AND j.id ${jobs} AND l.id IN (SELECT key FROM json_each(?)))
-      ORDER BY retrieved_at, id`).all(tenantId, tenantId, jobScope, keys(leads.map(lead => lead.id))) as (DiscoveryContactEvidence & { lead_id: string })[]
-    const byLead = new Map<string, DiscoveryContactEvidence[]>()
-    for (const row of evidence) {
-      const existing = byLead.get(row.lead_id)
-      if (existing) existing.push(row)
-      else byLead.set(row.lead_id, [row])
-    }
-
     const allowedAddresses = new Map<string, string>()
     let testApproved: boolean | undefined
     const approvedTestRecipient = () => testApproved ??= testRecipientApproved(db, tenantId, TEST_INBOX)
     for (const lead of leads) {
-      const email = norm(discoveryEmailFromEvidence(lead, byLead.get(lead.id) ?? [])?.address ?? '')
+      const email = norm(discoveryEmailFromEvidence(lead, byLead[lead.id] ?? [])?.address ?? '')
       if (!EMAIL_RE.test(email)) verdicts.set(lead.id, null)
       else if (!recipientAllowedWith(tenantId, email, approvedTestRecipient)) verdicts.set(lead.id, recipientRefusalCode(tenantId, email))
       else allowedAddresses.set(lead.id, email)
@@ -632,7 +617,7 @@ export function discoverRecipientRefusalsForJob(
     if (allowedAddresses.size) {
       const rows = db.prepare(`SELECT email FROM suppressions
         WHERE ${OPTED_OUT_SCOPE} AND email IN (SELECT key FROM json_each(?))`)
-        .all(tenantId, keys(allowedAddresses.values())) as { email: string }[]
+        .all(tenantId, JSON.stringify(Object.fromEntries([...allowedAddresses.values()].map(address => [address, true])))) as { email: string }[]
       const suppressed = new Set(rows.map(row => row.email))
       for (const [id, email] of allowedAddresses) verdicts.set(id, suppressed.has(email) ? 'suppressed' : null)
     }

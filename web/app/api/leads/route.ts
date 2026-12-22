@@ -1,6 +1,6 @@
 import { legacyMailboxStates } from '@/lib/outreach/lead-hold'
 import { companyFirstResults } from '@/lib/scan/company-first-results'
-import { discoverRecipientRefusalsForJob } from '@/lib/outreach/service'
+import { discoverRecipientRefusals } from '@/lib/outreach/service'
 import { hasCompanyFirstBudget } from '@/lib/company-first/product-discovery'
 import { latestLeadSourceReviews } from '@/lib/db/lead-source-reviews'
 import { currentnessHeldFromRow, currentnessRowsForJob, windowHeld } from '@/lib/outreach/currentness'
@@ -107,7 +107,7 @@ export async function GET(req: NextRequest) {
   // #386: a lookalike scan labels each lead's fit to the supplied customers from the lead's own evidence, apart from intent:
   // "with event" only when the existing timing proof backs a current event, never from the lookalike fit itself.
   const la = lookalikeOf(job)
-  const recipientRefusals = discoverRecipientRefusalsForJob(scanDb, user.tenantId, job.id, leads.filter(lead => lead.source_kind === 'discover'))
+  const recipientRefusals = discoverRecipientRefusals(scanDb, user.tenantId, leads.filter(lead => lead.source_kind === 'discover'), enr)
   const safeLeads = leads.map(l => { const t = surfaceStoredIntent(l, timingOpts); const tr = timingUnconfirmedReason(l, timingOpts)
     const mailbox = mailboxStates.get(l.id)
     return {...l, email_cannot_receive_mail: mailbox?.refused ?? false, work_email_ready: mailbox ? !!mailbox.email : undefined, stored_intent:l.intent, intent:t.intent, timing:t.timing, timing_reason:tr, day_verified:eventDayVerified(l), window_missed:tr === 'out_of_window',
