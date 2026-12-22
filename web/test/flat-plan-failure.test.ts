@@ -5,8 +5,8 @@ import { withChatgptTest } from '../lib/llm/chatgpt-test.ts'
 
 // The operator's ChatGPT test route bills nothing per question (the gateway answers a transport=codex request only with
 // `codex exec` on the flat plan, never with Claude). So a question on it that never came back, from a dropped tunnel or a
-// gateway restart, cost nothing for certain: it settles at $0 and loses that one company, never the whole search as an
-// "uncertain charge" that also blocks Try again. Off the route the same drop still ends the search accounting_uncertain.
+// gateway restart, cost nothing for certain: it settles at $0 and loses that one company instead of ending the whole
+// search. Off the route the same drop still ends the search accounting_uncertain.
 process.env.HERMES_GATEWAY_URL = 'http://hermes.fixture.test:8900/api/hermes/analyze'
 process.env.HERMES_SEARCH_URL = 'http://search.fixture.test:8001'
 process.env.DAZL_HERMES_GATEWAY_TOKEN = 'fixture-service-token-only'

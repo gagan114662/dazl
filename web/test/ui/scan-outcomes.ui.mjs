@@ -436,8 +436,9 @@ async function checkSavedSearch(width, lead) {
       assert.deepEqual([method, endpoint, body], ['POST', '/api/scan/retry', { job_id: id }])
       assert.ok(key.startsWith(`retry:${id}:`))
     } else {
-      await note.getByRole('link', { name: 'Contact support' }).waitFor()
-      assert.equal(await note.getByRole('button').count(), 0, 'a blocked search cannot be repeated')
+      // #2124: a lost step's cost does not block a repeat; the failed search was not charged to the person.
+      await note.getByRole('button', { name: 'Run search again' }).waitFor()
+      assert.equal(await note.getByRole('link', { name: 'Contact support' }).count(), 0)
     }
     await p.goto(`${base}/app/leads?job_id=${running}`, { waitUntil: 'domcontentloaded' })
     await p.getByTestId('scan-quiet').waitFor()
