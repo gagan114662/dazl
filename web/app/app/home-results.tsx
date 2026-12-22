@@ -166,7 +166,7 @@ export default function HomeResultsPanel() {
               <td data-label="Replied">{s.replied ?? 'Unknown'}</td><td data-label="Interested">{s.interested ?? 'Unknown'}</td>
             </tr>)}</tbody>
           </table></div>
-          <p className="home-count">{bySignalFootnote(t.leads, r.companies, r.unnamed_leads)}</p>
+          <p className="home-count">{bySignalFootnote(t.leads, r.companies, r.unnamed_leads)}. Signal counts use lead records; checked-company totals can include other results.</p>
         </div>}
         <div className="home-activity">
           {r.latest_leads.length > 0 && <div className="home-column">
