@@ -1,4 +1,4 @@
 c1e708a063b398b20f6876c18ffc22143564d7d2ff9bfdc595bc5da3d8691d6a  scripts/staging-fixture-988.mts
 a82f032735d049e00cf82bd58a30f13add328a8ec00b25a140a43d1dd7c13d19  scripts/staging-fixture-988-checks.mts
 9359974ff5d552c3ee3ed40c689cfb72d013f3d1fcf837dc69a345e60341a0d7  lib/staging.ts
-bd64e869530ee5725e94eb510c776d89e4775a52fa55196d43057e7c76ec8981  lib/health-smoke.mjs
+c21b9aeb4e817107ee3fa8204b9842cada77029457ca3a5d2c660c4d9531e18e  lib/health-smoke.mjs

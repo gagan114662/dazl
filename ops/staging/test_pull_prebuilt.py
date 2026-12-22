@@ -106,6 +106,9 @@ def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+ATT = '0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0'  # the installer's per-attempt id
+
+
 class PullPrebuiltTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.t = T = Path(self.tmp.name)
@@ -289,7 +292,7 @@ class PullPrebuiltTest(unittest.TestCase):
         d = self.t / 'rel' / sha / 'ops/staging'; d.mkdir(parents=True)
         for up in (d, d.parent, d.parent.parent, d.parent.parent.parent): up.chmod(0o755)  # writable by the owner only, whatever the umask
         (d / 'deploy.sh').write_text((self.t / 'lib/deploy.sh').read_text()); (d / 'deploy.sh').chmod(0o755)
-        (self.t / 'pstate').mkdir(exist_ok=True); (self.t / 'pstate' / 'want').write_text(f'{sha} {d / "deploy.sh"}\n')
+        (self.t / 'pstate').mkdir(exist_ok=True); (self.t / 'pstate' / 'want').write_text(f'{sha} {d / "deploy.sh"} {ATT}\n')
 
     def test_a_request_file_names_the_commit_and_is_taken_once_and_holds_staging(self):
         (self.t / 'main').write_text(C); self.publish(B); self.publish(C); self.request(B)
@@ -299,8 +302,23 @@ class PullPrebuiltTest(unittest.TestCase):
         self.assertGreater(int((self.t / 'pstate' / 'hold').read_text().split()[0]), int(__import__('time').time()))
         digest = (self.t / 'pstate' / f'manifest-{B}.sha256').read_text().strip()
         self.assertEqual(len(digest), 64)
-        self.assertEqual((self.t / 'pstate' / 'live').read_text().strip(), f'{B} {digest}', 'one record of which build is live')
-        self.assertEqual((self.t / 'pstate' / 'hold').read_text().split()[1], B, 'the hold names the commit that took it')
+        live = (self.t / 'pstate' / 'live').read_text().split()
+        self.assertEqual(live[:3], [B, digest, ATT], 'one record of which build is live, and which attempt put it there')
+        self.assertEqual(len(live[3]), 64, 'and which scripts did')
+        self.assertEqual((self.t / 'pstate' / 'hold').read_text().split()[1:], [B, ATT], 'the hold names the attempt that took it')
+
+    # Intent (review, seal the scripts): a release check may reuse a live commit only when this release's own scripts put it there.
+    def test_a_live_commit_is_reused_only_when_the_same_scripts_put_it_there(self):
+        self.publish(B); self.request(B)
+        self.assertEqual(self.run_pull().returncode, 0)
+        deploy = self.t / 'rel' / B / 'ops/staging' / 'deploy.sh'
+        (self.t / 'pstate' / 'want').write_text(f'{B} {deploy} 1111aaaa-0000-0000-0000-000000000000\n')
+        self.assertEqual(self.run_pull().returncode, 0)
+        self.assertEqual((self.t / 'pstate' / 'live').read_text().split()[2], '1111aaaa-0000-0000-0000-000000000000', 'a rerun is re-attested')
+        deploy.write_text(deploy.read_text() + '\n# another release\n')
+        (self.t / 'pstate' / 'want').write_text(f'{B} {deploy} 2222bbbb-0000-0000-0000-000000000000\n')
+        r = self.run_pull(); self.assertNotEqual(r.returncode, 0)
+        self.assertIn('other scripts', r.stderr)
 
     # Intent (review): a commit live with no record of which build it is stays unconfirmed; a named release check refuses it.
     def test_a_live_commit_with_an_unrecorded_build_is_not_confirmed_to_a_release_check(self):

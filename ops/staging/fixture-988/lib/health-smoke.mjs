@@ -7,8 +7,11 @@
 import { readFileSync, realpathSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
-// The readiness rule is version 1 of ops/health-judge-vectors.json; the standalone probes carry a copy and test it against the same vectors.
+// The one readiness rule, version 1 of ops/health-judge-vectors.json. Every reader that decides ready or not imports this file or is
+// handed it packaged beside it (the uptime probe's installer, the staging fixture, the off-host Lambda's embedded copy); each keeps
+// its own transport, alerts and expected-identity checks.
 export const JUDGE_VERSION = 1
+export const isReady = (status, body) => status === 200 && !!body && typeof body === 'object' && !Array.isArray(body) && body.ok === true && typeof body.commit === 'string' && /^[0-9a-f]{40}$/.test(body.commit)
 
 export function verdict(status, body, { commit, instance } = {}) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return `HTTP ${status}, body is not a JSON object`
@@ -18,7 +21,7 @@ export function verdict(status, body, { commit, instance } = {}) {
     const down = Object.entries(body.checks ?? {}).filter(([, c]) => c && c.ok === false).map(([k]) => k)
     return `HTTP ${status}, not ok${down.length ? ` (${down.join(', ')} not answering)` : ''}`
   }
-  if (!commit && typeof body.commit !== 'string' || !/^[0-9a-f]{40}$/.test(body.commit)) return `no full commit in the answer: ${JSON.stringify(body.commit ?? null)}`
+  if (!isReady(status, body)) return `no full commit in the answer: ${JSON.stringify(body.commit ?? null)}`
   return null
 }
 

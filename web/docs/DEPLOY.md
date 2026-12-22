@@ -71,7 +71,7 @@ use. The first real run of a release's production scripts is its production depl
 `/usr/local/lib/dazl-staging/` (remove `contain.py`, `carry-static.sh` and `health-smoke.mjs` there only if they were not there
 before). Also put back the helpers the block deletes from `/usr/local/lib/dazl-prod/` (`pull-release.sh`, `check-pages.py`,
 `check-hydration.mjs`, `check-bridge.py`) from the copies you kept, and take the restored files from the same reviewed commit as
-the scripts they came with, never from a newer one. Then `systemctl daemon-reload`. The releases already running keep serving; the installer's store under
+the scripts they came with, never from a newer one. For each of `contain.py`, `carry-static.sh` and `health-smoke.mjs` in `/usr/local/lib/dazl-staging/`, put back the copy you saved when one existed and remove the file when none did; the same goes for every other path the block writes, so each ends with its prior contents or its prior absence. Then `systemctl daemon-reload`. The releases already running keep serving; the installer's store under
 `/usr/local/lib/dazl-release/` can stay. The #1083 migration (`ops/owner/migrate-prod-app-user-1083.sh`) installs and, on
 `--rollback`, restores the same two production files; it is not a second bootstrap.
 
@@ -80,13 +80,13 @@ workflow and reading its result need no root and can be done by anyone allowed t
 
 **Require exit 0 from `ops/prod/check-installed.sh`.** With no arguments it compares the two installed files and the unit
 template against the checkout by SHA-256. Look for three `installed = repo` lines. As root it also checks that
-`ubuntu` can read and execute `run-release.sh`. Stop on any mismatch or access error. The deploy separately checks
+`dazl-prod`, the service unit's user, can read and execute `run-release.sh`. Stop on any mismatch or access error. The deploy separately checks
 that the scripts and their parent directories are root-owned and protected against other users writing to them.
 Use real files and directories. Symlinks and the old `legacy-v1` script are unsuitable.
 
 The blue/green pair uses **:3104 and :3105**. Before starting the spare instance, v2 writes `DAZL_RELEASE` to
 `/etc/dazl-prod/ports/<port>.conf`. The `dazl-prod@.service` template reads that file and runs
-`/usr/local/lib/dazl-prod/run-release.sh %i` as `ubuntu`. The runner loads the release's `.release.env` and starts
+`/usr/local/lib/dazl-prod/run-release.sh %i` as `dazl-prod`. The runner loads the release's `.release.env` and starts
 Next.js. Let v2 manage the instances, port files and boot settings.
 
 ### Serve page files ahead of the app (one-time, as root)

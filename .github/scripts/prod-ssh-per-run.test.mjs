@@ -102,7 +102,7 @@ test('id-token: write is granted to the SSH jobs and to nothing else', () => {
 
 test('the SSH steps themselves are unchanged and unconditional', () => {
   const wf = workflows.find(w => w.file === 'prod-deploy.yml').text
-  assert.ok(wf.includes('        run: ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD $SHA --checks=$MANIFEST"\n'))
+  assert.ok(wf.includes('        run: ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD $SHA --checks=$MANIFEST --attempt=$ATTEMPT"\n'))
   assert.ok(wf.includes("          printf '%s\\n' \"$K\" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy\n"))
   for (const job of sshJobs) for (const s of job.steps) {
     if (/Open SSH|Close SSH|configure-aws-credentials/.test(s)) continue

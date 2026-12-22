@@ -32,7 +32,7 @@ then on dazl.ai. Only a change to `ops/release/installer.sh` or `run-release.sh`
 **Installing and rolling back the installer (the one root step):** one pinned procedure, in
 [`web/docs/DEPLOY.md`](../../web/docs/DEPLOY.md#install-the-release-installer-the-one-step-that-needs-root). It installs the installer
 (as `deploy-prod.sh`), `run-release.sh`, the unit and the staging scripts, and says how to put every replaced file back.
-`ops/prod/check-installed.sh` verifies the two files in `/usr/local/lib/dazl-prod`. The run environment is managed separately;
+`ops/prod/check-installed.sh` verifies the two files in `/usr/local/lib/dazl-prod`. Each release then runs as `deploy-prod.sh --staging <sha> --checks=<batch file>`, the checks, `deploy-prod.sh --staged <sha> --checks=<batch file> --attempt=<id the staging step printed>` and `deploy-prod.sh <sha> --checks=<batch file> --attempt=<id>`; the workflow does this. The run environment is managed separately;
 do not overwrite it when installing scripts or pulling a release.
 
 ## The home page's bridge (GetFoolish/dazl-qa#49)

@@ -100,11 +100,13 @@ extract() {
 }
 
 if [ "${1:-}" = --extract ]; then extract "${2:?usage: pull-prebuilt.sh --extract DIR}"; exit 0; fi
-WANT=${STAGING_SHA:-}
+WANT=${STAGING_SHA:-}; ATTEMPT=-
 # The release installer starts this unit (so its settings, lock and time limit apply) and names the commit and the release's own
 # deploy.sh in a root-written request file; a request is read once and removed. A timer run finds none.
 if [ -z "$WANT" ] && [ -f "$PSTATE/want" ] && [ ! -L "$PSTATE/want" ]; then
-  read -r want_sha want_deploy < "$PSTATE/want" || true; rm -f -- "$PSTATE/want"
+  read -r want_sha want_deploy want_attempt < "$PSTATE/want" || true; rm -f -- "$PSTATE/want"
+  [[ ${want_attempt:-} =~ ^[0-9a-f-]{36}$ ]] || fail "the release request names no attempt; nothing done"
+  ATTEMPT=$want_attempt
   [[ ${want_deploy:-} =~ ^/[A-Za-z0-9._/-]+/${want_sha:-x}/ops/staging/deploy\.sh$ ]] || fail "the release request names no release deploy script; nothing done"
   WANT=$want_sha; DEPLOY=$want_deploy
 fi
@@ -163,11 +165,19 @@ if [ $dry = 0 ]; then
   else flock -n 8 || { log "another pull is running"; exit 0; }; fi
 fi
 # A release check holds staging on its commit until the hold's time (an interrupted check cannot keep it for ever); the timer's own runs leave it alone.
-if [ -n "$WANT" ] && [ $dry = 0 ]; then echo "$(( $(date +%s) + ${STAGING_HOLD_S:-3600} )) $WANT" > "$PSTATE/hold"; fi
+if [ -n "$WANT" ] && [ $dry = 0 ]; then echo "$(( $(date +%s) + ${STAGING_HOLD_S:-3600} )) $WANT $ATTEMPT" > "$PSTATE/hold"; fi
 if [ -z "$WANT" ]; then
   until=$(cut -d" " -f1 "$PSTATE/hold" 2>/dev/null || true)
   if [[ $until =~ ^[0-9]{1,12}$ ]] && [ "$(date +%s)" -lt "$until" ]; then log "held for a release check until $(date -d "@$until" -Is); nothing done"; exit 0; fi
 fi
+
+# The code that puts a commit on staging: the deploy script and the extractor it is given. A release request runs the release's own
+# pair (the extractor beside its deploy.sh when the release carries one); a timer run uses the installed pair.
+self=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
+[ -z "$WANT" ] || [ "$ATTEMPT" = - ] || ! [ -f "$(dirname "$DEPLOY")/pull-prebuilt.sh" ] || self=$(dirname "$DEPLOY")/pull-prebuilt.sh
+scripts_id() { cat -- "$DEPLOY" "$self" 2>/dev/null | sha256sum | cut -c1-64; }
+# What is live, in one line written only after a commit is on staging: "<commit> <build digest> <attempt> <scripts>".
+write_live() { echo "$main_sha $(cat -- "$PSTATE/manifest-$main_sha.sha256") $ATTEMPT $(scripts_id)" > "$PSTATE/live"; }
 
 # 1. the commit to deploy: main's head, or the one a release check asks for
 if [ -n "$WANT" ]; then main_sha=$WANT
@@ -178,7 +188,14 @@ is_sha "$main_sha" || fail "could not read main's head commit from $REPO_URL; no
 if [ -f "$CURRENT_FILE" ] && [ "$(cat "$CURRENT_FILE" 2>/dev/null)" = "$main_sha" ]; then
   [ $dry = 0 ] || log "dry run: $main_sha (main) is already live ($CURRENT_FILE); nothing to do"
   # A leftover .pending digest means an earlier run died between making the commit live and recording which build it was.
-  [ -z "$WANT" ] || [ ! -e "$PSTATE/manifest-$main_sha.pending" ] || fail "$main_sha is live but which build it is was never recorded; deploy another commit and ask again"
+  if [ "$ATTEMPT" != - ] && [ $dry = 0 ]; then
+    # A release check may reuse a commit that is already live only when what put it there was this release's own code and build.
+    [ ! -e "$PSTATE/manifest-$main_sha.pending" ] || fail "$main_sha is live but which build it is was never recorded; deploy another commit and ask again"
+    [ ! -f "$PSTATE/live" ] || read -r l_sha l_dig l_att l_scr < "$PSTATE/live" || true
+    [ "${l_sha:-}" = "$main_sha" ] && [ "$l_dig" = "$(cat -- "$PSTATE/manifest-$main_sha.sha256" 2>/dev/null)" ] && [ "${l_scr:-}" = "$(scripts_id)" ] \
+      || fail "$main_sha is live but was put there by other scripts or an unrecorded build; deploy another commit and ask again"
+    write_live
+  fi
   exit 0
 fi
 stamp_path="$PSTATE/failed-$main_sha"
@@ -323,8 +340,8 @@ PY
 else log "no staging database at $db yet; nothing to back up"; fi
 
 # 7. deploy.sh does the rest, with the verified build as its build step
-self=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
 build="bash '$self' --extract '$DL'"
+rm -f -- "$PSTATE/live"   # unknown until this deploy finishes: an interrupted switch leaves no receipt of the old build
 st=0; STAGING_SHA=$WANT STAGING_BUILD=$build timeout --kill-after=60 "$DEPLOY_ALLOWANCE_S" bash "$DEPLOY" 8>&- || st=$?
 now=
 [ -f "$CURRENT_FILE" ] && [ "$(cat "$CURRENT_FILE" 2>/dev/null)" = "$main_sha" ] && now=1
@@ -335,7 +352,7 @@ if { [ $st = 124 ] || [ $st = 137 ]; } && [ -n "$now" ]; then log "deploy.sh was
 [ $st = 0 ] || fail "deploy.sh failed for $main_sha (exit $st); retrying after ${RETRY_AFTER_S}s; the downloaded build is kept"
 if [ -n "$now" ]; then
   mv -f -- "$PSTATE/manifest-$main_sha.pending" "$PSTATE/manifest-$main_sha.sha256"
-  echo "$main_sha $(cat -- "$PSTATE/manifest-$main_sha.sha256")" > "$PSTATE/live"
+  write_live
   rm -f -- "$PSTATE"/failed-* "$DL"/staging-*
   log "live: $main_sha"
 elif [ -n "$WANT" ]; then fail "deploy.sh made no change (another deploy running, or low disk); staging does not serve $main_sha"

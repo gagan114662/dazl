@@ -655,7 +655,12 @@ log "7/10 local smoke on :$NEW ok [$SMOKE_PATHS] + sign-up pages + hydration"
 # Publishing here only adds files under names no live release uses with other bytes, so a deploy that aborts later (boot, switch
 # or public smoke) leaves every file the live release serves as it was; older releases' files are dropped only after the switch held.
 as_app python3 -I "$PUBLISH" --no-prune "$STATIC_DIR" "$LIVE_WEB" "$DIR/web" || { stop_port "$NEW" "page files not published" || true; die "could not publish the page files of both releases; NOT switching (dazl.ai still on :$LIVE)"; }
-[ "$(curl -fsS --max-time 10 "$PUBLIC_URL/_next/static/dazl-static-probe" 2>/dev/null || true)" = "$(cat -- "$STATIC_DIR/_next/static/dazl-static-probe" 2>/dev/null || echo unreadable)" ] || { stop_port "$NEW" "page files not served" || true; die "$PUBLIC_URL does not serve $STATIC_DIR ahead of the app (web/docs/DEPLOY.md, Serve page files ahead of the app); NOT switching (dazl.ai still on :$LIVE)"; }
+marker_ok() { # the public site answers 200, completely, with exactly the value this publication wrote (no redirect followed)
+  local t code; t=$(mktemp) || return 1
+  code=$(curl -sS --max-time 10 -o "$t" -w '%{http_code}' "$PUBLIC_URL/_next/static/dazl-static-probe" 2>/dev/null) || { rm -f "$t"; return 1; }
+  [ "$code" = 200 ] && [ -s "$t" ] && cmp -s -- "$t" "$STATIC_DIR/_next/static/dazl-static-probe"; local r=$?; rm -f "$t"; return $r
+}
+marker_ok || { stop_port "$NEW" "page files not served" || true; die "$PUBLIC_URL does not serve $STATIC_DIR ahead of the app (web/docs/DEPLOY.md, Serve page files ahead of the app); NOT switching (dazl.ai still on :$LIVE)"; }
 
 # --- 8+9. switch, public smoke, stability window; auto-rollback on any failure
 if ! boot_prepare "$NEW" "$LIVE"; then

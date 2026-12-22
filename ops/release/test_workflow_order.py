@@ -15,6 +15,7 @@ import yaml
 WORKFLOW = Path(__file__).resolve().parents[2] / '.github' / 'workflows' / 'prod-deploy.yml'
 CHECKS = '--checks=ops/acceptance/batches/x.json'
 SHA = 'c' * 40
+ATTEMPT = '0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0'
 
 
 def steps():
@@ -39,26 +40,28 @@ class WorkflowOrder(unittest.TestCase):
         """Runs the steps; returns (calls the stand-ins logged, name of the step that failed or None)."""
         with tempfile.TemporaryDirectory() as t:
             t = Path(t); (t / 'bin').mkdir(); log = t / 'calls.log'
-            (t / 'bin' / 'ssh').write_text('#!/bin/sh\nfor a; do last=$a; done\necho "ssh $last" >> "$LOG"\n')
+            (t / 'bin' / 'ssh').write_text('#!/bin/sh\nfor a; do last=$a; done\necho "ssh $last" >> "$LOG"\ncase "$last" in *--staging*) echo "release: staging serves"; echo "attempt=$ATTEMPT_ID";; esac\n')
             (t / 'bin' / 'curl').write_text('#!/bin/sh\necho 200\n')
             (t / 'bin' / 'node').write_text('#!/bin/sh\necho "node $*" >> "$LOG"\ncase "$*" in *"$FAIL"*) [ -n "$FAIL" ] && exit 1;; esac\nexit 0\n')
             (t / 'bin' / 'gh').write_text('#!/bin/sh\necho "[]"\n')
             for n in ('ssh', 'curl', 'node', 'gh'): (t / 'bin' / n).chmod(0o755)
             env = {'PATH': f"{t / 'bin'}:{os.environ['PATH']}", 'LOG': str(log), 'FAIL': fail or '', 'H': 'host', 'U': 'u',
                    'CMD': 'installer', 'SHA': SHA, 'MANIFEST': 'ops/acceptance/batches/x.json',
-                   'RUNNER_TEMP': str(t), 'GITHUB_REPOSITORY': 'o/r'}
+                   'RUNNER_TEMP': str(t), 'GITHUB_REPOSITORY': 'o/r', 'GITHUB_ENV': str(t / 'env'), 'ATTEMPT_ID': ATTEMPT}
             failed = None
             for s in steps():
                 r = subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', s['run']], cwd=t, env=env, capture_output=True, text=True)
                 if r.returncode != 0:
                     failed = s['name']; break
+                if (t / 'env').exists():  # what a step appends to GITHUB_ENV reaches the steps after it
+                    env.update(l.split('=', 1) for l in (t / 'env').read_text().splitlines() if '=' in l)
             return (log.read_text().splitlines() if log.exists() else []), failed
 
     def test_a_good_release_goes_to_staging_then_is_checked_then_goes_live_then_is_checked_again(self):
         calls, failed = self.play()
         self.assertIsNone(failed)
         ssh = [c for c in calls if c.startswith('ssh')]
-        self.assertEqual(ssh, [f'ssh installer --staging {SHA} {CHECKS}', f'ssh installer --staged {SHA} {CHECKS}', f'ssh installer {SHA} {CHECKS}'])
+        self.assertEqual(ssh, [f'ssh installer --staging {SHA} {CHECKS}', f'ssh installer --staged {SHA} {CHECKS} --attempt={ATTEMPT}', f'ssh installer {SHA} {CHECKS} --attempt={ATTEMPT}'])
         batches = [c for c in calls if 'run-batch' in c]
         self.assertEqual([b.split()[3] for b in batches], ['https://staging.dazl.ai', 'https://dazl.ai'])
         self.assertLess(calls.index(ssh[2]), calls.index(batches[1]))
@@ -67,14 +70,14 @@ class WorkflowOrder(unittest.TestCase):
     def test_a_failing_staging_check_stops_before_production_is_touched(self):
         calls, failed = self.play(fail='run-batch.mjs ops/acceptance/batches/x.json https://staging.dazl.ai')
         self.assertTrue(failed.startswith('Staging checks'))
-        self.assertEqual([c for c in calls if c.startswith('ssh')], [f'ssh installer --staging {SHA} {CHECKS}', f'ssh installer --unhold {SHA}'],
+        self.assertEqual([c for c in calls if c.startswith('ssh')], [f'ssh installer --staging {SHA} {CHECKS}', f'ssh installer --unhold {SHA} --attempt={ATTEMPT}'],
                          'a failed check gives staging back to its timer and nothing reaches production')
         self.assertFalse([c for c in calls if 'https://dazl.ai' in c])
 
     def test_a_staging_that_does_not_serve_the_commit_stops_before_production_is_touched(self):
         calls, failed = self.play(fail='health-smoke.mjs https://staging.dazl.ai')
         self.assertTrue(failed.startswith('Staging checks'))
-        self.assertEqual([c for c in calls if c.startswith('ssh')], [f'ssh installer --staging {SHA} {CHECKS}', f'ssh installer --unhold {SHA}'])
+        self.assertEqual([c for c in calls if c.startswith('ssh')], [f'ssh installer --staging {SHA} {CHECKS}', f'ssh installer --unhold {SHA} --attempt={ATTEMPT}'])
 
 
 if __name__ == '__main__':

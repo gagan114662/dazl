@@ -44,14 +44,15 @@ is_sha() { [[ ${1:-} =~ ^[0-9a-f]{40}$ ]]; }
 # The deploy key's forced command hands everything after the script's path over as ONE argument.
 if [ $# -eq 1 ] && [[ $1 == *[[:space:]]* ]] && [[ $1 != *$'\n'* ]]; then
   read -r -a WORDS <<<"$1"; split=0; [ ${#WORDS[@]} -ge 2 ] && split=1
-  for w in ${WORDS[@]+"${WORDS[@]}"}; do [[ $w =~ ^([0-9a-f]{40}|--bridge-check=(fatal|warn|off)|--checks=[A-Za-z0-9._/-]+|--staging|--staged|--unhold)$ ]] || split=0; done
+  for w in ${WORDS[@]+"${WORDS[@]}"}; do [[ $w =~ ^([0-9a-f]{40}|--bridge-check=(fatal|warn|off)|--checks=[A-Za-z0-9._/-]+|--attempt=[0-9a-f-]{36}|--staging|--staged|--unhold)$ ]] || split=0; done
   [ "$split" = 1 ] && set -- "${WORDS[@]}"
 fi
-FLAGS=(); ARGS=(); mode=prod; CHECKS=
+FLAGS=(); ARGS=(); mode=prod; CHECKS=; GIVEN_ATTEMPT=
 for a in "$@"; do
   case "$a" in
     --bridge-check=*) FLAGS+=("$a") ;;
     --checks=*) CHECKS=${a#--checks=} ;;
+    --attempt=*) GIVEN_ATTEMPT=${a#--attempt=} ;;
     --staging) mode=staging ;;
     --staged) mode=staged ;;
     --unhold) mode=unhold ;;
@@ -133,13 +134,17 @@ fresh_record() { # <file> -> succeeds when it names this commit's current script
   local f=$1 at; [ -f "$f" ] && [ ! -L "$f" ] || return 1
   [ "$(read_field "$f" sha)" = "$SHA" ] && [ "$(read_field "$f" ops_tree)" = "$OPS_TREE" ] || return 1
   [ "$(read_field "$f" checks)" = "$(checks_id "this release")" ] && [ "$(read_field "$f" bundle)" = "${BUNDLE##*/}:$(tree_digest "$BUNDLE")" ] || return 1
-  [ "$(read_field "$f" puller)" = "$(puller_id)" ] || return 1
+  [ -n "$(read_field "$f" scripts)" ] && [ "$(read_field "$f" scripts)" = "$(scripts_id)" ] && [ "$(read_field "$f" attempt)" = "$GIVEN_ATTEMPT" ] || return 1
   at=$(read_field "$f" at); [[ $at =~ ^[0-9]+$ ]] && [ $(( $(date +%s) - at )) -le "$PASS_TTL" ]
 }
 
-# The staging unit runs the hand-installed receiver, not the release's copy: its content is part of what the pass names, so a receiver
-# replaced between the checks and production, or a pass made with another one, is refused.
-puller_id() { sha256sum -- "$STAGING_PULLER" 2>/dev/null | cut -c1-64 || true; }
+# The code that puts a commit on staging: the release's deploy script and the extractor given to it (the release's own, else the installed
+# receiver). Empty when either is missing, which no pass accepts.
+scripts_id() {
+  local x=$BUNDLE/ops/staging/pull-prebuilt.sh; [ -f "$x" ] || x=$STAGING_PULLER
+  [ -f "$BUNDLE/ops/staging/deploy.sh" ] && [ -f "$x" ] || return 0
+  cat -- "$BUNDLE/ops/staging/deploy.sh" "$x" | sha256sum | cut -c1-64
+}
 
 # What a pass is bound to besides the commit: the check list's content id in the release, and the production build's manifest.
 checks_id() {
@@ -162,19 +167,23 @@ staging_pstate() {
 }
 # Only the hold a release check of this commit took, and with it that check's record, so a failed check certifies nothing: a timer run that happens to be working is not touched, it just no longer
 # finds a hold afterwards.
-hold_owner() { sed -n 's/^[0-9]* //p' "$PSTATE/hold" 2>/dev/null | head -n 1; }
+hold_owner() { awk 'NR == 1 {print $2 " " $3}' "$PSTATE/hold" 2>/dev/null; }
 unhold() {
   staging_pstate
-  if [ -f "$STORE/.staging/$SHA" ] || [ -f "$STORE/.passed/$SHA" ]; then
-    # A hold names the commit that took it, so a late cleanup of an older attempt never releases a newer one.
-    [ "$(hold_owner)" != "$SHA" ] || rm -f -- "$PSTATE/hold"
-    rm -f -- "$STORE/.staging/$SHA" "$STORE/.passed/$SHA"
-  fi
+  # Only the attempt that took the hold ends it, and only its own records go: a late cleanup of an older attempt of the same commit leaves a newer one whole.
+  [ -n "$GIVEN_ATTEMPT" ] || return 0
+  [ "$(hold_owner)" != "$SHA $GIVEN_ATTEMPT" ] || rm -f -- "$PSTATE/hold"
+  for f in "$STORE/.staging/$SHA" "$STORE/.passed/$SHA"; do
+    [ "$(read_field "$f" attempt)" != "$GIVEN_ATTEMPT" ] || rm -f -- "$f"
+  done
 }
 # Staging must still serve exactly the build the pass was recorded for: pull-prebuilt writes `live` only once a commit is live.
 staging_still_serves() { # <record file>
+  local hold_until
   staging_pstate
-  [ "$(cat -- "$PSTATE/live" 2>/dev/null)" = "$SHA $(read_field "$1" staging_manifest)" ] || die "staging no longer serves the build $SHA was checked on; run --staging again; dazl.ai is untouched"
+  [ "$(cat -- "$PSTATE/live" 2>/dev/null)" = "$SHA $(read_field "$1" staging_manifest) $(read_field "$1" attempt) $(read_field "$1" scripts)" ] || die "staging no longer serves the build $SHA was checked on; run --staging again; dazl.ai is untouched"
+  hold_until=$(awk 'NR == 1 {print $1}' "$PSTATE/hold" 2>/dev/null || true)
+  [ "$(hold_owner)" = "$SHA $(read_field "$1" attempt)" ] && [[ $hold_until =~ ^[0-9]+$ ]] && [ "$hold_until" -gt "$(date +%s)" ] || die "the staging check of $SHA no longer holds staging; run --staging again; dazl.ai is untouched"
 }
 
 case "$mode" in
@@ -188,21 +197,23 @@ case "$mode" in
     # own deploy.sh. The state folder is the unit's own, read from its settings.
     staging_pstate
     install -d -m 700 "$PSTATE"
-    echo "$SHA $BUNDLE/ops/staging/deploy.sh" > "$PSTATE/want"; chmod 600 "$PSTATE/want"
+    ATTEMPT=$(cat /proc/sys/kernel/random/uuid); GIVEN_ATTEMPT=$ATTEMPT
+    echo "$SHA $BUNDLE/ops/staging/deploy.sh $ATTEMPT" > "$PSTATE/want"; chmod 600 "$PSTATE/want"
     st=0; timeout --kill-after=30 "$STAGING_RUN_S" systemctl start "$STAGING_UNIT" 7>&- || st=$?
     if [ "$st" != 0 ] || [ -e "$PSTATE/want" ]; then
       rm -f -- "$PSTATE/want" "$PSTATE/hold"; [ "$st" != 124 ] || systemctl stop "$STAGING_UNIT" 2>/dev/null || true
       die "staging did not take $SHA (exit $st); dazl.ai is untouched"
     fi
     STAGING_MANIFEST=$(cat -- "$PSTATE/manifest-$SHA.sha256" 2>/dev/null || true)
-    [ "$(cat -- "$PSTATE/live" 2>/dev/null)" = "$SHA $STAGING_MANIFEST" ] || STAGING_MANIFEST=
+    [ -n "$(scripts_id)" ] && [ "$(cat -- "$PSTATE/live" 2>/dev/null)" = "$SHA $STAGING_MANIFEST $ATTEMPT $(scripts_id)" ] || STAGING_MANIFEST=
     [[ $STAGING_MANIFEST =~ ^[0-9a-f]{64}$ ]] || die "staging did not report which build it took for $SHA; dazl.ai is untouched"
     {
       record_line sha "$SHA"; record_line ops_tree "$OPS_TREE"; record_line at "$(date +%s)"
       record_line checks "$CHECKS_ID"; record_line bundle "${BUNDLE##*/}:$(tree_digest "$BUNDLE")"
-      record_line puller "$(puller_id)"; record_line staging_manifest "$STAGING_MANIFEST"; record_line prod_manifest "$PROD_MANIFEST"
+      record_line scripts "$(scripts_id)"; record_line attempt "$ATTEMPT"; record_line staging_manifest "$STAGING_MANIFEST"; record_line prod_manifest "$PROD_MANIFEST"
     } > "$STORE/.staging/$SHA"
-    log "staging serves $SHA" ;;
+    staging_still_serves "$STORE/.staging/$SHA"
+    log "staging serves $SHA"; echo "attempt=$ATTEMPT" ;;
   unhold) unhold; log "staging is given back to its timer" ;;
   staged)
     fresh_record "$STORE/.staging/$SHA" || die "$SHA was not released to staging with these scripts a short while ago; run --staging first"
@@ -221,6 +232,6 @@ case "$mode" in
     rm -f -- "$STORE/.passed/$SHA"
     # The checks after the switch compare staging with dazl.ai, so staging stays on this commit while they run, then goes back. The workflow
 # bounds those steps (5 + 20 minutes) and closes SSH before them, so the hold is that bound plus a margin and ends by expiry.
-    staging_pstate; [ "$(hold_owner)" != "$SHA" ] || echo "$(( $(date +%s) + ${DAZL_HOLD_AFTER_SWITCH_S:-1800} )) $SHA" > "$PSTATE/hold"
+    staging_pstate; [ "$(hold_owner)" != "$SHA $GIVEN_ATTEMPT" ] || echo "$(( $(date +%s) + ${DAZL_HOLD_AFTER_SWITCH_S:-1800} )) $SHA $GIVEN_ATTEMPT" > "$PSTATE/hold"
     point_current "$BUNDLE"; prune ;;
 esac

@@ -5,6 +5,7 @@ scripts". Real git repositories stand in for GitHub; the store, mirror and lock 
 deploy script is a stand-in that records which commit's copy ran and with what arguments.
 """
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -32,11 +33,12 @@ P=$STUB_PSTATE
 case "$1" in
   show) echo "PROD_ENV_FILE=/etc/prod.env STAGING_PREBUILT_STATE=$P" ;;
   start) [ -z "$STUB_HANG" ] || sleep 20
-         read sha dep < "$P/want" || exit 1; rm -f "$P/want"
+         read sha dep att < "$P/want" || exit 1; rm -f "$P/want"
          echo "staging sha=$sha deploy=$dep" >> "$RAN"
          [ "${STAGING_EXIT:-0}" = 0 ] || exit 1
          printf "%s000000000000000000000000\n" "$sha" > "$P/manifest-$sha.sha256"
-         [ -n "$STUB_NOLIVE" ] || echo "$sha $(cat "$P/manifest-$sha.sha256")" > "$P/live" ;;
+         echo "$(( $(date +%s) + 3600 )) $sha $att" > "$P/hold"
+         [ -n "$STUB_NOLIVE" ] || echo "$sha $(cat "$P/manifest-$sha.sha256") $att $(cat "$dep" "$(dirname "$dep")/pull-prebuilt.sh" | sha256sum | cut -c1-64)" > "$P/live" ;;
   stop) echo "stop $2" >> "$RAN" ;;
 esac
 ''')
@@ -78,7 +80,7 @@ printf '%s' "$MANIFEST_BODY" > "$out"; echo 200
     def sha_of(self, ref):
         return git(self.repo, 'rev-parse', ref)
 
-    def run_installer(self, *args, repo=None, checks='ops/acceptance/batch.json', **env):
+    def run_installer(self, *args, repo=None, checks='ops/acceptance/batch.json', attempt=None, **env):
         # every step of a release names the same check list, as the workflow does
         if checks and args and args[0] not in ('--unhold', '--rollback', '--status', '--stop-port', '--prepare') and not args[0].startswith('--prepare'):
             args = (*args[:-1], f'{args[-1]} --checks={checks}') if len(args) == 1 and ' ' in args[0] else (*args, f'--checks={checks}')
@@ -87,7 +89,13 @@ printf '%s' "$MANIFEST_BODY" > "$out"; echo 200
              'DAZL_RELEASE_LOCK': str(self.t / 'lock'), 'PROD_PORTCONF_DIR': str(self.t / 'portconf'),
              'DAZL_STAGING_PSTATE': str(self.t / 'pstate'), 'STUB_PSTATE': str(self.t / 'pstate'), 'MANIFEST_BODY': '{"build": "A"}'}
         e.update(env)
-        return subprocess.run(['bash', str(INSTALLER), *args], env=e, capture_output=True, text=True, timeout=120)
+        attempt = getattr(self, 'attempt', None) if attempt is None else attempt
+        if attempt and args and args[0] != '--staging' and not args[0].startswith(('--prepare', '--rollback', '--status', '--stop-port')):
+            args = (*args[:-1], f'{args[-1]} --attempt={attempt}') if len(args) == 1 and ' ' in args[0] else (*args, f'--attempt={attempt}')
+        r = subprocess.run(['bash', str(INSTALLER), *args], env=e, capture_output=True, text=True, timeout=120)
+        m = re.search(r'^attempt=([0-9a-f-]{36})$', r.stdout, re.M)
+        if m and '--staging' in args[0]: self.attempt = m.group(1)
+        return r
 
     def release(self, sha, *flags):
         """What the workflow does: staging, its checks (recorded by --staged), then production. Returns the production run."""
@@ -271,36 +279,55 @@ printf '%s' "$MANIFEST_BODY" > "$out"; echo 200
     def hold(self):
         return self.t / 'pstate' / 'hold'
 
+    def hold_of(self, sha, attempt, until='9999999999'):
+        self.hold().write_text(f'{until} {sha} {attempt}')
+
     def test_failed_staging_checks_give_staging_back(self):
         sha = self.commit('one'); self.assertEqual(self.run_installer('--staging', sha).returncode, 0)
-        self.hold().write_text('9999999999 ' + sha)
         self.assertEqual(self.run_installer('--unhold', sha).returncode, 0)
         self.assertFalse(self.hold().exists())
-
-    def test_a_hold_is_only_given_back_for_a_commit_that_took_it(self):
-        sha = self.commit('one'); other = self.commit('two')
-        self.assertEqual(self.run_installer('--staging', sha).returncode, 0)
-        self.assertEqual(self.run_installer('--staging', other).returncode, 0)
-        self.hold().write_text('9999999999 ' + other)
-        self.assertEqual(self.run_installer('--unhold', sha).returncode, 0)
-        self.assertTrue(self.hold().exists(), 'an older attempt releases nothing of the newer one')
         self.assertFalse((self.t / 'store' / '.staging' / sha).exists())
-        self.hold().write_text('9999999999 ' + sha)
-        self.assertEqual(self.run_installer('--unhold', other).returncode, 0)
-        self.assertTrue(self.hold().exists())
+
+    # Intent (review): cleanup belongs to one attempt; a late cleanup of an older attempt of the same commit leaves the newer one whole.
+    def test_a_late_cleanup_of_an_older_attempt_of_the_same_commit_leaves_the_newer_one(self):
+        sha = self.commit('one')
+        self.assertEqual(self.run_installer('--staging', sha).returncode, 0); old = self.attempt
+        self.assertEqual(self.run_installer('--staging', sha).returncode, 0); new = self.attempt
+        self.assertNotEqual(old, new)
+        self.assertEqual(self.run_installer('--unhold', sha, attempt=old).returncode, 0)
+        self.assertTrue(self.hold().exists(), 'the newer attempt keeps its hold')
+        self.assertTrue((self.t / 'store' / '.staging' / sha).exists(), 'and its record')
+        self.assertEqual(self.run_installer('--staged', sha, attempt=old).returncode, 1, 'the older attempt certifies nothing')
+        self.assertEqual(self.run_installer('--staged', sha, attempt=new).returncode, 0)
+
+    def test_an_expired_or_foreign_hold_or_a_missing_receipt_gives_no_pass(self):
+        sha = self.commit('one'); self.assertEqual(self.run_installer('--staging', sha).returncode, 0)
+        self.hold_of(sha, 'f' * 8 + '-' + 'f' * 27)
+        self.assertEqual(self.run_installer('--staged', sha).returncode, 1)
+        self.hold_of(sha, self.attempt, until='1')
+        self.assertEqual(self.run_installer('--staged', sha).returncode, 1)
+        self.hold_of(sha, self.attempt); (self.t / 'pstate' / 'live').unlink()
+        self.assertEqual(self.run_installer('--staged', sha).returncode, 1, 'a switch that stopped half way leaves no receipt')
 
     def test_a_promotion_shortens_the_hold_and_a_failed_one_gives_staging_back(self):
+        import time
         good = self.commit('good')
         for step in ('--staging', '--staged'): self.assertEqual(self.run_installer(step, good).returncode, 0)
-        self.hold().write_text('9999999999 ' + good)
         self.assertEqual(self.run_installer(good, DAZL_HOLD_AFTER_SWITCH_S='100').returncode, 0)
-        import time
         self.assertLess(int(self.hold().read_text().split()[0]), int(time.time()) + 200)
         bad = self.commit('bad', prod_exit=1)
         for step in ('--staging', '--staged'): self.assertEqual(self.run_installer(step, bad).returncode, 0)
-        self.hold().write_text('9999999999 ' + bad)
         self.assertEqual(self.run_installer(bad).returncode, 1)
         self.assertFalse(self.hold().exists())
+
+    # Intent (review, seal the scripts that run): the receipt names the scripts that put the build on staging; other scripts give no pass.
+    def test_a_build_put_live_by_other_scripts_gives_no_pass(self):
+        sha = self.commit('one'); self.assertEqual(self.run_installer('--staging', sha).returncode, 0)
+        live = self.t / 'pstate' / 'live'; f = live.read_text().split()
+        live.write_text(' '.join([*f[:3], '0' * 64]) + '\n')
+        self.assertEqual(self.run_installer('--staged', sha).returncode, 1)
+
+
 
     # Intent (review, bind the release pack): a pass names both builds, the exact check list and the unpacked scripts; a changed or
     # unknown one is refused.
@@ -370,14 +397,6 @@ printf '%s' "$MANIFEST_BODY" > "$out"; echo 200
         self.assertNotEqual(self.run_installer(sha2).returncode, 0)
         self.assertNotIn('deploy', ' '.join(l for l in self.ran() if l.startswith('two')))
 
-    # Intent (review, seal the scripts that run): the receiver the staging unit actually ran is part of the pass.
-    def test_a_staging_receiver_replaced_after_the_run_gives_no_pass(self):
-        puller = self.t / 'puller.sh'; puller.write_text('one\n')
-        sha = self.commit('one'); self.assertEqual(self.run_installer('--staging', sha, DAZL_STAGING_PULLER=str(puller)).returncode, 0)
-        puller.write_text('two\n')
-        self.assertNotEqual(self.run_installer('--staged', sha, DAZL_STAGING_PULLER=str(puller)).returncode, 0)
-        puller.write_text('one\n')
-        self.assertEqual(self.run_installer('--staged', sha, DAZL_STAGING_PULLER=str(puller)).returncode, 0)
 
     def test_a_run_that_never_made_the_commit_live_records_no_build(self):
         sha = self.commit('one')

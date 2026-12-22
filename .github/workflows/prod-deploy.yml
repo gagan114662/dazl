@@ -112,7 +112,12 @@ jobs:
         run: |
           # the box records this check list's content id and refuses a pass for any other
           [[ $MANIFEST =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "the manifest path may hold letters, digits and . _ / - only"; exit 1; }
-          ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD --staging $SHA --checks=$MANIFEST"
+          out=$(ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD --staging $SHA --checks=$MANIFEST")
+          printf '%s\n' "$out"
+          # the box names this attempt; every later step and any cleanup carries it, so only this attempt's hold and records are touched
+          attempt=$(sed -n 's/^attempt=//p' <<<"$out" | tail -n 1)
+          [[ $attempt =~ ^[0-9a-f-]{36}$ ]] || { echo "the box did not name the staging attempt"; exit 1; }
+          echo "ATTEMPT=$attempt" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.sha }}
@@ -135,7 +140,7 @@ jobs:
             node ops/acceptance/run-batch.mjs "$MANIFEST" https://staging.dazl.ai "$SHA" || return 1
           }
           if ! checks; then
-            ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD --unhold $SHA" || true
+            ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD --unhold $SHA --attempt=$ATTEMPT" || true
             exit 1
           fi
       - name: Record the staging pass (the box refuses dazl.ai for a commit without it)
@@ -145,7 +150,7 @@ jobs:
           CMD: ${{ secrets.PROD_DEPLOY_CMD || 'sudo /usr/local/lib/dazl-prod/deploy-prod.sh' }}
           SHA: ${{ inputs.sha }}
           MANIFEST: ${{ inputs.manifest }}
-        run: ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD --staged $SHA --checks=$MANIFEST"
+        run: ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD --staged $SHA --checks=$MANIFEST --attempt=$ATTEMPT"
       - name: Deploy (box backs up DB, smoke-tests, auto-rolls back on failure)
         env:
           H: ${{ secrets.PROD_HOST }}
@@ -154,7 +159,7 @@ jobs:
           CMD: ${{ secrets.PROD_DEPLOY_CMD || 'sudo /usr/local/lib/dazl-prod/deploy-prod.sh' }}${{ inputs.bridge_check == 'warn' && ' --bridge-check=warn' || '' }}
           SHA: ${{ inputs.sha }}
           MANIFEST: ${{ inputs.manifest }}
-        run: ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD $SHA --checks=$MANIFEST"
+        run: ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD $SHA --checks=$MANIFEST --attempt=$ATTEMPT"
       - name: Close SSH to this runner (runs whether the deploy passed, failed or was cancelled)
         if: always() && vars.PROD_DEPLOY_ROLE_ARN != ''
         env:
