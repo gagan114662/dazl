@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import Database from 'better-sqlite3'
-import { crawlJob, type Get } from '../lib/connectors/sitecrawl.ts'
+import { crawlJob, findCompanySitesWithBasis, type Get } from '../lib/connectors/sitecrawl.ts'
 import { enrichmentsForLeads, migrateConnectors } from '../lib/connectors/store.ts'
 import { createQueryJob, migrateScan } from '../lib/scan/store.ts'
 
@@ -91,6 +91,14 @@ test('#2259 keeps contacts from the lead\'s own site when the company name has "
   }, false)
   assert.ok(kept(rows, 'info@birchlanedentistry.com'), JSON.stringify(rows))
 })
+
+// A proof host whose name only starts with the company's full name, every word kept, is another business's site.
+for (const [company, host] of [['The Alpha', 'thealphabet.com.au'], ['Smith Group', 'smithgrouptravel.com']]) {
+  test(`#2259 a proof page on ${host} is not the own site of ${company}`, () => {
+    const sites = findCompanySitesWithBasis(company, `<p>${company} is hiring.</p>`, `https://${host}/careers`)
+    assert.equal(sites.some(site => site.basis === 'evidence_own_domain'), false, JSON.stringify(sites))
+  })
+}
 
 // A guessed site (the domain came from the company name) whose homepage names no city. Its contact or about page prints its address.
 const guessedSite = (contact: string): Site => ({
