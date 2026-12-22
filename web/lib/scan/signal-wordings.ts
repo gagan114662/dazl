@@ -80,13 +80,6 @@ export const ROLE_LATIN = /^[\p{Script=Latin}][\p{Script=Latin}-]*(?: [\p{Script
 export type SignalPath = 'grammar' | 'wording_table' | 'search_model' | 'unread'
 export interface SignalReading { text: string; path: SignalPath; negated: boolean | null; note?: string }
 
-export function reviewedSignalOutcome(readings: SignalReading[], reviewed: boolean): SignalReading[] {
-  if (!reviewed) return readings
-  return readings.map(reading => reading.path === 'unread'
-    ? { ...reading, note: `“${reading.text}”: this wording was not turned into a condition dazl independently checks. Review it against the search results.` }
-    : reading)
-}
-
 export interface WordingMatch { state: WordingState; role: string | null }
 // What the table says about one clause: null when no row reads it. `roleOk` is the caller's test of a job title.
 // addedOnly: read with the rows added since #2084 alone, and not at all when a row main had matches the clause. For text main

@@ -13,6 +13,7 @@ import { claimKeyedJob, runJob, type RunDeps } from '../lib/scan/runner.ts'
 import type { DiscoverResult } from '../lib/discover/agent.ts'
 import { engineCustomer } from '../lib/lead-engine/run.ts'
 import { cfg, emailCheck, engine, record, SID, TOKEN, view, viewMeasured, viewNoEstimate, withChecks } from './helpers/lead-engine-fixture.ts'
+import { recordedSignalWords, signalProviders } from './helpers/recorded-signal-2084.ts'
 
 const setup = (runBudget?: { max_usd: number }) => {
   const master = randomBytes(32)
@@ -253,17 +254,18 @@ test('nothing the engine is sent or answers with is logged, and the token least 
 
 test('a confirmed search carries reviewed filters outside the positive audience in the engine request', async () => {
   const { db, job, id, master } = setup()
-  const profile = { summary: job.query, signals: ['New clinic'], exclude: ['Other suppliers'] }
+  const profile = { summary: job.query, signals: recordedSignalWords, exclude: ['Other suppliers'] }
   const icp = JSON.stringify(profile)
   db.prepare('UPDATE scan_jobs SET icp=?, icp_inferred=4 WHERE id=?').run(icp, id)
   const e = engine({ views: [viewMeasured({ leads: [] })] })
   try {
-    const result = await runJob(db, { ...job, icp }, { master, ...on(e) })
+    const result = await runJob(db, { ...job, icp }, { master, ...on(e), providers: signalProviders })
     assert.equal(result, 'done')
     const body = e.calls[0].body as { request: string }
-    const [target, signals, exclude] = body.request.split('\n')
+    const [target, signals, exclude, guidance] = body.request.split('\n')
     assert.equal(target, 'I sell: Clinic fit-out contractor. I want: Dental groups in a city opening a new clinic.')
     assert.equal(signals, 'REVIEWED SIGNALS TO LOOK FOR: ' + JSON.stringify(profile.signals))
     assert.equal(exclude, 'REVIEWED EXCLUSIONS (never target these buyers or locations): ' + JSON.stringify(profile.exclude))
+    assert.ok(guidance.includes('"interpretation":"Opening a new location"'))
   } finally { db.close() }
 })

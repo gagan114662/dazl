@@ -4,7 +4,6 @@ import { recordedJobCostUsd } from './job-cost.ts'
 import { readProviderIssues } from './provider-issues.ts'
 import { costPerVerificationPass, COST_PER_PASS_SCOPE } from './cost-per-verification-pass.ts'
 import { signalReadings } from './targeting.ts'
-import { reviewedSignalOutcome } from './signal-wordings.ts'
 import { getJob } from './store-db.ts'
 import { MAX_ATTEMPTS } from './store.ts'
 import { numbers, readSourceRuns, readSourceStats, readModelUsage, readJobCost, readHeldPaidSteps, readRefusedModelCalls, readLastActivity, readTrialScanCap, readRecordedSpend } from './status-reads.ts'
@@ -72,7 +71,7 @@ export async function readScanStatus(db: Db, tenantId: string, jobId: string) {
   const currentReport = reportRows?.findLast(row => Number(row.attempt) === job.attempts)?.report ?? null
   const currentSourceRuns = source_runs.filter(row => row.attempt === job.attempts)
   const currentEmptyReason = emptyExtractionReason((currentReport as { extraction?: never } | null)?.extraction)
-  const outcome = scanOutcome({ ...(job as object), wordings: reviewedSignalOutcome(signalReadings(job.query, job.icp), job.icp_inferred === 4), uncertain_usd, uncertain_steps, settled_usd, spend_rows, trial_attempt_restored, trial_given_back, spend_usd: saved.read ? recordedJobCostUsd(saved.raw.run, saved.raw.cap) ?? undefined : undefined, id: job.id, status: effectiveStatus(job), error: job.error ?? null, empty_reason: currentEmptyReason, ...outcomeInputs(currentReport, currentSourceRuns, currentStatus) } as never)
+  const outcome = scanOutcome({ ...(job as object), wordings: signalReadings(job.query, job.icp, job.icp_inferred === 4 && !job.watch_id), uncertain_usd, uncertain_steps, settled_usd, spend_rows, trial_attempt_restored, trial_given_back, spend_usd: saved.read ? recordedJobCostUsd(saved.raw.run, saved.raw.cap) ?? undefined : undefined, id: job.id, status: effectiveStatus(job), error: job.error ?? null, empty_reason: currentEmptyReason, ...outcomeInputs(currentReport, currentSourceRuns, currentStatus) } as never)
   // Code-decided completion: how many candidates are resolved (dated, company confirmed, contact attached) and the specific reason for each that is not.
   const resolution = (run_report as { resolution?: { candidates: number; resolved: number; unresolved: number; by_reason: Record<string, number> } }[] | null)?.findLast(r => r.resolution)?.resolution ?? null
   // The fast first scan: verified leads so far, live per-source progress, "finding more" and the distinct stop reason; never an empty state. Only for a job started with mode=first5.
