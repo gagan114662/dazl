@@ -23,7 +23,9 @@ case "$action:$#" in
   exec:*) [[ $# -ge 3 ]] || fail 'exec needs a command' ;;
   *) usage >&2; exit 2 ;;
 esac
-for marker in /usr/local/lib/dazl-prod /usr/local/lib/dazl-staging /etc/dazl-ops /etc/dazl-staging /var/lib/dazl-staging-deploy; do
+markers=(/usr/local/lib/dazl-prod /usr/local/lib/dazl-staging /etc/dazl-ops /etc/dazl-staging /var/lib/dazl-staging-deploy)
+if [[ -n ${DAZL_CANDIDATE_EXTRA_BOX_MARKER:-} ]]; then markers+=("$DAZL_CANDIDATE_EXTRA_BOX_MARKER"); fi
+for marker in "${markers[@]}"; do
   [[ ! -e $marker && ! -L $marker ]] || fail "refusing to run on a deployed host ($marker exists)"
 done
 
