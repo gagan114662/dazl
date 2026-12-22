@@ -8,7 +8,7 @@ import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { DbQueue } from '../lib/queue/db.ts'
 import { kickSharedScanQueue, renewScanLeases, type ClaimedScan } from '../lib/queue/scan-claimer.ts'
 import { createJob, finishJob } from '../lib/scan/store-db.ts'
-import { requeueInFlightForShutdown, trackInFlight, type Job } from '../lib/scan/runner.ts'
+import { requeueInFlightForShutdown, trackInFlight } from '../lib/scan/runner.ts'
 import { MAX_ATTEMPTS } from '../lib/scan/store.ts'
 import { workerPass } from '../lib/scan/worker.ts'
 
@@ -115,14 +115,14 @@ test('#836 decision 2026-11-13: a graceful stop with a paid call in flight ends 
   const w = world()
   const first = await w.job(A)
   const tracked: [ClaimedScan, number][] = []
-  await kickSharedScanQueue(w.deps(() => new Promise(() => {}), { track: (j, token) => { tracked.push([j, token]); return trackInFlight(j as Job, token) } }))
+  await kickSharedScanQueue(w.deps(() => new Promise(() => {}), { track: (j, token) => { tracked.push([j, token]); return trackInFlight(j, token) } }))
   assert.equal(w.scan(first).status, 'running')
   w.reserve(first, A, 1) // the paid call in flight when the process is told to stop
   assert.equal(requeueInFlightForShutdown(w.raw), 0, 'not handed back')
   assert.deepEqual(w.scan(first), { status: 'failed', attempts: 1, error: 'accounting_uncertain' }, 'ended now, not after the lease')
   assert.deepEqual([w.item(first)!.status, w.item(first)!.claim_token], ['done', null], 'its queue claim is closed')
   assert.equal((w.raw.prepare('SELECT status FROM scan_spend_calls WHERE scan_job_id = ?').get(first) as { status: string }).status, 'reserved', 'the paid call stays recorded, unsettled')
-  for (const [j] of tracked) trackInFlight(j as Job)() // the stopped process is gone
+  for (const [j] of tracked) trackInFlight(j)() // the stopped process is gone
   // the same account's next scan runs at once on the other process (per-tenant limit 1: the dead claim no longer counts)
   const next = await w.job(A)
   const ran: string[] = []
@@ -137,11 +137,11 @@ test('#836 decision 2026-11-13: a graceful stop of a scan on its last attempt en
   const w = world()
   const last = await w.job(A), fresh = await w.job(B)
   const tokens = new Map<string, number>(), untrack: (() => void)[] = []
-  await kickSharedScanQueue(w.deps(() => new Promise(() => {}), { track: (j, token) => { tokens.set(j.id, token); const u = trackInFlight(j as Job, token); untrack.push(u); return u } }))
+  await kickSharedScanQueue(w.deps(() => new Promise(() => {}), { track: (j, token) => { tokens.set(j.id, token); const u = trackInFlight(j, token); untrack.push(u); return u } }))
   // `last` is on its final attempt
   w.raw.prepare('UPDATE scan_jobs SET attempts = ? WHERE id = ?').run(MAX_ATTEMPTS, last)
   for (const u of untrack) u()
-  const u1 = trackInFlight({ id: last, attempts: MAX_ATTEMPTS } as Job, tokens.get(last)), u2 = trackInFlight({ id: fresh, attempts: 1 } as Job, tokens.get(fresh))
+  const u1 = trackInFlight({ id: last, user_id: A, attempts: MAX_ATTEMPTS }, tokens.get(last)), u2 = trackInFlight({ id: fresh, user_id: B, attempts: 1 }, tokens.get(fresh))
   assert.equal(requeueInFlightForShutdown(w.raw), 1, 'one scan handed back')
   assert.deepEqual(w.scan(fresh), { status: 'pending', attempts: 1, error: null }); assert.equal(w.item(fresh)!.status, 'pending')
   assert.deepEqual(w.scan(last), { status: 'failed', attempts: MAX_ATTEMPTS, error: 'timeout' }); assert.equal(w.item(last)!.status, 'done')
@@ -150,7 +150,7 @@ test('#836 decision 2026-11-13: a graceful stop of a scan on its last attempt en
   const other = await w.job(A)
   w.raw.prepare("UPDATE scan_jobs SET status = 'running', attempts = 2, claimed_at = ? WHERE id = ?").run(nowS(), other)
   w.reserve(other, A, 2)
-  const u3 = trackInFlight({ id: other, attempts: 1 } as Job)
+  const u3 = trackInFlight({ id: other, user_id: A, attempts: 1 })
   assert.equal(requeueInFlightForShutdown(w.raw), 0)
   assert.deepEqual(w.scan(other), { status: 'running', attempts: 2, error: null })
   u3()
@@ -163,7 +163,7 @@ test('#836 decision 2026-11-13: a trial scan ended at a graceful stop has its tr
   w.raw.prepare("UPDATE scan_jobs SET funded_by = 'trial' WHERE id = ?").run(id)
   w.raw.prepare("INSERT INTO trial_reservations (id, tenant_id, job_id, reserve_usd, day, created_at, kind) VALUES ('tr-1', ?, ?, 0.5, 1, ?, 'scan')").run(A, id, nowS())
   const untrack: (() => void)[] = []
-  await kickSharedScanQueue(w.deps(() => new Promise(() => {}), { track: (j, token) => { const u = trackInFlight(j as Job, token); untrack.push(u); return u } }))
+  await kickSharedScanQueue(w.deps(() => new Promise(() => {}), { track: (j, token) => { const u = trackInFlight(j, token); untrack.push(u); return u } }))
   w.reserve(id, A, 1)
   const res = () => w.raw.prepare("SELECT settled_at, settled_attempt FROM trial_reservations WHERE id = 'tr-1'").get() as { settled_at: number | null; settled_attempt: number | null }
   assert.deepEqual(res(), { settled_at: null, settled_attempt: null })
@@ -209,7 +209,7 @@ test('#836 decision 2026-11-13: a graceful stop also closes the claim of a scan 
   const w = world()
   const id = await w.job(A)
   const tokens = new Map<string, number>(), untrack: (() => void)[] = []
-  await kickSharedScanQueue(w.deps(() => new Promise(() => {}), { track: (j, token) => { tokens.set(j.id, token); const u = trackInFlight(j as Job, token); untrack.push(u); return u } }))
+  await kickSharedScanQueue(w.deps(() => new Promise(() => {}), { track: (j, token) => { tokens.set(j.id, token); const u = trackInFlight(j, token); untrack.push(u); return u } }))
   w.raw.prepare("UPDATE scan_jobs SET status = 'done', finished_at = ?, claimed_at = NULL WHERE id = ?").run(nowS(), id) // the search finished; post-finish is running
   assert.equal(w.item(id)!.status, 'claimed')
   assert.equal(requeueInFlightForShutdown(w.raw), 0)
@@ -220,7 +220,7 @@ test('#836 decision 2026-11-13: a graceful stop also closes the claim of a scan 
   const other = await w.job(B)
   await kickSharedScanQueue(w.deps(() => new Promise(() => {}), { track: (j, token) => { tokens.set(j.id, token); return () => {} } }))
   w.raw.prepare("UPDATE scan_jobs SET status = 'done', attempts = 2, finished_at = ? WHERE id = ?").run(nowS(), other)
-  const u = trackInFlight({ id: other, attempts: 1 } as Job, tokens.get(other))
+  const u = trackInFlight({ id: other, user_id: B, attempts: 1 }, tokens.get(other))
   requeueInFlightForShutdown(w.raw); u()
   assert.equal(w.item(other)!.status, 'claimed')
   w.raw.close()

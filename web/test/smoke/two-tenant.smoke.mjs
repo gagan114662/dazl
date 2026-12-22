@@ -46,7 +46,7 @@ const srv = await startServer({
       for (const t of Object.values(tenants)) {
         t.job = await createQueryJob(db, t.id, { query: `Scan for ${t.marker}` }, now - 600)
         await db.run("UPDATE scan_jobs SET status = 'running', attempts = 1, claimed_at = ? WHERE id = ?", [now - 600, t.job])
-        await finishJob(db, { id: t.job, attempts: 1 }, { status: 'done', error: null, leads: [lead(t, 1), lead(t, 2)], candidates: 2, dropped: {}, now: now - 300 })
+        await finishJob(db, { id: t.job, user_id: t.id, attempts: 1 }, { status: 'done', error: null, leads: [lead(t, 1), lead(t, 2)], candidates: 2, dropped: {}, now: now - 300 })
       }
     } finally { raw.close() }
   },

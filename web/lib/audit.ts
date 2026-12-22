@@ -82,8 +82,10 @@ const INSERT = `INSERT INTO audit_events (id, tenant_id, actor_id, actor_kind, a
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT coalesce(max(seq), 0) + 1 FROM audit_events))`
 
 // Inside the transaction that makes the change: the event commits with it, or neither does.
-export function* recordTx(t: Tx, e: AuditEvent, now = nowS()): TxBody<void> {
-  yield* t.run(INSERT, auditEventArgs(e, now))
+export function* recordTx(t: Tx, e: AuditEvent, now = nowS(), id?: string): TxBody<void> {
+  const args = auditEventArgs(e, now)
+  if (id !== undefined) args[0] = id
+  yield* t.run(INSERT, args)
 }
 // On its own: for refusals (nothing else is written) and for changes made outside a Db transaction.
 export async function record(db: Db, e: AuditEvent, now = nowS()): Promise<void> {

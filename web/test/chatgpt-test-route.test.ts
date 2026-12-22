@@ -211,3 +211,27 @@ test('with the lead engine switched on, a test account\'s scan never goes to it,
     }
   } finally { for (const k of Object.keys(process.env)) if (!(k in old)) delete process.env[k]; Object.assign(process.env, old) }
 })
+
+// Intent (brief, 2026-12-21): a test account uses the Claude plan first and the ChatGPT plan at its limit. The app asks the link
+// for both plans only when the link says it has the handover; an older link keeps the Codex-only route.
+test('a test account asks for both plans when the link has the handover, and for Codex alone when it does not', async () => {
+  const { subscriptionProvider } = await import('../lib/llm/subscription-provider.ts')
+  const { runWithoutAccountSpend } = await import('../lib/scan/spend-cap.ts')
+  const old = { ...process.env }
+  Object.assign(process.env, { HERMES_GATEWAY_URL: 'http://127.0.0.1:48911/api/hermes/analyze', DAZL_HERMES_GATEWAY_TOKEN: 'link-token', DAZL_HERMES_SEARCH: '1', DAZL_CHATGPT_TEST_USERS: 'owner-1' })
+  const sent: Record<string, unknown>[] = []
+  let handover = true
+  const fetchImpl = (async (input: unknown, init?: RequestInit) => {
+    if (String(input).endsWith('/health')) return Response.json({ completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, subscription_auth: true, codex_test: true, plan_handover: handover })
+    sent.push(JSON.parse(String(init?.body)))
+    return Response.json({ response: 'ok', model: 'claude-sonnet-4-6', usage: { input_tokens: 10, output_tokens: 5 } })
+  }) as unknown as typeof fetch
+  try {
+    const complete = subscriptionProvider.complete!
+    await withChatgptTest('owner-1', () => runWithoutAccountSpend('test', () => complete('', 'fixture', fetchImpl, 100)))
+    handover = false
+    await withChatgptTest('owner-1', () => runWithoutAccountSpend('test', () => complete('', 'fixture', fetchImpl, 100)))
+    await withChatgptTest('customer', () => runWithoutAccountSpend('test', () => complete('', 'fixture', fetchImpl, 100)))
+    assert.deepEqual(sent.map(b => b.transport), ['plans', 'codex', undefined])
+  } finally { for (const k of Object.keys(process.env)) if (!(k in old)) delete process.env[k]; Object.assign(process.env, old) }
+})

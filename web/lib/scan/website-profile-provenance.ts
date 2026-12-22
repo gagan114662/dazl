@@ -1,7 +1,9 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import { siteKey } from './intelligence.ts'
-import { consumeWebsiteReviewAudit, pendingWebsiteReviewSnapshot, storedWebsiteReviewSnapshot } from './store.ts'
+import { storedWebsiteReviewSnapshot } from './store.ts'
+import type { Tx, TxBody } from '../db/client.ts'
+import { recordTx } from '../audit.ts'
 
 type Scope=Readonly<{tenantId:string;actorId:string}>
 type Snapshot=Readonly<{query:string;offer:string;icpJson:string}>
@@ -59,13 +61,19 @@ export function verifyWebsiteApproval(key:Buffer,scope:Scope,receipt:unknown,sna
 }
 /** Atomically consume once and attest exactly what the queued job stored; no
  * backfill, source text, receipt secret, raw profile or PII added to audit. */
-export function recordQueuedWebsiteApproval(db:Database.Database,proof:Approved,jobId:string,now=Date.now()):boolean{
-  if(!db.inTransaction||!authenticated.has(proof)||!Number.isSafeInteger(now)||now>=proof.until)return false
-  const {tenantId,actorId}=proof.scope
-  const row=pendingWebsiteReviewSnapshot(db, tenantId, jobId)
-  if(!row||!row.query||!row.offer||!row.icp||revision({query:row.query,offer:row.offer,icpJson:row.icp})!==proof.digest)return false
-  return consumeWebsiteReviewAudit(db,{tenantId,actorId,action:WEBSITE_PROFILE_REVIEW_ACTION,resourceType:'scan_job',resourceId:jobId,
-    summary:{receipt_id:proof.nonce,snapshot:'v1:'+proof.digest}},queuedAuditId(tenantId,jobId),Math.floor((now-20*60_000)/1000),proof.nonce,Math.floor(now/1000))
+export function* recordQueuedWebsiteApprovalStep(t: Tx, proof: Approved, jobId: string, now = Date.now()): TxBody<boolean> {
+  if (!authenticated.has(proof) || !Number.isSafeInteger(now) || now >= proof.until) return false
+  const { tenantId, actorId } = proof.scope
+  const row = yield* t.get<{ query: string; offer: string; icp: string }>(
+    "SELECT query, offer, icp FROM scan_jobs WHERE id = ? AND user_id = ? AND status = 'pending'", [jobId, tenantId])
+  if (!row?.query || !row.offer || !row.icp || revision({ query: row.query, offer: row.offer, icpJson: row.icp }) !== proof.digest) return false
+  // Scan admission serializes the tenant. Match the exact redacted receipt member, not another field or a nonce prefix.
+  const used = yield* t.get("SELECT 1 FROM audit_events WHERE tenant_id = ? AND action = ? AND at >= ? AND summary LIKE ? ESCAPE '!'",
+    [tenantId, WEBSITE_PROFILE_REVIEW_ACTION, Math.floor((now - 20 * 60_000) / 1000), `%\"receipt!_id\":\"${proof.nonce}\"%`])
+  if (used) return false
+  yield* recordTx(t, { tenantId, actorId, action: WEBSITE_PROFILE_REVIEW_ACTION, resourceType: 'scan_job', resourceId: jobId,
+    summary: { receipt_id: proof.nonce, snapshot: 'v1:' + proof.digest } }, Math.floor(now / 1000), queuedAuditId(tenantId, jobId))
+  return true
 }
 
 /** Canonical current read marker derived only from an actual bound atomic row. */

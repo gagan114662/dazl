@@ -1,6 +1,7 @@
 // Isolated, stubbed fixtures (in-memory DB, stub provider, stub fetch): no network, no TinyFish, no live proof of yield.
 // Narrow path from docs/design/blocked-source-verification.md: a candidate whose page dazl's OWN fetch could not read may be
 // checked against text TinyFish ALREADY returned for that exact URL in the same scan attempt, with every check unchanged.
+import { sqliteTransaction } from '../lib/db/client.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes, createHash } from 'node:crypto'
@@ -16,7 +17,7 @@ import { isPlanPrompt, OHIO_PAYROLL_PLAN } from './helpers/request-plan-stub.ts'
 import { claimKeyedJob, runJob, verifyLeads } from '../lib/scan/runner.ts'
 import { HeldText, canonicalUrl, looksLikeWall, looksTruncated, MIN_COPY_CHARS, MAX_COPY_BYTES } from '../lib/scan/held-text.ts'
 import { evidenceOriginLabel } from '../lib/scan/evidence-origin.ts'
-import { evidenceCopyForLead, storeEvidenceCopy, purgeExpiredEvidenceCopies, MAX_TENANT_COPIES, MAX_COPY_BYTES as MAX_COPY_STORED } from '../lib/scan/evidence-copies.ts'
+import { evidenceCopyForLead, storeEvidenceCopyStep, purgeExpiredEvidenceCopies, MAX_TENANT_COPIES, MAX_COPY_BYTES as MAX_COPY_STORED } from '../lib/scan/evidence-copies.ts'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { rmSync } from 'node:fs'
@@ -40,7 +41,7 @@ async function scan(o: Opt = {}) {
   saveKey(db, 'A', 'anthropic', KEY, master)
   createQueryJob(db, 'A', { query: REQUEST, icp: JSON.stringify(ICP) })
   const job = claimKeyedJob(db)!
-  if (o.fullTenant) for (let i = 0; i < MAX_TENANT_COPIES; i++) { const t = `filler ${i} `.repeat(80); storeEvidenceCopy(db, 'A', 'oldjob', 1, { url: `https://filler.example/${i}`, title: '', text: t, sha256: createHash('sha256').update(t).digest('hex'), heldAt: 1 }) }
+  if (o.fullTenant) for (let i = 0; i < MAX_TENANT_COPIES; i++) { const t = `filler ${i} `.repeat(80); sqliteTransaction(db, tx => storeEvidenceCopyStep(tx, 'A', 'oldjob', 1, { url: `https://filler.example/${i}`, title: '', text: t, sha256: createHash('sha256').update(t).digest('hex'), heldAt: 1 })) }
   const calls = { tfFetch: 0, ownFetch: [] as string[], other: [] as string[] }
   const tf = o.tf === undefined ? { text: BODY } : o.tf
   const fetchImpl = (async (u: string) => {
@@ -134,11 +135,11 @@ test('retention and size are bounded: expired rows are the only deletable rows; 
   const t = (n: number) => `retained ${n} `.repeat(80)
   const db = new Database(':memory:'); migrateScan(db)
   const past = Math.floor(Date.now() / 1000) - 91 * 86_400
-  const old = storeEvidenceCopy(db, 'A', 'j', 1, { url: 'https://x.example/old', title: '', text: t(1), sha256: createHash('sha256').update(t(1)).digest('hex'), heldAt: 1 }, past)
-  const fresh = storeEvidenceCopy(db, 'A', 'j', 1, { url: 'https://x.example/new', title: '', text: t(2), sha256: createHash('sha256').update(t(2)).digest('hex'), heldAt: 1 })
+  const old = sqliteTransaction(db, tx => storeEvidenceCopyStep(tx, 'A', 'j', 1, { url: 'https://x.example/old', title: '', text: t(1), sha256: createHash('sha256').update(t(1)).digest('hex'), heldAt: 1 }, past))
+  const fresh = sqliteTransaction(db, tx => storeEvidenceCopyStep(tx, 'A', 'j', 1, { url: 'https://x.example/new', title: '', text: t(2), sha256: createHash('sha256').update(t(2)).digest('hex'), heldAt: 1 }))
   assert.equal(purgeExpiredEvidenceCopies(db), 1, 'only the expired row goes')
   assert.equal(db.prepare('SELECT id FROM lead_evidence_copies').all().length, 1); assert.equal((db.prepare('SELECT id FROM lead_evidence_copies').get() as { id: string }).id, fresh); assert.notEqual(old, fresh)
-  assert.throws(() => storeEvidenceCopy(db, 'A', 'j', 1, { url: 'https://x.example/bad', title: '', text: 'abc', sha256: 'f'.repeat(64), heldAt: 1 }), /hash mismatch/)
+  assert.throws(() => sqliteTransaction(db, tx => storeEvidenceCopyStep(tx, 'A', 'j', 1, { url: 'https://x.example/bad', title: '', text: 'abc', sha256: 'f'.repeat(64), heldAt: 1 })), /hash mismatch/)
   db.close()
   const full = await scan({ fullTenant: true })
   assert.equal(full.rows[0].review_reason, 'blocked_by_site', 'no room for another copy: stays in review, nothing partial stored'); assert.equal(full.rows[0].evidence_copy_id, null)

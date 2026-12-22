@@ -7,6 +7,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { register } from 'node:module'
+import Database from 'better-sqlite3'
+import { setDb, sqliteTransaction } from '../lib/db/client.ts'
+import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
+import { TRIAL_SCANS_PER_ACCOUNT } from '../lib/scan/trial.ts'
+import { createPersonalWorkspace } from '../lib/workspaces.ts'
 import * as copy from '../lib/trial-copy.ts'
 import { SUPPORT_EMAIL } from '../lib/site.ts'
 import { billingAvailable } from '../lib/beta.ts'
@@ -29,11 +35,43 @@ test('qa#2: the facts this copy rests on', () => {
   assert.equal(billingAvailable({}), false, 'the paid upgrade is off unless the operator switches it on')
   assert.match(src('app/api/billing/checkout/route.ts'), /if \(!billingAvailable\(\)\) return NextResponse\.json\(\{ error: BILLING_BETA_TEXT, code: 'billing_unavailable' \}, \{ status: 403 \}\)/)
   assert.match(src('app/api/settings/llm-key/route.ts'), /Saving AI keys is no longer supported\.' \}, \{ status: 410 \}/)
-  // Pro does not fund a search: an account with no key of its own is on the free searches whatever its plan, so with
-  // billing on, "upgrade" would still be a dead end for a person refused a free search.
-  const scan = src('app/api/scan/route.ts')
-  assert.match(scan, /if \(!hasKey\(db, user\.tenantId\)\) \{/)
-  assert.doesNotMatch(scan.slice(scan.indexOf('if (!hasKey(db, user.tenantId)) {'), scan.indexOf("funded = 'trial'")), /readPlan|plan ===/)
+})
+
+test('qa#2: a keyless workspace with no free searches left gets its trial refusal without a plan lookup when Pro searches are off', async t => {
+  register('./helpers/tenant-route-loader.mjs', import.meta.url)
+  const [{ NextRequest }, { POST }, { setScanDb, setUser }] = await Promise.all([
+    import('next/server'), import('../app/api/scan/route.ts'), import('./helpers/tenant-route-db.ts'),
+  ])
+  const db = new Database(':memory:')
+  const env = { DAZL_TRIAL_ANTHROPIC_KEY: 'sk-ant-fixture', DAZL_PRO_INCLUDED_SEARCHES: '', DAZL_TRIAL_QA_EXEMPT: '' }
+  const saved = Object.entries(env).map(([k, v]) => {
+    const old = process.env[k]
+    process.env[k] = v
+    return [k, old] as const
+  })
+  t.after(() => {
+    for (const [k, v] of saved) { if (v === undefined) delete process.env[k]; else process.env[k] = v }
+    setUser(null); setDb(null); db.close()
+  })
+  migrateAllSqlite(db)
+  const tenant = 'a'.repeat(32)
+  const business = 'Shoreline Inventory'
+  db.prepare('INSERT INTO users (id, email, password_hash, salt) VALUES (?, ?, ?, ?)').run(tenant, 'owner@shoreline.example', 'fixture', 'fixture')
+  sqliteTransaction(db, tx => createPersonalWorkspace(tx, tenant, business))
+  const job = db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status, funded_by) VALUES (?, ?, ?, 'Inventory software', 'Toronto', 'done', 'trial')")
+  const trial = db.prepare('INSERT INTO trial_scans (tenant_id, job_id, ip_hash) VALUES (?, ?, ?)')
+  for (let i = 0; i < TRIAL_SCANS_PER_ACCOUNT; i++) {
+    const id = `finished-trial-${i}`
+    job.run(id, tenant, business)
+    trial.run(tenant, id, 'fixture-network')
+  }
+  db.exec('ALTER TABLE tenant_plans RENAME TO unavailable_plans')
+  setScanDb(db); setUser({ id: tenant, business_name: business })
+  const answer = await POST(new NextRequest('http://localhost/api/scan', { method: 'POST',
+    headers: { 'content-type': 'application/json', host: 'localhost' },
+    body: JSON.stringify({ business_name: business, industry: 'Inventory software', location: 'Toronto' }) }))
+  assert.equal(answer.status, 402)
+  assert.deepEqual(await answer.json(), { error: 'trial_exhausted', reason: 'account_cap', used: TRIAL_SCANS_PER_ACCOUNT })
 })
 
 test('qa#2: the one sentence for "nothing more can be done yet", with billing off and on', () => {
