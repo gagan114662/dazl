@@ -1,6 +1,7 @@
 import { stripHtml } from '../page-markup.ts'
 import { positiveBrief } from '../scan/search-audience.ts'
-import { US_CITY_RANKS, US_COUNTY_SHORT_NAMES } from './us-city-ranks.ts'
+import { bareUsCity, isUsCensusPlace } from './us-city-resolver.ts'
+export { bareUsCity, isUsCensusPlace } from './us-city-resolver.ts'
 import { STATES } from './us-states.ts'
 import type { Evidence, SourceAdapter, SafeGet } from './types.ts'
 import { decodeText } from './rss.ts'
@@ -201,28 +202,6 @@ function cityPlaceOf(cityIn: string, region: string): Place | null {
 // first-session customer. A profile place that is a bare US city name resolves to the MOST POPULOUS US place of that name (US Census Vintage 2022
 // estimates, lib/sources/us-city-ranks.ts) when it is at least 3 times the next one: Austin is Austin, TX (974,447 against 26,208 in MN), while
 // Springfield (MO 170,067 / MA 154,064 / IL 113,273) is ambiguous and names no place. Only for a profile that says it is US (country).
-let CITY_RANKS: Map<string, { city: string; abbr: string; pop: number }[]> | null = null
-const rankKey = (s: string) => s.toLowerCase().replace(/\./g, '').replace(/\bsaint\b/g, 'st').replace(/\s+/g, ' ').trim()
-const COUNTY_SHORT_NAMES = new Set(US_COUNTY_SHORT_NAMES.map(rankKey))
-function cityRanks(): Map<string, { city: string; abbr: string; pop: number }[]> {
-  if (!CITY_RANKS) {
-    CITY_RANKS = new Map()
-    for (const row of US_CITY_RANKS) { const [city, abbr, pop] = row.split('|'); const k = rankKey(city); const l = CITY_RANKS.get(k) ?? []; l.push({ city, abbr, pop: Number(pop) }); CITY_RANKS.set(k, l) }
-    for (const l of CITY_RANKS.values()) l.sort((a, b) => b.pop - a.pop)
-  }
-  return CITY_RANKS
-}
-// #1395: whether the census list (lib/sources/us-city-ranks.ts) has a place of this name in this state ("Austin" in TX: yes; "Fintech" in CA: no).
-export const isUsCensusPlace = (city: string, abbr: string): boolean => (cityRanks().get(rankKey(city)) ?? []).some(r => r.abbr === abbr)
-export function bareUsCity(name: string): { city: string; abbr: string } | null {
-  const raw = name.trim()
-  if (!/^[A-Z][\p{L}.'-]*(?:\s+[A-Z][\p{L}.'-]*){0,3}$/u.test(raw)) return null   // one place name, not a phrase or a list
-  const key = rankKey(raw)
-  if (COUNTY_SHORT_NAMES.has(key)) return null
-  const l = cityRanks().get(key); if (!l?.length) return null
-  if (l[1] && l[0].pop < 3 * l[1].pop) return null
-  return { city: l[0].city, abbr: l[0].abbr }
-}
 // The place text a profile's `where` entry names for the board source, or null: what placeIn reads from "in <entry>", else (a US profile only)
 // a bare US city written with its state, so the request the board source reads is one placeIn resolves ("... in Austin, TX").
 // `text` is what is appended to the request (an entry placeIn already reads is appended AS WRITTEN: a Place's name is not always readable back, "Toronto, Canada" names

@@ -1,3 +1,5 @@
+import { bareUsCity } from '../sources/us-city-resolver.ts'
+
 // Location agreement: a company name alone is not an identity ("Dent Blanche" exists in more than one city). When the request names
 // a place, the cited page / profile result is attached to a company only if its own text binds the company to that place. A request with
 // no place makes no demand (never invents a geography).
@@ -263,8 +265,12 @@ const WORLD_CITIES: Record<string, Region> = Object.fromEntries(([
   ['london', 'united kingdom'], ['manchester', 'united kingdom'], ['birmingham', 'united kingdom'], ['leeds', 'united kingdom'], ['glasgow', 'united kingdom'], ['edinburgh', 'united kingdom'],
   ['liverpool', 'united kingdom'], ['bristol', 'united kingdom'], ['cardiff', 'united kingdom'], ['belfast', 'united kingdom'],
 ] as const).map(([c, country]) => [c, { country }]))
-const US_CITY_STATE: Record<string, string> = { 'san francisco': 'california', 'los angeles': 'california', chicago: 'illinois', boston: 'massachusetts', seattle: 'washington', miami: 'florida', denver: 'colorado', atlanta: 'georgia', dallas: 'texas', philadelphia: 'pennsylvania' }
-for (const [c, st] of Object.entries(US_CITY_STATE)) WORLD_CITIES[c] = { country: 'united states', state: st }
+for (const [city, region] of Object.entries(WORLD_CITIES)) {
+  if (region.country !== 'united states') continue
+  const name = city.replace(/\b[a-z]/g, c => c.toUpperCase())
+  const state = bareUsCity(name)?.abbr
+  if (state && US_STATES[state]) WORLD_CITIES[city] = { ...region, state: US_STATES[state] }
+}
 // Bare names match in any case, except names that are also ordinary lower-case words (eau de cologne): capitals only.
 const BARE_CAPITAL_ONLY = new Set(['cologne'])
 const BARE_CITY = new RegExp(`(?<![\\p{L}])(${Object.keys(WORLD_CITIES).sort((a, b) => b.length - a.length).map(c => esc(c).replace(/ /g, '\\s+')).join('|')})(?![\\p{L}])`, 'giu')
