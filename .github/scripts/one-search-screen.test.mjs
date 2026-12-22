@@ -41,12 +41,17 @@ async function check(t, body, status = 200) {
   }
 }
 
-test('the signed-out release check accepts the landing markers in the app being released', async t => {
-  // Feed the current page’s static JSX through HTTP so a copy or class change cannot leave the check pinned to old markup.
+function readShippedLanding() {
   const source = readFileSync(new URL('../../web/app/page.tsx', import.meta.url), 'utf8')
   const main = source.match(/<main\b[^>]*>/)?.[0].replace('className=', 'class=') ?? ''
-  const hero = source.match(/<h1\b[^>]*>[\s\S]*?<\/h1>/)?.[0] ?? ''
-  const { code, stdout } = await check(t, `${main}${hero}</main>`)
+  const heading = source.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/)
+  return { main, heading: heading?.[0] ?? '', hero: heading?.[1].trim() ?? '' }
+}
+
+test('the signed-out release check accepts the landing markers in the app being released', async t => {
+  // Feed the current page’s static JSX through HTTP so a copy or class change cannot leave the check pinned to old markup.
+  const { main, heading } = readShippedLanding()
+  const { code, stdout } = await check(t, `${main}${heading}</main>`)
   assert.equal(code, 0, stdout)
 })
 
@@ -57,9 +62,11 @@ test('the staging runbook describes the shipped app landing page', () => {
   assert.notEqual(start, -1, 'the staging home-page section is missing')
   assert.notEqual(end, -1, 'the staging home-page section has no release-check boundary')
   const section = docs.slice(start, end)
+  const { hero } = readShippedLanding()
+  assert.ok(hero, 'the shipped app must have a nonempty landing heading')
   assert.match(section, /front-landing/)
-  assert.match(section, /Find leads worth <span>writing to\.<\/span>/)
-  assert.doesNotMatch(section, /separate home page|id="app"/)
+  assert.ok(section.includes(hero), 'the staging runbook must quote the shipped app heading')
+  assert.doesNotMatch(section, /id="app"/)
 })
 
 for (const [description, body] of [
