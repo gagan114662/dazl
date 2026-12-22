@@ -85,7 +85,7 @@ test('finding 2: the count beside Latest leads on Home is the companies the read
   assert.equal(latestLeadsCount(15, null), '', 'no number while the ready read loads')
   // without a complete ready read the rows are counted, and named as rows that can repeat a company - never a bare "N new"
   for (const r of ['failed', { judged: 5, capped: true }] as const) {
-    assert.equal(latestLeadsCount(15, r), '(15 lead records found)')
+    assert.equal(latestLeadsCount(15, r), '(15 found, counting a company once for each search that found it)')
     assert.doesNotMatch(latestLeadsCount(15, r), /\d+ new/)
   }
   assert.match(homePanel, /data-testid="new-leads">\{latestLeadsCount\(t\.leads, ready\)\}<\/span>/)
