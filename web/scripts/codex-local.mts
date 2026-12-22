@@ -12,7 +12,9 @@ import type { fetchPublicHtml } from '../lib/net/public-fetch.ts'
 const model = 'https://codex-local.invalid'
 const sources = 'https://codex-search.invalid'
 const run = promisify(execFile)
-export const childEnv = () => ({ NODE_ENV: 'production' as const, PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR })
+// An allowlist. USER is on it because Claude Code on macOS finds its claude.ai login in the keychain under USER: without it,
+// `claude auth status` says loggedIn false on a signed-in Mac (Claude Code 2.1.353, 2026-12-22).
+export const childEnv = () => ({ NODE_ENV: 'production' as const, PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, USER: process.env.USER })
 export function loginFailure(error: unknown) {
   const failure = error as { killed?: boolean; code?: string } | null
   if (failure?.killed) return 'Codex login check timed out. No model calls made.'

@@ -14,7 +14,7 @@ export const CLAUDE_EFFORT = 'low'
 const run = promisify(execFile)
 const cli = () => process.env.DAZL_BENCH_CLAUDE_CLI?.trim() || 'claude'
 
-// childEnv is an allowlist (PATH, HOME, TMPDIR), so no API key, endpoint, cloud switch or CLAUDE_* variable is ever passed on.
+// childEnv is an allowlist (PATH, HOME, TMPDIR, USER), so no API key, endpoint, cloud switch or CLAUDE_* variable is ever passed on.
 export async function subscriptionLogin(bin = cli()): Promise<{ version: string; plan: string }> {
   const ask = (args: string[]) => run(bin, args, { env: childEnv(), timeout: 15_000 })
   let login: Record<string, unknown> = {}, version = ''
