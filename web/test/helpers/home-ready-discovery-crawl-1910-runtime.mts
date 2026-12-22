@@ -1,3 +1,5 @@
+import { addEnrichment } from '../../lib/connectors/store.ts'
+import { acceptedMailbox } from './mailbox-evidence.ts'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import test from 'node:test'
@@ -59,7 +61,13 @@ test('a source-checked hire with a crawled named buyer reaches Home Ready', asyn
     },
     crawlGet: async url => ({ status: pages.has(url) ? 200 : 404, body: pages.get(url) ?? '', finalUrl: url }),
   }), 'done')
-  const result = await homeReady(tenant, Math.floor(Date.now() / 1_000))
+  const at = Math.floor(Date.now() / 1_000)
+  const published = await homeReady(tenant, at)
+  assert.equal(published.ready, 0)
+  assert.equal(published.companies[0]?.reason, 'work email not confirmed')
+  const saved = db.prepare('SELECT id FROM leads WHERE scan_job_id = ?').get(jobId) as { id: string }
+  addEnrichment(db, tenant, saved.id, acceptedMailbox(address, at))
+  const result = await homeReady(tenant, at)
   assert.equal(result.judged, 1)
   assert.equal(result.ready, 1, JSON.stringify({ companies: result.companies,
     crawl: db.prepare('SELECT url FROM crawl_pages WHERE scan_job_id = ?').all(jobId),

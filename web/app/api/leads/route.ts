@@ -95,7 +95,7 @@ export async function GET(req: NextRequest) {
     enr[lead.id] = facts.filter(row => row.kind === 'company_phone' ? checked.has(row)
       : row.kind !== 'phone' || lead.quarantined_at == null)
   }
-  const mailboxStates = legacyMailboxStates(scanDb, user.tenantId, leads, enr)
+  const mailboxStates = legacyMailboxStates(scanDb, user.tenantId, leads.map(lead => ({ ...lead, icp: job.icp })), enr)
   const evts = await db.eventsForLeads(user.tenantId, leads)
   const pri = await db.leadPriorities(user.tenantId, leads)
   const look = await db.lookalikeSignals(user.tenantId, leads.map(l => ({ id: l.id, signal: l.signal, industry: job.industry, location: job.location })))

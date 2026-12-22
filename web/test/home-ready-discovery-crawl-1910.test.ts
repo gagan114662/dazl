@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-test('#1910 Discovery contact enrichment raises the Home Ready count', () => {
+test('#1980 the crawl finds the contact, and only a separate mailbox verdict raises Home Ready', () => {
   const env: NodeJS.ProcessEnv = { ...process.env, SITECRAWL_ENABLED: '1' }
   delete env.NODE_TEST_CONTEXT
   const result = spawnSync(process.execPath, [

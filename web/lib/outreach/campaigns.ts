@@ -1,4 +1,6 @@
 import type Database from 'better-sqlite3'
+import { deliverabilityBlocked } from './contact-route.ts'
+import { personalMailbox } from './work-mailbox.ts'
 import { sequenceAnalytics } from './sequences.ts'
 import { evidenceStateOf } from './evidence-state.ts'
 import { currentnessHeld, leadWindowHeld, windowHeld } from './currentness.ts'
@@ -8,7 +10,7 @@ import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
 import { companyFirstResults } from '../scan/company-first-results.ts'
 import { enrichState } from '../scan/enrichment.ts'
 import { reviewIsActionable, uncheckableCause } from '../lead-state.ts'
-import { discoverCounts, discoverLinkedIn, type DiscoverCounts } from '../discover/card.ts'
+import { discoverApprove, discoverContact, discoverCounts, discoverLinkedIn, type DiscoverCounts } from '../discover/card.ts'
 import { DISCOVER_LEAD_COLUMNS, discoverNoTable, discoverStatesFromRows, discoverStatesOfDb, discoverStoredSql, type DiscoverStoredRow } from '../discover/state-db.ts'
 import { buyerUnreachable, buyerUnreachableFrom, buyerReachSql, noTable, type ReachRow } from '../people/buyer-reach.ts'
 import { listQual } from '../run-status.ts'
@@ -131,7 +133,7 @@ export function listCampaigns(db: Database.Database, tenantId: string, limit = 1
     const n = (sql: string, ...a: unknown[]) => (db.prepare(sql).get(...a) as { n: number }).n
     // Leads of THIS job of THIS tenant only (scan_jobs.user_id is the tenant).
     const L = `FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id AND j.user_id = ? WHERE l.scan_job_id = ?`
-    type Row = { id: string; scan_job_id: string; contact: string | null; source_url: string; evidence_excerpt: string | null; confidence: number | null; human_confirmed_at: number | null; review_reason: string | null; human_confirmed_from: string | null; quarantined_at: number | null; name: string | null; company_domain: string | null; event_date: string | null; fit: number | null; intent: number | null; source_kind: string | null; signal: string; event_date_proof: string | null }
+    type Row = { id: string; scan_job_id: string; contact: string | null; source_url: string; evidence_excerpt: string | null; confidence: number | null; human_confirmed_at: number | null; review_reason: string | null; human_confirmed_from: string | null; quarantined_at: number | null; name: string | null; company_domain: string | null; event_date: string | null; fit: number | null; intent: number | null; source_kind: string | null; icp: string | null; signal: string; event_date_proof: string | null }
     const every = db.prepare(`SELECT l.id, l.scan_job_id, l.contact, l.source_url, l.evidence_excerpt, l.confidence, l.human_confirmed_at, l.review_reason, l.human_confirmed_from, l.quarantined_at, j.query, j.icp, j.run_budget, ${DISCOVER_LEAD_COLUMNS} ${L}`).all(tenantId, j.id) as Row[]
     // #1238: the new engine's leads have ONE state each (lib/discover/card.ts discoverState). They are counted from it below and are
     // left out of the older engine's rules, which `rows` and everything derived from it keep exactly as they were.
@@ -186,7 +188,24 @@ export function listCampaigns(db: Database.Database, tenantId: string, limit = 1
     const evidence = enrichmentsForLeads(db, tenantId, qualified.map(r => r.id))
     const mailboxes = legacyMailboxStates(db, tenantId, qualified, evidence)
     const readyWithContact = qualified.filter(r => mailboxes.get(r.id)?.email).length + (dc?.ready ?? 0)
-    const withContact = allLive.filter(hasContact).length + (dc ? dc.ready + dc.ready_linkedin + dc.ready_request : 0)
+    const byDiscoveryLead = new Map<string, DiscoverStoredRow[]>()
+    for (const row of dStored) {
+      const existing = byDiscoveryLead.get(row.lead_id)
+      if (existing) existing.push(row)
+      else byDiscoveryLead.set(row.lead_id, [row])
+    }
+    const discoveryContacts = every.filter(lead => {
+      const state = dStates?.get(lead.id)
+      if (state === 'ready_email' || state === 'ready_linkedin' || state === 'ready_request') return true
+      if (state !== 'no_contact') return false
+      const enrichments = byDiscoveryLead.get(lead.id) ?? []
+      const withEvidence = { ...lead, enrichments }
+      const address = discoverContact(withEvidence)?.email?.address
+      return !!address && !personalMailbox(address) && !deliverabilityBlocked(address, enrichments) &&
+        !enrichments.some(r => r.kind === 'email' && r.suppressed === 1 && r.value.trim().toLowerCase() === address) &&
+        discoverApprove(withEvidence).ok
+    }).length
+    const withContact = allLive.filter(hasContact).length + discoveryContacts
     const msg = (status: string) => n(`SELECT count(*) AS n FROM outreach_messages m JOIN leads l ON l.id = m.lead_id JOIN scan_jobs j ON j.id = l.scan_job_id AND j.user_id = ? WHERE m.tenant_id = ? AND l.scan_job_id = ? AND m.status = ? AND coalesce(m.test, 0) = 0`, tenantId, tenantId, j.id, status)
     // Test sends (outreach_messages.test) are fixtures, never real work: excluded from every count here.
     const drafts = msg('draft'), approved = msg('approved'), sent = msg('sent')

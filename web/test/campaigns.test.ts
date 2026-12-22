@@ -1,3 +1,4 @@
+import { acceptedMailbox } from './helpers/mailbox-evidence.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { addEnrichment } from '../lib/connectors/store.ts'
@@ -54,7 +55,7 @@ test('one row per search with every stage counted from that search only', () => 
     id: 'j1', query: 'Dental owners in Ohio', status: 'done', error: null, created_at: 0,
     discovery: { candidates: 9, leads: 5 },
     qualification: { sourceChecked: 2, confirmedByYou: 1, needsReview: 1, research: 0, unverified: 0, held: 2, heldResearch: 0, heldResearchSourceChecked: 0, rejected: 1, heldByChecks: 0 },
-    contact: { withContact: 3, readyWithContact: 1, draftable: 1 }, // l1 and l2 have contacts but are timing-held (held: 2); only l4 is qualified, not held, with a contact, and not drafted
+    contact: { withContact: 3, readyWithContact: 0, draftable: 1 }, // A stored recipient and a draftable lead do not prove a mailbox.
     outreach: { drafts: 1, approved: 0, sent: 1, draftsReady: 0, draftsSetup: 0, draftsHeld: 1, approvedReady: 0, approvedSetup: 0, approvedHeld: 0 },
     sequence: { active: 1, stopped: 0 },
     reply: { replied: 1, interested: 1, bounced: 0, optOuts: 0 },
@@ -246,7 +247,7 @@ test('a discovery lead with a published address counts as a lead with a contact;
   db.prepare("UPDATE leads SET event_date = '2026-11-10', company_domain = 'co.example', fit = 4, why = 'Co opened a second office downtown this month.' WHERE scan_job_id = 'jd'").run()
   const ready = listCampaigns(db, 'A').find(x => x.id === 'jd')!
   assert.equal(ready.contact.withContact, 1, 'only the discovery lead with its own published address')
-  assert.equal(ready.contact.readyWithContact, 1)
+  assert.equal(ready.contact.readyWithContact, 0, '#2012: publication does not verify the mailbox')
 })
 
 // A profile alone does not count as a Ready email contact.
@@ -263,25 +264,31 @@ test('discovery leads with only a personal or company LinkedIn profile do not co
   assert.equal(listCampaigns(db, 'A').find(x => x.id === 'jl')!.contact.withContact, 0)
 })
 
-test('#2012 checklist counts eligible published email, including crawled contacts', () => {
+test('#2012 checklist counts a crawled named buyer mailbox only after an exact check', () => {
   const db = setup()
   try {
     job(db, 'A', 'email-check', 'Businesses opening a new office')
     lead(db, 'email-check', 'restricted', { confirmed: 5, contact: 'support@one.example' })
     lead(db, 'email-check', 'refused', { confirmed: 5, contact: 'buyer@two.example' })
     lead(db, 'email-check', 'published', { confirmed: 5 })
-    lead(db, 'email-check', 'also-published', { confirmed: 5, contact: 'buyer@four.example' })
-    const evidence = { label: null, confidence: null, source_date: '2026-11-20', retrieved_at: 1 }
+    lead(db, 'email-check', 'also-published', { confirmed: 5, contact: 'dana.reyes@four.example' })
+    const day = new Date(Date.now() - 86400_000).toISOString().slice(0, 10)
+    for (const [id, domain] of [['published', 'three.example'], ['also-published', 'four.example']]) {
+      db.prepare("UPDATE leads SET company_domain = ?, event_date = ?, event_date_proof = 'page_bound' WHERE id = ?").run(domain, day, id)
+      for (const row of ownSiteBuyerRows(domain)) addEnrichment(db, 'A', id, row)
+    }
+    const evidence = { label: null, confidence: null, source_date: day, retrieved_at: 1 }
     addEnrichment(db, 'A', 'refused', {
       ...evidence, connector: 'scan:deliverability', kind: 'deliverability',
       value: 'buyer@two.example|rejected', source_url: 'https://two.example/contact',
     })
     addEnrichment(db, 'A', 'published', {
       ...evidence, connector: 'sitecrawl', kind: 'email',
-      value: 'buyer@three.example', source_url: 'https://three.example/contact',
+      value: 'dana.reyes@three.example', source_url: 'https://three.example/contact',
     })
     finish(db, 'email-check')
-    assert.equal(listCampaigns(db, 'A')[0].contact.readyWithContact, 2)
+    addEnrichment(db, 'A', 'published', acceptedMailbox('dana.reyes@three.example'))
+    assert.equal(listCampaigns(db, 'A')[0].contact.readyWithContact, 1)
   } finally {
     db.close()
   }

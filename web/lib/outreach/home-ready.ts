@@ -17,14 +17,13 @@ import { companyKey } from '@/lib/scan/evidence'
 import { RESULTS_WINDOW_DAYS } from '@/lib/outreach/home-results'
 import { companyFirstShown, gateHoldReason, heldByChecksOf } from '@/lib/outreach/campaigns'
 import { discoverContact, emailOnCompanySite, isDiscoverLead, discoverHeat } from '@/lib/discover/card'
-import { leadPerson } from '@/lib/people/lead-person'
+import { buyerRolesOf, leadPerson } from '@/lib/people/lead-person'
 import { identityOf } from '@/lib/scan/opportunity'
 import { recordedDeliverability } from '@/lib/outreach/contact-route'
 import { restrictedContactFromRows } from '@/lib/outreach/contact-purpose-db'
 import { recipientAllowed } from '@/lib/outreach/service'
 import { OPTED_OUT_SCOPE } from '@/lib/outreach/opt-out-scope'
 import { hasCompanyFirstBudget } from '@/lib/company-first/product-discovery'
-import { shownIcp } from '@/lib/scan/carry-exclusions'
 import { eventDayVerified } from '@/lib/scan/scoreboard'
 
 export const READY_LEADS_MAX = 600    // leads judged per Home load
@@ -43,13 +42,6 @@ interface ReadyLeadDetails {
   // #1833: the address exists but its recorded deliverability verdict is rejected / no_mx — the row says so
   // instead of showing the address as usable (approval and drafting already refuse it).
   email_undeliverable?: boolean
-}
-
-function buyerRolesOf(raw: string | null): string {
-  try {
-    const profile = shownIcp(raw) as { who?: unknown } | null
-    return Array.isArray(profile?.who) ? profile.who.filter(role => typeof role === 'string').join('; ') : ''
-  } catch { return '' }
 }
 
 function detailsOf(

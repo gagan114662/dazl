@@ -8,20 +8,20 @@ import { evidenceStateOf } from './outreach/evidence-state.ts'
 import { domainReviewFor } from './outreach/domain-review-view.ts'
 import { readContextLabel } from './outreach/contact-context.ts'
 import { EMAIL_CANNOT_RECEIVE_MAIL, mailboxReadiness, WORK_EMAIL_UNCONFIRMED } from './outreach/contact-route.ts'
+import { personalMailbox } from './outreach/work-mailbox.ts'
 import { isGenericInbox, nameBound } from './outreach/generic-inbox.ts'
 import { classifyPurpose, displayedEmailSource, PUBLISHED_EMAIL_RE, publishedEmail } from './outreach/published-email.ts'
 import { scanOutcome, type ScanOutcomeKind } from './scan/scan-outcome.ts'
 import type { CardLead } from './scan/opportunity.ts'
 import { heldState, type ResearchCause } from './lead-state.ts'
-import { leadPerson } from './people/lead-person.ts'
+import { buyerRolesOf, leadPerson } from './people/lead-person.ts'
 import { identityOf } from './scan/opportunity.ts'
 import { SEARCH_FORM_HREF } from './search-entry.ts'
 
-// #1037: a ready lead names its buyer - a person the company's own website lists, with a title and the LinkedIn profile that page links
-// (lib/people/lead-person.ts). The row applies the same rule with the play's buyer roles; here no roles are passed, so a ready lead's row
-// always names that person (the roles only widen an assistant title the play itself asks for). Without one the lead is held.
+// A published address cannot establish the buyer's identity by itself (#1037).
 export const NO_OWN_BUYER = 'no buyer named on the company\'s own site'
-const ownSiteBuyer = (l: Pick<PreviewLead, 'id' | 'contact' | 'enrichments'>) => leadPerson(l.enrichments ?? [], '', undefined, identityOf({ id: l.id, contact: l.contact }, l.enrichments ?? []))
+const ownSiteBuyer = (l: Pick<PreviewLead, 'id' | 'contact' | 'enrichments'>, roles = '') =>
+  leadPerson(l.enrichments ?? [], roles, undefined, identityOf(l, l.enrichments ?? []))
 
 export type PreviewLead = CardLead & { id: string; source_kind?: string | null; seen_before?: number | boolean | null; email_cannot_receive_mail?: boolean; work_email_ready?: boolean }
 
@@ -43,22 +43,25 @@ export function publishedAddressRefused(lead: Pick<CardLead, 'contact' | 'source
   })
 }
 
-export type LegacyEmailLead = Pick<PreviewLead, 'id' | 'contact' | 'company_domain' | 'source_url' | 'evidence_excerpt' | 'enrichments' | 'source_kind'>
-export function legacyReadyEmail(lead: LegacyEmailLead, allowed: (address: string) => boolean = () => true): string | null {
-  const buyer = ownSiteBuyer(lead)
-  if (!buyer) return null
+export type LegacyEmailLead = Pick<PreviewLead, 'id' | 'contact' | 'company_domain' | 'source_url' | 'evidence_excerpt' | 'enrichments' | 'source_kind'> & { icp?: string | null }
+export function legacyReadyEmails(lead: LegacyEmailLead): string[] {
+  const buyer = ownSiteBuyer(lead, buyerRolesOf(lead.icp))
+  if (!buyer) return []
   const rows = lead.enrichments ?? []
+  const site = identityOf(lead, rows)
+  const companyDomain = site?.state === 'fact' || site?.state === 'user_confirmed' ? site.site : lead.company_domain
+  const emails: string[] = []
   const primary = publishedEmail(lead)
   const crawled = rows.filter(row => row.connector === 'sitecrawl' && row.kind === 'email')
   const candidates = new Set([primary, ...crawled.map(row => row.value.trim().toLowerCase())])
   for (const address of candidates) {
-    if (!address || !PUBLISHED_EMAIL_RE.test(address) || isGenericInbox(address) || !nameBound(address.split('@')[0], buyer.name)) continue
+    if (!address || !PUBLISHED_EMAIL_RE.test(address) || isGenericInbox(address) || personalMailbox(address) || !nameBound(address.split('@')[0], buyer.name)) continue
     if (classifyPurpose(address).purpose === 'non-sales' ||
       crawled.some(row => row.value.trim().toLowerCase() === address && classifyPurpose(address, readContextLabel(row.label, row.source_url)).purpose === 'non-sales')) continue
     const source = displayedEmailSource(lead, address)
-    if (source && emailOnCompanySite(address, source, lead.company_domain) && mailboxReadiness(address, rows) === 'accepted' && allowed(address)) return address
+    if (source && emailOnCompanySite(address, source, companyDomain) && mailboxReadiness(address, rows) === 'accepted') emails.push(address)
   }
-  return null
+  return emails
 }
 
 // Why a lead is not an opportunity (first failing check), or null when it is one.
@@ -74,8 +77,9 @@ export function heldReason(l: PreviewLead): string | null {
   if (!l.event_date || l.day_verified !== true) return 'no verified date'   // #1176: the proof the lead's own card shows (eventDayVerified, set by the leads route / home-ready); date_status is not read (no scan writes 'verified' since 2026-10-23)
   if (domainReviewFor({ id: l.id, contact: l.contact }, l.enrichments ?? []).state === 'required') return 'company website not confirmed'
   if (l.fit === 0 && l.intent === null) return 'not a fit'
+  if (l.work_email_ready === true) return null
   if (!ownSiteBuyer(l)) return NO_OWN_BUYER
-  if (l.work_email_ready ?? !!legacyReadyEmail(l)) return null
+  if (l.work_email_ready === undefined && legacyReadyEmails(l).length > 0) return null
   if (l.email_cannot_receive_mail ?? publishedAddressRefused(l)) return EMAIL_CANNOT_RECEIVE_MAIL
   return publishedEmail(l) ? WORK_EMAIL_UNCONFIRMED : NO_PUBLISHED_EMAIL
 }

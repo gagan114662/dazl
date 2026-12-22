@@ -1,3 +1,4 @@
+import { personalMailbox } from '../outreach/work-mailbox.ts'
 import { isGenericInbox, nameBound, tiedToName } from '../outreach/generic-inbox.ts'
 export { tiedToName }
 import { isPersonName } from '../people/job-title-name.ts'
@@ -131,7 +132,7 @@ export function discoverContact(l: { source_kind?: string | null; name?: string 
   }
   const named = mails.filter(own)
   const local = named.filter(row => emailOnCompanySite(row.value!, row.source_url, l.company_domain))
-  const e = local.find(row => isPageProvenEmail(row) && classifyPurpose(row.value!).purpose !== 'non-sales' && discoveryMailbox(l, row.value!) === 'accepted')
+  const e = local.find(row => isPageProvenEmail(row) && !personalMailbox(row.value!) && classifyPurpose(row.value!).purpose !== 'non-sales' && discoveryMailbox(l, row.value!) === 'accepted')
     ?? local[0] ?? named[0]
   const sharedInbox = mails.some(r => isGenericInbox(r.value)), otherAddress = mails.some(r => !isGenericInbox(r.value) && !own(r))
   if (e) return { person, email: { address: e.value!.trim().toLowerCase(), source: e.source_url! }, sharedInbox, otherAddress }
@@ -375,7 +376,7 @@ function stateWith(lead: DiscoverStateLead, requireAcceptance = true): DiscoverS
   if (discoverRequestReply(l)) return 'ready_request'
   const contact = discoverContact(l)
   const address = contact?.email?.address
-  if (address && contact.person && !contact.companyInbox && discoverApprove(l).ok && classifyPurpose(address).purpose !== 'non-sales') {
+  if (address && contact.person && !contact.companyInbox && !personalMailbox(address) && discoverApprove(l).ok && classifyPurpose(address).purpose !== 'non-sales') {
     const proof = l.enrichments?.filter(row => row.value?.trim().toLowerCase() === address && isPageProvenEmail(row)) ?? []
     const verdict = discoveryMailbox(l, address)
     if (proof.length && !proof.some(row => row.suppressed === 1) && (requireAcceptance ? verdict === 'accepted' : verdict !== 'refused')) return 'ready_email'

@@ -6,12 +6,15 @@ import { currentnessHeld, currentnessHeldFromRow, leadWindowHeld, qualifications
 import { requiredGateHeld, requiredGatesForRows, SALES_GATE_HELD } from '../scan/held-state.ts'
 import { eventDayVerified, surfaceStoredIntent, TIMING_REQUESTED } from '../scan/scoreboard.ts'
 import { jobWindowDays } from '../scan/window.ts'
-import { heldReason, legacyReadyEmail, publishedAddressRefused, type LegacyEmailLead, type PreviewLead } from '../journey.ts'
+import { heldReason, legacyReadyEmails, publishedAddressRefused, type LegacyEmailLead, type PreviewLead } from '../journey.ts'
 import { checkedMailboxesForLeads } from '../people/email-pattern.ts'
 import { isUnconfirmedTimingResearch } from '../lead-state.ts'
-import { discoverRecipientRefusal, discoverRecipientRefusals, isSuppressed, recipientAllowed } from './service.ts'
+import { discoverRecipientRefusal, discoverRecipientRefusals, recipientAllowed } from './service.ts'
+import { OPTED_OUT_SCOPE } from './opt-out-scope.ts'
 import { sqliteDb } from '../db/client.ts'
-import { latestLeadSourceReviews } from '../db/lead-source-reviews.ts'
+import { latestLeadSourceReviews, readContactContext } from '../db/lead-source-reviews.ts'
+import { restrictedContactFromRows } from './contact-purpose-db.ts'
+import type { ContactContext } from './contact-context.ts'
 import { tableExists } from './send-budget.ts'
 import { timingProofGap, timingProofGapsDb } from '../scan/timing-proof.ts'
 import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
@@ -38,21 +41,39 @@ export function legacyMailboxStates(
     ;(checks[row.lead_id] ??= []).push({ connector: 'mailbox-check', kind: 'deliverability',
       value: `${row.address}|${verdict}`, label: null, source_url: '', retrieved_at: row.checked_at })
   }
-  return new Map(legacy.map(lead => {
+  const prepared = legacy.map(lead => {
     const withEvidence = { ...lead, enrichments: [...(enrichments[lead.id] ?? []), ...(checks[lead.id] ?? [])] }
-    const email = legacyReadyEmail(withEvidence, address => recipientAllowed(db, tenantId, address) && !isSuppressed(db, tenantId, address))
-    return [lead.id, { email, refused: !email && publishedAddressRefused(withEvidence) }]
+    const addresses = legacyReadyEmails(withEvidence).filter(address => recipientAllowed(db, tenantId, address))
+    return { lead: withEvidence, addresses }
+  })
+  const addresses = new Set(prepared.flatMap(row => row.addresses))
+  const blocked = new Set(addresses.size ? (db.prepare(`SELECT email FROM suppressions WHERE ${OPTED_OUT_SCOPE}
+    AND email IN (SELECT value FROM json_each(?))`).all(tenantId, JSON.stringify([...addresses])) as { email: string }[]).map(row => row.email) : [])
+  const directIds = prepared.filter(({ lead, addresses }) => addresses.includes(lead.contact?.trim().toLowerCase() ?? '')).map(({ lead }) => lead.id)
+  const contexts = new Map<string, ContactContext | null>()
+  if (directIds.length && tableExists(db, 'source_reviews')) {
+    const rows = db.prepare(`SELECT r.lead_id, r.input_json FROM source_reviews r
+      JOIN leads l ON l.id = r.lead_id AND l.scan_job_id = r.job_id
+      JOIN scan_jobs j ON j.id = l.scan_job_id AND j.user_id = ?
+      WHERE r.tenant_id = ? AND r.lead_id IN (SELECT value FROM json_each(?))
+      ORDER BY r.checked_at DESC, r.id DESC`).all(tenantId, tenantId, JSON.stringify(directIds)) as { lead_id: string; input_json: string }[]
+    for (const row of rows) if (!contexts.has(row.lead_id)) contexts.set(row.lead_id, readContactContext(row.input_json))
+  }
+  return new Map(prepared.map(({ lead, addresses }) => {
+    const email = addresses.find(address => !blocked.has(address) && !restrictedContactFromRows(lead, address,
+      () => contexts.get(lead.id) ?? null, () => lead.enrichments.filter(r => r.connector === 'sitecrawl' && r.kind === 'email'))) ?? null
+    return [lead.id, { email, refused: !email && publishedAddressRefused(lead) }]
   }))
 }
 
 // null = ready; otherwise the first failing check's own words.
-export function leadHoldReason(db: Database.Database, tenantId: string, lead: Record<string, unknown> & { id: string }, enrichments: unknown[], timing: TimingOpts, at: Date): string | null {
+export function leadHoldReason(db: Database.Database, tenantId: string, lead: Record<string, unknown> & { id: string }, enrichments: unknown[], timing: TimingOpts, at: Date, icp?: string | null): string | null {
   const surfaced = surfaceStoredIntent(lead as never, timing)
   const recipientRefused = lead.source_kind === 'discover' ? discoverRecipientRefusal(db, tenantId, lead.id) : null
   const row = { ...lead, recipient_refused: recipientRefused, stored_intent: lead.intent ?? null, ...surfaced, enrichments, day_verified: eventDayVerified(lead as never, { now: at }),   // #1176: a proven day counts
     window_held: leadWindowHeld(db, tenantId, lead.id, at), currentness_held: currentnessHeld(db, tenantId, lead.id, at), gate_held: requiredGateHeld(db, tenantId, lead.id) !== null }
   const preview = row as unknown as PreviewLead
-  const mailbox = legacyMailboxStates(db, tenantId, [preview], { [lead.id]: preview.enrichments }).get(lead.id)
+  const mailbox = legacyMailboxStates(db, tenantId, [{ ...preview, icp }], { [lead.id]: preview.enrichments }).get(lead.id)
   if (mailbox) {
     preview.work_email_ready = !!mailbox.email
     preview.email_cannot_receive_mail = mailbox.refused
