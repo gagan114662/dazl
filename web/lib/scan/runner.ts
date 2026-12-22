@@ -2532,7 +2532,8 @@ async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Pro
     // flight up to its deadline rather than stopping, and stops (budget_stopped) on one that never settled.
     // The pool guard's label is its typed refusal reason: a pool refusal reports owner_pool_limit, never the per-run
     // budget's over_limit, so the stop provenance says WHICH numeric control refused (#1006).
-    const poolGuard = owner ? new PooledGuard(sharedPool(scanDb, job.user_id, owner, undefined, PENDING_STALE_S * 1000, job.id)) : null
+    // Use the same handle as ownerGuarded so a failed settlement still blocks this owner before its marker is durable.
+    const poolGuard = owner ? new PooledGuard(sharedPool(db, job.user_id, owner, undefined, PENDING_STALE_S * 1000, job.id)) : null
     if (poolGuard) poolGuard.label = OWNER_POOL_LIMIT_REASON
     const spendGuards = [...(jobGuard ? [jobGuard] : []), ...(poolGuard ? [poolGuard] : [])]
     const spendLimit = spendGuards.length ? 1 : null
@@ -3901,12 +3902,10 @@ export function requeueInFlightForShutdown(db: Database.Database): number {
       const { requeued, endedAs } = sqliteTransaction(db, function* (t) {
         const row = yield* t.get<{ status: string }>('SELECT status FROM scan_jobs WHERE id = ? AND user_id = ? AND attempts = ?', attemptFence(job))
         const now = Math.floor(Date.now() / 1000)
+        // The lease may already have returned the job; the spend rows still belong to this attempt.
+        yield* t.run(SETTLE_FREE_ORPHANS_JOB_SQL, [now, job.user_id, job.id, job.attempts])
+        yield* t.run(KEEP_MODEL_CALLS_JOB_SQL, [now, job.user_id, job.id, job.attempts])
         let result = { requeued: false, endedAs: null as string | null }
-        if (row && row.status !== 'pending') {
-          // An ended scan can still be enriching on this attempt. A prior attempt's reservation stays open.
-          yield* t.run(SETTLE_FREE_ORPHANS_JOB_SQL, [now, job.user_id, job.id, job.attempts])
-          yield* t.run(KEEP_MODEL_CALLS_JOB_SQL, [now, job.user_id, job.id, job.attempts])
-        }
         if (row?.status === 'running') {
           result = yield* handBackScanStep(t, job, MAX_ATTEMPTS, qaPinnedLocalJob(job.run_budget), now)
           if (result.endedAs) {
