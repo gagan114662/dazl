@@ -102,6 +102,7 @@ export function parseClaudeTurn(stdout: string, search: boolean, version?: strin
   return { answer, models, equivalent_usd: typeof last.total_cost_usd === 'number' ? last.total_cost_usd : null }
 }
 
+// The CLI's own words only: stdout also holds the text of web pages.
 function cliErrorText(stdout: unknown, stderr: unknown): string {
   let said = typeof stderr === 'string' ? stderr : ''
   if (typeof stdout === 'string') for (const line of stdout.split('\n')) {

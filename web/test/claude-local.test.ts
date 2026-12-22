@@ -155,6 +155,7 @@ test('#2249 Claude benchmark dry check accepts only a subscription and checks it
   const cli = stub(t)
   const good = await bench(cli)
   assert.equal(good.code, 0, good.out)
+  assert.match(good.out, new RegExp(`claude-cli ready: ${CLAUDE_MODEL}, Claude Code 2\\.1\\.353\\b`))
   assert.match(good.out, /claude-cli ready: .*login verified/)
   assert.deepEqual(cli.calls().map(c => c.args[0]), ['--version', 'auth', '-p'])
   const probe = cli.calls().at(-1)
