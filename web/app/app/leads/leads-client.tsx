@@ -570,7 +570,8 @@ export default function LeadsClient() {
   async function confirmReject() {
     if (!rejecting || contactPending[rejecting.id]) return
     const { id, why } = rejecting
-    if (await quarantine(id, false, rejectReason(why), feedbackCode(why))) {
+    const lead = leads.find(l => l.id === id)
+    if (await quarantine(id, false, rejectReason(why), lead && peopleSearchable(lead.review_reason) ? feedbackCode(why) : undefined)) {
       setRejecting(active => active?.id === id ? null : active)
       setCardResult({ kind: 'rejected', id, company: leads.find(l => l.id === id)?.company ?? 'This lead', reason: why.trim() || undefined })
     }
@@ -1033,8 +1034,8 @@ export default function LeadsClient() {
       const contact = resultContacts(l)
       return contact.email || contact.lines.length
     })))
-  const leadTab: LeadTab = researchContacts.length && (researchIds.has(openLead ?? '') ||
-    startInResearch || chosen === 'research') ? 'research'
+  const leadTab: LeadTab = chosen === 'research' || (researchContacts.length > 0 && (researchIds.has(openLead ?? '') ||
+    startInResearch)) ? 'research'
     : chosen === 'approved' || chosen === 'rejected' ? chosen : 'review'
   const repeats = readyRepeats(readyCandidates)
   const savedLink = leads.length > 0 || (currentView && hiddenCount > 0)
@@ -1258,10 +1259,12 @@ export default function LeadsClient() {
   )
 
   const rejectForm = (l: (typeof leads)[number]) => {
+    const searchable = peopleSearchable(l.review_reason)
     return rejecting?.id === l.id && !l.quarantined_at ? <div className="mt-2 border-l-2 border-black pl-3 text-xs" data-testid="reject-reason">
                   <fieldset disabled={!!contactPending[l.id]} className="min-w-0">
                   <p className="mb-1.5 font-semibold">Why reject? <span className="font-normal text-[var(--ink-3)]">(optional)</span><InfoTip>Nothing is drafted, sent or exported. Undo restores the lead.</InfoTip></p>
-                  <div className="flex flex-wrap gap-1.5 mb-1.5">{presetsFor(l).map(({ label: r }) => <button key={r} type="button" aria-pressed={rejecting.why === r} onClick={() => setRejecting({ id: l.id, why: rejecting.why === r ? '' : r })} className={`border rounded-full px-2 py-0.5 ${rejecting.why === r ? 'border-black bg-black/5' : 'border-black/20'}`}>{r}</button>)}</div>
+                  {!searchable && <p className="mb-1.5">This rejection does not keep this name out of later searches.</p>}
+                  {searchable && <div className="flex flex-wrap gap-1.5 mb-1.5">{presetsFor(l).map(({ label: r }) => <button key={r} type="button" aria-pressed={rejecting.why === r} onClick={() => setRejecting({ id: l.id, why: rejecting.why === r ? '' : r })} className={`border rounded-full px-2 py-0.5 ${rejecting.why === r ? 'border-black bg-black/5' : 'border-black/20'}`}>{r}</button>)}</div>}
                   {/* Escape in the reason box cancels the reject step only; it does not also close the lead panel around it. */}
                   <form className="flex gap-2 items-center" onSubmit={e => { e.preventDefault(); void confirmReject() }}>
                     <input className="field flex-1 text-xs" aria-label="Reason (optional)" placeholder="Reason (optional)" maxLength={120} value={rejecting.why} autoFocus onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setRejecting(null) } }} onChange={e => setRejecting({ id: l.id, why: e.target.value })} />
@@ -1701,9 +1704,9 @@ export default function LeadsClient() {
         </details>:null
       })()}
       {jobId && savedLink && <div id="saved-leads" tabIndex={-1} className="scroll-mt-20" />}
-      {jobId && visibleLeads.length > 0 && (() => {
+      {jobId && (visibleLeads.length > 0 || chosen === 'research') && (() => {
         const n = cardCounts(decisionLeads, draftedLeads, approved)
-        const tabs: LeadTab[] = researchContacts.length ? ['review', 'research', 'approved', 'rejected'] : ['review', 'approved', 'rejected']
+        const tabs: LeadTab[] = researchContacts.length || chosen === 'research' ? ['review', 'research', 'approved', 'rejected'] : ['review', 'approved', 'rejected']
         return <div className="flex flex-wrap items-center gap-2 mb-2">
           <div className="decision-tabs" role="tablist" aria-label="Filter leads" data-testid="lead-tabs">
             {tabs.map(t => {
@@ -1730,7 +1733,7 @@ export default function LeadsClient() {
         Published contacts with unconfirmed timing. Open a company to review its sources. These leads stay out of outreach.
       </p>}
       <div className={visibleLeads.length ? 'card overflow-hidden divide-y divide-[var(--line)]' : ''}>
-        {visibleLeads.length === 0 ? (
+        {visibleLeads.length === 0 && leadTab !== 'research' ? (
           // Loading, failed and status-error states have their own truthful copy above.
           // #1579: with no scan open, nothing is said until the past scans have been read ("No leads yet" beside a list of them was false).
           status === 'loading' || status === 'failed' || statusError || awaitingResults ? null

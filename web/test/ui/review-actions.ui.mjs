@@ -62,6 +62,7 @@ const RESEARCH_ONLY = [
 ]
 let current = LEADS
 const writes = []
+const quarantineBodies = []
 const b = await chromium.launch(); const ctx = await b.newContext({ viewport: { width: 1280, height: 1200 } })
 await ctx.addCookies([{ name: 'dazl_session', value: token, url: base }])
 await ctx.route('**/*', async route => {
@@ -74,6 +75,7 @@ await ctx.route('**/*', async route => {
   if (u.pathname === '/api/leads') return json({ job_id: JOB, status: 'done', hidden_count: 0, leads: current })
   if (u.pathname === '/api/scan/jobs') return json({ jobs: [] })
   if (/^\/api\/leads\/[a-f0-9]{24}\/confirm$/.test(u.pathname)) return json({ confirmed: true })
+  if (/^\/api\/leads\/[a-f0-9]{24}\/quarantine$/.test(u.pathname) && m === 'POST') { quarantineBodies.push(req.postDataJSON()); return json({ quarantined: true }) }
   return json({}, 404)
 })
 const page = await ctx.newPage()
@@ -120,6 +122,17 @@ try {
   assert.deepEqual(await page.getByTestId('review-recovery').allTextContents(), ['dazl already searched other press for a source about the company itself; none verified.', 'dazl already searched other press for a dated source; none verified.'])
   await page.getByTestId('research-heading').scrollIntoViewIfNeeded()
   await shot('research-only')
+  const doubtful = page.getByTestId('review-row').filter({ hasText: 'Querio' })
+  await doubtful.getByRole('button', { name: 'Reject', exact: true }).click()
+  const reject = doubtful.getByTestId('reject-reason')
+  assert.equal(await reject.getByRole('button', { name: 'Wrong location', exact: true }).count(), 0)
+  assert.match(await reject.textContent(), /does not keep this name out of later searches/)
+  await reject.getByLabel('Reason (optional)').fill('Wrong location')
+  await Promise.all([
+    page.waitForResponse(response => response.url().endsWith(`/api/leads/${'8'.repeat(24)}/quarantine`) && response.request().method() === 'POST'),
+    reject.getByRole('button', { name: 'Confirm reject' }).click(),
+  ])
+  assert.deepEqual(quarantineBodies, [{ reason: 'Rejected: Wrong location' }])
   console.log('review actions UI check passed: labelled Open source + confirm per reason, exact unlock hints, only the confirm write; research-only section with recovery records')
 } finally {
   await b.close(); srv.kill(); rmSync(tmp, { recursive: true, force: true })

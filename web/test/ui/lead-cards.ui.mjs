@@ -512,6 +512,9 @@ try {
     p390b.getByTestId('bulk-reject-confirm').click(),
   ])
   assert.deepEqual(quarantineCalls.at(-1), { method: 'POST', lead: research.id, body: { reason: 'Rejected: Wrong industry', feedback_reason: 'wrong_industry' } })
+  await p390b.waitForFunction(() => document.querySelector('[data-testid=bulk-result]')?.textContent?.includes('Rejected 1 of 1.'))
+  assert.equal(await p390b.getByTestId('tab-research').getAttribute('aria-selected'), 'true')
+  assert.equal(await rowsOf(p390b).count(), 0)
   await p390b.getByTestId('tab-review').click()
   await rowOf(p390b, 'Another Clinic').waitFor()
   assert.equal(await rowsOf(p390b).count(), 1)

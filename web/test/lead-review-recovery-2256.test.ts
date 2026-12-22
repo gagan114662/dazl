@@ -4,6 +4,7 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { feedbackCode, rejectReason } from '../app/app/leads/reject-reasons.ts'
+import { peopleSearchable } from '../lib/people/searchable-holds.ts'
 
 // Exercise the page's real click handlers, including the exact receipts the
 // quarantine and confirmation routes send. No server, customer data or email.
@@ -31,7 +32,7 @@ function page(reply: () => Promise<Response>) {
     result: null, currentView: { marked: false }, approvingRef: { current: new Set() }, jobId: 'job', jobIdRef: { current: 'job' }, leadRead: { current: { jobId: 'job' } },
     leads: [lead], setLeads: (fn: (rows: typeof view.leads) => typeof view.leads) => { view.leads = update(view.leads, fn) },
     setCardResult: (value: unknown) => { view.result = update(view.result, value) },
-    rejectReason, feedbackCode, uncheckableCause: () => null,
+    rejectReason, feedbackCode, peopleSearchable, uncheckableCause: () => null,
     useRef: (current: unknown) => ({ current }), loadLeads: async () => true,
     useState: (initial: unknown) => {
       const i = states.length
