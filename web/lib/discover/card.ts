@@ -1,4 +1,4 @@
-import { personalMailbox } from '../outreach/work-mailbox.ts'
+import { NO_CONFIRMED_WORK_EMAIL, personalMailbox } from '../outreach/work-mailbox.ts'
 import { isGenericInbox, nameBound, tiedToName } from '../outreach/generic-inbox.ts'
 export { tiedToName }
 import { isPersonName } from '../people/job-title-name.ts'
@@ -445,7 +445,8 @@ export function discoverNotReady(lead: DiscoverStateLead): string | null {
       if (verdict === 'refused') return EMAIL_CANNOT_RECEIVE_MAIL
       if (verdict === 'unconfirmed') return WORK_EMAIL_UNCONFIRMED
     }
-    return s === 'ready_linkedin' ? 'LinkedIn only' : 'no contact found yet'
+    if (s === 'ready_linkedin') return 'LinkedIn only'
+    return contact?.email || contact?.sharedInbox || contact?.otherAddress ? NO_CONFIRMED_WORK_EMAIL : 'no contact found yet'
   }
   const first = (discoverProofHold(asSaved(lead)) ?? '').split('. ')[0].replace(/\.$/, '')
   return first.charAt(0).toLowerCase() + first.slice(1)
@@ -460,7 +461,7 @@ export function discoverCounts(states: Iterable<DiscoverState>): DiscoverCounts 
 }
 export function discoverCountParts(c: DiscoverCounts): string[] {
   return [`${c.ready} ready by verified work email`, ...(c.ready_linkedin ? [`${c.ready_linkedin} on LinkedIn`] : []),
-    ...(c.ready_request ? [`${c.ready_request} to answer on their public post`] : []), `${c.no_contact} with no confirmed work email`,
+    ...(c.ready_request ? [`${c.ready_request} to answer on their public post`] : []), `${c.no_contact} with ${NO_CONFIRMED_WORK_EMAIL}`,
     `${c.review} need${c.review === 1 ? 's' : ''} your review`, `${c.research} research only`, `${c.rejected} rejected`]
 }
 export const discoverCountsLine = (c: DiscoverCounts): string => `${c.found} lead${c.found === 1 ? '' : 's'} found: ${discoverCountParts(c).join(', ')}`

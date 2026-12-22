@@ -9,6 +9,7 @@ if (process.env[childFlag]) {
     const { NextRequest } = await import('next/server')
     const { GET: homeReady } = await import('../app/api/home/ready/route.ts')
     const { GET: leads } = await import('../app/api/leads/route.ts')
+    const { approveState } = await import('../lib/scan/lead-card.ts')
     const { heldReason } = await import('../lib/journey.ts')
     const { holdWords } = await import('../lib/outreach/hold-words.ts')
     const { seedHomeReadyDeliverability } = await import('./helpers/home-ready-deliverability-1833-runtime.mts')
@@ -42,6 +43,24 @@ if (process.env[childFlag]) {
     assert.deepEqual(Object.fromEntries(run.leads.map(row => [row.id, heldReason(row)])), {
       candidate: reason, nomx: reason, rejected: reason, alternate: null, ok: null, unknown: 'work email not confirmed',
     })
+
+    const prepare = db.prepare.bind(db)
+    t.mock.method(db, 'prepare', (sql: string) => {
+      if (/SELECT email FROM suppressions WHERE.*\n.*json_each/i.test(sql)) throw new Error('recipient suppression read failed')
+      return prepare(sql)
+    })
+    const unavailable = await homeReady()
+    assert.equal(unavailable.status, 200)
+    const closed: import('../lib/outreach/home-ready.ts').HomeReady = await unavailable.json()
+    assert.equal(closed.ready, 0)
+    assert.equal(closed.companies.find(row => row.lead_id === 'ok')?.reason, 'work email check unavailable')
+    assert.equal(closed.companies.find(row => row.lead_id === 'rejected')?.reason, reason)
+    const stillReadable = await leads(new NextRequest(`http://test/api/leads?job_id=${group.job_id}`))
+    assert.equal(stillReadable.status, 200)
+    const after: typeof run = await stillReadable.json()
+    const held = after.leads.find(row => row.id === 'ok')!
+    assert.equal(heldReason(held), 'work email check unavailable')
+    assert.equal(approveState(held).ok, false)
   })
 } else {
   test('#1980 refused-mailbox status through the real Ready and Leads routes', () => {

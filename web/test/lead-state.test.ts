@@ -57,6 +57,21 @@ test('NYC and London shaped runs: zero actionable review, a research-only stage,
   }
 })
 
+test('#2012 a dated lead with an unconfirmed or refused mailbox is held for email, not for unverified evidence', () => {
+  const address = 'dana.reyes@exampledental.example'
+  const dated = lead({ event_date: '2026-10-01', day_verified: true, contact: address,
+    evidence_excerpt: `Example Dental opened a second office. Contact Dana Reyes at ${address}.` })
+  const refused = { ...dated, enrichments: [...(dated.enrichments ?? []), {
+    connector: 'scan:deliverability', kind: 'deliverability', value: `${address}|rejected`, label: null,
+    source_url: dated.source_url, retrieved_at: 1790870400,
+  }] }
+  for (const l of [dated, refused]) {
+    const split = previewSplit([l])
+    assert.deepEqual(split.noContact.map(row => row.id), [l.id])
+    assert.equal(split.research.length, 0)
+  }
+})
+
 test('a mixed run keeps review and research separate', () => {
   const s = previewSplit([lead({ id: 'q', event_date: '2026-10-01', date_status: 'unverified', day_verified: true, review_reason: 'quote_unconfirmed' }), ...nyc])
   assert.equal(s.review.length, 1); assert.equal(s.research.length, 2); assert.equal(s.held.length, 3)

@@ -5,7 +5,9 @@
 // time-window hold (undated or older than the window), someone else's customer, a different place, a closed opening, a
 // required check that could not run - is "research": kept for reading, never counted as reviewable, and never offered a
 // "widen the window" fix unless a dated lead was only too old. Unknown reasons fail closed to research.
+import { NO_CONFIRMED_WORK_EMAIL, WORK_EMAIL_CHECK_UNAVAILABLE } from './outreach/work-mailbox.ts'
 import { heldReason, NO_OWN_BUYER, NO_PUBLISHED_EMAIL, type PreviewLead } from './journey.ts'
+import { EMAIL_CANNOT_RECEIVE_MAIL, WORK_EMAIL_UNCONFIRMED } from './outreach/contact-route.ts'
 import { reviewCanNameBuyer } from './people/buyer-reach.ts'
 import { discoverDateHold, discoverWindowCause, discoverQualificationHold, discoverReady, discoverState, isDiscoverLead } from './discover/card.ts'
 
@@ -81,7 +83,7 @@ export function researchCause(l: PreviewLead & { review_reason?: string | null }
   // #1037: dated, sourced and otherwise ready; only the buyer the company's own site must name is missing - the rest of the lead is not confirmed yet
   const reason = heldReason(l)
   if (reason === NO_OWN_BUYER) return 'need'
-  if (reason === NO_PUBLISHED_EMAIL) return 'contact'
+  if (reason === NO_PUBLISHED_EMAIL || reason === WORK_EMAIL_UNCONFIRMED || reason === EMAIL_CANNOT_RECEIVE_MAIL || reason === WORK_EMAIL_CHECK_UNAVAILABLE) return 'contact'
   return 'unsupported'
 }
 
@@ -130,7 +132,7 @@ export const CAUSE_TEXT: Record<ResearchCause, string> = {
   place: 'evidence names a different place', closed: 'the opening is closed', unsupported: 'evidence not verified',
   need: 'event day verified on the cited source; the rest of the lead is not confirmed yet',
   ungraded: 'profile fit has not been checked yet', no_reason: 'a specific reason to contact this buyer is still needed',
-  unfit: 'graded as not a fit for your profile', contact: 'proof found, but no contact found yet',
+  unfit: 'graded as not a fit for your profile', contact: `proof found, but ${NO_CONFIRMED_WORK_EMAIL}`,
 }
 // Home's one-line reason under "Nothing ready - the leads found are research only". It used to say for every such play that none has
 // verified, dated evidence - false when a lead's day IS verified and only the rest of the lead is not (#1176 reader 2).

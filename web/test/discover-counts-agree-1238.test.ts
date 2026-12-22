@@ -69,7 +69,7 @@ test('#2012 Home, Leads, Campaigns and past scans count the same accepted work m
   assert.deepEqual(await discoverJobCounts(sqliteDb(db), T, J), WANT, 'Leads header')
   assert.equal(readyRoutes(leads).ready, WANT.ready, 'Leads badge count')
 
-  // Home, the current search's card (lib/journey.ts previewSplit): "Leads ready", "need your review", "research only", "no contact yet".
+  // Home, the current search's card (lib/journey.ts previewSplit): "Leads ready", "need your review", "research only", "no confirmed work email".
   const split = previewSplit(leads)
   assert.deepEqual({ ready: split.opportunities.length, review: split.review.length, research: split.research.length, no_contact: split.noContact.length, rejected: split.rejected.length },
     { ready: WANT.ready, review: WANT.review, research: WANT.research, no_contact: WANT.no_contact + WANT.ready_linkedin, rejected: WANT.rejected }, 'Home card')
@@ -82,7 +82,8 @@ test('#2012 Home, Leads, Campaigns and past scans count the same accepted work m
   const tally = (reason: string | null) => [...why.values()].filter(x => x === reason).length
   assert.equal(tally(null), WANT.ready, 'Home tile: ready')
   assert.equal(tally('needs your review'), WANT.review, 'Home tile: review')
-  assert.equal(tally('no contact found yet'), WANT.no_contact, 'Home tile: no contact')
+  assert.equal(why.get('nobody'), 'no contact found yet', 'Home distinguishes truly absent contact')
+  assert.equal(why.get('inbox'), 'no confirmed work email', 'Home does not say a published inbox was never found')
   assert.equal(why.get('linkedin'), 'LinkedIn only')
   assert.equal(tally('rejected'), WANT.rejected, 'Home tile: rejected')
   assert.equal(why.get('unsure2'), 'the signal has no date, so its timing is unknown')
@@ -130,15 +131,16 @@ test('#2012 Home, Leads, Campaigns and past scans count the same accepted work m
   }
 })
 
-test('Home never calls a lead ready that has no action: a search with proof but nobody to reach says so and counts 0 ready', () => {
+test('#2012 Home and Campaigns explain missing mailbox proof without denying the published contact', t => {
   const db = build()
+  t.after(() => db.close())
   db.prepare("DELETE FROM leads WHERE id NOT IN ('nobody', 'inbox')").run()
   const play = { id: J, status: 'done', error: null, query: 'q', csv_domain: null, created_at: 1, candidates: 2, verified: 2, needs_review: 0, dropped: 0, lead_count: 2, test_only: false }
   const j = journey({ profile: { sells: 'x' }, jobs: [play], leads: apiLeads(db), drafts: null })
   assert.equal(j.stage, 'no_contact')
   assert.equal(j.split?.opportunities.length, 0)
-  assert.equal(j.line, '0 opportunities. 2 leads have proof but no contact found yet.')
-  assert.equal(listCampaigns(db, T)[0].next.label, '2 leads have proof but no contact yet. Open the search to see them')
+  assert.equal(j.line, '0 opportunities. 2 leads have proof but no confirmed work email.')
+  assert.equal(listCampaigns(db, T)[0].next.label, '2 leads have proof but no confirmed work email. Open the search to see them')
 })
 
 test('an older-engine lead in the same account keeps its own rules', async () => {

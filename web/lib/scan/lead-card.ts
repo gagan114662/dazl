@@ -66,6 +66,7 @@ export function approveState(l: CardLead): ApproveState {
   if (l.window_held) return { ok: false, reason: 'Outside the time window you asked for, or its date is unknown. Research only.' }
   if (evidenceStateOf({ evidence_excerpt: l.evidence_excerpt, confidence: l.confidence ?? null, human_confirmed_at: l.human_confirmed_at ?? null }) === 'unverified') return { ok: false, reason: 'Open the source to check the quote first.' }
   if (l.fit === 0 && l.intent === null) return { ok: false, reason: 'Graded as not a fit for your profile.' }
+  if (l.recipient_refused === 'unreadable') return { ok: false, reason: 'dazl could not check this address just now, so Approve stays off. Reload the page to try again.' }
   const email = publishedEmail(l)
   if (!email) return { ok: false, reason: 'No published email address to draft to yet.' }
   const review = domainReviewFor({ id: l.id ?? '', contact: l.contact }, l.enrichments ?? [])

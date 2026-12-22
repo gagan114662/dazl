@@ -6,7 +6,7 @@ import { sqliteDb } from '../../lib/db/client.ts'
 import { migrateAllSqlite } from '../../lib/db/sqlite-migrations.ts'
 import { discoverJobCounts } from '../../lib/discover/state-db.ts'
 import { homeReady } from '../../lib/outreach/home-ready.ts'
-import { PAGE_PROVEN_EMAIL_LABEL } from '../../lib/discover/card.ts'
+import { COMPANY_INBOX_LABEL, PAGE_PROVEN_EMAIL_LABEL } from '../../lib/discover/card.ts'
 import { setScanDb } from './tenant-route-db.ts'
 
 const now = Math.floor(Date.now() / 1000)
@@ -35,7 +35,7 @@ try {
     const domain = `${id}.example`
     insert.run(id, job, company, domain, `https://${domain}/news`, dated ? day : null, dated ? 'page_bound' : null, now)
     const add = (kind: string, value: string) => addEnrichment(db, tenant, id, {
-      kind, value, connector: 'discover', label: kind === 'email' && id === 'work-email' ? PAGE_PROVEN_EMAIL_LABEL : null, confidence: null,
+      kind, value, connector: 'discover', label: kind === 'email' ? id === 'company' ? COMPANY_INBOX_LABEL : PAGE_PROVEN_EMAIL_LABEL : null, confidence: null,
       source_url: `https://${domain}/team`, source_date: day, retrieved_at: now,
     })
     add('person', 'Lee Rivera, Owner')
@@ -63,7 +63,7 @@ try {
   assert.equal(byEmail.details?.contact_name, 'Lee Rivera')
   assert.equal(byEmail.details?.email, 'lee.rivera@work-email.example')
   assert.equal(home.companies.find(company => company.lead_id === 'personal')?.reason, 'LinkedIn only')
-  assert.equal(home.companies.find(company => company.lead_id === 'company')?.reason, 'no contact found yet')
+  assert.equal(home.companies.find(company => company.lead_id === 'company')?.reason, 'no confirmed work email')
   assert.equal(home.companies.find(company => company.lead_id === 'undated')?.reason, 'the signal has no date, so its timing is unknown')
 } finally {
   db.close()

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { discoverCounts, discoverNotReady, discoverState, PAGE_PROVEN_EMAIL_LABEL } from '../lib/discover/card.ts'
+import { deliverabilityBlocked } from '../lib/outreach/contact-route.ts'
 import { leadCardSummary } from '../lib/scan/lead-card.ts'
 
 const domain = 'birchwoodtax.example'
@@ -63,4 +64,15 @@ test('#2012 an unconfirmed address does not hide the manual LinkedIn route', () 
   const lead = { ...dated, enrichments: [person, published, { kind: 'linkedin', connector: 'discover', value: profile, source_url: team, label: null }] }
   assert.equal(discoverCounts([discoverState(lead)]).ready, 0)
   assert.equal(leadCardSummary(lead).linkedin?.profile, profile)
+})
+
+
+test('#1980 a recovered domain clears an older domain refusal, not an exact mailbox refusal', () => {
+  const domainEvidence = [checked(`@${domain}`, 'no_mx', now - 60), checked(`@${domain}`, 'mx_found')]
+  const recovered = { ...dated, enrichments: [person, published, ...domainEvidence] }
+  assert.equal(discoverNotReady(recovered), 'work email not confirmed')
+  assert.equal(deliverabilityBlocked(address, recovered.enrichments), false)
+  const rejected = { ...dated, enrichments: [...recovered.enrichments, checked(address, 'rejected', now - 60)] }
+  assert.equal(discoverNotReady(rejected), "email can't receive mail")
+  assert.equal(deliverabilityBlocked(address, rejected.enrichments), true)
 })
