@@ -13,6 +13,8 @@
 //   - Prompt text and responses are NOT stored (only prompt length and a fixed-template stage label).
 // ON by default; DAZL_MODEL_USAGE=0 turns recording off. Never throws into the scan.
 import type Database from 'better-sqlite3'
+import type { Db, Param } from '../db/client.ts'
+import { ownStoredAttemptStep, type ScanAttempt } from './lifecycle-sql.ts'
 import type { Provider } from '../llm/provider.ts'
 import { SpendRefused } from '../llm/spend-guard.ts'
 
@@ -92,15 +94,31 @@ export function migrateModelUsage(db: Database.Database): void {
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS scan_model_calls_job ON scan_model_calls(job_id, attempt, seq)')
 }
 
-// Called from the job's finish transaction (done, failed or retry), so a failed scan still leaves its usage behind.
-// job_id null = a call made before any job exists (profile generation from the form); linked by tenant only.
+const MODEL_CALL_VALUES = `(tenant_id,job_id,attempt,seq,stage,method,model_requested,model_served,input_tokens,output_tokens,outcome,max_tokens,prompt_chars)
+  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`
+const modelCallArgs = (tenantId: string, jobId: string | null, attempt: number, seq: number, c: ModelCall): Param[] =>
+  [tenantId, jobId, attempt, seq, c.stage, c.method, c.model_requested, c.model_served, c.input_tokens, c.output_tokens, c.outcome, c.max_tokens, c.prompt_chars]
+
+// A null job links profile generation only to its tenant, before there is a scan to own it.
 export function writeModelCalls(db: Database.Database, tenantId: string, jobId: string | null, attempt: number, calls: ModelCall[], env: Record<string, string | undefined> = process.env, startSeq = 0): boolean {
   if (!modelUsageEnabled(env) || calls.length === 0) return false
   try {
     migrateModelUsage(db)
-    const ins = db.prepare('INSERT OR IGNORE INTO scan_model_calls (tenant_id,job_id,attempt,seq,stage,method,model_requested,model_served,input_tokens,output_tokens,outcome,max_tokens,prompt_chars) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
-    calls.forEach((c, i) => ins.run(tenantId, jobId, attempt, startSeq + i, c.stage, c.method, c.model_requested, c.model_served, c.input_tokens, c.output_tokens, c.outcome, c.max_tokens, c.prompt_chars))
+    const ins = db.prepare(`INSERT OR IGNORE INTO scan_model_calls ${MODEL_CALL_VALUES}`)
+    calls.forEach((c, i) => ins.run(...modelCallArgs(tenantId, jobId, attempt, startSeq + i, c)))
     return true
+  } catch { return false }
+}
+
+export async function writeAttemptModelCalls(db: Db, job: ScanAttempt, startSeq: number, calls: ModelCall[]): Promise<boolean> {
+  if (!modelUsageEnabled() || calls.length === 0) return false
+  try {
+    return await db.tx(function* (t) {
+      if (!(yield* ownStoredAttemptStep(t, job))) return false
+      for (const [i, call] of calls.entries()) yield* t.run(`INSERT INTO scan_model_calls ${MODEL_CALL_VALUES} ON CONFLICT (job_id, attempt, seq) DO NOTHING`,
+        modelCallArgs(job.user_id, job.id, job.attempts, startSeq + i, call))
+      return true
+    })
   } catch { return false }
 }
 

@@ -51,6 +51,12 @@ export function* ownAttemptStep(t: Tx, job: ScanAttempt): TxBody<boolean> {
   return row !== undefined
 }
 
+// Diagnostics can finish after the job is terminal, but never after a different attempt owns it.
+export function* ownStoredAttemptStep(t: Tx, job: ScanAttempt): TxBody<boolean> {
+  const lock = t.kind === 'pg' ? ' FOR SHARE' : ''
+  return (yield* t.get(`SELECT 1 FROM scan_jobs WHERE id = ? AND user_id = ? AND attempts = ?${lock}`, attemptFence(job))) !== undefined
+}
+
 type FinalScan = {
   status: 'pending' | 'done' | 'failed'
   error: string | null

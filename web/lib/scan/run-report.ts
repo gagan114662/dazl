@@ -5,6 +5,7 @@
 import type { ParseDropCounts } from '../discover/parse-drop-counts.ts'
 import type Database from 'better-sqlite3'
 import type { Db } from '../db/client.ts'
+import { ownStoredAttemptStep, type ScanAttempt } from './lifecycle-sql.ts'
 import { canonicalUrl } from './evidence-origin.ts'
 import { canonicalUrl as trackingFreeUrl } from '../search/tinyfish.ts'
 
@@ -115,20 +116,48 @@ export function buildRunReport(p: ReportParts, verified: FinalRow[] | null, revi
   }
 }
 
-export function writeRunReport(db: Database.Database, jobId: string, attempt: number, report: unknown, env: Record<string, string | undefined> = process.env): boolean {
+const SAVE_RUN_REPORT_SQL = `INSERT INTO scan_run_report (job_id, attempt, report) VALUES (?, ?, ?)
+  ON CONFLICT (job_id, attempt) DO UPDATE SET report = excluded.report, created_at = excluded.created_at`
+const PRUNE_RUN_REPORTS_SQL = 'DELETE FROM scan_run_report WHERE created_at < ?'
+const reportCutoff = () => Math.floor(Date.now() / 1000) - RUN_REPORT_RETENTION_DAYS * 86_400
+
+function encodeRunReport(attempt: number, report: unknown, env: Record<string, string | undefined>): string | null {
   if (env.DAZL_RUN_REPORT === '0') {
-    if (!report || typeof report !== 'object' || !('market_notice' in report) || typeof report.market_notice !== 'string') return false
+    if (!report || typeof report !== 'object' || !('market_notice' in report) || typeof report.market_notice !== 'string') return null
     // The result disclosure is needed even when optional diagnostics are off.
     report = { attempt, market_notice: report.market_notice }
   }
+  let encoded = JSON.stringify(report)
+  if (encoded && encoded.length > MAX_REPORT_CHARS) {
+    const r = report as { urls?: unknown[]; candidates?: unknown[] }
+    encoded = JSON.stringify({ ...r, urls: (r.urls ?? []).slice(0, 30), candidates: (r.candidates ?? []).slice(0, 30), truncated_for_size: true })
+  }
+  return encoded && encoded.length <= MAX_REPORT_CHARS ? encoded : null
+}
+
+export function writeRunReport(db: Database.Database, jobId: string, attempt: number, report: unknown, env: Record<string, string | undefined> = process.env): boolean {
   try {
+    const encoded = encodeRunReport(attempt, report, env)
+    if (encoded === null) return false
     migrateRunReport(db)
-    try { db.prepare('DELETE FROM scan_run_report WHERE created_at < ?').run(Math.floor(Date.now() / 1000) - RUN_REPORT_RETENTION_DAYS * 86_400) } catch { /* retention is best effort */ }
-    let s = JSON.stringify(report)
-    if (s.length > MAX_REPORT_CHARS) { const r = report as { urls?: unknown[]; candidates?: unknown[] }; s = JSON.stringify({ ...r, urls: (r.urls ?? []).slice(0, 30), candidates: (r.candidates ?? []).slice(0, 30), truncated_for_size: true }) }
-    if (s.length > MAX_REPORT_CHARS) return false
-    db.prepare('INSERT OR REPLACE INTO scan_run_report (job_id, attempt, report) VALUES (?, ?, ?)').run(jobId, attempt, s)
+    try { db.prepare(PRUNE_RUN_REPORTS_SQL).run(reportCutoff()) } catch { /* retention does not determine the verdict */ }
+    db.prepare(SAVE_RUN_REPORT_SQL).run(jobId, attempt, encoded)
     return true
+  } catch { return false }
+}
+
+export async function writeAttemptRunReport(db: Db, job: ScanAttempt, report: unknown, env: Record<string, string | undefined> = process.env): Promise<boolean> {
+  try {
+    const encoded = encodeRunReport(job.attempts, report, env)
+    if (encoded === null) return false
+    const written = await db.tx(function* (t) {
+      if (!(yield* ownStoredAttemptStep(t, job))) return false
+      yield* t.run(SAVE_RUN_REPORT_SQL, [job.id, job.attempts, encoded])
+      return true
+    })
+    // Run retention apart from report persistence, so its SQL cannot abort a report transaction.
+    if (written) await db.run(PRUNE_RUN_REPORTS_SQL, [reportCutoff()]).catch(() => undefined)
+    return written
   } catch { return false }
 }
 

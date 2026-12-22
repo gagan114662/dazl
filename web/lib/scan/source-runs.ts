@@ -3,9 +3,9 @@ import { sqliteTransaction, type Db, type Tx, type TxBody } from '../db/client.t
 import { dedupKey } from './evidence.ts'
 import type { Candidate } from './evidence.ts'
 import { writeSourceStats, type SourceStats } from '../search/trace.ts'
-import { buildRunReport, writeRunReport, type ReportParts } from './run-report.ts'
+import { buildRunReport, writeAttemptRunReport, writeRunReport, type ReportParts } from './run-report.ts'
 import { skipNote } from './progress.ts'
-import { writeModelCalls, type ModelCall } from './model-usage.ts'
+import { writeAttemptModelCalls, writeModelCalls, type ModelCall } from './model-usage.ts'
 import { attemptFence, OWNED_ATTEMPT, type ScanAttempt } from './lifecycle-sql.ts'
 import type { LiveProgress } from './live-progress.ts'
 
@@ -111,6 +111,10 @@ export class SourceRunLedger {
       if (saved && !db.inTransaction) this.written = this.calls.length
     } catch { /* usage recording never affects the scan */ }
   }
+  async flushStoredModelCalls(db: Db, job: ScanAttempt): Promise<void> {
+    const start = this.written, batch = this.calls.slice(start)
+    if (await writeAttemptModelCalls(db, job, start, batch)) this.written = Math.max(this.written, start + batch.length)
+  }
   private readonly live?: { db: Db; job: ScanAttempt }
   private liveWrites: Promise<void> | null = null
   constructor(live?: { db: Db; job: ScanAttempt }) { this.live = live }
@@ -190,9 +194,18 @@ export class SourceRunLedger {
     sqliteTransaction(db, t => this.writeAttributionStep(t, jobId, attempt, verified, review, insertedKeys))
     for (const [collector, s] of this.diag) writeSourceStats(db, jobId, attempt, collector, s)
     this.flushModelCalls(db, jobId, attempt)
+    writeRunReport(db, jobId, attempt, this.runReport(attempt, verified, review))
+  }
+  async writeStoredDiagnostics(db: Db, job: ScanAttempt, verified: Candidate[] | null, review: Candidate[] | null): Promise<void> {
+    // The result transaction has committed. A diagnostic SQL fault cannot undo its published leads or end state.
+    for (const [collector, stats] of this.diag) await writeSourceStats(db, job.id, job.attempts, collector, stats)
+    await this.flushStoredModelCalls(db, job)
+    await writeAttemptRunReport(db, job, this.runReport(job.attempts, verified, review))
+  }
+  private runReport(attempt: number, verified: Candidate[] | null, review: Candidate[] | null) {
     const source_skips = [...this.runs].flatMap(([source, run]) => { const reason = skipNote(run.status); return reason ? [{ source, status: run.status, reason }] : [] })
-    this.parts = { ...this.parts, model: this.modelSummary(), source_skips }
-    writeRunReport(db, jobId, attempt, buildRunReport(this.parts, verified ? verified.map(r => ({ key: evidenceKey(r) })) : null, review ? review.map(r => ({ key: evidenceKey(r), review_reason: (r as { review_reason?: string }).review_reason })) : null, attempt))
+    return buildRunReport({ ...this.parts, model: this.modelSummary(), source_skips }, verified?.map(r => ({ key: evidenceKey(r) })) ?? null,
+      review?.map(r => ({ key: evidenceKey(r), review_reason: (r as { review_reason?: string }).review_reason })) ?? null, attempt)
   }
 }
 
