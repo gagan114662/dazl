@@ -221,6 +221,44 @@ test('#1640 #2251 a repeated office line keeps the proof on the lead’s own pag
   assert.deepEqual(await read(proof, { evidence: cited.replace(host, host.toUpperCase()), home: '' }), [[local, url]])
 })
 
+test('#1640 #2251 an unlinked www office line needs robots rules from that exact origin', async t => {
+  const db = new Database(':memory:')
+  t.after(() => db.close())
+  migrateAllSqlite(db)
+  const www = 'https://www.' + host
+  const branch = 'https://locations.' + host
+  const cited = www + '/about-us/'
+  const local = '416-555-0123'
+  const prose = 'Forest Care provides essential services in London. Our practice welcomes new clients and provides our community with advice and support at every step.'
+  const companyPage = '<p>' + prose + '</p>'
+  const robotsFile = '/robots.txt'
+  const rules = 'User-agent: *\nAllow: /'
+  const read = async (robots: string, landing = www) => {
+    const job = createJob(db, 'owner', { business_name: 'Seller', industry: 'services', location: 'London' })
+    db.prepare("UPDATE scan_jobs SET status='running', icp=? WHERE id=?").run(JSON.stringify({ where: ['London'] }), job)
+    db.prepare("INSERT INTO leads (id,scan_job_id,company,source_kind,signal,source_url,evidence_excerpt,confidence,score) VALUES (?,?,'Forest Care','discover','Accepting new clients',?,?,90,80)")
+      .run(job, job, cited, prose)
+    const pages = new Map([
+      [origin + robotsFile, { finalUrl: robots, body: rules }],
+      [origin + '/', { finalUrl: landing + '/', body: companyPage }],
+      [branch + robotsFile, { finalUrl: branch + robotsFile, body: rules }],
+      [cited, { finalUrl: cited, body: companyPage + '<p>Office phone: ' + local + '</p>' }],
+    ])
+    const get: Get = async raw => {
+      const page = pages.get(raw)
+      return page ? { status: 200, ...page } : { status: 404, finalUrl: raw, body: '' }
+    }
+    await crawlJob(db, 'owner', job, { get, env: {}, gapMs: 0, companyFirstContacts: true })
+    const lead = db.prepare('SELECT * FROM leads WHERE id=?').get(job) as Parameters<typeof leadCardSummary>[0]
+    const rows = visibleLeadChannels(db, 'owner', enrichmentsForLeads(db, 'owner', [job]))[job]
+    return displayedCompanyPhones({ ...lead, enrichments: rows }).map(p => [p.number, p.source])
+  }
+  assert.deepEqual(await read(www + robotsFile), [[local, cited]], 'the canonical www robots and homepage retain the exact www citation')
+  assert.deepEqual(await read(origin + robotsFile), [], 'bare robots cannot authorize a www evidence page')
+  assert.deepEqual(await read(www + '/crawling-policy'), [], 'a non-robots path cannot authorize a www evidence page')
+  assert.deepEqual(await read(www + robotsFile, branch), [], 'the new landing origin’s robots supersedes the earlier www file')
+})
+
 test('#1640 #2251 same-domain leads keep distinct unlinked office citations', async t => {
   const db = new Database(':memory:')
   t.after(() => db.close())

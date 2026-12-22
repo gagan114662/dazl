@@ -1660,6 +1660,7 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
     if (!rob) return timeStop ? { found: [], reason: 'time_budget', pages: 0, stoppedBy: 'time' } : (abortStop || stopped()) ? { found: [], reason: 'aborted', pages: 0, stoppedBy: 'aborted' } : { found: [], reason: 'robots_unreachable', pages: 0 }
     if (rob.status >= 500) return { found: [], reason: 'robots_error', pages: 0 }
     let robots: Robots = rob.status >= 400 ? { allows: () => true, delayMs: 0 } : parseRobots(rob.body, site)
+    let robotsResponse = rob
     if (!robots.allows('/')) return { found: [], reason: 'robots_disallow', pages: 0 }
     const home = await polite(`${origin}/`, robots.delayMs)
     if (!home || home.status >= 400) return timeStop ? { found: [], reason: 'time_budget', pages: 0, stoppedBy: 'time' } : (abortStop || stopped()) ? { found: [], reason: 'aborted', pages: 0, stoppedBy: 'aborted' } : { found: [], reason: 'site_unreachable', pages: 0 }
@@ -1679,6 +1680,7 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
         const rob2 = await polite(`${land.origin}/robots.txt`, 0)
         if (!rob2 || rob2.status >= 500) return { found: [], reason: rob2 ? 'robots_error' : 'robots_unreachable', pages: 1 }
         robots = rob2.status >= 400 ? { allows: () => true, delayMs: robots.delayMs } : parseRobots(rob2.body, land.hostname)
+        robotsResponse = rob2
         if (!robots.allows(land.pathname)) return { found: [], reason: 'robots_disallow', pages: 1 }
         crawlOrigin = land.origin
       } }
@@ -1688,12 +1690,13 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
     for (const f of [...extractContacts(home.body, home.finalUrl, site), ...extractPeople(home.body, home.finalUrl, buyerRoles)]) found.set(f.kind + f.value, f)
     const homePage = new URL(home.finalUrl)
     const paths: ({ path: string } & Partial<Pick<BuyerBio, 'name' | 'expectedValue'>>)[] = contactPaths(home.body, homePage, !!buyerRoles).map(path => ({ path }))
-    // The public robots response only authorizes this exact origin. A home
-    // redirect to a www alias (or redirected robots response) is not authority
-    // for direct exact buyer reads there. Ordinary crawl paths are unchanged.
+    // Direct buyer reads still require an unredirected origin and robots URL.
+    // The phone fallback reuses a read, so its rules can come from redirected
+    // robots.txt as long as that file governs the evidence page's own origin.
     const exactBuyerOrigin = homePage.origin === origin && rob.finalUrl === `${origin}/robots.txt`
-    const allowsExactPage = buyerDiscovery?.ownAbout && exactBuyerOrigin
-      ? (page: URL) => page.origin === homePage.origin && robots.allows(page.pathname)
+    const phoneRobots = URL.parse(robotsResponse.finalUrl)
+    const allowsExactPage = buyerDiscovery?.ownAbout && phoneRobots?.pathname === '/robots.txt'
+      ? (page: URL) => page.origin === phoneRobots.origin && robots.allows(page.pathname)
       : undefined
     const linkedAbout = exactBuyerOrigin && buyerDiscovery?.ownAbout && buyerRoles ? linkedBuyerAboutPath(home.body, homePage) : null
     // The caller supplies hints only after an independent exact owned-origin
