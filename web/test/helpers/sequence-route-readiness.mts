@@ -114,3 +114,15 @@ test('POST confirms a set the page shows over stopped history and refuses an off
   assert.equal(ok.status, 200)
   assert.equal(written(), 1)
 })
+
+test('a note left by a mailbox that is no longer the one read does not reorder the list', async () => {
+  const db = await ready()
+  db.prepare("INSERT INTO autopilot_audit (id, tenant_id, action, detail, message_id, created_at) VALUES ('uold', 'A', 'imap_message_unreadable', 'one message was too large', 'old-mailbox@example.test', 1800000100)").run()
+  const ins = seqRow(db)
+  for (let i = 0; i < 200; i++) ins.run(`appr${i}`, `l${i}`, `m${i}`, 'approved', 1800000000 + i)
+  ins.run('newest-stopped', 'ls', 'ms', 'stopped', 1800009999)
+  assert.equal((await get()).sequences[0].id, 'newest-stopped')
+  // the same note under the mailbox now read puts open sets first again
+  db.prepare("UPDATE autopilot_audit SET message_id = ? WHERE id = 'uold'").run(MAILBOX.username.toLowerCase())
+  assert.ok(!(await get()).sequences.some(s => s.id === 'newest-stopped'))
+})
