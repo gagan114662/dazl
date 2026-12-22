@@ -58,6 +58,20 @@ ready to start:
    not after the whole batch finishes. More parallel lanes means more surface area for a crash to lose state
    silently (see the 2026-10-31 14:15 EDT crash, where 7 pushed heads sat without a comment or message).
 
+## Batching: what ships together
+
+A batch is the set of pull requests merged into one train, so they share one full suite and one deploy.
+
+- **A server change ships alone.** A server change is any change whose effect has to be installed or run on a host outside
+  the web release: anything under `ops/` (backup, systemd units, install and deploy scripts, the search gateway) and the
+  `prod-*` and `staging-*` workflows. Its batch holds nothing else.
+- **Every other batch holds at most three changes.** A batch of web changes is a few pull requests, not a train of ten.
+- **Why:** the December launch train held ten pull requests, one of them the #1083 backup change. Its tests failed on
+  GitHub's machines for about 19 hours, and its slow safety check pushed one test group from 12 to 35 minutes, so nine
+  finished changes waited behind it and every red run said nothing about which change had broken.
+- A change that touches `ops/backup/` or the backup tests (`.github/ci/backup-tests.txt`) is a server change.
+- The first mate or builder who forms a batch counts it before the merge; the reviewer refuses a larger one.
+
 ## Memory
 
 Nothing important lives only in a chat. State is in `docs/STATUS.md`, decisions in `docs/DECISIONS.md`, this
