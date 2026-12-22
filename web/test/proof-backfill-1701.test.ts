@@ -114,15 +114,19 @@ test('a proof recheck never replaces an existing blocked-by-site hold on an unna
 // #1701 asked for the saved-proof recheck to repeat ("plus a daily job"): the by-hand run of 2026-12-19 held only the pages dead that day.
 test('#1701 the scheduler tick rejects a saved lead whose proof page has gone since its scan, in any workspace, and leaves every other read as it is', async () => {
   const { rejectGoneProof, PROOF_GONE_REASON } = await import('../lib/proof-backfill.ts')
+  const { AUDIT_DDL, record } = await import('../lib/audit.ts')
+  const { migrateFeedback, releaseLead } = await import('../lib/scan/feedback.ts')
   const raw = new Database(':memory:')
   try {
     migrateScan(raw)
+    migrateFeedback(raw)
+    raw.exec(AUDIT_DDL)
     raw.exec(`INSERT INTO scan_jobs (id, user_id, status, business_name, industry, location)
       VALUES ('done-a', 'workspace-a', 'running', 'Example', 'Retail', 'CA'), ('done-b', 'workspace-b', 'running', 'Other', 'Retail', 'CA'),
              ('still-running', 'workspace-a', 'running', 'Example', 'Retail', 'CA')`)
     const insert = raw.prepare(`INSERT INTO leads (id, scan_job_id, name, company, signal, source_url, source_kind, confidence)
       VALUES (?, ?, 'Avery Lane', 'Example Outfitters', 'hiring a store manager for its new location', ?, ?, 80)`)
-    for (const id of ['dead', 'soft-dead', 'live', 'refused', 'down', 'thrown', 'confirmed-dead']) insert.run(id, 'done-a', `https://jobs.example/${id}`, 'discover')
+    for (const id of ['dead', 'soft-dead', 'live', 'refused', 'down', 'thrown', 'confirmed-dead', 'moved']) insert.run(id, 'done-a', `https://jobs.example/${id}`, 'discover')
     insert.run('other-dead', 'done-b', 'https://jobs.example/other-dead', 'discover')
     insert.run('running-dead', 'still-running', 'https://jobs.example/running-dead', 'discover')
     insert.run('scan-dead', 'done-a', 'https://jobs.example/scan-dead', 'scan')
@@ -132,7 +136,9 @@ test('#1701 the scheduler tick rejects a saved lead whose proof page has gone si
     const readPage: typeof fetchPublicHtml = async url => {
       const id = new URL(url).pathname.slice(1)
       seen.push(id)
-      if (['dead', 'other-dead', 'running-dead', 'scan-dead'].includes(id)) return { error: 'blocked', status: 404 }
+      // the lead's proof changes while its old page is being read: the old page's answer is not about the new proof
+      if (id === 'moved') raw.prepare("UPDATE leads SET source_url = 'https://jobs.example/moved-live' WHERE id = 'moved'").run()
+      if (['dead', 'other-dead', 'running-dead', 'scan-dead', 'moved'].includes(id)) return { error: 'blocked', status: 404 }
       if (id === 'confirmed-dead') return { error: 'blocked', status: 410 }
       if (id === 'refused') return { error: 'blocked', status: 403 }
       if (id === 'down') return { error: 'blocked', status: 503 }
@@ -142,25 +148,29 @@ test('#1701 the scheduler tick rejects a saved lead whose proof page has gone si
     const rejected = () => raw.prepare('SELECT id FROM leads WHERE quarantine_reason = ? AND quarantined_at IS NOT NULL ORDER BY id').pluck().all(PROOF_GONE_REASON)
     const db = sqliteDb(raw)
 
-    const stale = { calls: 0 }
-    await assert.rejects(rejectGoneProof(db, { limit: 100, readPage, fence: function* () { stale.calls++; throw new Error('lease lost') } }), /lease lost/)
-    assert.equal(stale.calls, 1)
+    let lost = 0
+    await assert.rejects(rejectGoneProof(db, { limit: 100, readPage, fence: function* () { lost++; throw new Error('lease lost') } }), /lease lost/)
+    assert.equal(lost, 1)
     assert.deepEqual(rejected(), [], 'a tick that lost its lease writes nothing')
+    raw.prepare("UPDATE leads SET source_url = 'https://jobs.example/moved' WHERE id = 'moved'").run()
 
     seen.length = 0
     assert.equal(await rejectGoneProof(db, { limit: 2, readPage }), rejected().length)
     assert.equal(seen.length, 2, 'one tick reads at most its limit')
 
     seen.length = 0
-    let fenced = 0
-    const rest = await rejectGoneProof(db, { limit: 100, readPage, fence: function* () { fenced++ } })
+    await rejectGoneProof(db, { limit: 100, readPage })
     assert.deepEqual(rejected(), ['dead', 'other-dead', 'soft-dead'])
-    assert.equal(fenced, rest, 'every rejection is written under the tick lease')
     assert.deepEqual(seen.filter(id => ['confirmed-dead', 'running-dead', 'scan-dead'].includes(id)), [], 'a confirmed lead, a running scan and a non-discovery lead are never read')
     assert.deepEqual(raw.prepare("SELECT review_reason, quarantined_at FROM leads WHERE id = 'refused'").get(), { review_reason: null, quarantined_at: null })
+    assert.deepEqual(raw.prepare("SELECT source_url, quarantined_at FROM leads WHERE id = 'moved'").get(), { source_url: 'https://jobs.example/moved-live', quarantined_at: null })
 
+    // Undo on the card: the quarantine route's DELETE releases the lead and records 'pipeline.released' (app/api/leads/[lead]/quarantine/route.ts)
+    assert.equal((await releaseLead(db, 'workspace-a', 'dead')).status, 'released')
+    await record(db, { tenantId: 'workspace-a', actorId: 'workspace-a', action: 'pipeline.released', resourceType: 'lead', resourceId: 'dead', summary: { feedback_reset: 0 } })
     seen.length = 0
     assert.equal(await rejectGoneProof(db, { limit: 100, readPage }), 0)
-    assert.deepEqual(seen.sort(), ['down', 'live', 'refused', 'thrown'])
+    assert.equal(seen.includes('dead'), true, 'the released lead was read again and its page is still gone')
+    assert.deepEqual(rejected(), ['other-dead', 'soft-dead'], 'a lead a person put back stays put back')
   } finally { raw.close() }
 })

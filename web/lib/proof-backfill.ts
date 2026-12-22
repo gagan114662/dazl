@@ -93,10 +93,11 @@ export async function recheckDiscoveryProof(db: Db, { tenantId, execute, readPag
 // tick reads a few saved leads' proof each run, picked at random across workspaces so no cursor has to be stored (20 a tick: with a
 // tick every 5 minutes that is about 5,800 reads a day). It rejects only a lead whose page is gone; a page that refuses the read
 // (401/403) is left shown, because the scan already read that page and a site that turns away automated reads usually still opens
-// for the person.
+// for the person. A lead a person put back with Undo is never rejected again: that release is recorded only in the audit trail
+// (app/api/leads/[lead]/quarantine/route.ts), which is read for a gone page alone, so a tick makes at most a few such reads.
 export async function rejectGoneProof(db: Db, { limit = 20, fence, readPage = fetchPublicHtml }: { limit?: number; fence?: (t: Tx) => TxBody<void>; readPage?: typeof fetchPublicHtml } = {}) {
-  const picked = await db.all<Pick<Lead, 'id' | 'source_url'>>(
-    `SELECT l.id, l.source_url FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
+  const picked = await db.all<Pick<Lead, 'id' | 'source_url'> & { tenant_id: string }>(
+    `SELECT l.id, l.source_url, j.user_id AS tenant_id FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
      WHERE j.status = 'done' AND l.source_kind = 'discover' AND l.quarantined_at IS NULL AND l.evidence_purged_at IS NULL
        AND l.human_confirmed_at IS NULL ORDER BY RANDOM() LIMIT ?`, [limit],
   )
@@ -105,6 +106,8 @@ export async function rejectGoneProof(db: Db, { limit = 20, fence, readPage = fe
     if (!proofGone(await readPage(lead.source_url).catch(() => null))) continue
     rejected += await db.tx(function* (tx) {
       if (fence) yield* fence(tx)
+      if (yield* tx.get("SELECT 1 AS released FROM audit_events WHERE tenant_id = ? AND action = 'pipeline.released' AND resource_type = 'lead' AND resource_id = ? LIMIT 1",
+        [lead.tenant_id, lead.id])) return 0
       return (yield* tx.run(
         `UPDATE leads SET quarantined_at = ?, quarantine_reason = ? WHERE id = ? AND source_url = ?
            AND quarantined_at IS NULL AND evidence_purged_at IS NULL AND human_confirmed_at IS NULL`,
