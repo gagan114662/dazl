@@ -7,6 +7,8 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Db } from '../db/client.ts'
 
 export const CODEX_TRANSPORT = 'codex'
+// Both plans, Claude first (the link's handover): used when its health says plan_handover, so an older link keeps the Codex-only route.
+export const PLANS_TRANSPORT = 'plans'
 // The model name the link reports for a Codex answer (ops/hermes_buyer_gateway.py codex_complete). It is free only inside
 // the route: anywhere else it is a model dazl has no price for.
 export const CODEX_MODEL = 'chatgpt-codex'
