@@ -498,7 +498,10 @@ try {
   await detail.getByRole('button', { name: 'Confirm reject' }).click()
   await p390b.getByTestId('card-result').waitFor()
   await closePanel(p390b)
-  await p390b.getByTestId('card-result').getByRole('button', { name: 'Undo' }).click()
+  await Promise.all([
+    p390b.waitForResponse(response => response.url().endsWith(`/api/leads/${research.id}/quarantine`) && response.request().method() === 'DELETE'),
+    p390b.getByTestId('card-result').getByRole('button', { name: 'Undo' }).click(),
+  ])
   assert.deepEqual(quarantineCalls.slice(beforeReject), [
     { method: 'POST', lead: research.id, body: { reason: 'Rejected: Not useful', feedback_reason: 'not_useful' } },
     { method: 'DELETE', lead: research.id, body: {} },
