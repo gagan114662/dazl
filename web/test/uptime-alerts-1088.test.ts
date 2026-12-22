@@ -145,9 +145,10 @@ test('stalled workspaces: an undelivered alert is owed; an answer without readab
 
 test('the owner installer packages the shared health judge required by install.sh', () => {
   const owner = readFileSync(OWNER_INSTALL, 'utf8')
-  assert.match(owner, /tar -C "\\$REPO\\/ops" -czf - uptime health-smoke\\.mjs \\| ssh/)
+  assert.ok(owner.includes('tar -C "$REPO/ops" -czf - uptime health-smoke.mjs | ssh'))
   assert.ok(existsSync(path.join(UPTIME, '..', 'health-smoke.mjs')), 'the packaged shared judge exists')
-  assert.match(readFileSync(install, 'utf8'), /"\\$HERE\\/\\.\\.\\/health-smoke\\.mjs"/, 'install.sh consumes that packaged path')
+  assert.ok(readFileSync(install, 'utf8').includes('install -m 644 "$HERE/../health-smoke.mjs" "$LIB/health-smoke.mjs"'),
+    'install.sh consumes that packaged path')
 })
 
 test('install.sh puts the probe, the units and an empty root-only env file in place and enables the timer; a second run keeps the env', () => {
