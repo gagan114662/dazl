@@ -1,7 +1,7 @@
 // #1040 rendered check: Home's "Last 30 days" on the REAL production build and CSS, with a session and every /api/* call
 // answered from a stub. It proves, at 1280 and 390 px: the four tiles show the counts and link to Leads / Outreach / Inbox;
 // latest leads and replies remain accessible, including filtered lists of held leads. Empty workspaces show the search
-// form alone, never a row of zeros. Failed reads are explicit. No
+// form and an empty-state next step, never a row of zeros. Failed reads are explicit. No
 // horizontal scroll. NOT part of `npm test`. Run:  cd web && npm run build && node test/ui/home-results-1040.ui.mjs
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
 import { createRequire } from 'node:module'
@@ -138,12 +138,18 @@ try {
   }
   for (const width of [1280, 390]) { const { ctx, page } = await open(width, ZERO)
     await page.evaluate(() => document.fonts.ready)
+    const empty = page.getByTestId('home-results-empty')
+    await empty.waitFor({ timeout: 20000 })
+    assert.match(await empty.textContent(), /No results in the last 30 days/)
+    assert.equal(await empty.getByRole('link', { name: 'Start a search' }).getAttribute('href'), '#app-search-query')
     if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `home-empty-${width}.png`) })
+    await empty.getByRole('link', { name: 'Start a search' }).click()
+    assert.equal(await page.locator('#app-search-query').evaluate(e => document.activeElement === e), true)
     assert.equal(await page.getByTestId('home-results').count(), 0)
     assert.equal(await page.locator('[data-testid^=tile-]').count(), 0)
     assert.ok(await page.getByTestId('app-search-start').getByRole('button', { name: 'Start search' }).isEnabled())
     assert.equal(await page.getByTestId('new-search').count(), 0)
-    out.push('empty workspace: one search form, no empty tiles'); await ctx.close() }
+    out.push('empty workspace: one search form, an empty-state link and no empty tiles'); await ctx.close() }
   { const { ctx, page } = await open(390, OFF)
     await page.getByTestId('reading-off').waitFor({ timeout: 20000 })
     assert.deepEqual(await page.getByTestId('results-by-signal').locator('tbody tr').allTextContents(), ['Hiring22UnknownUnknown', 'Raised funding12UnknownUnknown', 'No signal type1000'])
