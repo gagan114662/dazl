@@ -246,9 +246,10 @@ try {
       if (process.env.SHOTS) {
         // /app pages scroll inside <main>; unroll that for the full-page screenshot only (the checks run on the real layout).
         const unroll = pathname.startsWith('/app/')
-        if (unroll) await page.evaluate(() => { const s = document.createElement('style'); s.id = 'shot-unroll'; s.textContent = '.app-ui{height:auto!important}.app-ui>main{overflow:visible!important}'; document.head.append(s) })
+          ? await addTestTag(page, 'style', '.app-ui{height:auto!important}.app-ui>main{overflow:visible!important}')
+          : null
         await page.screenshot({ path: path.join(process.env.SHOTS, `${vp}${pathname === '/' ? '_home' : pathname.replaceAll('/', '_')}.png`), fullPage: true })
-        if (unroll) await page.evaluate(() => document.getElementById('shot-unroll').remove())
+        if (unroll) await unroll.evaluate(el => el.remove())
       }
       await axeCheck(page, key)
       await overflowCheck(page, key)
