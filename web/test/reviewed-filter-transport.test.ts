@@ -145,17 +145,20 @@ test('#2084: a reclaimed search keeps reviewed signals without a second reading'
   } finally { s.db.close() }
 })
 
-test('#2084: an uncharged reading failure leaves the reviewed signal available to discovery', async () => {
+for (const [label, provider] of [
+  ['an uncharged reading failure', { ...signalProviders.anthropic, complete: async () => { throw new ProviderError('retry', 'subscription_link_unavailable', 'none') } }],
+  ['an unavailable completion', { research: signalProviders.anthropic.research }],
+] as const) {
+  test(`#2084: ${label} leaves the reviewed signal available to discovery`, async () => {
   const w = world({ companies: 1 })
   const s = await scanOf(w, 'reviewed-reading-unavailable', (db, id) => {
     db.prepare('UPDATE scan_jobs SET icp=?, icp_inferred=4 WHERE id=?').run(JSON.stringify({ summary: 'Confirmed audience', ...filters }), id)
   })
-  const unavailable = { ...signalProviders.anthropic, complete: async () => { throw new ProviderError('retry', 'subscription_link_unavailable', 'none') } }
   let received: string[] | undefined
   try {
     await withEnv({ DAZL_HERMES_SEARCH: '0' }, async () => {
       const outcome = await runJob(s.db, s.job, {
-        ...s.deps, providers: { ...signalProviders, anthropic: unavailable }, leadEngine: null, enrichImpl: null,
+        ...s.deps, providers: { ...signalProviders, anthropic: provider }, leadEngine: null, enrichImpl: null,
         discoverImpl: async input => {
           received = input.reviewedSignals
           return { leads: [], seen: [], model: 'fixture', note: null, stop: 'end_turn',
@@ -166,7 +169,8 @@ test('#2084: an uncharged reading failure leaves the reviewed signal available t
       assert.deepEqual(received, recordedSignalWords)
     })
   } finally { s.db.close() }
-})
+  })
+}
 
 for (const [label, failure, error] of [
   ['an uncertain charge', new ProviderError('retry', 'subscription_link_failed', 'uncertain'), 'accounting_uncertain'],
