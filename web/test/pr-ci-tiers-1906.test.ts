@@ -14,11 +14,15 @@ const read = (name: string) => load(readFileSync(new URL(`../../.github/workflow
 // #1906: before the label these jobs are skipped, never red. GitHub counts a skipped REQUIRED check as passed, so the skipped job
 // must not carry the required name: the required check stays unreported and keeps blocking the merge.
 const bare = (expression: string) => expression.replace(/^\$\{\{ | \}\}$/g, '')
-function assertDefersWithoutRed(id: string, job: Job) {
-  assert.equal(job.if, `\${{ !cancelled() && (${bare(full)}) }}`, `${id} is skipped, not failed, before the label`)
-  assert.equal(job.name, `\${{ '${id} deferred until ready-to-merge' && (${bare(full)}) && '${id}' || '${id} (deferred until ready-to-merge)' }}`, `${id} never reports the required name while deferred`)
+function assertDefersWithoutRed(id: string, job: Job, tier = full) {
+  assert.equal(job.if, `\${{ !cancelled() && (${bare(tier)}) }}`, `${id} is skipped, not failed, before the label`)
+  assert.equal(job.name, `\${{ '${id} deferred until ready-to-merge' && (${bare(tier)}) && '${id}' || '${id} (deferred until ready-to-merge)' }}`, `${id} never reports the required name while deferred`)
 }
+// release-gate and release-preflight keep the label as their only way into the full tier
 const full = "${{ github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved') }}"
+// DAZL-6: web-ci's required checks (test-sqlite, test-postgres, full-suite) must report under their own names on every pull request that is
+// ready for review, with no label step; only a draft, which cannot merge, is deferred until it is labelled or marked ready.
+const fullWeb = full.replace("contains(github.event.pull_request.labels.*.name, 'ready-to-merge')", "(github.event_name == 'pull_request' && github.event.pull_request.draft == false) || contains(github.event.pull_request.labels.*.name, 'ready-to-merge')")
 
 for (const name of ['web-ci', 'release-gate', 'release-preflight']) {
   test(`#1906 ${name} starts on label changes and on workflow-only PRs`, () => {
@@ -27,12 +31,14 @@ for (const name of ['web-ci', 'release-gate', 'release-preflight']) {
     else assert.equal(workflow.on.pull_request.paths, undefined)
     assert.ok(workflow.on.pull_request.types.includes('labeled'))
     assert.ok(workflow.on.pull_request.types.includes('unlabeled'))
+    if (name === 'web-ci') for (const type of ['ready_for_review', 'converted_to_draft']) assert.ok(workflow.on.pull_request.types.includes(type), `a draft marked ready starts the full tier (${type})`)
   })
 }
 
 test('#1906 required database checks are skipped under another name on an unlabeled PR and require passing shards on a labeled PR', () => {
   const { jobs } = read('web-ci')
-  for (const shard of ['sqlite-shard', 'postgres-shard']) assert.equal(jobs[shard].if, `\${{ (${bare(full)}) && needs.scope.outputs.web != 'false' }}`)
+  for (const shard of ['sqlite-shard', 'postgres-shard']) assert.equal(jobs[shard].if, `\${{ (${bare(fullWeb)}) && needs.scope.outputs.web != 'false' }}`)
+  assert.equal(jobs['backup-tests'].if, `\${{ (${bare(fullWeb)}) && needs.scope.outputs.backup == 'true' }}`)
   assert.equal(jobs['fast-pr'].if, "github.event_name == 'pull_request'")
   const steps = jobs['fast-pr'].steps.map(step => step.run).join('\n')
   assert.match(steps, /eslint/)
@@ -40,9 +46,9 @@ test('#1906 required database checks are skipped under another name on an unlabe
   assert.match(steps, /affected-tests\.mjs/)
   for (const name of ['test-sqlite', 'test-postgres']) {
     const job = jobs[name]
-    assertDefersWithoutRed(name, job)
+    assertDefersWithoutRed(name, job, fullWeb)
     assert.ok(job.needs?.includes('fast-pr'))
-    assert.equal(job.env?.FULL_CI, full)
+    assert.equal(job.env?.FULL_CI, fullWeb)
     const script = job.steps[0].run!
     for (const [tier, fast, shards, expected, web] of [
       ['false', 'success', 'skipped', 1, 'true'], ['false', 'failure', 'skipped', 1, 'true'],
@@ -53,10 +59,22 @@ test('#1906 required database checks are skipped under another name on an unlabe
       ['true', 'success', 'skipped', 1, ''], ['true', 'skipped', 'skipped', 1, 'false'], ['false', 'success', 'skipped', 1, 'false'],
     ] as const) {
       const run = spawnSync('bash', ['-e', '-c', script], {
-        encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: '/dev/null', FULL_CI: tier, FAST: fast, SHARDS: shards, WEB: web, EVENT: fast === 'skipped' ? 'push' : 'pull_request' },
+        encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: '/dev/null', FULL_CI: tier, FAST: fast, SHARDS: shards, WEB: web, EVENT: fast === 'skipped' ? 'push' : 'pull_request', BACKUP: 'success', BACKUP_NEEDED: 'true' },
       })
       assert.equal(run.status, expected, run.stdout + run.stderr)
     }
+  }
+  // the backup tests' own job: a failed or cancelled one fails test-sqlite; a skipped one passes only when scope said no backup change
+  const sqlite = jobs['test-sqlite']
+  assert.ok(sqlite.needs?.includes('backup-tests'))
+  for (const [backup, needed, expected] of [
+    ['success', 'true', 0], ['success', 'false', 0], ['skipped', 'false', 0],
+    ['skipped', 'true', 1], ['skipped', '', 1], ['failure', 'true', 1], ['failure', 'false', 1], ['cancelled', 'true', 1],
+  ] as const) {
+    const run = spawnSync('bash', ['-e', '-c', sqlite.steps[0].run!], {
+      encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: '/dev/null', FULL_CI: 'true', FAST: 'success', SHARDS: 'success', WEB: 'true', EVENT: 'pull_request', BACKUP: backup, BACKUP_NEEDED: needed },
+    })
+    assert.equal(run.status, expected, `${backup}/${needed}: ${run.stdout}${run.stderr}`)
   }
 })
 
@@ -76,8 +94,8 @@ for (const [name, jobs] of [['release-gate', ['browser', 'migrations', 'package'
 test('#1906 an unlabeled PR never reports a passing or failing full-suite check', () => {
   const gate = read('web-ci').jobs['full-suite']
   assert.ok(gate, 'branch protection needs a full-suite check')
-  assertDefersWithoutRed('full-suite', gate)
-  assert.equal(gate.env?.FULL_CI, full)
+  assertDefersWithoutRed('full-suite', gate, fullWeb)
+  assert.equal(gate.env?.FULL_CI, fullWeb)
   assert.deepEqual(gate.needs, ['test-sqlite', 'test-postgres'])
   const script = gate.steps[0].run!
   for (const [tier, sqlite, postgres, expected] of [
@@ -101,16 +119,20 @@ test('only a PR limited to ops/, docs/ and top-level .md files skips the shards'
   const git = (...a: string[]) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: dir }).status, 0)
   try {
     git('init', '-q'); writeFileSync(join(dir, 'seed'), ''); git('add', '.'); git('commit', '-qm', 'seed')
-    for (const [event, files, web] of [
-      ['pull_request', ['ops/prod/a.sh', 'docs/b.md', 'README.md'], 'false'], ['pull_request', ['ops/a.sh', 'web/lib/a.ts'], 'true'],
-      ['pull_request', ['.github/workflows/a.yml'], 'true'], ['pull_request', ['web/README.md'], 'true'], ['pull_request', ['load/a.mjs'], 'true'], ['push', ['ops/c.sh'], 'true'],
+    for (const [event, files, web, backup] of [
+      ['pull_request', ['ops/prod/a.sh', 'docs/b.md', 'README.md'], 'false', 'false'], ['pull_request', ['ops/a.sh', 'web/lib/a.ts'], 'true', 'false'],
+      ['pull_request', ['.github/workflows/a.yml'], 'true', 'false'], ['pull_request', ['web/README.md'], 'true', 'false'], ['pull_request', ['load/a.mjs'], 'true', 'false'], ['push', ['ops/c.sh'], 'true', 'true'],
+      // the backup tests' own job runs when what they run, copy or load changes, and on a push to main whatever changed
+      ['pull_request', ['ops/backup/code-trust.sh'], 'false', 'true'], ['pull_request', ['web/test/offhost-s3-1080.test.ts'], 'true', 'true'],
+      ['pull_request', ['web/test/helpers/trusted-release-root.mts'], 'true', 'true'], ['pull_request', ['web/scripts/backup/s3.mts'], 'true', 'true'],
+      ['pull_request', ['.github/ci/backup-tests.txt'], 'true', 'true'], ['pull_request', ['web/test/backup-check.test.ts'], 'true', 'false'],
     ] as const) {
       for (const f of files) { mkdirSync(dirname(join(dir, f)), { recursive: true }); writeFileSync(join(dir, f), event + files.join()) }
       git('add', '.'); git('commit', '-qm', 'change')
       const out = join(dir, '.git', 'out'); writeFileSync(out, '')
       const run = spawnSync('bash', ['-e', '-c', script], { cwd: dir, encoding: 'utf8', env: { ...process.env, GITHUB_EVENT_NAME: event, GITHUB_OUTPUT: out } })
       assert.equal(run.status, 0, run.stderr)
-      assert.equal(readFileSync(out, 'utf8').trim(), `web=${web}`, files.join())
+      assert.equal(readFileSync(out, 'utf8').trim(), `web=${web}\nbackup=${backup}`, files.join())
     }
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })

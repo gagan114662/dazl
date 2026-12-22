@@ -16,7 +16,7 @@ const workflow = readFileSync(new URL('../workflows/web-ci.yml', import.meta.url
 const blocks = [...workflow.matchAll(/^          # the full list[^\n]*\n(?:^          .*\n)+/gm)]
 function runShards(cwd, selection) {
   assert.equal(blocks.length, 2, 'each database lane must have its shard runner')
-  const env = {...process.env, SEL: selection}
+  const env = {...process.env, SEL: selection, GITHUB_WORKSPACE: fileURLToPath(new URL('../../', import.meta.url))}
   delete env.NODE_TEST_CONTEXT
   for (const [lane, [body]] of blocks.entries()) {
     // Count actual test callbacks, not reporter output: Node's TAP can print
@@ -24,8 +24,9 @@ function runShards(cwd, selection) {
     const trace = join(cwd, `consumers-${lane}.log`)
     writeFileSync(trace, '')
     env.FIXTURE_CONSUMER_TRACE = trace
-    for (let shard = 1; shard <= 4; shard++) {
-      const command = body.replaceAll('${{ github.event_name }}', 'pull_request').replaceAll('${{ matrix.shard }}', String(shard))
+    const count = lane === 0 ? 4 : 6   // sqlite lane, then postgres lane: their shard counts in web-ci.yml
+    for (let shard = 1; shard <= count; shard++) {
+      const command = body.replaceAll('${{ github.event_name }}', 'pull_request').replaceAll('${{ matrix.shard }}', String(shard)).replaceAll('${{ strategy.job-total }}', String(count))
       const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', command], {
         cwd: join(cwd, 'web'), env, encoding: 'utf8',
       })
@@ -93,6 +94,10 @@ test('fast PR checks run explicitly changed tests when shared changes require th
   git(cwd, 'commit', '-m', 'add test to rename', '--', 'web/test/rename-source.test.ts')
   const beforeChanges = git(cwd, 'rev-parse', 'HEAD')
   git(cwd, 'mv', 'web/test/rename-source.test.ts', 'web/test/rename-target.test.ts')
+  // a changed backup test takes minutes under the trusted-root guard and has its own job, so fast-pr must leave it out
+  mkdirSync(join(cwd, '.github/ci'), { recursive: true })
+  writeFileSync(join(cwd, '.github/ci/backup-tests.txt'), 'test/slow-backup.test.ts\n')
+  writeFileSync(join(cwd, 'web/test/slow-backup.test.ts'), "console.log('backup test executed in fast-pr')")
   git(cwd, 'add', '.'); git(cwd, 'commit', '-m', 'shared and top-level changes')
   const start = workflow.indexOf('      - name: Run affected unit tests')
   assert.ok(start >= 0)
@@ -105,7 +110,26 @@ test('fast PR checks run explicitly changed tests when shared changes require th
   assert.equal(result.status, 0, result.stdout + result.stderr)
   assert.match(result.stdout, /changed test executed/)
   assert.match(result.stdout, /renamed test executed/)
+  assert.doesNotMatch(result.stdout, /backup test executed in fast-pr/)
   assert.match(readFileSync(env.GITHUB_STEP_SUMMARY, 'utf8'), /Shared changes require the full tier/)
+})
+
+// A draft pull request runs only this selection: if a hook-only change selected nothing, a reverted executable bit on the
+// pre-commit hook would pass fast PR CI and fail only after merge.
+test('a pull request that only changes the pre-commit hook selects the hook regression test', t => {
+  const [cwd] = repo(t)
+  const root = fileURLToPath(new URL('../../', import.meta.url))
+  mkdirSync(join(cwd, '.githooks'))
+  writeFileSync(join(cwd, '.githooks/pre-commit'), readFileSync(join(root, '.githooks/pre-commit')))
+  writeFileSync(join(cwd, 'web/test/pre-commit-hook.test.ts'), readFileSync(join(root, 'web/test/pre-commit-hook.test.ts')))
+  git(cwd, 'add', '--chmod=+x', '.githooks/pre-commit')
+  git(cwd, 'add', 'web/test/pre-commit-hook.test.ts')
+  git(cwd, 'commit', '-m', 'executable hook and its regression test')
+  const base = git(cwd, 'rev-parse', 'HEAD')
+  git(cwd, 'update-index', '--chmod=-x', '.githooks/pre-commit')
+  git(cwd, 'commit', '-m', 'hook mode only')
+  assert.equal(git(cwd, 'diff', '--summary', base, 'HEAD'), 'mode change 100755 => 100644 .githooks/pre-commit')
+  assert.equal(run(cwd, base, 'HEAD'), 'test/pre-commit-hook.test.ts')
 })
 
 test('renamed library source selects its consumers while a docs-only diff selects none', t => {

@@ -19,9 +19,8 @@ const securityHeaders = [
 ]
 
 // #1672. Two enforced policies, one per page.
-// - Signed-in /app pages keep the policy every page had before (LEGACY). proxy.ts adds a per-request nonce policy for them as
-//   Content-Security-Policy-Report-Only (lib/csp.ts); once its reports are clean it is enforced on top of this one, which
-//   stays for the /app paths that are not page routes (the prerendered not-found document).
+// - Signed-in /app page routes get the per-request nonce policy from proxy.ts (lib/csp.ts). The legacy policy stays for
+//   /app paths that are not page routes, including the prerendered not-found document.
 // - Every other page is prerendered, and a nonce needs a request, so scripts keep 'unsafe-inline': the framework's inline
 //   scripts in a prerendered page differ per page and per build. Tightened without a nonce: an inline <style> element is refused
 //   (style-src-elem; the app ships stylesheets only, and style attributes stay allowed), and so are plugins (object-src).
