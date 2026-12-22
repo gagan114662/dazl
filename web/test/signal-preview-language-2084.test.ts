@@ -9,3 +9,10 @@ test('#2084: an unreadable signal asks for a review without requiring English', 
     message: 'No clear search condition found in this preview. Check the original signal. Keep any exclusions.',
   }])
 })
+
+test('#2084: the German signal in the preview capture does not require English', () => {
+  assert.deepEqual(previewSignals('Eröffnet einen neuen Standort'), [{
+    line: 1,
+    message: 'No clear search condition found in this preview. Check the original signal. Keep any exclusions.',
+  }])
+})
