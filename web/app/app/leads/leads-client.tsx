@@ -868,6 +868,10 @@ export default function LeadsClient() {
       queueMicrotask(() => {
         setJobId(id); setStatus('loading')
         if (params.has('lead')) setShowSeen(true)
+        // #1711: a link followed inside the app (a row on the ready list) renders this page before the router writes the
+        // new address, so openLead's first read saw the old one. Here, after mount, the address is the link's.
+        const lead = params.get('lead')
+        if (lead) setOpenLead(lead)
         if (previous && previous !== id && /^[a-f0-9]{24}$/.test(previous)) setRetryOf(previous)
       })
     }
