@@ -8,22 +8,30 @@ import { costing, gatewayEnv, withEnv, world } from './helpers/search-budget-wor
 gatewayEnv()
 const { runHermesDiscovery, QUESTIONS_PER_COMPANY } = await import('../lib/search/hermes-search.ts')
 const { runWithoutAccountSpend } = await import('../lib/scan/spend-cap.ts')
-const { withChatgptTest } = await import('../lib/llm/chatgpt-test.ts')
+const { withChatgptTest, CODEX_MODEL } = await import('../lib/llm/chatgpt-test.ts')
 const { isShown } = await import('../lib/discover/check.ts')
 
 const input = { query: 'bakery Oakville', offer: 'Office bakery catering' }
-// Every company is found on every search page, so sourcing never runs dry. Each one's first research turn confirms the company
-// without a person and its second finishes it: two questions per company.
+// Every company is found on every search page, so sourcing never runs dry.
 const COMPANIES = 60
-const companyWorld = (flatPlan: boolean) => world({ companies: COMPANIES, flatPlan, twoTurns: () => true, usage: () => costing(0.001) })
 const researched = (w: ReturnType<typeof world>) => new Set(w.calls.filter(c => c.kind === 'buyer_research_turn').map(c => c.company!))
+// Each company's first research turn confirms it without a person and its second finishes it: two questions per company.
+const companyWorld = (flatPlan: boolean) => world({ companies: COMPANIES, flatPlan, twoTurns: () => true, usage: () => costing(0.001) })
 
 test('on the flat plan a search with more companies than its questions allow ends on its own, with every company it started checked', async () => {
   const real = globalThis.fetch
-  const w = companyWorld(true)
+  // As measured on the Claude plan (2026-12-22), a company ruled out early asks one question and a researched one about eight. Here
+  // the first two companies researched finish on their first turn, as quickly as one ruled out early; every later one searches
+  // seven times and finishes on its eighth.
+  const order: string[] = []
+  const w = world({ companies: COMPANIES, flatPlan: true, holdMs: 5, onModel: call => {
+    if (call.kind !== 'buyer_research_turn' || !call.company) return
+    if (!order.includes(call.company)) order.push(call.company)
+    if (order.indexOf(call.company) >= 2 && call.turn < 8) return Response.json({ text: JSON.stringify({ action: 'search', queries: [`${call.company} team ${call.turn}`] }), model: CODEX_MODEL })
+  } })
   globalThis.fetch = w.fetch
   try {
-    const r = await withEnv({ DAZL_CHATGPT_TEST_USERS: 'private', DAZL_SEARCH_FLAT_PLAN_QUESTIONS: '30' }, () =>
+    const r = await withEnv({ DAZL_CHATGPT_TEST_USERS: 'private', DAZL_SEARCH_FLAT_PLAN_QUESTIONS: '36' }, () =>
       withChatgptTest('private', () => runWithoutAccountSpend('test', () => runHermesDiscovery(input, { apiKey: 'fixture', maxUsd: 1, readPage: w.readPage }))))
     assert.equal(r.stop, 'end_turn', r.note ?? '')
     assert.equal(r.failure, undefined)
@@ -31,15 +39,14 @@ test('on the flat plan a search with more companies than its questions allow end
     assert.equal(r.cut_short, undefined)
     assert.equal(r.usage.usd, 0, 'every answer came from the plan')
     const started = researched(w)
-    assert.ok(started.size > 0 && started.size < COMPANIES, `${started.size} of ${COMPANIES} companies researched`)
-    for (const company of started) assert.equal(w.calls.filter(c => c.company === company).length, 2, `${company} was researched to its end`)
+    assert.ok(started.size > 2 && started.size < COMPANIES, `${started.size} of ${COMPANIES} companies researched`)
+    for (const company of started) assert.equal(w.calls.filter(c => c.company === company).length, order.indexOf(company) < 2 ? 1 : 8, `${company} was researched to its end`)
     assert.deepEqual(r.leads.filter(l => l.proof === 'confirmed' && isShown(l)).map(l => l.company).sort(), [...started].sort(), 'each company it started is a lead')
-    // A company is taken on only while the least a company is taken to ask still fits in 30, however little the companies before
-    // it asked: so it stops once fewer than that are left, and it took on its last company with at most 30 minus that answered.
-    // That company asks two and one sorting question may follow. The closing same-place question comes after all research.
+    // Each company is held at no less than eight questions, so the two quick ones never let it take on more than 36 can hold. It stops
+    // once a further company's eight no longer fit beside what was answered. The closing same-place question comes after all research.
     const asked = w.calls.filter(c => c.kind !== 'buyer_same_places').length
-    assert.ok(asked > 30 - QUESTIONS_PER_COMPANY, `${asked} questions asked: it stopped while a company still fitted`)
-    assert.ok(asked <= 30 - QUESTIONS_PER_COMPANY + 2 + 1, `${asked} questions asked: the quick companies lowered what each was taken to ask`)
+    assert.ok(asked <= 36, `${asked} questions asked`)
+    assert.ok(asked > 36 - QUESTIONS_PER_COMPANY, `${asked} questions asked: it stopped while a company still fitted`)
   } finally { globalThis.fetch = real }
 })
 

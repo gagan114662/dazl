@@ -1,7 +1,8 @@
 import { onChatgptTest } from '../llm/chatgpt-test.ts'
 
 // How wide one search goes. Every limit is a number an operator can raise without a code change; none of them is about a
-// kind of business or a place. Defaults aim at a hundred or more companies when the market has them.
+// kind of business or a place. Defaults aim at a hundred or more companies when the market has them; a priced search's spending
+// limit, or on the operator's flat plan its question allowance, usually ends it sooner.
 const whole = (value: string | undefined, fallback: number, min: number, max: number): number => {
   const n = value !== undefined && /^\d{1,5}$/.test(value.trim()) ? Number(value.trim()) : NaN
   return Number.isFinite(n) && n >= min && n <= max ? n : fallback
