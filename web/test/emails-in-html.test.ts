@@ -33,7 +33,9 @@ test('for ordinary pages it finds what the parser it replaces found', async () =
 // loaded runs the highest ratio was 28.5 counting them and 20.7 without. Each run reads a fresh page because the engine flattens a
 // built-up string on its first read and keeps the result. A large page must also take under five seconds of the main thread's CPU,
 // ten times the half second the slowest sample takes on one quiet core of a small Linux server, so a reader slower at every size fails.
-const cpuMs = (run: () => void) => { const start = process.threadCpuUsage(); run(); const used = process.threadCpuUsage(start); return (used.user + used.system) / 1000 }
+// process.threadCpuUsage came in Node 22.19 (CI runs Node 22); the project's Node 20 type definitions do not list it yet.
+const thread = process as typeof process & { threadCpuUsage(previous?: NodeJS.CpuUsage): NodeJS.CpuUsage }
+const cpuMs = (run: () => void) => { const start = thread.threadCpuUsage(); run(); const used = thread.threadCpuUsage(start); return (used.user + used.system) / 1000 }
 test('reading a page of twenty thousand small rows, or long unbroken runs of characters, takes time in proportion to its size and under five seconds', () => {
   const rowsOf = (n: number) => { let rows = ''; for (let i = 0; i < n; i++) rows += `<div class="row"><span>Item ${i}</span><a href="/p/${i}">link ${i}</a></div>`; return `<html><body>${rows}<p>last@buyer.example</p></body></html>` }
   const shapes: [(n: number) => string, number][] = [[rowsOf, 20_000], [n => '<p>' + 'a'.repeat(n) + '</p>', 1_400_000], [n => '<p>' + 'ab.'.repeat(n) + '</p>', 450_000], [n => '<p>' + 'a@'.repeat(n) + '</p>', 600_000], [n => '<' + 'x'.repeat(n), 1_400_000], [n => 'mailto:'.repeat(n), 180_000]]
