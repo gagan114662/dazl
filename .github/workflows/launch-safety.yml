@@ -1,6 +1,19 @@
 name: launch-safety rehearsal
 
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/launch-safety.yml'
+      - 'web/proxy.ts'
+      - 'web/next.config.ts'
+      - 'web/lib/csp.ts'
+      - 'web/lib/ops/workspace-stalls.ts'
+      - 'web/app/app/workspace-stalls.tsx'
+      - 'web/app/api/csp-report/**'
+      - 'web/test/csp-1672.test.ts'
+      - 'web/test/helpers/csp-*'
+      - 'web/test/smoke/csp.smoke.mjs'
+      - 'web/test/smoke/workspace-reconnect-1090.smoke.mjs'
   workflow_dispatch:
 
 concurrency:
@@ -52,11 +65,73 @@ jobs:
             node --experimental-strip-types --no-warnings --import ./test/helpers/net-fence.ts test/smoke/workspace-reconnect-1090.smoke.mjs
             echo "Reconnect rehearsal $i passed"
           done
-      - name: Keep isolated screenshots
+      - name: Verify the browser checks reject broken policies and reconnect detection
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp proxy.ts "$RUNNER_TEMP/proxy.ts"
+          cp lib/ops/workspace-stalls.ts "$RUNNER_TEMP/workspace-stalls.ts"
+          trap 'cp "$RUNNER_TEMP/proxy.ts" proxy.ts; cp "$RUNNER_TEMP/workspace-stalls.ts" lib/ops/workspace-stalls.ts' EXIT
+          node --input-type=module <<'JS'
+          import ts from 'typescript'
+          import { readFileSync, writeFileSync } from 'node:fs'
+
+          function mutate(path, choose) {
+            const source = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+            let matches = 0
+            const result = ts.transform(source, [context => {
+              const visit = node => {
+                const replacement = choose(node)
+                if (replacement) { matches++; return replacement }
+                return ts.visitEachChild(node, visit, context)
+              }
+              return node => ts.visitNode(node, visit)
+            }])
+            if (matches !== 1) throw new Error(`${path}: expected one mutation target, found ${matches}`)
+            writeFileSync(path, ts.createPrinter().printFile(result.transformed[0]))
+            result.dispose()
+          }
+          mutate('proxy.ts', node => {
+            if (!ts.isVariableDeclaration(node) || node.name.getText() !== 'CSP_HEADER' ||
+                !node.initializer || !ts.isStringLiteral(node.initializer) || node.initializer.text !== 'content-security-policy') return null
+            return ts.factory.updateVariableDeclaration(node, node.name, node.exclamationToken, node.type, ts.factory.createStringLiteral('content-security-policy-report-only'))
+          })
+          mutate('lib/ops/workspace-stalls.ts', node => {
+            if (!ts.isIfStatement(node)) return null
+            const statements = ts.isBlock(node.thenStatement) ? node.thenStatement.statements : [node.thenStatement]
+            const pushesReconnect = statements.some(statement => {
+              if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) return false
+              const call = statement.expression
+              return ts.isPropertyAccessExpression(call.expression) && call.expression.expression.getText() === 'reasons' &&
+                call.expression.name.text === 'push' && call.arguments.length === 1 &&
+                ts.isStringLiteral(call.arguments[0]) && call.arguments[0].text === 'gmail_reconnect'
+            })
+            return pushesReconnect ? ts.factory.updateIfStatement(node, ts.factory.createFalse(), node.thenStatement, node.elseStatement) : null
+          })
+          JS
+          npm run build
+          if node test/smoke/csp.smoke.mjs > "$RUNNER_TEMP/csp-broken.txt" 2>&1; then
+            cat "$RUNNER_TEMP/csp-broken.txt"
+            echo 'The CSP check unexpectedly passed with a report-only policy.'
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/csp-broken.txt"
+          grep -F 'a report-only policy was sent' "$RUNNER_TEMP/csp-broken.txt"
+          if node --experimental-strip-types --no-warnings --import ./test/helpers/net-fence.ts test/smoke/workspace-reconnect-1090.smoke.mjs > "$RUNNER_TEMP/reconnect-broken.txt" 2>&1; then
+            cat "$RUNNER_TEMP/reconnect-broken.txt"
+            echo 'The reconnect check unexpectedly passed with detection disabled.'
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/reconnect-broken.txt"
+          grep -F 'operator: 0' "$RUNNER_TEMP/reconnect-broken.txt"
+      - name: Keep isolated screenshots and rejection output
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: launch-safety-${{ github.sha }}
-          path: ${{ runner.temp }}/launch-safety-shots/*.png
+          path: |
+            ${{ runner.temp }}/launch-safety-shots/*.png
+            ${{ runner.temp }}/csp-broken.txt
+            ${{ runner.temp }}/reconnect-broken.txt
           if-no-files-found: warn
           retention-days: 7
