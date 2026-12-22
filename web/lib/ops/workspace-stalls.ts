@@ -22,6 +22,7 @@ import { sendSystemMail } from '../system-mail.ts'
 import { alertRequest } from './alert-destination.ts'
 import { alertNote, captureError } from './errors.ts'
 import { HELD_AFTER_S, SCAN_STUCK_AFTER_S } from './stalls.ts'
+import { verifiedWorkspaceRecipientStep, type WorkspaceRecipient } from '../workspace-recipient.ts'
 
 const HOUR = 3600
 export const RECONNECT_AFTER_S = HOUR
@@ -120,7 +121,6 @@ export async function workspaceStallReasons(db: Db, tenantId: string, now = Math
 }
 
 const due = (at: number | null, now: number) => at === null || at === undefined || Number(at) <= now - REPEAT_AFTER_S
-type Recipient = { id: string; email: string }
 type Alert = { tenant_hash: string; reasons: StallReason[] }
 type Options = { now?: number; env?: Env; fetchImpl?: typeof fetch; fence?: (t: Tx) => TxBody<void> }
 
@@ -138,11 +138,10 @@ function* claim(t: Tx, tenantId: string, now: number, env: Env, operatorEnabled:
   const f = yield* t.get<Facts>(factsSql, factsParams(tenantId, now))
   if (!f) return null
   const { gmail, held, reply, reasons } = inspect(f, now, env)
-  let recipient: Recipient | undefined
+  let recipient: WorkspaceRecipient | undefined
   // The account that owns the workspace, and only once it has confirmed its address (as lib/play-mail.ts).
   if (reasons.length && due(f.mail_at, now)) {
-    recipient = yield* t.get<Recipient>(`SELECT id, email FROM users WHERE email_verified_at IS NOT NULL
-      AND id = COALESCE((SELECT created_by FROM organizations WHERE id = ?), ?)`, [tenantId, tenantId])
+    recipient = yield* verifiedWorkspaceRecipientStep(t, tenantId)
   }
   const operator = reasons.length > 0 && operatorEnabled && due(f.operator_at, now)
   if (!reasons.length && gmail === null && held === null && reply === null && due(f.mail_at, now) && due(f.operator_at, now)) {

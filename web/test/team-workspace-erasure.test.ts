@@ -6,6 +6,7 @@ import { readScanQuota, savePlan } from '../lib/plans.ts'
 import { deleteTenant, tombstone, tombstoneLedgerEntry, reapplyTombstones } from '../lib/tenant/lifecycle.ts'
 import { acceptInvitation, changeRole, createInvitation, leave, listMembers, listWorkspaces, switchWorkspace } from '../lib/workspace-members.ts'
 import { bothEngines } from './helpers/engines.ts'
+import { verifiedWorkspaceRecipient } from '../lib/workspace-recipient.ts'
 
 const FOUNDER = 'northline-founder', SUCCESSOR = 'northline-successor', TEAM = 'northline-sales'
 const OWNER = { tenantId: TEAM, actorId: FOUNDER, role: 'owner' as const }
@@ -57,9 +58,13 @@ bothEngines('a founder who hands off and leaves can erase their account without 
   await changeRole(db, OWNER, SUCCESSOR, 'owner')
   await leave(db, OWNER)
   assert.deepEqual(await db.get('SELECT created_by FROM organizations WHERE id = ?', [TEAM]), { created_by: FOUNDER }, 'handoff does not name a different founder')
+  assert.deepEqual(await verifiedWorkspaceRecipient(db, TEAM), { id: FOUNDER, email: 'mara@northline.example' },
+    'the existing founder remains the notification recipient before erasure')
   assert.equal((await deleteTenant(db, FOUNDER, requests(FOUNDER))).state, 'completed')
   assert.equal(await db.get('SELECT 1 FROM users WHERE id = ?', [FOUNDER]), undefined)
   assert.deepEqual(await db.get('SELECT created_by FROM organizations WHERE id = ?', [TEAM]), { created_by: '' }, 'no erased or successor identity becomes the trial sponsor')
+  assert.deepEqual(await verifiedWorkspaceRecipient(db, TEAM), { id: SUCCESSOR, email: 'devon@northline.example' },
+    'scheduled results and stall alerts retain a verified recipient without changing trial attribution')
   assert.deepEqual((await listMembers(db, TEAM)).map(m => [m.member_id, m.role]), [[SUCCESSOR, 'owner']])
   assert.deepEqual(await readScanQuota(db, TEAM, NOW), { plan: 'pro', used: 1, limit: null, allowed: true })
 })
