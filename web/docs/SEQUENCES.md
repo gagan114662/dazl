@@ -30,7 +30,9 @@ No scheduler setup or flag was changed as part of the implementation.
    because the notice cannot prove who sent it. Follow-ups wait, and nothing
    sends, while the mailbox is disconnected, is not the one the first email left
    from, is not being read, failed its last read, was not read in the last two
-   hours, or passed over a message it could not read (for a week).
+   hours, or passed over a message it could not read. A passed-over message holds the
+   sets that started before it until the person checks their mailbox and presses
+   I checked my mailbox.
 
 The original message and sequence share a single approval state. Editing any
 message before sending clears every approval. Active sequences cannot be edited.

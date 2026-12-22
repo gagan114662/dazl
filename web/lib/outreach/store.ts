@@ -24,7 +24,8 @@ export { READ_CONSENT_VERSION }
 // The window is the single source for REPLY_SYNC_STALE_S in lib/ops/scheduler-runs.ts (ops re-exports this value;
 // importing ops back from here would cycle).
 export const REPLY_SAFETY_STALE_S = 2 * 60 * 60
-// How long a message the reader passed over unread keeps follow-ups waiting, and keeps the Inbox notice up.
+// How long the Inbox notice about a message the reader passed over stays up. It is a display age only: whether follow-ups
+// wait is decided by mailbox.ts unreadMessageHold.
 export const UNREADABLE_MESSAGE_HOLD_S = 7 * 86400
 // Read authority, one rule for every way replies are read: the current read consent is recorded AND a mailbox is being
 // read - an active read-granted Gmail connection, or a mailbox connected with an app password whose incoming server is

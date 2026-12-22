@@ -433,7 +433,7 @@ export function sequenceStatusByLead(db: Database.Database, tenantId: string, d:
     // mailbox. Each set says what it waits for by the transport it started on: a Gmail set while the workspace sends from
     // an app-password mailbox waits for Gmail, which the account's gates no longer show.
     const fromMailbox = !!(r.smtp_message_id && r.sent_from)
-    const waiting: FollowupWait | null = nextDue === null ? null : fromMailbox ? smtpFollowupWait(db, tenantId, r.sent_from!, now)
+    const waiting: FollowupWait | null = nextDue === null ? null : fromMailbox ? smtpFollowupWait(db, tenantId, r.sent_from!, now, r.step1_sent)
       : sendingMailbox(db, tenantId)?.kind === 'smtp' ? 'gmail_disconnected' : null
     out.set(r.lead_id, { ...(fromMailbox ? { mailbox: true as const } : {}), status: r.status, step: r.steps_sent, next_due_at: nextDue, stop_reason: plainSequenceStopReason(db, tenantId, r.to_email, r.status, r.stop_reason), ...(waiting ? { waiting } : {}) })
   }
@@ -453,9 +453,12 @@ interface Held { stop?: string }
 // Whether a set that started in an app-password mailbox has a step approved and past its wait (a set whose first email
 // just left is activated in this same pass, and its first step reads as past its wait).
 function smtpStepDue(db: Database.Database, tenantId: string, now: number): boolean {
-  const rows = db.prepare(`SELECT s.id, s.to_email, m.sent_at FROM sequences s JOIN outreach_messages m ON m.id = s.message_id AND m.tenant_id = s.tenant_id
-    WHERE s.tenant_id = ? AND s.status IN ('approved','active') AND m.status = 'sent' AND m.thread_id IS NULL AND m.smtp_message_id IS NOT NULL`).all(tenantId) as { id: string; to_email: string; sent_at: number | null }[]
+  const rows = db.prepare(`SELECT s.id, s.to_email, m.sent_at, m.sent_from FROM sequences s JOIN outreach_messages m ON m.id = s.message_id AND m.tenant_id = s.tenant_id
+    WHERE s.tenant_id = ? AND s.status IN ('approved','active') AND m.status = 'sent' AND m.thread_id IS NULL AND m.smtp_message_id IS NOT NULL`).all(tenantId) as { id: string; to_email: string; sent_at: number | null; sent_from: string | null }[]
+  const via = sendingMailbox(db, tenantId)
+  // only a set that started in the mailbox dazl sends from now can send in this pass: any other is refused at dispatch
   return rows.some(r => {
+    if (via?.kind !== 'smtp' || !r.sent_from || norm(r.sent_from) !== norm(via.email)) return false
     const next = db.prepare("SELECT step, status FROM sequence_steps WHERE tenant_id = ? AND sequence_id = ? AND status <> 'sent' ORDER BY step LIMIT 1").get(tenantId, r.id) as { step: number; status: string } | undefined
     const gaps = isTestRecipient(db, tenantId, r.to_email) ? TEST_GAPS_S : GAPS_S
     return !!next && next.status === 'approved' && !!r.sent_at && now - r.sent_at >= gaps[next.step - 1]
@@ -567,7 +570,7 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
     const skip = (why: string) => { out.skipped++; auditAt(db, tenantId, 'sequence_skipped', why, s.lead_id, s.message_id, now) }
     if (isSuppressed(db, tenantId, s.to_email)) { db.prepare("UPDATE sequences SET status = 'stopped', stop_reason = 'suppressed' WHERE tenant_id = ? AND id = ?").run(tenantId, s.id); skip('suppressed'); continue }
     if (smtpFrom) {
-      const wait = smtpFollowupWait(db, tenantId, smtpFrom, now)
+      const wait = smtpFollowupWait(db, tenantId, smtpFrom, now, s.step1_sent)
       if (wait) { skip(wait); continue }
     } else if (overSmtp) { skip('gmail_not_connected'); continue }
     // #413: stale safety ingest holds the step (still approved) until reply_sync recovers - never send on it.
@@ -613,7 +616,7 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
     const recheck = (): Held | null => {
       // The mailbox must still be read recently on the clock of the handoff itself, whatever the last pass saw.
       if (smtpFrom) {
-        const wait = smtpFollowupWait(db, tenantId, smtpFrom, d.now ?? Math.floor(Date.now() / 1000))
+        const wait = smtpFollowupWait(db, tenantId, smtpFrom, d.now ?? Math.floor(Date.now() / 1000), s.step1_sent)
         if (wait) { release(); skip(wait); return {} }
       }
       // Recheck after the last await (the token refresh for Gmail, the relay's lookup for SMTP):

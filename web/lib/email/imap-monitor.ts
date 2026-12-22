@@ -129,7 +129,7 @@ export async function syncImapReplies(db: Database.Database, tenantId: string, d
     // One message bigger than this reader accepts even in part (the server ignored the size asked for). Nothing of it is
     // kept: it is noted for a person and passed over. The connection is closed by then, so the pass ends here.
     const unreadable = (uid: number) => {
-      auditAt(db, tenantId, 'imap_message_unreadable', 'one message in the mailbox was too large to read and was skipped; if you are expecting a reply, check the mailbox', undefined, undefined, now)
+      auditAt(db, tenantId, 'imap_message_unreadable', 'one message in the mailbox was too large to read and was skipped; if you are expecting a reply, check the mailbox', undefined, box.email.trim().toLowerCase(), now)
       out.reviews++
       skipped++
       past(uid)

@@ -11,6 +11,7 @@ import { migrateSchedulerRuns } from '../lib/ops/scheduler-runs.ts'
 import { acceptReadConsent } from '../lib/outreach/replies.ts'
 import { approveSequence, createSequence, runSequences, sequenceStatusByLead } from '../lib/outreach/sequences.ts'
 import { approve, composeBody, TEST_INBOX, type Deps, getSettings, isSuppressed, resolveUncertain, saveSettings, sendMessage, suppress, unsubToken } from '../lib/outreach/service.ts'
+import { markUnreadChecked, smtpFollowupWait, unreadMessageHold } from '../lib/outreach/mailbox.ts'
 import { schedulerReadiness } from '../lib/outreach/scheduler-readiness.ts'
 import { syncImapReplies, type ImapSyncDeps } from '../lib/email/imap-monitor.ts'
 import { disconnectSmtpMailbox } from '../lib/email/smtp-store.ts'
@@ -263,7 +264,7 @@ test('a mailbox that stops being read recently enough while the relay is being l
   // a message the reader passed over is noted during the lookup: that alone holds the step
   const passedOver = await workspace()
   await passedOver.start()
-  passedOver.relay.onLookup = () => { passedOver.db.prepare("INSERT INTO autopilot_audit (id, tenant_id, action, detail, created_at) VALUES (lower(hex(randomblob(8))), 'A', 'imap_message_unreadable', 'one message was too large', ?)").run(NOW + 3 * DAY) }
+  passedOver.relay.onLookup = () => { passedOver.db.prepare("INSERT INTO autopilot_audit (id, tenant_id, action, detail, message_id, created_at) VALUES (lower(hex(randomblob(8))), 'A', 'imap_message_unreadable', 'one message was too large', ?, ?)").run(MAILBOX.username.toLowerCase(), NOW + 3 * DAY) }
   assert.equal((await passedOver.tick(NOW + 3 * DAY)).sent, 0)
   assert.equal(passedOver.sent.length, 1)
   assert.equal(stepStates(passedOver.db)[1], 'approved')
@@ -298,8 +299,23 @@ test('a message the reader passed over unread keeps follow-ups waiting after the
   assert.equal(sequenceStatusByLead(w.db, 'A', { now: NOW + 3 * DAY + 60 }).get(w.lead)?.waiting, 'mailbox_message_unread')
   assert.equal(w.sent.length, 1)
   assert.equal(stepStates(w.db)[1], 'approved')
-  // a week after dazl passed it over, the notice is gone and the follow-up goes
-  assert.equal((await w.tick(NOW + 3 * DAY + 8 * DAY)).sent, 1)
+  // a week on, the Inbox notice is gone but the message is still unread: the set stays held
+  assert.equal((await w.tick(NOW + 3 * DAY + 8 * DAY)).sent, 0)
+  assert.equal(sequenceStatusByLead(w.db, 'A', { now: NOW + 11 * DAY }).get(w.lead)?.waiting, 'mailbox_message_unread')
+  // only the person's word that they checked the mailbox releases it
+  assert.equal(markUnreadChecked(w.db, 'A', NOW + 11 * DAY + 30), true)
+  assert.equal((await w.tick(NOW + 11 * DAY + 60)).sent, 1)
+})
+
+test('a message passed over unread holds only the sets that started in that mailbox before it', async () => {
+  const w = await workspace()
+  await w.start()
+  w.db.prepare("INSERT INTO autopilot_audit (id, tenant_id, action, detail, message_id, created_at) VALUES ('u1', 'A', 'imap_message_unreadable', 'one message was too large', ?, ?)").run(MAILBOX.username.toLowerCase(), NOW + 60)
+  assert.equal(unreadMessageHold(w.db, 'A', MAILBOX.username, NOW), true)
+  assert.equal(unreadMessageHold(w.db, 'A', MAILBOX.username, NOW + 61), false) // a set that started after it
+  assert.equal(unreadMessageHold(w.db, 'A', 'sam@acme.example', NOW), false) // another mailbox
+  // approving a new set and sending its first email are not held by it
+  assert.equal(smtpFollowupWait(w.db, 'A', MAILBOX.username, NOW + 120), null)
 })
 
 test('the first email of an approved set leaves only on a recent read of its mailbox', async () => {
@@ -405,5 +421,9 @@ test('the sequence pass opens its own read of the mailbox only when a step could
   await pass(NOW + 60)
   assert.equal(dials, 0)
   await pass(NOW + 3 * DAY)
+  assert.equal(dials, 1)
+  // a set that started in another mailbox than the one dazl sends from now cannot send, so it opens no read
+  w.db.prepare('UPDATE outreach_messages SET sent_from = ? WHERE id = ?').run('other@acme.example', w.mid)
+  await pass(NOW + 3 * DAY + 60)
   assert.equal(dials, 1)
 })

@@ -8,6 +8,7 @@ import { rateLimit } from '@/lib/rate-limit'
 import { approve, leadEvidenceState, testFixtureSend, OutreachError } from '@/lib/outreach/service'
 import { createSequence, editSequenceStep, approveSequence, sequenceAnalytics, sequenceStatusByLead, sequenceStepsView, testAddresses, acceptAutoSequencePolicy, revokeAutoSequencePolicy, AUTO_SEQUENCE_POLICY, AUTO_SEQUENCE_POLICY_TEXT, autoSequencePolicyAccepted, setTestAddresses, SequenceError, resolveSequenceUncertain, resumeSequences } from '@/lib/outreach/sequences'
 import { addLinkedinStep, createLinkedinSteps, isLinkedinStepKind, linkedinStepsPage, linkedinTouchCount, markLinkedinStep, recordLinkedinReply, removeLinkedinStep } from '@/lib/outreach/linkedin-steps'
+import { markUnreadChecked } from '@/lib/outreach/mailbox'
 import { isJobId } from '@/lib/outreach/scan-drafts'
 import { captureError } from '@/lib/ops/errors'
 import { sqliteDb } from '@/lib/db/client'
@@ -74,6 +75,11 @@ export async function POST(req: NextRequest) {
       resumeSequences(db,user.tenantId)
       if (before.paused || before.pause_reason !== null) await audit(user, req, { action: 'sequence.resumed', resource: 'sequences' })
       return NextResponse.json({ ok: true })
+    }
+    if (b?.action === 'unread_checked') {
+      const done = markUnreadChecked(db, user.tenantId)
+      if (done) await audit(user, req, { action: 'sequence.unread_checked', resource: 'sequences' })
+      return NextResponse.json({ ok: done })
     }
     // #1039: manual LinkedIn steps. The person does them on LinkedIn; these only record what they say they did.
     if (typeof b?.action === 'string' && b.action.startsWith('linkedin_')) {
