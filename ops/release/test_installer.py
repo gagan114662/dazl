@@ -32,8 +32,9 @@ class InstallerTest(unittest.TestCase):
 P=$STUB_PSTATE
 case "$1" in
   show) echo "PROD_ENV_FILE=/etc/prod.env STAGING_PREBUILT_STATE=$P" ;;
-  start) [ -z "$STUB_HANG" ] || sleep 20
-         read sha dep att < "$P/want" || exit 1; rm -f "$P/want"
+  start) read sha dep att < "$P/want" || exit 1; rm -f "$P/want"
+         [ "$STUB_HANG" != own ] || echo "$(( $(date +%s) + 3600 )) $sha $att" > "$P/hold"
+         [ -z "$STUB_HANG" ] || sleep 20
          echo "staging sha=$sha deploy=$dep" >> "$RAN"
          [ "${STAGING_EXIT:-0}" = 0 ] || exit 1
          printf "%s000000000000000000000000\n" "$sha" > "$P/manifest-$sha.sha256"
@@ -213,7 +214,7 @@ printf '%s' "$MANIFEST_BODY" > "$out"; echo 200
 
     def test_a_staging_run_past_its_allowance_is_stopped(self):
         sha = self.commit('one')
-        r = self.run_installer('--staging', sha, STUB_HANG='1', DAZL_STAGING_RUN_S='1')
+        r = self.run_installer('--staging', sha, STUB_HANG='own', DAZL_STAGING_RUN_S='1')
         self.assertEqual(r.returncode, 1)
         self.assertIn('stop dazl-staging-prebuilt.service', self.ran())
 
@@ -351,6 +352,13 @@ printf '%s' "$MANIFEST_BODY" > "$out"; echo 200
         r = self.run_installer('--staging', sha, STAGING_EXIT='1')
         self.assertEqual(r.returncode, 1)
         self.assertEqual((self.t / 'pstate' / 'hold').read_text().strip(), other)
+
+    def test_a_timed_out_start_does_not_stop_the_unit_while_another_attempt_holds_it(self):
+        sha = self.commit('one'); (self.t / 'pstate').mkdir()
+        (self.t / 'pstate' / 'hold').write_text(f'{int(__import__("time").time()) + 600} {sha} 99999999-9999-4999-8999-999999999999\n')
+        r = self.run_installer('--staging', sha, STUB_HANG='1', DAZL_STAGING_RUN_S='1')
+        self.assertEqual(r.returncode, 1)
+        self.assertNotIn(f'stop ', (self.t / 'ran.log').read_text() if (self.t / 'ran.log').exists() else '')
 
     def test_staging_that_does_not_name_its_build_gives_no_pass(self):
         sha = self.commit('one')

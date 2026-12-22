@@ -201,7 +201,9 @@ case "$mode" in
     echo "$SHA $BUNDLE/ops/staging/deploy.sh $ATTEMPT" > "$PSTATE/want"; chmod 600 "$PSTATE/want"
     st=0; timeout --kill-after=30 "$STAGING_RUN_S" systemctl start "$STAGING_UNIT" 7>&- || st=$?
     if [ "$st" != 0 ] || [ -e "$PSTATE/want" ]; then
-      rm -f -- "$PSTATE/want"; [ "$(hold_owner)" != "$SHA $GIVEN_ATTEMPT" ] || rm -f -- "$PSTATE/hold"; [ "$st" != 124 ] || systemctl stop "$STAGING_UNIT" 2>/dev/null || true
+      rm -f -- "$PSTATE/want"
+      # The unit is shared: only the attempt that holds staging may stop it or give the hold back; a timeout while another run owns it leaves that run alone.
+      if [ "$(hold_owner)" = "$SHA $GIVEN_ATTEMPT" ]; then rm -f -- "$PSTATE/hold"; [ "$st" != 124 ] || systemctl stop "$STAGING_UNIT" 2>/dev/null || true; fi
       die "staging did not take $SHA (exit $st); dazl.ai is untouched"
     fi
     STAGING_MANIFEST=$(cat -- "$PSTATE/manifest-$SHA.sha256" 2>/dev/null || true)

@@ -8,7 +8,8 @@
 #   systemctl --user daemon-reload && systemctl --user enable --now dazl-uptime.timer
 #   loginctl enable-linger "$USER"                        # keeps it running when nobody is logged in
 # Without systemd, the same thing from cron (every minute):
-#   (cron, after the same two installs above) * * * * * . ~/.config/dazl-uptime/env; export OPS_ALERT_WEBHOOK_URL; node ~/.local/lib/dazl-uptime/probe.mjs --state ~/.local/state/dazl-uptime.json >/dev/null 2>&1
+#   (first copy probe.mjs and health-smoke.mjs to ~/.local/lib/dazl-uptime as above)
+#   * * * * * . ~/.config/dazl-uptime/env; export OPS_ALERT_WEBHOOK_URL; node ~/.local/lib/dazl-uptime/probe.mjs --state ~/.local/state/dazl-uptime.json >/dev/null 2>&1
 [Unit]
 Description=dazl external uptime probe (prod health, prod scheduler, staging health, deep health of the app and the lead engine)
 
