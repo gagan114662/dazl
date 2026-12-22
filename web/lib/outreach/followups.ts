@@ -8,6 +8,7 @@ import { norm, replySafetyStale } from './store.ts'
 import { buildMime, toBase64Url } from '../gmail/mime.ts'
 import { confirmedSendResult, getAccessTokenBound, gmailSend, isConnectionReplaced, gmailStatus, readGmailStatus, type OAuthDeps } from '../gmail/oauth.ts'
 import { auditAt, autopilotAvailable, CONSENT_VERSION, DEFAULT_DAILY, getState, pause } from './autopilot.ts'
+import { autopilotInBeta } from '../beta.ts'
 import { hasConsent } from './ledger.ts'
 import { recheckSendAuthority } from './send-authority.ts'
 import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, dispatchMailboxHold, recipientAllowed, recipientRefusalCode, testFixtureSend, unsubToken, type Deps, type DomainReviewStatus } from './service.ts'
@@ -42,7 +43,7 @@ export async function runFollowups(db: Database.Database, tenantId: string, busi
   const flags = d.flags ?? process.env
   const now = d.now ?? Math.floor(Date.now() / 1000)
   const stop = (w: string): FollowResult => { out.stopped = w; return out }
-  if (!autopilotAvailable(flags)) return stop('not_available')
+  if (!autopilotAvailable(flags)) return autopilotInBeta(flags) ? stop('not_available') : stop('autopilot_off')
   const st = getState(db, tenantId)
   if (!st.enabled || st.paused || !st.consent_current) return stop('autopilot_off')
   if (!followupsEnabled(db, tenantId)) return stop('followups_off')

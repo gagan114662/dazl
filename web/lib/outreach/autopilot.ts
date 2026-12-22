@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { autopilotInBeta } from '../beta.ts'
+import { autopilotAvailable, autopilotInBeta } from '../beta.ts'
 import type Database from 'better-sqlite3'
 import { drainVerifiedPendingLifecycle, growthTenantId, LIFECYCLE_NOT_CONVERTED } from './lifecycle.ts'
 import { PUBLISHED_RECIPIENT_CANDIDATE_SQL } from './published-email.ts'
@@ -41,11 +41,13 @@ export const MAX_DAILY = 50 // hard ceiling, whatever the user sets
 export const DEFAULT_DAILY = 20
 export const MIN_CONFIDENCE = 80
 
-// The ONE place that decides whether autopilot may be offered, turned on or run. Beta rule (owner, 2026-11-23): autopilot is not
-// available during the beta, so it is off unless the operator sets AUTOPILOT_AVAILABLE=1 (lib/beta.ts) as well as the older
-// AUTOPILOT_ENABLED=1, and AUTOPILOT_KILL is not set. While it is off an account whose stored setting says "enabled" is treated as
-// off: the settings route refuses to enable or resume, and runAutopilot, drainFirstTouch and runFollowups stop before reading a lead.
-export const autopilotAvailable = (env: Record<string, string | undefined> = process.env) => env.AUTOPILOT_ENABLED === '1' && env.AUTOPILOT_KILL !== '1' && autopilotInBeta(env)
+// Beta rule (owner, 2026-11-23): autopilot is not available during the beta, so it is off unless the operator sets
+// AUTOPILOT_AVAILABLE=1 as well as the older AUTOPILOT_ENABLED=1, and AUTOPILOT_KILL is not set (lib/beta.ts autopilotAvailable).
+// While the beta switch is off an account whose stored setting says "enabled" is treated as off: the settings route refuses to
+// enable or resume, and runAutopilot, drainFirstTouch and runFollowups stop before reading a lead with the account's own "off"
+// reason, which the scheduler records as a hold. Only the operator's other switches (AUTOPILOT_ENABLED unset, the kill switch)
+// stop them with not_available, a failure (docs/SCHEDULER.md).
+export { autopilotAvailable }
 
 export function migrateAutopilot(db: Database.Database): void {
   migrateLaunchPolicy(db) // a calibrated launch's accepted policy (lib/outreach/launch-policy.ts, #405)
@@ -431,7 +433,7 @@ export async function runAutopilot(db: Database.Database, tenantId: string, busi
   const audit = (db2: Database.Database, t: string, a: string, dt?: string, l?: string, m?: string) => auditAt(db2, t, a, dt, l, m, now)
   const st = getState(db, tenantId)
   const stop = (why: string): RunResult => { out.stopped = why; return out }
-  if (!autopilotAvailable(env)) return stop('not_available') // operator flag or kill switch
+  if (!autopilotAvailable(env)) return autopilotInBeta(env) ? stop('not_available') : stop('off')
   if (!st.enabled) return stop('off')
   if (st.paused) return stop('paused')
   if (!st.consent_current) return stop('consent_required')
@@ -828,7 +830,7 @@ export async function drainFirstTouch(db: Database.Database, tenantId: string, d
   const now = d.now ?? Math.floor(Date.now() / 1000)
   const audit = (db2: Database.Database, t: string, a: string, dt?: string, l?: string, m?: string) => auditAt(db2, t, a, dt, l, m, now)
   const stop = (why: string): DrainResult => { out.stopped = why; return out }
-  if (!autopilotAvailable(env)) return stop('not_available')
+  if (!autopilotAvailable(env)) return autopilotInBeta(env) ? stop('not_available') : stop('off')
   const st = getState(db, tenantId)
   if (!st.enabled) return stop('off')
   if (st.paused) return stop('paused')

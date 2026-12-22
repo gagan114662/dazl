@@ -69,9 +69,11 @@ test('A: an account that already has autopilot enabled in the database sends not
   for (let i = 0; i < 4; i++) oldLead(db, `pat${i}@one${i}.example`)
   // the older operator flag is on, as on a server configured before the beta rule
   const off = sender({ AUTOPILOT_ENABLED: '1', AUTOPILOT_WARMUP: '2' })
-  assert.equal((await runAutopilot(db, 'A', 'Acme', off.d)).stopped, 'not_available')
-  assert.equal((await drainFirstTouch(db, 'A', { ...off.d, businessName: 'Acme' })).stopped, 'not_available')
-  assert.equal((await runFollowups(db, 'A', 'Acme', off.d as never)).stopped, 'not_available')
+  // #2037: the account is treated as off, so each stops with the account's own "off" reason, which the scheduler records
+  // as a hold. not_available, a failure, would report this account's follow-ups as "failed several times in a row".
+  assert.equal((await runAutopilot(db, 'A', 'Acme', off.d)).stopped, 'off')
+  assert.equal((await drainFirstTouch(db, 'A', { ...off.d, businessName: 'Acme' })).stopped, 'off')
+  assert.equal((await runFollowups(db, 'A', 'Acme', off.d as never)).stopped, 'autopilot_off')
   assert.equal(off.sent.length, 0, 'nothing was sent')
   assert.equal((db.prepare('SELECT count(*) AS n FROM outreach_messages').get() as { n: number }).n, 0, 'and nothing was drafted')
   // the same account, the same leads, with the switch on: autopilot runs (the code is kept, only gated)

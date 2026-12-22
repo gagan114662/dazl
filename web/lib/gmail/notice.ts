@@ -13,3 +13,11 @@ export function sequenceGmailWaitLabel(status: string | null | undefined): strin
   if (status === 'active') return null
   return status === 'needs_reconnect' ? 'Waiting: reconnect Gmail' : 'Waiting: connect Gmail'
 }
+
+// #2037: the Follow-ups line "send on their own once Gmail is reconnected" is true only while Gmail is the one sending
+// prerequisite missing. With reply reading off, the sender details missing or an uncertain send holding the account,
+// reconnecting Gmail alone sends nothing, and the panel already says follow-up sequences are not available.
+export function followupsWaitOnlyForGmail(gates: ReadonlyArray<{ id: string; ok: boolean }> | null | undefined): boolean {
+  const failing = (gates ?? []).filter(g => !g.ok)
+  return failing.length > 0 && failing.every(g => g.id === 'gmail')
+}
