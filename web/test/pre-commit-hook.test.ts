@@ -11,7 +11,8 @@ const root = fileURLToPath(new URL('../..', import.meta.url))
 test('The CI gates setup runs the pre-commit hook for staged web changes', (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'dazl-pre-commit-'))
   t.after(() => rmSync(scratch, { recursive: true, force: true }))
-  const env = {
+  const env: NodeJS.ProcessEnv = {
+    NODE_ENV: 'test',
     PATH: process.env.PATH,
     HOME: scratch,
     LC_ALL: 'C',
