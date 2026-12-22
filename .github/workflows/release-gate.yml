@@ -184,6 +184,11 @@ jobs:
         run: |
           bash "$GITHUB_WORKSPACE/.github/scripts/apt-install.sh" -q age
           npm run test:smoke:replacement
+      # issue #696: the key-recovery drill script (run-key-drill.sh) on synthetic data with throwaway keys: the refusals,
+      # PASS on good keys, a named failed step on a wrong key, the delete offer, and no key printed.
+      - name: Key-recovery drill script (synthetic copy, throwaway keys)
+        if: env.FULL_CI == 'true' && (success() || failure())
+        run: npm run test:smoke:key-drill
       - uses: actions/upload-artifact@v4
         if: env.FULL_CI == 'true' && (success())
         with:
