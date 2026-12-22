@@ -2302,7 +2302,37 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         // deadline before the homepage, keep the completed ordinary crawl and
         // its strict checked-page map instead of turning this lead into an
         // unread site.
-        if (canReplay && r.stoppedBy === 'time' && c) return c
+        if (canReplay && r.stoppedBy === 'time' && c) {
+          // The ordinary crawl completed, so keep its completeness verdict. But
+          // exact pages that this lead's authorized replay finished checking
+          // remain valid observations even when a later page hits the shared
+          // deadline. Keep them on a per-lead copy: never contaminate the
+          // ordinary cache with a page that another lead did not authorize.
+          const found = new Map(c.found.map(row => [row.kind + '\\0' + row.value, { ...row }]))
+          for (const row of r.found) {
+            if (!strictSeen.has(row.url)) continue
+            const key = row.kind + '\\0' + row.value
+            const prior = found.get(key)
+            if (!prior) { found.set(key, { ...row }); continue }
+            if (row.kind === 'phone' && row.label === 'Company main line' &&
+                prior.kind === 'phone' && prior.label === 'Company main line' && prior.url !== row.url) {
+              const additionalMainLinePages = [...new Set([
+                ...(row.additionalMainLinePages ?? []), prior.url, ...(prior.additionalMainLinePages ?? []),
+              ])].filter(url => url !== row.url)
+              found.set(key, { ...row, ...(additionalMainLinePages.length ? { additionalMainLinePages } : {}) })
+            }
+          }
+          const completed = { ...c, found: [...found.values()] }
+          const observations = new Map(strictSeenForRead.get(c) ?? [])
+          for (const [url, page] of strictSeen) observations.set(url, page)
+          strictSeenForRead.set(completed, observations)
+          if (hintKey) {
+            const variants = hintedRead.get(cand) ?? new Map<string, Crawled>()
+            variants.set(hintKey, completed)
+            hintedRead.set(cand, variants)
+          }
+          return completed
+        }
         if (companyFirstContacts) strictSeenForRead.set(r, strictSeen)
         if (hintKey) {
           const variants = hintedRead.get(cand) ?? new Map<string, Crawled>()

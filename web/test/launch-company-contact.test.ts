@@ -284,7 +284,7 @@ test('#1640 #2251 a hinted lead keeps ordinary cache citations for a later publi
     [['416-555-0123', origin + '/about']])
 })
 
-test('#1640 #2251 a timed-out optional replay keeps the completed ordinary phone result', async t => {
+test('#1640 #2251 a timed-out optional replay keeps checked hint observations on the completed ordinary result', async t => {
   const db = new Database(':memory:')
   t.after(() => db.close())
   migrateAllSqlite(db)
@@ -295,21 +295,24 @@ test('#1640 #2251 a timed-out optional replay keeps the completed ordinary phone
   const job = createJob(db, 'owner', { business_name: 'Seller', industry: 'services', location: 'London' })
   db.prepare("UPDATE scan_jobs SET status='running', icp=? WHERE id=?").run(JSON.stringify({ who: ['Owner'], where: ['London'] }), job)
   const prose = 'Forest Care provides essential services in London. Our practice welcomes new clients and provides our community with advice and support at every step.'
-  const sources = [publisher, timedOrigin + '/about']
+  const sources = [publisher, hint]
   for (const [i, source] of sources.entries()) {
     db.prepare("INSERT INTO leads (id,scan_job_id,company,source_kind,signal,source_url,evidence_excerpt,confidence,score) VALUES (?,?,?,'discover','Accepting new clients',?,?,90,80)")
       .run('deadline-lead-' + i, job, 'Forest Care', source, prose)
   }
-  const reads: string[] = []
+  const realNow = Date.now
+  let clock = realNow()
+  Date.now = () => clock
+  t.after(() => { Date.now = realNow })
+  const reads: { url: string; exact: boolean }[] = []
   const get: Get = async (raw, opts) => {
-    reads.push(raw)
+    const exact = !!opts?.noRedirect
+    reads.push({ url: raw, exact })
     if (raw === publisher) return { status: 200, body: '<p>' + prose + '</p><a href="' + timedOrigin + '/">Forest Care official website</a>', finalUrl: raw }
     const u = new URL(raw)
     if (raw === hint) {
-      return await new Promise(resolve => {
-        const timer = setTimeout(() => resolve({ status: 200, body: '<p>' + prose + '</p>', finalUrl: raw }), 1500)
-        opts?.signal?.addEventListener('abort', () => { clearTimeout(timer); resolve(null) }, { once: true })
-      })
+      if (exact) clock += 2000
+      return { status: 200, body: '<p>' + prose + '</p><p>Office phone: +1 416 555 0123</p>', finalUrl: raw }
     }
     const body = u.pathname === '/robots.txt' ? 'User-agent: *\\nAllow: /' :
       u.pathname === '/' ? '<p>' + prose + '</p>' + ld({ ...org, url: timedOrigin + '/', telephone: '+1 416 555 0123' }) :
@@ -320,11 +323,13 @@ test('#1640 #2251 a timed-out optional replay keeps the completed ordinary phone
     get, env: { SITECRAWL_CRAWL_BUDGET_MS: '1000' }, gapMs: 0,
     companyFirstContacts: true, buyerCitedUrls: [hint],
   })
-  assert.equal(reads.filter(raw => raw === hint).length, 1, 'the second lead exercises one optional hinted replay')
+  assert.equal(reads.filter(read => read.url === hint && read.exact).length, 1,
+    'the second lead exercises one exact authorized hinted replay')
   const rows = visibleLeadChannels(db, 'owner',
     enrichmentsForLeads(db, 'owner', ['deadline-lead-1']))['deadline-lead-1']
-  assert.ok(rows.some(row => row.kind === 'company_phone' && row.value.replace(/\\D/g, '').endsWith('4165550123')),
-    'the completed ordinary crawl remains available to the second lead')
+  const phones = rows.filter(row => row.kind === 'company_phone')
+  assert.ok(phones.some(row => row.value.replace(/\D/g, '').endsWith('4165550123') && row.source_url === hint),
+    'the checked hint survives on the per-lead completed result with its exact citation')
 })
 
 test('the first checked business gets its printed switchboard and inbox before other companies finish', async t => {
