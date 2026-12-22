@@ -12,7 +12,7 @@ test('#754 reason choices only offer person and event feedback when the lead sup
   assert.ok(options.includes('Not useful'))
   assert.ok(!options.includes('Wrong person'))
   assert.ok(!options.includes('Wrong timing'))
-  const named = presetsFor({ company: 'Garage', name: 'Casey Flynn', contact: null, event_date: null }).map(p => p.label)
+  const named = presetsFor({ name: 'Casey Flynn', contact: null, event_date: null }).map(p => p.label)
   assert.ok(named.includes('Wrong person'))
   const dated = presetsFor({ ...researchLead, event_date: '2026-10-09' }).map(p => p.label)
   assert.ok(dated.includes('Wrong timing'))
