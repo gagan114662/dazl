@@ -59,6 +59,9 @@ test('each bad receipt is rejected for its own named reason', () => {
     const rep = reportIssue({ issue, receipts: [r], deployed: DEPLOYED, lastReopenedAt: '2026-12-21T00:00:00.000Z' })
     assert.equal(rep.rows[0].state, 'missing')
   }
+  const invalidReopen = rejections(receipt(c1), { ...ctx, lastReopenedAt: 'not-a-time' })
+  assert.ok(invalidReopen.some(x => x === 'incomplete: invalid reopenedAt time'), JSON.stringify(invalidReopen))
+  assert.equal(reportIssue({ issue, receipts: [receipt(c1)], deployed: DEPLOYED, lastReopenedAt: 'not-a-time' }).rows[0].state, 'missing')
 })
 
 test('a good receipt still counts beside rejected ones, and rejected ones are listed under the criterion', () => {
@@ -70,6 +73,7 @@ test('a no-deploy issue verifies on a repo receipt at the main commit, never on 
   const repo = receipt(c1, { environment: { kind: 'repo', host: '' }, revision: MAIN })
   const labels = ['no-deploy']
   assert.equal(reportIssue({ issue: { number: 2250, body: '- [ ] ' + c1.text }, labels, receipts: [repo], mainCommit: MAIN }).status, 'ready')
+  assert.equal(reportIssue({ issue: { number: 2250, body: '- [ ] ' + c1.text }, labels: [{ name: 'no-deploy' }], receipts: [repo], mainCommit: MAIN }).status, 'ready')
   assert.ok(rejections(repo, ctx).some(x => x.startsWith('wrong environment')))
   assert.ok(rejections(receipt(c1), { ...ctx, noDeploy: true }).some(x => x.startsWith('wrong environment')))
   assert.ok(rejections({ ...repo, revision: OLD }, { ...ctx, noDeploy: true }).some(x => x.startsWith('wrong revision')))
@@ -83,6 +87,25 @@ test('reviewer receipts count only from a maintainer who names themself and link
   assert.equal(receiptsFromComments([comment('MEMBER', 'someone-else')]).length, 0)
   assert.deepEqual(rejections(receiptsFromComments([comment('OWNER', 'rev')])[0], ctx), [])
   assert.ok(rejections({ ...r, evidence: { reviewer: 'rev' } }, ctx).some(x => x.startsWith('incomplete')))
+})
+
+test('receipt markers in quoted or code content never count as maintainer proof', () => {
+  const r = receipt(c1, { check: { kind: 'reviewer', id: 'reviewer:rev', digest: undefined }, evidence: { reviewer: 'rev', url: 'https://github.example/c/1' } })
+  const own = renderReceiptComment(r)
+  const marker = own.split('\n')[0]
+  const comment = body => ({ body, author_association: 'MEMBER', user: { login: 'rev' } })
+  assert.equal(receiptsFromComments([comment(own)]).length, 1)
+  const cited = [
+    `> ${marker}`,
+    `> copied receipt\n${marker}\n\noutside quote only`,
+    `\`\`\`json\n${marker}\n\`\`\``,
+    `<pre>${marker}</pre>`,
+    `<code>${marker}</code>`,
+    `<blockquote>${marker}</blockquote>`,
+    `    ${marker}`,
+    `discussion \`${marker}\``,
+  ]
+  for (const body of cited) assert.equal(receiptsFromComments([comment(body)]).length, 0, body)
 })
 
 test('close preparation: shadow keeps the draft and reports; enforce releases it only when ready; nothing is sent', () => {
