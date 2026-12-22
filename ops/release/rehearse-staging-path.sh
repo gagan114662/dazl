@@ -8,7 +8,8 @@ step "the staging path: pull-prebuilt.sh and deploy.sh stage a release, keep the
 # The fixture above is torn down first: this section lays out the real staging paths.
 systemctl stop "$UNIT"; rm -f "/etc/systemd/system/$UNIT"; systemctl daemon-reload
 rm -rf /srv/dazl-staging /srv/dazl-staging-releases /etc/dazl-staging /var/lib/dazl-staging
-made $STAGING_PATHS   # created by the scripts under test; the guard saw none of them before this run
+# created by the scripts under test: each is recorded for removal only after it is seen absent again now
+for p in $STAGING_PATHS; do [ ! -e "$p" ] && [ ! -L "$p" ] || fail "$p appeared before this run created it"; made "$p"; done
 
 SROOT=/srv/dazl-staging; SRELS=/srv/dazl-staging-releases; SPORT=3200; FORGE_DIR=$ROOT/forge; ORIGIN=$ROOT/origin.git
 TOOLS=$ROOT/tools-staging; SRC=$ROOT/staging-src

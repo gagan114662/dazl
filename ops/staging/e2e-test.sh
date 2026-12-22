@@ -74,6 +74,10 @@ node "$SRC/ops/health-smoke.mjs" "http://127.0.0.1:$PORT" "$s1" >/dev/null || di
 curl -fsS "http://127.0.0.1:$PORT/" | grep >/dev/null "Staging - test data" || die "no staging banner"
 runuser -u "$U" -- node -e "const D=require('$T/root/current/web/node_modules/better-sqlite3');const d=new D('$T/staging-data/app.db');if(!d.prepare(\"select 1 from users where email='demo@staging.dazl.test'\").get())process.exit(1)" || die "demo account not seeded"
 [ "$(cat "$T/prod/app.db")" = production ] || die "production database touched"
+# the page files the first release's /terms page asked the browser for (script tags of the page itself)
+curl -fsS --max-time 10 "http://127.0.0.1:$PORT/terms" -o "$T/terms-s1.html" || die "the first release's /terms page did not load"
+{ grep -oE 'src="/_next/static/[^"?]+\.js' "$T/terms-s1.html" || true; } | sed 's#^src="/_next/static/#./#' > "$T/s1-page-files"
+[ -s "$T/s1-page-files" ] || die "the first release's /terms page names no script file"
 pass "first deploy: live $s1 as $U, banner served, demo seeded, env file still root 600, production db untouched"
 
 # 3. same commit again: nothing to do
@@ -82,18 +86,20 @@ out=$($D 2>&1); [ -z "$out" ] || die "re-run printed: $out"
 pass "re-run on the same commit: no-op (lock free, nothing printed)"
 
 # 4. a new commit with the same lockfile: node_modules hard-linked from the live release
-# the page source changes, so the second build names a chunk the first release's page used and this one does not
-commit "echo >> README.md; echo '// e2e second release' >> web/app/terms/page.tsx" "e2e second release"; s2=$(sha)
+# a literal in a client component the root layout mounts changes, so the second build's script for it has another name than the first page's
+commit "echo >> README.md; sed -i \"s/installClientErrorReporting() }/installClientErrorReporting(); console.debug('e2e second release') }/\" web/app/client-error-reporter.tsx; grep -q 'e2e second release' web/app/client-error-reporter.tsx" "e2e second release"; s2=$(sha)
 $D
 node "$SRC/ops/health-smoke.mjs" "http://127.0.0.1:$PORT" "$s2" >/dev/null || die "health does not report $s2"
 f=web/node_modules/next/package.json
 [ "$(stat -c %i "$T/root-releases/$s1/$f")" = "$(stat -c %i "$T/root-releases/$s2/$f")" ] || die "node_modules not hard-linked"
 pass "second release: live $s2, node_modules hard-linked (shared inodes), previous release kept for rollback"
-# A tab opened on the first release still asks real Next for its page files: one only s1 built (not in s2's own list) must come back, complete, with s1's bytes
-old=$(cd "$T/root-releases/$s1/web/.next/static" && find . -type f -name '*.js' | sort | while read -r f; do grep -qxF -- "$f" "$T/root-releases/$s2/web/.next/dazl-own-static" || echo "$f"; done | head -n 1)
-[ -n "$old" ] || die "the second release built every page file the first did, so no old-only file exists to ask for"
+# A tab opened on the first release still asks real Next for its page files: one that page used and this release did not build (not in s2's own list) must come back, complete, with s1's bytes
+old=
+while read -r f; do grep -qxF -- "$f" "$T/root-releases/$s2/web/.next/dazl-own-static" || { old=$f; break; }; done < "$T/s1-page-files"
+[ -n "$old" ] || die "every script the first release's /terms page used is also built by the second, so no old-only file exists to ask for"
+[ -f "$T/root-releases/$s1/web/.next/static/${old#./}" ] || die "the first release has no file $old"
 code=$(curl -sS --max-time 10 -o "$T/old-only.js" -w '%{http_code}' "http://127.0.0.1:$PORT/_next/static/${old#./}") || die "the transfer of the old-only file did not complete"
-[ "$code" = 200 ] && cmp -s "$T/old-only.js" "$T/root-releases/$s1/web/.next/static/$old" || die "real Next answered HTTP $code or other bytes for $old, which only the first release built"
+[ "$code" = 200 ] && cmp -s "$T/old-only.js" "$T/root-releases/$s1/web/.next/static/${old#./}" || die "real Next answered HTTP $code or other bytes for $old, which only the first release built"
 pass "old-only page file $old of $s1 is still served by real Next from $s2, with the first release's bytes"
 
 # 5. a commit that does not build: removed, the live release keeps serving

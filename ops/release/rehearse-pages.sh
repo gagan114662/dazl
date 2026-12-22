@@ -25,7 +25,9 @@ for p in "$ROOT" /srv/dazl-staging /srv/dazl-staging-releases /etc/dazl-staging 
 done
 # a unit of either name anywhere systemd looks (not only the one path written below) means a real staging box
 for u in "$UNIT" dazl-staging-worker.service dazl-staging-prebuilt.service; do
-  ! systemctl cat "$u" >/dev/null 2>&1 || fail "systemd already has $u; refusing this host"
+  # only an answer of not-found proves the unit absent: a manager that cannot be read is no proof
+  state=$(systemctl show -p LoadState --value "$u" 2>/dev/null) || fail "cannot read systemd's state of $u; refusing this host"
+  [ "$state" = not-found ] || fail "systemd already has $u (load state: ${state:-unknown}); refusing this host"
 done
 for port in $PORT 3200 8443; do
   listening=$(ss -Htln "sport = :$port") || fail "cannot read the listening ports; refusing this host"
@@ -215,25 +217,23 @@ U
 systemctl daemon-reload; systemctl start "$UNIT"
 for _ in $(seq 30); do curl -s --max-time 1 http://127.0.0.1:3200/api/health >/dev/null && break; sleep 0.5; done
 curl -sS --max-time 3 http://127.0.0.1:3200/api/health >/dev/null || { journalctl -u "$UNIT" -n 20 --no-pager >&2; fail "the synthetic staging service did not start"; }
-preflight() { # <expected commit> <expected instance>; the answer file says what the service reports. Prints the output, then "exit=<status>"
-  local out rc=0
-  out=$(FIXTURE_EXPECT_BUILD=$1 FIXTURE_EXPECT_INSTANCE=$2 PROD_ENV_FILE=/etc/dazl-staging/production.env bash "$PKG/fixture-988.sh" preflight 2>&1) || rc=$?
-  printf '%s\nexit=%s\n' "$out" "$rc"
+preflight() { # <expected commit> <expected instance>; the answer file says what the service reports. Sets PF_OUT (its text) and PF_RC (its own exit status)
+  PF_RC=0
+  PF_OUT=$(FIXTURE_EXPECT_BUILD=$1 FIXTURE_EXPECT_INSTANCE=$2 PROD_ENV_FILE=/etc/dazl-staging/production.env bash "$PKG/fixture-988.sh" preflight 2>&1) || PF_RC=$?
 }
-exit_is() { echo "$1" | grep -qx "exit=$2"; }   # <output> <status>: the preflight's own exit status, apart from what it printed
-says() { echo "$1" | grep -qF -- "$2"; }        # <output> <words>
+refused() { [ "$PF_RC" = 3 ] && printf '%s' "$PF_OUT" | grep -qF -- "$1"; }   # <words>: exit status 3 and the reason in the text; neither stands in for the other
 # the wrong commit: the release the operator named is current and its environment names it, the service reports another commit
 ln -sfn "/srv/dazl-staging-releases/$OTHER" /srv/dazl-staging/current; release_env "$OTHER"
 answer "$COMMIT" "$INSTANCE"
-out=$(preflight "$OTHER" "$INSTANCE"); exit_is "$out" 3 && says "$out" "health is not ready on $OTHER (it says: $COMMIT)" || fail "the preflight did not refuse a healthy answer with the wrong commit: $out"
+preflight "$OTHER" "$INSTANCE"; refused "health is not ready on $OTHER (it says: $COMMIT)" || fail "the preflight did not refuse a healthy answer with the wrong commit (exit $PF_RC): $PF_OUT"
 # the wrong instance: the right commit is served, from another instance than the operator named
 ln -sfn "/srv/dazl-staging-releases/$COMMIT" /srv/dazl-staging/current; release_env "$COMMIT"
-out=$(preflight "$COMMIT" ffffffffffff); exit_is "$out" 3 && says "$out" "health reports instance $INSTANCE, FIXTURE_EXPECT_INSTANCE=ffffffffffff" || fail "the preflight did not refuse a healthy answer with the wrong instance: $out"
+preflight "$COMMIT" ffffffffffff; refused "health reports instance $INSTANCE, FIXTURE_EXPECT_INSTANCE=ffffffffffff" || fail "the preflight did not refuse a healthy answer with the wrong instance (exit $PF_RC): $PF_OUT"
 # the control: the named pair is not refused for its identity, and the run got past the identity comparison to the check after it
 # (the synthetic database is deliberately absent, so that later check is the one that stops it)
-out=$(preflight "$COMMIT" "$INSTANCE"); ! echo "$out" | grep -qE "health is not ready|health reports instance" || fail "the preflight refused the right identity: $out"
-exit_is "$out" 3 && says "$out" "/var/lib/dazl-staging/app.db is not a plain file at that path" || fail "the control did not reach the check after the identity comparison: $out"
-echo "preflight control said: $(echo "$out" | tail -2 | head -1)"
+preflight "$COMMIT" "$INSTANCE"; ! printf '%s' "$PF_OUT" | grep -qE "health is not ready|health reports instance" || fail "the preflight refused the right identity: $PF_OUT"
+refused "/var/lib/dazl-staging/app.db is not a plain file at that path" || fail "the control did not reach the check after the identity comparison (exit $PF_RC): $PF_OUT"
+echo "preflight control said: $(printf '%s' "$PF_OUT" | tail -1)"
 
 . "$REPO/ops/release/rehearse-staging-path.sh"
 

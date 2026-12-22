@@ -72,8 +72,8 @@ for (const { issue, check, evidenceOnly } of list) {
   if (r.status === 0 && !r.error && !fails.length) {
     if (evidenceOnly) supporting++
     else complete++
-    // A pass on staging must never print the line issues are closed on: only a check of the live site may.
-    const prefix = /^https:\/\/staging\./.test(base) ? `Staging check (${sha}): ok`
+    // A pass on staging (or on a loopback service, as a disposable rehearsal runs it) must never print the line issues are closed on: only a check of the live site may.
+    const prefix = /^https:\/\/staging\.|^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/.test(base) ? `Staging check (${sha}): ok`
       : evidenceOnly === true ? `Supporting evidence (prod ${sha}):` : `Quest live check (prod ${sha}): PASS`
     console.log(`${prefix} #${issue}  ${tail}`)
   } else {

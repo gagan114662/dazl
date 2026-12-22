@@ -151,6 +151,15 @@ test('a pass on staging never prints the line issues are closed on', () => {
   assert.doesNotMatch(r.stdout, /Quest live check/)
 })
 
+// Intent (review): a synthetic staging batch served on loopback must not print the production issue-pass line either.
+test('a pass against a loopback service never prints the line issues are closed on', () => {
+  const m = join(dir, 'm-loopback.json'); writeFileSync(m, JSON.stringify([{ issue: 1, check: ok }]))
+  const r = spawnSync(process.execPath, [RUN, m, 'http://127.0.0.1:3200', 'abc'], { encoding: 'utf8' })
+  assert.equal(r.status, 0)
+  assert.match(r.stdout, /Staging check \(abc\): ok #1\b/)
+  assert.doesNotMatch(r.stdout, /Quest live check/)
+})
+
 // Intent (review): a failing step's reason is kept when the check indents its FAIL line, the way it is detected.
 test('a failed check keeps the reason of an indented FAIL line that is not among its last lines', () => {
   const indented = join(dir, 'indented-fail.sh')
