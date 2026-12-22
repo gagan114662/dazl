@@ -10,6 +10,7 @@ import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import * as S from '../lib/scan/store-db.ts'
 import * as Legacy from '../lib/scan/store.ts'
 import { bothEngines } from './helpers/engines.ts'
+import { defaultVendor, readDefaultVendor } from '../lib/llm/key-store.ts'
 
 const A = 'a'.repeat(32), B = 'b'.repeat(32)
 const T0 = 1_800_000_000
@@ -211,4 +212,32 @@ bothEngines("stale reaper: ANY attempt's reserved call ends the job accounting_u
   const pj = (await S.getJob(db, A, pend))!
   assert.deepEqual([pj.status, pj.error, Number(pj.attempts)], ['failed', 'accounting_uncertain', 0], 'pending+reserved ends closed: the park never bumps the attempt (0 = the seeded value), so no executor ever runs')
   assert.equal((await S.getJob(db, A, clean))!.status, 'pending', 'a stale job with NO reserved call is still retried')
+})
+
+
+bothEngines('default vendor: same-second keys use the same OpenAI-first tie policy on SQLite and PostgreSQL', async ({ db }) => {
+  const tenant = 'v'.repeat(32)
+  const insert = async (vendor: 'anthropic' | 'openai') => db.run(
+    'INSERT INTO tenant_llm_keys (tenant_id, vendor, ciphertext, last4, validated_at, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    [tenant, vendor, `fixture-${vendor}`, vendor.slice(-4), T0, T0])
+  await insert('anthropic')
+  await insert('openai')
+  assert.equal(await readDefaultVendor(db, tenant, { DAZL_PAID_VENDORS: 'openai' }), 'openai')
+  assert.equal(await readDefaultVendor(db, tenant, { DAZL_PAID_VENDORS: '' }), 'anthropic',
+    'the paid-vendor gate still skips the deterministic OpenAI winner when OpenAI is disabled')
+})
+
+test('default vendor sync reader uses the portable same-second policy too', () => {
+  const db = new Database(':memory:')
+  try {
+    migrateAllSqlite(db)
+    const tenant = 's'.repeat(32)
+    const insert = db.prepare('INSERT INTO tenant_llm_keys (tenant_id, vendor, ciphertext, last4, validated_at, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+    insert.run(tenant, 'anthropic', 'fixture-anthropic', 'opic', T0, T0)
+    insert.run(tenant, 'openai', 'fixture-openai', 'enai', T0, T0)
+    assert.equal(defaultVendor(db, tenant, { DAZL_PAID_VENDORS: 'openai' }), 'openai')
+    assert.equal(defaultVendor(db, tenant, { DAZL_PAID_VENDORS: '' }), 'anthropic')
+  } finally {
+    db.close()
+  }
 })
