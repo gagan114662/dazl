@@ -100,7 +100,7 @@ try {
     assert.equal(await page.getByTestId('plays').count() + await page.getByTestId('play').count(), 0, 'no Suggested plays section')
     assert.equal(await page.locator('main a[href*="/app/leads?q="]').count(), 0, 'no prefilled-search link')
     { const txt = await page.locator('body').innerText(), site = await page.getByText(/^from your site:/).count()
-      assert.equal(/has not read your website yet/.test(txt), site === 0, 'the no-site-read sentence shows exactly when no item has a site source')
+      assert.equal(/Nothing here links to a page on your website\./.test(txt), site === 0, 'the no-site-link sentence shows exactly when no item has a site source')
       assert.equal(/Items from your website link to the page/.test(txt), site > 0, 'the link claim shows only when site sources exist') }
     out.push(`${width}: 7 sections, site link, empty sections, save keeps research, no suggested plays`)
     await ctx.close()

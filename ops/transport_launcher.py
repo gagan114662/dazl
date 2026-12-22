@@ -41,17 +41,8 @@ async def main():
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    runners = []
-    try:
-        for app, port in [(module.create_app(os.environ['DAZL_HERMES_GATEWAY_TOKEN']), 48901), (search_app(), 48903)]:
-            runner = web.AppRunner(app, access_log=None)
-            await runner.setup()
-            runners.append(runner)
-            await web.TCPSite(runner, '127.0.0.1', port).start()
-        await asyncio.Event().wait()
-    finally:
-        for runner in reversed(runners):
-            await runner.cleanup()
+    # The gateway's serve stops both without cutting a running call (#2124), so the two files come from one release.
+    await module.serve([(module.create_app(os.environ['DAZL_HERMES_GATEWAY_TOKEN']), 48901), (search_app(), 48903)])
 
 if __name__ == '__main__':
     asyncio.run(main())
