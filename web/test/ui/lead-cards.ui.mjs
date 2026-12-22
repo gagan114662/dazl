@@ -519,6 +519,17 @@ try {
   await p390b.waitForFunction(() => document.querySelector('[data-testid=bulk-result]')?.textContent?.includes('Rejected 1 of 1.'))
   assert.equal(await p390b.getByTestId('tab-research').getAttribute('aria-selected'), 'true')
   assert.equal(await rowsOf(p390b).count(), 0)
+  await p390b.getByTestId('tab-rejected').click()
+  await rowOf(p390b, 'Northwind').getByTestId('open-lead').click()
+  await Promise.all([
+    p390b.waitForResponse(response => response.url().endsWith(`/api/leads/${research.id}/quarantine`) && response.request().method() === 'DELETE'),
+    p390b.getByTestId('lead-panel').getByRole('button', { name: 'Undo', exact: true }).click(),
+  ])
+  await closePanel(p390b)
+  await p390b.getByTestId('tab-research').waitFor()
+  await p390b.getByTestId('tab-research').click()
+  await rowOf(p390b, 'Northwind').waitFor()
+  assert.equal(await p390b.getByTestId('bulk-row-result').count(), 0, 'Undo must not leave a Rejected note on the restored research lead')
   await p390b.getByTestId('tab-review').click()
   await rowOf(p390b, 'Another Clinic').waitFor()
   assert.equal(await rowsOf(p390b).count(), 1)

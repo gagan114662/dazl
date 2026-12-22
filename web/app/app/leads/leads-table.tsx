@@ -158,7 +158,8 @@ export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approve
         </thead>
         <tbody>
           {rows.map(({ l, c, contact, person, research }) => {
-            const ticked = picked.includes(l.id), outcome = selectable ? mine.results[l.id] : undefined
+            const ticked = picked.includes(l.id), result = selectable ? mine.results[l.id] : undefined
+            const outcome = result?.kind === 'reject' && result.ok && !l.quarantined_at ? undefined : result
             const value = contact?.email || contact?.lines[0]?.number
             const channel = value && <span className="result-contact" data-testid="result-contact"
               title={value + (contact?.email ? ' · Published email' : ' · Company main line') + ' · Open for source'}>

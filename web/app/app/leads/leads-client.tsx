@@ -657,7 +657,7 @@ export default function LeadsClient() {
       const reason = rejectReason(why)
       const r = await rejectOne(leadId, reason, fetch, feedbackCode(why))
       if (r.ok) applyLeadDecision(leadId, { quarantined_at: Math.floor(Date.now() / 1000), quarantine_reason: reason })
-      return r
+      return { ...r, kind: 'reject' as const }
     }),
     ...(crmOn ? { push: (leadId: string) => bulkStep(leadId, () => pushOne(leadId)).finally(() => loadCrmStates([leadId])) } : {}),
   }

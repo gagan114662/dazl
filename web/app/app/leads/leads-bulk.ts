@@ -8,7 +8,7 @@ export const BULK_MAX = 20
 
 // state says what is known: done, already (the CRM had it: nothing was sent), failed (nothing changed) or unknown (the
 // change may or may not have happened: the person has to look before trying again).
-export type BulkResult = { ok: boolean; text: string; stop?: boolean; state?: 'done' | 'already' | 'failed' | 'unknown' }
+export type BulkResult = { ok: boolean; text: string; stop?: boolean; state?: 'done' | 'already' | 'failed' | 'unknown'; kind?: BulkKind }
 export type BulkAct = (leadId: string, reason?: string) => Promise<BulkResult>
 export type BulkKind = 'reject' | 'push'
 export type BulkActions = Partial<Record<BulkKind, BulkAct>>
