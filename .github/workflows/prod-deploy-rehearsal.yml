@@ -20,7 +20,7 @@ concurrency:
 jobs:
   rehearse:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,5 +37,16 @@ jobs:
           /usr/local/bin/node --version
       - name: Install Caddy and the browser certificate tool
         run: bash .github/scripts/apt-install.sh -qq --no-install-recommends caddy libnss3-tools
+      # The guard is what keeps the rehearsal off a real box: told it is on a self-hosted runner, it must stop before any change
+      - name: Refuse a machine that is not throwaway
+        run: |
+          before=$(sudo sha256sum /etc/hosts /etc/caddy/Caddyfile)
+          rc=0
+          sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=self-hosted bash ops/prod-rehearsal/rehearse.sh > "$RUNNER_TEMP/refusal.log" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/refusal.log"
+          [ "$rc" = 1 ] || { echo "the rehearsal did not refuse (exit $rc)"; exit 1; }
+          grep -q 'it runs only on a GitHub-hosted runner' "$RUNNER_TEMP/refusal.log" || { echo "the rehearsal refused for another reason"; exit 1; }
+          [ "$(sudo sha256sum /etc/hosts /etc/caddy/Caddyfile)" = "$before" ] || { echo "the refused rehearsal changed /etc/hosts or the Caddyfile"; exit 1; }
+          if id dazl-prod 2>/dev/null; then echo "the refused rehearsal created the app user"; exit 1; fi
       - name: Rehearse a deploy, a rollback and a refused cutover
         run: sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" bash ops/prod-rehearsal/rehearse.sh

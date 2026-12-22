@@ -85,14 +85,15 @@ except ValueError: d={}
 print(d.get("commit") or "-", d.get("instance") or "-")' || echo "- -"
 }
 declare -A SHA CHUNK
-serves() { # <base-url> <generation>: its page and its bundle answer 200 with exactly the bytes published for that generation
-  local base=$1 g=$2 t; t=$(mktemp)
-  [ "$(served "$base/" "$t")" = 200 ] && cmp -s "$t" "$WORK/expect/$g/index.html" ||
-    fail "$base/ does not serve generation $g's page: $(head -c 300 "$t")"
-  [ "$(served "$base/_next/static/chunks/${CHUNK[$g]}" "$t")" = 200 ] && cmp -s "$t" "$WORK/expect/$g/${CHUNK[$g]}" ||
-    fail "$base/_next/static/chunks/${CHUNK[$g]} is not generation $g's bundle: $(head -c 300 "$t")"
+serves() { # <base-url> <generation>: its pages and its bundle answer 200 with exactly the bytes published for that generation
+  local base=$1 g=$2 t pth file; t=$(mktemp)
+  for pth in / /sign-in /sign-up "/_next/static/chunks/${CHUNK[$g]}"; do
+    case $pth in /) file=index.html ;; /_next/*) file=${CHUNK[$g]} ;; *) file=${pth#/}.html ;; esac
+    [ "$(served "$base$pth" "$t")" = 200 ] && cmp -s "$t" "$WORK/expect/$g/$file" ||
+      fail "$base$pth does not serve generation $g's bytes: $(head -c 300 "$t")"
+  done
   rm -f "$t"
-  ok "$base serves generation $g's bytes (page $(sha256sum < "$WORK/expect/$g/index.html" | cut -c1-12), bundle $(sha256sum < "$WORK/expect/$g/${CHUNK[$g]}" | cut -c1-12))"
+  ok "$base serves generation $g's bytes (/, /sign-in, /sign-up and bundle ${CHUNK[$g]})"
 }
 lacks() { # <base-url> <generation>: that generation's bundle is not served there
   local code; code=$(served "$1/_next/static/chunks/${CHUNK[$2]}" /dev/null)
@@ -195,16 +196,16 @@ ok "Caddy runs as caddy; curl, Python and the app user's browser trust its local
 
 step "the forge: a git origin with three generations, and their prebuilt builds as prod-prebuilt.yml makes them"
 SRC=$WORK/src
-git init -q --bare "$FORGE/dazl.git"
+git init -q --bare -b main "$FORGE/dazl.git"
 git init -q -b main "$SRC"
 git -C "$SRC" remote add origin "$FORGE/dazl.git"
 install -d "$SRC/web"
 printf '{\n  "name": "dazl-rehearsal-app",\n  "private": true,\n  "scripts": { "db:migrate": "node rehearsal-migrate.js" }\n}\n' > "$SRC/web/package.json"
-printf '{\n  "name": "dazl-rehearsal-app",\n  "lockfileVersion": 3,\n  "requires": true,\n  "packages": { "": { "name": "dazl-rehearsal-app" } }\n}\n' > "$SRC/web/package-lock.json"
 cp "$HERE/app/migrate.js" "$SRC/web/rehearsal-migrate.js"
-generation() { # <letter> [names-missing-bundle]
-  local g=$1 defect=${2:-} sha b chunk signup_src
+generation() { # <letter> <lockfile version> [names-missing-bundle]
+  local g=$1 lock=$2 defect=${3:-} sha b chunk signup_src
   printf 'rehearsal generation %s\n' "$g" > "$SRC/web/GENERATION"
+  printf '{\n  "name": "dazl-rehearsal-app",\n  "version": "%s",\n  "lockfileVersion": 3,\n  "requires": true,\n  "packages": { "": { "name": "dazl-rehearsal-app", "version": "%s" } }\n}\n' "$lock" "$lock" > "$SRC/web/package-lock.json"
   git -C "$SRC" add -A
   git -C "$SRC" -c user.name=rehearsal -c user.email=rehearsal@example.invalid commit -q -m "rehearsal generation $g"
   sha=$(git -C "$SRC" rev-parse HEAD); SHA[$g]=$sha
@@ -229,13 +230,16 @@ generation() { # <letter> [names-missing-bundle]
   /usr/local/bin/node "$REPO/ops/prod/prebuilt-manifest.mjs" "$FORGE/prod-prebuilt" "$sha" "$b/package-lock.json" >/dev/null
   # what the site must serve for this generation: the bytes in its published archive
   install -d "$WORK/expect/$g"
-  tar -xzOf "$FORGE/prod-prebuilt/prod-next-$sha.tgz" .next/rehearsal/pages/index.html > "$WORK/expect/$g/index.html"
+  for f in index sign-in sign-up; do
+    tar -xzOf "$FORGE/prod-prebuilt/prod-next-$sha.tgz" ".next/rehearsal/pages/$f.html" > "$WORK/expect/$g/$f.html"
+  done
   tar -xzOf "$FORGE/prod-prebuilt/prod-next-$sha.tgz" ".next/static/chunks/$chunk" > "$WORK/expect/$g/$chunk"
   ok "generation $g: commit $sha${defect:+ ($defect)}"
 }
-generation A
-generation B
-generation C names-missing-bundle
+# B's lockfile differs from A's, so deploying it unpacks node_modules from its archive; C's matches A's, so its deploy hard-links them
+generation A 1.0.0
+generation B 1.1.0
+generation C 1.0.0 names-missing-bundle
 chmod -R a+rX "$FORGE"
 code=$(served "$FORGE_URL/prod-prebuilt/prod-prebuilt-${SHA[A]}.json" /dev/null)
 [ "$code" = 200 ] || fail "the forge answers $code over https"
@@ -255,6 +259,8 @@ for _ in $(seq 1 60); do read -r c A_INST < <(identity "$PUBLIC"); [ "$c" = "$A"
 [ "$c" = "$A" ] || fail "$PUBLIC does not answer with generation A ($c)"
 [ "$(ps -o user= -p "$(systemctl show -p MainPID --value dazl-prod@3104.service)" | tr -d ' ')" = "$APP_USER" ] || fail "dazl-prod@3104 does not run as $APP_USER"
 serves "$PUBLIC" A
+# the deploy's own browser check, as the app user, through Caddy: proves a browser is found and trusts the local authority
+as_app timeout -k 5 120 /usr/local/bin/node "$LIB/check-hydration.mjs" "$PUBLIC" || fail "the hydration check does not pass on generation A"
 expect_unit 3104 active enabled
 ok "$PUBLIC answers generation A, instance $A_INST, from dazl-prod@3104 running as $APP_USER"
 
@@ -262,6 +268,8 @@ step "1. deploy: the real deploy-prod.sh puts generation B live"
 B=${SHA[B]}
 deploy deploy-b "$B" || fail "deploy-prod.sh did not deploy generation B"
 logged deploy-b "10/10 DONE: dazl.ai now $B on :3105"
+! grep -qF "hard-linked" "$WORK/logs/deploy-b.log" || fail "the deploy of B hard-linked node_modules from A although B's lockfile differs"
+ok "B's node_modules were unpacked from its own archive (its lockfile differs from A's)"
 expect_live 3105
 read -r c B_INST < <(identity "$PUBLIC"); [ "$c" = "$B" ] || fail "$PUBLIC reports $c, not generation B"
 serves "$PUBLIC" B
@@ -288,10 +296,14 @@ expect_state 3105 "$B" "$A" 3104
 step "3. refused cutover: generation C's sign-up page names a bundle its build lacks; the deploy stops before the switch"
 C=${SHA[C]}
 caddy_before=$(sha256sum < "$CADDYFILE")
+backups_before=$(find /etc/caddy -maxdepth 1 -name 'Caddyfile.bak-ops-*' | wc -l)
 if deploy refuse-c "$C"; then fail "deploy-prod.sh put a build whose sign-up page names a missing bundle live"; fi
 logged refuse-c "the sign-up pages check failed on :3105; NOT switching (dazl.ai still on :3104)"
 [ "$(sha256sum < "$CADDYFILE")" = "$caddy_before" ] || fail "the refused deploy changed $CADDYFILE"
-ok "$CADDYFILE is unchanged"
+# every switch, even one switched straight back, first saves a Caddyfile.bak-ops-* copy
+[ "$(find /etc/caddy -maxdepth 1 -name 'Caddyfile.bak-ops-*' | wc -l)" = "$backups_before" ] || fail "the refused deploy switched Caddy (a new Caddyfile backup appeared)"
+ok "$CADDYFILE is unchanged and was never switched"
+logged refuse-c "node_modules hard-linked from the live release (same lockfile)"
 read -r c i < <(identity "$PUBLIC"); [ "$c $i" = "$A $A_INST" ] || fail "$PUBLIC is not the same generation A process ($c $i)"
 serves "$PUBLIC" A
 lacks "$PUBLIC" C
