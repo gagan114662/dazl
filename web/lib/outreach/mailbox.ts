@@ -83,7 +83,10 @@ export function unreadNotes(db: Database.Database, tenantId: string, email: stri
 // The sequences page lists this many sets, newest first, ties broken by id (GET /api/outreach/sequences and this one
 // share the order). A confirmation can only name sets in that list, the ones the person could see and stop.
 export const SEQUENCES_LISTED = 200
-export const LISTED_SEQUENCES_SQL = `SELECT id FROM sequences WHERE tenant_id = ? ORDER BY created_at DESC, id DESC LIMIT ${SEQUENCES_LISTED}`
+// Keep actionable sets reachable even after a workspace has accumulated stopped history. The route and confirmation
+// validator share this exact bounded order, so a confirmation can name only a set the page could show.
+export const SEQUENCES_LIST_ORDER = "CASE WHEN status IN ('approved','active') THEN 0 ELSE 1 END, created_at DESC, id DESC"
+export const LISTED_SEQUENCES_SQL = `SELECT id FROM sequences WHERE tenant_id = ? ORDER BY ${SEQUENCES_LIST_ORDER} LIMIT ${SEQUENCES_LISTED}`
 // Notes only accumulate, so a confirmation of this set at exactly today's count is the one that covers every note.
 export function unreadMessageHold(db: Database.Database, tenantId: string, email: string, rootSentAt: number, setId: string): boolean {
   const u = unreadNotes(db, tenantId, email)
