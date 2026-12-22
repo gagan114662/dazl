@@ -22,6 +22,8 @@ const MSG: Record<string, [number, string]> = {
   sales_hiring_check_failed: [409, 'The required sales-hiring check failed for this lead, so it cannot be drafted or sent. Confirming the lead or its website does not clear it; run the scan again.'],
   lead_currentness_unconfirmed: [409, 'This is quote-backed research with unknown event timing. Review the source on Leads before using it for drafting; that is not a freshness or consent verdict.'],
   not_found: [404, 'Lead not found'],
+  public_sector_non_buyer: [422, 'This is a public-sector organization, which is not a buyer for what you sell, so it cannot be drafted.'],
+  lead_quarantined: [409, 'You rejected this lead. Restore it on Leads before creating a draft.'],
   lead_not_verified: [422, 'Only leads verified by dazl can be emailed'],
   no_email_contact: [422, 'This lead has no email address dazl can draft to: none is published, or only a shared inbox such as info@ or sales@.'],
   not_sales_contact: [422, 'The only published address is a recruitment, press, support, privacy or other restricted-purpose inbox - not a sales contact'],
