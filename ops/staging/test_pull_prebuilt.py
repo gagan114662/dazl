@@ -83,13 +83,15 @@ echo run >> "$T/deploy-runs"
 STATE=${STAGING_STATE_ROOT:-/var/lib/dazl-staging-deploy}
 new=${STAGING_SHA:-$(cat "$T/deploy-main" 2>/dev/null || cat "$T/main")}
 cur=$(cat "$STATE/current-sha" 2>/dev/null || true)
-[ "$new" != "$cur" ] || exit 0
-rel="$T/root/releases/$new"; rm -rf "$rel"; mkdir -p "$rel/web"
+[ "${STAGING_REDEPLOY:-0}" = 1 ] || [ "$new" != "$cur" ] || exit 0
+rel="$T/root/releases/$new"
+[ "$(readlink "$T/root/current")" != "$rel" ] || rel="$rel.redeploy"
+rm -rf "$rel"; mkdir -p "$rel/web"
 cp "$T/lockfile" "$rel/web/package-lock.json"
 live=; [ -L "$T/root/current" ] && live=$(readlink -f "$T/root/current")
 if [ -n "$live" ] && [ -d "$live/web/node_modules" ] && cmp -s "$live/web/package-lock.json" "$T/lockfile"; then cp -al "$live/web/node_modules" "$rel/web/node_modules"; fi
 if ! bash -c "cd '$rel/web' && echo '$new' > .build-commit && $STAGING_BUILD"; then rm -rf "$rel"; echo "fake deploy: build of $new failed" >&2; exit 1; fi
-ln -sfn "$rel" "$T/root/current"; mkdir -p "$STATE"; echo "$new" > "$STATE/current-sha"
+ln -sfn "$rel" "$T/root/current"; mkdir -p "$STATE"; echo "$new" > "$STATE/sha.next"; mv -f "$STATE/sha.next" "$STATE/current-sha"
 [ ! -e "$T/deploy-hang-after" ] || sleep 600
 echo "fake deploy: live: $new"
 '''
@@ -292,6 +294,7 @@ class PullPrebuiltTest(unittest.TestCase):
         d = self.t / 'rel' / sha / 'ops/staging'; d.mkdir(parents=True)
         for up in (d, d.parent, d.parent.parent, d.parent.parent.parent): up.chmod(0o755)  # writable by the owner only, whatever the umask
         (d / 'deploy.sh').write_text((self.t / 'lib/deploy.sh').read_text()); (d / 'deploy.sh').chmod(0o755)
+        (d / 'pull-prebuilt.sh').write_bytes(Path(SCRIPT).read_bytes()); (d / 'pull-prebuilt.sh').chmod(0o755)
         (self.t / 'pstate').mkdir(exist_ok=True); (self.t / 'pstate' / 'want').write_text(f'{sha} {d / "deploy.sh"} {ATT}\n')
 
     def test_a_request_file_names_the_commit_and_is_taken_once_and_holds_staging(self):
@@ -308,17 +311,21 @@ class PullPrebuiltTest(unittest.TestCase):
         self.assertEqual((self.t / 'pstate' / 'hold').read_text().split()[1:], [B, ATT], 'the hold names the attempt that took it')
 
     # Intent (review, seal the scripts): a release check may reuse a live commit only when this release's own scripts put it there.
-    def test_a_live_commit_is_reused_only_when_the_same_scripts_put_it_there(self):
+    def test_a_live_commit_with_matching_scripts_is_reused_and_a_mismatch_is_redeployed(self):
         self.publish(B); self.request(B)
         self.assertEqual(self.run_pull().returncode, 0)
         deploy = self.t / 'rel' / B / 'ops/staging' / 'deploy.sh'
         (self.t / 'pstate' / 'want').write_text(f'{B} {deploy} 1111aaaa-0000-0000-0000-000000000000\n')
         self.assertEqual(self.run_pull().returncode, 0)
         self.assertEqual((self.t / 'pstate' / 'live').read_text().split()[2], '1111aaaa-0000-0000-0000-000000000000', 'a rerun is re-attested')
-        deploy.write_text(deploy.read_text() + '\n# another release\n')
+        self.assertEqual((self.t / 'deploy-runs').read_text().splitlines(), ['run'])
+        original_slot = (self.t / 'root/current').readlink()
+        deploy.write_text(deploy.read_text().replace('echo run', 'echo release-redeploy'))
         (self.t / 'pstate' / 'want').write_text(f'{B} {deploy} 2222bbbb-0000-0000-0000-000000000000\n')
-        r = self.run_pull(); self.assertNotEqual(r.returncode, 0)
-        self.assertIn('other scripts', r.stderr)
+        r = self.run_pull(); self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.t / 'deploy-runs').read_text().splitlines(), ['run', 'release-redeploy'])
+        self.assertNotEqual((self.t / 'root/current').readlink(), original_slot)
+        self.assertEqual((self.t / 'pstate/live').read_text().split()[2], '2222bbbb-0000-0000-0000-000000000000')
 
     # Intent (review): a commit live with no record of which build it is stays unconfirmed; a named release check refuses it.
     def test_a_live_commit_with_an_unrecorded_build_is_not_confirmed_to_a_release_check(self):

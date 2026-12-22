@@ -292,9 +292,10 @@ live_release() {
   local t; t=$(readlink -- "$ROOT/current")
   case "$t" in "$RELS/"*) ;; *) return 0;; esac
   local b=${t#"$RELS/"}
-  case "$b" in ''|*/*|.|..) return 0;; esac
+  [[ $b =~ ^[0-9a-f]{40}(\.redeploy)?$ ]] || return 0
   [ -d "$t" ] && [ ! -L "$t" ] && printf '%s' "$t"
 }
+release_sha() { local slot=${1##*/}; printf '%s' "${slot%.redeploy}"; }
 pending="$RROOT/pending"
 pval() { [ -e "$pending" ] || return 0; sed -n "s/^$1=//p" "$pending" | tail -n 1; }
 write_pending() { # rp manifest-sha prev new: written whole, fsynced, then renamed into place and the directory fsynced
@@ -313,13 +314,14 @@ judge_old() {
   [ "${got%% *}" = "$1" ]
 }
 healthy() {
-  local smoke="$RELS/$1/ops/health-smoke.mjs"
+  local smoke="$1/ops/health-smoke.mjs" sha
+  sha=$(release_sha "$1")
   for _ in $(seq 1 "$HEALTH_TRIES"); do
-    if [ -f "$smoke" ]; then as node "$smoke" "http://127.0.0.1:$PORT" "$1" 2>/dev/null && return 0
-    else judge_old "$1" && return 0; fi
+    if [ -f "$smoke" ]; then as node "$smoke" "http://127.0.0.1:$PORT" "$sha" 2>/dev/null && return 0
+    else judge_old "$sha" && return 0; fi
     sleep 2
   done
-  [ -f "$smoke" ] && as node "$smoke" "http://127.0.0.1:$PORT" "$1" >&2 || true # the last reason, in the journal
+  [ -f "$smoke" ] && as node "$smoke" "http://127.0.0.1:$PORT" "$sha" >&2 || true # the last reason, in the journal
   return 1
 }
 
@@ -334,9 +336,9 @@ if [ -e "$pending" ]; then
   clear_pending
   [ -n "$p_new" ] && [ "$RELS/$p_new" != "$p_prev" ] && rm -rf "$RELS/$p_new"
   if [ -n "$p_prev" ] && [ -d "$p_prev" ]; then
-    ln -sfn "$p_prev" "$ROOT/current"; echo "DAZL_COMMIT_SHA=$(basename "$p_prev")" > "$STATE/release.env"
-    $RESTART 9>&- && healthy "$(basename "$p_prev")" && start_worker && fail "recovered the interrupted deploy of $p_new: database restored, $(basename "$p_prev") is live again"
-    fail "recovered the interrupted deploy of $p_new: database restored, but $(basename "$p_prev") did not come up healthy: NO LIVE STAGING SERVICE"
+    ln -sfn "$p_prev" "$ROOT/current"; echo "DAZL_COMMIT_SHA=$(release_sha "$p_prev")" > "$STATE/release.env"
+    $RESTART 9>&- && healthy "$p_prev" && start_worker && fail "recovered the interrupted deploy of $p_new: database restored, $(release_sha "$p_prev") is live again"
+    fail "recovered the interrupted deploy of $p_new: database restored, but $(release_sha "$p_prev") did not come up healthy: NO LIVE STAGING SERVICE"
   fi
   rm -f "$ROOT/current" "$STATE/release.env"
   fail "recovered the interrupted first deployment of $p_new: database restored, NO LIVE STAGING SERVICE"
@@ -383,11 +385,14 @@ if [ -e "$(worker_stamp)" ] && [ ! -e "$pending" ] && [ -n "$(live_release)" ] &
 cur=$(cat "$STATE/current-sha" 2>/dev/null || true)
 # Upgrading from a deploy that kept current-sha in STAGING_ROOT: the old file is the service account's and is not read; the
 # validated, complete live release names the deployed commit instead.
-if [ -z "$cur" ]; then l=$(live_release); [ -n "$l" ] && [ -e "$l/.complete" ] && cur=$(basename "$l"); fi
-[ "$new" != "$cur" ] || exit 0
-
-# the live release: only when `current` is a symlink (readlink -f of a missing path returns the path itself)
 live=$(live_release)
+if [ -z "$cur" ] && [ -n "$live" ] && [ -e "$live/.complete" ]; then cur=$(release_sha "$live"); fi
+if [ "${STAGING_REDEPLOY:-0}" = 1 ]; then
+  [ "${prebuilt:-0}" = 1 ] && [ "$new" = "$cur" ] && [ "$(release_sha "$live")" = "$new" ] && [ -f "$live/.complete" ] \
+    || fail "same-commit redeploy needs a complete live release and a prebuilt build"
+else
+  [ "$new" != "$cur" ] || exit 0
+fi
 reuse=0
 if [ -n "$live" ] && [ -d "$live/web/node_modules" ] && as git -C "$ROOT/repo" diff --quiet "$cur" "$new" -- web/package-lock.json 2>/dev/null; then reuse=1; fi
 if [ -n "$live" ] && [ -d "$live/web" ]; then
@@ -402,7 +407,9 @@ fi
 disk_ok
 log "deploying $new (was ${cur:-none}); $avail bytes free, release about $est"
 
+# Keep the old directory and its database rollback target intact while the same commit is built again.
 rel="$RELS/$new"
+[ "$rel" != "$live" ] || rel="$rel.redeploy"
 build_pid=
 # Stop the build and CONFIRM it is gone: contain.py exits only once every build process has exited, or with 125 when one
 # survived SIGKILL (blocked cleanup). The release is deleted only after a confirmed stop, never beneath a live process.
@@ -480,9 +487,9 @@ prune_recovery
 # no previous release: returns 1, so nothing reports a restart that did not happen.
 restart_prev() {
   [ -n "$prev" ] || return 1
-  ln -sfn "$prev" "$ROOT/current"; echo "DAZL_COMMIT_SHA=$(basename "$prev")" > "$STATE/release.env"
+  ln -sfn "$prev" "$ROOT/current"; echo "DAZL_COMMIT_SHA=$(release_sha "$prev")" > "$STATE/release.env"
   # the previous release on its own database, healthy again: that state is final, so the worker may run
-  $RESTART 9>&- && healthy "$(basename "$prev")" && start_worker
+  $RESTART 9>&- && healthy "$prev" && start_worker
 }
 if ! $STOP 9>&-; then
   cleanup
@@ -490,18 +497,18 @@ if ! $STOP 9>&-; then
   [ -n "$prev" ] || fail "could not stop the service for a recovery point; nothing migrated, release removed (first deployment: NO LIVE STAGING SERVICE)"
   # The stop can fail before the app was touched (#836: the scan worker is stopped first, and it would not stop). Say what
   # is true: when the previous release still answers healthy it is live, not gone.
-  healthy "$(basename "$prev")" && fail "could not stop the service for a recovery point; nothing migrated, release removed, $(basename "$prev") is still live"
+  healthy "$prev" && fail "could not stop the service for a recovery point; nothing migrated, release removed, $(release_sha "$prev") is still live"
   fail "could not stop the service for a recovery point; nothing migrated, release removed, and $(basename "$prev") did not come back healthy: NO LIVE STAGING SERVICE"
 fi
 mh=
-if ! mh=$(python3 "$RECOVERY" create --db "$staging_db" --dir "$rp" --commit "$(basename "${prev:-none}")") || ! [[ $mh =~ ^[0-9a-f]{64}$ ]]; then
+if ! mh=$(python3 "$RECOVERY" create --db "$staging_db" --dir "$rp" --commit "$(release_sha "${prev:-none}")") || ! [[ $mh =~ ^[0-9a-f]{64}$ ]]; then
   rm -rf "$rp"; cleanup
   restart_prev && fail "no verified recovery point; nothing migrated, $(basename "$prev") restarted unchanged"
   [ -n "$prev" ] || fail "no verified recovery point on a first deployment; nothing migrated, NO LIVE STAGING SERVICE"
   fail "no verified recovery point; nothing migrated, and $(basename "$prev") did not come back healthy: NO LIVE STAGING SERVICE"
 fi
 # From here until the deploy commits, a pending marker names this recovery point; a kill at any point is finished by step 0.
-write_pending "$rp" "$mh" "$prev" "$new" || { rm -rf "$rp"; cleanup; restart_prev; fail "could not record the pending recovery point; nothing migrated"; }
+write_pending "$rp" "$mh" "$prev" "${rel##*/}" || { rm -rf "$rp"; cleanup; restart_prev; fail "could not record the pending recovery point; nothing migrated"; }
 log "recovery point for $(basename "${prev:-none}") verified before migrating"
 restore_db() { python3 "$RECOVERY" restore --db "$staging_db" --dir "$rp" --expect-manifest "$mh"; }
 # The migration runs as its own process group (setsid: its pid is the group id) without the deploy lock (fd 9). When it
@@ -542,9 +549,9 @@ cutover_fail() {
   restore_db || fail "database restore failed: NO LIVE STAGING SERVICE (old code not started against a migrated database; recovery point kept at $rp)"
   clear_pending
   if [ -n "$prev" ]; then
-    local p; p=$(basename "$prev")
+    local p; p=$(release_sha "$prev")
     ln -sfn "$prev" "$ROOT/current"; echo "DAZL_COMMIT_SHA=$p" > "$STATE/release.env"
-    if $RESTART 9>&- && healthy "$p"; then start_worker; fail "rolled back: $p is live again"; fi
+    if $RESTART 9>&- && healthy "$prev"; then start_worker; fail "rolled back: $p is live again"; fi
     fail "rollback to $p did not come up healthy: NO LIVE STAGING SERVICE (current points at $p)"
   fi
   # a first deployment has nothing to go back to: leave no pointer at the failed release
@@ -554,10 +561,13 @@ cutover_fail() {
 trap 'cutover_fail "a cutover step failed"' ERR
 ln -sfn "$rel" "$ROOT/current"; echo "DAZL_COMMIT_SHA=$new" > "$STATE/release.env"
 $RESTART 9>&- || cutover_fail "the restart command failed" # the service must not inherit the deploy lock
-healthy "$new" || cutover_fail "/api/health never answered ok with commit $new"
+healthy "$rel" || cutover_fail "/api/health never answered ok with commit $new"
 trap - ERR
 clear_pending   # the commit point: from here a crash is NOT rolled back (a retry redeploys this commit over its migrated database)
-safe_touch "$rel/.complete"; echo "$new" > "$STATE/current-sha"
+safe_touch "$rel/.complete"
+# Replace this file even when its text is unchanged, so the puller can distinguish cutover from a no-op.
+printf '%s\n' "$new" > "$STATE/current-sha.next"
+mv -Tf -- "$STATE/current-sha.next" "$STATE/current-sha"
 log "live: $new"
 # Past the commit point: nothing rolls this database back any more, so the worker may write to it.
 start_worker

@@ -3,8 +3,16 @@
 These are the scripts a release runs on the dazl.ai box. Only two files are installed by hand, in `/usr/local/lib/dazl-prod/`:
 `deploy-prod.sh` (a copy of `ops/release/installer.sh`) and `run-release.sh`. The installer takes the commit it is given,
 refuses one that is not on `main`, unpacks that commit's `ops/` folder under `/usr/local/lib/dazl-release/<sha>/` and runs
-that release's own `ops/prod/deploy-prod.sh` from there (NEVER-AGAIN #1, #2; #1140). Every other file in this folder
+the verified bundle's `ops/prod/deploy-prod.sh` from there (NEVER-AGAIN #1, #2; #1140). A historical app commit
+from before release-carried scripts uses the verified current bundle but must pass staging on its own build and batch.
+Emergency rollback still uses the installed current bundle without fetching anything. Every other file in this folder
 travels with the release it deploys.
+
+Before using this release, install the matching staging `pull-prebuilt.sh` and `deploy.sh` before replacing the production
+installer, and use the matching fixture-988 package for release checks. An older staging driver cannot recover the app
+commit from the alternate slot's name. A timer-deployed commit with a complete receipt but different scripts is redeployed
+before its checks run. A missing or interrupted receipt is still refused. Promotion renews the attempt's hold for 121 minutes;
+the successful switch starts a 40-minute expiry covering SSH cleanup and post-switch checks. No extra SSH access is used.
 
 | file | what it is |
 | --- | --- |
