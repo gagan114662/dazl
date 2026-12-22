@@ -404,13 +404,24 @@ function printedJobBankSite(html: string, sourceUrl: string): string | null {
   }
 }
 
+// Whether the host of the lead's OWN proof page is the company's site. nameLabel keeps the second level of a multi-part public
+// suffix (a "name.com.au" host reads "namecom"), so a company whose proof page sat on its own .com.au or .co.uk site was handled
+// as a name guess and refused for stating no city (production, December 2026). Here the label is read without its suffix, and
+// the name is also tried with "&" dropped ("A & B" / ab) and with the leading "The" its domain keeps ("The Name" / thename),
+// since norm spells "&" as "and" and drops "the". Only the proof page's own host is read this way; linked hosts keep nameLabel.
+function proofHostIsCompanys(hostname: string, company: string, want: string): boolean {
+  const label = (getDomainWithoutSuffix(hostname.toLowerCase().replace(/^www\./, '')) ?? '').replace(/[^a-z0-9]/g, '')
+  const names = [...new Set([want, norm(company.replace(/&/g, ' '))])]
+  return names.some(name => labelMatches(label, name) || (/^the\s/i.test(company.trim()) && labelMatches(label.replace(/^the/, ''), name)))
+}
+
 export function findCompanySitesWithBasis(company: string, evidenceHtml: string, evidenceUrl: string): { site: string; basis: DomainBasis; structured?: boolean }[] {
   const want = norm(company); if (want.length < 4) return []
   let base: URL; try { base = new URL(evidenceUrl) } catch { return [] }
   const own = registrable(base.hostname)
   const out: { site: string; basis: DomainBasis; structured?: boolean }[] = []
   const push = (site: string, basis: DomainBasis) => { if (!out.some(o => o.site === site)) out.push({ site, basis }) }
-  if (!SOCIAL.test(own) && labelMatches(nameLabel(base.hostname), want)) push(own, 'evidence_own_domain')
+  if (!SOCIAL.test(own) && (labelMatches(nameLabel(base.hostname), want) || proofHostIsCompanys(base.hostname, company, want))) push(own, 'evidence_own_domain')
   const byText: string[] = []
   for (const m of evidenceHtml.matchAll(/<a\b[^>]*\bhref\s*=\s*["']([^"'#]+)["'][^>]*>([\s\S]{0,200}?)<\/a>/gi)) {
     let u: URL; try { u = new URL(m[1].replace(/&amp;/g, '&'), base) } catch { continue }
@@ -1548,6 +1559,14 @@ function contactOfficeConflicts(pages: LocationPage[], where: string[], company:
     footerOffices.some(({ address }) => conflicts(address)))
 }
 
+const OWN_ADDRESS_PAGE = /\/(?:contact(?:-us)?|about(?:-us)?|locations?|offices?)(?:\/|$)/i
+// Headings a business writes over its own address on its contact page ("Address", "Head Office", "Where to find us", "Contact us").
+const OWN_ADDRESS_HEADING = /^(?:(?:our|office|mailing|street|postal) address|address|head ?office|headquarters|hq|main office|our (?:office|offices|location|locations)|location|visit us|find us|where to find us|contact(?: us| information| details)?|get in touch)\s*:?$/i
+// A text that IS an address: it starts with the street number, optionally after a unit number ("#300-12 Main St.", "3-2800 Main
+// Street"), and names a street. Prose that only mentions an address ("conveniently located on 12 Main St.") does not start this way.
+const ADDRESS_START = /^#?(?:\d{1,5}[a-z]?\s*[-–/]\s*)?\d{1,5}[a-z]?\s+[\p{L}\d]/iu
+const addressLine = (text: string) => text.length <= 240 && !FOREIGN_SUBJECT.test(text) && ADDRESS_START.test(text.trim()) && streetKeys(text).length > 0
+
 function siteLocationProof(pages: LocationPage[], where: string[], company: string, alternateOfficeOnly: boolean, guessed: boolean): LocationProof | undefined {
   if (!where.length) return undefined
   const key = norm(company)
@@ -1565,6 +1584,18 @@ function siteLocationProof(pages: LocationPage[], where: string[], company: stri
     const market = hiringMarkets.find(({ heading, employer }) => norm(employer) === key && agrees(heading, true))
     if (market) return { url, excerpt: `employer's own hiring page lists ${market.heading}` }
     if (alternateOfficeOnly || new URL(url).pathname === '/') continue
+    // The homepage stated no city (alternateOfficeOnly is false), so the address the site's own contact or about page prints for
+    // the business is where the business is. On a contact page with headings it counts only under the business's own address
+    // heading or its own name: an address under any other heading may be a stockist's, client's or partner's. A page without
+    // headings (an about page, a bare contact page) has only its own address lines. Either way the address must be in the
+    // requested place under the same check as a homepage; an address elsewhere proves nothing, so a namesake stays refused.
+    if (OWN_ADDRESS_PAGE.test(new URL(url).pathname)) {
+      const line = !offices.length && statements.find(paragraph => addressLine(paragraph) && agrees(paragraph, true))
+      if (line) return { url, excerpt: line }
+      const office = offices.find(({ heading, address }) => (OWN_ADDRESS_HEADING.test(heading.trim()) || norm(heading) === key) &&
+        addressLine(address) && agrees(address, true))
+      if (office) return { url, excerpt: `${office.heading}: ${office.address}` }
+    }
     for (const paragraph of statements) {
       for (const sentence of paragraph.split(/(?<=[.!?])\s+/)) {
         if (FOREIGN_SUBJECT.test(sentence)) continue
