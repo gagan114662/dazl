@@ -36,7 +36,10 @@ mkrel() { # <name> <file=content>...
   install -d -o "$PUB" -g "$PUB" -m 750 "$ROOT/$n" "$ROOT/$n/web" "$ROOT/$n/web/.next" "$ROOT/$n/web/.next/static" "$d"
   for kv in "$@"; do printf '%s\n' "${kv#*=}" > "$d/${kv%%=*}"; chown "$PUB:$PUB" "$d/${kv%%=*}"; done
 }
-publish() { sudo -u "$PUB" python3 -I "$REPO/ops/publish-static.py" "$@"; }
+# The publisher runs the release's script from a root-owned, world-readable copy, as the installed deploy does: the checkout's own
+# folders are closed to other users.
+install -d -m 755 "$ROOT/tools"; install -m 755 "$REPO/ops/publish-static.py" "$ROOT/tools/publish-static.py"
+publish() { sudo -u "$PUB" python3 -I "$ROOT/tools/publish-static.py" "$@"; }
 served() { curl -sS --max-time 10 -o "$2" -w '%{http_code}' "$URL/_next/static/chunks/$1"; }
 expect_bytes() { # <name> <content> : the site answers 200 with exactly this
   local t; t=$(mktemp); [ "$(served "$1" "$t")" = 200 ] || fail "$1 is not served with 200"
