@@ -8,7 +8,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createServer as createTlsServer } from 'node:https'
 import { tmpdir } from 'node:os'
@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url'
 
 const UPTIME = fileURLToPath(new URL('../../ops/uptime/', import.meta.url))
 const OWNER_INSTALL = fileURLToPath(new URL('../../ops/owner/install-downtime-alert.sh', import.meta.url))
-const probe = path.join(UPTIME, 'probe.mjs'), sendTest = path.join(UPTIME, 'send-test-alert.sh'), install = path.join(UPTIME, 'install.sh')
+const probe = path.join(UPTIME, 'probe.mjs'), sendTest = path.join(UPTIME, 'send-test-alert.sh')
 const T = mkdtempSync(path.join(tmpdir(), 'uptime-alerts-'))
 test.after(() => rmSync(T, { recursive: true, force: true }))
 
@@ -143,30 +143,64 @@ test('stalled workspaces: an undelivered alert is owed; an answer without readab
   mode.stalls = { needs_reconnect: 0, held_over_24h: 0, scans_stuck: 0 }
 })
 
-test('the owner installer packages the shared health judge required by install.sh', () => {
-  const owner = readFileSync(OWNER_INSTALL, 'utf8')
-  assert.ok(owner.includes('tar -C "$REPO/ops" -czf - uptime health-smoke.mjs | ssh'))
-  assert.ok(existsSync(path.join(UPTIME, '..', 'health-smoke.mjs')), 'the packaged shared judge exists')
-  assert.ok(readFileSync(install, 'utf8').includes('install -m 644 "$HERE/../health-smoke.mjs" "$LIB/health-smoke.mjs"'),
-    'install.sh consumes that packaged path')
-})
+function ownerArchive(name: string) {
+  const dir = path.join(T, name)
+  const root = path.join(dir, 'root'), bin = path.join(dir, 'bin'), payload = path.join(dir, 'payload')
+  const archive = path.join(dir, 'uptime.tar.gz'), log = path.join(dir, 'systemctl.log')
+  for (const folder of [root, bin, payload]) mkdirSync(folder, { recursive: true })
+  const systemctl = path.join(bin, 'systemctl')
+  writeFileSync(systemctl, '#!/bin/sh\nprintf "%s\\n" "$*" >> "$SYSTEMCTL_LOG"\n', { mode: 0o755 })
+  // Stop after receiving the real tar stream: the owner's second SSH call would use sudo and send an alert.
+  writeFileSync(path.join(bin, 'ssh'), '#!/bin/sh\ncat > "$UPTIME_ARCHIVE" || exit\nexit 97\n', { mode: 0o755 })
+  const env: NodeJS.ProcessEnv = { PATH: `${bin}:${path.dirname(process.execPath)}:${process.env.PATH}`, NODE_ENV: 'test' }
+  const owner = spawnSync('bash', [OWNER_INSTALL], {
+    encoding: 'utf8', env: { ...env, DAZL_SSH_HOST: 'uptime-archive.invalid', UPTIME_ARCHIVE: archive },
+  })
+  assert.equal(owner.status, 97, owner.stdout + owner.stderr)
+  const unpack = spawnSync('tar', ['-xzf', archive, '-C', payload], { encoding: 'utf8', env })
+  assert.equal(unpack.status, 0, unpack.stdout + unpack.stderr)
+  const installFromArchive = (...args: string[]) => spawnSync('bash', [path.join(payload, 'uptime', 'install.sh'), ...args], {
+    encoding: 'utf8', env: { ...env, UPTIME_ROOT: root, UPTIME_SYSTEMCTL: systemctl, SYSTEMCTL_LOG: log },
+  })
+  return { root, payload, log, installFromArchive }
+}
 
-test('install.sh puts the probe, the units and an empty root-only env file in place and enables the timer; a second run keeps the env', () => {
-  const root = path.join(T, 'root'), bin = path.join(T, 'bin'), log = path.join(T, 'systemctl.log'); mkdirSync(root); mkdirSync(bin)
-  writeFileSync(path.join(bin, 'systemctl'), `#!/bin/sh\necho "$*" >> ${log}\n`); chmodSync(path.join(bin, 'systemctl'), 0o755)
-  const sh = (args: string[] = []) => spawnSync('bash', [install, ...args], { encoding: 'utf8', env: { PATH: `${path.dirname(process.execPath)}:${process.env.PATH}`, UPTIME_ROOT: root, UPTIME_SYSTEMCTL: path.join(bin, 'systemctl') } as unknown as NodeJS.ProcessEnv })
-  let r = sh(); assert.equal(r.status, 0, r.stdout + r.stderr)
-  const same = (installed: string, source: string) => assert.equal(readFileSync(path.join(root, installed), 'utf8'), readFileSync(path.join(UPTIME, source), 'utf8'), installed)
-  same('usr/local/lib/dazl-uptime/probe.mjs', 'probe.mjs'); same('usr/local/lib/dazl-uptime/send-test-alert.sh', 'send-test-alert.sh')
-  same('etc/systemd/system/dazl-uptime.service', 'dazl-uptime-system.service'); same('etc/systemd/system/dazl-uptime.timer', 'dazl-uptime.timer')
+// Release-check acceptance: the owner's archive must be sufficient to install and run the actual probe.
+test('#1088: the owner archive installs a working probe and timer and preserves an existing env on reinstall', async () => {
+  const { root, log, installFromArchive } = ownerArchive('complete')
+  let r = installFromArchive(); assert.equal(r.status, 0, r.stdout + r.stderr)
+  const lib = path.join(root, 'usr/local/lib/dazl-uptime')
+  const same = (installed: string, source: string) => assert.deepEqual(readFileSync(installed), readFileSync(path.join(UPTIME, source)), installed)
+  same(path.join(lib, 'probe.mjs'), 'probe.mjs')
+  same(path.join(lib, 'health-smoke.mjs'), '../health-smoke.mjs')
+  same(path.join(lib, 'send-test-alert.sh'), 'send-test-alert.sh')
+  same(path.join(root, 'etc/systemd/system/dazl-uptime.service'), 'dazl-uptime-system.service')
+  same(path.join(root, 'etc/systemd/system/dazl-uptime.timer'), 'dazl-uptime.timer')
   const env = path.join(root, 'etc/dazl-uptime/env')
   assert.equal(readFileSync(env, 'utf8'), '', 'the installer never writes the alert URL'); assert.equal(statSync(env).mode & 0o777, 0o600)
-  assert.equal(statSync(path.join(root, 'usr/local/lib/dazl-uptime/send-test-alert.sh')).mode & 0o111, 0o111)
+  assert.equal(statSync(path.join(lib, 'send-test-alert.sh')).mode & 0o111, 0o111)
   assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['daemon-reload', 'enable --now dazl-uptime.timer'])
-  writeFileSync(env, 'OPS_ALERT_WEBHOOK_URL=https://hooks.example/x\n')
-  r = sh(); assert.equal(r.status, 0, r.stdout + r.stderr); assert.match(r.stdout, /env kept as it is/)
-  assert.equal(readFileSync(env, 'utf8'), 'OPS_ALERT_WEBHOOK_URL=https://hooks.example/x\n')
-  assert.equal(sh(['extra']).status, 2)
+  mode.health = 200
+  const state = path.join(root, 'state.json')
+  const result = await exec(process.execPath, [path.join(lib, 'probe.mjs'), '--state', state,
+    '--check', `web=${base}/health`], { NODE_EXTRA_CA_CERTS: '' })
+  assert.equal(result.code, 0, result.out)
+  assert.deepEqual(JSON.parse(result.out).checks, [{ check: 'web', up: true }])
+  const config = 'UPTIME_ENGINE_DEEP_URL=off\n'
+  writeFileSync(env, config)
+  r = installFromArchive(); assert.equal(r.status, 0, r.stdout + r.stderr); assert.match(r.stdout, /env kept as it is/)
+  assert.equal(readFileSync(env, 'utf8'), config)
+  assert.equal(installFromArchive('extra').status, 2)
+})
+
+test('#1088: an owner archive missing the shared health judge refuses before writing files or invoking systemd', () => {
+  const { root, payload, log, installFromArchive } = ownerArchive('incomplete')
+  rmSync(path.join(payload, 'health-smoke.mjs'))
+  const r = installFromArchive()
+  assert.equal(r.status, 1, r.stdout + r.stderr)
+  assert.deepEqual(readdirSync(root), [], 'an incomplete archive must not partially install the probe')
+  assert.equal(existsSync(log), false, 'systemd must not be called for an incomplete archive')
+  assert.match(r.stderr, /shared health judge.*health-smoke\.mjs.*nothing installed/)
 })
 
 test('the system unit runs the installed probe as a throwaway unprivileged user, from the every-minute timer', () => {

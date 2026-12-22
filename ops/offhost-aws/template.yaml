@@ -207,30 +207,30 @@ Resources:
       Code:
         # code: index.js
         ZipFile: |
-          const NAMES={app:'app health',deep:'app deep health',engine:'lead engine deep health'}
-          const obj=v=>v&&typeof v==='object'&&!Array.isArray(v)&&v
+          const isMap=v=>v!==null&&typeof v==='object'&&!Array.isArray(v)
+          const NAME={app:'app health',deep:'app deep health',engine:'lead engine deep health'}
           const utc=t=>new Date(t).toISOString().slice(0,16).replace('T',' ')+' UTC'
           const scrub=s=>String(s).replace(/\b(bearer|basic)\s+[^\s"']+/gi,'$1 [removed]').replace(/\d{5,}:[\w-]{20,}/g,'[removed]').replace(/((?:token|key|secret|passw(?:or)?d|authorization|cookie|credential|signature)\w*["']?\s*[:=]\s*["']?)[^"'\s,;&{}[\]]+/gi,'$1[removed]').replace(/[\w+/=-]{20,}/g,m=>/\d/.test(m)||!m.includes('/')?'[removed]':m).replace(/\s+/g,' ').trim().slice(0,200)
-          function judge(rule,status,text){let b=null
+          function judge(rule,code,text){let b
           try{b=JSON.parse(text)}catch{}
-          const c=rule==='deep'&&obj(b)&&obj(b.checks)?Object.entries(b.checks):[]
-          const bad=c.filter(([,v])=>!(obj(v)&&v.ok===true))
-          if(status===200&&obj(b)?.ok===true&&(rule==='deep'?c.length&&!bad.length:/^"[0-9a-f]{40}"$/.test(JSON.stringify(b.commit))))return null
-          const late=([k,v])=>obj(v)&&(k==='database'?v.why==='a check is still under way'||v.reason==='busy':v.reason==='timeout'&&/^(db_write|scan_progress|provider_credential)$/.test(k))
-          const names=bad.map(([k])=>/^[a-z_]{1,30}$/.test(k)?k:'unnamed')
-          return{k:bad.length&&bad.every(late)?'s':'d',what:`HTTP ${status}${names.length?`, not ok: ${names.join(', ')}`:''}: "${scrub(text)}"`}}
+          const c=rule==='deep'&&isMap(b)&&isMap(b.checks)?Object.entries(b.checks):[]
+          const bad=c.filter(([,v])=>!(isMap(v)&&v.ok===true))
+          if(rule==='deep'?code===200&&b?.ok===true&&c.length&&!bad.length:(code===200&&isMap(b)&&b.ok===true&&typeof b.commit==='string'&&/^[0-9a-f]{40}$/.test(b.commit)))return null
+          const late=([k,v])=>isMap(v)&&(k==='database'?v.why==='a check is still under way'||v.reason==='busy':v.reason==='timeout'&&/^(db_write|scan_progress|provider_credential)$/.test(k))
+          const ns=bad.map(([k])=>/^[a-z_]{1,30}$/.test(k)?k:'unnamed').join(', ')
+          return{k:bad.length&&bad.every(late)?'s':'d',what:`HTTP ${code}${ns?', not ok: '+ns:''}: "${scrub(text)}"`}}
           async function check(url,rule,ms){try{const r=await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(ms)})
           return judge(rule,r.status,await r.text())}catch(e){const code=e.cause&&/^[A-Z_0-9]{1,40}$/.test(e.cause.code)?` (${e.cause.code})`:''
           const late=/^(Timeout|Abort)Error$/.test(e.name)
           return{k:late&&rule==='deep'?'s':'d',what:late?`nothing within ${ms/1000} s`:`nothing: connection failed${code}`}}}
-          function decide(prev,results,now,cfg){const next={},out=[]
-          for(const{id,url,k,what}of results){const p=obj(prev[id])||{},name=`${NAMES[id]} (${url})`,look=`\nLook at: ${url}`
-          const h=((typeof p.h==='string'?p.h:'d'.repeat(p.fails>0?p.fails:0))+k).slice(-cfg.window)
-          const count=c=>h.split(c).length-1,bad=h.length-count('o'),kind=count('d')<cfg.failures?'s':'d'
-          const s={h,since:p.since||now,alerted:p.alerted||0,k:p.alerted?p.k||'d':''}
-          if(s.alerted?h.endsWith('o'.repeat(cfg.good)):!bad){if(s.alerted)out.push(`dazl ${s.k==='s'?'NOT SLOW NOW':'BACK UP'}: ${name}\nHealthy again at ${utc(now)}, ${cfg.good} checks in a row. It was not since ${utc(s.since)}.${look}`)
+          function decide(prev,rows,now,{window,good,failures:fail,remindMin}){const next={},out=[]
+          for(const{id,url,k,what}of rows){const p=isMap(prev[id])?prev[id]:{},name=`${NAME[id]} (${url})`,look=`\nLook at: ${url}`
+          const h=((typeof p.h==='string'?p.h:'d'.repeat(p.fails>0?p.fails:0))+k).slice(-window)
+          const n=c=>h.split(c).length-1,bad=h.length-n('o'),kind=n('d')<fail?'s':'d'
+          const a=p.alerted||0,s={h,since:p.since||now,alerted:a,k:a?p.k||'d':''}
+          if(a?h.endsWith('o'.repeat(good)):!bad){if(a)out.push(`dazl ${s.k==='s'?'NOT SLOW NOW':'BACK UP'}: ${name}\nHealthy again at ${utc(now)}, ${good} checks in a row. It was not since ${utc(s.since)}.${look}`)
           continue}
-          if(k!=='o'&&bad>=cfg.failures&&(!s.alerted||now-s.alerted>=cfg.remindMin*60000||kind<s.k)){out.push(`dazl ${s.k===kind?'STILL ':''}${kind==='s'?'SLOW (not confirmed down)':'DOWN'}: ${name}\nSince ${utc(s.since)} (${bad} of the last ${h.length} checks).\nWhat answered: ${what}${look}`)
+          if(k!=='o'&&bad>=fail&&(!a||now-a>=remindMin*60000||kind<s.k)){out.push(`dazl ${s.k===kind?'STILL ':''}${kind==='s'?'SLOW (not confirmed down)':'DOWN'}: ${name}\nSince ${utc(s.since)} (${bad} of the last ${h.length} checks).\nWhat answered: ${what}${look}`)
           s.alerted=now
           s.k=kind}
           next[id]=s}
@@ -238,17 +238,18 @@ Resources:
           async function run(env,io){const raw=await io.get(),now=io.now(),failures=+env.FAILURES,good=+env.GOOD
           let prev={}
           try{prev=JSON.parse(raw)||{}}catch{}
-          const results=await Promise.all(Object.keys(NAMES).map(async id=>{const url=env['URL_'+id]
+          const rows=await Promise.all(Object.keys(NAME).map(async id=>{const url=env['URL_'+id]
           return{id,url,...(await io.check(url,id==='app'?'http':'deep',10000)||{k:'o',what:null})}}))
-          const{next,out}=decide(prev,results,now,{failures,good,window:Math.max(env.WINDOW,failures,good),remindMin:+env.REMIND})
-          console.log(JSON.stringify({say:out.length,results}))
+          const{next,out}=decide(prev,rows,now,{failures,good,window:Math.max(env.WINDOW,failures,good),remindMin:+env.REMIND})
+          console.log(JSON.stringify({say:out.length,results:rows}))
           if(out.length)await io.say(out.join('\n\n')+'\n\nChecked from AWS, outside the server.')
           next._ran=now-prev._ran<300000?prev._ran:now
           const json=JSON.stringify(next)
           if(json!==raw)await io.put(json)}
           exports.handler=()=>{const env=process.env,ssm=require('@aws-sdk/client-ssm'),lambda=require('@aws-sdk/client-lambda'),store=new ssm.SSMClient()
-          return run(env,{get:async()=>(await store.send(new ssm.GetParameterCommand({Name:env.STATE}))).Parameter.Value,
-          put:Value=>store.send(new ssm.PutParameterCommand({Name:env.STATE,Value,Overwrite:true})),
+          const state=(op,props)=>store.send(new ssm[op+'ParameterCommand']({Name:env.STATE,...props}))
+          return run(env,{get:async()=>(await state('Get')).Parameter.Value,
+          put:Value=>state('Put',{Value,Overwrite:true}),
           say:async text=>{const r=await new lambda.LambdaClient().send(new lambda.InvokeCommand({FunctionName:env.ALERT,Payload:JSON.stringify({text})}))
           if(r.FunctionError)throw new Error('the alert was not sent')},
           check,now:Date.now,})}
