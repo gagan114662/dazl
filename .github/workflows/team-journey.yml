@@ -4,7 +4,8 @@ name: team-journey
 # that runner for this job only, so the journey needs no browser installed on a machine of our own. It runs ten times in a
 # row by default; any failed expectation or NOT RUN (exit 1 or 2) fails the job. Its screenshots are the run's
 # team-journey artifact.
-# It runs on pull requests that change what the journey covers, and on demand for any branch:
+# The coverage plan selects dependencies and unclassified shared changes on pull requests; merge groups always run it.
+# Run it on demand for any branch:
 #   gh workflow run team-journey.yml --ref <branch> -f runs=10
 # No secrets: the server runs under the test network fence with a throwaway database, so nothing is scanned, sent or billed.
 on:

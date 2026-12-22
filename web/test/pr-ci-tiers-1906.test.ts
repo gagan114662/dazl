@@ -114,7 +114,7 @@ test('#1906 an unlabeled PR never reports a passing or failing full-suite check'
   }
 })
 
-test('DAZL-147 keeps the web tier and widens backup coverage for unclassified paths', () => {
+test('web scope keeps the tier and widens backup coverage for unclassified paths', () => {
   const script = read('web-ci').jobs.scope.steps.at(-1)!.run!
   const source = fileURLToPath(new URL('../..', import.meta.url))
   const dir = mkdtempSync(join(tmpdir(), 'scope-'))

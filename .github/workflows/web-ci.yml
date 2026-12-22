@@ -245,7 +245,7 @@ jobs:
 
   # The backup tests (.github/ci/backup-tests.txt) run here and in no shard. They run the real ops/backup/code-trust.sh over a
   # copied release and the system's executables, which takes minutes however it is split, and they need a trusted place outside
-  # /home. On a PR this job runs when scope says the backup code, its helpers or these files changed; on main, always.
+  # /home. The coverage plan selects backup dependencies and unclassified shared changes; main and merge groups run it always.
   backup-tests:
     needs: scope
     if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) && needs.scope.outputs.backup == 'true' }}
