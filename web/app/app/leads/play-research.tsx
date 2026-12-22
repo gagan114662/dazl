@@ -1,5 +1,6 @@
 'use client'
 import {useEffect,useState} from 'react'
+import {sourceQuoteDisplay} from './source-quote-display'
 import type {PlayResearchCard} from '@/lib/scan/play-research'
 const EMPTY={company:'',signal:'',source_url:'',excerpt:'',event_date:'',contact:'',person_name:'',person_role:'',professional_url:'',person_excerpt:''}
 export default function PlayResearch({jobId}:{jobId:string}){
@@ -20,11 +21,11 @@ export default function PlayResearch({jobId}:{jobId:string}){
  {loadedFor===jobId&&cards.length===0&&<p className="text-xs text-[#555]">No supplemental research saved.</p>}
  {loadedFor===jobId&&cards.map(c=><article key={c.id} className="border border-[var(--line)] rounded-xl p-4 space-y-2" data-testid="play-research-card">
  <div className="flex flex-wrap gap-2 items-center"><h3 className="font-medium">{c.company}</h3><span className="chip text-xs">Research only - not draft ready</span></div>
- <p>{c.signal}</p><p className="text-xs">Claimed event or announcement date: {c.event_date||'Not supplied'}. Supplied claim, not verified timing.</p>
+ <p>{sourceQuoteDisplay(c.signal)}</p><p className="text-xs">Claimed event or announcement date: {c.event_date||'Not supplied'}. Supplied claim, not verified timing.</p>
  <a className="underline break-all text-xs" href={c.source_url} target="_blank" rel="noopener noreferrer nofollow">Source: {c.source_url}</a>
- <details className="text-xs"><summary className="cursor-pointer min-h-11 flex items-center">Source quote and check</summary><blockquote className="border-l-2 pl-3 whitespace-pre-wrap mt-2">{c.excerpt}</blockquote>
+ <details className="text-xs"><summary className="cursor-pointer min-h-11 flex items-center">Source quote and check</summary><blockquote className="border-l-2 pl-3 whitespace-pre-wrap mt-2">{sourceQuoteDisplay(c.excerpt)}</blockquote>
  <p className="text-xs">Literal source check: {c.source_check.fetch_status}; quote {c.source_check.quote_match?'matched':'not confirmed'}; company in quote {c.source_check.company_named?'yes':'not confirmed'}. Matching the quote word for word does not prove the claim is true. Checked: {new Date(c.source_check.checked_at*1000).toISOString()}.</p></details>
- {c.person_name&&<div className="text-xs space-y-1"><p>{c.person_name}, {c.person_role} (supplied role)</p><a className="underline break-all inline-flex items-center min-h-11" href={c.professional_url} target="_blank" rel="noopener noreferrer nofollow">Professional source: {c.professional_url}</a><details><summary className="cursor-pointer">Professional source quote and check</summary><blockquote className="border-l-2 pl-3 whitespace-pre-wrap mt-2">{c.person_excerpt}</blockquote><p>Professional source check: {c.person_check?.fetch_status||'not checked'}; quote {c.person_check?.quote_match?'matched':'not confirmed'}. Current role and company association are not verified.</p></details></div>}
+ {c.person_name&&<div className="text-xs space-y-1"><p>{c.person_name}, {c.person_role} (supplied role)</p><a className="underline break-all inline-flex items-center min-h-11" href={c.professional_url} target="_blank" rel="noopener noreferrer nofollow">Professional source: {c.professional_url}</a><details><summary className="cursor-pointer">Professional source quote and check</summary><blockquote className="border-l-2 pl-3 whitespace-pre-wrap mt-2">{sourceQuoteDisplay(c.person_excerpt)}</blockquote><p>Professional source check: {c.person_check?.fetch_status||'not checked'}; quote {c.person_check?.quote_match?'matched':'not confirmed'}. Current role and company association are not verified.</p></details></div>}
  <p className="text-xs">Email claim: {c.email_claim||'No email supplied'}. Not verified as a recipient; no draft is available from this card.</p>
  <details className="text-xs"><summary className="cursor-pointer min-h-11 flex items-center">Search details when saved</summary><p className="whitespace-pre-wrap">Request: {c.query_snapshot}</p><p>Offer: {c.offer_snapshot} (source: {c.offer_source})</p><p>Original search date: {new Date(c.play_created_at*1000).toISOString()}. Saving research does not reset the search window.</p></details>
  </article>)}

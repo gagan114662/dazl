@@ -7,10 +7,11 @@ import { useSearchParams } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import type { HomeReady, ReadyCompany } from '@/lib/outreach/home-ready'
 import { holdWords } from '@/lib/outreach/hold-words'
+import { sourceQuoteDisplay } from '../source-quote-display'
 
 function ReadyLeadDetails({ detail }: { detail: ReadyCompany['details'] }) {
   return <dl className="basis-full grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[var(--ink-2)]">
-    <dt>Signal</dt><dd className="break-words">{detail?.signal || 'No signal recorded'}</dd>
+    <dt>Signal</dt><dd className="break-words">{sourceQuoteDisplay(detail?.signal || 'No signal recorded')}</dd>
     <dt>Date</dt><dd>{detail?.event_date ? `${detail.event_date}${detail.day_verified ? '' : ' (unconfirmed)'}` : 'No date confirmed'}</dd>
     <dt>Contact</dt><dd className="break-words">{detail?.contact_name ? [detail.contact_name, detail.contact_title].filter(Boolean).join(' · ') : 'No contact named'}</dd>
     <dt>Email</dt><dd className="break-all">{detail?.email_undeliverable ? "This address can't receive email" : detail?.email || 'No eligible work email'}</dd>
