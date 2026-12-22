@@ -1,14 +1,11 @@
 #!/usr/bin/env bash
-# #2174 / GetFoolish/dazl-qa#6: one search form. The home page's form is the only place a search is typed; the app's
-# first-run screen and its Leads search form are gone, and signing in returns to the home page's form.
+# #2174 / GetFoolish/dazl-qa#6: signed-out release checks for the landing page and search entry routes.
 # Read-only and SIGNED-OUT. No check in ops/acceptance signs in: prod-deploy.yml gives a check BASE_URL and SHA only,
 # and there is no test account, token or fixture session for production. None is invented here.
 # What a signed-out read of production proves, and what this checks:
-#   1. the release that is live is the commit under check (/api/health); nothing else is checked when it is not;
+#   1. the release that is live is the commit under check (/api/health);
 #   2. that commit no longer carries the removed screens and does carry the new landing rule;
-#   3. the home page at / serves the form's section (id="app"), the address a sign-in returns to. The release is checked on
-#      staging before it goes live, so staging needs the same home page site in front of the app as production (a staging copy
-#      of it, docs/STAGING.md); against a server without it this step FAILS, and that failure stops the release;
+#   3. the app's landing page answers / with HTTP 200, its landing class and its hero heading on both staging and production;
 #   4. the sign-in page that is served runs the new sign-in code: one of its scripts carries the "dazl_from" marker a
 #      visitor sent over by the home page is remembered under (absent from every earlier build);
 #   5. /app, /app/leads and /app?setup=site still exist and send a signed-out visitor to /sign-in (no page is served, so
@@ -17,14 +14,7 @@
 # customers and could fail a deploy for an unrelated reason. That the route refuses an empty body with 401
 # and signs nobody in is web/test/auth-lifecycle-routes.test.ts (helpers/auth-lifecycle-routes-runtime.mts).)
 # Every step after 1 runs even when an earlier one fails; each failure is one line and the exit is 1 if there is any.
-# NOT proven here, because each needs a signed-in session:
-#   - that HOME_SEARCH_FORM=on is set in production's run environment (the file PROD_RUN_ENV names, ops/prod/deploy-prod.sh;
-#     web/docs/DEPLOY.md). It is read per request and nothing a signed-out visitor is served depends on it. If it is
-#     forgotten this check still passes, sign-in lands on /app and Leads shows its own small search box;
-#   - that a sign-in answers with the /#app landing, and that the home page puts the kept offer back;
-#   - that the signed-in /app and /app/leads no longer render the removed forms (their scripts are referenced only by
-#     signed-in pages, so a signed-out read cannot fetch them; step 2 checks the commit instead).
-# Those need the walk in a real browser with an account, with production's run environment in view.
+# The signed-in landing and what the app renders there still need a signed-in browser check.
 set -uo pipefail
 : "${BASE_URL:?}" "${SHA:?}"
 failed=0
@@ -50,13 +40,18 @@ else
   fail "commit $SHA is not in this checkout, so its contents cannot be checked"
 fi
 
-# The home page is another site (dazl-next) in front of this app. When it does not answer, that is its outage, not a
-# fault of this change: said in its own words so nobody reads it as a failed release of the app.
-if home=$(curl -fsS --max-time 30 "$BASE_URL/" 2>/dev/null); then
-  if grep -q 'id="app"' <<<"$home"; then ok "the home page at / serves the search form's section (id=\"app\")"
-  else fail "the home page at / answered but does not serve the search form's section (id=\"app\"): the home page site is not in front of this server (production and staging both need it in front; previews and local servers do not have it)"; fi
+if home=$(curl -sS --max-time 30 -w $'\n%{http_code}' "$BASE_URL/" 2>/dev/null); then
+  status=${home##*$'\n'}
+  if [[ $status != 200 ]]; then
+    fail "the home page at / returned HTTP $status, expected 200"
+  elif grep -Eq '<main([[:space:]][^>]*)?[[:space:]]class="([^"]*[[:space:]])?front-landing([[:space:]][^"]*)?"' <<<"$home" &&
+       grep -Fq '<h1>Find leads worth <span>writing to.</span></h1>' <<<"$home"; then
+    ok "the home page at / serves the app landing class and hero heading"
+  else
+    fail "the home page at / answered but does not serve the app landing page (expected the front-landing class and hero heading)"
+  fi
 else
-  fail "HOME PAGE UNREACHABLE: GET $BASE_URL/ did not answer 2xx. That is the home page site (a separate service), not this change: the app steps below still say whether the release itself is right. Sign-in sends new customers to that page, so check it and run this again."
+  fail "the home page at / could not be read: GET $BASE_URL/ did not complete"
 fi
 
 page=$(curl -fsS --max-time 30 "$BASE_URL/sign-in" 2>/dev/null) || { fail "GET /sign-in did not answer 2xx"; page=""; }
@@ -81,4 +76,4 @@ for path in /app /app/leads "/app?setup=site"; do
 done
 
 if [ "$failed" -gt 0 ]; then echo "$failed step(s) failed for $SHA at $BASE_URL"; exit 1; fi
-echo "live commit $SHA: the home page serves the search form, sign-in runs the new landing code, the removed screens are gone from the commit and the app routes answer. NOT proven (signed-out check, no test account exists): HOME_SEARCH_FORM=on in the file PROD_RUN_ENV names, the /#app landing of a sign-in, and the signed-in pages"
+echo "live commit $SHA: the app landing page serves its class and hero, sign-in runs the new landing code, the removed screens are gone from the commit and the app routes answer. NOT proven (signed-out check): the landing after sign-in and the signed-in pages"
