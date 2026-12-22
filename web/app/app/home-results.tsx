@@ -164,7 +164,7 @@ export default function HomeResultsPanel() {
               <td data-label="Replied">{s.replied ?? 'Unknown'}</td><td data-label="Interested">{s.interested ?? 'Unknown'}</td>
             </tr>)}</tbody>
           </table></div>
-          <p className="home-count">{bySignalFootnote(t.leads, r.companies, r.unnamed_leads)}. Leads count records, including a company once for each search that found it. Contacted counts sent emails. Replied and Interested count reply threads.</p>
+          <p className="home-count">{bySignalFootnote(t.leads, r.companies, r.unnamed_leads)}. The lead count includes a company once for each search that found it. Contacted counts sent emails. Replied and Interested count conversations.</p>
         </div>}
         <div className="home-activity">
           {r.latest_leads.length > 0 && <div className="home-column">
