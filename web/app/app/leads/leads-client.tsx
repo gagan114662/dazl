@@ -10,13 +10,14 @@ import { hasResearchContact, researchResultContacts, resultContacts } from './re
 import { CompanyPhones } from './company-phones'
 import { discoverRequestReply } from '@/lib/discover/card'
 import { windowNotice } from '@/lib/scan/window-notice'
+import { saveSearchDraft } from '@/lib/search-draft'
+import { SEARCH_FORM_HREF } from '@/lib/search-entry'
 import { proNote } from '@/lib/trial-copy'
 import { zeroResultReason } from '@/lib/zero-result-reason'
 import FailedSearch from './failed-search'
 import RetrySearch from './retry-search'
 import StopSearch from './stop-search'
 import { interruptedSearch, validProgress } from './search-recovery'
-import { SUPPORT_EMAIL } from '@/lib/site'
 import LeadFacts from './lead-facts'
 import UsefulLead from './useful-lead'
 import { plainResearchText } from './plain-research-text'
@@ -1449,12 +1450,18 @@ export default function LeadsClient() {
       {icp && (<>
         {/* Owner direction (#204): when the user's own constraint excluded results, say so and offer to widen it explicitly - never relax it quietly. */}
         {(() => {
-          const wn = windowNotice(leads, icp.icp.window_days)
+          const wn = windowNotice(leads, icp.icp.window_days, new Date(), icp.query)
           if (!wn) return null
+          const widen = wn.widen
           return (
-            <p className="text-xs text-[#555] mb-2">
-              {wn.text}
-            </p>
+            <div className="text-xs text-[#555] mb-2" data-testid="window-notice">
+              <p>{wn.text}</p>
+              {/* GetFoolish/dazl-qa#6: a search starts only from the one search form, so widening opens it with the request filled in. */}
+              {widen && <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+                <a className="btn-ghost btn-sm" href={SEARCH_FORM_HREF} data-testid="widen-window" onClick={() => { try { saveSearchDraft(sessionStorage, widen.request) } catch { /* storage disabled: the form opens empty */ } }}>{widen.label}</a>
+                <span>{widen.note}</span>
+              </p>}
+            </div>
           )
         })()}
         <details className="text-sm text-gray-400 mb-4">
@@ -1551,10 +1558,9 @@ export default function LeadsClient() {
         <section className="card p-4 mb-4 text-sm space-y-2" role="status" data-testid="search-interrupted">
           <h2 className="font-semibold">{recovery === 'storage' ? SAVE_FAILED_LABEL : recovery === 'stopped' ? 'Search stopped' : 'This search ended early'}{saved && ' · Leads saved'}</h2>
           {recovery === 'storage' ? <p>{SAVE_FAILED_DETAIL}</p> : saved && <p>{recovery === 'research' ? 'We couldn’t finish checking every company. ' : 'Some details may be missing. '}You can review saved leads without running the search again.</p>}
-          {recovery === 'blocked' && <p>We need to check the previous run before this search can be repeated. <a className="underline" href={`mailto:${SUPPORT_EMAIL}`}>Contact support</a></p>}
           <div className="flex items-center gap-2 flex-wrap">
             {savedLink}
-            {recovery !== 'blocked' && recovery !== 'storage' && !awaitingResults && !otherActiveJobId && <RetrySearch key={jobId} jobId={jobId} label="Run search again" previousResults={saved} className="btn-ghost btn-sm" wrap="" />}
+            {recovery !== 'storage' && !awaitingResults && !otherActiveJobId && <RetrySearch key={jobId} jobId={jobId} label="Run search again" previousResults={saved} className="btn-ghost btn-sm" wrap="" />}
           </div>
         </section>
       )}

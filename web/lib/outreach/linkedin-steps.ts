@@ -99,15 +99,18 @@ export const addLinkedinStep = async (db: Db, tenantId: string, sequenceId: stri
 interface Row { id: string; sequence_id: string; lead_id: string; kind: string; body: string; profile_url: string | null; person_name: string | null; status: string; done_at: number | null; replied_at: number | null; seq_status: string; msg_status: string | null; msg_sent_at: number | null; company: string | null; li_replied: number | string; email_replied: number | string; email_stopped: number | string }
 const num = (v: number | string | null): number | null => v == null ? null : Number(v)
 
-// Every LinkedIn step of this workspace (newest sequence first; connect before message), each with whether it is due now.
 export const LINKEDIN_STEPS_MAX = 2000
+
+// The step's lead_id has no workspace binding. Like step creation and touch counts, the list requires an owned
+// source scan and omits steps without one. Newest sequences come first, with connect before message.
 export async function linkedinStepsPage(db: Db, tenantId: string, now = Math.floor(Date.now() / 1000), max = LINKEDIN_STEPS_MAX): Promise<{ steps: LinkedinStep[]; cut: boolean }> {
   const rows = await db.all<Row>(`SELECT t.id, t.sequence_id, t.lead_id, t.kind, t.body, t.profile_url, t.person_name, t.status, t.done_at, t.replied_at,
       s.status AS seq_status, m.status AS msg_status, m.sent_at AS msg_sent_at, l.company, ${closedColumns('t')}
     FROM sequence_linkedin_steps t
     JOIN sequences s ON s.id = t.sequence_id AND s.tenant_id = t.tenant_id
+    JOIN leads l ON l.id = t.lead_id
+    JOIN scan_jobs j ON j.id = l.scan_job_id AND j.user_id = t.tenant_id
     LEFT JOIN outreach_messages m ON m.id = s.message_id AND m.tenant_id = s.tenant_id
-    LEFT JOIN leads l ON l.id = t.lead_id
     WHERE t.tenant_id = ?
     ORDER BY s.created_at DESC, t.sequence_id, t.kind
     LIMIT ?`, [tenantId, max + 1])

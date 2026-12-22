@@ -10,6 +10,7 @@ import type { SearchMarket } from '../scan/search-market.ts'
 import { newLeaderPlan, requestAsksForNewLeader } from './new-leader-plan.ts'
 import { profileMarketLines } from './profile-market.ts'
 import { intentSearchPlan } from './intent-search-plan.ts'
+import { PUBLIC_SECTOR_BUYER_POLICY } from './public-sector-policy.ts'
 import { hiringRolePlan, HIRING_CONTACT_RULE, requestAsksForHiring } from './hiring-role-plan.ts'
 import { companyEventPlan, requestAsksForCompanyEvent } from './company-event-plan.ts'
 import { DISCOVERY_SONNET_MODEL, DISCOVERY_SONNET_PRICE as PRICE } from './pricing.ts'
@@ -66,9 +67,7 @@ export interface DiscoverUsage { input_tokens: number; output_tokens: number; ca
 export interface SeenPage { url: string; title: string | null; page_age: string | null; text: string | null; navigation_links?: string[]; job_links?: import('../scan/fetch-page.ts').JobLink[]; search_title?:string; search_snippet?: string; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[] }
 export interface DiscoverResult { leads: DiscoveredLead[]; usage: DiscoverUsage; stop: string; model: string; note: string | null; seen: SeenPage[]; parse_counts?: ParseDropCounts }
 
-// #1589, #1590, #1592: the hiring lines are given only when the request asks for hiring, the new-person-in-role lines only when it
-// asks for a completed hire or appointment, and the company-event line and its answer field only when it asks for a company event;
-// with none of them, this is the text every request had before.
+// #1589, #1590, #1592: the hiring, new-person-in-role and company-event rules apply only when the request asks for that signal.
 const systemFor = ({ hiring, newLeader, event }: { hiring: boolean; newLeader: boolean; event: boolean }): string => `You find sales leads for a seller. You are given what the seller sells and who they want to find.
 
 A lead is a real company (or a named person at one) that matches the request AND shows a recent, dated sign that it may need what the seller sells. The sign is whatever the request asks for: hiring, funding, a new leader, an expansion or new location, a public post, and so on.
@@ -76,6 +75,7 @@ A lead is a real company (or a named person at one) that matches the request AND
 How to work:
 - You have a limited number of searches and page reads. Spend roughly the first half finding companies with the signal and the rest finding the person and website for the best ones. Stop searching and answer before you run out.
 - Search for the signal first, in the place and industry the request names. Dated pages make the best proof: news items, press releases, dated blog or social posts, job postings, permit and registry records. Search in the local language too when the place calls for it.
+- Check buyer fit before researching contacts or counting an organization toward the result target. ${PUBLIC_SECTOR_BUYER_POLICY}
 ${intentSearchPlan()}
 - For each candidate, open the page that proves the signal. Use the date printed on that page for the event. A company's own page often announces something without a date: then look for a dated page about the same event and use that as the proof. If no page prints a date, set signal_date to null; never estimate one. When a page gives an age instead of a date ("Posted 4 days ago"), work the calendar date out from today's date and use it. For a job posting use the date it was posted. For a news item or press release that is itself the announcement, its printed publication date is the date.
 - A lead with a dated proof page is worth far more to the seller than one without. Prefer companies whose signal you can date, and spend a search on dating a strong candidate before adding an undated one.
