@@ -151,3 +151,19 @@ Times are US Eastern unless marked Z.
 - **Date:** 2026-11-25.
 - **Rule:** run lint, typecheck and affected unit tests on routine pull requests. Run the full suite for approved or ready-to-merge pull requests, the merge queue and main. The `ready-to-merge` and `quest-approved` labels replace `full-suite-ci`. The required `full-suite` check blocks merges until the full tier passes.
 - **Enforced by (automated):** `web/test/pr-ci-tiers-1906.test.ts` checks the workflow triggers, required check names and deferral rules.
+
+## 14. Host maintenance killing the search gateways mid-search
+
+- **Mistake:** a clean-up session on the gateway host stopped Hermes services and force-killed both buyer gateways, twice
+  in 30 seconds. A paying user's search was running on them; it ended with no leads (#2124). The gateways run through
+  Hermes, so a kill aimed at Hermes processes matched them too. Even a plain `systemctl restart` cut running calls,
+  because the gateway exited without waiting for them.
+- **Date:** 2026-12-20 14:31Z and 14:31:36Z.
+- **Rule:** on the gateway host, stop or restart a gateway only through its units (its socket and service), never with
+  `kill` or `pkill` by name, and never SIGKILL one. A gateway asked to stop finishes the calls it is running before it
+  exits; every unit that runs a gateway keeps the socket unit, `KillMode=mixed` and a stop timeout longer than the
+  gateway's wait, as `ops/BUYER_GATEWAY.md` describes.
+- **Enforced by (partly automated):** `ops/test_hermes_buyer_gateway.py` (`RestartDrain`) stops a gateway in the middle
+  of a call and fails unless that call is answered and a question sent during the restart is answered by the next process.
+  `ops/test_install_buyer_gateway.py` fails if the installed units lose the socket, `KillMode=mixed` or the stop timeout.
+  Nothing on the host stops a kill sent from the same account: that part is note-only.

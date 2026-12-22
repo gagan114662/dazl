@@ -6,8 +6,9 @@
 #
 # It downloads the files of one commit of main into ~/.local/share/dazl-buyer-gateway/releases/<commit>, makes a private python
 # environment with aiohttp, creates a service token if there is none (printed nowhere: it lives in
-# ~/.config/dazl-buyer-gateway/secrets.env, readable by you only) and starts the gateway on 127.0.0.1 as a systemd user service.
-# Running it again installs the newest main next to the old release and switches to it; the old release stays for a rollback.
+# ~/.config/dazl-buyer-gateway/secrets.env, readable by you only) and starts the gateway on 127.0.0.1 as a systemd user service,
+# its port held by a socket unit. Running it again installs the newest main next to the old release and switches to it, letting
+# the calls the old one is running finish first; the old release stays for a rollback.
 # Settings (environment): DAZL_REF (branch or commit, default main), DAZL_GATEWAY_PORT (default 8901), DAZL_NO_SERVICE=1 (install
 # and check only, do not touch systemd), DAZL_CLAUDE_CODE=1 and DAZL_CODEX_COMMAND (written to the service when set at install).
 # Sign-ins are yours to make as the service user afterwards: `claude auth login` for the Claude plan; the ChatGPT plan is called as a
@@ -55,9 +56,24 @@ extra=""
 Environment=\"DAZL_CODEX_COMMAND=${DAZL_CODEX_COMMAND}\"
 "
 
+# A restart must not cut a running call (#2124): systemd holds the port (the socket unit), so a question sent while the
+# gateway restarts waits for the new process instead of being refused; KillMode=mixed sends the stop to the gateway alone,
+# so the claude or codex run of a call in progress is not stopped under it; and the gateway gets longer than its own
+# 120 s wait for running calls (DRAIN_MAX_S in ops/hermes_buyer_gateway.py) before systemd stops it by force.
+socket_unit="[Unit]
+Description=dazl buyer gateway port
+
+[Socket]
+ListenStream=127.0.0.1:$port
+
+[Install]
+WantedBy=sockets.target
+"
+
 unit="[Unit]
 Description=dazl buyer gateway
-After=network-online.target
+After=network-online.target dazl-buyer-gateway.socket
+Requires=dazl-buyer-gateway.socket
 
 [Service]
 EnvironmentFile=$conf/secrets.env
@@ -65,6 +81,8 @@ Environment=DAZL_GATEWAY_PORT=$port
 ${extra}ExecStart=$root/venv/bin/python $root/current/ops/hermes_buyer_gateway.py
 Restart=on-failure
 RestartSec=5
+KillMode=mixed
+TimeoutStopSec=150
 
 [Install]
 WantedBy=default.target
@@ -77,9 +95,15 @@ if [ "${DAZL_NO_SERVICE:-}" = "1" ] || ! command -v systemctl >/dev/null 2>&1 ||
 fi
 
 mkdir -p "$base/.config/systemd/user"
+printf '%s' "$socket_unit" > "$base/.config/systemd/user/dazl-buyer-gateway.socket"
 printf '%s' "$unit" > "$base/.config/systemd/user/dazl-buyer-gateway.service"
 systemctl --user daemon-reload
-systemctl --user enable dazl-buyer-gateway.service >/dev/null 2>&1
+systemctl --user enable dazl-buyer-gateway.socket dazl-buyer-gateway.service >/dev/null 2>&1
+if ! systemctl --user is-active --quiet dazl-buyer-gateway.socket; then
+  # A gateway installed before the socket unit holds the port itself: it stops before the socket can take the port.
+  systemctl --user stop dazl-buyer-gateway.service
+  systemctl --user start dazl-buyer-gateway.socket
+fi
 systemctl --user restart dazl-buyer-gateway.service
 
 set -a; . "$conf/secrets.env"; set +a
