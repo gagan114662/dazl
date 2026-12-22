@@ -12,6 +12,7 @@ import { profileMarketLines } from './profile-market.ts'
 import { intentSearchPlan } from './intent-search-plan.ts'
 import { hiringRolePlan, HIRING_CONTACT_RULE, requestAsksForHiring } from './hiring-role-plan.ts'
 import { companyEventPlan, requestAsksForCompanyEvent } from './company-event-plan.ts'
+import { painPostPlan, requestAsksForPainPosts } from './pain-post-plan.ts'
 import { DISCOVERY_SONNET_MODEL, DISCOVERY_SONNET_PRICE as PRICE } from './pricing.ts'
 import { configuredSearchAllowance, createSearchBudget, searchAllowance, type SearchBudget } from './search-budget.ts'
 import { parseDropCounts, missingParserField, type ParseDropCounts } from './parse-drop-counts.ts'
@@ -66,10 +67,7 @@ export interface DiscoverUsage { input_tokens: number; output_tokens: number; ca
 export interface SeenPage { url: string; title: string | null; page_age: string | null; text: string | null; navigation_links?: string[]; job_links?: import('../scan/fetch-page.ts').JobLink[]; search_title?:string; search_snippet?: string; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[] }
 export interface DiscoverResult { leads: DiscoveredLead[]; usage: DiscoverUsage; stop: string; model: string; note: string | null; seen: SeenPage[]; parse_counts?: ParseDropCounts }
 
-// #1589, #1590, #1592: the hiring lines are given only when the request asks for hiring, the new-person-in-role lines only when it
-// asks for a completed hire or appointment, and the company-event line and its answer field only when it asks for a company event;
-// with none of them, this is the text every request had before.
-const systemFor = ({ hiring, newLeader, event }: { hiring: boolean; newLeader: boolean; event: boolean }): string => `You find sales leads for a seller. You are given what the seller sells and who they want to find.
+const systemFor = ({ hiring, newLeader, event, painPost }: { hiring: boolean; newLeader: boolean; event: boolean; painPost: boolean }): string => `You find sales leads for a seller. You are given what the seller sells and who they want to find.
 
 A lead is a real company (or a named person at one) that matches the request AND shows a recent, dated sign that it may need what the seller sells. The sign is whatever the request asks for: hiring, funding, a new leader, an expansion or new location, a public post, and so on.
 
@@ -77,7 +75,7 @@ How to work:
 - You have a limited number of searches and page reads. Spend roughly the first half finding companies with the signal and the rest finding the person and website for the best ones. Stop searching and answer before you run out.
 - Search for the signal first, in the place and industry the request names. Dated pages make the best proof: news items, press releases, dated blog or social posts, job postings, permit and registry records. Search in the local language too when the place calls for it.
 ${intentSearchPlan()}
-- For each candidate, open the page that proves the signal. Use the date printed on that page for the event. A company's own page often announces something without a date: then look for a dated page about the same event and use that as the proof. If no page prints a date, set signal_date to null; never estimate one. When a page gives an age instead of a date ("Posted 4 days ago"), work the calendar date out from today's date and use it. For a job posting use the date it was posted. For a news item or press release that is itself the announcement, its printed publication date is the date.
+${painPost ? painPostPlan() + '\n' : ''}- For each candidate, open the page that proves the signal. Use the date printed on that page for the event. A company's own page often announces something without a date: then look for a dated page about the same event and use that as the proof. If no page prints a date, set signal_date to null; never estimate one. When a page gives an age instead of a date ("Posted 4 days ago"), work the calendar date out from today's date and use it. For a job posting use the date it was posted. For a news item or press release that is itself the announcement, its printed publication date is the date.
 - A lead with a dated proof page is worth far more to the seller than one without. Prefer companies whose signal you can date, and spend a search on dating a strong candidate before adding an undated one.
 - evidence_url must be a page you opened or one that appeared in your search results, and the company's name must be on it.
 - evidence_quote is the sentence on the proof page that states the event itself, copied word for word, 300 characters at most. A job posting usually has no such sentence: there, evidence_quote is the posting's own title line exactly as the page prints it (the role, with the place when it stands on the same line), never a sentence of your own such as "X is hiring a Y". A line that only describes the company (its services, its address, its opening hours) is not a quote for the event. Write signal as one short line that says what that sentence says, keeping the sentence's own words for what happened and its numbers and names. Leave out of signal any detail the proof page does not state.
@@ -185,7 +183,7 @@ export async function discoverLeads(input: DiscoverInput, deps: { apiKey: string
   const today = (input.today ?? new Date()).toISOString().slice(0, 10)
   const user = userMessage(input, today, max)
   const signals = [input.query, input.reviewedSignals] as const
-  const SYSTEM = systemFor({ hiring: requestAsksForHiring(...signals), newLeader: requestAsksForNewLeader(...signals), event: requestAsksForCompanyEvent(...signals) })
+  const SYSTEM = systemFor({ hiring: requestAsksForHiring(...signals), newLeader: requestAsksForNewLeader(...signals), event: requestAsksForCompanyEvent(...signals), painPost: requestAsksForPainPosts(...signals) })
   const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: 'user', content: user }]
   const usage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, searches: 0, requests: 0 }
   let text = '', stop = 'unknown', model = DISCOVER_MODEL
