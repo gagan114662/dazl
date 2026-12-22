@@ -154,6 +154,14 @@ test('#1701 the scheduler tick rejects a saved lead whose proof page has gone si
     assert.deepEqual(rejected(), [], 'a tick that lost its lease writes nothing')
     raw.prepare("UPDATE leads SET source_url = 'https://jobs.example/moved' WHERE id = 'moved'").run()
 
+    // the second gone lead's write fails after the first one committed: the tick still reports the one it rejected
+    const tally = { rejected: 0 }
+    let writes = 0
+    const movedLive: typeof fetchPublicHtml = async url => url.endsWith('/moved') ? { html: '<p>Example Outfitters is hiring.</p>', finalUrl: url, status: 200 } : readPage(url)
+    await assert.rejects(rejectGoneProof(db, { limit: 100, readPage: movedLive, tally, fence: function* () { if (++writes === 2) throw new Error('disk I/O error') } }), /disk I\/O error/)
+    assert.deepEqual([tally.rejected, rejected().length], [1, 1])
+    raw.prepare('UPDATE leads SET quarantined_at = NULL, quarantine_reason = NULL WHERE quarantine_reason = ?').run(PROOF_GONE_REASON)
+
     seen.length = 0
     assert.equal(await rejectGoneProof(db, { limit: 2, readPage }), rejected().length)
     assert.equal(seen.length, 2, 'one tick reads at most its limit')

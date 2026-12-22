@@ -91,21 +91,24 @@ export async function recheckDiscoveryProof(db: Db, { tenantId, execute, readPag
 
 // #1701: recheckDiscoveryProof is run by hand, so a proof page that dies after a run kept showing on its saved lead. The scheduler
 // tick reads a few saved leads' proof each run, picked at random across workspaces so no cursor has to be stored (20 a tick: with a
-// tick every 5 minutes that is about 5,800 reads a day). It rejects only a lead whose page is gone; a page that refuses the read
-// (401/403) is left shown, because the scan already read that page and a site that turns away automated reads usually still opens
-// for the person. A lead a person put back with Undo is not rejected again: that release is recorded only in the audit trail
-// (app/api/leads/[lead]/quarantine/route.ts), which is read for a gone page alone, so a tick makes at most a few such reads. An
-// audit write that failed, or an audit retention that purged the record, lets a later tick reject that lead again (Undo still works).
-export async function rejectGoneProof(db: Db, { limit = 20, fence, readPage = fetchPublicHtml }: { limit?: number; fence?: (t: Tx) => TxBody<void>; readPage?: typeof fetchPublicHtml } = {}) {
+// tick every 5 minutes that is about 5,800 reads a day). The random pick scans every saved discovery lead row (measured at about
+// 50 ms per 100,000 rows in a SQLite file) and sets no longest wait between two reads of one lead's page; ending both needs a stored,
+// indexed position, which is a schema change.
+// It rejects only a lead whose page is gone; a page that refuses the read (401/403) is left shown, because the scan already read
+// that page and a site that turns away automated reads usually still opens for the person. A lead a person put back with Undo is
+// not rejected again: that release is recorded only in the audit trail (app/api/leads/[lead]/quarantine/route.ts), which is read
+// for a gone page alone, so a tick makes at most a few such reads. An audit write that failed, or an audit retention that purged
+// the record, lets a later tick reject that lead again (Undo still works).
+// tally counts each rejection as it commits: when a later lead's write throws, the caller still knows how many leads were rejected.
+export async function rejectGoneProof(db: Db, { limit = 20, fence, readPage = fetchPublicHtml, tally = { rejected: 0 } }: { limit?: number; fence?: (t: Tx) => TxBody<void>; readPage?: typeof fetchPublicHtml; tally?: { rejected: number } } = {}) {
   const picked = await db.all<Pick<Lead, 'id' | 'source_url'> & { tenant_id: string }>(
     `SELECT l.id, l.source_url, j.user_id AS tenant_id FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
      WHERE j.status = 'done' AND l.source_kind = 'discover' AND l.quarantined_at IS NULL AND l.evidence_purged_at IS NULL
        AND l.human_confirmed_at IS NULL ORDER BY RANDOM() LIMIT ?`, [limit],
   )
-  let rejected = 0
   for (const lead of picked) {
     if (!proofGone(await readPage(lead.source_url).catch(() => null))) continue
-    rejected += await db.tx(function* (tx) {
+    tally.rejected += await db.tx(function* (tx) {
       if (fence) yield* fence(tx)
       if (yield* tx.get("SELECT 1 AS released FROM audit_events WHERE tenant_id = ? AND action = 'pipeline.released' AND resource_type = 'lead' AND resource_id = ? LIMIT 1",
         [lead.tenant_id, lead.id])) return 0
@@ -116,5 +119,5 @@ export async function rejectGoneProof(db: Db, { limit = 20, fence, readPage = fe
       )).changes
     })
   }
-  return rejected
+  return tally.rejected
 }
