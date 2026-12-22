@@ -17,3 +17,17 @@ test('#1941 / #2407 buyer research keeps localized company links without treatin
     article: [],
   })
 })
+
+test('#1941 / #2407 a localized page name in a parent folder does not make an article a people page', () => {
+  const about = '<a href="/pl/o-nas/">O nas</a>'
+  const news = '<a href="/pl/o-nas/aktualnosci/">Aktualności</a>'
+  const article = '<a href="/pl/o-nas/aktualnosci/aflofarm-ponownie-liderem-wsrod-firm-rodzinnych-w-wojewodztwie-lodzkim">Czytaj więcej</a>'
+  const teamIndex = '<a href="/wp/equipa/index.html">Equipa</a>'
+
+  assert.deepEqual(buyerNavigationLinks(about + news + article, 'https://aflofarm.com.pl/pl/'), [
+    'https://aflofarm.com.pl/pl/o-nas/',
+  ])
+  assert.deepEqual(buyerNavigationLinks(teamIndex, 'https://odivelasnoticias.pt/wp/'), [
+    'https://odivelasnoticias.pt/wp/equipa/index.html',
+  ])
+})

@@ -81,6 +81,14 @@ const EXACT = new Set([
   'mitarbeiter', 'unser-team', 'das-team', 'ueber-uns', 'uber-uns', 'impressum',
   'squadra', 'contatti', 'chi-siamo', 'medewerkers', 'ons-team', 'over-ons', 'om-oss', 'om-os',
 ])
+
+export function isPeopleNavigationPath(pathname: string): boolean {
+  const parts = segments(pathname)
+  const last = parts.at(-1)
+  // An index can be the page itself, but an article below a people page must not take its crawl slot.
+  return EXACT.has((last === 'index' ? parts.at(-2) : last) ?? '')
+}
+
 /** Whether some segment of the page's path is exactly a team, staff, contact or about page name, in any language above. */
 export function isPeoplePageExact(url: string): boolean {
   let path = url
