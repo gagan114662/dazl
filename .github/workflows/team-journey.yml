@@ -9,22 +9,8 @@ name: team-journey
 # No secrets: the server runs under the test network fence with a throwaway database, so nothing is scanned, sent or billed.
 on:
   pull_request:
-    paths:
-      - '.github/workflows/team-journey.yml'
-      - 'web/test/ui/team.ui.mjs'
-      - 'web/test/smoke/harness.mjs'
-      - 'web/test/helpers/net-fence.ts'
-      - 'web/app/app/settings/page.tsx'
-      - 'web/app/app/settings/team-panel.tsx'
-      - 'web/app/app/join/**'
-      - 'web/app/sign-up/**'
-      - 'web/app/sign-in/**'
-      - 'web/app/api/auth/signup/**'
-      - 'web/app/api/auth/verify/**'
-      - 'web/app/api/auth/signin/**'
-      - 'web/app/api/workspace/**'
-      - 'web/lib/workspace*'
-      - 'web/lib/invite-return.ts'
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
     inputs:
       runs:
@@ -37,7 +23,32 @@ concurrency:
   group: team-journey-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  scope:
+    runs-on: ubuntu-latest
+    outputs:
+      team: ${{ steps.plan.outputs.team }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: plan
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          team=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            base=$(node .github/scripts/pr-merge-base.mjs "$GITHUB_SHA" "$PR_HEAD_SHA" "$PR_EVENT_BASE_SHA")
+            plan=$(node .github/scripts/ci-coverage-plan.mjs "$base" "$GITHUB_SHA")
+            echo "$plan" >> "$GITHUB_STEP_SUMMARY"
+            team=$(printf '%s' "$plan" | node -e "let s='';process.stdin.on('data',x=>s+=x).on('end',()=>console.log(JSON.parse(s).team.run))")
+          fi
+          echo "team=$team" >> "$GITHUB_OUTPUT"
   team-journey:
+    needs: scope
+    if: needs.scope.outputs.team == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     defaults:
