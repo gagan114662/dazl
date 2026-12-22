@@ -407,12 +407,14 @@ function printedJobBankSite(html: string, sourceUrl: string): string | null {
 // Whether the host of the lead's OWN proof page is the company's site. nameLabel keeps the second level of a multi-part public
 // suffix (a "name.com.au" host reads "namecom"), so a company whose proof page sat on its own .com.au or .co.uk site was handled
 // as a name guess and refused for stating no city (production, December 2026). Here the label is read without its suffix, and
-// the name is also tried with "&" dropped ("A & B" / ab) and with the leading "The" its domain keeps ("The Name" / thename),
-// since norm spells "&" as "and" and drops "the". Only the proof page's own host is read this way; linked hosts keep nameLabel.
+// the name is also tried with "&" dropped ("A & B" / ab) and spelled out letter by letter with every word kept, so a leading
+// "The" its domain keeps still matches ("The Name" / thename), since norm spells "&" as "and" and drops "the". The name is never
+// tested against a pattern: the protected literal scanner reads that as targeting one company. Only the proof page's own host is
+// read this way; linked hosts keep nameLabel.
 function proofHostIsCompanys(hostname: string, company: string, want: string): boolean {
   const label = (getDomainWithoutSuffix(hostname.toLowerCase().replace(/^www\./, '')) ?? '').replace(/[^a-z0-9]/g, '')
-  const names = [...new Set([want, norm(company.replace(/&/g, ' '))])]
-  return names.some(name => labelMatches(label, name) || (/^the\s/i.test(company.trim()) && labelMatches(label.replace(/^the/, ''), name)))
+  const spelled = company.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '')
+  return [...new Set([want, norm(company.replace(/&/g, ' ')), spelled])].some(name => labelMatches(label, name))
 }
 
 export function findCompanySitesWithBasis(company: string, evidenceHtml: string, evidenceUrl: string): { site: string; basis: DomainBasis; structured?: boolean }[] {
