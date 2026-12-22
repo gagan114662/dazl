@@ -28,21 +28,26 @@ jobs:
     outputs:
       web: ${{ steps.scope.outputs.web }}
       backup: ${{ steps.scope.outputs.backup }}
+      base: ${{ steps.scope.outputs.base }}
     steps:
       - if: github.event_name == 'pull_request'
         uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 0
       - id: scope
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
+          set -euo pipefail
           web=true backup=true
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            files=$(git diff --name-only --no-renames HEAD^1 HEAD)
-            if [ -n "$files" ] && ! grep -qvE '^((ops|docs)/|[^/]+\.md$)' <<< "$files"; then web=false; fi
-            # The backup tests (.github/ci/backup-tests.txt) get a job of their own. On a PR it runs only when something they
-            # run, copy or load changes; main always runs it, so no file goes unrun after a merge.
-            backup=false
-            if grep -qE '^(ops/backup/|web/scripts/backup/|web/test/helpers/|web/package(-lock)?\.json$|\.github/ci/backup-tests\.txt$|\.github/scripts/trusted-test-root\.sh$|\.github/workflows/web-ci\.yml$|web/test/(backup-install-1080|code-trust-memory|fixture-node-copy-guard|fixture-path-mirror-guard|offhost-s3-1080|prod-run-trust-2409)\.test\.ts$)' <<< "$files"; then backup=true; fi
+            base=$(node .github/scripts/pr-merge-base.mjs "$GITHUB_SHA" "$PR_HEAD_SHA" "$PR_EVENT_BASE_SHA")
+            echo "base=$base" >> "$GITHUB_OUTPUT"
+            plan=$(node .github/scripts/ci-coverage-plan.mjs "$base" "$GITHUB_SHA")
+            echo "$plan" >> "$GITHUB_STEP_SUMMARY"
+            web=$(printf '%s' "$plan" | node -e "let s='';process.stdin.on('data',x=>s+=x).on('end',()=>console.log(JSON.parse(s).web.run))")
+            backup=$(printf '%s' "$plan" | node -e "let s='';process.stdin.on('data',x=>s+=x).on('end',()=>console.log(JSON.parse(s).backup.run))")
           fi
           echo "web=$web" >> "$GITHUB_OUTPUT"
           echo "backup=$backup" >> "$GITHUB_OUTPUT"
@@ -64,22 +69,13 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - name: Verify PR merge parents
-        id: pr_base
-        working-directory: .
-        env:
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          base=$(node .github/scripts/pr-merge-base.mjs "$GITHUB_SHA" "$PR_HEAD_SHA" "$PR_EVENT_BASE_SHA")
-          echo "sha=$base" >> "$GITHUB_OUTPUT"
       - run: npm ci
       - name: A trusted place for the backup tests' stand-in releases (outside /home, owned by the job user, 0700)
         working-directory: .
         run: bash .github/scripts/trusted-test-root.sh
       - name: Lint changed files and typecheck the full web project
         env:
-          PR_BASE_SHA: ${{ steps.pr_base.outputs.sha }}
+          PR_BASE_SHA: ${{ needs.scope.outputs.base }}
         run: |
           set -euo pipefail
           git diff --relative --name-only --find-renames --diff-filter=AMR -z "$PR_BASE_SHA...$GITHUB_SHA" -- '*.ts' '*.tsx' '*.mts' '*.mjs' > "$RUNNER_TEMP/changed-web-files"
@@ -93,7 +89,7 @@ jobs:
       - name: Run affected unit tests
         if: "needs.scope.outputs.web == 'false' || (github.event.pull_request.draft == true && !contains(github.event.pull_request.labels.*.name, 'ready-to-merge') && !contains(github.event.pull_request.labels.*.name, 'quest-approved'))"
         env:
-          PR_BASE_SHA: ${{ steps.pr_base.outputs.sha }}
+          PR_BASE_SHA: ${{ needs.scope.outputs.base }}
         run: |
           set -euo pipefail
           selected=$(cd .. && node .github/scripts/affected-tests.mjs "$PR_BASE_SHA" "$GITHUB_SHA")
@@ -249,7 +245,7 @@ jobs:
 
   # The backup tests (.github/ci/backup-tests.txt) run here and in no shard. They run the real ops/backup/code-trust.sh over a
   # copied release and the system's executables, which takes minutes however it is split, and they need a trusted place outside
-  # /home. On a PR this job runs when scope says the backup code, its helpers or these files changed; on main, always.
+  # /home. The coverage plan selects backup dependencies and unclassified shared changes; main and merge groups run it always.
   backup-tests:
     needs: scope
     if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved')) && needs.scope.outputs.backup == 'true' }}

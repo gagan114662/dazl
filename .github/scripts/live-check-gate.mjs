@@ -32,7 +32,7 @@ export const REPO_PASS_RE = /^ {0,3}(?:#{1,6}[ \t]+|[-*+][ \t]+)?(?:\*\*|__)?Rep
 // - quoted lines (">"), and the lines right after one with no ">" of their own: markdown keeps those inside the quote
 //   until a blank line ("lazy continuation");
 // - indented code lines (4 spaces or a tab).
-const ownText = body => {
+export const ownText = body => {
   const text = body.replace(/\r/g, '').replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
     .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
     .replace(/<(pre|code|blockquote)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '')

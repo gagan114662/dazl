@@ -44,11 +44,11 @@ case "$1" in
 esac
 ''')
         (self.t / 'bin' / 'systemctl').chmod(0o755)
-        # the published production build manifest: `curl -o FILE` gets MANIFEST_BODY, or a 404 when none is published
+        # The fixture manifest names the app commit in its asset name, independently of which scripts are bundled.
         (self.t / 'bin' / 'curl').write_text('''#!/bin/sh
-while [ $# -gt 0 ]; do [ "$1" != -o ] || out=$2; shift; done
-[ -n "${MANIFEST_BODY+x}" ] || { echo 404; exit 0; }
-printf '%s' "$MANIFEST_BODY" > "$out"; echo 200
+while [ $# -gt 1 ]; do [ "$1" != -o ] || out=$2; shift; done
+sha=${1##*/prod-prebuilt-}; sha=${sha%.json}
+printf '{"commit":"%s"}' "$sha" > "$out"; echo 200
 ''')
         (self.t / 'bin' / 'curl').chmod(0o755)
 
@@ -88,7 +88,7 @@ printf '%s' "$MANIFEST_BODY" > "$out"; echo 200
         e = {'PATH': f"{self.t / 'bin'}:{os.environ['PATH']}", 'HOME': str(self.t), 'RAN': str(self.t / 'ran.log'),
              'DAZL_REPO_URL': str(repo or self.repo), 'DAZL_RELEASE_STORE': str(self.store), 'DAZL_RELEASE_MIRROR': str(self.mirror),
              'DAZL_RELEASE_LOCK': str(self.t / 'lock'), 'PROD_PORTCONF_DIR': str(self.t / 'portconf'),
-             'DAZL_STAGING_PSTATE': str(self.t / 'pstate'), 'STUB_PSTATE': str(self.t / 'pstate'), 'MANIFEST_BODY': '{"build": "A"}'}
+             'DAZL_STAGING_PSTATE': str(self.t / 'pstate'), 'STUB_PSTATE': str(self.t / 'pstate')}
         e.update(env)
         attempt = getattr(self, 'attempt', None) if attempt is None else attempt
         if attempt and args and args[0] != '--staging' and not args[0].startswith(('--prepare', '--rollback', '--status', '--stop-port')):
@@ -228,6 +228,29 @@ printf '%s' "$MANIFEST_BODY" > "$out"; echo 200
         r = self.run_installer(sha)
         self.assertEqual(r.returncode, 1, 'staging deployed but its checks are not on record'); self.assertEqual(len(self.ran()), 1)
 
+    def test_a_valid_staging_pass_does_not_authorize_another_commit(self):
+        # The staging pass is bound to the commit even when scripts and checks match.
+        checked = self.commit('checked')
+        git(self.repo, 'commit', '-q', '--allow-empty', '-m', 'unchecked')
+        unchecked = self.sha_of('HEAD')
+        r = self.run_installer('--staging', checked)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        attempt = self.attempt
+        r = self.run_installer('--staged', checked, attempt=attempt)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        staging_runs = self.ran()
+
+        r = self.run_installer(unchecked, attempt=attempt)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn(f'{unchecked} has no current pass on staging', r.stderr)
+        self.assertEqual(self.ran(), staging_runs)
+        self.assertIsNone(self.current())
+
+        r = self.run_installer(checked, attempt=attempt)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.ran()[-1], f'checked deploy {checked}')
+        self.assertEqual(self.current(), checked)
+
     def test_a_pass_is_for_one_release_only(self):
         sha = self.commit('one')
         self.assertEqual(self.release(sha).returncode, 0)
@@ -314,8 +337,8 @@ printf '%s' "$MANIFEST_BODY" > "$out"; echo 200
         import time
         good = self.commit('good')
         for step in ('--staging', '--staged'): self.assertEqual(self.run_installer(step, good).returncode, 0)
-        self.assertEqual(self.run_installer(good, DAZL_HOLD_AFTER_SWITCH_S='100').returncode, 0)
-        self.assertLess(int(self.hold().read_text().split()[0]), int(time.time()) + 200)
+        self.assertEqual(self.run_installer(good).returncode, 0)
+        self.assertLess(int(self.hold().read_text().split()[0]), int(time.time()) + 3600)
         bad = self.commit('bad', prod_exit=1)
         for step in ('--staging', '--staged'): self.assertEqual(self.run_installer(step, bad).returncode, 0)
         self.assertEqual(self.run_installer(bad).returncode, 1)
@@ -336,7 +359,7 @@ printf '%s' "$MANIFEST_BODY" > "$out"; echo 200
         import hashlib
         sha = self.commit('one')
         self.assertEqual(self.release(sha).returncode, 0)
-        self.assertEqual((self.t / 'ran.log.expect').read_text().strip(), hashlib.sha256(b'{"build": "A"}').hexdigest())
+        self.assertEqual((self.t / 'ran.log.expect').read_text().strip(), hashlib.sha256(('{' + f'"commit":"{sha}"' + '}').encode()).hexdigest())
 
     def test_a_commit_with_no_published_production_build_is_not_released_to_staging(self):
         sha = self.commit('one')

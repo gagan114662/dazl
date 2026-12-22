@@ -52,10 +52,14 @@ systemctl list-timers dazl-uptime.timer                # next run within a minut
 journalctl -u dazl-uptime.service -n 5                 # one JSON line per run: every check "up": true
 ```
 
+The installer requires a readable `health-smoke.mjs` one directory above `install.sh`. It stops before copying files
+or enabling the timer if it cannot read the judge. `ops/owner/install-downtime-alert.sh` packages both together.
+
 The probe runs as a throwaway unprivileged user (`DynamicUser`) and reads public URLs only. Run `install.sh` again
-after `probe.mjs` changes. It may be installed on the production box itself when there is no second machine: it then
-still catches the app, Caddy, the certificate and DNS failing (it goes out to `https://dazl.ai` and back), but
-**not the box being off or unreachable**, so a second machine or a hosted checker is still wanted for that.
+after `probe.mjs` or `health-smoke.mjs` changes. It may be installed on the production box itself when there is no
+second machine: it then still catches the app, Caddy, the certificate and DNS failing (it goes out to
+`https://dazl.ai` and back), but **not the box being off or unreachable**, so a second machine or a hosted checker is
+still wanted for that.
 
 **Install as a user timer** (no root; a desktop or another server): the header of `dazl-uptime.service` (copy both `probe.mjs` and `health-smoke.mjs`, which it imports), or one cron line.
 
