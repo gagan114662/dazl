@@ -48,7 +48,7 @@ async function runTrial(answers: Answer[], discoverImpl?: Parameters<typeof runJ
     const id = createQueryJob(raw, user.id, { query: 'Small businesses in Bristol, UK that signed a new office lease', seller: 'Office removals and relocation for small businesses' }) as string
     await linkTrialReservation(db, user.id, admitted.reservation, id)
     await db.run("UPDATE scan_jobs SET funded_by = 'trial' WHERE id = ?", [id])
-    sqliteTransaction(raw, t => recordTrialScanStep(t, user.id, id, '203.0.113.9', Math.floor(Date.now() / 1000), env))
+    sqliteTransaction(raw, t => recordTrialScanStep(t, user.id, id, '203.0.113.9', Math.floor(Date.now() / 1000)))
     const job = claimKeyedJob(raw, id)
     assert.ok(job)
     let sent = 0

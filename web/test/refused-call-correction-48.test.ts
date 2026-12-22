@@ -47,7 +47,7 @@ async function held(searches: number, body: (x: { raw: Database.Database; db: Re
       const id = createQueryJob(raw, user.id, { query: `Small businesses in Bristol, UK that signed a new office lease ${i}`, seller: 'Office removals and relocation for small businesses' }) as string
       await linkTrialReservation(db, user.id, admitted.reservation, id)
       await db.run("UPDATE scan_jobs SET funded_by = 'trial' WHERE id = ?", [id])
-      sqliteTransaction(raw, t => recordTrialScanStep(t, user.id, id, '203.0.113.9', Math.floor(Date.now() / 1000), env))
+      sqliteTransaction(raw, t => recordTrialScanStep(t, user.id, id, '203.0.113.9', Math.floor(Date.now() / 1000)))
       const job = claimKeyedJob(raw, id)
       assert.ok(job)
       await runJob(raw, job, { master: randomBytes(32), discover: true, enrichImpl: null, fetchImpl: (async () => new Response('{}', { status: 500 })) as typeof fetch })
