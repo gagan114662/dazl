@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { discoverCounts, discoverNotReady, discoverState, PAGE_PROVEN_EMAIL_LABEL } from '../lib/discover/card.ts'
+import { leadCardSummary } from '../lib/scan/lead-card.ts'
+
+const domain = 'birchwoodtax.example'
+const buyer = 'Dana Ruiz'
+const address = `dana.ruiz@${domain}`
+const team = `https://${domain}/team`
+const now = Math.floor(Date.now() / 1000)
+const dated = {
+  source_kind: 'discover', name: buyer, company: 'Birchwood Tax', company_domain: domain,
+  source_url: `https://${domain}/careers`, signal: 'Hiring a Senior Staff Accountant in Calgary',
+  event_date: new Date((now - 86400) * 1000).toISOString().slice(0, 10), event_date_proof: 'page_bound' as const,
+  fit: 4, intent: 4, why: 'The practice is hiring a Senior Staff Accountant to expand its advisory team.',
+}
+const person = { kind: 'person', connector: 'discover', value: `${buyer}, Managing Partner`, source_url: team }
+const published = { kind: 'email', connector: 'discover', value: address, label: PAGE_PROVEN_EMAIL_LABEL, source_url: team }
+const checked = (mailbox: string, verdict: string, at = now) => ({
+  kind: 'deliverability', connector: 'scan:deliverability', value: `${mailbox}|${verdict}`, retrieved_at: at,
+})
+
+// #1980: page evidence, a domain verdict and acceptance of a colleague's mailbox cannot prove this buyer's mailbox.
+test('#1980 only positive evidence for the published work address makes the lead Ready', () => {
+  for (const [label, rows] of [
+    ['no check', []],
+    ['mail server found', [checked(`@${domain}`, 'mx_found')]],
+    ['catch-all', [checked(address, 'catch_all')]],
+    ['a colleague accepted', [checked(`sara.chen@${domain}`, 'accepted')]],
+  ] as const) {
+    const lead = { ...dated, enrichments: [person, published, ...rows] }
+    assert.equal(discoverState(lead), 'no_contact', label)
+    assert.equal(discoverNotReady(lead), 'work email not confirmed', label)
+  }
+  assert.equal(discoverState({ ...dated, enrichments: [person, published, checked(address, 'accepted')] }), 'ready_email')
+})
+
+test('#1980 an accepted published alternate for the buyer becomes the displayed Ready mailbox', () => {
+  const alternate = `druiz@${domain}`
+  const lead = { ...dated, enrichments: [person, published, { ...published, value: alternate }, checked(address, 'rejected'), checked(alternate, 'accepted')] }
+  assert.equal(discoverState(lead), 'ready_email')
+  assert.equal(leadCardSummary(lead as Parameters<typeof leadCardSummary>[0]).route?.email, alternate)
+})
+
+test('#1980 a new refusal or catch-all cannot be treated as a confirmed mailbox', () => {
+  const old = checked(address, 'accepted', now - 60)
+  for (const [verdict, reason] of [['rejected', "email can't receive mail"], ['catch_all', 'work email not confirmed']] as const) {
+    const lead = { ...dated, enrichments: [person, published, old, checked(address, verdict)] }
+    assert.equal(discoverNotReady(lead), reason)
+  }
+})
+
+test('#2012 a public request is still answerable but never counts as Ready', () => {
+  const post = { ...dated, enrichments: [person, { kind: 'request_reply', connector: 'discover', value: 'Please reply on the post.', source_url: 'https://www.linkedin.com/feed/update/urn:li:activity:123456/' }] }
+  const counts = discoverCounts([discoverState(post)])
+  assert.equal(counts.ready, 0)
+  assert.equal(counts.ready_request, 1)
+})
+
+test('#2012 an unconfirmed address does not hide the manual LinkedIn route', () => {
+  const lead = { ...dated, enrichments: [person, published, { kind: 'linkedin', connector: 'discover', value: 'https://www.linkedin.com/in/dana-ruiz/' }] }
+  assert.equal(discoverCounts([discoverState(lead)]).ready, 0)
+  assert.equal(leadCardSummary(lead as Parameters<typeof leadCardSummary>[0]).linkedin?.profile, 'https://www.linkedin.com/in/dana-ruiz/')
+})

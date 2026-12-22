@@ -9,9 +9,9 @@
 //                   restricted inbox never becomes the founder's / buyer's address because a founder is named.
 // Plus the channel: email readiness is separate from phone-only reachability.
 // Pure: reads the lead's stored fields and enrichment rows only. Nothing here fetches, resolves DNS or guesses.
-import { pickCrawledEmail, publishedContact, PUBLISHED_EMAIL_RE } from './published-email.ts'
+import { classifyPurpose, pickCrawledEmail, publishedContact, PUBLISHED_EMAIL_RE } from './published-email.ts'
 import { identityOf } from '../scan/opportunity.ts'
-import type { ContactContext } from './contact-context.ts'
+import { readContextLabel, type ContactContext } from './contact-context.ts'
 
 export interface RouteRow { connector: string; kind: string; value: string; label?: string | null; source_url?: string | null; retrieved_at?: number | null }
 export interface RouteLead {
@@ -65,20 +65,31 @@ export { GENERIC_LOCAL, nameBound } from './generic-inbox.ts'
 import { GENERIC_LOCAL, nameBound } from './generic-inbox.ts'
 
 
-export function recordedDeliverability(email: string, rows: Pick<RouteRow, 'kind' | 'value' | 'retrieved_at'>[]): { verdict: Verdict; at: number | null } | undefined {
-  const address = norm(email)
-  const matches = rows
+type MailboxEvidence = Pick<RouteRow, 'kind' | 'value' | 'retrieved_at'>
+function deliverabilityMatches(address: string, rows: readonly MailboxEvidence[]) {
+  return rows
     .filter(r => r.kind === 'deliverability')
     .map(r => { const [addr, verdict] = (r.value ?? '').toLowerCase().split('|'); return { addr, verdict: verdict as Verdict, at: r.retrieved_at ?? null } })
     // A domain-level row (`@domain|verdict`) can only say something about the domain, never accept one mailbox.
     .filter(r => (DELIVERABILITY_VERDICTS as readonly string[]).includes(r.verdict) && (r.addr === address || (r.addr === `@${address.split('@')[1]}` && DOMAIN_VERDICTS.has(r.verdict))))
-    .sort((a, b) => (b.at ?? 0) - (a.at ?? 0))
-  const latest = matches[0]
-  // A working mail server cannot overturn a specific mailbox outcome.
-  if (latest?.verdict === 'mx_found' || latest?.verdict === 'catch_all') {
-    return matches.find(row => row.addr === address && (row.verdict === 'accepted' || row.verdict === 'rejected')) ?? latest
-  }
-  return latest
+}
+
+export type MailboxReadiness = 'accepted' | 'refused' | 'unconfirmed'
+export const EMAIL_CANNOT_RECEIVE_MAIL = "email can't receive mail"
+export const WORK_EMAIL_UNCONFIRMED = 'work email not confirmed'
+export function mailboxReadiness(email: string, rows: readonly MailboxEvidence[]): MailboxReadiness {
+  if (emailDomainInvalid(email)) return 'refused'
+  const latest = recordedDeliverability(email, rows)
+  if (latest?.verdict === 'no_mx' || latest?.verdict === 'rejected') return 'refused'
+  return latest?.verdict === 'accepted' ? 'accepted' : 'unconfirmed'
+}
+
+export function recordedDeliverability(email: string, rows: readonly MailboxEvidence[]): { verdict: Verdict; at: number | null } | undefined {
+  // MX proves only domain routing. Conflicting readings at the same second cannot prove acceptance.
+  const priority: Record<Verdict, number> = { no_mx: 4, rejected: 4, catch_all: 3, accepted: 2, mx_found: 1 }
+  const matches = deliverabilityMatches(norm(email), rows).filter(r => r.verdict !== 'accepted' || (r.at != null && r.at > 0))
+    .sort((a, b) => (b.at ?? 0) - (a.at ?? 0) || priority[b.verdict] - priority[a.verdict])
+  return matches.find(row => row.verdict !== 'mx_found') ?? matches[0]
 }
 
 function deliverabilityOf(email: string, rows: RouteRow[], now: number): ContactRoute['deliverability'] {
@@ -102,19 +113,20 @@ const hostOf = (u: string | null) => { if (!u) return null; try { return new URL
 
 // `person`: the card's recommended person (opportunityCard.who) with whether the title matches the scan's buyer roles
 // (null when no buyer roles were given). `now` in ms.
-export function contactRoute(l: RouteLead, person: RoutePerson | null, now: number = Date.now()): ContactRoute {
+export function contactRoute(l: RouteLead, person: RoutePerson | null, now: number = Date.now(), selected?: { address: string; source: string }): ContactRoute {
   const rows = l.enrichments ?? []
   const direct = norm(l.contact)
   const crawled = PUBLISHED_EMAIL_RE.test(direct) ? null : pickCrawledEmail(rows)
-  const email = PUBLISHED_EMAIL_RE.test(direct) ? direct : crawled && PUBLISHED_EMAIL_RE.test(norm(crawled.value)) ? norm(crawled.value) : null
+  const email = selected?.address ?? (PUBLISHED_EMAIL_RE.test(direct) ? direct : crawled && PUBLISHED_EMAIL_RE.test(norm(crawled.value)) ? norm(crawled.value) : null)
   const phoneRow = rows.find(r => r.kind === 'phone' && PHONE.test(r.value))
   const phone = !email && PHONE.test(l.contact ?? '') ? (l.contact ?? '').trim() : phoneRow ? phoneRow.value.trim() : null
   const channel = email ? 'email' : phone ? 'phone_only' : 'none'
 
   // Provenance: the page that printed the route and when dazl last read it. First-published dates are never recorded.
-  const fromLead = email ? email === direct : !!phone && PHONE.test(l.contact ?? '')
-  const row = fromLead ? null : email ? crawled : phoneRow ?? null
-  const url = fromLead ? l.source_url : row?.source_url ?? null
+  const fromLead = !selected && (email ? email === direct : !!phone && PHONE.test(l.contact ?? ''))
+  const row = selected ? rows.find(r => r.kind === 'email' && norm(r.value) === email && r.source_url === selected.source)
+    : fromLead ? null : email ? crawled : phoneRow ?? null
+  const url = selected?.source ?? (fromLead ? l.source_url : row?.source_url ?? null)
   const lastReadAt = row?.retrieved_at ?? null
   const ageDays = lastReadAt ? daysSince(lastReadAt, now) : null
   const stale = ageDays !== null && ageDays > STALE_CONTACT_DAYS
@@ -149,8 +161,10 @@ export function contactRoute(l: RouteLead, person: RoutePerson | null, now: numb
   } else {
     const local = email.split('@')[0]
     // The same purpose rule createDraft applies (published-email.ts), so the card and the gate agree.
-    const purpose = publishedContact({ contact: l.contact, source_url: l.source_url, evidence_excerpt: l.evidence_excerpt, contact_context: l.contact_context, enrichments: rows.map(r => ({ ...r, label: r.label ?? null })) })
-    if (purpose?.purpose === 'non-sales') personRoute = { state: 'restricted_inbox', roleRelevant: false, text: `Person route: ${local}@ is a restricted inbox (${purpose.purposeHint ?? 'not for sales'}), not a sales route${who ? ` and not ${person!.name}'s address` : ''}.` }
+    const contact = publishedContact({ contact: l.contact, source_url: l.source_url, evidence_excerpt: l.evidence_excerpt, contact_context: l.contact_context, enrichments: rows.map(r => ({ ...r, label: r.label ?? null })) })
+    const purpose = selected && contact?.email !== email ? classifyPurpose(email, readContextLabel(row?.label, url ?? ''))
+      : contact && { purpose: contact.purpose, hint: contact.purposeHint }
+    if (purpose?.purpose === 'non-sales') personRoute = { state: 'restricted_inbox', roleRelevant: false, text: `Person route: ${local}@ is a restricted inbox (${purpose.hint ?? 'not for sales'}), not a sales route${who ? ` and not ${person!.name}'s address` : ''}.` }
     else if (person && nameBound(local, person.name)) personRoute = { state: 'person_named_address', roleRelevant: person.roleRelevant, text: `Person route: the published address carries ${person.name}'s name.${roleNote}` }
     else if (GENERIC_LOCAL.test(local.split('+')[0].replace(/[._-]/g, ''))) personRoute = { state: 'shared_inbox', roleRelevant: null, text: `Person route: ${local}@ is a shared company inbox${who ? `, not ${who}'s own address` : '; no named person'}.` }
     else personRoute = { state: 'owner_unknown', roleRelevant: null, text: `Person route: whose mailbox ${local}@ is was not established${who ? `; not shown to be ${person!.name}'s` : ''}.` }
@@ -162,9 +176,7 @@ export function contactRoute(l: RouteLead, person: RoutePerson | null, now: numb
   return { channel, email, phone, provenance, deliverability, personRoute, emailReadiness }
 }
 
-// The one deliverability refusal shared by the lead card and createDraft: a domain that cannot receive mail or a
-// recorded failed check. Unknown, mail-server-found and catch-all do not block (they are shown as uncertain).
 export function deliverabilityBlocked(email: string, rows: RouteRow[]): boolean {
-  const s = deliverabilityOf(norm(email), rows, Date.now()).state
-  return s === 'domain_invalid' || s === 'mailbox_rejected'
+  // An inconclusive check takes away Ready, but cannot lift an existing dispatch refusal.
+  return mailboxReadiness(email, rows.filter(r => !r.value?.toLowerCase().endsWith('|catch_all'))) === 'refused'
 }

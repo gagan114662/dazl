@@ -16,7 +16,7 @@ if (process.env.DAZL_READY_1980_CHILD) {
         ['candidate', false, "email can't receive mail"],
       ])
       assert.equal(byId.ok.ready, true, 'accepted mailbox control')
-      assert.equal(byId.unknown.ready, true, 'unchecked mailbox control')
+      assert.equal(byId.unknown.ready, false, '#1980: an unchecked mailbox cannot count as Ready')
       assert.equal(byId.alternate.ready, true, 'accepted published alternate')
     } finally {
       db.close()
@@ -32,7 +32,8 @@ if (process.env.DAZL_READY_1980_CHILD) {
     const row = (kind: string, value: string, label: string | null = null) => ({
       connector: 'sitecrawl', kind, value, label, source_url,
     })
-    const checks = [row('deliverability', `${contact}|rejected`), row('deliverability', `${alternate}|accepted`)]
+    const retrieved_at = Math.floor(Date.now() / 1000)
+    const checks = [row('deliverability', `${contact}|rejected`), row('deliverability', `${alternate}|accepted`)].map(e => ({ ...e, retrieved_at }))
     const refusedWith = (...excerpts: string[]) => publishedAddressRefused({
       contact, source_url, evidence_excerpt: null,
       enrichments: [...checks, ...excerpts.map(excerpt => row('email', alternate, contextLabel({ excerpt, source_url })))],

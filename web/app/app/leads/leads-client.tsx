@@ -39,7 +39,7 @@ import { currencyText, splitByCurrency } from '@/lib/people/currency'
 import { ResearchRationale } from './research-rationale'
 import { undatedProofProspects } from '@/lib/scan/proof-undated'
 import { OpportunityCardView } from './opportunity-card'
-import { discoverDateHold, discoverHeatRank, discoverLikelyReady, discoverRoleUnconfirmed } from '@/lib/discover/card'
+import { discoverDateHold, discoverHeat, discoverHeatRank, discoverLikelyReady, discoverRoleUnconfirmed } from '@/lib/discover/card'
 import { LeadHeatBadge } from './lead-heat-badge'
 import { plainRun, SAVE_FAILED_LABEL, SAVE_FAILED_DETAIL } from '@/lib/plain-problem'
 import { approveState, cardCounts, leadCardSummary } from '@/lib/scan/lead-card'
@@ -1023,7 +1023,7 @@ export default function LeadsClient() {
   const readyCandidates = leads.filter(l => !unconfirmedIds.has(l.id))
   // #1238: repeats are collapsed only when something new remains (lib/scan/leads-view.ts visibleReadyLeads)
   const decisionLeads = visibleReadyLeads(readyCandidates, showSeen).sort((a, b) => discoverHeatRank(a) - discoverHeatRank(b))
-  // The one number the page leads with: a named person with a verified work email or LinkedIn profile (the same rule as the badge).
+  // The READY badge and count require verified work email; manual routes get their own line.
   const routes = readyRoutes(leads)
   const readyToContact = routes.ready
   const routesLine = readyRoutesLine(routes)
@@ -1121,7 +1121,7 @@ export default function LeadsClient() {
                   </div>
                   {!l.quarantined_at && <div className="flex flex-wrap gap-2 min-w-0 pl-[52px] sm:pl-0 sm:shrink-0" data-testid="card-actions">
                     {c.approve.ok && <button onClick={() => approveLead(l.id)} disabled={!approval.ok || !!approving[l.id] || !!approved[l.id]} title={approval.ok ? 'Creates a draft for you to review in Outreach. Nothing is sent.' : approval.reason} className="btn-primary btn-sm"><Icon name="check" className="w-3.5 h-3.5" />{approving[l.id] ? 'Writing…' : 'Write a message'}</button>}
-                    {!approval.ok && c.linkedin && <a data-testid="reach-linkedin" className="btn-primary btn-sm" href={c.linkedin.profile} target="_blank" rel="noopener noreferrer nofollow" title={`Opens ${c.linkedin.name}'s LinkedIn profile in a new tab. You send the message yourself; dazl sends nothing.`}><Icon name="link" className="w-3.5 h-3.5" />Message on LinkedIn</a>}
+                    {c.linkedin && (!approval.ok || !discoverHeat(l)) && <a data-testid="reach-linkedin" className="btn-primary btn-sm" href={c.linkedin.profile} target="_blank" rel="noopener noreferrer nofollow" title={`Opens ${c.linkedin.name}'s LinkedIn profile in a new tab. You send the message yourself; dazl sends nothing.`}><Icon name="link" className="w-3.5 h-3.5" />Message on LinkedIn</a>}
                     <button disabled={!!contactPending[l.id]} onClick={() => setRejecting(rejecting?.id === l.id ? null : { id: l.id, why: '' })} aria-expanded={rejecting?.id === l.id} className="btn-ghost btn-sm"><Icon name="x" className="w-3.5 h-3.5" />Reject</button>
                   </div>}
                 </div>

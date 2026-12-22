@@ -4,6 +4,7 @@ import Database from 'better-sqlite3'
 import { migrateScan, createJob } from '../lib/scan/store.ts'
 import { migrateConnectors } from '../lib/connectors/store.ts'
 import * as sc from '../lib/connectors/sitecrawl.ts'
+import { COMPANY_INBOX_LABEL, discoverContact, discoverState } from '../lib/discover/card.ts'
 
 // #2131: a job board's posting page gives the employer, the place and the employer's website as separate template fields, and the
 // employer's own site prints no location. The markup is the header card of a provincial association's job board as read on 2026-11-27
@@ -60,6 +61,18 @@ test('#2131 the source page gives employer, place and website as fields and the 
   assert.equal(r.proofs.length, 1)
   assert.equal(r.proofs[0].source_url, SRC)
   assert.match(r.proofs[0].label, /source page fields location evidence: .*Calgary \(City\), Alberta/)
+})
+
+test('#2131 posting-bound location keeps the company inbox visible but does not make it the buyer’s Ready mailbox', async () => {
+  const r = await crawl(BOARD, { [SITE]: NO_PLACE })
+  const lead = {
+    source_kind: 'discover', company_domain: r.domain, fit: 4, intent: 4,
+    signal: 'Hiring a Senior Staff Accountant in Calgary', source_url: SRC,
+    event_date: new Date().toISOString().slice(0, 10), event_date_proof: 'page_bound' as const,
+    enrichments: [{ connector: 'discover', kind: 'email', value: r.emails[0], source_url: `https://${SITE}/contact`, label: COMPANY_INBOX_LABEL }],
+  }
+  assert.equal(discoverContact(lead)?.email?.address, `partners@${SITE}`)
+  assert.equal(discoverState(lead), 'no_contact')
 })
 
 test('#2131 a plain table-row layout of the same three fields is read the same way', async () => {

@@ -20,7 +20,6 @@ import { discoverContact, emailOnCompanySite, isDiscoverLead, discoverHeat } fro
 import { leadPerson } from '@/lib/people/lead-person'
 import { identityOf } from '@/lib/scan/opportunity'
 import { recordedDeliverability } from '@/lib/outreach/contact-route'
-import { publishedEmail } from '@/lib/outreach/published-email'
 import { restrictedContactFromRows } from '@/lib/outreach/contact-purpose-db'
 import { recipientAllowed } from '@/lib/outreach/service'
 import { OPTED_OUT_SCOPE } from '@/lib/outreach/opt-out-scope'
@@ -55,7 +54,7 @@ function buyerRolesOf(raw: string | null): string {
 
 function detailsOf(
   db: Database.Database, tenantId: string,
-  lead: HomeLead, reviews: Awaited<ReturnType<typeof homeHoldBatch>>['reviews'],
+  lead: HomeLead, batch: Awaited<ReturnType<typeof homeHoldBatch>>,
   buyerRoles: string, at: Date,
 ): ReadyLeadDetails {
   const rows = lead.enrichments ?? []
@@ -64,13 +63,13 @@ function detailsOf(
   const person = discover ? contact?.person : leadPerson(rows, buyerRoles, at.getTime(), identityOf(lead, rows))
   let email: string | null = null
   let emailUndeliverable = false
-  if (reviews) {
+  if (batch.reviews) {
     try {
-      const context = reviews.get(lead.id)?.contactContext ?? null
+      const context = batch.reviews.get(lead.id)?.contactContext ?? null
       const published = contact?.email
       const address = discover
         ? published && emailOnCompanySite(published.address, published.source, lead.company_domain) ? published.address : null
-        : publishedEmail({ ...lead, contact_context: context })
+        : batch.mailboxes.get(lead.id)?.email ?? null
       const verdict = address ? recordedDeliverability(address, rows)?.verdict : undefined
       if (verdict === 'rejected' || verdict === 'no_mx') emailUndeliverable = true
       else if (address && recipientAllowed(db, tenantId, address)
@@ -180,7 +179,7 @@ export async function homeReady(tenantId: string, now: number = Math.floor(Date.
       else if (!why) { v.ready = true; v.reason = ''; v.job_id = id; v.lead_id = l.id; v.company = l.company || v.company }   // held in a newer scan, ready in this one: ready wins
       if (!why) {
         if (!roles.has(id)) roles.set(id, buyerRolesOf(l.icp))
-        v.details = detailsOf(db, tenantId, l, batch.reviews, roles.get(id)!, at)
+        v.details = detailsOf(db, tenantId, l, batch, roles.get(id)!, at)
         v.heat = discoverHeat(l, at)
       }
       byKey.set(key, v)
