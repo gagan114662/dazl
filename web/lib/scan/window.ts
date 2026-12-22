@@ -1,4 +1,5 @@
 import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
+import { MAX_QUERY } from './icp.ts'
 
 // The user's own recency window ("in the past 90 days"). Issue #198: the window was dropped when the request became a
 // profile, so nothing enforced it and an April opening came back as a top lead in late October. It is read from the
@@ -18,15 +19,48 @@ const N_UNIT_FR = new RegExp(`(\\d{1,3})\\s+${AFTER_FR}\\s+([\\p{L}]+)`, 'iu')
 const THIS = /\b(?:this|the past|the last)\s+(week|month)\b/i
 
 export const MAX_WINDOW_DAYS = 365
-export function parseWindowDays(text: string): number | null {
+// The phrase the window is read from: where it starts, its words, its number and the days in one of its units. The one
+// reader for parseWindowDays and widenRequest, so a widened request is read back from the phrase it changed.
+type WindowPhrase = { at: number; words: string; count: number; unit: number; unitWord: string; relative: boolean }
+function windowPhrase(text: string): WindowPhrase | null {
   for (const re of [N_UNIT, N_UNIT_FR]) {
     const m = re.exec(text)
     const unit = m ? UNIT_DAYS[m[2].toLowerCase()] : undefined
-    if (m && unit) return Math.max(1, Math.min(MAX_WINDOW_DAYS, Number(m[1]) * unit))
+    if (m && unit) return { at: m.index, words: m[0], count: Number(m[1]), unit, unitWord: m[2], relative: false }
   }
   const t = THIS.exec(text)
-  if (t) return t[1].toLowerCase() === 'week' ? 7 : 30
+  if (t) return { at: t.index, words: t[0], count: 1, unit: t[1].toLowerCase() === 'week' ? 7 : 30, unitWord: t[1], relative: true }
   return null
+}
+export function parseWindowDays(text: string): number | null {
+  const p = windowPhrase(text)
+  return p ? Math.max(1, Math.min(MAX_WINDOW_DAYS, p.count * p.unit)) : null
+}
+
+// The request for a new search over twice the window, at most a year: owner direction #204, the user widens their own
+// window in a search they start themselves; nothing is relaxed quietly. A search reads its window from the request text
+// (parseWindowDays; the search form sends no profile), so the wider window is written into the request: the stated
+// phrase keeps its words and language and only its number changes ("this month" becomes "the past 2 months"); a request
+// stating none gets a sentence added. days is the window the new search will read. null when no wider window can be
+// written, or the result would not fit the search form.
+export function widenRequest(request: string, windowDays: number): { request: string; days: number } | null {
+  const text = request.trim()
+  const goal = Math.min(MAX_WINDOW_DAYS, windowDays * 2)
+  if (!text || goal <= windowDays) return null
+  const p = windowPhrase(text)
+  let next: string
+  if (!p) next = `${text}${/[.!?]$/.test(text) ? '' : '.'} Only signals from the last ${goal} days.`
+  else {
+    const count = Math.floor(goal / p.unit)
+    const english = /^(?:day|week|month)$/i.test(p.unitWord)
+    const unitWord = english && count > 1 ? `${p.unitWord.toLowerCase()}s` : p.unitWord
+    const words = p.relative
+      ? `${/^this/i.test(p.words) && !/\bin\s+$/i.test(text.slice(0, p.at)) ? 'in ' : ''}the past ${count} ${unitWord}`
+      : p.words.replace(/\d+/, String(count)).slice(0, -p.unitWord.length) + unitWord
+    next = text.slice(0, p.at) + words + text.slice(p.at + p.words.length)
+  }
+  const days = parseWindowDays(next)
+  return days !== null && days > windowDays && next.length <= MAX_QUERY ? { request: next, days } : null
 }
 
 // Date-only, inclusive: the window covers the cutoff day itself, the same day recencyAnchor tells the model

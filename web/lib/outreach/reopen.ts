@@ -6,7 +6,7 @@
 import type Database from 'better-sqlite3'
 import type { Db } from '../db/client.ts'
 import { buildMime, toBase64Url } from '../gmail/mime.ts'
-import { confirmedSendResult, connectionGone, getAccessTokenBound, gmailSend, isConnectionReplaced, gmailStatus, type OAuthDeps } from '../gmail/oauth.ts'
+import { GmailError, GmailSendError, confirmedSendResult, connectionGone, getAccessTokenBound, gmailSend, isConnectionReplaced, gmailStatus, markNeedsReconnectBound, type OAuthDeps } from '../gmail/oauth.ts'
 import { getMasterKey } from '../secrets.ts'
 import { contactPurposeRestricted } from './contact-purpose-db.ts'
 import { currentnessHeld } from './currentness.ts'
@@ -176,7 +176,8 @@ export async function sendReopen(db: Database.Database, tenantId: string, thread
   leadGates(db, tenantId, r)
   const settings = getSettings(db, tenantId)
   const acct = gmailStatus(db, tenantId)
-  if (!settings || acct?.status !== 'active') throw new OutreachError('gmail_not_connected')
+  if (!settings || !acct) throw new OutreachError('gmail_not_connected')
+  if (acct.status !== 'active') throw new OutreachError('gmail_reconnect_needed')
   const t = qualify(db, tenantId, threadId)
   const orig = db.prepare('SELECT id, subject, test FROM outreach_messages WHERE tenant_id = ? AND lead_id = ?').get(tenantId, t.lead_id) as { id: string; subject: string; test: number } | undefined
   if (!orig) throw new OutreachError('root_missing')
@@ -185,7 +186,14 @@ export async function sendReopen(db: Database.Database, tenantId: string, thread
   const now = d.now ?? Math.floor(Date.now() / 1000)
   let token: string
   let tokenGen: string
-  try { { const b = await getAccessTokenBound(db, tenantId, d as OAuthDeps); token = b.token; tokenGen = b.refreshCt } } catch (e) { throw new OutreachError(connectionGone(e) ? 'gmail_not_connected' : isConnectionReplaced(e, db, tenantId) ? 'connection_replaced' : 'gmail_reconnect_needed') }
+  try {
+    const bound = await getAccessTokenBound(db, tenantId, d as OAuthDeps)
+    token = bound.token; tokenGen = bound.refreshCt
+  } catch (e) {
+    if (connectionGone(e)) throw new OutreachError('gmail_not_connected')
+    if (isConnectionReplaced(e, db, tenantId)) throw new OutreachError('connection_replaced')
+    throw new OutreachError(e instanceof GmailError && e.kind === 'reconnect' ? 'gmail_reconnect_needed' : 'gmail_unavailable')
+  }
   if (!recipientAllowed(db,tenantId,r.to_email)) throw new OutreachError(recipientRefusalCode(tenantId, r.to_email))
   if (leadHeld(db,tenantId,r.lead_id)) throw new OutreachError(leadHoldCode(db,tenantId,r.lead_id))
   if (isSuppressed(db, tenantId, r.to_email)) throw new OutreachError('suppressed')
@@ -218,13 +226,24 @@ export async function sendReopen(db: Database.Database, tenantId: string, thread
   }
   const r2 = getReopen(db, tenantId, threadId)!
   const raw = toBase64Url(buildMime({ fromName: settings.sender_name, fromEmail: acct.email, to: r.to_email, subject: orig.subject.startsWith('Re:') ? orig.subject : `Re: ${orig.subject}`, body: composeBody(r2.body, settings, unsubUrl), messageId: `dazl.reopen.${orig.id}@${acct.email.split('@')[1]}`, unsubscribeUrl: unsubUrl, date: new Date(now * 1000), inReplyTo: t.root_message_id }))
-  // A throw here may still mean the mail was delivered. Leave the claim in place (never resend) and report it.
+  // Except for a definite auth refusal, a throw may mean the mail was delivered. Keep the claim for review.
   // gmailSend aborts after 20s and the token fetch (before this claim) after 15s, so a real send cannot outlive the
   // 10 minute lease; the in-process set below also refuses a resolve while this call is still running here.
   const opKey = `${tenantId}|${threadId}`
   inFlight.add(opKey)
   let res: { id: string }
-  try { res = confirmedSendResult(await (d.sendFn ?? gmailSend)(token, raw, d.fetchImpl, threadId)) } catch { throw new OutreachError('send_uncertain') } finally { inFlight.delete(opKey) }
+  try {
+    res = confirmedSendResult(await (d.sendFn ?? gmailSend)(token, raw, d.fetchImpl, threadId))
+  } catch (e) {
+    // Only the explicit authentication refusal is proven for re-opens. A 403 still requires review.
+    if (!(e instanceof GmailSendError) || e.status !== 401) throw new OutreachError('send_uncertain')
+    const reason = db.transaction(() => {
+      const released = db.prepare("UPDATE reopen_messages SET status = 'draft', sent_at = NULL WHERE tenant_id = ? AND thread_id = ? AND status = 'approved' AND sent_at = ?").run(tenantId, threadId, now)
+      if (released.changes !== 1) return 'send_uncertain'
+      return markNeedsReconnectBound(db, tenantId, tokenGen) ? 'gmail_reconnect_needed' : 'connection_replaced'
+    }).immediate()
+    throw new OutreachError(reason)
+  } finally { inFlight.delete(opKey) }
   // Operation identity is the claim time: only the claim this call made may be completed by it. A newer claim, a
   // resolve or a skip is never overwritten. If the user reset the row to a draft meanwhile (no newer claim exists),
   // the mail did go out, so the draft is closed as sent rather than left to be sent again.

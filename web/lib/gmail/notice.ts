@@ -13,3 +13,13 @@ export function sequenceGmailWaitLabel(status: string | null | undefined): strin
   if (status === 'active') return null
   return status === 'needs_reconnect' ? 'Waiting: reconnect Gmail' : 'Waiting: connect Gmail'
 }
+
+// #2037: the Follow-ups line "send on their own once Gmail is reconnected" is true only while Gmail is the one sending
+// prerequisite missing and scheduled sending is on (lib/outreach/scheduler-readiness.ts 'configured_on'). With reply reading
+// off, the sender details missing, an uncertain send holding the account, or scheduled sending paused or switched off,
+// reconnecting Gmail alone sends nothing.
+export function followupsWaitOnlyForGmail(gates: ReadonlyArray<{ id: string; ok: boolean }> | null | undefined, scheduler: string | null | undefined): boolean {
+  if (scheduler !== 'configured_on') return false
+  const failing = (gates ?? []).filter(g => !g.ok)
+  return failing.length > 0 && failing.every(g => g.id === 'gmail')
+}

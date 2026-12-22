@@ -4,7 +4,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
-import { createHash, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { saveKey } from '../lib/llm/key-store.ts'
 import { createQueryJob } from '../lib/scan/store.ts'
@@ -16,6 +16,7 @@ import { hiringRolePlan, HIRING_CONTACT_RULE } from '../lib/discover/hiring-role
 import { newLeaderPlan } from '../lib/discover/new-leader-plan.ts'
 import { signalLabel } from '../lib/outreach/signal-label.ts'
 import { sseEvents, sseResponse } from './helpers/claude-sse.ts'
+import { BASE_DISCOVERY_FINGERPRINT, fingerprint } from './helpers/discovery-prompt-fingerprint.ts'
 
 const base = {
   company: 'Northwind Dental', domain: 'northwind-dental.example', signal: 'Raised a seed round',
@@ -28,9 +29,6 @@ const checked = (l: DiscoveredLead): CheckedLead => ({ ...l, date: l.signal_date
   proof_read_by: 'reader', page_age: null, quote_on_page: true, signal_seen: true, claim_lacks: [] })
 const never = (() => { throw new Error('must not be fetched') }) as unknown as typeof fetch
 
-// The instructions on main at aa5edcd93fd7add808c18f8f46ee04ecccfe84be, before this change: their length and SHA-256.
-const MAIN_DISCOVERY = { length: 6939, sha256: '5ee0304224945ba98d6724e562188880c42fabaae60c3cba193f83928e868bbf' }
-const fingerprint = (text: string) => ({ length: text.length, sha256: createHash('sha256').update(text).digest('hex') })
 async function systemText(query: string, reviewedSignals?: string[]): Promise<string> {
   const systems: string[] = []
   await discoverLeads({ query, reviewedSignals, maxSearches: 2, maxFetches: 3, today: new Date('2026-12-19T00:00:00Z') }, {
@@ -58,9 +56,9 @@ test('#1592 a request that asks for a company event is read by the targeting com
   assert.equal(requestAsksForCompanyEvent('Agencies in Leeds', ['hiring a bookkeeper']), false)
 })
 
-test('#1592 a request that is not about a company event is asked exactly what main asked, byte for byte', async () => {
-  for (const query of OTHER_REQUESTS) assert.deepEqual(fingerprint(await systemText(query)), MAIN_DISCOVERY, query)
-  assert.deepEqual(fingerprint(await systemText('Agencies in Leeds', ['uses online booking'])), MAIN_DISCOVERY)
+test('#1592 a request that is not about a company event receives the base discovery prompt byte for byte', async () => {
+  for (const query of OTHER_REQUESTS) assert.deepEqual(fingerprint(await systemText(query)), BASE_DISCOVERY_FINGERPRINT, query)
+  assert.deepEqual(fingerprint(await systemText('Agencies in Leeds', ['uses online booking'])), BASE_DISCOVERY_FINGERPRINT)
   const newLeader = await systemText('Startups that hired a new VP of Sales')
   assert.doesNotMatch(newLeader, /event_kind|company event/, 'a request for a new person in a role gets its own lines (#1590) and nothing about company events')
   assert.equal(newLeader.includes(newLeaderPlan()), true)
@@ -74,7 +72,7 @@ test('#1592 a request for a company event is told its kind, its own day, why it 
     const system = await systemText(query)
     assert.equal(system.includes(companyEventPlan()), true, query)
     assert.match(system, /"signal_date":null,"event_kind":null,"evidence_url"/, 'the answer shape carries the field')
-    assert.equal(system.replace(companyEventPlan() + '\n', '').replace('"event_kind":null,', ''), await systemText(OTHER_REQUESTS[0]), 'and nothing else differs from what main asked')
+    assert.equal(system.replace(companyEventPlan() + '\n', '').replace('"event_kind":null,', ''), await systemText(OTHER_REQUESTS[0]), 'and nothing else differs from the base discovery prompt')
   }
   const rule = companyEventPlan()
   assert.match(rule, /set event_kind to "funding", "expansion", "launch" or "contract"/)

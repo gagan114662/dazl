@@ -9,7 +9,7 @@ import { migrateConnectors } from '../lib/connectors/store.ts'
 import { sqliteDb, type Db } from '../lib/db/client.ts'
 import { followupOverview, GAPS_DAYS, runFollowups } from '../lib/outreach/followups.ts'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
-import { migrateReplies } from '../lib/outreach/replies.ts'
+import { migrateReplies, READ_CONSENT_VERSION } from '../lib/outreach/replies.ts'
 import { CONSENT_VERSION, migrateAutopilot } from '../lib/outreach/autopilot.ts'
 import { migrateOutreach } from '../lib/outreach/store.ts'
 import { bothEngines } from './helpers/engines.ts'
@@ -37,7 +37,8 @@ const FLAGS = { AUTOPILOT_AVAILABLE: '1', AUTOPILOT_ENABLED: '1' }
 // set, nothing uncertain, a thread with an interested reply and a valid follow-up consent for its address.
 async function ready(db: Db, t: string, n = 1) {
   await db.run("INSERT INTO autopilot_settings (tenant_id, enabled, paused, consent_version, followups_enabled) VALUES (?, 1, 0, ?, 1)", [t, CONSENT_VERSION])
-  await db.run("INSERT INTO gmail_accounts (tenant_id, email, refresh_ct, status) VALUES (?, ?, 'ct', 'active')", [t, `me@${t}.example`])
+  await db.run("INSERT INTO gmail_accounts (tenant_id, email, refresh_ct, status, read_granted) VALUES (?, ?, 'ct', 'active', 1)", [t, `me@${t}.example`])
+  await db.run('INSERT INTO mail_read_consent (tenant_id, version) VALUES (?, ?)', [t, READ_CONSENT_VERSION])
   await db.run("INSERT INTO outreach_settings (tenant_id, sender_name, postal_address) VALUES (?, 'Pat', '1 King St W, Toronto ON')", [t])
   await db.run("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status) VALUES (?, ?, 'b', 'i', 'l', 'running')", [`job-${t}`, t])
   for (let i = 1; i <= n; i++) {
@@ -71,6 +72,34 @@ bothEngines('a ready thread is promised its date; each account-wide hold removes
   assert.equal((await followupOverview(db, 'ta', { flags: {}, now: NOW })).threads[0].next_due_at, null, 'autopilot not available on this server')
   assert.equal((await followupOverview(db, 'ta', { flags: {}, now: NOW })).hold, 'not_available')
   assert.equal((await view(db, 'ta')).threads[0].next_due_at, due, 'every hold undone: the date is back')
+})
+
+bothEngines('#1804 a due warm follow-up loses its promised date when Gmail reconnects without reply access', async ({ db }) => {
+  await ready(db, 'ta')
+  const sender = 'me@ta.example'
+  await db.run("INSERT INTO users (id, email, password_hash, salt) VALUES ('ta', ?, 'x', 'y')", [sender])
+  const repliedAt = NOW - 4 * DAY
+  const scheduledAt = repliedAt + GAPS_DAYS[0] * DAY
+  await db.run("UPDATE followup_threads SET last_activity_at = ?, last_lead_reply_at = ? WHERE thread_id = 'th-ta-1'", [repliedAt, repliedAt])
+  await db.run(`INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, thread_id, sent_from, sent_at)
+    VALUES ('original', 'ta', 'lead-ta-1', 'sam1@buyer.example', 'A quick introduction', 'Thanks for your interest', 'sent', 'th-ta-1', ?, ?)`, [sender, repliedAt - DAY])
+  await db.run("UPDATE gmail_accounts SET read_granted = 0 WHERE tenant_id = 'ta'")
+
+  const state = async () => {
+    const o = await view(db, 'ta')
+    const t = o.threads[0]
+    return [o.account, o.hold, t.hold, t.scheduled_at, t.next_due_at]
+  }
+  assert.deepEqual(await state(), [sender, 'reply_reading_unavailable', 'reply_reading_unavailable', scheduledAt, null])
+
+  await db.run(`INSERT INTO scheduler_progress (tenant_id, kind, last_attempt_at, last_success_at, last_outcome, consecutive_failures)
+    VALUES ('ta', 'reply_sync', ?, ?, 'success', 0)`, [NOW, NOW])
+  await db.run(`INSERT INTO mailbox_connections (id, tenant_id, provider, imap_host, imap_port, imap_username, imap_password_encrypted, imap_state, imap_read_at, created_at, updated_at)
+    VALUES ('mailbox', 'ta', 'smtp', 'imap.example', 993, 'other@ta.example', 'ct', 'ok', ?, '2026-12-22', '2026-12-22')`, [NOW])
+  assert.deepEqual(await state(), [sender, null, 'reply_reading_unavailable', scheduledAt, null], 'reading another inbox does not cover this thread')
+
+  await db.run("UPDATE mailbox_connections SET imap_username = ? WHERE tenant_id = 'ta'", [sender])
+  assert.deepEqual(await state(), [sender, null, null, scheduledAt, scheduledAt], 'reading the original inbox separately does not cause a false hold')
 })
 
 bothEngines('thread holds: owned by a sequence, suppressed, or no valid follow-up consent', async ({ db }) => {

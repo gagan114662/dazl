@@ -5,9 +5,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import Database from 'better-sqlite3'
+import { asDb } from '../lib/db/client.ts'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
-import { startOAuth, completeOAuth } from '../lib/gmail/oauth.ts'
-import { runFollowups } from '../lib/outreach/followups.ts'
+import { startOAuth, completeOAuth, gmailStatus } from '../lib/gmail/oauth.ts'
+import { gmailReconnectNotice } from '../lib/gmail/notice.ts'
+import { followupOverview, runFollowups } from '../lib/outreach/followups.ts'
 import { acceptReadConsent, syncReplies } from '../lib/outreach/replies.ts'
 import { CONSENT_VERSION } from '../lib/outreach/autopilot.ts'
 
@@ -72,6 +74,28 @@ for (const [label, reply] of [['old token success', () => json({ access_token: '
   })
 }
 
+test('#1804 a due warm follow-up stays pending after a send-only Gmail reconnect', async t => {
+  const db = await setup()
+  t.after(() => db.close())
+  db.prepare("UPDATE gmail_accounts SET status = 'needs_reconnect' WHERE tenant_id = ?").run(T)
+  await connect(db, 'rt-new')
+
+  let tokenRequests = 0
+  let sends = 0
+  const r = await runFollowups(db, T, 'Biz', {
+    env, master, now: NOW, baseUrl: 'https://app.test',
+    flags: { AUTOPILOT_AVAILABLE: '1', AUTOPILOT_ENABLED: '1' },
+    fetchImpl: async () => { tokenRequests++; return json({ access_token: 'new-at' }) },
+    sendFn: async () => { sends++; return { id: 'gm-1', threadId: TH } },
+  })
+  assert.deepEqual(r, { sent: 0, skipped: 1 })
+  assert.equal(tokenRequests, 0)
+  assert.equal(sends, 0)
+  assert.equal(db.prepare("SELECT detail FROM autopilot_audit WHERE tenant_id = ? AND action = 'followup_skipped'").pluck().get(T), 'reply_sync_stale')
+  assert.equal(db.prepare('SELECT count(*) FROM followup_messages WHERE tenant_id = ?').pluck().get(T), 0)
+  assert.deepEqual(thread(db), { followups_sent: 0, stopped: null, last_followup_at: null })
+})
+
 test('follow-up control: a genuine reconnect failure on an unreplaced connection still pauses', async () => {
   const db = await setup()
   const r = await runFollowups(db, T, 'Biz', { env, master, now: NOW, baseUrl: 'https://app.test', flags: { AUTOPILOT_AVAILABLE: '1', AUTOPILOT_ENABLED: '1' }, fetchImpl: (async () => json({ error: 'invalid_grant' }, 400)) as unknown as typeof fetch, sendFn: (async () => { throw new Error('must not send') }) as never })
@@ -119,4 +143,77 @@ test('a reply synced during token refresh stops a due second warm follow-up befo
   assert.equal(sends, 0)
   assert.deepEqual(thread(db), { followups_sent: 1, stopped: 'replied_again', last_followup_at: NOW - 6 * DAY })
   assert.equal(db.prepare('SELECT count(*) FROM followup_messages').pluck().get(), 0, 'the unsent claim is released')
+})
+
+// The Gmail send response from the #2010 regression for #1804, after refresh succeeds.
+const rejectedByGmail = () => json({ error: { code: 401, message: 'Invalid Credentials' } }, 401)
+const warmOptions = { env, master, now: NOW, flags: { AUTOPILOT_AVAILABLE: '1', AUTOPILOT_ENABLED: '1' } }
+const attemptsForThread = (db: Database.Database) => db.prepare('SELECT status, gmail_id FROM followup_messages WHERE tenant_id = ? AND thread_id = ? ORDER BY step').all(T, TH)
+
+function warmSendFetch(send: () => Response | Promise<Response>): typeof fetch {
+  return async url => {
+    switch (String(url)) {
+      case 'https://oauth2.googleapis.com/token': return json({ access_token: 'warm-access' })
+      case 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send': return send()
+      default: throw new Error(`unexpected Gmail request: ${String(url)}`)
+    }
+  }
+}
+
+test('#1804: a warm Gmail 401 shows reconnect, holds the step, then sends it once after reconnect and read access', async t => {
+  const db = await setup()
+  t.after(() => db.close())
+  let requests = 0
+  let send = rejectedByGmail
+  const options = { ...warmOptions, fetchImpl: warmSendFetch(() => { requests++; return send() }) }
+
+  const r = await runFollowups(db, T, 'Biz', options)
+  assert.equal(requests, 1, 'Gmail refused the send, not the token refresh')
+  assert.equal(r.stopped, 'gmail_reconnect_needed')
+  assert.equal(r.sent, 0)
+  assert.deepEqual(attemptsForThread(db), [], 'there is no sent or uncertain send to resolve')
+  assert.equal(gmailReconnectNotice(gmailStatus(db, T)?.status), true)
+  const held = await followupOverview(asDb(db), T, options)
+  assert.equal(held.hold, 'gmail_or_identity')
+  assert.equal(held.threads[0]?.scheduled_at, NOW - DAY, 'the original step is still due')
+  assert.equal(held.threads[0]?.next_due_at, null, 'the schedule is not a promise while disconnected')
+
+  await runFollowups(db, T, 'Biz', options)
+  assert.equal(requests, 1, 'the next tick holds instead of retrying a disconnected Gmail')
+  await connect(db, 'rt-reconnected')
+  await runFollowups(db, T, 'Biz', options)
+  assert.equal(requests, 1, 'a send-only reconnect does not bypass reply reading')
+  db.prepare('UPDATE gmail_accounts SET read_granted = 1 WHERE tenant_id = ?').run(T)
+  send = () => json({ id: '18da9cad70004010', threadId: TH })
+  assert.equal((await runFollowups(db, T, 'Biz', options)).sent, 1)
+  assert.equal((await runFollowups(db, T, 'Biz', options)).sent, 0)
+  assert.equal(requests, 2, 'one refusal and one successful handoff')
+  assert.deepEqual(attemptsForThread(db), [{ status: 'sent', gmail_id: '18da9cad70004010' }])
+})
+
+test('#1804: a warm Gmail 401 cannot disconnect a replacement made during the send', async t => {
+  const db = await setup()
+  t.after(() => db.close())
+  const r = await runFollowups(db, T, 'Biz', {
+    ...warmOptions,
+    fetchImpl: warmSendFetch(async () => {
+      await connect(db, 'rt-replaced-during-send')
+      return rejectedByGmail()
+    }),
+  })
+  assert.equal(r.stopped, 'connection_replaced')
+  assert.equal(gmailStatus(db, T)?.status, 'active')
+  assert.equal(autopilot(db).paused, 0)
+  assert.deepEqual(attemptsForThread(db), [])
+})
+
+test('#1804: a warm Gmail server error still holds for review without retry', async t => {
+  const db = await setup()
+  t.after(() => db.close())
+  let requests = 0
+  const options = { ...warmOptions, fetchImpl: warmSendFetch(() => { requests++; return json({ error: { code: 503, status: 'UNAVAILABLE' } }, 503) }) }
+  assert.equal((await runFollowups(db, T, 'Biz', options)).stopped, 'uncertain_send')
+  await runFollowups(db, T, 'Biz', options)
+  assert.equal(requests, 1)
+  assert.deepEqual(attemptsForThread(db), [{ status: 'uncertain', gmail_id: null }])
 })

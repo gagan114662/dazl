@@ -3,6 +3,7 @@ import { bothEngines } from './helpers/engines.ts'
 import { modelCostUsd, runWithScanSpend, scanCapConfig, scanSpendCalls } from '../lib/scan/spend-cap.ts'
 
 process.env.HERMES_GATEWAY_URL = 'http://hermes.fixture.test:8900/api/hermes/analyze'
+process.env.DAZL_GATEWAY_OUTAGE_WAIT_MS = '0' // these tests count every request to the gateway; waiting for a restart has its own (test/gateway-restart-2124.test.ts)
 process.env.HERMES_SEARCH_URL = 'http://search.fixture.test:8001'
 process.env.DAZL_HERMES_GATEWAY_TOKEN = 'fixture-service-token-only'
 const gatewayContract = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, structured_outputs: true, schema_max_bytes: 4096, competitive_scope: 'end-buyer-v1', subscription_auth: true }
