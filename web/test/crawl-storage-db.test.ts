@@ -3,8 +3,8 @@ import { crawlJob, type Get } from '../lib/connectors/sitecrawl.ts'
 import { markCompanyFirstBudget } from '../lib/company-first/product-discovery.ts'
 import { pgDb, type Db } from '../lib/db/client.ts'
 import { qaClaudeOnlyBudget } from '../lib/scan/qa-provider-policy.ts'
-import { bindPendingScan } from '../lib/scan/lifecycle-sql.ts'
-import { createQueryJob } from '../lib/scan/store-db.ts'
+import { bindPendingScan, handBackScanStep } from '../lib/scan/lifecycle-sql.ts'
+import { cancelJob, createQueryJob, finishJob } from '../lib/scan/store-db.ts'
 import { bothEngines } from './helpers/engines.ts'
 
 const workspace = 'commercial-interiors-buyers'
@@ -98,4 +98,46 @@ bothEngines('#2259: a regional display crawl withdraws literal public proof when
     return get(url)
   }, signal: readAborted.signal, gapMs: 0, now: at * 1000 })
   assert.equal(await db.get('SELECT address FROM published_work_email_display WHERE tenant_id = ? AND lead_id = ?', [workspace, lead]), undefined)
+})
+
+bothEngines('#2259: a response after search reclaim cannot write a receipt for the newer attempt', async ({ db, url, schema }) => {
+  const lead = 'f'.repeat(24)
+  const job = await storedLead(db, workspace, lead, markCompanyFirstBudget(null), 'Austin, TX')
+  const newer = url ? pgDb({ connectionString: url, searchPath: schema }) : db
+  const first = { id: job, user_id: workspace, attempts: 1 }
+  const get = site('Austin, TX 78702')
+  const receipt = () => newer.get('SELECT url FROM crawl_pages WHERE tenant_id = ? AND scan_job_id = ? AND url = ?', [workspace, job, team])
+  try {
+    await crawlJob(db, workspace, job, { attempt: { number: 1, phase: 'running' }, get: async page => {
+      if (page === team) {
+        await newer.tx(t => handBackScanStep(t, first, 3, false, at + 1))
+        await bindPendingScan(newer, job, workspace, { live: true, build: null }, at + 1)
+      }
+      return get(page)
+    }, gapMs: 0, now: at * 1000 })
+    const claimed = await newer.get<{ attempts: number; status: string }>('SELECT attempts, status FROM scan_jobs WHERE id = ?', [job])
+    assert.deepEqual(claimed, { attempts: 2, status: 'running' })
+    assert.equal(await receipt(), undefined)
+    assert.deepEqual(await newer.all('SELECT kind FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ?', [workspace, lead]), [])
+    await finishJob(newer, { ...first, attempts: 2 }, { status: 'done', error: null, now: at + 2 })
+    await crawlJob(newer, workspace, job, { attempt: { number: 2, phase: 'done' }, get, gapMs: 0, now: (at + 2) * 1000 })
+    assert.deepEqual(await receipt(), { url: team })
+    assert.deepEqual(await db.get("SELECT value, source_url FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND kind = 'email'",
+      [workspace, lead]), { value: address, source_url: team })
+  } finally { if (newer !== db) await newer.close() }
+})
+
+bothEngines('#2259: stopping a running search with a saved lead does not authorize its old crawl to continue', async ({ db }) => {
+  const lead = '1'.repeat(24)
+  const job = await storedLead(db, workspace, lead, markCompanyFirstBudget(null), 'Austin, TX')
+  const get = site('Austin, TX 78702')
+  const visited: string[] = []
+  await crawlJob(db, workspace, job, { attempt: { number: 1, phase: 'running' }, get: async page => {
+    visited.push(page)
+    if (page === `${origin}/robots.txt`) await cancelJob(db, workspace, job, at + 1)
+    return get(page)
+  }, gapMs: 0, now: at * 1000 })
+  assert.deepEqual(await db.get('SELECT status, error, attempts FROM scan_jobs WHERE id = ?', [job]), { status: 'done', error: 'stopped_early', attempts: 1 })
+  assert.deepEqual(visited, [source, `${origin}/robots.txt`])
+  assert.deepEqual(await db.all('SELECT url FROM crawl_pages WHERE tenant_id = ? AND scan_job_id = ?', [workspace, job]), [])
 })

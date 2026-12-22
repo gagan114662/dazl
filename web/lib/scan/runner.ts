@@ -1927,6 +1927,7 @@ export function discoveryWebsiteChecks(db: Database.Database, job: Job, deps: Pi
     seen.add(site)
     const company = lead.company.slice(0, 150)
     waiting.push(() => current() ? crawlJob(db, job.user_id, job.id, {
+      attempt: { number: job.attempts, phase: 'running' },
       leads: [{ id, company, source_url: lead.evidence_url, signal: lead.signal, evidence_excerpt: lead.evidence_quote }],
       textSites: [{ leadId: id, company, website: site }],
       companyFirstContacts: true, onlySite: site, get: deps.crawlGet, gapMs: deps.gapMs,
@@ -2404,7 +2405,8 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
       const findSite = jobBankDomainLookups.size
         ? freeSiteFinderFor(db, job, { freeSiteFetch, crawlGet }, signal)
         : undefined
-      await crawlJob(db, job.user_id, job.id, {
+      await crawlJob(scanDb, job.user_id, job.id, {
+        attempt: { number: job.attempts, phase: 'done' },
         leads: [...needsContactCrawl.filter(row => !completedCrawlIds.includes(row.id)), ...phoneOnly],
         phoneOnlyIds: new Set(phoneOnly.map(row => row.id)),
         textSites: siteHints,
@@ -3833,7 +3835,7 @@ export async function runPostFinishBounded(db: Database.Database, job: Job, deps
       const firstParty = new Map<string, { pages: number; stored: number }>()
       const buyerCitedUrls = buyerCitedByJob.get(job) ?? []
       const siteCitedUrls = citedByJob.get(job) ?? []
-      await crawlJob(db, job.user_id, job.id, { ...(siteCitedUrls.length ? { citedUrls: siteCitedUrls } : {}), ...(buyerCitedUrls.length ? { buyerCitedUrls } : {}), ...(citedByJob.has(job) ? { atsLookup: true } : {}), ...(textSitesByJob.get(job)?.length ? { textSites: textSitesByJob.get(job) } : {}), ...(deps.crawlGet ? { get: deps.crawlGet } : {}), signal: postCtrl.signal, ...(qaClaudeOnlyJob(job.run_budget) ? { nativeOnly: true } : {}), ...(findSites ? { findSites } : {}),
+      await crawlJob(db, job.user_id, job.id, { attempt: { number: job.attempts, phase: 'done' }, ...(siteCitedUrls.length ? { citedUrls: siteCitedUrls } : {}), ...(buyerCitedUrls.length ? { buyerCitedUrls } : {}), ...(citedByJob.has(job) ? { atsLookup: true } : {}), ...(textSitesByJob.get(job)?.length ? { textSites: textSitesByJob.get(job) } : {}), ...(deps.crawlGet ? { get: deps.crawlGet } : {}), signal: postCtrl.signal, ...(qaClaudeOnlyJob(job.run_budget) ? { nativeOnly: true } : {}), ...(findSites ? { findSites } : {}),
         onBuyerRead: ({ site, pages, stored }) => {
           const earlier = firstParty.get(site)
           firstParty.set(site, { pages: Math.max(earlier?.pages ?? 0, pages), stored: Math.max(earlier?.stored ?? 0, stored) })

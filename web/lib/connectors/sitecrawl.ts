@@ -2146,10 +2146,33 @@ export async function readCrawlTargets(db: Db, tenantId: string, jobId: string, 
   return { job: owned, leads }
 }
 
-export async function crawlJob(d: DbLike, tenantId: string, jobId: string, deps: { citedUrls?: string[]; textSites?: { company: string; website: string; leadId?: string }[]; allowContact?: (leadId: string, site: string, value: { name?: string; email?: string | null } | 'site' | 'people') => boolean; buyerCitedUrls?: readonly string[]; atsLookup?: boolean; atsFetch?: typeof fetch; redirectOf?: (host: string) => Promise<string | null>; get?: Get; gapMs?: number; env?: Record<string, string | undefined>; now?: number; leads?: CrawlLead[]; skipEvidenceFetch?: boolean; signal?: AbortSignal; concurrency?: number; nativeOnly?: boolean; companyFirstContacts?: boolean; onlySite?: string; phoneOnlyIds?: ReadonlySet<string>; onBuyerRead?: (event: { site: string; pages: number; stored: number }) => void; onContactReadComplete?: (leadId: string) => void; findSites?: ((company: string, where: string[], leadId: string) => Promise<string[]>) & { recordSite?: (site: string, company: string) => boolean } } = {}): Promise<void> {
+type CrawlAttempt = { number: number; phase: 'running' | 'done' }
+class CrawlAttemptLost extends Error {}
+
+function crawlAttemptStore(store: Db, tenant: string, jobId: string, attempt: CrawlAttempt) {
+  const sql = "SELECT 1 FROM scan_jobs WHERE id = ? AND user_id = ? AND attempts = ? AND status = ? AND (error IS NULL OR error <> 'stopped_early')"
+  const params = [jobId, tenant, attempt.number, attempt.phase]
+  const owns = async () => !!await store.get(sql, params)
+  function tx<T>(body: (t: Tx) => TxBody<T>, isolation?: 'serializable'): Promise<T> {
+    return store.tx(function* (t) {
+      // Hold the scan row through each write, never through an outbound read. Stop and re-claim cannot slip between this check and the write.
+      const lock = t.kind === 'pg' ? ' FOR SHARE' : ''
+      if (!(yield* t.get(sql + lock, params))) throw new CrawlAttemptLost()
+      return yield* body(t)
+    }, isolation)
+  }
+  const db: Db = { ...store, tx, run: (query, args) => tx(t => t.run(query, args)) }
+  return { db, owns }
+}
+
+export async function crawlJob(d: DbLike, tenantId: string, jobId: string, deps: { attempt?: CrawlAttempt; citedUrls?: string[]; textSites?: { company: string; website: string; leadId?: string }[]; allowContact?: (leadId: string, site: string, value: { name?: string; email?: string | null } | 'site' | 'people') => boolean; buyerCitedUrls?: readonly string[]; atsLookup?: boolean; atsFetch?: typeof fetch; redirectOf?: (host: string) => Promise<string | null>; get?: Get; gapMs?: number; env?: Record<string, string | undefined>; now?: number; leads?: CrawlLead[]; skipEvidenceFetch?: boolean; signal?: AbortSignal; concurrency?: number; nativeOnly?: boolean; companyFirstContacts?: boolean; onlySite?: string; phoneOnlyIds?: ReadonlySet<string>; onBuyerRead?: (event: { site: string; pages: number; stored: number }) => void; onContactReadComplete?: (leadId: string) => void; findSites?: ((company: string, where: string[], leadId: string) => Promise<string[]>) & { recordSite?: (site: string, company: string) => boolean } } = {}): Promise<void> {
   try {
     if (!sitecrawlEnabled(deps.env)) return
-    const db = asDb(d)
+    const store = asDb(d)
+    const fenced = deps.attempt && crawlAttemptStore(store, tenantId, jobId, deps.attempt)
+    if (fenced && !await fenced.owns()) return
+    const db = fenced?.db ?? store
+    const candidateStore = fenced ? db : d
     const targets = await readCrawlTargets(db, tenantId, jobId, deps.leads)
     if (!targets) return
     const { job: ownedJob, leads } = targets
@@ -2332,6 +2355,8 @@ export async function crawlJob(d: DbLike, tenantId: string, jobId: string, deps:
         const wait = (hostStart.get(host) ?? 0) + hostGap - Date.now()
         if (wait > 0 && !(await sleepAbort(wait, sig))) return null
         if (stop()) return null
+        if (fenced && !await fenced.owns()) return null
+        if (stop()) return null
         hostStart.set(host, Date.now())
         return get(url, sig || opts?.noRedirect ? { signal: sig, ...(opts?.noRedirect ? { noRedirect: true } : {}) } : undefined)
       })
@@ -2443,7 +2468,11 @@ export async function crawlJob(d: DbLike, tenantId: string, jobId: string, deps:
       if (!anchored && !citedSites.length && deps.atsLookup && !deps.signal?.aborted) {
         // the crawl deadline cancels every board request (listing, board name, details), not just each one's own timeout
         const base = deps.atsFetch ?? fetch, sig = deps.signal
-        const atsFetch = (sig ? ((u: string | URL | Request, init?: RequestInit) => base(u, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, sig]) : sig })) : base) as typeof fetch
+        const atsFetch: typeof fetch = async (url, init) => {
+          if (fenced && !await fenced.owns()) throw new CrawlAttemptLost()
+          sig?.throwIfAborted()
+          return base(url, sig ? { ...init, signal: init?.signal ? AbortSignal.any([init.signal, sig]) : sig } : init)
+        }
         const gb = await atsGtmBoard(l.company, null, atsFetch, { now: deps.now }).catch(() => null)
         const d = gb && !gb.contradictory && gb.hiring?.via === 'board_name' ? gb.hiring.domain : null
         const host = d ? registrable(d.replace(/^www\./, '').toLowerCase()) : ''
@@ -2571,7 +2600,7 @@ export async function crawlJob(d: DbLike, tenantId: string, jobId: string, deps:
         if (i >= sites.length) {
           lookupPending = false
           let found: string[] = []
-          try { found = await deps.findSites!(l.company, where, l.id) } catch { /* failed lookup: only local guesses remain */ }
+          try { if (!fenced || await fenced.owns()) found = await deps.findSites!(l.company, where, l.id) } catch { /* failed lookup: only local guesses remain */ }
           if (deps.signal?.aborted) return
           // A public record can supply new identity provenance for a host already probed. Re-evaluate it
           // against the cached homepage (no extra network), with recordSite now bound to this company.
@@ -2615,7 +2644,7 @@ export async function crawlJob(d: DbLike, tenantId: string, jobId: string, deps:
         if (!phoneOnly && !deps.onlySite && (r.reason === 'site_unreachable' || r.reason === 'robots_unreachable') && basisOf.get(cand) === 'name_probe' && !followed.has(cand) && redirects < 2 && asks < 3 && !deps.signal?.aborted) {
           let to: string | null = null
           if (redirectSeen.has(cand)) to = redirectSeen.get(cand) ?? null
-          else { asks++; try { to = await redirectOf(cand) } catch { to = null } redirectSeen.set(cand, to) }
+          else { asks++; try { if (!fenced || await fenced.owns()) to = await redirectOf(cand) } catch { to = null } redirectSeen.set(cand, to) }
           if (to && to !== cand && !basisOf.has(to) && notBlockedHost(to) && !SOCIAL.test(to) && !NOT_OWN_SITE.has(nameLabel(to)) && !NOT_A_COMPANY_TLD.test(to) && redirectTargetIsCompanys(to, l.company, where)) {
             redirects++
             await writeAudit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: cand, status: `redirects_to ${to}`.slice(0, 180), results: 0 })
@@ -2720,7 +2749,7 @@ export async function crawlJob(d: DbLike, tenantId: string, jobId: string, deps:
       // or not it publishes contacts. Record it so leads link out and later runs skip the search.
       if (!phoneOnly && (r.reason === 'ok' || r.reason === 'none_published')) await db.run('UPDATE leads SET company_domain = ? WHERE id = ? AND scan_job_id = ? AND EXISTS (SELECT 1 FROM scan_jobs WHERE id = ? AND user_id = ?)', [site, l.id, jobId, jobId, tenantId])
       if (r.reason === 'ok' || r.reason === 'none_published') { try { await db.run('DELETE FROM lead_enrichments WHERE lead_id = ? AND tenant_id = ? AND connector = ? AND kind = ?', [l.id, tenantId, 'sitecrawl', DOMAIN_UNRESOLVED_KIND]) } catch { /* note only */ } }
-      if (!companyFirstContacts && (r.reason === 'ok' || r.reason === 'none_published')) { try { await recordEmailGuesses(d, tenantId, l.id, site, [...(localsBySite.get(site) ?? [])], r.found.filter(f => f.kind === 'person').map(f => f.value), { env: deps.env ?? process.env, homeText: r.homeText, where, seen: [...(seenBySite.get(site)?.values() ?? [])] }) } catch { /* never affects the crawl */ } }
+      if (!companyFirstContacts && (r.reason === 'ok' || r.reason === 'none_published')) { try { await recordEmailGuesses(candidateStore, tenantId, l.id, site, [...(localsBySite.get(site) ?? [])], r.found.filter(f => f.kind === 'person').map(f => f.value), { env: deps.env ?? process.env, homeText: r.homeText, where, seen: [...(seenBySite.get(site)?.values() ?? [])] }) } catch { /* never affects the crawl */ } }
       if (!companyFirstContacts && displayCountry && (r.reason === 'ok' || r.reason === 'none_published') && publishedDisplayOffice(r.locationPages ?? [], where, l.company, displayCountry)) {
         try { await recordPublishedDisplay(db, tenantId, l.id, site, where, r.found.filter(f => f.kind === 'person'), [...(displaySeenBySite.get(site)?.values() ?? [])]) } catch { /* never affects the crawl */ }
       }
@@ -2879,7 +2908,7 @@ export async function crawlJob(d: DbLike, tenantId: string, jobId: string, deps:
         for (const f of r.found) {
           if (f.kind !== 'person') continue
           const fullName = f.value.split(',')[0] ?? ''
-          const pub = 'kind' in d ? await publishedCandidateForDb(db, tenantId, l.id, fullName) : publishedCandidateFor(d, tenantId, l.id, fullName)
+          const pub = 'kind' in candidateStore ? await publishedCandidateForDb(db, tenantId, l.id, fullName) : publishedCandidateFor(candidateStore, tenantId, l.id, fullName)
           if (!pub || !sameSite(pub.address.split('@')[1] ?? '', site) || have.has(pub.address.toLowerCase())) continue
           have.add(pub.address.toLowerCase())
           const excerpt = `${f.value}: their own address, printed on the company website`
@@ -2921,6 +2950,7 @@ export async function crawlJob(d: DbLike, tenantId: string, jobId: string, deps:
       } catch { /* a note only (an older leads table without these columns): never fails the crawl */ }
     }
   } catch (e) {
+    if (e instanceof CrawlAttemptLost) return
     console.error('sitecrawl failed', jobId, e instanceof Error ? e.message : 'error')
   }
 }
