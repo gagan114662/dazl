@@ -54,7 +54,8 @@ export function criteriaFromBody(body) {
   for (const line of withoutHidden(body).split('\n')) {
     const m = /^[ \t]?[-*+][ \t]+\[[ xX]\][ \t]+(\S.*)$/.exec(line)
     if (line.trim() === '') { blank = true; continue }
-    const ends = /^[ \t]{0,3}(?:#{1,6}[ \t]|>)/.test(line) || /^[ \t]?[-*+][ \t]/.test(line) || (blank && !/^(?: {2,}|\t)\S/.test(line))
+    // a heading indented two or more spaces sits inside the item (its content offset); at 0-1 it starts a new block
+    const ends = /^[ \t]{0,1}#{1,6}[ \t]/.test(line) || /^[ \t]{0,3}>/.test(line) || /^[ \t]?[-*+][ \t]/.test(line) || (blank && !/^(?: {2,}|\t)\S/.test(line))
     if (m) { open = [m[1]]; out.push(open) } else if (open && !ends) { open.push(line.trim()) } else { open = null }
     blank = false
   }
@@ -139,7 +140,7 @@ export function acceptanceOutput(log, step) {
     if (!(at >= from && at <= to)) { inHeader = false; header = ''; continue }
     if (line.startsWith('##[group]Run ')) { inHeader = true; header = line; continue }
     if (inHeader) { if (line.startsWith('##[endgroup]')) inHeader = false; else header += '\n' + line; continue }
-    if (/ops\/acceptance\/run-batch\.mjs/.test(header)) out.push(line)
+    if (/ops\/acceptance\/run-batch\.mjs/.test(header)) out.push({ line, at: stamped[1] })
   }
   return out
 }
@@ -147,28 +148,31 @@ export function acceptanceOutput(log, step) {
 // Scripted receipts are read from the job log of a finished production deploy run, fetched from GitHub by this tool: `run` is
 // the run's own record and `log` its recorded output; each "Proof receipt v1: {...}" line must name that run. Log lines may
 // carry GitHub's leading timestamp. A run's existence alone proves nothing; its own printed lines are the evidence.
-// The run must have finished, and its acceptance step's own lines are what count; accepted receipts carry the run's finish time.
+// The run must have finished, and its acceptance step's own lines are what count; accepted receipts carry the line's own GitHub time.
 export function receiptsFromRunLog(log, run, step) {
   const accepted = [], unverified = []
   if (!run || run.status !== 'completed' || !/(^|\/)prod-deploy\.yml$/.test(run.path ?? '') || !Number.isFinite(Date.parse(run.updated_at))) return { accepted, unverified, run: null }
-  for (const line of acceptanceOutput(log, step)) {
+  for (const { line, at } of acceptanceOutput(log, step)) {
     const m = new RegExp(`^Proof receipt v${RECEIPT_VERSION}: (\\{.*\\})\\s*$`).exec(line)
     if (!m) continue
     let r
     try { r = JSON.parse(m[1]) } catch { continue }
-    ;(r?.check?.kind === 'scripted' && String(r.evidence?.runId) === String(run.id) && r.evidence.runUrl === run.html_url ? accepted.push({ ...r, postedAt: run.updated_at }) : unverified.push(r))
+    // the source time is GitHub's stamp on the line itself; an observation outside the step's window or after its own line is contradictory
+    const seen = Date.parse(r?.observedAt)
+    const coherent = seen >= Date.parse(step.started_at) && seen <= Date.parse(at)
+    ;(r?.check?.kind === 'scripted' && String(r.evidence?.runId) === String(run.id) && r.evidence.runUrl === run.html_url && coherent ? accepted.push({ ...r, postedAt: at }) : unverified.push(r))
   }
   return { accepted, unverified, run }
 }
 
-// The run's own record, its `deploy` job of the same attempt, that job's "Scripted acceptance" step record and the job log, read
-// from GitHub. Throws when unreadable; `step` is null when the attempt has no finished acceptance step.
+// The run's own record, the `deploy` job of that run's own attempt (GitHub's attempt-specific jobs endpoint), its "Scripted
+// acceptance" step record and the job log, read from GitHub. Throws when unreadable; `step` is null when there is no finished step.
 export const DEPLOY_JOB = 'deploy'
 export function loadRun(repo, runId, ghApi) {
   const run = JSON.parse(ghApi(`repos/${repo}/actions/runs/${runId}`))
   if (String(run?.id) !== String(runId)) throw new Error(`run ${runId}: GitHub returned another run`)
-  const jobs = JSON.parse(ghApi(`repos/${repo}/actions/runs/${runId}/jobs`)).jobs ?? []
-  const job = jobs.find(j => j?.name === DEPLOY_JOB && String(j.run_id) === String(run.id) && j.run_attempt === run.run_attempt)
+  const jobs = JSON.parse(ghApi(`repos/${repo}/actions/runs/${runId}/attempts/${run.run_attempt}/jobs`)).jobs ?? []
+  const job = jobs.find(j => j?.name === DEPLOY_JOB && String(j.run_id) === String(run.id))
   const step = (job?.steps ?? []).find(st => /^Scripted acceptance/.test(st?.name ?? '') && ['success', 'failure'].includes(st.conclusion)) ?? null
   return { run, step, log: step ? ghApi(`repos/${repo}/actions/jobs/${job.id}/logs`) : '' }
 }
@@ -214,7 +218,7 @@ export function rejections(r, ctx) {
 }
 
 // ready: every criterion has an eligible receipt. partial: some do. blocked: none do, or the issue lists no criteria.
-export function reportIssue({ issue, labels = [], receipts = [], deployed = null, onMain = new Set(), lastReopenedAt }) {
+export function reportIssue({ issue, labels = [], receipts = [], deployed = null, onMain = new Set(), lastReopenedAt, named = null }) {
   const criteria = criteriaFromBody(issue.body)
   const noDeploy = labels.map(l => String(l).toLowerCase()).includes(NO_DEPLOY_LABEL)
   const ctx = { issue: issue.number, criteria, deployed, onMain, noDeploy, lastReopenedAt }
@@ -233,7 +237,10 @@ export function reportIssue({ issue, labels = [], receipts = [], deployed = null
   if (noDeploy) {
     const seen = new Map()
     for (const { ok } of per) for (const rev of new Set(ok.map(r => r.revision))) seen.set(rev, (seen.get(rev) ?? 0) + 1)
-    anchor = [...seen].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? 1 : -1))[0]?.[0] ?? null
+    const best = [...seen].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? 1 : -1))
+    // a draft naming exactly one commit that covers every criterion is judged at that commit; mixed coverage never adds up
+    const whole = best.filter(([rev, n]) => n === per.length && named && rev.startsWith(named))
+    anchor = (whole.length === 1 ? whole[0] : best[0])?.[0] ?? null
   }
   const rows = per.map(({ c, ok, rejected }) => {
     const eligible = noDeploy ? ok.find(r => r.revision === anchor) ?? null : ok[0] ?? null
@@ -316,7 +323,8 @@ export async function buildReport({ repo, number, runIds = [], health = null, mo
     try { if (['identical', 'ahead'].includes(JSON.parse(ghApi(`repos/${repo}/compare/${rev}...main`)).status)) onMain.add(rev) } catch { /* unverifiable: not on main */ }
   }
   const cutoff = lastReopened(events)
-  const report = reportIssue({ issue, labels: (issue.labels ?? []).map(l => typeof l === 'string' ? l : l?.name), receipts, deployed, onMain, lastReopenedAt: cutoff })
+  const named = typeof draft === 'string' ? REPO_PASS_RE.exec(ownText(draft))?.[1] ?? null : null
+  const report = reportIssue({ issue, labels: (issue.labels ?? []).map(l => typeof l === 'string' ? l : l?.name), receipts, deployed, onMain, lastReopenedAt: cutoff, named })
   const close = prepareClose({ report, draft, mode })
   return {
     code: mode === 'enforce' && close.wouldBlock ? 1 : 0,

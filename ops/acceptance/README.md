@@ -36,3 +36,19 @@ that holds the deliverable; GitHub's compare API must say it is on `main`, all c
 `--mode enforce --draft <file>` prints the existing close comment draft only when every criterion has an eligible receipt
 and the draft passes the live-check gate's own content check (PASS line, evidence beside it) naming the verified commit;
 otherwise it exits 1 and says why. Shadow (the default) changes nothing about how issues close.
+
+## Writing a reviewer receipt
+
+While production collects no scripted receipts, a maintainer (repository owner, member or collaborator) attests a criterion
+by commenting one line of its own, with the `Proof receipt v1: ` prefix at the start of the line and the JSON on the same
+line. This is a person's own observation, so post it only for something you saw yourself:
+
+```
+Proof receipt v1: {"receipt":1,"issue":2250,"criterion":{"id":"c1","revision":"<12 hex from the report>"},"check":{"kind":"reviewer","id":"reviewer:<your login>"},"environment":{"kind":"prod","host":"dazl.ai"},"revision":"<40-hex commit /api/health served when you looked>","observedAt":"<ISO time you looked>","result":"pass","scope":"complete","evidence":{"reviewer":"<your login>","url":"https://github.com/<owner>/<repo>/issues/2250#issuecomment-<id>"}}
+```
+
+`criterion` comes from the report's row for the criterion. `revision` is the commit the site served at `observedAt`. `evidence.url`
+links what you looked at on GitHub, `evidence.reviewer` must be your own login (the comment's author), and `scope` is
+`supporting` when you saw only part of the criterion, which never verifies it. For a `no-deploy` issue use
+`"environment":{"kind":"repo","host":""}` and a `revision` that is on `main`. The time GitHub gives the comment is its source time:
+it must come after `observedAt` and after the issue's last reopen. Posting it changes nothing else; a person still closes the issue.
