@@ -8,6 +8,12 @@ export function verifyResult(status?: number): VerifyResult {
   return 'uncertain'
 }
 
+// The address the opened link confirmed, or '' when the answer has none.
+export function confirmedEmail(body: unknown): string {
+  const email = body && typeof body === 'object' ? (body as { email?: unknown }).email : null
+  return typeof email === 'string' ? email : ''
+}
+
 export const verifyResultCopy = {
   unusable: 'This link can’t be used again.',
   limited: 'Too many confirmation attempts. Wait a moment before trying again.',

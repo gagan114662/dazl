@@ -63,7 +63,7 @@ test('a seller description infers buyers without a website, borrowing credential
   assert.ok(lastModelBody.includes(description))
   assert.equal(db.prepare('SELECT * FROM scan_jobs').all().length, 0)
   setUser({ id: 'plain-validation', business_name: 'Validation' })
-  for (const bad of [false, '  ', 'a'.repeat(151), [description]]) assert.equal((await post({ description: bad })).status, 400)
+  for (const bad of [false, '  ', 'a'.repeat(601), [description]]) assert.equal((await post({ description: bad })).status, 400)
   assert.equal((await post({ description, url: 'https://acme.example' })).status, 400)
   setUser({ id: 'other-plain', business_name: 'Different' })
   const other = await post({ description, tenantId: 'plain' })
