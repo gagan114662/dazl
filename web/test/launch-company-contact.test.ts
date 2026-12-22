@@ -250,6 +250,41 @@ test('#1640 #2251 same-domain leads keep distinct unlinked office citations', as
   }
 })
 
+test('#1640 #2251 a timed-out optional hint replay keeps the completed ordinary phone result', async t => {
+  const db = new Database(':memory:')
+  t.after(() => db.close())
+  migrateAllSqlite(db)
+  const timedHost = 'deadline-citation.example'
+  const timedOrigin = 'https://' + timedHost
+  const job = createJob(db, 'owner', { business_name: 'Seller', industry: 'services', location: 'London' })
+  db.prepare("UPDATE scan_jobs SET status='running', icp=? WHERE id=?").run(JSON.stringify({ who: ['Owner'], where: ['London'] }), job)
+  const prose = 'Forest Care provides essential services in London. Our practice welcomes new clients and provides our community with advice and support at every step.'
+  const sources = [timedOrigin + '/about-us', timedOrigin + '/company']
+  for (const [i, source] of sources.entries()) {
+    db.prepare("INSERT INTO leads (id,scan_job_id,company,source_kind,signal,source_url,evidence_excerpt,confidence,score) VALUES (?,?,?,'discover','Accepting new clients',?,?,90,80)")
+      .run('deadline-lead-' + i, job, 'Forest Care', source, prose)
+  }
+  const reads: string[] = []
+  const get: Get = async raw => {
+    reads.push(raw)
+    const u = new URL(raw)
+    const body = u.pathname === '/robots.txt' ? 'User-agent: *\\nAllow: /' :
+      u.pathname === '/' ? '<p>' + prose + '</p>' + ld({ ...org, url: timedOrigin + '/', telephone: '+1 416 555 0123' }) :
+      '<p>' + prose + '</p>'
+    return { status: 200, body, finalUrl: raw }
+  }
+  await crawlJob(db, 'owner', job, {
+    get, env: { SITECRAWL_CRAWL_BUDGET_MS: '120' }, gapMs: 20,
+    companyFirstContacts: true, buyerCitedUrls: sources,
+  })
+  assert.equal(reads.filter(raw => new URL(raw).pathname === '/company').length, 0,
+    'the optional second hint reaches the shared polite deadline before transport')
+  const rows = visibleLeadChannels(db, 'owner',
+    enrichmentsForLeads(db, 'owner', ['deadline-lead-1']))['deadline-lead-1']
+  assert.ok(rows.some(row => row.kind === 'company_phone' && row.value.replace(/\\D/g, '').endsWith('4165550123')),
+    'the completed ordinary crawl remains available to the second lead')
+})
+
 test('the first checked business gets its printed switchboard and inbox before other companies finish', async t => {
   const previous = process.env.SITECRAWL_ENABLED
   process.env.SITECRAWL_ENABLED = '1'

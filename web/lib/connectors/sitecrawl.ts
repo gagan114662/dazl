@@ -2287,6 +2287,11 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         const remaining = shared ? Math.max(1, shared.deadline - Date.now()) : crawlBudgetMs
         const r = await crawlSite(cand, boundedGet, deps.gapMs, company, !nativeOnly && (deps.env ?? process.env).SITECRAWL_SOCIAL === '1', deps.signal, onPage, buyerRoles, remaining,
           companyFirstContacts ? { ownAbout: true, authorizedHints } : null)
+        // A per-lead hint is optional. If its replay reaches the shared host
+        // deadline before the homepage, keep the completed ordinary crawl and
+        // its strict checked-page map instead of turning this lead into an
+        // unread site.
+        if (canReplay && r.stoppedBy === 'time' && c) return c
         if (companyFirstContacts) strictSeenForRead.set(r, strictSeen)
         if (hintKey) {
           const variants = hintedRead.get(cand) ?? new Map<string, Crawled>()
