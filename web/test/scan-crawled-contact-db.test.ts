@@ -55,3 +55,19 @@ bothEngines('#2259: an old detached crawl row cannot grant another workspace own
   await carryCrawledContact(db, neighbor, lead, null, () => false)
   assert.deepEqual(await shown(db, lead, neighbor), [])
 })
+
+bothEngines('#2259: a completed search can carry its own crawl receipt but not another search’s receipt', async ({ db }) => {
+  const lead = await crawledLead(db), otherLead = await crawledLead(db)
+  const claimOf = (id: string) => db.get<{ id: string; user_id: string; attempts: number }>(`SELECT j.id, j.user_id, j.attempts
+    FROM scan_jobs j JOIN leads l ON l.scan_job_id = j.id WHERE l.id = ?`, [id])
+  const job = await claimOf(lead), other = await claimOf(otherLead)
+  assert.ok(job && other)
+  assert.notEqual(job.id, other.id)
+  await db.tx(t => addEnrichmentTx(t, tenant, lead, { ...stamp, kind: 'company_route', value: inbox, source_url: contactsPage }))
+  await carryCrawledContact(db, tenant, lead, null, () => false, undefined, other)
+  assert.deepEqual(await shown(db, lead, tenant), [])
+  await carryCrawledContact(db, tenant, lead, null, () => false, undefined, job)
+  assert.deepEqual(await shown(db, lead, tenant), [
+    { kind: 'email', value: inbox, label: 'company inbox printed on its own website', source_url: contactsPage },
+  ])
+})

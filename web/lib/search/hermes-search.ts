@@ -623,7 +623,7 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
   return plan
 }
 
-export async function runHermesDiscovery(input: { query: string; offer?: string | null; location?:string|null; exclude?: string[]; excludeAccounts?: { company: string; company_domain: string | null }[]; market?:Partial<SearchMarket>; skip?: string[]; criteria?: string; reviewed?: { signals: string[]; exclude: string[] } }, deps: { apiKey: string; signal?: AbortSignal; maxUsd?: number; jobId?:string; readyTarget?:number; readYield?:()=>Promise<DiscoverCounts|null>; onVerification?:(phase:'start'|'finish')=>void; onLeadVerified?:(lead:CheckedLead)=>void|Promise<void>; onLeadWithdrawn?:(lead:CheckedLead)=>void|Promise<void>;onDiscoveryProgress?:(progress:LiveProgress)=>void|Promise<void>; onProgress?:()=>void|Promise<void>; readPage?:(url:string)=>Promise<SeenPage|null>; onPlan?:(plan:{buyer_types:string[];buyer_contacts:string[];location:string})=>void|Promise<void> }): Promise<DiscoveryRun & { usage: DiscoverUsage; stop: 'end_turn' | 'error'; failure?: Error }> {
+export async function runHermesDiscovery(input: { query: string; offer?: string | null; location?:string|null; exclude?: string[]; excludeAccounts?: { company: string; company_domain: string | null }[]; market?:Partial<SearchMarket>; skip?: string[]; criteria?: string; reviewed?: { signals: string[]; exclude: string[] } }, deps: { apiKey: string; signal?: AbortSignal; maxUsd?: number; jobId?:string; readyTarget?:number; readYield?:()=>Promise<DiscoverCounts|null>; onVerification?:(phase:'start'|'finish')=>void|Promise<void>; onLeadVerified?:(lead:CheckedLead)=>void|Promise<void>; onLeadWithdrawn?:(lead:CheckedLead)=>void|Promise<void>;onDiscoveryProgress?:(progress:LiveProgress)=>void|Promise<void>; onProgress?:()=>void|Promise<void>; readPage?:(url:string)=>Promise<SeenPage|null>; onPlan?:(plan:{buyer_types:string[];buyer_contacts:string[];location:string})=>void|Promise<void> }): Promise<DiscoveryRun & { usage: DiscoverUsage; stop: 'end_turn' | 'error'; failure?: Error }> {
   let recovery:RecoveryReport|undefined
   let pendingVenues: BuyerPlan['venues'] | undefined
   let progressFailure: unknown = null
@@ -1080,7 +1080,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
           seen.push({name,site});leads.push(personLead(person))
         }
         tallyCuts(refused)
-        if(leads.length)deps.onVerification?.('start')
+        if(leads.length)await deps.onVerification?.('start')
         const accepted = await admit(leads)
         console.info(JSON.stringify({type:'buyer_people_group',job_id:deps.jobId,people:group.length,fit:fit.length,accepted,refused}))
         continue
@@ -1251,7 +1251,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       return {lead,score:local+(own?4:0)+(page?.structured_contacts?.some(p=>p.role)?5:0)+(/linkedin\.com\/in\//i.test(lead.evidence_url)?5:0)+(/\b(owner|principal|manager|director|founder|broker|coordinator|hr)\b/i.test(source?.snippet??'')?2:0)+(/@[a-z0-9.-]+\.[a-z]{2,}/i.test(source?.snippet??'')?1:0)}
     }))
     leads.splice(0,leads.length,...ranked.sort((a,b)=>b.score-a.score).map(row=>row.lead))
-    if(leads.length)deps.onVerification?.('start')
+    if(leads.length)await deps.onVerification?.('start')
     // Owner decision 2026-12-12: a company is shown only once its research has confirmed it, so no lead is ever taken back.
     const accepted = agentMode ? await admit(leads) : Math.min(leads.length, limits.accepted - acceptedCount)
     console.info(JSON.stringify({type:'buyer_classification_result',job_id:deps.jobId,parsed:candidates.length,accepted,rejected,source_urls:byUrl.size,streaming:true,page_reads:{...readTally}}))
@@ -1265,7 +1265,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       search:async queries=>{const hits=await freeQueries(queries,usage,deps.signal,pulse,undefined,locale,sourceCooldown,true);return interleaveBuyerResults(queries,hits,12).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,page_age:null,text:null}))},
       read:readOnce,
       extract:prompt=>analyze(prompt,deps.signal,usage,deps.maxUsd??1)
-    }).finally(()=>{if(leads.length)deps.onVerification?.('finish')})
+    }).finally(async()=>{if(leads.length)await deps.onVerification?.('finish')})
     checked.push(...group.filter(l=>!excludedAccount(l.company,accountHost(l.domain))));acceptedCount+=leads.length
     if (confirmedCount() >= limits.confirmed || acceptedCount >= limits.accepted) break
     }

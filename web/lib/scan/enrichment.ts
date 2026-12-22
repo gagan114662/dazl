@@ -3,7 +3,8 @@
 // route and history report 'enriching' (see effectiveStatus). The stored status never changes, so retries, slots and queue completion
 // are untouched; only these two timestamps record the stage.
 import type Database from 'better-sqlite3'
-import type { Tx, TxBody } from '../db/client.ts'
+import type { Db, Tx, TxBody } from '../db/client.ts'
+import { attemptFence, OWNED_COMPLETED_ATTEMPT, type ScanAttempt } from './lifecycle-sql.ts'
 
 // A crashed process cannot clear the flag. After this long without an end mark the stage is reported as interrupted (not enriching),
 // so the page never waits forever. Well above the post-finish budget (90 s default) plus people search and buyer-fit.
@@ -41,4 +42,9 @@ export function beginEnrichment(db: Database.Database, jobId: string, attempt: n
 }
 export function endEnrichment(db: Database.Database, jobId: string, attempt: number): void {
   try { db.prepare("UPDATE scan_jobs SET enrich_finished_at = CAST(strftime('%s','now') AS INTEGER) WHERE id = ? AND status = 'done' AND attempts = ? AND enrich_started_at IS NOT NULL AND enrich_finished_at IS NULL").run(jobId, attempt) } catch { /* see above */ }
+}
+
+export async function finishDiscoveryEnrichment(db: Db, job: ScanAttempt, now = Math.floor(Date.now() / 1000)): Promise<void> {
+  await db.run(`UPDATE scan_jobs SET enrich_finished_at = ? WHERE ${OWNED_COMPLETED_ATTEMPT}
+    AND enrich_started_at IS NOT NULL AND enrich_finished_at IS NULL`, [now, ...attemptFence(job)])
 }

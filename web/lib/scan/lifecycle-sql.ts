@@ -51,6 +51,17 @@ export function* ownAttemptStep(t: Tx, job: ScanAttempt): TxBody<boolean> {
   return row !== undefined
 }
 
+export const OWNED_COMPLETED_ATTEMPT = "id = ? AND user_id = ? AND attempts = ? AND status = 'done' AND (error IS NULL OR error <> 'stopped_early')"
+
+export async function ownCompletedAttempt(db: Db, job: ScanAttempt): Promise<boolean> {
+  return !!await db.get(`SELECT 1 FROM scan_jobs WHERE ${OWNED_COMPLETED_ATTEMPT}`, attemptFence(job))
+}
+
+export function* ownCompletedAttemptStep(t: Tx, job: ScanAttempt): TxBody<boolean> {
+  const lock = t.kind === 'pg' ? ' FOR SHARE' : ''
+  return !!(yield* t.get(`SELECT 1 FROM scan_jobs WHERE ${OWNED_COMPLETED_ATTEMPT}${lock}`, attemptFence(job)))
+}
+
 // Diagnostics can finish after the job is terminal, but never after a different attempt owns it.
 export function* ownStoredAttemptStep(t: Tx, job: ScanAttempt): TxBody<boolean> {
   const lock = t.kind === 'pg' ? ' FOR SHARE' : ''

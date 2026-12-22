@@ -2,15 +2,17 @@ import { addEnrichmentTx, type Enrichment } from '../connectors/store.ts'
 import type { Db } from '../db/client.ts'
 import { COMPANY_INBOX_LABEL, discoverEmailLabel } from '../discover/card.ts'
 import { samePerson } from '../discover/enrich.ts'
+import { ownCompletedAttemptStep, type ScanAttempt } from './lifecycle-sql.ts'
 
 // A company inbox is separate from the single buyer and the address printed beside that buyer.
 export async function carryCrawledContact(db: Db, tenantId: string, leadId: string, person: string | null,
-  denied: (name: string | null, email: string | null) => boolean, only?: 'person' | 'email'): Promise<void> {
+  denied: (name: string | null, email: string | null) => boolean, only?: 'person' | 'email', attempt?: ScanAttempt): Promise<void> {
   await db.tx(function* (t) {
+    if (attempt && (attempt.user_id !== tenantId || !(yield* ownCompletedAttemptStep(t, attempt)))) return
     // Two passes over the same lead must see one another's published inbox before adding a second one.
     const lock = t.kind === 'pg' ? ' FOR UPDATE OF l' : ''
     const own = yield* t.get(`SELECT l.id FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
-      WHERE l.id = ? AND j.user_id = ?${lock}`, [leadId, tenantId])
+      WHERE l.id = ? AND j.user_id = ?${attempt ? ' AND j.id = ?' : ''}${lock}`, [leadId, tenantId, ...(attempt ? [attempt.id] : [])])
     if (!own) return
     const stored = yield* t.all<Enrichment>(`SELECT connector, kind, value, label, confidence, source_url, source_date, retrieved_at
       FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND (

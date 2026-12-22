@@ -1,6 +1,7 @@
 import { savedCompetitor } from './competitor-hold.ts'
 import { runClaudeWebSearch, ClaudeSearchError, CLAUDE_SEARCH_MODEL, CLAUDE_COMPANY_FIRST_MAX_CALLS, COMPANY_FIRST_MAX_PUBLISHER_READS, type ClaudeSearchEstimate, type ClaudeSearchUsage } from '../llm/claude-web-search.ts'
 import { skipKinds } from '../search/skip-kinds.ts'
+import { readSkipKinds } from '../auth-db.ts'
 import { tableExists } from '../outreach/send-budget.ts'
 import { scanModelProviders } from '../llm/subscription-provider.ts'
 import { onChatgptTest, withChatgptTestIn } from '../llm/chatgpt-test.ts'
@@ -39,7 +40,7 @@ import type { Vendor } from '../llm/vendors.ts'
 import { runAutopilot } from '../outreach/autopilot.ts'
 import { insertHeldLeadStep, insertVerifiedLeadStep, MAX_ATTEMPTS, STALE_RUNNING_S, reapStaleJobs, markSeenBefore } from './store.ts'
 import { KEEP_MODEL_CALLS_JOB_SQL, SETTLE_FREE_ORPHANS_JOB_SQL } from './free-orphans.ts'
-import { attemptFence, CLAIMED_JOB_COLUMNS, claimSelectedScanStep, finalizeScanStep, handBackScanStep, ownAttemptStep, ownStoredAttemptStep, renewOwnedAttempt, RENEW_OWNED_ATTEMPT, OWNED_ATTEMPT, type ScanAttempt } from './lifecycle-sql.ts'
+import { attemptFence, CLAIMED_JOB_COLUMNS, claimSelectedScanStep, finalizeScanStep, handBackScanStep, ownAttemptStep, ownCompletedAttempt, ownStoredAttemptStep, renewOwnedAttempt, RENEW_OWNED_ATTEMPT, OWNED_ATTEMPT, type ScanAttempt } from './lifecycle-sql.ts'
 import { kickQueueRunner, queueTenants } from './queue-runner.ts'
 import { kickSharedScanQueue, sharedScanQueue, renewScanLeases } from '../queue/scan-claimer.ts'
 import { RELEASE_CREATION_RESERVE_SQL, RELEASE_REFUSAL_RESERVE_SQL, SETTLE_REAPED_TRIAL_SQL } from '../billing/trial-reap.ts'
@@ -99,7 +100,7 @@ import { enrichJobSignals } from '../signals/index.ts'
 import { techQueries } from '../signals/tech-observations.ts'
 import { compileTargeting, planConditions } from './targeting.ts'
 import { applySalesHiringGate, requestedGateRoles, failClosedSalesHiring, persistHeldState, postingKey, type QuoteEvidence, type HeldLead } from './sales-hiring-gate.ts'
-import { beginDiscoveryEnrichmentStep, beginEnrichment, endEnrichment, recordInlineVerificationStep, ENRICH_STALE_S } from './enrichment.ts'
+import { beginDiscoveryEnrichmentStep, beginEnrichment, endEnrichment, finishDiscoveryEnrichment, recordInlineVerificationStep, ENRICH_STALE_S } from './enrichment.ts'
 import { snapshotLeads, completeLeads } from './completion.ts'
 import { regradeFromKeptContacts, enforceContactSource } from './contact-agreement.ts'
 import { primarySignalKind, type SignalId } from './score.ts'
@@ -1546,8 +1547,8 @@ export function companyFirstTargetStep(distinct: number, target: number, isFundi
 }
 
 // The seller's own "don't approach" kinds (Settings), read when the search runs. A database without the column yet has none.
-function sellerSkipKinds(db: { prepare: (sql: string) => unknown }, userId: string): string[] {
-  try { return skipKinds(((db.prepare('SELECT skip_kinds FROM users WHERE id = ?') as { get: (id: string) => unknown }).get(userId) as { skip_kinds: string | null } | undefined)?.skip_kinds) } catch { return [] }
+async function sellerSkipKinds(db: Db, userId: string): Promise<string[]> {
+  try { return skipKinds(await readSkipKinds(db, userId)) } catch { return [] }
 }
 export async function runJob(db: Database.Database, job: Job, deps: RunDeps = {}): Promise<'done' | 'failed' | 'retry'> {
   const capture = beginScanTrace(job, deps)
@@ -2016,21 +2017,25 @@ export function withdrawDiscoveryLead(db: DbLike, job: Job, lead: CheckedLead): 
   return 'kind' in db ? db.tx(withdraw) : sqliteTransaction(db, withdraw)
 }
 
-async function runDiscoverLane(db: Database.Database, job: Job, key: string, spendGuards: SpendGuard[], ledger: SourceRunLedger, profileProvider: Provider, { fetchImpl, fetchPage, crawlGet, freeSiteFetch, onApolloEvidence, leadEngine, leadEngineSleep }: Pick<RunDeps, 'fetchImpl' | 'fetchPage' | 'crawlGet' | 'freeSiteFetch' | 'onApolloEvidence' | 'leadEngine' | 'leadEngineSleep'>, discover: typeof discoverLeads = discoverLeads, enrich: typeof enrichLeads | null = enrichLeads, trialReserveUsd: number | null = null): Promise<'done' | 'failed'> {
-  const scanDb = sqliteDb(db)
+export async function runDiscoverLane(db: DbLike, job: Job, key: string, spendGuards: SpendGuard[], ledger: SourceRunLedger, profileProvider: Provider, { fetchImpl, fetchPage, crawlGet, freeSiteFetch, onApolloEvidence, leadEngine, leadEngineSleep }: Pick<RunDeps, 'fetchImpl' | 'fetchPage' | 'crawlGet' | 'freeSiteFetch' | 'onApolloEvidence' | 'leadEngine' | 'leadEngineSleep'>, discover: typeof discoverLeads = discoverLeads, enrich: typeof enrichLeads | null = enrichLeads, trialReserveUsd: number | null = null): Promise<'done' | 'failed'> {
+  const scanDb = asDb(db)
   // Once discovery is over, a storage error must not requeue provider work.
   // Preserve a known stop when only its report failed, especially an unknown
   // charge. A failed result write gets one local attempt to keep the companies.
-  function finishDiscovery(reason: string | null, out: VerifyOutcome | null = null, count: number | null = null, publication?: DiscoveryPublication): boolean {
+  async function finishDiscovery(reason: string | null, out: VerifyOutcome | null = null, count: number | null = null, publication?: DiscoveryPublication): Promise<boolean> {
     try {
-      return finish(db, job, reason ? 'failed' : 'done', reason, out, count, ledger, out ? 'discover' : undefined, publication)
+      const status = reason ? 'failed' : 'done'
+      return 'kind' in db
+        ? await finish(db, job, status, reason, out, count, ledger, out ? 'discover' : undefined, publication)
+        : finish(db, job, status, reason, out, count, ledger, out ? 'discover' : undefined, publication)
     } catch (error) {
       if (!out && reason) throw new DiscoverySaveFailed(reason, { cause: error })
       const code = reason === 'accounting_uncertain' ? reason : 'discovery_save_failed'
       failureCause.set(job, error)
       ledger.report({ stop: { code, spend_refusal_reason: null } })
       try {
-        finish(db, job, 'failed', code, out, count, ledger, 'discover')
+        if ('kind' in db) await finish(db, job, 'failed', code, out, count, ledger, 'discover')
+        else finish(db, job, 'failed', code, out, count, ledger, 'discover')
       } catch (cause) {
         throw new DiscoverySaveFailed(code, { cause })
       }
@@ -2038,9 +2043,9 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     }
   }
   let rules: ReturnType<typeof discoveryRules>
-  try { rules = discoveryRules(db, job) } catch {
+  try { rules = 'kind' in db ? await readDiscoveryRules(db, job) : discoveryRules(db, job) } catch {
     ledger.report({ stop: { code: 'feedback_unreadable', spend_refusal_reason: null } })
-    finishDiscovery('feedback_unreadable')
+    await finishDiscovery('feedback_unreadable')
     return 'failed'
   }
   const sells = await scanDb.get<{ offer: string | null; seller: string | null; icp_inferred: number | null }>(
@@ -2111,7 +2116,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     ledger.record('search:claude_discover', 'skipped_hold')
     ledger.report({ stop: { code: 'budget_stopped', spend_refusal_reason: tightest.reason, room: { left_usd: Math.max(0, Math.floor((Number.isFinite(room) ? room : 0) * 100) / 100), needed_usd: DISCOVER_TRIAL_MIN_USD } } })
     await stopSavedSearch()
-    finishDiscovery('budget_stopped')
+    await finishDiscovery('budget_stopped')
     return 'failed'
   }
   // The engine cannot measure what its researchers cost, so every engine search ends with an uncertain cost. On a scan with a spend
@@ -2132,7 +2137,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   const reserveUsd = searchReserveUsd(job, room, viaEngine)
   const source = 'search:claude_discover'
   ledger.record(source, 'started')
-  assertOwned(db, job)
+  await assertOwned(scanDb, job)
   const excludeAccounts = job.watch_id ? await readWatchExclusions(scanDb, job.user_id, job.watch_id) : []
   const known = [...new Set(excludeAccounts.map(r => r.company))]
   let providerDispatchStarted = false, providerAccepted = 0, providerUnanswered = 0
@@ -2175,11 +2180,27 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     usedHermes = true
     if (!job.watch_id) known.push(...await readInterruptedCompanies(scanDb, job, sells?.offer || sells?.seller || null))
     const result = await runHermesDiscovery(
-      { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, location:job.location, exclude: known, ...(excludeAccounts.length ? { excludeAccounts } : {}), market, skip: sellerSkipKinds(db, job.user_id), criteria, reviewed },
+      { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, location:job.location, exclude: known, ...(excludeAccounts.length ? { excludeAccounts } : {}), market, skip: await sellerSkipKinds(scanDb, job.user_id), criteria, reviewed },
       { apiKey: key, signal: undefined, jobId: job.id,
         readyTarget: configuredWantShown(),
-        readYield: () => discoverJobCounts(sqliteDb(db), job.user_id, job.id),
-        onPlan: async plan=>{ await saveSearchBuyers(scanDb, job.user_id, sells?.offer ?? null, plan) }, onLeadVerified: websites.publish, onLeadWithdrawn: lead=>withdrawDiscoveryLead(db,job,lead), onDiscoveryProgress: progress => ledger.recordDiscoveryProgress(progress), onProgress: async()=>{ assertOwned(db,job); if(sharedScanQueue()){const queue=process.env.DATABASE_URL?await getDb():sqliteDb(db);await renewScanLeases(queue,sqliteDb(db),STALE_RUNNING_S)} }, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: hermesSearchEnabled() && (process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === job.user_id && id.trim() !== '*') ? Infinity : searchCapByUser(job.user_id) ?? Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8),
+        readYield: () => discoverJobCounts(scanDb, job.user_id, job.id),
+        onPlan: async plan => { await saveSearchBuyers(scanDb, job.user_id, sells?.offer ?? null, plan) },
+        onLeadVerified: websites.publish,
+        onLeadWithdrawn: lead => withdrawDiscoveryLead(scanDb, job, lead),
+        onDiscoveryProgress: progress => ledger.recordDiscoveryProgress(progress),
+        onProgress: async () => {
+          await assertOwned(scanDb, job)
+          if (sharedScanQueue()) {
+            const queue = scanDb.kind === 'sqlite' && process.env.DATABASE_URL ? await getDb() : scanDb
+            await renewScanLeases(queue, scanDb, STALE_RUNNING_S)
+          }
+        },
+        onVerification: async phase => {
+          await assertOwned(scanDb, job)
+          if (phase === 'start') verificationStarted = Math.floor(Date.now() / 1000)
+          else verificationFinished = Math.floor(Date.now() / 1000)
+        },
+        maxUsd: hermesSearchEnabled() && (process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === job.user_id && id.trim() !== '*') ? Infinity : searchCapByUser(job.user_id) ?? Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8),
         // A test hands in its own page reader (fetchPage), as every other step of a scan takes it; without one the search reads the web itself.
         ...(fetchPage ? { readPage: async (url: string) => { const page = await fetchPage(url); return page && 'text' in page ? seenPage(url, page) : null } } : {}) }
     ).then(async result => {
@@ -2254,16 +2275,16 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     } else await hold?.settle(providerDispatchStarted ? null : 0)
     failureCause.set(job, e)
     // #2124: a SpendRefused is a pre-send refusal (a budget/limit/accounting stop) - report the honest refusal code, never source_error.
-    if (e instanceof SpendRefused) { const code = refusalCode(e, ledger); ledger.report({ stop: { code, spend_refusal_reason: e.reason } }); finishDiscovery(code); return 'failed' }
+    if (e instanceof SpendRefused) { const code = refusalCode(e, ledger); ledger.report({ stop: { code, spend_refusal_reason: e.reason } }); await finishDiscovery(code); return 'failed' }
     if (e instanceof Error && ['search_sources_unavailable', 'discovery_model_unavailable'].includes(e.message)) {
-      ledger.record(source, 'error'); finishDiscovery(e.message); return 'failed'
+      ledger.record(source, 'error'); await finishDiscovery(e.message); return 'failed'
     }
     // An incomplete plan did not query a public source. A refusal or a
     // reservation with no final cost still takes precedence over editing.
     if (usedHermes && e instanceof Error && e.message === 'buyer_intent_unresolved' &&
         !spendAttemptUncertain() && spendAttemptRejected() === null) {
       ledger.report({ stop: { code: 'buyer_intent_unresolved', spend_refusal_reason: null } })
-      finishDiscovery('buyer_intent_unresolved')
+      await finishDiscovery('buyer_intent_unresolved')
       return 'failed'
     }
     ledger.record(source, 'error')
@@ -2277,7 +2298,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
         : rejected !== null ? rejectionCode(rejected) : message === 'provider_rejected' ? 'provider_rejected' : null
       if (code) {
         ledger.report({ stop: { code, spend_refusal_reason: null } })
-        finishDiscovery(code)
+        await finishDiscovery(code)
         return 'failed'
       }
     }
@@ -2289,11 +2310,11 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     // What the person can do about it (their key, our service, or the request itself) goes into the report's stop block: it decides the words.
     const kind = refused ? refusalKind(outcomeOfFailure(e).class, job.funded_by === 'trial') : null
     if (kind) ledger.report({ stop: { code: refusalScanCode(answer.status!), spend_refusal_reason: null, provider_refusal: kind } })
-    finishDiscovery(usedEngine ? (providerDispatchStarted ? 'accounting_uncertain' : 'source_error') : refused ? refusalScanCode(answer.status!) : status === 401 || status === 403 ? 'key_rejected' : status === 429 ? 'provider_rate_limited' : providerDispatchStarted ? 'accounting_uncertain' : 'source_error')
+    await finishDiscovery(usedEngine ? (providerDispatchStarted ? 'accounting_uncertain' : 'source_error') : refused ? refusalScanCode(answer.status!) : status === 401 || status === 403 ? 'key_rejected' : status === 429 ? 'provider_rate_limited' : providerDispatchStarted ? 'accounting_uncertain' : 'source_error')
     return 'failed'
   }
   await hold?.settle(run.accountingUncertain ? null : run.usd)
-  assertOwned(db, job)
+  await assertOwned(scanDb, job)
   const now = Math.floor(Date.now() / 1000)
   const candidates = run.leads.filter(l => l.evidence_url.length <= 500)
   const policyDrops: Record<string, number> = {}
@@ -2306,7 +2327,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
       continue
     }
     // The full check can identify a domain that the partial result did not yet have.
-    if (usedHermes) withdrawDiscoveryLead(db, job, lead)
+    if (usedHermes) await withdrawDiscoveryLead(scanDb, job, lead)
     const code = reason.split(':')[0]
     policyDrops[code] = (policyDrops[code] ?? 0) + 1
     auditDrop(decisions)([discoveredLead(lead, now)], reason)
@@ -2335,7 +2356,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   if (researchInterrupted) {
     ledger.report({ stop: { code: 'research_interrupted', spend_refusal_reason: null } })
     ledger.record(source, 'error')
-    finishDiscovery('research_interrupted', out, candidates.length)
+    await finishDiscovery('research_interrupted', out, candidates.length)
     return 'failed'
   }
   if (run.budget_stop) ledger.report({ stop: { code: 'budget_stopped', spend_refusal_reason: run.budget_stop.reason } })
@@ -2412,7 +2433,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
       yield* recordInlineVerificationStep(t, job.id, job.user_id, job.attempts, verificationStarted, verificationFinished)
     }
   }
-  const published = finishDiscovery(run.discoveryUncertain ? 'accounting_uncertain' : null,
+  const published = await finishDiscovery(run.discoveryUncertain ? 'accounting_uncertain' : null,
     out, candidates.length, { saveContacts, markEnrichment })
   if (!published || run.discoveryUncertain) return 'failed'
   if (crawlPending) {
@@ -2420,7 +2441,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     try {
       const signal = AbortSignal.timeout(postFinishBudgetMs())
       const findSite = jobBankDomainLookups.size
-        ? freeSiteFinderFor(db, job, { freeSiteFetch, crawlGet }, signal)
+        ? freeSiteFinderFor(scanDb, job, { freeSiteFetch, crawlGet }, signal)
         : undefined
       await crawlJob(scanDb, job.user_id, job.id, {
         attempt: { number: job.attempts, phase: 'done' },
@@ -2436,7 +2457,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
         ...(onApolloEvidence ? { onContactReadComplete: (id: string) => { completedCrawlIds.push(id) } } : {}),
         ...(findSite ? {
           findSites: async (company, where, id) => {
-            if (!jobBankDomainLookups.has(id) || !postFinishAliveStrict(db, job)) return []
+            if (!jobBankDomainLookups.has(id) || !await ownCompletedAttempt(scanDb, job)) return []
             const city = where[0]?.split(',')[0].trim()
             if (where.length !== 1 || !city || isCountryOrRegion(city)) return []
             return findSite(company, where)
@@ -2444,7 +2465,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
         } : {}),
         ...(crawlGet ? { get: crawlGet } : {}),
       })
-      if (postFinishAliveStrict(db, job)) {
+      if (await ownCompletedAttempt(scanDb, job)) {
         // Discovery cards read their own connector. Carry over the strict crawl's
         // single buyer and any personal address proven on that buyer's page.
         for (const { id, person } of needsContactCrawl) {
@@ -2453,24 +2474,25 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
           // Also check records already stored before this crawl. A rejected pair's
           // address and name are inseparable, even if only the address was rejected.
           await carryCrawledContact(scanDb, job.user_id, id, person, (name, email) =>
-            rules.personHeld(lead.company, lead.domain, name, email) || !!rules.accountHold({ ...lead, email }))
+            rules.personHeld(lead.company, lead.domain, name, email) || !!rules.accountHold({ ...lead, email }), undefined, job)
         }
         if (onApolloEvidence) {
-          try { onApolloEvidence(await collectApolloScanEvidence(sqliteDb(db), job.user_id, job.id, completedCrawlIds, new Date(now * 1000))) }
+          try { onApolloEvidence(await collectApolloScanEvidence(scanDb, job.user_id, job.id, completedCrawlIds, new Date(now * 1000))) }
           catch { /* evidence observation never changes the scan result */ }
         }
       }
     } finally {
-      endEnrichment(db, job.id, job.attempts)
+      try { await finishDiscoveryEnrichment(scanDb, job) }
+      catch (e) { captureError(e, { source: 'worker', where: 'scan:finish-enrichment', tenantId: job.user_id, ref: job.id }) }
     }
   } else if (!needsContactCrawl.length && onApolloEvidence) {
     try { onApolloEvidence([]) } catch { /* evidence observation never changes the scan result */ }
   }
   // LinkedIn posts the run turned up: when this workspace has connected dazl Connect, the user's own browser reads who engaged with
   // them, and those people arrive later as leads of this request (lib/linkedin-tasks/engagers.ts). Never fails the scan.
-  try { await enqueuePostEngagement(sqliteDb(db), job.user_id, job.id, [...checked.map(l => l.evidence_url), ...run.pages]) } catch { /* the scan's own leads stand */ }
+  try { await enqueuePostEngagement(scanDb, job.user_id, job.id, [...checked.map(l => l.evidence_url), ...run.pages]) } catch { /* the scan's own leads stand */ }
   // ...and the company People page of a lead whose person has no LinkedIn profile yet (lib/linkedin-tasks/lane-people.ts)
-  try { await enqueueLanePeople(sqliteDb(db), job.user_id, job.id, forLinkedIn) } catch { /* the scan's own leads stand */ }
+  try { await enqueueLanePeople(scanDb, job.user_id, job.id, forLinkedIn) } catch { /* the scan's own leads stand */ }
   return 'done'
 }
 
@@ -3760,7 +3782,7 @@ export function siteFinderFor(db: Database.Database, job: Job, deps: { fetchImpl
 // that step off (an injected test fetch reaches it only with DAZL_FREE_WEB_SEARCH=1).
 export const FREE_SITE_LOOKUPS_PER_SCAN = MAX_SITES_PER_SCAN   // as many lookups as sites read (SITECRAWL_MAX_SITES)
 export type SiteFinder = ((company: string, where: string[]) => Promise<string[]>) & { recordSite?: (site: string, company: string) => boolean }
-export function freeSiteFinderFor(db: Database.Database, job: Job, deps: { freeSiteFetch?: typeof fetch; freeSiteClock?: { sleep: (ms: number) => Promise<void>; now: () => number }; crawlGet?: unknown; env?: Record<string, string | undefined> }, signal?: AbortSignal): SiteFinder | undefined {
+export function freeSiteFinderFor(db: DbLike, job: Job, deps: { freeSiteFetch?: typeof fetch; freeSiteClock?: { sleep: (ms: number) => Promise<void>; now: () => number }; crawlGet?: unknown; env?: Record<string, string | undefined> }, signal?: AbortSignal): SiteFinder | undefined {
   if ((deps.env ?? process.env).DAZL_FREE_SITE_FINDER === '0') return undefined
   // a run whose crawl fetch is injected (tests, fixtures) never reaches the public internet through this finder unless its fetch is injected too
   if (deps.crawlGet && !deps.freeSiteFetch) return undefined
@@ -3769,7 +3791,7 @@ export function freeSiteFinderFor(db: Database.Database, job: Job, deps: { freeS
   // 1289-F2: a public-record mark is bound to the company whose OWN lookup returned it (exact name key, "Group" kept), never to the host alone
   const records = new Set<string>()
   const recordKey = (site: string, company: string) => `${siteCompanyKey(company)}\u0000${site}`   // 1289-F2 r3: the same key as the answer cache
-  const note = (company: string, outcome: string, results: number) => { try { audit(db, { tenantId: job.user_id, connector: 'sitecrawl', jobId: job.id, lookup: company, status: `site_free_${outcome}`.slice(0, 60), results }) } catch { /* the audit write never affects the crawl */ } }
+  const note = async (company: string, outcome: string, results: number) => { try { await writeAudit(asDb(db), { tenantId: job.user_id, connector: 'sitecrawl', jobId: job.id, lookup: company, status: `site_free_${outcome}`.slice(0, 60), results }) } catch { /* the audit write never affects the crawl */ } }
   const find = (company: string, where: string[]): Promise<string[]> => {
     if (hostNamesFor(company).length === 0) return Promise.resolve([])
     const key = siteCompanyKey(company)   // 1289-F2 r3: accents folded, no letter deleted, "Group" kept
@@ -3792,9 +3814,9 @@ export function freeSiteFinderFor(db: Database.Database, job: Job, deps: { freeS
         // 1289-F3: a source that failed or was cancelled is named in the audit ("osm" keeps the row inside the 60-character status); with no host, the lookup is failed/cancelled, not no_match
         const incomplete = (Object.entries(outcomes) as [string, string | undefined][]).filter(([, o]) => o === 'failed' || o === 'cancelled')
         const head = hosts.length > 0 ? `ok_${from}` : incomplete.some(([, o]) => o === 'failed') ? 'failed' : incomplete.length > 0 ? 'cancelled' : 'no_match'
-        note(company, `${head}${incomplete.map(([s, o]) => ` ${s === 'openstreetmap' ? 'osm' : s}=${o}`).join('')}`, hosts.length)
+        await note(company, `${head}${incomplete.map(([s, o]) => ` ${s === 'openstreetmap' ? 'osm' : s}=${o}`).join('')}`, hosts.length)
         return hosts
-      } catch { note(company, 'error', 0); return [] }
+      } catch { await note(company, 'error', 0); return [] }
     })()
     answers.set(key, answer)
     return answer
