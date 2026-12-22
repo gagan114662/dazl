@@ -678,7 +678,7 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
       const basis = db.prepare(`SELECT l.company, l.name, l.signal, l.source_url
         FROM outreach_messages m JOIN leads l ON l.id = m.lead_id
         JOIN scan_jobs j ON j.id = l.scan_job_id AND j.user_id = m.tenant_id
-        WHERE m.tenant_id = ? AND m.id = ? AND m.lead_id = ? AND m.to_email = ? AND m.thread_id IS ? AND m.status = 'sent'`)
+        WHERE m.tenant_id = ? AND m.id = ? AND m.lead_id = ? AND m.to_email = ? AND COALESCE(m.thread_id, '') = COALESCE(?, '') AND m.status = 'sent'`)
         .get(tenantId, s.message_id, s.lead_id, s.to_email, s.thread_id) as { company: string; name: string; signal: string; source_url: string } | undefined
       const sender = getSettings(db, tenantId)
       const booking = sender?.booking_url
