@@ -26,3 +26,7 @@
    PROD_KNOWN_HOSTS (optional PROD_DEPLOY_CMD, default `sudo /usr/local/lib/dazl-prod/deploy-prod.sh`, the installer: it refuses a commit that is not on main or has no pass on staging).
    Optional repo variables PROD_DEPLOY_ROLE_ARN and PROD_SSH_GROUP_ID: when set, the job opens port 22 to its own
    runner for the run and closes it after (`ops/aws/prod-deploy-ssh-role.md`); unset, nothing changes.
+   Staging's hold covers this run: the release renews it to 121 minutes before dazl.ai is switched, and to 40 minutes after the switch for
+   the SSH cleanup and post-switch checks. Staging refuses a live commit whose receipt is pending, incomplete or unknown, and redeploys a
+   complete receipt that names other scripts with the verified ones before its checks run. `docs/STAGING.md`, "Release receipts, redeploys and holds",
+   has the detail.
