@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3'
-import type { Db } from '../db/client.ts'
+import { sqliteTransaction, type Db, type Tx, type TxBody } from '../db/client.ts'
 import { dedupKey } from './evidence.ts'
 import type { Candidate } from './evidence.ts'
 import { writeSourceStats, type SourceStats } from '../search/trace.ts'
@@ -169,24 +169,30 @@ export class SourceRunLedger {
     for (const sources of byUrl.values()) for (const source of sources) this.candidates(source, [])
     for (const row of rows) for (const collector of byUrl.get(row.source_url) ?? []) this.candidates(collector, [row])
   }
-  // Called inside finish's existing job-ownership transaction, after inserts.
-  write(db: Database.Database, jobId: string, attempt: number, verified: Candidate[] | null, review: Candidate[] | null, insertedKeys: Set<string>): void {
+  // The caller holds the job's attempt lock until leads, counts and their attribution commit together.
+  *writeAttributionStep(t: Tx, jobId: string, attempt: number, verified: Candidate[] | null, review: Candidate[] | null, insertedKeys: Set<string>): TxBody<void> {
     const verifiedKeys = new Set(verified?.map(evidenceKey))
     const reviewKeys = new Set(review?.map(evidenceKey))
-    const stored = db.prepare('SELECT id, company, name, signal, source_url, dedup_key FROM leads WHERE scan_job_id = ?').all(jobId) as (Candidate & { id: string; dedup_key: string })[]
-    const ins = db.prepare(UPSERT_SOURCE_RUN_SQL)
+    const stored = yield* t.all<Pick<Candidate, 'company' | 'name' | 'source_url'> & { id: string }>(
+      'SELECT id, company, name, source_url FROM leads WHERE scan_job_id = ?', [jobId])
     for (const [collector, run] of this.runs) {
       const count = (keys: Set<string>) => [...run.candidates].filter(k => keys.has(k)).length
-      ins.run(jobId, attempt, collector, run.status === 'started' ? 'error' : run.status, run.evidence, run.observed || run.evidence === 0 ? run.candidates.size : null, verified && (run.observed || run.evidence === 0) ? count(verifiedKeys) : null, review && (run.observed || run.evidence === 0) ? count(reviewKeys) : null, [...run.candidates].filter(k => insertedKeys.has(k)).length)
+      yield* t.run(UPSERT_SOURCE_RUN_SQL, [jobId, attempt, collector, run.status === 'started' ? 'error' : run.status, run.evidence,
+        run.observed || run.evidence === 0 ? run.candidates.size : null,
+        verified && (run.observed || run.evidence === 0) ? count(verifiedKeys) : null,
+        review && (run.observed || run.evidence === 0) ? count(reviewKeys) : null, count(insertedKeys)])
     }
-    for (const [collector, s] of this.diag) writeSourceStats(db, jobId, attempt, collector, s) // on unless DAZL_SOURCE_STATS=0; never throws
-    this.flushModelCalls(db, jobId, attempt) // never throws; failed and retried attempts included
-    // #1205 review (F2): the saved report carries each skipped source's named reason, not only the progress row
+    for (const l of stored) for (const collector of this.credits.get(evidenceKey(l)) ?? []) {
+      yield* t.run(LINK_LEAD_SOURCE_SQL, [l.id, collector, attempt])
+    }
+  }
+  write(db: Database.Database, jobId: string, attempt: number, verified: Candidate[] | null, review: Candidate[] | null, insertedKeys: Set<string>): void {
+    sqliteTransaction(db, t => this.writeAttributionStep(t, jobId, attempt, verified, review, insertedKeys))
+    for (const [collector, s] of this.diag) writeSourceStats(db, jobId, attempt, collector, s)
+    this.flushModelCalls(db, jobId, attempt)
     const source_skips = [...this.runs].flatMap(([source, run]) => { const reason = skipNote(run.status); return reason ? [{ source, status: run.status, reason }] : [] })
     this.parts = { ...this.parts, model: this.modelSummary(), source_skips }
-    writeRunReport(db, jobId, attempt, buildRunReport(this.parts, verified ? verified.map(r => ({ key: evidenceKey(r) })) : null, review ? review.map(r => ({ key: evidenceKey(r), review_reason: (r as { review_reason?: string }).review_reason })) : null, attempt)) // never throws
-    const link = db.prepare(LINK_LEAD_SOURCE_SQL)
-    for (const l of stored) for (const collector of this.credits.get(evidenceKey(l)) ?? []) link.run(l.id, collector, attempt)
+    writeRunReport(db, jobId, attempt, buildRunReport(this.parts, verified ? verified.map(r => ({ key: evidenceKey(r) })) : null, review ? review.map(r => ({ key: evidenceKey(r), review_reason: (r as { review_reason?: string }).review_reason })) : null, attempt))
   }
 }
 
