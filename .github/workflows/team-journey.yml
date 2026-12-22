@@ -1,0 +1,86 @@
+name: team-journey
+# The Team workspace browser journey (web/test/ui/team.ui.mjs: invite, join, roles, removal, replayed link, at 1280 px and
+# 390 px) on the production build, on a GitHub-hosted runner. Playwright and its Chromium headless shell are installed on
+# that runner for this job only, so the journey needs no browser installed on a machine of our own. It runs ten times in a
+# row by default; any failed expectation or NOT RUN (exit 1 or 2) fails the job. Its screenshots are the run's
+# team-journey artifact.
+# It runs on pull requests that change what the journey covers, and on demand for any branch:
+#   gh workflow run team-journey.yml --ref <branch> -f runs=10
+# No secrets: the server runs under the test network fence with a throwaway database, so nothing is scanned, sent or billed.
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/team-journey.yml'
+      - 'web/test/ui/team.ui.mjs'
+      - 'web/test/smoke/harness.mjs'
+      - 'web/test/helpers/net-fence.ts'
+      - 'web/app/app/settings/page.tsx'
+      - 'web/app/app/settings/team-panel.tsx'
+      - 'web/app/app/join/**'
+      - 'web/app/api/workspace/**'
+      - 'web/lib/workspace*'
+      - 'web/lib/invite-return.ts'
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: 'Journeys in a row (1 to 20)'
+        required: false
+        default: '10'
+permissions:
+  contents: read
+concurrency:
+  group: team-journey-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  team-journey:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: web
+    env:
+      SITECRAWL_ENABLED: '0'
+      NEWS_SEARCH_ENABLED: '0'
+      NEXT_TELEMETRY_DISABLED: '1'
+      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/team-journey-browser
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      # Playwright is not an app dependency: installed for this job only, the lockfile untouched. The headless shell is
+      # what chromium.launch() starts in headless mode; --with-deps installs its OS libraries on this runner each time.
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/team-journey-browser
+          key: playwright-team-journey-shell-v1-1.63.0-${{ runner.os }}-${{ runner.arch }}
+      - name: Install Playwright for this job
+        run: |
+          set -euo pipefail
+          npm install --no-save --package-lock=false playwright@1.63.0
+          npx playwright install --with-deps --only-shell chromium
+      - name: Team workspace journey, desktop and phone
+        env:
+          RUNS: ${{ inputs.runs || '10' }}
+          SHOTS_ROOT: ${{ runner.temp }}/team-journey-shots
+        run: |
+          set -euo pipefail
+          [[ "$RUNS" =~ ^([1-9]|1[0-9]|20)$ ]] || { echo "::error::runs must be a whole number from 1 to 20, got '$RUNS'"; exit 1; }
+          for i in $(seq 1 "$RUNS"); do
+            SHOTS="$SHOTS_ROOT/run-$i" node test/ui/team.ui.mjs
+            echo "Team journey $i of $RUNS passed"
+          done
+      - uses: actions/upload-artifact@v4
+        if: success() || failure()
+        with:
+          name: team-journey-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/team-journey-shots
+          retention-days: 14
+          if-no-files-found: error
