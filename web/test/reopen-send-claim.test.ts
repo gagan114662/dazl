@@ -8,8 +8,9 @@ import { migrateOutreach } from '../lib/outreach/store.ts'
 import { migrateReplies } from '../lib/outreach/replies.ts'
 import { migrateLedger } from '../lib/outreach/ledger.ts'
 import { saveSettings, suppress } from '../lib/outreach/service.ts'
-import { completeOAuth, startOAuth } from '../lib/gmail/oauth.ts'
-import { createReopenDraft, migrateReopen, sendReopen } from '../lib/outreach/reopen.ts'
+import { completeOAuth, gmailStatus, startOAuth } from '../lib/gmail/oauth.ts'
+import { createReopenDraft, editReopen, listReopens, migrateReopen, sendReopen, skipReopen } from '../lib/outreach/reopen.ts'
+import { anyUncertainSend } from '../lib/outreach/send-budget.ts'
 const master = randomBytes(32)
 const env = { GOOGLE_CLIENT_ID: 'cid.apps.googleusercontent.com', GOOGLE_CLIENT_SECRET: 'csecret', PUBLIC_BASE_URL: 'https://app.test' }
 const NOW = 1_800_000_000
@@ -21,9 +22,12 @@ function mk() {
   saveSettings(db, 'A', { sender_name: 'G', postal_address: '1 King St W, Toronto ON, Canada', booking_url: null })
   return db
 }
-async function seed(db: Database.Database) {
+async function connect(db: Database.Database) {
   const state = new URL(startOAuth(db, 'A', { env, now: NOW })).searchParams.get('state')!
-  await completeOAuth(db, 'A', 'code', state, { env, master, now: NOW, fetchImpl: (async () => json({ refresh_token: 'rt', scope: 'openid email https://www.googleapis.com/auth/gmail.send', id_token: idToken('me@acme.example') })) as unknown as typeof fetch })
+  await completeOAuth(db, 'A', 'code', state, { env, master, now: NOW, fetchImpl: async () => json({ refresh_token: 'rt', scope: 'openid email https://www.googleapis.com/auth/gmail.send', id_token: idToken('me@acme.example') }) })
+}
+async function seed(db: Database.Database) {
+  await connect(db)
   const tid = 'thread-x1', lid = 'lead-x1', email = 'pat@acme.com'
   db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status) VALUES ('job-x1','A','b','i','l','running')").run()
   db.prepare("INSERT INTO leads (id, scan_job_id, name, company, contact, signal, source_url) VALUES (?, 'job-x1','Pat','Acme','pat@acme.com','hiring AEs','https://n.com/a')").run(lid)
@@ -36,7 +40,6 @@ async function seed(db: Database.Database) {
   return tid
 }
 const tokenFetch = (async () => ({ ok: true, json: async () => ({ access_token: 'x' }) })) as never
-import { skipReopen, listReopens } from '../lib/outreach/reopen.ts'
 test('concurrent sendReopen on one draft sends exactly once; the loser is told the outcome is not settled', async () => {
   const db = mk(); const tid = await seed(db)
   let sends = 0
@@ -60,6 +63,45 @@ test('a send that throws is never resent: claim stays, retry and skip are refuse
   assert.throws(() => skipReopen(db, 'A', tid), /send_uncertain/)
   assert.equal(sends, 1)
 })
+for (const [status, replaced] of [[401, false], [401, true], [503, false]] as const) {
+  test(`#1804: warm re-open after a successful refresh and Gmail send HTTP ${status}${replaced ? ' from the old connection' : ''}`, async t => {
+    const db = mk(); t.after(() => db.close())
+    const tid = await seed(db)
+    const original = listReopens(db, 'A')[0].reopen
+    let sends = 0
+    const fetchImpl: typeof fetch = async (url, init) => {
+      if (String(url) === 'https://oauth2.googleapis.com/token') return json({ access_token: 'fixture-access' })
+      assert.equal(String(url), 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send')
+      assert.equal(JSON.parse(String(init?.body)).threadId, tid)
+      sends++
+      if (replaced) await connect(db)
+      return json({ error: { code: status, status: status === 401 ? 'UNAUTHENTICATED' : 'UNAVAILABLE' } }, status)
+    }
+    const send = () => sendReopen(db, 'A', tid, { env, now: NOW, master, fetchImpl })
+    const refused = status === 401
+    await assert.rejects(send(), { code: refused ? (replaced ? 'connection_replaced' : 'gmail_reconnect_needed') : 'send_uncertain' })
+    assert.deepEqual(listReopens(db, 'A')[0].reopen, { status: refused ? 'draft' : 'approved', body: original?.body })
+    assert.deepEqual(db.prepare('SELECT sent_at, gmail_id FROM reopen_messages WHERE thread_id = ?').get(tid), { sent_at: refused ? null : NOW, gmail_id: null })
+    assert.deepEqual(db.prepare('SELECT stopped FROM followup_threads WHERE thread_id = ?').get(tid), { stopped: null })
+    assert.equal(gmailStatus(db, 'A')?.status, refused && !replaced ? 'needs_reconnect' : 'active')
+    assert.equal(anyUncertainSend(db, 'A'), !refused)
+    if (!replaced) await assert.rejects(send(), { code: refused ? 'gmail_reconnect_needed' : 'send_uncertain' })
+    assert.equal(sends, 1)
+    if (refused) editReopen(db, 'A', tid, 'These reviewed words can still be edited before trying again.')
+  })
+}
+
+test('#1804: a transient Gmail token failure does not ask for a reconnect or claim the warm draft', async t => {
+  const db = mk(); t.after(() => db.close())
+  const tid = await seed(db)
+  const requests: string[] = []
+  const fetchImpl: typeof fetch = async url => { requests.push(String(url)); return json({}, 503) }
+  await assert.rejects(sendReopen(db, 'A', tid, { env, now: NOW, master, fetchImpl }), { code: 'gmail_unavailable' })
+  assert.deepEqual(requests, ['https://oauth2.googleapis.com/token'])
+  assert.equal(gmailStatus(db, 'A')?.status, 'active')
+  assert.equal(listReopens(db, 'A')[0].reopen?.status, 'draft')
+})
+
 test('a check that fails before the claim leaves the draft untouched (no claim taken, no send)', async () => {
   const db = mk(); const tid = await seed(db)
   let sends = 0
@@ -74,20 +116,25 @@ test('a check that fails before the claim leaves the draft untouched (no claim t
 function claimAfterRead(db: Database.Database, tid: string) {
   const wrapped = new Proxy(db, {
     get(t, k, r) {
-      if (k !== 'prepare') return Reflect.get(t, k, r) instanceof Function ? (Reflect.get(t, k, r) as Function).bind(t) : Reflect.get(t, k, r)
+      if (k !== 'prepare') {
+        const value: unknown = Reflect.get(t, k, r)
+        return typeof value === 'function' ? value.bind(t) : value
+      }
       return (sql: string) => {
         const st = t.prepare(sql)
         if (!/^SELECT \* FROM reopen_messages/.test(sql)) return st
         return new Proxy(st, { get(s, kk) {
-          if (kk !== 'get') return (s as never as Record<string, unknown>)[kk as string] instanceof Function ? ((s as never as Record<string, Function>)[kk as string]).bind(s) : (s as never as Record<string, unknown>)[kk as string]
-          return (...a: unknown[]) => { const row = (s.get as Function).apply(s, a); t.prepare("UPDATE reopen_messages SET status='approved' WHERE thread_id=?").run(tid); return row }
+          if (kk !== 'get') {
+            const value: unknown = Reflect.get(s, kk)
+            return typeof value === 'function' ? value.bind(s) : value
+          }
+          return (...a: unknown[]) => { const row = s.get(...a); t.prepare("UPDATE reopen_messages SET status='approved' WHERE thread_id=?").run(tid); return row }
         } })
       }
     },
   })
   return wrapped as Database.Database
 }
-import { editReopen } from '../lib/outreach/reopen.ts'
 test('edit that read a draft but lost the claim race changes nothing', async () => {
   const db = mk(); const tid = await seed(db)
   const before = (db.prepare('SELECT body FROM reopen_messages WHERE thread_id=?').get(tid) as { body: string }).body
