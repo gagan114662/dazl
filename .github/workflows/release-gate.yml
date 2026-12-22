@@ -83,6 +83,9 @@ jobs:
       - name: Every /app page loads (no page/console error, no missing asset)
         if: env.FULL_CI == 'true'
         run: npm run test:smoke
+      - name: Reconnect notice and alert rehearsal
+        if: env.FULL_CI == 'true' && (success() || failure())
+        run: node --experimental-strip-types --no-warnings --import ./test/helpers/net-fence.ts test/smoke/workspace-reconnect-1090.smoke.mjs
       - name: Chunk-load recovery
         if: env.FULL_CI == 'true' && (success() || failure())
         run: npm run test:smoke:chunks

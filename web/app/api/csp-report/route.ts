@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { clientIp, rateLimit } from '@/lib/rate-limit'
 import { MAX_CSP_REPORT_BYTES, cspReportLine } from '@/lib/ops/csp-report'
 
-// #1672: where a browser reports what the /app nonce policy (lib/csp.ts, report-only for now) would refuse. Browsers send these
+// #1672: where a browser reports what the enforced /app nonce policy (lib/csp.ts) refuses. Browsers send these
 // on their own, signed in or not, so it is bounded instead of authenticated: never cross-origin, 60 reports per IP per 10
 // minutes, at most MAX_CSP_REPORT_BYTES (a larger Content-Length is refused before the body is read, and reading stops as soon
 // as the limit is passed). It reads no cookie. One log line per report with the directive, the blocked origin and the page's

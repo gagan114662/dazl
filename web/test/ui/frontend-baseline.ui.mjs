@@ -22,6 +22,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { loadPlaywright, notRun, root, startServer } from '../smoke/harness.mjs'
+import { addTestTag } from '../helpers/csp-test-tag.mjs'
 const require = createRequire(path.join(root, 'package.json'))
 const { chromium, devices } = loadPlaywright()
 let axePath
@@ -63,7 +64,7 @@ const fail = (where, msg) => { failures.push(`${where}: ${msg}`); console.log(` 
 const observed = {}
 
 async function axeCheck(page, key) {
-  await page.addScriptTag({ path: axePath })
+  await addTestTag(page, 'script', readFileSync(axePath, 'utf8'))
   const res = await page.evaluate(async () => (await window.axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] }, resultTypes: ['violations'] })).violations
     .map(v => ({ id: v.id, impact: v.impact, n: v.nodes.length, sample: v.nodes.slice(0, 3).map(x => `${x.target.join(' ')} - ${(x.failureSummary || '').split('\n').slice(1).join(' ').slice(0, 160)}`) })))
   const got = Object.fromEntries(res.map(v => [v.id, v.n])); if (res.length) observed[key] = got
@@ -245,9 +246,10 @@ try {
       if (process.env.SHOTS) {
         // /app pages scroll inside <main>; unroll that for the full-page screenshot only (the checks run on the real layout).
         const unroll = pathname.startsWith('/app/')
-        if (unroll) await page.evaluate(() => { const s = document.createElement('style'); s.id = 'shot-unroll'; s.textContent = '.app-ui{height:auto!important}.app-ui>main{overflow:visible!important}'; document.head.append(s) })
+          ? await addTestTag(page, 'style', '.app-ui{height:auto!important}.app-ui>main{overflow:visible!important}')
+          : null
         await page.screenshot({ path: path.join(process.env.SHOTS, `${vp}${pathname === '/' ? '_home' : pathname.replaceAll('/', '_')}.png`), fullPage: true })
-        if (unroll) await page.evaluate(() => document.getElementById('shot-unroll').remove())
+        if (unroll) await unroll.evaluate(el => el.remove())
       }
       await axeCheck(page, key)
       await overflowCheck(page, key)
