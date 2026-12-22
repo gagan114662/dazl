@@ -73,9 +73,10 @@ class PublishStatic(unittest.TestCase):
         a = release(self.t, 'a', {'chunks/a-1.js': 'A'}, own=['chunks/a-1.js'])
         self.assertEqual(self.run_script(a).returncode, 0)
         b = release(self.t, 'b', {'chunks/new-2.js': 'N', 'chunks/a-1.js': 'DIFFERENT'}, own=['chunks/new-2.js', 'chunks/a-1.js'])
-        r = self.run_script(a, b, flags=['--no-prune'])
+        r = self.run_script(b, flags=['--no-prune'])
         self.assertNotEqual(r.returncode, 0)
         self.assertEqual(self.served(), ['chunks/a-1.js'], 'the new file was not added by a refused publication')
+        self.assertNotEqual(self.run_script(a, b, flags=['--no-prune']).returncode, 0, 'two releases with one name and other bytes')
         self.assertEqual((self.dest / '_next/static/chunks/a-1.js').read_text(), 'A')
 
     def test_files_are_readable_whatever_the_callers_umask_and_the_marker_is_fresh_each_time(self):

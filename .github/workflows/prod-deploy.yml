@@ -172,12 +172,14 @@ jobs:
             case "$out" in *NotFound*) echo "$cidr is already gone" ;; *) echo "::error::could not close $cidr: $out"; exit 1 ;; esac
           done
       - name: Deployment smoke (health sha + public pages; NOT a feature check)
+        timeout-minutes: 5
         env:
           SHA: ${{ inputs.sha }}
         run: |
           node ops/health-smoke.mjs https://dazl.ai "$SHA" 15000 || { echo "::error::dazl.ai is not healthy on $SHA (the box rolled back?)"; exit 1; }
           for p in / /sign-in /sign-up; do c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "https://dazl.ai$p"); echo "$p $c"; [ "$c" = 200 ] || exit 1; done
       - name: Scripted acceptance (PASS for complete issue checks, supporting evidence for partial checks)
+        timeout-minutes: 20
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ inputs.sha }}

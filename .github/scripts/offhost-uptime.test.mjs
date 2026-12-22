@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 
 const workflow = readFileSync(new URL('../workflows/offhost-uptime.yml', import.meta.url), 'utf8')
 const ping = workflow.split('  ping:\n')[1].split('\n  deep:')[0].split('        run: |\n')[1].replace(/^ {10}/gm, '')
@@ -73,12 +74,12 @@ test('#2253 off-host ping requires one healthy JSON response from a successful r
     const run = (body, code = 0, httpCode = 200) => spawnSync('bash', ['-c', ping], {
       cwd: dir, encoding: 'utf8', timeout: 3000,
       env: { PATH: dir + delimiter + process.env.PATH, FIXTURE_BODY: body, FIXTURE_EXIT: String(code), FIXTURE_CODE: String(httpCode),
-        HEALTH_URL: 'https://fixture.invalid', GITHUB_REPOSITORY: 'example/repo' },
+        HEALTH_URL: 'https://fixture.invalid', GITHUB_REPOSITORY: 'example/repo', GITHUB_WORKSPACE: fileURLToPath(new URL('../..', import.meta.url)) },
     })
     const good = run(green)
     assert.equal(good.status, 0, good.stdout + good.stderr)
     assert.match(good.stdout, /production is up/)
-    // Intent (review, one health verdict): this job's jq rule gives the shared readiness vectors' answers
+    // Intent (review, one health verdict): this job's call of the shared judge gives the shared readiness vectors' answers
     for (const v of JSON.parse(readFileSync(new URL('../../ops/health-judge-vectors.json', import.meta.url), 'utf8')).vectors) {
       const r = run(typeof v.body === 'string' ? v.body : JSON.stringify(v.body), 0, v.status)
       assert.equal(r.status === 0, v.ready, `${v.name}: ${r.stdout}`)

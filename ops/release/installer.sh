@@ -219,7 +219,8 @@ case "$mode" in
     st=0; PROD_EXPECT_MANIFEST_SHA256=$PM bash "$BUNDLE/ops/prod/deploy-prod.sh" "$SHA" ${FLAGS[@]+"${FLAGS[@]}"} 7>&- || st=$?
     if [ "$st" != 0 ]; then unhold; exit "$st"; fi
     rm -f -- "$STORE/.passed/$SHA"
-    # The checks after the switch compare staging with dazl.ai, so staging stays on this commit a little longer, then goes back.
-    staging_pstate; [ "$(hold_owner)" != "$SHA" ] || echo "$(( $(date +%s) + ${DAZL_HOLD_AFTER_SWITCH_S:-900} )) $SHA" > "$PSTATE/hold"
+    # The checks after the switch compare staging with dazl.ai, so staging stays on this commit while they run, then goes back. The workflow
+# bounds those steps (5 + 20 minutes) and closes SSH before them, so the hold is that bound plus a margin and ends by expiry.
+    staging_pstate; [ "$(hold_owner)" != "$SHA" ] || echo "$(( $(date +%s) + ${DAZL_HOLD_AFTER_SWITCH_S:-1800} )) $SHA" > "$PSTATE/hold"
     point_current "$BUNDLE"; prune ;;
 esac

@@ -31,6 +31,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: ops/health-smoke.mjs
+          sparse-checkout-cone-mode: false
       - name: Ask production for its health, alert on a change
         env:
           OPS_ALERT_WEBHOOK_URL: ${{ secrets.OPS_ALERT_WEBHOOK_URL }}
@@ -62,11 +66,11 @@ jobs:
           if [ "${TEST_ALERT:-}" = true ]; then
             send "dazl test alert from the off-server check (GitHub): alerts reach this destination" || { echo "::error::the test alert was NOT delivered"; exit 1; }
           fi
-          # Up requires a successful HTTP 200 and one healthy JSON response with a full commit: readiness judge v1 (ops/health-judge-vectors.json), a copy kept in step by .github/scripts/offhost-uptime.test.mjs.
+          # Up requires the shared readiness judge (ops/health-smoke.mjs --judge ready): HTTP 200, ok true and a full commit.
           up=0; why=
           for try in 1 2 3; do
             code=$(curl -s -o health.json -w '%{http_code}' --connect-timeout 10 --max-time 20 "$HEALTH_URL") || code=000
-            if [ "$code" = 200 ] && jq -es 'length == 1 and (.[0] | type == "object" and .ok == true and (.commit | strings | length == 40 and test("^[0-9a-f]{40}$")))' health.json >/dev/null 2>&1; then up=1; break; fi
+            if [ "$code" = 200 ] && [ "$( (cat health.json; printf '\n%s' "$code") | node "$GITHUB_WORKSPACE/ops/health-smoke.mjs" --judge ready 2>/dev/null | cut -d' ' -f1)" != - ]; then up=1; break; fi
             why="HTTP $code"; [ "$code" = 200 ] && why="HTTP 200 without valid health confirmation"; [ "$code" = 000 ] && why="no answer"
             echo "try $try: $why"
             [ "$try" = 3 ] || sleep 20

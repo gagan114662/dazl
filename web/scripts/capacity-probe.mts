@@ -41,6 +41,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isReady } from '../../ops/health-smoke.mjs'
 
 export const HARD_MAX_CONCURRENCY = 10
 export const MAX_USD_PER_SEARCH = 3     // under the product's own per-search hard cap (CA$5, about US$3.33) and AGENTS.md's US$5 ceiling
@@ -217,8 +218,7 @@ export async function runProbe(plan: Plan, deps: { signal?: AbortSignal; fetchIm
   // 1. The target must answer its health address before anything is started.
   const h = await call('health', null, 'GET', '/api/health')
   const health = { http_status: h.status, commit: typeof h.json?.commit === 'string' ? h.json.commit.slice(0, 40) : null, db: typeof h.json?.db === 'string' ? h.json.db.slice(0, 20) : null }
-  // readiness judge v1 (ops/health-judge-vectors.json): 200, ok true and a full commit
-  const ready = h.status === 200 && h.json?.ok === true && typeof h.json?.commit === 'string' && /^[0-9a-f]{40}$/.test(h.json.commit)
+  const ready = isReady(h.status, h.json)
   if (!ready || deps.signal?.aborted) {
     notes.push(ready ? 'Interrupted before any search was started.' : 'The target did not answer /api/health as ready (200, ok true, a commit), so no search was started.')
     return summary('not_started', health)

@@ -24,6 +24,17 @@ def steps():
 
 
 class WorkflowOrder(unittest.TestCase):
+    # Intent (review, hold ends with the checks): SSH is closed before the post-switch steps, so staging's hold after the switch is
+    # their time bound plus a margin; a step without a bound, or a longer bound than the hold, would let the timer move staging mid-batch.
+    def test_the_hold_after_the_switch_outlasts_the_bounded_post_switch_steps(self):
+        import re
+        steps_all = yaml.safe_load(WORKFLOW.read_text())['jobs']['deploy']['steps']
+        post = [x for x in steps_all if x.get('name', '').startswith(('Deployment smoke', 'Scripted acceptance'))]
+        self.assertEqual(len(post), 2)
+        self.assertTrue(all('timeout-minutes' in x for x in post), 'each post-switch step is bounded')
+        hold = int(re.search(r'DAZL_HOLD_AFTER_SWITCH_S:-(\d+)', (WORKFLOW.parents[2] / 'ops/release/installer.sh').read_text()).group(1))
+        self.assertGreater(hold, sum(int(x['timeout-minutes']) for x in post) * 60)
+
     def play(self, fail=None):
         """Runs the steps; returns (calls the stand-ins logged, name of the step that failed or None)."""
         with tempfile.TemporaryDirectory() as t:

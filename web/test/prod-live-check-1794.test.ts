@@ -98,7 +98,7 @@ test('#1794 a health answer with ok false fails even on the expected commit', as
 test('#1794 a short or listed commit in the health answer fails', async () => {
   for (const reported of [sha.slice(0, 8), [sha], `${sha}\n`]) {
     await assert.rejects(fixture(false, undefined, true, reported), (error: unknown) => {
-      assert.match((error as { stdout: string }).stdout, /^FAIL .*\/api\/health commit/m)
+      assert.match((error as { stdout: string }).stdout, /^FAIL .*\/api\/health ok/m)
       return true
     })
   }

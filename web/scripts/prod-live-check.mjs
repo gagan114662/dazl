@@ -1,4 +1,5 @@
 import { parseArgs } from 'node:util'
+import { isReady } from '../../ops/health-smoke.mjs'
 
 const pages = ['/', '/pricing', '/privacy', '/terms', '/sign-in', '/sign-up']
 const redirects = [
@@ -64,9 +65,9 @@ async function main() {
       return
     }
     const health = await response.json()
-    check(health?.ok === true, '/api/health ok', 'the answer does not say ok: true')   // readiness judge v1 (ops/health-judge-vectors.json): 200, ok true, a commit
+    check(isReady(response.status, health), '/api/health ok', 'the answer is not ready: 200, ok true and a full commit')
     const commit = health?.commit
-    check(typeof commit === 'string' && /^[0-9a-f]{40}$/.test(commit) && commit.startsWith(expected.toLowerCase()),
+    check(typeof commit === 'string' && commit.startsWith(expected.toLowerCase()),
       '/api/health commit', `expected commit ${expected}`)
   })
 

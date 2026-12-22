@@ -49,7 +49,7 @@
 //                                              1 = not): the operator's "do alerts arrive?" check. Probes nothing.
 // Exit 0 = every check up; 1 = at least one failing or down; 2 = usage; 3 = the state file cannot be written.
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -134,9 +134,10 @@ function readStalls(c, body) {
   if (st && STALLS.every(([k]) => Number.isSafeInteger(st[k]) && st[k] >= 0)) stallsSeen.set(c.name, Object.fromEntries(STALLS.map(([k]) => [k, st[k]])))
 }
 
-// Readiness judge, version 1 (ops/health-judge-vectors.json): a copy, so a missing shared file can never silence this probe.
-// Returns true when the answer is NOT ready. A change to the rule is made in the vectors and in every copy together.
-const readyJudge = (status, body) => status !== 200 || !body || typeof body !== 'object' || Array.isArray(body) || body.ok !== true || typeof body.commit !== 'string' || !/^[0-9a-f]{40}$/.test(body.commit)
+// The shared readiness judge (ops/health-smoke.mjs): installed beside this file by install.sh, found one folder up in a checkout.
+// A missing copy stops the probe at start, loudly, rather than judging by another rule.
+const { isReady } = await import(existsSync(new URL('./health-smoke.mjs', import.meta.url)) ? './health-smoke.mjs' : '../health-smoke.mjs')
+const readyJudge = (status, body) => !isReady(status, body)
 // one probe: null = up, else a short reason built here (never the response body); a deep check answers
 // { kind, reason, failing, keys } (readDeep) instead
 async function probe(c) {
