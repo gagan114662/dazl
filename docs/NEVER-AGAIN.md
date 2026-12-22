@@ -163,7 +163,8 @@ Times are US Eastern unless marked Z.
   `kill` or `pkill` by name, and never SIGKILL one. A gateway asked to stop finishes the calls it is running before it
   exits; every unit that runs a gateway keeps the socket unit, `KillMode=mixed` and a stop timeout longer than the
   gateway's wait, as `ops/BUYER_GATEWAY.md` describes.
-- **Enforced by (partly automated):** `ops/test_hermes_buyer_gateway.py` (`RestartDrain`) stops a gateway in the middle
-  of a call and fails unless that call is answered and a question sent during the restart is answered by the next process.
+- **Enforced by (partly automated):** `ops/test_hermes_buyer_gateway.py` (`RestartDrain`, `StopHolding`) stops a gateway
+  in the middle of a call and fails unless that call is answered, a question asked while it stops gets the busy answer
+  before its caller gives up, and a question sent during the restart is answered by the next process.
   `ops/test_install_buyer_gateway.py` fails if the installed units lose the socket, `KillMode=mixed` or the stop timeout.
   Nothing on the host stops a kill sent from the same account: that part is note-only.

@@ -571,8 +571,9 @@ def plans_complete(payload, *, claude, codex, ledger):
 
 class Drain:
     """Whether an app's server is stopping (serve), the loop time its wait for running calls ends, and how many calls
-    are running. While stopping, every answer closes its connection, so the server never has to close a connection a
-    caller may already be sending its next question down."""
+    are running. While stopping, every answer a handler or middleware returns closes its connection (aiohttp's own
+    answers to an unknown path or method do not), so the server never has to close a connection a caller may already be
+    sending its next question down."""
 
     def __init__(self):
         self.draining = False
@@ -630,8 +631,9 @@ async def serve(sites, *, drain_max_s=DRAIN_MAX_S, stop=None, environ=None):
     process). The search bridge goes on answering meanwhile.
 
     It waits for every connection to close rather than closing one itself: a question can already be on its way down a
-    connection the caller kept open, and the app counts a question lost that way as possibly billed too. Every answer
-    while stopping closes its connection, and a caller closes an idle one within seconds (the app's fetch after 4 s).
+    connection the caller kept open, and the app counts a question lost that way as possibly billed too. While stopping,
+    every answer to /health, a question or a search closes its connection, and a caller closes an idle one within
+    seconds (the app's fetch after 4 s).
 
     A port systemd passed a socket for is served on that socket. systemd keeps it open across a restart, so a question
     sent after the old process has stopped listening and before the new one listens waits for the new one; on a port the

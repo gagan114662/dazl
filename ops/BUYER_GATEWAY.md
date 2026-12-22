@@ -31,8 +31,8 @@ does not end a search in progress with no leads (#2124):
   (from `X-Dazl-Deadline-Ms`; its 15 s queue wait without one) or 10 s before the gateway's own wait below runs out. Then it
   gets 429 `gateway_refused`, the answer a full gateway gives. The app asks again about 2 s later, by then of the next process;
   if it is refused twice more it leaves that one question unanswered at no charge.
-- Every answer closes its connection, and the gateway waits for connections a caller kept open to close rather than closing
-  them itself, since a question may already be on its way down one.
+- Every answer to `/health`, a question or a search closes its connection, and the gateway waits for connections a caller
+  kept open to close rather than closing them itself, since a question may already be on its way down one.
 - All of this takes at most 120 s (`DRAIN_MAX_S`, the app's own wait for an answer); then it closes its ports and exits.
 
 The unit that runs it must allow this. `install-buyer-gateway.sh` writes these settings; a hand-written unit needs them too:
@@ -49,6 +49,8 @@ The unit that runs it must allow this. `install-buyer-gateway.sh` writes these s
 
 The first install of these units over a gateway installed before them stops the old gateway the old way, cutting any call it
 is running: run it when `/health` shows no call running (see below). Later installs and restarts let running calls finish.
+To move the gateway to another port, stop both units (below) before installing with the new `DAZL_GATEWAY_PORT`: a running
+socket unit keeps the old port, and the gateway refuses to start on a socket it was not configured for.
 
 To stop a gateway, stop its units: `systemctl --user stop dazl-buyer-gateway.socket dazl-buyer-gateway.service` (without the
 socket, the next question starts it again). Never stop it with `kill` or `pkill` by name: a gateway started through Hermes has
