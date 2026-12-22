@@ -529,6 +529,8 @@ export function recordEmailGuesses(db: DbLike, tenantId: string, leadId: string,
   // #1208: the title the crawl recorded beside each person ("Name, Title"), the only text a team card may print between her heading and her mailto
   const titleOf = (person: string) => person.split(',').slice(1).join(',').trim() || undefined
   const pubAll = namesAll.map(x => ({ ...x, pub: publishedFor(x.name, seenAll, namesAll.map(n => n.name), titleOf(x.person)) })).filter((x): x is typeof x & { pub: { address: string; url: string } } => !!x.pub)
+  // #1036 / #1250: the buyer's email is only an address the company itself printed. No format is learned and no address is built
+  // from a name, whatever EMAIL_GUESS_ENABLED says; addresses recorded by earlier releases stay at rest and are never shown.
   const write = (t: Tx) => writePublishedCandidates(t, tenantId, leadId, us, pubAll)
   const missingCandidates = (e: unknown) => !pubAll.length && /no such table: email_candidates/i.test(String((e as Error)?.message))
   if ('kind' in db) return db.tx(write).then(result, e => {
