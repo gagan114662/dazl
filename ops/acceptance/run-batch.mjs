@@ -5,7 +5,7 @@
 // Use "evidenceOnly": true when a check verifies part of an issue. It still must pass, but cannot mark the issue passed.
 // Each issue has one entry. Validate the entire manifest before running any check or reporting a PASS.
 // An entry may add "criteria": [{ "id": "c1", "revision": "<12 hex>" }, ...] (ids and revisions from receipts.mjs's reading of the
-// issue): each passing check then also yields one proof receipt per criterion (ops/acceptance/receipts.mjs), written to
+// issue): each passing check then also yields one proof receipt per criterion (ops/acceptance/receipt-writer.mjs), written to
 // --receipts-out ("-" prints them as "Proof receipt v1: {...}" log lines). Receipts never change a PASS line, the exit code or GitHub.
 // Each check gets BASE_URL and SHA in its env; exit 0 = PASS, anything else (or a 120 s timeout) = FAIL.
 // Prints "Quest live check (prod <sha>): PASS #N" ONLY for complete issue checks that passed; exits 1 if any check failed or

@@ -30,7 +30,7 @@ export function inventory(issues, manifest) {
     checks.set(id, entry.evidenceOnly ? 'supportingOnly' : 'declaredComplete')
     if (entry.criteria !== undefined) criterionLinked.push(id)
   }
-  // Entries whose check declares the criteria it covers can produce per-criterion receipts (receipts.mjs); the rest cannot.
+  // Entries whose check declares the criteria it covers can produce per-criterion receipts (receipt-writer.mjs); the rest cannot.
   const report = { open: open.size, noEntry: [], supportingOnly: [], declaredComplete: [], outsideOpenList: [], criterionLinked }
   for (const id of open) report[checks.get(id) ?? 'noEntry'].push(id)
   for (const id of checks.keys()) if (!open.has(id)) report.outsideOpenList.push(id)
