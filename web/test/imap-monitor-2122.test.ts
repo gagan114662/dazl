@@ -583,8 +583,9 @@ test('#2122 one message too large to read is noted and passed over, and the repl
   const second = await syncImapReplies(db, 'A', deps(server, { now: NOW + 7200 }))
   assert.deepEqual({ error: second.error, replies: second.replies, remaining: second.remaining }, { error: undefined, replies: 1, remaining: undefined })
   assert.equal(cursor(db).uid, 6)
-  const notes = db.prepare("SELECT detail FROM autopilot_audit WHERE tenant_id = 'A' AND action = 'imap_message_unreadable'").all() as { detail: string }[]
+  const notes = db.prepare("SELECT detail, created_at FROM autopilot_audit WHERE tenant_id = 'A' AND action = 'imap_message_unreadable'").all() as { detail: string; created_at: number }[]
   assert.equal(notes.length, 1)
+  assert.equal(notes[0].created_at, NOW + 60, 'a body overflow keeps the message arrival time, not the later read time')
   assert.doesNotMatch(notes[0].detail, /zzz|leadco/) // nothing of the message is kept
   assert.equal(inbound(db).length, 1)
   // the person is told in the Inbox, in words, for a week
@@ -603,6 +604,8 @@ test('#2122 one message too large to read is noted and passed over, and the repl
     answer: (cmd, tag) => /^UID FETCH 1 .*HEADER/.test(cmd) ? `* 1 FETCH (UID 1 BODY[HEADER.FIELDS (FROM IN-REPLY-TO REFERENCES)]<0> {5000000}\r\n` : cmd === 'LOGOUT' ? `${tag} OK\r\n` : undefined })
   assert.equal((await syncImapReplies(db2, 'A', deps(tall))).error, undefined)
   assert.equal(cursor(db2).uid, 1)
+  const headerNote = db2.prepare("SELECT created_at FROM autopilot_audit WHERE tenant_id = 'A' AND action = 'imap_message_unreadable'").get() as { created_at: number }
+  assert.equal(headerNote.created_at, NOW + 3600, 'an unreadable header has no arrival date, so the read time holds conservatively')
   assert.equal((await syncImapReplies(db2, 'A', deps(tall, { now: NOW + 7200 }))).replies, 1)
 })
 

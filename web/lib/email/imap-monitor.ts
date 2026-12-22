@@ -127,12 +127,14 @@ export async function syncImapReplies(db: Database.Database, tenantId: string, d
       saveImapPosition(db, tenantId, box.id, { ...done }, attempt)
     }
     // One message bigger than this reader accepts even in part (the server ignored the size asked for). Nothing of it is
-    // kept: it is noted for a person and passed over. The connection is closed by then, so the pass ends here.
-    const unreadable = (uid: number) => {
-      auditAt(db, tenantId, 'imap_message_unreadable', 'one message in the mailbox was too large to read and was skipped; if you are expecting a reply, check the mailbox', undefined, box.email.trim().toLowerCase(), now)
+    // kept: it is noted for a person and passed over. Use the message's arrival time when the header established it, so
+    // a bounded rescan cannot make old mail hold newer sequences. If even the header was unreadable, the read time is the
+    // conservative fallback because the server supplied no safe chronology. The connection is closed by then.
+    const unreadable = (uid: number, arrivedAt?: number | null) => {
+      auditAt(db, tenantId, 'imap_message_unreadable', 'one message in the mailbox was too large to read and was skipped; if you are expecting a reply, check the mailbox', undefined, box.email.trim().toLowerCase(), arrivedAt ?? now)
       out.reviews++
       skipped++
-      past(uid)
+      past(uid, arrivedAt)
     }
     const tooLarge = (e: unknown) => e instanceof ImapError && e.tooLarge
     let ended = false // the pass stopped before the end of what it meant to scan
@@ -157,7 +159,7 @@ export async function syncImapReplies(db: Database.Database, tenantId: string, d
           let message: ImapMessage | undefined
           try { [message] = await session.fetchBodies([uid], limits.bodyBytes) } catch (e) {
             if (!tooLarge(e) || lost()) throw e
-            unreadable(uid)
+            unreadable(uid, head.internalDate)
             ended = true
             break scanning
           }
