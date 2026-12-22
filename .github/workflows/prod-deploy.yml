@@ -161,9 +161,10 @@ jobs:
           MANIFEST: ${{ inputs.manifest }}
         run: ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD $SHA --checks=$MANIFEST --attempt=$ATTEMPT"
       # The role's session lasts at most an hour and this job can run for two, so cleanup asks for a fresh session of the same role (the same
-      # rule-scoped permissions, nothing wider).  A failed renewal fails the job, and the close below still runs (always) with the credentials it has.
+      # rule-scoped permissions, nothing wider).  The action retries without a deadline of its own, so the step is bounded: it cannot eat the margin after the staging hold or keep the rule open until the job times out.  A failed renewal fails the job, and the close below still runs (always) with the credentials it has.
       - name: AWS role again for closing the rule (the first session may have expired)
         if: always() && vars.PROD_DEPLOY_ROLE_ARN != ''
+        timeout-minutes: 3
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ vars.PROD_DEPLOY_ROLE_ARN }}

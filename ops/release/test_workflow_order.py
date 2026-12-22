@@ -35,7 +35,10 @@ class WorkflowOrder(unittest.TestCase):
         self.assertIn('HEALTH_JUDGE=/usr/local/lib/dazl-staging/health-smoke.mjs', remote)
         self.assertIn('node "$HEALTH_JUDGE" --judge ready', remote)
         self.assertNotIn('BASH_SOURCE', remote)
-        self.assertLess(remote.index('HEALTH_JUDGE='), remote.index('python3 - "$FILE"'))
+        mutation = remote.index('python3 - "$FILE"')
+        for refusal in ('the installed health judge is missing; nothing changed', 'the installed health judge is not root-owned and protected; nothing changed'):
+            self.assertLess(remote.index(refusal), mutation, 'the judge must be checked before the key is touched')
+        self.assertLess(remote.index('HEALTH_JUDGE='), remote.index(refusal))
 
     # Intent (review): the role's session lasts an hour and the job two, so Close SSH must run on a fresh session.
     def test_close_ssh_runs_on_a_renewed_aws_session_of_the_same_role(self):
@@ -43,6 +46,7 @@ class WorkflowOrder(unittest.TestCase):
         names = [s.get('name', '') for s in job]
         close = next(i for i, n in enumerate(names) if n.startswith('Close SSH'))
         renew = job[close - 1]
+        self.assertLessEqual(renew.get('timeout-minutes', 999), 5, 'renewal must be bounded so cleanup is not delayed')
         opening = next(s for s in job if s.get('name', '').startswith('AWS role for the firewall rule'))
         self.assertTrue(renew['uses'].startswith('aws-actions/configure-aws-credentials@'))
         self.assertEqual(renew['with']['role-to-assume'], opening['with']['role-to-assume'])
