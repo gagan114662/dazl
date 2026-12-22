@@ -8,9 +8,10 @@ import { applyCorrections, applyReviewedDraft, buildResearch, fromStored, heldId
 import { budgetedIcp, ICP_JSON_BUDGET, normalizeResearch, type Icp } from '../lib/scan/icp.ts'
 import { norm } from '../lib/scan/evidence.ts'
 import { holdNameOf, MAX_REJ, rejDigest } from '../lib/scan/offer-identity.ts'
-import { assembleDecisionPack, decisionRows, reuseSellerDecisions, type SellerDecision } from '../lib/scan/intelligence.ts'
+import { assembleDecisionPack, decisionRows, reuseSellerDecisions, type SellerDecision, writeSellerDecisionsStep } from '../lib/scan/intelligence.ts'
 import { reviewedBuyerTitles } from '../lib/enrich/index.ts'
-import { captureSellerDecisions, createJob, migrateScan } from '../lib/scan/store.ts'
+import { sqliteTransaction } from '../lib/db/client.ts'
+import { createJob, migrateScan } from '../lib/scan/store.ts'
 
 const STARTER = 'Enterprise customer relationship management Starter', PRO = 'Enterprise customer relationship management Pro'
 const SITE = 'crm.example', ANSWER = 'Small independent retailers', EDITED = 'Enterprise sales VPs'
@@ -202,7 +203,7 @@ function jobDb(research: SellerResearch, offerName: string, decisions: ReturnTyp
   const db = new Database(':memory:'); migrateScan(db)
   const jobId = createJob(db, 'u1', { business_name: 'B', industry: 'I', location: 'L' })
   db.prepare("UPDATE scan_jobs SET status = 'running', icp = ?, offer = ? WHERE id = ?").run(JSON.stringify({ who: [], research: normalizeResearch(JSON.parse(JSON.stringify(toStored(research)))) }), offerName, jobId)
-  captureSellerDecisions(db, decisions.map(d => ({ ...d, job_id: jobId })))
+  sqliteTransaction(db, t => writeSellerDecisionsStep(t, decisions.map(d => ({ ...d, job_id: jobId }))))
   return { db, jobId }
 }
 const scope = { tenant: 'u1', actor: 'a1', job: 'j0', now: 1800000000000 }
@@ -314,7 +315,7 @@ function stored(research: SellerResearch, rows: SellerDecision[], playOffer: str
   const db = new Database(':memory:'); migrateScan(db)
   const jobId = createJob(db, T, { business_name: 'B', industry: 'I', location: 'L' })
   db.prepare("UPDATE scan_jobs SET status = 'running', icp = ?, offer = ? WHERE id = ?").run(JSON.stringify({ who: [], research: normalizeResearch(JSON.parse(JSON.stringify(toStored(research)))) }), playOffer, jobId)
-  captureSellerDecisions(db, rows.map(r => ({ ...r, job_id: jobId })))
+  sqliteTransaction(db, t => writeSellerDecisionsStep(t, rows.map(r => ({ ...r, job_id: jobId }))))
   const saved = db.prepare('SELECT id,tenant_id,actor_id,job_id,site,offer_id,hypothesis_id,kind,text,action,source_url,source_quote,source_checked_at,created_at,version FROM seller_decisions WHERE tenant_id = ? AND site = ? ORDER BY created_at DESC, action DESC, id DESC').all(T, SITE) as SellerDecision[]
   const icp = JSON.parse((db.prepare('SELECT icp FROM scan_jobs WHERE id = ?').get(jobId) as { icp: string }).icp) as { research: ReturnType<typeof toStored> }
   const flat = (who: string[]): Icp => ({ summary: 's', who, industries: [], sizes: [], where: [], signals: [], exclude: [], research: icp.research })

@@ -3,8 +3,9 @@ import { fileURLToPath } from "node:url"
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
+import { sqliteTransaction } from '../lib/db/client.ts'
 import { AUDIT_DDL } from '../lib/audit.ts'
-import {issueWebsiteApproval,issueWebsiteDraftReceipt,readQueuedWebsiteApproval,recordQueuedWebsiteApproval,verifyWebsiteApproval} from '../lib/scan/website-profile-provenance.ts'
+import {issueWebsiteApproval,issueWebsiteDraftReceipt,readQueuedWebsiteApproval,recordQueuedWebsiteApprovalStep,verifyWebsiteApproval} from '../lib/scan/website-profile-provenance.ts'
 
 test('an authenticated website review is same-site, same actor, exact snapshot, one-use and atomic with the job',()=>{
   const k=Buffer.alloc(32,9), scope={tenantId:'a',actorId:'one'}, now=Date.now()
@@ -22,12 +23,12 @@ test('an authenticated website review is same-site, same actor, exact snapshot, 
   const db=new Database(':memory:')
   db.exec(AUDIT_DDL+'CREATE TABLE scan_jobs(id TEXT PRIMARY KEY,user_id TEXT,status TEXT,query TEXT,offer TEXT,icp TEXT)')
   const add=(id:string)=>db.prepare("INSERT INTO scan_jobs VALUES (?,?,'pending',?,?,?)").run(id,scope.tenantId,s.query,s.offer,s.icpJson)
-  assert.throws(db.transaction(()=>{add('rolled');assert.equal(recordQueuedWebsiteApproval(db,proof,'rolled',now),true);throw Error('rollback')}),/rollback/)
+  assert.throws(() => sqliteTransaction(db, function* (t) { add('rolled'); assert.equal(yield* recordQueuedWebsiteApprovalStep(t, proof, 'rolled', now), true); throw Error('rollback') }),/rollback/)
   assert.equal(readQueuedWebsiteApproval(db,scope.tenantId,'rolled'),false)
-  db.transaction(()=>{add('good');assert.equal(recordQueuedWebsiteApproval(db,proof,'good',now),true)})()
+  sqliteTransaction(db, function* (t) { add('good'); assert.equal(yield* recordQueuedWebsiteApprovalStep(t, proof, 'good', now), true) })
   assert.equal(readQueuedWebsiteApproval(db,scope.tenantId,'good'),true)
   assert.equal(readQueuedWebsiteApproval(db,'b','good'),false)
-  db.transaction(()=>{add('dup');assert.equal(recordQueuedWebsiteApproval(db,proof,'dup',now),false)})()
+  sqliteTransaction(db, function* (t) { add('dup'); assert.equal(yield* recordQueuedWebsiteApprovalStep(t, proof, 'dup', now), false) })
   assert.equal(readQueuedWebsiteApproval(db,scope.tenantId,'dup'),false)
   db.prepare("UPDATE scan_jobs SET offer='changed against approved choice' WHERE id='good'").run()
   assert.equal(readQueuedWebsiteApproval(db,scope.tenantId,'good'),false)
