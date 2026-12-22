@@ -16,6 +16,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const UPTIME = fileURLToPath(new URL('../../ops/uptime/', import.meta.url))
+const OWNER_INSTALL = fileURLToPath(new URL('../../ops/owner/install-downtime-alert.sh', import.meta.url))
 const probe = path.join(UPTIME, 'probe.mjs'), sendTest = path.join(UPTIME, 'send-test-alert.sh'), install = path.join(UPTIME, 'install.sh')
 const T = mkdtempSync(path.join(tmpdir(), 'uptime-alerts-'))
 test.after(() => rmSync(T, { recursive: true, force: true }))
@@ -140,6 +141,13 @@ test('stalled workspaces: an undelivered alert is owed; an answer without readab
     assert.equal(alerts().length, before + 1); assert.equal(JSON.parse(readFileSync(st, 'utf8'))._stalls.sched, at, 'the last delivery time is kept')
   }
   mode.stalls = { needs_reconnect: 0, held_over_24h: 0, scans_stuck: 0 }
+})
+
+test('the owner installer packages the shared health judge required by install.sh', () => {
+  const owner = readFileSync(OWNER_INSTALL, 'utf8')
+  assert.match(owner, /tar -C "\\$REPO\\/ops" -czf - uptime health-smoke\\.mjs \\| ssh/)
+  assert.ok(existsSync(path.join(UPTIME, '..', 'health-smoke.mjs')), 'the packaged shared judge exists')
+  assert.match(readFileSync(install, 'utf8'), /"\\$HERE\\/\\.\\.\\/health-smoke\\.mjs"/, 'install.sh consumes that packaged path')
 })
 
 test('install.sh puts the probe, the units and an empty root-only env file in place and enables the timer; a second run keeps the env', () => {
