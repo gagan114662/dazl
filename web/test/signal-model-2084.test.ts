@@ -17,15 +17,13 @@ test('#2084: one bounded reading keeps the original untranslated wording beside 
     max = maxTokens ?? 0
     return recording
   })
-  const recorded = JSON.parse(recording) as (string | null)[]
   assert.equal(calls, 1)
   assert.equal(max, 2048)
   assert.ok(original.every(wording => prompt.includes(JSON.stringify(wording))))
-  assert.equal(readings.length, 2)
-  assert.deepEqual(readings.map(reading => reading.original), original.filter((_, i) => typeof recorded[i] === 'string' && recorded[i]!.trim()))
-  assert.ok(readings.every(reading => reading.interpretation === recorded[reading.index]?.trim()))
-  assert.ok(/opening.*location/i.test(readings[0].interpretation))
-  assert.ok(/no longer hiring/i.test(readings[1].interpretation))
+  assert.deepEqual(readings, [
+    { index: 0, original: 'Eröffnet einen neuen Standort', interpretation: 'Opening a new location' },
+    { index: 1, original: 'ne recrute plus de SDR', interpretation: 'No longer hiring SDRs' },
+  ])
   const guidance = signalInterpretationGuidance(readings)
   assert.ok(readings.every(reading => guidance.includes(JSON.stringify(reading.original))))
 })

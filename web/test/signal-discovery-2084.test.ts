@@ -12,5 +12,5 @@ test('#2084: the discovery request carries the original wording with its recorde
   assert.ok(guidance)
   const message = userMessage({ query: 'Independent firms', reviewedSignals: wording, signalGuidance: guidance }, '2026-12-22', 5)
   assert.ok(message.includes(guidance))
-  assert.ok(wording.every(signal => message.includes(JSON.stringify(signal))))
+  assert.ok(message.split('\n').includes('REVIEWED SIGNALS TO LOOK FOR: ' + JSON.stringify(wording)))
 })
