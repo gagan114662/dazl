@@ -15,7 +15,7 @@ test('#2254 account mail identifies dazl and offers one matching action in HTML 
   assert.ok(mail.html)
   assert.match(mail.html, /<h1[^>]*>Confirm your email<\/h1>/)
   assert.match(mail.html, />Confirm email<\/a>/)
-  assert.equal(mail.html!.split(link).length - 1, 2)
+  assert.equal(mail.html!.split(link).length - 1, 3, 'the button, the fallback link and its visible address')
   assert.doesNotMatch(mail.html!, /<img\b|tracking|display\s*:\s*none/i)
 })
 

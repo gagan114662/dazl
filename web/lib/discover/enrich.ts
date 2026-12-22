@@ -191,9 +191,9 @@ function containsPhrase(text: string, phrase: string): boolean {
 }
 
 // The legal form at the end of a company's name, as one key per form ("Inc." and "Incorporated" are the same form).
-const FORM_KEY: Record<string, string> = { incorporated: 'inc', limited: 'ltd', corporation: 'corp', company: 'co' }
+const FORM_KEY = new Map([['incorporated', 'inc'], ['limited', 'ltd'], ['corporation', 'corp'], ['company', 'co']])
 const FORM = 'incorporated|inc|pllc|llc|llp|lp|limited|ltd|corporation|corp|company|co|gmbh|plc|pty|a\\.?\\s?[şs]|s\\.a|b\\.v|s\\.r\\.l'
-const formKey = (form: string): string => { const k = fold(form).replace(/[^a-z]/g, ''); return FORM_KEY[k] ?? k }
+const formKey = (form: string): string => { const k = fold(form).replace(/[^a-z]/g, ''); return FORM_KEY.get(k) ?? k }
 /** Where a text names this company without the legal form it is saved with ("Acme Tire Supply" for "Acme Tire Supply, Inc."). At
  *  least two words must remain. A name that goes on ("Acme Tire Supply Canada", "Great Acme Tire Supply") or that carries another
  *  legal form ("Acme Tire Supply Ltd") is another company. */
