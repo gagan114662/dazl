@@ -266,10 +266,10 @@ const WORLD_CITIES: Record<string, Region> = Object.fromEntries(([
   ['liverpool', 'united kingdom'], ['bristol', 'united kingdom'], ['cardiff', 'united kingdom'], ['belfast', 'united kingdom'],
 ] as const).map(([c, country]) => [c, { country }]))
 for (const [city, region] of Object.entries(WORLD_CITIES)) {
-  if (region.country !== 'united states') continue
   const name = city.replace(/\b[a-z]/g, c => c.toUpperCase())
   const state = bareUsCity(name)?.abbr
-  if (state && US_STATES[state]) WORLD_CITIES[city] = { ...region, state: US_STATES[state] }
+  const stateRegion = state && REGION_BY_ALIAS.get(state.toLowerCase())
+  if (stateRegion?.state && stateRegion.country === region.country) WORLD_CITIES[city] = { ...region, state: stateRegion.state }
 }
 // Bare names match in any case, except names that are also ordinary lower-case words (eau de cologne): capitals only.
 const BARE_CAPITAL_ONLY = new Set(['cologne'])
