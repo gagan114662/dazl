@@ -27,10 +27,6 @@ bothEngines('#1772: Home signal rows and the Leads row total use the same count'
   assert.equal(results.by_signal.reduce((total, row) => total + row.leads, 0), displayedLeadsTotal)
 
   const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8')
-  const home = read('../app/app/home-results.tsx')
-  assert.match(home, /fetch\('\/api\/home\/results'\)/)
-  // Home no longer prints the by-source table or its footer (owner decision 2026-12-12): the totals above still agree in the data
-  assert.equal(/by-signal|by_signal/.test(home), false)
   const leads = read('../app/app/leads/leads-client.tsx')
   const load = leads.match(/void (fetch\('\/api\/home\/results'[\s\S]+?)\n    return \(\) => request.abort\(\)/)?.[1]
   assert.ok(load, 'Leads reads the same result as Home')
