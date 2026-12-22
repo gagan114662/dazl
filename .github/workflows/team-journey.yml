@@ -43,7 +43,11 @@ jobs:
       NEWS_SEARCH_ENABLED: '0'
       NEXT_TELEMETRY_DISABLED: '1'
       PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/team-journey-browser
+      RUNS: ${{ inputs.runs || '10' }}
     steps:
+      - name: Check the number of runs
+        working-directory: .
+        run: '[[ "$RUNS" =~ ^([1-9]|1[0-9]|20)$ ]] || { echo "::error::runs must be a whole number from 1 to 20, got ''$RUNS''"; exit 1; }'
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -68,11 +72,9 @@ jobs:
           npx playwright install --with-deps --only-shell chromium
       - name: Team workspace journey, desktop and phone
         env:
-          RUNS: ${{ inputs.runs || '10' }}
           SHOTS_ROOT: ${{ runner.temp }}/team-journey-shots
         run: |
           set -euo pipefail
-          [[ "$RUNS" =~ ^([1-9]|1[0-9]|20)$ ]] || { echo "::error::runs must be a whole number from 1 to 20, got '$RUNS'"; exit 1; }
           for i in $(seq 1 "$RUNS"); do
             SHOTS="$SHOTS_ROOT/run-$i" node test/ui/team.ui.mjs
             echo "Team journey $i of $RUNS passed"
@@ -80,7 +82,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: success() || failure()
         with:
-          name: team-journey-${{ github.event.pull_request.head.sha || github.sha }}
+          name: team-journey-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/team-journey-shots
           retention-days: 14
           if-no-files-found: error
