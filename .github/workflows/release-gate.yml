@@ -117,6 +117,12 @@ jobs:
           mkdir -p preview/lead-cards
           SHOTS=preview/lead-cards node test/ui/lead-cards.ui.mjs
           SHOTS=preview/lead-cards node test/ui/work-email-review-lane.ui.mjs
+      # #1711: signed-out and view-only draft refusals are named, and a ready-list row opens its own lead (1280 and 389 px).
+      - name: Draft refusals and the ready-list lead link (fenced)
+        if: env.FULL_CI == 'true' && (success() || failure())
+        run: |
+          node test/ui/draft-refusals-1711.ui.mjs
+          node test/ui/ready-lead-link-1711.ui.mjs
       - uses: actions/upload-artifact@v4
         if: env.FULL_CI == 'true' && (always())
         with:
