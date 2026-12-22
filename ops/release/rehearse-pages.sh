@@ -22,7 +22,10 @@ for u in "$PUB" "$WEB" "$SVC_USER"; do ! id "$u" >/dev/null 2>&1 || fail "user $
 for p in "$ROOT" /srv/dazl-staging /srv/dazl-staging-releases /etc/dazl-staging /var/lib/dazl-staging "/etc/systemd/system/$UNIT"; do
   [ ! -e "$p" ] || fail "$p already exists; refusing this host"
 done
-for port in $PORT 3200; do ss -ltn "sport = :$port" 2>/dev/null | grep -q LISTEN && fail "port $port is in use; refusing this host"; done
+for port in $PORT 3200; do
+  listening=$(ss -Htln "sport = :$port") || fail "cannot read the listening ports; refusing this host"
+  [ -z "$listening" ] || fail "port $port is in use; refusing this host"
+done
 
 CADDY_PID=
 cleanup() {
@@ -39,7 +42,9 @@ step "identities: a publisher, the caddy user and a staging service user are thr
 apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq caddy psmisc >/dev/null
 # the package starts its own caddy on port 80; this run installed it a moment ago, so it is ours to stop
 systemctl stop caddy 2>/dev/null || true; systemctl disable caddy 2>/dev/null || true
-id "$WEB" >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin "$WEB"
+# the package makes the caddy user and its binary; nothing else may stand in for them
+id "$WEB" >/dev/null 2>&1 || fail "the caddy package did not create the $WEB user"
+[ "$(command -v caddy)" = /usr/bin/caddy ] || fail "caddy is not the package's /usr/bin/caddy: $(command -v caddy)"
 useradd --system --no-create-home --shell /usr/sbin/nologin "$PUB"
 useradd --system --no-create-home --shell /usr/sbin/nologin "$SVC_USER"
 [ "$(id -u "$PUB")" != "$(id -u "$WEB")" ] || fail "publisher and web server share an identity"
@@ -167,7 +172,8 @@ for rel in "$COMMIT" "$OTHER"; do
   install -d -m 755 "/srv/dazl-staging-releases/$rel" "/srv/dazl-staging-releases/$rel/web" "/srv/dazl-staging-releases/$rel/web/node_modules" "/srv/dazl-staging-releases/$rel/web/node_modules/better-sqlite3"
 done
 printf 'DAZL_ENV=staging\nDB_PATH=/var/lib/dazl-staging/app.db\n' > /etc/dazl-staging/env; chmod 644 /etc/dazl-staging/env
-printf 'DAZL_COMMIT_SHA=%s\n' "$COMMIT" > /srv/dazl-staging/release.env; chmod 644 /srv/dazl-staging/release.env
+release_env() { printf 'DAZL_COMMIT_SHA=%s\n' "$1" > /srv/dazl-staging/release.env; chmod 644 /srv/dazl-staging/release.env; }
+release_env "$COMMIT"
 printf 'synthetic' > /etc/dazl-staging/production.env
 cat > "$ROOT/standin.mjs" <<'JS'
 import http from 'node:http'
@@ -197,17 +203,23 @@ curl -sS --max-time 3 http://127.0.0.1:3200/api/health >/dev/null || { journalct
 preflight() { # <expected commit> <expected instance>; the answer file says what the service reports
   FIXTURE_EXPECT_BUILD=$1 FIXTURE_EXPECT_INSTANCE=$2 PROD_ENV_FILE=/etc/dazl-staging/production.env bash "$PKG/fixture-988.sh" preflight 2>&1 || true
 }
-# the wrong commit: the release the operator named is current, the service reports another commit
-ln -sfn "/srv/dazl-staging-releases/$OTHER" /srv/dazl-staging/current
+# the wrong commit: the release the operator named is current and its environment names it, the service reports another commit
+ln -sfn "/srv/dazl-staging-releases/$OTHER" /srv/dazl-staging/current; release_env "$OTHER"
 answer "$COMMIT" "$INSTANCE"
 out=$(preflight "$OTHER" "$INSTANCE"); echo "$out" | grep -q "REFUSED: .*health is not ready on $OTHER (it says: $COMMIT)" || fail "the preflight did not refuse a healthy answer with the wrong commit: $out"
 # the wrong instance: the right commit is served, from another instance than the operator named
-ln -sfn "/srv/dazl-staging-releases/$COMMIT" /srv/dazl-staging/current
+ln -sfn "/srv/dazl-staging-releases/$COMMIT" /srv/dazl-staging/current; release_env "$COMMIT"
 out=$(preflight "$COMMIT" ffffffffffff); echo "$out" | grep -q "REFUSED: .*health reports instance $INSTANCE, FIXTURE_EXPECT_INSTANCE=ffffffffffff" || fail "the preflight did not refuse a healthy answer with the wrong instance: $out"
-# the control: the named pair is not refused for its identity
+# the control: the named pair is not refused for its identity, and the run got past the identity comparison to the check after it
+# (the synthetic database is deliberately absent, so that later check is the one that stops it)
 out=$(preflight "$COMMIT" "$INSTANCE"); ! echo "$out" | grep -qE "health is not ready|health reports instance" || fail "the preflight refused the right identity: $out"
+echo "$out" | grep -qF "/var/lib/dazl-staging/app.db is not a plain file at that path" || fail "the control did not reach the check after the identity comparison: $out"
 echo "preflight control said: $(echo "$out" | tail -1)"
 
-step "the web server's identity cannot write the folder it serves"
+step "the web server's identity cannot write the folder it serves, nor open the publisher's release folders"
+for gen in a b d; do
+  if sudo -u "$WEB" ls "$ROOT/$gen/web" >/dev/null 2>&1; then fail "$WEB can list the release folder $ROOT/$gen/web"; fi
+  if sudo -u "$WEB" cat "$ROOT/$gen/web/.next/static/chunks/app-${gen}1.js" >/dev/null 2>&1; then fail "$WEB can read a file inside the release folder $ROOT/$gen"; fi
+done
 if sudo -u "$WEB" sh -c "echo x > '$STATIC/_next/static/chunks/app-b1.js'" 2>/dev/null; then fail "$WEB can write the served folder"; fi
 echo "REHEARSAL PASSED"

@@ -1,0 +1,72 @@
+name: prod-deploy-rehearsal
+# The real production release, rehearsed on a throwaway GitHub-hosted runner: the installer and run-release.sh, installed byte for
+# byte where the box has them, unpack each commit's own scripts and run its deploy through a deploy, a rollback and a refused
+# cutover against a synthetic app, git origin and prebuilt builds, behind a real Caddy for dazl.ai (pinned to the runner itself).
+# After each step it checks the bytes dazl.ai serves, that both generations' page files stay served from the publisher's folder,
+# and what the other generation's port still serves (ops/prod-rehearsal/rehearse.sh). No secret, server or
+# customer data is involved, and nothing leaves the runner.
+on:
+  pull_request:
+    paths:
+      - ops/prod/**
+      - ops/release/**
+      - ops/publish-static.py
+      - ops/carry-static.sh
+      - ops/health-smoke.mjs
+      - ops/prod-rehearsal/**
+      - .github/workflows/prod-deploy-rehearsal.yml
+      - .github/scripts/apt-install.sh
+      - .github/workflows/prod-prebuilt.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: prod-deploy-rehearsal-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  rehearse:
+    # arm64, as the box is (and as prod-prebuilt.yml builds): the hydration check finds the arm64 headless shell where the box has it
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # The box runs Node 22; the hydration check needs its WebSocket
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # sudo's PATH and the unit's PATH (/usr/local/bin first) decide which node root, the app user and the release run
+      - name: Put Node 22 in /usr/local/bin
+        run: |
+          sudo ln -sf "$(command -v node)" /usr/local/bin/node
+          sudo ln -sf "$(command -v npm)" /usr/local/bin/npm
+          /usr/local/bin/node --version
+      - name: Install Caddy and the browser certificate tool
+        run: bash .github/scripts/apt-install.sh -qq --no-install-recommends caddy libnss3-tools
+      # The box's hydration check runs Playwright's Chromium headless shell from the app user's ~/.cache/ms-playwright
+      - name: Download the browser the box uses
+        working-directory: ${{ runner.temp }}
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
+        run: npm install --no-save --package-lock=false playwright@1.63.0 && npx playwright install chromium-headless-shell
+      # The guards keep the rehearsal off a real box: on a self-hosted runner, or where a production path exists, it must stop
+      # before any change
+      - name: Refuse a machine that is not throwaway
+        run: |
+          refuses() { # <expected words> <env assignments...>
+            local want=$1 rc=0 before; shift
+            before=$(sudo sha256sum /etc/hosts /etc/caddy/Caddyfile /etc/environment)
+            sudo env "$@" bash ops/prod-rehearsal/rehearse.sh > "$RUNNER_TEMP/refusal.log" 2>&1 || rc=$?
+            cat "$RUNNER_TEMP/refusal.log"
+            [ "$rc" = 1 ] || { echo "the rehearsal did not refuse (exit $rc)"; exit 1; }
+            grep -qF "$want" "$RUNNER_TEMP/refusal.log" || { echo "the rehearsal refused for another reason"; exit 1; }
+            [ "$(sudo sha256sum /etc/hosts /etc/caddy/Caddyfile /etc/environment)" = "$before" ] || { echo "the refused rehearsal changed the machine"; exit 1; }
+            if id dazl-prod 2>/dev/null; then echo "the refused rehearsal created the app user"; exit 1; fi
+          }
+          refuses 'it runs only on a GitHub-hosted runner' GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=self-hosted
+          sudo install -d /etc/dazl-ops
+          refuses '/etc/dazl-ops already exists' GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted
+          sudo rmdir /etc/dazl-ops
+      - name: Rehearse a deploy, a rollback and a refused cutover
+        run: sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" REHEARSAL_BROWSERS="$RUNNER_TEMP/ms-playwright" bash ops/prod-rehearsal/rehearse.sh

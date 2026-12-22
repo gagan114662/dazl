@@ -10,6 +10,7 @@ on:
       - ops/publish-static.py
       - ops/health-smoke.mjs
       - ops/prod/deploy-prod.sh
+      - ops/staging/fixture-988/**
       - .github/workflows/release-rehearsal.yml
   workflow_dispatch:
 permissions:
