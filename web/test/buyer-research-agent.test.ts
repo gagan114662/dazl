@@ -592,11 +592,11 @@ test('a chain outlet whose head office buys the offer stays refused when the fir
     ? {action:'finish',record:{competitive_relation:'end_buyer',located_in:null,area:'not_stated',primary_business_quote:null}}
     : {action:'finish',record:{area:siteSays?'in_named_place':'elsewhere',located_in:siteSays?'Oakville':null,primary_business_quote:siteSays}},
    ask:async prompt=>{const word=refuseWord(prompt);assert.ok(word,'the research prompt names a word for an organisation that does not itself buy')
-    assert.equal(/a stated staff count outside the range is (\w+)/.exec(prompt)?.[1],word,'one far larger than a staff-size range the offer states gets the same answer')
-    // Placed elsewhere, the brief says outside_area unless the word it names wins over that.
-    const elsewhere=/elsewhere (?:always )?means competitive_relation outside_area(?: unless it is (\w+))?/.exec(prompt)
-    assert.ok(elsewhere,'the research prompt says what elsewhere means')
-    return {action:'finish',record:{...record,...where,competitive_relation:where.area==='elsewhere'&&elsewhere[1]!==word?'outside_area':word}}}})
+    assert.equal(/far larger than the range \([^)]*\) or a stated staff count outside the range is (\w+)/.exec(prompt)?.[1],word,'one far larger than a staff-size range the offer states gets the same answer')
+    // Placed elsewhere, the brief says outside_area unless each sentence about place lets the word it names win over that.
+    const placeSentences=[/elsewhere (?:always )?means competitive_relation outside_area(?: unless it is (\w+))?/,/A head office elsewhere with no such named site stays outside_area(?: unless it is (\w+))?/,/Decide this before anything else in a finish(?: except (\w+))?:/]
+    const yieldsTo=placeSentences.map(sentence=>{const said=sentence.exec(prompt);assert.ok(said,`the research prompt still says ${sentence.source.slice(0,40)}`);return said[1]})
+    return {action:'finish',record:{...record,...where,competitive_relation:where.area==='elsewhere'&&yieldsTo.some(w=>w!==word)?'outside_area':word}}}})
  const here=await run({located_in:'Oakville',area:'in_named_place'},null)
  assert.equal(here.contact_research?.reason,'buyer_fit_not_established');assert.notEqual(here.proof,'confirmed')
  // Head office in another town, its own page naming a store in the town searched: that settles the area, never whether it buys.
