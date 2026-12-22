@@ -36,8 +36,8 @@ The workers report ordinary refusals as a result (`stopped`), not an exception. 
 | `runFollowups`, `runSequences` | returned without `stopped` (sent, skipped, activated, or nothing due) | success |
 | both | `daily_cap`, `paused`; `runFollowups` `autopilot_off`, `followups_off`; `runSequences` `changed_since_approval` | hold; **success** if the same tick sent or activated something first |
 | both | `uncertain_send`, `gmail_unavailable`, `gmail_or_identity` | failure (an uncertain send outranks earlier progress in the same tick) |
-| `runFollowups` | `not_available` (`AUTOPILOT_ENABLED` off or the kill switch on, while the tenant has follow-ups on) | failure |
-| `runFollowups`; the autopilot drain | while autopilot is not available during the beta (`AUTOPILOT_AVAILABLE` unset, `lib/beta.ts`), a stored "enabled" setting is treated as off: `autopilot_off`; the drain `off` | hold (#2037): the account cannot turn it on, so its follow-ups are not "failing" |
+| `runFollowups` | `not_available` (with the beta switch on: `AUTOPILOT_ENABLED` off or the kill switch on, while the tenant has follow-ups on) | failure |
+| `runFollowups`; the autopilot drain | while autopilot is not available during the beta (`AUTOPILOT_AVAILABLE` unset, `lib/beta.ts`), a stored "enabled" setting is treated as off, whatever the other switches say: `autopilot_off`; the drain `off` | hold (#2037): the account cannot turn it on, so its follow-ups are not "failing" |
 | `runSequences` | `sequences_disabled` (operator switch off or kill switch, while the tenant has approved or active sequences), `reading_not_enabled`, `reply_sync_failed` | failure |
 | `syncReplies` | `error` (`gmail_unavailable`, `reply_sync_failed`, `reply_sync_incomplete`) | failure; follow-ups are not attempted that tick |
 | `syncReplies` | no error, but a thread in scope never read yet (`neverRead`) | hold `reply_sync_partial` (#355); with every thread read at least once it is a success as of the oldest read |

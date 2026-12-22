@@ -2,15 +2,12 @@
 // Both switches are OFF unless set to exactly '1'. Pure and dependency-free, so pages, routes and the scheduler read one rule.
 //
 //   AUTOPILOT_AVAILABLE=1  autopilot may be offered and may run (it still needs AUTOPILOT_ENABLED=1 and no AUTOPILOT_KILL;
-//                          autopilotAvailable below is the one place that reads all three).
+//                          lib/outreach/autopilot.ts autopilotAvailable is the one place that reads all three).
 //   BILLING_AVAILABLE=1    staging may offer a Stripe test checkout. Live checkout additionally requires explicit production configuration.
 import { isStaging } from './staging.ts'
 
 type Env = Record<string, string | undefined>
 export const autopilotInBeta = (env: Env = process.env): boolean => env.AUTOPILOT_AVAILABLE === '1'
-// The ONE place that decides whether autopilot may be offered, turned on or run (re-exported by lib/outreach/autopilot.ts).
-// Here, dependency-free, so the workspace notices (lib/ops/workspace-stalls.ts) read the same rule as the workers.
-export const autopilotAvailable = (env: Env = process.env): boolean => env.AUTOPILOT_ENABLED === '1' && env.AUTOPILOT_KILL !== '1' && autopilotInBeta(env)
 
 // run-release.sh validates DAZL_RELEASE. Existing production slots omit DAZL_ENV.
 // A contradictory explicit environment must never turn a production slot into a sandbox.

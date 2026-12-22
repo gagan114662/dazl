@@ -18,7 +18,7 @@
 import { createHash } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import type { Db, Tx, TxBody } from '../db/client.ts'
-import { autopilotAvailable } from '../beta.ts'
+import { autopilotAvailable } from '../outreach/autopilot.ts'
 import { sendSystemMail } from '../system-mail.ts'
 import { alertRequest } from './alert-destination.ts'
 import { alertNote, captureError } from './errors.ts'
@@ -97,7 +97,7 @@ const factsParams = (tenantId: string, now: number) => [tenantId, now - HELD_AFT
 // What holds now, and since when for the three conditions that have a waiting period. A condition first seen in this
 // call counts from now, so reading (the app's notice) never alerts on something the tick has not yet timed.
 function inspect(f: Facts, now: number, env: Env) {
-  // The operator's switches (lib/beta.ts autopilotAvailable, lib/outreach/sequences.ts): while one is off nothing is sent
+  // The operator's switches (lib/outreach/autopilot.ts autopilotAvailable, lib/outreach/sequences.ts): while one is off nothing is sent
   // for anyone, which is not this workspace's stall and not something it can act on. The beta switch counts too: without it
   // a stored autopilot setting is not running, and the notice must not say scheduled sending is on.
   const autopilot = autopilotAvailable(env) && Number(f.autopilot_enabled) === 1
