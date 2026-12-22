@@ -100,6 +100,7 @@ say "alerts: $([ -n "$ALERT" ] && echo "the OPS_ALERT_WEBHOOK_URL of $APP_ENV (n
 if [ "$DRY" = 1 ]; then
   say "DRY RUN: nothing is installed, written, started or uploaded. A real run does this, in order:"
   cat <<EOF
+  0. before anything is written: check the job user has getfacl, chattr and lsattr and can write the backup folder, and that $ROOT$RECIP (if it exists) holds the key in $CRED
   1. check that the live release (ops/backup/live-release.sh) has web/scripts/backup/s3.mts; apt-get install -y age (only if age is missing)
   2. write $ETC/s3.env (root:$APP_USER, 640): AWS_ACCESS_KEY_ID=$KEY_ID, AWS_SECRET_ACCESS_KEY=<from $CRED, not shown>, AWS_REGION=$REGION
   3. write $ROOT$RECIP: $RECIPIENT   (refused if that file exists with another key)
@@ -117,6 +118,15 @@ fi
 # ---- 1. checks
 RELEASE=$(bash "$HERE/live-release.sh") || die "cannot tell which release is live (see the line above): nothing was changed"
 [ -f "$RELEASE/web/scripts/backup/s3.mts" ] || die "the live release $RELEASE has no web/scripts/backup/s3.mts: deploy the release that contains this change to production first. Nothing was changed."
+# the installer's own prerequisites for the job, and a recipient file that already holds another key, are refused before
+# age is installed or the key file or recipients are written
+# shellcheck source=ops/backup/prereqs.sh
+source "$HERE/prereqs.sh"
+[ -n "$ROOT" ] || check_job_prerequisites "$APP_USER" "$BACKUP_DIR" || exit 1
+RECIP_FILE=$ROOT$RECIP
+if [ -s "$RECIP_FILE" ] && ! grep -qxF "$RECIPIENT" "$RECIP_FILE"; then
+  die "$RECIP_FILE already exists and does not hold the public key in $CRED: refusing to change who can decrypt the backups. If the old key is retired, move that file away and run this again. Nothing was changed."
+fi
 if ! command -v age >/dev/null; then
   [ -z "$ROOT" ] || die "age is not installed"
   say "1. installing age (apt-get install -y age)"
@@ -149,9 +159,9 @@ else
 fi
 
 # ---- 3. the public key the copies are encrypted to
-RECIP_FILE=$ROOT$RECIP; mkdir -p "$(dirname "$RECIP_FILE")"
+mkdir -p "$(dirname "$RECIP_FILE")"
 if [ -s "$RECIP_FILE" ]; then
-  grep -qxF "$RECIPIENT" "$RECIP_FILE" || die "$RECIP_FILE already exists and does not hold the public key in $CRED: refusing to change who can decrypt the backups. If the old key is retired, move that file away and run this again."
+  grep -qxF "$RECIPIENT" "$RECIP_FILE" || die "$RECIP_FILE changed during this install and no longer holds the public key in $CRED: refusing to change who can decrypt the backups."
   say "3. $RECIP_FILE already holds this public key: unchanged"
 else
   printf '%s\n' "$RECIPIENT" > "$RECIP_FILE"; chmod 644 "$RECIP_FILE"
