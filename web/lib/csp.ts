@@ -1,8 +1,5 @@
-// #1672: the nonce Content-Security-Policy for a signed-in /app page, sent by proxy.ts as Content-Security-Policy-Report-Only
-// for now. The enforced policy on every page is still the static one in next.config.ts, so this one cannot break a page: what it
-// would refuse is reported to /api/csp-report (lib/ops/csp-report.ts) and logged. Once production reports are clean, enforcing
-// it is one line in proxy.ts (the header name). It is sent only for the /app page routes; any other path under /app is the
-// prerendered not-found document and keeps the static policy alone.
+// #1672: the enforced nonce Content-Security-Policy for a signed-in /app page. Violations are reported to /api/csp-report.
+// Only /app page routes receive it; the prerendered not-found document under /app keeps the static policy.
 //
 // An /app page is rendered per request, so its scripts can carry a nonce: proxy.ts makes one per request and puts this policy on
 // the request it forwards (Next reads the nonce from there and writes it on every inline script it renders for that request)

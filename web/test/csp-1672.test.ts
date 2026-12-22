@@ -2,9 +2,8 @@
 // - Every page that is not a signed-in /app page (prerendered; a nonce would need a request): the static policy in
 //   next.config.ts. Scripts still need 'unsafe-inline' there, because the framework's inline scripts in a prerendered page
 //   differ per page and build; inline <style> elements and plugins are refused.
-// - A signed-in /app page (already rendered per request): still ENFORCES the policy it had before, and also gets a per-request
-//   nonce policy from proxy.ts as Content-Security-Policy-Report-Only, with the prerendered shell's own inline scripts allowed
-//   by hash. What that policy would refuse is reported to /api/csp-report. Enforcing it is a later one-line change.
+// - A signed-in /app page enforces the proxy's per-request nonce policy, with the prerendered shell's inline scripts
+//   allowed by hash. Violations are reported to /api/csp-report.
 // What a build really serves is checked by test/smoke/csp.smoke.mjs (part of `npm run test:smoke`, which CI runs on the build).
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -66,7 +65,7 @@ test('#1672 a public page: the static policy refuses inline <style> elements and
   }
 })
 
-test('#1672 an /app page: the enforced policy is unchanged while the nonce policy is report-only, and the other security headers stay', async () => {
+test('#1672 an /app page: the static fallback policy and other security headers remain configured', async () => {
   for (const path of ['/app', '/app/leads', '/app/leads/abc']) {
     const headers = await configHeaders(path)
     assert.equal(headers.get('content-security-policy'), LEGACY, `${path}: exactly the policy every page had before, and only one`)
@@ -76,7 +75,7 @@ test('#1672 an /app page: the enforced policy is unchanged while the nonce polic
   }
 })
 
-test('#1672 an /app page: the report-only policy the real proxy sends (nonce, shell hashes, forwarded to the render)', () => {
+test('#1672 an /app page: the enforced policy the real proxy sends (nonce, shell hashes, forwarded to the render)', () => {
   passed(child('./test/helpers/tenant-route-loader.mjs', './test/helpers/csp-proxy-runtime.mts'), 6)
 })
 
