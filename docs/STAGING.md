@@ -252,11 +252,10 @@ is `pull-prebuilt.sh`'s own unpack step. Only `ops/staging/e2e-test.sh` on a thr
   `staging-modules-<sha>.tgz` (`node_modules`) and, last, the manifest `staging-prebuilt-<sha>.json` (commit, arch, Node
   ABI, lockfile sha256, each file's sha256 and size). The assets of the newest 5 commits are kept, and a newer push cancels
   an older build. The release is a prerelease named "Staging prebuilt builds (automatic)", never a product release.
-- **Home page on staging.** The release checks run on staging first, and one of them (#2174, `one-search-screen.sh`) reads the
-  search form's section (`id="app"`) from `/`, which in production is served by the separate home page site in front of the app.
-  Staging therefore needs a staging copy of that site answering `/` (see `Caddyfile.staging`). Without it that check fails on staging
-  and the release stops there, which is the intended result: the production-only integration is rehearsed before the switch, not
-  skipped. The home page site belongs to its own repository and the box's web server; this repository only states the need.
+- **Home page on staging.** Staging and production both serve this app's shipped landing page at `/`; there is no
+  separate home-page installation in front of either environment. The #2174 release check (`one-search-screen.sh`) requires an
+  HTTP 200 response with the app's `front-landing` class and `Find leads worth <span>writing to.</span>` hero. The same check runs
+  on staging before production, so a blank page, outage or drift from the landing page in `web/app/page.tsx` stops the release.
 - **Release check (the production workflow):** before dazl.ai is switched, the installer (`deploy-prod.sh --staging <sha>`) writes
   a request file (`want`) in the unit's state folder and starts `dazl-staging-prebuilt.service`, so the unit's own settings, lock and
   time limit apply. `pull-prebuilt.sh` takes the request once, deploys that commit with that release's own `deploy.sh`, and holds
