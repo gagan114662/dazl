@@ -661,7 +661,8 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
     } catch (error) {
       if (error instanceof GmailSendError && error.status === 401) {
         db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ? AND status = 'sending'").run(tenantId, s.id, stepRow.step)
-        return stop(markNeedsReconnectBound(db, tenantId, tokenGen) ? 'gmail_reconnect_needed' : 'connection_replaced')
+        if (markNeedsReconnectBound(db, tenantId, tokenGen)) return stop('gmail_reconnect_needed')
+        return stop('connection_replaced')
       }
       db.prepare("UPDATE sequence_steps SET status = 'uncertain' WHERE tenant_id = ? AND sequence_id = ? AND step = ?").run(tenantId, s.id, stepRow.step)
       auditAt(db, tenantId, 'uncertain', 'sequence step outcome unknown', s.lead_id, s.message_id, now)
