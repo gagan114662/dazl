@@ -298,6 +298,38 @@ class SearchVolume(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('bing-rss', free_buyer_sources.SOURCES, 'it answered Canadian queries with unrelated foreign pages')
         self.assertEqual(free_buyer_sources.SOURCES[:3], ('searxng', 'searxng-google-cse', 'searxng-yandex'))
 
+    async def test_yahoo_answers_when_every_other_engine_refuses_and_its_unrelated_pages_are_still_dropped(self):
+        import json
+        from free_buyer_sources import fetch_source, SearchState
+        asked = []
+        def client_with(rows):
+            class Response:
+                status = 200
+                def __init__(self, body): self.body = body
+                @property
+                def content(self): return self
+                async def __aenter__(self): return self
+                async def __aexit__(self, *args): pass
+                async def iter_chunked(self, size): yield json.dumps(self.body).encode()
+            class Client:
+                def get(self, url, params):
+                    engine = params.get('engines', 'direct'); asked.append((engine, params.get('language')))
+                    if engine == 'yahoo': return Response({'results': rows})
+                    if engine == 'direct': return Response({})
+                    return Response({'results': [], 'unresponsive_engines': [[engine, 'CAPTCHA']]})
+            return Client()
+        query = 'dental clinic Fixtureville'
+        async def run(rows):
+            asked.clear(); client = client_with(rows)
+            return await search_queries([query], lambda s, q: fetch_source(client, s, q, 'http://fixture.invalid', 'en-CA'), SearchState(gap=0), 'en-CA')
+        out = await run([{'title': 'Dental clinic in Fixtureville', 'url': 'https://clinic.example/', 'content': 'Dental clinic'}])
+        self.assertFalse(out['all_unavailable'])
+        self.assertEqual(out['sources'][query], 'searxng-yahoo')
+        self.assertEqual([r['url'] for r in out['results'][query]], ['https://clinic.example/'])
+        self.assertEqual([l for e, l in asked if e == 'yahoo'], ['en-CA'], 'asked once, in the country of the search')
+        junk = await run([{'title': 'Weather today', 'url': 'https://weather.example/', 'content': 'Rain'}])
+        self.assertEqual(junk['results'][query], [], 'unrelated pages are never passed on as an answer')
+
 
 class SpreadAcrossFreeSources(unittest.IsolatedAsyncioTestCase):
     """One caller sending every query to the same engine first gets that engine suspended. Queries take turns across the sources."""
