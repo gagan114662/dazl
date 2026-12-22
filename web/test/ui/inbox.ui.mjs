@@ -15,6 +15,7 @@ import { setTimeout as delayFor } from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { pickUiPort } from '../helpers/ui-port.mjs'
+import { addTestTag } from '../helpers/csp-test-tag.mjs'
 const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const require = createRequire(path.join(dir, 'package.json'))
 const notRun = reason => { console.log(`NOT RUN${process.env.SMOKE_ALLOW_SKIP === '1' ? ' (allowed by SMOKE_ALLOW_SKIP=1)' : ''}: ${reason}`); process.exit(process.env.SMOKE_ALLOW_SKIP === '1' ? 0 : 2) }
@@ -320,10 +321,10 @@ try {
         dir: 'in', kind: 'reply', subject: null, body: 'Yes - send details', at: now, classification: 'positive', receipt,
       })) } })
     })
-    await page.addStyleTag({ content: `
+    await addTestTag(page, 'style', `
       div:has(> [data-receipt]) { height: 80px; overflow-y: auto; }
       [data-receipt] { height: 80px; margin: 0 !important; }
-    ` })
+    `)
     const saved = page.waitForResponse(r => r.url().includes('/api/outreach/inbox') && r.request().method() === 'POST')
     await page.getByRole('button', { name: 'View thread' }).click()
     const replies = page.locator('[data-receipt]')
@@ -395,7 +396,7 @@ try {
       release.resolve()
       await view.waitFor()
       mode = 'normal'
-      const hidden = await page.addStyleTag({ content: '[data-receipt] { display: none !important }' })
+      const hidden = await addTestTag(page, 'style', '[data-receipt] { display: none !important }')
       await view.click()
       await page.locator('[data-receipt]').waitFor({ state: 'attached' })
       await hide.click()

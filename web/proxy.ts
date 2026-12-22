@@ -72,11 +72,8 @@ export async function proxy(req: NextRequest) {
   if (pathname.startsWith('/app')) logLine({ level: 'info', type: 'app_request', request_id: id, path: routeTemplate(pathname), proxy_ms: Math.round(performance.now() - t0) })
   const headers = new Headers(req.headers)
   headers.set('x-request-id', id)
-  // #1672: a signed-in /app page also gets the nonce policy (lib/csp.ts), report-only for now: the enforced policy is still the
-  // static one from next.config.ts, so nothing this policy would refuse is blocked yet; it is reported to /api/csp-report. The
-  // policy also goes on the request that is rendered: Next reads the nonce there and writes it on the inline scripts it renders
-  // for this request. To enforce it: change CSP_HEADER below to 'content-security-policy' (a page then has this policy and the
-  // static one, and a browser applies both).
+  // #1672: Next needs the enforced nonce policy on the render request as well as the response, so its per-request
+  // inline scripts receive the same nonce. Violations are reported to /api/csp-report.
   // Only a path that is one of the /app page routes (lib/ops/routes.ts) gets it: those are rendered for the request. Any other
   // path under /app is answered with the prerendered not-found document, which has no nonce in it, so it keeps the static policy
   // alone: the header a document carries and the way it was rendered always agree.
@@ -85,14 +82,14 @@ export async function proxy(req: NextRequest) {
   const appPage = template === '/app' || (template.startsWith('/app/') && template !== '/app/[unknown]')
   const csp = appPage && process.env.NODE_ENV !== 'development' ? appContentSecurityPolicy(newCspNonce()) : null
   // Next takes the nonce from the first of the two policy headers on the request: only ours is ever there
-  if (csp) { headers.delete('content-security-policy'); headers.set(CSP_HEADER, csp) }
+  if (csp) { headers.delete('content-security-policy-report-only'); headers.set(CSP_HEADER, csp) }
   const res = NextResponse.next({ request: { headers } })
   res.headers.set('x-request-id', id)
   if (csp) res.headers.set(CSP_HEADER, csp)
   return res
 }
 
-const CSP_HEADER = 'content-security-policy-report-only'
+const CSP_HEADER = 'content-security-policy'
 
 async function signedIn(token: string | undefined): Promise<'yes' | 'no' | 'unknown'> {
   if (!token) return 'no'

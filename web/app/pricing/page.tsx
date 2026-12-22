@@ -3,7 +3,8 @@ import Link from 'next/link'
 import { publicMeta, SITE_BASE, SUPPORT_EMAIL } from '@/lib/site'
 import { FREE_BETA_TERMS } from '@/lib/legal/policy'
 import { liveBillingAvailable } from '@/lib/beta'
-import { PLAN_PRICE_USD_MONTHLY, priceDisclosure } from '@/lib/plans'
+import { PLAN_PRICE_USD_MONTHLY } from '@/lib/plans'
+import { proOfferLines } from '@/lib/billing/pro-offer-copy'
 import { proAllowance } from '@/lib/billing/pro-allowance'
 import { connection } from 'next/server'
 import { readPublicTrialAllowance } from '../trial-allowance'
@@ -27,8 +28,10 @@ async function ProOffer({ compact = false }: { compact?: boolean }) {
   return (
     <section className="mt-6 rounded-3xl bg-dazl-ink p-8 text-dazl-canvas" aria-label="Optional Pro plan">
       <h2 className="text-3xl font-semibold">Pro · US${PLAN_PRICE_USD_MONTHLY.pro} per month</h2>
-      <p className="mt-3">{priceDisclosure()} Usage budgets still apply.</p>
-      <p className="mt-2">Renews monthly until canceled. Your free plan stays free unless you subscribe.</p>
+      <div className="mt-3 space-y-2">
+        {proOfferLines(included ?? 0).map(line => <p key={line}>{line}</p>)}
+        <p>Renews monthly until canceled. You can stay on Free.</p>
+      </div>
       <a className="mt-6 inline-flex min-h-12 items-center gap-3 rounded-full bg-dazl-canvas px-6 font-medium text-dazl-ink hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-dazl-canvas" href="/app/billing" data-testid="pricing-pro-cta">Review Pro in Dazl <span aria-hidden="true">→</span></a>
     </section>
   )

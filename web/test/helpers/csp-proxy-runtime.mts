@@ -1,4 +1,4 @@
-// #1672: the nonce Content-Security-Policy the real proxy (web/proxy.ts) sends, report-only, for a signed-in /app page. Run in its own process with the
+// #1672: the nonce Content-Security-Policy the real proxy (web/proxy.ts) enforces for a signed-in /app page. Run in its own process with the
 // tenant-route loader (it resolves the proxy's '@/' imports and next/server), like proxy-gate-runtime.mts. Real store, real session.
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
@@ -29,15 +29,15 @@ async function store() {
 }
 const req = (path: string, token: string) => new NextRequest(`https://dazl.test${path}`, { headers: { cookie: `dazl_session=${token}` } })
 const sha = (s: string) => createHash('sha256').update(s).digest('base64')
-const policy = (r: Response) => r.headers.get('content-security-policy-report-only') ?? ''
+const policy = (r: Response) => r.headers.get('content-security-policy') ?? ''
 
-test('#1672 proxy: a signed-in /app page gets a report-only per-request nonce policy with no unsafe-inline or unsafe-eval for scripts', async () => {
+test('#1672 proxy: a signed-in /app page gets an enforced per-request nonce policy with no unsafe-inline or unsafe-eval for scripts', async () => {
   const { db, token } = await store(); setDb(db)
   for (const path of ['/app', '/app/leads']) {
     const r = await proxy(req(path, token))
     assert.equal(r.headers.get('x-middleware-next'), '1', `${path}: served`)
     const csp = policy(r)
-    assert.equal(r.headers.get('content-security-policy'), null, `${path}: report-only: the proxy enforces nothing of its own (next.config.ts sends the enforced policy)`)
+    assert.equal(r.headers.get('content-security-policy-report-only'), null, `${path}: no report-only policy`)
     const scripts: string[] = scriptSources(csp) ?? []
     assert.ok(scripts.includes("'self'"), `${path}: the app's own script files`)
     assert.ok(!scripts.includes("'unsafe-inline'"), `${path}: no unsafe-inline for scripts`)
@@ -47,9 +47,9 @@ test('#1672 proxy: a signed-in /app page gets a report-only per-request nonce po
     const nonce = getScriptNonceFromHeader(csp)
     assert.ok(nonce && Buffer.from(nonce, 'base64').length >= 16, `${path}: a nonce Next can read, at least 128 bits`)
     // Next reads the nonce from the REQUEST it renders, so the same policy is forwarded on it
-    assert.equal(r.headers.get('x-middleware-request-content-security-policy-report-only'), csp, `${path}: the policy is forwarded to the render`)
-    assert.match(r.headers.get('x-middleware-override-headers') ?? '', /(^|,)content-security-policy-report-only(,|$)/)
-    assert.equal(r.headers.get('x-middleware-request-content-security-policy'), null)
+    assert.equal(r.headers.get('x-middleware-request-content-security-policy'), csp, `${path}: the policy is forwarded to the render`)
+    assert.match(r.headers.get('x-middleware-override-headers') ?? '', /(^|,)content-security-policy(,|$)/)
+    assert.equal(r.headers.get('x-middleware-request-content-security-policy-report-only'), null)
     const all = parseCsp(csp)
     assert.deepEqual(all.get('object-src'), ["'none'"]); assert.deepEqual(all.get('frame-ancestors'), ["'none'"])
     assert.deepEqual(all.get('base-uri'), ["'self'"]); assert.deepEqual(all.get('form-action'), ["'self'"])
@@ -86,10 +86,10 @@ test('#1672 proxy: a nonce cannot be chosen by the caller, and the 503 retry pag
   const { raw, db, token } = await store(); setDb(db)
   const planted = "script-src 'nonce-cGxhbnRlZHBsYW50ZWRwbGFudGVk'"
   const r = await proxy(new NextRequest('https://dazl.test/app/leads', { headers: { cookie: `dazl_session=${token}`, 'content-security-policy': planted, 'content-security-policy-report-only': planted } }))
-  assert.equal(r.headers.get('x-middleware-request-content-security-policy'), null, "the caller's policy header is not forwarded to the render")
-  assert.doesNotMatch(r.headers.get('x-middleware-request-content-security-policy-report-only') ?? '', /cGxhbnRlZHBsYW50ZWRwbGFudGVk/)
-  assert.match(r.headers.get('x-middleware-override-headers') ?? '', /(^|,)content-security-policy-report-only(,|$)/)
-  assert.doesNotMatch(r.headers.get('x-middleware-override-headers') ?? '', /(^|,)content-security-policy(,|$)/, 'dropped, not overridden')
+  assert.doesNotMatch(r.headers.get('x-middleware-request-content-security-policy') ?? '', /cGxhbnRlZHBsYW50ZWRwbGFudGVk/)
+  assert.equal(r.headers.get('x-middleware-request-content-security-policy-report-only'), null)
+  assert.match(r.headers.get('x-middleware-override-headers') ?? '', /(^|,)content-security-policy(,|$)/)
+  assert.doesNotMatch(r.headers.get('x-middleware-override-headers') ?? '', /(^|,)content-security-policy-report-only(,|$)/)
   const away = await proxy(req('/app/leads', 'f'.repeat(64)))
   assert.match(away.headers.get('location') ?? '', /\/sign-in$/); assert.equal(policy(away), '')
   raw.close()
@@ -107,13 +107,13 @@ test('#1672 proxy: policy by route: every /app page route gets the nonce policy;
     const path = t.replace(/\[[^\]]+\]/g, 'x1')
     const r = await proxy(req(path, token))
     assert.ok(getScriptNonceFromHeader(policy(r)), `${path}: rendered for the request, so it gets the nonce policy`)
-    assert.equal(r.headers.get('x-middleware-request-content-security-policy-report-only'), policy(r), `${path}: and the render gets the same nonce`)
+    assert.equal(r.headers.get('x-middleware-request-content-security-policy'), policy(r), `${path}: and the render gets the same nonce`)
   }
   for (const path of ['/app/does-not-exist', '/app/leads/x1/more', '/app/Leads', '/app/%6Ceads', '/app/leads.txt']) {
     const r = await proxy(req(path, token))
     assert.equal(r.headers.get('x-middleware-next'), '1', `${path}: passed on (Next answers 404)`)
     assert.equal(policy(r), '', `${path}: no nonce policy on a document that was not rendered with a nonce`)
-    assert.equal(r.headers.get('x-middleware-request-content-security-policy-report-only'), null, `${path}: nothing forwarded`)
+    assert.equal(r.headers.get('x-middleware-request-content-security-policy'), null, `${path}: nothing forwarded`)
     assert.equal(r.headers.get('content-security-policy'), null, path)
   }
 })
@@ -122,5 +122,5 @@ test('#1672 proxy: an API call gets no page policy from the proxy', async () => 
   const { db, token } = await store(); setDb(db)
   const r = await proxy(req('/api/usage', token))
   assert.equal(policy(r), ''); assert.equal(r.headers.get('content-security-policy'), null)
-  assert.equal(r.headers.get('x-middleware-request-content-security-policy-report-only'), null)
+  assert.equal(r.headers.get('x-middleware-request-content-security-policy'), null)
 })
