@@ -1571,7 +1571,8 @@ async function runJobUntraced(db: Database.Database, job: Job, deps: RunDeps): P
 // The Claude discovery lane (launch brief, Steps 2 and 3; lib/discover). One Claude loop with its own web search and page reads finds
 // the leads; dazl then checks each proof page and stores every lead whose proof names the company as a lead that is SHOWN. What is
 // missing (a date, a person, a website) lowers the lead's confidence and is said on the card; it never hides the lead. A lead whose
-// proof page nobody could confirm goes to review. Unread signal wordings retain their original text beside model interpretations.
+// proof page nobody could confirm goes to review. Nothing here reads the request with rules: the request and the play's offer go to
+// the search model as written. On the first attempt, unread signal wordings may also receive one interpretation beside the original.
 // On for an ordinary request on the workspace's own Anthropic key. DAZL_DISCOVER_LANE=0 switches it off.
 // A free-trial scan (dazl's own key) uses it only when the trial's per-scan reserve (DAZL_TRIAL_SCAN_RESERVE_USD) is at least
 // DISCOVER_TRIAL_MIN_USD, and then with a smaller search budget so a run fits that reserve. Below that the scan ends as not available.
@@ -2101,13 +2102,21 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
       if (signalGuidance) criteria += '\n' + signalGuidance
     } catch (error) {
       if (error instanceof ScanStopped || error instanceof ScanTimedOut) throw error
-      const code = error instanceof SpendRefused ? refusalCode(error, ledger)
-        : spendAttemptUncertain() || uncertainSpend.has(job) ? 'accounting_uncertain'
-        : spendAttemptRejected() !== null ? rejectionCode(spendAttemptRejected()!) : 'source_error'
-      failureCause.set(job, error)
-      ledger.report({ stop: { code, spend_refusal_reason: error instanceof SpendRefused ? error.reason : null } })
-      finishDiscovery(code)
-      return 'failed'
+      const uncharged = (error instanceof ProviderError && error.charge === 'none') ||
+        (error instanceof Error && error.message === 'signal_reading_unavailable')
+      const uncertain = spendAttemptUncertain() || uncertainSpend.has(job) || hasUnsettledCall(db, job) ||
+        (error instanceof ProviderError && error.charge === 'uncertain')
+      const rejected = spendAttemptRejected()
+      if (!uncharged || uncertain || rejected !== null) {
+        const code = uncertain ? 'accounting_uncertain'
+          : rejected !== null ? rejectionCode(rejected)
+          : error instanceof ProviderError && error.charge === 'rejected' ? rejectionCode(error.status)
+          : error instanceof SpendRefused ? refusalCode(error, ledger) : 'source_error'
+        failureCause.set(job, error)
+        ledger.report({ stop: { code, spend_refusal_reason: error instanceof SpendRefused ? error.reason : null } })
+        finishDiscovery(code)
+        return 'failed'
+      }
     }
   }
   // The lead engine answers this scan when it is switched on, the scan has no spend guard, and it has the money and the time for one

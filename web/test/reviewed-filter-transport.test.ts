@@ -1,11 +1,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { reviewedCriteria } from '../lib/scan/brief-parts.ts'
+import { ProviderError } from '../lib/llm/provider.ts'
+import { SpendRefused } from '../lib/llm/spend-guard.ts'
 import { gatewayEnv, scanOf, withEnv, world } from './helpers/search-budget-world.ts'
+import { recordedSignalWords, signalProviders } from './helpers/recorded-signal-2084.ts'
 gatewayEnv()
 const { runJob } = await import('../lib/scan/runner.ts')
 
-const filters = { signals: ['A new location'], exclude: ['Suppliers', 'Founders in another country'] }
+const filters = { signals: recordedSignalWords, exclude: ['Suppliers', 'Founders in another country'] }
 
 test('only a confirmed one-off audience carries filters to query-only providers', () => {
   for (const source of [undefined, null, 0, 1, 2, 3]) assert.equal(reviewedCriteria(source, null, filters), '')
@@ -33,11 +36,12 @@ test('the planner receives the confirmed filters as data and the location stays 
         db.prepare('UPDATE scan_jobs SET icp=?, icp_inferred=4 WHERE id=?').run(icp, id)
       })
       try {
-        assert.equal(await runJob(s.db, s.job, { ...s.deps, leadEngine: null }), 'done')
+        assert.equal(await runJob(s.db, s.job, { ...s.deps, providers: signalProviders, leadEngine: null }), 'done')
         assert.equal(plans.length, 1)
         const lines = plans[0].split('\n')
         assert.ok(lines.includes('BRIEF: ' + JSON.stringify(s.job.query)))
         assert.ok(lines.includes('REVIEWED SIGNALS TO LOOK FOR: ' + JSON.stringify(filters.signals)))
+        assert.ok(plans[0].includes('"interpretation":"Opening a new location"'))
         assert.ok(lines.includes('REVIEWED EXCLUSIONS (never target these buyers or locations): ' + JSON.stringify(filters.exclude)))
       } finally { s.db.close() }
     })
@@ -58,7 +62,7 @@ test('the built-in finder keeps the same audience and asks for reviewed signals 
   try {
     await withEnv({ DAZL_HERMES_SEARCH: '0' }, async () => {
       const outcome = await runJob(s.db, s.job, {
-        ...s.deps, leadEngine: null, enrichImpl: null,
+        ...s.deps, providers: signalProviders, leadEngine: null, enrichImpl: null,
         discoverImpl: async input => {
           prompts.push(userMessage(input, '2026-12-01', 2))
           return { leads: [], seen: [], model: 'fixture', note: null, stop: 'end_turn',
@@ -70,10 +74,110 @@ test('the built-in finder keeps the same audience and asks for reviewed signals 
       const lines = prompts[0].split('\n')
       assert.ok(lines.includes('Find: ' + s.job.query))
       assert.ok(lines.includes('REVIEWED SIGNALS TO LOOK FOR: ' + JSON.stringify(filters.signals)))
+      assert.ok(prompts[0].includes('"interpretation":"Opening a new location"'))
       assert.ok(lines.includes('Leave out: ' + exclude.join('; ')))
     })
   } finally { s.db.close() }
 })
+
+test('#2084: unreviewed signals absent from the request do not trigger a reading', async () => {
+  const w = world({ companies: 1 })
+  const s = await scanOf(w, 'unreviewed-reading', (db, id) => {
+    db.prepare('UPDATE scan_jobs SET icp=?, icp_inferred=1 WHERE id=?').run(JSON.stringify({ summary: 'Audience', ...filters }), id)
+  })
+  const provider = { ...signalProviders.anthropic, complete: async () => { throw new Error('unexpected reading') } }
+  let received: string | undefined
+  let discoveryCalls = 0
+  try {
+    await withEnv({ DAZL_HERMES_SEARCH: '0' }, async () => {
+      const outcome = await runJob(s.db, s.job, {
+        ...s.deps, providers: { ...signalProviders, anthropic: provider }, leadEngine: null, enrichImpl: null,
+        discoverImpl: async input => {
+          discoveryCalls++
+          received = input.signalGuidance
+          return { leads: [], seen: [], model: 'fixture', note: null, stop: 'end_turn',
+            usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, searches: 1, requests: 1, usd: 0.01 } }
+        },
+      })
+      assert.equal(outcome, 'done')
+      assert.ok(discoveryCalls > 0)
+      assert.equal(received, undefined)
+    })
+  } finally { s.db.close() }
+})
+
+test('#2084: a reclaimed search keeps reviewed signals without a second reading', async () => {
+  const w = world({ companies: 1 })
+  const s = await scanOf(w, 'reclaimed-reading', (db, id) => {
+    db.prepare('UPDATE scan_jobs SET icp=?, icp_inferred=4 WHERE id=?').run(JSON.stringify({ summary: 'Confirmed audience', ...filters }), id)
+  })
+  s.db.prepare('UPDATE scan_jobs SET attempts=2 WHERE id=?').run(s.id)
+  const provider = { ...signalProviders.anthropic, complete: async () => { throw new Error('unexpected reading') } }
+  let received: string[] | undefined
+  try {
+    await withEnv({ DAZL_HERMES_SEARCH: '0' }, async () => {
+      const outcome = await runJob(s.db, { ...s.job, attempts: 2 }, {
+        ...s.deps, providers: { ...signalProviders, anthropic: provider }, leadEngine: null, enrichImpl: null,
+        discoverImpl: async input => {
+          received = input.reviewedSignals
+          return { leads: [], seen: [], model: 'fixture', note: null, stop: 'end_turn',
+            usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, searches: 1, requests: 1, usd: 0.01 } }
+        },
+      })
+      assert.equal(outcome, 'done')
+      assert.deepEqual(received, recordedSignalWords)
+    })
+  } finally { s.db.close() }
+})
+
+test('#2084: an uncharged reading failure leaves the reviewed signal available to discovery', async () => {
+  const w = world({ companies: 1 })
+  const s = await scanOf(w, 'reviewed-reading-unavailable', (db, id) => {
+    db.prepare('UPDATE scan_jobs SET icp=?, icp_inferred=4 WHERE id=?').run(JSON.stringify({ summary: 'Confirmed audience', ...filters }), id)
+  })
+  const unavailable = { ...signalProviders.anthropic, complete: async () => { throw new ProviderError('retry', 'subscription_link_unavailable', 'none') } }
+  let received: string[] | undefined
+  try {
+    await withEnv({ DAZL_HERMES_SEARCH: '0' }, async () => {
+      const outcome = await runJob(s.db, s.job, {
+        ...s.deps, providers: { ...signalProviders, anthropic: unavailable }, leadEngine: null, enrichImpl: null,
+        discoverImpl: async input => {
+          received = input.reviewedSignals
+          return { leads: [], seen: [], model: 'fixture', note: null, stop: 'end_turn',
+            usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, searches: 1, requests: 1, usd: 0.01 } }
+        },
+      })
+      assert.equal(outcome, 'done')
+      assert.deepEqual(received, recordedSignalWords)
+    })
+  } finally { s.db.close() }
+})
+
+for (const [label, failure, error] of [
+  ['an uncertain charge', new ProviderError('retry', 'subscription_link_failed', 'uncertain'), 'accounting_uncertain'],
+  ['a provider rejection', new ProviderError('retry', 'subscription_link_refused', 'rejected', 429), 'provider_rate_limited'],
+  ['a spend refusal', new SpendRefused('over_cap'), 'budget_stopped'],
+] as const) {
+  test(`#2084: ${label} stops before discovery`, async () => {
+    const w = world({ companies: 1 })
+    const s = await scanOf(w, 'reviewed-reading-stop', (db, id) => {
+      db.prepare('UPDATE scan_jobs SET icp=?, icp_inferred=4 WHERE id=?').run(JSON.stringify({ summary: 'Confirmed audience', ...filters }), id)
+    })
+    const provider = { ...signalProviders.anthropic, complete: async () => { throw failure } }
+    let discovered = false
+    try {
+      await withEnv({ DAZL_HERMES_SEARCH: '0' }, async () => {
+        const outcome = await runJob(s.db, s.job, {
+          ...s.deps, providers: { ...signalProviders, anthropic: provider }, leadEngine: null, enrichImpl: null,
+          discoverImpl: async () => { discovered = true; throw new Error('unexpected discovery') },
+        })
+        assert.equal(outcome, 'failed')
+        assert.equal(s.row().error, error)
+        assert.equal(discovered, false)
+      })
+    } finally { s.db.close() }
+  })
+}
 
 test('the same reviewed choices reach area checks and role retrieval alongside typed exclusions', async () => {
   const { researchBrief } = await import('../lib/scan/brief-parts.ts')
