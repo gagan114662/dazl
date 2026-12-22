@@ -1,4 +1,4 @@
-import {fitCheckAccess} from '@/lib/llm/subscription-provider'
+import {fitCheckAccess} from '@/lib/llm/model-access'
 import {NextRequest,NextResponse} from 'next/server'
 import {getScanDb,requireUser} from '@/lib/scan/service'
 import {readSellerLine} from '@/lib/auth-db'

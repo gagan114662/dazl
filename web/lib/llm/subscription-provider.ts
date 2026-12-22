@@ -84,17 +84,4 @@ export const subscriptionProvider: Provider = {
   complete: async (_key, prompt, fetchImpl = fetch, maxTokens = 10) => (await linkCompletion(prompt, fetchImpl, maxTokens)).text,
 }
 
-// The providers a scan's model steps use. A search that runs on the subscription (Hermes search) holds no API key, so its
-// other steps go through the link as well; the vendor's token counter (an API call that needs a key) is not used there.
-// An injected provider set (tests, traces) and a deployment without the link are returned unchanged.
-export function scanModelProviders<T extends Record<string, Provider>>(base: T, o: { injected: boolean; subscriptionSearch: boolean }, env: Record<string, string | undefined> = process.env): { providers: T; countTokens: boolean } {
-  if (o.injected || !o.subscriptionSearch || !subscriptionLink(env)) return { providers: base, countTokens: true }
-  return { providers: { ...base, anthropic: subscriptionProvider }, countTokens: false }
-}
-
-// Whose model a fit check uses: the subscription link when it is configured (the account's key is not even read), otherwise
-// the account's own key as before. The apiKey of the link is a label for the "has access" check, never a credential.
-export interface ModelAccess { vendor: 'anthropic' | 'openai' | null; provider: Provider | null; apiKey: string | null }
-export function fitCheckAccess(own: () => ModelAccess, env: Record<string, string | undefined> = process.env): ModelAccess {
-  return subscriptionLink(env) ? { vendor: 'anthropic', provider: subscriptionProvider, apiKey: 'subscription-link' } : own()
-}
+export { scanModelProviders, fitCheckAccess, type ModelAccess } from './model-access.ts'
