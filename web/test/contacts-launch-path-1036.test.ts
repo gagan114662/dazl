@@ -73,7 +73,9 @@ test('#1036 #1250 real first-play runner -> ready named US lead -> one click on 
   assert.equal('guess' in result,false,'no guess is returned')
   assert.equal(s.providerCalls.length,0,'no mailbox check and no provider call')
   assert.equal(usage.day.used,0)
-  assert.equal(s.r.db.prepare("SELECT count(*) FROM email_candidates WHERE tier = 'guessed'").pluck().get(),0,'no guessed candidate is written')
+  const candidateTable = s.r.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'email_candidates'").get()
+  const guessed = candidateTable ? s.r.db.prepare("SELECT count(*) FROM email_candidates WHERE tier = 'guessed'").pluck().get() : 0
+  assert.equal(guessed,0,'no guessed candidate is written; an unopened optional store is also zero')
   const stored = s.r.db.prepare('SELECT contact FROM leads WHERE id = ?').get(s.lead.id) as {contact: string | null}
   assert.equal(stored.contact,s.lead.contact,'no new recipient authority')
   assert.deepEqual(pageRead.guesses[s.lead.id],undefined,'the Leads page shows no guess')

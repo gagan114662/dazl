@@ -18,6 +18,7 @@ const title = 'Purchasing Director'
 const buyer = `Mira Quinn, ${title}`
 const address = `mira.quinn@${host}`
 const at = Math.floor(Date.parse('2026-11-13T12:00:00Z') / 1000)
+const TEST_ENV = { SITECRAWL_ENABLED: '1' }
 
 async function storedLead(db: Db, tenant: string, lead: string, runBudget: string | null, where: string) {
   const job = await createQueryJob(db, tenant, { query: `Find wholesalers expanding a warehouse in ${where}`,
@@ -53,8 +54,8 @@ bothEngines('#2259: the real crawler stores owned page receipts before publishin
     let homeAtTeam: number | undefined
     let foreignReads = 0
     const get = site('Austin, TX 78702')
-    await crawlJob(db, workspace, foreign, { get: async url => { foreignReads++; return get(url) }, gapMs: 0 })
-    await crawlJob(db, workspace, job, { get: async url => {
+    await crawlJob(db, workspace, foreign, { env: TEST_ENV, get: async url => { foreignReads++; return get(url) }, gapMs: 0 })
+    await crawlJob(db, workspace, job, { env: TEST_ENV, get: async url => {
       if (url === team) homeAtTeam = (await receipt(`${origin}/`))?.fetched_at
       return get(url)
     }, gapMs: 0, now: at * 1000 })
@@ -77,7 +78,7 @@ bothEngines('#2259: an ordinary crawl does not attach a globally unsubscribed pr
   const lead = 'd'.repeat(24)
   const job = await storedLead(db, workspace, lead, null, 'Austin, TX')
   await db.run('INSERT INTO suppressions (tenant_id, email, reason) VALUES (?, ?, ?)', [otherWorkspace, address, 'unsubscribe'])
-  await crawlJob(db, workspace, job, { get: site('Austin, TX 78702'), gapMs: 0, now: at * 1000 })
+  await crawlJob(db, workspace, job, { env: TEST_ENV, get: site('Austin, TX 78702'), gapMs: 0, now: at * 1000 })
   assert.deepEqual(await db.get('SELECT person, tier, source_url FROM email_candidates WHERE tenant_id = ? AND lead_id = ? AND address = ?',
     [workspace, lead, address]), { person: buyer, tier: 'published', source_url: team })
   assert.equal(await db.get("SELECT value FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND kind = 'email' AND value = ?",
@@ -88,12 +89,12 @@ bothEngines('#2259: a regional display crawl withdraws literal public proof when
   const lead = 'e'.repeat(24)
   const where = 'Toronto, ON'
   const job = await storedLead(db, workspace, lead, qaClaudeOnlyBudget(null), where)
-  await crawlJob(db, workspace, job, { nativeOnly: true, get: site(`${where} M5V 2T6`), gapMs: 0, now: at * 1000 })
+  await crawlJob(db, workspace, job, { env: TEST_ENV, nativeOnly: true, get: site(`${where} M5V 2T6`), gapMs: 0, now: at * 1000 })
   assert.deepEqual(await db.get('SELECT jurisdiction, person, address, source_url FROM published_work_email_display WHERE tenant_id = ? AND lead_id = ?',
     [workspace, lead]), { jurisdiction: 'CA', person: buyer, address, source_url: team })
   const readAborted = new AbortController()
   const get = site(`${where} M5V 2T6`)
-  await crawlJob(db, workspace, job, { nativeOnly: true, get: async url => {
+  await crawlJob(db, workspace, job, { env: TEST_ENV, nativeOnly: true, get: async url => {
     if (url === `${origin}/robots.txt`) readAborted.abort()
     return get(url)
   }, signal: readAborted.signal, gapMs: 0, now: at * 1000 })
@@ -108,7 +109,7 @@ bothEngines('#2259: a response after search reclaim cannot write a receipt for t
   const get = site('Austin, TX 78702')
   const receipt = () => newer.get('SELECT url FROM crawl_pages WHERE tenant_id = ? AND scan_job_id = ? AND url = ?', [workspace, job, team])
   try {
-    await crawlJob(db, workspace, job, { attempt: { number: 1, phase: 'running' }, get: async page => {
+    await crawlJob(db, workspace, job, { env: TEST_ENV, attempt: { number: 1, phase: 'running' }, get: async page => {
       if (page === team) {
         await newer.tx(t => handBackScanStep(t, first, 3, false, at + 1))
         await bindPendingScan(newer, job, workspace, { live: true, build: null }, at + 1)
@@ -120,7 +121,7 @@ bothEngines('#2259: a response after search reclaim cannot write a receipt for t
     assert.equal(await receipt(), undefined)
     assert.deepEqual(await newer.all('SELECT kind FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ?', [workspace, lead]), [])
     await finishJob(newer, { ...first, attempts: 2 }, { status: 'done', error: null, now: at + 2 })
-    await crawlJob(newer, workspace, job, { attempt: { number: 2, phase: 'done' }, get, gapMs: 0, now: (at + 2) * 1000 })
+    await crawlJob(newer, workspace, job, { env: TEST_ENV, attempt: { number: 2, phase: 'done' }, get, gapMs: 0, now: (at + 2) * 1000 })
     assert.deepEqual(await receipt(), { url: team })
     assert.deepEqual(await db.get("SELECT value, source_url FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND kind = 'email'",
       [workspace, lead]), { value: address, source_url: team })
@@ -132,7 +133,7 @@ bothEngines('#2259: stopping a running search with a saved lead does not authori
   const job = await storedLead(db, workspace, lead, markCompanyFirstBudget(null), 'Austin, TX')
   const get = site('Austin, TX 78702')
   const visited: string[] = []
-  await crawlJob(db, workspace, job, { attempt: { number: 1, phase: 'running' }, get: async page => {
+  await crawlJob(db, workspace, job, { env: TEST_ENV, attempt: { number: 1, phase: 'running' }, get: async page => {
     visited.push(page)
     if (page === `${origin}/robots.txt`) await cancelJob(db, workspace, job, at + 1)
     return get(page)
