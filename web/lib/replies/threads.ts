@@ -11,7 +11,8 @@ import { readSellerProfile } from '../auth-db.ts'
 import { getDb } from '../db/client.ts'
 import { providers, ProviderError } from '../llm/provider.ts'
 import { platformKey } from '../llm/model-access.ts'
-import { setModelKeyOwner } from '../ops/model-credential.ts'
+import { credentialStore, setModelKeyOwner, withModelKeyOwner } from '../ops/model-credential.ts'
+import { usableVendor } from '../paid-vendors.ts'
 import type { Vendor } from '../llm/vendors.ts'
 
 // Reviewed thread replies: surface fresh Reddit/X threads where a buyer asks a question the
@@ -140,9 +141,10 @@ export async function gradeBuyerIntent(
   candidate: { title: string; quote: string },
   deps: { fetchImpl?: typeof fetch; master?: Buffer; sells?: string; website?: string } = {},
 ): Promise<BuyerIntent | 'no' | null> {
+  return withModelKeyOwner({ owner: 'customer', db: credentialStore(db) }, async () => {
   // The subscription link when it is configured (no key is read or sent); otherwise the account's own key.
   const viaLink = subscriptionLink() !== null
-  const own = viaLink ? null : (keyStatus(db, tenantId)[0]?.vendor ?? null) as Vendor | null
+  const own = viaLink ? null : (usableVendor(keyStatus(db, tenantId))?.vendor ?? null) as Vendor | null
   const platform = viaLink || own ? null : platformKey()
   const vendor = viaLink ? 'anthropic' as const : own ?? platform?.vendor ?? null
   if (!vendor) return null
@@ -156,6 +158,7 @@ export async function gradeBuyerIntent(
   } catch { return null }
   const word = out.split(/[^a-z]+/)[0]
   return word === 'yes' ? 'yes' : word === 'no' ? 'no' : word === 'uncertain' ? 'uncertain' : null
+  })
 }
 
 // Replies share each platform's hourly budget with every other advanced feature.
@@ -310,11 +313,12 @@ Return only the reply text, 120 words maximum.`
 export type DraftResult = { draft: string; status: 'draft' } | { error: 'no_key' | 'not_found' | 'upstream' | 'key_unreadable' | 'key_rejected' | 'spend_limit' }
 
 export async function draftReply(db: Database.Database, tenantId: string, threadId: string, profile: { sells: string; website: string }, deps: { fetchImpl?: typeof fetch; master?: Buffer; now?: number } = {}): Promise<DraftResult> {
+  return withModelKeyOwner({ owner: 'customer', db: credentialStore(db) }, async () => {
   const t = getThread(db, tenantId, threadId)
   if (!t) return { error: 'not_found' }
   // The subscription link when it is configured (no key is read or sent); otherwise the account's own key.
   const viaLink = subscriptionLink() !== null
-  const own = viaLink ? null : (keyStatus(db, tenantId)[0]?.vendor ?? null) as Vendor | null
+  const own = viaLink ? null : (usableVendor(keyStatus(db, tenantId))?.vendor ?? null) as Vendor | null
   const platform = viaLink || own ? null : platformKey()
   const vendor = viaLink ? 'anthropic' as const : own ?? platform?.vendor ?? null
   if (!vendor) return { error: 'no_key' }
@@ -336,6 +340,7 @@ export async function draftReply(db: Database.Database, tenantId: string, thread
   db.prepare(`INSERT INTO reply_drafts (thread_id, tenant_id, draft, status, updated_at) VALUES (?, ?, ?, 'draft', ?)
               ON CONFLICT(thread_id) DO UPDATE SET draft = excluded.draft, status = 'draft', updated_at = excluded.updated_at`).run(threadId, tenantId, draft.slice(0, 4000), now)
   return { draft, status: 'draft' }
+  })
 }
 
 export function saveDraft(db: Database.Database, tenantId: string, threadId: string, text: string): { ok: boolean; error?: string } {
