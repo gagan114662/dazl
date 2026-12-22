@@ -155,25 +155,25 @@ for (const [label, provider] of [
   ['an unavailable completion', { research: signalProviders.anthropic.research }],
 ] as const) {
   test(`#2084: ${label} leaves the reviewed signal available to discovery`, async () => {
-  const w = world({ companies: 1 })
-  const s = await scanOf(w, 'reviewed-reading-unavailable', (db, id) => {
-    db.prepare('UPDATE scan_jobs SET icp=?, icp_inferred=4 WHERE id=?').run(JSON.stringify({ summary: 'Confirmed audience', ...filters }), id)
-  })
-  let received: string[] | undefined
-  try {
-    await withEnv({ DAZL_HERMES_SEARCH: '0' }, async () => {
-      const outcome = await runJob(s.db, s.job, {
-        ...s.deps, providers: { ...signalProviders, anthropic: provider }, leadEngine: null, enrichImpl: null,
-        discoverImpl: async input => {
-          received = input.reviewedSignals
-          return { leads: [], seen: [], model: 'fixture', note: null, stop: 'end_turn',
-            usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, searches: 1, requests: 1, usd: 0.01 } }
-        },
-      })
-      assert.equal(outcome, 'done')
-      assert.deepEqual(received, recordedSignalWords)
+    const w = world({ companies: 1 })
+    const s = await scanOf(w, 'reviewed-reading-unavailable', (db, id) => {
+      db.prepare('UPDATE scan_jobs SET icp=?, icp_inferred=4 WHERE id=?').run(JSON.stringify({ summary: 'Confirmed audience', ...filters }), id)
     })
-  } finally { s.db.close() }
+    let received: string[] | undefined
+    try {
+      await withEnv({ DAZL_HERMES_SEARCH: '0' }, async () => {
+        const outcome = await runJob(s.db, s.job, {
+          ...s.deps, providers: { ...signalProviders, anthropic: provider }, leadEngine: null, enrichImpl: null,
+          discoverImpl: async input => {
+            received = input.reviewedSignals
+            return { leads: [], seen: [], model: 'fixture', note: null, stop: 'end_turn',
+              usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, searches: 1, requests: 1, usd: 0.01 } }
+          },
+        })
+        assert.equal(outcome, 'done')
+        assert.deepEqual(received, recordedSignalWords)
+      })
+    } finally { s.db.close() }
   })
 }
 

@@ -1,4 +1,4 @@
-// #2084: the ONE table of hiring wordings the targeting compiler reads outside its English grammar. No imports: client-safe.
+// #2084: the ONE table of hiring wordings the targeting compiler reads outside its English grammar. Pure data, no imports: client-safe.
 //
 // Each row is a whole clause (anchored at both ends, after trimming and collapsing spaces) in one language, and says which of two
 // states it puts the clause in: the company is hiring, or it is not (denied, stopped, no longer, frozen). Group 1, when the row has
