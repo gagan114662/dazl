@@ -8,8 +8,12 @@ step "the staging path: pull-prebuilt.sh and deploy.sh stage a release, keep the
 # The fixture above is torn down first: this section lays out the real staging paths.
 systemctl stop "$UNIT"; rm -f "/etc/systemd/system/$UNIT"; systemctl daemon-reload
 rm -rf /srv/dazl-staging /srv/dazl-staging-releases /etc/dazl-staging /var/lib/dazl-staging
-# created by the scripts under test: each is recorded for removal only after it is seen absent again now
-for p in $STAGING_PATHS; do [ ! -e "$p" ] && [ ! -L "$p" ] || fail "$p appeared before this run created it"; made "$p"; done
+# the scripts under test would create these anyway; making each one here, with the mode they give it, acquires it exclusively:
+# mkdir fails on a path that exists, and a path is recorded for removal only once this run's mkdir created it
+for p in $STAGING_PATHS; do
+  mode=700; [ "$p" != /var/cache/dazl-staging-prebuilt ] || mode=755
+  mkdir -m "$mode" -- "$p" || fail "$p could not be created exclusively"; made "$p"
+done
 
 SROOT=/srv/dazl-staging; SRELS=/srv/dazl-staging-releases; SPORT=3200; FORGE_DIR=$ROOT/forge; ORIGIN=$ROOT/origin.git
 TOOLS=$ROOT/tools-staging; SRC=$ROOT/staging-src
@@ -81,7 +85,9 @@ for _ in $(seq 30); do curl -s --cacert "$ROOT/forge.pem" -o /dev/null --max-tim
 [ "$(curl -s --cacert "$ROOT/forge.pem" -o /dev/null -w '%{http_code}' --max-time 3 "https://localhost:8443/staging/staging-prebuilt-${SSHA[A]}.json")" = 200 ] || { cat "$ROOT/forge.log" >&2; fail "the synthetic forge does not answer"; }
 
 SLOCAL=http://127.0.0.1:$SPORT
-db_note() { sudo -u "$SVC_USER" python3 -I -c 'import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute("select note from rehearsal").fetchone()[0])' /var/lib/dazl-staging/app.db; }
+SDB=/var/lib/dazl-staging/app.db
+db_note() { sudo -u "$SVC_USER" python3 -I -c 'import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute("select note from rehearsal").fetchone()[0])' "$SDB"; }
+note_is() { [ "$(db_note)" = "$1" ]; }   # <value>: the synthetic row holds exactly that
 stage() { # <generation>: the installed pull-prebuilt.sh asked for that commit, as a release check asks; prints its log; returns its status
   local g=$1 rc=0
   cd / # the service account runs git and node from here, and cannot enter the runner's checkout
@@ -108,11 +114,11 @@ live_is() { # <generation>: the service reports that commit, healthy, and curren
 
 stage A || fail "pull-prebuilt.sh did not stage generation A"
 live_is A; chunk_ok A 200
-[ "$(db_note)" = migrated-A ] || fail "A's migration did not change the database: $(db_note)"
+note_is migrated-A || fail "A's migration did not change the database: $(db_note)"
 echo "staged A: its build is live, healthy and serving its page file"
 stage B || fail "pull-prebuilt.sh did not stage generation B"
 live_is B; chunk_ok B 200; chunk_ok A 200
-[ "$(db_note)" = migrated-B ] || fail "B's migration did not change the database: $(db_note)"
+note_is migrated-B || fail "B's migration did not change the database: $(db_note)"
 echo "staged B: B is live, and the page file only A built is still served with A's bytes"
 # C starts but never answers healthy: deploy.sh must put B back, with the database restored
 if stage C; then fail "a release that never answered healthy was left live"; fi
@@ -126,5 +132,5 @@ journalctl -u "$UNIT" --no-pager -o cat 2>/dev/null | grep -qF "rehearsal stand-
 grep -q "rolled back: ${SSHA[B]} is live again" "$ROOT/stage-C.log" || fail "the deploy did not say it rolled back to B"
 live_is B; chunk_ok B 200; chunk_ok A 200; chunk_ok C 404
 [ ! -e "$SRELS/${SSHA[C]}" ] || fail "the failed release C was left on disk"
-[ "$(db_note)" = migrated-B ] || fail "the database is not the one from before C's migration (it says $(db_note)); C migrated it to migrated-C"
+note_is migrated-B || fail "the database is not the one from before C's migration (it says $(db_note)); C migrated it to migrated-C"
 echo "rolled back C: B is live again with A's page file still served, and C's file is gone"

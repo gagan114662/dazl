@@ -160,11 +160,12 @@ It ran on production on 2026-12-20.
 **Where the switch is tested:** v2's blue/green switch needs a real host: systemd, `ss`, `/proc` cgroups, Caddy, and a guard
 that reads the real `/etc/caddy/Caddyfile`. `test_prod_v2.py` runs the refusals v2 makes before it changes anything. The
 `prod-deploy-rehearsal` workflow runs a deploy, a `--rollback` and a refused cutover on a throwaway GitHub-hosted runner, on
-every pull request that changes `ops/prod/` or `ops/release/` (`ops/prod-rehearsal/rehearse.sh`). It runs the whole gate through the installed entry point: a synthetic staging service (the repository's own puller, deploy script and unit, on a synthetic build) stages each release, a synthetic batch runs against it, and only a pass lets production switch routing; it has no home-page bridge. The `release-rehearsal` job is a component check of the fixed-route page publisher, the packaged fixture's identity refusals, and a staging switch and rollback of its own on synthetic builds; it never switches production routing. It installs the installer, `run-release.sh`
-and the unit template byte for byte at the paths above, lets the installer unpack each commit's own `ops/`, and runs that
-bundle's deploy, with a real Caddy for `dazl.ai` pinned to the runner itself. It checks the exact bytes `https://dazl.ai` serves
-after each step, and that both generations' page files stay served from the app user's static folder through the switch, the
-refusal and the rollback. Staging and the synthetic batch's output are labelled as staging evidence, never as the production issue-pass line. The app, its git origin, its prebuilt builds and the database are synthetic,
+every pull request that changes `ops/prod/` or `ops/release/` (`ops/prod-rehearsal/rehearse.sh`). Two jobs, each with its own scope:
+
+- **`prod-deploy-rehearsal` (the production job)** installs the installer, `run-release.sh` and the unit template byte for byte at the paths above, with a real Caddy for `dazl.ai` pinned to the runner. It runs each release through the installed staged entry point (`--staging`, the batch, `--staged` or `--unhold`, then the production call with `--checks` and `--attempt`): a synthetic staging service (the repository's own puller, deploy script and unit, on a synthetic build) stages it, a synthetic batch runs against it, and only a pass lets production switch routing. It checks the exact bytes `https://dazl.ai` serves after each step, and that both generations' page files stay served from the app user's static folder through the switch, the refusal and the rollback. It has no home-page bridge.
+- **`release-rehearsal` (the component job)** checks the fixed-route page publisher, the packaged fixture's identity refusals, and a staging switch and rollback of its own on synthetic builds. It installs no installer and never switches production routing.
+
+Staging and the synthetic batch's output are labelled as staging evidence, never as the production issue-pass line. The app, its git origin, its prebuilt builds and the database are synthetic,
 and the certificates come from Caddy's local authority. The bridge is not installed, so its check is the "no bridge" branch.
 The switch back after a failed public smoke, `--stop-port` and the boot-state recovery still run only against fakes
 (`test_prod_prebuilt.py`, `test_prod_v2.py`), and a release that fails during the stability window is not rehearsed. The real

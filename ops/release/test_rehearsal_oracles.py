@@ -27,6 +27,8 @@ def run(script, curl_body='', **stubs):
 SERVED = function('ops/prod-rehearsal/rehearse.sh', 'served')
 REFUSED_CONNECTION = function('ops/prod-rehearsal/rehearse.sh', 'refused_connection')
 CHUNK_OK = function('ops/release/rehearse-staging-path.sh', 'chunk_ok')
+NOTE_IS = function('ops/release/rehearse-staging-path.sh', 'note_is')
+DB_NOTE = function('ops/release/rehearse-staging-path.sh', 'db_note')
 PREFLIGHT = function('ops/release/rehearse-pages.sh', 'preflight')
 REFUSED = function('ops/release/rehearse-pages.sh', 'refused')
 
@@ -75,6 +77,34 @@ class Oracles(unittest.TestCase):
             self.assertEqual(ask('printf "other\\n" > "$out"; printf 200\n'), 'FAILED')                   # served other bytes
             self.assertEqual(ask('printf "old bytes\\n" > "$out"; printf 200\nexit 18\n'), 'FAILED')     # incomplete transfer
             self.assertEqual(ask('printf "old bytes\\n" > "$out"; printf 404\n'), 'FAILED')               # not served
+
+    def test_the_rollback_row_oracle_reads_the_row_it_is_given(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as d:
+            db = os.path.join(d, 'app.db')
+            c = sqlite3.connect(db); c.execute('create table rehearsal (note text)'); c.execute("insert into rehearsal values ('migrated-C')"); c.commit(); c.close()
+            def ask(want):
+                script = 'SVC_USER=x SDB=%s\n%s\n%s\nnote_is %s && echo yes || echo no' % (db, DB_NOTE, NOTE_IS, want)
+                return run(script, sudo='shift 2; exec "$@"\n')
+            self.assertEqual(ask('migrated-C'), 'yes')
+            self.assertEqual(ask('migrated-B'), 'no')   # the row C wrote was not restored to B's value
+
+    def test_the_staging_script_marker_is_written_only_by_a_deploy_that_went_live(self):
+        text = open(os.path.join(REPO, 'ops/prod-rehearsal/rehearse.sh')).read()
+        line = re.search(r'^  (sed -i "s#\^log \\"live:.*)$', text, re.M).group(1)
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, 'ops/staging')); os.makedirs(os.path.join(d, 'state'))
+            marked = os.path.join(d, 'ops/staging/deploy.sh')
+            open(marked, 'w').write(open(os.path.join(REPO, 'ops/staging/deploy.sh')).read())
+            subprocess.run(['bash', '-c', 'SRC=%s g=B\n%s' % (d, line)], check=True)
+            lines = open(marked).read().split('\n')
+            live = next(i for i, l in enumerate(lines) if l == 'log "live: $new"')
+            self.assertEqual(lines[live + 1], 'echo "B $new" > "$STATE/rehearsal-script"')
+            env = os.path.join(d, 'env'); open(env, 'w').write('DAZL_ENV=staging\nPUBLIC_BASE_URL=https://staging.example.test\nDB_PATH=/x/app.db\n'); os.chmod(env, 0o600)
+            r = subprocess.run(['bash', marked, '--check-env', env], capture_output=True, text=True,
+                               env={'PATH': '/usr/bin:/bin', 'PROD_DB_PATH': '/y/app.db', 'STAGING_STATE_ROOT': os.path.join(d, 'state')})
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, 'env ok'))
+            self.assertEqual(os.listdir(os.path.join(d, 'state')), [])   # a preflight leaves no marker
 
 
 if __name__ == '__main__':

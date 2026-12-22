@@ -95,7 +95,13 @@ f=web/node_modules/next/package.json
 pass "second release: live $s2, node_modules hard-linked (shared inodes), previous release kept for rollback"
 # A tab opened on the first release still asks real Next for its page files: one that page used and this release did not build (not in s2's own list) must come back, complete, with s1's bytes
 old=
-while read -r f; do grep -qxF -- "$f" "$T/root-releases/$s2/web/.next/dazl-own-static" || { old=$f; break; }; done < "$T/s1-page-files"
+inv="$T/root-releases/$s2/web/.next/dazl-own-static"
+[ -s "$inv" ] && [ -r "$inv" ] || die "the second release has no readable inventory of its own page files ($inv)"
+while read -r f; do
+  rc=0; grep -qxF -- "$f" "$inv" || rc=$?
+  [ "$rc" -le 1 ] || die "reading the second release's inventory failed (grep exit $rc)"
+  [ "$rc" = 0 ] || { old=$f; break; }   # only a completed read with no match means the second build does not own it
+done < "$T/s1-page-files"
 [ -n "$old" ] || die "every script the first release's /terms page used is also built by the second, so no old-only file exists to ask for"
 [ -f "$T/root-releases/$s1/web/.next/static/${old#./}" ] || die "the first release has no file $old"
 code=$(curl -sS --max-time 10 -o "$T/old-only.js" -w '%{http_code}' "http://127.0.0.1:$PORT/_next/static/${old#./}") || die "the transfer of the old-only file did not complete"

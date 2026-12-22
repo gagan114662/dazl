@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Rehearses the real production release on a throwaway machine: the two hand-installed files (the installer, ops/release/installer.sh
 # as deploy-prod.sh, and run-release.sh) installed byte for byte where the box has them (/usr/local/lib/dazl-prod) with the
-# dazl-prod@.service template. The installer unpacks each generation's own ops/ folder from the git origin (--prepare), and that
+# dazl-prod@.service template. The installer unpacks each generation's own ops/ folder from the git origin when the staged entry point stages a release (--staging), and that
 # bundle's ops/prod/deploy-prod.sh is run as root, exactly as the installer runs it after a staging pass, which this machine earns on its
 # own synthetic staging service first. The steps are
 #   1. a release of generation B over the live generation A, through the installed entry point: a synthetic acceptance batch that fails
@@ -151,7 +151,8 @@ release() { # <log-name> <sha> <batch file>: the whole gate through the installe
   local g letter= c i
   for g in "${!SHA[@]}"; do [ "${SHA[$g]}" != "$sha" ] || letter=$g; done
   read -r c i < <(identity http://127.0.0.1:3200); [ "$c" = "$sha" ] || fail "staging serves $c, not $sha, when its batch is about to run"
-  [ "$(cat /var/lib/dazl-staging-deploy/rehearsal-script 2>/dev/null)" = "$letter" ] || fail "staging was not deployed with generation $letter's own deploy.sh"
+  # written only after the healthy switch, so a preflight or a deploy that never went live leaves the previous line
+  [ "$(cat /var/lib/dazl-staging-deploy/rehearsal-script 2>/dev/null)" = "$letter $sha" ] || fail "staging did not go live through generation $letter's own deploy.sh"
   ( cd "$STORE/$sha" && node ops/acceptance/run-batch.mjs "$batch" http://127.0.0.1:3200 "$sha" ) > "$WORK/logs/$name-acceptance.log" 2>&1 || gate=1
   sed 's/^/    acceptance| /' "$WORK/logs/$name-acceptance.log"
   if [ "$gate" = 1 ]; then
@@ -269,7 +270,7 @@ generation() { # <letter> <lockfile version> [names-missing-bundle]
   rm -rf "$SRC/ops"; install -d "$SRC/ops"; git -c safe.directory="$REPO" -C "$REPO" archive HEAD ops | tar -x -C "$SRC"   # the committed tree only
   # each generation's own copies of the staging and production deploy scripts say which generation ran them, so a stale installed copy
   # (or a stage that never ran) cannot pass for the release's own scripts
-  sed -i "s#^STATE=\${STAGING_STATE_ROOT:-/var/lib/dazl-staging-deploy}\$#&\n[ ! -d \"\$STATE\" ] || echo $g > \"\$STATE/rehearsal-script\" || true#" "$SRC/ops/staging/deploy.sh"
+  sed -i "s#^log \"live: \$new\"\$#&\necho \"$g \$new\" > \"\$STATE/rehearsal-script\"#" "$SRC/ops/staging/deploy.sh"
   sed -i "0,/^set -euo pipefail\$/s##set -euo pipefail\necho \"rehearsal-release-script: deploy-prod.sh of generation $g\"#" "$SRC/ops/prod/deploy-prod.sh"
   grep -q "rehearsal-script" "$SRC/ops/staging/deploy.sh" && grep -q "rehearsal-release-script" "$SRC/ops/prod/deploy-prod.sh" || fail "could not mark generation $g's deploy scripts"
   # what the staging path and the synthetic acceptance need in the commit: the migrate and seed steps, a passing and a failing batch
