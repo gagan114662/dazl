@@ -16,11 +16,16 @@ SYSTEMCTL=${UPTIME_SYSTEMCTL:-systemctl}
 [ $# -eq 0 ] || { echo "usage: install.sh (no arguments)" >&2; exit 2; }
 [ -n "$ROOT" ] || [ "$(id -u)" = 0 ] || { echo "install.sh: run as root (sudo ops/uptime/install.sh)" >&2; exit 1; }
 command -v node >/dev/null || { echo "install.sh: node is not on PATH (the probe needs Node 20+); nothing installed" >&2; exit 1; }
+JUDGE=$HERE/../health-smoke.mjs
+if [[ ! -f "$JUDGE" || ! -r "$JUDGE" ]]; then
+  echo "install.sh: missing or unreadable shared health judge ($JUDGE); nothing installed" >&2
+  exit 1
+fi
 LIB=$ROOT/usr/local/lib/dazl-uptime UNITS=$ROOT/etc/systemd/system ETC=$ROOT/etc/dazl-uptime
 install -d -m 755 "$LIB" "$UNITS"
 install -d -m 700 "$ETC"
 install -m 644 "$HERE/probe.mjs" "$LIB/probe.mjs"
-install -m 644 "$HERE/../health-smoke.mjs" "$LIB/health-smoke.mjs"
+install -m 644 "$JUDGE" "$LIB/health-smoke.mjs"
 install -m 755 "$HERE/send-test-alert.sh" "$LIB/send-test-alert.sh"
 install -m 644 "$HERE/dazl-uptime-system.service" "$UNITS/dazl-uptime.service"
 install -m 644 "$HERE/dazl-uptime.timer" "$UNITS/dazl-uptime.timer"
