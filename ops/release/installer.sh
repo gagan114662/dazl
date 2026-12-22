@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # The one production deploy script installed by hand (as /usr/local/lib/dazl-prod/deploy-prod.sh, so the deploy key's
-# command stays the same). Everything else a release needs travels with the release: this fetches main, refuses a commit
-# that is not on it, unpacks that commit's ops/ into a root-only folder and runs the scripts from there.
+# command stays the same). This fetches main and refuses an app commit that is not on it. A historical app can use the
+# current verified script bundle; certifying those scripts never substitutes for certifying the app build.
 #
-#   deploy-prod.sh --staging <40-hex sha>    release <sha> to staging with that commit's ops/staging scripts, and hold
+#   deploy-prod.sh --staging <40-hex sha>    release <sha> to staging with its verified script bundle, and hold
 #                                            staging on it while its checks run
 #   deploy-prod.sh --unhold <40-hex sha>     the staging checks failed: give staging back to its timer
 #   deploy-prod.sh --staged <40-hex sha>     record that the checks on staging passed (the caller runs them after --staging)
 #   deploy-prod.sh <40-hex sha>              release <sha> to dazl.ai with that commit's ops/prod/deploy-prod.sh; refused
-#                                            unless the same commit, with the same scripts, passed on staging
+#                                            unless the same app commit and script bundle passed on staging
 #   deploy-prod.sh --prepare <40-hex sha>    unpack <sha>'s scripts without releasing (first install)
 #   deploy-prod.sh --rollback | --status | --stop-port P
 #                                            run with the scripts of the last release; no network needed
@@ -32,7 +32,10 @@ STAGING_UNIT=${DAZL_STAGING_UNIT:-dazl-staging-prebuilt.service}
 STAGING_PSTATE=${DAZL_STAGING_PSTATE:-/var/lib/dazl-staging-prebuilt}
 # A pass is for one release: it expires, so a commit that waited a day is checked on staging again.
 PASS_TTL=${DAZL_PASS_TTL_S:-21600}
-STAGING_PULLER=${DAZL_STAGING_PULLER:-/usr/local/lib/dazl-staging/pull-prebuilt.sh}
+# Cover the workflow's whole job while the production driver runs; after cutover, allow only its bounded SSH cleanup
+# and comparisons (3 + 5 + 5 + 20 minutes) plus the margin for returning from SSH and starting the workflow steps.
+PROMOTION_HOLD_S=7260
+POST_SWITCH_HOLD_S=2400
 # Under the workflow's 120 minutes, and below the unit's own limit.
 STAGING_RUN_S=${DAZL_STAGING_RUN_S:-3000}
 KEEP=5
@@ -134,9 +137,9 @@ point_current() { ln -sfn -- "$1" "$STORE/current.next" && mv -Tf -- "$STORE/cur
 BUNDLE=$STORE/$SHA
 if [ ! -f "$BUNDLE/ops/release/installer.sh" ]; then
   BUNDLE=$(current_bundle) || die "$SHA is older than release-carried scripts and no newer release is unpacked here; nothing done"
-  verify_bundle "$BUNDLE"
   log "$SHA is older than release-carried scripts: using the scripts of ${BUNDLE##*/}"
 fi
+verify_bundle "$BUNDLE"
 
 # Drops unpacked scripts nothing points at, keeping the newest few. A running release keeps the folder its runner is in.
 prune() {
@@ -160,12 +163,9 @@ fresh_record() { # <file> -> succeeds when it names this commit's current script
   at=$(read_field "$f" at); [[ $at =~ ^[0-9]+$ ]] && [ $(( $(date +%s) - at )) -le "$PASS_TTL" ]
 }
 
-# The code that puts a commit on staging: the release's deploy script and the extractor given to it (the release's own, else the installed
-# receiver). Empty when either is missing, which no pass accepts.
 scripts_id() {
-  local x=$BUNDLE/ops/staging/pull-prebuilt.sh; [ -f "$x" ] || x=$STAGING_PULLER
-  [ -f "$BUNDLE/ops/staging/deploy.sh" ] && [ -f "$x" ] || return 0
-  cat -- "$BUNDLE/ops/staging/deploy.sh" "$x" | sha256sum | cut -c1-64
+  [ -f "$BUNDLE/ops/staging/deploy.sh" ] && [ -f "$BUNDLE/ops/staging/pull-prebuilt.sh" ] || return 0
+  cat -- "$BUNDLE/ops/staging/deploy.sh" "$BUNDLE/ops/staging/pull-prebuilt.sh" | sha256sum | cut -c1-64
 }
 
 # What a pass is bound to besides the commit: the check list's content id in the release, and the production build's manifest.
@@ -178,6 +178,8 @@ prod_manifest_digest() {
   local f st=0 code; f=$(mktemp "$STORE/.tmp-XXXXXX")
   code=$(curl -sSL --proto '=https' --max-time 60 --max-filesize 65536 -o "$f" -w '%{http_code}' "${PROD_PREBUILT_BASE_URL:-https://github.com/${PROD_PREBUILT_REPO:-gagan114662/dazl}/releases/download/${PROD_PREBUILT_TAG:-prod-prebuilt}}/prod-prebuilt-$SHA.json" 2>/dev/null) || st=$?
   [ "$st" = 0 ] && [ "$code" = 200 ] || { rm -f -- "$f"; die "no production build is published for $SHA (run the prod-prebuilt workflow for it); dazl.ai is untouched"; }
+  python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); sys.exit(not (isinstance(m, dict) and m.get("commit") == sys.argv[2]))' "$f" "$SHA" 2>/dev/null \
+    || { rm -f -- "$f"; die "the production build manifest does not name $SHA; dazl.ai is untouched"; }
   sha256sum -- "$f" | cut -c1-64; rm -f -- "$f"
 }
 
@@ -190,19 +192,26 @@ staging_still_serves() { # <record file>
   [ "$(hold_owner)" = "$SHA $(read_field "$1" attempt)" ] && [[ $hold_until =~ ^[0-9]+$ ]] && [ "$hold_until" -gt "$(date +%s)" ] || die "the staging check of $SHA no longer holds staging; run --staging again; dazl.ai is untouched"
 }
 
+renew_hold() {
+  printf '%s %s %s\n' "$(( $(date +%s) + $1 ))" "$SHA" "$GIVEN_ATTEMPT" > "$PSTATE/hold.next"
+  mv -f -- "$PSTATE/hold.next" "$PSTATE/hold"
+}
+
 case "$mode" in
   prepare) point_current "$BUNDLE"; log "prepared; nothing released" ;;
   staging)
     rm -f -- "$STORE/.staging/$SHA" "$STORE/.passed/$SHA"
     CHECKS_ID=$(checks_id --staging); PROD_MANIFEST=$(prod_manifest_digest)
+    SCRIPTS_ID=$(scripts_id); [ -n "$SCRIPTS_ID" ] || die "the verified bundle lacks staging scripts; nothing released"
     # Staging never runs the production scripts, so at least refuse ones that do not parse before anything moves.
     for f in "$BUNDLE"/ops/prod/*.sh; do bash -n "$f" || die "$f does not parse; nothing released"; done
-    # The staging unit has its own settings, lock and time limit; this only asks it to deploy this commit with this release's
-    # own deploy.sh. The state folder is the unit's own, read from its settings.
+    # Starting the existing unit preserves its settings, lock and time limit. Its state folder carries both the app
+    # commit and the separate verified deploy path, since a historical app need not carry those scripts.
     staging_pstate
     install -d -m 700 "$PSTATE"
     ATTEMPT=$(cat /proc/sys/kernel/random/uuid); GIVEN_ATTEMPT=$ATTEMPT
-    echo "$SHA $BUNDLE/ops/staging/deploy.sh $ATTEMPT" > "$PSTATE/want"; chmod 600 "$PSTATE/want"
+    (umask 077; printf '%s %s %s\n' "$SHA" "$BUNDLE/ops/staging/deploy.sh" "$ATTEMPT" > "$PSTATE/want.next")
+    mv -f -- "$PSTATE/want.next" "$PSTATE/want"
     st=0; timeout --kill-after=30 "$STAGING_RUN_S" systemctl start "$STAGING_UNIT" 7>&- || st=$?
     if [ "$st" != 0 ] || [ -e "$PSTATE/want" ]; then
       rm -f -- "$PSTATE/want"
@@ -212,12 +221,12 @@ case "$mode" in
       die "staging did not take $SHA (exit $st); dazl.ai is untouched"
     fi
     STAGING_MANIFEST=$(cat -- "$PSTATE/manifest-$SHA.sha256" 2>/dev/null || true)
-    [ -n "$(scripts_id)" ] && [ "$(cat -- "$PSTATE/live" 2>/dev/null)" = "$SHA $STAGING_MANIFEST $ATTEMPT $(scripts_id)" ] || STAGING_MANIFEST=
+    [ "$(cat -- "$PSTATE/live" 2>/dev/null)" = "$SHA $STAGING_MANIFEST $ATTEMPT $SCRIPTS_ID" ] || STAGING_MANIFEST=
     [[ $STAGING_MANIFEST =~ ^[0-9a-f]{64}$ ]] || die "staging did not report which build it took for $SHA; dazl.ai is untouched"
     {
       record_line sha "$SHA"; record_line ops_tree "$OPS_TREE"; record_line at "$(date +%s)"
       record_line checks "$CHECKS_ID"; record_line bundle "${BUNDLE##*/}:$(tree_digest "$BUNDLE")"
-      record_line scripts "$(scripts_id)"; record_line attempt "$ATTEMPT"; record_line staging_manifest "$STAGING_MANIFEST"; record_line prod_manifest "$PROD_MANIFEST"
+      record_line scripts "$SCRIPTS_ID"; record_line attempt "$ATTEMPT"; record_line staging_manifest "$STAGING_MANIFEST"; record_line prod_manifest "$PROD_MANIFEST"
     } > "$STORE/.staging/$SHA"
     staging_still_serves "$STORE/.staging/$SHA"
     log "staging serves $SHA"; echo "attempt=$ATTEMPT" ;;
@@ -231,14 +240,17 @@ case "$mode" in
     log "the staging checks of $SHA are on record" ;;
   prod)
     fresh_record "$STORE/.passed/$SHA" || die "$SHA has no current pass on staging (same commit, same scripts); run --staging, its checks and --staged first; dazl.ai is untouched"
-    verify_bundle "$BUNDLE"
-    staging_still_serves "$STORE/.passed/$SHA"
     PM=$(read_field "$STORE/.passed/$SHA" prod_manifest); [[ $PM =~ ^[0-9a-f]{64}$ ]] || die "the pass of $SHA names no production build; dazl.ai is untouched"
+    staging_pstate
+    (
+      # Check and extend while the timer cannot slip in between expiry and renewal.
+      flock -w 10 8 || die "staging is busy; dazl.ai is untouched"
+      staging_still_serves "$STORE/.passed/$SHA"
+      renew_hold "$PROMOTION_HOLD_S"
+    ) 8>"$PSTATE/.lock"
     st=0; PROD_EXPECT_MANIFEST_SHA256=$PM bash "$BUNDLE/ops/prod/deploy-prod.sh" "$SHA" ${FLAGS[@]+"${FLAGS[@]}"} 7>&- || st=$?
     if [ "$st" != 0 ]; then unhold; exit "$st"; fi
     rm -f -- "$STORE/.passed/$SHA"
-    # The checks after the switch compare staging with dazl.ai, so staging stays on this commit while they run, then goes back. The workflow
-# bounds those steps (5 + 20 minutes) and closes SSH before them, so the hold is that bound plus a margin and ends by expiry.
-    staging_pstate; [ "$(hold_owner)" != "$SHA $GIVEN_ATTEMPT" ] || echo "$(( $(date +%s) + ${DAZL_HOLD_AFTER_SWITCH_S:-1800} )) $SHA $GIVEN_ATTEMPT" > "$PSTATE/hold"
+    [ "$(hold_owner)" != "$SHA $GIVEN_ATTEMPT" ] || renew_hold "$POST_SWITCH_HOLD_S"
     point_current "$BUNDLE"; prune ;;
 esac

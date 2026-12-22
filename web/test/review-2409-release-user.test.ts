@@ -3,12 +3,13 @@
 // and the owner's scripts install from the checkout, never from the release. Real bash against a temporary release.
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs"
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { tmpdir, userInfo } from "node:os"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 
-const ops = new URL("../../ops/", import.meta.url).pathname
+const ops = fileURLToPath(new URL("../../ops/", import.meta.url))
 const me = userInfo().username
 function live() {
   const t = mkdtempSync(path.join(tmpdir(), "rel-user-")), rel = path.join(t, "dazl-0123abcd-prod")
@@ -48,11 +49,32 @@ test("both installers take the user from the release and refuse another one befo
   }
 })
 
-test("the owner's scripts install from the checkout, never by running the release's copy as root", () => {
-  for (const [f, dir] of [["owner/install-offhost-backup.sh", "backup"], ["owner/install-downtime-alert.sh", "uptime"]]) {
-    const s = readFileSync(ops + f, "utf8")
-    assert.doesNotMatch(s, /bash "\$REL\//, f)
-    assert.match(s, new RegExp(`tar -C "\\$REPO/ops" -czf - ${dir}( [\\w.-]+)* \\| ssh`), f)
-    assert.match(s, new RegExp(`bash "\\$D/${dir}/`), f)
-  }
-})
+for (const [dir, ownerScript, installer, archiveRoots] of [
+  ["backup", "install-offhost-backup.sh", "install-prod-offhost.sh", ["backup"]],
+  ["uptime", "install-downtime-alert.sh", "install.sh", ["health-smoke.mjs", "uptime"]],
+] as const) {
+  test(`#2409: the ${dir} owner script sends the checkout installer with exactly its required archive roots`, (t) => {
+    const scratch = mkdtempSync(path.join(tmpdir(), "owner-archive-"))
+    t.after(() => rmSync(scratch, { recursive: true, force: true }))
+    const manifest = path.join(scratch, "members"), key = path.join(scratch, "unused.s3.env")
+    writeFileSync(key, "")
+    writeFileSync(path.join(scratch, "scp"), "#!/bin/sh\nexit 0\n", { mode: 0o700 })
+    // Stop at the archive upload: neither wrapper may reach the remote install or send an alert.
+    const archiveCaptured = 42
+    writeFileSync(path.join(scratch, "ssh"), `#!/bin/sh\ntar -tzf - > "$ARCHIVE_MEMBERS" || exit\nexit ${archiveCaptured}\n`, { mode: 0o700 })
+
+    const f = path.join(ops, "owner", ownerScript)
+    const sent = spawnSync("bash", [f, key], {
+      env: { NODE_ENV: "test", PATH: `${scratch}:${process.env.PATH}`, HOME: scratch, DAZL_SSH_HOST: "installer.invalid", ARCHIVE_MEMBERS: manifest },
+      encoding: "utf8",
+    })
+    assert.equal(sent.status, archiveCaptured, `${ownerScript}: ${sent.error ?? sent.stderr}`)
+    const members = readFileSync(manifest, "utf8").split("\n").filter(Boolean)
+    assert.deepEqual([...new Set(members.map(member => member.split("/")[0]))].sort(), archiveRoots)
+    assert.ok(members.includes(`${dir}/${installer}`), "the checkout installer is in the archive")
+
+    const script = readFileSync(f, "utf8")
+    assert.doesNotMatch(script, /bash "\$REL\//, ownerScript)
+    assert.match(script, new RegExp(`bash "\\$D/${dir}/`), ownerScript)
+  })
+}

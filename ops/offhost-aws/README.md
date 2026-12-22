@@ -101,8 +101,9 @@ is to keep (per check that is not healthy: its last `AlertWindow` runs as letter
 what was last said). The state the first version wrote is still read.
 
 The template carries a copy of `index.js` and `alert.js` made smaller by `embed.mjs`: comments, indentation and the
-spaces and line breaks JavaScript does not need are removed; nothing is renamed. `index.js` is close to the limit
-(4050 of 4096 characters), so a change there usually has to take something out. After changing either:
+spaces and line breaks JavaScript does not need are removed; nothing is renamed. The embed step also folds the shared plain-health
+readiness predicate from `ops/health-smoke.mjs` into the standalone probe. The embed check enforces the 4096-character inline limit.
+After changing either function or the shared predicate:
 
 ```
 node ops/offhost-aws/embed.mjs
