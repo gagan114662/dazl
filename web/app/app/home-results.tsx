@@ -98,15 +98,15 @@ export default function HomeResultsPanel() {
   }, [])
   // GetFoolish/dazl-qa#48: the searches that did not finish, from the list Past scans reads. The public home page sends a person here
   // ("previous activity") when a search fails, so the failed search and its reason are on this page. A read that fails lists none.
-  const [jobs, setJobs] = useState<unknown[] | null>(null)
+  const [jobs, setJobs] = useState<unknown[] | 'failed' | null>(null)
   useEffect(() => {
     void fetch('/api/scan/jobs').then(x => x.ok ? x.json() : Promise.reject(new Error(String(x.status))))
-      .then(j => setJobs(j && typeof j === 'object' && Array.isArray(j.jobs) ? j.jobs : [])).catch(() => setJobs([]))
+      .then(j => setJobs(j && typeof j === 'object' && Array.isArray(j.jobs) ? j.jobs : [])).catch(() => setJobs('failed'))
   }, [])
   if (r === null) return null
   if (r === 'failed') return <p className="home-notice" role="status" data-testid="results-unread">Your last 30 days could not be loaded. Refresh to retry.</p>
   const t = r.tiles
-  const unfinished: UnfinishedRun[] = jobs ? unfinishedRuns(jobs, r.since) : []
+  const unfinished: UnfinishedRun[] = Array.isArray(jobs) ? unfinishedRuns(jobs, r.since) : []
   const readyScans = ready && ready !== 'failed' ? ready.scans ?? [] : []
   // The verdict belongs to one winning lead per company. A later search can find the same company
   // without clearing its checks, so a company name alone must never authorize a readiness label.
@@ -125,8 +125,10 @@ export default function HomeResultsPanel() {
       <span className="home-label">{label}</span>
       <MetricArrow />
     </Link>)
-  // An empty Home keeps the search field as its next step.
-  if (empty && unfinished.length === 0) return null
+  // A failed history read is unknown, never an empty workspace: do not invite a duplicate search.
+  if (empty && jobs === 'failed') return <p className="home-notice" role="status" data-testid="history-unread">Recent search history could not be loaded. Refresh to retry.</p>
+  // An empty Home keeps the search field as its next step after history confirms there is no unfinished run.
+  if (empty && (jobs === null || unfinished.length === 0)) return null
   const noneReady = !!ready && ready !== 'failed' && ready.ready === 0
   return (
     <section className="home-results" aria-labelledby={empty ? undefined : 'h-results'} aria-label={empty ? 'Recent searches' : undefined} data-testid="home-results">
@@ -162,7 +164,7 @@ export default function HomeResultsPanel() {
               <td data-label="Replied">{s.replied ?? 'Unknown'}</td><td data-label="Interested">{s.interested ?? 'Unknown'}</td>
             </tr>)}</tbody>
           </table></div>
-          <p className="home-count">{bySignalFootnote(t.leads, r.companies, r.unnamed_leads)}. The lead count includes a company once for each search that found it.</p>
+          <p className="home-count">{bySignalFootnote(t.leads, r.companies, r.unnamed_leads)}. Leads count records, including a company once for each search that found it. Contacted counts sent emails. Replied and Interested count reply threads.</p>
         </div>}
         <div className="home-activity">
           {r.latest_leads.length > 0 && <div className="home-column">
@@ -191,7 +193,7 @@ export default function HomeResultsPanel() {
           </div>}
         </div>
       </>}
-      {unfinished.length > 0 && <UnfinishedSearches runs={unfinished} jobs={jobs ?? []} />}
+      {unfinished.length > 0 && <UnfinishedSearches runs={unfinished} jobs={Array.isArray(jobs) ? jobs : []} />}
     </section>
   )
 }
