@@ -3,8 +3,10 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, copyFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import pg from 'pg'
 import { pgDb } from '../lib/db/client.ts'
-import { runPgMigrations, loadMigrations, MIGRATIONS_DIR } from '../lib/db/migrate-pg.ts'
+import { runPgMigrations, loadMigrations, MIGRATIONS_DIR, MIGRATE_LOCK_KEY } from '../lib/db/migrate-pg.ts'
 import { PG_URL, pgSkip, freshSchema } from './helpers/pg-test.ts'
 
 // Every table the app creates in SQLite (extract-schema.ts) must exist after the PG migrations.
@@ -49,6 +51,37 @@ test('two instances migrating at once: each migration is applied exactly once', 
     assert.deepEqual(all, loadMigrations().map(m => m.version))
     assert.equal((await db.get<{ n: number }>('SELECT count(*)::int AS n FROM dazl_schema_migrations'))!.n, all.length)
   } finally { await other.close() }
+}))
+
+// Since #2325 a pgDb pool bounds every lock wait (5 s) and statement (15 s). Every [pg] test migrates its own schema
+// under the one database-wide migrate lock, so a run queued behind the others hit the lock bound and failed (web-ci
+// postgres-shard 5 at 7dec43230: the indexing two-tenant and lead-feedback version-race tests).
+test('a migrator on a bounded pool waits for another past its lock and statement bounds, then applies nothing', { skip: pgSkip }, () => withDb(async db => {
+  const first = await runPgMigrations(db.pool)
+  const schema = (await db.get<{ s: string }>('SELECT current_schema() AS s'))!.s
+  const url = new URL(PG_URL!)
+  url.searchParams.set('application_name', schema)
+  const bounded = pgDb({ connectionString: url.href, searchPath: schema, max: 1, lockTimeoutMs: 100, statementTimeoutMs: 300 })
+  const holder = new pg.Client({ connectionString: PG_URL })
+  await holder.connect()
+  try {
+    await holder.query('SELECT pg_advisory_lock($1)', [MIGRATE_LOCK_KEY])
+    const second = runPgMigrations(bounded.pool)
+    let ended = false
+    second.then(() => { ended = true }, () => { ended = true })
+    const deadline = Date.now() + 10_000
+    // Release only once the second run has waited longer than both bounds; a bound that cuts the wait ends the run.
+    while (!ended && !(await holder.query(
+      "SELECT 1 FROM pg_stat_activity WHERE application_name = $1 AND wait_event = 'advisory' AND clock_timestamp() - query_start > interval '600 milliseconds'",
+      [schema])).rowCount) {
+      assert.ok(Date.now() < deadline, 'the second run waits on the migrate lock')
+      await delay(10)
+    }
+    await holder.query('SELECT pg_advisory_unlock($1)', [MIGRATE_LOCK_KEY])
+    assert.deepEqual(await second, { applied: [], alreadyApplied: first.applied })
+    assert.deepEqual(await bounded.get("SELECT current_setting('lock_timeout') AS lock, current_setting('statement_timeout') AS statement"),
+      { lock: '100ms', statement: '300ms' })
+  } finally { await holder.end(); await bounded.close() }
 }))
 
 test('an applied migration that changed, or a DB ahead of the code, stops the run', { skip: pgSkip }, () => withDb(async db => {
