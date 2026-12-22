@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { publicQaPage, personalTransport, settings, parseTurn, cliFailure, loginFailure, chatGptStatus } from '../scripts/codex-local.mts'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { publicQaPage, personalTransport, settings, parseTurn, cliFailure, loginFailure, chatGptStatus, signedIn, cliTurn } from '../scripts/codex-local.mts'
 import { chatgptReady, chatgptRoute, subscriptionOnly } from '../scripts/matrix-chatgpt.mts'
 import { atsDate, atsList, atsPosting } from '../lib/discover/ats-dates.ts'
 import { fetchPublicHtml } from '../lib/net/public-fetch.ts'
@@ -295,4 +298,37 @@ test('#2249 a denied PATH alias on macOS does not hide an unambiguous ChatGPT lo
   }
   assert.equal(chatGptStatus(ok, 'Unknown warning'), false)
   assert.equal(chatGptStatus(warning + '\n' + ok, ''), false)
+})
+
+// A machine can keep the ChatGPT login under a separate user, reached as `sudo -n -H -u <user> codex` (bench/README.md).
+// The bench was refused there because it started plain `codex` as the person running it, who was not signed in.
+test('DAZL_CODEX_COMMAND starts the signed-in Codex for the login check and each turn, and that user can read the schema', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dazl-codex-command-'))
+  const standIn = join(dir, 'codex-as-its-user.mjs')
+  const record = join(dir, 'record.json')
+  // Takes the place of `sudo ... codex`: it prints the real CLI's reading for a ChatGPT login and, during a turn, records
+  // the arguments and the permission bits another user would meet in the folder Codex starts in.
+  writeFileSync(standIn, `
+import { readFileSync, statSync, writeFileSync } from 'node:fs'
+const [record, ...args] = process.argv.slice(2)
+if (args.join(' ') === 'login status') { process.stdout.write('Logged in using ChatGPT\\n'); process.exit(0) }
+const schema = args[args.indexOf('--output-schema') + 1]
+readFileSync(0)
+writeFileSync(record, JSON.stringify({ args, folder: statSync('.').mode & 0o777, schema: statSync(schema).mode & 0o777 }))
+process.stdout.write(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: '{"venues":[]}' } }) + '\\n' + JSON.stringify({ type: 'turn.completed' }) + '\\n')
+`)
+  const before = process.env.DAZL_CODEX_COMMAND
+  process.env.DAZL_CODEX_COMMAND = `${process.execPath} ${standIn} ${record}`
+  try {
+    assert.equal(await signedIn(), true)
+    assert.equal(await cliTurn()('buyer_venues', 'List venues', AbortSignal.timeout(20000)), '{"venues":[]}')
+    const seen = JSON.parse(readFileSync(record, 'utf8'))
+    assert.deepEqual(seen.args.slice(0, 1), ['exec'])
+    assert.equal(seen.folder, 0o755)
+    assert.equal(seen.schema, 0o644)
+  } finally {
+    if (before === undefined) delete process.env.DAZL_CODEX_COMMAND
+    else process.env.DAZL_CODEX_COMMAND = before
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
