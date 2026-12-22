@@ -10,6 +10,7 @@ on:
       - ops/prod/**
       - ops/prod-rehearsal/**
       - .github/workflows/prod-deploy-rehearsal.yml
+      - .github/scripts/apt-install.sh
   workflow_dispatch:
 permissions:
   contents: read

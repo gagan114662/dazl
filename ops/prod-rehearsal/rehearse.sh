@@ -68,6 +68,7 @@ on_exit() {
   systemctl --no-pager --lines=0 status caddy 'dazl-prod@*' 2>&1 | head -40 || true
   journalctl --no-pager -n 40 -u caddy 2>&1 || true
   journalctl --no-pager -n 60 -u 'dazl-prod@*' 2>&1 || true
+  ss -Htlnp '( sport = :80 or sport = :443 or sport = :3104 or sport = :3105 )' 2>&1 | sed 's/^/listening| /' || true
   [ -f "$CADDYFILE" ] && sed 's/^/Caddyfile| /' "$CADDYFILE"
   [ -f "$STATE" ] && sed 's/^/prod-state| /' "$STATE"
 }
@@ -116,7 +117,7 @@ expect_unit() { # <port> <active|inactive> <enabled|disabled>
 expect_state() { # <prev-port> <prev-sha> <new-sha> <new-port>
   local want; want=$(printf 'PREV_PORT=%s\nPREV_SHA=%s\nNEW_SHA=%s\nNEW_PORT=%s' "$@")
   [ "$(cat "$STATE")" = "$want" ] || fail "$STATE is: $(tr '\n' ' ' < "$STATE"); expected: $(tr '\n' ' ' <<<"$want")"
-  ok "$STATE records the rollback target :$1"
+  ok "$STATE records live :$4 ($3) and rollback target :$1"
 }
 deploy() { # <log-name> <deploy-prod.sh arguments...>: runs the installed deploy as production runs it; prints its log; returns its status
   local name=$1 rc=0; shift
@@ -177,6 +178,8 @@ forge.rehearsal.test {
 C
 chown root:root "$CADDYFILE"; chmod 644 "$CADDYFILE"
 caddy validate --config "$CADDYFILE" --adapter caddyfile >/dev/null 2>&1 || fail "the rehearsal Caddyfile is not valid"
+others=$(ss -Htlnp '( sport = :80 or sport = :443 )' | grep -v '"caddy"' || true)
+[ -z "$others" ] || fail "something other than Caddy listens on :80 or :443: $others"
 systemctl restart caddy
 CA=$(getent passwd caddy | cut -d: -f6)/.local/share/caddy/pki/authorities/local/root.crt
 for _ in $(seq 1 60); do [ -s "$CA" ] && break; sleep 0.5; done
@@ -296,6 +299,8 @@ lacks "$PUBLIC" C
 ok "nothing answers on :3105: the refused candidate was stopped"
 expect_unit 3104 active enabled
 expect_unit 3105 inactive disabled
+# C needed :3105, where the rollback target B ran, so the deploy stopped B and cleared the rollback target
+expect_state none "" "$A" 3104
 
 step "the deploy's own status read agrees"
 "$LIB/deploy-prod.sh" --status > "$WORK/logs/status.log" 2>&1 || fail "deploy-prod.sh --status failed: $(cat "$WORK/logs/status.log")"
