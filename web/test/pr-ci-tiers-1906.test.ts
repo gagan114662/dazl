@@ -9,10 +9,9 @@ import test from 'node:test'
 
 type Step = { 'working-directory'?: string; if?: string; run?: string }
 type Job = { name?: string; if?: string; env?: Record<string, string>; needs?: string[]; steps: Step[] }
-type CalledWorkflow = { uses: string }
-type Workflow<J = Job> = { on: { pull_request: { types: string[]; paths?: string[] } }; env?: Record<string, string>; jobs: Record<string, J> }
+type Workflow = { on: { pull_request: { types: string[]; paths?: string[] } }; env?: Record<string, string>; jobs: Record<string, Job> }
 const { load } = createRequire(import.meta.url)('js-yaml') as { load: (yaml: string) => unknown }
-const read = <J = Job>(name: string) => load(readFileSync(new URL(`../../.github/workflows/${name}.yml`, import.meta.url), 'utf8')) as Workflow<J>
+const read = (name: string) => load(readFileSync(new URL(`../../.github/workflows/${name}.yml`, import.meta.url), 'utf8')) as Workflow
 // #1906: before the label these jobs are skipped, never red. GitHub counts a skipped REQUIRED check as passed, so the skipped job
 // must not carry the required name: the required check stays unreported and keeps blocking the merge.
 const bare = (expression: string) => expression.replace(/^\$\{\{ | \}\}$/g, '')
@@ -169,9 +168,9 @@ test('#1906 a run cancelled by a newer one leaves no red budget check', () => {
 
 for (const name of ['release-gate', 'release-preflight']) {
   test(`#1906 ${name} can report full-suite deferral without a checkout`, () => {
-    const deferred = Object.entries(read<Job | CalledWorkflow>(name).jobs).flatMap(([id, job]) =>
-      'steps' in job ? job.steps.filter(step => step.run?.includes('full suite deferred until ready-to-merge'))
-        .map(step => ({ id, step })) : [])
+    const deferred = Object.entries(read(name).jobs).flatMap(([id, job]) =>
+      job.steps.filter(step => step.run?.includes('full suite deferred until ready-to-merge'))
+        .map(step => ({ id, step })))
     assert.ok(deferred.length, 'the workflow reports full-suite deferral')
     for (const { id, step } of deferred) {
       assert.equal(step['working-directory'], '.', `${id} must run from the runner workspace root`)

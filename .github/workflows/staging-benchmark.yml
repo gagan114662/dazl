@@ -7,17 +7,24 @@ on:
       - '.github/workflows/staging-benchmark.yml'
       - 'ops/staging-benchmark*'
       - 'web/scripts/staging-benchmark.mts'
-  workflow_call:
+  workflow_dispatch:
     inputs:
-      pull:
-        required: true
+      benchmark_pull:
+        description: Open pull request to build for the staging benchmark
         type: string
-      base:
         required: true
+      benchmark_base:
+        description: Expected full SHA of main for the staging benchmark
         type: string
-      candidate:
         required: true
+      benchmark_candidate:
+        description: Expected full SHA of the pull request head for the staging benchmark
         type: string
+        required: true
+
+concurrency:
+  group: staging-benchmark-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -42,9 +49,9 @@ jobs:
         name: Pin both revisions
         env:
           GH_TOKEN: ${{ github.token }}
-          PR: ${{ inputs.pull }}
-          BASE: ${{ inputs.base }}
-          CANDIDATE: ${{ inputs.candidate }}
+          PR: ${{ inputs.benchmark_pull }}
+          BASE: ${{ inputs.benchmark_base }}
+          CANDIDATE: ${{ inputs.benchmark_candidate }}
         run: |
           set -euo pipefail
           main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)

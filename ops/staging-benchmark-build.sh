@@ -22,10 +22,21 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 cd "$checkout/web"
 public=https://staging.dazl.ai
-[[ -z $(find . -maxdepth 1 -name '.env*' -print -quit) ]]
+env_file=$(find . -maxdepth 1 -name '.env*' -print -quit)
+if [[ -n "$env_file" ]]; then
+  echo 'staging benchmark: refusing checkout with a web/.env file' >&2
+  exit 2
+fi
 env -i PATH="$PATH" HOME="$scratch" npm ci --no-audit --no-fund
 env -i PATH="$PATH" HOME="$scratch" DAZL_ENV=staging PUBLIC_BASE_URL="$public" NEXT_TELEMETRY_DISABLED=1 npm run build
-[[ $(cat .build-commit) == "$commit" && -s .next/BUILD_ID ]]
+if [[ ! -f .build-commit || $(<.build-commit) != "$commit" ]]; then
+  echo 'staging benchmark: missing or mismatched build commit stamp' >&2
+  exit 1
+fi
+if [[ ! -s .next/BUILD_ID ]]; then
+  echo 'staging benchmark: missing or empty Next build ID' >&2
+  exit 1
+fi
 node scripts/check-fixture-route-artifact.mjs staging
 rm -rf .next/cache
 node "$ops/staging-benchmark-links.mjs" pack .
@@ -45,20 +56,23 @@ env -i PATH="$PATH" HOME="$scratch" NODE_ENV=production DAZL_ENV=staging PUBLIC_
   NODE_OPTIONS="--experimental-strip-types --import $PWD/test/helpers/net-fence.ts --import $PWD/test/smoke/stripe-test-env.mjs" \
   node node_modules/next/dist/bin/next start -H 127.0.0.1 -p "$port" > "$scratch/server.log" 2>&1 &
 server=$!
+boot_failed() {
+  printf 'staging benchmark: %s\n' "$1" >&2
+  if [[ -f "$scratch/server.log" ]]; then tail -n 40 "$scratch/server.log" >&2; fi
+  exit 1
+}
 for ((i=0;i<60;i++)); do
   if curl --silent --fail --max-time 2 "$base/api/ready" >/dev/null; then break; fi
   if ! kill -0 "$server" 2>/dev/null; then
-    echo 'staging benchmark: fenced server exited before readiness' >&2
-    exit 1
+    boot_failed 'fenced server exited before readiness'
   fi
   sleep 1
 done
 if ! curl --silent --fail --max-time 2 "$base/api/ready" >/dev/null; then
-  echo 'staging benchmark: fenced server did not become ready' >&2
-  exit 1
+  boot_failed 'fenced server did not become ready'
 fi
-node "$ops/health-smoke.mjs" "$base" "$commit"
-node "$ops/staging-variant-check.mjs" "$base" "$public" "$commit"
+node "$ops/health-smoke.mjs" "$base" "$commit" || boot_failed 'fenced server failed the health and commit check'
+node "$ops/staging-variant-check.mjs" "$base" "$public" "$commit" || boot_failed 'fenced server failed the staging variant check'
 
 mkdir "$output"
 mv "$scratch/staging-app.tgz" "$output/"

@@ -22,16 +22,6 @@ on:
   # Manual runs on main can validate and package the selected commit. The migrations base falls back
   # to its first parent.
   workflow_dispatch:
-    inputs:
-      benchmark_pull:
-        description: Open pull request to build for a staging benchmark instead of a release
-        type: string
-      benchmark_base:
-        description: Expected full SHA of main for the staging benchmark
-        type: string
-      benchmark_candidate:
-        description: Expected full SHA of the pull request head for the staging benchmark
-        type: string
   merge_group:
     types: [checks_requested]
 permissions:
@@ -44,19 +34,7 @@ concurrency:
 env:
   FULL_CI: ${{ github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved') }}
 jobs:
-  benchmark:
-    # GitHub requires a manually dispatchable workflow to exist on the default branch.
-    if: github.event_name == 'workflow_dispatch' && (inputs.benchmark_pull || inputs.benchmark_base || inputs.benchmark_candidate)
-    permissions:
-      contents: read
-      pull-requests: read
-    uses: ./.github/workflows/staging-benchmark.yml
-    with:
-      pull: ${{ inputs.benchmark_pull }}
-      base: ${{ inputs.benchmark_base }}
-      candidate: ${{ inputs.benchmark_candidate }}
   browser:
-    if: github.event_name != 'workflow_dispatch' || !(inputs.benchmark_pull || inputs.benchmark_base || inputs.benchmark_candidate)
     runs-on: ${{ github.event_name == 'pull_request' && vars.PR_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 30
     defaults:
@@ -223,7 +201,6 @@ jobs:
   # the same commit with freshly installed runner deps, boot the result, and verify release identity,
   # readiness, a page and a public asset. Nothing here provisions anything on the host.
   package:
-    if: github.event_name != 'workflow_dispatch' || !(inputs.benchmark_pull || inputs.benchmark_base || inputs.benchmark_candidate)
     needs: browser
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -347,7 +324,6 @@ jobs:
   # disallows all and names no sitemap, X-Robots-Tag noindex, the "Staging - test data" banner, staging canonical/og:url
   # with no production origin, and the exact commit stamp. No secrets: the values are public constants.
   package-staging:
-    if: github.event_name != 'workflow_dispatch' || !(inputs.benchmark_pull || inputs.benchmark_base || inputs.benchmark_candidate)
     needs: browser
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -461,7 +437,6 @@ jobs:
           if-no-files-found: error
 
   migrations:
-    if: github.event_name != 'workflow_dispatch' || !(inputs.benchmark_pull || inputs.benchmark_base || inputs.benchmark_candidate)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
