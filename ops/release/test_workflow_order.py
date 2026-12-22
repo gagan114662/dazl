@@ -129,8 +129,7 @@ class WorkflowOrder(unittest.TestCase):
         self.assertEqual([c for c in calls if c.startswith('ssh')], [f'ssh installer --staging {SHA} {CHECKS}', f'ssh installer --unhold {SHA} --attempt={ATTEMPT}'])
 
 
-if __name__ == '__main__':
-    unittest.main()
+
 
 
 class StagingPrebuiltConcurrency(unittest.TestCase):
@@ -148,6 +147,13 @@ class StagingPrebuiltConcurrency(unittest.TestCase):
         c = self.wf['jobs']['build']['concurrency']
         self.assertTrue(c['cancel-in-progress'])
         self.assertNotIn('github.sha', c['group'], 'a per-commit key would stop a newer push cancelling an older build')
+        self.assertIn('github.ref', c['group'], 'branches and pull requests must not cancel main builds')
+        self.assertIn('inputs.sha', c['group'], 'a named rebuild must not cancel the head build')
+
+    def test_only_main_runs_that_are_not_pull_requests_can_publish(self):
+        cond = self.wf['jobs']['publish']['if']
+        self.assertIn("github.event_name != 'pull_request'", cond)
+        self.assertIn("github.ref == 'refs/heads/main'", cond)
 
     def test_publishers_of_one_commit_serialize_without_cancelling_an_upload(self):
         c = self.wf['jobs']['publish']['concurrency']
@@ -170,6 +176,8 @@ class StagingPrebuiltCheckerGate(unittest.TestCase):
         run = next(s for s in yaml.safe_load(path.read_text())['jobs']['build']['steps'] if s.get('name', '').startswith('Install and build'))['run']
         start = run.index('if [[ -f scripts/check-fixture-route-artifact.mjs ]]')
         cls.gate = run[start:run.index('rm -rf .next/cache')]
+        cls.packaging = run[start:]
+        cls.manifest = next(x for x in yaml.safe_load(path.read_text())['jobs']['build']['steps'] if x.get('name') == 'Manifest')['run']
 
     def run_gate(self, event, requested, sha, head, ancestor, checker=None):
         with tempfile.TemporaryDirectory() as d:
@@ -203,3 +211,65 @@ class StagingPrebuiltCheckerGate(unittest.TestCase):
 
     def test_a_passing_checker_is_accepted(self):
         self.assertEqual(self.run_gate('push', '', self.TIP, self.TIP, 0, checker=0).returncode, 0)
+
+    def build_and_manifest(self, event, requested, sha, head, ancestor, checker=None):
+        """The workflow's gate, packaging and Manifest step text on a scratch tree that holds the files `next build` would leave; nothing is installed, built or published."""
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / 'bin').mkdir()
+            (d / 'bin' / 'git').write_text('#!/bin/bash\n[ "$1" = rev-parse ] && { echo "$FAKE_HEAD"; exit 0; }\n[ "$1" = merge-base ] && exit "$FAKE_ANCESTOR"\nexit 99\n')
+            (d / 'bin' / 'node').write_text('#!/bin/bash\n[ "$1" = scripts/check-fixture-route-artifact.mjs ] && exit "$(cat scripts/check-fixture-route-artifact.mjs)"\nexec "$REAL_NODE" "$@"\n')
+            for f in ('git', 'node'):
+                (d / 'bin' / f).chmod(0o755)
+            web = d / 'web'
+            (web / 'scripts').mkdir(parents=True)
+            (web / '.next' / 'cache').mkdir(parents=True)
+            (web / '.next' / 'BUILD_ID').write_text('id\n')
+            for m in ('pg', 'better-sqlite3', 'next'):
+                (web / 'node_modules' / m).mkdir(parents=True)
+                (web / 'node_modules' / m / 'index.js').write_text('')
+            (web / 'package-lock.json').write_text('{"lockfileVersion":3}\n')
+            (web / '.build-commit').write_text(sha + '\n')
+            if checker is not None:
+                (web / 'scripts' / 'check-fixture-route-artifact.mjs').write_text(str(checker))
+            real_node = subprocess.run(['bash', '-c', 'command -v node'], capture_output=True, text=True).stdout.strip()
+            env = {**os.environ, 'PATH': f'{d}/bin:{os.environ["PATH"]}', 'REAL_NODE': real_node, 'GITHUB_EVENT_NAME': event, 'REQUESTED_SHA': requested, 'SHA': sha,
+                   'WORKFLOW_SHA': self.TIP, 'FAKE_HEAD': head, 'FAKE_ANCESTOR': str(ancestor), 'GITHUB_SERVER_URL': 'https://example.invalid',
+                   'GITHUB_REPOSITORY': 'o/r', 'GITHUB_RUN_ID': '1'}
+            (d / 'prebuilt').mkdir()
+            built = subprocess.run(['bash', '-euo', 'pipefail', '-c', self.packaging], cwd=web, env=env, capture_output=True, text=True)
+            if built.returncode:
+                return built, None
+            made = subprocess.run(['bash', '-euo', 'pipefail', '-c', self.manifest], cwd=d, env=env, capture_output=True, text=True)
+            manifest = d / 'prebuilt' / f'staging-prebuilt-{sha}.json'
+            result = None
+            if made.returncode == 0:
+                import json
+                import tarfile
+                m = json.loads(manifest.read_text())
+                with tarfile.open(d / 'prebuilt' / m['next']['file']) as t:
+                    stamped = t.extractfile('.build-commit').read().decode().strip()
+                with tarfile.open(d / 'prebuilt' / m['modules']['file']) as t:
+                    modules = t.getnames()
+                result = (m, stamped, modules)
+            return made, result
+
+    def test_explicit_historical_rebuild_yields_a_complete_readable_manifest_set(self):
+        made, result = self.build_and_manifest('workflow_dispatch', self.OLD, self.OLD, self.OLD, 0)
+        self.assertEqual(made.returncode, 0, made.stderr)
+        manifest, stamped, modules = result
+        self.assertEqual(manifest['commit'], self.OLD)
+        self.assertEqual(stamped, self.OLD)
+        self.assertEqual(manifest['next']['file'], f'staging-next-{self.OLD}.tgz')
+        self.assertEqual(manifest['modules']['file'], f'staging-modules-{self.OLD}.tgz')
+        self.assertTrue(any(n.endswith('node_modules/pg/index.js') for n in modules))
+
+    def test_a_current_build_with_a_missing_or_failing_checker_produces_no_manifest(self):
+        for checker in (None, 1):
+            built, result = self.build_and_manifest('push', '', self.TIP, self.TIP, 0, checker=checker)
+            self.assertNotEqual(built.returncode, 0, checker)
+            self.assertIsNone(result)
+
+
+if __name__ == '__main__':
+    unittest.main()
