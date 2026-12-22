@@ -26,7 +26,7 @@ import { memoryForLead } from './play-memory.ts'
 import { norm, replySafetyStale } from './store.ts'
 import { sendingMailbox, sendingMailboxIsRead, smtpCredentials, smtpFollowupWait, type FollowupWait } from './mailbox.ts'
 import { sendSmtpMessage, SmtpDeliveryError } from '../email/smtp-connect.ts'
-import { syncMailboxReplies, type MailboxSyncDeps } from '../email/imap-monitor.ts'
+import { syncImapReplies, type ImapSyncDeps } from '../email/imap-monitor.ts'
 import { captureError } from '../ops/errors.ts'
 
 // Multi-step sequences: step 1 is the normal approved outreach email; steps 2 and 3 are
@@ -416,7 +416,7 @@ export function plainSequenceStopReason(db: Database.Database, tenantId: string,
   return (reason && PLAIN_STOP_REASONS[reason]) || displayStopReason(reason)
 }
 
-export interface LeadSequenceStatus { status: string; step: number; next_due_at: number | null; stop_reason: string | null; waiting?: FollowupWait }
+export interface LeadSequenceStatus { status: string; step: number; next_due_at: number | null; stop_reason: string | null; waiting?: FollowupWait; mailbox?: true }
 export function sequenceStatusByLead(db: Database.Database, tenantId: string, d: Deps = {}): Map<string, LeadSequenceStatus> {
   const now = d.now ?? Math.floor(Date.now() / 1000)
   const out = new Map<string, LeadSequenceStatus>()
@@ -429,10 +429,11 @@ export function sequenceStatusByLead(db: Database.Database, tenantId: string, d:
       const gaps = isTestRecipient(db, tenantId, r.to_email) ? TEST_GAPS_S : GAPS_S
       nextDue = r.step1_sent + gaps[r.steps_sent] // steps_sent counts step 1: index of the NEXT step
     }
-    // Only a set whose first email left an app-password mailbox says what it waits for here; a Gmail set's wait is
-    // told by the account's own Gmail gate (lib/outreach/scheduler-readiness.ts).
-    const waiting = nextDue !== null && r.smtp_message_id && r.sent_from ? smtpFollowupWait(db, tenantId, r.sent_from, now) : null
-    out.set(r.lead_id, { status: r.status, step: r.steps_sent, next_due_at: nextDue, stop_reason: plainSequenceStopReason(db, tenantId, r.to_email, r.status, r.stop_reason), ...(waiting ? { waiting } : {}) })
+    // `mailbox` marks a set whose first email left an app-password mailbox: only it says what it waits for here, and the
+    // page words its recovery steps for that mailbox. A Gmail set's wait is told by the account's Gmail gate.
+    const fromMailbox = !!(r.smtp_message_id && r.sent_from)
+    const waiting = nextDue !== null && fromMailbox ? smtpFollowupWait(db, tenantId, r.sent_from!, now) : null
+    out.set(r.lead_id, { ...(fromMailbox ? { mailbox: true as const } : {}), status: r.status, step: r.steps_sent, next_due_at: nextDue, stop_reason: plainSequenceStopReason(db, tenantId, r.to_email, r.status, r.stop_reason), ...(waiting ? { waiting } : {}) })
   }
   return out
 }
@@ -447,7 +448,7 @@ const bounceReported = (db: Database.Database, tenantId: string, messageId: stri
 // A refusal at the last check before a handoff: `stop` ends the pass with that reason, none moves on to the next step.
 interface Held { stop?: string }
 
-export async function runSequences(db: Database.Database, tenantId: string, businessName: string, d: Deps & { flags?: Record<string, string | undefined>; imap?: MailboxSyncDeps } = {}): Promise<SequenceResult> {
+export async function runSequences(db: Database.Database, tenantId: string, businessName: string, d: Deps & { flags?: Record<string, string | undefined>; imap?: ImapSyncDeps } = {}): Promise<SequenceResult> {
   drainVerifiedPendingLifecycle(db) // #417: complete verified conversions before this pass's sends
   const out: SequenceResult = { started: 0, sent: 0, skipped: 0 }
   const now = d.now ?? Math.floor(Date.now() / 1000)
@@ -468,7 +469,8 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
   if ((d.flags ?? process.env).SEQUENCES_ENABLED !== '1' || (d.flags ?? process.env).AUTOPILOT_KILL === '1') return stop('sequences_disabled')
   if (!hasReadConsent(db,tenantId)) return stop('reading_not_enabled')
   const overSmtp = sendingMailbox(db, tenantId)?.kind === 'smtp'
-  const sync = overSmtp ? await syncMailboxReplies(db, tenantId, { ...d.imap, now: d.now, gmail: d }) : await syncReplies(db,tenantId,d)
+  // An app-password mailbox is read over IMAP only: a Gmail read would find no connection to read.
+  const sync = overSmtp ? await syncImapReplies(db, tenantId, { ...d.imap, now: d.now }) : await syncReplies(db,tenantId,d)
   if (sync.error) return stop(sync.error)
   // A bounded IMAP pass can leave mail unread, and the unread part can hold the opt-out.
   if (overSmtp && sync.remaining) return stop('reply_sync_incomplete')
@@ -510,6 +512,7 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
   const active = db.prepare(`SELECT s.id, s.lead_id, s.message_id, s.to_email, s.policy, s.claims_hash, m.subject AS msg_subject, m.sent_at AS step1_sent, m.thread_id, m.smtp_message_id, m.sent_from, m.test AS msg_test
                              FROM sequences s JOIN outreach_messages m ON m.id = s.message_id AND m.tenant_id = s.tenant_id AND m.lead_id = s.lead_id AND m.to_email = s.to_email
                              WHERE s.tenant_id = ? AND s.status = 'active' AND m.status = 'sent'`).all(tenantId) as { id: string; lead_id: string; message_id: string; to_email: string; policy: string | null; claims_hash: string | null; msg_subject: string; step1_sent: number | null; thread_id: string | null; smtp_message_id: string | null; sent_from: string | null; msg_test: number }[]
+  let relayRefused = false // a relay's refusal is retried next tick, and the pass still says it happened
   for (const s of active) {
     // #414 auto-enrolled sets only: re-prove the basis before ANY step sends. A policy version change or a
     // change in the claims the words rely on (signal, source, business name, booking link) stops the set;
@@ -718,6 +721,7 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
       if (error instanceof SmtpDeliveryError && error.outcome !== 'unknown') {
         release()
         if (error.outcome !== 'not_sent') return stop(error.outcome === 'sign_in' ? 'smtp_sign_in_failed' : 'smtp_unavailable')
+        relayRefused = true
         skip('smtp_rejected'); continue
       }
       if (error instanceof GmailSendError && error.status === 401) {
@@ -730,6 +734,7 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
       return stop('uncertain_send')
     }
   }
+  if (relayRefused && !out.stopped) out.stopped = 'smtp_rejected'
   return out
 }
 

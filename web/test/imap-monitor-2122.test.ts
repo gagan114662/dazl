@@ -574,9 +574,12 @@ test('#2122 one message too large to read is noted and passed over, and the repl
     { uid: 6, at: NOW + 70, raw: reply({ refs: `<${a.messageId}>`, text: 'Can you call me next week?' }) },
   ]
   const server = imapServer({ uidValidity: 3, mail, whole: [5], chunk: 16 * 1024 })
+  const readBefore = cursor(db).read_at
   const first = await syncImapReplies(db, 'A', deps(server))
-  assert.deepEqual({ error: first.error, reviews: first.reviews, replies: first.replies, remaining: first.remaining }, { error: undefined, reviews: 1, replies: 0, remaining: 1 })
+  assert.deepEqual({ error: first.error, reviews: first.reviews, replies: first.replies, remaining: first.remaining }, { error: undefined, reviews: 1, replies: 0, remaining: 2 })
   assert.deepEqual([cursor(db).uid, cursor(db).state], [5, 'ok'])
+  // a pass that passed over a message it could not read is not a read of the whole mailbox: the read time does not move
+  assert.equal(cursor(db).read_at, readBefore)
   const second = await syncImapReplies(db, 'A', deps(server, { now: NOW + 7200 }))
   assert.deepEqual({ error: second.error, replies: second.replies, remaining: second.remaining }, { error: undefined, replies: 1, remaining: undefined })
   assert.equal(cursor(db).uid, 6)
@@ -735,10 +738,15 @@ test('#2122 a set is never left approved while the mailbox cannot be read, and o
   approveSequence(db, 'A', seq, id => approve(db, 'A', id, true), NOW)
   assert.equal(set().status, 'approved')
   db.prepare("DELETE FROM gmail_accounts WHERE tenant_id = 'A'").run() // Gmail disconnected: the app-password mailbox is the sender again
-  const smtp: Deps['smtp'] = { lookup, connect: (): SendingTransport => ({ sendMail: async m => ({ accepted: [m.envelope.to], messageId: '<relay@relay>' }), close: () => {} }) }
-  assert.equal(await sendMessage(db, 'A', mid, { master, now: NOW, baseUrl: 'https://app.test', smtp }), 'sent')
+  // the first email of an approved set leaves only on a recent read of this mailbox: with none, nothing reaches the relay
+  const relayed: string[] = []
+  const smtpSeen: Deps['smtp'] = { lookup, connect: (): SendingTransport => ({ sendMail: async m => { relayed.push(m.envelope.to); return { accepted: [m.envelope.to], messageId: '<relay@relay>' } }, close: () => {} }) }
+  await assert.rejects(sendMessage(db, 'A', mid, { master, now: NOW, baseUrl: 'https://app.test', smtp: smtpSeen }), { message: 'mailbox_reading_stale' })
+  assert.deepEqual([relayed.length, (db.prepare('SELECT status FROM outreach_messages WHERE id = ?').get(mid) as { status: string }).status, set().status], [0, 'approved', 'approved'])
+  await syncImapReplies(db, 'A', deps(imapServer({ uidValidity: 7, mail: [] }), { now: NOW }))
+  assert.equal(await sendMessage(db, 'A', mid, { master, now: NOW, baseUrl: 'https://app.test', smtp: smtpSeen }), 'sent')
   assert.deepEqual(set(), { status: 'approved', stop_reason: null })
-  const shown = sequenceStatusByLead(db, 'A', { now: NOW }).get(lead)
+  const shown = sequenceStatusByLead(db, 'A', { now: NOW + 3 * DAY }).get(lead)
   assert.equal(shown?.next_due_at, NOW + 3 * DAY)
   assert.equal(shown?.waiting, 'mailbox_reading_stale')
   // a set an earlier version stopped keeps its reason in words

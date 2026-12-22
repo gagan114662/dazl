@@ -33,7 +33,7 @@ import { recheckSendAuthority } from './send-authority.ts'
 import { countryOfSite, phoneKey, toE164 } from './phone.ts'
 import { revokeAll } from './ledger.ts'
 import { readAccountMarket } from '../settings/search-market-store.ts'
-import { sendingMailbox, smtpCredentials, smtpSenderStillCurrent, type SendingMailbox } from './mailbox.ts'
+import { sendingMailbox, smtpCredentials, smtpFollowupWait, smtpSenderStillCurrent, type SendingMailbox } from './mailbox.ts'
 import { sendSmtpMessage, SmtpDeliveryError } from '../email/smtp-connect.ts'
 
 import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
@@ -1272,8 +1272,10 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
   }
   // The message may have gone out (a network error, a timeout, a 5xx, a dropped relay connection). Never retried blindly:
   // the person decides (resolveUncertain), and autopilot pauses.
-  const uncertain = (): 'uncertain' => {
-    db.prepare("UPDATE outreach_messages SET status = 'uncertain', error = 'send_outcome_unknown' WHERE id = ? AND status = 'sending'").run(id)
+  // A message that may have gone out over SMTP keeps its Message-ID, so confirming later that it was sent still lets the
+  // follow-ups thread under it.
+  const uncertain = (smtpMessageId?: string): 'uncertain' => {
+    db.prepare("UPDATE outreach_messages SET status = 'uncertain', error = 'send_outcome_unknown', smtp_message_id = COALESCE(?, smtp_message_id) WHERE id = ? AND status = 'sending'").run(smtpMessageId ?? null, id)
     if (tableExists(db,'autopilot_settings')) db.prepare("UPDATE autopilot_settings SET paused = 1, pause_reason = 'uncertain_send' WHERE tenant_id = ?").run(tenantId)
     return 'uncertain'
   }
@@ -1287,6 +1289,12 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
       const why = smtpSenderStillCurrent(db, tenantId, smtp)
       if (why) release(why)
       if (d.expectSender !== undefined && d.expectSender.toLowerCase() !== smtp.email.toLowerCase()) release('sender_changed')
+      // The first email of an approved set leaves only while this mailbox was read recently, as at approval: the set's
+      // follow-ups go out on the strength of replies being read.
+      if (tableExists(db, 'sequences') && db.prepare("SELECT 1 FROM sequences WHERE tenant_id = ? AND message_id = ? AND status = 'approved'").get(tenantId, id)) {
+        const wait = smtpFollowupWait(db, tenantId, smtp.email, nowS(d))
+        if (wait) release(wait)
+      }
     }
     const master = d.master ?? getMasterKey()
     const unsubUrl = unsubscribeUrl(master)
@@ -1311,7 +1319,7 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
       if (e instanceof SmtpDeliveryError && e.outcome === 'sign_in') return release('smtp_sign_in_failed')
       if (e instanceof SmtpDeliveryError && e.outcome === 'not_sent') return release('smtp_rejected')
       if (e instanceof SmtpDeliveryError && e.outcome === 'unreachable') return release('smtp_unavailable')
-      return uncertain()
+      return uncertain(messageId)
     }
     if (m.test) console.log('outreach TEST MODE send', id, m.to_email)
     db.prepare("UPDATE outreach_messages SET status = 'sent', sent_at = ?, smtp_message_id = ?, error = NULL WHERE id = ? AND status = 'sending'").run(nowS(d), messageId, id)

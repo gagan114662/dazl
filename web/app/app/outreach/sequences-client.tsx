@@ -16,7 +16,7 @@ type Analytics = { sent: number; delivered: number; replied: number; bounced: nu
 type Freshness = { scheduler: 'never_ran'|'running'|'fresh'|'stale'|'crashed'; state: 'healthy'|'idle'|'stale'|'blocked'|'held'; reasons: string[]; holds: string[]; work: { kind: string; last_success_at: number|null; consecutive_failures: number }[]; oldest_due: { due_at: number; overdue_s: number }|null }
 const ago = (t: number) => { const m = Math.max(0, Math.round((Date.now() / 1000 - t) / 60)); return m < 1 ? 'just now' : m < 120 ? `${m} min ago` : `${Math.round(m / 60)} h ago` }
 type AutoPolicy = { version: string; text: string[]; accepted: boolean; available?: boolean }
-type Data = { freshness?: Freshness; gates?: {id:string;ok:boolean;scope:string;why?:string}[]; scheduler?: 'configured_on'|'operator_off'|'kill_switch'|'paused'; sequences: Sequence[]; linkedin_steps?: LinkedinStep[]; linkedin_steps_cut?: boolean; test_addresses: string[]; fixture_available?: boolean; fixture_eligible?: boolean; auto_policy?: AutoPolicy; status: Record<string,{status:string;step:number;next_due_at:number|null;stop_reason:string|null;waiting?:string}>; campaigns: { id: string; query: string; analytics: Analytics }[] }
+type Data = { freshness?: Freshness; gates?: {id:string;ok:boolean;scope:string;why?:string}[]; scheduler?: 'configured_on'|'operator_off'|'kill_switch'|'paused'; sequences: Sequence[]; linkedin_steps?: LinkedinStep[]; linkedin_steps_cut?: boolean; test_addresses: string[]; fixture_available?: boolean; fixture_eligible?: boolean; auto_policy?: AutoPolicy; status: Record<string,{status:string;step:number;next_due_at:number|null;stop_reason:string|null;waiting?:string;mailbox?:boolean}>; campaigns: { id: string; query: string; analytics: Analytics }[] }
 // #1679: a new Gmail connection is send-only (#1603), so dazl cannot see replies and a sequence could never stop on one. The page said
 // that reply reading had to stay connected and to enable it in Settings, which no new account can do. One sentence, the same everywhere.
 const SEQUENCES_NEED_READING = 'Follow-up sequences are not available for your account: dazl connects to Gmail send-only and does not read replies, and a sequence has to stop when someone replies. Nothing is sent automatically. You can still approve and send each email yourself.'
@@ -76,7 +76,7 @@ export default function SequencesClient() {
     try {
       const r=await fetch(target,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)})
       const j=await r.json()
-      const ownCopy: Record<string,string> = data?.gates?.some(g=>g.id==='mailbox') ? { reading_not_enabled: `Nothing was done. ${FOLLOWUP_WAIT_COPY.mailbox_reading_off}`, uncertain_send: COPY.uncertain_send.replace('Gmail Sent', 'your Sent folder') } : {}
+      const ownCopy: Record<string,string> = data?.gates?.some(g=>g.id==='mailbox') ? { reading_not_enabled: `Nothing was done. ${FOLLOWUP_WAIT_COPY.mailbox_reading_off}`, uncertain_send: COPY.uncertain_send.replace('Check Gmail Sent', `Check ${sentFolderFor(openUncertain())}`) } : {}
       if (!r.ok) {setNote(ownCopy[j.error]??COPY[j.error]??(j.code==='autopilot_unavailable'?String(j.error):`Could not complete this action (${j.error ?? r.status}).`));return}
       setEdit(null);await load()
       setNote(body.action==='approve'?'All three steps approved. Send step 1 above when ready. Steps 2 and 3 then run on schedule unless a reply, bounce or opt-out stops them.': 'Saved.')
@@ -88,7 +88,11 @@ export default function SequencesClient() {
     try { await navigator.clipboard.writeText(text); setNote('Copied.') } catch { setNote('Could not copy. Select the words and copy them yourself.') }
   }
   const dueLinkedin=(data?.linkedin_steps??[]).filter(t=>t.due)
-  const sentFolder=data?.gates?.some(g=>g.id==='mailbox')?'your Sent folder':'Gmail Sent'
+  // Recovery steps name the mailbox each set went out from: a set that left an app-password mailbox is checked in that
+  // mailbox's Sent folder, a Gmail set in Gmail Sent.
+  const sentFolderFor=(viaMailbox:boolean[])=>viaMailbox.length>0&&viaMailbox.every(Boolean)?'your mailbox\u2019s Sent folder':viaMailbox.some(Boolean)?'Gmail Sent or your mailbox\u2019s Sent folder, whichever the email went from':'Gmail Sent'
+  const openUncertain=()=>(data?.sequences??[]).filter(q=>q.steps.some(st=>st.status==='uncertain')).map(q=>!!data?.status[q.lead_id]?.mailbox)
+  const sentFolder=sentFolderFor(openUncertain())
   return <section className="mt-10 border-t border-black/20 pt-6">
     <h2 className="text-lg font-semibold">Cold sequences</h2>
     <Caveat className="text-sm text-[#555] mt-2" summary="For a sequence you create here, you approve every word of all three steps before anything sends. Automatic sequences you turned on below start by themselves instead. Both stop on any reply, bounce or opt-out.">Create a three-step sequence from a draft above. Review and edit every word, then approve the set once. Nothing in a sequence you create sends before that approval. Send step 1 yourself. If there is no reply, steps 2 and 3 send at 3 and 7 days after step 1, exactly as approved, and no content is generated after approval. Automatic sequences are the exception: if you accepted the automatic-sequences policy below, a first email you already sent starts a sequence by itself, without this review. That path is described in the policy, and you can turn it off there. Any human reply, bounce or opt-out stops either kind of sequence.</Caveat>
@@ -107,7 +111,7 @@ export default function SequencesClient() {
         <button disabled={busy} className="btn-ghost text-xs mt-3" onClick={()=>void action({action:'accept_auto_policy',version:data.auto_policy!.version})}>Accept policy {data.auto_policy.version} and turn on automatic sequences</button>
       </div>)}
     {data?.scheduler&&data.scheduler!=='configured_on'&&<p className="text-xs mt-2 border border-[#999] rounded p-2" role="status">{data.scheduler==='paused'?'Your scheduled sending is paused. Approved steps 2 and 3 will not send until you resume it.':'Scheduled sending is paused right now. Approved steps 2 and 3 will not send until it resumes.'}</p>}
-    {data?.scheduler==='configured_on'&&data.sequences.some(s=>s.status==='approved'||s.status==='active')&&<p className="text-xs text-[#666] mt-2" role="status">Scheduled sending is switched on. That alone does not confirm the scheduler is running, that a step is due, or that Gmail, reply reading and the sender account are healthy.</p>}
+    {data?.scheduler==='configured_on'&&data.sequences.some(s=>s.status==='approved'||s.status==='active')&&<p className="text-xs text-[#666] mt-2" role="status">Scheduled sending is switched on. That alone does not confirm the scheduler is running, that a step is due, or that {data.gates?.some(g=>g.id==='mailbox')?'your mailbox':'Gmail'}, reply reading and the sender account are healthy.</p>}
     {data?.freshness&&(data.freshness.state==='stale'||data.freshness.state==='blocked')&&<div className="text-xs mt-2 border border-[#b45309] rounded p-2" role="alert" data-testid="scheduler-freshness"><p className="font-medium">{data.freshness.state==='blocked'?'Scheduled work is blocked.':'Scheduled work is not keeping up.'}</p><ul className="list-disc pl-5">{data.freshness.reasons.map(r=><li key={r}>{reasonCopy(r)}</li>)}</ul></div>}
     {data?.freshness&&data.freshness.state==='held'&&<p className="text-xs text-[#666] mt-2" role="status" data-testid="scheduler-freshness">Scheduled work is on hold: {data.freshness.holds.map(h=>{const [kind,reason]=h.split(':');return `${kindCopy(kind)} (${holdCopy(reason??'unknown')})`}).join(', ')}.</p>}
     {data?.freshness&&data.freshness.state==='healthy'&&<p className="text-xs text-[#666] mt-2" role="status" data-testid="scheduler-freshness">Scheduler progress: {data.freshness.work.filter(w=>w.last_success_at).map(w=>`${w.kind==='reply_sync'?'replies read':kindCopy(w.kind)} ${ago(w.last_success_at!)}`).join(', ')||'no work yet'}.</p>}
@@ -156,7 +160,7 @@ export default function SequencesClient() {
       const li=(data.linkedin_steps??[]).filter(t=>t.sequence_id===s.id)
       const liOpen=['draft','approved','active','done'].includes(s.status)
       const gmailDown=!!data.gates?.some(g=>g.id==='gmail'&&!g.ok)
-      const waitLabel=gmailDown&&(s.status==='active'||s.status==='approved')?sequenceGmailWaitLabel(gmailStatus):null
+      const waitLabel=gmailDown&&!state?.mailbox&&(s.status==='active'||s.status==='approved')?sequenceGmailWaitLabel(gmailStatus):null
       const label=waitLabel??(s.status==='active'?`Step ${state?.step??1} sent / awaiting step ${(state?.step??1)+1}`:s.status)
       const reason=state?.stop_reason??s.stop_reason
       return <article key={s.id} className="card p-4 mt-4 text-sm">
@@ -172,7 +176,7 @@ export default function SequencesClient() {
             <label className="block mt-2">Message<textarea className="field w-full" rows={6} value={edit.body} maxLength={3000} onChange={e=>setEdit({...edit,body:e.target.value})}/></label>
             <button disabled={busy} className="btn-ghost text-xs mt-2" onClick={()=>void action({action:'edit',...edit})}>Save and remove set approval</button>
           </div>:<><p className="mt-2 font-medium">{st.subject}</p><pre className="font-sans whitespace-pre-wrap text-[#333] mt-1">{st.body}</pre>{['draft','approved'].includes(s.status)&&<button disabled={busy} className="btn-ghost text-xs mt-2" onClick={()=>setEdit({id:s.id,step:st.step,subject:st.subject,body:st.body})}>Edit step {st.step}</button>}</>}
-          {st.status==='uncertain'&&<div className="mt-2"><p>Check {sentFolder} before resolving. The account remains paused until you explicitly resume sending below.</p><button disabled={busy} onClick={()=>void action({action:'mark_sent',id:s.id,step:st.step})}>I confirmed it was sent</button> / <button disabled={busy} onClick={()=>void action({action:'retry',id:s.id,step:st.step})}>I confirmed it was not sent</button></div>}
+          {st.status==='uncertain'&&<div className="mt-2"><p>Check {sentFolderFor([!!state?.mailbox])} before resolving. The account remains paused until you explicitly resume sending below.</p><button disabled={busy} onClick={()=>void action({action:'mark_sent',id:s.id,step:st.step})}>I confirmed it was sent</button> / <button disabled={busy} onClick={()=>void action({action:'retry',id:s.id,step:st.step})}>I confirmed it was not sent</button></div>}
         </div>)}
         {li.map(t=><div key={t.id} className="mt-4 border-t border-black/10 pt-3" data-testid="linkedin-step">
           <h3 className="font-medium">{liKind(t)} ({liState(t)})</h3>

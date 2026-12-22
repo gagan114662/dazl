@@ -56,6 +56,7 @@ const MATRIX: [string, Work, string][] = [
   ['sequences', { started: 0, sent: 0, skipped: 0, stopped: 'imap_sign_in_failed' }, 'failure:imap_sign_in_failed'],
   ['sequences', { started: 0, sent: 0, skipped: 0, stopped: 'imap_unavailable' }, 'failure:imap_unavailable'],
   ['sequences', { started: 0, sent: 0, skipped: 0, stopped: 'smtp_sign_in_failed' }, 'failure:smtp_sign_in_failed'],
+  ['sequences', { started: 0, sent: 0, skipped: 0, stopped: 'smtp_rejected' }, 'failure:smtp_rejected'],
   ['sequences', { started: 0, sent: 0, skipped: 0, stopped: 'smtp_unavailable' }, 'failure:smtp_unavailable'],
   ['sequences', { started: 0, sent: 0, skipped: 0, stopped: 'authority_unreadable' }, 'failure:authority_unreadable'],
   ['followups', { sent: 1, skipped: 0, stopped: 'something_new' }, 'failure:something_new'],

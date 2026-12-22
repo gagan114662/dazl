@@ -10,7 +10,7 @@ import { createJob } from '../lib/scan/store.ts'
 import { migrateSchedulerRuns } from '../lib/ops/scheduler-runs.ts'
 import { acceptReadConsent } from '../lib/outreach/replies.ts'
 import { approveSequence, createSequence, runSequences, sequenceStatusByLead } from '../lib/outreach/sequences.ts'
-import { approve, isSuppressed, saveSettings, sendMessage, suppress } from '../lib/outreach/service.ts'
+import { approve, isSuppressed, resolveUncertain, saveSettings, sendMessage, suppress } from '../lib/outreach/service.ts'
 import { schedulerReadiness } from '../lib/outreach/scheduler-readiness.ts'
 import { syncImapReplies, type ImapSyncDeps } from '../lib/email/imap-monitor.ts'
 import { disconnectSmtpMailbox } from '../lib/email/smtp-store.ts'
@@ -72,6 +72,8 @@ async function workspace(o: { read?: boolean } = {}) {
 }
 const set = (db: Database.Database) => db.prepare('SELECT status, stop_reason FROM sequences').get() as { status: string; stop_reason: string | null }
 const header = (m: SmtpMessage, name: string) => new RegExp(`^${name}: (.*)$`, 'm').exec(m.raw.toString('utf8').split('\r\n\r\n')[0])?.[1]
+const decodeBody = (m: SmtpMessage) => Buffer.from(m.raw.toString('utf8').split('\r\n\r\n')[1].replace(/\r\n/g, ''), 'base64').toString('utf8').replace(/\r\n/g, '\n')
+const decodeSubject = (m: SmtpMessage) => header(m, 'Subject')!.replace(/^=\?UTF-8\?B\?(.*)\?=$/, (_, b64) => Buffer.from(b64, 'base64').toString('utf8'))
 const stepStates = (db: Database.Database) => (db.prepare('SELECT status FROM sequence_steps ORDER BY step').all() as { status: string }[]).map(s => s.status)
 
 test('an app-password mailbox sends both follow-ups on day 3 and day 7, each once, as replies to the first email', async () => {
@@ -91,6 +93,13 @@ test('an app-password mailbox sends both follow-ups on day 3 and day 7, each onc
   }
   assert.deepEqual(stepStates(w.db), ['sent', 'sent', 'sent'])
   assert.equal(set(w.db).status, 'done')
+  // each message the relay took carries the words the person approved, and the subject they approved
+  const approved = w.db.prepare('SELECT subject, body FROM sequence_steps ORDER BY step').all() as { subject: string; body: string }[]
+  assert.equal(approved.length, 3)
+  w.sent.forEach((m, i) => {
+    assert.equal(decodeSubject(m), approved[i].subject)
+    assert.ok(decodeBody(m).startsWith(approved[i].body), `step ${i + 1} body differs from the approved words`)
+  })
 })
 
 test('a set is approved only where the mailbox was read in the last two hours', async () => {
@@ -215,4 +224,63 @@ test('a follow-up the relay refused before taking it is tried again; one whose o
   unknown.relay.fail = undefined
   assert.equal((await unknown.tick(NOW + 3 * DAY + 60)).sent, 0)
   assert.equal(unknown.sent.length, 1)
+})
+
+test('a read that goes stale or fails while the relay is being looked up keeps the follow-up from the relay', async () => {
+  const stale = await workspace()
+  await stale.start()
+  stale.relay.onLookup = () => { stale.db.prepare("UPDATE mailbox_connections SET imap_read_at = ? WHERE tenant_id = 'A'").run(NOW - 3 * 3600) }
+  assert.equal((await stale.tick(NOW + 3 * DAY)).sent, 0)
+  assert.equal(stale.sent.length, 1)
+  assert.equal(stepStates(stale.db)[1], 'approved')
+
+  const failed = await workspace()
+  await failed.start()
+  failed.relay.onLookup = () => { failed.db.prepare("UPDATE mailbox_connections SET imap_state = 'sign_in' WHERE tenant_id = 'A'").run() }
+  assert.equal((await failed.tick(NOW + 3 * DAY)).sent, 0)
+  assert.equal(failed.sent.length, 1)
+  assert.equal(stepStates(failed.db)[1], 'approved')
+})
+
+test('the first email of an approved set leaves only on a recent read of its mailbox', async () => {
+  const stale = await workspace()
+  stale.approveSet()
+  const send = (w: typeof stale, now: number) => sendMessage(w.db, 'A', w.mid, { master, now, baseUrl: 'https://app.test', smtp: { lookup: async () => { w.relay.onLookup?.(); return lookup() }, connect: (): SendingTransport => ({ sendMail: async message => { w.sent.push(message); return { accepted: [message.envelope.to], messageId: '<relay@relay>' } }, close: () => {} }) } })
+  await assert.rejects(send(stale, NOW + 3 * 3600), { message: 'mailbox_reading_stale' })
+  assert.equal(stale.sent.length, 0)
+  assert.equal((stale.db.prepare('SELECT status FROM outreach_messages WHERE id = ?').get(stale.mid) as { status: string }).status, 'approved')
+
+  const failed = await workspace()
+  failed.approveSet()
+  failed.db.prepare("UPDATE mailbox_connections SET imap_state = 'sign_in' WHERE tenant_id = 'A'").run()
+  await assert.rejects(send(failed, NOW + 60), { message: 'mailbox_read_failed' })
+  assert.equal(failed.sent.length, 0)
+
+  // the read goes stale while the relay's address is being looked up
+  const mid = await workspace()
+  mid.approveSet()
+  mid.relay.onLookup = () => { mid.db.prepare("UPDATE mailbox_connections SET imap_read_at = ? WHERE tenant_id = 'A'").run(NOW - 3 * 3600) }
+  await assert.rejects(send(mid, NOW + 60), { message: 'mailbox_reading_stale' })
+  assert.equal(mid.sent.length, 0)
+})
+
+test('a first email whose delivery is confirmed later still starts the thread its follow-ups use', async () => {
+  const w = await workspace()
+  w.approveSet()
+  assert.equal(await sendMessage(w.db, 'A', w.mid, { master, now: NOW, baseUrl: 'https://app.test', smtp: { lookup, connect: (): SendingTransport => ({ sendMail: async () => { throw Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }) }, close: () => {} }) } }), 'uncertain')
+  resolveUncertain(w.db, 'A', w.mid, 'sent', { now: NOW })
+  w.db.prepare("UPDATE autopilot_settings SET paused = 0, pause_reason = NULL WHERE tenant_id = 'A'").run()
+  w.relay.fail = undefined
+  assert.equal((await w.tick(NOW + 3 * DAY)).sent, 1)
+  assert.match(header(w.sent[0], 'In-Reply-To') ?? '', /^<dazl\.[0-9a-f]+@/)
+})
+
+test('a relay that refuses a follow-up before taking it is reported as refused, and the step is tried again', async () => {
+  const w = await workspace()
+  await w.start()
+  w.relay.fail = { code: 'EENVELOPE' }
+  const r = await w.tick(NOW + 3 * DAY)
+  assert.deepEqual([r.sent, r.stopped, stepStates(w.db)[1]], [0, 'smtp_rejected', 'approved'])
+  w.relay.fail = undefined
+  assert.equal((await w.tick(NOW + 3 * DAY + 60)).sent, 1)
 })
