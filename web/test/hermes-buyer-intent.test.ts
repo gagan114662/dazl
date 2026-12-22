@@ -1,6 +1,7 @@
 import test from 'node:test'
 process.env.DAZL_BUYER_RESEARCH_AGENT='0'
 import assert from 'node:assert/strict'
+import { PUBLIC_SECTOR_BUYER_POLICY } from '../lib/discover/public-sector-policy.ts'
 import {answerVenuesAside} from './helpers/venues-aside.ts'
 answerVenuesAside()
 
@@ -364,6 +365,8 @@ test('an occasion named in the brief (companies hiring, moving, opening) means t
    assert.match(prompts[kind],/Apply this to any occasion and any industry/,kind+': a general rule, not a list of trades')
   }
   for(const k of ['buyer_company_plan','buyer_candidates'])assert.match(prompts[k],/such a firm is not a buyer in this search/)
+  const companyQuestion = prompts['buyer_candidates'].split('\nEVIDENCE:', 1)[0]
+  assert.equal(companyQuestion.split(PUBLIC_SECTOR_BUYER_POLICY).length, 2, '#1792: send the public-sector rule once to the company classifier')
   assert.match(prompts['buyer_candidates'],/the place is taken as typed/);assert.match(prompts['buyer_candidates'],/the whole organisation, not its local branch/)
   assert.match(prompts['buyer_company_plan'],/Who benefits is not who buys/);assert.match(prompts['buyer_company_plan'],/serves people one at a time/)
   // The buyer is whoever chooses and pays: a tenant is not the buyer of services to the landlord's property, and stated limits count.

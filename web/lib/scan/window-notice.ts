@@ -2,15 +2,18 @@
 // never relax it quietly. Pure, so the page and its tests use one rule.
 // Counts come from the event dates themselves (windowStatus), not from review_reason: an ordinary source review clears
 // review_reason but never the window hold (#198, outreach/currentness.ts), so a reviewed lead still counts here.
-// Quarantined leads are left out: they are excluded for another reason. Nothing here starts a scan: the action only
-// fills the profile editor, and a scan runs only when the user presses run there.
+// Quarantined leads are left out: they are excluded for another reason. Nothing here starts a search: the action only
+// fills the search form with the widened request (lib/search-draft.ts), and a search runs only when the user presses
+// Start search there (GetFoolish/dazl-qa#6: a search is started from that one form).
 import { eventDateForWindow } from '../discover/timing.ts'
-import { windowStatus, MAX_WINDOW_DAYS } from './window.ts'
+import { windowStatus, widenRequest } from './window.ts'
 
 export interface NoticeLead { source_kind?: string | null; timing_note?: string | null; event_date: string | null; quarantined_at?: number | null }
-export interface WindowNotice { older: number; noDate: number; text: string; editTo: number | null; editLabel: string | null; editNote: string | null }
+export interface WindowWiden { request: string; days: number; label: string; note: string }
+export interface WindowNotice { older: number; noDate: number; text: string; widen: WindowWiden | null }
 
-export function windowNotice(leads: NoticeLead[], windowDays: number | null | undefined, now: Date = new Date()): WindowNotice | null {
+// request: the search's own request text; without it no widened request can be written, so none is offered.
+export function windowNotice(leads: NoticeLead[], windowDays: number | null | undefined, now: Date = new Date(), request?: string | null): WindowNotice | null {
   if (!windowDays) return null
   let older = 0; let noDate = 0
   for (const l of leads) {
@@ -25,11 +28,13 @@ export function windowNotice(leads: NoticeLead[], windowDays: number | null | un
   if (noDate) parts.push(`${noDate} ${noDate === 1 ? 'lead has' : 'leads have'} no usable date (missing, invalid or in the future)`)
   const text = `${parts.join(' and ')}. ${older + noDate === 1 ? 'It is' : 'They are'} kept as research only: not drafted or sent, even after you review the source.`
   // Only an older-than-window result can come back by widening; an undated one never will.
-  const wider = Math.min(MAX_WINDOW_DAYS, windowDays * 2)
-  const editTo = older && wider > windowDays ? wider : null
+  const wider = older && request ? widenRequest(request, windowDays) : null
   return {
-    older, noDate, text, editTo,
-    editLabel: editTo ? `Edit window to ${editTo} days` : null,
-    editNote: editTo ? `Window set to ${editTo} days in the profile below. Nothing runs until you press run; a new scan uses your usual scan budget.` : null,
+    older, noDate, text,
+    widen: wider && {
+      ...wider,
+      label: `New search with a ${wider.days}-day window`,
+      note: `Opens the search form with your request set to the last ${wider.days} days. Nothing runs until you press Start search, and that search uses your usual search budget.`,
+    },
   }
 }
