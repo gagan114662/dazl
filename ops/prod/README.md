@@ -148,5 +148,11 @@ does the same by hand, from any half-done state. Every other `dazl-prod@` instan
 no target until the next deploy. Rehearse any change to it with `ops/owner/rehearse-prod-app-user-1083.sh` (Docker, no network).
 It ran on production on 2026-12-20.
 
-**What the tests cannot run:** v2's happy path (the blue/green switch) needs the real host: systemd, `ss`, `/proc` cgroups, Caddy,
-and a guard that reads the real `/etc/caddy/Caddyfile`. `test_prod_v2.py` runs the refusals v2 makes before it changes anything.
+**Where the switch is tested:** v2's blue/green switch needs a real host: systemd, `ss`, `/proc` cgroups, Caddy, and a guard
+that reads the real `/etc/caddy/Caddyfile`. `test_prod_v2.py` runs the refusals v2 makes before it changes anything. The
+`prod-deploy-rehearsal` workflow runs the rest on a throwaway GitHub-hosted runner, on every pull request that changes `ops/prod/`
+(`ops/prod-rehearsal/rehearse.sh`). It installs these six scripts and the unit template byte for byte at the paths above, with
+a real Caddy for `dazl.ai` pinned to the runner itself. It then runs a deploy, a `--rollback` and a refused cutover, and checks
+the exact bytes `https://dazl.ai` serves after each. The app, its git origin, its prebuilt builds and the database are
+synthetic, and the certificates come from Caddy's local authority. The bridge is not installed, so its check is the
+"no bridge" branch. The real box's own first run of a changed script is still the proof for the box.

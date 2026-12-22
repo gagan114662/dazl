@@ -1,0 +1,40 @@
+name: prod-deploy-rehearsal
+# The real production deploy, rehearsed on a throwaway GitHub-hosted runner: ops/prod/deploy-prod.sh and its siblings, installed
+# byte for byte where the box has them, run through a deploy, a rollback and a refused cutover against a synthetic app, git
+# origin and prebuilt builds, behind a real Caddy for dazl.ai (pinned to the runner itself). After each step it checks the bytes
+# dazl.ai serves and what the other generation's port still serves (ops/prod-rehearsal/rehearse.sh). No secret, server or
+# customer data is involved, and nothing leaves the runner.
+on:
+  pull_request:
+    paths:
+      - ops/prod/**
+      - ops/prod-rehearsal/**
+      - .github/workflows/prod-deploy-rehearsal.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: prod-deploy-rehearsal-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  rehearse:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # The box runs Node 22; the hydration check needs its WebSocket
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # sudo's PATH and the unit's PATH (/usr/local/bin first) decide which node root, the app user and the release run
+      - name: Put Node 22 in /usr/local/bin
+        run: |
+          sudo ln -sf "$(command -v node)" /usr/local/bin/node
+          sudo ln -sf "$(command -v npm)" /usr/local/bin/npm
+          /usr/local/bin/node --version
+      - name: Install Caddy and the browser certificate tool
+        run: bash .github/scripts/apt-install.sh -qq --no-install-recommends caddy libnss3-tools
+      - name: Rehearse a deploy, a rollback and a refused cutover
+        run: sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" bash ops/prod-rehearsal/rehearse.sh
