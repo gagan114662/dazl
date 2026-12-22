@@ -120,7 +120,7 @@ export const RAW_SQLITE_MODULES: Record<string, number> = {
   'lib/scan/resolution.ts': 0,
   'lib/scan/review-draft-fixture.ts': 0,
   'lib/scan/run-report.ts': 1,
-  'lib/scan/runner.ts': 1,
+  'lib/scan/runner.ts': 0,
   'lib/scan/sales-hiring-gate.ts': 3,
   'lib/scan/service.ts': 0,
   'lib/scan/shutdown-hook.ts': 0,

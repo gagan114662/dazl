@@ -126,6 +126,7 @@ export const FIRST_PLAY_TRIAL_KEEP = 0.25
 import { EnrichmentTrace, noteFromAudit, noteTech, auditSummary, mergeIntoRunReport, notePaidEnrichment } from './enrichment-trace.ts'
 import { recordActionability, type NeedGate } from './actionable.ts'
 import { ADAPTIVE_SEARCHES, ADAPTIVE_FETCHES, EXTRACTED_LEADS_PER_CALL, SITE_SEARCHES_PER_SCAN, adaptiveDiscoveryOn } from './run-budget.ts'
+import { readInterruptedCompanies, readWatchExclusions } from './prior-companies.ts'
 import { planRetry } from './retry-plan.ts'
 import { loadPlayDemandRubric } from './demand-rubric-play.ts'
 import { recordNeedEvidence, type NeedSummary, complaintDemandArtifact } from './need-evidence.ts'
@@ -1975,28 +1976,6 @@ export function withdrawDiscoveryLead(db: Database.Database, job: Job, lead: Che
   }).immediate()
 }
 
-// The retry button names the original job in its operation key. Treat that
-// client-supplied ID only as a hint. Keep the verified rows and outreach history
-// on the original jobs and skip those companies on this explicit continuation.
-function interruptedCompanies(db: Database.Database, job: Job, offer: string | null): string[] {
-  if (!offer) return []
-  const rows = db.prepare(`
-    WITH RECURSIVE attempts(id, operation_key) AS (
-      SELECT id, operation_key FROM scan_jobs WHERE id = ? AND user_id = ? AND operation_key LIKE 'retry:%'
-      UNION
-      SELECT j.id, j.operation_key FROM attempts a JOIN scan_jobs j ON j.id = substr(a.operation_key, 7, 24)
-       WHERE substr(a.operation_key, 1, 6) = 'retry:' AND substr(a.operation_key, 31, 1) = ':' AND length(a.operation_key) = 67
-         AND j.user_id = ? AND j.status = 'failed' AND j.error = 'research_interrupted'
-         AND j.query = ? AND COALESCE(NULLIF(j.offer, ''), j.seller) = ? AND j.icp IS NOT DISTINCT FROM ? AND j.watch_id IS NULL
-    )
-    SELECT DISTINCT l.company FROM attempts a JOIN leads l ON l.scan_job_id = a.id
-     WHERE a.id <> ? AND l.source_kind = 'discover' AND l.review_reason IS NULL
-       AND l.quarantined_at IS NULL AND (l.fit IS NULL OR l.fit > 1)
-       AND NOT EXISTS (SELECT 1 FROM lead_enrichments h WHERE h.tenant_id = ? AND h.lead_id = l.id AND h.connector = 'scan:gate' AND h.kind = 'gate_failed')
-  `).all(job.id, job.user_id, job.user_id, job.query, offer, job.icp ?? null, job.id, job.user_id) as { company: string }[]
-  return rows.map(row => row.company)
-}
-
 async function runDiscoverLane(db: Database.Database, job: Job, key: string, spendGuards: SpendGuard[], ledger: SourceRunLedger, profileProvider: Provider, { fetchImpl, fetchPage, crawlGet, freeSiteFetch, onApolloEvidence, leadEngine, leadEngineSleep }: Pick<RunDeps, 'fetchImpl' | 'fetchPage' | 'crawlGet' | 'freeSiteFetch' | 'onApolloEvidence' | 'leadEngine' | 'leadEngineSleep'>, discover: typeof discoverLeads = discoverLeads, enrich: typeof enrichLeads | null = enrichLeads, trialReserveUsd: number | null = null): Promise<'done' | 'failed'> {
   const scanDb = sqliteDb(db)
   // Once discovery is over, a storage error must not requeue provider work.
@@ -2114,8 +2093,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   const source = 'search:claude_discover'
   ledger.record(source, 'started')
   assertOwned(db, job)
-  // Repeating watches exclude companies found on earlier runs.
-  const excludeAccounts = job.watch_id ? db.prepare('SELECT DISTINCT l.company, l.company_domain FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE j.user_id = ? AND j.watch_id = ? AND l.company <> ? ORDER BY l.created_at DESC LIMIT 80').all(job.user_id, job.watch_id, '') as { company: string; company_domain: string | null }[] : []
+  const excludeAccounts = job.watch_id ? await readWatchExclusions(scanDb, job.user_id, job.watch_id) : []
   const known = [...new Set(excludeAccounts.map(r => r.company))]
   let providerDispatchStarted = false, providerAccepted = 0, providerUnanswered = 0
   const providerFetch: typeof fetch = async (input, init) => {
@@ -2155,7 +2133,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   const websites = discoveryWebsiteChecks(db, job, { crawlGet }, rules)
   const hermesRun = async (): Promise<DiscoveryRun> => {
     usedHermes = true
-    if (!job.watch_id) known.push(...interruptedCompanies(db, job, sells?.offer || sells?.seller || null))
+    if (!job.watch_id) known.push(...await readInterruptedCompanies(scanDb, job, sells?.offer || sells?.seller || null))
     const result = await runHermesDiscovery(
       { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, location:job.location, exclude: known, ...(excludeAccounts.length ? { excludeAccounts } : {}), market, skip: sellerSkipKinds(db, job.user_id), criteria, reviewed },
       { apiKey: key, signal: undefined, jobId: job.id,
