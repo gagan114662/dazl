@@ -592,3 +592,13 @@ test('the report command refuses missing arguments and enforce without a draft b
     assert.equal(r.status, 2, args.join(' ')); assert.deepEqual(r.calls, [], args.join(' '))
   }
 })
+
+// The deploy runs the batch runner from the installed release, which carries ops/ only (the rehearsal's first deploy failed on
+// ERR_MODULE_NOT_FOUND when the runner imported .github/scripts through the receipt module).
+test('the batch runner loads from a copy that holds only ops/', () => {
+  const lone = mkdtempSync(join(tmpdir(), 'ops-only-'))
+  spawnSync('cp', ['-r', new URL('../../ops', import.meta.url).pathname, lone])
+  const r = spawnSync(process.execPath, [join(lone, 'ops/acceptance/run-batch.mjs')], { encoding: 'utf8' })
+  assert.doesNotMatch(r.stderr, /ERR_MODULE_NOT_FOUND/)
+  assert.match(r.stderr + r.stdout, /usage: run-batch\.mjs/)
+})

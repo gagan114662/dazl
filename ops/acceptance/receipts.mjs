@@ -17,7 +17,14 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { ownText, passProblem, PASS_RE, REPO_PASS_RE } from '../../.github/scripts/live-check-gate.mjs'
+
+// The installed release carries only ops/, and the deploy runs run-batch.mjs from there; a static import of the close gate
+// would stop every deploy at module load. Only the report side needs the gate, so it is loaded when present and required there.
+const gate = await import('../../.github/scripts/live-check-gate.mjs').catch(() => null)
+const needGate = () => {
+  if (!gate) throw new Error('the issue report needs .github/scripts/live-check-gate.mjs, which an installed release does not carry')
+  return gate
+}
 
 export const RECEIPT_VERSION = 1
 export const MARKER = 'dazl-proof-receipt'
@@ -116,7 +123,7 @@ export function receiptsFromComments(comments) {
   const out = []
   for (const c of Array.isArray(comments) ? comments : []) {
     if (typeof c?.body !== 'string' || !TRUSTED.has(c.author_association)) continue
-    for (const m of ownText(c.body).matchAll(new RegExp(`^ {0,3}Proof receipt v${RECEIPT_VERSION}: (\\{.*\\})[ \\t]*$`, 'gm'))) {
+    for (const m of needGate().ownText(c.body).matchAll(new RegExp(`^ {0,3}Proof receipt v${RECEIPT_VERSION}: (\\{.*\\})[ \\t]*$`, 'gm'))) {
       let r
       try { r = JSON.parse(m[1]) } catch { continue }
       if (r?.check?.kind === 'reviewer' && r.evidence?.reviewer === c.user?.login) out.push({ ...r, postedAt: c.created_at })
@@ -272,13 +279,13 @@ export function reportIssue({ issue, labels = [], receipts = [], deployed = null
 // the receipts were verified at (a prefix of it): a draft written for another commit is not this issue's proof.
 export function draftProblem(draft, report) {
   if (typeof draft !== 'string') return 'no draft'
-  const re = report.noDeploy ? REPO_PASS_RE : PASS_RE
+  const re = report.noDeploy ? needGate().REPO_PASS_RE : needGate().PASS_RE
   // the real close gate's own content check (PASS line, maintainer, evidence beside it), as it will read the posted comment
-  const bad = passProblem({ body: draft, author_association: 'OWNER' }, null, re)
+  const bad = needGate().passProblem({ body: draft, author_association: 'OWNER' }, null, re)
   if (bad) return `the real close gate would refuse the draft: ${bad}`
   if (!report.revision) return 'no verified revision to compare the draft with'
   if (report.ambiguous) return 'the draft\'s commit prefix matches more than one fully verified commit; name more of the hash'
-  const named = re.exec(ownText(draft))[1]
+  const named = re.exec(needGate().ownText(draft))[1]
   if (!report.revision.startsWith(named)) return `the draft names ${named}, not the verified ${report.revision.slice(0, 12)}`
   return null
 }
@@ -333,7 +340,7 @@ export async function buildReport({ repo, number, runIds = [], health = null, mo
     try { if (['identical', 'ahead'].includes(JSON.parse(ghApi(`repos/${repo}/compare/${rev}...main`)).status)) onMain.add(rev) } catch { /* unverifiable: not on main */ }
   }
   const cutoff = lastReopened(events)
-  const named = typeof draft === 'string' ? REPO_PASS_RE.exec(ownText(draft))?.[1] ?? null : null
+  const named = typeof draft === 'string' ? needGate().REPO_PASS_RE.exec(needGate().ownText(draft))?.[1] ?? null : null
   const report = reportIssue({ issue, labels: (issue.labels ?? []).map(l => typeof l === 'string' ? l : l?.name), receipts, deployed, onMain, lastReopenedAt: cutoff, named })
   const close = prepareClose({ report, draft, mode })
   return {
