@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { proOfferLines } from '../lib/billing/pro-offer-copy.ts'
+import { proBuyMoreAnswer, proOfferLines } from '../lib/billing/pro-offer-copy.ts'
 import { PRIVACY, TERMS } from '../lib/legal/policy.ts'
 
 test('the published policies keep earlier provider billing distinct from Pro without offering new keys', () => {
@@ -37,4 +37,19 @@ test('a configured Pro allowance that cannot run says so instead of promising th
   const [, funding, , billing] = proOfferLines({ includedSearches: 5, ready: false })
   assert.equal(funding, 'Pro includes up to 5 searches a month paid for by Dazl, but Dazl isn’t paying for searches right now. Upgrading adds none until it does.')
   assert.match(billing, /provider bills you separately, from your first search/)
+})
+
+// The pricing question answered Yes with 5 included searches configured while Dazl-funded searches were off.
+test('the pricing question says whether Pro adds searches in each readiness state', () => {
+  assert.deepEqual(proBuyMoreAnswer({ includedSearches: 5, ready: false }), {
+    text: 'Not at the moment. Pro includes up to 5 searches a month paid for by Dazl, but Dazl isn’t paying for searches right now. Upgrading adds none until it does.',
+    link: 'Review the optional Pro plan',
+  })
+  assert.deepEqual(proBuyMoreAnswer({ includedSearches: 5, ready: true }), {
+    text: 'Yes. Pro includes 5 searches a month that you start yourself, in a workspace with no connected provider account.',
+    link: 'Review the Pro plan',
+  })
+  for (const ready of [true, false]) {
+    assert.deepEqual(proBuyMoreAnswer({ includedSearches: 0, ready }), { text: 'No. Pro does not increase your free search allowance.', link: 'Review the optional Pro plan' })
+  }
 })
