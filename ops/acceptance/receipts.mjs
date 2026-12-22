@@ -129,7 +129,9 @@ export function receiptsFromComments(comments) {
 // counts only when GitHub stamped it inside that window AND it follows a "##[group]Run" header that runs the acceptance runner,
 // so output of an earlier or later step, or a line outside the step's recorded time, never supplies a receipt.
 export function acceptanceOutput(log, step) {
-  const from = Date.parse(step?.started_at), to = Date.parse(step?.completed_at)
+  // When another recorded step starts in this step's last recorded second its lines cannot be told apart from ours by time, so
+  // that second is left out rather than guessed.
+  const from = Date.parse(step?.started_at), to = Date.parse(step?.completed_at) - (step?.sharedLastSecond ? 1000 : 0)
   if (!Number.isFinite(from) || !Number.isFinite(to)) return []
   const out = []
   let inHeader = false, header = ''
@@ -174,7 +176,9 @@ export function loadRun(repo, runId, ghApi) {
   if (String(run?.id) !== String(runId)) throw new Error(`run ${runId}: GitHub returned another run`)
   const jobs = JSON.parse(ghApi(`repos/${repo}/actions/runs/${runId}/attempts/${run.run_attempt}/jobs`)).jobs ?? []
   const job = jobs.find(j => j?.name === DEPLOY_JOB && String(j.run_id) === String(run.id))
-  const step = (job?.steps ?? []).find(st => /^Scripted acceptance/.test(st?.name ?? '') && ['success', 'failure'].includes(st.conclusion)) ?? null
+  const found = (job?.steps ?? []).find(st => /^Scripted acceptance/.test(st?.name ?? '') && ['success', 'failure'].includes(st.conclusion)) ?? null
+  const shared = found && (job.steps).some(st => st !== found && Date.parse(st.started_at) === Date.parse(found.completed_at))
+  const step = found && (shared ? { ...found, sharedLastSecond: true } : found)
   return { run, step, log: step ? ghApi(`repos/${repo}/actions/jobs/${job.id}/logs`) : '' }
 }
 

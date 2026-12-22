@@ -177,6 +177,10 @@ test('the step window is read at the API\'s whole-second precision: a line in th
   const printedAt = t => ['2026-12-22T15:03:00.0Z ##[group]Run node ops/acceptance/run-batch.mjs "$MANIFEST"', '2026-12-22T15:03:00.0Z ##[endgroup]', `${t} ${line}`].join('\n')
   assert.equal(receiptsFromRunLog(printedAt('2026-12-22T15:04:00.7Z'), realRun, ACC).accepted.length, 1)
   assert.equal(receiptsFromRunLog(printedAt('2026-12-22T15:04:01.2Z'), realRun, ACC).accepted.length, 0)   // the neighbouring step's second
+  // another recorded step starting in the same last second: its lines are indistinguishable by time, so that second is refused
+  const shared = { ...ACC, sharedLastSecond: true }
+  assert.equal(receiptsFromRunLog(printedAt('2026-12-22T15:04:00.7Z'), realRun, shared).accepted.length, 0)
+  assert.equal(receiptsFromRunLog(printedAt('2026-12-22T15:03:59.9Z'), realRun, shared).accepted.length, 1)
 })
 
 test('loadRun reads the deploy job of the run\'s own attempt, as GitHub documents it, and its acceptance step', () => {
@@ -186,6 +190,10 @@ test('loadRun reads the deploy job of the run\'s own attempt, as GitHub document
   const got = loadRun('o/r', 99, gh([jobs[0], { id: 4, name: 'deploy', run_id: 99, steps: [ACC] }], 2))
   assert.deepEqual([got.step, got.log], [ACC, 'log of repos/o/r/actions/jobs/4/logs'])
   assert.equal(loadRun('o/r', 99, gh([{ id: 5, name: 'deploy', run_id: 98, steps: [ACC] }])).step, null)
+  // a following step recorded as starting in the acceptance step's last second is flagged
+  const next = { name: 'Post job cleanup', conclusion: 'success', started_at: ACC.completed_at, completed_at: ACC.completed_at }
+  assert.equal(loadRun('o/r', 99, gh([{ id: 6, name: 'deploy', run_id: 99, steps: [ACC, next] }])).step.sharedLastSecond, true)
+  assert.equal(loadRun('o/r', 99, gh([{ id: 6, name: 'deploy', run_id: 99, steps: [ACC, { ...next, started_at: '2026-12-22T15:04:01Z' }] }])).step.sharedLastSecond, undefined)
 })
 
 test('the served commit is read from /api/health and nothing else is believed', async () => {
@@ -235,8 +243,10 @@ test('run-batch: a batch with a passing, a failing and a legacy entry keeps its 
   await health(DEPLOYED, async base => {
     const r = await run(RUN, [m, base, DEPLOYED, '--receipts-out', '-'], { GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'o/r', GITHUB_RUN_ID: '7' })
     assert.equal(r.status, 1)
-    assert.match(r.stdout, /Supporting evidence \(prod a{40}\): #2250/)
-    assert.match(r.stdout, /Quest live check \(prod a{40}\): PASS #4/)
+    // a loopback service is staging: it never prints the line issues close on, and says so
+    assert.match(r.stdout, /Staging check \(a{40}\): ok #2250/)
+    assert.match(r.stdout, /Staging check \(a{40}\): ok #4/)
+    assert.doesNotMatch(r.stdout, /prod a{40}/)
     assert.match(r.stdout, /FAIL #3/)
     const L = live(Date.now())
     const got = receiptsFromRunLog(L.step(r.stdout), { ...realRun, id: 7, html_url: 'https://github.com/o/r/actions/runs/7' }, L.acc).accepted
@@ -250,7 +260,7 @@ test('run-batch: a site serving a different commit than the one the check was gi
   const m = write('m3.json', [{ issue: 2250, check: ok, criteria: [{ id: 'c1', revision: c1.revision }] }])
   await health(OLD, async base => {
     const r = await run(RUN, [m, base, DEPLOYED, '--receipts-out', '-'])
-    assert.equal(r.status, 0); assert.match(r.stdout, /PASS #2250/); assert.match(r.stdout, /no receipts/); assert.doesNotMatch(r.stdout, /Proof receipt/)
+    assert.equal(r.status, 0); assert.match(r.stdout, /Staging check \(a{40}\): ok #2250/); assert.match(r.stdout, /no receipts/); assert.doesNotMatch(r.stdout, /Proof receipt/)
   })
 })
 
@@ -258,15 +268,15 @@ test('run-batch: an unreadable site or an unwritable receipts file never changes
   const ok = write('ok3.sh', 'echo fine\n')
   const m = write('m4.json', [{ issue: 2250, check: ok, criteria: [{ id: 'c1', revision: c1.revision }] }])
   const down = await run(RUN, [m, 'http://127.0.0.1:1', DEPLOYED, '--receipts-out', '-'])
-  assert.equal(down.status, 0); assert.match(down.stdout, /PASS #2250/); assert.match(down.stdout, /no receipts/); assert.doesNotMatch(down.stdout, /Proof receipt/)
+  assert.equal(down.status, 0); assert.match(down.stdout, /Staging check \(a{40}\): ok #2250/); assert.match(down.stdout, /no receipts/); assert.doesNotMatch(down.stdout, /Proof receipt/)
   // a check that removes itself makes the digest read fail after it passed
   const gone = write('gone.sh', 'rm -- "$0"; echo fine\n')
   const mg = write('m6.json', [{ issue: 2250, check: gone, criteria: [{ id: 'c1', revision: c1.revision }] }])
   await health(DEPLOYED, async base => {
     const g = await run(RUN, [mg, base, DEPLOYED, '--receipts-out', '-'])
-    assert.equal(g.status, 0); assert.match(g.stdout, /PASS #2250/); assert.match(g.stdout, /no receipts/)
+    assert.equal(g.status, 0); assert.match(g.stdout, /Staging check \(a{40}\): ok #2250/); assert.match(g.stdout, /no receipts/)
     const r = await run(RUN, [m, base, DEPLOYED, '--receipts-out', join(dir, 'missing-dir', 'r.json')])
-    assert.equal(r.status, 0); assert.match(r.stdout, /PASS #2250/); assert.match(r.stdout, /receipts not written/)
+    assert.equal(r.status, 0); assert.match(r.stdout, /Staging check \(a{40}\): ok #2250/); assert.match(r.stdout, /receipts not written/)
   })
 })
 
@@ -278,7 +288,7 @@ test('run-batch does nothing about receipts unless --receipts-out is set: it nev
   await new Promise(r => srv.listen(0, '127.0.0.1', r))
   try {
     const r = await run(RUN, [m, `http://127.0.0.1:${srv.address().port}`, DEPLOYED])
-    assert.equal(r.status, 0); assert.match(r.stdout, /PASS #2250/); assert.doesNotMatch(r.stdout, /receipt/)
+    assert.equal(r.status, 0); assert.match(r.stdout, /Staging check \(a{40}\): ok #2250/); assert.doesNotMatch(r.stdout, /receipt/)
     assert.equal(hits, 0)
   } finally { srv.close() }
 })
@@ -292,7 +302,7 @@ test('run-batch: receipt collection stays inside its time budget when the site h
     const t = Date.now()
     const r = await run(RUN, [m, `http://127.0.0.1:${srv.address().port}`, DEPLOYED, '--receipts-out', '-', '--receipts-budget-ms', '600'])
     assert.ok(Date.now() - t < 4000, `took ${Date.now() - t} ms`)
-    assert.equal(r.status, 0); assert.equal((r.stdout.match(/PASS #\d/g) ?? []).length, 3)
+    assert.equal(r.status, 0); assert.equal((r.stdout.match(/Staging check \(a{40}\): ok #\d/g) ?? []).length, 3)
     assert.match(r.stdout, /no receipts/); assert.doesNotMatch(r.stdout, /Proof receipt/)
   } finally { srv.closeAllConnections?.(); srv.close() }
 })
@@ -503,12 +513,17 @@ test('the report command takes a no-deploy draft from a file and releases it onl
 test('production acceptance isolation: collecting receipts leaves the batch verdict lines and exit code as they are, and only a matching site yields a receipt', async () => {
   const ok = write('ok8.sh', 'echo fine\n'), bad = write('bad2.sh', 'echo "FAIL: nope"; exit 1\n')
   const m = write('m10.json', [{ issue: 1, check: ok, criteria: [{ id: 'c1', revision: c1.revision }] }, { issue: 2, check: bad }, { issue: 3, check: ok, evidenceOnly: true }])
-  const legacy = [`Quest live check (prod ${DEPLOYED}): PASS #1  fine`, 'FAIL #2 (exit 1): FAIL: nope', `Supporting evidence (prod ${DEPLOYED}): #3  fine`, '  #2 FAIL: nope', '1 complete check passed, 1 supporting check passed, 1 failed'].sort()
+  const legacy = (word, ok3) => [word(1), 'FAIL #2 (exit 1): FAIL: nope', ok3, '  #2 FAIL: nope', '1 complete check passed, 1 supporting check passed, 1 failed'].sort()
+  const staging = legacy(n => `Staging check (${DEPLOYED}): ok #${n}  fine`, `Staging check (${DEPLOYED}): ok #3  fine`)
+  const prod = legacy(n => `Quest live check (prod ${DEPLOYED}): PASS #${n}  fine`, `Supporting evidence (prod ${DEPLOYED}): #3  fine`)
   const verdict = out => out.split('\n').filter(l => l && !/receipt|^::warning/i.test(l)).sort()
-  for (const [site, receipted] of [[DEPLOYED, true], [OLD, false]]) await health(site, async base => {
-    const plain = await run(RUN, [m, base, DEPLOYED]), withReceipts = await run(RUN, [m, base, DEPLOYED, '--receipts-out', '-'])
+  // loopback checks report as staging; production output appears only at the canonical origin (served here by a stand-in)
+  for (const [site, receipted, canonical] of [[DEPLOYED, true, false], [OLD, false, false], [DEPLOYED, true, true], [OLD, false, true]]) await health(site, async stub => {
+    const at = canonical ? 'https://dazl.ai' : stub, env = canonical ? { NODE_OPTIONS: `--import=${preload}`, HEALTH_STUB: stub } : {}
+    const plain = await run(RUN, [m, at, DEPLOYED], env), withReceipts = await run(RUN, [m, at, DEPLOYED, '--receipts-out', '-'], env)
     assert.equal(withReceipts.status, 1); assert.equal(plain.status, 1)
-    assert.deepEqual(verdict(plain.stdout), legacy); assert.deepEqual(verdict(withReceipts.stdout), legacy)
+    const expected = canonical ? prod : staging
+    assert.deepEqual(verdict(plain.stdout), expected); assert.deepEqual(verdict(withReceipts.stdout), expected)
     assert.equal(/^Proof receipt v1:/m.test(withReceipts.stdout), receipted)
     assert.equal(/::warning::#1: no receipts/.test(withReceipts.stdout), !receipted)
   })
