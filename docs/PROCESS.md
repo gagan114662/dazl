@@ -102,8 +102,11 @@ visible final acceptance", 2026-10-30).
 - **A passing tagged test is necessary evidence, never sufficient.** A test is tagged `#N` when its own
   `test()`/`it()` name contains `#N` (see `test/crm-contract.test.ts`'s `#569 repro`). `node web/scripts/gate-check.mjs
   <N>` prints `GATE #N: PASS` only if at least one tagged test executed (not skipped, not todo) and everything in
-  the files it ran passed, with the executed/skipped counts. CI job `tagged-tests` runs it for each `Refs #N` that
-  has a tagged test, and is skipped otherwise. It never closes anything and is not a live check.
+  the files it ran passed, with the executed/skipped counts. The required `tagged-tests` verdict evaluates
+  pull-request coverage even when its dependencies fail or skip. The conditional `tagged-test-worker` executes
+  the selected files only when scope requires them. The verdict reports verified no work separately and otherwise
+  requires current passing evidence. The [README](../README.md#tagged-test-coverage-on-pull-requests) documents
+  selection and explicit retirement. This evidence does not close an issue or replace a live check.
 - **An issue with 3+ merged PRs against it and no close gets a tracked checklist before another PR opens
   against it.** The next builder to touch it edits the issue body into an explicit `- [ ]` list of the specific
   remaining acceptance criteria (not "more work needed"), so partial PRs can check boxes instead of silently

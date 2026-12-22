@@ -28,14 +28,16 @@ only after the fix is deployed and verified live (owner comment on #569, 2026-11
   `describe()` title, not `#N0`), runs those files with a reporter that records every test's result, and prints
   `GATE #N: PASS|FAIL — reason (tagged executed=X passed=X failed=X skipped=X todo=X; other failures=X; runner
   exit=X)`. PASS needs at least one executed, non-skipped tagged test, all passing, and nothing else in those files
-  failing. Bad arguments exit 2. `--list` is a static scan used by CI. Tested by `web/test/gate-check.test.ts`
-  (fixtures in `web/test/fixtures/gate-check/`, which the real gate does not scan).
-- `.github/workflows/acceptance-gate.yml`, where every job reports what it really did (green = ran and passed,
-  red = ran and failed, SKIPPED = nothing to run, by job-level `if`; no step maps "not run" to success):
+  failing. Bad arguments exit 2. `--list` is a local static scan, not the current CI selector. Tested by
+  `web/test/gate-check.test.ts` (fixtures in `web/test/fixtures/gate-check/`, which the real gate does not scan).
+- `.github/workflows/acceptance-gate.yml`:
   - `no-closing-keywords`: fails if the PR body or any PR commit message has `Closes/Fixes/Resolves` + an issue
     reference (#N, owner/repo#N, or an issues URL).
-  - `tag-scope` → `tagged-tests`: for each `Refs #N` with a tagged test, runs `gate-check`; skipped when there is
-    none. Additive evidence only.
+  - On pull requests, `tag-scope` reads the current references and issue labels and checks changed tag
+    declarations across the proposed merge and its base parent. The conditional `tagged-test-worker` runs the
+    union of selected files once and reports each issue. The required `tagged-tests` verdict distinguishes
+    proven no work from missing or stale evidence. An explicit retirement line records deliberate removal of
+    a final base tag. None of this establishes merge-queue coverage.
   - `crm-sandbox-preflight` → `crm-sandbox-acceptance`: never runs on pull requests (SKIPPED), so no sandbox key
     can sit next to PR-head code. Runs only on manual dispatch from main, only when a sandbox key exists. No key
     exists, and adding one is an owner decision. The harness's own exit codes (2 refused, 1 failed) fail the job.
@@ -55,5 +57,5 @@ the crm route test); that is a local environment artefact, not a CI or code resu
 
 ## Not changed
 
-Who merges or closes (Instinct/owner), review strictness, branch protection. `acceptance-gate.yml` is not a
-required check; making any job required is a repo-settings change for the owner.
+Who merges or closes (Instinct/owner), review strictness, required context names, and branch protection.
+The CRM sandbox jobs remain manual-only on `main`.
