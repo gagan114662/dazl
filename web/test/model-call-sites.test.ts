@@ -150,6 +150,7 @@ const EXEMPT_KEY: Record<string, string> = {
   'lib/scan/trial.ts': 'defines operatorKey() and uses it only to say whether free scans are configured: no model call here',
   'lib/scan/trial-site-read.ts': 'admission for the free website read: it hands the key to lib/scan/icp-from-site.ts, which makes the call and names the owner',
   'lib/billing/trial-budget.ts': 'asks only whether the operator key is set (trialFundable): no model call here',
+  'lib/llm/model-access.ts': 'hands the operator key out only after DAZL_MODEL_ACCESS=api_key, to lib/replies/threads.ts and lib/outreach/sequences.ts, which name it the app\'s own with setModelKeyOwner(\'platform\') before they call the model',
   'lib/ops/health-deep.ts': 'the deep health check itself: reads only whether the key is set',
   'lib/ops/model-probe.ts': 'the deep health check\'s own no-cost request with the operator key: its answer goes straight into the health answer',
   'scripts/discover-bench.mts': 'a benchmark a developer runs by hand on their own machine; the operator key is only its last fallback, and nothing it does reaches the deployed app\'s store',
@@ -162,5 +163,7 @@ test('every place that takes the operator\'s key for a model call names whose ke
   for (const rel of SCOPED) assert.match(code(SOURCES.find(s => s.rel === rel)!.text), /\b(withModelKeyOwner|setModelKeyOwner)\(/, `${rel}: must name the key owner (lib/ops/model-credential.ts)`)
   // each scoped module says the key is the app's own somewhere: 'trial' or 'platform'
   for (const rel of SCOPED) assert.match(code(SOURCES.find(s => s.rel === rel)!.text), /(setModelKeyOwner\('platform'\)|owner: [^,}]*'(trial|platform)')/, `${rel}: must mark the operator's key as the app's own`)
+  // the exemption of lib/llm/model-access.ts holds only while its two callers name the owner before the call
+  for (const rel of ['lib/replies/threads.ts', 'lib/outreach/sequences.ts']) assert.match(code(SOURCES.find(s => s.rel === rel)!.text), /setModelKeyOwner\('platform'\)/, `${rel}: must mark the platform key as the app's own`)
   for (const reason of Object.values(EXEMPT_KEY)) assert.ok(reason.length > 40, 'an exemption states its reason')
 })
