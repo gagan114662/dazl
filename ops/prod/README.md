@@ -170,3 +170,23 @@ and the certificates come from Caddy's local authority. The bridge is not instal
 The switch back after a failed public smoke, `--stop-port` and the boot-state recovery still run only against fakes
 (`test_prod_prebuilt.py`, `test_prod_v2.py`), and a release that fails during the stability window is not rehearsed. The real
 box's own first run of a changed script is still the proof for the box.
+
+**Staging-pass evidence for [PR #2429](https://github.com/gagan114662/dazl/pull/2429).** These runs cover different
+parts of the release and stay with the commits that produced them, not the later delivery head or the squash commit.
+
+| Observation | Original workflow job | Source commit |
+| --- | --- | --- |
+| The installed entry point kept the old production instance after a failed batch and switched it after a passing batch. | [Installed production rehearsal](https://github.com/gagan114662/dazl/actions/runs/51022052343/job/157524272934) | PR head [`ad9053418`](https://github.com/gagan114662/dazl/commit/ad9053418ca74eb009049bc5a24c94598bb89a21); GitHub tested merge commit [`10bc7e2a0`](https://github.com/gagan114662/dazl/commit/10bc7e2a0c42023c88c284cacebb058a26889ca1). |
+| The staging component rolled back an unhealthy build, and the fixture refused the wrong identity. | [Component rehearsal](https://github.com/gagan114662/dazl/actions/runs/51012628223/job/157492487190) | Checkout [`d1aad6b0`](https://github.com/gagan114662/dazl/commit/d1aad6b0d5bb762c0171c2f513fbddcdf4a2cc81). |
+| Staging served a page file from the earlier real Next build after switching builds. | [Real Next rehearsal](https://github.com/gagan114662/dazl/actions/runs/51022160342/job/157524651571) | Checkout [`ad9053418`](https://github.com/gagan114662/dazl/commit/ad9053418ca74eb009049bc5a24c94598bb89a21). |
+| The original SQLite and Postgres checks passed. | [Web CI](https://github.com/gagan114662/dazl/actions/runs/51022052392) | PR head [`ad9053418`](https://github.com/gagan114662/dazl/commit/ad9053418ca74eb009049bc5a24c94598bb89a21). |
+
+The [trigger-only full preflight](https://github.com/gagan114662/dazl/actions/runs/51044231216/job/157599840906)
+checked out [`990ca533`](https://github.com/gagan114662/dazl/commit/990ca533583bb1cdbb8c6204e3074023d8fbb66d).
+The [delivery preflight](https://github.com/gagan114662/dazl/actions/runs/51096914482) and
+[delivery web CI](https://github.com/gagan114662/dazl/actions/runs/51096914438) are separate runs on PR head
+[`3d4a0e4c`](https://github.com/gagan114662/dazl/commit/3d4a0e4c048b80f0f82babd0a8e18e3e585ce4b4).
+
+The [installer regression](../release/test_installer.py) checks the pass binding with two commits that share the same
+release scripts and check list. The installer refuses the unchecked commit before running the production driver, even
+with the checked commit's current attempt. It then accepts that same pass for the checked commit.

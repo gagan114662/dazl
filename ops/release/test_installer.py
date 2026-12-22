@@ -228,6 +228,29 @@ printf '%s' "$MANIFEST_BODY" > "$out"; echo 200
         r = self.run_installer(sha)
         self.assertEqual(r.returncode, 1, 'staging deployed but its checks are not on record'); self.assertEqual(len(self.ran()), 1)
 
+    def test_a_valid_staging_pass_does_not_authorize_another_commit(self):
+        # Release review for PR #2429: matching scripts and checks do not make a pass transferable.
+        checked = self.commit('checked')
+        git(self.repo, 'commit', '-q', '--allow-empty', '-m', 'unchecked')
+        unchecked = self.sha_of('HEAD')
+        r = self.run_installer('--staging', checked)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        attempt = self.attempt
+        r = self.run_installer('--staged', checked, attempt=attempt)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        staging_runs = self.ran()
+
+        r = self.run_installer(unchecked, attempt=attempt)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn(f'{unchecked} has no current pass on staging', r.stderr)
+        self.assertEqual(self.ran(), staging_runs)
+        self.assertIsNone(self.current())
+
+        r = self.run_installer(checked, attempt=attempt)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.ran()[-1], f'checked deploy {checked}')
+        self.assertEqual(self.current(), checked)
+
     def test_a_pass_is_for_one_release_only(self):
         sha = self.commit('one')
         self.assertEqual(self.release(sha).returncode, 0)
