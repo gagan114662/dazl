@@ -1,0 +1,29 @@
+name: release-rehearsal
+# A disposable rehearsal of the release's page-file path: the repository's own publisher runs as one user, a real Caddy as another,
+# and the bytes both generations are served with are checked across a deploy, a refused deploy and a rollback; the health preflight
+# refuses a healthy answer with the wrong commit or instance (ops/release/rehearse-pages.sh). The runner is thrown away after the
+# run: no real server, credentials or customer data are involved.
+on:
+  pull_request:
+    paths:
+      - ops/release/**
+      - ops/publish-static.py
+      - ops/health-smoke.mjs
+      - ops/prod/deploy-prod.sh
+      - .github/workflows/release-rehearsal.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-rehearsal-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  rehearse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Rehearse deploy, refusal and rollback of the page files
+        run: sudo bash ops/release/rehearse-pages.sh
