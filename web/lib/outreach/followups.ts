@@ -6,7 +6,7 @@ import type { Db, Param } from '../db/client.ts'
 import { isMissingSchema } from '../scan/play-offer-text.ts'
 import { norm, replySafetyStale } from './store.ts'
 import { buildMime, toBase64Url } from '../gmail/mime.ts'
-import { confirmedSendResult, getAccessTokenBound, gmailSend, isConnectionReplaced, gmailStatus, readGmailStatus, type OAuthDeps } from '../gmail/oauth.ts'
+import { GmailSendError, confirmedSendResult, getAccessTokenBound, gmailSend, isConnectionReplaced, gmailStatus, markNeedsReconnectBound, readGmailStatus, type OAuthDeps } from '../gmail/oauth.ts'
 import { auditAt, autopilotAvailable, CONSENT_VERSION, DEFAULT_DAILY, getState, pause } from './autopilot.ts'
 import { autopilotInBeta } from '../beta.ts'
 import { hasConsent } from './ledger.ts'
@@ -168,7 +168,12 @@ export async function runFollowups(db: Database.Database, tenantId: string, busi
       db.prepare("UPDATE followup_messages SET status = 'sent', gmail_id = ? WHERE tenant_id = ? AND thread_id = ? AND step = ?").run(r.id, tenantId, t.thread_id, t.followups_sent)
       db.prepare('UPDATE followup_threads SET followups_sent = followups_sent + 1, last_followup_at = ?, last_activity_at = ? WHERE tenant_id = ? AND thread_id = ?').run(now, now, tenantId, t.thread_id)
       auditAt(db, tenantId, 'followup_sent', `step ${t.followups_sent + 1}`, t.lead_id, orig.id, now); out.sent++
-    } catch {
+    } catch (error) {
+      if (error instanceof GmailSendError && error.status === 401) {
+        db.prepare("DELETE FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND step = ? AND status = 'sending'").run(tenantId, t.thread_id, t.followups_sent)
+        if (markNeedsReconnectBound(db, tenantId, tokenGen)) return stop('gmail_reconnect_needed')
+        return stop('connection_replaced')
+      }
       db.prepare("UPDATE followup_messages SET status = 'uncertain' WHERE tenant_id = ? AND thread_id = ? AND step = ?").run(tenantId, t.thread_id, t.followups_sent)
       auditAt(db, tenantId, 'uncertain', 'follow-up outcome unknown', t.lead_id, orig.id, now); pause(db, tenantId, 'uncertain_send'); return stop('uncertain_send')
     }
