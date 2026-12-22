@@ -13,6 +13,7 @@ from pathlib import Path
 import yaml
 
 WORKFLOW = Path(__file__).resolve().parents[2] / '.github' / 'workflows' / 'prod-deploy.yml'
+KEY_SWAP = Path(__file__).resolve().parents[1] / 'owner' / 'swap-anthropic-key.sh'
 CHECKS = '--checks=ops/acceptance/batches/x.json'
 SHA = 'c' * 40
 ATTEMPT = '0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0'
@@ -25,6 +26,17 @@ def steps():
 
 
 class WorkflowOrder(unittest.TestCase):
+    def test_job_timeout_covers_the_slowest_valid_release_path(self):
+        job = yaml.safe_load(WORKFLOW.read_text())['jobs']['deploy']
+        self.assertGreaterEqual(job['timeout-minutes'], 120, '50-minute staging plus both batches, deploy and cleanup need two hours')
+
+    def test_key_swap_uses_the_installed_health_judge_before_mutating_the_key(self):
+        remote = KEY_SWAP.read_text().split('set -u\n', 1)[1]
+        self.assertIn('HEALTH_JUDGE=/usr/local/lib/dazl-staging/health-smoke.mjs', remote)
+        self.assertIn('node "$HEALTH_JUDGE" --judge ready', remote)
+        self.assertNotIn('BASH_SOURCE', remote)
+        self.assertLess(remote.index('HEALTH_JUDGE='), remote.index('python3 - "$FILE"'))
+
     # Intent (review, hold ends with the checks): SSH is closed before the post-switch steps, so staging's hold after the switch is
     # their time bound plus a margin; a step without a bound, or a longer bound than the hold, would let the timer move staging mid-batch.
     def test_the_hold_after_the_switch_outlasts_the_bounded_post_switch_steps(self):

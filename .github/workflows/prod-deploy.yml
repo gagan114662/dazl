@@ -31,7 +31,7 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     # A job-level block replaces the workflow-level one, so the two read permissions are repeated. id-token is what
     # lets this job, and only this job, ask AWS for the short-lived role below.
     permissions:

@@ -37,6 +37,9 @@ case "$TARGET" in
   *) echo "FAIL: unknown target; nothing changed"; exit 1 ;;
 esac
 [ -f "$FILE" ] || { echo "FAIL: $FILE is not there; nothing changed"; exit 1; }
+HEALTH_JUDGE=/usr/local/lib/dazl-staging/health-smoke.mjs
+[ -f "$HEALTH_JUDGE" ] && [ ! -L "$HEALTH_JUDGE" ] || { echo "FAIL: the installed health judge is missing; nothing changed"; exit 1; }
+[ "$(stat -c %u -- "$HEALTH_JUDGE")" = 0 ] && [ -z "$(find "$HEALTH_JUDGE" -maxdepth 0 -perm /022)" ] || { echo "FAIL: the installed health judge is not root-owned and protected; nothing changed"; exit 1; }
 python3 - "$FILE" <<'PY' || exit 1
 import os, re, shutil, sys, time
 path = os.path.realpath(sys.argv[1])  # #1083: production's file may be reached through a link; replace the file, never the link
@@ -83,7 +86,7 @@ PY
 unset NEW_KEY
 # The commit staging serves once it is healthy (200, ok true: the shared verdict, ops/health-smoke.mjs); empty while it is not.
 commit_of() {
-  local got; got=$(curl -s --connect-timeout 2 --max-time 4 --max-redirs 0 -w '\n%{http_code}' "http://127.0.0.1:$1/api/health" 2>/dev/null | node "$(dirname "${BASH_SOURCE[0]}")/../health-smoke.mjs" --judge ready) || got='- -'
+  local got; got=$(curl -s --connect-timeout 2 --max-time 4 --max-redirs 0 -w '\n%{http_code}' "http://127.0.0.1:$1/api/health" 2>/dev/null | node "$HEALTH_JUDGE" --judge ready) || got='- -'
   case "${got%% *}" in -) echo ;; *) echo "${got%% *}" ;; esac
 }
 if [ "$TARGET" = staging ]; then

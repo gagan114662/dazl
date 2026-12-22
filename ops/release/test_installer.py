@@ -285,7 +285,7 @@ printf '%s' "$MANIFEST_BODY" > "$out"; echo 200
 
     def test_failed_staging_checks_give_staging_back(self):
         sha = self.commit('one'); self.assertEqual(self.run_installer('--staging', sha).returncode, 0)
-        self.assertEqual(self.run_installer('--unhold', sha).returncode, 0)
+        self.assertEqual(self.run_installer('--unhold', sha, repo=self.t / 'gone').returncode, 0)
         self.assertFalse(self.hold().exists())
         self.assertFalse((self.t / 'store' / '.staging' / sha).exists())
 

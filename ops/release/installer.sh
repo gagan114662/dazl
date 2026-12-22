@@ -33,7 +33,7 @@ STAGING_PSTATE=${DAZL_STAGING_PSTATE:-/var/lib/dazl-staging-prebuilt}
 # A pass is for one release: it expires, so a commit that waited a day is checked on staging again.
 PASS_TTL=${DAZL_PASS_TTL_S:-21600}
 STAGING_PULLER=${DAZL_STAGING_PULLER:-/usr/local/lib/dazl-staging/pull-prebuilt.sh}
-# Under the workflow's 60 minutes, and below the unit's own limit.
+# Under the workflow's 120 minutes, and below the unit's own limit.
 STAGING_RUN_S=${DAZL_STAGING_RUN_S:-3000}
 KEEP=5
 
@@ -88,6 +88,29 @@ SHA=$1
 mkdir -p "$STORE" "$(dirname -- "$MIRROR")"
 exec 7>"$LOCK"; flock -n 7 || die "another release is running (lock $LOCK); nothing done"
 
+# Failed staging-check cleanup is local state only. It must remain available when GitHub or the archive fetch is unavailable.
+read_field() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1; }
+staging_pstate() {
+  local ps; ps=$(systemctl show -p Environment --value "$STAGING_UNIT" 2>/dev/null | tr ' ' '\n' | sed -n 's/^STAGING_PREBUILT_STATE=//p' | head -n 1 || true)
+  PSTATE=${ps:-$STAGING_PSTATE}
+  [ ! -L "$PSTATE" ] || die "$PSTATE is a symlink; nothing released"
+}
+hold_owner() { awk 'NR == 1 {print $2 " " $3}' "$PSTATE/hold" 2>/dev/null; }
+unhold() {
+  staging_pstate
+  # Only the attempt that took the hold ends it, and only its own records go: a late cleanup of an older attempt of the same commit leaves a newer one whole.
+  [ -n "$GIVEN_ATTEMPT" ] || return 0
+  [ "$(hold_owner)" != "$SHA $GIVEN_ATTEMPT" ] || rm -f -- "$PSTATE/hold"
+  for f in "$STORE/.staging/$SHA" "$STORE/.passed/$SHA"; do
+    [ "$(read_field "$f" attempt)" != "$GIVEN_ATTEMPT" ] || rm -f -- "$f"
+  done
+}
+if [ "$mode" = unhold ]; then
+  unhold
+  log "staging is given back to its timer"
+  exit 0
+fi
+
 [ -d "$MIRROR" ] || git init -q --bare "$MIRROR"
 git -C "$MIRROR" fetch -q --no-tags "$REPO_URL" '+refs/heads/main:refs/heads/main' || die "could not fetch main from $REPO_URL; nothing done"
 git -C "$MIRROR" merge-base --is-ancestor "$SHA" refs/heads/main 2>/dev/null || die "$SHA is not a commit on main; nothing from it was run"
@@ -129,7 +152,6 @@ prune() {
 
 # One line of facts about a staging run or pass, in a root-only folder: which commit, which scripts, which staging build.
 record_line() { echo "$1=$2"; }
-read_field() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1; }
 fresh_record() { # <file> -> succeeds when it names this commit's current scripts and is not older than the pass allows
   local f=$1 at; [ -f "$f" ] && [ ! -L "$f" ] || return 1
   [ "$(read_field "$f" sha)" = "$SHA" ] && [ "$(read_field "$f" ops_tree)" = "$OPS_TREE" ] || return 1
@@ -159,24 +181,6 @@ prod_manifest_digest() {
   sha256sum -- "$f" | cut -c1-64; rm -f -- "$f"
 }
 
-# The staging unit's own state folder, read from its settings; the release hold lives there.
-staging_pstate() {
-  local ps; ps=$(systemctl show -p Environment --value "$STAGING_UNIT" 2>/dev/null | tr ' ' '\n' | sed -n 's/^STAGING_PREBUILT_STATE=//p' | head -n 1 || true)
-  PSTATE=${ps:-$STAGING_PSTATE}
-  [ ! -L "$PSTATE" ] || die "$PSTATE is a symlink; nothing released"
-}
-# Only the hold a release check of this commit took, and with it that check's record, so a failed check certifies nothing: a timer run that happens to be working is not touched, it just no longer
-# finds a hold afterwards.
-hold_owner() { awk 'NR == 1 {print $2 " " $3}' "$PSTATE/hold" 2>/dev/null; }
-unhold() {
-  staging_pstate
-  # Only the attempt that took the hold ends it, and only its own records go: a late cleanup of an older attempt of the same commit leaves a newer one whole.
-  [ -n "$GIVEN_ATTEMPT" ] || return 0
-  [ "$(hold_owner)" != "$SHA $GIVEN_ATTEMPT" ] || rm -f -- "$PSTATE/hold"
-  for f in "$STORE/.staging/$SHA" "$STORE/.passed/$SHA"; do
-    [ "$(read_field "$f" attempt)" != "$GIVEN_ATTEMPT" ] || rm -f -- "$f"
-  done
-}
 # Staging must still serve exactly the build the pass was recorded for: pull-prebuilt writes `live` only once a commit is live.
 staging_still_serves() { # <record file>
   local hold_until
