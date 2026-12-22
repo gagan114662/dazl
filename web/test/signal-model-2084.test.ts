@@ -25,7 +25,7 @@ test('#2084: one bounded reading keeps the original untranslated wording beside 
     { index: 1, original: 'ne recrute plus de SDR', interpretation: 'No longer hiring SDRs' },
   ])
   const guidance = signalInterpretationGuidance(readings)
-  assert.ok(readings.every(reading => guidance.includes(JSON.stringify(reading.original))))
+  assert.ok(original.every(wording => guidance.includes(JSON.stringify(wording))))
 })
 
 test('#2084: an unrelated recorded model response is not used as a signal interpretation', async () => {
