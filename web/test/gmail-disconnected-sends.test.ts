@@ -18,7 +18,7 @@ import { completeOAuth, startOAuth, gmailStatus, GMAIL_READ_SCOPE } from '../lib
 import { approve, saveSettings, sendMessage } from '../lib/outreach/service.ts'
 import { migrateSequences, createSequence, approveSequence, runSequences } from '../lib/outreach/sequences.ts'
 import { schedulerReadiness } from '../lib/outreach/scheduler-readiness.ts'
-import { gmailReconnectNotice, sequenceGmailWaitLabel } from '../lib/gmail/notice.ts'
+import { followupsWaitOnlyForGmail, gmailReconnectNotice, sequenceGmailWaitLabel } from '../lib/gmail/notice.ts'
 
 const NOW = 1_800_000_000, DAY = 86400
 const master = randomBytes(32)
@@ -214,6 +214,7 @@ test('#1804: one gmail-reconnect-banner on the Outreach page, in OutreachClient 
   assert.ok(sequences.includes('sequenceGmailWaitLabel('), 'the sequences panel takes its Waiting label from the shared decision')
   assert.ok(sequences.includes('Sending prerequisites not met'), 'the sequences panel keeps the prerequisites list')
   assert.ok(sequences.includes('Follow-ups send on their own once Gmail is reconnected'), 'the panel says plainly that follow-ups need no Send press')
+  assert.ok(sequences.includes('followupsWaitOnlyForGmail(data?.gates,data?.scheduler)&&'), 'and says it only when the shared decision does')
 })
 
 // Behaviour, not source shape: the notice and label decisions themselves, over every account state.
@@ -228,6 +229,22 @@ test('#1804: the sequences wait label never says reconnect for a Gmail that was 
   assert.equal(sequenceGmailWaitLabel(undefined), 'Waiting: connect Gmail')
   assert.equal(sequenceGmailWaitLabel('pending'), 'Waiting: connect Gmail')
   assert.equal(sequenceGmailWaitLabel('active'), null, 'an active Gmail is not a wait')
+})
+
+// #2037 (live on dazl.ai): with Gmail needing reconnecting and reply reading off, the panel said both that follow-up sequences
+// are not available and that follow-ups send on their own once Gmail is reconnected. Reconnecting alone sends nothing then.
+test('#2037: "follow-ups send once Gmail is reconnected" holds only while Gmail is the one prerequisite missing and sending is on', () => {
+  const gate = (id: string, ok: boolean) => ({ id, ok })
+  const met = ['read_consent', 'sender_identity', 'uncertain_send'].map(id => gate(id, true))
+  const onlyGmail = [gate('gmail', false), ...met]
+  assert.equal(followupsWaitOnlyForGmail(onlyGmail, 'configured_on'), true)
+  assert.equal(followupsWaitOnlyForGmail([gate('gmail', false), gate('read_consent', false), gate('sender_identity', true), gate('uncertain_send', true)], 'configured_on'), false, 'reply reading off as well, as on the live page')
+  assert.equal(followupsWaitOnlyForGmail([gate('gmail', false), gate('read_consent', true), gate('sender_identity', false), gate('uncertain_send', true)], 'configured_on'), false, 'sender details missing as well')
+  assert.equal(followupsWaitOnlyForGmail([gate('gmail', false), gate('read_consent', true), gate('sender_identity', true), gate('uncertain_send', false)], 'configured_on'), false, 'an uncertain send holding the account as well')
+  assert.equal(followupsWaitOnlyForGmail([gate('gmail', true), ...met], 'configured_on'), false, 'nothing is missing')
+  assert.equal(followupsWaitOnlyForGmail([gate('gmail', true), gate('read_consent', false)], 'configured_on'), false, 'Gmail is fine; something else is missing')
+  for (const scheduler of ['paused', 'operator_off', 'kill_switch', undefined]) assert.equal(followupsWaitOnlyForGmail(onlyGmail, scheduler), false, `scheduled sending ${String(scheduler)}: reconnecting sends nothing`)
+  assert.equal(followupsWaitOnlyForGmail(undefined, undefined), false, 'status not loaded yet')
 })
 
 test('#1804: both surfaces take the notice from the shared decision', () => {
