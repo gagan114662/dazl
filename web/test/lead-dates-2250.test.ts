@@ -2,6 +2,8 @@
 // page as dazl's reader read it that day (fixtures/lead-dates-2250, names, ids and links replaced):
 // - a site answered the reader and refused the check's second read of the same page, so the typed day the reader saw was lost;
 // - a public post states its day as SocialMediaPosting.datePublished, a schema.org Article subtype the check did not know.
+// The same day two leads were shown with false dates, and the rule for them is the owner's: a page read date or a directory home page
+// publish date is never an event date.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -32,16 +34,59 @@ test('#2250 a job board that refuses the second read keeps the posting day its r
   // The same read without the reader's markup has no day to give: the date comes from the page, never from the check.
   const bare = await checkLead(leadOf(r, quote), [seen(r, false)], refused, 5_000, now)
   assert.deepEqual([bare.proof, bare.date, bare.date_on_page], ['confirmed', null, false])
+  // A board that now answers the posting is gone (404) has taken it down: the reader's earlier copy dates nothing.
+  const removed = (async () => new Response(null, { status: 404 })) as typeof fetch
+  const gone = await checkLead(leadOf(r, quote), [seen(r)], removed, 5_000, now)
+  assert.deepEqual([gone.date, gone.date_on_page], [null, false])
 })
 
-test('#2250 a public post dates a lead by its SocialMediaPosting.datePublished', async () => {
+test('#2250 a public post dates a lead by its SocialMediaPosting.datePublished, for a sentence of that post only', async () => {
   const r = rec('funding-post.json')
   const now = new Date('2026-12-21T14:37:20Z')
-  const s = structuredDay(html(r), now, false)
+  const quote = 'AI startup Brightwave has secured $950 million in new funding, bringing its valuation to $15.8 billion—up from $10 billion just last fall.'
+  const s = structuredDay(html(r), now, false, null, quote)
   assert.deepEqual([s?.day, s?.field], ['2026-05-04', 'SocialMediaPosting.datePublished'])
   // A post's publication day never dates an open role: a hiring signal takes a JobPosting's datePosted only.
-  assert.equal(structuredDay(html(r), now, true), null)
-  const quote = 'AI startup Brightwave has secured $950 million in new funding, bringing its valuation to $15.8 billion—up from $10 billion just last fall.'
+  assert.equal(structuredDay(html(r), now, true, null, quote), null)
   const checked = await checkLead(leadOf(r, quote), [seen(r)], refused, 5_000, now)
   assert.deepEqual([checked.proof, checked.date, checked.date_on_page_field], ['confirmed', '2026-05-04', 'SocialMediaPosting.datePublished'])
+  // The page prints another account's post under this one, a different event on a different day: the post's day is not its day.
+  const other = 'This marks Brightwave\'s third acquisition, following its purchase of Northgate Tech and Tidewell AI in March.'
+  assert.equal(structuredDay(html(r), now, false, null, other), null)
+  const below = await checkLead(leadOf(r, other), [seen(r)], refused, 5_000, now)
+  assert.deepEqual([below.proof, below.date, below.date_on_page], ['confirmed', null, false])
+})
+
+// Production 2026-12-22: a job page's lead was shown dated the day dazl read the page. This posting was read that day; the page printed
+// "10 hours ago" at 23:16 UTC, and the markup's datePosted is that time. The check runs at the production read's moment.
+test('#2250 the moment a page was read is never the day of its event', async () => {
+  const r = rec('job-posted-same-day.json')
+  const now = new Date('2026-12-22T22:18:23Z')
+  const quote = 'The Facility Manager III ensures that client facilities are operated and maintained cost-effectively, safely, efficiently as per the operating parameters of the Statement of Work and management contract.'
+  const stamped = (datePosted: string): Rec => ({ ...r, blocks: r.blocks.map(b => JSON.stringify({ ...JSON.parse(b), datePosted })) })
+  // The page states the read itself: the same instant, minutes before it, or the bare day of the read.
+  for (const at of ['2026-12-22T22:18:23.000Z', '2026-12-22T22:05:00.000Z', '2026-12-22']) {
+    const checked = await checkLead(leadOf(r, quote), [seen(stamped(at))], refused, 5_000, now)
+    assert.deepEqual([checked.proof, checked.date, checked.date_on_page], ['confirmed', null, false], at)
+    assert.deepEqual([discoveredLead(checked, now.getTime()).event_date, discoveredLead(checked, now.getTime()).date_status], [null, 'undated'], at)
+  }
+  // A posting time the page states hours before the read is when the role was posted, and dates it.
+  const posted = await checkLead(leadOf(r, quote), [seen(r)], refused, 5_000, now)
+  assert.deepEqual([posted.date, posted.date_on_page_field], ['2026-12-22', 'JobPosting.datePosted'])
+})
+
+// Production 2026-12-22: a manufacturer listed on a suppliers directory's home page was dated by the directory's own publication day.
+test('#2250 a directory home page\'s publish date never dates a company it lists', async () => {
+  const r = rec('directory-home.json')
+  const now = new Date('2026-12-22T20:24:08Z')
+  const quote = 'KORVENT designs and builds embedded computers for machine vision, GNSS and inertial navigation electronics for mobile robots, and battery-powered data loggers for rotating equipment.'
+  // The markup does carry that day, for the page itself.
+  assert.deepEqual(structuredDay(html(r), now, false), { day: '2026-01-19', field: 'Article.datePublished', title: null, url: 'https://suppliers-directory.example/#webpage', postings: 0, names_page: false })
+  assert.equal(structuredDay(html(r), now, false, new URL(r.url)), null)
+  const served = (async () => new Response(html(r), { status: 200, headers: { 'content-type': 'text/html' } })) as typeof fetch
+  for (const fetchImpl of [served, refused]) {
+    const checked = await checkLead(leadOf(r, quote), [seen(r)], fetchImpl, 5_000, now)
+    assert.deepEqual([checked.proof, checked.date, checked.date_on_page], ['confirmed', null, false])
+    assert.equal(discoveredLead(checked, now.getTime()).event_date, null)
+  }
 })

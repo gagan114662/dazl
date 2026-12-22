@@ -395,13 +395,43 @@ const schemaRoot = (type: string): string => {
   for (let i = 0; i < 8 && SCHEMA_PARENT[t]; i++) t = SCHEMA_PARENT[t]
   return t
 }
+// A typed day that is the moment of the read itself is the page stamping its own render time, never the day of an event (#2250; the
+// owner's rule after production 2026-12-22: a page read date is never an event date). A stated time within a quarter hour of the check,
+// either side, is that stamp (the run's reader read the page minutes before); so is a bare day equal to the check's own day, which
+// cannot say whether it is one (a page posted that same day loses its date and keeps its lead). A midnight time at UTC is a bare day
+// written long. A time further off is left to the day rules: a news page read within the hour of publishing keeps its day, and a page
+// that labels its local time as UTC can read hours ahead.
+const READ_STAMP_MS = 15 * 60_000
+function readStamp(raw: string, now: Date): boolean {
+  const v = raw.trim()
+  if (/^\d{4}-\d{2}-\d{2}(?:T00:00(?::00(?:\.0+)?)?(?:Z|[+-]00:?00)?)?$/.test(v)) return v.slice(0, 10) === now.toISOString().slice(0, 10)
+  const t = Date.parse(v)
+  return Number.isFinite(t) && Math.abs(t - now.getTime()) <= READ_STAMP_MS
+}
+// A site's home page (no path, or only a language or an index file, and no query naming a post) is the site's front door: the day its
+// markup states is when the site or that page was made, never an event of a company it lists or describes (production 2026-12-22: a
+// directory's home page dated a listed manufacturer by the directory's own publication day).
+const TRACKING_PARAM = /^(?:utm_[a-z]+|gclid|fbclid|msclkid|ref|source)$/i
+function siteHome(u: URL | null): boolean {
+  if (!u) return false
+  const seg = u.pathname.split('/').filter(Boolean)
+  const front = seg.length === 0 || (seg.length === 1 && /^(?:[a-z]{2}(?:[-_][a-z]{2})?|index\.[a-z]{3,4})$/i.test(seg[0]))
+  return front && [...u.searchParams.keys()].every(k => TRACKING_PARAM.test(k))
+}
+// A public post or a forum thread page carries the replies under it in its text, and the one node states the first post's day: that day
+// dates only a sentence the post's own text holds.
+const POST_BODY = new Set(['SocialMediaPosting', 'DiscussionForumPosting'])
+function postHolds(o: Record<string, unknown>, quote: string | null): boolean {
+  const q = fold(entities(quote ?? ''))
+  return !!q && ['articleBody', 'text', 'headline', 'description'].some(k => typeof o[k] === 'string' && fold(entities(o[k] as string)).includes(q))
+}
 export interface StructuredDay { day: string; field: string; title: string | null; url: string | null; postings: number; names_page?: boolean }
-export function structuredDay(html: string, now: Date, hiringOnly: boolean, pageUrl: URL | null = null): StructuredDay | null {
-  return structuredEvidence(html, now, hiringOnly, pageUrl).date
+export function structuredDay(html: string, now: Date, hiringOnly: boolean, pageUrl: URL | null = null, quote: string | null = null): StructuredDay | null {
+  return structuredEvidence(html, now, hiringOnly, pageUrl, quote).date
 }
 type PostingIdentity = Pick<StructuredDay, 'title' | 'url' | 'postings' | 'names_page'>
-function structuredEvidence(html: string, now: Date, hiringOnly: boolean, pageUrl: URL | null) {
-  let found: StructuredDay | null = null, postings = 0
+function structuredEvidence(html: string, now: Date, hiringOnly: boolean, pageUrl: URL | null, quote: string | null = null) {
+  let found: StructuredDay | null = null, postings = 0, rendered = false
   let employer: string | null = null, postingTitle: string | null = null
   const expired: PostingIdentity[] = []
   const articleDays = new Set<string>()
@@ -429,13 +459,16 @@ function structuredEvidence(html: string, now: Date, hiringOnly: boolean, pageUr
       // posting after the deadline, even if datePosted is absent or too old.
       if (hiringOnly && postingExpired(o.validThrough, now)) expired.push({ title, url: names, postings: 0 })
       else if (typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw)) {
-        const day = validDay(Date.parse(`${raw.slice(0, 10)}T00:00:00Z`), now)
+        const stamp = readStamp(raw, now)
+        const day = stamp || (POST_BODY.has(type) && !postHolds(o, quote)) ? null : validDay(Date.parse(`${raw.slice(0, 10)}T00:00:00Z`), now)
         // A careers page carries a related-jobs rail of other postings' nodes, and the rail can come first. The node that names THIS page is
         // the page's own posting and outranks any other; with no node naming it, the first node still wins and is checked later.
         const own = day ? namesThisPage(names, pageUrl) : false
         // An article in a related-stories list cannot date this page. Conflicting
         // publication days for the page itself are never broken by document order.
         const relevant = hiringOnly || !pageUrl || !names || own
+        // A page that stamps its render time into its own node has said nothing about when anything happened, in that node or another.
+        if (stamp && relevant) rendered = true
         const calendar = raw.slice(0, 10)
         if (!hiringOnly && relevant) articleDays.add(calendar)
         if (day && day === calendar && relevant && (found === null || (own && !found.names_page))) found = { day, field: `${type}.${field}`, title, url: names, postings: 0, names_page: own }
@@ -453,7 +486,7 @@ function structuredEvidence(html: string, now: Date, hiringOnly: boolean, pageUr
     ? text((/<h1\b[^>]*>([\s\S]*?)<\/h1>/i.exec(html) ?? /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html))?.[1] ?? '')
     : ''
   const gone = expired.some(node => datesThisPosting({ ...node, postings }, heading, pageUrl))
-  const date = gone || found === null || articleDays.size > 1 ? null : { ...(found as StructuredDay), postings }
+  const date = gone || found === null || articleDays.size > 1 || rendered || siteHome(pageUrl) ? null : { ...(found as StructuredDay), postings }
   return { date, gone, hasExpiredPosting: expired.length > 0,
     sole: postings === 1 ? { employer, title: postingTitle } : null }
 }
@@ -482,7 +515,9 @@ export function datesThisPosting(n: PostingIdentity, pageText: string, u: URL | 
   return n.postings === 1 ? names || printed : names && printed
 }
 export function embeddedDay(html: string, now: Date, hiringOnly = false): string | null {
-  const postingDays = new Set([...html.matchAll(/"datePosted"\s*:\s*"(\d{4}-\d{2}-\d{2})/g)].map(m => m[1]))
+  const posted = [...html.matchAll(/"datePosted"\s*:\s*"(\d{4}-\d{2}-\d{2}[^"]{0,40})"/g)].map(m => m[1])
+  if (posted.some(raw => readStamp(raw, now))) return null
+  const postingDays = new Set(posted.map(raw => raw.slice(0, 10)))
   if (postingDays.size > 1) return null
   if (postingDays.size) {
     const [posted] = postingDays
@@ -582,10 +617,11 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
   let raw = html
   const page = async (): Promise<string | null> => {
     if (raw !== null || !u) return raw
-    try { const r = await fetchImpl(u, { redirect: 'follow', signal: AbortSignal.timeout(Math.min(timeoutMs, 8_000)), headers: { 'user-agent': 'Mozilla/5.0 (compatible; dazl/1.0; +https://dazl.ai)', accept: 'text/html,application/xhtml+xml' } }); if (r.ok) raw = (await r.text()).slice(0, 1_500_000) } catch { /* nothing more from the page */ }
+    let removed = false
+    try { const r = await fetchImpl(u, { redirect: 'follow', signal: AbortSignal.timeout(Math.min(timeoutMs, 8_000)), headers: { 'user-agent': 'Mozilla/5.0 (compatible; dazl/1.0; +https://dazl.ai)', accept: 'text/html,application/xhtml+xml' } }); if (r.ok) raw = (await r.text()).slice(0, 1_500_000); else removed = r.status === 404 || r.status === 410 } catch { /* nothing more from the page */ }
     // A site that answered the run's reader can refuse this second request (999, 403): the reader's copy of the same page's
-    // markup is then the page's own statement, read by the same rules.
-    raw ??= readerMarkup
+    // markup is then the page's own statement, read by the same rules. A page the site now says is gone (404, 410) states nothing.
+    if (!removed) raw ??= readerMarkup
     return raw
   }
   // A reader's visible "Posted" line does not include JSON-LD deadlines.
@@ -602,7 +638,7 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
   // A bare role on a detail page may have no hiring verb or recognizable
   // board path. Only the sole posting for this employer can date the exact
   // title printed as the main heading. Never borrow an article's byline.
-  let metadata = markup && (needMarkupDate || hiring) ? structuredEvidence(markup, now, hiring, u) : null
+  let metadata = markup && (needMarkupDate || hiring) ? structuredEvidence(markup, now, hiring, u, c.evidence_quote) : null
   if (!hiring && needMarkupDate && markup && metadata?.sole && u && c.quote_on_page && c.signal_seen) {
     const norm = (s: string | null | undefined) => (s ?? '').normalize('NFC').trim().replace(/\s+/g,' ').toLowerCase()
     const title = norm(metadata.sole.title)
@@ -656,7 +692,7 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
     // page that happens to embed a vacancy never borrows the vacancy's day.
     const embedded = hiring ? await careersAtsDate(raw, u, fetchImpl, now, reasonLimitDays(), timeoutMs, claim) : null
     if (embedded) out = { ...out, date: embedded.date, date_source: 'page', date_proof: 'ats_structured', date_record_url: embedded.sourceUrl }
-    else if (hiring && !otherPosting) {
+    else if (hiring && !otherPosting && !siteHome(u)) {
       // Preserve the single bare posting date on job pages. Never let the
       // legacy reader undo a rejected typed article or another job's date.
       const day = embeddedDay(raw, now, true)
