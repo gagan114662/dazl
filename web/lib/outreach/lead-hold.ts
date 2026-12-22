@@ -9,7 +9,7 @@ import { jobWindowDays } from '../scan/window.ts'
 import { heldReason, legacyReadyEmail, publishedAddressRefused, type LegacyEmailLead, type PreviewLead } from '../journey.ts'
 import { checkedMailboxesForLeads } from '../people/email-pattern.ts'
 import { isUnconfirmedTimingResearch } from '../lead-state.ts'
-import { discoverRecipientRefusal, discoverRecipientRefusalsForJob, isSuppressed, recipientAllowed } from './service.ts'
+import { discoverRecipientRefusal, discoverRecipientRefusals, isSuppressed, recipientAllowed } from './service.ts'
 import { sqliteDb } from '../db/client.ts'
 import { latestLeadSourceReviews } from '../db/lead-source-reviews.ts'
 import { tableExists } from './send-budget.ts'
@@ -86,7 +86,7 @@ export async function homeHoldBatch(db: Database.Database, tenant: string, ids: 
   for (const lead of leads) lead.enrichments = facts[lead.id] ?? []
   const discover = leads.filter(l => l.source_kind === 'discover')
   const jobs = (rows: HomeLead[]) => [...new Set(rows.map(l => l.scan_job_id))]
-  const refusals = discoverRecipientRefusalsForJob(db, tenant, jobs(discover), discover)
+  const refusals = discoverRecipientRefusals(db, tenant, discover, facts)
   const grades = qualificationsFor(db, tenant, discover.map(l => l.id))
   const mailboxes = legacyMailboxStates(db, tenant, leads, facts)
   let gates: Set<string>

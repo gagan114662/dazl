@@ -410,7 +410,7 @@ export const INTERNAL_ENRICHMENT_KIND = 'timing_proof'
 export function enrichmentsForLeads(db: Database.Database, tenantId: string, leadIds: string[]): Record<string, Enrichment[]> {
   const out: Record<string, Enrichment[]> = {}
   if (leadIds.length === 0) return out
-  const rows = db.prepare(`SELECT lead_id, connector, kind, value, label, confidence, source_url, source_date, retrieved_at FROM lead_enrichments WHERE tenant_id = ? AND lead_id IN (${leadIds.map(() => '?').join(',')}) AND kind <> '${INTERNAL_ENRICHMENT_KIND}'`).all(tenantId, ...leadIds) as (Enrichment & { lead_id: string })[]
+  const rows = db.prepare(`SELECT lead_id, connector, kind, value, label, confidence, source_url, source_date, retrieved_at FROM lead_enrichments WHERE tenant_id = ? AND lead_id IN (${leadIds.map(() => '?').join(',')}) AND kind <> '${INTERNAL_ENRICHMENT_KIND}' ORDER BY retrieved_at, id`).all(tenantId, ...leadIds) as (Enrichment & { lead_id: string })[]
   for (const { lead_id, ...e } of rows) (out[lead_id] ??= []).push(e)
   return out
 }
