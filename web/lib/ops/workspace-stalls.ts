@@ -139,7 +139,6 @@ function* claim(t: Tx, tenantId: string, now: number, env: Env, operatorEnabled:
   if (!f) return null
   const { gmail, held, reply, reasons } = inspect(f, now, env)
   let recipient: WorkspaceRecipient | undefined
-  // The account that owns the workspace, and only once it has confirmed its address (as lib/play-mail.ts).
   if (reasons.length && due(f.mail_at, now)) {
     recipient = yield* verifiedWorkspaceRecipientStep(t, tenantId)
   }

@@ -14,7 +14,7 @@
 // already alerted is not new, so it is not listed and not counted; a run left with nothing new mails nothing. A run
 // that is not mailed (paused or deleted play, no confirmed address, outside MAIL_WINDOW_S) claims nothing, so another
 // play that finds its companies still mails them; a send that fails gives back what the run claimed.
-// To whom: the workspace founder's verified address; after that account is erased, a deterministic current owner.
+// To whom: the workspace founder's verified address; after erasure, the oldest verified team owner.
 // Once only, across ticks, instances and crashes: the run is claimed in the same transaction that reads it, by a
 // reserved row in the play's own memory (watch_seen 'mail:<job id>'; a company key is a domain or [a-z0-9] name and
 // never contains ':'). The claim commits before the send, so a crash or a send failure can lose one email but never

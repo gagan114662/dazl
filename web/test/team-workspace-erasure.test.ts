@@ -6,7 +6,7 @@ import { readScanQuota, savePlan } from '../lib/plans.ts'
 import { deleteTenant, tombstone, tombstoneLedgerEntry, reapplyTombstones } from '../lib/tenant/lifecycle.ts'
 import { acceptInvitation, changeRole, createInvitation, leave, listMembers, listWorkspaces, switchWorkspace } from '../lib/workspace-members.ts'
 import { bothEngines } from './helpers/engines.ts'
-import { verifiedWorkspaceRecipient } from '../lib/workspace-recipient.ts'
+import { verifiedWorkspaceRecipientStep } from '../lib/workspace-recipient.ts'
 
 const FOUNDER = 'northline-founder', SUCCESSOR = 'northline-successor', TEAM = 'northline-sales'
 const OWNER = { tenantId: TEAM, actorId: FOUNDER, role: 'owner' as const }
@@ -14,12 +14,18 @@ const POLICY = { suppressions: 'retain' as const }
 const requests = (actorId: string) => ({ actorId, requestedBy: `user:${actorId}`, policy: POLICY })
 const NOW = new Date('2026-12-11T15:00:00Z')
 const JOB = 'northline-warehouse-search'
+const founder = { id: FOUNDER, email: 'mara@northline.example', name: 'Mara' }
+const successor = { id: SUCCESSOR, email: 'devon@northline.example', name: 'Devon' }
+const recipient = (db: Db) => db.tx(t => verifiedWorkspaceRecipientStep(t, TEAM))
+
+async function addAccount(db: Db, account: typeof founder, verified: boolean) {
+  await createPasswordUser({ ...account, business_name: 'Northline Studio', password_hash: 'h', salt: 's', requireConfirmation: true }, db)
+  if (verified) await db.run('UPDATE users SET email_verified_at = created_at WHERE id = ?', [account.id])
+}
 
 async function team(db: Db, shared = false) {
-  for (const [id, email, name] of [[FOUNDER, 'mara@northline.example', 'Mara'], [SUCCESSOR, 'devon@northline.example', 'Devon']]) {
-    await createPasswordUser({ id, email, name, business_name: 'Northline Studio', password_hash: 'h', salt: 's' }, db)
-    await db.run('UPDATE users SET email_verified_at = created_at WHERE id = ?', [id])
-  }
+  await addAccount(db, founder, true)
+  await addAccount(db, successor, true)
   await db.run("INSERT INTO organizations (id, name, kind, created_by, created_at) VALUES (?, 'Northline Sales', 'team', ?, 1)", [TEAM, FOUNDER])
   await db.run("INSERT INTO memberships (tenant_id, member_id, role, created_at) VALUES (?, ?, 'owner', 1)", [TEAM, FOUNDER])
   if (shared) await db.run("INSERT INTO memberships (tenant_id, member_id, role, created_at) VALUES (?, ?, 'operator', 2)", [TEAM, SUCCESSOR])
@@ -51,22 +57,47 @@ bothEngines('a team with another member cannot be tombstoned even by its founder
   assert.ok(await db.get('SELECT 1 FROM scan_jobs WHERE id = ?', [JOB]))
 })
 
-// Erasing the former founder must not reassign founder attribution or reset paid usage.
-bothEngines('a founder who hands off and leaves can erase their account without touching the team allowance or successor', async ({ db }) => {
+// The team erasure policy keeps founder attribution separate from notification routing and paid usage.
+bothEngines('a founder can hand off and erase their account without transferring trial attribution or resetting paid usage', async ({ db }) => {
   await team(db, true)
   await savePlan(db, TEAM, 'pro')
+  const quota = { plan: 'pro', used: 1, limit: null, allowed: true }
+  assert.deepEqual(await readScanQuota(db, TEAM, NOW), quota)
+
   await changeRole(db, OWNER, SUCCESSOR, 'owner')
   await leave(db, OWNER)
+  assert.deepEqual(await recipient(db), { id: FOUNDER, email: founder.email })
   assert.deepEqual(await db.get('SELECT created_by FROM organizations WHERE id = ?', [TEAM]), { created_by: FOUNDER }, 'handoff does not name a different founder')
-  assert.deepEqual(await verifiedWorkspaceRecipient(db, TEAM), { id: FOUNDER, email: 'mara@northline.example' },
-    'the existing founder remains the notification recipient before erasure')
+  assert.deepEqual(await readScanQuota(db, TEAM, NOW), quota)
+
   assert.equal((await deleteTenant(db, FOUNDER, requests(FOUNDER))).state, 'completed')
   assert.equal(await db.get('SELECT 1 FROM users WHERE id = ?', [FOUNDER]), undefined)
-  assert.deepEqual(await db.get('SELECT created_by FROM organizations WHERE id = ?', [TEAM]), { created_by: '' }, 'no erased or successor identity becomes the trial sponsor')
-  assert.deepEqual(await verifiedWorkspaceRecipient(db, TEAM), { id: SUCCESSOR, email: 'devon@northline.example' },
-    'scheduled results and stall alerts retain a verified recipient without changing trial attribution')
+  assert.deepEqual(await recipient(db), { id: SUCCESSOR, email: successor.email })
+  assert.deepEqual(await db.get('SELECT created_by FROM organizations WHERE id = ?', [TEAM]), { created_by: '' }, 'the notification recipient does not become the trial sponsor')
   assert.deepEqual((await listMembers(db, TEAM)).map(m => [m.member_id, m.role]), [[SUCCESSOR, 'owner']])
-  assert.deepEqual(await readScanQuota(db, TEAM, NOW), { plan: 'pro', used: 1, limit: null, allowed: true })
+  assert.deepEqual(await readScanQuota(db, TEAM, NOW), quota)
+})
+
+bothEngines('a team without an owner never routes to a verified account with the workspace ID', async ({ db }) => {
+  await team(db, true)
+  // A legacy team can have stale ownership data and share its ID with an unrelated account.
+  await db.run("UPDATE organizations SET created_by = '' WHERE id = ?", [TEAM])
+  await db.run('DELETE FROM memberships WHERE tenant_id = ? AND member_id = ?', [TEAM, FOUNDER])
+  await addAccount(db, { id: TEAM, email: 'claire@harborline.example', name: 'Claire' }, true)
+
+  assert.equal(await recipient(db), undefined)
+})
+
+bothEngines('an unverified older owner does not suppress the verified successor after founder erasure', async ({ db }) => {
+  const olderOwner = { id: 'northline-operations', email: 'iman@northline.example', name: 'Iman' }
+  await team(db)
+  await addAccount(db, olderOwner, false)
+  await db.run(`INSERT INTO memberships (tenant_id, member_id, role, created_at)
+    VALUES (?, ?, 'owner', 2), (?, ?, 'owner', 3)`, [TEAM, olderOwner.id, TEAM, SUCCESSOR])
+  await leave(db, OWNER)
+  assert.equal((await deleteTenant(db, FOUNDER, requests(FOUNDER))).state, 'completed')
+
+  assert.deepEqual(await recipient(db), { id: SUCCESSOR, email: successor.email })
 })
 
 // Workspace erasure must not bypass an active subscription.
