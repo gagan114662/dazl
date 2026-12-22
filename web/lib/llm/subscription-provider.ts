@@ -7,7 +7,7 @@ import { SpendRefused } from './spend-guard.ts'
 import { gatewayBusy, gatewayBusyPause, GATEWAY_BUSY_RETRIES, provenProviderLimit } from './gateway-busy.ts'
 import { configuredTimeoutMs } from './timeout-env.ts'
 import { modelCostUsd, reserveScanSpend, servedCostUsd } from '../scan/spend-cap.ts'
-import { CODEX_MODEL, CODEX_TRANSPORT, onChatgptTest } from './chatgpt-test.ts'
+import { CODEX_MODEL, CODEX_TRANSPORT, PLANS_TRANSPORT, onChatgptTest } from './chatgpt-test.ts'
 
 export const SUBSCRIPTION_MODEL = 'claude-sonnet-4-6'
 const LINK_MAX_TOKENS = 4096
@@ -34,10 +34,12 @@ async function linkCompletion(prompt: string, fetchImpl: typeof fetch, maxTokens
   const hold = await reserveScanSpend('llm.anthropic', () => modelCostUsd(SUBSCRIPTION_MODEL, prompt, maxTokens))
   const codex = onChatgptTest() // the operator's own test accounts: the link's Codex transport (lib/llm/chatgpt-test.ts)
   const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${link.token}` }
+  let handover = false // the link takes 'plans': Claude first, ChatGPT when Claude is at its limit (ops/hermes_buyer_gateway.py plans_complete)
   try {
     const health = await fetchImpl(new URL('/health', link.url), { headers, signal: AbortSignal.timeout(10_000) })
     const c = health.ok ? await health.json() as Record<string, unknown> : null
     if (!c || (codex ? c.codex_test !== true : c.subscription_auth !== true) || c.completion_contract !== 'single-anthropic-v1' || c.model !== SUBSCRIPTION_MODEL || c.max_tokens !== LINK_MAX_TOKENS || c.tool_calls !== false || c.retries !== 0) throw new Error('unbounded')
+    handover = codex && c.plan_handover === true
   } catch { await hold?.settle(0); throw new ProviderError('retry', 'subscription_link_unavailable', 'none') } // nothing was sent
   let res: Response, busy: string | null = null
   for (let retry = 0; ; retry++) {
@@ -45,7 +47,7 @@ async function linkCompletion(prompt: string, fetchImpl: typeof fetch, maxTokens
       const ms = configuredTimeoutMs(process.env.DAZL_SUBSCRIPTION_LINK_TIMEOUT_MS, 120_000, 'DAZL_SUBSCRIPTION_LINK_TIMEOUT_MS')
       const budget = Math.max(1, Math.floor(ms))
       const dispatchHeaders = { ...headers, 'X-Dazl-Deadline-Ms': String(Date.now() + budget) }
-      res = await fetchImpl(link.url, { method: 'POST', headers: dispatchHeaders, body: JSON.stringify({ prompt, model: SUBSCRIPTION_MODEL, max_tokens: maxTokens, ...(codex ? { transport: CODEX_TRANSPORT } : {}) }), signal: AbortSignal.timeout(budget) })
+      res = await fetchImpl(link.url, { method: 'POST', headers: dispatchHeaders, body: JSON.stringify({ prompt, model: SUBSCRIPTION_MODEL, max_tokens: maxTokens, ...(codex ? { transport: handover ? PLANS_TRANSPORT : CODEX_TRANSPORT } : {}) }), signal: AbortSignal.timeout(budget) })
     } catch { hold?.uncertain(); throw new ProviderError('retry', 'subscription_link_failed', 'uncertain') }
     busy = await gatewayBusy(res)
     if (!busy || retry >= GATEWAY_BUSY_RETRIES) break

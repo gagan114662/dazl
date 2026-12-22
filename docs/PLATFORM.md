@@ -134,6 +134,12 @@ Snapshot of `web/` at df0bee5 (2026-10-27). Goal: run dazl.ai as a multi-tenant 
     - They are tested on both engines: stale attempts write nothing; requeue until `MAX_ATTEMPTS`, then fail.
     - One deliberate difference from the runner's `finish()`: only duplicates are skipped (`ON CONFLICT DO NOTHING`, the same on both engines). A row that fails a CHECK fails the whole attempt instead of being dropped silently, as SQLite's `INSERT OR IGNORE` does.
     - Wiring the runner to them is the yield session's part.
+  - **Shared admission and attempt statements (#2430, refs #2259):** the scan lifecycle's writes no longer live in separate SQLite and portable copies.
+    - Admission writes a job with its funding, estimate, approval, operation key, website approval, seller decisions and trial record in one transaction step (`lib/scan/admission-db.ts`, `writeAdmittedScan`). A claimer never sees the job without those.
+    - The claim, reap, lease renewal and finalize statements are shared in `lib/scan/lifecycle-sql.ts`, so every storage adapter runs the same SQL.
+    - **Workspace fence:** every attempt-owned write matches `id`, `user_id` (the workspace) and `attempts`, with `status = 'running'` (`OWNED_ATTEMPT`). That covers lease renewal, the saved profile, the engine search id, the run budget, finalize and the shutdown handoff. A write from a stale attempt, or from another workspace's id, matches no row, and the attempt stops.
+    - **SQLite is still the selected store.** Scan execution keeps running on the SQLite handle, and the Postgres readiness guard (`checks.split`) stays in place.
+    - Not in this step: the real Postgres executor and the API wiring. The two-instance recovery check uses a stub executor.
   - Differences from `store.ts`:
     - Times come from the caller.
     - Same-second ties order by `id`, not `rowid`.
