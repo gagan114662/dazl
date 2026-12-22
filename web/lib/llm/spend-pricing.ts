@@ -1,8 +1,10 @@
 import type { CompletionUsage } from './provider.ts'
 import { CODEX_MODEL, onChatgptTest } from './chatgpt-test.ts'
+import { DISCOVERY_SONNET_MODEL, DISCOVERY_SONNET_PRICE } from '../discover/pricing.ts'
 
 // Prices are USD per million tokens from the vendor's published page, keyed by the exact model id.
 export const PRICES_USD_PER_M: Record<string, { in: number; out: number }> = {
+  [DISCOVERY_SONNET_MODEL]: { in: DISCOVERY_SONNET_PRICE.input, out: DISCOVERY_SONNET_PRICE.output },
   'claude-sonnet-4-6': { in: 3, out: 15 }, // https://platform.claude.com/docs/en/about-claude/pricing
   'claude-sonnet-4-5': { in: 3, out: 15 }, // https://docs.anthropic.com/en/docs/about-claude/pricing
   'claude-haiku-4-5': { in: 1, out: 5 },   // same page; the research engine's page reading and company research (MISSION v2, Hermes 15 Nov 02:15)
