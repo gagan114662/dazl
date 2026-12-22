@@ -100,13 +100,11 @@ export async function homeResults(db: Db, tenantId: string, now: number = Math.f
   const by = new Map<string, { signal: string; leads: number; contacted: number; replied: number; interested: number }>()
   const row = (k: string) => { let r = by.get(k); if (!r) { r = { signal: k, leads: 0, contacted: 0, replied: 0, interested: 0 }; by.set(k, r) } return r }
   for (const l of leadsShown) row(kind(l.kind, l.src)).leads += 1
-  let interested = 0
   for (const r of sentRows) row(kind(r.kind, r.src)).contacted += Number(r.sent)
   for (const r of replyRows) {
     const signal = row(kind(r.kind, r.src))
     signal.replied += Number(r.replied)
     signal.interested += Number(r.interested ?? 0)
-    interested += Number(r.interested ?? 0)
   }
   const by_signal = [...by.values()].sort((a, b) => b.replied - a.replied || b.contacted - a.contacted || b.leads - a.leads || a.signal.localeCompare(b.signal))
   // #1772: ONE company identity everywhere, home-ready's rule (lib/outreach/home-ready.ts): a lead's company keys
@@ -140,7 +138,7 @@ export async function homeResults(db: Db, tenantId: string, now: number = Math.f
   const compatible = (a: { nameKey: string }, b: { nameKey: string }) => !a.nameKey || !b.nameKey || a.nameKey.startsWith(b.nameKey) || b.nameKey.startsWith(a.nameKey)
   for (const arr of byDomain.values()) for (let i = 0; i < arr.length; i++) for (let j = i + 1; j < arr.length; j++) if (compatible(entries[arr[i]], entries[arr[j]])) union(arr[i], arr[j])
   const companies = new Set(entries.map((_, i) => root(i))).size
-  const sum = (k: 'leads' | 'contacted' | 'replied') => by_signal.reduce((n, r) => n + r[k], 0)
+  const sum = (k: 'leads' | 'contacted' | 'replied' | 'interested') => by_signal.reduce((n, r) => n + r[k], 0)
   const latest_leads = leadsShown.slice(0, 5)
     .map(r => ({ id: r.id, company: r.company || 'Unnamed company', signal: r.signal || '', job_id: r.job_id, created_at: Number(r.created_at) }))
   const latest_replies = (await db.all<{ thread_id: string; company: string | null; classification: string; received_at: number | string }>(
@@ -149,7 +147,7 @@ export async function homeResults(db: Db, tenantId: string, now: number = Math.f
      WHERE r.tenant_id = ? AND r.classification IN (${marks}) AND m.status = 'sent' AND m.sent_at >= ? AND COALESCE(m.test, 0) = 0 AND (l.source_kind IS NULL OR l.source_kind <> 'test')
      ORDER BY r.received_at DESC, r.gmail_id DESC LIMIT 5`, [tenantId, ...PERSON_REPLY, since]))
     .map(r => ({ thread_id: r.thread_id, company: r.company || 'Unknown company', classification: r.classification, received_at: Number(r.received_at) }))
-  const tiles = { leads: sum('leads'), contacted: sum('contacted'), replied: sum('replied') as number | null, interested: interested as number | null }
+  const tiles = { leads: sum('leads'), contacted: sum('contacted'), replied: sum('replied') as number | null, interested: sum('interested') as number | null }
   // reading off: replies to what was sent are unobserved (nothing sent: zero is still certain); the replies already
   // stored stay listed as what was seen
   if (!replyReading && tiles.contacted > 0) {

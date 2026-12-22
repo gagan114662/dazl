@@ -4,9 +4,8 @@
 // counted twice in home-results (72 vs 71 on the QA account). One rule everywhere: the count below is the
 // number home-ready's keying produces for the same leads.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import { bothEngines } from './helpers/engines.ts'
-import { homeResults } from '../lib/outreach/home-results.ts'
+import { bySignalFootnote, homeResults } from '../lib/outreach/home-results.ts'
 import { test } from 'node:test'
 
 const NOW = 1_800_000_000, DAY = 86400
@@ -48,8 +47,6 @@ bothEngines('#1772: companies are counted the home-ready way - same domain or sa
   assert.equal(r.unnamed_leads, 1, 'the lead with no name and no domain is unnamed only, never a company')
 })
 
-test('#1772: Home no longer prints the by-source table or its company line (2026-12-12); the count itself is still served', () => {
-  const src = readFileSync(new URL('../app/app/home-results.tsx', import.meta.url), 'utf8')
-  for (const gone of ['by-signal', 'by_signal', 'from ${r.companies}', 'ready-held', 'held-line', 'Not ready'])
-    assert.equal(src.includes(gone), false, gone)
+test('#1040: the restored signal table omits unnamed leads when none exist', () => {
+  assert.equal(bySignalFootnote(10, 5, 0), '10 leads from 5 companies')
 })
