@@ -5,12 +5,14 @@ import test from 'node:test'
 import { onWaitingList } from '../lib/scan/waiting-list.ts'
 import { subscriptionLink } from '../lib/llm/subscription-provider.ts'
 import { platformKey } from '../lib/llm/model-access.ts'
+import { hermesSearchEnabled } from '../lib/search/hermes-search.ts'
 
 const memberDb = (members: number) => ({ get: async () => ({ n: members }) }) as never
 
 const plans = { HERMES_GATEWAY_URL: 'https://gateway.example.test', DAZL_HERMES_GATEWAY_TOKEN: 'token-for-test', DAZL_HERMES_SEARCH: '1', DAZL_CHATGPT_TEST_USERS: 'tenant-a,tenant-b' }
 
 test('on plans, a listed test account searches and every other account is on the waiting list', async () => {
+  assert.equal(hermesSearchEnabled(plans), true)
   assert.equal(await onWaitingList(memberDb(1), 'tenant-a', plans), false)
   assert.equal(await onWaitingList(memberDb(1), 'tenant-b', plans), false)
   assert.equal(await onWaitingList(memberDb(1), 'tenant-c', plans), true)
@@ -31,6 +33,7 @@ test('a test list longer than three turns the plan route off for its accounts to
 test('the api_key setting removes the plan link and the waiting list, and opens the platform key path', async () => {
   const keyed = { ...plans, DAZL_MODEL_ACCESS: 'api_key', DAZL_TRIAL_ANTHROPIC_KEY: 'platform-key-for-test' }
   assert.equal(subscriptionLink(keyed), null)
+  assert.equal(hermesSearchEnabled(keyed), false, 'api-key mode never sends the hermes sentinel as an API key')
   assert.equal(await onWaitingList(memberDb(1), 'tenant-c', keyed), false)
   assert.deepEqual(platformKey(keyed), { vendor: 'anthropic', key: 'platform-key-for-test' })
 })

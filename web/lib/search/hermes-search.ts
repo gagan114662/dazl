@@ -9,6 +9,7 @@ import { SearchRoom } from './search-room.ts'
 import { CODEX_MODEL, CODEX_TRANSPORT, onChatgptTest } from '../llm/chatgpt-test.ts'
 import { configuredTimeoutMs } from '../llm/timeout-env.ts'
 import { OWNER_POOL_LIMIT_REASON } from '../llm/spend-pool.ts'
+import { apiKeyAccess } from '../llm/model-access.ts'
 import { gatewayBusy, gatewayBusyPause, GATEWAY_BUSY_RETRIES, provenProviderLimit } from '../llm/gateway-busy.ts'
 import { sourceBatch, sourceWindow } from './source-batch.ts'
 import { sourceRounds, queryKey, prioritizeSources, recoveryReason, type RecoveryReport } from './recovery.ts'
@@ -130,7 +131,7 @@ export interface HermesSearchResult { title: string; url: string; snippet: strin
 export interface HermesSearchResponse { [query: string]: HermesSearchResult[] }
 interface BuyerPlan { seller_category: string; buyer_types: string[]; buyer_contacts: string[]; location: string; search_queries: string[]; buyer_kind: 'organisations'|'individuals'|'both'; request_queries: string[]; rival_types: string[]; venues: Promise<Venue[]>; localCompanies?: boolean }
 interface Candidate { entity?: unknown; company: string; evidence_url: string; signal: string; buyer_fit: boolean; is_competitor: boolean; competitive_relation:'end_buyer'|'same_category'|'close_substitute'|'unknown' }
-export const hermesSearchEnabled = (): boolean => process.env.DAZL_HERMES_SEARCH === '1'
+export const hermesSearchEnabled = (env: Record<string, string | undefined> = process.env): boolean => env.DAZL_HERMES_SEARCH === '1' && !apiKeyAccess(env)
 /** A page as the scan's page reader returns it (lib/scan/fetch-page.ts), as the steps of a search read it. */
 export const seenPage=(url:string,page:Page):SeenPage=>{
   const jobs=page.navigation_links && page.structured ? buyerJobLinks(page.structured,url) : []
