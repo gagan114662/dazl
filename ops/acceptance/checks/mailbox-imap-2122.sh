@@ -7,8 +7,7 @@
 # walk with a real mailbox, and that walk is what closes #2122.
 set -euo pipefail
 : "${BASE_URL:?}" "${SHA:?}"
-live=$(curl -fsS --max-time 30 "$BASE_URL/api/health" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(j.commit||"")})')
-[ "$live" = "$SHA" ] || { echo "FAIL: live commit is ${live:-unknown}, expected $SHA"; exit 1; }
+node ops/health-smoke.mjs "$BASE_URL" "$SHA" 30000 || { echo "FAIL: $BASE_URL is not healthy on $SHA"; exit 1; }
 for p in /api/settings/smtp /api/outreach/replies /api/outreach/conversion /api/home/results; do
   code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 "$BASE_URL$p")
   [ "$code" = 401 ] || { echo "FAIL: signed-out GET $p answered $code, expected 401"; exit 1; }

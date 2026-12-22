@@ -65,6 +65,10 @@ jobs:
           browser="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell -print -quit)"
           [ -x "$browser" ] || { echo '::error::Pinned Chromium headless shell was not installed'; exit 1; }
           HYDRATION_CHECK_BROWSER="$browser" python3 -m unittest discover -s ops/prod -p 'test_*.py'
+      # ops/release (the installer that runs a release's own scripts) is not a package either: its own step.
+      - name: Ops release installer tests (ops/release/test_*.py)
+        if: env.FULL_CI == 'true'
+        run: python3 -m unittest discover -s ops/release -p 'test_*.py'
       # ops/session-worker (the session worker's unit and install script, #1037) has no __init__.py either: its own step.
       - name: Ops session-worker tests (ops/session-worker/test_*.py)
         if: env.FULL_CI == 'true'

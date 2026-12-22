@@ -16,6 +16,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const UPTIME = fileURLToPath(new URL('../../ops/uptime/', import.meta.url))
+const OWNER_INSTALL = fileURLToPath(new URL('../../ops/owner/install-downtime-alert.sh', import.meta.url))
 const probe = path.join(UPTIME, 'probe.mjs'), sendTest = path.join(UPTIME, 'send-test-alert.sh'), install = path.join(UPTIME, 'install.sh')
 const T = mkdtempSync(path.join(tmpdir(), 'uptime-alerts-'))
 test.after(() => rmSync(T, { recursive: true, force: true }))
@@ -23,7 +24,7 @@ test.after(() => rmSync(T, { recursive: true, force: true }))
 // the app's stand-in: /health and /scheduler answer whatever `mode` says
 const mode = { health: 200, stalls: { needs_reconnect: 0, held_over_24h: 0, scans_stuck: 0 } as Record<string, unknown> | null }
 const app = createServer((req, res) => {
-  if (req.url === '/health') { res.writeHead(mode.health, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: mode.health === 200 })); return }
+  if (req.url === '/health') { res.writeHead(mode.health, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: mode.health === 200, commit: '1f3a5c7e9b0d2f4a6c8e0b1d3f5a7c9e1b3d5f70' })); return }
   if (req.url === '/scheduler') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: true, operational: { state: 'fresh' }, stalls: mode.stalls, tenant: 'SHOULD-NOT-LEAK' })); return }
   res.writeHead(404); res.end()
 })
@@ -140,6 +141,14 @@ test('stalled workspaces: an undelivered alert is owed; an answer without readab
     assert.equal(alerts().length, before + 1); assert.equal(JSON.parse(readFileSync(st, 'utf8'))._stalls.sched, at, 'the last delivery time is kept')
   }
   mode.stalls = { needs_reconnect: 0, held_over_24h: 0, scans_stuck: 0 }
+})
+
+test('the owner installer packages the shared health judge required by install.sh', () => {
+  const owner = readFileSync(OWNER_INSTALL, 'utf8')
+  assert.ok(owner.includes('tar -C "$REPO/ops" -czf - uptime health-smoke.mjs | ssh'))
+  assert.ok(existsSync(path.join(UPTIME, '..', 'health-smoke.mjs')), 'the packaged shared judge exists')
+  assert.ok(readFileSync(install, 'utf8').includes('install -m 644 "$HERE/../health-smoke.mjs" "$LIB/health-smoke.mjs"'),
+    'install.sh consumes that packaged path')
 })
 
 test('install.sh puts the probe, the units and an empty root-only env file in place and enables the timer; a second run keeps the env', () => {

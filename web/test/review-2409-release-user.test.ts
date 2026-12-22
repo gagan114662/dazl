@@ -52,7 +52,7 @@ test("the owner's scripts install from the checkout, never by running the releas
   for (const [f, dir] of [["owner/install-offhost-backup.sh", "backup"], ["owner/install-downtime-alert.sh", "uptime"]]) {
     const s = readFileSync(ops + f, "utf8")
     assert.doesNotMatch(s, /bash "\$REL\//, f)
-    assert.match(s, new RegExp(`tar -C "\\$REPO/ops" -czf - ${dir} \\| ssh`), f)
+    assert.match(s, new RegExp(`tar -C "\\$REPO/ops" -czf - ${dir}( [\\w.-]+)* \\| ssh`), f)
     assert.match(s, new RegExp(`bash "\\$D/${dir}/`), f)
   }
 })

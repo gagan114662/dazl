@@ -4,8 +4,7 @@
 # from lib/scan/done-notice.ts and renders it for a finished scan. What this cannot show from outside is a real
 # cut-short scan on the page; that needs an account that can search (GetFoolish/dazl-qa#27).
 set -euo pipefail
-live=$(curl -fsS --max-time 30 "$BASE_URL/api/health" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(j.commit||j.sha||j.build?.commit||"")})')
-[ "$live" = "$SHA" ] || { echo "live commit is ${live:-unknown}, expected $SHA"; exit 1; }
+node ops/health-smoke.mjs "$BASE_URL" "$SHA" 30000 || { echo "FAIL: $BASE_URL is not healthy on $SHA"; exit 1; }
 has() { git grep -q -F -e "$2" "$SHA" -- "$1" 2>/dev/null || { echo "$1 in $SHA lacks: $2"; exit 1; }; }
 has web/lib/scan/done-notice.ts "kind: 'partial'"
 has web/app/app/leads/leads-client.tsx "setDoneNotice(doneNotice(s))"

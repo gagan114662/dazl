@@ -27,39 +27,17 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from test_prod_prebuilt import STUBS as V1_STUBS  # noqa: E402  (curl, git and ss stand-ins; imported by name only)
 
-# sha256 of the files installed on the box, copied 2026-11-13 (~/work/verify/guard/box-*.sh)
+# The only files installed on the box by hand, by the name they have there. Every other script travels with the release it
+# deploys (ops/release/installer.sh), so a change to one of these two is a reinstall, and these pins are how a reviewer sees it.
+INSTALLER = HERE.parent / 'release' / 'installer.sh'   # installed as /usr/local/lib/dazl-prod/deploy-prod.sh
+SOURCE = {'deploy-prod.sh': INSTALLER, 'run-release.sh': HERE / 'run-release.sh'}
 PINNED = {
-    # #1116 acceptance 2: deploy-prod.sh calls check-pages.py in its local (7) and public (9) smoke. NOT YET INSTALLED: these two pins are
-    # this PR's files; the box keeps be319e30 until Hermes reviews the diff and installs both (check-installed.sh says so until then).
-    # #1089: the release-env mail check. NOT YET INSTALLED: this pin is this PR's file; Hermes installs it (check-installed.sh says so until then).
-    # #1116 (headless hydration check): deploy-prod.sh runs check-hydration.mjs after check-pages.py. NOT YET INSTALLED: these two pins are
-    # this PR's files; Hermes installs them (check-installed.sh says so until then).
-    # GetFoolish/dazl-qa#49: deploy-prod.sh asks the home page's bridge, after the switch and after a rollback, which release its searches
-    # reach (check-bridge.py, new). NOT YET INSTALLED: these two pins are this PR's files; the box keeps a562aa3a and has no check-bridge.py
-    # until the owner reviews the diff and installs both, AFTER the home page release that answers /live-app (check-installed.sh says so until then).
-    # Dec 2026: deploy-prod.sh adopts a live 31xx slot outside the pair (prod on dazl-prod@3181) as the rollback slot. NOT YET INSTALLED: this
-    # pin is this PR's file; the box keeps 5c40e3c8 (or older) until the owner installs it (check-installed.sh says so until then).
-    # Dec 2026: the deploy key's forced command passes '--bridge-check=warn <sha>' as one argument; deploy-prod.sh splits exactly that
-    # shape. NOT YET INSTALLED: this pin is this PR's file; Quest installs it (check-installed.sh says so until then).
-    # Dec 2026: step 10 prunes old releases down to the live and rollback slots, and /home/ubuntu/dazl-current follows the live release
-    # (also after --rollback). The bridge check is unchanged. NOT YET INSTALLED: this pin is this PR's file; Quest installs it.
-    # Dec 2026: the bridge check passes, saying so, when the box has no home-page bridge (dazl-next-compat not installed and nothing on
-    # :3110); an installed bridge is still asked and still fatal. NOT YET INSTALLED: this pin is this PR's file; Quest installs it.
-    # Dec 2026: that skip also fails closed when ss itself fails. NOT YET INSTALLED: this pin is this PR's file; Quest installs it.
-    # Dec 15 2026: a disk preflight stops the deploy before the backup or the download when the backup and a second release would not
-    # leave PROD_MIN_FREE_BYTES free, and 3 pre-deploy database copies are kept (was 10). NOT YET INSTALLED: Quest installs it.
-    # #2253: read-only status and healthy promotion and rollback targets. Repository copy only.
-    # #1189: candidate only, NOT YET INSTALLED. Verify the installed copy with check-installed.sh after review.
-    # #1083, 2026-12-20: INSTALLED. deploy-prod.sh, pull-release.sh and run-release.sh are byte for byte the files the migration put on the box.
-    'deploy-prod.sh': 'e7dc5af9d75f2c2a4b30114b228a6c61208ed1534b923dfef0198626437eb897',
-    'check-bridge.py': '7b6770d7cf7fcb69f9d7c4d2f970e47ec9cd4e5f271ffee7cfec54b0eaf6a4a2',
-    'check-hydration.mjs': '0b0dd3a6bbc16870c2bdec5619febb8f4399e28a5d0c1ba8743c081d9657aa2e',
-    'check-pages.py': 'c496397af58568d92012d816024058dda943f94fb9f8ae680b2eb2ff72aa918b',
-    'pull-release.sh': '209324679d0127f75dadac17420da7ab7ef84a2d74c7545386cde3cca79d699f',
-    # #1463: run-release.sh sets UV_THREADPOOL_SIZE=32 before exec. NOT YET INSTALLED: this pin is this PR's file; the box keeps ea5a8de8
-    # until the owner reviews the diff and installs it (check-installed.sh says so until then).
-    'run-release.sh': 'ed788200606b93a1b92fc4e3142b0811517971c5dfff87a6ac7f54feca6dfa15',
+    'deploy-prod.sh': 'ac42d3325e3aad89b4e4e7c9658f550a71051df26b8bb81d9083ae00185b810b',
+    'run-release.sh': 'c3868ee13a717e7598b343fe9257775b58ace6ebd798bc0cb017c901ef14b8aa',
 }
+# The scripts a release brings (ops/prod, with the two shared helpers one folder up): the sandbox lays them out like a release.
+BUNDLE = ('deploy-prod.sh', 'pull-release.sh', 'run-release.sh', 'check-pages.py', 'check-hydration.mjs', 'check-bridge.py')
+SHARED = ('health-smoke.mjs', 'carry-static.sh', 'publish-static.py')
 A = 'a' * 40
 BUILD_RE = re.compile(r'next build|npm ci\b|npm install|npm run build|\byarn\b|\bpnpm\b|\btsc\b')
 
@@ -91,26 +69,50 @@ class ThreadpoolIsSetBeforeStart(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn('POOL=32', r.stdout)
 
+    # Intent (review): a port file that names a release's runner must never be served by the installed copy instead.
+    def run_entry(self, runner):
+        env = {k: v for k, v in os.environ.items() if k != 'DAZL_RUNNER'}
+        env.update(DAZL_RUNNER=runner, DAZL_RELEASE='/nowhere/dazl-0123abcd-prod')
+        return subprocess.run(['bash', str(HERE / 'run-release.sh'), '3105'], env=env, capture_output=True, text=True)
+
+    def test_a_named_runner_that_is_missing_or_not_a_release_runner_is_refused(self):
+        with tempfile.TemporaryDirectory() as t:
+            gone = f'{t}/{"a" * 40}/ops/prod/run-release.sh'
+            for bad in (gone, '/bin/true', f'{t}/not-a-sha/ops/prod/run-release.sh'):
+                r = self.run_entry(bad)
+                self.assertEqual(r.returncode, 2, bad)
+                self.assertIn("is not an unpacked release's run-release.sh", r.stderr)
+
+    def test_the_unit_entry_point_hands_over_to_the_release_runner_it_names(self):
+        with tempfile.TemporaryDirectory() as t:
+            runner = Path(t) / ('b' * 40) / 'ops/prod/run-release.sh'
+            runner.parent.mkdir(parents=True)
+            runner.write_text('#!/usr/bin/env bash\necho "RELEASE RUNNER got $1 runner=${DAZL_RUNNER:-unset}"\n')
+            r = self.run_entry(str(runner))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn('RELEASE RUNNER got 3105 runner=unset', r.stdout)
+
 
 class RepoCopiesAreTheBoxCopies(unittest.TestCase):
     def test_each_file_is_the_pinned_box_copy(self):
         for name, want in PINNED.items():
-            self.assertEqual(sha(HERE / name), want,
-                             f'ops/prod/{name} is not the file installed on the box. If this change is on purpose, review it as a '
-                             f'diff, install it, copy the installed file back and update PINNED (docs/NEVER-AGAIN.md #2)')
+            self.assertEqual(sha(SOURCE[name]), want,
+                             f'{SOURCE[name].relative_to(HERE.parent.parent)} is not the file installed on the box. If this change is on purpose, review it as '
+                             f'a diff, install it by hand, and update PINNED (docs/NEVER-AGAIN.md #2)')
 
     def test_the_scripts_are_executable_and_parse(self):
-        for name in PINNED:
-            self.assertTrue(os.access(HERE / name, os.X_OK), name)
+        for path in [HERE / n for n in BUNDLE] + [INSTALLER]:
+            name = path.name
+            self.assertTrue(os.access(path, os.X_OK), name)
             parse = [sys.executable, '-m', 'py_compile'] if name.endswith('.py') else ['node', '--check'] if name.endswith('.mjs') else ['bash', '-n']   # check-pages.py is Python, check-hydration.mjs JavaScript
-            self.assertEqual(subprocess.run([*parse, str(HERE / name)], capture_output=True, text=True).returncode, 0, name)
+            self.assertEqual(subprocess.run([*parse, str(path)], capture_output=True, text=True).returncode, 0, name)
 
     def test_the_new_release_is_checked_for_hydration_before_and_after_the_switch(self):
         # #1116 (headless hydration check): statically, as above. The local smoke stops the spare and refuses to switch, and the public smoke after
         # the switch rolls back, when check-hydration.mjs fails; it runs as the app user, fatal by default, never with the proof-only block.
         src = (HERE / 'deploy-prod.sh').read_text()
         self.assertIn('HYD=$HERE/check-hydration.mjs', src)
-        self.assertIn('for f in "$SELF" "$PULL" "$RUNNER" "$PAGES" "$HYD" "$BRIDGE"; do', src)
+        self.assertIn('for f in "$SELF" "$PULL" "$RUNNER" "$PAGES" "$HYD" "$BRIDGE" "$VERDICT" "$CARRY" "$PUBLISH"; do', src)
         fn = src[src.index('hydration_check() {'):]
         fn = fn[:fn.index('\n}\n')]
         self.assertIn('as_app timeout -k 5 120 env -u HYDRATION_CHECK_BLOCK', fn)
@@ -319,6 +321,8 @@ DIR=/fixture-release
 NEW=3105
 LIVE=3104
 SHA=$2
+VERDICT=$3
+RUNNER=/fixture-release/run-release.sh
 PUBLIC_URL=https://fixture.invalid
 SMOKE_PATHS="/ /pricing"
 PROD_HEALTH_TRIES=1
@@ -349,7 +353,7 @@ switch_caddy() { echo "switch:$1"; }
                 for phase, code in (('startup', startup + switch),
                                     ('public smoke', smoke + '\npublic_smoke "$SHA" expected')):
                     with self.subTest(status=status, ok=ok, phase=phase):
-                        result = subprocess.run(['bash', '-c', stubs + health + code, 'test', portconf, A],
+                        result = subprocess.run(['bash', '-c', stubs + health + code, 'test', portconf, A, str(HERE.parent / 'health-smoke.mjs')],
                                                 env=env, capture_output=True, text=True, timeout=30)
                         self.assertEqual(result.returncode, 0 if ready else 1, result.stdout + result.stderr)
                         if phase == 'startup':
@@ -447,7 +451,7 @@ switch_caddy() { echo "switch:$1"; }
         # the flag is added to the command by a fixed expression on the input's value: the input's text never reaches the shell
         self.assertIn("}}${{ inputs.bridge_check == 'warn' && ' --bridge-check=warn' || '' }}\n", step)
         self.assertEqual(wf.count('inputs.bridge_check'), 1)
-        self.assertIn('        run: ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD $SHA"\n', step)
+        self.assertIn('        run: ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD $SHA --checks=$MANIFEST --attempt=$ATTEMPT"\n', step)
 
     def caddy(self, body, *args):
         # the script's own functions, cut out of it and run on their own (its happy path cannot run in this sandbox)
@@ -559,8 +563,9 @@ switch_caddy() { echo "switch:$1"; }
 
     def test_no_script_builds_or_installs_anything(self):
         bad = []
-        for name in PINNED:
-            for n, line in enumerate((HERE / name).read_text().splitlines(), 1):
+        for path in [HERE / n for n in BUNDLE] + [INSTALLER]:
+            name = path.name
+            for n, line in enumerate(path.read_text().splitlines(), 1):
                 code = line.lstrip()
                 if code.startswith('#') or not BUILD_RE.search(code):
                     continue
@@ -587,7 +592,7 @@ class CheckInstalled(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.d = Path(self.tmp.name)
         for name in PINNED:
-            source, destination = HERE / name, self.d / name
+            source, destination = SOURCE[name], self.d / name
             destination.write_bytes(source.read_bytes())
             destination.chmod(source.stat().st_mode & 0o777)
 
@@ -609,7 +614,7 @@ class CheckInstalled(unittest.TestCase):
         r = self.check(str(self.d))
         self.assertEqual(r.returncode, 1)
         self.assertIn('deploy-prod.sh: DIFFERS: installed', r.stdout)
-        self.assertIn('pull-release.sh: installed = repo', r.stdout)
+        self.assertIn('run-release.sh: installed = repo', r.stdout)
         self.assertIn('NOT the reviewed ones', r.stdout)
 
     def test_a_missing_file_fails(self):
@@ -628,9 +633,6 @@ class CheckInstalled(unittest.TestCase):
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                 self.assertIn(f'{name}: NOT EXECUTABLE', r.stdout)
                 path.chmod(0o755)
-        # The deploy driver invokes this helper with bash, so it only needs to be readable.
-        (self.d / 'pull-release.sh').chmod(0o644)
-        self.assertEqual(self.check(str(self.d)).returncode, 0)
 
     def test_root_checks_runner_access_as_the_systemd_user(self):
         tool_dir = tempfile.TemporaryDirectory()
@@ -660,9 +662,15 @@ mode=$(stat -c %a -- "$6") || exit 2
         self.assertEqual(self.check(str(self.d), path=command_path).returncode, 0)
 
     def test_a_symlink_in_place_of_a_file_fails(self):
-        (self.d / 'pull-release.sh').unlink(); (self.d / 'pull-release.sh').symlink_to(HERE / 'pull-release.sh')
+        (self.d / 'run-release.sh').unlink(); (self.d / 'run-release.sh').symlink_to(HERE / 'run-release.sh')
         r = self.check(str(self.d))
-        self.assertEqual(r.returncode, 1); self.assertIn('pull-release.sh: MISSING', r.stdout)
+        self.assertEqual(r.returncode, 1); self.assertIn('run-release.sh: MISSING', r.stdout)
+
+    def test_a_script_that_travels_with_the_release_is_not_an_installed_file(self):
+        # Intent: after the change, nothing but the installer and the runner is installed by hand; a leftover copy is named, not trusted.
+        (self.d / 'pull-release.sh').write_bytes((HERE / 'pull-release.sh').read_bytes())
+        r = self.check(str(self.d))
+        self.assertEqual(r.returncode, 1); self.assertIn('UNEXPECTED in deploy directory: pull-release.sh', r.stdout)
 
     def test_a_missing_directory_and_extra_arguments_fail(self):
         self.assertEqual(self.check(str(self.d / 'nope')).returncode, 1)
@@ -737,11 +745,13 @@ class V2Refusals(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); T = self.t = Path(self.tmp.name)
-        for d in ('bin', 'lib', 'ops', 'portconf', 'rel', 'health', 'listen', 'data'):
+        for d in ('bin', 'lib', 'ops', 'portconf', 'rel', 'health', 'listen', 'data', 'static'):
             (T / d).mkdir()
         (T / 'lib').chmod(0o755)
-        for name in PINNED:
+        for name in BUNDLE:
             (T / 'lib' / name).write_bytes((HERE / name).read_bytes()); (T / 'lib' / name).chmod(0o755)
+        for name in SHARED:
+            (T / name).write_bytes((HERE.parent / name).read_bytes()); (T / name).chmod(0o755)
         self.DEPLOY = str(T / 'lib' / 'deploy-prod.sh')
         for name, body in STUBS.items():
             (T / 'bin' / name).write_text(body); (T / 'bin' / name).chmod(0o755)
@@ -760,7 +770,7 @@ class V2Refusals(unittest.TestCase):
         T = self.t
         e = {'PATH': f"{T / 'bin'}:{os.environ['PATH']}", 'FAKE_T': str(T), 'HOME': str(T),
              'PROD_CADDYFILE': str(T / 'Caddyfile'), 'PROD_OPS_DIR': str(T / 'ops'), 'PROD_PORTCONF_DIR': str(T / 'portconf'),
-             'PROD_DB': str(T / 'data' / 'prod.db'), 'PROD_RELEASE_ROOT': str(T / 'rel'), 'PROD_BACKUP_DIR': str(T / 'backups'),
+             'PROD_DB': str(T / 'data' / 'prod.db'), 'PROD_STATIC_DIR': str(T / 'static'), 'PROD_RELEASE_ROOT': str(T / 'rel'), 'PROD_BACKUP_DIR': str(T / 'backups'),
              'PROD_APP_USER': getpass.getuser(), 'PROD_RUN_ENV': str(T / 'run.env'), 'PROD_PUBLIC_URL': 'https://dazl.test',
              'PROD_STABLE_S': '0', 'PROD_PRUNE': '0', 'PROD_ENABLE_AT_BOOT': '0', 'PROD_MIN_AVAIL_MB': '0',
              'PROD_REPO_URL': 'https://example.test/dazl.git', 'PROD_PREBUILT_BASE_URL': 'https://example.test/rel', 'PROD_PREBUILT_DIR': str(T / 'dl')}
@@ -878,6 +888,13 @@ class V2Refusals(unittest.TestCase):
         r = self.run_deploy('b' * 40)
         self.assertNotIn('SYSTEM_MAIL', r.stdout + r.stderr)
         self.assertIn('prebuilt fetch/verify failed', r.stdout + r.stderr, 'it reached the next step (no artifact exists in the sandbox)')
+
+    # Intent (review): the folder the page files are published to is part of the rollout, checked before anything is touched.
+    def test_a_missing_page_file_folder_stops_before_anything(self):
+        self._db(['SYSTEM_MAIL_SMTP_URL=smtps://u:p@smtp.example:465', 'SYSTEM_MAIL_FROM="dazl <leads@notify.example>"'])
+        r = self.run_deploy('b' * 40, PROD_STATIC_DIR=str(self.t / 'nowhere'))
+        self.assertEqual(r.returncode, 1); self.assertIn('page files of both releases', r.stdout + r.stderr); self.assertIn('nothing done', r.stdout + r.stderr)
+        self.assertFalse((self.t / 'backups').exists())
 
     def test_too_little_disk_for_the_backup_and_a_release_stops_before_anything(self):
         # Dec 2026 (prod-deploy #115 stopped on low_disk mid-run): the preflight runs before the backup, the download and any pruning
@@ -1126,8 +1143,9 @@ set -euo pipefail
 OPS=$1 PORTCONF=$1 STATE=$1/prod-state
 fault=$2 ENABLE_AT_BOOT=$3 origin=$6
 LIVE=3104 NEW=3105 OLD_SHA=$4 SHA=$5 NEW_INST=next
-T0=0 STABLE_S=1 MAINPID=0 PUBLIC_URL=https://fixture.invalid
+T0=0 STABLE_S=1 MAINPID=0 PUBLIC_URL=https://fixture.invalid PUBLISH=x STATIC_DIR=y LIVE_WEB=z DIR=w
 sleep() { :; }
+as_app() { echo "publish $*" >> "$OPS/commands"; }
 log() { echo "$*"; }
 die() { log "$*"; exit 1; }
 unit_active() { [[ $fault != legacy* ]]; }
