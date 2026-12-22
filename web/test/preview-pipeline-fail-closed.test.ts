@@ -78,7 +78,10 @@ function checkRunValue(value: string, where: string): string[] {
       if (!f.startsWith('/tmp/')) continue
       // The guard must be its own executable command AFTER the producer - a guard inside a comment, a string
       // or an echo argument never runs. Exact-command matching is what keeps those shapes out.
-      const guarded = cmds.some((g, j) => j > i && (g === `! grep -q '^SKIP' ${f}` || g === `! grep -q '^NOT RUN' ${f}`))
+      const guarded = cmds.some((g, j) => j > i && (g === `! grep -q '^SKIP' ${f}` || g === `! grep -q '^NOT RUN' ${f}`)) ||
+        cmds.some((g, j) => j > i && g.startsWith('if ') && g.includes('grep') && g.includes(f) &&
+          g.includes('SKIP') && g.includes('NOT RUN') &&
+          cmds.slice(j + 1, j + 5).some(next => /^exit\s+[1-9]\d*$/.test(next)))
       if (!guarded) violations.push(`${where}: tee'd log ${f} has no executable fail-closed SKIP/NOT RUN guard after its producer`)
     }
   })
@@ -151,6 +154,11 @@ test('control: the current fail-closed shape passes the checker', () => {
   assert.deepEqual(checkWorkflowText(good, 'good.yml'), [])
 })
 
+test('control: an explicit combined marker guard passes the checker', () => {
+  const good = "run: |\n  set -o pipefail\n  node x.mjs | tee /tmp/x.out\n  if grep -Eq '^(SKIP|NOT RUN)' /tmp/x.out; then\n    exit 1\n  fi"
+  assert.deepEqual(checkWorkflowText(good, 'good.yml'), [])
+})
+
 // Every inline esbuild shim in the UI harnesses must parse as its own module, with a real JS unescape of the
 // quoted literal (an outer node --check never sees the embedded JS, and a naive string replace is not an unescape).
 test('inline: each UI harness shim parses independently and exports the functions its module promises', () => {
@@ -218,6 +226,11 @@ behave('behavior: the SKIP guard fails the step when the harness skips', () => {
 behave('behavior: the NOT RUN guard fails the step when the harness cannot run', () => {
   const r = run(`set -o pipefail\nnode -e "console.log('NOT RUN: no production build')" | tee $D/out\n! grep -q '^NOT RUN' $D/out`)
   assert.notEqual(r.status, 0, 'a NOT RUN must fail a check step, never report success')
+})
+
+behave('behavior: an explicit combined guard cannot mask an earlier SKIP marker', () => {
+  const r = run(`set -o pipefail\nnode -e "console.log('SKIP: no runtime')" | tee $D/out\nif grep -Eq '^(SKIP|NOT RUN)' $D/out; then\n  exit 1\nfi`)
+  assert.notEqual(r.status, 0, 'a later clean marker check must never mask SKIP')
 })
 
 behave('behavior: a multi-command block stops at the first failing harness', () => {
