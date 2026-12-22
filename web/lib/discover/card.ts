@@ -303,7 +303,7 @@ export function discoverLinkedIn(l: ProofLead & { source_kind?: string | null; n
   return p?.name && p.linkedin && PROFILE.test(p.linkedin.trim()) ? { name: p.name, profile: p.linkedin.trim() } : null
 }
 // A calendar day cannot establish a missing claim. Keep rejection and other hard holds ahead of this explanation.
-const missingSignal = (l: ProofLead) => !l.window_held && l.review_reason === 'quote_unconfirmed' && !l.quarantined_at && !l.gate_held && !l.human_confirmed_from
+const missingSignal = (l: ProofLead) => (!l.window_held || !!l.event_missing) && l.review_reason === 'quote_unconfirmed' && !l.quarantined_at && !l.gate_held && !l.human_confirmed_from
 const missingSignalReason = 'The proof page does not confirm the claimed signal'
 // Whether a person can approve a discovery lead (a draft email for them to review; nothing is sent), and if not, the one thing to do.
 // Same rules as lib/outreach/service.ts discoverDraftChecks. The inbox-purpose and deliverability rules are applied by the caller

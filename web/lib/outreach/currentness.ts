@@ -89,6 +89,12 @@ export function leadWindowHeld(db: Database.Database, tenant: string, lead: stri
 // never a waiver of the user's window.
 const validStoredWindow = (w: unknown): w is number => typeof w === 'number' && Number.isInteger(w) && w >= 1 && w <= 365
 
+// #1592: the same request rule read alone, so a caller can say "no event found" instead of naming a time window nobody set.
+export function leadEventMissing(db: Database.Database, tenant: string, lead: string): boolean {
+ const row=db.prepare('SELECT l.source_kind,l.signal,l.signal_kind,l.event_date,l.event_date_proof,l.timing_note,j.query FROM leads l JOIN scan_jobs j ON j.id=l.scan_job_id WHERE l.id=? AND j.user_id=?').get(lead,tenant) as RequestedEventLead|undefined
+ return !!row && requestedEventMissing(row)
+}
+
 // Exported (pure) for reads on the async Db layer, e.g. a campaign page (lib/outreach/campaign-detail.ts, #683): same verdict, no second copy.
 // #1592: a discovery lead of a search that asks for a company event is held the same way while it has no proven one: like the window, that
 // is the request's own requirement, so neither a good fit nor a person's review lifts it.
