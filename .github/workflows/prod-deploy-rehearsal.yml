@@ -20,7 +20,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   rehearse:
-    runs-on: ubuntu-24.04
+    # arm64, as the box is (and as prod-prebuilt.yml builds): the hydration check finds the arm64 headless shell where the box has it
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
