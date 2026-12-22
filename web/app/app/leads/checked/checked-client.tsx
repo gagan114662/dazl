@@ -14,7 +14,10 @@ function ReadyLeadDetails({ detail }: { detail: ReadyCompany['details'] }) {
     <dt>Signal</dt><dd className="break-words">{sourceQuoteDisplay(detail?.signal || 'No signal recorded', detail?.email_undeliverable ? null : detail?.email)}</dd>
     <dt>Date</dt><dd>{detail?.event_date ? `${detail.event_date}${detail.day_verified ? '' : ' (unconfirmed)'}` : 'No date confirmed'}</dd>
     <dt>Contact</dt><dd className="break-words">{detail?.contact_name ? [detail.contact_name, detail.contact_title].filter(Boolean).join(' · ') : 'No contact named'}</dd>
-    <dt>Email</dt><dd className="break-all">{detail?.email_undeliverable ? "This address can't receive email" : detail?.email ? <>{detail.email}{detail.company_inbox ? ' (company inbox)' : ''}{detail.email_routing_only ? ' — mail server found, mailbox not checked' : ''}</> : 'No eligible work email'}</dd>
+    <dt>Email</dt><dd>{detail?.email_undeliverable ? "This address can't receive email" : detail?.email ? <>
+      <bdi className="[overflow-wrap:anywhere]">{detail.email}</bdi>{detail.company_inbox && ' (company inbox)'}
+      {detail.email_routing_only && <span className="block">Mail server found, mailbox not checked</span>}
+    </> : 'No eligible work email'}</dd>
   </dl>
 }
 

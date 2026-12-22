@@ -190,7 +190,7 @@ export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approve
                     : research ? <span className={quiet} data-testid="research-only-status">Research only</span>
                     : approved[l.id] || drafted?.has(l.id) ? <span className={quiet}>Approved</span>
                     : drafted == null ? <span className={quiet}>couldn&apos;t load</span>
-                    : <LeadHeatBadge lead={l} />}
+                    : <LeadHeatBadge lead={l} showHold />}
                 </td>
               </tr>,
               // What a bulk action did to this lead, on a line of its own: never cut short, and shown at every width.

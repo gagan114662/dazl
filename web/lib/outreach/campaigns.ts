@@ -1,6 +1,5 @@
 import type Database from 'better-sqlite3'
-import { deliverabilityBlocked } from './contact-route.ts'
-import { NO_CONFIRMED_WORK_EMAIL, personalMailbox } from './work-mailbox.ts'
+import { NO_CONFIRMED_WORK_EMAIL } from './work-mailbox.ts'
 import { sequenceAnalytics } from './sequences.ts'
 import { evidenceStateOf } from './evidence-state.ts'
 import { currentnessHeld, leadWindowHeld, windowHeld } from './currentness.ts'
@@ -10,7 +9,7 @@ import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
 import { companyFirstResults } from '../scan/company-first-results.ts'
 import { enrichState } from '../scan/enrichment.ts'
 import { reviewIsActionable, uncheckableCause } from '../lead-state.ts'
-import { discoverApprove, discoverContact, discoverCounts, discoverLinkedIn, type DiscoverCounts } from '../discover/card.ts'
+import { discoverApprove, discoverCounts, discoverLinkedIn, type DiscoverCounts } from '../discover/card.ts'
 import { DISCOVER_LEAD_COLUMNS, discoverNoTable, discoverStatesFromRows, discoverStatesOfDb, discoverStoredSql, type DiscoverStoredRow } from '../discover/state-db.ts'
 import { buyerUnreachable, buyerUnreachableFrom, buyerReachSql, noTable, type ReachRow } from '../people/buyer-reach.ts'
 import { listQual } from '../run-status.ts'
@@ -47,8 +46,8 @@ export interface Campaign {
   // above: ready by work email is in sourceChecked, review in needsReview, research in research, rejected in rejected, and
   // noContact holds the ones whose proof is fine but nobody can be reached yet. discover = those leads' own counts, as every page says them.
   qualification: { sourceChecked: number; confirmedByYou: number; needsReview: number; research: number; unverified: number; held: number; heldResearch: number; heldResearchSourceChecked: number; rejected: number; heldByChecks?: number; noContact?: number; discover?: DiscoverCounts }
-  // withContact: any live lead with a stored contact. readyWithContact: of those, the qualified ones (source-checked
-  // or confirmed by you) whose timing is not held. draftable: leads every draft gate accepts right now, not yet drafted.
+  // withContact includes manual discovery routes but not an unconfirmed address. Legacy scans still use their stored contacts.
+  // draftable excludes leads already drafted, even if they are still Ready.
   // linkedinOnly (#1583): leads Approve cannot draft an email for, whose named person's own LinkedIn profile is known and whose proof
   // holds - the card offers "Message on LinkedIn" (lib/discover/card.ts discoverLinkedIn). The user writes and sends that message.
   contact: { withContact: number; readyWithContact: number; draftable: number; linkedinOnly?: number }
@@ -181,30 +180,13 @@ export function listCampaigns(db: Database.Database, tenantId: string, limit = 1
     // #683 round 3: the sourceChecked-only slice, so a one-line reader can subtract exactly the leads it is about to
     // stop calling sourceChecked, never a held-research lead that was confirmedByYou all along.
     const heldResearchSourceChecked = heldResearchRows.filter(r => evidenceStateOf(r) === 'machine').length
-    // A stored contact and a Ready mailbox are different facts; a manual channel belongs only to the former.
     if (dc) { sourceChecked += dc.ready; needsReview += dc.review; research += dc.research }
     const hasContact = (r: Row) => (r.contact ?? '').trim() !== ''
     const qualified = liveRows.filter(r => evidenceStateOf(r) !== 'unverified' && !heldIds.has(r.id) && !r.review_reason && eventDayVerified(r))
     const evidence = enrichmentsForLeads(db, tenantId, qualified.map(r => r.id))
     const mailboxes = legacyMailboxStates(db, tenantId, qualified, evidence)
     const readyWithContact = qualified.filter(r => mailboxes.get(r.id)?.email).length + (dc?.ready ?? 0)
-    const byDiscoveryLead = new Map<string, DiscoverStoredRow[]>()
-    for (const row of dStored) {
-      const existing = byDiscoveryLead.get(row.lead_id)
-      if (existing) existing.push(row)
-      else byDiscoveryLead.set(row.lead_id, [row])
-    }
-    const discoveryContacts = every.filter(lead => {
-      const state = dStates?.get(lead.id)
-      if (state === 'ready_email' || state === 'ready_linkedin' || state === 'ready_request') return true
-      if (state !== 'no_contact') return false
-      const enrichments = byDiscoveryLead.get(lead.id) ?? []
-      const withEvidence = { ...lead, enrichments }
-      const address = discoverContact(withEvidence)?.email?.address
-      return !!address && !personalMailbox(address) && !deliverabilityBlocked(address, enrichments) &&
-        !enrichments.some(r => r.kind === 'email' && r.suppressed === 1 && r.value.trim().toLowerCase() === address) &&
-        discoverApprove(withEvidence).ok
-    }).length
+    const discoveryContacts = dc ? dc.ready_email + dc.ready_linkedin + dc.ready_request : 0
     const withContact = allLive.filter(hasContact).length + discoveryContacts
     const msg = (status: string) => n(`SELECT count(*) AS n FROM outreach_messages m JOIN leads l ON l.id = m.lead_id JOIN scan_jobs j ON j.id = l.scan_job_id AND j.user_id = ? WHERE m.tenant_id = ? AND l.scan_job_id = ? AND m.status = ? AND coalesce(m.test, 0) = 0`, tenantId, tenantId, j.id, status)
     // Test sends (outreach_messages.test) are fixtures, never real work: excluded from every count here.
@@ -228,19 +210,23 @@ export function listCampaigns(db: Database.Database, tenantId: string, limit = 1
     const an = sequenceAnalytics(db, tenantId, leadIds)
     const interested = leadIds.length ? n(`SELECT count(DISTINCT thread_id) AS n FROM inbound_messages WHERE tenant_id = ? AND classification = 'positive' AND lead_id IN (${leadIds.map(() => '?').join(',')})`, tenantId, ...leadIds) : 0
     const drafted = new Set((db.prepare('SELECT lead_id FROM outreach_messages WHERE tenant_id = ?').all(tenantId) as { lead_id: string }[]).map(r => r.lead_id))
-    // a discovery lead can be drafted only when it is ready by email; #1583: the gate read is the Approve button's own (a person asks for
-    // the draft). Every draft is made by hand during the beta.
-    const emailReady = dStates ? every.filter(r => dStates.get(r.id) === 'ready_email') : []
-    const undrafted = [...liveRows, ...emailReady].filter(r => !byChecks(r.id) && !drafted.has(r.id) && manualDraftBlockReason(db, tenantId, r.id) === null).length
-    // The card can offer manual LinkedIn outreach even when no email makes a lead Ready.
     const storedByLead = new Map<string, DiscoverStoredRow[]>()
     for (const row of dStored) {
       const stored = storedByLead.get(row.lead_id) ?? []
       stored.push(row)
       storedByLead.set(row.lead_id, stored)
     }
-    // This action is available without a Ready mailbox.
-    const linkedinOnly = every.filter(row => (dStates?.get(row.id) === 'no_contact' || dStates?.get(row.id) === 'ready_linkedin') && !byChecks(row.id) &&
+    // #1583: Approve prepares a draft without requiring a positive routing result. Do not use the Ready count for this action.
+    const canDraft = (row: Row) => !byChecks(row.id) && manualDraftBlockReason(db, tenantId, row.id) === null
+    const discoveryDrafts = new Set(every.filter(row => {
+      const state = dStates?.get(row.id)
+      if (state !== 'ready_email' && state !== 'no_contact' && state !== 'ready_linkedin') return false
+      return discoverApprove({ ...row, enrichments: storedByLead.get(row.id) }).ok && canDraft(row)
+    }).map(row => row.id))
+    const undrafted = liveRows.filter(row => !drafted.has(row.id) && canDraft(row)).length +
+      [...discoveryDrafts].filter(id => !drafted.has(id)).length
+    const linkedinOnly = every.filter(row => !discoveryDrafts.has(row.id) && !byChecks(row.id) &&
+      (dStates?.get(row.id) === 'no_contact' || dStates?.get(row.id) === 'ready_linkedin') &&
       discoverLinkedIn({ ...row, enrichments: storedByLead.get(row.id) })).length
     const c: Omit<Campaign, 'next'> = {
       id: j.id, query: j.query, status: j.status, error: j.error, created_at: j.created_at,

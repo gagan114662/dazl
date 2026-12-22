@@ -130,16 +130,19 @@ test('#2012 Home, Leads, Campaigns and past scans count the same routing-checked
   }
 })
 
-test('#2012 Home and Campaigns explain missing mailbox proof without denying the published contact', t => {
+test('#2012 Home and Campaigns explain missing mailbox proof without counting an unchecked published address', t => {
   const db = build()
   t.after(() => db.close())
-  db.prepare("DELETE FROM leads WHERE id NOT IN ('nobody', 'inbox')").run()
+  db.prepare("DELETE FROM leads WHERE id NOT IN ('nobody', 'email')").run()
+  db.prepare("DELETE FROM lead_enrichments WHERE lead_id = 'email' AND kind = 'deliverability'").run()
   const play = { id: J, status: 'done', error: null, query: 'q', csv_domain: null, created_at: 1, candidates: 2, verified: 2, needs_review: 0, dropped: 0, lead_count: 2, test_only: false }
   const j = journey({ profile: { sells: 'x' }, jobs: [play], leads: apiLeads(db), drafts: null })
   assert.equal(j.stage, 'no_contact')
   assert.equal(j.split?.opportunities.length, 0)
   assert.equal(j.line, '0 opportunities. 2 leads have proof but no confirmed work email.')
-  assert.equal(listCampaigns(db, T)[0].next.label, '2 leads have proof but no confirmed work email. Open the search to see them')
+  const campaign = listCampaigns(db, T)[0]
+  assert.equal(campaign.next.label, 'Approve 1 lead to draft emails')
+  assert.deepEqual(campaign.contact, { withContact: 0, readyWithContact: 0, draftable: 1 })
 })
 
 test('an older-engine lead in the same account keeps its own rules', async () => {
