@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { readModelSignals, signalInterpretationGuidance } from '../lib/scan/signal-model.ts'
 
 const original = ['Eröffnet einen neuen Standort', 'ne recrute plus de SDR']
-// A Claude subscription read these existing issue and preview wordings in one request.
+// A subscription read these existing issue and preview wordings in one request.
 const recording = readFileSync(new URL('./fixtures/signal-model-2084/reading.json', import.meta.url), 'utf8')
 
 test('#2084: one bounded reading keeps the original untranslated wording beside each interpretation', async () => {
