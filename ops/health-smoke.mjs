@@ -34,7 +34,7 @@ async function main(argv) {
   if (!base || !commit) { console.error('usage: health-smoke.mjs <base url> <commit> [timeout ms] [--instance <id>]'); process.exit(2) }
   const no = (why) => { console.error(`health-smoke: ${why}`); process.exit(1) }
   let res, body = null
-  try { res = await fetch(new URL('/api/health', base), { signal: AbortSignal.timeout(Number(timeoutMs)), cache: 'no-store' }) }
+  try { res = await fetch(new URL('/api/health', base), { signal: AbortSignal.timeout(Number(timeoutMs)), cache: 'no-store', redirect: 'manual' }) }
   catch (e) { no(`not reachable (${e?.name ?? 'error'})`) }
   try { body = await res.json() } catch { /* told by the verdict */ }
   const refused = verdict(res.status, body, { commit, instance })

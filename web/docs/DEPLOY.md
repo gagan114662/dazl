@@ -36,28 +36,45 @@ instead, and the box only downloads, verifies and unpacks it.
   for any commit on main, also one from before `ops/prod` existed: the manifest tool is taken from the workflow's own
   commit (a second checkout, `.prod-tools`), never from the commit being built.
 
-### Install the v2 deploy tools
+### Install the release installer (the one step that needs root)
+
+Only two files are installed by hand: the installer and the runner. Every other script travels with the release it
+deploys: the installer fetches `main`, refuses a commit that is not on it, unpacks that commit's `ops/` folder under
+`/usr/local/lib/dazl-release/<sha>/`, and runs that release's own scripts, first on staging and then on production.
+The workflow and `ops/prod/README.md` describe the same steps.
 
 Run once as root from the top of a reviewed checkout protected from changes by other users. Compare any existing
-scripts and unit with the reviewed files before replacing them. Resolve unexpected differences first. Keep the run
-environment separate. See the [production runbook](../../ops/prod/README.md) for upgrades and bridge compatibility.
+scripts and unit with the reviewed files before replacing them, and keep a copy of what is installed now (for the
+rollback of this install, below). Keep the run environment separate. Then, with `<sha>` the commit to start from:
 
 ```bash
 (
   set -eu
   install -d -o root -g root -m 755 /usr/local/lib/dazl-prod /etc/dazl-prod/ports
-  install -o root -g root -m 755 \
-    ops/prod/deploy-prod.sh ops/prod/pull-release.sh ops/prod/run-release.sh \
-    ops/prod/check-pages.py ops/prod/check-hydration.mjs ops/prod/check-bridge.py \
-    /usr/local/lib/dazl-prod/
+  install -o root -g root -m 755 ops/release/installer.sh /usr/local/lib/dazl-prod/deploy-prod.sh
+  install -o root -g root -m 755 ops/prod/run-release.sh /usr/local/lib/dazl-prod/run-release.sh
   install -o root -g root -m 644 'ops/prod/dazl-prod@.service' /etc/systemd/system/
+  install -o root -g root -m 755 ops/staging/deploy.sh ops/staging/pull-prebuilt.sh ops/staging/recovery_point.py \
+    ops/staging/contain.py ops/carry-static.sh /usr/local/lib/dazl-staging/
+  for old in pull-release.sh check-pages.py check-hydration.mjs check-bridge.py; do rm -f "/usr/local/lib/dazl-prod/$old"; done
   systemctl daemon-reload
+  /usr/local/lib/dazl-prod/deploy-prod.sh --prepare <sha>
   ops/prod/check-installed.sh
 )
 ```
 
-**Require exit 0 from `ops/prod/check-installed.sh`.** With no arguments it compares all six files and the unit
-template against the checkout by SHA-256. Look for seven `installed = repo` lines. As root it also checks that
+`--prepare` unpacks the commit's scripts without releasing anything, so `--rollback` and `--status` have a release to
+use. The first real run of a release's production scripts is its production deploy; staging only checks that they parse.
+
+**Rollback of this install:** put the saved copies of the old files back into `/usr/local/lib/dazl-prod/` and run
+`systemctl daemon-reload`. The releases already running keep serving; the installer's store under
+`/usr/local/lib/dazl-release/` can stay.
+
+**Who does what:** the root commands above are the only part a person runs on the box. Dispatching the production
+workflow and reading its result need no root and can be done by anyone allowed to run workflows.
+
+**Require exit 0 from `ops/prod/check-installed.sh`.** With no arguments it compares the two installed files and the unit
+template against the checkout by SHA-256. Look for three `installed = repo` lines. As root it also checks that
 `ubuntu` can read and execute `run-release.sh`. Stop on any mismatch or access error. The deploy separately checks
 that the scripts and their parent directories are root-owned and protected against other users writing to them.
 Use real files and directories. Symlinks and the old `legacy-v1` script are unsuitable.

@@ -6,8 +6,9 @@
 # What a signed-out read of production proves, and what this checks:
 #   1. the release that is live is the commit under check (/api/health); nothing else is checked when it is not;
 #   2. that commit no longer carries the removed screens and does carry the new landing rule;
-#   3. the home page at / serves the form's section (id="app"), the address a sign-in returns to. Only production has
-#      the home page site in front of the app: against staging, a preview or a local server this step FAILS, by design;
+#   3. the home page at / serves the form's section (id="app"), the address a sign-in returns to. The release is checked on
+#      staging before it goes live, so staging needs the same home page site in front of the app as production (a staging copy
+#      of it, docs/STAGING.md); against a server without it this step FAILS, and that failure stops the release;
 #   4. the sign-in page that is served runs the new sign-in code: one of its scripts carries the "dazl_from" marker a
 #      visitor sent over by the home page is remembered under (absent from every earlier build);
 #   5. /app, /app/leads and /app?setup=site still exist and send a signed-out visitor to /sign-in (no page is served, so
@@ -53,7 +54,7 @@ fi
 # fault of this change: said in its own words so nobody reads it as a failed release of the app.
 if home=$(curl -fsS --max-time 30 "$BASE_URL/" 2>/dev/null); then
   if grep -q 'id="app"' <<<"$home"; then ok "the home page at / serves the search form's section (id=\"app\")"
-  else fail "the home page at / answered but does not serve the search form's section (id=\"app\"): the home page site is not in front of this server (expected only in production; staging, previews and local servers serve the app's own landing page there)"; fi
+  else fail "the home page at / answered but does not serve the search form's section (id=\"app\"): the home page site is not in front of this server (production and staging both need it in front; previews and local servers do not have it)"; fi
 else
   fail "HOME PAGE UNREACHABLE: GET $BASE_URL/ did not answer 2xx. That is the home page site (a separate service), not this change: the app steps below still say whether the release itself is right. Sign-in sends new customers to that page, so check it and run this again."
 fi

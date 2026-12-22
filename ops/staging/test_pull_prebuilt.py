@@ -283,6 +283,34 @@ class PullPrebuiltTest(unittest.TestCase):
         r = self.run_pull(STAGING_SHA='main')
         self.assertNotEqual(r.returncode, 0); self.assertFalse(self.deployed()); self.assertEqual(self.curl_log(), '')
 
+    # Intent (review): the release installer starts this unit and hands it a request file, so the unit's own settings, lock and
+    # state folder apply; the hold lives in that folder and a failed check gives staging back at once.
+    def request(self, sha):
+        d = self.t / 'rel' / sha / 'ops/staging'; d.mkdir(parents=True)
+        for up in (d, d.parent, d.parent.parent, d.parent.parent.parent): up.chmod(0o755)  # writable by the owner only, whatever the umask
+        (d / 'deploy.sh').write_text((self.t / 'lib/deploy.sh').read_text()); (d / 'deploy.sh').chmod(0o755)
+        (self.t / 'pstate').mkdir(exist_ok=True); (self.t / 'pstate' / 'want').write_text(f'{sha} {d / "deploy.sh"}\n')
+
+    def test_a_request_file_names_the_commit_and_is_taken_once_and_holds_staging(self):
+        self.publish(B); self.request(B)
+        r = self.run_pull()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertEqual(self.live(), B)
+        self.assertFalse((self.t / 'pstate' / 'want').exists())
+        self.assertGreater(int((self.t / 'pstate' / 'hold').read_text()), int(__import__('time').time()))
+        self.assertEqual((self.t / 'pstate' / f'manifest-{B}.sha256').read_text().strip().__len__(), 64)
+
+    def test_a_request_for_a_script_outside_a_release_folder_is_refused(self):
+        self.publish(B); (self.t / 'pstate').mkdir()
+        (self.t / 'pstate' / 'want').write_text(f'{B} {self.t / "lib/deploy.sh"}\n')
+        r = self.run_pull()
+        self.assertNotEqual(r.returncode, 0); self.assertFalse(self.deployed())
+
+    def test_a_failed_release_check_gives_staging_back_to_the_timer(self):
+        self.publish(B); self.request(B); (self.t / 'deploy-noop').write_text('')
+        r = self.run_pull()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse((self.t / 'pstate' / 'hold').exists())
+
     def test_the_timers_run_leaves_staging_alone_while_a_release_check_holds_it(self):
         self.publish(B); (self.t / 'pstate').mkdir()
         (self.t / 'pstate' / 'hold').write_text(str(int(__import__('time').time()) + 600))

@@ -6,7 +6,11 @@
 set -euo pipefail
 PORT_ARG=${1:?usage: run-release.sh <port>}
 # The unit always starts the installed copy of this file, which hands over to the copy the release brought.
-if [[ ${DAZL_RUNNER:-} =~ ^/[A-Za-z0-9._/-]+/[0-9a-f]{40}/ops/prod/run-release\.sh$ ]] && [ -f "$DAZL_RUNNER" ]; then
+# A runner that is named but is not a release's own run-release.sh is refused, never replaced by this copy: the port file
+# says which release's scripts this server was started with. Only a port file from before DAZL_RUNNER existed has none.
+if [ -n "${DAZL_RUNNER:-}" ]; then
+  [[ $DAZL_RUNNER =~ ^/[A-Za-z0-9._/-]+/[0-9a-f]{40}/ops/prod/run-release\.sh$ ]] && [ -f "$DAZL_RUNNER" ] \
+    || { echo "run-release: DAZL_RUNNER '$DAZL_RUNNER' is not an unpacked release's run-release.sh" >&2; exit 2; }
   runner=$DAZL_RUNNER; unset DAZL_RUNNER; exec bash "$runner" "$@"
 fi
 [[ $PORT_ARG =~ ^31[0-9]{2}$ ]] || { echo "run-release: bad port $PORT_ARG" >&2; exit 2; }

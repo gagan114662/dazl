@@ -85,7 +85,7 @@ Nothing in staging uses production data or keys: a fresh master key, test-mode S
 4. **Units and the deploy script.** From a checkout of `main`:
    ```sh
    install -d -o root -g root -m 755 /usr/local/lib/dazl-staging
-   install -o root -g root -m 755 ops/staging/deploy.sh ops/staging/pull-prebuilt.sh ops/staging/recovery_point.py /usr/local/lib/dazl-staging/
+   install -o root -g root -m 755 ops/staging/deploy.sh ops/staging/pull-prebuilt.sh ops/staging/recovery_point.py ops/staging/contain.py ops/carry-static.sh /usr/local/lib/dazl-staging/
    install -d -o root -g root -m 700 /var/lib/dazl-staging-recovery /var/lib/dazl-staging-deploy
    install -m 644 ops/staging/dazl-staging.service ops/staging/dazl-staging-prebuilt.service ops/staging/dazl-staging-prebuilt.timer /etc/systemd/system/
    # set PROD_ENV_FILE in dazl-staging-prebuilt.service to production's real env file
@@ -252,6 +252,17 @@ is `pull-prebuilt.sh`'s own unpack step. Only `ops/staging/e2e-test.sh` on a thr
   `staging-modules-<sha>.tgz` (`node_modules`) and, last, the manifest `staging-prebuilt-<sha>.json` (commit, arch, Node
   ABI, lockfile sha256, each file's sha256 and size). The assets of the newest 5 commits are kept, and a newer push cancels
   an older build. The release is a prerelease named "Staging prebuilt builds (automatic)", never a product release.
+- **Home page on staging.** The release checks run on staging first, and one of them (#2174, `one-search-screen.sh`) reads the
+  search form's section (`id="app"`) from `/`, which in production is served by the separate home page site in front of the app.
+  Staging therefore needs a staging copy of that site answering `/` (see `Caddyfile.staging`). Without it that check fails on staging
+  and the release stops there, which is the intended result: the production-only integration is rehearsed before the switch, not
+  skipped. The home page site belongs to its own repository and the box's web server; this repository only states the need.
+- **Release check (the production workflow):** before dazl.ai is switched, the installer (`deploy-prod.sh --staging <sha>`) writes
+  a request file (`want`) in the unit's state folder and starts `dazl-staging-prebuilt.service`, so the unit's own settings, lock and
+  time limit apply. `pull-prebuilt.sh` takes the request once, deploys that commit with that release's own `deploy.sh`, and holds
+  staging on it for `STAGING_HOLD_S` (default one hour) so the 2-minute timer does not move staging while the checks run. A failed
+  release check removes the hold at once; an interrupted one expires. The hold is only honoured by the updated `pull-prebuilt.sh`:
+  reinstall it with the install line above. Staging keeps the builds of the newest 5 commits, so a rollback target is still there.
 - **Deploy, on the box:** `dazl-staging-prebuilt.timer` runs `ops/staging/pull-prebuilt.sh` every 2 minutes, as root. It
   does nothing when main's head is already live, when its build is not published yet, or when it failed less than 30
   minutes ago (`STAGING_RETRY_AFTER_S`). Otherwise it checks the manifest (exact commit, `arm64`, the box's Node ABI), checks

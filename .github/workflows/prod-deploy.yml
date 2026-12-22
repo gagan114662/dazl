@@ -124,6 +124,13 @@ jobs:
           node ops/health-smoke.mjs https://staging.dazl.ai "$SHA" 15000
           for p in / /sign-in /sign-up; do c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "https://staging.dazl.ai$p"); echo "$p $c"; [ "$c" = 200 ] || exit 1; done
           node ops/acceptance/run-batch.mjs "$MANIFEST" https://staging.dazl.ai "$SHA"
+      - name: Record the staging pass (the box refuses dazl.ai for a commit without it)
+        env:
+          H: ${{ secrets.PROD_HOST }}
+          U: ${{ secrets.PROD_USER }}
+          CMD: ${{ secrets.PROD_DEPLOY_CMD || 'sudo /usr/local/lib/dazl-prod/deploy-prod.sh' }}
+          SHA: ${{ inputs.sha }}
+        run: ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD --staged $SHA"
       - name: Deploy (box backs up DB, smoke-tests, auto-rolls back on failure)
         env:
           H: ${{ secrets.PROD_HOST }}

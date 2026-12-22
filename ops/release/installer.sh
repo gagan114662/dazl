@@ -3,9 +3,11 @@
 # command stays the same). Everything else a release needs travels with the release: this fetches main, refuses a commit
 # that is not on it, unpacks that commit's ops/ into a root-only folder and runs the scripts from there.
 #
-#   deploy-prod.sh <40-hex sha>              release <sha> to dazl.ai with that commit's ops/prod/deploy-prod.sh
 #   deploy-prod.sh --staging <40-hex sha>    release <sha> to staging with that commit's ops/staging scripts, and hold
 #                                            staging on it while its checks run
+#   deploy-prod.sh --staged <40-hex sha>     record that the checks on staging passed (the caller runs them after --staging)
+#   deploy-prod.sh <40-hex sha>              release <sha> to dazl.ai with that commit's ops/prod/deploy-prod.sh; refused
+#                                            unless the same commit, with the same scripts, passed on staging
 #   deploy-prod.sh --prepare <40-hex sha>    unpack <sha>'s scripts without releasing (first install)
 #   deploy-prod.sh --rollback | --status | --stop-port P
 #                                            run with the scripts of the last release; no network needed
@@ -13,6 +15,8 @@
 #
 # The commit id is the content check: git refuses an object whose bytes do not hash to its name. The ancestry check
 # matters as much, because a public host also serves commits from forks by their id.
+# The staging pass is a record this script writes (root-only, in $STORE/.passed) naming the commit and the id of its ops/ tree;
+# production refuses a commit without a current one, so no caller can skip staging by calling this script directly.
 set -euo pipefail
 umask 022
 REPO_URL=${DAZL_REPO_URL:-https://github.com/gagan114662/dazl.git}
@@ -22,8 +26,10 @@ LOCK=${DAZL_RELEASE_LOCK:-/run/lock/dazl-release.lock}
 PORTCONF=${PROD_PORTCONF_DIR:-/etc/dazl-prod/ports}
 STAGING_UNIT=${DAZL_STAGING_UNIT:-dazl-staging-prebuilt.service}
 STAGING_PSTATE=${DAZL_STAGING_PSTATE:-/var/lib/dazl-staging-prebuilt}
-# Long enough for the checks on both sites: they compare staging with dazl.ai, so staging must not move under them.
-HOLD_S=${DAZL_STAGING_HOLD_S:-3600}
+# A pass is for one release: it expires, so a commit that waited a day is checked on staging again.
+PASS_TTL=${DAZL_PASS_TTL_S:-21600}
+# Under the workflow's 60 minutes, and below the unit's own limit.
+STAGING_RUN_S=${DAZL_STAGING_RUN_S:-3000}
 KEEP=5
 
 log() { echo "release: $*"; }
@@ -33,7 +39,7 @@ is_sha() { [[ ${1:-} =~ ^[0-9a-f]{40}$ ]]; }
 # The deploy key's forced command hands everything after the script's path over as ONE argument.
 if [ $# -eq 1 ] && [[ $1 == *[[:space:]]* ]] && [[ $1 != *$'\n'* ]]; then
   read -r -a WORDS <<<"$1"; split=0; [ ${#WORDS[@]} -ge 2 ] && split=1
-  for w in ${WORDS[@]+"${WORDS[@]}"}; do [[ $w =~ ^([0-9a-f]{40}|--bridge-check=(fatal|warn|off)|--staging)$ ]] || split=0; done
+  for w in ${WORDS[@]+"${WORDS[@]}"}; do [[ $w =~ ^([0-9a-f]{40}|--bridge-check=(fatal|warn|off)|--staging|--staged)$ ]] || split=0; done
   [ "$split" = 1 ] && set -- "${WORDS[@]}"
 fi
 FLAGS=(); ARGS=(); mode=prod
@@ -41,21 +47,34 @@ for a in "$@"; do
   case "$a" in
     --bridge-check=*) FLAGS+=("$a") ;;
     --staging) mode=staging ;;
+    --staged) mode=staged ;;
     --prepare) mode=prepare ;;
     *) ARGS+=("$a") ;;
   esac
 done
 set -- ${ARGS[@]+"${ARGS[@]}"}
 
+# The unpacked scripts run as root, so before any run: a folder only this user owns that nobody else can write, with the
+# contents it had when they were unpacked from git.
+tree_digest() { (cd "$1" && { find . \( -type f -o -type l \) -printf '%p %m %l\n' | LC_ALL=C sort; find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum; } | sha256sum | cut -c1-64); }
+verify_bundle() {
+  local b=$1 sha=${1##*/} d
+  for d in "$STORE" "$b"; do
+    [ -d "$d" ] && [ ! -L "$d" ] && [ "$(stat -c %u -- "$d")" = "$(id -u)" ] && [ -z "$(find "$d" -maxdepth 0 -perm /022)" ] || die "$d is not a folder only this user can write; nothing run"
+  done
+  [ -z "$(find "$b" ! -type l \( ! -user "$(id -u)" -o -perm /022 \) | head -n 1)" ] || die "$b holds a file someone else owns or can write; nothing run"
+  [ "$(tree_digest "$b")" = "$(cat -- "$STORE/.digests/$sha" 2>/dev/null)" ] || die "$b is not what was unpacked from $sha; nothing run"
+}
 current_bundle() { local t; t=$(readlink -- "$STORE/current" 2>/dev/null) || return 1; is_sha "${t##*/}" && [ -d "$STORE/${t##*/}/ops" ] && echo "$STORE/${t##*/}"; }
 
 case "${1:-}" in
   --rollback|--status|--stop-port)
     [ "$mode" = prod ] || die "$1 takes no --staging or --prepare"
     b=$(current_bundle) || die "no release has been unpacked here yet; run --prepare <sha> first"
+    verify_bundle "$b"
     exec bash "$b/ops/prod/deploy-prod.sh" "$@" ${FLAGS[@]+"${FLAGS[@]}"} ;;
 esac
-[ $# -eq 1 ] && is_sha "$1" || die "usage: deploy-prod.sh [--staging|--prepare] <40-hex sha> | --rollback | --status | --stop-port <port>"
+[ $# -eq 1 ] && is_sha "$1" || die "usage: deploy-prod.sh [--staging|--staged|--prepare] <40-hex sha> | --rollback | --status | --stop-port <port>"
 SHA=$1
 
 mkdir -p "$STORE" "$(dirname -- "$MIRROR")"
@@ -74,6 +93,9 @@ else
   rm -rf -- "$STORE/.old"; [ ! -e "$STORE/$SHA" ] || mv -T -- "$STORE/$SHA" "$STORE/.old"
   mv -T -- "$tmp" "$STORE/$SHA"; rm -rf -- "$STORE/.old"
 fi
+install -d -m 755 "$STORE/.digests" "$STORE/.staging" "$STORE/.passed"
+tree_digest "$STORE/$SHA" > "$STORE/.digests/$SHA"
+OPS_TREE=$(git -C "$MIRROR" rev-parse "$SHA:ops")
 log "$SHA is on main; its scripts are in $STORE/$SHA"
 
 point_current() { ln -sfn -- "$1" "$STORE/current.next" && mv -Tf -- "$STORE/current.next" "$STORE/current"; }
@@ -81,6 +103,7 @@ point_current() { ln -sfn -- "$1" "$STORE/current.next" && mv -Tf -- "$STORE/cur
 BUNDLE=$STORE/$SHA
 if [ ! -f "$BUNDLE/ops/release/installer.sh" ]; then
   BUNDLE=$(current_bundle) || die "$SHA is older than release-carried scripts and no newer release is unpacked here; nothing done"
+  verify_bundle "$BUNDLE"
   log "$SHA is older than release-carried scripts: using the scripts of ${BUNDLE##*/}"
 fi
 
@@ -96,22 +119,47 @@ prune() {
   done
 }
 
+# One line of facts about a staging run or pass, in a root-only folder: which commit, which scripts, which staging build.
+record_line() { echo "$1=$2"; }
+read_field() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1; }
+fresh_record() { # <file> -> succeeds when it names this commit's current scripts and is not older than the pass allows
+  local f=$1 at; [ -f "$f" ] && [ ! -L "$f" ] || return 1
+  [ "$(read_field "$f" sha)" = "$SHA" ] && [ "$(read_field "$f" ops_tree)" = "$OPS_TREE" ] || return 1
+  at=$(read_field "$f" at); [[ $at =~ ^[0-9]+$ ]] && [ $(( $(date +%s) - at )) -le "$PASS_TTL" ]
+}
+
 case "$mode" in
   prepare) point_current "$BUNDLE"; log "prepared; nothing released" ;;
   staging)
+    rm -f -- "$STORE/.staging/$SHA" "$STORE/.passed/$SHA"
     # Staging never runs the production scripts, so at least refuse ones that do not parse before anything moves.
     for f in "$BUNDLE"/ops/prod/*.sh; do bash -n "$f" || die "$f does not parse; nothing released"; done
-    # The staging timer's unit holds this box's staging settings (where production's env file is, the disk floor).
-    read -r -a ENVS <<<"$(systemctl show -p Environment --value "$STAGING_UNIT" 2>/dev/null || true)"
-    for e in ${ENVS[@]+"${ENVS[@]}"}; do [[ $e =~ ^[A-Z_][A-Z0-9_]*= ]] || die "cannot read the settings of $STAGING_UNIT; nothing released"; done
-    [ ! -L "$STAGING_PSTATE" ] || die "$STAGING_PSTATE is a symlink; nothing released"
-    install -d -m 700 "$STAGING_PSTATE"
-    echo $(( $(date +%s) + HOLD_S )) > "$STAGING_PSTATE/hold"
-    env ${ENVS[@]+"${ENVS[@]}"} STAGING_SHA="$SHA" STAGING_DEPLOY_SH="$BUNDLE/ops/staging/deploy.sh" \
-      bash "$BUNDLE/ops/staging/pull-prebuilt.sh" 7>&- || die "staging did not take $SHA; dazl.ai is untouched"
+    # The staging unit has its own settings, lock and time limit; this only asks it to deploy this commit with this release's
+    # own deploy.sh. The state folder is the unit's own, read from its settings.
+    ps=$(systemctl show -p Environment --value "$STAGING_UNIT" 2>/dev/null | tr ' ' '\n' | sed -n 's/^STAGING_PREBUILT_STATE=//p' | head -n 1 || true)
+    PSTATE=${ps:-$STAGING_PSTATE}
+    [ ! -L "$PSTATE" ] || die "$PSTATE is a symlink; nothing released"
+    install -d -m 700 "$PSTATE"
+    echo "$SHA $BUNDLE/ops/staging/deploy.sh" > "$PSTATE/want"; chmod 600 "$PSTATE/want"
+    st=0; timeout --kill-after=30 "$STAGING_RUN_S" systemctl start "$STAGING_UNIT" 7>&- || st=$?
+    if [ "$st" != 0 ] || [ -e "$PSTATE/want" ]; then
+      rm -f -- "$PSTATE/want" "$PSTATE/hold"; [ "$st" != 124 ] || systemctl stop "$STAGING_UNIT" 2>/dev/null || true
+      die "staging did not take $SHA (exit $st); dazl.ai is untouched"
+    fi
+    {
+      record_line sha "$SHA"; record_line ops_tree "$OPS_TREE"; record_line at "$(date +%s)"
+      record_line staging_manifest "$(cat -- "$PSTATE/manifest-$SHA.sha256" 2>/dev/null || echo unknown)"
+    } > "$STORE/.staging/$SHA"
     log "staging serves $SHA" ;;
+  staged)
+    fresh_record "$STORE/.staging/$SHA" || die "$SHA was not released to staging with these scripts a short while ago; run --staging first"
+    { cat -- "$STORE/.staging/$SHA"; record_line passed_at "$(date +%s)"; } > "$STORE/.passed/$SHA.new"
+    mv -f -- "$STORE/.passed/$SHA.new" "$STORE/.passed/$SHA"
+    log "the staging checks of $SHA are on record" ;;
   prod)
+    fresh_record "$STORE/.passed/$SHA" || die "$SHA has no current pass on staging (same commit, same scripts); run --staging, its checks and --staged first; dazl.ai is untouched"
     st=0; bash "$BUNDLE/ops/prod/deploy-prod.sh" "$SHA" ${FLAGS[@]+"${FLAGS[@]}"} 7>&- || st=$?
     [ "$st" = 0 ] || exit "$st"
+    rm -f -- "$STORE/.passed/$SHA"
     point_current "$BUNDLE"; prune ;;
 esac

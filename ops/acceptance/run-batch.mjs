@@ -47,10 +47,11 @@ for (const [index, entry] of list.entries()) {
 
 // Why a check failed: every FAIL line it printed (one per failed step), and each error message with the lines under it,
 // up to its stack. A stack's last lines alone name no reason. Bounded, so a check cannot flood the log.
+const FAIL_LINE = /^\s*FAIL\b/
 function reasons(lines) {
   const picked = []
   for (let i = 0; i < lines.length && picked.length < 30; i++) {
-    if (lines[i].startsWith('FAIL')) picked.push(lines[i])
+    if (FAIL_LINE.test(lines[i])) picked.push(lines[i])
     else if (/^\s*(?:Uncaught )?[A-Za-z]*Error\b/.test(lines[i])) {
       for (let j = i; j < lines.length && j < i + 8 && !/^\s+at /.test(lines[j]); j++, i = j - 1) if (lines[j].trim()) picked.push(lines[j])
     }
@@ -66,7 +67,7 @@ for (const { issue, check, evidenceOnly } of list) {
     env: { ...process.env, BASE_URL: base, SHA: sha }, encoding: 'utf8', timeout: 120_000,
   })
   const lines = [r.stdout, r.stderr, r.error?.message].flatMap(stream => (stream || '').trim().split(/\r?\n/)).filter(Boolean)
-  const fails = lines.filter(line => /^\s*FAIL\b/.test(line))
+  const fails = lines.filter(line => FAIL_LINE.test(line))
   const tail = lines.slice(-3).join(' | ')
   if (r.status === 0 && !r.error && !fails.length) {
     if (evidenceOnly) supporting++

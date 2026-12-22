@@ -304,11 +304,17 @@ write_pending() { # rp manifest-sha prev new: written whole, fsynced, then renam
 clear_pending() { rm -f "$pending"; sync "$RROOT"; }
 # The smoke check: /api/health answers 200, ok, with commit $1, run with that release's own ops/health-smoke.mjs. A
 # release from before the smoke check existed (only ever a rollback target) is checked for its commit alone.
+# A rollback target from before the smoke check existed has no copy of it: the verdict of the newest release that has one judges.
+judge_old() {
+  local any got; any=$(ls -1dt "$RELS"/*/ops/health-smoke.mjs 2>/dev/null | head -n 1) || true; [ -n "$any" ] || return 1
+  got=$(curl -sS --max-time 5 -o - -w '\n%{http_code}' --max-redirs 0 "http://127.0.0.1:$PORT/api/health" 2>/dev/null | as node "$any" --judge ready) || return 1
+  [ "${got%% *}" = "$1" ]
+}
 healthy() {
   local smoke="$RELS/$1/ops/health-smoke.mjs"
   for _ in $(seq 1 "$HEALTH_TRIES"); do
     if [ -f "$smoke" ]; then as node "$smoke" "http://127.0.0.1:$PORT" "$1" 2>/dev/null && return 0
-    else curl -fsS "http://127.0.0.1:$PORT/api/health" 2>/dev/null | grep -q "\"commit\":\"$1\"" && return 0; fi
+    else judge_old "$1" && return 0; fi
     sleep 2
   done
   [ -f "$smoke" ] && as node "$smoke" "http://127.0.0.1:$PORT" "$1" >&2 || true # the last reason, in the journal
@@ -447,9 +453,14 @@ if [ "$after" -lt "$guard" ]; then
   alert low_disk_after_build "$after" "$est" "did not put $new live: $after bytes free after its build, below the floor plus reserve ($guard bytes); its release removed, the live release unchanged"
   fail "free space below the floor plus reserve ($guard bytes) after the build; release removed, live release unchanged"
 fi
-# The previous release's page files stay served after the switch (a copy of this script installed alone has no helper).
-carry=$(dirname -- "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)")/carry-static.sh
-if [ -n "$live" ] && [ -f "$carry" ] && [ -d "$rel/web/.next/static" ]; then as bash "$carry" "$live/web" "$rel/web"; fi
+# The previous release's page files stay served: a tab opened before this switch still asks for them. The helper sits beside this
+# script when it is installed standalone (the timer's copy), or one folder up in a release's ops/. A switch without it would drop them.
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); carry=
+for c in "$here/carry-static.sh" "$here/../carry-static.sh"; do [ -f "$c" ] && carry=$c && break; done
+if [ -n "$live" ] && [ -d "$rel/web/.next/static" ]; then
+  [ -n "$carry" ] || { cleanup; fail "carry-static.sh is not installed beside deploy.sh (docs/STAGING.md); release removed, live release unchanged"; }
+  as bash "$carry" "$live/web" "$rel/web"
+fi
 trap - ERR INT TERM HUP
 
 # Recovery point, then the schema change (#908). The live service is stopped first so nothing writes between the copy and

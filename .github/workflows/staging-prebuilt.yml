@@ -147,12 +147,19 @@ jobs:
           set -euo pipefail
           rid=$(gh api "repos/$REPO/releases/tags/$TAG" --jq .id)
           gh api --paginate "repos/$REPO/releases/$rid/assets?per_page=100" --jq '.[] | {id, name, created_at}' | jq -s . > assets.json
-          keep=$(jq -r '[.[] | select(.name | test("^staging-prebuilt-[0-9a-f]{40}\\.json$"))] | sort_by(.created_at) | reverse | .[0:5] | .[].name | capture("(?<s>[0-9a-f]{40})").s' assets.json | tr '\n' ' ')
-          keep="$keep $SHA"
-          jq -r '.[] | "\(.id) \(.name)"' assets.json | while read -r id name; do
-            s=$(printf '%s' "$name" | grep -oE '[0-9a-f]{40}' | head -n 1 || true)
-            [ -n "$s" ] || continue # not one of ours: never deleted
-            case " $keep " in *" $s "*) continue ;; esac
+          # Whole commit sets, manifest first, only those older than any run in flight could still be uploading (an upload that
+          # has no manifest yet is not a "newest" commit): a named rebuild and a push may publish at the same time.
+          cutoff=$(date -u -d '60 minutes ago' +%Y-%m-%dT%H:%M:%SZ)
+          jq -r --arg cutoff "$cutoff" --arg current "$SHA" '
+            map(select(.name | test("^staging-(prebuilt-[0-9a-f]{40}[.]json|(next|modules)-[0-9a-f]{40}[.]tgz)$"))
+              | . + {sha: (.name | capture("(?<sha>[0-9a-f]{40})").sha), manifest: (.name | endswith(".json"))})
+            | ([.[] | select(.manifest)] | sort_by(.created_at) | reverse | .[0:5] | map(.sha)) as $keep
+            | group_by(.sha)[]
+            | select(.[0].sha != $current and (.[0].sha as $sha | $keep | index($sha) | not))
+            | select(all(.[]; .created_at < $cutoff))
+            | sort_by(.manifest | not)[]
+            | "\(.id) \(.name)"
+          ' assets.json | while read -r id name; do
             echo "deleting $name"
             gh api -X DELETE "repos/$REPO/releases/assets/$id"
           done

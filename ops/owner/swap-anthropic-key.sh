@@ -81,12 +81,10 @@ for name in todo:
     print('%s: ...%s -> ...%s' % (name, old[-4:], new[-4:]))
 PY
 unset NEW_KEY
+# The commit staging serves once it is healthy (200, ok true: the shared verdict, ops/health-smoke.mjs); empty while it is not.
 commit_of() {
-  { curl -s --connect-timeout 2 --max-time 4 "http://127.0.0.1:$1/api/health" 2>/dev/null || true; } | python3 -c 'import sys, json
-try:
-    print(json.load(sys.stdin).get("commit") or "")
-except Exception:
-    print("")'
+  local got; got=$(curl -s --connect-timeout 2 --max-time 4 --max-redirs 0 -w '\n%{http_code}' "http://127.0.0.1:$1/api/health" 2>/dev/null | node "$(dirname "${BASH_SOURCE[0]}")/../health-smoke.mjs" --judge ready) || got='- -'
+  case "${got%% *}" in -) echo ;; *) echo "${got%% *}" ;; esac
 }
 if [ "$TARGET" = staging ]; then
   systemctl restart dazl-staging.service || { echo "FAIL: staging did not restart; the key file IS changed"; exit 1; }

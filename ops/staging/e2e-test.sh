@@ -49,7 +49,7 @@ export DAZL_ALLOW_HOST_BUILD=throwaway-machine
 export STAGING_ROOT="$T/root" STAGING_ENV_FILE="$T/etc/env" STAGING_PORT=$PORT STAGING_USER=$U STAGING_REPO_URL="file://$T/origin.git" STAGING_RESTART="$T/restart.sh" STAGING_STOP="$T/stop.sh" PROD_DB_PATH="$T/prod/app.db"
 mkdir -p "$T/root"; chown "$U" "$T/root"
 # installed as docs/STAGING.md says: root-owned scripts outside the service account's home, a root-only recovery root
-install -d -m 755 "$T/lib"; install -m 755 "$SRC/ops/staging/deploy.sh" "$SRC/ops/staging/recovery_point.py" "$SRC/ops/staging/contain.py" "$T/lib/"
+install -d -m 755 "$T/lib"; install -m 755 "$SRC/ops/staging/deploy.sh" "$SRC/ops/staging/recovery_point.py" "$SRC/ops/staging/contain.py" "$SRC/ops/carry-static.sh" "$T/lib/"
 install -d -m 700 "$T/recovery" "$T/state"; export STAGING_RECOVERY_ROOT="$T/recovery" STAGING_STATE_ROOT="$T/state"
 D="bash $T/lib/deploy.sh"
 sha() { git -C "$T/origin.git" rev-parse main; }
@@ -68,7 +68,7 @@ pass "under the disk floor: skipped with exit 0, alert sent ($(head -c 160 "$T/a
 # 2. first deploy as the service user
 $D
 s1=$(sha)
-curl -fsS "http://127.0.0.1:$PORT/api/health" | grep >/dev/null "\"commit\":\"$s1\"" || die "health does not report $s1"
+node "$SRC/ops/health-smoke.mjs" "http://127.0.0.1:$PORT" "$s1" >/dev/null || die "health does not report $s1"
 [ "$(stat -c %U "$T/root-releases/$s1/web/.next")" = "$U" ] || die "build output not owned by $U"
 [ "$(stat -c '%U %a' "$T/etc/env")" = "root 600" ] || die "env file permissions changed"
 curl -fsS "http://127.0.0.1:$PORT/" | grep >/dev/null "Staging - test data" || die "no staging banner"
@@ -84,7 +84,7 @@ pass "re-run on the same commit: no-op (lock free, nothing printed)"
 # 4. a new commit with the same lockfile: node_modules hard-linked from the live release
 commit "echo >> README.md" "e2e second release"; s2=$(sha)
 $D
-curl -fsS "http://127.0.0.1:$PORT/api/health" | grep >/dev/null "\"commit\":\"$s2\"" || die "health does not report $s2"
+node "$SRC/ops/health-smoke.mjs" "http://127.0.0.1:$PORT" "$s2" >/dev/null || die "health does not report $s2"
 f=web/node_modules/next/package.json
 [ "$(stat -c %i "$T/root-releases/$s1/$f")" = "$(stat -c %i "$T/root-releases/$s2/$f")" ] || die "node_modules not hard-linked"
 pass "second release: live $s2, node_modules hard-linked (shared inodes), previous release kept for rollback"
@@ -93,7 +93,7 @@ pass "second release: live $s2, node_modules hard-linked (shared inodes), previo
 commit "echo 'export default function P() { return <div> }' > web/app/terms/page.tsx" "e2e broken build"; s3=$(sha)
 if $D > "$T/d5.log" 2>&1; then die "a broken build deployed"; fi; tail -1 "$T/d5.log"
 [ ! -e "$T/root-releases/$s3" ] || die "the failed release was left behind"
-curl -fsS "http://127.0.0.1:$PORT/api/health" | grep >/dev/null "\"commit\":\"$s2\"" || die "live release changed after a failed build"
+node "$SRC/ops/health-smoke.mjs" "http://127.0.0.1:$PORT" "$s2" >/dev/null || die "live release changed after a failed build"
 pass "broken commit: build failed, its release removed, $s2 still live"
 
 # 6. free space reaches the floor during the build: stopped, release removed
@@ -103,7 +103,7 @@ avail=$(df -B1 --output=avail "$T/root" | tail -1 | tr -d ' '); est=$(du -sb --e
 if out=$(DISK_RESERVE_BYTES=0 MIN_FREE_BYTES=$(( avail - est - 5000000 )) $D 2>&1); then die "deployed although the build crossed the floor"; fi
 echo "$out" | grep -q "fell below the floor plus reserve" || die "no mid-build floor stop: $(echo "$out" | tail -3)"
 [ ! -e "$T/root-releases/$s4" ] || die "release left behind after the floor stop"
-curl -fsS "http://127.0.0.1:$PORT/api/health" | grep >/dev/null "\"commit\":\"$s2\"" || die "live release changed after the floor stop"
+node "$SRC/ops/health-smoke.mjs" "http://127.0.0.1:$PORT" "$s2" >/dev/null || die "live release changed after the floor stop"
 pass "floor reached during the build: build stopped, release removed, $s2 still live"
 
 pkill -u "$U" || true

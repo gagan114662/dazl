@@ -68,7 +68,8 @@ log() { echo "staging-prebuilt: $*"; }
 # After the manifest is accepted, every fatal failure writes the retry stamp (finding 4), so a bad asset or a failing
 # backup is not retried every tick; a build not published yet and low disk are not failures and write none.
 stamp=
-fail() { echo "staging-prebuilt: $*" >&2; [ -z "$stamp" ] || touch "$stamp" 2>/dev/null || true; exit 1; }
+# A release check that did not get its commit live gives staging back to the timer at once.
+fail() { echo "staging-prebuilt: $*" >&2; [ -z "$stamp" ] || touch "$stamp" 2>/dev/null || true; [ -z "${WANT:-}" ] || rm -f -- "$PSTATE/hold"; exit 1; }
 is_sha() { [[ ${1:-} =~ ^[0-9a-f]{40}$ ]]; }
 sha256() { sha256sum -- "$1" | cut -c1-64; }
 val() { sed -n "s/^\(export \)\{0,1\}$1=//p" "$2" | tail -n 1 | sed "s/^[\"']//; s/[\"']$//"; }
@@ -100,6 +101,13 @@ extract() {
 
 if [ "${1:-}" = --extract ]; then extract "${2:?usage: pull-prebuilt.sh --extract DIR}"; exit 0; fi
 WANT=${STAGING_SHA:-}
+# The release installer starts this unit (so its settings, lock and time limit apply) and names the commit and the release's own
+# deploy.sh in a root-written request file; a request is read once and removed. A timer run finds none.
+if [ -z "$WANT" ] && [ -f "$PSTATE/want" ] && [ ! -L "$PSTATE/want" ]; then
+  read -r want_sha want_deploy < "$PSTATE/want" || true; rm -f -- "$PSTATE/want"
+  [[ ${want_deploy:-} =~ ^/[A-Za-z0-9._/-]+/${want_sha:-x}/ops/staging/deploy\.sh$ ]] || fail "the release request names no release deploy script; nothing done"
+  WANT=$want_sha; DEPLOY=$want_deploy
+fi
 [ -z "$WANT" ] || is_sha "$WANT" || fail "STAGING_SHA must be a full 40-hex commit; nothing done"
 dry=0
 case "${1:-}" in
@@ -154,7 +162,8 @@ if [ $dry = 0 ]; then
   if [ -n "$WANT" ]; then flock -w 900 8 || fail "another pull did not finish within 900s; nothing done"
   else flock -n 8 || { log "another pull is running"; exit 0; }; fi
 fi
-# A release check holds staging on its commit until the hold's time; the timer's own runs leave it alone.
+# A release check holds staging on its commit until the hold's time (an interrupted check cannot keep it for ever); the timer's own runs leave it alone.
+if [ -n "$WANT" ] && [ $dry = 0 ]; then echo $(( $(date +%s) + ${STAGING_HOLD_S:-3600} )) > "$PSTATE/hold"; fi
 if [ -z "$WANT" ]; then
   until=$(cat "$PSTATE/hold" 2>/dev/null || true)
   if [[ $until =~ ^[0-9]{1,12}$ ]] && [ "$(date +%s)" -lt "$until" ]; then log "held for a release check until $(date -d "@$until" -Is); nothing done"; exit 0; fi
@@ -220,6 +229,7 @@ PY
 ) || true
 [[ $next_sha =~ ^[0-9a-f]{64}$ ]] || fail "the manifest of $main_sha was refused; nothing downloaded"
 [ $dry = 1 ] || stamp=$stamp_path
+[ $dry = 1 ] || sha256 "$tmp/manifest.json" > "$PSTATE/manifest-$main_sha.sha256"
 
 # lockfile unchanged from the live release: deploy.sh hard-links its node_modules, so only the build is downloaded
 live=; [ -L "$ROOT/current" ] && live=$(readlink -f -- "$ROOT/current")

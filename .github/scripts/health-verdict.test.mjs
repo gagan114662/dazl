@@ -13,7 +13,9 @@ import { verdict } from '../../ops/health-smoke.mjs'
 const SMOKE = new URL('../../ops/health-smoke.mjs', import.meta.url).pathname
 const COMMIT = 'a'.repeat(40)
 let status = 200, body = { ok: true, commit: COMMIT, instance: 'i-1' }, raw = null
+let redirect = false
 const server = http.createServer((req, res) => {
+  if (redirect && req.url === '/api/health') { res.writeHead(302, { location: '/elsewhere' }); return res.end() }
   res.writeHead(status, { 'content-type': 'application/json' }); res.end(raw ?? JSON.stringify(body))
 })
 await new Promise(r => server.listen(0, '127.0.0.1', r))
@@ -72,4 +74,12 @@ test('--judge reads a curl answer for the deploy script: identity reports an unh
 test('verdict is null only for a healthy answer', () => {
   assert.equal(verdict(200, { ok: true, commit: COMMIT }, { commit: COMMIT }), null)
   assert.notEqual(verdict(200, { ok: 'true', commit: COMMIT }, { commit: COMMIT }), null)
+})
+
+test('refused: a redirect is never followed to a healthy answer', async () => {
+  answer(200, { ok: true, commit: COMMIT }); redirect = true
+  try {
+    const r = await probe(COMMIT)
+    assert.equal(r.code, 1); assert.match(r.err, /HTTP 302/)
+  } finally { redirect = false }
 })

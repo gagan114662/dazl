@@ -26,7 +26,19 @@ class InstallerTest(unittest.TestCase):
         self.store = self.t / 'store'; self.mirror = self.t / 'mirror.git'
         (self.t / 'bin').mkdir()
         # no systemd here: the staging unit's settings come from this stand-in
-        (self.t / 'bin' / 'systemctl').write_text('#!/bin/sh\necho "PROD_ENV_FILE=/etc/prod.env MIN_FREE_BYTES=1"\n')
+        # `start` stands for the unit running pull-prebuilt.sh: it takes the request file the installer wrote
+        (self.t / 'bin' / 'systemctl').write_text('''#!/bin/sh
+P=$STUB_PSTATE
+case "$1" in
+  show) echo "PROD_ENV_FILE=/etc/prod.env STAGING_PREBUILT_STATE=$P" ;;
+  start) [ -z "$STUB_HANG" ] || sleep 20
+         read sha dep < "$P/want" || exit 1; rm -f "$P/want"
+         echo "staging sha=$sha deploy=$dep" >> "$RAN"
+         [ "${STAGING_EXIT:-0}" = 0 ] || exit 1
+         echo "manifest-of-$sha" > "$P/manifest-$sha.sha256" ;;
+  stop) echo "stop $2" >> "$RAN" ;;
+esac
+''')
         (self.t / 'bin' / 'systemctl').chmod(0o755)
 
     def tearDown(self):
@@ -61,9 +73,16 @@ class InstallerTest(unittest.TestCase):
         e = {'PATH': f"{self.t / 'bin'}:{os.environ['PATH']}", 'HOME': str(self.t), 'RAN': str(self.t / 'ran.log'),
              'DAZL_REPO_URL': str(repo or self.repo), 'DAZL_RELEASE_STORE': str(self.store), 'DAZL_RELEASE_MIRROR': str(self.mirror),
              'DAZL_RELEASE_LOCK': str(self.t / 'lock'), 'PROD_PORTCONF_DIR': str(self.t / 'portconf'),
-             'DAZL_STAGING_PSTATE': str(self.t / 'pstate')}
+             'DAZL_STAGING_PSTATE': str(self.t / 'pstate'), 'STUB_PSTATE': str(self.t / 'pstate')}
         e.update(env)
         return subprocess.run(['bash', str(INSTALLER), *args], env=e, capture_output=True, text=True, timeout=120)
+
+    def release(self, sha, *flags):
+        """What the workflow does: staging, its checks (recorded by --staged), then production. Returns the production run."""
+        for step in (('--staging', sha), ('--staged', sha)):
+            r = self.run_installer(*step)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        return self.run_installer(*flags, sha)
 
     def ran(self):
         p = self.t / 'ran.log'
@@ -75,9 +94,9 @@ class InstallerTest(unittest.TestCase):
 
     def test_a_commit_on_main_runs_its_own_deploy_script_and_becomes_current(self):
         self.commit('first'); b = self.commit('second')
-        r = self.run_installer(b)
+        r = self.release(b)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.ran(), [f'second deploy {b}'])
+        self.assertEqual(self.ran()[-1], f'second deploy {b}')
         self.assertEqual(self.current(), b)
 
     def test_a_commit_that_is_not_on_main_is_refused_and_nothing_of_it_runs(self):
@@ -99,19 +118,20 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(self.ran(), [])
 
     def test_a_failed_deploy_leaves_the_last_release_current(self):
-        good = self.commit('good'); self.assertEqual(self.run_installer(good).returncode, 0)
+        good = self.commit('good'); self.assertEqual(self.release(good).returncode, 0)
         bad = self.commit('bad', prod_exit=1)
-        r = self.run_installer(bad)
+        r = self.release(bad)
         self.assertEqual(r.returncode, 1)
         self.assertEqual(self.current(), good)
 
     def test_the_deploy_keys_single_argument_is_split(self):
         sha = self.commit('one')
+        for step in ('--staging', '--staged'): self.assertEqual(self.run_installer(f'{step} {sha}').returncode, 0)
         self.assertEqual(self.run_installer(f'--bridge-check=warn {sha}').returncode, 0)
-        self.assertEqual(self.ran(), [f'one deploy {sha} --bridge-check=warn'])
+        self.assertEqual(self.ran()[-1], f'one deploy {sha} --bridge-check=warn')
 
     def test_rollback_and_status_use_the_last_release_and_need_no_network(self):
-        sha = self.commit('one'); self.assertEqual(self.run_installer(sha).returncode, 0)
+        sha = self.commit('one'); self.assertEqual(self.release(sha).returncode, 0)
         r = self.run_installer('--rollback', repo=self.t / 'gone')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.ran()[-1], 'one deploy --rollback')
@@ -126,35 +146,94 @@ class InstallerTest(unittest.TestCase):
         old = self.commit('old', installer=False)
         r = self.run_installer(old)
         self.assertEqual(r.returncode, 1, 'no release to take scripts from yet'); self.assertEqual(self.ran(), [])
-        new = self.commit('new'); self.assertEqual(self.run_installer(new).returncode, 0)
-        r = self.run_installer(old)
+        new = self.commit('new'); self.assertEqual(self.release(new).returncode, 0)
+        r = self.release(old)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.ran()[-1], f'new deploy {old}')
 
     def test_an_edited_unpacked_copy_is_replaced_before_it_runs(self):
-        sha = self.commit('one'); self.assertEqual(self.run_installer(sha).returncode, 0)
+        sha = self.commit('one'); self.assertEqual(self.release(sha).returncode, 0)
         script = self.store / sha / 'ops/prod/deploy-prod.sh'
         script.write_text('#!/usr/bin/env bash\necho tampered >> "$RAN"\n')
-        self.assertEqual(self.run_installer(sha).returncode, 0)
-        self.assertEqual(self.ran(), [f'one deploy {sha}', f'one deploy {sha}'])
+        self.assertEqual(self.release(sha).returncode, 0)
+        self.assertEqual([l for l in self.ran() if 'deploy' in l and 'staging' not in l], [f'one deploy {sha}', f'one deploy {sha}'])
 
-    def test_staging_runs_the_releases_own_staging_scripts_holds_staging_and_does_not_deploy_production(self):
+    def test_staging_asks_the_staging_unit_to_deploy_this_commit_with_the_releases_own_script_and_does_not_deploy_production(self):
         sha = self.commit('one')
         r = self.run_installer('--staging', sha)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.ran(), [f'one staging sha={sha} deploy={self.store}/{sha}/ops/staging/deploy.sh env=/etc/prod.env,1'])
-        self.assertGreater(int((self.t / 'pstate' / 'hold').read_text()), 0)
+        self.assertEqual(self.ran(), [f'staging sha={sha} deploy={self.store}/{sha}/ops/staging/deploy.sh'])
+        self.assertFalse((self.t / 'pstate' / 'want').exists(), 'the request is taken once')
         self.assertIsNone(self.current(), 'staging does not move the production scripts')
+        record = (self.store / '.staging' / sha).read_text()
+        self.assertIn(f'ops_tree={self.tree_of(sha)}', record)
+        self.assertIn(f'staging_manifest=manifest-of-{sha}', record)
 
     def test_the_single_argument_form_of_staging_is_split(self):
         sha = self.commit('one')
         self.assertEqual(self.run_installer(f'--staging {sha}').returncode, 0)
         self.assertEqual(len(self.ran()), 1); self.assertIn('staging sha=', self.ran()[0])
 
-    def test_a_staging_failure_fails_the_run(self):
+    def test_a_staging_failure_fails_the_run_and_leaves_no_record(self):
         sha = self.commit('one')
         r = self.run_installer('--staging', sha, STAGING_EXIT='1')
         self.assertEqual(r.returncode, 1); self.assertIn('dazl.ai is untouched', r.stderr)
+        self.assertFalse((self.store / '.staging' / sha).exists()); self.assertFalse((self.t / 'pstate' / 'want').exists())
+
+    def test_a_staging_run_past_its_allowance_is_stopped(self):
+        sha = self.commit('one')
+        r = self.run_installer('--staging', sha, STUB_HANG='1', DAZL_STAGING_RUN_S='1')
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('stop dazl-staging-prebuilt.service', self.ran())
+
+    # Intent (review): the installed entry point itself refuses production without a staging pass of the same commit and scripts.
+    def test_production_is_refused_without_a_pass_on_staging(self):
+        sha = self.commit('one')
+        r = self.run_installer(sha)
+        self.assertEqual(r.returncode, 1); self.assertIn('no current pass on staging', r.stderr)
+        self.assertEqual(self.ran(), [])
+        self.assertEqual(self.run_installer('--staging', sha).returncode, 0)
+        r = self.run_installer(sha)
+        self.assertEqual(r.returncode, 1, 'staging deployed but its checks are not on record'); self.assertEqual(len(self.ran()), 1)
+
+    def test_a_pass_is_for_one_release_only(self):
+        sha = self.commit('one')
+        self.assertEqual(self.release(sha).returncode, 0)
+        r = self.run_installer(sha)
+        self.assertEqual(r.returncode, 1); self.assertIn('no current pass', r.stderr)
+
+    def test_a_pass_for_other_scripts_or_an_old_pass_is_refused(self):
+        sha = self.commit('one')
+        for step in ('--staging', '--staged'): self.assertEqual(self.run_installer(step, sha).returncode, 0)
+        rec = self.store / '.passed' / sha; text = rec.read_text()
+        rec.write_text(text.replace(self.tree_of(sha), '0' * 40))
+        self.assertEqual(self.run_installer(sha).returncode, 1)
+        rec.write_text(text)
+        r = self.run_installer(sha, DAZL_PASS_TTL_S='-1')
+        self.assertEqual(r.returncode, 1); self.assertIn('no current pass', r.stderr)
+        self.assertEqual(self.run_installer(sha).returncode, 0)
+
+    def test_the_checks_cannot_be_recorded_for_a_commit_that_never_reached_staging(self):
+        sha = self.commit('one')
+        r = self.run_installer('--staged', sha)
+        self.assertEqual(r.returncode, 1); self.assertIn('--staging first', r.stderr)
+
+    # Intent (review): cached scripts run as root, so a copy changed or made writable after unpacking is never run.
+    def test_a_changed_or_writable_cached_copy_is_not_run_by_rollback_or_status(self):
+        sha = self.commit('one'); self.assertEqual(self.release(sha).returncode, 0)
+        script = self.store / sha / 'ops/prod/deploy-prod.sh'
+        script.write_text('#!/usr/bin/env bash\necho tampered >> "$RAN"\n')
+        for mode in ('--rollback', '--status'):
+            r = self.run_installer(mode, repo=self.t / 'gone')
+            self.assertEqual(r.returncode, 1, mode); self.assertIn('is not what was unpacked', r.stderr)
+        self.assertNotIn('tampered', ' '.join(self.ran()))
+        self.assertEqual(self.release(sha).returncode, 0, 'a release unpacks afresh')
+        script.chmod(0o777)
+        r = self.run_installer('--status', repo=self.t / 'gone')
+        self.assertEqual(r.returncode, 1); self.assertIn('someone else owns or can write', r.stderr)
+
+    def tree_of(self, sha):
+        return git(self.repo, 'rev-parse', f'{sha}:ops')
 
 
 if __name__ == '__main__':

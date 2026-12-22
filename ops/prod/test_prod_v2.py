@@ -32,8 +32,8 @@ from test_prod_prebuilt import STUBS as V1_STUBS  # noqa: E402  (curl, git and s
 INSTALLER = HERE.parent / 'release' / 'installer.sh'   # installed as /usr/local/lib/dazl-prod/deploy-prod.sh
 SOURCE = {'deploy-prod.sh': INSTALLER, 'run-release.sh': HERE / 'run-release.sh'}
 PINNED = {
-    'deploy-prod.sh': '9fc8f15d4a822d7c6aacd5cd24a64538948b1eb5576ee2bfe256351e9b0166ae',
-    'run-release.sh': '8ef36a7f0f0c2390d7fcb1b2d1388334fcf6e38e43c98dd7b2331b0c54341b0c',
+    'deploy-prod.sh': '84c457c0a6e970473041d27466ad34d9087c52a756ae98f772201a3dc8df0aa2',
+    'run-release.sh': 'c3868ee13a717e7598b343fe9257775b58ace6ebd798bc0cb017c901ef14b8aa',
 }
 # The scripts a release brings (ops/prod, with the two shared helpers one folder up): the sandbox lays them out like a release.
 BUNDLE = ('deploy-prod.sh', 'pull-release.sh', 'run-release.sh', 'check-pages.py', 'check-hydration.mjs', 'check-bridge.py')
@@ -68,6 +68,29 @@ class ThreadpoolIsSetBeforeStart(unittest.TestCase):
             r = subprocess.run(['bash', str(HERE / 'run-release.sh'), '3105'], env=env, capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn('POOL=32', r.stdout)
+
+    # Intent (review): a port file that names a release's runner must never be served by the installed copy instead.
+    def run_entry(self, runner):
+        env = {k: v for k, v in os.environ.items() if k != 'DAZL_RUNNER'}
+        env.update(DAZL_RUNNER=runner, DAZL_RELEASE='/nowhere/dazl-0123abcd-prod')
+        return subprocess.run(['bash', str(HERE / 'run-release.sh'), '3105'], env=env, capture_output=True, text=True)
+
+    def test_a_named_runner_that_is_missing_or_not_a_release_runner_is_refused(self):
+        with tempfile.TemporaryDirectory() as t:
+            gone = f'{t}/{"a" * 40}/ops/prod/run-release.sh'
+            for bad in (gone, '/bin/true', f'{t}/not-a-sha/ops/prod/run-release.sh'):
+                r = self.run_entry(bad)
+                self.assertEqual(r.returncode, 2, bad)
+                self.assertIn("is not an unpacked release's run-release.sh", r.stderr)
+
+    def test_the_unit_entry_point_hands_over_to_the_release_runner_it_names(self):
+        with tempfile.TemporaryDirectory() as t:
+            runner = Path(t) / ('b' * 40) / 'ops/prod/run-release.sh'
+            runner.parent.mkdir(parents=True)
+            runner.write_text('#!/usr/bin/env bash\necho "RELEASE RUNNER got $1 runner=${DAZL_RUNNER:-unset}"\n')
+            r = self.run_entry(str(runner))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn('RELEASE RUNNER got 3105 runner=unset', r.stdout)
 
 
 class RepoCopiesAreTheBoxCopies(unittest.TestCase):

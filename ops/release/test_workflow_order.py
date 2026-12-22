@@ -46,11 +46,11 @@ class WorkflowOrder(unittest.TestCase):
         calls, failed = self.play()
         self.assertIsNone(failed)
         ssh = [c for c in calls if c.startswith('ssh')]
-        self.assertEqual(ssh, [f'ssh installer --staging {SHA}', f'ssh installer {SHA}'])
+        self.assertEqual(ssh, [f'ssh installer --staging {SHA}', f'ssh installer --staged {SHA}', f'ssh installer {SHA}'])
         batches = [c for c in calls if 'run-batch' in c]
         self.assertEqual([b.split()[3] for b in batches], ['https://staging.dazl.ai', 'https://dazl.ai'])
-        self.assertLess(calls.index(ssh[1]), calls.index(batches[1]))
-        self.assertLess(calls.index(batches[0]), calls.index(ssh[1]), 'staging is checked before production is touched')
+        self.assertLess(calls.index(ssh[2]), calls.index(batches[1]))
+        self.assertLess(calls.index(batches[0]), calls.index(ssh[1]), 'the pass is recorded only after the staging checks')
 
     def test_a_failing_staging_check_stops_before_production_is_touched(self):
         calls, failed = self.play(fail='run-batch.mjs ops/acceptance/batches/x.json https://staging.dazl.ai')

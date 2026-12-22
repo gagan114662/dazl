@@ -55,10 +55,11 @@ class CarryStatic(unittest.TestCase):
 
     def test_a_name_in_the_list_cannot_reach_outside_the_static_folder(self):
         old = release(self.root, 'one', ['chunks/a.js']); new = release(self.root, 'two', ['chunks/b.js'])
-        (self.root / 'secret').write_text('x')
-        (old / '.next' / 'dazl-own-static').write_text('./../../../../secret\n./chunks/a.js\n')
+        # Climbing out of static/ lands in a different folder for each release, so a missing guard would write into the new release's.
+        (self.root / 'one' / 'x').mkdir(); (self.root / 'one' / 'x' / 'secret').write_text('x')
+        (old / '.next' / 'dazl-own-static').write_text('./../../../x/secret\n./chunks/a.js\n')
         carry(old, new)
-        self.assertFalse((new / '.next' / 'secret').exists()); self.assertFalse((self.root / 'two' / 'secret').exists())
+        self.assertFalse((self.root / 'two' / 'x' / 'secret').exists(), 'a name that climbs out of static/ is ignored')
         self.assertTrue(self.has(new, 'chunks/a.js'))
 
     def test_a_release_without_static_files_is_refused(self):
