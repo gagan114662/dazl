@@ -57,3 +57,31 @@ test('a link that is down leaves the thread ungraded and the reply unwritten; no
   assert.deepEqual(await draftReply(d, 't1', listThreads(d, 't1', 10)[0].id, { sells: '', website: '' }, { fetchImpl: down.fetchImpl, master }), { error: 'upstream' })
   noKeyLeft(down.calls)
 }))
+
+// Intent (task brief, 2026-12-21): the later switch to API keys is one setting, off until set; once on, an account with no key of
+// its own is served by the platform key instead of being told it has no key.
+const withEnv = async <T>(vars: Record<string, string>, fn: () => Promise<T>): Promise<T> => {
+  const before = Object.keys(vars).map(n => process.env[n])
+  Object.assign(process.env, vars)
+  try { return await fn() } finally { Object.keys(vars).forEach((n, i) => { if (before[i] === undefined) delete process.env[n]; else process.env[n] = before[i] }) }
+}
+const PLATFORM = 'sk-ant-' + 'p'.repeat(90) + 'BBBB'
+function anthropic(text: string) {
+  const seen: { url: string; key: string | null }[] = []
+  const fetchImpl = (async (input: unknown, init?: RequestInit) => {
+    seen.push({ url: String(input), key: new Headers(init?.headers).get('x-api-key') })
+    return Response.json({ content: [{ type: 'text', text }], usage: { input_tokens: 100, output_tokens: 30 }, model: 'claude-sonnet-4-6', stop_reason: 'end_turn' })
+  }) as unknown as typeof fetch
+  return { seen, fetchImpl }
+}
+test('with the api_key setting on, an account without a key is drafted for with the platform key', () => withEnv({ DAZL_MODEL_ACCESS: 'api_key', DAZL_TRIAL_ANTHROPIC_KEY: PLATFORM }, async () => {
+  const d = setup(false), a = anthropic('Shared inbox plus a light sequencer works for a team that size.')
+  const out = await draftReply(d, 't1', listThreads(d, 't1', 10)[0].id, { sells: 'Sales software', website: '' }, { fetchImpl: a.fetchImpl, master, now: 1_800_000_000 })
+  assert.deepEqual(out, { draft: 'Shared inbox plus a light sequencer works for a team that size.', status: 'draft' })
+  assert.deepEqual(a.seen.map(s => s.key), [PLATFORM])
+}))
+test('with the setting off, an account without a key still gets no_key even when a platform key is configured', () => withEnv({ DAZL_TRIAL_ANTHROPIC_KEY: PLATFORM }, async () => {
+  const d = setup(false), a = anthropic('x')
+  assert.deepEqual(await draftReply(d, 't1', listThreads(d, 't1', 10)[0].id, { sells: '', website: '' }, { fetchImpl: a.fetchImpl, master }), { error: 'no_key' })
+  assert.equal(a.seen.length, 0)
+}))

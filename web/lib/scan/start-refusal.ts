@@ -1,4 +1,5 @@
 import { knownErrorCopy } from '../error-copy.ts'
+import { WAITING_LIST_COPY } from './waiting-list-copy.ts'
 import { offersPlanInterest } from '../plan-interest-copy.ts'
 import { NO_KEY_SCAN_REFUSED, quotaUsedUp, trialExhaustedCopy } from '../trial-copy.ts'
 
@@ -42,6 +43,7 @@ const ROWS: Record<string, Row> = {
   website_review_unavailable: { say: `The website review could not be checked just now. ${NOTHING} Describe who you want to reach and start again.`, action: CHANGE },
   offer_conflict: { say: `This search needs to know what you sell, and what was sent does not settle it. ${NOTHING} Say what you sell in a few words.`, action: SELLS },
   offer_unreadable: { say: `What you sell could not be read from your account just now. ${NOTHING} Wait a minute, then start the search again.`, action: SELLS },
+  waiting_list: { say: WAITING_LIST_COPY, action: { label: 'Open Leads', href: '/app/leads' } },
   scan_active: { say: 'A search is still running or finishing. Wait for it to end before starting another.', action: RUNNING },
   qa_isolation_unavailable: { say: `This kind of search cannot run on this site right now. ${NOTHING} Start an ordinary search from here.`, action: CHANGE },
   qa_local_busy: { say: `The worker for this kind of search is busy. ${NOTHING} Wait a minute, then start it again.`, action: CHANGE },

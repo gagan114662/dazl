@@ -8,6 +8,7 @@ import { cleanText } from '@/lib/validate'
 import { clientIp, rateLimit } from '@/lib/rate-limit'
 import { searchStarted } from '@/lib/analytics/funnel'
 import { getScanDb, requireUser } from '@/lib/scan/service'
+import { onWaitingList, WAITING_LIST_COPY } from '@/lib/scan/waiting-list'
 import { isHistoricalSearch } from '@/lib/scan/retry-same-search'
 import { saveTypedOffer } from '@/lib/scan/typed-offer'
 import { sameOriginJson } from '@/lib/same-origin'
@@ -49,6 +50,7 @@ export async function POST(req: NextRequest) {
   const user = await requireUser()
   if (!user) return NextResponse.json({ error: 'Not signed in' }, { status: 401 })
   const no = denied(user, 'operate'); if (no) return no
+  if (onWaitingList(user.tenantId)) return NextResponse.json({ error: 'waiting_list', message: WAITING_LIST_COPY }, { status: 403 })
 
   // GetFoolish/dazl-qa#43: a request that names itself (Idempotency-Key, or operation_key in the body) is answered with the job
   // it already started, if it did: before any check that the first start itself changed (the active slot, the month's count,

@@ -30,7 +30,7 @@ export interface OperatorKey { vendor: 'anthropic'; key: string }
 
 // The shared key that funds trial scans. Absent means the trial is off and keyless
 // accounts behave exactly as before (asked for their own key up front).
-export function operatorKey(env: NodeJS.ProcessEnv = process.env): OperatorKey | null {
+export function operatorKey(env: Record<string, string | undefined> = process.env): OperatorKey | null {
   const key = env.DAZL_TRIAL_ANTHROPIC_KEY?.trim()
   return key ? { vendor: 'anthropic', key } : null
 }

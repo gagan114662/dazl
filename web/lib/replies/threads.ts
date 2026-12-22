@@ -10,6 +10,8 @@ import { readKey, keyStatus } from '../llm/key-store.ts'
 import { readSellerProfile } from '../auth-db.ts'
 import { getDb } from '../db/client.ts'
 import { providers, ProviderError } from '../llm/provider.ts'
+import { platformKey } from '../llm/model-access.ts'
+import { setModelKeyOwner } from '../ops/model-credential.ts'
 import type { Vendor } from '../llm/vendors.ts'
 
 // Reviewed thread replies: surface fresh Reddit/X threads where a buyer asks a question the
@@ -140,10 +142,13 @@ export async function gradeBuyerIntent(
 ): Promise<BuyerIntent | 'no' | null> {
   // The subscription link when it is configured (no key is read or sent); otherwise the account's own key.
   const viaLink = subscriptionLink() !== null
-  const vendor = viaLink ? 'anthropic' as const : (keyStatus(db, tenantId)[0]?.vendor ?? null) as Vendor | null
+  const own = viaLink ? null : (keyStatus(db, tenantId)[0]?.vendor ?? null) as Vendor | null
+  const platform = viaLink || own ? null : platformKey()
+  const vendor = viaLink ? 'anthropic' as const : own ?? platform?.vendor ?? null
   if (!vendor) return null
+  if (platform) setModelKeyOwner('platform')
   // readKey, not getKey: an unreadable stored key must leave rows ungraded, never 500 the refresh.
-  const key = viaLink ? '' : readKey(db, tenantId, vendor, deps.master).key
+  const key = viaLink ? '' : platform ? platform.key : readKey(db, tenantId, vendor, deps.master).key
   if (!viaLink && !key) return null
   let out: string
   try {
@@ -309,9 +314,12 @@ export async function draftReply(db: Database.Database, tenantId: string, thread
   if (!t) return { error: 'not_found' }
   // The subscription link when it is configured (no key is read or sent); otherwise the account's own key.
   const viaLink = subscriptionLink() !== null
-  const vendor = viaLink ? 'anthropic' as const : (keyStatus(db, tenantId)[0]?.vendor ?? null) as Vendor | null
+  const own = viaLink ? null : (keyStatus(db, tenantId)[0]?.vendor ?? null) as Vendor | null
+  const platform = viaLink || own ? null : platformKey()
+  const vendor = viaLink ? 'anthropic' as const : own ?? platform?.vendor ?? null
   if (!vendor) return { error: 'no_key' }
-  const read = viaLink ? { unreadable: false, key: '' } : readKey(db, tenantId, vendor, deps.master)
+  if (platform) setModelKeyOwner('platform') // the operator's key, not the workspace's (lib/ops/model-credential.ts)
+  const read = viaLink ? { unreadable: false, key: '' } : platform ? { unreadable: false, key: platform.key } : readKey(db, tenantId, vendor, deps.master)
   if (read.unreadable) return { error: 'key_unreadable' }
   const key = read.key
   if (!viaLink && !key) return { error: 'no_key' }

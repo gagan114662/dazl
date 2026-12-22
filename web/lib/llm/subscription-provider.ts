@@ -8,6 +8,7 @@ import { gatewayBusy, gatewayBusyPause, GATEWAY_BUSY_RETRIES, provenProviderLimi
 import { configuredTimeoutMs } from './timeout-env.ts'
 import { modelCostUsd, reserveScanSpend, servedCostUsd } from '../scan/spend-cap.ts'
 import { CODEX_MODEL, CODEX_TRANSPORT, onChatgptTest } from './chatgpt-test.ts'
+import { apiKeyAccess } from './model-access.ts'
 
 export const SUBSCRIPTION_MODEL = 'claude-sonnet-4-6'
 const LINK_MAX_TOKENS = 4096
@@ -16,7 +17,7 @@ const LINK_MAX_PROMPT_BYTES = 32000
 export interface SubscriptionLink { url: string; token: string }
 export function subscriptionLink(env: Record<string, string | undefined> = process.env): SubscriptionLink | null {
   const raw = env.HERMES_GATEWAY_URL?.trim(), token = env.DAZL_HERMES_GATEWAY_TOKEN?.trim()
-  if (!raw || !token || env.DAZL_HERMES_SEARCH !== '1') return null
+  if (!raw || !token || env.DAZL_HERMES_SEARCH !== '1' || apiKeyAccess(env)) return null
   let u: URL
   try { u = new URL(raw) } catch { return null }
   if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password) return null
