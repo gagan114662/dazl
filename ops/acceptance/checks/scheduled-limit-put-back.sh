@@ -3,7 +3,8 @@
 # commit is the one under check, and that commit must hold the rule and call it where a search ends. A real limit cannot be caused
 # from outside, so a real put-back is not shown here.
 set -euo pipefail
-live=$(curl -fsS --max-time 30 "$BASE_URL/api/health" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(j.commit||"")})')
+node ops/health-smoke.mjs "$BASE_URL" "$SHA" 30000 || { echo "FAIL: $BASE_URL is not healthy on $SHA"; exit 1; }
+live=$SHA
 [ "$live" = "$SHA" ] || { echo "live commit is ${live:-unknown}, expected $SHA"; exit 1; }
 has() { git grep -q -F -e "$2" "$SHA" -- "$1" 2>/dev/null || { echo "$1 in $SHA lacks: $2"; exit 1; }; }
 has web/lib/scan/put-back.ts "if (n === 0 || n !== limit.calls) return false"

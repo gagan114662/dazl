@@ -20,6 +20,7 @@ LIB=$ROOT/usr/local/lib/dazl-uptime UNITS=$ROOT/etc/systemd/system ETC=$ROOT/etc
 install -d -m 755 "$LIB" "$UNITS"
 install -d -m 700 "$ETC"
 install -m 644 "$HERE/probe.mjs" "$LIB/probe.mjs"
+install -m 644 "$HERE/../health-smoke.mjs" "$LIB/health-smoke.mjs"
 install -m 755 "$HERE/send-test-alert.sh" "$LIB/send-test-alert.sh"
 install -m 644 "$HERE/dazl-uptime-system.service" "$UNITS/dazl-uptime.service"
 install -m 644 "$HERE/dazl-uptime.timer" "$UNITS/dazl-uptime.timer"

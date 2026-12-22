@@ -73,6 +73,8 @@ fetch() {
   [ $st = 0 ] || fail "could not fetch the manifest of $sha (curl exit $st): $(head -c 300 "$tmp/err")"
   [ "$code" != 404 ] || fail "no prebuilt build is published for $sha: run the prod-prebuilt workflow for it (workflow_dispatch, sha=$sha); nothing done"
   [ "$code" = 200 ] || fail "could not fetch the manifest of $sha (HTTP $code); nothing done"
+  # The release record pins the build manifest staging saw: a manifest that changed since is a different build.
+  [ -z "${PROD_EXPECT_MANIFEST_SHA256:-}" ] || [ "$(sha256 "$tmp/m.json")" = "$PROD_EXPECT_MANIFEST_SHA256" ] || fail "the published build of $sha is not the one staging was checked against; nothing done"
   box_arch=${PROD_NODE_ARCH:-$(node -p process.arch)}; box_abi=${PROD_NODE_ABI:-$(node -p process.versions.modules)}
   read -r next_sha next_bytes next_unp mods_sha mods_bytes mods_unp lock_sha < <(manifest "$tmp/m.json" "$sha" "$box_arch" "$box_abi" || echo FAIL)
   [[ ${next_sha:-} =~ ^[0-9a-f]{64}$ ]] || fail "the manifest of $sha was refused; nothing downloaded"

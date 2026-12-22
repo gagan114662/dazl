@@ -11,8 +11,7 @@ if ! git grep -q -e "^const CSP_HEADER = 'content-security-policy-report-only'$"
   echo "web/proxy.ts in $SHA does not declare the report-only policy; this historical check cannot validate it"
   exit 1
 fi
-live=$(curl -fsS --max-time 30 "$BASE_URL/api/health" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(j.commit||"")})')
-[ "$live" = "$SHA" ] || { echo "live commit is ${live:-unknown}, expected $SHA"; exit 1; }
+node ops/health-smoke.mjs "$BASE_URL" "$SHA" 30000 || { echo "FAIL: $BASE_URL is not healthy on $SHA"; exit 1; }
 # the release (non-development) value of PUBLIC_CONTENT_SECURITY_POLICY in the commit under check
 POLICY=$(git show "$SHA:web/next.config.ts" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
   const m=[...s.matchAll(/^const PUBLIC_CONTENT_SECURITY_POLICY = process\.env\.NODE_ENV === .development. \? LEGACY_CONTENT_SECURITY_POLICY\s*:\s*"([^"\n]+)"/gm)]

@@ -130,7 +130,7 @@ test('#1061: a legacy $ROOT/current-sha naming main is never read (the opt-in is
 // publish step deletes this commit's manifest asset BEFORE uploading the archives, and uploads the manifest last.
 test('#1061: the publish step removes the old manifest before replacing the archives, and uploads the manifest last', () => {
   const wf = readFileSync(fileURLToPath(new URL('../../.github/workflows/staging-prebuilt.yml', import.meta.url)), 'utf8')
-  const step = wf.slice(wf.indexOf('- name: Publish to the staging-prebuilt prerelease'), wf.indexOf('- name: Keep the newest 3'))
+  const step = wf.slice(wf.indexOf('- name: Publish to the staging-prebuilt prerelease'), wf.indexOf('- name: Keep the newest 5'))
   const del = step.search(/gh api -X DELETE "repos\/\$REPO\/releases\/assets\/\$mid"/)
   const archives = step.indexOf('gh release upload "$TAG" -R "$REPO" --clobber "staging-next-$SHA.tgz"')
   const manifest = step.indexOf('gh release upload "$TAG" -R "$REPO" --clobber "staging-prebuilt-$SHA.json"')

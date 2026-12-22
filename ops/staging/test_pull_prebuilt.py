@@ -78,8 +78,10 @@ printf '%s' "$STAGING_BUILD" > "$T/build-cmd"
 echo run >> "$T/deploy-runs"
 [ ! -e "$T/deploy-fail" ] || exit 3
 [ ! -e "$T/deploy-hang" ] || sleep 600
+# the real deploy.sh exits 0 without deploying when another deploy holds its lock or the disk is low
+[ ! -e "$T/deploy-noop" ] || exit 0
 STATE=${STAGING_STATE_ROOT:-/var/lib/dazl-staging-deploy}
-new=$(cat "$T/deploy-main" 2>/dev/null || cat "$T/main")
+new=${STAGING_SHA:-$(cat "$T/deploy-main" 2>/dev/null || cat "$T/main")}
 cur=$(cat "$STATE/current-sha" 2>/dev/null || true)
 [ "$new" != "$cur" ] || exit 0
 rel="$T/root/releases/$new"; rm -rf "$rel"; mkdir -p "$rel/web"
@@ -102,6 +104,9 @@ def tgz(path, files):
 
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+ATT = '0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0'  # the installer's per-attempt id
 
 
 class PullPrebuiltTest(unittest.TestCase):
@@ -247,6 +252,128 @@ class PullPrebuiltTest(unittest.TestCase):
         r = self.run_pull()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn('nothing to back up', r.stdout); self.assertEqual(self.live(), B)
+
+    # --- a release check (ops/release/installer.sh): STAGING_SHA names the commit; the hold keeps the timer's runs off it --------
+    # Intent (the task's goal): "the same check list run on staging first": staging must serve exactly the release being checked,
+    # whether or not main has moved, and must not be moved off it by the timer while its checks run.
+    def test_a_named_commit_is_deployed_even_when_main_has_moved_on(self):
+        (self.t / 'main').write_text(C); self.publish(B); self.publish(C)
+        r = self.run_pull(STAGING_SHA=B)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.live(), B)
+        self.assertIn(f'staging-next-{B}.tgz', self.curl_log()); self.assertNotIn(C, self.curl_log())
+
+    def test_a_named_commit_that_is_already_live_succeeds_without_work(self):
+        self.publish(A)
+        r = self.run_pull(STAGING_SHA=A)
+        self.assertEqual(r.returncode, 0, r.stderr); self.assertFalse(self.deployed())
+
+    def test_a_named_commit_without_a_published_build_is_a_failure_not_a_wait(self):
+        r = self.run_pull(STAGING_SHA=B)
+        self.assert_refused(r, 'no prebuilt staging build of ' + B)
+
+    def test_a_named_commit_is_retried_even_when_it_failed_a_moment_ago(self):
+        self.publish(B); (self.t / 'pstate').mkdir(); (self.t / 'pstate' / f'failed-{B}').write_text('')
+        r = self.run_pull(STAGING_SHA=B)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertEqual(self.live(), B)
+
+    def test_a_named_commit_that_deploy_did_not_put_live_is_a_failure(self):
+        self.publish(B); (self.t / 'deploy-noop').write_text('')
+        r = self.run_pull(STAGING_SHA=B)
+        self.assertNotEqual(r.returncode, 0); self.assertIn('staging does not serve ' + B, r.stdout + r.stderr)
+
+    def test_a_malformed_named_commit_is_refused(self):
+        r = self.run_pull(STAGING_SHA='main')
+        self.assertNotEqual(r.returncode, 0); self.assertFalse(self.deployed()); self.assertEqual(self.curl_log(), '')
+
+    # Intent (review): the release installer starts this unit and hands it a request file, so the unit's own settings, lock and
+    # state folder apply; the hold lives in that folder and a failed check gives staging back at once.
+    def request(self, sha):
+        d = self.t / 'rel' / sha / 'ops/staging'; d.mkdir(parents=True)
+        for up in (d, d.parent, d.parent.parent, d.parent.parent.parent): up.chmod(0o755)  # writable by the owner only, whatever the umask
+        (d / 'deploy.sh').write_text((self.t / 'lib/deploy.sh').read_text()); (d / 'deploy.sh').chmod(0o755)
+        (self.t / 'pstate').mkdir(exist_ok=True); (self.t / 'pstate' / 'want').write_text(f'{sha} {d / "deploy.sh"} {ATT}\n')
+
+    def test_a_request_file_names_the_commit_and_is_taken_once_and_holds_staging(self):
+        (self.t / 'main').write_text(C); self.publish(B); self.publish(C); self.request(B)
+        r = self.run_pull()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertEqual(self.live(), B, 'the requested commit, not main, reaches deploy.sh')
+        self.assertFalse((self.t / 'pstate' / 'want').exists())
+        self.assertGreater(int((self.t / 'pstate' / 'hold').read_text().split()[0]), int(__import__('time').time()))
+        digest = (self.t / 'pstate' / f'manifest-{B}.sha256').read_text().strip()
+        self.assertEqual(len(digest), 64)
+        live = (self.t / 'pstate' / 'live').read_text().split()
+        self.assertEqual(live[:3], [B, digest, ATT], 'one record of which build is live, and which attempt put it there')
+        self.assertEqual(len(live[3]), 64, 'and which scripts did')
+        self.assertEqual((self.t / 'pstate' / 'hold').read_text().split()[1:], [B, ATT], 'the hold names the attempt that took it')
+
+    # Intent (review, seal the scripts): a release check may reuse a live commit only when this release's own scripts put it there.
+    def test_a_live_commit_is_reused_only_when_the_same_scripts_put_it_there(self):
+        self.publish(B); self.request(B)
+        self.assertEqual(self.run_pull().returncode, 0)
+        deploy = self.t / 'rel' / B / 'ops/staging' / 'deploy.sh'
+        (self.t / 'pstate' / 'want').write_text(f'{B} {deploy} 1111aaaa-0000-0000-0000-000000000000\n')
+        self.assertEqual(self.run_pull().returncode, 0)
+        self.assertEqual((self.t / 'pstate' / 'live').read_text().split()[2], '1111aaaa-0000-0000-0000-000000000000', 'a rerun is re-attested')
+        deploy.write_text(deploy.read_text() + '\n# another release\n')
+        (self.t / 'pstate' / 'want').write_text(f'{B} {deploy} 2222bbbb-0000-0000-0000-000000000000\n')
+        r = self.run_pull(); self.assertNotEqual(r.returncode, 0)
+        self.assertIn('other scripts', r.stderr)
+
+    # Intent (review): a commit live with no record of which build it is stays unconfirmed; a named release check refuses it.
+    def test_a_live_commit_with_an_unrecorded_build_is_not_confirmed_to_a_release_check(self):
+        self.publish(B); (self.t / 'pstate').mkdir(exist_ok=True)
+        (self.t / 'state/current-sha').write_text(B + '\n')
+        (self.t / 'pstate' / f'manifest-{B}.pending').write_text('b' * 64 + '\n')
+        self.request(B)
+        self.assertNotEqual(self.run_pull().returncode, 0)
+        self.assertFalse((self.t / 'pstate' / 'live').exists())
+
+    # Intent (review): a release pass names the build that is live, so a run that did not take the commit records no digest for it
+    # and never replaces the digest of the build still serving.
+    def test_a_run_that_does_not_make_the_commit_live_records_no_build_digest(self):
+        self.publish(B); self.request(B); (self.t / 'deploy-noop').write_text('')
+        self.assertNotEqual(self.run_pull().returncode, 0)
+        self.assertFalse((self.t / 'pstate' / f'manifest-{B}.sha256').exists())
+        (self.t / 'pstate' / f'manifest-{B}.sha256').write_text('a' * 64 + '\n')
+        (self.t / 'pstate' / 'want').write_text(f'{B} {self.t / "rel" / B / "ops/staging/deploy.sh"}\n')
+        self.assertNotEqual(self.run_pull().returncode, 0)
+        self.assertEqual((self.t / 'pstate' / f'manifest-{B}.sha256').read_text().strip(), 'a' * 64)
+
+    def test_a_request_for_a_script_outside_a_release_folder_is_refused(self):
+        self.publish(B); (self.t / 'pstate').mkdir()
+        (self.t / 'pstate' / 'want').write_text(f'{B} {self.t / "lib/deploy.sh"}\n')
+        r = self.run_pull()
+        self.assertNotEqual(r.returncode, 0); self.assertFalse(self.deployed())
+
+    def test_a_failed_release_check_gives_staging_back_to_the_timer(self):
+        self.publish(B); self.request(B); (self.t / 'deploy-noop').write_text('')
+        r = self.run_pull()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse((self.t / 'pstate' / 'hold').exists())
+
+    def test_a_request_refused_before_it_owns_the_hold_leaves_another_attempts_hold(self):
+        self.publish(B); (self.t / 'pstate').mkdir()
+        other = f'{int(__import__("time").time()) + 600} {A} 99999999-9999-4999-8999-999999999999'
+        (self.t / 'pstate' / 'hold').write_text(other + '\n')
+        d = self.t / 'rel' / B / 'ops/staging'; d.mkdir(parents=True); (d / 'deploy.sh').write_text('#!/bin/sh\n'); (d / 'deploy.sh').chmod(0o755)
+        (self.t / 'pstate' / 'want').write_text(f'{B} {d / "deploy.sh"} {ATT}\n')
+        # a bad setting stops the request after it is read and before it owns the hold
+        self.assertNotEqual(self.run_pull(STAGING_KEEP_BACKUPS='0').returncode, 0)
+        self.assertEqual((self.t / 'pstate' / 'hold').read_text().strip(), other)
+
+    def test_the_timers_run_leaves_staging_alone_while_a_release_check_holds_it(self):
+        self.publish(B); (self.t / 'pstate').mkdir()
+        (self.t / 'pstate' / 'hold').write_text(str(int(__import__('time').time()) + 600) + ' ' + B)
+        r = self.run_pull()
+        self.assertEqual(r.returncode, 0, r.stderr); self.assertIn('held for a release check', r.stdout)
+        self.assertFalse(self.deployed()); self.assertEqual(self.live(), A)
+
+    def test_an_expired_hold_lets_the_timer_move_staging_again(self):
+        self.publish(B); (self.t / 'pstate').mkdir()
+        (self.t / 'pstate' / 'hold').write_text(str(int(__import__('time').time()) - 5))
+        r = self.run_pull()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertEqual(self.live(), B)
 
     # --- refusals: nothing deployed, the live release unchanged -------------------------------------------------------
     def assert_refused(self, r, why):

@@ -1,4 +1,5 @@
 import { parseArgs } from 'node:util'
+import { isReady } from '../../ops/health-smoke.mjs'
 
 const pages = ['/', '/pricing', '/privacy', '/terms', '/sign-in', '/sign-up']
 const redirects = [
@@ -64,8 +65,9 @@ async function main() {
       return
     }
     const health = await response.json()
+    check(isReady(response.status, health), '/api/health ok', 'the answer is not ready: 200, ok true and a full commit')
     const commit = health?.commit
-    check(typeof commit === 'string' && /^[a-f0-9]{8,40}$/i.test(commit) && commit.toLowerCase().startsWith(expected),
+    check(typeof commit === 'string' && commit.startsWith(expected.toLowerCase()),
       '/api/health commit', `expected commit ${expected}`)
   })
 
