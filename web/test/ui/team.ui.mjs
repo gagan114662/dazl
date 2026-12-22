@@ -9,7 +9,8 @@
 //   3. the teammate (operator) gets no invite form and no Remove buttons;
 //   4. removal signs the teammate out of the shared workspace (#358); they can sign back in to their own workspace;
 //   5. a replayed link says it expired or was used; /app/join without a link says to open the emailed one;
-//   6. no horizontal scroll at 390px on any of these screens.
+//   6. no horizontal scroll at 390px on any of these screens;
+//   7. the owner's Remove and Revoke buttons keep their labels on one line at desktop and 390px.
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
@@ -39,6 +40,19 @@ async function shot(page, name) {
   }
   await page.setViewportSize({ width: 1280, height: 900 })
 }
+// Settings sets overflow-wrap:anywhere on the whole page, which let these short labels break mid-word ("Remo" / "ve").
+async function labelOnOneLine(page, name) {
+  for (const size of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(size)
+    const lines = await team(page).getByRole('button', { name, exact: true }).evaluate(button => {
+      const text = document.createRange()
+      text.selectNodeContents(button)
+      return new Set([...text.getClientRects()].map(r => Math.round(r.top))).size
+    })
+    assert.equal(lines, 1, `the ${name} label is on ${lines} lines at ${size.width}px`)
+  }
+  await page.setViewportSize({ width: 1280, height: 900 })
+}
 try {
   browser = await chromium.launch()
   // 1. the owner (the harness's seeded account) invites a teammate
@@ -53,6 +67,7 @@ try {
   assert.match(link, new RegExp(`^${base.replace(/[.]/g, '\\.')}/app/join#t=[a-f0-9]{64}$`))
   await team(owner).getByText(`${mateCredentials.email} (Scan and send, pending)`, { exact: true }).waitFor()
   await shot(owner, 'team-owner-invited')
+  await labelOnOneLine(owner, 'Revoke')
 
   // 2. the teammate signs up (a fresh account, its own workspace) and opens the link
   const mateCtx = await browser.newContext()
@@ -90,6 +105,7 @@ try {
   const member = team(owner).getByText(mateCredentials.email, { exact: true })
   await member.waitFor()
   await shot(owner, 'team-owner-members')
+  await labelOnOneLine(owner, 'Remove')
   await team(owner).getByRole('button', { name: 'Remove' }).click()
   await member.waitFor({ state: 'detached' })
   await mate.reload({ waitUntil: 'networkidle' })

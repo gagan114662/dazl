@@ -76,7 +76,7 @@ export default function TeamPanel() {
                   {ROLES.filter(r => owner || r !== 'owner').map(r => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
                 </select>
               ) : <span className="text-[#555]">{ROLE_LABEL[m.role]}</span>}
-              {admin && m.member_id !== ws.you.id && (owner || m.role !== 'owner') && <button className="underline underline-offset-2" onClick={async () => { if (await send('/api/workspace/members', 'DELETE', { member_id: m.member_id })) load() }}>Remove</button>}
+              {admin && m.member_id !== ws.you.id && (owner || m.role !== 'owner') && <button className="underline underline-offset-2 whitespace-nowrap" onClick={async () => { if (await send('/api/workspace/members', 'DELETE', { member_id: m.member_id })) load() }}>Remove</button>}
             </span>
           </li>
         ))}
@@ -91,7 +91,7 @@ export default function TeamPanel() {
           {link && <p className="text-[#555]">Send this one-time link to them (it works for 7 days, only for that email, and is shown only now): <code className="break-all select-all">{link}</code></p>}
           {invites.length > 0 && (
             <ul className="divide-y divide-[var(--line)]">
-              {invites.map(i => <li key={i.id} className="flex justify-between py-2"><span className="truncate">{i.email} ({ROLE_LABEL[i.role]}, pending)</span>{(owner || i.role !== 'owner') && <button className="underline underline-offset-2" onClick={async () => { if (await send('/api/workspace/invitations', 'DELETE', { id: i.id })) load() }}>Revoke</button>}</li>)}
+              {invites.map(i => <li key={i.id} className="flex justify-between gap-3 py-2"><span className="truncate">{i.email} ({ROLE_LABEL[i.role]}, pending)</span>{(owner || i.role !== 'owner') && <button className="underline underline-offset-2 whitespace-nowrap" onClick={async () => { if (await send('/api/workspace/invitations', 'DELETE', { id: i.id })) load() }}>Revoke</button>}</li>)}
             </ul>
           )}
         </div>
