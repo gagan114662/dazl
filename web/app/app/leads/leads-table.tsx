@@ -181,7 +181,7 @@ export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approve
                     : <span className="text-[var(--ink-3)]">No buyer named yet</span>}
                   </span>
                 </td>
-                <td className="px-3 truncate max-sm:hidden" title={[sourceQuoteDisplay(l.signal), c.date].filter(Boolean).join(' · ')}>{!research && <LookalikeInline fit={l.lookalike_fit} />}{sourceQuoteDisplay(l.signal)}{c.date ? <span className={quiet}>{' · '}{c.date}</span> : null}</td>
+                <td className="px-3 truncate max-sm:hidden" title={[sourceQuoteDisplay(l.signal, contact?.email), c.date].filter(Boolean).join(' · ')}>{!research && <LookalikeInline fit={l.lookalike_fit} />}{sourceQuoteDisplay(l.signal, contact?.email)}{c.date ? <span className={quiet}>{' · '}{c.date}</span> : null}</td>
                 <td className="lead-fit px-3 max-sm:hidden">{l.fit ?? '—'}</td>
                 <td className="px-3 truncate max-sm:hidden">{channel || (!research && c.contactStatus ? <span className={quiet} data-testid="contact-status" title={c.contactStatus.text}>{c.contactStatus.text}</span> : <span className="text-[var(--ink-3)]">—</span>)}</td>
                 {/* the row's one pill: ready to contact (or why not yet); a decision already made is plain grey words */}

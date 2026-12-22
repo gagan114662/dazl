@@ -19,7 +19,7 @@ import { interruptedSearch, validProgress } from './search-recovery'
 import { SUPPORT_EMAIL } from '@/lib/site'
 import LeadFacts from './lead-facts'
 import UsefulLead from './useful-lead'
-import { plainResearchText } from './plain-research-text'
+import { plainResearchText as formatResearchText } from './plain-research-text'
 import { sourceQuoteDisplay } from './source-quote-display'
 import TrialRefusalNotice, { takeGoogleLinkResult } from '../trial-refusal-notice'
 import { planInterestState, type PlanInterestState } from '@/lib/plan-interest-copy'
@@ -98,6 +98,8 @@ import { lastActivityNote } from '@/lib/scan/progress'
 import { statedOffer } from '@/lib/scan/play-offer-text'
 import { runNewLabel } from '@/lib/run-new-label'
 import { trackClient } from '@/lib/analytics/track-client'
+
+const plainResearchText = formatResearchText
 
 // Reject on the card is the existing reversible quarantine, with its own reason so the card can say "Rejected".
 // Reject asks for an optional reason (a preset or a few words); it is stored as "Rejected" or "Rejected: <reason>".
@@ -1100,6 +1102,7 @@ export default function LeadsClient() {
                 : displayedEmailSource(l, email.toLowerCase()) || (citedContact && displayedEmailSource(citedContact, email.toLowerCase())))
               const visibleLine = email && !emailSource ? contactLine?.slice(0, contactLine.indexOf(email)).replace(/ - $/, '').trim() : contactLine
               const recipient = isDiscoverLead(l) ? discovered?.address : publishedEmail(l)
+              const plainResearchText = (text: string | null | undefined) => formatResearchText(text, emailSource ? email : null)
               const approval = c.approve.ok && (!emailSource || email.toLowerCase() !== recipient?.toLowerCase())
                 ? { ok: false as const, reason: 'The recipient needs a visible email source before you can approve.' }
                 : c.approve
@@ -1249,7 +1252,7 @@ export default function LeadsClient() {
                 ))}
               </div>
             )}
-            {l.evidence_excerpt && <blockquote className="text-gray-500 text-xs border-l border-white/10 pl-3 my-1">{l.human_confirmed_at ? quoteNote(l.source_check?.quote_match).prefix : ''}&ldquo;{sourceQuoteDisplay(l.evidence_excerpt)}&rdquo;</blockquote>}
+            {l.evidence_excerpt && <blockquote className="text-gray-500 text-xs border-l border-white/10 pl-3 my-1">{l.human_confirmed_at ? quoteNote(l.source_check?.quote_match).prefix : ''}&ldquo;{sourceQuoteDisplay(l.evidence_excerpt, discoverContact(l)?.email?.address ?? publishedEmail(l))}&rdquo;</blockquote>}
             {l.window_held && !isDiscoverLead(l) && <p className="text-xs border-l-2 border-black pl-3 my-2">Outside the time window you asked for, or its date is unknown - research only. It cannot be drafted or sent, even after you review the source. Run a scan with a wider window to include it.</p>}
             {l.gate_held && !isDiscoverLead(l) && <p className="text-xs border-l-2 border-black pl-3 my-2" data-testid="gate-held">A required check (the sales-hiring proof) has not passed. Research only: checking the source cannot change that; only a new scan where the check passes can.</p>}
             {l.currentness_held && !l.window_held && !l.gate_held && !isDiscoverLead(l) && (l.timing === 'proof_backed'
@@ -1809,7 +1812,7 @@ export default function LeadsClient() {
                 {l.source_kind === 'hiring_feed' && <PageSignals leadId={l.id} />}
                 <QualifyPreview leadId={l.id} allowRun={l.source_kind === 'hiring_feed'} sourceBlocked={['blocked_by_site','login_required'].includes(l.review_reason ?? '')} />
                 {['quote_unconfirmed','source_review_required','event_timing_unconfirmed','event_date_bad_date','event_date_stale','event_date_future_date'].includes(l.review_reason ?? '') && l.evidence_excerpt && (
-                  <div className="text-xs text-gray-500 mt-1">{quoteNote(l.source_check?.quote_match).prefix}&quot;{sourceQuoteDisplay(l.evidence_excerpt)}&quot;</div>
+                  <div className="text-xs text-gray-500 mt-1">{quoteNote(l.source_check?.quote_match).prefix}&quot;{sourceQuoteDisplay(l.evidence_excerpt, discoverContact(l)?.email?.address ?? publishedEmail(l))}&quot;</div>
                 )}
                 {/* Labelled actions: check the source first, then confirm - worded for what confirming unlocks for this lead. */}
                 {(() => {

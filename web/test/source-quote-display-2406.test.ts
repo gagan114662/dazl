@@ -10,3 +10,8 @@ test('issue 2406: a source address cannot be mistaken for the named buyer’s co
   assert.equal(sourceQuoteDisplay('A new office opened.'), 'A new office opened.')
   assert.equal(sourceQuoteDisplay('Write to a@example.test or B+jobs@example.test!'), 'Write to [email in source] or [email in source]!')
 })
+
+test('issue 2406: recipient proof stays visible while other addresses and URLs stay distinct', () => {
+  const text = "Contact alex.morgan@example.test or 'jordan.lee@example.test'; see https://medium.com/@example.co/launch."
+  assert.equal(sourceQuoteDisplay(text, 'ALEX.MORGAN@example.test'), "Contact alex.morgan@example.test or '[email in source]'; see https://medium.com/@example.co/launch.")
+})
