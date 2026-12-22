@@ -1,12 +1,11 @@
 // #1590: a company that just put a new person in the role that buys the seller's offer shows a dated sign, and that person is the
 // contact. The finding rules are instructions to the one discovery loop (lib/discover) and its contact pass, given only when the
-// request itself asks for a completed hire or appointment; any other request is asked exactly what main asked. No code decides
+// request itself asks for a completed hire or appointment; any other request keeps the base instructions. No code decides
 // whether a lead is kept. The card says "New in role since <date>" only for a dated appointment under 90 days old, and always that
 // it is a timing clue, not proof of budget. The four fixed searches are the issue's own, word for word; the companies and people
 // are invented and the model is stubbed, so no network is used.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
 import { discoverLeads, userMessage, type DiscoveredLead } from '../lib/discover/agent.ts'
 import { enrichLeads } from '../lib/discover/enrich.ts'
 import { newLeaderPlan, requestAsksForNewLeader, NEW_LEADER_SIGN_RULE, NEW_LEADER_CONTACT_RULE } from '../lib/discover/new-leader-plan.ts'
@@ -15,18 +14,16 @@ import { hiringTimingLine } from '../lib/signals/hiring-timing-line.ts'
 import { hiringRolePlan, requestAsksForHiring, HIRING_CONTACT_RULE } from '../lib/discover/hiring-role-plan.ts'
 import { companyEventPlan } from '../lib/discover/company-event-plan.ts'
 import { sseEvents, sseResponse } from './helpers/claude-sse.ts'
+import { BASE_DISCOVERY_FINGERPRINT, fingerprint } from './helpers/discovery-prompt-fingerprint.ts'
 
 const ISSUE_SEARCHES = ['B2B SaaS founders in the US and Canada hiring their first SDR or salesperson', 'Dental clinics in Toronto opening a new location or expanding',
   'London fintech startups that just raised a seed or Series A', 'Marketing agencies in Toronto looking to win more clients']
 const NEW_LEADER_SEARCH = 'Logistics companies that appointed a new head of operations in the last 90 days'
-// The instructions on main at aa5edcd93fd7add808c18f8f46ee04ecccfe84be, before this change: their length and SHA-256.
-const MAIN_DISCOVERY = { length: 6939, sha256: '5ee0304224945ba98d6724e562188880c42fabaae60c3cba193f83928e868bbf' }
 const MAIN_CONTACT = { length: 1913, sha256: '291aa8f3aa459667a2be6d4332dbc57ad7522469d64bb77492e16d9d8f2b3106' }
 // #1592: three of the requests below ask for a company event (a new location, a funding round, an office opening), so they now also
 // get that one rule and its answer field (test/company-events-1592.test.ts). This issue's own claim is unchanged: with that block
-// taken out, the text is main's.
+// taken out, only the base instructions remain.
 const withoutCompanyEvent = (text: string) => text.replace(companyEventPlan() + '\n', '').replace('"event_kind":null,', '')
-const fingerprint = (text: string) => ({ length: text.length, sha256: createHash('sha256').update(text).digest('hex') })
 const usage = { input_tokens: 10, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, server_tool_use: { web_search_requests: 0 } }
 const NOW = new Date('2026-12-19T12:00:00Z')
 
@@ -76,7 +73,7 @@ test('#1590 a request for a new person in a role is told which role counts and w
   assert.match(system, /how long someone has been in a role is not a date: find a dated page about the appointment, or set signal_date to null/)
   assert.match(system, /In why, say which role was taken up and how that role is responsible for what the seller sells/)
   // With the added lines taken out, it is main's text.
-  assert.deepEqual(fingerprint(system.replace(newLeaderPlan() + '\n', '')), MAIN_DISCOVERY)
+  assert.deepEqual(fingerprint(system.replace(newLeaderPlan() + '\n', '')), BASE_DISCOVERY_FINGERPRINT)
   assert.ok(system.indexOf(newLeaderPlan()) < system.indexOf('- Then find the person the seller should contact'), 'placed with the contact rule, before the reply format')
 })
 
@@ -97,13 +94,13 @@ test('#1590 the added guidance names no trade, place, company or job title of it
   assert.doesNotMatch(newLeaderPlan(), /\b(?:sales|sdr|marketing|engineer|dental|clinic|agency|saas|fintech|logistics|toronto|london|chief|ceo|cto|cro|vp|head|director|manager|founder|owner|months?)\b/i)
 })
 
-test('#1590 a request that is not about a new person in a role is asked exactly what main asked, byte for byte', async () => {
+test('#1590 a request that is not about a new person in a role receives the base discovery prompt byte for byte', async () => {
   for (const query of [...ISSUE_SEARCHES, 'Independent publishers opening an office in Lisbon']) {
     const request = await discoveryRequest(query, 'Translation services')
     // The first fixed search asks for hiring, so it carries #1589's two lines (pinned in that issue's own test); nothing of #1590's.
     const system = systemOf(request), ownLines = requestAsksForHiring(query) ? system.replace(hiringRolePlan() + '\n', '').replace(HIRING_CONTACT_RULE + '\n', '') : system
     assert.equal(requestAsksForHiring(query), query === ISSUE_SEARCHES[0], query)
-    assert.deepEqual(fingerprint(withoutCompanyEvent(ownLines)), MAIN_DISCOVERY, query)
+    assert.deepEqual(fingerprint(withoutCompanyEvent(ownLines)), BASE_DISCOVERY_FINGERPRINT, query)
     assert.equal(request.messages[0].content, userMessage({ query, offer: 'Translation services' }, '2026-12-19', 10))
     assert.equal(request.messages[0].content, ['Today is 2026-12-19.', 'The seller sells: Translation services', `Find: ${query}`, 'Return up to 10 leads.'].join('\n'))
     assert.deepEqual(request.tools.map(tool => [tool.name, tool.max_uses]), [['web_search', 2], ['web_fetch', 3]])
@@ -122,7 +119,7 @@ test('#1590 with #1589: a request that asks for both gets both sets of lines, ea
   assert.equal(requestAsksForNewLeader(both), true)
   const system = systemOf(await discoveryRequest(both))
   for (const lines of [hiringRolePlan(), HIRING_CONTACT_RULE, NEW_LEADER_SIGN_RULE, NEW_LEADER_CONTACT_RULE]) assert.equal(system.split(lines).length, 2, lines.slice(0, 40))
-  assert.deepEqual(fingerprint(system.replace(hiringRolePlan() + '\n', '').replace(HIRING_CONTACT_RULE + '\n', '').replace(newLeaderPlan() + '\n', '')), MAIN_DISCOVERY)
+  assert.deepEqual(fingerprint(system.replace(hiringRolePlan() + '\n', '').replace(HIRING_CONTACT_RULE + '\n', '').replace(newLeaderPlan() + '\n', '')), BASE_DISCOVERY_FINGERPRINT)
   const contact = await contactSystem(true, true)
   assert.deepEqual(fingerprint(contact.replace(HIRING_CONTACT_RULE + '\n', '').replace(NEW_LEADER_CONTACT_RULE + '\n', '')), MAIN_CONTACT)
   // Each request reading stands alone: a new-person request gets no hiring lines, a hiring request no new-person lines.

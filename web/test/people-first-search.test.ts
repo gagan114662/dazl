@@ -3,6 +3,7 @@
 process.env.DAZL_BUYER_FIT_CHECK='0'
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { PUBLIC_SECTOR_BUYER_POLICY } from '../lib/discover/public-sector-policy.ts'
 import {answerVenuesAside} from './helpers/venues-aside.ts'
 answerVenuesAside()
 process.env.HERMES_GATEWAY_URL='http://hermes.fixture.test:8900/api/hermes/analyze'
@@ -78,7 +79,8 @@ test('one person per employer, roles asked for only; the answer keeps only end b
 
 test('a people request searches profiles first, asks about the employers, and researches each with the person in hand',async()=>{
  const real=globalThis.fetch,searched:string[][]=[],saved:{company:string;person:string|null;linkedin_url:string|null}[]=[]
- let classifierSawProfiles=false,peopleQuestions=0
+ let classifierSawProfiles=false
+ const employerQuestions: string[] = []
  const profiles=Array.from({length:5},(_,i)=>({url:`https://www.linkedin.com/in/person-${i}`,title:`Pat Person${String.fromCharCode(65+i)} - Founder - Agency${i} Partners | LinkedIn`,snippet:`Agency${i} Partners is a B2B growth agency in London.`}))
  const page={url:'https://directory.fixture.test/agencies',title:'Top agencies in London',snippet:'A list of agencies.'}
  globalThis.fetch=async(input,init)=>{
@@ -87,7 +89,16 @@ test('a people request searches profiles first, asks about the employers, and re
   if(u.hostname==='search.fixture.test'){searched.push(b.queries);return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,q.startsWith('site:linkedin.com/in')?profiles:[page]])))}
   if(b.response_kind==='buyer_company_plan')return Response.json({text:JSON.stringify({seller_category:'outbound software',buyer_types:['B2B agencies'],buyer_contacts:['Founder'],location:'London',search_queries:['B2B agencies London']})})
   if(b.response_kind==='buyer_candidates'){
-   if(b.prompt.includes('ITEMS: ')){peopleQuestions++;const items=JSON.parse(b.prompt.split('ITEMS: ')[1]);return Response.json({text:JSON.stringify({candidates:items.map((p:{url:string;person_line:string})=>({company:p.person_line.split(' - ')[2],evidence_url:p.url,signal:'A B2B growth agency.',buyer_fit:!p.person_line.includes('Agency4'),is_competitor:false,competitive_relation:'end_buyer',entity:'single_organisation'}))})})}
+   if(b.prompt.includes('\nITEMS: ')){
+    const [question, rawItems] = b.prompt.split('\nITEMS: ')
+    employerQuestions.push(question)
+    const items = JSON.parse(rawItems) as { url: string; person_line: string }[]
+    const candidates = items.map(p => ({
+     company: p.person_line.split(' - ')[2], evidence_url: p.url, signal: 'A B2B growth agency.',
+     buyer_fit: !p.person_line.includes('Agency4'), is_competitor: false, competitive_relation: 'end_buyer', entity: 'single_organisation',
+    }))
+    return Response.json({text:JSON.stringify({candidates})})
+   }
    const batch=JSON.parse(b.prompt.split('EVIDENCE: ')[1]);if(batch.some((r:{url:string})=>r.url.includes('linkedin.com/in/')))classifierSawProfiles=true
    return Response.json({text:JSON.stringify({candidates:[]})})
   }
@@ -103,7 +114,10 @@ test('a people request searches profiles first, asks about the employers, and re
   assert.equal(r.stop,'end_turn',r.note??'')
   assert.ok(searched[0][0].startsWith('site:linkedin.com/in ("Founder") B2B agencies London'),'the profile search goes first: '+searched[0][0])
   assert.equal(classifierSawProfiles,false,'profile lines go to the people question, not the page classifier')
-  assert.ok(peopleQuestions>=1)
+  assert.ok(employerQuestions.length > 0)
+  for (const question of employerQuestions) {
+   assert.equal(question.split(PUBLIC_SECTOR_BUYER_POLICY).length, 2, '#1792: send the public-sector rule once to the employer classifier')
+  }
   const people=new Map(saved.map(s=>[s.company,s]))
   assert.deepEqual([...people.keys()].sort(),['Agency0 Partners','Agency1 Partners','Agency2 Partners','Agency3 Partners'],'Agency4 was not a fit and was never researched')
   for(const [,s] of people){assert.match(s.person??'',/^Pat Person[A-D]$/);assert.match(s.linkedin_url??'',/^https:\/\/www\.linkedin\.com\/in\/person-\d$/)}

@@ -10,6 +10,8 @@ import { hasResearchContact, researchResultContacts, resultContacts } from './re
 import { CompanyPhones } from './company-phones'
 import { discoverRequestReply } from '@/lib/discover/card'
 import { windowNotice } from '@/lib/scan/window-notice'
+import { saveSearchDraft } from '@/lib/search-draft'
+import { SEARCH_FORM_HREF } from '@/lib/search-entry'
 import { proNote } from '@/lib/trial-copy'
 import { zeroResultReason } from '@/lib/zero-result-reason'
 import FailedSearch from './failed-search'
@@ -1452,12 +1454,18 @@ export default function LeadsClient() {
       {icp && (<>
         {/* Owner direction (#204): when the user's own constraint excluded results, say so and offer to widen it explicitly - never relax it quietly. */}
         {(() => {
-          const wn = windowNotice(leads, icp.icp.window_days)
+          const wn = windowNotice(leads, icp.icp.window_days, new Date(), icp.query)
           if (!wn) return null
+          const widen = wn.widen
           return (
-            <p className="text-xs text-[#555] mb-2">
-              {wn.text}
-            </p>
+            <div className="text-xs text-[#555] mb-2" data-testid="window-notice">
+              <p>{wn.text}</p>
+              {/* GetFoolish/dazl-qa#6: a search starts only from the one search form, so widening opens it with the request filled in. */}
+              {widen && <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+                <a className="btn-ghost btn-sm" href={SEARCH_FORM_HREF} data-testid="widen-window" onClick={() => { try { saveSearchDraft(sessionStorage, widen.request) } catch { /* storage disabled: the form opens empty */ } }}>{widen.label}</a>
+                <span>{widen.note}</span>
+              </p>}
+            </div>
           )
         })()}
         <details className="text-sm text-gray-400 mb-4">

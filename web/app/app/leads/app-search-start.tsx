@@ -8,6 +8,7 @@ import Link from 'next/link'
 import { Icon } from '../ui/icons'
 import { takeIntroduction } from '@/lib/landing-intro'
 import { WELCOME_HREF, WELCOME_SKIPPED_KEY } from '@/lib/welcome'
+import { takeSearchDraft } from '@/lib/search-draft'
 
 // The field a refusal's next step points at.
 function focusField(field: 'offer' | 'query') { if (field === 'offer') open('/app/settings#account'); else document.getElementById('app-search-query')?.focus() }
@@ -50,6 +51,13 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
     return () => { live = false }
   }, [profile, sendToSetup])
   const [query, setQuery] = useState('')
+  // A request another page handed over (the leads page's widen action) is shown for the user to start; it never starts here.
+  useEffect(() => {
+    try {
+      const draft = takeSearchDraft(sessionStorage)
+      if (draft) queueMicrotask(() => setQuery(current => current || draft))
+    } catch { /* storage disabled */ }
+  }, [])
   const [reviewNeeded, setReviewNeeded] = useState(false)
   const [busy, setBusy] = useState(false)
   const submitting = useRef(false)
