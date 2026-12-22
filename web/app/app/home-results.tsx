@@ -162,8 +162,8 @@ export default function HomeResultsPanel() {
           <div className="home-signals-scroll"><table>
             <thead><tr><th scope="col">Signal</th><th scope="col">Leads</th><th scope="col">Contacted</th><th scope="col">Replied</th><th scope="col">Interested</th></tr></thead>
             <tbody>{r.by_signal.map(s => <tr key={s.signal}>
-              <th scope="row">{signalLabel(s.signal)}</th><td>{s.leads}</td><td>{s.contacted}</td>
-              <td>{s.replied ?? 'Unknown'}</td><td>{s.interested ?? 'Unknown'}</td>
+              <th scope="row">{signalLabel(s.signal)}</th><td data-label="Leads">{s.leads}</td><td data-label="Contacted">{s.contacted}</td>
+              <td data-label="Replied">{s.replied ?? 'Unknown'}</td><td data-label="Interested">{s.interested ?? 'Unknown'}</td>
             </tr>)}</tbody>
           </table></div>
           <p className="home-count">{bySignalFootnote(t.leads, r.companies, r.unnamed_leads)}</p>
