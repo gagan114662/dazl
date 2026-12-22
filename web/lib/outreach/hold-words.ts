@@ -11,8 +11,7 @@ const WORDS: Record<string, [string, string]> = {   // [one, many]
 }
 export const holdWords = (reason: string, count: number): string => (WORDS[reason] ?? [reason, reason])[count === 1 ? 0 : 1]
 
-// #1620: Home's "Last N days" tiles cover every search in the account. The lead tiles count stored lead records;
-// the separate "new companies" label comes from the deduplicated ready read. The heading and scope name that boundary.
+// The signal table and fallback count include repeat lead rows; Ready leads and the new-companies label use the deduplicated ready read.
 export const homeWindowHeading = (days: number): string => `Last ${days} days, all your searches`
 export const homeWindowScope = (days: number): string => `Lead totals count lead records from all searches in the last ${days} days. New companies are deduplicated. Open a search for its own totals.`
 
