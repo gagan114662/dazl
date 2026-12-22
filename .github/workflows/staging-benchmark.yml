@@ -9,16 +9,22 @@ on:
       - 'web/scripts/staging-benchmark.mts'
   workflow_dispatch:
     inputs:
-      benchmark_pull:
-        description: Open pull request to build for the staging benchmark
-        type: string
+      benchmark_mode:
+        description: Compare an open pull request or two commits from main history
+        type: choice
+        options: [open-pr, main-history]
+        default: open-pr
         required: true
+      benchmark_pull:
+        description: Pull request number for open-pr mode only
+        type: string
+        required: false
       benchmark_base:
-        description: Expected full SHA of main for the staging benchmark
+        description: Full SHA of current main (open-pr) or the historical baseline (main-history)
         type: string
         required: true
       benchmark_candidate:
-        description: Expected full SHA of the pull request head for the staging benchmark
+        description: Full SHA of the pull request head (open-pr) or the landed commit (main-history)
         type: string
         required: true
 
@@ -39,24 +45,40 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && inputs.benchmark_mode == 'main-history' && '0' || '1' }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22.23.3
       - name: Check revision selection and checkout refusal
         run: node --test ops/staging-benchmark.test.mjs
+      - name: Check main-history selection
+        if: github.event_name == 'workflow_dispatch' && inputs.benchmark_mode == 'main-history'
+        run: node --test ops/staging-benchmark-history.test.mjs
       - id: pair
         name: Pin both revisions
         env:
           GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.benchmark_mode }}
           PR: ${{ inputs.benchmark_pull }}
           BASE: ${{ inputs.benchmark_base }}
           CANDIDATE: ${{ inputs.benchmark_candidate }}
         run: |
           set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$MODE" == main-history ]]; then
+            if [[ -n "$PR" ]]; then
+              echo 'matched staging history does not accept a pull request number' >&2
+              exit 2
+            fi
+            node ops/staging-benchmark-refs.mjs --main-history "$BASE" "$CANDIDATE" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            [[ "$PR" =~ ^[1-9][0-9]*$ && -n "$BASE" && -n "$CANDIDATE" ]]
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            if [[ "$MODE" != open-pr || ! "$PR" =~ ^[1-9][0-9]*$ || -z "$BASE" || -z "$CANDIDATE" ]]; then
+              echo 'matched staging open-pr mode needs a pull request number and both full SHAs' >&2
+              exit 2
+            fi
             gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > "$RUNNER_TEMP/benchmark-pr.json"
             node ops/staging-benchmark-refs.mjs "$RUNNER_TEMP/benchmark-pr.json" "$main" "$BASE" "$CANDIDATE" >> "$GITHUB_OUTPUT"
           else
