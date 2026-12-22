@@ -1,5 +1,6 @@
 'use client'
 import { useEffect, useState } from 'react'
+import { OFFER_LINE_MAX } from '@/lib/offer-line'
 
 // What you sell: the one line every search is built from. It is asked at sign-up and edited here (owner decision
 // 2026-12-12: not on Home). Saved to the business profile and read back before it is called saved. Below it, the seller's own
@@ -32,7 +33,8 @@ export default function SellsPanel() {
     e.preventDefault()
     const value = sells.trim(), avoid = skip.replace(/\s+/g, ' ').trim()
     if (busy || !ready) return
-    if (value.length < 3 || value.length > 150) { setMsg('Describe what you sell in 3 to 150 characters.'); return }
+    if (value.length < 3) { setMsg('Describe what you sell in a few words.'); return }
+    if (value.length > OFFER_LINE_MAX) { setMsg(`What you sell is ${value.length} characters. Shorten it to ${OFFER_LINE_MAX} or fewer.`); return }
     if (avoid.length > 600) { setMsg('Keep the list of who not to approach under 600 characters.'); return }
     setBusy(true); setMsg('')
     try {
@@ -49,7 +51,8 @@ export default function SellsPanel() {
       <div>
         <label htmlFor="settings-sells" className="block font-semibold mb-1">What you sell</label>
         <p id="settings-sells-help" className="text-sm text-[var(--ink-2)] mb-2">Every search looks for businesses that need this.</p>
-        <input id="settings-sells" aria-describedby="settings-sells-help" className="field w-full" required minLength={3} maxLength={150} disabled={busy || !ready} value={sells} onChange={e => { setSells(e.target.value); setMsg('') }} placeholder="Booking software for clinics" />
+        <input id="settings-sells" aria-describedby="settings-sells-help settings-sells-count" className="field w-full" required minLength={3} disabled={busy || !ready} value={sells} onChange={e => { setSells(e.target.value); setMsg('') }} placeholder="Booking software for clinics" />
+        <p className="text-xs text-right text-[var(--ink-2)] mt-1" id="settings-sells-count" data-testid="settings-sells-count">{sells.trim().length} / {OFFER_LINE_MAX}</p>
       </div>
       <div className="mt-5">
         <label htmlFor="settings-skip" className="block font-semibold mb-1">Don&apos;t approach</label>

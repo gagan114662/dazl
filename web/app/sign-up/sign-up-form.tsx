@@ -1,7 +1,7 @@
 "use client"
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import Link from 'next/link'
-import { afterSignIn, fromHome, keepFromHome, keepInvite } from '@/lib/invite-return'
+import { afterSignIn, fromHome, keepFromHome, keepInvite, keepSignInEmail, takeSignInEmail } from '@/lib/invite-return'
 import { ClaimContextBanner, useClaimContext } from '../preview/claim/context-banner'
 import { ResendConfirmation, ResendConfirmationButton } from '../resend-confirmation'
 
@@ -46,7 +46,7 @@ export default function SignUpForm({ trialRule = '', sentWithoutScript = false, 
       })
       const data = await res.json()
       if (!res.ok) { setError(data.error || 'Signup failed'); setLoading(false); return }
-      if (data.check_email === true) { setSent(String(fd.get('email') ?? '')); return }
+      if (data.check_email === true) { const email = String(fd.get('email') ?? ''); keepSignInEmail(email); setSent(email); return }
       leaveFor(afterSignIn(data.resume, data.redirect))
     } catch {
       setError('Could not create your account. Check your connection and try again.')
@@ -146,7 +146,8 @@ const noSubscribe = () => () => {}
 
 // The sign-in form. trialRule (#1704): the free-search rule line, read by app/sign-in/page.tsx at request time. The page's
 // own address is read as an external store (empty on the server) so the return notice needs no state set in an effect.
-export function SignInForm({ trialRule = '', confirmed = false }: { trialRule?: ReactNode; confirmed?: boolean }) {
+// email: the address a confirmation link just confirmed. Without one, the address signed up with in this tab is filled in.
+export function SignInForm({ trialRule = '', confirmed = false, email = '' }: { trialRule?: ReactNode; confirmed?: boolean; email?: string }) {
   const [loading, setLoading] = useState(false)
   const search = useSyncExternalStore(noSubscribe, () => window.location.search, () => '')
   // null until the form is submitted: until then the address's notice shows; a submit replaces it, as before
@@ -155,7 +156,12 @@ export function SignInForm({ trialRule = '', confirmed = false }: { trialRule?: 
   const error = submitError ?? signInNotice(search)
   const resetComplete = submitError === null && new URLSearchParams(search).get('reset') === '1'
   const claim = useClaimContext()
-  useEffect(() => { keepFromHome(); keepInvite() }, [])
+  const emailField = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    keepFromHome(); keepInvite()
+    const signedUp = takeSignInEmail()
+    if (signedUp && emailField.current && !emailField.current.value) emailField.current.value = signedUp
+  }, [])
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -202,7 +208,7 @@ export function SignInForm({ trialRule = '', confirmed = false }: { trialRule?: 
         {pendingEmail && <ResendConfirmationButton email={pendingEmail} />}
         <form method="post" onSubmit={handleSubmit} className="flex flex-col gap-3" data-testid="account-signin-form">
           <label className="flex flex-col gap-1 text-sm text-dazl-ink">Email
-            <input name="email" type="email" required placeholder="you@company.com" autoComplete={confirmed ? 'username' : 'email'}
+            <input ref={emailField} name="email" type="email" required defaultValue={email} placeholder="you@company.com" autoComplete={confirmed ? 'username' : 'email'}
               onChange={() => { if (pendingEmail) { setPendingEmail(''); setError('') } }}
               className="field" />
           </label>
