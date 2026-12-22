@@ -170,7 +170,8 @@ export async function runFollowups(db: Database.Database, tenantId: string, busi
     } catch (error) {
       if (error instanceof GmailSendError && error.status === 401) {
         db.prepare("DELETE FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND step = ? AND status = 'sending'").run(tenantId, t.thread_id, t.followups_sent)
-        return stop(markNeedsReconnectBound(db, tenantId, tokenGen) ? 'gmail_reconnect_needed' : 'connection_replaced')
+        if (markNeedsReconnectBound(db, tenantId, tokenGen)) return stop('gmail_reconnect_needed')
+        return stop('connection_replaced')
       }
       db.prepare("UPDATE followup_messages SET status = 'uncertain' WHERE tenant_id = ? AND thread_id = ? AND step = ?").run(tenantId, t.thread_id, t.followups_sent)
       auditAt(db, tenantId, 'uncertain', 'follow-up outcome unknown', t.lead_id, orig.id, now); pause(db, tenantId, 'uncertain_send'); return stop('uncertain_send')
