@@ -6,7 +6,9 @@
 //                 place is only incidental (a footer, a "we also serve", an unrelated news mention)
 //   unconfirmed - the text names no place at all (a page naming only a different place, in any country, is a mismatch: otherPlace below)
 // City-scoped requests (New York City, London) are judged at city level: the country or state in the request is context, never enough.
-export const US_STATES: Record<string, string> = { AL: 'alabama', AK: 'alaska', AZ: 'arizona', AR: 'arkansas', CA: 'california', CO: 'colorado', CT: 'connecticut', DE: 'delaware', FL: 'florida', GA: 'georgia', HI: 'hawaii', ID: 'idaho', IL: 'illinois', IN: 'indiana', IA: 'iowa', KS: 'kansas', KY: 'kentucky', LA: 'louisiana', ME: 'maine', MD: 'maryland', MA: 'massachusetts', MI: 'michigan', MN: 'minnesota', MS: 'mississippi', MO: 'missouri', MT: 'montana', NE: 'nebraska', NV: 'nevada', NH: 'new hampshire', NJ: 'new jersey', NM: 'new mexico', NY: 'new york', NC: 'north carolina', ND: 'north dakota', OH: 'ohio', OK: 'oklahoma', OR: 'oregon', PA: 'pennsylvania', RI: 'rhode island', SC: 'south carolina', SD: 'south dakota', TN: 'tennessee', TX: 'texas', UT: 'utah', VT: 'vermont', VA: 'virginia', WA: 'washington', WV: 'west virginia', WI: 'wisconsin', WY: 'wyoming', DC: 'district of columbia' }
+import { countryFromField } from './countries.ts'
+import { US_STATES } from './us-states.ts'
+export { US_STATES }
 const clean = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9 ,.]+/g, ' ').replace(/\s+/g, ' ').trim()
 const SUFFIX = /\s+(city|metro|metropolitan area|area|region|county|state|province|district)$/i
 const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -383,10 +385,11 @@ function boundElsewhere(text: string, where: string[], company?: string): string
 // A request for a whole country or state, with no city: any place inside it satisfies the request.
 const regionsAsked = (where: string[]): Region[] => { const ask = askOf(where); return ask.cities.size ? [] : ask.regions }
 // The whole United States: no US state is "another place" then.
-export const wholeUs = (where: string[]): boolean => regionsAsked(where).some(r => r.country === 'united states' && !r.state)
+const US_COUNTRY = regionOf(Object.values(US_STATES)[0])?.country
+export const wholeUs = (where: string[]): boolean => regionsAsked(where).some(r => !r.state && r.country === US_COUNTRY)
 // State codes an address abroad also ends with as a country code ("Leipzig, DE", "Pune, IN"). They are read as the state only with a
 // US ZIP after them, or after a city known to be in the US.
-const ALSO_A_COUNTRY_CODE = new Set(['AR', 'CO', 'DE', 'IL', 'IN', 'MA'])
+const alsoCountryCode = (code: string): boolean => code in US_STATES && countryFromField(code) !== null
 // Whether the text writes a "City, Region" that lies inside a requested country or state.
 function namesPlaceInside(text: string, regions: Region[]): boolean {
   if (!regions.length) return false
@@ -400,7 +403,7 @@ function namesPlaceInside(text: string, regions: Region[]): boolean {
     const known = [3, 2, 1].map(n => WORLD_CITIES[plain(before.slice(-n).join(' '))]).find(Boolean)
     if (known && !inRegion(known, { country: region.country })) continue // "Toronto, CA" is not in California
     const zip = /^\s*[A-Z]{2}\s+\d{5}\b/.test(text.slice(m.index + m[0].length))
-    if (ALSO_A_COUNTRY_CODE.has(written.replace(/\./g, '')) && !zip && !known) continue
+    if (alsoCountryCode(written.replace(/\./g, '')) && !zip && !known) continue
     return true
   }
   return false
