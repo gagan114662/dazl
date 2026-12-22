@@ -135,7 +135,13 @@ try {
   }
   for (const width of [1280, 390]) { const { ctx, page } = await open(width, ZERO)
     await page.evaluate(() => document.fonts.ready)
+    const empty = page.getByTestId('home-results-empty')
+    await empty.waitFor({ timeout: 20000 })
+    assert.match(await empty.textContent(), /No results in the last 30 days/)
+    assert.equal(await empty.getByRole('link', { name: 'Start a search' }).getAttribute('href'), '#app-search-query')
     if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `home-empty-${width}.png`) })
+    await empty.getByRole('link', { name: 'Start a search' }).click()
+    assert.equal(await page.locator('#app-search-query').evaluate(e => document.activeElement === e), true)
     assert.equal(await page.getByTestId('home-results').count(), 0)
     assert.equal(await page.locator('[data-testid^=tile-]').count(), 0)
     assert.ok(await page.getByTestId('app-search-start').getByRole('button', { name: 'Start search' }).isEnabled())
