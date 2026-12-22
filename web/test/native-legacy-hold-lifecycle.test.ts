@@ -41,7 +41,6 @@ async function fixture({ owner = TENANT, oldId = OLD, newId = NEW, tokens = 138,
   await oldPool.markFailed(MARKER)
   const report = ({ actualUsd = null, literalUnknown = true }: { actualUsd?: number | null; literalUnknown?: boolean } = {}) => {
     const l = new SourceRunLedger()
-    l.attach(raw, oldId, 1)
     l.record('search:anthropic_web', 'error')
     l.model({ stage: 'native_web_search', method: 'research', model_requested: CLAUDE_SEARCH_MODEL, model_served: null,
       input_tokens: null, output_tokens: null, outcome: 'error', max_tokens: null, prompt_chars: 900 })

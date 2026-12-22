@@ -1133,7 +1133,7 @@ async function tinyfishCompany(db: Database.Database, job: Job, domain: string, 
 // CSV import job: research one known company domain through the same
 // research/ground/verify/enrich stages as a discovery scan. No ICP scoring (there is no
 // profile to fit against) and no autopilot: an uploaded account list never triggers outreach.
-async function runCompanyJob(db: Database.Database, job: Job, provider: Provider, vendor: Vendor, key: string, deps: RunDeps, ledger: SourceRunLedger = (() => { const l = new SourceRunLedger(); l.attach(db, job.id, job.attempts); return l })()): Promise<'done' | 'failed' | 'retry'> {
+async function runCompanyJob(db: Database.Database, job: Job, provider: Provider, vendor: Vendor, key: string, deps: RunDeps, ledger: SourceRunLedger): Promise<'done' | 'failed' | 'retry'> {
   const domain = job.csv_domain!
   const request = `The company at https://${domain}`
   try {
@@ -2467,8 +2467,7 @@ async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Pro
   let trialGuard: SpendGuard | null = null
   const companyFirst = hasCompanyFirstBudget(job.run_budget)
   const claudeOnly = qaClaudeOnlyJob(job.run_budget) || companyFirst
-  const ledger = new SourceRunLedger()
-  ledger.attach(db, job.id, job.attempts)   // live per-source progress for the status route
+  const ledger = new SourceRunLedger({ db: scanDb, job })
   const companyFirstWindow = companyFirstJobWindow(job)
   if (companyFirstWindow?.days === null) {
     finish(db, job, 'failed', 'invalid_target_review', null, null, ledger)
@@ -3681,11 +3680,13 @@ async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Pro
     return failOrRetry(db, job, e, ledger)
   } finally {
     trialCharges.delete(job)
-    // the run's paid work is over (scan, enrichment, buyer fit): the trial ledger may count what it recorded
-    if (job.funded_by === 'trial') {
-      if (qaPinnedLocalJob(job.run_budget)) await settlePinnedTrialReservation(db, job.user_id, job.id, job.attempts)
-      else await settleTrialReservation(db, job.id, job.attempts)
-    }
+    try {
+      // The trial ledger may count only after the scan and its paid enrichment stop.
+      if (job.funded_by === 'trial') {
+        if (qaPinnedLocalJob(job.run_budget)) await settlePinnedTrialReservation(db, job.user_id, job.id, job.attempts)
+        else await settleTrialReservation(db, job.id, job.attempts)
+      }
+    } finally { await ledger.flushLive() }
   }
 }
 

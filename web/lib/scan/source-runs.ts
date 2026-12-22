@@ -6,6 +6,7 @@ import { writeSourceStats, type SourceStats } from '../search/trace.ts'
 import { buildRunReport, writeRunReport, type ReportParts } from './run-report.ts'
 import { skipNote } from './progress.ts'
 import { writeModelCalls, type ModelCall } from './model-usage.ts'
+import { OWNED_ATTEMPT, type ScanAttempt } from './lifecycle-sql.ts'
 
 // Discovery-stage provenance, not URL-domain classification. Counters are per
 // collector and may overlap: one candidate can be credited to several collectors.
@@ -57,7 +58,7 @@ export async function writeLiveSourceRun(db: Db, run: LiveSourceRun): Promise<bo
   try {
     return await db.tx(function* (tx) {
       const lock = tx.kind === 'pg' ? ' FOR SHARE' : ''
-      const own = yield* tx.get("SELECT id FROM scan_jobs WHERE id = ? AND user_id = ? AND status = 'running' AND attempts = ?" + lock,
+      const own = yield* tx.get(`SELECT id FROM scan_jobs WHERE ${OWNED_ATTEMPT}${lock}`,
         [run.jobId, run.tenantId, run.attempt])
       if (!own) return false
       yield* tx.run(UPSERT_SOURCE_RUN_SQL, [run.jobId, run.attempt, run.collector, run.status, run.evidence, run.candidates, null, null, 0])
@@ -109,18 +110,20 @@ export class SourceRunLedger {
       if (saved && !db.inTransaction) this.written = this.calls.length
     } catch { /* usage recording never affects the scan */ }
   }
-  // LIVE progress: each source's row is upserted as it starts / reports / observes candidates, so the status route can show a running scan's sources. The final write() at finish replaces
-  // these rows with the counted ones. Only the attempt that owns the running job writes; never throws; off when not attached.
-  private live?: { db: Database.Database; jobId: string; attempt: number }
-  attach(db: Database.Database, jobId: string, attempt: number): void { this.live = { db, jobId, attempt } }
+  private readonly live?: { db: Db; job: ScanAttempt }
+  private liveWrites: Promise<void> | null = null
+  constructor(live?: { db: Db; job: ScanAttempt }) { this.live = live }
+  flushLive(): Promise<void> { return this.liveWrites ?? Promise.resolve() }
   private persist(collector: string): void {
-    const l = this.live; const run = this.runs.get(collector); if (!l || !run) return
-    try {
-      migrateSourceRuns(l.db)
-      if (!l.db.prepare("SELECT 1 FROM scan_jobs WHERE id = ? AND status = 'running' AND attempts = ?").get(l.jobId, l.attempt)) return
-      l.db.prepare(UPSERT_SOURCE_RUN_SQL)
-        .run(l.jobId, l.attempt, collector, run.status, run.evidence, run.observed || run.evidence === 0 ? run.candidates.size : null, null, null, 0)
-    } catch { /* live progress never affects the scan */ }
+    const l = this.live, run = this.runs.get(collector)
+    if (!l || !run) return
+    const snapshot: LiveSourceRun = {
+      jobId: l.job.id, tenantId: l.job.user_id, attempt: l.job.attempts, collector,
+      status: run.status, evidence: run.evidence, candidates: run.observed || run.evidence === 0 ? run.candidates.size : null,
+    }
+    // SQLite commits inside db.tx before returning its promise. Order writes on PG so a slow 'started' cannot overwrite a completed source.
+    if (l.db.kind === 'sqlite') void writeLiveSourceRun(l.db, snapshot)
+    else this.liveWrites = this.flushLive().then(async () => { await writeLiveSourceRun(l.db, snapshot) })
   }
   has(collector: string): boolean { return this.runs.has(collector) }
   // The status a source last recorded (as the run stands now), or null when it never reported. Read-only; used by the stop classification.
