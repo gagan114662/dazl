@@ -980,9 +980,9 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       const each = Math.max(QUESTIONS_PER_COMPANY, Math.ceil(researchQuestions.reduce((a, b) => a + b, 0) / (researchQuestions.length || 1)))
       let held = backlog * each
       for (const asked of researching.values()) held += Math.max(each - asked(), 0)
-      // Until one company is taken on, the room is at least one: an allowance the plan and the first sorting already used (a low
-      // setting, or many sorting questions that found no company) would otherwise end the search with no company researched.
-      const room = Math.max(Math.floor((limits.flatPlanQuestions - usage.requests - held) / each), acceptedCount ? 0 : 1)
+      // Until one company is taken on, the room is at least one while any of the allowance is left: a low setting would otherwise end
+      // the search with no company researched. Sorting that finds no company still ends at the allowance.
+      const room = Math.max(Math.floor((limits.flatPlanQuestions - usage.requests - held) / each), acceptedCount || usage.requests >= limits.flatPlanQuestions ? 0 : 1)
       if (room <= 0 && !allowanceReached && !backlog && !active.size) {
         allowanceReached = true
         console.info(JSON.stringify({ type: 'buyer_question_allowance', job_id: deps.jobId, allowance: limits.flatPlanQuestions, requests: usage.requests, per_company: each, companies: researchQuestions.length }))

@@ -67,6 +67,22 @@ test('on the flat plan an allowance the plan and the first sorting already used 
   } finally { globalThis.fetch = real }
 })
 
+test('on the flat plan sorting that finds no company still ends at the allowance', async () => {
+  const real = globalThis.fetch
+  // 300 pages, none of which names a buyer: without an end, the search would ask a sorting question for every six of them.
+  const w = world({ companies: 300, flatPlan: true, onModel: call => {
+    if (call.kind === 'buyer_candidates') return Response.json({ text: JSON.stringify({ candidates: [] }), model: CODEX_MODEL })
+  } })
+  globalThis.fetch = w.fetch
+  try {
+    const r = await withEnv({ DAZL_CHATGPT_TEST_USERS: 'private', DAZL_SEARCH_FLAT_PLAN_QUESTIONS: '36' }, () =>
+      withChatgptTest('private', () => runWithoutAccountSpend('test', () => runHermesDiscovery(input, { apiKey: 'fixture', maxUsd: 1, readPage: w.readPage }))))
+    assert.equal(r.stop, 'end_turn', r.note ?? '')
+    assert.deepEqual(researched(w), new Set())
+    assert.ok(w.calls.length <= 36, `${w.calls.length} questions asked`)
+  } finally { globalThis.fetch = real }
+})
+
 test('control: the same search on a priced key has no question allowance and researches every company it found', async () => {
   const real = globalThis.fetch
   const w = companyWorld(false)
