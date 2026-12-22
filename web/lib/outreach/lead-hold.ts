@@ -6,10 +6,10 @@ import { currentnessHeld, currentnessHeldFromRow, leadWindowHeld, qualifications
 import { requiredGateHeld, requiredGatesForRows, SALES_GATE_HELD } from '../scan/held-state.ts'
 import { eventDayVerified, surfaceStoredIntent, TIMING_REQUESTED } from '../scan/scoreboard.ts'
 import { jobWindowDays } from '../scan/window.ts'
-import { heldReason, publishedAddressRefused, type PreviewLead } from '../journey.ts'
+import { heldReason, legacyReadyEmail, publishedAddressRefused, type LegacyEmailLead, type PreviewLead } from '../journey.ts'
 import { checkedMailboxesForLeads } from '../people/email-pattern.ts'
 import { isUnconfirmedTimingResearch } from '../lead-state.ts'
-import { discoverRecipientRefusal, discoverRecipientRefusalsForJob } from './service.ts'
+import { discoverRecipientRefusal, discoverRecipientRefusalsForJob, isSuppressed, recipientAllowed } from './service.ts'
 import { sqliteDb } from '../db/client.ts'
 import { latestLeadSourceReviews } from '../db/lead-source-reviews.ts'
 import { tableExists } from './send-budget.ts'
@@ -24,13 +24,12 @@ export const timingOptsFor = (job: Parameters<typeof jobWindowDays>[0]): TimingO
 }
 
 // Candidate checks are mailbox facts only. They do not become published contacts.
-export function legacyMailboxRefusals(
-  db: Database.Database, tenantId: string, leads: readonly { id: string }[],
+export function legacyMailboxStates(
+  db: Database.Database, tenantId: string, leads: readonly LegacyEmailLead[],
   enrichments: Record<string, PreviewLead['enrichments']>,
-): Set<string> {
-  const legacy = (leads as readonly (PreviewLead & { source_kind?: string | null })[])
-    .filter(lead => lead.source_kind !== 'discover')
-  if (!legacy.length) return new Set()
+): Map<string, { email: string | null; refused: boolean }> {
+  const legacy = leads.filter(lead => lead.source_kind !== 'discover')
+  if (!legacy.length) return new Map()
 
   const candidates = checkedMailboxesForLeads(db, tenantId, legacy.map(lead => lead.id))
   const checks: Record<string, NonNullable<PreviewLead['enrichments']>> = {}
@@ -39,9 +38,11 @@ export function legacyMailboxRefusals(
     ;(checks[row.lead_id] ??= []).push({ connector: 'mailbox-check', kind: 'deliverability',
       value: `${row.address}|${verdict}`, label: null, source_url: '', retrieved_at: row.checked_at })
   }
-  return new Set(legacy.filter(lead => publishedAddressRefused({
-    ...lead, enrichments: [...(enrichments[lead.id] ?? []), ...(checks[lead.id] ?? [])],
-  })).map(lead => lead.id))
+  return new Map(legacy.map(lead => {
+    const withEvidence = { ...lead, enrichments: [...(enrichments[lead.id] ?? []), ...(checks[lead.id] ?? [])] }
+    const email = legacyReadyEmail(withEvidence, address => recipientAllowed(db, tenantId, address) && !isSuppressed(db, tenantId, address))
+    return [lead.id, { email, refused: !email && publishedAddressRefused(withEvidence) }]
+  }))
 }
 
 // null = ready; otherwise the first failing check's own words.
@@ -51,7 +52,11 @@ export function leadHoldReason(db: Database.Database, tenantId: string, lead: Re
   const row = { ...lead, recipient_refused: recipientRefused, stored_intent: lead.intent ?? null, ...surfaced, enrichments, day_verified: eventDayVerified(lead as never, { now: at }),   // #1176: a proven day counts
     window_held: leadWindowHeld(db, tenantId, lead.id, at), currentness_held: currentnessHeld(db, tenantId, lead.id, at), gate_held: requiredGateHeld(db, tenantId, lead.id) !== null }
   const preview = row as unknown as PreviewLead
-  if (lead.source_kind !== 'discover') preview.email_cannot_receive_mail = legacyMailboxRefusals(db, tenantId, [preview], { [lead.id]: preview.enrichments }).has(lead.id)
+  const mailbox = legacyMailboxStates(db, tenantId, [preview], { [lead.id]: preview.enrichments }).get(lead.id)
+  if (mailbox) {
+    preview.work_email_ready = !!mailbox.email
+    preview.email_cannot_receive_mail = mailbox.refused
+  }
   return reasonForPreview(preview, surfaced.timing)
 }
 
@@ -83,7 +88,7 @@ export async function homeHoldBatch(db: Database.Database, tenant: string, ids: 
   const jobs = (rows: HomeLead[]) => [...new Set(rows.map(l => l.scan_job_id))]
   const refusals = discoverRecipientRefusalsForJob(db, tenant, jobs(discover), discover)
   const grades = qualificationsFor(db, tenant, discover.map(l => l.id))
-  const mailboxes = legacyMailboxRefusals(db, tenant, leads, facts)
+  const mailboxes = legacyMailboxStates(db, tenant, leads, facts)
   let gates: Set<string>
   try { gates = requiredGatesForRows(db, tenant, leads, facts) }
   catch { gates = new Set(leads.filter(l => requiredGateHeld(db, tenant, l.id) !== null).map(l => l.id)) }
@@ -113,8 +118,9 @@ export async function homeHoldBatch(db: Database.Database, tenant: string, ids: 
       ...l, ...surfaced, ...(overlay ? { review_reason: SALES_GATE_HELD, confidence: null } : {}),
       recipient_refused: refusals.get(l.id) ?? null, stored_intent: l.intent ?? null,
       day_verified: eventDayVerified(l, { now: at }), window_held: windowHeld(l, at),
-      currentness_held: current, gate_held: gate, email_cannot_receive_mail: mailboxes.has(l.id),
+      currentness_held: current, gate_held: gate, email_cannot_receive_mail: mailboxes.get(l.id)?.refused,
+      work_email_ready: mailboxes.has(l.id) ? !!mailboxes.get(l.id)?.email : undefined,
     } as PreviewLead, surfaced.timing)
   }
-  return { byId, why, reviews }
+  return { byId, why, reviews, mailboxes }
 }

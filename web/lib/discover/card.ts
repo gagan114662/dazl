@@ -1,7 +1,8 @@
 import { isGenericInbox, nameBound, tiedToName } from '../outreach/generic-inbox.ts'
 export { tiedToName }
 import { isPersonName } from '../people/job-title-name.ts'
-import { deliverabilityBlocked } from '../outreach/contact-route.ts'
+import { EMAIL_CANNOT_RECEIVE_MAIL, mailboxReadiness, WORK_EMAIL_UNCONFIRMED } from '../outreach/contact-route.ts'
+import { classifyPurpose } from '../outreach/published-email.ts'
 import { CAUSE_TEXT, uncheckableCause } from '../lead-state.ts'
 import { windowStatus } from '../scan/window.ts'
 import { eventDayVerified } from '../scan/scoreboard.ts'
@@ -52,12 +53,12 @@ export function discoverLine(l: DiscoverCardLead): string {
 // Where each fact on a discovery lead came from (#1401): the page that proves the signal, the page that names the person, the page
 // that prints the email. Only links the run stored; nothing is inferred.
 export interface FieldSource { field: 'signal' | 'person' | 'email' | 'linkedin'; label: string; url: string }
-export function discoverSources(l: { source_url?: string | null; name?: string | null; enrichments?: { kind: string; connector?: string; value?: string; source_url?: string | null; label?: string | null }[] }): FieldSource[] {
+export function discoverSources(l: { source_url?: string | null; name?: string | null; company_domain?: string | null; enrichments?: Row[] }): FieldSource[] {
   const out: FieldSource[] = []
   if (l.source_url) out.push({ field: 'signal', label: 'Signal', url: l.source_url })
   // The same person, address and profile the card shows (discoverContact, below): the named person's own address, never a shared inbox
   // or a colleague's stored beside it, and a person's profile (/in/...), never a company page.
-  const c = discoverContact({ source_kind: 'discover', name: l.name, enrichments: l.enrichments })
+  const c = discoverContact({ ...l, source_kind: 'discover' })
   if (c?.person?.source) out.push({ field: 'person', label: 'Person', url: c.person.source })
   if (c?.email) out.push({ field: 'email', label: 'Email', url: c.email.source })
   const profile = c?.person?.linkedin?.trim()
@@ -129,8 +130,9 @@ export function discoverContact(l: { source_kind?: string | null; name?: string 
     return nameBound(local, person.name) || (doctor && nameBound(local.replace(/^dr[._-]?/, ''), person.name))
   }
   const named = mails.filter(own)
-  const e = named.find(row => emailOnCompanySite(row.value!, row.source_url, l.company_domain))
-    ?? named[0]
+  const local = named.filter(row => emailOnCompanySite(row.value!, row.source_url, l.company_domain))
+  const e = local.find(row => isPageProvenEmail(row) && classifyPurpose(row.value!).purpose !== 'non-sales' && discoveryMailbox(l, row.value!) === 'accepted')
+    ?? local[0] ?? named[0]
   const sharedInbox = mails.some(r => isGenericInbox(r.value)), otherAddress = mails.some(r => !isGenericInbox(r.value) && !own(r))
   if (e) return { person, email: { address: e.value!.trim().toLowerCase(), source: e.source_url! }, sharedInbox, otherAddress }
   const inbox = inboxes[0]
@@ -332,12 +334,10 @@ export function discoverApprove(l: ProofLead & { company_domain?: string | null;
 //   rejected        the user rejected it
 //   review          its proof page is not confirmed: the user can check it under Needs your review
 //   research        something no check by the user can lift holds it (no date, not graded a fit, a required check)
-//   ready_email     Approve is on: a draft email to the named person's own published address
-//   ready_linkedin  the person's own address is published but cannot be used (refused, undeliverable, or not the
-//                   company's own site/domain), and their own LinkedIn profile is known: the card's manual action
-//   no_contact      the proof is fine, but nobody can be reached yet
-// A verified named buying-role profile can qualify as READY for manual LinkedIn contact.
-// Email approval remains separate and still requires the person's verified work address.
+//   ready_email     the named buyer’s published work mailbox has a positive check for that exact address
+//   ready_linkedin  the buyer's own LinkedIn profile is a manual route, not a Ready email
+//   no_contact      no confirmed work mailbox or manual action in the state
+// Draft authorization is separate from the Ready count.
 // stored_intent: the grade as saved. GET /api/leads replaces `intent` with a display value and keeps the saved one here; the saved one
 // is what the draft check reads (lib/outreach/service.ts), so it is the one used when both are present.
 //   ready_request   a public request that says how to answer it: the person is reached on their own post
@@ -351,7 +351,7 @@ const asSaved = (l: DiscoverStateLead): DiscoverStateLead => l.stored_intent !==
 // (discoverRoleUnconfirmed below), with the way that person can be reached.
 export function discoverState(lead: DiscoverStateLead): DiscoverState {
   const s = stateWith(lead)
-  return discoverReady(s) && s !== 'ready_request' && notTheBuyer(lead) ? 'no_contact' : s
+  return (s === 'ready_email' || s === 'ready_linkedin') && notTheBuyer(lead) ? 'no_contact' : s
 }
 export const ROLE_UNCONFIRMED_LABEL = 'Contact found, role unconfirmed'
 // Owner decision 2026-12-12: an assistant, executive or personal assistant, or receptionist is a way in, not the person who buys.
@@ -362,37 +362,29 @@ const notTheBuyer = (lead: DiscoverStateLead): boolean => roleNotConfirmed(lead.
 /** The route to a contact who is not a confirmed buyer (role unconfirmed, or an assistant): its own bucket, never a ready lead. */
 export function discoverRoleUnconfirmed(lead: DiscoverStateLead): 'email' | 'linkedin' | null {
   if (!notTheBuyer(lead)) return null
-  const s = stateWith(lead)
+  const s = stateWith(lead, false)
   return s === 'ready_email' ? 'email' : s === 'ready_linkedin' ? 'linkedin' : null
 }
 /** The words for that bucket on one lead: which of the two it is. */
 export const notBuyerLabel = (lead: DiscoverStateLead): string => gatekeeperTitle(discoverContact(lead)?.person?.title) ? GATEKEEPER_LABEL : ROLE_UNCONFIRMED_LABEL
-function stateWith(lead: DiscoverStateLead): DiscoverState {
+function stateWith(lead: DiscoverStateLead, requireAcceptance = true): DiscoverState {
   const l = asSaved(lead)
   if (l.quarantined_at) return 'rejected'
   if (persistentProofHold(l, new Date())) return 'research'
   if (l.review_reason) return 'review'
-  // A person who asked for the service in public is reached where they asked: the reply route the run recorded is the contact.
-  if (discoverRequestReply(l as never)) return 'ready_request'
-  const address = discoverContact(l)?.email?.address
-  // Owner decision 2026-11-23: an address at another domain counts when the company's own website prints it, so the page it was
-  // read on is part of the question (the draft check in lib/outreach/service.ts asks it the same way).
-  const printedOn = discoverContact(l)?.email?.source ?? null
-  if (!address || !(l.enrichments ?? []).some(row => row.value?.trim().toLowerCase() === address && isPageProvenEmail(row))) return (discoverContact(l)?.person?.title||roleNotConfirmed(l.enrichments))&&discoverLinkedIn(l)?'ready_linkedin':'no_contact'
-  const storedEmailRefused = (l.enrichments ?? []).some(row => row.kind === 'email' && row.value?.trim().toLowerCase() === address && row.suppressed === 1)
-  const mailboxRefused = discoveryMailboxRefused(l, address)
-  if (discoverApprove(l).ok && !storedEmailRefused && !mailboxRefused && emailOnCompanySite(address, printedOn, l.company_domain)) return 'ready_email'
-  // #1926: the person's own address is published but cannot be used — on the do-not-contact list, undeliverable,
-  // or not the company's own site/domain — and their own LinkedIn profile is known. The card offers "Ready to
-  // reach on LinkedIn" for exactly this lead, so the count says ready_linkedin, not "no contact yet". Every fact
-  // read here is one both readers of the state (the stored-row counters and the page) can see, so they agree.
-  if ((storedEmailRefused || mailboxRefused || !emailOnCompanySite(address, printedOn, l.company_domain)) && discoverLinkedIn(l)) return 'ready_linkedin'
-  return 'no_contact'
+  if (discoverRequestReply(l)) return 'ready_request'
+  const contact = discoverContact(l)
+  const address = contact?.email?.address
+  if (address && contact.person && !contact.companyInbox && discoverApprove(l).ok && classifyPurpose(address).purpose !== 'non-sales') {
+    const proof = l.enrichments?.filter(row => row.value?.trim().toLowerCase() === address && isPageProvenEmail(row)) ?? []
+    const verdict = discoveryMailbox(l, address)
+    if (proof.length && !proof.some(row => row.suppressed === 1) && (requireAcceptance ? verdict === 'accepted' : verdict !== 'refused')) return 'ready_email'
+  }
+  return (contact?.person?.title || roleNotConfirmed(l.enrichments)) && discoverLinkedIn(l) ? 'ready_linkedin' : 'no_contact'
 }
 
-function discoveryMailboxRefused(l: DiscoverStateLead, address: string): boolean {
-  const rows = l.enrichments ?? []
-  return deliverabilityBlocked(address, rows.flatMap(row => row.value && row.kind === 'deliverability' ? [{ ...row, value: row.value, connector: row.connector ?? '' }] : []))
+function discoveryMailbox(lead: { enrichments?: Row[] }, address: string) {
+  return mailboxReadiness(address, (lead.enrichments ?? []).flatMap(row => row.value && row.kind === 'deliverability' ? [{ ...row, value: row.value }] : []))
 }
 // A person accepted without a printed role (an own-name email on the company's site, or a LinkedIn result that names them and
 // the company as employer): a contact, said plainly to be one whose role is not confirmed.
@@ -405,19 +397,15 @@ export const STILL_RESEARCHING = 'Still researching this company'
 export const STILL_RESEARCHING_LINE = 'Still researching - no contact looked for yet'
 export const stillResearching = (rows: ReadonlyArray<{ connector?: string | null; kind?: string | null; value?: string | null }> | null | undefined): boolean =>
   !!rows?.some(r => r.connector === 'discover' && r.kind === 'contact_research' && r.value === STILL_RESEARCHING)
-// Owner decision 2026-12-12: a named person whose only address is a worked-out one is its own category, "Ready, likely email (not
-// verified)". It is never one of the verified ready states above: the lead's state stays no_contact, every count of verified
-// ready leads is unchanged, and this says only that a person may choose to draft to the likely address themselves.
-export const LIKELY_READY_LABEL = 'Ready, likely email (not verified)'
+// A derived address is displayed separately from the verified work mailbox count.
+export const LIKELY_READY_LABEL = 'Likely email (not verified)'
 export function discoverLikelyReady(lead: DiscoverStateLead): boolean {
   return discoverState(lead) === 'no_contact' && !discoverRoleUnconfirmed(lead) && !!discoverLikelyEmail(lead as Parameters<typeof discoverLikelyEmail>[0])
 }
 // The words for one lead's state, the same on every page that labels a lead.
 export const DISCOVER_STATE_LABEL: Record<DiscoverState, string> = { rejected: 'Rejected', review: 'Needs your review', research: 'Research only - checking the source cannot make it ready',
-  ready_email: 'Ready - approve it to draft an email', ready_linkedin: 'Ready - message them on LinkedIn', ready_request: 'Ready - reply to their request', no_contact: 'No contact found yet' }
-// READY includes verified email and manual LinkedIn channels. Never use this
-// business-readiness predicate as authorization to draft or send an email.
-export const discoverReady = (s: DiscoverState): boolean => s === 'ready_email' || s === 'ready_linkedin' || s === 'ready_request'
+  ready_email: 'Ready - approve it to draft an email', ready_linkedin: 'Message them on LinkedIn', ready_request: 'Reply to their request', no_contact: 'No confirmed work email' }
+export const discoverReady = (s: DiscoverState): boolean => s === 'ready_email'
 /** A verified LinkedIn buyer is reachable manually, not a verified email recipient. */
 export function discoverContactChannel(lead: DiscoverStateLead): 'email' | 'linkedin' | null {
   if (lead.quarantined_at) return null
@@ -447,13 +435,16 @@ export function discoverNotReady(lead: DiscoverStateLead): string | null {
   if (s === 'rejected') return 'rejected'
   if (missingSignal(lead)) return missingSignalReason.toLowerCase()
   if (s === 'review') return 'needs your review'
-  // ready_linkedin takes the no-contact words here: on the surfaces this reason feeds (Home, the checked list)
-  // the lead is held, and what holds it is that no usable email contact exists — the same words it had before
-  // the state learned to name its LinkedIn channel for the counts.
+  if (s === 'ready_request') return 'reply on the public post'
   if (s === 'no_contact' || s === 'ready_linkedin') {
-    const address = discoverContact(lead)?.email?.address
+    const contact = discoverContact(lead)
     if (s === 'no_contact' && stillResearching(lead.enrichments)) return 'still being researched'
-    return address && discoveryMailboxRefused(lead, address) ? "email can't receive mail" : 'no contact found yet'
+    if (contact?.email && !contact.companyInbox) {
+      const verdict = discoveryMailbox(lead, contact.email.address)
+      if (verdict === 'refused') return EMAIL_CANNOT_RECEIVE_MAIL
+      if (verdict === 'unconfirmed') return WORK_EMAIL_UNCONFIRMED
+    }
+    return s === 'ready_linkedin' ? 'LinkedIn only' : 'no contact found yet'
   }
   const first = (discoverProofHold(asSaved(lead)) ?? '').split('. ')[0].replace(/\.$/, '')
   return first.charAt(0).toLowerCase() + first.slice(1)
@@ -462,13 +453,13 @@ export function discoverNotReady(lead: DiscoverStateLead): string | null {
 export interface DiscoverCounts { found: number; ready: number; ready_email: number; ready_linkedin: number; ready_request: number; no_contact: number; review: number; research: number; rejected: number }
 export function discoverCounts(states: Iterable<DiscoverState>): DiscoverCounts {
   const c: DiscoverCounts = { found: 0, ready: 0, ready_email: 0, ready_linkedin: 0, ready_request: 0, no_contact: 0, review: 0, research: 0, rejected: 0 }
-  // The line's own total is the sum of its parts ("N ready (a by email, b on LinkedIn)"), so both ready
-  // channels count here even though discoverReady (the acting surfaces' rule) is email only.
-  for (const s of states) { c.found++; c[s]++; if (discoverReady(s)) c.ready++ }
+  for (const s of states) { c.found++; c[s]++ }
+  c.ready = c.ready_email
   return c
 }
 export function discoverCountParts(c: DiscoverCounts): string[] {
-  return [c.ready_request?`${c.ready} ready (${c.ready_email} by email, ${c.ready_linkedin} on LinkedIn, ${c.ready_request} by replying to their post)`:c.ready_linkedin?`${c.ready} ready (${c.ready_email} by email, ${c.ready_linkedin} on LinkedIn)`:`${c.ready} ready by verified work email`, `${c.no_contact} with no contact yet`,
+  return [`${c.ready} ready by verified work email`, ...(c.ready_linkedin ? [`${c.ready_linkedin} on LinkedIn`] : []),
+    ...(c.ready_request ? [`${c.ready_request} to answer on their public post`] : []), `${c.no_contact} with no confirmed work email`,
     `${c.review} need${c.review === 1 ? 's' : ''} your review`, `${c.research} research only`, `${c.rejected} rejected`]
 }
 export const discoverCountsLine = (c: DiscoverCounts): string => `${c.found} lead${c.found === 1 ? '' : 's'} found: ${discoverCountParts(c).join(', ')}`

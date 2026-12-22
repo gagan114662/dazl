@@ -19,8 +19,10 @@ if (process.env[childFlag]) {
     assert.equal(homeResponse.status, 200)
     const home: import('../lib/outreach/home-ready.ts').HomeReady = await homeResponse.json()
     const readyIds = home.companies.filter(row => row.ready).map(row => row.lead_id)
-    assert.equal(home.ready, 3)
-    assert.deepEqual(readyIds.sort(), ['alternate', 'ok', 'unknown'])
+    assert.equal(home.ready, 2)
+    assert.deepEqual(readyIds.sort(), ['alternate', 'ok'])
+    assert.equal(home.companies.find(row => row.lead_id === 'unknown')?.reason, 'work email not confirmed')
+    assert.equal(home.companies.find(row => row.lead_id === 'alternate')?.details?.email, 'dana.reyes@alternate.example')
 
     const reason = "email can't receive mail"
     const refusedRows = home.companies.filter(row => row.reason === reason)
@@ -38,7 +40,7 @@ if (process.env[childFlag]) {
       candidate: true, nomx: true, rejected: true, alternate: false, ok: false, unknown: false,
     })
     assert.deepEqual(Object.fromEntries(run.leads.map(row => [row.id, heldReason(row)])), {
-      candidate: reason, nomx: reason, rejected: reason, alternate: null, ok: null, unknown: null,
+      candidate: reason, nomx: reason, rejected: reason, alternate: null, ok: null, unknown: 'work email not confirmed',
     })
   })
 } else {

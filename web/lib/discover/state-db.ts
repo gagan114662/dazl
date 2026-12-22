@@ -19,10 +19,10 @@ const leadsSql = (n: number) => `SELECT l.id, l.scan_job_id, l.review_reason, l.
 // counts as Ready in the header and campaign counts exactly as it does on the lead's own card; without it the counts held every
 // undated MATCH 80+ lead in Research while its card said Ready (prod search 2026-12-15, Halifax dental clinics).
 export const discoverStoredSql = (n: number) => `SELECT e.lead_id, e.kind, e.connector, e.value, e.label, e.source_url, e.retrieved_at,
-    CASE WHEN s.email IS NULL THEN 0 ELSE 1 END AS suppressed
+    CASE WHEN e.kind = 'email' AND EXISTS (SELECT 1 FROM suppressions s WHERE s.email = LOWER(TRIM(e.value))
+      AND (s.tenant_id = e.tenant_id OR s.reason = 'unsubscribe')) THEN 1 ELSE 0 END AS suppressed
   FROM lead_enrichments e JOIN leads l ON l.id = e.lead_id
   JOIN scan_jobs j ON j.id = l.scan_job_id AND j.user_id = ?
-  LEFT JOIN suppressions s ON e.kind = 'email' AND s.tenant_id = e.tenant_id AND s.email = LOWER(TRIM(e.value))
   WHERE e.tenant_id = ? AND l.scan_job_id IN (${marks(n)}) AND l.source_kind = 'discover'
   AND ((e.connector = 'discover' AND e.kind IN ('person', 'email', 'linkedin', 'request_reply', 'qualification')) OR e.kind = 'deliverability')
   AND e.value != '' ORDER BY e.retrieved_at, e.id`

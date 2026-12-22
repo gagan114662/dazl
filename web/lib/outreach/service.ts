@@ -428,9 +428,7 @@ export function dispatchMailboxHold(db: Database.Database | Db, tenantId: string
       const verdict = row.verification === 'undeliverable' ? 'rejected' : 'accepted'
       rows.push({ connector: 'mailbox-check', kind: 'deliverability', value: `${norm(to)}|${verdict}`, retrieved_at: row.checked_at })
     }
-    // The checks have second precision. A refusal requires a strictly later acceptance to supersede it.
-    const negative = (r: RouteRow) => Number(/\|(rejected|no_mx)$/i.test(r.value))
-    return deliverabilityBlocked(to, rows.sort((a, b) => negative(b) - negative(a))) ? 'undeliverable' : null
+    return deliverabilityBlocked(to, rows) ? 'undeliverable' : null
   }
   // A failed read before dispatch is a visible hold. Nothing reached a provider, so a
   // worker can release its claim without reporting a delivery of unknown outcome.
@@ -574,14 +572,15 @@ export function createDraftWithWords(db: Database.Database, tenantId: string, le
 // The address a discovery lead is drafted to: the named person's own, as the card decides it (lib/discover/card.ts discoverContact).
 // One read, used by the draft check and by the card's recipient verdict, so both judge the same address.
 type DiscoveryRecipientLead = { id: string; name: string | null; company_domain: string | null }
-type DiscoveryContactEvidence = { kind: string; connector: string; value: string; label: string | null; source_url: string }
+type DiscoveryContactEvidence = { kind: string; connector: string; value: string; label: string | null; source_url: string; retrieved_at: number }
+const DISCOVERY_CONTACT_EVIDENCE = "((connector = 'discover' AND kind IN ('person', 'email', 'linkedin')) OR kind = 'deliverability')"
 type RecipientRefusal = ReturnType<typeof recipientRefusalCode> | 'suppressed' | 'unreadable' | null
 
 const discoveryEmailFromEvidence = (lead: Omit<DiscoveryRecipientLead, 'id'>, enrichments: DiscoveryContactEvidence[]) =>
   discoverContact({ ...lead, source_kind: 'discover', enrichments })?.email ?? null
 
 const discoverOwnEmail = (db: Database.Database, tenantId: string, leadId: string, name: string | null, companyDomain: string | null) =>
-  discoveryEmailFromEvidence({ name, company_domain: companyDomain }, db.prepare("SELECT kind, connector, value, label, source_url FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'discover' AND kind IN ('person', 'email', 'linkedin') ORDER BY retrieved_at, id").all(tenantId, leadId) as DiscoveryContactEvidence[])
+  discoveryEmailFromEvidence({ name, company_domain: companyDomain }, db.prepare(`SELECT kind, connector, value, label, source_url, retrieved_at FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND ${DISCOVERY_CONTACT_EVIDENCE} ORDER BY retrieved_at, id`).all(tenantId, leadId) as DiscoveryContactEvidence[])
 
 export function discoverRecipientRefusal(db: Database.Database, tenantId: string, leadId: string): RecipientRefusal {
   try {
@@ -608,9 +607,9 @@ export function discoverRecipientRefusalsForJob(
   try {
     const jobs = typeof jobId === 'string' ? '= ?' : 'IN (SELECT key FROM json_each(?))'
     const jobScope = typeof jobId === 'string' ? jobId : keys(jobId)
-    const evidence = db.prepare(`SELECT lead_id, kind, connector, value, label, source_url
+    const evidence = db.prepare(`SELECT lead_id, kind, connector, value, label, source_url, retrieved_at
       FROM lead_enrichments
-      WHERE tenant_id = ? AND connector = 'discover' AND kind IN ('person', 'email', 'linkedin')
+      WHERE tenant_id = ? AND ${DISCOVERY_CONTACT_EVIDENCE}
         AND lead_id IN (SELECT l.id FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
           WHERE j.user_id = ? AND j.id ${jobs} AND l.id IN (SELECT key FROM json_each(?)))
       ORDER BY retrieved_at, id`).all(tenantId, tenantId, jobScope, keys(leads.map(lead => lead.id))) as (DiscoveryContactEvidence & { lead_id: string })[]

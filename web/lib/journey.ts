@@ -3,11 +3,12 @@
 // (identity confirmed or not in doubt, a dated source whose day the cited source proves (day_verified), inside the requested window, not held, rejected or in
 // review). Everything else is counted separately as "needs review / research" and never adds to the opportunity count.
 import { endedEarlyStep, SEARCH_PROBLEM, SEARCH_PROBLEM_NEXT, SPEND_LIMIT, SPEND_LIMIT_NEXT } from './plain-problem.ts'
-import { discoverNotReady, isDiscoverLead } from './discover/card.ts'
+import { discoverNotReady, emailOnCompanySite, isDiscoverLead } from './discover/card.ts'
 import { evidenceStateOf } from './outreach/evidence-state.ts'
 import { domainReviewFor } from './outreach/domain-review-view.ts'
 import { readContextLabel } from './outreach/contact-context.ts'
-import { recordedDeliverability } from './outreach/contact-route.ts'
+import { EMAIL_CANNOT_RECEIVE_MAIL, mailboxReadiness, WORK_EMAIL_UNCONFIRMED } from './outreach/contact-route.ts'
+import { isGenericInbox, nameBound } from './outreach/generic-inbox.ts'
 import { classifyPurpose, displayedEmailSource, PUBLISHED_EMAIL_RE, publishedEmail } from './outreach/published-email.ts'
 import { scanOutcome, type ScanOutcomeKind } from './scan/scan-outcome.ts'
 import type { CardLead } from './scan/opportunity.ts'
@@ -20,19 +21,17 @@ import { SEARCH_FORM_HREF } from './search-entry.ts'
 // (lib/people/lead-person.ts). The row applies the same rule with the play's buyer roles; here no roles are passed, so a ready lead's row
 // always names that person (the roles only widen an assistant title the play itself asks for). Without one the lead is held.
 export const NO_OWN_BUYER = 'no buyer named on the company\'s own site'
-const ownSiteBuyer = (l: PreviewLead) => leadPerson(l.enrichments ?? [], '', undefined, identityOf({ id: l.id, contact: l.contact }, l.enrichments ?? []))
+const ownSiteBuyer = (l: Pick<PreviewLead, 'id' | 'contact' | 'enrichments'>) => leadPerson(l.enrichments ?? [], '', undefined, identityOf({ id: l.id, contact: l.contact }, l.enrichments ?? []))
 
-export type PreviewLead = CardLead & { id: string; seen_before?: number | boolean | null; email_cannot_receive_mail?: boolean }
+export type PreviewLead = CardLead & { id: string; source_kind?: string | null; seen_before?: number | boolean | null; email_cannot_receive_mail?: boolean; work_email_ready?: boolean }
 
 export const NO_PUBLISHED_EMAIL = 'no published email'
-export const EMAIL_CANNOT_RECEIVE_MAIL = "email can't receive mail"
 
 export function publishedAddressRefused(lead: Pick<CardLead, 'contact' | 'source_url' | 'evidence_excerpt' | 'enrichments'>): boolean {
   const email = publishedEmail(lead)
   if (!email) return false
-  const verdict = (address: string) => recordedDeliverability(address, lead.enrichments ?? [])?.verdict
-  const primary = verdict(email)
-  if (primary !== 'rejected' && primary !== 'no_mx') return false
+  const verdict = (address: string) => mailboxReadiness(address, lead.enrichments ?? [])
+  if (verdict(email) !== 'refused') return false
   const crawledAddresses = (lead.enrichments ?? []).filter(row => row.connector === 'sitecrawl' && row.kind === 'email')
   const restricted = new Set(crawledAddresses
     .filter(row => classifyPurpose(row.value.trim().toLowerCase(), readContextLabel(row.label, row.source_url)).purpose === 'non-sales')
@@ -44,15 +43,28 @@ export function publishedAddressRefused(lead: Pick<CardLead, 'contact' | 'source
   })
 }
 
+export type LegacyEmailLead = Pick<PreviewLead, 'id' | 'contact' | 'company_domain' | 'source_url' | 'evidence_excerpt' | 'enrichments' | 'source_kind'>
+export function legacyReadyEmail(lead: LegacyEmailLead, allowed: (address: string) => boolean = () => true): string | null {
+  const buyer = ownSiteBuyer(lead)
+  if (!buyer) return null
+  const rows = lead.enrichments ?? []
+  const primary = publishedEmail(lead)
+  const crawled = rows.filter(row => row.connector === 'sitecrawl' && row.kind === 'email')
+  const candidates = new Set([primary, ...crawled.map(row => row.value.trim().toLowerCase())])
+  for (const address of candidates) {
+    if (!address || !PUBLISHED_EMAIL_RE.test(address) || isGenericInbox(address) || !nameBound(address.split('@')[0], buyer.name)) continue
+    if (classifyPurpose(address).purpose === 'non-sales' ||
+      crawled.some(row => row.value.trim().toLowerCase() === address && classifyPurpose(address, readContextLabel(row.label, row.source_url)).purpose === 'non-sales')) continue
+    const source = displayedEmailSource(lead, address)
+    if (source && emailOnCompanySite(address, source, lead.company_domain) && mailboxReadiness(address, rows) === 'accepted' && allowed(address)) return address
+  }
+  return null
+}
 
 // Why a lead is not an opportunity (first failing check), or null when it is one.
 export function heldReason(l: PreviewLead): string | null {
   if (l.quarantined_at) return 'rejected'
-  // A lead from the Claude discovery lane (lib/scan/runner.ts runDiscoverLane) has ONE state, the one its card's actions follow
-  // (lib/discover/card.ts discoverState): it is ready only when Approve is on or its person's own LinkedIn profile is known. Home used to
-  // call it ready whenever its proof page was confirmed, also with no date and nobody to reach (#1238: "Ready leads" counted a lead
-  // with no action). Every other state is held, in that state's own words.
-  if (isDiscoverLead(l as { source_kind?: string | null })) return discoverNotReady(l as never)
+  if (isDiscoverLead(l)) return discoverNotReady(l)
   // #1062: a REQUIRED check that has not passed (requiredGateHeld, the draft guard's own verdict) holds it whatever its review reason, evidence and date say.
   if (l.gate_held) return 'a required check has not passed'
   if (l.review_reason) return 'needs your review'
@@ -63,9 +75,9 @@ export function heldReason(l: PreviewLead): string | null {
   if (domainReviewFor({ id: l.id, contact: l.contact }, l.enrichments ?? []).state === 'required') return 'company website not confirmed'
   if (l.fit === 0 && l.intent === null) return 'not a fit'
   if (!ownSiteBuyer(l)) return NO_OWN_BUYER
+  if (l.work_email_ready ?? !!legacyReadyEmail(l)) return null
   if (l.email_cannot_receive_mail ?? publishedAddressRefused(l)) return EMAIL_CANNOT_RECEIVE_MAIL
-  if (!publishedEmail(l)) return NO_PUBLISHED_EMAIL
-  return null
+  return publishedEmail(l) ? WORK_EMAIL_UNCONFIRMED : NO_PUBLISHED_EMAIL
 }
 
 // #1620: the leads Home counts for a search. The Leads header, Campaigns and the checklist count EVERY lead of a new-engine search
@@ -91,8 +103,7 @@ export function previewSplit(leads: PreviewLead[]): PreviewSplit {
       else if (h?.cause === 'contact') out.noContact.push(l)
       else out.research.push({ lead: l, cause: h?.cause ?? 'unsupported' })
     }
-    // a discovery-lane lead reaches here only when it is ready by email or on LinkedIn (heldReason above), so its contact is ready
-    else out.opportunities.push({ ...l, contactReady: isDiscoverLead(l as { source_kind?: string | null }) || !!publishedEmail(l) })
+    else out.opportunities.push({ ...l, contactReady: true })
   }
   return out
 }

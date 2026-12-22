@@ -135,7 +135,7 @@ export function leadCardSummary(l: CardLead & { name?: string; published_at?: st
   const displayed = found ? discoveryDisplayEvidence(l, found.email?.address) : l
   const contactStatus = contact ? statusOf(displayed, !!card.who, titlesRuledOut, found?.email?.address) : null
   const person = card.who ? { name: card.who.name, title: card.who.title, roleRelevant: buyerRoles.trim() && card.who.title ? titleMatches(card.who.title, buyerRoles).length > 0 : null } : null
-  const r = contactRoute(l, person)
+  const r = contactRoute(l, person, undefined, found?.email ?? undefined)
   const route = r.channel === 'none' || (found && r.email && r.email !== email) ? null : r
   let sourceHost = l.source_url
   try { sourceHost = new URL(l.source_url).hostname.replace(/^www\./, '') } catch { /* keep the raw value */ }
