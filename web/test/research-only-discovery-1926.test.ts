@@ -1,3 +1,4 @@
+import { acceptedMailbox } from './helpers/mailbox-evidence.ts'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import test from 'node:test'
@@ -51,8 +52,11 @@ function fixture(t: { after(fn: () => void): void }) {
       source_url: `https://${company.toLowerCase()}.example/team`, source_date: day, retrieved_at: 1,
     })
     enrich('person', 'Lee Rivera, Owner')
-    if (proof) enrich('email', `lee.rivera@${company.toLowerCase()}.example`)
-    else enrich('email', mailbox)
+    if (proof) {
+      const address = `lee.rivera@${company.toLowerCase()}.example`
+      enrich('email', address)
+      addEnrichment(db, tenant, id, acceptedMailbox(address))
+    } else enrich('email', mailbox)
   }
   db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = ?").run(scan)
   return db

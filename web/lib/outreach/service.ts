@@ -24,6 +24,7 @@ import { domainReviewFor } from './domain-review.ts'
 import { deliverabilityBlocked, type RouteRow } from './contact-route.ts'
 import { classifyPurpose, pickCrawledEmail, addressCitationUrl, draftEvidenceUrls } from './published-email.ts'
 import { discoverContact, discoverLikelyEmail, emailOnCompanySite, discoverProofHold } from '../discover/card.ts'
+import { personalMailbox } from './work-mailbox.ts'
 import { isGenericInbox } from './generic-inbox.ts'
 import { undeliverableAddress } from './undeliverable-address.ts'
 import { isQuarantined } from '../scan/quarantine.ts'
@@ -50,9 +51,6 @@ import { OPTED_OUT_SQL, optedOutParams, OPTED_OUT_SCOPE, PHONE_OPTED_OUT_SQL } f
 export const DAILY_CAP = Math.min(ACCOUNT_SEND_CAP, Number(process.env.OUTREACH_DAILY_CAP || 20))
 export const SENDING_STALE_S = 10 * 60
 
-// Personal mailbox providers: a published address there is not a business contact.
-const CONSUMER = new Set(['gmail.com', 'googlemail.com', 'yahoo.com', 'yahoo.ca', 'hotmail.com', 'outlook.com', 'live.com', 'msn.com', 'icloud.com', 'me.com', 'aol.com', 'proton.me', 'protonmail.com', 'gmx.com'])
-
 // Off by default. Only the env-designated test tenant (OUTREACH_TEST_TENANT_ID) and this exact
 // inbox qualify. This is a code gate only, not evidence of user permission.
 export const TEST_INBOX = 'instinct114114@gmail.com'
@@ -77,12 +75,12 @@ const isDesignatedTestTenant = (tenantId: string): boolean =>
 // #1364: explain a refusal only after the existing recipient gate fails.
 // A personal address is still personal even in the designated workspace.
 export const recipientRefusalCode = (tenantId: string, email: string) =>
-  isDesignatedTestTenant(tenantId) && !CONSUMER.has(norm(email).split('@')[1])
+  isDesignatedTestTenant(tenantId) && !personalMailbox(email)
     ? 'test_tenant_recipient' as const : 'personal_email' as const
 
 const recipientAllowedWith = (tenantId: string, email: string, testApproved: () => boolean): boolean => {
   if (isInboxFixtureAddress(email)) return false
-  if (!isDesignatedTestTenant(tenantId) && !CONSUMER.has(norm(email).split('@')[1])) return true
+  if (!isDesignatedTestTenant(tenantId) && !personalMailbox(email)) return true
   return norm(email) === TEST_INBOX && testApproved()
 }
 export const recipientAllowed = (db: Database.Database, tenantId: string, email: string): boolean =>

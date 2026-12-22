@@ -1,3 +1,4 @@
+import { acceptedMailbox } from './helpers/mailbox-evidence.ts'
 // Contact depth (product call 2026-12-14): a small local business's own published inbox (info@, hello@ ...) read on its own website
 // is its contact when no named person's own address is published. It is said as a company inbox, never as the person's address.
 import test from 'node:test'
@@ -27,7 +28,7 @@ test('published general and office inboxes in different languages stay company c
     const contact = lead([person, inbox(email)])
     assert.equal(discoverContact(contact as never)?.companyInbox, true)
     assert.equal(discoverContact(contact as never)?.person?.name, 'Sean Williams')
-    assert.equal(discoverState(contact as never), 'ready_email')
+    assert.equal(discoverState(contact as never), 'no_contact')
     for (const hold of [{ event_date: null, date_status: null }, { review_reason: 'source_review_required' }, { quarantined_at: 1 }]) {
       assert.notEqual(discoverState(lead([person, inbox(email)], hold) as never), 'ready_email')
     }
@@ -67,10 +68,13 @@ test('a shared inbox stored any other way is still not a contact (#1250 unchange
   assert.equal(c?.sharedInbox, true)
 })
 
-test('a dated lead with a company inbox can be approved and is ready by email', () => {
-  const l = lead([person, inbox()])
+test('a published company inbox stays visible even when it cannot count as the named buyer’s Ready mailbox', () => {
+  const l = lead([person, inbox()], { enrichments: [
+    { ...person, connector: 'discover' }, { ...inbox(), connector: 'discover' }, acceptedMailbox(inbox().value),
+  ] })
   assert.deepEqual(discoverApprove(l as never), { ok: true })
-  assert.equal(discoverState(l as never), 'ready_email')
+  assert.equal(discoverState(l as never), 'no_contact')
+  assert.equal(leadCardSummary(l as never).contactNoPerson, 'info@capemetal.example (company inbox)')
   // Ready still needs a dated reason (#2198): the inbox does not make an undated lead ready
   assert.notEqual(discoverState(lead([person, inbox()], { event_date: null, date_status: null }) as never), 'ready_email')
 })

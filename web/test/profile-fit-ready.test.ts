@@ -1,3 +1,4 @@
+import { acceptedMailbox } from './helpers/mailbox-evidence.ts'
 // Quest for the owner, 2026-12-14: a company the qualify step graded MATCH at 80 or more, with a real contact, is Ready without a dated
 // reason, labeled "profile fit" and ranked below dated leads. Every other hold stays.
 import test from 'node:test'
@@ -16,8 +17,8 @@ const email = { connector: 'discover', kind: 'email', value: 'dana@northwind-den
 const graded = (v: string) => ({ connector: 'discover', kind: 'qualification', value: v, label: 'Qualified against your customer profile', source_url: 'https://northwind-dental.example/' })
 const recent = new Date(Date.now() - 20 * 86_400_000).toISOString().slice(0, 10)
 const future = new Date(Date.now() + 400 * 86_400_000).toISOString().slice(0, 10)
-type Enr = { connector: string; kind: string; value: string; label: string; source_url: string }
-const lead = (enrichments: Enr[], o: Record<string, unknown> = {}) => ({ id: 'a'.repeat(24), company: 'Northwind Dental', name: 'Dana Ruiz', signal: 'Runs three dental clinics in Auckland', source_url: 'https://northwind-dental.example/', evidence_excerpt: 'Northwind Dental runs three clinics', event_date: null, date_status: null, review_reason: null, fit: 4, intent: 3, why: 'Runs three clinics and books patients online.', icp_match: null, company_domain: 'northwind-dental.example', contact: null, confidence: 80, source_kind: 'discover', enrichments, ...o })
+type Enr = { connector: string; kind: string; value: string; label: string | null; source_url: string; retrieved_at?: number }
+const lead = (enrichments: Enr[], o: Record<string, unknown> = {}) => ({ id: 'a'.repeat(24), company: 'Northwind Dental', name: 'Dana Ruiz', signal: 'Runs three dental clinics in Auckland', source_url: 'https://northwind-dental.example/', evidence_excerpt: 'Northwind Dental runs three clinics', event_date: null, date_status: null, review_reason: null, fit: 4, intent: 3, why: 'Runs three clinics and books patients online.', icp_match: null, company_domain: 'northwind-dental.example', contact: null, confidence: 80, source_kind: 'discover', enrichments: enrichments.includes(email) ? [...enrichments, acceptedMailbox(email.value)] : enrichments, ...o })
 
 test('the qualify grade is read only as MATCH with a score out of 100', () => {
   assert.equal(profileFitScore({ enrichments: [graded('MATCH 85/100: we run three clinics')] }), 85)
@@ -57,7 +58,8 @@ test('a dated lead is not a profile fit, and profile fits rank after dated Ready
   const fit = lead([person, email, graded('MATCH 90/100: x')])
   const r = discoverHeatRank(fit as never)
   assert.ok(r > 1 && r < 2, `profile fit rank ${r} sits after dated Ready (1) and public requests (1.5), before everything else (2)`)
-  if (discoverState(dated as never) === 'ready_email') assert.ok(discoverHeatRank(dated as never) <= 1)
+  assert.equal(discoverState(dated as never), 'ready_email')
+  assert.ok(discoverHeatRank(dated as never) <= 1)
 })
 
 test('the draft and approve gate read the same grade from the server row', () => {
@@ -107,6 +109,7 @@ test('the server counts read the qualify grade, so a profile fit is Ready in the
   add('L2', 'Dana Ruiz', 'northwind.example')
   enr('L2', 'person', 'Dana Ruiz, Practice Owner', 'named on a public page', 'https://northwind.example/team')
   enr('L2', 'email', 'dana@northwind.example', 'email verified on source page', 'https://northwind.example/contact')
+  enr('L2', 'deliverability', 'dana@northwind.example|accepted', '', 'https://northwind.example/contact')
   const states = () => {
     const rows = db.prepare(`SELECT l.id, l.scan_job_id, l.review_reason, l.human_confirmed_from, l.quarantined_at, ${DISCOVER_LEAD_COLUMNS} FROM leads l WHERE l.scan_job_id = ?`).all(job) as never[]
     return discoverStatesFromRows(rows, db.prepare(discoverStoredSql(1)).all('A', 'A', job) as never[]).get(job)!
@@ -115,9 +118,8 @@ test('the server counts read the qualify grade, so a profile fit is Ready in the
   assert.equal(states().get('L2'), 'research')
   enr('L1', 'qualification', 'MATCH 98/100: Privately owned and locally grown', 'Qualified against your customer profile', 'https://embrace.example/')
   enr('L2', 'qualification', 'MATCH 84/100: three clinics', 'Qualified against your customer profile', 'https://northwind.example/')
-  // a small local business's own published inbox is a valid route when no named person's own address is published (contact depth,
-  // 2026-12-14), so the graded clinic is Ready by email; without that inbox the founder is Ready on LinkedIn
-  assert.equal(states().get('L1'), 'ready_email')
+  // #2012: the graded clinic's shared inbox is not the named buyer's mailbox.
+  assert.equal(states().get('L1'), 'ready_linkedin')
   db.prepare("DELETE FROM lead_enrichments WHERE lead_id = 'L1' AND kind = 'email'").run()
   assert.equal(states().get('L1'), 'ready_linkedin')
   assert.equal(states().get('L2'), 'ready_email')

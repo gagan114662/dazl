@@ -1,7 +1,8 @@
+import { acceptedMailbox } from './helpers/mailbox-evidence.ts'
 // #1601 (seen on dazl.ai, 2026-12-19, on the Leads page of a finished search):
 //   1. the header said "1 lead ready to contact" beside a filter reading "With contact 0 leads". The one lead's only
-//      route was a LinkedIn profile. "Ready" has counted a LinkedIn route since 08e04d2b (discoverReady); the filter
-//      counts a published email or a company phone. Each label now says what it counts.
+//      route was a LinkedIn profile. #2012 excludes that profile from Ready, without changing the filter that
+//      counts published email or a company phone.
 //   2. the search's line at the top printed the saved search as stored. It is now the person's words on one line:
 //      only what the product itself appended is taken off it, it is cut between words, and the saved text in full
 //      is one click away.
@@ -27,7 +28,7 @@ const profile = { connector: 'discover', kind: 'linkedin', value: 'https://www.l
 const email = (id: string) => ({ connector: 'discover', kind: 'email', value: `jordan.fixture@${id}.example`, label: PAGE_PROVEN_EMAIL_LABEL, source_url: team(id), source_date: day })
 
 const linkedinOnly = { ...base('a'), enrichments: [person('a'), profile] }
-const withEmail = { ...base('b'), enrichments: [person('b'), email('b')] }
+const withEmail = { ...base('b'), enrichments: [person('b'), email('b'), acceptedMailbox(email('b').value)] }
 const noRoute = { ...base('c'), enrichments: [person('c')] }
 const all = [linkedinOnly, withEmail, noRoute] as never[]
 
@@ -38,26 +39,26 @@ function pills(leads: never[]) {
   return filterProspects(rows, allProspects).counts
 }
 
-test('#1601 the three leads are what they say: ready on LinkedIn, ready by email, no route', () => {
+test('#1601 only the confirmed work mailbox gets the Ready badge', () => {
   assert.equal(discoverState(linkedinOnly as never), 'ready_linkedin')
   assert.equal(discoverState(withEmail as never), 'ready_email')
   assert.equal(discoverState(noRoute as never), 'no_contact')
-  assert.deepEqual(all.map(l => discoverHeat(l) !== null), [true, true, false], 'the header rule is unchanged')
+  assert.deepEqual(all.map(l => discoverHeat(l) !== null), [false, true, false], '#2012: a profile is a manual contact, not Ready')
 })
 
 test('#1601 the header count says how its leads are reached, and the filter is named for what it counts', () => {
   const routes = readyRoutes(all)
-  assert.deepEqual(routes, { ready: 2, email: 1, linkedin: 1, request: 0 })
-  assert.equal(readyRoutesLine(routes), '1 by verified work email · 1 reached on LinkedIn')
+  assert.deepEqual(routes, { ready: 1, email: 1, linkedin: 1, request: 0 })
+  assert.equal(readyRoutesLine(routes), 'Not counted above: 1 on LinkedIn')
   // the filter still counts a published email or a company phone, as before: only the email lead
   assert.deepEqual(pills(all), { all: 3, contact: 1, email: 1, phone: 0 })
   assert.deepEqual(contactFilters.map(([key, label]) => `${label} ${pills(all)[key]}`), ['All 3', 'Email or phone 1', 'Email 1', 'Phone 0'])
 })
 
-test('#1601 a search whose one ready lead is on LinkedIn: 1 ready, said to be on LinkedIn, beside "Email or phone 0"', () => {
+test('#1601 a LinkedIn-only search has zero Ready and a separate LinkedIn line beside "Email or phone 0"', () => {
   const routes = readyRoutes([linkedinOnly] as never[])
-  assert.equal(routes.ready, 1)
-  assert.equal(readyRoutesLine(routes), '1 reached on LinkedIn')
+  assert.equal(routes.ready, 0)
+  assert.equal(readyRoutesLine(routes), 'Not counted above: 1 on LinkedIn')
   assert.equal(pills([linkedinOnly] as never[]).contact, 0)
 })
 

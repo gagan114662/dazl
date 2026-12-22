@@ -1,3 +1,4 @@
+import { acceptedMailbox } from './mailbox-evidence.ts'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
 import { addEnrichment } from '../../lib/connectors/store.ts'
@@ -39,29 +40,29 @@ try {
     })
     add('person', 'Lee Rivera, Owner')
     add('linkedin', linkedin)
-    if (id === 'work-email') add('email', `lee.rivera@${domain}`)
+    if (id === 'work-email') {
+      const address = `lee.rivera@${domain}`
+      add('email', address)
+      addEnrichment(db, tenant, id, acceptedMailbox(address, now))
+    }
     if (id === 'company') add('email', `info@${domain}`)
   }
   db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = ?").run(job)
 
-  // Policy since this file was written: 4fb339bc (#2197) READY needs a verified work email (PAGE_PROVEN_EMAIL_LABEL), a grade
-  // and a reason; 08e04d2b a named buyer with a confirmed role and their own LinkedIn profile is READY on LinkedIn
-  // (SPEC.md step 3: "verified work email or LinkedIn"); #2198 (owner decision) READY needs a dated reason, so the undated
-  // LinkedIn lead is held for its date. A company page or a shared inbox is still no contact.
   assert.deepEqual(await discoverJobCounts(sqliteDb(db), tenant, job), {
-    found: 4, ready: 2, ready_email: 1, ready_linkedin: 1, ready_request: 0,
+    found: 4, ready: 1, ready_email: 1, ready_linkedin: 1, ready_request: 0,
     no_contact: 1, review: 0, research: 1, rejected: 0,
   })
   const home = await homeReady(tenant, now)
   assert.equal(home.judged, 4)
-  assert.equal(home.ready, 2)
-  assert.deepEqual(home.scans, [{ job_id: job, ready: 2 }])
+  assert.equal(home.ready, 1)
+  assert.deepEqual(home.scans, [{ job_id: job, ready: 1 }])
   const ready = home.companies.filter(company => company.ready)
-  assert.deepEqual(ready.map(company => company.lead_id).sort(), ['personal', 'work-email'])
+  assert.deepEqual(ready.map(company => company.lead_id).sort(), ['work-email'])
   const byEmail = ready.find(company => company.lead_id === 'work-email')!
   assert.equal(byEmail.details?.contact_name, 'Lee Rivera')
   assert.equal(byEmail.details?.email, 'lee.rivera@work-email.example')
-  assert.equal(ready.find(company => company.lead_id === 'personal')?.details?.email ?? null, null, 'personal: ready on LinkedIn, never an email recipient')
+  assert.equal(home.companies.find(company => company.lead_id === 'personal')?.reason, 'LinkedIn only')
   assert.equal(home.companies.find(company => company.lead_id === 'company')?.reason, 'no contact found yet')
   assert.equal(home.companies.find(company => company.lead_id === 'undated')?.reason, 'the signal has no date, so its timing is unknown')
 } finally {
