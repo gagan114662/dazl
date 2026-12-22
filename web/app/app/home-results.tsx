@@ -125,12 +125,8 @@ export default function HomeResultsPanel() {
       <span className="home-label">{label}</span>
       <MetricArrow />
     </Link>)
-  if (empty && unfinished.length === 0) {
-    if (jobs === null) return null
-    return <section className="home-results" aria-label="Recent results" data-testid="home-results-empty">
-      <p className="home-notice">No results in the last {r.window_days} days. <a href="#app-search-query">Start a search</a> to find leads.</p>
-    </section>
-  }
+  // An empty Home keeps the search field as its next step.
+  if (empty && unfinished.length === 0) return null
   const noneReady = !!ready && ready !== 'failed' && ready.ready === 0
   return (
     <section className="home-results" aria-labelledby={empty ? undefined : 'h-results'} aria-label={empty ? 'Recent searches' : undefined} data-testid="home-results">
@@ -166,7 +162,7 @@ export default function HomeResultsPanel() {
               <td data-label="Replied">{s.replied ?? 'Unknown'}</td><td data-label="Interested">{s.interested ?? 'Unknown'}</td>
             </tr>)}</tbody>
           </table></div>
-          <p className="home-count">{bySignalFootnote(t.leads, r.companies, r.unnamed_leads)}. Signal counts use lead records; checked-company totals can include other results.</p>
+          <p className="home-count">{bySignalFootnote(t.leads, r.companies, r.unnamed_leads)}. The lead count includes a company once for each search that found it.</p>
         </div>}
         <div className="home-activity">
           {r.latest_leads.length > 0 && <div className="home-column">
