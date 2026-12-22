@@ -1,7 +1,6 @@
 // Scan job store on the Db layer (SQLite or Postgres): step 1 of "Plan: scan jobs to Postgres" in docs/PLATFORM.md.
-// The same queries as the sync functions in store.ts, which stay the ones the app calls until each caller moves with
-// its owner (the scan runner, routes and outreach are not switched here). test/scan-store-db.test.ts pins the two
-// side by side on SQLite and runs these on Postgres, with two tenants.
+// Admission and the runner share transaction steps with the portable store. The app still selects SQLite for the
+// scan executor; test/scan-store-db.test.ts checks the low-level store on both engines without switching it.
 // Differences from store.ts, all engine-neutral:
 //   - times come from the caller's clock, not strftime('now'), so the SQL runs on both engines;
 //   - same-second ties order by insert_seq (lib/db/insertion-order.ts), the insertion order both engines keep: on
@@ -13,16 +12,21 @@ import { placeTerms } from '../connectors/sitecrawl.ts'
 import { queryProfileOrigin } from './request-target.ts'
 import { randomBytes } from 'node:crypto'
 import type { Db, Param, Tx, TxBody } from '../db/client.ts'
-import { CANCEL_HOLD_S, MAX_ATTEMPTS, REAP_STAGING_CHECKS_SQL, STAGING_CHECK_DEAD_S, STALE_RUNNING_S, type QueryInput, type ScanInput, type CancelResult, type JobSummary } from './store.ts'
+import { CANCEL_HOLD_S, insertHeldLeadStep, insertVerifiedLeadStep, MAX_ATTEMPTS, REAP_STAGING_CHECKS_SQL, STAGING_CHECK_DEAD_S, STALE_RUNNING_S, type QueryInput, type ScanInput, type CancelResult, type JobSummary } from './store.ts'
 import { ENRICH_STALE_S } from './enrichment.ts'
+import { finalizeScanStep, ownAttemptStep, parkPendingReservedStep, reapExpiredScans, type ScanAttempt } from './lifecycle-sql.ts'
 
 const nowS = () => Math.floor(Date.now() / 1000)
 
-export async function createJob(db: Db, userId: string, input: ScanInput, runBudget: string | null = null, now = nowS()): Promise<string> {
-  const id = randomBytes(12).toString('hex')
-  await db.run('INSERT INTO scan_jobs (id, user_id, business_name, industry, location, run_budget, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+export function* jobStep(t: Tx, userId: string, input: ScanInput & { id?: string }, runBudget: string | null = null, now = nowS()): TxBody<string> {
+  const id = input.id ?? randomBytes(12).toString('hex')
+  yield* t.run('INSERT INTO scan_jobs (id, user_id, business_name, industry, location, run_budget, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
     [id, userId, input.business_name, input.industry, input.location, runBudget, now])
   return id
+}
+
+export function createJob(db: Db, userId: string, input: ScanInput, runBudget: string | null = null, now = nowS()): Promise<string> {
+  return db.tx(t => jobStep(t, userId, input, runBudget, now))
 }
 
 // icp is a JSON string the user already saw; null means "infer it when the job runs". run_budget is part of the
@@ -38,16 +42,13 @@ function requestedQueryPlace(icp: string | null | undefined, query: string): str
 }
 
 const queryJobParams = (id: string, userId: string, input: QueryInput, now: number): Param[] => {
-  const offer = (input.offer ?? '').replace(/\s+/g, ' ').trim().slice(0, 150) || null
-  return [id, userId, input.query.slice(0, 150) || '-', requestedQueryPlace(input.icp, input.query), input.query, input.icp ?? null, input.icp && !isCarryStub(input.icp) ? queryProfileOrigin(input) : null, input.sources ?? null, (input.seller ?? '').trim().slice(0, 300) || null, offer, offer ? now : null, input.watchId ?? null, input.runBudget ?? null, now]
+  const reviewedOffer = (input.offer ?? '').replace(/\s+/g, ' ').trim().slice(0, 150) || null
+  return [id, userId, input.query.slice(0, 150) || '-', requestedQueryPlace(input.icp, input.query), input.query, input.icp ?? null, input.icp && !isCarryStub(input.icp) ? queryProfileOrigin(input) : null, input.sources ?? null, (input.seller ?? '').trim().slice(0, 300) || null, reviewedOffer ?? input.inheritedOffer ?? null, reviewedOffer ? now : null, input.watchId ?? null, input.runBudget ?? null, now]
 }
-export async function createQueryJob(db: Db, userId: string, input: QueryInput, now = nowS()): Promise<string> {
-  const id = randomBytes(12).toString('hex')
-  await db.run(QUERY_JOB_SQL, queryJobParams(id, userId, input, now))
-  return id
+export function createQueryJob(db: Db, userId: string, input: QueryInput, now = nowS()): Promise<string> {
+  return db.tx(t => queryJobStep(t, userId, input, now))
 }
-// createQueryJob as a transaction step, for a caller that records the job with other writes in one transaction (a
-// watch or monitor run: the job and the schedule that queued it commit together, or neither does).
+// Admission and recurring runs commit the job with the writes that authorize and schedule it.
 export function* queryJobStep(t: Tx, userId: string, input: QueryInput, now = nowS()): TxBody<string> {
   // a caller may fix the id first (a trial reservation is linked to it before the job exists, #1042)
   const id = input.id ?? randomBytes(12).toString('hex')
@@ -70,33 +71,26 @@ export function jobQueryIcp(db: Db, userId: string, jobId: string): Promise<{ qu
   return db.get(`SELECT query, CASE WHEN icp_inferred IN (0, 1, 2) THEN icp ELSE NULL END AS icp, CASE WHEN icp_inferred IN (0, 1, 2) THEN icp_inferred ELSE NULL END AS icp_inferred FROM scan_jobs WHERE user_id = ? AND id = ?`, [userId, jobId])
 }
 
-const RESERVED_CALL = "EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved')"
 // Exported so tests build the parked shape through the PRODUCTION step (a hand-seeded row proves nothing about this code).
 export async function parkPendingReservedJobs(db: Db): Promise<void> {
   // A PENDING row with a reserved (possibly billed) call (pre-#594 shape) takes the legal pending->running step first
   // (claimed_at = 0 is older than any cutoff, attempts unchanged: no executor ever runs) and reapStaleRunningJobs below
   // ends it the same way.
-  await db.run(`UPDATE scan_jobs SET status = 'running', claimed_at = 0 WHERE status = 'pending' AND ${RESERVED_CALL}`)
+  await db.tx(parkPendingReservedStep)
 }
 // Jobs stuck in 'running' past the timeout go back to 'pending', or to 'failed' ('timeout') after MAX_ATTEMPTS. ANY
 // attempt's reserved (sent, unsettled, possibly billed) call ends the job closed - an unsettled call of a dead EARLIER
 // attempt is exactly the maybe-billed case (attempt correlation would re-queue it to be billed twice).
 import { settleReapedTrial } from '../billing/trial-reap.ts'
 import { reportReapedScans } from './failure-report.ts'
-import { SETTLE_FREE_ORPHANS_STALE_SQL, STALE_SCANS_SQL } from './free-orphans.ts'
+export async function reapExpiredAttempts(db: Db, now: number, cutoff: number): Promise<number> {
+  const reaped = await reapExpiredScans(db, MAX_ATTEMPTS, now, cutoff)
+  reportReapedScans(reaped)
+  return reaped.length
+}
+
 export async function reapStaleRunningJobs(db: Db, now = nowS()): Promise<number> {
-  // #1157: a free (US$0) call left reserved is not 'maybe billed'. Stale scans via scan_jobs' status index, then each scan's rows by (user_id, scan_job_id).
-  for (const j of await db.all<{ id: string; user_id: string }>(STALE_SCANS_SQL, [now - STALE_RUNNING_S])) await db.run(SETTLE_FREE_ORPHANS_STALE_SQL, [now, j.user_id, j.id, j.id, j.user_id, now - STALE_RUNNING_S])
-  const reaped = await db.all<{ id: string; attempts: number | string; status: string; error: string | null }>(
-    `UPDATE scan_jobs SET status = CASE WHEN ${RESERVED_CALL} OR attempts >= ? THEN 'failed' ELSE 'pending' END,
-       error = CASE WHEN ${RESERVED_CALL} THEN 'accounting_uncertain' WHEN attempts >= ? THEN 'timeout' ELSE error END,
-       finished_at = CASE WHEN ${RESERVED_CALL} OR attempts >= ? THEN ? ELSE finished_at END,
-       claimed_at = NULL
-     WHERE status = 'running' AND claimed_at < ?
-     RETURNING id, attempts, status, error`,
-    [MAX_ATTEMPTS, MAX_ATTEMPTS, MAX_ATTEMPTS, now, now - STALE_RUNNING_S])
-  const changes = reaped.length
-  reportReapedScans(reaped) // GetFoolish/dazl-qa#32: a scan the reaper ended is reported as the runner reports its own endings
+  const changes = await reapExpiredAttempts(db, now, now - STALE_RUNNING_S)
   await db.run(REAP_STAGING_CHECKS_SQL, [now, now - STAGING_CHECK_DEAD_S]) // #1036: a staging check that lost its process
   if (changes > 0) await settleReapedTrial(db, now) // a trial scan the reaper just failed is settled (its free scan is given back if interrupted)
   return changes
@@ -235,14 +229,7 @@ export function cancelJob(db: Db, userId: string, id: string, now = nowS()): Pro
   })
 }
 
-// ---- Step 2 (storage half): ending an attempt in one transaction ----
-// The writes the runner's finish() makes (lib/scan/runner.ts), on the Db layer: the attempt's leads and review rows
-// and the job row, in one transaction, fenced on status='running' AND attempts=? (the attempt that was claimed). The
-// caller computes the rows (dedup key, source kind, evidence copy id) exactly as today; this only stores them. Not
-// wired in: the runner keeps its own finish() until its owners move it.
-// One difference from finish(): finish() inserts with INSERT OR IGNORE, which on SQLite also drops a row that fails a
-// CHECK; here only a duplicate is skipped (ON CONFLICT DO NOTHING, same on both engines), and an invalid row fails the
-// whole transaction, so nothing of the attempt is half-written and the job stays 'running' for the reaper.
+// The executor and the portable scan store publish the same row shape inside the attempt fence.
 export interface LeadRow {
   name: string; company: string; contact: string | null; signal: string; source_url: string; score: number
   evidence_excerpt: string | null; event_date: string | null; date_status: string | null; retrieved_at: number | null
@@ -250,12 +237,12 @@ export interface LeadRow {
   why?: string | null; signals?: string | null; icp_match?: string | null; signal_kind?: string | null; source_kind?: string | null
   evidence_origin?: string | null; own_fetch_failure?: string | null; evidence_copy_sha256?: string | null; evidence_copy_id?: string | null
   // page timing (lib/scan/page-timing.ts): the publication day is a label, never the event date
-  timing_note?: string | null; published_at?: string | null
+  timing_note?: string | null; published_at?: string | null; event_date_proof?: string | null; event_date_proof_note?: string | null
 }
 export interface ReviewRow {
   name: string; company: string; signal: string; source_url: string; score: number; evidence_excerpt: string | null
   event_date: string | null; dedup_key: string; review_reason: string; source_kind?: string | null
-  timing_note?: string | null; published_at?: string | null
+  timing_note?: string | null; published_at?: string | null; event_date_proof?: string | null; event_date_proof_note?: string | null; signal_kind?: string | null
 }
 export interface FinishInput {
   status: 'done' | 'failed' | 'pending'
@@ -268,34 +255,17 @@ export interface FinishInput {
 }
 export type FinishResult = { owned: false } | { owned: true; inserted: string[] }
 
-export function finishJob(db: Db, job: { id: string; attempts: number }, input: FinishInput): Promise<FinishResult> {
+export function finishJob(db: Db, job: ScanAttempt, input: FinishInput): Promise<FinishResult> {
   const now = input.now ?? nowS()
   const leads = input.leads ?? [], review = input.review ?? []
   return db.tx(function* (t): TxBody<FinishResult> {
-    const own = yield* t.get(`SELECT 1 AS x FROM scan_jobs WHERE id = ? AND status = 'running' AND attempts = ?${t.kind === 'pg' ? ' FOR UPDATE' : ''}`, [job.id, job.attempts])
-    if (!own) return { owned: false }
+    if (!(yield* ownAttemptStep(t, job))) return { owned: false }
     const inserted: string[] = []
-    for (const l of leads) {
-      const r = yield* t.run(
-        `INSERT INTO leads (id, scan_job_id, name, company, contact, signal, source_url, score, evidence_excerpt, event_date, date_status, retrieved_at, confidence, dedup_key, fit, intent, action, why, signals, icp_match, signal_kind, source_kind, evidence_origin, own_fetch_failure, evidence_copy_sha256, evidence_copy_id, timing_note, published_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
-        [randomBytes(12).toString('hex'), job.id, l.name, l.company, l.contact, l.signal, l.source_url, l.score, l.evidence_excerpt, l.event_date, l.date_status, l.retrieved_at, l.confidence, l.dedup_key,
-          l.fit ?? null, l.intent ?? null, l.action ?? null, l.why ?? null, l.signals ?? null, l.icp_match ?? null, l.signal_kind ?? null, l.source_kind ?? null, l.evidence_origin ?? null, l.own_fetch_failure ?? null, l.evidence_copy_sha256 ?? null, l.evidence_copy_id ?? null, l.timing_note ?? null, l.published_at ?? null, now])
-      if (r.changes) inserted.push(`${l.dedup_key}|${l.source_url}`)
-    }
-    for (const l of review) {
-      const r = yield* t.run(
-        `INSERT INTO leads (id, scan_job_id, name, company, contact, signal, source_url, score, evidence_excerpt, event_date, date_status, retrieved_at, confidence, dedup_key, review_reason, source_kind, timing_note, published_at, created_at)
-         VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
-        [randomBytes(12).toString('hex'), job.id, l.name, l.company, l.signal, l.source_url, l.score, l.evidence_excerpt, l.event_date, l.event_date ? 'unverified' : 'undated', l.dedup_key, l.review_reason, l.source_kind ?? null, l.timing_note ?? null, l.published_at ?? null, now])
-      if (r.changes) inserted.push(`${l.dedup_key}|${l.source_url}`)
-    }
-    const dropped = input.dropped ? Object.values(input.dropped).reduce((a, b) => a + b, 0) : null
-    yield* t.run(
-      `UPDATE scan_jobs SET status = ?, error = ?, claimed_at = NULL, candidates = ?, verified = ?, needs_review = ?, dropped = ?, drop_reasons = ?,
-         finished_at = ? WHERE id = ?`,
-      [input.status, input.error, input.candidates ?? null, input.status === 'done' ? leads.length : null, input.status === 'done' ? review.length : null,
-        dropped, input.dropped ? JSON.stringify(input.dropped) : null, input.status === 'pending' ? null : now, job.id])
+    for (const l of leads) if (yield* insertVerifiedLeadStep(t, job.id, l, now)) inserted.push(`${l.dedup_key}|${l.source_url}`)
+    for (const l of review) if (yield* insertHeldLeadStep(t, job.id, l, now)) inserted.push(`${l.dedup_key}|${l.source_url}`)
+    yield* finalizeScanStep(t, job, { status: input.status, error: input.error, candidates: input.candidates ?? null,
+      verified: input.status === 'done' ? leads.length : null, needsReview: input.status === 'done' ? review.length : null,
+      dropped: input.dropped ?? null }, now)
     return { owned: true, inserted }
   })
 }
@@ -303,7 +273,7 @@ export function finishJob(db: Db, job: { id: string; attempts: number }, input: 
 // failOrRetry's storage step: after a retryable error the attempt goes back to 'pending' until MAX_ATTEMPTS, then
 // fails; a non-retryable one (a rejected key, a timeout, a refused spend) fails at once. 'stale' when this attempt no
 // longer owns the job (cancelled, finished, re-claimed): nothing is written.
-export async function failOrRequeue(db: Db, job: { id: string; attempts: number }, error: string, opts: { retryable: boolean; now?: number }): Promise<'retry' | 'failed' | 'stale'> {
+export async function failOrRequeue(db: Db, job: ScanAttempt, error: string, opts: { retryable: boolean; now?: number }): Promise<'retry' | 'failed' | 'stale'> {
   const status = opts.retryable && job.attempts < MAX_ATTEMPTS ? 'pending' : 'failed'
   const r = await finishJob(db, job, { status, error: error.slice(0, 200), now: opts.now })
   return !r.owned ? 'stale' : status === 'pending' ? 'retry' : 'failed'

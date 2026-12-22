@@ -17,9 +17,9 @@ const { runJob } = await import('../lib/scan/runner.ts')
 const { doneNotice } = await import('../lib/scan/done-notice.ts')
 const { plainRun, SPEND_LIMIT } = await import('../lib/plain-problem.ts')
 const { runStatus } = await import('../lib/run-status.ts')
-const { recordTrialScan, trialStatus } = await import('../lib/scan/trial.ts')
+const { recordTrialScanStep, trialStatus } = await import('../lib/scan/trial.ts')
 const { settleTrialReservation, trialAllowanceLeft } = await import('../lib/billing/trial-budget.ts')
-const { sqliteDb } = await import('../lib/db/client.ts')
+const { sqliteDb, sqliteTransaction } = await import('../lib/db/client.ts')
 
 // The free search of production: US$0.75 set aside for it, of which the search may spend 80%, US$0.60.
 const FREE = { DAZL_HERMES_SEARCH: '1', DAZL_TRIAL_ANTHROPIC_KEY: 'sk-ant-fixture-operator', DAZL_TRIAL_SCAN_RESERVE_USD: '0.75', DAZL_TRIAL_ACCOUNT_TOTAL_USD: '5', DAZL_TRIAL_GLOBAL_DAILY_USD: '10', DAZL_SCAN_CAP_CAD: '5' }
@@ -155,7 +155,7 @@ for (const [name, pages, kept] of [['every company it researched was dropped', (
           free(db, id)
           // as admission books it (lib/billing/trial-budget.ts admitTrialScan) and the scan route records it (lib/scan/trial.ts)
           db.prepare("INSERT INTO trial_reservations (id, tenant_id, job_id, reserve_usd, day, created_at, kind) VALUES ('res-1', ?, ?, 0.75, ?, ?, 'scan')").run(account, id, day, Math.floor(Date.now() / 1000))
-          recordTrialScan(db, account, id, '203.0.113.7')
+          sqliteTransaction(db, t => recordTrialScanStep(t, account, id, '203.0.113.7', Math.floor(Date.now() / 1000)))
         })
         const deps = pages ? { ...scan.deps, fetchPage: async () => ({ fail: 'error' as const }) } : scan.deps
         assert.equal(await runJob(scan.db, scan.job, deps as typeof scan.deps), 'done')
@@ -174,7 +174,7 @@ for (const [name, pages, kept] of [['every company it researched was dropped', (
         // a second search that ends the same way is a used one: settled as this one was, with the account's give-back already taken
         scan.db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status, attempts, funded_by) VALUES ('second', ?, 'b', 'i', 'l', 'done', 1, 'trial')").run(account)
         scan.db.prepare("INSERT INTO trial_reservations (id, tenant_id, job_id, reserve_usd, day, created_at, kind) VALUES ('res-2', ?, 'second', 0.75, ?, ?, 'scan')").run(account, day, Math.floor(Date.now() / 1000))
-        recordTrialScan(scan.db, account, 'second', '203.0.113.7')
+        sqliteTransaction(scan.db, t => recordTrialScanStep(t, account, 'second', '203.0.113.7', Math.floor(Date.now() / 1000)))
         await settleTrialReservation(scan.db, 'second', 1)
         assert.equal(trialStatus(scan.db, account, '203.0.113.7').used, 1, 'the second one is not given back')
         scan.db.prepare("DELETE FROM trial_scans WHERE job_id = 'second'").run(); scan.db.prepare("DELETE FROM trial_reservations WHERE id = 'res-2'").run(); scan.db.prepare("DELETE FROM scan_jobs WHERE id = 'second'").run()

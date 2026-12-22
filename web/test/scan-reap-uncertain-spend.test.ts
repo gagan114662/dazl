@@ -53,7 +53,7 @@ function test_sync() {
     db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status, attempts, claimed_at, created_at) VALUES (?, ?, 'Biz', 'software', 'Toronto', ?, 1, ?, ?)").run(id, A, status, Math.floor(Date.now() / 1000) - 10 * 3600, T0)
     return db
   }
-  const call = (db: Database.Database, id: string, status: string) => db.prepare("INSERT INTO scan_spend_calls (id, user_id, scan_job_id, attempt, kind, reserve_usd, status, created_at) VALUES (?, ?, ?, 1, 'llm.anthropic', 0.01, ?, ?)").run(`${id}-c`, A, id, status, T0)
+  const call = (db: Database.Database, id: string, status: string, reason: 'maybe_billed' | null = null) => db.prepare("INSERT INTO scan_spend_calls (id, user_id, scan_job_id, attempt, kind, reserve_usd, status, reason, created_at) VALUES (?, ?, ?, 1, 'llm.anthropic', 0.01, ?, ?, ?)").run(`${id}-c`, A, id, status, reason, T0)
   const st = (db: Database.Database, id: string) => db.prepare('SELECT status, error FROM scan_jobs WHERE id = ?').get(id)
   import('node:test').then(({ test }) => {
     test('sync reaper: unsettled call fails closed, otherwise pending', () => {
@@ -62,10 +62,12 @@ function test_sync() {
       assert.deepEqual(st(db, 'u'), { status: 'failed', error: 'accounting_uncertain' })
       assert.deepEqual(st(db, 'k'), { status: 'pending', error: null })
     })
-    test('shutdown handoff: a job with an unsettled call is NOT re-pended: it is failed closed at once (#836, as the lease reaper would); others are re-pended', () => {
-      const db = mk(); job(db, 'u', 'running'); call(db, 'u', 'reserved'); job(db, 'k', 'running'); call(db, 'k', 'settled')
-      const ju = { id: 'u', attempts: 1 }, jk = { id: 'k', attempts: 1 }
-      const offU = trackInFlight(ju as never), offK = trackInFlight(jk as never)
+    test('#836 shutdown handoff: a call marked maybe billed fails closed; the settled job returns to pending', t => {
+      const db = mk(); t.after(() => db.close())
+      job(db, 'u', 'running'); call(db, 'u', 'reserved', 'maybe_billed')
+      job(db, 'k', 'running'); call(db, 'k', 'settled')
+      const offU = trackInFlight({ id: 'u', user_id: A, attempts: 1 })
+      const offK = trackInFlight({ id: 'k', user_id: A, attempts: 1 })
       try { requeueInFlightForShutdown(db) } finally { offU(); offK() }
       assert.deepEqual(st(db, 'u'), { status: 'failed', error: 'accounting_uncertain' })
       assert.equal((st(db, 'k') as { status: string }).status, 'pending')
