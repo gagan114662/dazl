@@ -19,7 +19,7 @@ import { interruptedSearch, validProgress } from './search-recovery'
 import { SUPPORT_EMAIL } from '@/lib/site'
 import LeadFacts from './lead-facts'
 import UsefulLead from './useful-lead'
-import { plainResearchText as formatResearchText } from './plain-research-text'
+import { plainResearchText } from './plain-research-text'
 import { sourceQuoteDisplay } from './source-quote-display'
 import TrialRefusalNotice, { takeGoogleLinkResult } from '../trial-refusal-notice'
 import { planInterestState, type PlanInterestState } from '@/lib/plan-interest-copy'
@@ -98,8 +98,6 @@ import { lastActivityNote } from '@/lib/scan/progress'
 import { statedOffer } from '@/lib/scan/play-offer-text'
 import { runNewLabel } from '@/lib/run-new-label'
 import { trackClient } from '@/lib/analytics/track-client'
-
-const plainResearchText = formatResearchText
 
 // Reject on the card is the existing reversible quarantine, with its own reason so the card can say "Rejected".
 // Reject asks for an optional reason (a preset or a few words); it is stored as "Rejected" or "Rejected: <reason>".
@@ -1102,7 +1100,6 @@ export default function LeadsClient() {
                 : displayedEmailSource(l, email.toLowerCase()) || (citedContact && displayedEmailSource(citedContact, email.toLowerCase())))
               const visibleLine = email && !emailSource ? contactLine?.slice(0, contactLine.indexOf(email)).replace(/ - $/, '').trim() : contactLine
               const recipient = isDiscoverLead(l) ? discovered?.address : publishedEmail(l)
-              const plainResearchText = (text: string | null | undefined) => formatResearchText(text, emailSource ? email : null)
               const approval = c.approve.ok && (!emailSource || email.toLowerCase() !== recipient?.toLowerCase())
                 ? { ok: false as const, reason: 'The recipient needs a visible email source before you can approve.' }
                 : c.approve

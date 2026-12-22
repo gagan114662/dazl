@@ -11,5 +11,14 @@ export async function resolve(specifier, context, nextResolve) {
       if (existsSync(fileURLToPath(url))) return { url: url.href, shortCircuit: true }
     }
   }
-  return nextResolve(specifier, context)
+  try {
+    return await nextResolve(specifier, context)
+  } catch (error) {
+    if (error.code !== 'ERR_MODULE_NOT_FOUND' || !specifier.startsWith('.') || !context.parentURL) throw error
+    for (const suffix of ['.ts', '.tsx', '/index.ts', '/index.tsx']) {
+      const url = new URL(specifier + suffix, context.parentURL)
+      if (existsSync(fileURLToPath(url))) return { url: url.href, shortCircuit: true }
+    }
+    throw error
+  }
 }
