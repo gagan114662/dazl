@@ -763,5 +763,63 @@ class PlanHandover(unittest.IsolatedAsyncioTestCase):
             await client.close()
 
 
+class ClaudeCodeRoute(unittest.TestCase):
+    """Intent (brief, 2026-12-21): prefer calling Claude Code itself on the plan; a limit it reports is proof of a spent plan and
+    carries its reset, and a login that is not a plan (an API key in use) is never answered."""
+    ENV = {'PATH': '/usr/bin:/bin', 'HOME': '/home/tester'}
+
+    @staticmethod
+    def stream(*events):
+        import json
+        return '\n'.join(json.dumps(e) for e in events)
+
+    INIT = {'type': 'system', 'subtype': 'init', 'apiKeySource': 'none', 'tools': [], 'model': 'claude-sonnet-5-5'}
+    RESULT = {'type': 'result', 'subtype': 'success', 'is_error': False, 'result': 'hello', 'usage': {'input_tokens': 12, 'output_tokens': 3}, 'modelUsage': {'claude-sonnet-5-5': {}}}
+
+    def run_with(self, stdout, code=0):
+        seen = []
+        def run(command, **kwargs):
+            seen.append((command, kwargs))
+            return SimpleNamespace(returncode=code, stdout=stdout, stderr='')
+        return run, seen
+
+    def test_one_plain_answer_with_no_tools_no_session_and_only_path_and_home(self):
+        run, seen = self.run_with(self.stream(self.INIT, self.RESULT))
+        out = gateway.claude_code_complete({'prompt': 'say hi'}, run=run, environ=self.ENV)
+        self.assertEqual(out, {'response': 'hello', 'model': 'claude-sonnet-5-5', 'usage': {'input_tokens': 12, 'output_tokens': 3}, 'stop_reason': 'end_turn'})
+        command, kwargs = seen[0]
+        self.assertEqual(command[command.index('--tools') + 1], '')
+        for flag in ('--no-session-persistence', '--restricted', '--safe-mode'):
+            self.assertIn(flag, command)
+        self.assertEqual(kwargs['env'], self.ENV)
+        self.assertEqual(kwargs['input'], 'say hi')
+
+    def test_a_rejected_rate_limit_event_is_a_spent_plan_with_the_time_it_resets(self):
+        info = {'status': 'rejected', 'resetsAt': 5000}
+        run, _ = self.run_with(self.stream(self.INIT, {'type': 'rate_limit_event', 'rate_limit_info': info}, {**self.RESULT, 'is_error': True}))
+        with self.assertRaises(gateway.ClaudeLimited) as caught:
+            gateway.claude_code_complete({'prompt': 'x'}, run=run, environ=self.ENV, now=lambda: 4000)
+        self.assertEqual(caught.exception.retry_after_s, 1000)
+
+    def test_paid_overage_counts_as_the_limit(self):
+        run, _ = self.run_with(self.stream(self.INIT, {'type': 'rate_limit_event', 'rate_limit_info': {'status': 'allowed', 'isUsingOverage': True}}, self.RESULT))
+        with self.assertRaises(gateway.ClaudeLimited):
+            gateway.claude_code_complete({'prompt': 'x'}, run=run, environ=self.ENV)
+
+    def test_an_api_key_in_use_or_a_failed_run_is_never_an_answer(self):
+        for init, code in (({**self.INIT, 'apiKeySource': 'ANTHROPIC_API_KEY'}, 0), (self.INIT, 1)):
+            run, _ = self.run_with(self.stream(init, self.RESULT), code)
+            with self.assertRaises(gateway.ClaudeFailed):
+                gateway.claude_code_complete({'prompt': 'x'}, run=run, environ=self.ENV)
+
+    def test_a_proven_claude_code_limit_hands_over_to_chatgpt(self):
+        ledger = gateway.PlanLedger(lambda: 100.0)
+        def claude(payload):
+            raise gateway.ClaudeLimited(300)
+        out = gateway.plans_complete({'prompt': 'x'}, claude=claude, codex=lambda p: {'model': 'chatgpt-codex'}, ledger=ledger)
+        self.assertEqual(out, {'model': 'chatgpt-codex'})
+        self.assertEqual(ledger.spent_until('claude'), 400.0)
+
+
 if __name__ == '__main__':
     unittest.main()
