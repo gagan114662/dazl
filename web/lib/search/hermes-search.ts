@@ -10,6 +10,7 @@ import { CODEX_MODEL, CODEX_TRANSPORT, onChatgptTest } from '../llm/chatgpt-test
 import { configuredTimeoutMs } from '../llm/timeout-env.ts'
 import { OWNER_POOL_LIMIT_REASON } from '../llm/spend-pool.ts'
 import { apiKeyAccess } from '../llm/model-access.ts'
+import { connectionLost, waitForGateway } from '../llm/gateway-outage.ts'
 import { gatewayBusy, gatewayBusyPause, GATEWAY_BUSY_RETRIES, provenProviderLimit } from '../llm/gateway-busy.ts'
 import { sourceBatch, sourceWindow } from './source-batch.ts'
 import { sourceRounds, queryKey, prioritizeSources, recoveryReason, type RecoveryReport } from './recovery.ts'
@@ -287,7 +288,18 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     if (!token) throw new Error('gateway_auth_missing')
     const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
     requestSignal = boundedSignal(signal, QUALIFY_PROBE_MS)
-    const health = await fetch(new URL('/health', url), { headers, signal: requestSignal })
+    // A gateway that is being restarted refuses connections for a while: wait for it (lib/llm/gateway-outage.ts) before giving up.
+    const healthUrl = new URL('/health', url)
+    let health: Response
+    try { health = await fetch(healthUrl, { headers, signal: requestSignal }) } catch (error) {
+      if (!connectionLost(error, signal) || !await waitForGateway(usage, healthUrl, headers, signal)) throw error
+      requestSignal = boundedSignal(signal, QUALIFY_PROBE_MS)
+      health = await fetch(healthUrl, { headers, signal: requestSignal })
+    }
+    if (health.status >= 500 && await waitForGateway(usage, healthUrl, headers, signal)) {
+      requestSignal = boundedSignal(signal, QUALIFY_PROBE_MS)
+      health = await fetch(healthUrl, { headers, signal: requestSignal })
+    }
     if (!health.ok) {
       if (research && health.status >= 500) interrupt(health.status, 'gateway_unavailable')
       if ([401, 403, 429].includes(health.status)) { hold?.rejected(health.status); refusedRuns.add(usage) }
@@ -314,12 +326,35 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     const budget = Math.max(1, Math.min(120_000, Math.floor(ms)))
     let dispatchHeaders = { ...headers, 'X-Dazl-Deadline-Ms': String(Date.now() + budget) }
     requestSignal = boundedSignal(signal, budget)
-    for(let attempt=0,busy=0;attempt<2;attempt++){
+    for(let attempt=0,busy=0,lost=0;attempt<2;attempt++){
       // A sibling can lose its response during the health check or retry pause.
       checkAttempt(usage)
       requestSignal.throwIfAborted()
       dispatched = true
-      response = await fetch(url, { method: 'POST', headers: dispatchHeaders, body: JSON.stringify({ prompt, model: useModel, max_tokens: useTokens, response_kind: responseKind, ...(codex?{transport:CODEX_TRANSPORT}:{}), ...(contract.prompt_cache===true&&stableChars>0&&stableChars<prompt.length?{cache_prefix_chars:stableChars}:{}) }), signal: requestSignal })
+      try {
+        response = await fetch(url, { method: 'POST', headers: dispatchHeaders, body: JSON.stringify({ prompt, model: useModel, max_tokens: useTokens, response_kind: responseKind, ...(codex?{transport:CODEX_TRANSPORT}:{}), ...(contract.prompt_cache===true&&stableChars>0&&stableChars<prompt.length?{cache_prefix_chars:stableChars}:{}) }), signal: requestSignal })
+      } catch (error) {
+        // The gateway was killed or restarted while this question was open (#2124). On the operator's plans (flat, or the
+        // Claude subscription the gateway proves with subscription_auth) a lost answer cannot have billed an API key, so the
+        // question is asked again once the gateway answers, with its own reservation; the lost one keeps its worst case in
+        // dazl's ledger. A stalled answer (the deadline passed) is not a restart and is not asked again.
+        const onPlan = flatPlan || contract.subscription_auth === true
+        if (!onPlan || !retryAllowed || lost >= 2 || requestSignal.aborted || !connectionLost(error, signal) || !await waitForGateway(usage, healthUrl, headers, signal)) throw error
+        lost++
+        await hold?.settle(flatPlan ? 0 : null)
+        release()
+        console.warn(JSON.stringify({ type: 'buyer_gateway_restarted', stage: responseKind, retry: true }))
+        dispatched = false
+        checkAttempt(usage)
+        signal?.throwIfAborted()
+        await beforeRetry?.()
+        hold = await reserve()
+        settled = false
+        dispatchHeaders = { ...headers, 'X-Dazl-Deadline-Ms': String(Date.now() + budget) }
+        requestSignal = boundedSignal(signal, budget)
+        attempt--
+        continue
+      }
       if(response.ok)break
       const full = await gatewayBusy(response)
       if (full) {
