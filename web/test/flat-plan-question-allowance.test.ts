@@ -6,7 +6,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { costing, gatewayEnv, withEnv, world } from './helpers/search-budget-world.ts'
 gatewayEnv()
-const { runHermesDiscovery } = await import('../lib/search/hermes-search.ts')
+const { runHermesDiscovery, QUESTIONS_PER_COMPANY } = await import('../lib/search/hermes-search.ts')
 const { runWithoutAccountSpend } = await import('../lib/scan/spend-cap.ts')
 const { withChatgptTest } = await import('../lib/llm/chatgpt-test.ts')
 const { isShown } = await import('../lib/discover/check.ts')
@@ -34,10 +34,12 @@ test('on the flat plan a search with more companies than its questions allow end
     assert.ok(started.size > 0 && started.size < COMPANIES, `${started.size} of ${COMPANIES} companies researched`)
     for (const company of started) assert.equal(w.calls.filter(c => c.company === company).length, 2, `${company} was researched to its end`)
     assert.deepEqual(r.leads.filter(l => l.proof === 'confirmed' && isShown(l)).map(l => l.company).sort(), [...started].sort(), 'each company it started is a lead')
-    // It stops admitting once another company's two questions no longer fit in 30, so it asked 29 or 30 before the closing
-    // same-place question, which comes after the last company's research.
+    // A company is taken on only while the least a company is taken to ask still fits in 30, however little the companies before
+    // it asked: so it stops once fewer than that are left, and it took on its last company with at most 30 minus that answered.
+    // That company asks two and one sorting question may follow. The closing same-place question comes after all research.
     const asked = w.calls.filter(c => c.kind !== 'buyer_same_places').length
-    assert.ok(asked >= 29 && asked <= 30, `${asked} questions asked`)
+    assert.ok(asked > 30 - QUESTIONS_PER_COMPANY, `${asked} questions asked: it stopped while a company still fitted`)
+    assert.ok(asked <= 30 - QUESTIONS_PER_COMPANY + 2 + 1, `${asked} questions asked: the quick companies lowered what each was taken to ask`)
   } finally { globalThis.fetch = real }
 })
 

@@ -122,9 +122,10 @@ const limitCut=(reason:string)=>reason===OWNER_POOL_LIMIT_REASON?'account_spend_
 /** What a search that ended at its spending limit says, in plain words. */
 export const stoppedAtBudgetNote=(checked:number,unchecked:number,reason='scan_spend_cap',pagesUnread=0):string=>`The search stopped at ${limitName(reason)} after checking ${checked} ${checked===1?'company':'companies'}.${unchecked?` ${unchecked} more it had found ${unchecked===1?'was':'were'} not checked.`:''}${pagesUnread?` ${pagesUnread} ${pagesUnread===1?'page':'pages'} it had found ${pagesUnread===1?'was':'were'} not read.`:''}`
 const RESEARCH_LOOKAHEAD = 6
-// What one company's research is taken to ask before any company's research has ended (the flat plan's question allowance, below):
-// about six research turns, a fit check and a qualify question each in the three benchmark cases of 2026-12-22.
-const QUESTIONS_PER_COMPANY = 8
+// The least one company's research is taken to ask (the flat plan's question allowance, below): about six research turns, a fit
+// check and a qualify question each in the benchmark cases of 2026-12-22. The companies that finish first are the quick ones (one
+// ruled out early asks one or two), so the mean of those that ended alone runs low while slower ones are still being researched.
+export const QUESTIONS_PER_COMPANY = 8
 const MODEL = 'claude-sonnet-4-6'
 const MAX_TOKENS = 4096
 // prod's private search tunnel (127.0.0.1:18902 forwards to the search app, ops/transport_launcher.py :48903). Port 8001 on
@@ -973,17 +974,17 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // admitted only while its research, at what each company's research has asked so far, fits beside the questions already answered
     // and those held for the companies still being researched or waiting. Research already started is never cut short: the search
     // ends the way it ends at its company limit, with every company it started checked, and no budget stop is recorded.
-    let allowanceNoted=false
+    let allowanceReached=false
     const questionRoom = () => {
       if (!Number.isFinite(limits.flatPlanQuestions)) return Infinity
-      const each = researchQuestions.length ? Math.max(1, Math.ceil(researchQuestions.reduce((a, b) => a + b, 0) / researchQuestions.length)) : QUESTIONS_PER_COMPANY
+      const each = Math.max(QUESTIONS_PER_COMPANY, Math.ceil(researchQuestions.reduce((a, b) => a + b, 0) / (researchQuestions.length || 1)))
       let held = backlog * each
       for (const asked of researching.values()) held += Math.max(each - asked(), 0)
       // Until one company is taken on, the room is at least one: an allowance the plan and the first sorting already used (a low
       // setting, or many sorting questions that found no company) would otherwise end the search with no company researched.
       const room = Math.max(Math.floor((limits.flatPlanQuestions - usage.requests - held) / each), acceptedCount ? 0 : 1)
-      if (room <= 0 && !allowanceNoted && !backlog && !active.size) {
-        allowanceNoted = true
+      if (room <= 0 && !allowanceReached && !backlog && !active.size) {
+        allowanceReached = true
         console.info(JSON.stringify({ type: 'buyer_question_allowance', job_id: deps.jobId, allowance: limits.flatPlanQuestions, requests: usage.requests, per_company: each, companies: researchQuestions.length }))
       }
       return room
