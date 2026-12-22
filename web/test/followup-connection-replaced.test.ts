@@ -72,6 +72,28 @@ for (const [label, reply] of [['old token success', () => json({ access_token: '
   })
 }
 
+test('#1804 a due warm follow-up stays pending after a send-only Gmail reconnect', async t => {
+  const db = await setup()
+  t.after(() => db.close())
+  db.prepare("UPDATE gmail_accounts SET status = 'needs_reconnect' WHERE tenant_id = ?").run(T)
+  await connect(db, 'rt-new')
+
+  let tokenRequests = 0
+  let sends = 0
+  const r = await runFollowups(db, T, 'Biz', {
+    env, master, now: NOW, baseUrl: 'https://app.test',
+    flags: { AUTOPILOT_AVAILABLE: '1', AUTOPILOT_ENABLED: '1' },
+    fetchImpl: async () => { tokenRequests++; return json({ access_token: 'new-at' }) },
+    sendFn: async () => { sends++; return { id: 'gm-1', threadId: TH } },
+  })
+  assert.deepEqual(r, { sent: 0, skipped: 1 })
+  assert.equal(tokenRequests, 0)
+  assert.equal(sends, 0)
+  assert.equal(db.prepare("SELECT detail FROM autopilot_audit WHERE tenant_id = ? AND action = 'followup_skipped'").pluck().get(T), 'reply_sync_stale')
+  assert.equal(db.prepare('SELECT count(*) FROM followup_messages WHERE tenant_id = ?').pluck().get(T), 0)
+  assert.deepEqual(thread(db), { followups_sent: 0, stopped: null, last_followup_at: null })
+})
+
 test('follow-up control: a genuine reconnect failure on an unreplaced connection still pauses', async () => {
   const db = await setup()
   const r = await runFollowups(db, T, 'Biz', { env, master, now: NOW, baseUrl: 'https://app.test', flags: { AUTOPILOT_AVAILABLE: '1', AUTOPILOT_ENABLED: '1' }, fetchImpl: (async () => json({ error: 'invalid_grant' }, 400)) as unknown as typeof fetch, sendFn: (async () => { throw new Error('must not send') }) as never })
