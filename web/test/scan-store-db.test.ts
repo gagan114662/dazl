@@ -220,8 +220,8 @@ bothEngines('default vendor: same-second keys use the same OpenAI-first tie poli
   const insert = async (vendor: 'anthropic' | 'openai') => db.run(
     'INSERT INTO tenant_llm_keys (tenant_id, vendor, ciphertext, last4, validated_at, created_at) VALUES (?, ?, ?, ?, ?, ?)',
     [tenant, vendor, `fixture-${vendor}`, vendor.slice(-4), T0, T0])
-  await insert('anthropic')
   await insert('openai')
+  await insert('anthropic')
   assert.equal(await readDefaultVendor(db, tenant, { DAZL_PAID_VENDORS: 'openai' }), 'openai')
   assert.equal(await readDefaultVendor(db, tenant, { DAZL_PAID_VENDORS: '' }), 'anthropic',
     'the paid-vendor gate still skips the deterministic OpenAI winner when OpenAI is disabled')
@@ -233,8 +233,8 @@ test('default vendor sync reader uses the portable same-second policy too', () =
     migrateAllSqlite(db)
     const tenant = 's'.repeat(32)
     const insert = db.prepare('INSERT INTO tenant_llm_keys (tenant_id, vendor, ciphertext, last4, validated_at, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-    insert.run(tenant, 'anthropic', 'fixture-anthropic', 'opic', T0, T0)
     insert.run(tenant, 'openai', 'fixture-openai', 'enai', T0, T0)
+    insert.run(tenant, 'anthropic', 'fixture-anthropic', 'opic', T0, T0)
     assert.equal(defaultVendor(db, tenant, { DAZL_PAID_VENDORS: 'openai' }), 'openai')
     assert.equal(defaultVendor(db, tenant, { DAZL_PAID_VENDORS: '' }), 'anthropic')
   } finally {
