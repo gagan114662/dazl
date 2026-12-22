@@ -158,7 +158,7 @@ test('#1088 the user-timer install layout judges a healthy answer, and refuses t
   writeFileSync(path.join(dir, 'probe.mjs'), readFileSync(probe))
   const { spawn } = await import('node:child_process')
   const start = () => new Promise<{ code: number | null; out: string }>(resolve => {
-    const p = spawn(process.execPath, [path.join(dir, 'probe.mjs'), '--state', path.join(dir, 's.json'), '--check', `web=${base}/health`, '--engine-deep', 'off', '--timeout-ms', '15000'], { env: { PATH: process.env.PATH ?? '' } })
+    const p = spawn(process.execPath, [path.join(dir, 'probe.mjs'), '--state', path.join(dir, 's.json'), '--check', `web=${base}/health`, '--engine-deep', 'off', '--timeout-ms', '15000'], { env: { PATH: process.env.PATH! } as unknown as NodeJS.ProcessEnv })
     let out = ''; p.stdout.on('data', d => { out += d }); p.stderr.on('data', d => { out += d }); p.on('close', code => resolve({ code, out }))
   })
   mode.health = 'ok'
