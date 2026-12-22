@@ -40,7 +40,7 @@ test('GET returns scheduler and account-scoped gates; another tenant uncertain s
 })
 
 // Intent: a confirmation of passed-over mail is bound to what the page showed (review of the unread-message hold).
-test('POST unread_checked answers 409 and records nothing for a stale mailbox, count or set', async () => {
+test('POST unread_checked answers 409 and records nothing for a stale mailbox, count or set, and records the current page', async () => {
   const db = mailboxWorkspace()
   await connect(db)
   acceptReadConsent(db, 'A')
@@ -49,16 +49,20 @@ test('POST unread_checked answers 409 and records nothing for a stale mailbox, c
   const note = (id: string) => db.prepare("INSERT INTO autopilot_audit (id, tenant_id, action, detail, message_id, created_at) VALUES (?, 'A', 'imap_message_unreadable', 'one message was too large', ?, 1800000000)").run(id, MAILBOX.username)
   const post = async (body: unknown) => POST(new NextRequest('https://app.test/api/outreach/sequences', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }))
   const confirmed = () => (db.prepare("SELECT count(*) AS n FROM autopilot_audit WHERE action = 'imap_unread_checked'").get() as { n: number }).n
+  db.prepare("INSERT INTO sequences (id, tenant_id, lead_id, message_id, to_email, status, created_at) VALUES ('set1', 'A', 'l1', 'm1', 'x@example.test', 'active', 1800000000)").run()
   note('u1')
   // the page showed one note, then a second one arrived
   note('u2')
-  const stale = await post({ action: 'unread_checked', mailbox: MAILBOX.username, count: 1, ids: [] })
+  const stale = await post({ action: 'unread_checked', mailbox: MAILBOX.username, count: 1, ids: ['set1'] })
   assert.equal(stale.status, 409)
   assert.deepEqual(await stale.json(), { error: 'unread_changed' })
-  assert.equal(confirmed(), 0)
-  const other = await post({ action: 'unread_checked', mailbox: 'sam@acme.example', count: 2, ids: [] })
+  const other = await post({ action: 'unread_checked', mailbox: 'sam@acme.example', count: 2, ids: ['set1'] })
   assert.equal(other.status, 409)
   const unlisted = await post({ action: 'unread_checked', mailbox: MAILBOX.username, count: 2, ids: ['not-a-listed-set'] })
   assert.equal(unlisted.status, 409)
   assert.equal(confirmed(), 0)
+  // the current page, naming the listed set, is recorded for that set
+  const ok = await post({ action: 'unread_checked', mailbox: MAILBOX.username, count: 2, ids: ['set1'] })
+  assert.equal(ok.status, 200)
+  assert.equal(confirmed(), 1)
 })
