@@ -9,7 +9,8 @@
 #
 # Real: the six scripts and the unit (check-installed.sh proves it), systemd, the app user dazl-prod, Caddy running as the
 # caddy user from the distribution package with the dazl.ai block in /etc/caddy/Caddyfile, Chromium for the hydration check,
-# the prebuilt archives made the way prod-prebuilt.yml makes them with its own prebuilt-manifest.mjs.
+# the prebuilt archives in the layout prod-prebuilt.yml packs (its two tar commands, copied here; a change to that workflow
+# runs this one) with its own prebuilt-manifest.mjs.
 # Synthetic: the app (app/next-stand-in.js in place of `next start`, app/migrate.js in place of the migrations), its three
 # commits in a git origin, the SQLite database and run env, and https://forge.rehearsal.test, which serves that origin and the
 # prebuilt assets in place of GitHub. dazl.ai and the forge resolve to this machine and use certificates from Caddy's own local
@@ -136,6 +137,11 @@ useradd --system --user-group --home-dir "$APP_HOME" --no-create-home --shell /u
 install -d -o "$APP_USER" -g "$APP_USER" -m 2770 "$RELEASE_ROOT" "$APP_HOME" "$APP_HOME/.cache" "$RELEASE_ROOT/dazl-data"
 install -d -o "$APP_USER" -g "$APP_USER" -m 750 /var/lib/dazl-ledger
 install -d -m 755 "$WORK" "$WORK/logs" "$WORK/expect" "$FORGE" "$FORGE/prod-prebuilt"
+# The runner image puts its own XDG_CONFIG_HOME (/home/runner/.config) in /etc/environment, which every sudo session applies:
+# the app user's Chromium aborts when it cannot write there, so the hydration check could never run. A stock Ubuntu box, as
+# production is, has no such line.
+sed -i '/^XDG_CONFIG_HOME=/d' /etc/environment
+[ -z "$(sudo -u "$APP_USER" printenv XDG_CONFIG_HOME)" ] || fail "the app user's sessions still get XDG_CONFIG_HOME"
 ok "$APP_USER (uid $(id -u "$APP_USER")) owns $RELEASE_ROOT"
 
 step "the deploy scripts and the unit template, byte for byte, where production has them"
@@ -194,7 +200,7 @@ as_app certutil -d "sql:$APP_HOME/.pki/nssdb" -A -t C,, -n dazl-rehearsal-caddy-
 [ "$(ps -o user= -p "$(systemctl show -p MainPID --value caddy)" | tr -d ' ')" = caddy ] || fail "Caddy does not run as the caddy user"
 ok "Caddy runs as caddy; curl, Python and the app user's browser trust its local authority"
 
-step "the forge: a git origin with three generations, and their prebuilt builds as prod-prebuilt.yml makes them"
+step "the forge: a git origin with three generations, and their prebuilt builds in prod-prebuilt.yml's layout"
 SRC=$WORK/src
 git init -q --bare -b main "$FORGE/dazl.git"
 git init -q -b main "$SRC"
@@ -270,6 +276,7 @@ deploy deploy-b "$B" || fail "deploy-prod.sh did not deploy generation B"
 logged deploy-b "10/10 DONE: dazl.ai now $B on :3105"
 ! grep -qF "hard-linked" "$WORK/logs/deploy-b.log" || fail "the deploy of B hard-linked node_modules from A although B's lockfile differs"
 ok "B's node_modules were unpacked from its own archive (its lockfile differs from A's)"
+logged deploy-b "NOT CHECKED: this box has no home-page bridge"
 expect_live 3105
 read -r c B_INST < <(identity "$PUBLIC"); [ "$c" = "$B" ] || fail "$PUBLIC reports $c, not generation B"
 serves "$PUBLIC" B
@@ -283,6 +290,7 @@ expect_state 3104 "$A" "$B" 3105
 step "2. rollback: deploy-prod.sh --rollback puts generation A back, still running, without a restart"
 deploy rollback --rollback || fail "deploy-prod.sh --rollback did not roll back"
 logged rollback "ROLLED BACK: dazl.ai now $A on :3104"
+logged rollback "NOT CHECKED: this box has no home-page bridge"
 expect_live 3104
 read -r c i < <(identity "$PUBLIC"); [ "$c $i" = "$A $A_INST" ] || fail "$PUBLIC is not the same generation A process ($c $i)"
 serves "$PUBLIC" A
