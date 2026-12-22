@@ -99,6 +99,7 @@ test('the workflow has the deep jobs: app and engine, the engine address from a 
   // Intent (review, off-host verdict): the only addition is a sparse checkout of the shared judge, with read-only contents and no kept credential.
   assert.match(workflow, /^permissions:\n {2}actions: read\n {2}contents: read\n(?! )/m, 'reads run results and the judge file only')
   assert.deepEqual(workflow.match(/uses: .*/g), ['uses: actions/checkout@v4'], 'one checkout, no other action'); assert.match(workflow, /persist-credentials: false/)
+  assert.match(workflow, /sparse-checkout: ops\/health-smoke\.mjs\n/); assert.match(workflow, /sparse-checkout-cone-mode: false/)
   assert.ok(!/systemctl|restart|ssh /.test(scripts.deep), 'it restarts nothing')
 })
 

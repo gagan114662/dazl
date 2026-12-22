@@ -151,14 +151,23 @@ test('the plain health rule is the shared readiness judge: every vector is up or
   mode.answer = null
 })
 
-// Intent (review, user-timer install): the documented non-root install copies probe.mjs and the judge it imports, and that layout starts.
-test('#1088 the user-timer install layout starts, and refuses to start without the judge file', () => {
+// Intent (review, user-timer install): the documented non-root install copies probe.mjs and the judge it imports; that layout starts and
+// judges a healthy answer "ok", and without the judge file it refuses to start.
+test('#1088 the user-timer install layout judges a healthy answer, and refuses to start without the judge file', async () => {
   const dir = mkdtempSync(path.join(T, 'lib-'))
   writeFileSync(path.join(dir, 'probe.mjs'), readFileSync(probe))
-  const lone = spawnSync('node', [path.join(dir, 'probe.mjs'), '--state', path.join(dir, 's.json'), '--check', `x=http://127.0.0.1:${(server.address() as { port: number }).port}/health`, '--engine-deep', 'off', '--timeout-ms', '2000'], { encoding: 'utf8', timeout: 10_000 })
-  assert.match(lone.stderr, /health-smoke\.mjs/, 'probe.mjs alone is not an install')
+  const { spawn } = await import('node:child_process')
+  const start = () => new Promise<{ code: number | null; out: string }>(resolve => {
+    const p = spawn(process.execPath, [path.join(dir, 'probe.mjs'), '--state', path.join(dir, 's.json'), '--check', `web=${base}/health`, '--engine-deep', 'off', '--timeout-ms', '15000'], { env: { PATH: process.env.PATH ?? '' } })
+    let out = ''; p.stdout.on('data', d => { out += d }); p.stderr.on('data', d => { out += d }); p.on('close', code => resolve({ code, out }))
+  })
+  mode.health = 'ok'
+  const lone = await start()
+  assert.notEqual(lone.code, 0, lone.out); assert.match(lone.out, /health-smoke\.mjs/)
   writeFileSync(path.join(dir, 'health-smoke.mjs'), readFileSync(fileURLToPath(new URL('../../ops/health-smoke.mjs', import.meta.url))))
-  const both = spawnSync('node', [path.join(dir, 'probe.mjs'), '--state', path.join(dir, 's.json'), '--check', `x=http://127.0.0.1:${(server.address() as { port: number }).port}/health`, '--engine-deep', 'off', '--timeout-ms', '2000'], { encoding: 'utf8', timeout: 10_000 })
-  assert.doesNotMatch(both.stderr, /health-smoke|ERR_MODULE/)
-  assert.match(both.stdout, /"up"/)
+  const both = await start()
+  assert.equal(both.code, 0, both.out); assert.match(both.out, /"ok":true/)
+  mode.health = 'notok'
+  const down = await start()
+  assert.notEqual(down.code, 0, 'the installed judge refuses an unhealthy answer: ' + down.out)
 })

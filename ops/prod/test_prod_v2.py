@@ -32,7 +32,7 @@ from test_prod_prebuilt import STUBS as V1_STUBS  # noqa: E402  (curl, git and s
 INSTALLER = HERE.parent / 'release' / 'installer.sh'   # installed as /usr/local/lib/dazl-prod/deploy-prod.sh
 SOURCE = {'deploy-prod.sh': INSTALLER, 'run-release.sh': HERE / 'run-release.sh'}
 PINNED = {
-    'deploy-prod.sh': 'edbdd3426eae913255cdf13ccbbe2c0657b83f762edbbed2944e3e5bdc1642a0',
+    'deploy-prod.sh': '7066e874f65b8eeefa42232e1b39a9d40c52cf58369fd3ffae5de14ab733d997',
     'run-release.sh': 'c3868ee13a717e7598b343fe9257775b58ace6ebd798bc0cb017c901ef14b8aa',
 }
 # The scripts a release brings (ops/prod, with the two shared helpers one folder up): the sandbox lays them out like a release.

@@ -40,7 +40,7 @@ case "$1" in
          printf "%s000000000000000000000000\n" "$sha" > "$P/manifest-$sha.sha256"
          echo "$(( $(date +%s) + 3600 )) $sha $att" > "$P/hold"
          [ -n "$STUB_NOLIVE" ] || echo "$sha $(cat "$P/manifest-$sha.sha256") $att $(cat "$dep" "$(dirname "$dep")/pull-prebuilt.sh" | sha256sum | cut -c1-64)" > "$P/live" ;;
-  stop) echo "stop $2" >> "$RAN" ;;
+  stop) echo "stop $2 hold=$([ -e "$P/hold" ] && echo kept || echo gone)" >> "$RAN" ;;
 esac
 ''')
         (self.t / 'bin' / 'systemctl').chmod(0o755)
@@ -216,7 +216,7 @@ printf '%s' "$MANIFEST_BODY" > "$out"; echo 200
         sha = self.commit('one')
         r = self.run_installer('--staging', sha, STUB_HANG='own', DAZL_STAGING_RUN_S='1')
         self.assertEqual(r.returncode, 1)
-        self.assertIn('stop dazl-staging-prebuilt.service', self.ran())
+        self.assertIn('stop dazl-staging-prebuilt.service hold=kept', self.ran(), 'the unit is stopped while the hold still stands')
 
     # Intent (review): the installed entry point itself refuses production without a staging pass of the same commit and scripts.
     def test_production_is_refused_without_a_pass_on_staging(self):

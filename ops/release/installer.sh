@@ -203,7 +203,8 @@ case "$mode" in
     if [ "$st" != 0 ] || [ -e "$PSTATE/want" ]; then
       rm -f -- "$PSTATE/want"
       # The unit is shared: only the attempt that holds staging may stop it or give the hold back; a timeout while another run owns it leaves that run alone.
-      if [ "$(hold_owner)" = "$SHA $GIVEN_ATTEMPT" ]; then rm -f -- "$PSTATE/hold"; [ "$st" != 124 ] || systemctl stop "$STAGING_UNIT" 2>/dev/null || true; fi
+      # The unit is stopped before the hold goes: a released hold lets the timer move staging while the unit may still be writing.
+      if [ "$(hold_owner)" = "$SHA $GIVEN_ATTEMPT" ]; then [ "$st" != 124 ] || systemctl stop "$STAGING_UNIT" 2>/dev/null || true; rm -f -- "$PSTATE/hold"; fi
       die "staging did not take $SHA (exit $st); dazl.ai is untouched"
     fi
     STAGING_MANIFEST=$(cat -- "$PSTATE/manifest-$SHA.sha256" 2>/dev/null || true)
