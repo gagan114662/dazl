@@ -219,9 +219,13 @@ bothEngines('slots: at most N holders; a release frees one; an expired holder fr
   const before = w.now()
   assert.equal(await holdSlot(db, KEY, 3, { ...o, maxWaitMs: 4_000 }), null)
   assert.equal(w.now() - before, 4_000)
-  // a waiter gets the slot a holder gives up meanwhile
-  setImmediate(() => { void held[0]!.release() })
-  assert.equal((await holdSlot(db, KEY, 3, { ...o, maxWaitMs: 4_000 }))?.slot, 0)
+  // a waiter gets the slot a holder gives up meanwhile. Wait for the asynchronous
+  // store release before the fake clock resumes so this is deterministic for Postgres too.
+  const released = new Promise<void>((resolve, reject) => {
+    setImmediate(() => { held[0]!.release().then(resolve, reject) })
+  })
+  const sleepAfterRelease = async (ms: number) => { await released; await w.sleep(ms) }
+  assert.equal((await holdSlot(db, KEY, 3, { ...o, sleep: sleepAfterRelease, maxWaitMs: 4_000 }))?.slot, 0)
   // the holders stop renewing (dead): 90 s after they took their slots, all are free again
   w.advance(90_000)
   assert.deepEqual([(await holdSlot(db, KEY, 3, o))?.slot, (await holdSlot(db, KEY, 3, o))?.slot, (await holdSlot(db, KEY, 3, o))?.slot], [0, 1, 2])
