@@ -19,7 +19,7 @@ const panel = ts.transpileModule(source, {
 
 const qa: trialCopy.TrialBlock = { funded: true, remaining: 3, cap: 3, used: 29, exempt: true }
 
-function renderPlan(trial: trialCopy.TrialBlock | null, billingAvailable = false, plan = 'free', status: string | null = null, canManageBilling = true, hasKey = !trial) {
+function renderPlan(trial: trialCopy.TrialBlock | null, billingAvailable = false, plan = 'free', status: string | null = null, canManageBilling = true, hasKey = !trial, includedSearches = 0) {
   const exports = {} as { default: (props: object) => React.ReactElement }
   const usage = { plan, has_key: hasKey, scans_used: 0, scan_limit: plan === 'pro' ? null : 50, billing_status: status, can_manage_billing: canManageBilling, trial }
   vm.runInNewContext(panel, {
@@ -38,7 +38,7 @@ function renderPlan(trial: trialCopy.TrialBlock | null, billingAvailable = false
       return require(id)
     },
   })
-  return renderToStaticMarkup(exports.default({ billingAvailable }))
+  return renderToStaticMarkup(exports.default({ billingAvailable, includedSearches }))
 }
 
 test('#1780 Settings Plan shows the shared daily limit while QA searches are unlimited', () => {
@@ -86,6 +86,7 @@ test('#2313 Settings and Plans only offer billing actions to the workspace owner
 test('keyless owners see the search limitation before checkout and the right recovery on Pro', () => {
   const exhausted = { funded: false, remaining: 0, cap: 3, used: 3, blocked: 'account_cap' }
   const free = renderPlan(exhausted, true)
+  assert.match(free, /Dazl still pays for your free searches\. Pro doesn’t add more\./)
   assert.match(free, /Upgrading will not unlock more searches or bulk domain imports\./)
   assert.match(free, /no saved provider.*Review the total in Stripe.*Upgrade to Pro/i)
   const pro = renderPlan(exhausted, true, 'pro', 'active')
@@ -97,4 +98,11 @@ test('keyless owners see the search limitation before checkout and the right rec
   assert.doesNotMatch(password, /unlimited|Contact support/)
   assert.doesNotMatch(renderPlan(null, true, 'pro', 'active', false, false), /unlimited/)
   assert.doesNotMatch(renderPlan(null, true), /no saved provider/i)
+})
+
+test('Settings shows the configured Pro search allowance before checkout for a workspace without a provider', () => {
+  const html = renderPlan(null, true, 'free', null, true, false, 5)
+  assert.match(html, /Dazl pays for up to 5 searches a month/)
+  assert.match(html, /Upgrading adds the 5 included searches a month and will not unlock bulk domain imports\./)
+  assert.doesNotMatch(html, /Pro doesn’t add more/)
 })

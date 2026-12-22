@@ -28,6 +28,6 @@ test('the pricing card separates Pro benefits, free searches and provider charge
 test('the Pro offer shows the configured count and says which searches count', () => {
   const [, funding, , billing] = proOfferLines(5)
   assert.match(funding, /up to 5 searches a month if your workspace has no connected AI provider/)
-  assert.match(funding, /Only searches you start yourself are included\. Searches Dazl already paid for this month count\./)
+  assert.match(funding, /Only searches you start yourself are included\. Searches Dazl already paid for this month count toward that limit\./)
   assert.match(billing, /provider bills you separately, from your first search/)
 })
