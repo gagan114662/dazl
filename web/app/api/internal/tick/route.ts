@@ -27,6 +27,7 @@ import { purgeExpiredTraces } from '@/lib/evals/capture'
 import { auditRetention, purgeAudit } from '@/lib/audit'
 import { purgeOnboardingAudit, redactOnboardingAuditDetails } from '@/lib/outreach/onboarding-policy'
 import { purgeFirstPartyRetention } from '@/lib/signals/first-party'
+import { rejectGoneProof } from '@/lib/proof-backfill'
 
 // Called by a scheduler (cron or a systemd timer) with AUTOPILOT_TICK_SECRET. Reads replies and sends due
 // follow-ups for tenants who turned both on, and runs autopilot's first touches (held drafts due again, then new
@@ -211,6 +212,10 @@ async function tick(lease: Lease, runId: string, requestId?: string) {
   await lease.keep()
   let firstPartyPurged = 0
   try { firstPartyPurged = await purgeFirstPartyRetention(shared, { fence }) } catch (e) { fenced(e); captureError(e, { source: 'worker', where: 'tick:first-party-retention', requestId }) }
+  // #1701: a saved lead whose proof page has gone since its scan is rejected; a few leads are read each tick (lib/proof-backfill.ts).
+  await lease.keep()
+  let goneProofRejected = 0
+  try { goneProofRejected = await rejectGoneProof(shared, { fence }) } catch (e) { fenced(e); captureError(e, { source: 'worker', where: 'tick:gone-proof', requestId }) }
   await finishRun(raw, runId, failures ? 'partial' : 'ok')
-  return NextResponse.json({ ok: true, run: runId, tenants: done, tenant_failures: failures, tenant_holds: holds, first_touches: firstTouches, sequences, watches, first_play_repeats: firstPlayRepeats, monitor_jobs: monitorJobs.length, monitor_alerts: monitorAlerts, play_run_mails: playRunMails, stall_mails: stallAlerts.mail, stall_operator_alerts: stallAlerts.operator, sessions_reaped: sessionsReaped, index_checks: indexChecked, traces_purged: tracesPurged, audit_retention: retention.state === 'on' ? retention.days : retention.state, audit_purged: auditPurged, onboarding_audit_redacted: onboardingAuditRedacted, onboarding_audit_purged: onboardingAuditPurged, first_party_purged: firstPartyPurged })
+  return NextResponse.json({ ok: true, run: runId, tenants: done, tenant_failures: failures, tenant_holds: holds, first_touches: firstTouches, sequences, watches, first_play_repeats: firstPlayRepeats, monitor_jobs: monitorJobs.length, monitor_alerts: monitorAlerts, play_run_mails: playRunMails, stall_mails: stallAlerts.mail, stall_operator_alerts: stallAlerts.operator, sessions_reaped: sessionsReaped, index_checks: indexChecked, traces_purged: tracesPurged, audit_retention: retention.state === 'on' ? retention.days : retention.state, audit_purged: auditPurged, onboarding_audit_redacted: onboardingAuditRedacted, onboarding_audit_purged: onboardingAuditPurged, first_party_purged: firstPartyPurged, gone_proof_rejected: goneProofRejected })
 }

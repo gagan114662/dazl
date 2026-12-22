@@ -1,4 +1,4 @@
-import type { Db } from './db/client.ts'
+import type { Db, Tx, TxBody } from './db/client.ts'
 import { discoverContact } from './discover/card.ts'
 import { pageIsGone } from './discover/check.ts'
 import { fetchPublicHtml } from './net/public-fetch.ts'
@@ -21,6 +21,12 @@ const LEAD = `SELECT l.id, l.source_url, l.name, l.review_reason, l.human_confir
       AND e.value <> '' ORDER BY e.retrieved_at, e.id LIMIT 1) AS person_value
   ${ELIGIBLE} AND l.id = ?`
 
+// A read that failed for any other reason (timeout, 429, 5xx, DNS) says nothing about the page: its lead is left as it is.
+function proofGone(page: Awaited<ReturnType<typeof fetchPublicHtml>> | null): boolean {
+  const text = page && 'html' in page ? htmlToText(page.html).text.replace(/\s+/g, ' ').trim() : null
+  return page?.status === 404 || page?.status === 410 || (text !== null && text.length < SHORT_PAGE && pageIsGone(text))
+}
+
 function reviewOutcome(lead: Lead, blocked: boolean): Exclude<Outcome, 'quarantined' | 'confirmed_gone'> | null {
   if (lead.review_reason !== null) return null
   if (blocked && lead.human_confirmed_at === null) return 'blocked'
@@ -42,11 +48,8 @@ export async function recheckDiscoveryProof(db: Db, { tenantId, execute, readPag
       after = saved.id
       const page = await readPage(saved.source_url).catch(() => null)
       counts.checked++
-      const status = page?.status
-      const text = page && 'html' in page ? htmlToText(page.html).text.replace(/\s+/g, ' ').trim() : null
-      // a read that failed for any other reason (timeout, 429, 5xx, DNS) says nothing about the page: the lead is left as it is
-      const gone = status === 404 || status === 410 || (text !== null && text.length < SHORT_PAGE && pageIsGone(text))
-      const blocked = status === 401 || status === 403
+      const gone = proofGone(page)
+      const blocked = page?.status === 401 || page?.status === 403
       if (!execute) {
         const lead = await db.get<Lead>(LEAD, [tenantId, saved.id])
         if (lead?.source_url === saved.source_url) {
@@ -84,4 +87,30 @@ export async function recheckDiscoveryProof(db: Db, { tenantId, execute, readPag
     }
     if (batch.length < BATCH_SIZE) return counts
   }
+}
+
+// #1701: recheckDiscoveryProof is run by hand, so a proof page that dies after a run kept showing on its saved lead. The scheduler
+// tick reads a few saved leads' proof each run, picked at random across workspaces so no cursor has to be stored (20 a tick: with a
+// tick every 5 minutes that is about 5,800 reads a day). It rejects only a lead whose page is gone; a page that refuses the read
+// (401/403) is left shown, because the scan already read that page and a site that turns away automated reads usually still opens
+// for the person.
+export async function rejectGoneProof(db: Db, { limit = 20, fence, readPage = fetchPublicHtml }: { limit?: number; fence?: (t: Tx) => TxBody<void>; readPage?: typeof fetchPublicHtml } = {}) {
+  const picked = await db.all<Pick<Lead, 'id' | 'source_url'>>(
+    `SELECT l.id, l.source_url FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
+     WHERE j.status = 'done' AND l.source_kind = 'discover' AND l.quarantined_at IS NULL AND l.evidence_purged_at IS NULL
+       AND l.human_confirmed_at IS NULL ORDER BY RANDOM() LIMIT ?`, [limit],
+  )
+  let rejected = 0
+  for (const lead of picked) {
+    if (!proofGone(await readPage(lead.source_url).catch(() => null))) continue
+    rejected += await db.tx(function* (tx) {
+      if (fence) yield* fence(tx)
+      return (yield* tx.run(
+        `UPDATE leads SET quarantined_at = ?, quarantine_reason = ? WHERE id = ? AND source_url = ?
+           AND quarantined_at IS NULL AND evidence_purged_at IS NULL AND human_confirmed_at IS NULL`,
+        [Math.floor(Date.now() / 1000), PROOF_GONE_REASON, lead.id, lead.source_url],
+      )).changes
+    })
+  }
+  return rejected
 }

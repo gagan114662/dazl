@@ -110,3 +110,57 @@ test('a proof recheck never replaces an existing blocked-by-site hold on an unna
     assert.equal(raw.prepare("SELECT review_reason FROM leads WHERE id = 'held'").pluck().get(), 'blocked_by_site')
   } finally { raw.close() }
 })
+
+// #1701 asked for the saved-proof recheck to repeat ("plus a daily job"): the by-hand run of 2026-12-19 held only the pages dead that day.
+test('#1701 the scheduler tick rejects a saved lead whose proof page has gone since its scan, in any workspace, and leaves every other read as it is', async () => {
+  const { rejectGoneProof, PROOF_GONE_REASON } = await import('../lib/proof-backfill.ts')
+  const raw = new Database(':memory:')
+  try {
+    migrateScan(raw)
+    raw.exec(`INSERT INTO scan_jobs (id, user_id, status, business_name, industry, location)
+      VALUES ('done-a', 'workspace-a', 'running', 'Example', 'Retail', 'CA'), ('done-b', 'workspace-b', 'running', 'Other', 'Retail', 'CA'),
+             ('still-running', 'workspace-a', 'running', 'Example', 'Retail', 'CA')`)
+    const insert = raw.prepare(`INSERT INTO leads (id, scan_job_id, name, company, signal, source_url, source_kind, confidence)
+      VALUES (?, ?, 'Avery Lane', 'Example Outfitters', 'hiring a store manager for its new location', ?, ?, 80)`)
+    for (const id of ['dead', 'soft-dead', 'live', 'refused', 'down', 'thrown', 'confirmed-dead']) insert.run(id, 'done-a', `https://jobs.example/${id}`, 'discover')
+    insert.run('other-dead', 'done-b', 'https://jobs.example/other-dead', 'discover')
+    insert.run('running-dead', 'still-running', 'https://jobs.example/running-dead', 'discover')
+    insert.run('scan-dead', 'done-a', 'https://jobs.example/scan-dead', 'scan')
+    raw.exec("UPDATE scan_jobs SET status = 'done' WHERE id IN ('done-a', 'done-b')")
+    raw.exec("UPDATE leads SET human_confirmed_at = 10 WHERE id = 'confirmed-dead'")
+    const seen: string[] = []
+    const readPage: typeof fetchPublicHtml = async url => {
+      const id = new URL(url).pathname.slice(1)
+      seen.push(id)
+      if (['dead', 'other-dead', 'running-dead', 'scan-dead'].includes(id)) return { error: 'blocked', status: 404 }
+      if (id === 'confirmed-dead') return { error: 'blocked', status: 410 }
+      if (id === 'refused') return { error: 'blocked', status: 403 }
+      if (id === 'down') return { error: 'blocked', status: 503 }
+      if (id === 'thrown') throw new Error('socket hang up')
+      return { html: id === 'soft-dead' ? '<h1>This job is no longer available</h1>' : '<p>Example Outfitters is hiring a store manager for its new location.</p>', finalUrl: url, status: 200 }
+    }
+    const rejected = () => raw.prepare('SELECT id FROM leads WHERE quarantine_reason = ? AND quarantined_at IS NOT NULL ORDER BY id').pluck().all(PROOF_GONE_REASON)
+    const db = sqliteDb(raw)
+
+    const stale = { calls: 0 }
+    await assert.rejects(rejectGoneProof(db, { limit: 100, readPage, fence: function* () { stale.calls++; throw new Error('lease lost') } }), /lease lost/)
+    assert.equal(stale.calls, 1)
+    assert.deepEqual(rejected(), [], 'a tick that lost its lease writes nothing')
+
+    seen.length = 0
+    assert.equal(await rejectGoneProof(db, { limit: 2, readPage }), rejected().length)
+    assert.equal(seen.length, 2, 'one tick reads at most its limit')
+
+    seen.length = 0
+    let fenced = 0
+    const rest = await rejectGoneProof(db, { limit: 100, readPage, fence: function* () { fenced++ } })
+    assert.deepEqual(rejected(), ['dead', 'other-dead', 'soft-dead'])
+    assert.equal(fenced, rest, 'every rejection is written under the tick lease')
+    assert.deepEqual(seen.filter(id => ['confirmed-dead', 'running-dead', 'scan-dead'].includes(id)), [], 'a confirmed lead, a running scan and a non-discovery lead are never read')
+    assert.deepEqual(raw.prepare("SELECT review_reason, quarantined_at FROM leads WHERE id = 'refused'").get(), { review_reason: null, quarantined_at: null })
+
+    seen.length = 0
+    assert.equal(await rejectGoneProof(db, { limit: 100, readPage }), 0)
+    assert.deepEqual(seen.sort(), ['down', 'live', 'refused', 'thrown'])
+  } finally { raw.close() }
+})
