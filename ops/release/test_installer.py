@@ -229,7 +229,7 @@ printf '%s' "$MANIFEST_BODY" > "$out"; echo 200
         self.assertEqual(r.returncode, 1, 'staging deployed but its checks are not on record'); self.assertEqual(len(self.ran()), 1)
 
     def test_a_valid_staging_pass_does_not_authorize_another_commit(self):
-        # Release review for PR #2429: matching scripts and checks do not make a pass transferable.
+        # The staging pass is bound to the commit even when scripts and checks match.
         checked = self.commit('checked')
         git(self.repo, 'commit', '-q', '--allow-empty', '-m', 'unchecked')
         unchecked = self.sha_of('HEAD')
