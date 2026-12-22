@@ -5,7 +5,8 @@ After a scan finishes, dazl looks for business contacts published on each verifi
 Rules (hard):
 - The company site is only taken from evidence we already hold: the cited page is on the company's domain, or links to a domain named like the company, or links to one with the company name as link text. Nothing is guessed. The homepage must name the company or the site is dropped.
 - robots.txt is checked for every host, before any page (parsed with `robots-parser`). Unreachable or 5xx robots = no crawl. We obey the groups for `dazl-contact-check` and `dazl`, and Crawl-delay (cap 10 s). https only, same site only, one request per 2 s per host, at most 5 pages per site, 8 sites per scan.
-- Only role mailboxes (info@, sales@, hello@, contact@ ...) on the company's own domain, plus tel: links. Named personal mailboxes and addresses at other domains are ignored. No pattern-built addresses. No login, no cookies.
+- Only role mailboxes (info@, sales@, hello@, contact@ ...) on the company's own domain. Named personal mailboxes and addresses at other domains are ignored. No pattern-built addresses. No login, no cookies.
+- If the company-first crawl has no main line it can show, it may use a visibly labelled main line from the lead's exact, checked first-party evidence page, even if the homepage does not link there. The final `/robots.txt` supplying the crawl's rules must be on that page's exact origin and allow the path. The crawl keeps the evidence page as the citation and does not use structured data for this fallback.
 - Each contact is stored in `lead_enrichments` (connector `sitecrawl`) with the exact page URL and the date retrieved. Each site crawled has a row in `connector_audit`.
 - The draft flow (Outreach) uses a lead's cited-page contact first, then a stored sitecrawl email.
 
