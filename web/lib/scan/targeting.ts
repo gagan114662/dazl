@@ -430,7 +430,7 @@ function unprovenSignals(icp: string | null | undefined, conds: Condition[]): Un
 //   wording_table  the multilingual table (signal-wordings.ts) read it as hiring / not hiring, then the same grammar compiled it;
 //   search_model   neither read it, and the request the search's model is given holds it word for word: the model reads it, the
 //                  plan checks nothing for it, and no lead counts as proven by it;
-//   unread         neither read it and it is not in the request: nothing looked for it, and the person is told to reword it.
+//   unread         neither read it and it is not in the request; a separately reviewed signal may still be sent to the search model.
 // Pure and deterministic from the job's own stored request and profile, so the outcome can say it for any scan, past or running.
 export type { SignalPath, SignalReading } from './signal-wordings.ts'
 export const MAX_SIGNAL_READINGS = 20
