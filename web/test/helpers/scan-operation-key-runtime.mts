@@ -89,6 +89,32 @@ test('the key in the body as operation_key works the same, and a repeat may arri
   assert.equal(jobs(raw, id).length, 1)
 })
 
+
+test('an accepted operation replays after plan eligibility changes; a new operation is refused', async () => {
+  const names = ['HERMES_GATEWAY_URL', 'DAZL_HERMES_GATEWAY_TOKEN', 'DAZL_HERMES_SEARCH', 'DAZL_CHATGPT_TEST_USERS'] as const
+  const previous = Object.fromEntries(names.map(name => [name, process.env[name]]))
+  try {
+    Object.assign(process.env, { HERMES_GATEWAY_URL: 'https://gateway.example.test', DAZL_HERMES_GATEWAY_TOKEN: 'fixture-token', DAZL_HERMES_SEARCH: '1' })
+    const raw = store(); const id = keyed(raw); process.env.DAZL_CHATGPT_TEST_USERS = id; as(id)
+    const first = await send(brief({ operation_key: KEY }))
+    assert.equal(first.status, 202, JSON.stringify(first))
+    process.env.DAZL_CHATGPT_TEST_USERS = ''
+    const byBody = await send(brief({ operation_key: KEY }))
+    assert.deepEqual(byBody, { status: 200, body: { job_id: first.body.job_id, status: 'pending', repeat: true } })
+    const byHeader = await send(brief(), KEY)
+    assert.deepEqual(byHeader, { status: 200, body: { job_id: first.body.job_id, status: 'pending', repeat: true } })
+    const fresh = await send(brief(), KEY + '-new')
+    assert.equal(fresh.status, 403, JSON.stringify(fresh)); assert.equal(fresh.body.error, 'waiting_list')
+    assert.equal(jobs(raw, id).length, 1, 'eligibility change never creates another job')
+  } finally {
+    for (const name of names) {
+      const value = previous[name]
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  }
+})
+
 test('two requests racing with the same key produce one search, and both are told its id', async () => {
   const raw = store(); const id = keyed(raw); as(id)
   const out = await Promise.all([send(brief(), KEY), send(brief(), KEY), send(brief(), KEY)])

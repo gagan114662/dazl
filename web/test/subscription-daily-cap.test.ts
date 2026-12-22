@@ -15,6 +15,11 @@ test('other customers retain the daily cap', () => {
 test('subscription exemption cannot affect a non-Hermes API route', () => {
   assert.deepEqual(accountLimits('owner-a', { ...env, DAZL_HERMES_SEARCH: '0' }), { day: 13.33, month: 100 })
 })
+test('switching the same subscription identity to API keys restores its daily ceiling', () => {
+  const keyed = { ...env, DAZL_MODEL_ACCESS: 'api_key' }
+  assert.deepEqual(accountLimits('owner-a', keyed), { day: 13.33, month: 100 })
+  assert.deepEqual(ownerLimits('owner-a', keyed), { day: 13.33, month: 100 })
+})
 test('owner matching is exact, not a prefix or wildcard', () => {
   assert.equal(accountLimits('owner-a-other', env).day, 10)
   assert.equal(accountLimits('owner-a', { ...env, DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS: '*' }).day, 13.33)

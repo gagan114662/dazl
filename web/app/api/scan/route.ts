@@ -8,6 +8,7 @@ import { cleanText } from '@/lib/validate'
 import { clientIp, rateLimit } from '@/lib/rate-limit'
 import { searchStarted } from '@/lib/analytics/funnel'
 import { getScanDb, interactiveScanDb, requireUser } from '@/lib/scan/service'
+import { onWaitingList, WAITING_LIST_COPY } from '@/lib/scan/waiting-list'
 import { isHistoricalSearch } from '@/lib/scan/retry-same-search'
 import { saveTypedOffer } from '@/lib/scan/typed-offer'
 import { sameOriginJson } from '@/lib/same-origin'
@@ -122,6 +123,9 @@ function operationOf(tenantId: string, header: string | null, body: Body): Opera
 type Body = Awaited<ReturnType<NextRequest['json']>> // the parsed JSON body, read field by field below as it always was
 
 async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<typeof requireUser>>>, body: Body, operation: Operation | null) {
+  // An accepted operation is replayed in POST before start. Only a genuinely new admission reaches this owner-only plan gate.
+  if (await onWaitingList(await getDb(), user.tenantId)) return NextResponse.json({ error: 'waiting_list', message: WAITING_LIST_COPY }, { status: 403 })
+
   // Preferred input: free text, plus an optional profile the user already reviewed or edited.
   const query = cleanText(body?.query, MAX_QUERY)
   const websiteReview = body?.mode === WEBSITE_PROFILE_REVIEW_MODE
