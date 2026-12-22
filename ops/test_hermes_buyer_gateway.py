@@ -683,5 +683,85 @@ class CodexRouting(unittest.IsolatedAsyncioTestCase):
         finally:
             await client.close()
 
+class PlanHandover(unittest.IsolatedAsyncioTestCase):
+    """Intent (brief, 2026-12-21): a test account uses the Claude plan first and the ChatGPT plan when Claude is at its limit; when
+    both are spent the refusal says when the search can run, and a spent plan is not asked again before then."""
+    HEAD = {'Authorization': 'Bearer fixture-service-token'}
+
+    @staticmethod
+    def claude_limit(wait):
+        error = RuntimeError('private diagnostic')
+        body = {'type': 'error', 'error': {'type': 'rate_limit_error', 'message': 'private message'}, 'request_id': 'req_1'}
+        error.status_code, error.body, error.sent_once = 429, body, True
+        error.response = SimpleNamespace(headers={'request-id': 'req_1', 'retry-after': str(wait)})
+        return error
+
+    async def serve(self, claude, codex, clock):
+        from aiohttp.test_utils import TestClient, TestServer
+        client = TestClient(TestServer(gateway.create_app('fixture-service-token', claude, codex=codex, codex_ready=True, plans=gateway.PlanLedger(clock))))
+        await client.start_server()
+        return client
+
+    async def ask(self, client):
+        r = await client.post('/api/hermes/analyze', headers=self.HEAD, json={'prompt': 'p', 'transport': 'plans'})
+        return r.status, await r.json()
+
+    async def test_claude_first_then_chatgpt_at_its_limit_then_both_spent_with_the_time(self):
+        now, calls = [1000.0], []
+        def claude(payload):
+            calls.append('claude')
+            if now[0] < 1000.0:
+                return {'response': 'c', 'model': gateway.MODEL}
+            raise self.claude_limit(600)
+        def codex(payload):
+            calls.append('codex')
+            if len(calls) > 3:
+                raise gateway.CodexFailed(429)
+            return {'response': 'x', 'model': 'chatgpt-codex'}
+        client = await self.serve(claude, codex, lambda: now[0])
+        try:
+            self.assertEqual((await self.ask(client))[1]['model'], 'chatgpt-codex')
+            self.assertEqual(calls, ['claude', 'codex'])
+            now[0] = 1100.0
+            self.assertEqual((await self.ask(client))[1]['model'], 'chatgpt-codex')
+            self.assertEqual(calls, ['claude', 'codex', 'codex'])  # Claude is known spent until 1600: not asked again
+            now[0] = 1700.0  # Claude's reset has passed, so it is asked again, refuses again, and ChatGPT is at its limit
+            status, body = await self.ask(client)
+            self.assertEqual(calls[3:], ['claude', 'codex'])
+            self.assertEqual((status, body['error']), (429, 'provider_rate_limited'))
+            self.assertEqual(body['retry_after_s'], 600)  # Claude's own reset is the earlier of the two
+            now[0] = 1800.0
+            calls.clear()
+            self.assertEqual((await self.ask(client))[0], 429)
+            self.assertEqual(calls, [])  # both known spent: nothing is asked
+        finally:
+            await client.close()
+
+    async def test_a_failure_that_is_not_a_proven_limit_hands_nothing_over(self):
+        calls = []
+        def claude(payload):
+            calls.append('claude')
+            raise gateway.CodexFailed(500)
+        def codex(payload):
+            calls.append('codex')
+            return {'response': 'x', 'model': 'chatgpt-codex'}
+        client = await self.serve(claude, codex, lambda: 1000.0)
+        try:
+            self.assertEqual((await self.ask(client))[0], 502)
+            self.assertEqual((await self.ask(client))[0], 502)
+            self.assertEqual(calls, ['claude', 'claude'])
+        finally:
+            await client.close()
+
+    async def test_health_says_whether_the_handover_is_on(self):
+        client = await self.serve(lambda p: {}, lambda p: {}, lambda: 1000.0)
+        try:
+            health = await (await client.get('/health', headers=self.HEAD)).json()
+            self.assertIs(health['plan_handover'], True)
+            self.assertEqual(health['plans_spent_until'], {'claude': None, 'codex': None})
+        finally:
+            await client.close()
+
+
 if __name__ == '__main__':
     unittest.main()

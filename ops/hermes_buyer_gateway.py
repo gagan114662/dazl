@@ -420,18 +420,73 @@ def codex_complete(payload, *, run=None, environ=None):
     return {'response': text, 'model': 'chatgpt-codex', 'usage': {'input_tokens': 0, 'output_tokens': 0}, 'stop_reason': 'end_turn'}
 
 
-def create_app(token, complete=None, codex=None, codex_ready=None):
+PLAN_SPENT_DEFAULT_S = 1800  # a re-check interval when a plan refuses without saying when it resets
+
+
+class PlansSpent(Exception):
+    """Both plans refused for their limit. retry_after_s is the earliest time either may answer again."""
+    def __init__(self, retry_after_s):
+        super().__init__('plans_spent')
+        self.retry_after_s = retry_after_s
+
+
+class PlanLedger:
+    """When each plan is known to be spent, so a spent plan is skipped without another call. The Claude plan comes first."""
+    ORDER = ('claude', 'codex')
+
+    def __init__(self, clock=None):
+        import threading, time
+        self._clock = clock or time.time
+        self._lock = threading.Lock()
+        self._until = {}
+
+    def spent_until(self, plan):
+        with self._lock:
+            until = self._until.get(plan)
+            return until if until and until > self._clock() else None
+
+    def spend(self, plan, wait_s):
+        with self._lock:
+            self._until[plan] = self._clock() + max(1, int(wait_s))
+
+    def snapshot(self):
+        return {plan: self.spent_until(plan) for plan in self.ORDER}
+
+
+def plans_complete(payload, *, claude, codex, ledger):
+    """One answer on the first plan that is not spent: Claude, then ChatGPT. A plan's proven limit marks it spent and hands over to
+    the next; anything else (a bad request, an outage) is passed on and spends nothing. Both spent raises PlansSpent."""
+    calls = {'claude': (claude, provider_limit), 'codex': (codex, lambda e: {'error': 'provider_rate_limited'} if isinstance(e, CodexFailed) and e.status_code == 429 else None)}
+    for plan in PlanLedger.ORDER:
+        if ledger.spent_until(plan):
+            continue
+        call, proven = calls[plan]
+        try:
+            return call(payload)
+        except Exception as error:
+            limit = proven(error)
+            if limit is None:
+                raise
+            ledger.spend(plan, limit.get('retry_after_s') or PLAN_SPENT_DEFAULT_S)
+    times = [t for t in ledger.snapshot().values() if t]
+    raise PlansSpent(max(1, int(min(times) - ledger._clock())) if times else PLAN_SPENT_DEFAULT_S)
+
+
+def create_app(token, complete=None, codex=None, codex_ready=None, plans=None):
     import asyncio
     import hmac
     import time
     from aiohttp import web
     if not isinstance(token, str) or not token:
         raise ValueError('gateway_auth_missing')
+    injected = complete is not None
     subscription_auth = bool(complete is None and native_subscription_auth())
     complete = complete or native_complete
     import os
     codex_test = codex_available(os.environ) if codex_ready is None else bool(codex_ready)
     codex = codex or codex_complete
+    ledger = plans or PlanLedger()
+    plans_ready = bool(codex_test and (subscription_auth or injected))
     # Eight completions may run at once. They run on a pool of their own of the same size: the loop's default pool
     # holds only cpu_count + 4 threads and is shared with everything else that uses asyncio.to_thread, so on a small
     # machine it would quietly hold the gateway below eight.
@@ -465,7 +520,7 @@ def create_app(token, complete=None, codex=None, codex_ready=None):
             return web.json_response({'error': 'unauthorized'}, status=401)
         return await handler(request)
     async def health(_request):
-        return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0, 'structured_outputs': True, 'schema_max_bytes': SCHEMA_MAX_BYTES, 'competitive_scope': 'end-buyer-v1', 'qualify': 'v1', 'subscription_auth': subscription_auth, 'prompt_cache': True, 'models': list(MODELS), 'codex_test': codex_test, 'admission': counts})
+        return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0, 'structured_outputs': True, 'schema_max_bytes': SCHEMA_MAX_BYTES, 'competitive_scope': 'end-buyer-v1', 'qualify': 'v1', 'subscription_auth': subscription_auth, 'prompt_cache': True, 'models': list(MODELS), 'codex_test': codex_test, 'plan_handover': plans_ready, 'plans_spent_until': ledger.snapshot(), 'admission': counts})
     async def analyze(request):
         nonlocal admitted
         loop = asyncio.get_running_loop()
@@ -494,10 +549,16 @@ def create_app(token, complete=None, codex=None, codex_ready=None):
             using_codex = False
             if isinstance(payload, dict) and 'transport' in payload:
                 payload = dict(payload)
-                if payload.pop('transport') != 'codex' or not codex_test:
+                transport = payload.pop('transport')
+                if transport == 'plans' and plans_ready:
+                    import functools
+                    call = functools.partial(plans_complete, claude=complete, codex=codex, ledger=ledger)
+                    using_codex = True  # answers keep the Codex rules: no billable-uncertainty mapping, the plan names the model
+                elif transport == 'codex' and codex_test:
+                    using_codex = True
+                    call = codex
+                else:
                     return web.json_response({'error': 'invalid_completion'}, status=400)
-                using_codex = True
-                call = codex
             if semaphore.locked():
                 counts['queued'] += 1
             try:
@@ -518,6 +579,8 @@ def create_app(token, complete=None, codex=None, codex_ready=None):
                 return web.json_response(result)
             except InvalidCompletion:
                 return web.json_response({'error': 'invalid_completion'}, status=400)
+            except PlansSpent as spent:
+                return web.json_response({'error': 'provider_rate_limited', 'retry_after_s': spent.retry_after_s}, status=429)
             except Exception as error:
                 if using_codex and isinstance(error, CodexTurnTimeout):
                     return web.json_response({'error': 'codex_turn_timeout'}, status=504)
