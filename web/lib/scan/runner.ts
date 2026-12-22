@@ -1848,10 +1848,10 @@ export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, can
     // more restrictive date fields written by discoveryReviewLead.
     if (lead.contact_research && !weak) {
       const updated = db.prepare(`UPDATE leads SET signal=?, evidence_excerpt=?, why=COALESCE(?,why), event_date=?, date_status=?,
-        event_date_proof=?, event_date_proof_note=?, timing_note=?, intent=?
+        event_date_proof=?, event_date_proof_note=?, timing_note=?, intent=?, signal_kind=?
         WHERE id=? AND review_reason IS NULL AND human_confirmed_at IS NULL AND quarantined_at IS NULL`)
         .run(final.signal,final.excerpt,final.why??null,final.event_date,final.date_status,
-          final.event_date_proof??null,final.event_date_proof_note??null,final.timing_note??null,final.intent??null,row.id)
+          final.event_date_proof??null,final.event_date_proof_note??null,final.timing_note??null,final.intent??null,eventSignalKind(final.signal_kind),row.id)
       // Keep the finished company's qualification with its proof. An undated
       // match otherwise stays in Research until every other company finishes.
       if (updated.changes) {

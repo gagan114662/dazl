@@ -2,6 +2,7 @@
 // exactly as GET /api/leads computes them for this lead (gate verdict, time-window and currentness holds, timing-adjusted intent,
 // its enrichments), then lib/journey.ts heldReason. Relative imports only, so scripts (web/scripts/matrix-local.mts) can use it.
 import type Database from 'better-sqlite3'
+import { requestedEventMissing } from '../discover/requested-event.ts'
 import { currentnessHeld, currentnessHeldFromRow, leadWindowHeld, qualificationsFor, windowHeld } from './currentness.ts'
 import { requiredGateHeld, requiredGatesForRows, SALES_GATE_HELD } from '../scan/held-state.ts'
 import { eventDayVerified, surfaceStoredIntent, TIMING_REQUESTED } from '../scan/scoreboard.ts'
@@ -112,7 +113,7 @@ export async function homeHoldBatch(db: Database.Database, tenant: string, ids: 
     return reasonForPreview({
       ...l, ...surfaced, ...(overlay ? { review_reason: SALES_GATE_HELD, confidence: null } : {}),
       recipient_refused: refusals.get(l.id) ?? null, stored_intent: l.intent ?? null,
-      day_verified: eventDayVerified(l, { now: at }), window_held: windowHeld(l, at),
+      day_verified: eventDayVerified(l, { now: at }), window_held: windowHeld(l, at), event_missing: requestedEventMissing(l),
       currentness_held: current, gate_held: gate, email_cannot_receive_mail: mailboxes.has(l.id),
     } as PreviewLead, surfaced.timing)
   }

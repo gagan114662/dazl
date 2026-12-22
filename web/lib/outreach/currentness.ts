@@ -2,6 +2,7 @@ import type { Db } from '../db/client.ts'
 import type Database from 'better-sqlite3'
 import { discoverDateHold, profileFitScore } from '../discover/card.ts'
 import { eventDateForWindow } from '../discover/timing.ts'
+import { requestedEventMissing, type RequestedEventLead } from '../discover/requested-event.ts'
 import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
 import { companyFirstJobWindow, parseWindowDays, windowStatus } from '../scan/window.ts'
 import { requiredGateHeld } from '../scan/held-state.ts'
@@ -13,20 +14,20 @@ import { timingProofGap, timingProofGapDb } from '../scan/timing-proof.ts'
 // scan that found it (stale, undated, invalid or future) is research only. Ordinary source or identity review never
 // lifts it; only a scan run with a window that covers the date does. An unreadable profile holds too.
 export function currentnessHeld(db: Database.Database, tenant: string, lead: string, now: Date = new Date(), gateHeld?: () => boolean): boolean {
- const row=db.prepare("SELECT l.id,l.source_kind,l.human_confirmed_at,l.human_confirmed_from,l.review_reason,l.confidence,l.event_date,l.timing_note,j.icp,j.query,j.run_budget FROM leads l JOIN scan_jobs j ON j.id=l.scan_job_id WHERE l.id=? AND j.user_id=?").get(lead,tenant) as CurrentnessRow | undefined
+ const row=db.prepare("SELECT l.id,l.source_kind,l.human_confirmed_at,l.human_confirmed_from,l.review_reason,l.confidence,l.event_date,l.timing_note,l.signal,l.signal_kind,l.event_date_proof,j.icp,j.query,j.run_budget FROM leads l JOIN scan_jobs j ON j.id=l.scan_job_id WHERE l.id=? AND j.user_id=?").get(lead,tenant) as CurrentnessRow | undefined
  if (row?.source_kind === 'discover') row.qualification = qualificationsFor(db, tenant, [lead]).get(lead) ?? null
  return currentnessHeldFromRow(row, now, gateHeld ?? (() => requiredGateHeld(db, tenant, lead) !== null),
    () => timingProofGap(db, tenant, lead, now) !== null)
 }
 
 // qualification: the lead's qualify grade ("MATCH 85/100: ..."), so a profile fit lifts the date hold here exactly as on the card.
-type CurrentnessRow = { qualification?:string|null;source_kind:string|null;timing_note:string|null;human_confirmed_at:number|null;human_confirmed_from:string|null;review_reason:string|null;confidence:number|null;event_date:string|null;icp:string|null;query:string|null;run_budget:string|null }
+type CurrentnessRow = Pick<RequestedEventLead,'signal'|'signal_kind'|'event_date_proof'> & { qualification?:string|null;source_kind:string|null;timing_note:string|null;human_confirmed_at:number|null;human_confirmed_from:string|null;review_reason:string|null;confidence:number|null;event_date:string|null;icp:string|null;query:string|null;run_budget:string|null }
 
 export function currentnessRowsForJob(db: Database.Database, tenant: string, jobId: string, ids: readonly string[]) {
  // JSON object keys are text on both stores; PostgreSQL json_each values are JSON.
  const keys = JSON.stringify(Object.fromEntries(ids.map(id => [id, true])))
  const rows = db.prepare(`SELECT l.id, l.source_kind, l.human_confirmed_at, l.human_confirmed_from, l.review_reason,
-   l.confidence, l.event_date, l.timing_note, j.icp, j.query, j.run_budget
+   l.confidence, l.event_date, l.timing_note, l.signal, l.signal_kind, l.event_date_proof, j.icp, j.query, j.run_budget
    FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
    WHERE j.user_id = ? AND j.id = ? AND l.id IN (SELECT key FROM json_each(?))`)
    .all(tenant, jobId, keys) as (CurrentnessRow & { id: string })[]
@@ -80,7 +81,7 @@ export function currentnessHeldFromRow(
 
 // Read alone for the page: a window hold survives the user's own review, so the page must not clear it optimistically.
 export function leadWindowHeld(db: Database.Database, tenant: string, lead: string, now: Date = new Date()): boolean {
- const row=db.prepare('SELECT l.event_date,l.source_kind,l.timing_note,j.icp,j.query,j.run_budget FROM leads l JOIN scan_jobs j ON j.id=l.scan_job_id WHERE l.id=? AND j.user_id=?').get(lead,tenant) as {event_date:string|null;source_kind:string|null;timing_note:string|null;icp:string|null;query:string|null;run_budget:string|null}|undefined
+ const row=db.prepare('SELECT l.event_date,l.source_kind,l.timing_note,l.signal,l.signal_kind,l.event_date_proof,j.icp,j.query,j.run_budget FROM leads l JOIN scan_jobs j ON j.id=l.scan_job_id WHERE l.id=? AND j.user_id=?').get(lead,tenant) as {event_date:string|null;source_kind:string|null;timing_note:string|null;signal:string|null;signal_kind:string|null;event_date_proof:string|null;icp:string|null;query:string|null;run_budget:string|null}|undefined
  return !!row && windowHeld(row, now)
 }
 
@@ -89,10 +90,13 @@ export function leadWindowHeld(db: Database.Database, tenant: string, lead: stri
 const validStoredWindow = (w: unknown): w is number => typeof w === 'number' && Number.isInteger(w) && w >= 1 && w <= 365
 
 // Exported (pure) for reads on the async Db layer, e.g. a campaign page (lib/outreach/campaign-detail.ts, #683): same verdict, no second copy.
-export function windowHeld(row: { event_date: string | null; source_kind?: string | null; timing_note?: string | null; icp: string | null; query: string | null; run_budget?: string | null }, now: Date): boolean {
+// #1592: a discovery lead of a search that asks for a company event is held the same way while it has no proven one: like the window, that
+// is the request's own requirement, so neither a good fit nor a person's review lifts it.
+export function windowHeld(row: Omit<RequestedEventLead, 'query' | 'event_date'> & { event_date: string | null; timing_note?: string | null; icp: string | null; query: string | null; run_budget?: string | null }, now: Date): boolean {
  const eventDate = eventDateForWindow(row)
  const companyFirst = companyFirstJobWindow(row)
  if (companyFirst) return companyFirst.days === null || windowStatus(eventDate, companyFirst.days, now) !== 'inside'
+ if (requestedEventMissing(row)) return true
  let days: number | null = null
  let corrupt = false
  if (row.icp) {

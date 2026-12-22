@@ -49,14 +49,18 @@ SCHEMAS = {
         'action': {'type': 'string', 'enum': ['search', 'read', 'mx', 'finish']},
         'queries': {'type': ['array', 'null'], 'items': TEXT},
         'url': NULLABLE_TEXT, 'domain': NULLABLE_TEXT,
-        'record': {**object_schema({key: NULLABLE_TEXT for key in (
+        'record': {**object_schema({**{key: NULLABLE_TEXT for key in (
             'domain', 'person', 'title', 'person_source_url', 'email', 'email_source_url',
             'linkedin_url', 'evidence_url', 'evidence_quote', 'signal', 'signal_date', 'why',
             'canonical_company', 'primary_business_quote', 'primary_business_source_url',
             'competitive_relation', 'status',
             # Where the sources place the organisation, and how that compares with the place the seller typed.
             'located_in', 'area',
-        )}), 'type': ['object', 'null']},
+        )},
+            # The company event the quoted sentence states (#1592, web/lib/discover/agent.ts EVENT_KINDS). A plain list of words, not
+            # one more nullable field: the app reads 'none' as no event.
+            'event_kind': {'type': 'string', 'enum': ['funding', 'expansion', 'launch', 'contract', 'other', 'none']},
+        }), 'type': ['object', 'null']},
     }),
     # Contact depth (2026-12-14): qualify a company before its contact research. MATCH, NO or UNSURE against the seller's
     # customer profile, a 0-100 score and the one sentence it rests on, copied from the page (null when none: never guessed).
