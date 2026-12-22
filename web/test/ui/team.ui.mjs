@@ -4,8 +4,8 @@
 // NOT part of `npm test`. Run:  cd web && npm run build && node test/ui/team.ui.mjs   (SHOTS=<dir> saves desktop and
 // 390px screenshots). Throwaway database, server under test/helpers/net-fence.ts (no outbound call), no email sent.
 // It proves:
-//   1. the owner sees "You are owner", invites by email and role, and gets the link once, with the token after #t=;
-//   2. the teammate opens the link signed in: "You are in", then Settings > Team says operator and offers the switcher;
+//   1. the signed-in member is listed as Owner, invites by email and role, and gets the link once, with the token after #t=;
+//   2. the teammate opens the link signed in: "You are in", then Team lists them as Scan and send and offers the switcher;
 //   3. the teammate (operator) gets no invite form and no Remove buttons;
 //   4. the owner sees both members and removes the teammate; the teammate's next load is their own workspace again;
 //   5. a replayed link says it expired or was used; /app/join without a link says to open the emailed one;
@@ -25,6 +25,7 @@ const { base } = srv
 let browser
 const fits = async page => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), `horizontal scroll on ${page.url()}`)
 const team = page => page.locator('.card', { has: page.locator('h2', { hasText: 'Team' }) })
+const ownRole = (page, role) => team(page).getByRole('listitem').filter({ hasText: '(you)' }).getByText(role, { exact: true })
 async function shot(page, name) {
   for (const [label, size] of [['desktop', { width: 1280, height: 900 }], ['mobile', { width: 390, height: 844 }]]) {
     await page.setViewportSize(size)
@@ -43,13 +44,13 @@ try {
   const ownerCtx = await newContext(browser, srv)
   const owner = await ownerCtx.newPage()
   await owner.goto(`${base}/app/settings#team`, { waitUntil: 'networkidle' })
-  await team(owner).getByText('You are owner').waitFor()
+  await ownRole(owner, 'Owner').waitFor()
   await team(owner).getByPlaceholder('teammate@company.com').fill('mate@example.test')
   await team(owner).locator('select').last().selectOption('operator')
   await team(owner).getByRole('button', { name: 'Invite' }).click()
   const link = (await team(owner).locator('code').textContent({ timeout: 10000 }))?.trim() ?? ''
   assert.match(link, new RegExp(`^${base.replace(/[.]/g, '\\.')}/app/join#t=[a-f0-9]{64}$`))
-  await team(owner).getByText('mate@example.test (operator, pending)').waitFor()
+  await team(owner).getByText('mate@example.test (Scan and send, pending)', { exact: true }).waitFor()
   await shot(owner, 'team-owner-invited')
 
   // 2. the teammate signs up (a fresh account, its own workspace) and opens the link
@@ -76,11 +77,11 @@ try {
   assert.equal(new URL(mate.url()).hash, '', 'the token is cleared from the address bar')
   await shot(mate, 'join-accepted')
   await mate.goto(`${base}/app/settings#team`, { waitUntil: 'networkidle' })
-  await team(mate).getByText('You are operator').waitFor()
+  await ownRole(mate, 'Scan and send').waitFor()
   assert.equal(await team(mate).getByPlaceholder('teammate@company.com').count(), 0, 'an operator gets no invite form')
   assert.equal(await team(mate).getByRole('button', { name: 'Remove' }).count(), 0, 'an operator gets no Remove')
   const options = await team(mate).locator('select').first().locator('option').allTextContents()
-  assert.deepEqual(options, ['Your workspace (owner)', 'Workspace (operator)'], 'the switcher lists both workspaces, own first')
+  assert.deepEqual(options, ['Your workspace (Owner)', 'Workspace (Scan and send)'], 'the switcher lists both workspaces, own first')
   await shot(mate, 'team-member-operator')
 
   // 4. the owner sees both members and removes the teammate
@@ -95,7 +96,7 @@ try {
   await mate.reload({ waitUntil: 'networkidle' })
   assert.equal(new URL(mate.url()).pathname, '/app/settings', 'a removed member is not sent to sign-in')
   await mate.reload({ waitUntil: 'networkidle' })
-  await team(mate).getByText('You are owner').waitFor()
+  await ownRole(mate, 'Owner').waitFor()
   await shot(mate, 'team-after-removal')
 
   // 5. a replayed link, and /app/join with no link
