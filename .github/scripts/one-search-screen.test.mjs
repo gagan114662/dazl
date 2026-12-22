@@ -50,6 +50,18 @@ test('the signed-out release check accepts the landing markers in the app being 
   assert.equal(code, 0, stdout)
 })
 
+test('the staging runbook describes the shipped app landing page', () => {
+  const docs = readFileSync(new URL('../../docs/STAGING.md', import.meta.url), 'utf8')
+  const start = docs.indexOf('- **Home page on staging.**')
+  const end = docs.indexOf('\n- **Release check', start)
+  assert.notEqual(start, -1, 'the staging home-page section is missing')
+  assert.notEqual(end, -1, 'the staging home-page section has no release-check boundary')
+  const section = docs.slice(start, end)
+  assert.match(section, /front-landing/)
+  assert.match(section, /Find leads worth <span>writing to\.<\/span>/)
+  assert.doesNotMatch(section, /separate home page|id="app"/)
+})
+
 for (const [description, body] of [
   ['a blank 200', ''],
   ['a page missing the landing class', landing.replace('front-landing', 'front-landing-placeholder')],
