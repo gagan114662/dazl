@@ -2,6 +2,29 @@ type Review = 'approve' | 'approve_copy' | 'skip'
 type Row = { id: string; draft_revision?: number }
 type Result = { id: string; ok: boolean; error: string }
 
+export type BatchReviewState = { messageIds: string[]; sequencesOff: boolean }
+
+// Batch review needs the message list and authoritative sequence membership. Settings only adds
+// banners and the sender address; a transient settings failure must not hide already-loaded drafts.
+export async function readBatchReviewState(request: typeof fetch = fetch): Promise<BatchReviewState | null> {
+  try {
+    const response = await request('/api/outreach/sequences')
+    if (!response.ok) return null
+    const data = await response.json()
+    if (!Array.isArray(data?.sequences)) return null
+    const messageIds = data.sequences.flatMap((row: unknown) => {
+      if (!row || typeof row !== 'object' || !('message_id' in row)) return []
+      const id = (row as { message_id?: unknown }).message_id
+      return typeof id === 'string' ? [id] : []
+    })
+    const gates = Array.isArray(data.gates) ? data.gates : []
+    return { messageIds, sequencesOff: gates.some((gate: unknown) =>
+      !!gate && typeof gate === 'object' && (gate as { id?: unknown }).id === 'read_consent' && (gate as { ok?: unknown }).ok !== true) }
+  } catch {
+    return null
+  }
+}
+
 // Use the same owner-scoped, revision-checked actions as a single draft. No retries
 // or sends. Stop on an unknown result and reload before allowing another review.
 export async function reviewDrafts(rows: readonly Row[], action: Review, current: () => boolean,

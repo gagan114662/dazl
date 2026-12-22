@@ -1,6 +1,6 @@
 'use client'
 import { useEffect, useRef, useState } from 'react'
-import { reviewDrafts } from '@/lib/outreach/review-drafts'
+import { readBatchReviewState, reviewDrafts } from '@/lib/outreach/review-drafts'
 import { hasDraftPlaceholder, placeholderWarning } from '@/lib/outreach/draft-feedback'
 import type { PlayOffer } from '@/lib/scan/play-offer-text'
 import { PlayOfferCard } from '../play-offer'
@@ -108,6 +108,7 @@ export default function OutreachClient() {
   const [autopilotOn,setAutopilotOn] = useState(false) // whether autopilot may be offered at all (false during the beta); the server decides
   const [selection, setSelection] = useState<Set<Msg>>(new Set())
   const [batchReady, setBatchReady] = useState(false)
+  const [mailboxReady, setMailboxReady] = useState(false)
   const [reviewing, setReviewing] = useState(false)
   const [working, setWorking] = useState(false)
   const [creating,setCreating] = useState(false)
@@ -152,6 +153,7 @@ export default function OutreachClient() {
       setSelection(new Set())
       setReviewing(false)
       setMsgs(j.messages)
+      setMailboxReady(j.mailbox_ready === true)
       const requested = new URLSearchParams(window.location.search).get('message_id')
       // A link from a lead opens the editor once. A save, cancel or status
       // refresh must leave the approval controls accessible.
@@ -167,11 +169,16 @@ export default function OutreachClient() {
       setLoadFailed(false)
     } catch { if (generation === reads.current) setLoadFailed(true) }
     finally { if (generation === reads.current) setLoaded(true) }
-    if (messagesOnly || generation !== reads.current) return
+    if (generation !== reads.current) return
     setBatchReady(false)
-    let haveSequences = false
-    try { const seq=await fetch('/api/outreach/sequences'); if(seq.ok) { const sj=await seq.json() as { sequences:{message_id:string}[]; gates?:{id:string;ok:boolean}[] }; if (generation !== reads.current) return; setSequenceMessages(sj.sequences.map(s=>s.message_id)); haveSequences = true; setSequencesOff((sj.gates??[]).some(g=>g.id==='read_consent'&&!g.ok)) } } catch { /* sequence markers are optional; the email list above still stands */ }
-    try { const sr=await fetch('/api/outreach/settings'); if (sr.ok) { const sj=await sr.json() as Mailboxes; if (generation !== reads.current) return; setGmailDown(gmailDownFor(sj)); setSendingFrom(typeof sj.mailbox?.email === 'string' ? sj.mailbox.email : null); setBatchReady(haveSequences) } } catch { /* the banner is optional; SendReadiness still reports readiness */ }
+    const batch = await readBatchReviewState()
+    if (generation !== reads.current) return
+    if (batch) {
+      setSequenceMessages(batch.messageIds)
+      setSequencesOff(batch.sequencesOff)
+      setBatchReady(true)
+    }
+    try { const sr=await fetch('/api/outreach/settings'); if (sr.ok) { const sj=await sr.json() as Mailboxes; if (generation !== reads.current) return; setGmailDown(gmailDownFor(sj)); setSendingFrom(typeof sj.mailbox?.email === 'string' ? sj.mailbox.email : null) } } catch { /* the banner is optional; SendReadiness still reports readiness */ }
   }
   useEffect(() => { void load(); const refresh=()=>void load(); window.addEventListener('sequences-updated',refresh); window.addEventListener('sender-updated',refresh); return ()=>{ window.removeEventListener('sequences-updated',refresh); window.removeEventListener('sender-updated',refresh) } }, []) // eslint-disable-line react-hooks/set-state-in-effect -- every setState in load() follows an await
 
@@ -388,7 +395,7 @@ export default function OutreachClient() {
             </ul>
             <p className="mb-3">Review the full wording below. Approval does not send email.</p>
             <div className="flex flex-wrap gap-2">
-              <button type="button" className={btn} disabled={Object.values(busy).some(Boolean)} onClick={() => reviewSelected(sendingFrom ? 'approve' : 'approve_copy')}>Approve {selected.length}</button>
+              <button type="button" className={btn} disabled={Object.values(busy).some(Boolean)} onClick={() => reviewSelected(mailboxReady ? 'approve' : 'approve_copy')}>Approve {selected.length}</button>
               <button type="button" className={btn} disabled={Object.values(busy).some(Boolean)} onClick={() => reviewSelected('skip')}>Skip {selected.length}</button>
               <button type="button" className={btn} onClick={() => { setSelection(new Set()); setReviewing(false) }}>Cancel</button>
             </div>
@@ -440,7 +447,7 @@ export default function OutreachClient() {
                   {(m.status === 'draft' || m.status === 'approved') && (m.send_footer ? <div className="mb-3"><pre className="whitespace-pre-wrap break-words text-[#666] font-sans text-xs" aria-label="Added automatically when sent">{m.send_footer}</pre><p className="text-[11px] text-[#999] mt-1">Added when sent, from your current Settings. Edit your name or address there before sending if it is wrong.</p></div> : <p className="text-xs text-[#666] mb-3">Sending needs your name and mailing address - add them in the form at the top of this page. They are appended automatically.</p>)}
                   <div className="flex gap-2 flex-wrap">
                     {(m.status === 'draft' || m.status === 'approved') && <button disabled={!!busy[m.id]} className={btn} onClick={() => setEdit({ ...edit, [m.id]: draftEdit(m) })}>Edit</button>}
-                    {!unavailable && !m.currentness_held && m.evidence_state !== 'unverified' && m.status === 'draft' && !sequenceMessages.includes(m.id) && <button className={btn} onClick={() => act(m.id, sendingFrom ? 'approve' : 'approve_copy')}>Approve</button>}
+                    {!unavailable && !m.currentness_held && m.evidence_state !== 'unverified' && m.status === 'draft' && !sequenceMessages.includes(m.id) && <button className={btn} onClick={() => act(m.id, mailboxReady ? 'approve' : 'approve_copy')}>Approve</button>}
                     {m.status === 'approved' && Number.isSafeInteger(m.approval_revision) && !loadFailed && <button type="button" className={btn}
                       onClick={() => act(m.id, 'undo_approval', m.approval_revision)}>Undo approval</button>}
                     {m.status === 'draft' && <button className={btn} title="Rewrite the draft text with AI" onClick={() => void polish(m.id)}>Rewrite with AI</button>}
