@@ -1434,7 +1434,7 @@ const sleepAbort = (ms: number, signal?: AbortSignal) => new Promise<boolean>((r
 })
 const lastHit = new Map<string, number>()
 
-type LocationPage = { url: string; statements: string[]; offices: { heading: string; address: string; ownSection: boolean }[]; footerOffices: { heading: string; address: string }[]; hiringMarkets: { heading: string; employer: string }[] }
+type LocationPage = { url: string; headed: boolean; statements: string[]; offices: { heading: string; address: string; ownSection: boolean }[]; footerOffices: { heading: string; address: string }[]; hiringMarkets: { heading: string; employer: string }[] }
 type LocationProof = { url: string; excerpt: string; posting?: true; fields?: true }
 
 function subpageLocationFacts(url: string, body: string): LocationPage {
@@ -1483,7 +1483,7 @@ function subpageLocationFacts(url: string, body: string): LocationPage {
       }
     }
   }
-  return { url, statements, offices, footerOffices, hiringMarkets }
+  return { url, headed: /<h[1-6]\b/i.test(visibleMarkup), statements, offices, footerOffices, hiringMarkets }
 }
 
 const OFFICE_CLAIM = /^(?:is |are )?(?:(?:headquartered|based|located) (?:in|at)|(?:office|headquarters)\s*[:,-])\s+/i
@@ -1576,7 +1576,7 @@ function siteLocationProof(pages: LocationPage[], where: string[], company: stri
   const agrees = (fragment: string, alreadyBound = false) => (guessed
     ? probeScopeAgreement(fragment, where, company, alreadyBound) : placeAgreement(fragment, where, company)) === 'agrees' &&
     !ownAddressElsewhere(fragment, where)
-  for (const { url, statements, offices, footerOffices, hiringMarkets } of pages) {
+  for (const { url, headed, statements, offices, footerOffices, hiringMarkets } of pages) {
     const footer = footerOffices.find(({ heading, address }) => requestedPlaces.has(norm(heading)) && !FOREIGN_SUBJECT.test(address) && agrees(address, true))
     if (footer) return { url, excerpt: `${footer.heading}: ${footer.address}` }
     // The existing exact same-company ATS link binds the hiring heading.
@@ -1586,12 +1586,14 @@ function siteLocationProof(pages: LocationPage[], where: string[], company: stri
     if (alternateOfficeOnly || new URL(url).pathname === '/') continue
     // The homepage stated no city (alternateOfficeOnly is false), so the address the site's own contact or about page prints for
     // the business is where the business is. On a contact page with headings it counts only under the business's own address
-    // heading or its own name: an address under any other heading may be a stockist's, client's or partner's. A page without
-    // headings (an about page, a bare contact page) has only its own address lines. Either way the address must be in the
-    // requested place under the same check as a homepage; an address elsewhere proves nothing, so a namesake stays refused.
+    // heading or its own name: an address under any other heading may be a stockist's, client's or partner's. A page with no
+    // heading at all counts only when it prints one address line, since a page listing several may list other businesses. An
+    // about page with headings is not read here: its addresses are not grouped by heading, so nothing ties one to the business.
+    // The heading or the lone line is what ties the address to the business, so the place check is told it is bound; the address
+    // must still agree with the requested place, and an address elsewhere proves nothing, so a namesake stays refused.
     if (OWN_ADDRESS_PAGE.test(new URL(url).pathname)) {
-      const line = !offices.length && statements.find(paragraph => addressLine(paragraph) && agrees(paragraph, true))
-      if (line) return { url, excerpt: line }
+      const lines = [...new Set(statements.filter(addressLine))]
+      if (!headed && lines.length === 1 && agrees(lines[0], true)) return { url, excerpt: lines[0] }
       const office = offices.find(({ heading, address }) => (OWN_ADDRESS_HEADING.test(heading.trim()) || norm(heading) === key) &&
         addressLine(address) && agrees(address, true))
       if (office) return { url, excerpt: `${office.heading}: ${office.address}` }

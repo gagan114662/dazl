@@ -114,8 +114,9 @@ test('#2259 a guessed site that names no city on its homepage is placed by the a
   assert.ok(kept(rows, 'info@coastlineadvisory.com.au'), JSON.stringify(rows))
 })
 
-// Namesakes stay refused: the contact page's own address is in another city, or the page only names the asked city in prose.
-// An address under another business's heading is owned by subpage-location-1122.test.ts.
+// Namesakes stay refused: the contact page's own address is in another city, the page only names the asked city in prose, or
+// nothing ties an address in the asked city to the business. An address under another business's heading on a contact page is
+// owned by subpage-location-1122.test.ts.
 test('#2259 a guessed site whose contact page gives its address in another city stays refused', async () => {
   const rows = await crawl(toronto, guessedSite('<p>#210 855 42 Avenue SE Calgary, AB T2G 1Y8</p>'), true)
   assert.ok(refused(rows), JSON.stringify(rows))
@@ -123,5 +124,20 @@ test('#2259 a guessed site whose contact page gives its address in another city 
 
 test('#2259 a guessed site whose contact page names the asked city only in prose stays refused', async () => {
   const rows = await crawl(toronto, guessedSite('<p>Join the many families who trust us for General &amp; Family Dentistry in Toronto.</p>'), true)
+  assert.ok(refused(rows), JSON.stringify(rows))
+})
+
+test('#2259 a guessed site whose about page prints an address in the asked city under another heading stays refused', async () => {
+  const rows = await crawl(sydney, {
+    company: 'Coastline Advisory', domain: 'coastlineadvisory.com.au', proofUrl: 'https://jobs.publisher.example/view/account-manager',
+    proof: 'Account Manager', home: 'Coastline Advisory provides strategy and execution services for Australian businesses.',
+    contact: '<p>Get in touch with our team.</p>', about: '<h2>Our partners</h2><p>11 Harbour Ave, Sydney Olympic Park, NSW 2127, Australia</p>',
+    email: 'info@coastlineadvisory.com.au',
+  }, true)
+  assert.ok(refused(rows), JSON.stringify(rows))
+})
+
+test('#2259 a guessed site whose contact page lists several addresses in the asked city with no heading stays refused', async () => {
+  const rows = await crawl(toronto, guessedSite('<p>Find our products at these offices.</p><p>120 Elm St. Toronto, Ontario M4Y 1Z9</p><p>250 Front St. W, Toronto, Ontario M5V 3G5</p>'), true)
   assert.ok(refused(rows), JSON.stringify(rows))
 })
