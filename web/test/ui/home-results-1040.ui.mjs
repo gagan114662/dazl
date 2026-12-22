@@ -97,6 +97,13 @@ try {
     const sec = page.getByTestId('home-results'); await sec.waitFor({ timeout: 20000 })
     const signals = page.getByTestId('results-by-signal')
     assert.deepEqual(await signals.locator('tbody tr').allTextContents(), ['Hiring2211', 'Raised funding1210', 'No signal type1000'])
+    assert.equal(await signals.evaluate(el => {
+      const box = el.getBoundingClientRect()
+      return [...el.querySelectorAll('th, td')].every(cell => {
+        const rect = cell.getBoundingClientRect()
+        return rect.left >= box.left && rect.right <= box.right
+      })
+    }), true, `${width}: signal table cells stay in view`)
     const tile = async id => (await page.getByTestId(`tile-${id}`).textContent()).replace(/\s+/g, ' ').trim()
     await page.waitForFunction(() => !/\.\.\./.test(document.querySelector('[data-testid=tile-ready]')?.textContent ?? '...'), null, { timeout: 20000 })
     assert.equal(await tile('ready'), '3Ready leads', 'the Leads page\'s ready count (acceptance 1)'); assert.match(await page.getByTestId('new-leads').textContent(), /^\(25 new companies\)$/, 'the count beside Latest leads is the companies the ready read judged (ready + not ready), not lead rows'); assert.equal(await tile('contacted'), '4Contacted'); assert.equal(await tile('replied'), '2Replied'); assert.equal(await tile('interested'), '1Interested')
