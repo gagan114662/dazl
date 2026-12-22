@@ -1,0 +1,19 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { buyerNavigationLinks } from '../lib/scan/fetch-page.ts'
+
+test('#1941 / #2407 buyer research keeps localized company links without treating article slugs as people pages', () => {
+  const portyk = '<a href="/zespol">Poznaj nas</a><a href="/kontakt">ZAPYTAJ O PROJEKT</a>'
+  const lab3 = '<a href="https://www.lab3.pl/o-nas">O Nas</a>'
+  const article = '<a href="/zdrowie-psychiczne/zespol-aspergera/">Zespół Aspergera – objawy, diagnoza i leczenie</a>'
+
+  assert.deepEqual({
+    portyk: buyerNavigationLinks(portyk + lab3, 'https://portyk.com/'),
+    lab3: buyerNavigationLinks(lab3, 'https://www.lab3.pl/'),
+    article: buyerNavigationLinks(article, 'https://www.damian.pl/'),
+  }, {
+    portyk: ['https://portyk.com/zespol', 'https://portyk.com/kontakt'],
+    lab3: ['https://www.lab3.pl/o-nas'],
+    article: [],
+  })
+})
