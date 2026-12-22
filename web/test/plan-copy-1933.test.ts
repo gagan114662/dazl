@@ -53,3 +53,11 @@ test('the pricing question says whether Pro adds searches in each readiness stat
     assert.deepEqual(proBuyMoreAnswer({ includedSearches: 0, ready }), { text: 'No. Pro does not increase your free search allowance.', link: 'Review the optional Pro plan' })
   }
 })
+
+// With no allowance configured and Dazl-funded searches off, the offer said "Dazl still pays for your free searches"
+// right under the free card's "Free searches are currently unavailable."
+test('with no Pro allowance and free searches off, the offer does not say Dazl still pays for them', () => {
+  const lines = proOfferLines({ includedSearches: 0, ready: false })
+  assert.equal(lines[1], 'Dazl isn’t paying for free searches right now. Pro doesn’t add any.')
+  assert.doesNotMatch(lines.join(' '), /Dazl (?:still )?pays/)
+})
