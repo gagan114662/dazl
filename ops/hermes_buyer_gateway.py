@@ -136,6 +136,15 @@ def complete_once(payload, *, resolve, build, kwargs_for):
             if len(json.dumps(schema).encode('utf-8')) > SCHEMA_MAX_BYTES:
                 raise InvalidCompletion('schema_too_large')
             kwargs['output_config'] = {**kwargs.get('output_config', {}), 'format': {'type': 'json_schema', 'schema': schema}}
+        retries = getattr(client, 'max_retries', None)
+        if type(retries) is not int:
+            raise InvalidCompletion('unbounded_completion')
+        if retries != 0:
+            # Keep the adapter's client and its transport hooks; the SDK reads this setting when it sends.
+            client.max_retries = 0
+            retries = client.max_retries
+            if type(retries) is not int or retries != 0:
+                raise InvalidCompletion('unbounded_completion')
         create = client.messages.create
         dispatched = True
         reply = create(**kwargs)
@@ -145,7 +154,6 @@ def complete_once(payload, *, resolve, build, kwargs_for):
     except Exception as error:
         if not dispatched:
             raise InvalidCompletion('native_setup_unavailable') from error
-        # A client that sends again by itself can be refused after an earlier send that ran: its refusal proves nothing.
         error.sent_once = getattr(client, 'max_retries', None) == 0
         raise
     finally:
@@ -446,6 +454,7 @@ def claude_command(environ):
 
 
 def claude_cli_env(environ):
+    # The CLI needs the service user's login directory, not the gateway token, API keys, or another login's settings.
     return {'PATH': environ.get('PATH', '/usr/bin:/bin'), 'HOME': environ.get('HOME', ''),
             'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1'}
 

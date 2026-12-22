@@ -1,6 +1,8 @@
 # Buyer gateway
 
-`ops/hermes_buyer_gateway.py` answers the app's model requests on the operator's own Claude and ChatGPT plans (no API key).
+The standalone installer provides the gateway's Codex route for the operator's ChatGPT plan (no API key). It does not
+install the Hermes runtime needed for native Claude subscription access. Native Claude access still works on a gateway
+configured with that runtime and a subscription sign-in.
 
 ## Install on any Linux machine
 
@@ -35,6 +37,8 @@ To reproduce the CLI behavior without a sign-in or a model call, run the recorde
 python3 ops/probe_claude_code_limits.py claude --expect replays
 ```
 
-The output lists the requested cap and each Messages request the recorder received. The same probe without `--expect replays`
-requires one dispatch in every case and rejects 2.1.353. Before adding a version to the gateway allowlist, verify one dispatch
-also holds for structured output and any other enabled recovery paths.
+The output lists each Messages request and its cap, including for a structured answer. Without `--expect replays`, the probe
+requires one dispatch in every case and rejects 2.1.353.
+
+The native Claude route also requires zero retries before sending. A timeout or overload reaches the app instead of being
+retried inside the gateway.

@@ -9,9 +9,9 @@
 # ~/.config/dazl-buyer-gateway/secrets.env, readable by you only) and starts the gateway on 127.0.0.1 as a systemd user service.
 # Running it again installs the newest main next to the old release and switches to it; the old release stays for a rollback.
 # Settings (environment): DAZL_REF (branch or commit, default main), DAZL_GATEWAY_PORT (default 8901), DAZL_NO_SERVICE=1 (install
-# and check only, do not touch systemd), DAZL_CLAUDE_CODE=1 and DAZL_CODEX_COMMAND (written to the service when set at install).
-# Sign-ins are yours to make as the service user afterwards: `claude auth login` for the Claude plan; the ChatGPT plan is called as a
-# separate user through DAZL_CODEX_COMMAND and is never run as the gateway's own user.
+# and check only, do not touch systemd), and DAZL_CODEX_COMMAND (written to the service when set at install).
+# This standalone install supports the Codex route only. Codex uses the ChatGPT plan as a separate user through
+# DAZL_CODEX_COMMAND, never as the gateway's own user. Native Claude access requires a separately configured Hermes runtime.
 set -euo pipefail
 
 repo="${DAZL_REPO:-gagan114662/dazl}"

@@ -14,14 +14,23 @@ from urllib.parse import urlsplit
 import hermes_buyer_gateway as gateway
 
 
-def response_events(model, stop, output_tokens):
+GROUPS = {'groups': [[1, 2]]}
+
+
+def response_events(model, stop, output_tokens, structured_tool=False):
     # Anthropic's Messages streaming protocol: message_start through message_stop.
+    if structured_tool:
+        content = {'type': 'tool_use', 'id': 'toolu_loopback', 'name': 'StructuredOutput', 'input': {}}
+        delta = {'type': 'input_json_delta', 'partial_json': json.dumps(GROUPS)}
+    else:
+        content = {'type': 'text', 'text': ''}
+        delta = {'type': 'text_delta', 'text': 'Hello'}
     return [
         {'type': 'message_start', 'message': {'id': 'msg_loopback', 'type': 'message', 'role': 'assistant',
             'model': model, 'content': [], 'stop_reason': None, 'stop_sequence': None,
             'usage': {'input_tokens': 38, 'output_tokens': 1}}},
-        {'type': 'content_block_start', 'index': 0, 'content_block': {'type': 'text', 'text': ''}},
-        {'type': 'content_block_delta', 'index': 0, 'delta': {'type': 'text_delta', 'text': 'Hello'}},
+        {'type': 'content_block_start', 'index': 0, 'content_block': content},
+        {'type': 'content_block_delta', 'index': 0, 'delta': delta},
         {'type': 'content_block_stop', 'index': 0},
         {'type': 'message_delta', 'delta': {'stop_reason': stop, 'stop_sequence': None},
             'usage': {'output_tokens': output_tokens}},
@@ -58,8 +67,11 @@ def measure(cli, temp_dir, scenario, cap):
                 error = {'type': 'error', 'error': {'type': kind, 'message': 'Loopback refusal'}, 'request_id': 'req_loopback'}
                 self.reply(status, json.dumps(error).encode())
                 return
+            uses_schema_tool = scenario == 'structured' and any(
+                tool.get('name') == 'StructuredOutput' for tool in body.get('tools', []))
+            stop = 'max_tokens' if scenario == 'max_tokens' else 'tool_use' if uses_schema_tool else 'end_turn'
             events = [] if scenario == 'stream_closed' else response_events(
-                body['model'], 'max_tokens' if scenario == 'max_tokens' else 'end_turn', cap if scenario == 'max_tokens' else 2)
+                body['model'], stop, cap if scenario == 'max_tokens' else 2, structured_tool=uses_schema_tool)
             sse = ''.join(f'event: {event["type"]}\ndata: {json.dumps(event)}\n\n' for event in events)
             self.reply(200, sse.encode(), 'text/event-stream')
 
@@ -76,10 +88,14 @@ def measure(cli, temp_dir, scenario, cap):
             return subprocess.run(command, cwd=home, **kwargs)
 
         try:
-            result = gateway.claude_code_complete({'prompt': 'Reply with one word: hello.', 'max_tokens': cap},
-                                                  command=[cli], run=run, environ={'HOME': home, 'PATH': '/usr/bin:/bin'})
-            answered = result['response'] == 'Hello'
-        except (gateway.ClaudeFailed, gateway.ClaudeLimited):
+            payload = {'prompt': 'Reply with one word: hello.', 'max_tokens': cap}
+            if scenario == 'structured':
+                payload.update(prompt='Group equivalent places by list number: 1. UK Parliament, Palace of Westminster. '
+                                      '2. Houses of Parliament, Palace of Westminster.', response_kind='buyer_same_places')
+            result = gateway.claude_code_complete(payload, command=[cli], run=run,
+                                                  environ={'HOME': home, 'PATH': '/usr/bin:/bin'})
+            answered = json.loads(result['response']) == GROUPS if scenario == 'structured' else result['response'] == 'Hello'
+        except (gateway.ClaudeFailed, gateway.ClaudeLimited, json.JSONDecodeError):
             answered = False
         finally:
             server.shutdown()
@@ -102,7 +118,8 @@ def main():
                                  cwd=home, capture_output=True, text=True, timeout=5, check=True).stdout.strip()
     print(json.dumps({'cli_version': version}), flush=True)
     valid = True
-    for scenario, cap, answered in (('end_turn', 128, True), ('http_429', 128, False), ('http_500', 128, False),
+    for scenario, cap, answered in (('end_turn', 128, True), ('structured', 128, True),
+                                    ('http_429', 128, False), ('http_500', 128, False),
                                     ('stream_closed', 128, False), ('max_tokens', 128, False)):
         row = measure(cli, args.temp_dir, scenario, cap)
         print(json.dumps(row), flush=True)

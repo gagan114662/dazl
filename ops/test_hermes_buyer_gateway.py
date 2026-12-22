@@ -1,6 +1,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import subprocess
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -23,7 +24,7 @@ class BoundedCompletion(unittest.TestCase):
             return SimpleNamespace(model='claude-sonnet-4-6', content=[SimpleNamespace(type='text', text='[]')], usage=SimpleNamespace(model_dump=lambda: {'input_tokens': 100, 'output_tokens': 20}))
         def build(*args, **kw):
             calls.append(('build', kw))
-            return SimpleNamespace(messages=SimpleNamespace(create=create), close=lambda: None)
+            return SimpleNamespace(messages=SimpleNamespace(create=create), close=lambda: None, max_retries=0)
         def kwargs_for(**kw):
             return {k: kw[k] for k in ('model', 'messages', 'max_tokens')}
         return calls, {'resolve': resolve, 'build': build, 'kwargs_for': kwargs_for}
@@ -175,7 +176,7 @@ class AuthenticatedGateway(unittest.IsolatedAsyncioTestCase):
         def complete(payload):
             return gateway.complete_once(payload,
                 resolve=lambda **kw: {'provider': 'anthropic', 'api_mode': 'anthropic_messages', 'api_key': 'fixture'},
-                build=lambda *a, **kw: SimpleNamespace(messages=SimpleNamespace(create=create), close=close),
+                build=lambda *a, **kw: SimpleNamespace(messages=SimpleNamespace(create=create), close=close, max_retries=0),
                 kwargs_for=lambda **kw: {k: kw[k] for k in ('model', 'messages', 'max_tokens')})
         client = TestClient(TestServer(gateway.create_app('fixture-service-token', complete, codex_ready=False)))
         await client.start_server()
@@ -238,20 +239,48 @@ class AuthenticatedGateway(unittest.IsolatedAsyncioTestCase):
         finally:
             await client.close()
 
-    async def test_a_client_that_may_send_twice_never_proves_a_limit(self):
+    async def test_native_client_must_have_zero_retries_before_it_sends(self):
+        from aiohttp.test_utils import TestClient, TestServer
+
         class Limited(RuntimeError):
             status_code = 429
-            body = {'type': 'error', 'error': {'type': 'rate_limit_error', 'message': 'private message'}, 'request_id': 'req_1'}
+            body = {'type': 'error', 'error': {'type': 'rate_limit_error', 'message': 'Rate limit exceeded'}, 'request_id': 'req_1'}
             response = SimpleNamespace(headers={'request-id': 'req_1'})
-        def create(**kwargs):
-            raise Limited()
-        for retries, proven in ((0, True), (2, False), (None, False)):
-            client = SimpleNamespace(messages=SimpleNamespace(create=create), close=lambda: None, **({} if retries is None else {'max_retries': retries}))
-            with self.subTest(retries=retries), self.assertRaises(Limited) as raised:
-                gateway.complete_once({'prompt': 'fixture'},
+
+        class FixedRetryClient(SimpleNamespace):
+            @property
+            def max_retries(self):
+                return 2
+
+            @max_retries.setter
+            def max_retries(self, _):
+                pass
+
+        dispatches = []
+        headers = {'Authorization': 'Bearer fixture-service-token'}
+        for client, expected in (
+            (SimpleNamespace(max_retries=2), (429, {'error': 'provider_rate_limited'})),
+            (FixedRetryClient(), (400, {'error': 'invalid_completion'})),
+            (SimpleNamespace(), (400, {'error': 'invalid_completion'})),
+        ):
+            def create(**kwargs):
+                dispatches.append(client.max_retries)
+                raise Limited()
+
+            client.messages = SimpleNamespace(create=create)
+            client.close = lambda: None
+
+            def complete(payload):
+                return gateway.complete_once(payload,
                     resolve=lambda **kw: {'provider': 'anthropic', 'api_mode': 'anthropic_messages', 'api_key': 'fixture'},
                     build=lambda *a, **kw: client, kwargs_for=lambda **kw: {k: kw[k] for k in ('model', 'messages', 'max_tokens')})
-            self.assertEqual(gateway.provider_limit(raised.exception), {'error': 'provider_rate_limited'} if proven else None)
+
+            with self.subTest(client=client):
+                async with TestClient(TestServer(gateway.create_app('fixture-service-token', complete, codex_ready=False))) as http:
+                    response = await http.post('/api/hermes/analyze', headers=headers,
+                                               json={'prompt': 'Reply with one word: hello.', 'max_tokens': 128})
+                    self.assertEqual((response.status, await response.json()), expected)
+        self.assertEqual(dispatches, [0])
 
     async def test_real_http_auth_precedes_dispatch_and_reports_bounded_contract(self):
         from aiohttp.test_utils import TestClient, TestServer
@@ -785,10 +814,10 @@ class ClaudeCodeRoute(unittest.TestCase):
         return run, seen
 
     def test_claude_dispatch_uses_the_caller_budget_not_the_service_environment(self):
-        # Gateway completion-limit follow-up: every reservation binds its own dispatch, even if the service has CLI defaults.
         run, seen = self.run_with(self.stream(self.INIT, self.RESULT))
         environ = {**self.ENV, 'CLAUDE_CODE_MAX_OUTPUT_TOKENS': '32000', 'CLAUDE_CODE_MAX_RETRIES': '10',
-                   'CLAUDE_CODE_RETRY_WATCHDOG': '1', 'ANTHROPIC_API_KEY': 'fixture-only'}
+                   'CLAUDE_CODE_RETRY_WATCHDOG': '1', 'ANTHROPIC_API_KEY': 'fixture-only',
+                   'DAZL_HERMES_GATEWAY_TOKEN': 'fixture-service-token'}
         for request, cap in (({'max_tokens': 128}, '128'), ({}, str(gateway.MAX_TOKENS))):
             with self.subTest(cap=cap):
                 seen.clear()
@@ -798,15 +827,15 @@ class ClaudeCodeRoute(unittest.TestCase):
                 self.assertEqual(command[command.index('--tools') + 1], '')
                 for flag in ('--no-session-persistence', '--restricted', '--safe-mode'):
                     self.assertIn(flag, command)
-                self.assertEqual(kwargs['env']['CLAUDE_CODE_MAX_OUTPUT_TOKENS'], cap)
-                self.assertEqual(kwargs['env']['CLAUDE_CODE_MAX_RETRIES'], '0')
-                self.assertNotIn('CLAUDE_CODE_RETRY_WATCHDOG', kwargs['env'])
-                self.assertNotIn('ANTHROPIC_API_KEY', kwargs['env'])
-                self.assertEqual({key: kwargs['env'][key] for key in self.ENV}, self.ENV)
+                self.assertEqual(command[command.index('--max-turns') + 1], '1')
+                self.assertEqual(kwargs['env'], {
+                    'PATH': '/usr/bin:/bin', 'HOME': '/home/tester', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1',
+                    'CLAUDE_CODE_MAX_OUTPUT_TOKENS': cap, 'CLAUDE_CODE_MAX_RETRIES': '0',
+                    'CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK': '1',
+                })
                 self.assertEqual(kwargs['input'], 'Reply with one word: hello.')
 
     def test_invalid_budget_does_not_launch_claude(self):
-        # Gateway completion-limit follow-up: an invalid reservation is rejected before the CLI starts.
         run, seen = self.run_with(self.stream(self.INIT, self.RESULT))
         for cap in (0, 4097, True, '128'):
             with self.subTest(cap=cap), self.assertRaisesRegex(ValueError, 'invalid_completion_limit'):
@@ -842,7 +871,7 @@ class ClaudeCodeRoute(unittest.TestCase):
 
 class ClaudeCodeAdmission(unittest.IsolatedAsyncioTestCase):
     async def test_unverified_cli_is_not_advertised_or_dispatched(self):
-        """The completion-limit follow-up requires pre-dispatch refusal if zero retries are not proven."""
+        """A CLI version not proven to make one model request is neither advertised nor run."""
         from aiohttp.test_utils import TestClient, TestServer
         headers = {'Authorization': 'Bearer fixture-service-token'}
         prompt = {'prompt': 'Reply with one word: hello.', 'max_tokens': 128}
@@ -858,6 +887,7 @@ class ClaudeCodeAdmission(unittest.IsolatedAsyncioTestCase):
             return {'response': 'Hello', 'model': gateway.MODEL}
 
         with patch.dict(os.environ, {'DAZL_CLAUDE_CODE': '1', 'DAZL_CLAUDE_COMMAND': '/usr/bin/claude'}), \
+             patch.object(gateway, 'CLAUDE_CODE_BOUNDED_VERSIONS', frozenset()), \
              patch('shutil.which', return_value='/usr/bin/claude'), \
              patch.object(gateway, 'claude_code_complete', unexpected_cli), \
              patch.object(gateway, 'native_complete', native_complete):
@@ -876,6 +906,46 @@ class ClaudeCodeAdmission(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual((result.status, await result.json()), (400, {'error': 'invalid_completion'}))
         self.assertEqual(cli, [])
         self.assertEqual(native, [prompt])
+
+    async def test_only_the_proven_cli_is_admitted_at_startup_and_at_dispatch(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        headers = {'Authorization': 'Bearer fixture-service-token'}
+        request = {'prompt': 'Reply with one word: hello.', 'max_tokens': 128, 'transport': 'plans'}
+        executable = '/usr/bin/claude'
+        admitted, unverified = '2.1.352 (Claude Code)', '2.1.353 (Claude Code)'
+        versions = iter((unverified, admitted, admitted, unverified))
+        launches = []
+        checked = []
+
+        def run(command, **kwargs):
+            if command[-1] == '--version':
+                checked.append(command)
+                return subprocess.CompletedProcess(command, 0, stdout=next(versions) + '\n')
+            launches.append((command[0], kwargs['input']))
+            stream = ClaudeCodeRoute.stream(ClaudeCodeRoute.INIT, ClaudeCodeRoute.RESULT)
+            return subprocess.CompletedProcess(command, 0, stdout=stream)
+
+        with patch.dict(os.environ, {'DAZL_CLAUDE_CODE': '1', 'DAZL_CLAUDE_COMMAND': 'claude'}), \
+             patch.object(gateway, 'CLAUDE_CODE_BOUNDED_VERSIONS', {admitted}), \
+             patch('shutil.which', return_value=executable), patch('subprocess.run', run), \
+             patch.object(gateway, 'native_subscription_auth', return_value=False):
+            async with TestClient(TestServer(gateway.create_app('fixture-service-token', codex_ready=True))) as client:
+                health = await (await client.get('/health', headers=headers)).json()
+                self.assertFalse(health['claude_code'])
+                self.assertFalse(health['plan_handover'])
+                result = await client.post('/api/hermes/analyze', headers=headers, json=request)
+                self.assertEqual(result.status, 400)
+            async with TestClient(TestServer(gateway.create_app('fixture-service-token', codex_ready=True))) as client:
+                health = await (await client.get('/health', headers=headers)).json()
+                self.assertTrue(health['claude_code'])
+                self.assertTrue(health['plan_handover'])
+                result = await client.post('/api/hermes/analyze', headers=headers, json=request)
+                self.assertEqual((result.status, (await result.json())['response']), (200, 'hello'))
+                after_upgrade = await client.post('/api/hermes/analyze', headers=headers, json=request)
+                self.assertEqual((after_upgrade.status, await after_upgrade.json()),
+                                 (502, {'error': 'completion_unavailable'}))
+        self.assertEqual(checked, [[executable, '--version']] * 4)
+        self.assertEqual(launches, [(executable, request['prompt'])])
 
 
 if __name__ == '__main__':
