@@ -307,6 +307,14 @@ class ProdPrebuiltTest(unittest.TestCase):
                 self.assert_untouched(self.deploy(B), 'manifest')
                 self.assertNotIn('.tgz', self.log('curl.log'))
 
+    # Intent (review, bind the release pack): production takes only the build manifest staging was checked against.
+    def test_a_manifest_that_changed_since_staging_refuses(self):
+        self.publish()
+        manifest = self.t / 'assets' / f'prod-prebuilt-{B}.json'
+        self.assert_untouched(self.deploy(B, PROD_EXPECT_MANIFEST_SHA256=sha(manifest)[::-1]), 'not the one staging was checked against')
+        self.assertNotIn('.tgz', self.log('curl.log'))
+        self.assertEqual(self.deploy(B, PROD_EXPECT_MANIFEST_SHA256=sha(manifest)).returncode, 0)
+
     def test_checkout_whose_lockfile_differs_from_the_build_refuses(self):
         self.publish(lock=LOCK2)  # the build says LOCK2, the checkout has LOCK1
         self.assert_untouched(self.deploy(B), 'not the lockfile the build')

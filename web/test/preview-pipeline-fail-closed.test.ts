@@ -78,7 +78,10 @@ function checkRunValue(value: string, where: string): string[] {
       if (!f.startsWith('/tmp/')) continue
       // The guard must be its own executable command AFTER the producer - a guard inside a comment, a string
       // or an echo argument never runs. Exact-command matching is what keeps those shapes out.
-      const guarded = cmds.some((g, j) => j > i && (g === `! grep -q '^SKIP' ${f}` || g === `! grep -q '^NOT RUN' ${f}`))
+      const guarded = cmds.some((g, j) => j > i && (g === `! grep -q '^SKIP' ${f}` || g === `! grep -q '^NOT RUN' ${f}`)) ||
+        cmds.some((g, j) => j > i && g.startsWith('if ') && !/^if\s+!/.test(g) && g.includes('grep') && g.includes(f) &&
+          g.includes('SKIP') && g.includes('NOT RUN') &&
+          cmds.slice(j + 1, j + 5).some(next => /^exit\s+[1-9]\d*$/.test(next)))
       if (!guarded) violations.push(`${where}: tee'd log ${f} has no executable fail-closed SKIP/NOT RUN guard after its producer`)
     }
   })
@@ -151,6 +154,17 @@ test('control: the current fail-closed shape passes the checker', () => {
   assert.deepEqual(checkWorkflowText(good, 'good.yml'), [])
 })
 
+test('control: an explicit combined marker guard passes the checker', () => {
+  const good = "run: |\n  set -o pipefail\n  node x.mjs | tee /tmp/x.out\n  if grep -Eq '^(SKIP|NOT RUN)' /tmp/x.out; then\n    exit 1\n  fi"
+  assert.deepEqual(checkWorkflowText(good, 'good.yml'), [])
+})
+
+test('mutation: an inverted combined marker guard is rejected', () => {
+  const inverted = "run: |\n  set -o pipefail\n  node x.mjs | tee /tmp/x.out\n  if ! grep -Eq '^(SKIP|NOT RUN)' /tmp/x.out; then\n    exit 1\n  fi"
+  const violations = checkWorkflowText(inverted, 'mutated.yml')
+  assert.ok(violations.some(x => x.includes('no executable fail-closed')), `expected the inverted guard to fail, got ${JSON.stringify(violations)}`)
+})
+
 // Every inline esbuild shim in the UI harnesses must parse as its own module, with a real JS unescape of the
 // quoted literal (an outer node --check never sees the embedded JS, and a naive string replace is not an unescape).
 test('inline: each UI harness shim parses independently and exports the functions its module promises', () => {
@@ -220,6 +234,11 @@ behave('behavior: the NOT RUN guard fails the step when the harness cannot run',
   assert.notEqual(r.status, 0, 'a NOT RUN must fail a check step, never report success')
 })
 
+behave('behavior: an explicit combined guard cannot mask an earlier SKIP marker', () => {
+  const r = run(`set -o pipefail\nnode -e "console.log('SKIP: no runtime')" | tee $D/out\nif grep -Eq '^(SKIP|NOT RUN)' $D/out; then\n  exit 1\nfi`)
+  assert.notEqual(r.status, 0, 'a later clean marker check must never mask SKIP')
+})
+
 behave('behavior: a multi-command block stops at the first failing harness', () => {
   const r = run(`set -o pipefail\nnode -e "process.exit(1)" | tee $D/a.out\n! grep -q '^NOT RUN' $D/a.out\nnode -e "console.log('second ran')" | tee $D/b.out\n! grep -q '^NOT RUN' $D/b.out`)
   assert.notEqual(r.status, 0, 'the first failure must fail the step')
@@ -229,4 +248,42 @@ behave('behavior: a multi-command block stops at the first failing harness', () 
 behave('behavior: a passing harness with clean output passes the step (no false failure)', () => {
   const r = run(`set -o pipefail\nnode -e "console.log('PASS real check')" | tee $D/out\n! grep -q '^SKIP' $D/out\n! grep -q '^NOT RUN' $D/out`)
   assert.equal(r.status, 0, `a real pass must pass (got ${r.status}: ${r.stderr})`)
+})
+
+// The rehearsal jobs in release-rehearsal.yml: the workflow's OWN guard text runs here, with the producer replaced by a fixed
+// log, so restoring a standalone negated grep (which bash -e ignores before the last command) or any loose condition fails.
+const rehearsalRuns = (() => {
+  const text = readFileSync(path.join(workflowDir, 'release-rehearsal.yml'), 'utf8')
+  const values = runValues(text)
+  const pick = (log: string) => {
+    const v = values.find(x => x.includes(`| tee ${log}`))
+    assert.ok(v, `release-rehearsal.yml has a run value that tees ${log}`)
+    return v
+  }
+  return { owner: { log: '/tmp/owner.log', body: pick('/tmp/owner.log') }, next: { log: '/tmp/e2e.log', body: pick('/tmp/e2e.log') } }
+})()
+// Both the producer and the guard read the log inside run()'s private directory, so parallel runs never share a file.
+const withLog = (r: { log: string; body: string }, content: string) => {
+  const scratch = `$D/${path.basename(r.log)}`
+  return run(r.body.replaceAll(r.log, scratch).split('\n').map(l => l.includes(`| tee ${scratch}`) ? `printf '%b\\n' '${content.replaceAll('\n', '\\n')}' | tee ${scratch}` : l).join('\n'))
+}
+
+behave('behavior: the real owner rehearsal guard passes a clean log and fails on a skip, a not-run or a failure marker', () => {
+  const banner = 'REHEARSAL PASSED'
+  assert.equal(withLog(rehearsalRuns.owner, banner).status, 0, 'clean output with the pass banner passes')
+  for (const marker of ['SKIP: no docker', 'NOT RUN: part', 'FAIL a case']) {
+    assert.equal(withLog(rehearsalRuns.owner, `${banner}\n${marker}`).status, 1, `${marker} must fail the step even beside the pass banner`)
+  }
+})
+
+behave('behavior: the real Next e2e guard passes a clean log and fails on a skip or a not-run marker', () => {
+  assert.equal(withLog(rehearsalRuns.next, 'ALL PASS').status, 0)
+  for (const marker of ['SKIP: no build', 'NOT RUN: part']) {
+    assert.equal(withLog(rehearsalRuns.next, `ALL PASS\n${marker}`).status, 1, `${marker} must fail the step`)
+  }
+})
+
+behave('control: the old standalone negated guards, run the same way, let a skip marker pass - the shape the real guards must not return to', () => {
+  const old = { log: '/tmp/e2e.log', body: "set -o pipefail\nsudo env bash e2e.sh 2>&1 | tee /tmp/e2e.log\n! grep -q '^SKIP' /tmp/e2e.log\n! grep -q '^NOT RUN' /tmp/e2e.log" }
+  assert.equal(withLog(old, 'SKIP: no build').status, 0)
 })

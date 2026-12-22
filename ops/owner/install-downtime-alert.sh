@@ -12,7 +12,7 @@
 set -euo pipefail
 : "${DAZL_SSH_HOST:?set DAZL_SSH_HOST to the ssh alias or user@host of the box}"
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-D=$(tar -C "$REPO/ops" -czf - uptime | ssh -o ConnectTimeout=10 -o BatchMode=yes -- "$DAZL_SSH_HOST" 'umask 077; d=$(mktemp -d); tar -xzf - -C "$d" && echo "$d"')
+D=$(tar -C "$REPO/ops" -czf - uptime health-smoke.mjs | ssh -o ConnectTimeout=10 -o BatchMode=yes -- "$DAZL_SSH_HOST" 'umask 077; d=$(mktemp -d); tar -xzf - -C "$d" && echo "$d"')
 [[ $D =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "could not copy the installer to the server" >&2; exit 1; }
 ssh -o ConnectTimeout=10 -o BatchMode=yes -- "$DAZL_SSH_HOST" sudo bash -s -- "$D" <<'EOF' 2>&1 | sed -E 's#https?://[^ ]+#<url>#g'
 set -e

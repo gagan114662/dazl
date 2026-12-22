@@ -51,6 +51,20 @@ test('a conflicting fax or mobile label vetoes every spelling and order of the s
   }
 })
 
+// Non-breaking hyphens are typography, including when a fax label vetoes
+// another occurrence of the same number shown as a main office line.
+test('#1640 #2251 a published office number keeps its digits with non-breaking hyphens', () => {
+  for (const dash of ['\u2011', '&#8209;', '&#x2011;']) {
+    const printed = ['416', '555', '0123'].join(dash)
+    assert.deepEqual(main('<p>Phone: ' + printed + '</p>').map(r => r.value), ['416-555-0123'])
+    assert.deepEqual(main('<a href="tel:' + printed + '">Call us</a>').map(r => r.value), ['416-555-0123'])
+    assert.deepEqual(main('<a href="tel:' + printed + '" aria-label="Call ' + printed + '"></a>').map(r => r.value), ['416-555-0123'])
+    assert.deepEqual(main('<p>Phone: 416-555-0123</p><p>Fax: ' + printed + '</p>'), [])
+    assert.deepEqual(main('<a href="tel:' + printed + '" aria-label="Call 416' + dash + '555' + dash + '0111"></a>'), [])
+    assert.deepEqual(main('<p>Reference: ' + printed + '</p>'), [])
+  }
+})
+
 test('the company homepage keeps one canonical main line across schema, links and printed formats', () => {
   const site = 'forestcare.example.ca'
   const home = 'https://www.' + site + '/site/home'
@@ -152,6 +166,181 @@ test('stored office phone evidence reaches the panel and table without unlocking
   assert.equal(db.prepare('SELECT count(*) FROM leads WHERE scan_job_id=?').pluck().get(job), 1)
 })
 
+
+test('#1640 #2251 a repeated office line keeps the proof on the lead’s own page when another page was read first', async t => {
+  const db = new Database(':memory:')
+  t.after(() => db.close())
+  migrateAllSqlite(db)
+  const local = '416-555-0123'
+  const proof = '<p>Office phone: ' + local + '</p>'
+  const prose = 'Forest Care provides essential services in London. Our practice welcomes new clients and provides our community with advice and support at every step.'
+  const cited = origin + '/about-us/'
+  const read = async (body: string, evidence = cited, who: string[] = [], home = ld(org), linkEvidence = true) => {
+    const about = evidence.toLowerCase() === cited ? evidence : cited
+    const job = createJob(db, 'owner', { business_name: 'Seller', industry: 'services', location: 'London' })
+    db.prepare("UPDATE scan_jobs SET status='running', icp=? WHERE id=?").run(JSON.stringify({ who, where: ['London'] }), job)
+    db.prepare("INSERT INTO leads (id,scan_job_id,company,source_kind,signal,source_url,evidence_excerpt,confidence,score) VALUES (?,?,'Forest Care','discover','Accepting new clients',?,?,90,80)")
+      .run(job, job, evidence, prose)
+    const get: Get = async raw => {
+      const u = new URL(raw)
+      const pages: Record<string, string> = {
+        '/robots.txt': 'User-agent: *\nAllow: /',
+        '/': '<p>' + prose + '</p>' + home + (linkEvidence ? '<a href="/about-us/">About us</a>' : ''),
+        '/contact': proof,
+        [new URL(about).pathname]: '<p>' + prose + '</p>' + body,
+        '/news': '<p>' + prose + '</p>',
+      }
+      const finalUrl = raw === cited ? about : raw
+      const page = u.origin === origin ? pages[new URL(finalUrl).pathname] : undefined
+      return { status: page ? 200 : 404, body: page ?? '', finalUrl }
+    }
+    await crawlJob(db, 'owner', job, { get, env: {}, gapMs: 0, companyFirstContacts: true })
+    const lead = db.prepare('SELECT * FROM leads WHERE id=?').get(job) as Parameters<typeof leadCardSummary>[0]
+    const rows = visibleLeadChannels(db, 'owner', enrichmentsForLeads(db, 'owner', [job]))[job]
+    return displayedCompanyPhones({ ...lead, enrichments: rows }).map(p => [p.number, p.source])
+  }
+  // A generic domain cannot establish that a local number is equivalent
+  // to an international one. Only the exact checked citation breaks the tie.
+  assert.deepEqual(await read(proof, origin + '/news'), [])
+  assert.deepEqual(await read('<p>Mobile: ' + local + '</p>'), [])
+  assert.deepEqual(await read('<a href="tel:' + local + '">' + local + '</a>'), [])
+  assert.deepEqual(await read(proof + '<p>Call 416-555-0134</p>'), [])
+  assert.deepEqual(await read(proof, cited, ['Owner']), [[local, cited]])
+  assert.deepEqual(await read(proof), [[local, cited]])
+  // Not yet met: d88739e68 expected an unlinked authorized evidence page's
+  // exact phone citation to show here. The crawl reads that page only with
+  // buyer citation hints, so main shows no number. Follow-up: the crawl fix,
+  // filed as its own task.
+  // A noncanonical About redirect cannot replace a checked Contact citation.
+  assert.deepEqual(await read(proof, cited.replace(host, host.toUpperCase()), [], ''), [[local, url]])
+})
+
+test('#1640 #2251 same-domain leads keep distinct unlinked office citations', async t => {
+  const db = new Database(':memory:')
+  t.after(() => db.close())
+  migrateAllSqlite(db)
+  const job = createJob(db, 'owner', { business_name: 'Seller', industry: 'services', location: 'London' })
+  db.prepare("UPDATE scan_jobs SET status='running', icp=? WHERE id=?").run(JSON.stringify({ who: ['Owner'], where: ['London'] }), job)
+  const prose = 'Forest Care provides essential services in London. Our practice welcomes new clients and provides our community with advice and support at every step.'
+  const sources = [origin + '/about-us', origin + '/about']
+  for (const [i, source] of sources.entries()) {
+    db.prepare("INSERT INTO leads (id,scan_job_id,company,source_kind,signal,source_url,evidence_excerpt,confidence,score) VALUES (?,?,?,'discover','Accepting new clients',?,?,90,80)")
+      .run('lead-' + i, job, 'Forest Care', source, prose)
+  }
+  const get: Get = async raw => {
+    const u = new URL(raw)
+    const pages: Record<string, string> = {
+      '/robots.txt': 'User-agent: *\nAllow: /',
+      '/': '<p>' + prose + '</p>' + ld({ ...org, telephone: undefined }),
+      '/about-us': '<p>' + prose + '</p><p>Office phone: 416-555-0123</p>',
+      '/about': '<p>' + prose + '</p><p>Office phone: 416-555-0123</p>',
+    }
+    const body = u.origin === origin ? pages[u.pathname] : undefined
+    return { status: body ? 200 : 404, body: body ?? '', finalUrl: raw }
+  }
+  await crawlJob(db, 'owner', job, {
+    get, env: {}, gapMs: 0, companyFirstContacts: true, buyerCitedUrls: sources,
+  })
+  for (const [i, source] of sources.entries()) {
+    const id = 'lead-' + i
+    const lead = db.prepare('SELECT * FROM leads WHERE id=?').get(id) as Parameters<typeof leadCardSummary>[0]
+    const rows = visibleLeadChannels(db, 'owner', enrichmentsForLeads(db, 'owner', [id]))[id]
+    assert.deepEqual(displayedCompanyPhones({ ...lead, enrichments: rows }).map(p => [p.number, p.source]),
+      [['416-555-0123', source]])
+  }
+})
+
+test('#1640 #2251 a hinted lead keeps ordinary cache citations for a later publisher lead', async t => {
+  const db = new Database(':memory:')
+  t.after(() => db.close())
+  migrateAllSqlite(db)
+  const job = createJob(db, 'owner', { business_name: 'Seller', industry: 'services', location: 'London' })
+  db.prepare("UPDATE scan_jobs SET status='running', icp=? WHERE id=?").run(JSON.stringify({ who: ['Owner'], where: ['London'] }), job)
+  const prose = 'Forest Care provides essential services in London. Our practice welcomes new clients and provides our community with advice and support at every step.'
+  const sources = [origin + '/about-us', 'https://publisher.example/forest-care-story']
+  for (const [i, source] of sources.entries()) {
+    db.prepare("INSERT INTO leads (id,scan_job_id,company,source_kind,signal,source_url,evidence_excerpt,confidence,score) VALUES (?,?,?,'discover','Accepting new clients',?,?,90,80)")
+      .run('mixed-lead-' + i, job, 'Forest Care', source, prose)
+  }
+  const get: Get = async raw => {
+    if (raw === sources[1]) return { status: 200, body: '<p>' + prose + '</p><a href="' + origin + '/">Forest Care official website</a>', finalUrl: raw }
+    const u = new URL(raw)
+    const pages: Record<string, string> = {
+      '/robots.txt': 'User-agent: *\\nAllow: /',
+      '/': '<p>' + prose + '</p>' + ld({ ...org, telephone: undefined }),
+      '/about-us': '<p>' + prose + '</p><p>Office phone: 416-555-0123</p>',
+      '/about': '<p>' + prose + '</p><p>Office phone: 416-555-0123</p>',
+    }
+    const body = u.origin === origin ? pages[u.pathname] : undefined
+    return { status: body ? 200 : 404, body: body ?? '', finalUrl: raw }
+  }
+  await crawlJob(db, 'owner', job, {
+    get, env: {}, gapMs: 0, companyFirstContacts: true, buyerCitedUrls: [sources[0]],
+  })
+  const id = 'mixed-lead-1'
+  const lead = db.prepare('SELECT * FROM leads WHERE id=?').get(id) as Parameters<typeof leadCardSummary>[0]
+  const rows = visibleLeadChannels(db, 'owner', enrichmentsForLeads(db, 'owner', [id]))[id]
+  assert.deepEqual(displayedCompanyPhones({ ...lead, enrichments: rows }).map(p => [p.number, p.source]),
+    [['416-555-0123', origin + '/about']])
+})
+
+test('#1640 #2251 a timed-out optional replay keeps checked hint observations on the completed ordinary result', async t => {
+  const db = new Database(':memory:')
+  t.after(() => db.close())
+  migrateAllSqlite(db)
+  const timedHost = 'forestcare.example'
+  const timedOrigin = 'https://' + timedHost
+  const publisher = 'https://publisher.example/deadline-forest-care'
+  const hint = timedOrigin + '/about-us'
+  const job = createJob(db, 'owner', { business_name: 'Seller', industry: 'services', location: 'London' })
+  db.prepare("UPDATE scan_jobs SET status='running', icp=? WHERE id=?").run(JSON.stringify({ who: ['Owner'], where: ['London'] }), job)
+  const prose = 'Forest Care provides essential services in London. Our practice welcomes new clients and provides our community with advice and support at every step.'
+  const sources = [publisher, hint]
+  for (const [i, source] of sources.entries()) {
+    db.prepare("INSERT INTO leads (id,scan_job_id,company,source_kind,signal,source_url,evidence_excerpt,confidence,score) VALUES (?,?,?,'discover','Accepting new clients',?,?,90,80)")
+      .run('deadline-lead-' + i, job, 'Forest Care', source, prose)
+  }
+  const realNow = Date.now
+  let clock = realNow()
+  Date.now = () => clock
+  t.after(() => { Date.now = realNow })
+  const reads: { url: string; exact: boolean }[] = []
+  const get: Get = async (raw, opts) => {
+    const exact = !!opts?.noRedirect
+    reads.push({ url: raw, exact })
+    if (raw === publisher) return { status: 200, body: '<p>' + prose + '</p><a href="' + timedOrigin + '/">Forest Care official website</a>', finalUrl: raw }
+    const u = new URL(raw)
+    if (raw === hint) {
+      if (exact) clock += 2000
+      return { status: 200, body: '<p>' + prose + '</p><p>Office phone: +1 416 555 0123</p>', finalUrl: raw }
+    }
+    // A small site has only its home page. Each 200 page spends the host's
+    // five-page cap, and the ordinary crawl must leave a slot free for the
+    // cited about page's replay, so every other path answers 404.
+    if (u.pathname !== '/' && u.pathname !== '/robots.txt') return { status: 404, body: '', finalUrl: raw }
+    const body = u.pathname === '/robots.txt' ? 'User-agent: *\\nAllow: /' :
+      u.pathname === '/' ? '<p>' + prose + '</p>' + ld({ ...org, url: timedOrigin + '/', telephone: '+1 416 555 0123' }) :
+      '<p>' + prose + '</p>'
+    return { status: 200, body, finalUrl: raw }
+  }
+  await crawlJob(db, 'owner', job, {
+    get, env: { SITECRAWL_CRAWL_BUDGET_MS: '1000' }, gapMs: 0,
+    companyFirstContacts: true, buyerCitedUrls: [hint],
+    // The ordinary publisher lead must establish the shared completed crawl;
+    // the own-site lead then exercises the bounded authorized replay.
+    leads: [
+      { id: 'deadline-lead-0', company: 'Forest Care', source_url: publisher },
+      { id: 'deadline-lead-1', company: 'Forest Care', source_url: hint },
+    ],
+  })
+  assert.equal(reads.filter(read => read.url === hint && read.exact).length, 1,
+    'the second lead exercises one exact authorized hinted replay')
+  const rows = visibleLeadChannels(db, 'owner',
+    enrichmentsForLeads(db, 'owner', ['deadline-lead-1']))['deadline-lead-1']
+  const phones = rows.filter(row => row.kind === 'company_phone')
+  assert.ok(phones.some(row => row.value.replace(/\D/g, '').endsWith('4165550123') && row.source_url === hint),
+    'the checked hint survives on the per-lead completed result with its exact citation')
+})
 
 test('the first checked business gets its printed switchboard and inbox before other companies finish', async t => {
   const previous = process.env.SITECRAWL_ENABLED

@@ -17,7 +17,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 UNIT = HERE / 'dazl-prod@.service'
-SCRIPTS = ('deploy-prod.sh', 'pull-release.sh', 'run-release.sh', 'check-pages.py', 'check-hydration.mjs', 'check-bridge.py')
+# the hand-installed files, by their name on the box (the installer is installed as deploy-prod.sh)
+SCRIPTS = {'deploy-prod.sh': HERE.parent / 'release' / 'installer.sh', 'run-release.sh': HERE / 'run-release.sh'}
 
 
 def unit_settings():
@@ -80,6 +81,18 @@ class TheUnitTemplate(unittest.TestCase):
         runner = (HERE / 'run-release.sh').read_text()
         self.assertRegex(runner, r'exec \./node_modules/\.bin/next start -p "\$PORT_ARG" -H 127\.0\.0\.1\n')
 
+    # Intent (review): the migration's last health read must fail when the request or the judge fails, or names no commit.
+    def test_1083_the_final_health_read_fails_unless_the_judge_names_a_commit(self):
+        owner = HERE.parent / 'owner'
+        text = (owner / 'migrate-prod-app-user-1083.sh').read_text()
+        func = text[text.index('public_healthy() {'):].split('\n', 1)[0]
+        for judge, curl_rc, want in (('echo "%s x"' % ('a' * 40), 0, 0), ('echo "- -"', 0, 1), ('true', 0, 1), ('exit 1', 0, 1), ('echo "%s x"' % ('a' * 40), 22, 1)):
+            with tempfile.TemporaryDirectory() as d:
+                (Path(d) / 'curl').write_text(f'#!/bin/sh\necho body\nexit {curl_rc}\n'); (Path(d) / 'curl').chmod(0o755)
+                (Path(d) / 'node').write_text(f'#!/bin/sh\ncat >/dev/null\n{judge}\n'); (Path(d) / 'node').chmod(0o755)
+                r = subprocess.run(['bash', '-c', f'set -o pipefail; HERE=/x; {func}; public_healthy'], stdin=subprocess.DEVNULL, env={**os.environ, 'PATH': f'{d}:{os.environ["PATH"]}'})
+                self.assertEqual(r.returncode, want, (judge, curl_rc))
+
     def test_1083_the_key_swap_writes_through_the_link_the_migration_leaves(self):
         owner = HERE.parent / 'owner'
         self.assertIn('run ln -s "$NEW/dazl-pr16-run.env" "$OLD/dazl-pr16-run.env"', (owner / 'migrate-prod-app-user-1083.sh').read_text())
@@ -109,8 +122,8 @@ class CheckInstalledKnowsTheUnit(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.lib, self.units = Path(self.tmp.name) / 'lib', Path(self.tmp.name) / 'units'
         self.lib.mkdir(); self.units.mkdir()
-        for name in SCRIPTS:
-            shutil.copy(HERE / name, self.lib / name)
+        for name, source in SCRIPTS.items():
+            shutil.copy(source, self.lib / name)
         (self.units / UNIT.name).write_bytes(UNIT.read_bytes())
 
     def tearDown(self):

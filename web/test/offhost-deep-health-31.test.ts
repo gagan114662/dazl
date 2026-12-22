@@ -10,6 +10,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const workflow = readFileSync(new URL('../../.github/workflows/offhost-uptime.yml', import.meta.url), 'utf8')
 // every `run: |` block, by the job it belongs to
@@ -85,7 +86,7 @@ const previous = (jobs: Record<string, string>, hour = '2026-12-07T10') => {
 }
 const runJob = (job: string, env: Record<string, string>) => new Promise<{ code: number | null; out: string }>(resolve => {
   const cwd = mkdtempSync(path.join(T, 'run-'))
-  const p = spawn('bash', ['-e', '-c', scripts[job] ?? 'echo "no such job script"; exit 99'], { cwd, env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: 'o/r', OPS_ALERT_WEBHOOK_URL: 'https://api.telegram.org/botSTANDIN/sendMessage?chat_id=1', ...env } as unknown as NodeJS.ProcessEnv })
+  const p = spawn('bash', ['-e', '-c', scripts[job] ?? 'echo "no such job script"; exit 99'], { cwd, env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: 'o/r', GITHUB_WORKSPACE: fileURLToPath(new URL('../..', import.meta.url)), OPS_ALERT_WEBHOOK_URL: 'https://api.telegram.org/botSTANDIN/sendMessage?chat_id=1', ...env } as unknown as NodeJS.ProcessEnv })
   let out = ''; p.stdout.on('data', d => { out += d }); p.stderr.on('data', d => { out += d }); p.on('close', code => resolve({ code, out }))
 })
 const deep = (target: 'app' | 'engine', env: Record<string, string> = {}) => runJob('deep', { DEEP_TARGET: target, DEEP_URL: `${base}/${target}`, ...env })
@@ -95,7 +96,13 @@ test('the workflow has the deep jobs: app and engine, the engine address from a 
   assert.ok(scripts.ping, 'the health job is still there'); assert.ok(scripts.deep, 'a deep job with a script')
   assert.match(workflow, /name: deep-\$\{\{ matrix\.target \}\}/); assert.match(workflow, /target: \[app, engine\]/); assert.match(workflow, /fail-fast: false/)
   assert.match(workflow, /https:\/\/dazl\.ai\/api\/health\/deep/); assert.match(workflow, /vars\.ENGINE_DEEP_HEALTH_URL \|\| 'https:\/\/api\.dazl\.ai\/dazl\/health\/deep'/)
-  assert.match(workflow, /^permissions:\n {2}actions: read\n(?! )/m, 'still reads run results only'); assert.ok(!/uses:/.test(workflow), 'no checkout, no action')
+  // Intent (review, off-host verdict): the only addition is a sparse checkout of the shared judge, with read-only contents and no kept credential.
+  assert.match(workflow, /^permissions:\n {2}actions: read\n {2}contents: read\n(?! )/m, 'reads run results and the judge file only')
+  assert.deepEqual(workflow.match(/uses: .*/g), ['uses: actions/checkout@v4'], 'one checkout, no other action'); assert.match(workflow, /persist-credentials: false/)
+  const sparseOk = (w: string) => /sparse-checkout: ops\/health-smoke\.mjs\n/.test(w) && /sparse-checkout-cone-mode: false/.test(w)
+  assert.ok(sparseOk(workflow), 'the checkout is sparse: only the judge, not cone mode')
+  assert.ok(!sparseOk(workflow.replace('sparse-checkout-cone-mode: false', '')), 'a checkout without the cone-mode setting is refused')
+  assert.ok(!sparseOk(workflow.replace('sparse-checkout: ops/health-smoke.mjs', 'sparse-checkout: ops')), 'a wider checkout is refused')
   assert.ok(!/systemctl|restart|ssh /.test(scripts.deep), 'it restarts nothing')
 })
 

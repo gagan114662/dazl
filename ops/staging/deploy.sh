@@ -302,13 +302,21 @@ write_pending() { # rp manifest-sha prev new: written whole, fsynced, then renam
   printf 'rp=%s\nmanifest=%s\nprev=%s\nnew=%s\n' "$1" "$2" "$3" "$4" > "$t" && sync "$t" && mv -f "$t" "$pending" && sync "$RROOT"
 }
 clear_pending() { rm -f "$pending"; sync "$RROOT"; }
-# The smoke check: /api/health answers 200, ok, with commit $1, run with that release's own ops/health-smoke.mjs. A
-# release from before the smoke check existed (only ever a rollback target) is checked for its commit alone.
+# The smoke check: /api/health answers 200, ok, with commit $1: run with that release's own ops/health-smoke.mjs. A release from
+# before the smoke check existed (only ever a rollback target) is judged by the copy this deploy brought, beside this script (or one
+# folder up in a release's ops/), so the verdict never depends on which release folders recovery has just removed.
+judge_old() {
+  local here any got; here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+  for any in "$here/health-smoke.mjs" "$here/../health-smoke.mjs"; do [ -f "$any" ] && break; any=; done
+  [ -n "$any" ] || return 1
+  got=$(curl -sS --max-time 5 -o - -w '\n%{http_code}' --max-redirs 0 "http://127.0.0.1:$PORT/api/health" 2>/dev/null | as node "$any" --judge ready) || return 1
+  [ "${got%% *}" = "$1" ]
+}
 healthy() {
   local smoke="$RELS/$1/ops/health-smoke.mjs"
   for _ in $(seq 1 "$HEALTH_TRIES"); do
     if [ -f "$smoke" ]; then as node "$smoke" "http://127.0.0.1:$PORT" "$1" 2>/dev/null && return 0
-    else curl -fsS "http://127.0.0.1:$PORT/api/health" 2>/dev/null | grep -q "\"commit\":\"$1\"" && return 0; fi
+    else judge_old "$1" && return 0; fi
     sleep 2
   done
   [ -f "$smoke" ] && as node "$smoke" "http://127.0.0.1:$PORT" "$1" >&2 || true # the last reason, in the journal
@@ -364,7 +372,9 @@ for d in "$RELS"/*; do [ -L "$d" ] && { rm -f "$d"; continue; }; [ -d "$d" ] && 
 
 [ -d "$ROOT/repo/.git" ] || as git clone -q --no-checkout "$REPO_URL" "$ROOT/repo"
 as git -C "$ROOT/repo" fetch -q origin main
-new=$(as git -C "$ROOT/repo" rev-parse origin/main)
+# STAGING_SHA: a release check asks for one commit on main instead of its head (ops/release/installer.sh).
+new=${STAGING_SHA:-$(as git -C "$ROOT/repo" rev-parse origin/main)}
+[[ $new =~ ^[0-9a-f]{40}$ ]] || fail "STAGING_SHA is not a full commit; nothing changed"
 # A deploy killed between its commit point and the worker's start left the worker stopped, with this script's stamp still
 # there. No recovery point is pending here (step 0 finished any), and the live release is a committed one, so an enabled
 # worker that is not running is started now, whether or not there is anything new to deploy; a real deploy then stops it
@@ -444,6 +454,14 @@ if [ "$after" -lt "$guard" ]; then
   cleanup
   alert low_disk_after_build "$after" "$est" "did not put $new live: $after bytes free after its build, below the floor plus reserve ($guard bytes); its release removed, the live release unchanged"
   fail "free space below the floor plus reserve ($guard bytes) after the build; release removed, live release unchanged"
+fi
+# The previous release's page files stay served: a tab opened before this switch still asks for them. The helper sits beside this
+# script when it is installed standalone (the timer's copy), or one folder up in a release's ops/. A switch without it would drop them.
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); carry=
+for c in "$here/carry-static.sh" "$here/../carry-static.sh"; do [ -f "$c" ] && carry=$c && break; done
+if [ -n "$live" ] && [ -d "$rel/web/.next/static" ]; then
+  [ -n "$carry" ] || { cleanup; fail "carry-static.sh is not installed beside deploy.sh (docs/STAGING.md); release removed, live release unchanged"; }
+  as bash "$carry" "$live/web" "$rel/web"
 fi
 trap - ERR INT TERM HUP
 
