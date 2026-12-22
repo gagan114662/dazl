@@ -16,7 +16,7 @@ const workflow = readFileSync(new URL('../workflows/web-ci.yml', import.meta.url
 const blocks = [...workflow.matchAll(/^          # the full list[^\n]*\n(?:^          .*\n)+/gm)]
 function runShards(cwd, selection) {
   assert.equal(blocks.length, 2, 'each database lane must have its shard runner')
-  const env = {...process.env, SEL: selection}
+  const env = {...process.env, SEL: selection, GITHUB_WORKSPACE: fileURLToPath(new URL('../../', import.meta.url))}
   delete env.NODE_TEST_CONTEXT
   for (const [lane, [body]] of blocks.entries()) {
     // Count actual test callbacks, not reporter output: Node's TAP can print
@@ -24,8 +24,9 @@ function runShards(cwd, selection) {
     const trace = join(cwd, `consumers-${lane}.log`)
     writeFileSync(trace, '')
     env.FIXTURE_CONSUMER_TRACE = trace
-    for (let shard = 1; shard <= 4; shard++) {
-      const command = body.replaceAll('${{ github.event_name }}', 'pull_request').replaceAll('${{ matrix.shard }}', String(shard))
+    const count = lane === 0 ? 4 : 6   // sqlite lane, then postgres lane: their shard counts in web-ci.yml
+    for (let shard = 1; shard <= count; shard++) {
+      const command = body.replaceAll('${{ github.event_name }}', 'pull_request').replaceAll('${{ matrix.shard }}', String(shard)).replaceAll('${{ strategy.job-total }}', String(count))
       const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', command], {
         cwd: join(cwd, 'web'), env, encoding: 'utf8',
       })
@@ -93,6 +94,10 @@ test('fast PR checks run explicitly changed tests when shared changes require th
   git(cwd, 'commit', '-m', 'add test to rename', '--', 'web/test/rename-source.test.ts')
   const beforeChanges = git(cwd, 'rev-parse', 'HEAD')
   git(cwd, 'mv', 'web/test/rename-source.test.ts', 'web/test/rename-target.test.ts')
+  // a changed backup test takes minutes under the trusted-root guard and has its own job, so fast-pr must leave it out
+  mkdirSync(join(cwd, '.github/ci'), { recursive: true })
+  writeFileSync(join(cwd, '.github/ci/backup-tests.txt'), 'test/slow-backup.test.ts\n')
+  writeFileSync(join(cwd, 'web/test/slow-backup.test.ts'), "console.log('backup test executed in fast-pr')")
   git(cwd, 'add', '.'); git(cwd, 'commit', '-m', 'shared and top-level changes')
   const start = workflow.indexOf('      - name: Run affected unit tests')
   assert.ok(start >= 0)
@@ -105,6 +110,7 @@ test('fast PR checks run explicitly changed tests when shared changes require th
   assert.equal(result.status, 0, result.stdout + result.stderr)
   assert.match(result.stdout, /changed test executed/)
   assert.match(result.stdout, /renamed test executed/)
+  assert.doesNotMatch(result.stdout, /backup test executed in fast-pr/)
   assert.match(readFileSync(env.GITHUB_STEP_SUMMARY, 'utf8'), /Shared changes require the full tier/)
 })
 
