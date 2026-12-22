@@ -150,10 +150,25 @@ class StagingPrebuiltConcurrency(unittest.TestCase):
         self.assertIn('github.ref', c['group'], 'branches and pull requests must not cancel main builds')
         self.assertIn('inputs.sha', c['group'], 'a named rebuild must not cancel the head build')
 
+    @staticmethod
+    def admits(cond, event, ref):
+        from types import SimpleNamespace
+        return bool(eval(cond.replace('&&', ' and ').replace('||', ' or '), {'__builtins__': {}}, {'github': SimpleNamespace(event_name=event, ref=ref)}))
+
     def test_only_main_runs_that_are_not_pull_requests_can_publish(self):
         cond = self.wf['jobs']['publish']['if']
-        self.assertIn("github.event_name != 'pull_request'", cond)
-        self.assertIn("github.ref == 'refs/heads/main'", cond)
+        main = 'refs/heads/main'
+        self.assertTrue(self.admits(cond, 'push', main))
+        self.assertTrue(self.admits(cond, 'workflow_dispatch', main))
+        for event, ref in (('pull_request', main), ('push', 'refs/heads/other'), ('workflow_dispatch', 'refs/heads/other'), ('pull_request', 'refs/pull/1/merge')):
+            self.assertFalse(self.admits(cond, event, ref), (event, ref))
+
+    def test_the_admission_check_rejects_a_loosened_condition_that_keeps_both_predicates(self):
+        loose = "github.event_name != 'pull_request' || github.ref == 'refs/heads/main'"
+        self.assertTrue(self.admits(loose, 'push', 'refs/heads/other'), 'the control admits the wrong run, so the real condition must be judged by behavior')
+
+    def test_build_and_publish_use_different_groups(self):
+        self.assertNotEqual(self.wf['jobs']['build']['concurrency']['group'], self.wf['jobs']['publish']['concurrency']['group'])
 
     def test_publishers_of_one_commit_serialize_without_cancelling_an_upload(self):
         c = self.wf['jobs']['publish']['concurrency']
@@ -239,14 +254,19 @@ class StagingPrebuiltCheckerGate(unittest.TestCase):
             (d / 'prebuilt').mkdir()
             built = subprocess.run(['bash', '-euo', 'pipefail', '-c', self.packaging], cwd=web, env=env, capture_output=True, text=True)
             if built.returncode:
-                return built, None
+                return built, sorted(p.name for p in (d / 'prebuilt').iterdir())
             made = subprocess.run(['bash', '-euo', 'pipefail', '-c', self.manifest], cwd=d, env=env, capture_output=True, text=True)
             manifest = d / 'prebuilt' / f'staging-prebuilt-{sha}.json'
             result = None
             if made.returncode == 0:
                 import json
                 import tarfile
+                import hashlib
                 m = json.loads(manifest.read_text())
+                for key in ('next', 'modules'):
+                    blob = (d / 'prebuilt' / m[key]['file']).read_bytes()
+                    self.assertEqual(m[key]['sha256'], hashlib.sha256(blob).hexdigest(), key)
+                    self.assertEqual(m[key]['bytes'], len(blob), key)
                 with tarfile.open(d / 'prebuilt' / m['next']['file']) as t:
                     stamped = t.extractfile('.build-commit').read().decode().strip()
                 with tarfile.open(d / 'prebuilt' / m['modules']['file']) as t:
@@ -264,11 +284,15 @@ class StagingPrebuiltCheckerGate(unittest.TestCase):
         self.assertEqual(manifest['modules']['file'], f'staging-modules-{self.OLD}.tgz')
         self.assertTrue(any(n.endswith('node_modules/pg/index.js') for n in modules))
 
-    def test_a_current_build_with_a_missing_or_failing_checker_produces_no_manifest(self):
-        for checker in (None, 1):
-            built, result = self.build_and_manifest('push', '', self.TIP, self.TIP, 0, checker=checker)
-            self.assertNotEqual(built.returncode, 0, checker)
-            self.assertIsNone(result)
+    def test_a_refused_build_stops_at_the_gate_and_leaves_nothing_to_publish(self):
+        for case, reason in ((('push', '', self.TIP, self.TIP, 0, None), 'checker missing'),
+                             (('workflow_dispatch', self.OLD, self.OLD, self.OLD, 1, None), 'checker missing'),
+                             (('workflow_dispatch', self.OLD, self.OLD, self.OLD, 0, 1), '')):
+            built, left = self.build_and_manifest(*case)
+            self.assertNotEqual(built.returncode, 0, case)
+            self.assertIn(reason, built.stderr, case)
+            self.assertEqual(left, [], f'{case}: no archive or manifest may exist after the gate refuses')
+
 
 
 if __name__ == '__main__':
