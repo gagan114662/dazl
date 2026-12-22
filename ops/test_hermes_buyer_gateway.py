@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('buyer_gateway', Path(__file__).with_name('hermes_buyer_gateway.py'))
 assert spec is not None and spec.loader is not None
@@ -783,16 +784,34 @@ class ClaudeCodeRoute(unittest.TestCase):
             return SimpleNamespace(returncode=code, stdout=stdout, stderr='')
         return run, seen
 
-    def test_one_plain_answer_with_no_tools_no_session_and_only_path_and_home(self):
+    def test_claude_dispatch_uses_the_caller_budget_not_the_service_environment(self):
+        # Gateway completion-limit follow-up: every reservation binds its own dispatch, even if the service has CLI defaults.
         run, seen = self.run_with(self.stream(self.INIT, self.RESULT))
-        out = gateway.claude_code_complete({'prompt': 'say hi'}, run=run, environ=self.ENV)
-        self.assertEqual(out, {'response': 'hello', 'model': 'claude-sonnet-5-5', 'usage': {'input_tokens': 12, 'output_tokens': 3}, 'stop_reason': 'end_turn'})
-        command, kwargs = seen[0]
-        self.assertEqual(command[command.index('--tools') + 1], '')
-        for flag in ('--no-session-persistence', '--restricted', '--safe-mode'):
-            self.assertIn(flag, command)
-        self.assertEqual(kwargs['env'], self.ENV)
-        self.assertEqual(kwargs['input'], 'say hi')
+        environ = {**self.ENV, 'CLAUDE_CODE_MAX_OUTPUT_TOKENS': '32000', 'CLAUDE_CODE_MAX_RETRIES': '10',
+                   'CLAUDE_CODE_RETRY_WATCHDOG': '1', 'ANTHROPIC_API_KEY': 'fixture-only'}
+        for request, cap in (({'max_tokens': 128}, '128'), ({}, str(gateway.MAX_TOKENS))):
+            with self.subTest(cap=cap):
+                seen.clear()
+                out = gateway.claude_code_complete({'prompt': 'Reply with one word: hello.', **request}, run=run, environ=environ)
+                self.assertEqual(out, {'response': 'hello', 'model': 'claude-sonnet-5-5', 'usage': {'input_tokens': 12, 'output_tokens': 3}, 'stop_reason': 'end_turn'})
+                [(command, kwargs)] = seen
+                self.assertEqual(command[command.index('--tools') + 1], '')
+                for flag in ('--no-session-persistence', '--restricted', '--safe-mode'):
+                    self.assertIn(flag, command)
+                self.assertEqual(kwargs['env']['CLAUDE_CODE_MAX_OUTPUT_TOKENS'], cap)
+                self.assertEqual(kwargs['env']['CLAUDE_CODE_MAX_RETRIES'], '0')
+                self.assertNotIn('CLAUDE_CODE_RETRY_WATCHDOG', kwargs['env'])
+                self.assertNotIn('ANTHROPIC_API_KEY', kwargs['env'])
+                self.assertEqual({key: kwargs['env'][key] for key in self.ENV}, self.ENV)
+                self.assertEqual(kwargs['input'], 'Reply with one word: hello.')
+
+    def test_invalid_budget_does_not_launch_claude(self):
+        # Gateway completion-limit follow-up: an invalid reservation is rejected before the CLI starts.
+        run, seen = self.run_with(self.stream(self.INIT, self.RESULT))
+        for cap in (0, 4097, True, '128'):
+            with self.subTest(cap=cap), self.assertRaisesRegex(ValueError, 'invalid_completion_limit'):
+                gateway.claude_code_complete({'prompt': 'Reply with one word: hello.', 'max_tokens': cap}, run=run, environ=self.ENV)
+        self.assertEqual(seen, [])
 
     def test_a_rejected_rate_limit_event_is_a_spent_plan_with_the_time_it_resets(self):
         info = {'status': 'rejected', 'resetsAt': 5000}
@@ -819,6 +838,44 @@ class ClaudeCodeRoute(unittest.TestCase):
         out = gateway.plans_complete({'prompt': 'x'}, claude=claude, codex=lambda p: {'model': 'chatgpt-codex'}, ledger=ledger)
         self.assertEqual(out, {'model': 'chatgpt-codex'})
         self.assertEqual(ledger.spent_until('claude'), 400.0)
+
+
+class ClaudeCodeAdmission(unittest.IsolatedAsyncioTestCase):
+    async def test_unverified_cli_is_not_advertised_or_dispatched(self):
+        """The completion-limit follow-up requires pre-dispatch refusal if zero retries are not proven."""
+        from aiohttp.test_utils import TestClient, TestServer
+        headers = {'Authorization': 'Bearer fixture-service-token'}
+        prompt = {'prompt': 'Reply with one word: hello.', 'max_tokens': 128}
+        cli = []
+        native = []
+
+        def unexpected_cli(*args, **kwargs):
+            cli.append((args, kwargs))
+            raise AssertionError('The unverified CLI must not run')
+
+        def native_complete(payload):
+            native.append(payload)
+            return {'response': 'Hello', 'model': gateway.MODEL}
+
+        with patch.dict(os.environ, {'DAZL_CLAUDE_CODE': '1', 'DAZL_CLAUDE_COMMAND': '/usr/bin/claude'}), \
+             patch('shutil.which', return_value='/usr/bin/claude'), \
+             patch.object(gateway, 'claude_code_complete', unexpected_cli), \
+             patch.object(gateway, 'native_complete', native_complete):
+            for native_auth in (False, True):
+                with self.subTest(native_auth=native_auth), patch.object(gateway, 'native_subscription_auth', return_value=native_auth):
+                    app = gateway.create_app('fixture-service-token', codex_ready=True)
+                    async with TestClient(TestServer(app)) as client:
+                        health = await (await client.get('/health', headers=headers)).json()
+                        result = await client.post('/api/hermes/analyze', headers=headers, json={**prompt, 'transport': 'plans'})
+                        self.assertFalse(health['claude_code'])
+                        self.assertIs(health['plan_handover'], native_auth)
+                        self.assertTrue(health['codex_test'])
+                        if native_auth:
+                            self.assertEqual((result.status, await result.json()), (200, {'response': 'Hello', 'model': gateway.MODEL}))
+                        else:
+                            self.assertEqual((result.status, await result.json()), (400, {'error': 'invalid_completion'}))
+        self.assertEqual(cli, [])
+        self.assertEqual(native, [prompt])
 
 
 if __name__ == '__main__':

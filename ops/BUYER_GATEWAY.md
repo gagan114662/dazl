@@ -15,8 +15,26 @@ creates a service token in `~/.config/dazl-buyer-gateway/secrets.env` (readable 
 `127.0.0.1:8901`. Run it again to move to the newest `main`; the previous release stays beside it for a rollback.
 
 Settings, as environment variables when you run the command: `DAZL_REF` (branch or commit), `DAZL_GATEWAY_PORT`, `DAZL_NO_SERVICE=1`
-(install without systemd and print the start command), `DAZL_CLAUDE_CODE=1` (call the Claude plan through Claude Code), and
-`DAZL_CODEX_COMMAND` (how to run Codex as a separate user, for example `sudo -n -H -u dazl-codex codex`).
+(install without systemd and print the start command), and `DAZL_CODEX_COMMAND` (how to run Codex as a separate user, for example
+`sudo -n -H -u dazl-codex codex`). The ChatGPT plan is never called as the gateway's own user.
 
-Sign in afterwards as the service user: `claude auth login` for the Claude plan. The ChatGPT plan is never called as the gateway's
-own user. `GET /health` (with the token) reports `claude_code`, `codex_test`, `plan_handover` and when each plan is spent.
+## Claude Code limits
+
+The gateway requires one model dispatch per Claude completion. Claude Code 2.1.353 sends the requested `max_tokens`
+with `CLAUDE_CODE_MAX_OUTPUT_TOKENS`, and `CLAUDE_CODE_MAX_RETRIES=0` stops HTTP retries. It still sends more model requests
+when a response ends at `max_tokens`, even with `--max-turns 1`. Stopping after those requests cannot protect the caller's reservation.
+
+The gateway does not dispatch through an unverified CLI, even if an existing installation sets `DAZL_CLAUDE_CODE=1`.
+No version is admitted yet. `GET /health` (with the token) reports `claude_code: false`; `plan_handover` still depends on
+having native Claude subscription access and the Codex route. A gateway without native Claude access can still report
+`codex_test: true` and accept the existing Codex-only transport.
+
+To reproduce the CLI behavior without a sign-in or a model call, run the recorder against an installed Claude Code 2.1.353:
+
+```sh
+python3 ops/probe_claude_code_limits.py claude --expect replays
+```
+
+The output lists the requested cap and each Messages request the recorder received. The same probe without `--expect replays`
+requires one dispatch in every case and rejects 2.1.353. Before adding a version to the gateway allowlist, verify one dispatch
+also holds for structured output and any other enabled recovery paths.
