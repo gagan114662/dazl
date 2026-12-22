@@ -79,7 +79,7 @@ function checkRunValue(value: string, where: string): string[] {
       // The guard must be its own executable command AFTER the producer - a guard inside a comment, a string
       // or an echo argument never runs. Exact-command matching is what keeps those shapes out.
       const guarded = cmds.some((g, j) => j > i && (g === `! grep -q '^SKIP' ${f}` || g === `! grep -q '^NOT RUN' ${f}`)) ||
-        cmds.some((g, j) => j > i && g.startsWith('if ') && g.includes('grep') && g.includes(f) &&
+        cmds.some((g, j) => j > i && g.startsWith('if ') && !/^if\s+!/.test(g) && g.includes('grep') && g.includes(f) &&
           g.includes('SKIP') && g.includes('NOT RUN') &&
           cmds.slice(j + 1, j + 5).some(next => /^exit\s+[1-9]\d*$/.test(next)))
       if (!guarded) violations.push(`${where}: tee'd log ${f} has no executable fail-closed SKIP/NOT RUN guard after its producer`)
@@ -157,6 +157,12 @@ test('control: the current fail-closed shape passes the checker', () => {
 test('control: an explicit combined marker guard passes the checker', () => {
   const good = "run: |\n  set -o pipefail\n  node x.mjs | tee /tmp/x.out\n  if grep -Eq '^(SKIP|NOT RUN)' /tmp/x.out; then\n    exit 1\n  fi"
   assert.deepEqual(checkWorkflowText(good, 'good.yml'), [])
+})
+
+test('mutation: an inverted combined marker guard is rejected', () => {
+  const inverted = "run: |\n  set -o pipefail\n  node x.mjs | tee /tmp/x.out\n  if ! grep -Eq '^(SKIP|NOT RUN)' /tmp/x.out; then\n    exit 1\n  fi"
+  const violations = checkWorkflowText(inverted, 'mutated.yml')
+  assert.ok(violations.some(x => x.includes('no executable fail-closed')), `expected the inverted guard to fail, got ${JSON.stringify(violations)}`)
 })
 
 // Every inline esbuild shim in the UI harnesses must parse as its own module, with a real JS unescape of the
