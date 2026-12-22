@@ -56,9 +56,12 @@ test('POST unread_checked answers 409 and records nothing for a stale mailbox, c
   const stale = await post({ action: 'unread_checked', mailbox: MAILBOX.username, count: 1, ids: ['set1'] })
   assert.equal(stale.status, 409)
   assert.deepEqual(await stale.json(), { error: 'unread_changed' })
+  assert.equal(confirmed(), 0)
   const other = await post({ action: 'unread_checked', mailbox: 'sam@acme.example', count: 2, ids: ['set1'] })
   assert.equal(other.status, 409)
-  const unlisted = await post({ action: 'unread_checked', mailbox: MAILBOX.username, count: 2, ids: ['not-a-listed-set'] })
+  assert.equal(confirmed(), 0)
+  // one listed set and one unlisted set: the whole confirmation is refused, so the listed set is not written first
+  const unlisted = await post({ action: 'unread_checked', mailbox: MAILBOX.username, count: 2, ids: ['set1', 'not-a-listed-set'] })
   assert.equal(unlisted.status, 409)
   assert.equal(confirmed(), 0)
   // the current page, naming the listed set, is recorded for that set
