@@ -2,7 +2,7 @@ import { NO_CONFIRMED_WORK_EMAIL, personalMailbox } from '../outreach/work-mailb
 import { isGenericInbox, nameBound, tiedToName } from '../outreach/generic-inbox.ts'
 export { tiedToName }
 import { isPersonName } from '../people/job-title-name.ts'
-import { EMAIL_CANNOT_RECEIVE_MAIL, mailboxReadiness, WORK_EMAIL_UNCONFIRMED } from '../outreach/contact-route.ts'
+import { EMAIL_CANNOT_RECEIVE_MAIL, mailboxReadiness, positiveMailRoute, WORK_EMAIL_UNCONFIRMED } from '../outreach/contact-route.ts'
 import { classifyPurpose } from '../outreach/published-email.ts'
 import { CAUSE_TEXT, uncheckableCause } from '../lead-state.ts'
 import { windowStatus } from '../scan/window.ts'
@@ -132,11 +132,11 @@ export function discoverContact(l: { source_kind?: string | null; name?: string 
   }
   const named = mails.filter(own)
   const local = named.filter(row => emailOnCompanySite(row.value!, row.source_url, l.company_domain))
-  const e = local.find(row => isPageProvenEmail(row) && !personalMailbox(row.value!) && classifyPurpose(row.value!).purpose !== 'non-sales' && discoveryMailbox(l, row.value!) === 'accepted')
+  const e = local.find(row => isPageProvenEmail(row) && !personalMailbox(row.value!) && classifyPurpose(row.value!).purpose !== 'non-sales' && positiveMailRoute(discoveryMailbox(l, row.value!)))
     ?? local[0] ?? named[0]
   const sharedInbox = mails.some(r => isGenericInbox(r.value)), otherAddress = mails.some(r => !isGenericInbox(r.value) && !own(r))
   if (e) return { person, email: { address: e.value!.trim().toLowerCase(), source: e.source_url! }, sharedInbox, otherAddress }
-  const inbox = inboxes[0]
+  const inbox = inboxes.find(row => !personalMailbox(row.value!) && classifyPurpose(row.value!).purpose !== 'non-sales' && positiveMailRoute(discoveryMailbox(l, row.value!))) ?? inboxes[0]
   if (inbox) return { person, email: { address: inbox.value!.trim().toLowerCase(), source: inbox.source_url! }, sharedInbox: true, otherAddress, companyInbox: true }
   return { person, email: null, sharedInbox, otherAddress }
 }
@@ -335,7 +335,7 @@ export function discoverApprove(l: ProofLead & { company_domain?: string | null;
 //   rejected        the user rejected it
 //   review          its proof page is not confirmed: the user can check it under Needs your review
 //   research        something no check by the user can lift holds it (no date, not graded a fit, a required check)
-//   ready_email     the named buyer’s published work mailbox has a positive check for that exact address
+//   ready_email     an eligible published work address has known mail routing or exact acceptance
 //   ready_linkedin  the buyer's own LinkedIn profile is a manual route, not a Ready email
 //   no_contact      no confirmed work mailbox or manual action in the state
 // Draft authorization is separate from the Ready count.
@@ -368,7 +368,7 @@ export function discoverRoleUnconfirmed(lead: DiscoverStateLead): 'email' | 'lin
 }
 /** The words for that bucket on one lead: which of the two it is. */
 export const notBuyerLabel = (lead: DiscoverStateLead): string => gatekeeperTitle(discoverContact(lead)?.person?.title) ? GATEKEEPER_LABEL : ROLE_UNCONFIRMED_LABEL
-function stateWith(lead: DiscoverStateLead, requireAcceptance = true): DiscoverState {
+function stateWith(lead: DiscoverStateLead, requirePositiveRouting = true): DiscoverState {
   const l = asSaved(lead)
   if (l.quarantined_at) return 'rejected'
   if (persistentProofHold(l, new Date())) return 'research'
@@ -376,10 +376,10 @@ function stateWith(lead: DiscoverStateLead, requireAcceptance = true): DiscoverS
   if (discoverRequestReply(l)) return 'ready_request'
   const contact = discoverContact(l)
   const address = contact?.email?.address
-  if (address && contact.person && !contact.companyInbox && !personalMailbox(address) && discoverApprove(l).ok && classifyPurpose(address).purpose !== 'non-sales') {
+  if (address && (contact.person || contact.companyInbox) && !personalMailbox(address) && discoverApprove(l).ok && classifyPurpose(address).purpose !== 'non-sales') {
     const proof = l.enrichments?.filter(row => row.value?.trim().toLowerCase() === address && isPageProvenEmail(row)) ?? []
     const verdict = discoveryMailbox(l, address)
-    if (proof.length && !proof.some(row => row.suppressed === 1) && (requireAcceptance ? verdict === 'accepted' : verdict !== 'refused')) return 'ready_email'
+    if (proof.length && !proof.some(row => row.suppressed === 1) && (requirePositiveRouting ? positiveMailRoute(verdict) : verdict !== 'refused')) return 'ready_email'
   }
   return (contact?.person?.title || roleNotConfirmed(l.enrichments)) && discoverLinkedIn(l) ? 'ready_linkedin' : 'no_contact'
 }
@@ -440,7 +440,7 @@ export function discoverNotReady(lead: DiscoverStateLead): string | null {
   if (s === 'no_contact' || s === 'ready_linkedin') {
     const contact = discoverContact(lead)
     if (s === 'no_contact' && stillResearching(lead.enrichments)) return 'still being researched'
-    if (contact?.email && !contact.companyInbox) {
+    if (contact?.email) {
       const verdict = discoveryMailbox(lead, contact.email.address)
       if (verdict === 'refused') return EMAIL_CANNOT_RECEIVE_MAIL
       if (verdict === 'unconfirmed') return WORK_EMAIL_UNCONFIRMED
@@ -460,7 +460,7 @@ export function discoverCounts(states: Iterable<DiscoverState>): DiscoverCounts 
   return c
 }
 export function discoverCountParts(c: DiscoverCounts): string[] {
-  return [`${c.ready} ready by verified work email`, ...(c.ready_linkedin ? [`${c.ready_linkedin} on LinkedIn`] : []),
+  return [`${c.ready} ready by work email`, ...(c.ready_linkedin ? [`${c.ready_linkedin} on LinkedIn`] : []),
     ...(c.ready_request ? [`${c.ready_request} to answer on their public post`] : []), `${c.no_contact} with ${NO_CONFIRMED_WORK_EMAIL}`,
     `${c.review} need${c.review === 1 ? 's' : ''} your review`, `${c.research} research only`, `${c.rejected} rejected`]
 }

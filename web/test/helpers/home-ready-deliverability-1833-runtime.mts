@@ -37,6 +37,7 @@ export function seedHomeReadyDeliverability(extraCases = false) {
     lead('candidate', null, false, true)
     lead('alternate', 'rejected', false, false, true)
     lead('unknown', null)
+    lead('routing', 'mx_found', true)
   }
   db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = ?").run(J)
   return db

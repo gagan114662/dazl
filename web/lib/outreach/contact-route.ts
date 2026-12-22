@@ -74,14 +74,15 @@ function deliverabilityMatches(address: string, rows: readonly MailboxEvidence[]
     .filter(r => (DELIVERABILITY_VERDICTS as readonly string[]).includes(r.verdict) && (r.addr === address || (r.addr === `@${address.split('@')[1]}` && DOMAIN_VERDICTS.has(r.verdict))))
 }
 
-export type MailboxReadiness = 'accepted' | 'refused' | 'unconfirmed'
+export type MailboxReadiness = 'accepted' | 'routable' | 'refused' | 'unconfirmed'
+export const positiveMailRoute = (readiness: MailboxReadiness): boolean => readiness === 'accepted' || readiness === 'routable'
 export const EMAIL_CANNOT_RECEIVE_MAIL = "email can't receive mail"
 export const WORK_EMAIL_UNCONFIRMED = 'work email not confirmed'
 export function mailboxReadiness(email: string, rows: readonly MailboxEvidence[]): MailboxReadiness {
   if (emailDomainInvalid(email)) return 'refused'
   const latest = recordedDeliverability(email, rows)
   if (latest?.verdict === 'no_mx' || latest?.verdict === 'rejected') return 'refused'
-  return latest?.verdict === 'accepted' ? 'accepted' : 'unconfirmed'
+  return latest?.verdict === 'accepted' ? 'accepted' : latest?.verdict === 'mx_found' ? 'routable' : 'unconfirmed'
 }
 
 export function recordedDeliverability(email: string, rows: readonly MailboxEvidence[]): { verdict: Verdict; at: number | null } | undefined {
@@ -103,7 +104,7 @@ function deliverabilityOf(email: string, rows: RouteRow[], now: number): Contact
     case 'no_mx': return { state: 'domain_invalid', checkedAt: recorded.at, text: `Deliverability: fails. ${email.split('@')[1]} has no mail server${when}.` }
     case 'rejected': return { state: 'mailbox_rejected', checkedAt: recorded.at, text: `Deliverability: fails. The mail server rejected this mailbox${when}.` }
     case 'catch_all': return { state: 'catch_all', checkedAt: recorded.at, text: `Deliverability: uncertain. The domain accepts any address (catch-all), so this mailbox is not confirmed${when}.` }
-    case 'mx_found': return { state: 'mail_server_found', checkedAt: recorded.at, text: `Deliverability: uncertain. The domain has a mail server; this mailbox was not checked${when}.` }
+    case 'mx_found': return { state: 'mail_server_found', checkedAt: recorded.at, text: `Deliverability: mail server found, mailbox not checked${when}.` }
     case 'accepted': return { state: 'mailbox_accepted', checkedAt: recorded.at, text: `Deliverability: the mail server accepted this mailbox${when}. That is not proof it reaches the right person.` }
   }
 }

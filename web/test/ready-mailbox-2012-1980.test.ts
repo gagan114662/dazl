@@ -22,11 +22,10 @@ const checked = (mailbox: string, verdict: string, at = now) => ({
   kind: 'deliverability', connector: 'scan:deliverability', value: `${mailbox}|${verdict}`, retrieved_at: at, source_url: team, label: null,
 })
 
-// #1980: page evidence, a domain verdict and acceptance of a colleague's mailbox cannot prove this buyer's mailbox.
-test('#1980 only positive evidence for the published work address makes the lead Ready', () => {
+// A domain can provide routing without verifying who will receive mail.
+test('#1980 a published work address needs mail routing or exact acceptance', () => {
   for (const [label, rows] of [
     ['no check', []],
-    ['mail server found', [checked(`@${domain}`, 'mx_found')]],
     ['catch-all', [checked(address, 'catch_all')]],
     ['a colleague accepted', [checked(`sara.chen@${domain}`, 'accepted')]],
   ] as const) {
@@ -35,6 +34,7 @@ test('#1980 only positive evidence for the published work address makes the lead
     assert.equal(discoverNotReady(lead), 'work email not confirmed', label)
   }
   assert.equal(discoverState({ ...dated, enrichments: [person, published, checked(address, 'accepted')] }), 'ready_email')
+  assert.equal(discoverState({ ...dated, enrichments: [person, published, checked(`@${domain}`, 'mx_found')] }), 'ready_email')
 })
 
 test('#1980 an accepted published alternate for the buyer becomes the displayed Ready mailbox', () => {
@@ -70,7 +70,7 @@ test('#2012 an unconfirmed address does not hide the manual LinkedIn route', () 
 test('#1980 a recovered domain clears an older domain refusal, not an exact mailbox refusal', () => {
   const domainEvidence = [checked(`@${domain}`, 'no_mx', now - 60), checked(`@${domain}`, 'mx_found')]
   const recovered = { ...dated, enrichments: [person, published, ...domainEvidence] }
-  assert.equal(discoverNotReady(recovered), 'work email not confirmed')
+  assert.equal(discoverNotReady(recovered), null)
   assert.equal(deliverabilityBlocked(address, recovered.enrichments), false)
   const rejected = { ...dated, enrichments: [...recovered.enrichments, checked(address, 'rejected', now - 60)] }
   assert.equal(discoverNotReady(rejected), "email can't receive mail")

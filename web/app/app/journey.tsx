@@ -188,7 +188,7 @@ export default function Journey() {
               <div className="flex items-start gap-3">
                 <Avatar name={c.company} size={40} />
                 <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2"><span className="font-semibold">{c.company}</span>{l.fit != null && <Pill tone="plain">fit {l.fit}/5</Pill>}<Pill tone={l.contactReady ? 'mint' : 'plain'} testid="journey-contact">{l.contactReady ? 'Contact ready' : 'No published contact yet'}</Pill></div>
+                  <div className="flex flex-wrap items-center gap-2"><span className="font-semibold">{c.company}</span>{l.fit != null && <Pill tone="plain">fit {l.fit}/5</Pill>}<Pill tone="mint" testid="journey-contact">Contact ready</Pill></div>
                   {c.contact && <p className="text-xs text-[var(--ink-2)] mt-0.5">{c.contact}</p>}
                   <p className="font-semibold mt-1.5 leading-snug">{c.why}</p>
                   <p className="text-xs mt-2 flex flex-wrap gap-2"><span className="pill pill-plain"><Icon name="link" className="w-3 h-3" />{c.sourceHost}</span><span className="sr-only"> · </span><span className="pill pill-plain"><Icon name="calendar" className="w-3 h-3" />{c.date}</span></p>

@@ -16,6 +16,7 @@ if (process.env.DAZL_READY_1980_CHILD) {
         ['candidate', false, "email can't receive mail"],
       ])
       assert.equal(byId.ok.ready, true, 'accepted mailbox control')
+      assert.equal(byId.routing.ready, true, 'mail routing control')
       assert.equal(byId.unknown.ready, false, '#1980: an unchecked mailbox cannot count as Ready')
       assert.equal(byId.alternate.ready, true, 'accepted published alternate')
     } finally {

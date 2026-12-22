@@ -120,7 +120,7 @@ test('shape 3: an own address that cannot be used (do-not-contact) with the pers
   assert.equal(counts?.no_contact, 0, 'the profile is reported separately from leads without a contact route')
   assert.equal(counts?.ready_linkedin, 1, 'the summary and card both recognize the manual route')
   assert.equal(counts?.ready, 0)
-  assert.equal(discoverCountsLine(counts!), '1 lead found: 0 ready by verified work email, 1 on LinkedIn, 0 with no confirmed work email, 0 need your review, 0 research only, 0 rejected')
+  assert.equal(discoverCountsLine(counts!), '1 lead found: 0 ready by work email, 1 on LinkedIn, 0 with no confirmed work email, 0 need your review, 0 research only, 0 rejected')
   assert.notEqual(discoverNotReady(b.byId.get('s3') as never), null, '#2007: the suppressed address does not enter Home Ready')
 })
 

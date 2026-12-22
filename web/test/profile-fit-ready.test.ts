@@ -105,6 +105,7 @@ test('the server counts read the qualify grade, so a profile fit is Ready in the
   enr('L1', 'person', 'Catherine Moss, Founder', 'named on a public page', 'https://embrace.example/about/')
   enr('L1', 'linkedin', 'https://ca.linkedin.com/in/catherine-moss-1', 'linked from a public page', 'https://embrace.example/about/')
   enr('L1', 'email', 'hello@embrace.example', 'company inbox printed on its own website', 'https://embrace.example/')
+  enr('L1', 'deliverability', '@embrace.example|mx_found', '', 'https://embrace.example/')
   // a named owner with their own published address: graded MATCH 84
   add('L2', 'Dana Ruiz', 'northwind.example')
   enr('L2', 'person', 'Dana Ruiz, Practice Owner', 'named on a public page', 'https://northwind.example/team')
@@ -118,8 +119,7 @@ test('the server counts read the qualify grade, so a profile fit is Ready in the
   assert.equal(states().get('L2'), 'research')
   enr('L1', 'qualification', 'MATCH 98/100: Privately owned and locally grown', 'Qualified against your customer profile', 'https://embrace.example/')
   enr('L2', 'qualification', 'MATCH 84/100: three clinics', 'Qualified against your customer profile', 'https://northwind.example/')
-  // #2012: the graded clinic's shared inbox is not the named buyer's mailbox.
-  assert.equal(states().get('L1'), 'ready_linkedin')
+  assert.equal(states().get('L1'), 'ready_email', 'the graded clinic has a routing-checked company inbox')
   db.prepare("DELETE FROM lead_enrichments WHERE lead_id = 'L1' AND kind = 'email'").run()
   assert.equal(states().get('L1'), 'ready_linkedin')
   assert.equal(states().get('L2'), 'ready_email')

@@ -1,4 +1,4 @@
-import { acceptedMailbox } from './helpers/mailbox-evidence.ts'
+import { routedDomain } from './helpers/mailbox-evidence.ts'
 // Contact depth (product call 2026-12-14): a small local business's own published inbox (info@, hello@ ...) read on its own website
 // is its contact when no named person's own address is published. It is said as a company inbox, never as the person's address.
 import test from 'node:test'
@@ -25,12 +25,14 @@ test('published general and office inboxes in different languages stay company c
     assert.equal(route?.value, email, local)
     assert.equal(route?.source_url, site)
     assert.ok(isGenericInbox(email))
-    const contact = lead([person, inbox(email)])
+    const stored = [person, inbox(email)].map(row => ({ ...row, connector: 'discover' }))
+    const enrichments = [...stored, routedDomain('capemetal.example')]
+    const contact = lead([], { enrichments })
     assert.equal(discoverContact(contact as never)?.companyInbox, true)
     assert.equal(discoverContact(contact as never)?.person?.name, 'Sean Williams')
-    assert.equal(discoverState(contact as never), 'no_contact')
+    assert.equal(discoverState(contact as never), 'ready_email')
     for (const hold of [{ event_date: null, date_status: null }, { review_reason: 'source_review_required' }, { quarantined_at: 1 }]) {
-      assert.notEqual(discoverState(lead([person, inbox(email)], hold) as never), 'ready_email')
+      assert.notEqual(discoverState(lead([], { ...hold, enrichments }) as never), 'ready_email')
     }
     assert.equal(companyRouteRow(extractContacts(html, 'https://other.example/contact', 'capemetal.example'), 'capemetal.example', 1, '2026-12-14'), null)
     assert.equal(companyRouteRow(extractContacts(html.replace('capemetal.example','other.example'), site, 'capemetal.example'), 'capemetal.example', 1, '2026-12-14'), null)
@@ -68,15 +70,15 @@ test('a shared inbox stored any other way is still not a contact (#1250 unchange
   assert.equal(c?.sharedInbox, true)
 })
 
-test('a published company inbox stays visible even when it cannot count as the named buyer’s Ready mailbox', () => {
-  const l = lead([person, inbox()], { enrichments: [
-    { ...person, connector: 'discover' }, { ...inbox(), connector: 'discover' }, acceptedMailbox(inbox().value),
-  ] })
+test('a published company inbox can be Ready without attributing it to a person', () => {
+  const stored = { ...inbox(), connector: 'discover' }
+  const enrichments = [stored, routedDomain('capemetal.example')]
+  const l = lead([], { enrichments })
   assert.deepEqual(discoverApprove(l as never), { ok: true })
-  assert.equal(discoverState(l as never), 'no_contact')
+  assert.equal(discoverState(l as never), 'ready_email')
   assert.equal(leadCardSummary(l as never).contactNoPerson, 'info@capemetal.example (company inbox)')
-  // Ready still needs a dated reason (#2198): the inbox does not make an undated lead ready
-  assert.notEqual(discoverState(lead([person, inbox()], { event_date: null, date_status: null }) as never), 'ready_email')
+  assert.equal(discoverState(lead([inbox()]) as never), 'no_contact', 'the company address still needs routing proof')
+  assert.notEqual(discoverState(lead([], { enrichments, event_date: null, date_status: null }) as never), 'ready_email')
 })
 
 test('the card says the address is the company inbox', () => {

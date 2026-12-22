@@ -3,6 +3,7 @@ import { companyFirstResults } from '@/lib/scan/company-first-results'
 import { discoverRecipientRefusals } from '@/lib/outreach/service'
 import { hasCompanyFirstBudget } from '@/lib/company-first/product-discovery'
 import { latestLeadSourceReviews } from '@/lib/db/lead-source-reviews'
+import { captureError } from '@/lib/ops/errors'
 import { currentnessHeldFromRow, currentnessRowsForJob, windowHeld } from '@/lib/outreach/currentness'
 import {requiredGateHeld, requiredGateHeldForJob} from '@/lib/scan/held-state'
 import { NextRequest, NextResponse } from 'next/server'
@@ -148,11 +149,14 @@ export async function GET(req: NextRequest) {
   } catch { /* No preference or mark control when feedback cannot be read. */ }
   const learned = new Map<string, Learned>(leads.map(l => [l.id, learnedPreference(yields, l)]))
   const ranked = rankLeads(safeLeads, pri, Object.fromEntries([...learned].map(([id, p]) => [id, p.delta]))).sort((a,b) => discoverHeatRank({ ...a, enrichments: enr[a.id] ?? [] }) - discoverHeatRank({ ...b, enrichments: enr[b.id] ?? [] }))
-  const sourceReviews = await latestLeadSourceReviews(sqliteDb(scanDb), user.tenantId, job.id, ranked.map(lead => lead.id))
+  const sourceReviews = await latestLeadSourceReviews(sqliteDb(scanDb), user.tenantId, job.id, ranked.map(lead => lead.id)).catch(error => {
+    captureError(error, { source: 'route', where: 'leads:source-reviews' })
+    return null
+  })
   const via = gdeltAttribution(getScanDb(), user.tenantId, ranked.map(l => l.id))
   // #1238: every new-engine lead of this search by its ONE state (all of them, also the ones this list hides), and each listed lead's own
   const dStates = (await discoverStatesForDb(sqliteDb(scanDb), user.tenantId, [job.id])).get(job.id)
-  return NextResponse.json({ job_id: job.id, status, company_first: companyFirst, held, company_first_counts: results?.counts ?? null, discover_counts: dStates ? discoverCounts(dStates.values()) : null, hidden_count: includeHidden || companyFirst ? 0 : await db.countHiddenLeads(user.tenantId, job.id), repeat_count: readyRepeats(leads as { review_reason?: string | null; seen_before?: number | null }[]).repeats, work_email: workEmailPageRead(getScanDb(), user.tenantId, leads), leads: ranked.map(l => ({ ...l, discover_state: dStates?.get(l.id) ?? null, contact_channel: discoverContactChannel({ ...l, enrichments: enr[l.id] ?? [] }), ready_tier: discoverHeat({ ...l, enrichments: enr[l.id] ?? [] }), hot_signal: discoverHotSignal({ ...l, enrichments: enr[l.id] ?? [] }), ...(Object.hasOwn(displayEmails, l.id) ? { company_first_published_email: displayEmails[l.id] } : {}), discovered_via: via.get(l.id)?.text ?? null, discovered_via_link: via.get(l.id)?.link ?? null, buying_need: needByLead.get(l.id) ?? null, contact_context: sourceReviews.get(l.id)?.contactContext ?? null, source_check: sourceReviews.get(l.id)?.check ?? null, sequence: sequences.get(l.id) ?? null, enrichments: (enr[l.id] ?? []).map(e => ({ ...e, entity_status:
+  return NextResponse.json({ job_id: job.id, status, company_first: companyFirst, held, company_first_counts: results?.counts ?? null, discover_counts: dStates ? discoverCounts(dStates.values()) : null, hidden_count: includeHidden || companyFirst ? 0 : await db.countHiddenLeads(user.tenantId, job.id), repeat_count: readyRepeats(leads as { review_reason?: string | null; seen_before?: number | null }[]).repeats, work_email: workEmailPageRead(getScanDb(), user.tenantId, leads), leads: ranked.map(l => ({ ...l, discover_state: dStates?.get(l.id) ?? null, contact_channel: discoverContactChannel({ ...l, enrichments: enr[l.id] ?? [] }), ready_tier: discoverHeat({ ...l, enrichments: enr[l.id] ?? [] }), hot_signal: discoverHotSignal({ ...l, enrichments: enr[l.id] ?? [] }), ...(Object.hasOwn(displayEmails, l.id) ? { company_first_published_email: displayEmails[l.id] } : {}), discovered_via: via.get(l.id)?.text ?? null, discovered_via_link: via.get(l.id)?.link ?? null, buying_need: needByLead.get(l.id) ?? null, contact_context: sourceReviews?.get(l.id)?.contactContext ?? null, source_check: sourceReviews?.get(l.id)?.check ?? null, sequence: sequences.get(l.id) ?? null, enrichments: (enr[l.id] ?? []).map(e => ({ ...e, entity_status:
           e.connector === 'signals:sec-edgar'
             ? (() => { const base = classifyEntityMatch(l.company, e.label ?? '')
                 return base === 'heuristic' && l.event_date && e.source_date && !withinEventWindow(e.source_date, l.event_date) ? 'unconfirmed' : base })()

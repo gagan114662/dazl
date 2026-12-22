@@ -39,6 +39,8 @@ interface ReadyLeadDetails {
   contact_name: string | null
   contact_title: string | null
   email: string | null
+  email_routing_only?: true
+  company_inbox?: true
   // #1833: the address exists but its recorded deliverability verdict is rejected / no_mx — the row says so
   // instead of showing the address as usable (approval and drafting already refuse it).
   email_undeliverable?: boolean
@@ -55,6 +57,7 @@ function detailsOf(
   const person = discover ? contact?.person : leadPerson(rows, buyerRoles, at.getTime(), identityOf(lead, rows))
   let email: string | null = null
   let emailUndeliverable = false
+  let routingOnly = false
   if (batch.reviews) {
     try {
       const context = batch.reviews.get(lead.id)?.contactContext ?? null
@@ -65,7 +68,10 @@ function detailsOf(
       const verdict = address ? recordedDeliverability(address, rows)?.verdict : undefined
       if (verdict === 'rejected' || verdict === 'no_mx') emailUndeliverable = true
       else if (address && recipientAllowed(db, tenantId, address)
-        && !restrictedContactFromRows(lead, address, () => context, () => rows.filter(e => e.connector === 'sitecrawl' && e.kind === 'email'))) email = address
+        && !restrictedContactFromRows(lead, address, () => context, () => rows.filter(e => e.connector === 'sitecrawl' && e.kind === 'email'))) {
+        email = address
+        routingOnly = verdict === 'mx_found'
+      }
     } catch { /* Keep the ready details available if the address cannot be checked. */ }
   }
   return {
@@ -75,6 +81,8 @@ function detailsOf(
     contact_name: person?.name ?? null,
     contact_title: person?.title || null,
     email,
+    ...(routingOnly ? { email_routing_only: true as const } : {}),
+    ...(email && contact?.companyInbox ? { company_inbox: true as const } : {}),
     ...(emailUndeliverable ? { email_undeliverable: true } : {}),
   }
 }

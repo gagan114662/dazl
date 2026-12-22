@@ -85,6 +85,7 @@ import { buyerSourceCitation, companyHostsFromSearch, crawlConcurrency, crawlJob
 import { freeCompanySitesDetailed, siteCompanyKey } from '../connectors/free-site-finder.ts'
 import { effectiveCapUsd, noteAccountLimitRefusal, reserveScanSpend, scanSpendContext, scanSpendRow, spendAttemptLimit, spendAttemptRejected, spendAttemptUncertain } from './spend-cap.ts'
 import { captureError } from '../ops/errors.ts'
+import { savePublishedMailRouting } from '../people/published-mail-routing.ts'
 import { credentialStore, withModelKeyOwner } from '../ops/model-credential.ts'
 import { reportScanFailure } from './failure-report.ts'
 import { anthropicCountTokens, callCostUsd, guardProvider, PooledGuard, reserveAllUsd, SpendAccountingFailed, SpendGuard, SpendRefused } from '../llm/spend-guard.ts'
@@ -2392,10 +2393,12 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     }
   }
   let crawlPending = false
+  let routingPending = false
   function* markEnrichment(t: Tx): TxBody<void> {
-    if ((needsContactCrawl.length || phoneOnly.length) && sitecrawlEnabled()) {
+    crawlPending = !!(needsContactCrawl.length || phoneOnly.length) && sitecrawlEnabled()
+    routingPending = crawlPending || [...byId.values()].some(l => isShown(l) && !!l.email && !!l.email_source_url)
+    if (routingPending) {
       yield* beginDiscoveryEnrichmentStep(t, job.id, job.user_id, job.attempts, Math.floor(Date.now() / 1000))
-      crawlPending = true
     } else if (verificationStarted !== null && verificationFinished !== null) {
       yield* recordInlineVerificationStep(t, job.id, job.user_id, job.attempts, verificationStarted, verificationFinished)
     }
@@ -2403,9 +2406,9 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   const published = finishDiscovery(run.discoveryUncertain ? 'accounting_uncertain' : null,
     out, candidates.length, { saveContacts, markEnrichment })
   if (!published || run.discoveryUncertain) return 'failed'
-  if (crawlPending) {
-    const completedCrawlIds = needsContactCrawl.filter(row => websites.completed(row.id, byId.get(row.id)?.domain ?? null)).map(row => row.id)
-    try {
+  try {
+    if (crawlPending) {
+      const completedCrawlIds = needsContactCrawl.filter(row => websites.completed(row.id, byId.get(row.id)?.domain ?? null)).map(row => row.id)
       const signal = AbortSignal.timeout(postFinishBudgetMs())
       const findSite = jobBankDomainLookups.size
         ? freeSiteFinderFor(db, job, { freeSiteFetch, crawlGet }, signal)
@@ -2447,11 +2450,14 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
           catch { /* evidence observation never changes the scan result */ }
         }
       }
-    } finally {
+    } else if (!needsContactCrawl.length && onApolloEvidence) {
+      try { onApolloEvidence([]) } catch { /* evidence observation never changes the scan result */ }
+    }
+  } finally {
+    if (routingPending) {
+      await recordMailRouting(db, job)
       endEnrichment(db, job.id, job.attempts)
     }
-  } else if (!needsContactCrawl.length && onApolloEvidence) {
-    try { onApolloEvidence([]) } catch { /* evidence observation never changes the scan result */ }
   }
   // LinkedIn posts the run turned up: when this workspace has connected dazl Connect, the user's own browser reads who engaged with
   // them, and those people arrive later as leads of this request (lib/linkedin-tasks/engagers.ts). Never fails the scan.
@@ -3825,6 +3831,13 @@ function paidSiteFinderFor(db: Database.Database, job: Job, deps: { fetchImpl?: 
   }
 }
 
+async function recordMailRouting(db: Database.Database, job: Job, budget?: AbortSignal): Promise<void> {
+  const deadline = AbortSignal.timeout(8_000)
+  const signal = budget ? AbortSignal.any([budget, deadline]) : deadline
+  try { await savePublishedMailRouting(db, job, signal) }
+  catch (error) { captureError(error, { source: 'worker', where: 'published-mail-routing', tenantId: job.user_id, ref: job.id }) }
+}
+
 export async function runPostFinishBounded(db: Database.Database, job: Job, deps: RunDeps, trace: EnrichmentTrace = new EnrichmentTrace(), companyFirst = false): Promise<void> {
   const nativeOnly = companyFirst || qaClaudeOnlyJob(job.run_budget)
   const postCtrl = new AbortController()
@@ -3851,6 +3864,7 @@ export async function runPostFinishBounded(db: Database.Database, job: Job, deps
       // #389: the technology branch's own ledger (sitecrawl.ts techBranch): ran and observed, ran with nothing comparable, errored, or disabled
       noteTech(trace, auditSummary(db, job.user_id, job.id, TECH_AUDIT))
     }
+    await recordMailRouting(db, job, postCtrl.signal)
     if (postCtrl.signal.aborted) trace.note('crawl', 'failed', `cut off at the post-finish budget (${postFinishBudgetMs()} ms): contacts and domains after that point were not read`)
     // Intent-signal enrichment (SEC Form D, public job boards). Bonus rows beside the
     // leads, never part of verification; failures are silent.
