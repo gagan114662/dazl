@@ -1,0 +1,60 @@
+x-sandbox: &sandbox
+  image: node:22-slim
+  cpus: 2
+  mem_limit: 4300m
+  security_opt: [no-new-privileges:true]
+
+x-offline: &offline
+  <<: *sandbox
+  cap_drop: [ALL]
+  network_mode: none
+  working_dir: /candidate/web
+  environment:
+    DAZL_ENV: staging
+    PUBLIC_BASE_URL: http://127.0.0.1:3200
+    DB_PATH: /state/app.db
+    DAZL_SCAN_SHARED_QUEUE: '1'
+    NEXT_TELEMETRY_DISABLED: '1'
+  volumes:
+    - checkout:/candidate
+    - state:/state
+
+services:
+  dependencies:
+    <<: *sandbox
+    network_mode: bridge
+    working_dir: /candidate
+    volumes: [checkout:/candidate]
+  build:
+    <<: *offline
+    volumes: [checkout:/candidate]
+  app:
+    <<: *offline
+    cpus: 1
+    mem_limit: 768m
+    command: [node, node_modules/next/dist/bin/next, start, -H, 127.0.0.1, -p, '3200']
+    healthcheck:
+      test: [CMD, node, -e, 'fetch("http://127.0.0.1:3200/api/health").then(async r => { if (!r.ok || !(await r.json()).ok) process.exit(1) }).catch(() => process.exit(1))']
+      interval: 1s
+      timeout: 2s
+      retries: 60
+  worker:
+    <<: *offline
+    cpus: 1
+    mem_limit: 512m
+    command: [node, --experimental-strip-types, '${CANDIDATE_WORKER:-scripts/scan-worker.mts}']
+    environment:
+      DAZL_ENV: staging
+      DB_PATH: /state/app.db
+      DAZL_SCAN_SHARED_QUEUE: '1'
+      DAZL_STAGING_SCAN_HOLD_MS: ${CANDIDATE_HOLD_MS:-0}
+  inspect:
+    <<: *offline
+    cpus: 0.25
+    mem_limit: 128m
+    volumes: [state:/state:ro]
+    working_dir: /state
+
+volumes:
+  checkout:
+  state:

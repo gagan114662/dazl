@@ -36,6 +36,10 @@ jobs:
         run: node --test '.github/scripts/*.test.mjs'
       - name: No build on the box (ops/test_never_again.py)
         run: python3 -m unittest discover -s ops -p 'test_never_again.py' -v
+      - name: Candidate staging source guard
+        run: |
+          python3 -m unittest discover -s ops/staging -p test_candidate.py -v
+          shellcheck -S error ops/staging/candidate.sh
       - name: shellcheck the deploy scripts (errors only)
         run: shellcheck -S error ops/staging/deploy.sh ops/staging/pull-prebuilt.sh ops/prod/deploy-prod.sh ops/prod/pull-release.sh ops/prod/run-release.sh ops/prod/check-installed.sh ops/release/installer.sh ops/carry-static.sh
       - name: shellcheck the backup install scripts (errors only)
