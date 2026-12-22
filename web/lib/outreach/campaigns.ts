@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3'
 import { deliverabilityBlocked } from './contact-route.ts'
-import { personalMailbox } from './work-mailbox.ts'
+import { NO_CONFIRMED_WORK_EMAIL, personalMailbox } from './work-mailbox.ts'
 import { sequenceAnalytics } from './sequences.ts'
 import { evidenceStateOf } from './evidence-state.ts'
 import { currentnessHeld, leadWindowHeld, windowHeld } from './currentness.ts'
@@ -286,9 +286,9 @@ export function nextAction(c: Omit<Campaign, 'next'>, undrafted: number): Campai
   const heldEmails = c.outreach.draftsHeld + c.outreach.approvedHeld
   if (heldEmails > 0) return { label: `${plural(heldEmails, 'email is', 'emails are')} held: open Outreach to see why`, href: '/app/outreach' }
   if (c.qualification.unverified > 0) return { label: `Check ${plural(c.qualification.unverified, 'unverified lead', 'unverified leads')} against their sources`, href: leadsHref }
-  // New-engine leads whose proof is fine but nobody can be reached yet: they are not research, so the step is to open them.
+  // A mailbox hold does not make the underlying signal research.
   const noContact = c.qualification.noContact ?? 0
-  if (noContact > 0) return { label: `${plural(noContact, 'lead has', 'leads have')} proof but no contact yet. Open the search to see ${noContact === 1 ? 'it' : 'them'}`, href: leadsHref }
+  if (noContact > 0) return { label: `${plural(noContact, 'lead has', 'leads have')} proof but ${NO_CONFIRMED_WORK_EMAIL}. Open the search to see ${noContact === 1 ? 'it' : 'them'}`, href: leadsHref }
   // Research only: checking cannot make these ready, so the step offered is one that can change the result - a new search (#352/#683).
   // #1062: leads held by a company-first scan's checks are all inside research / heldResearch; they get their own read-only step, which counts
   // every one of them (the run page lists them with why), and only the other research-only leads get the research step.

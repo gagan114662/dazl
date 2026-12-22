@@ -89,7 +89,9 @@ export function recordedDeliverability(email: string, rows: readonly MailboxEvid
   const priority: Record<Verdict, number> = { no_mx: 4, rejected: 4, catch_all: 3, accepted: 2, mx_found: 1 }
   const matches = deliverabilityMatches(norm(email), rows).filter(r => r.verdict !== 'accepted' || (r.at != null && r.at > 0))
     .sort((a, b) => (b.at ?? 0) - (a.at ?? 0) || priority[b.verdict] - priority[a.verdict])
-  return matches.find(row => row.verdict !== 'mx_found') ?? matches[0]
+  const routing = matches.find(row => row.verdict === 'no_mx' || row.verdict === 'mx_found')
+  // Restored domain routing clears a domain failure, not a refusal of this mailbox.
+  return matches.find(row => row.verdict !== 'mx_found' && (row.verdict !== 'no_mx' || routing?.verdict === 'no_mx')) ?? routing
 }
 
 function deliverabilityOf(email: string, rows: RouteRow[], now: number): ContactRoute['deliverability'] {

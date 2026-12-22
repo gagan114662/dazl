@@ -16,7 +16,8 @@ import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { saveKey } from '../lib/llm/key-store.ts'
 import { createQueryJob, listLeads, reapStaleRunningJobs } from '../lib/scan/store.ts'
 import { claimKeyedJob, discoverLaneEnabled, runJob, streamDiscoveryLeadProgress } from '../lib/scan/runner.ts'
-import { enrichmentsForLeads } from '../lib/connectors/store.ts'
+import { addEnrichment, enrichmentsForLeads } from '../lib/connectors/store.ts'
+import { acceptedMailbox } from './helpers/mailbox-evidence.ts'
 import { leadHoldReason, timingOptsFor } from '../lib/outreach/lead-hold.ts'
 import { checkLead } from '../lib/discover/check.ts'
 import type { DiscoverResult, DiscoveredLead } from '../lib/discover/agent.ts'
@@ -438,9 +439,12 @@ test('DATES review: the full cited page can prove a dated signal missing from th
   } }), 'done')
 
   const rows = listLeads(db, 'T', id, 50, false) as (Record<string, unknown> & { id: string; company: string })[]
-  const stored = enrichmentsForLeads(db, 'T', rows.map(row => row.id))
   const proved = rows.find(row => row.company === 'Northwind Dental')!
   const held = rows.find(row => row.company === 'Westfield Dental')!
+  // Hold the mailbox check constant so the cited signal, not the address, decides this comparison.
+  addEnrichment(db, 'T', proved.id, acceptedMailbox('dana.ruiz@northwind-dental.example'))
+  addEnrichment(db, 'T', held.id, acceptedMailbox('dana.ruiz@westfield-dental.example'))
+  const stored = enrichmentsForLeads(db, 'T', rows.map(row => row.id))
   assert.equal(proved.review_reason, null, 'a source that names the company, proves the signal and prints the date clears review')
   assert.equal(proved.event_date, '2026-10-14')
   assert.equal(proved.event_date_proof, 'page_bound')

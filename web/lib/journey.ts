@@ -8,7 +8,7 @@ import { evidenceStateOf } from './outreach/evidence-state.ts'
 import { domainReviewFor } from './outreach/domain-review-view.ts'
 import { readContextLabel } from './outreach/contact-context.ts'
 import { EMAIL_CANNOT_RECEIVE_MAIL, mailboxReadiness, WORK_EMAIL_UNCONFIRMED } from './outreach/contact-route.ts'
-import { personalMailbox } from './outreach/work-mailbox.ts'
+import { NO_CONFIRMED_WORK_EMAIL, personalMailbox, WORK_EMAIL_CHECK_UNAVAILABLE } from './outreach/work-mailbox.ts'
 import { isGenericInbox, nameBound } from './outreach/generic-inbox.ts'
 import { classifyPurpose, displayedEmailSource, PUBLISHED_EMAIL_RE, publishedEmail } from './outreach/published-email.ts'
 import { scanOutcome, type ScanOutcomeKind } from './scan/scan-outcome.ts'
@@ -77,6 +77,7 @@ export function heldReason(l: PreviewLead): string | null {
   if (!l.event_date || l.day_verified !== true) return 'no verified date'   // #1176: the proof the lead's own card shows (eventDayVerified, set by the leads route / home-ready); date_status is not read (no scan writes 'verified' since 2026-10-23)
   if (domainReviewFor({ id: l.id, contact: l.contact }, l.enrichments ?? []).state === 'required') return 'company website not confirmed'
   if (l.fit === 0 && l.intent === null) return 'not a fit'
+  if (l.recipient_refused === 'unreadable') return WORK_EMAIL_CHECK_UNAVAILABLE
   if (l.work_email_ready === true) return null
   if (!ownSiteBuyer(l)) return NO_OWN_BUYER
   if (l.work_email_ready === undefined && legacyReadyEmails(l).length > 0) return null
@@ -92,8 +93,7 @@ export const playLeadsUrl = (jobId: string): string => `/api/leads?job_id=${jobI
 export const countedOnHome = (l: { fit?: number | null; source_kind?: string | null }): boolean => isDiscoverLead(l) || l.fit == null || l.fit > 1
 export const playLeads = <T extends PreviewLead>(rows: T[]): T[] => rows.filter(l => countedOnHome(l as { fit?: number | null; source_kind?: string | null }))
 
-// noContact: discovery leads whose proof is fine but nobody can be reached yet (discoverState 'no_contact'). Held, and never research:
-// finding a contact can still make them ready.
+// A missing Ready mailbox does not turn a lead’s signal evidence into research.
 export interface PreviewSplit { opportunities: (PreviewLead & { contactReady: boolean })[]; held: { lead: PreviewLead; reason: string }[]; review: PreviewLead[]; research: { lead: PreviewLead; cause: ResearchCause }[]; rejected: PreviewLead[]; noContact: PreviewLead[] }
 export function previewSplit(leads: PreviewLead[]): PreviewSplit {
   const out: PreviewSplit = { opportunities: [], held: [], review: [], research: [], rejected: [], noContact: [] }
@@ -175,9 +175,9 @@ function journeyOf(i: JourneyInput): Journey {
     // Only leads a person's check can change are "review". Research-only leads (no usable date, outside the window,
     // someone else's customer, a different place) are shown as such and never offered as a review task.
     if (r > 0) return { ...base, play, split, stage: 'all_held', action: { label: `Review ${r} held lead${plural(r)}`, href: leadsHref }, line: `0 opportunities. ${r} lead${r === 1 ? ' needs' : 's need'} review.` }
-    // Proof found, nobody to reach yet, and nothing that is research only: the step is to open the leads, not to change the search.
+    // A mailbox hold is actionable from the leads, not by changing the search.
     const k = split.noContact.length
-    if (k > 0 && split.research.length === 0) return { ...base, play, split, stage: 'no_contact', action: { label: `Open ${k} lead${plural(k)} with no contact yet`, href: leadsHref }, line: `0 opportunities. ${k} lead${k === 1 ? ' has' : 's have'} proof but no contact found yet.` }
+    if (k > 0 && split.research.length === 0) return { ...base, play, split, stage: 'no_contact', action: { label: `Open ${k} lead${plural(k)} with ${NO_CONFIRMED_WORK_EMAIL}`, href: leadsHref }, line: `0 opportunities. ${k} lead${k === 1 ? ' has' : 's have'} proof but ${NO_CONFIRMED_WORK_EMAIL}.` }
     const n = split.research.length
     return { ...base, play, split, stage: 'research_only', action: { label: 'Change the search', href: SEARCH_FORM_HREF }, line: `0 opportunities. ${n} research-only lead${plural(n)}: checking ${n === 1 ? 'it' : 'them'} cannot make ${n === 1 ? 'it' : 'them'} ready.` }
   }

@@ -15,6 +15,7 @@ import { sqliteDb } from '../db/client.ts'
 import { latestLeadSourceReviews, readContactContext } from '../db/lead-source-reviews.ts'
 import { restrictedContactFromRows } from './contact-purpose-db.ts'
 import type { ContactContext } from './contact-context.ts'
+import { captureError } from '../ops/errors.ts'
 import { tableExists } from './send-budget.ts'
 import { timingProofGap, timingProofGapsDb } from '../scan/timing-proof.ts'
 import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
@@ -30,7 +31,7 @@ export const timingOptsFor = (job: Parameters<typeof jobWindowDays>[0]): TimingO
 export function legacyMailboxStates(
   db: Database.Database, tenantId: string, leads: readonly LegacyEmailLead[],
   enrichments: Record<string, PreviewLead['enrichments']>,
-): Map<string, { email: string | null; refused: boolean }> {
+): Map<string, { email: string | null; refused: boolean; unreadable?: true }> {
   const legacy = leads.filter(lead => lead.source_kind !== 'discover')
   if (!legacy.length) return new Map()
 
@@ -47,8 +48,16 @@ export function legacyMailboxStates(
     return { lead: withEvidence, addresses }
   })
   const addresses = new Set(prepared.flatMap(row => row.addresses))
-  const blocked = new Set(addresses.size ? (db.prepare(`SELECT email FROM suppressions WHERE ${OPTED_OUT_SCOPE}
-    AND email IN (SELECT value FROM json_each(?))`).all(tenantId, JSON.stringify([...addresses])) as { email: string }[]).map(row => row.email) : [])
+  let blocked: Set<string>
+  try {
+    blocked = new Set(addresses.size ? (db.prepare(`SELECT email FROM suppressions WHERE ${OPTED_OUT_SCOPE}
+      AND email IN (SELECT value FROM json_each(?))`).all(tenantId, JSON.stringify([...addresses])) as { email: string }[]).map(row => row.email) : [])
+  } catch (error) {
+    captureError(error, { source: 'route', where: 'legacyMailboxStates' })
+    return new Map(prepared.map(({ lead, addresses }) => [lead.id, {
+      email: null, refused: publishedAddressRefused(lead), ...(addresses.length ? { unreadable: true } : {}),
+    }]))
+  }
   const directIds = prepared.filter(({ lead, addresses }) => addresses.includes(lead.contact?.trim().toLowerCase() ?? '')).map(({ lead }) => lead.id)
   const contexts = new Map<string, ContactContext | null>()
   if (directIds.length && tableExists(db, 'source_reviews')) {
@@ -77,6 +86,7 @@ export function leadHoldReason(db: Database.Database, tenantId: string, lead: Re
   if (mailbox) {
     preview.work_email_ready = !!mailbox.email
     preview.email_cannot_receive_mail = mailbox.refused
+    if (mailbox.unreadable) preview.recipient_refused = 'unreadable'
   }
   return reasonForPreview(preview, surfaced.timing)
 }
@@ -137,7 +147,7 @@ export async function homeHoldBatch(db: Database.Database, tenant: string, ids: 
     const surfaced = surfaceStoredIntent(l, timing.get(job))
     return reasonForPreview({
       ...l, ...surfaced, ...(overlay ? { review_reason: SALES_GATE_HELD, confidence: null } : {}),
-      recipient_refused: refusals.get(l.id) ?? null, stored_intent: l.intent ?? null,
+      recipient_refused: mailboxes.get(l.id)?.unreadable ? 'unreadable' : refusals.get(l.id) ?? null, stored_intent: l.intent ?? null,
       day_verified: eventDayVerified(l, { now: at }), window_held: windowHeld(l, at),
       currentness_held: current, gate_held: gate, email_cannot_receive_mail: mailboxes.get(l.id)?.refused,
       work_email_ready: mailboxes.has(l.id) ? !!mailboxes.get(l.id)?.email : undefined,

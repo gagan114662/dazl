@@ -1,4 +1,5 @@
 import { scanOutcome, type ScanOutcome, type ScanOutcomeKind, type ScanRecord } from './scan/scan-outcome.ts'
+import { NO_CONFIRMED_WORK_EMAIL } from './outreach/work-mailbox.ts'
 import { evidenceStateOf } from './outreach/evidence-state.ts'
 import { reviewIsActionable, uncheckableCause } from './lead-state.ts'
 import { discoverCounts, discoverCountsLine, discoverReady, type DiscoverCounts, type DiscoverState } from './discover/card.ts'
@@ -91,7 +92,7 @@ export function currentRun(run: RunStatus, q: CurrentQual): RunStatus {
   if (research > 0) parts.push(`${research} research only`)
   if (q.unverified > 0) parts.push(`${q.unverified} unverified`)
   const noContact = q.noContact ?? 0
-  if (noContact > 0) parts.push(`${noContact} with no contact yet`)
+  if (noContact > 0) parts.push(`${noContact} with ${NO_CONFIRMED_WORK_EMAIL}`)
   parts.push(`${q.rejected} rejected`)
   // An older run that did not record its check counts keeps saying so; the label still counts its leads as they are now.
   // An unverified lead is still actionable by checking its source (#683 round 3, haiku), so it must outrank "Research
