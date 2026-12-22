@@ -53,7 +53,7 @@ const mk = (o) => ({ window_days: 30, capped: false, ...o, judged: o.companies.l
 const READY = mk({ scans_checked: 3, scans_in_window: 3, scans: [{ job_id: JA, ready: 3 }],
   held: [{ reason: 'needs your review', count: 12, job_id: null, scans: 2 }, { reason: 'a required check has not passed', count: 9, job_id: JB, scans: 1 }, { reason: 'no verified date', count: 1, job_id: JB, scans: 1 }],
   companies: [...co(3, JA, ''), ...co(7, JA, 'needs your review'), ...co(5, JC, 'needs your review'), ...co(9, JB, 'a required check has not passed'), ...co(1, JB, 'no verified date')] })
-async function open(width, results, ready = READY) {
+async function open(width, results, ready = READY, jobs = 'ok') {
   const ctx = await b.newContext({ viewport: { width, height: 900 } })
   await ctx.addCookies([{ name: 'dazl_session', value: token, url: base }])
   const writes = [], inboxUrls = []
@@ -65,7 +65,7 @@ async function open(width, results, ready = READY) {
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
     if (p === '/api/home/results') return results === 'fail' ? json({ error: 'unavailable' }, 503) : json(results)
     if (p === '/api/home/ready') return ready === 'fail' ? json({ error: 'unavailable' }, 503) : json(ready)
-    if (p === '/api/scan/jobs') return json({ jobs: [] })
+    if (p === '/api/scan/jobs') return jobs === 'fail' ? json({ error: 'unavailable' }, 503) : json({ jobs: [] })
     // a workspace that has its business details (a brand-new one sees the onboarding wizard, not Home's results)
     if (p === '/api/settings/profile') return json({ business_name: 'Bright Smile', sells: 'Online booking for dental practices', website: 'https://brightsmile.example', buyer: { summary: 'Independent dental practices', who: ['Practice owner'], industries: [], sizes: [], where: ['Ohio'], signals: ['opened a new location'], exclude: [] }, new_play_offer: null })
     // the workspace HAS a thread (an older reply); Home's filters (?sent_since, ?class) match nothing
@@ -237,6 +237,14 @@ try {
     await page.getByTestId('results-unread').waitFor({ timeout: 20000 })
     assert.equal(await page.getByTestId('home-results').count(), 0, 'a failed read shows no tiles (never zeros)')
     out.push('failed read: says so'); await ctx.close() }
+  for (const width of [1280, 390]) { const { ctx, page } = await open(width, ZERO, READY, 'fail')
+    const notice = page.getByTestId('history-unread')
+    await notice.waitFor({ timeout: 20000 })
+    assert.equal(await notice.textContent(), 'Recent search history could not be loaded. Refresh to retry.')
+    assert.equal(await page.getByTestId('home-results').count(), 0)
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `${width}: no horizontal scroll`)
+    if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `home-history-unread-${width}.png`) })
+    out.push(`${width}: unread search history explains the failure`); await ctx.close() }
   console.log(`home results UI check passed (real build): ${out.join('; ')}`)
 } finally {
   await b.close(); srv.kill(); rmSync(tmp, { recursive: true, force: true })
