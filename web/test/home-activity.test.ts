@@ -122,7 +122,7 @@ test('latest leads show readiness only for the exact checked lead and search, an
     assert.match(row, /<time [^>]+>Added /)
   }
   assert.match(html, /data-testid="latest-replies">.*href="\/app\/inbox\?status=all".*Another firm.*Interested.*<time [^>]+>Received /)
-  assert.match(html, /Each company counts once across all searches in the last 30 days/)
+  assert.match(html, /Lead totals count lead records from all searches in the last 30 days\. New companies are deduplicated\./)
 })
 
 test('a partial ready check with no ready leads retains the coverage warning and duplicate boundary without a zero tile', () => {
@@ -133,7 +133,7 @@ test('a partial ready check with no ready leads retains the coverage warning and
   assert.doesNotMatch(html, /tile-ready|>Ready<\/span>/)
   assert.match(html, /data-testid="ready-partial">First 2 of 4 leads checked, newest scans first/)
   assert.match(html, /href="\/app\/leads\/checked">View checked leads/)
-  assert.match(html, /4 found, counting a company once for each search that found it/)
+  assert.match(html, /4 lead records found/)
 })
 
 test('#2124 Home explains a result save failure and links to the original search without a retry', () => {

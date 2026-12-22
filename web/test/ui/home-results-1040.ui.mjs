@@ -96,7 +96,7 @@ try {
     if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `dashboard-${width}.png`) })
     const sec = page.getByTestId('home-results'); await sec.waitFor({ timeout: 20000 })
     const signals = page.getByTestId('results-by-signal')
-    assert.match(await signals.locator('.home-count').textContent(), /The lead count includes a company once for each search that found it\. Contacted counts sent emails\. Replied and Interested count conversations\./)
+    assert.match(await signals.locator('.home-count').textContent(), /Leads count lead records\. Contacted counts sent emails\. Replied and Interested count conversations\./)
     assert.deepEqual(await signals.locator('tbody tr').allTextContents(), ['Hiring2211', 'Raised funding1210', 'No signal type1000'])
     assert.equal(await signals.evaluate(el => {
       const box = el.getBoundingClientRect()

@@ -11,10 +11,10 @@ const WORDS: Record<string, [string, string]> = {   // [one, many]
 }
 export const holdWords = (reason: string, count: number): string => (WORDS[reason] ?? [reason, reason])[count === 1 ? 0 : 1]
 
-// #1620: Home's "Last N days" tiles count every search of the account, one line per company. Beside one search's own numbers (its page,
-// its play card, the checklist) that read as a disagreement (Quest on prod, 2026-11-23: 7 against 2). The heading and one line say the scope.
+// #1620: Home's "Last N days" tiles cover every search in the account. The lead tiles count stored lead records;
+// the separate "new companies" label comes from the deduplicated ready read. The heading and scope name that boundary.
 export const homeWindowHeading = (days: number): string => `Last ${days} days, all your searches`
-export const homeWindowScope = (days: number): string => `Each company counts once across all searches in the last ${days} days. Open a search for its own totals.`
+export const homeWindowScope = (days: number): string => `Lead totals count lead records from all searches in the last ${days} days. New companies are deduplicated. Open a search for its own totals.`
 
 // The count beside Home's "Latest leads". It printed the lead ROWS found in the window (lib/outreach/home-results.ts tiles.leads: a company
 // found by two searches, or found again by a repeat, counts each time) as "N new", under a scope line that says "one count per company" and
@@ -23,6 +23,6 @@ export const homeWindowScope = (days: number): string => `Each company counts on
 // loads there is no count; when it failed or a limit cut it short, the rows are counted and named as what they are.
 export function latestLeadsCount(leadRows: number, ready: { judged: number; capped: boolean } | 'failed' | null): string {
   if (ready === null) return ''
-  if (ready === 'failed' || ready.capped) return `(${leadRows} found, counting a company once for each search that found it)`
+  if (ready === 'failed' || ready.capped) return `(${leadRows} lead ${leadRows === 1 ? 'record' : 'records'} found)`
   return `(${ready.judged} new ${ready.judged === 1 ? 'company' : 'companies'})`
 }
