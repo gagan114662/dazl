@@ -471,7 +471,14 @@ test('an oversized message is dated by when it was found, so an older provider d
   assert.equal(out.reviews, 1)
   assert.equal(unreadNotes(w.db, 'A', MAILBOX.username).newest, readAt)
   assert.equal(unreadMessageHold(w.db, 'A', MAILBOX.username, NOW, w.seq), true)
-  assert.notEqual(out.freshAsOf, NOW - 60, 'the unread message gives the partial pass no freshness of its own')
+  assert.equal(out.freshAsOf, NOW, 'the partial pass is fresh only as far as the last full read, not the unread message')
+  // the next read completes, and the set still sends nothing until the person has checked the passed-over message
+  const due = readAt + 60
+  assert.equal((await w.tick(due)).sent, 0)
+  assert.equal(w.sent.length, 1)
+  assert.equal(sequenceStatusByLead(w.db, 'A', { now: due }).get(w.lead)?.waiting, 'mailbox_message_unread')
+  assert.equal(markUnreadChecked(w.db, 'A', { mailbox: MAILBOX.username, count: 1, ids: [w.seq] }, due + 10), 'ok')
+  assert.equal((await w.tick(due + 20)).sent, 1)
 })
 
 test('a confirmation covers only the sets it named: one omitted from the page stays held when it later enters the list', async () => {

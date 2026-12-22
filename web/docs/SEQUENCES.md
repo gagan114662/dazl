@@ -34,8 +34,8 @@ No scheduler setup or flag was changed as part of the implementation.
    sets that started before it (counting from when the first email could first
    have left, even if the person confirmed it late). The person opens their
    mailbox, stops the sequence of anyone who replied, opted out or whose email
-   bounced, and presses Nothing else needs stopping on this page. That covers only the sets the page listed (open sets first, newest
-   first, 200 at most, ties by id) and the messages it showed. A message passed over after, a set
+   bounced, and presses Nothing else needs stopping on this page. That covers only the sets the page listed (newest
+   first, 200 at most, ties by id; once a message was passed over, replied and stopped sets come after the rest) and the messages it showed. A message passed over after, a set
    outside the list or one that enters it later stays held until its own
    confirmation.
 

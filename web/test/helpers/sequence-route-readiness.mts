@@ -13,7 +13,6 @@ import { GET, POST } from '../../app/api/outreach/sequences/route.ts'
 import { setup as mailboxWorkspace, connect, MAILBOX } from './imap-mailbox.ts'
 import { acceptReadConsent } from '../../lib/outreach/replies.ts'
 import { NextRequest } from 'next/server'
-import { LISTED_SEQUENCES_SQL } from '../../lib/outreach/mailbox.ts'
 
 // Real GET route; the stubbed requireUser is tenant 'A'. No network, no provider.
 globalThis.fetch = (async (u: unknown) => { throw new Error('Unexpected network attempt: ' + String(u)) }) as typeof fetch
@@ -71,17 +70,47 @@ test('POST unread_checked answers 409 and records nothing for a stale mailbox, c
   assert.equal(confirmed(), 1)
 })
 
-test('the page lists the newest draft above 200 older approved sets, and its list is the one a confirmation may name', async () => {
-  const db = mailboxWorkspace()
-  await connect(db)
-  acceptReadConsent(db, 'A')
-  migrateSchedulerRuns(db)
-  setScanDb(db)
-  const ins = db.prepare("INSERT INTO sequences (id, tenant_id, lead_id, message_id, to_email, status, created_at) VALUES (?, 'A', ?, ?, 'x@example.test', ?, ?)")
+const seqRow = (db: Database.Database) => db.prepare("INSERT INTO sequences (id, tenant_id, lead_id, message_id, to_email, status, created_at) VALUES (?, 'A', ?, ?, 'x@example.test', ?, ?)")
+const unreadNote = (db: Database.Database) => db.prepare("INSERT INTO autopilot_audit (id, tenant_id, action, detail, message_id, created_at) VALUES ('u1', 'A', 'imap_message_unreadable', 'one message was too large', ?, 1800000100)").run(MAILBOX.username.toLowerCase())
+const ready = async () => { const db = mailboxWorkspace(); await connect(db); acceptReadConsent(db, 'A'); migrateSchedulerRuns(db); setScanDb(db); return db }
+const postChecked = (body: unknown) => POST(new NextRequest('https://app.test/api/outreach/sequences', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }))
+
+// Intent: Gmail-only workspaces keep the list as it was, and no set a person acts on is hidden by the unread-review order.
+test('a workspace with no passed-over message lists newest first, so the newest draft and an email-done set stay on the page', async () => {
+  const db = await ready()
+  const ins = seqRow(db)
   for (let i = 0; i < 200; i++) ins.run(`appr${i}`, `l${i}`, `m${i}`, 'approved', 1800000000 + i)
-  ins.run('newest-draft', 'ld', 'md', 'draft', 1800009999)
+  ins.run('newest-done', 'ld', 'md', 'done', 1800009998)
+  ins.run('newest-draft', 'lr', 'mr', 'draft', 1800009999)
   const listed = (await get()).sequences.map(s => s.id)
   assert.equal(listed.length, 200)
-  assert.ok(listed.includes('newest-draft'))
-  assert.deepEqual(listed, (db.prepare(LISTED_SEQUENCES_SQL).all('A') as { id: string }[]).map(r => r.id))
+  assert.deepEqual(listed.slice(0, 2), ['newest-draft', 'newest-done'])
+})
+
+test('once a message was passed over, open sets come first but an email-done set is still listed above older open ones', async () => {
+  const db = await ready()
+  unreadNote(db)
+  const ins = seqRow(db)
+  for (let i = 0; i < 200; i++) ins.run(`appr${i}`, `l${i}`, `m${i}`, 'approved', 1800000000 + i)
+  for (let i = 0; i < 5; i++) ins.run(`stopped${i}`, `ls${i}`, `ms${i}`, 'stopped', 1800009000 + i)
+  ins.run('newest-done', 'ld', 'md', 'done', 1800009998)
+  ins.run('newest-draft', 'lr', 'mr', 'draft', 1800009999)
+  const listed = (await get()).sequences.map(s => s.id)
+  assert.deepEqual(listed.slice(0, 2), ['newest-draft', 'newest-done'])
+  assert.ok(!listed.some(id => id.startsWith('stopped')), 'stopped history comes after the 200 open sets')
+})
+
+test('POST confirms a set the page shows over stopped history and refuses an off-page stopped row without writing', async () => {
+  const db = await ready()
+  unreadNote(db)
+  const ins = seqRow(db)
+  ins.run('open-old', 'lo', 'mo', 'active', 1800000000)
+  for (let i = 0; i < 200; i++) ins.run(`stopped${i}`, `l${i}`, `m${i}`, 'stopped', 1800001000 + i)
+  const written = () => (db.prepare("SELECT count(*) AS n FROM autopilot_audit WHERE action = 'imap_unread_checked'").get() as { n: number }).n
+  const off = await postChecked({ action: 'unread_checked', mailbox: MAILBOX.username, count: 1, ids: ['open-old', 'stopped0'] })
+  assert.equal(off.status, 409)
+  assert.equal(written(), 0)
+  const ok = await postChecked({ action: 'unread_checked', mailbox: MAILBOX.username, count: 1, ids: ['open-old'] })
+  assert.equal(ok.status, 200)
+  assert.equal(written(), 1)
 })
