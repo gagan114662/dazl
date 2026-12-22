@@ -104,6 +104,12 @@ visible final acceptance", 2026-10-30).
   <N>` prints `GATE #N: PASS` only if at least one tagged test executed (not skipped, not todo) and everything in
   the files it ran passed, with the executed/skipped counts. CI job `tagged-tests` runs it for each `Refs #N` that
   has a tagged test, and is skipped otherwise. It never closes anything and is not a live check.
+- **Per-criterion receipts (shadow).** `ops/acceptance/receipts.mjs` reads an issue's `- [ ]` criteria and the proof receipts
+  for them (`run-batch.mjs --receipts-out`, or a maintainer's receipt comment) and reports `ready`, `partial` or `blocked`
+  with the missing criteria. A receipt counts only for the criterion's current words, on production, at the deployed
+  commit, observed after the last reopen, and not as supporting evidence. Close preparation runs in `shadow` mode (report
+  only) until the reports match reviewed cases; `--mode enforce` then withholds the existing close comment draft until
+  every criterion has an eligible receipt. It posts nothing and closes nothing; the live-check gate and the human close stay.
 - **An issue with 3+ merged PRs against it and no close gets a tracked checklist before another PR opens
   against it.** The next builder to touch it edits the issue body into an explicit `- [ ]` list of the specific
   remaining acceptance criteria (not "more work needed"), so partial PRs can check boxes instead of silently

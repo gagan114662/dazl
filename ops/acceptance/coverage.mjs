@@ -17,6 +17,7 @@ export function inventory(issues, manifest) {
     open.add(id)
   }
   const checks = new Map()
+  const criterionLinked = []
   for (const entry of manifest) {
     const id = entry?.issue
     if (!Number.isSafeInteger(id) || id < 1 || typeof entry.check !== 'string' || !entry.check.trim() ||
@@ -25,8 +26,10 @@ export function inventory(issues, manifest) {
     }
     if (checks.has(id)) throw new Error('Duplicate check for #' + id)
     checks.set(id, entry.evidenceOnly ? 'supportingOnly' : 'declaredComplete')
+    if (entry.criteria !== undefined) criterionLinked.push(id)
   }
-  const report = { open: open.size, noEntry: [], supportingOnly: [], declaredComplete: [], outsideOpenList: [] }
+  // Entries whose check declares the criteria it covers can produce per-criterion receipts (receipts.mjs); the rest cannot.
+  const report = { open: open.size, noEntry: [], supportingOnly: [], declaredComplete: [], outsideOpenList: [], criterionLinked }
   for (const id of open) report[checks.get(id) ?? 'noEntry'].push(id)
   for (const id of checks.keys()) if (!open.has(id)) report.outsideOpenList.push(id)
   return report
