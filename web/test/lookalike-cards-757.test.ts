@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm'
 import { createElement, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import * as filters from '../app/app/leads/leads-table-filter.ts'
 import * as bulk from '../app/app/leads/leads-bulk.ts'
+import * as sourceQuoteDisplay from '../app/app/leads/source-quote-display.ts'
 import { COMPANY_INBOX_LABEL } from '../lib/discover/card.ts'
 import { contactTotals } from '../app/app/leads/result-contacts.ts'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -54,6 +55,7 @@ function loadTable() {
     react: { useEffect, useMemo, useRef, useState },
     '../ui/icons': load('../ui/icons'),
     './leads-table-filter.ts': filters,
+    './source-quote-display': sourceQuoteDisplay,
     './result-contacts': { contactTotals },
     './search-view': { useSearchView: (...args: unknown[]) => views.push(args) },
     './lookalike-fit': components,
