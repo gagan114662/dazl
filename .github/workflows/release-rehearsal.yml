@@ -49,5 +49,9 @@ jobs:
         with:
           node-version: 22
       - name: Staging deploy end to end on real Next builds
-        shell: bash  # with pipefail, so a failed test is not hidden by tee
-        run: sudo env "PATH=$PATH" bash ops/staging/e2e-test.sh 2>&1 | tee /tmp/e2e.log
+        shell: bash
+        run: |
+          set -o pipefail
+          sudo env "PATH=$PATH" bash ops/staging/e2e-test.sh 2>&1 | tee /tmp/e2e.log
+          ! grep -q '^SKIP' /tmp/e2e.log
+          ! grep -q '^NOT RUN' /tmp/e2e.log
