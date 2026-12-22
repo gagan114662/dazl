@@ -24,7 +24,7 @@ async function ProOffer({ compact = false }: { compact?: boolean }) {
   if (!liveBillingAvailable()) return compact ? 'Payments are not available. There is nothing to buy on this page. Check your plan in the app for your remaining allowance.' : null
   const offer = proSearchOffer()
   if (compact && offer.includedSearches && offer.ready) return <>Yes. Pro includes {offer.includedSearches} searches a month that you start yourself, in a workspace with no connected provider account. <a className="underline" href="/app/billing">Review the Pro plan</a></>
-  if (compact && offer.includedSearches) return <>No. {proSearchesUnavailableLine(offer.includedSearches)} <a className="underline" href="/app/billing">Review the optional Pro plan</a></>
+  if (compact && offer.includedSearches) return <>Not at the moment. {proSearchesUnavailableLine(offer.includedSearches)} <a className="underline" href="/app/billing">Review the optional Pro plan</a></>
   if (compact) return <>No. Pro does not increase your free search allowance. <a className="underline" href="/app/billing">Review the optional Pro plan</a></>
   return (
     <section className="mt-6 rounded-3xl bg-dazl-ink p-8 text-dazl-canvas" aria-label="Optional Pro plan">
