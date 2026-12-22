@@ -585,7 +585,9 @@ test('#2122 one message too large to read is noted and passed over, and the repl
   assert.equal(cursor(db).uid, 6)
   const notes = db.prepare("SELECT detail, created_at FROM autopilot_audit WHERE tenant_id = 'A' AND action = 'imap_message_unreadable'").all() as { detail: string; created_at: number }[]
   assert.equal(notes.length, 1)
-  assert.equal(notes[0].created_at, NOW + 60, 'a body overflow keeps the message arrival time, not the later read time')
+  // the provider dated the message NOW + 60, before the pass: the note still counts from when dazl found it
+  assert.equal(notes[0].created_at, NOW + 3600, 'a body overflow is dated by the read, never by the provider date')
+  assert.ok(first.freshAsOf !== undefined && first.freshAsOf < NOW + 60, 'the unread message gives the partial pass no newer freshness than the stored read')
   assert.doesNotMatch(notes[0].detail, /zzz|leadco/) // nothing of the message is kept
   assert.equal(inbound(db).length, 1)
   // the person is told in the Inbox, in words, for a week
@@ -605,7 +607,7 @@ test('#2122 one message too large to read is noted and passed over, and the repl
   assert.equal((await syncImapReplies(db2, 'A', deps(tall))).error, undefined)
   assert.equal(cursor(db2).uid, 1)
   const headerNote = db2.prepare("SELECT created_at FROM autopilot_audit WHERE tenant_id = 'A' AND action = 'imap_message_unreadable'").get() as { created_at: number }
-  assert.equal(headerNote.created_at, NOW + 3600, 'an unreadable header has no arrival date, so the read time holds conservatively')
+  assert.equal(headerNote.created_at, NOW + 3600)
   assert.equal((await syncImapReplies(db2, 'A', deps(tall, { now: NOW + 7200 }))).replies, 1)
 })
 
