@@ -4,7 +4,7 @@
 // PASS/FAIL. The DEFINITIONS differ in places (see the footer the table prints), so compare a local row with a local row: run it
 // BEFORE a change and AFTER it, and show both in the PR.
 //
-//   cd web && npm run matrix:local -- [--cases toronto-dental,berlin-fintech] [--contacts] [--apollo-budget N] [--dry] [--json] [--timeout 300]
+//   cd web && npm run matrix:local -- [--cases toronto-dental,berlin-fintech] [--contacts] [--apollo-budget N] [--dry] [--json] [--timeout seconds]
 //        [--cap 0.50] [--env-file ~/.config/hermes/dazl_matrix.env] [--matrix path/to/matrix.json] [--out dir]
 //
 // --claude runs every model and web-search turn through `claude -p` on the operator's claude.ai subscription (scripts/claude-local.mts).
@@ -74,7 +74,10 @@ const capReq = opt('cap') === undefined ? HARD_CAP : Number(opt('cap'))
 const fileCap = Number(matrix.thresholds?.per_case_confirm_cap_usd ?? HARD_CAP)
 const cap = Math.min(capReq, fileCap, HARD_CAP)
 if (!(cap > 0 && cap <= HARD_CAP)) refuse(`the per-case cap must be a number above 0 and at most US$${HARD_CAP} (--cap ${opt('cap') ?? '-'}, matrix file ${matrix.thresholds?.per_case_confirm_cap_usd ?? '-'}). Not running.`)
-const timeoutS = Number(opt('timeout') ?? 300)
+// A subscription CLI takes 3 to 18 seconds a question, so in --claude and --codex one company's research can outlast five minutes
+// (a Dubai case of 2026-12-22 researched one company for about 260 seconds). Those modes give a case ten minutes; the 100 turns a
+// case may use (scripts/codex-local.mts TURNS_PER_CASE) bound what it uses.
+const timeoutS = Number(opt('timeout') ?? (localCli ? 600 : 300))
 if (!Number.isFinite(timeoutS) || timeoutS <= 0) refuse('--timeout must be a number of seconds above 0. Not running.')
 const thresholds: MatrixThresholds = { ...matrix.thresholds, per_case_confirm_cap_usd: cap }
 
