@@ -99,11 +99,12 @@ if (localCodex) {
 }
 let claude: { version: string; turn: ReturnType<typeof import('./claude-local.mts').claudeTurn>; model: string; effort: string } | undefined
 if (localClaude) {
-  const { subscriptionLogin, claudeTurn, CLAUDE_MODEL, CLAUDE_EFFORT } = await import('./claude-local.mts')
+  const { subscriptionLogin, verifySubscription, claudeTurn, CLAUDE_MODEL, CLAUDE_EFFORT } = await import('./claude-local.mts')
   const { personalTransport } = await import('./codex-local.mts')
   const login = await subscriptionLogin().catch((error: Error) => refuse(error.message))
   try { claude = { version: login.version, turn: claudeTurn(undefined, login.version), model: CLAUDE_MODEL, effort: CLAUDE_EFFORT } }
   catch { refuse('The Claude CLI run requires Python 3 and the Dazl completion schemas.') }
+  if (flag('dry')) await verifySubscription(login.version).catch((error: Error) => refuse(error.message))
   personal = personalTransport(claude!.turn)
   Object.assign(process.env, personal.env)
   console.error(`claude-cli · ${CLAUDE_MODEL} · Claude Code ${login.version} · claude.ai ${login.plan} subscription · no API keys or paid contact passes`)
@@ -175,12 +176,11 @@ if (flag('apollo-plan-db') || flag('apollo-plan-input')) {
 }
 
 if (flag('dry')) {
-  // no network, no model call, nothing created: the plan and what is missing
   console.log(`engine: ${engine}`)
   console.log(`matrix:local --dry @ ${commit}: ${cases.length} case(s) from ${matrixPath}, cap US$${cap.toFixed(2)} each (total at most US$${(cap * cases.length).toFixed(2)}), timeout ${timeoutS}s each`)
   for (const c of cases) console.log(`  ${c.id.padEnd(24)} ${c.query}`)
   const knobs = ['TINYFISH_SEARCHES_PER_SCAN', 'TINYFISH_FETCHES_PER_SCAN', 'SITECRAWL_ENABLED', 'NEWS_SEARCH_ENABLED', 'EMAIL_GUESS_ENABLED']
-  if (claude) console.log(`claude-cli ready: ${claude.model}, Claude Code ${claude.version} (login checked, no model call)`)
+  if (claude) console.log(`claude-cli ready: ${claude.model}, Claude Code ${claude.version} (login verified by one model reply; no benchmark cases run)`)
   else if (chatgpt) console.log(route ? 'ChatGPT QA configured (offline check)' : 'ChatGPT QA needs HERMES_GATEWAY_URL, DAZL_HERMES_GATEWAY_TOKEN and HERMES_SEARCH_URL')
   else console.log(`keys: TINYFISH_API_KEY ${tinyfish ? 'set' : 'MISSING'}; Anthropic key ${anthropic ? 'set' : 'MISSING'} (MATRIX_ANTHROPIC_KEY / SCOREBOARD_ANTHROPIC_KEY / DAZL_TRIAL_ANTHROPIC_KEY)`)
   console.log(`mode: ${contacts ? `--contacts (no run dollar limit; contact pass on; PDL key ${pdlKey ? 'set' : 'MISSING'}, ${apolloBudget ? `Apollo budget ${apolloBudget}` : 'Apollo off'})` : 'run budget per case (paid contact pass OFF; use --contacts to measure it)'}`)
