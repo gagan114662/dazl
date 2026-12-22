@@ -101,7 +101,8 @@ const num = (v: number | string | null): number | null => v == null ? null : Num
 
 export const LINKEDIN_STEPS_MAX = 2000
 
-// A saved step can outlive its source lead, so the step's tenant stamp alone does not establish ownership.
+// The step's lead_id has no workspace binding. Like step creation and touch counts, the list requires an owned
+// source scan and omits steps without one. Newest sequences come first, with connect before message.
 export async function linkedinStepsPage(db: Db, tenantId: string, now = Math.floor(Date.now() / 1000), max = LINKEDIN_STEPS_MAX): Promise<{ steps: LinkedinStep[]; cut: boolean }> {
   const rows = await db.all<Row>(`SELECT t.id, t.sequence_id, t.lead_id, t.kind, t.body, t.profile_url, t.person_name, t.status, t.done_at, t.replied_at,
       s.status AS seq_status, m.status AS msg_status, m.sent_at AS msg_sent_at, l.company, ${closedColumns('t')}
