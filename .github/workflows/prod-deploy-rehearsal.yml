@@ -3,7 +3,8 @@ name: prod-deploy-rehearsal
 # byte where the box has them, unpack each commit's own scripts and run its deploy through a deploy, a rollback and a refused
 # cutover against a synthetic app, git origin and prebuilt builds, behind a real Caddy for dazl.ai (pinned to the runner itself).
 # After each step it checks the bytes dazl.ai serves, that both generations' page files stay served from the publisher's folder,
-# and what the other generation's port still serves (ops/prod-rehearsal/rehearse.sh). No secret, server or
+# and what the other generation's port still serves (ops/prod-rehearsal/rehearse.sh). The releases go through the installed entry
+# point with a synthetic staging service and acceptance batches: a failing batch stops on staging and leaves dazl.ai as it was. No secret, server or
 # customer data is involved, and nothing leaves the runner.
 on:
   pull_request:
@@ -12,6 +13,8 @@ on:
       - ops/release/**
       - ops/publish-static.py
       - ops/carry-static.sh
+      - ops/staging/**
+      - ops/acceptance/**
       - ops/health-smoke.mjs
       - ops/prod-rehearsal/**
       - .github/workflows/prod-deploy-rehearsal.yml

@@ -82,12 +82,19 @@ out=$($D 2>&1); [ -z "$out" ] || die "re-run printed: $out"
 pass "re-run on the same commit: no-op (lock free, nothing printed)"
 
 # 4. a new commit with the same lockfile: node_modules hard-linked from the live release
-commit "echo >> README.md" "e2e second release"; s2=$(sha)
+# the page source changes, so the second build names a chunk the first release's page used and this one does not
+commit "echo >> README.md; echo '// e2e second release' >> web/app/terms/page.tsx" "e2e second release"; s2=$(sha)
 $D
 node "$SRC/ops/health-smoke.mjs" "http://127.0.0.1:$PORT" "$s2" >/dev/null || die "health does not report $s2"
 f=web/node_modules/next/package.json
 [ "$(stat -c %i "$T/root-releases/$s1/$f")" = "$(stat -c %i "$T/root-releases/$s2/$f")" ] || die "node_modules not hard-linked"
 pass "second release: live $s2, node_modules hard-linked (shared inodes), previous release kept for rollback"
+# A tab opened on the first release still asks real Next for its page files: one only s1 built (not in s2's own list) must come back, complete, with s1's bytes
+old=$(cd "$T/root-releases/$s1/web/.next/static" && find . -type f -name '*.js' | sort | while read -r f; do grep -qxF -- "$f" "$T/root-releases/$s2/web/.next/dazl-own-static" || echo "$f"; done | head -n 1)
+[ -n "$old" ] || die "the second release built every page file the first did, so no old-only file exists to ask for"
+code=$(curl -sS --max-time 10 -o "$T/old-only.js" -w '%{http_code}' "http://127.0.0.1:$PORT/_next/static/${old#./}") || die "the transfer of the old-only file did not complete"
+[ "$code" = 200 ] && cmp -s "$T/old-only.js" "$T/root-releases/$s1/web/.next/static/$old" || die "real Next answered HTTP $code or other bytes for $old, which only the first release built"
+pass "old-only page file $old of $s1 is still served by real Next from $s2, with the first release's bytes"
 
 # 5. a commit that does not build: removed, the live release keeps serving
 commit "echo 'export default function P() { return <div> }' > web/app/terms/page.tsx" "e2e broken build"; s3=$(sha)

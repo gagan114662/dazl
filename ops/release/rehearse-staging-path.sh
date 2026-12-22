@@ -8,6 +8,7 @@ step "the staging path: pull-prebuilt.sh and deploy.sh stage a release, keep the
 # The fixture above is torn down first: this section lays out the real staging paths.
 systemctl stop "$UNIT"; rm -f "/etc/systemd/system/$UNIT"; systemctl daemon-reload
 rm -rf /srv/dazl-staging /srv/dazl-staging-releases /etc/dazl-staging /var/lib/dazl-staging
+made $STAGING_PATHS   # created by the scripts under test; the guard saw none of them before this run
 
 SROOT=/srv/dazl-staging; SRELS=/srv/dazl-staging-releases; SPORT=3200; FORGE_DIR=$ROOT/forge; ORIGIN=$ROOT/origin.git
 TOOLS=$ROOT/tools-staging; SRC=$ROOT/staging-src
@@ -15,8 +16,8 @@ install -d -m 755 "$TOOLS" "$FORGE_DIR" "$FORGE_DIR/staging"
 # root-owned copy of the repository's ops/ folder: pull-prebuilt.sh refuses a deploy script the service account could replace
 cp -a "$SNAP/ops" "$TOOLS/ops"; chown -R root:root "$TOOLS"; chmod -R go-w "$TOOLS"
 chmod 644 "$TOOLS"/ops/health-smoke.mjs
-install -d -m 755 /etc/dazl-staging /var/lib/dazl-staging /var/lib/dazl-rehearsal-prod
-install -d -o "$SVC_USER" -g "$SVC_USER" -m 750 "$SROOT" /var/lib/dazl-staging
+install -d -m 755 /etc/dazl-staging /var/lib/dazl-staging /var/lib/dazl-rehearsal-prod; made /etc/dazl-staging /var/lib/dazl-staging /var/lib/dazl-rehearsal-prod
+install -d -o "$SVC_USER" -g "$SVC_USER" -m 750 "$SROOT" /var/lib/dazl-staging; made "$SROOT"
 printf 'DAZL_ENV=staging\nPUBLIC_BASE_URL=https://staging.rehearsal.test\nDB_PATH=/var/lib/dazl-staging/app.db\n' > /etc/dazl-staging/env; chmod 600 /etc/dazl-staging/env
 sudo -u "$SVC_USER" python3 -I -c 'import sqlite3, sys
 c = sqlite3.connect(sys.argv[1]); c.execute("create table rehearsal (note text)"); c.execute("insert into rehearsal values (?)", ("before",)); c.commit()' /var/lib/dazl-staging/app.db
@@ -34,7 +35,7 @@ stage_commit() { # <letter> <lockfile version> [unhealthy]
   rm -rf "$SRC/ops" "$SRC/web"; cp -a "$SNAP/ops" "$SRC/ops"
   install -d "$SRC/web/scripts"
   printf '{\n  "name": "dazl-rehearsal-app",\n  "private": true,\n  "scripts": { "db:migrate": "python3 -I rehearsal-migrate.py" }\n}\n' > "$SRC/web/package.json"
-  printf 'import os, sqlite3\nc = sqlite3.connect(os.environ["DB_PATH"]); c.execute("update rehearsal set note = ?", ("migrated-%s",)); c.commit()\n' "$g" > "$SRC/web/rehearsal-migrate.py"
+  printf 'import os, sqlite3\nc = sqlite3.connect(os.environ["DB_PATH"]); c.execute("update rehearsal set note = ?", ("migrated-%s",)); c.commit()\nopen(os.path.join(os.path.dirname(os.environ["DB_PATH"]), "migrations.log"), "a").write("migrated-%s\\n")\n' "$g" "$g" > "$SRC/web/rehearsal-migrate.py"
   echo 'console.log("rehearsal seed: nothing to seed")' > "$SRC/web/scripts/staging-seed.mts"
   printf '{\n  "name": "dazl-rehearsal-app",\n  "version": "%s",\n  "lockfileVersion": 3,\n  "requires": true,\n  "packages": { "": { "name": "dazl-rehearsal-app", "version": "%s" } }\n}\n' "$lock" "$lock" > "$SRC/web/package-lock.json"
   printf 'staging generation %s\n' "$g" > "$SRC/web/GENERATION"
@@ -117,6 +118,9 @@ if stage C; then fail "a release that never answered healthy was left live"; fi
 # C really started and answered unhealthy (not a failed restart): its process logged its start, and deploy.sh named the health gate
 journalctl -u "$UNIT" --no-pager -o cat 2>/dev/null | grep -qF "rehearsal stand-in: commit ${SSHA[C]}" || fail "the service never started release C"
 grep -qF "/api/health never answered ok with commit ${SSHA[C]}" "$ROOT/stage-C.log" || fail "the rollback was not caused by C answering unhealthy"
+journalctl -u "$UNIT" --no-pager -o cat 2>/dev/null | grep -qF "rehearsal stand-in: commit ${SSHA[C]} answered /api/health with 503" || fail "C never returned its intended 503 unhealthy response"
+# C really changed the row before the cutover (its migration log is outside the database, so the restore cannot erase it), and the restore undid it
+[ "$(tail -n 1 /var/lib/dazl-staging/migrations.log)" = migrated-C ] || fail "C's migration did not run before the cutover"
 ! grep -qF "the restart command failed" "$ROOT/stage-C.log" || fail "C failed to restart rather than answering unhealthy"
 grep -q "rolled back: ${SSHA[B]} is live again" "$ROOT/stage-C.log" || fail "the deploy did not say it rolled back to B"
 live_is B; chunk_ok B 200; chunk_ok A 200; chunk_ok C 404

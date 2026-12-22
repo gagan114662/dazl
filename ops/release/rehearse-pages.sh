@@ -32,14 +32,15 @@ for port in $PORT 3200 8443; do
   [ -z "$listening" ] || fail "port $port is in use; refusing this host"
 done
 
-CADDY_PID=; MADE_USERS=; CADDY_PKG_USER=
+CADDY_PID=; MADE_USERS=; CADDY_PKG_USER=; UNIT_MADE=0; MADE_PATHS=()
+made() { MADE_PATHS+=("$@"); }   # a path is removed on exit only when this run recorded creating it
 cleanup() {
   set +e
   [ -z "$CADDY_PID" ] || kill "$CADDY_PID" 2>/dev/null
   [ -z "${FORGE_PID:-}" ] || kill "$FORGE_PID" 2>/dev/null
-  pkill -u "$WEB" 2>/dev/null   # only processes of the user this run created
-  systemctl stop "$UNIT" 2>/dev/null; rm -f "/etc/systemd/system/$UNIT"; systemctl daemon-reload 2>/dev/null
-  rm -rf "$ROOT" /srv/dazl-staging /srv/dazl-staging-releases /etc/dazl-staging /var/lib/dazl-staging $STAGING_PATHS
+  [ -z "$CADDY_PKG_USER" ] || pkill -u "$WEB" 2>/dev/null   # only processes of the user the package made for this run
+  if [ "$UNIT_MADE" = 1 ]; then systemctl stop "$UNIT" 2>/dev/null; rm -f "/etc/systemd/system/$UNIT"; systemctl daemon-reload 2>/dev/null; fi
+  [ ${#MADE_PATHS[@]} = 0 ] || rm -rf -- "${MADE_PATHS[@]}"
   for u in $MADE_USERS $CADDY_PKG_USER; do id "$u" >/dev/null 2>&1 && userdel "$u" 2>/dev/null; done
 }
 trap cleanup EXIT
@@ -57,7 +58,7 @@ useradd --system --no-create-home --shell /usr/sbin/nologin "$PUB"; MADE_USERS="
 useradd --system --no-create-home --shell /usr/sbin/nologin "$SVC_USER"; MADE_USERS="$MADE_USERS $SVC_USER"
 [ "$(id -u "$PUB")" != "$(id -u "$WEB")" ] || fail "publisher and web server share an identity"
 
-install -d -m 755 "$ROOT"
+install -d -m 755 "$ROOT"; made "$ROOT"
 # the committed ops/ tree only (never untracked files of the checkout): what the synthetic releases and tools carry
 SNAP=$ROOT/ops-snapshot; install -d -m 755 "$SNAP"
 git -c safe.directory="$REPO" -C "$REPO" archive HEAD ops | tar -x -C "$SNAP" || fail "could not take the committed ops/ snapshot"
@@ -179,8 +180,8 @@ step "the packaged staging fixture's read-only preflight, against a synthetic st
 # with what the answer file says.
 NODE=$(command -v node)
 PKG=$ROOT/fixture-package; install -d -m 755 "$PKG"; cp -R "$REPO/ops/staging/fixture-988/." "$PKG/"; chown -R root:root "$PKG"; chmod -R go-w "$PKG"
-install -d -m 755 /srv/dazl-staging-releases /etc/dazl-staging /var/lib/dazl-staging
-install -d -o "$SVC_USER" -g "$SVC_USER" -m 750 /srv/dazl-staging
+install -d -m 755 /srv/dazl-staging-releases /etc/dazl-staging /var/lib/dazl-staging; made /srv/dazl-staging-releases /etc/dazl-staging /var/lib/dazl-staging
+install -d -o "$SVC_USER" -g "$SVC_USER" -m 750 /srv/dazl-staging; made /srv/dazl-staging
 for rel in "$COMMIT" "$OTHER"; do
   install -d -m 755 "/srv/dazl-staging-releases/$rel" "/srv/dazl-staging-releases/$rel/web" "/srv/dazl-staging-releases/$rel/web/node_modules" "/srv/dazl-staging-releases/$rel/web/node_modules/better-sqlite3"
 done
@@ -201,6 +202,7 @@ chmod 644 "$ROOT/standin.mjs"
 answer() { printf '{"ok":true,"commit":"%s","instance":"%s"}' "$1" "$2" > "$ROOT/health.json"; chmod 644 "$ROOT/health.json"; }
 answer "$COMMIT" "$INSTANCE"
 ln -sfn "/srv/dazl-staging-releases/$COMMIT" /srv/dazl-staging/current
+UNIT_MADE=1
 cat > "/etc/systemd/system/$UNIT" <<U
 [Service]
 User=$SVC_USER
@@ -218,20 +220,19 @@ preflight() { # <expected commit> <expected instance>; the answer file says what
   out=$(FIXTURE_EXPECT_BUILD=$1 FIXTURE_EXPECT_INSTANCE=$2 PROD_ENV_FILE=/etc/dazl-staging/production.env bash "$PKG/fixture-988.sh" preflight 2>&1) || rc=$?
   printf '%s\nexit=%s\n' "$out" "$rc"
 }
-refused_with() { # <output> <words>: the packaged preflight refused (exit 3) for exactly that reason
-  echo "$1" | grep -qx 'exit=3' && echo "$1" | grep -qF -- "$2"
-}
+exit_is() { echo "$1" | grep -qx "exit=$2"; }   # <output> <status>: the preflight's own exit status, apart from what it printed
+says() { echo "$1" | grep -qF -- "$2"; }        # <output> <words>
 # the wrong commit: the release the operator named is current and its environment names it, the service reports another commit
 ln -sfn "/srv/dazl-staging-releases/$OTHER" /srv/dazl-staging/current; release_env "$OTHER"
 answer "$COMMIT" "$INSTANCE"
-out=$(preflight "$OTHER" "$INSTANCE"); refused_with "$out" "health is not ready on $OTHER (it says: $COMMIT)" || fail "the preflight did not refuse a healthy answer with the wrong commit: $out"
+out=$(preflight "$OTHER" "$INSTANCE"); exit_is "$out" 3 && says "$out" "health is not ready on $OTHER (it says: $COMMIT)" || fail "the preflight did not refuse a healthy answer with the wrong commit: $out"
 # the wrong instance: the right commit is served, from another instance than the operator named
 ln -sfn "/srv/dazl-staging-releases/$COMMIT" /srv/dazl-staging/current; release_env "$COMMIT"
-out=$(preflight "$COMMIT" ffffffffffff); refused_with "$out" "health reports instance $INSTANCE, FIXTURE_EXPECT_INSTANCE=ffffffffffff" || fail "the preflight did not refuse a healthy answer with the wrong instance: $out"
+out=$(preflight "$COMMIT" ffffffffffff); exit_is "$out" 3 && says "$out" "health reports instance $INSTANCE, FIXTURE_EXPECT_INSTANCE=ffffffffffff" || fail "the preflight did not refuse a healthy answer with the wrong instance: $out"
 # the control: the named pair is not refused for its identity, and the run got past the identity comparison to the check after it
 # (the synthetic database is deliberately absent, so that later check is the one that stops it)
 out=$(preflight "$COMMIT" "$INSTANCE"); ! echo "$out" | grep -qE "health is not ready|health reports instance" || fail "the preflight refused the right identity: $out"
-refused_with "$out" "/var/lib/dazl-staging/app.db is not a plain file at that path" || fail "the control did not reach the check after the identity comparison: $out"
+exit_is "$out" 3 && says "$out" "/var/lib/dazl-staging/app.db is not a plain file at that path" || fail "the control did not reach the check after the identity comparison: $out"
 echo "preflight control said: $(echo "$out" | tail -2 | head -1)"
 
 . "$REPO/ops/release/rehearse-staging-path.sh"

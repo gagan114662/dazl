@@ -49,6 +49,7 @@ http.createServer((req, res) => {
   const p = new URL(req.url, 'http://localhost').pathname
   if (p === '/api/health') {
     const body = JSON.stringify({ ok: !unhealthy, commit, instance })
+    if (unhealthy) console.log(`rehearsal stand-in: commit ${commit} answered /api/health with 503 (unhealthy build)`)
     res.writeHead(unhealthy ? 503 : 200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) })
     return res.end(body)
   }

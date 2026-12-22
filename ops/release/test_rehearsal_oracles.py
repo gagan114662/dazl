@@ -9,7 +9,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 
 def function(path, name):
     text = open(os.path.join(REPO, path)).read()
-    m = re.search(r'^%s\(\) \{.*?^\}' % re.escape(name), text, re.S | re.M)
+    m = re.search(r'^%s\(\) \{[^\n]*\}(?=[ \t]*(#.*)?$)' % re.escape(name), text, re.M) or \
+        re.search(r'^%s\(\) \{.*?^\}' % re.escape(name), text, re.S | re.M)
     assert m, name
     return m.group(0)
 
@@ -24,7 +25,8 @@ def run(script, curl_body=''):
 
 
 SERVED = function('ops/prod-rehearsal/rehearse.sh', 'served')
-REFUSED = function('ops/release/rehearse-pages.sh', 'refused_with')
+EXIT_IS = function('ops/release/rehearse-pages.sh', 'exit_is')
+SAYS = function('ops/release/rehearse-pages.sh', 'says')
 
 
 class Oracles(unittest.TestCase):
@@ -35,14 +37,15 @@ class Oracles(unittest.TestCase):
         # curl exit 18: the whole payload arrived with a 200 and the transfer still failed
         self.assertEqual(run(SERVED + '\nserved http://x /dev/null', 'printf 200\nexit 18\n'), '000')
 
-    def test_a_refusal_needs_exit_3_and_its_reason(self):
-        ok = 'fixture-988: REFUSED: health is not ready on d (it says: c)\nexit=3'
-        cmd = lambda out: REFUSED + '\nrefused_with "$1" "health is not ready on d" && echo yes || echo no'
-        for out, want in ((ok, 'yes'),
-                          (ok.replace('exit=3', 'exit=0'), 'no'),
-                          (ok.replace('health is not ready on d', 'something else'), 'no')):
-            r = subprocess.run(['bash', '-c', cmd(out), '_', out], capture_output=True, text=True).stdout.strip()
-            self.assertEqual(r, want, out)
+    def test_exit_status_and_text_are_judged_separately(self):
+        out = 'fixture-988: REFUSED: health is not ready on d (it says: c)\nexit=3'
+        def ask(fn, text, arg):
+            return subprocess.run(['bash', '-c', EXIT_IS + '\n' + SAYS + '\n' + fn + ' "$1" "$2" && echo yes || echo no', '_', text, arg],
+                                  capture_output=True, text=True).stdout.strip()
+        self.assertEqual(ask('exit_is', out, '3'), 'yes')
+        self.assertEqual(ask('exit_is', out.replace('exit=3', 'exit=0'), '3'), 'no')   # a logged refusal that exited 0
+        self.assertEqual(ask('says', out, 'health is not ready on d'), 'yes')
+        self.assertEqual(ask('says', out.replace('health is not ready on d', 'something else'), 'health is not ready on d'), 'no')
 
 
 if __name__ == '__main__':

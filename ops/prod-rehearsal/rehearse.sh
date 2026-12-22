@@ -4,7 +4,8 @@
 # dazl-prod@.service template. The installer unpacks each generation's own ops/ folder from the git origin (--prepare), and that
 # bundle's ops/prod/deploy-prod.sh is run as root, exactly as the installer runs it after a staging pass (which test_installer.py
 # covers and this machine has no staging for). The steps are
-#   1. a deploy of generation B over the live generation A,
+#   1. a release of generation B over the live generation A, through the installed entry point: a synthetic acceptance batch that fails
+#      stops it on staging (production unchanged), one that passes lets it go live (staging service, puller and unit are the repository's),
 #   2. a rollback to A,
 #   3. a refused cutover: generation C's sign-up page names a bundle its build lacks, so the deploy must stop before the switch,
 # checking after each step the exact bytes https://dazl.ai serves, what the other generation's port still serves, and that the
@@ -62,7 +63,7 @@ throwaway=0
 [ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && throwaway=1
 [ "${DAZL_REHEARSAL_CONTAINER:-}" = 1 ] && [ -f /.dockerenv ] && throwaway=1
 [ "$throwaway" = 1 ] || fail "this rewrites /etc/hosts, /etc/caddy/Caddyfile and the production paths: it runs only on a GitHub-hosted runner or in a container marked DAZL_REHEARSAL_CONTAINER=1; nothing done"
-for p in "$LIB" "$STORE" /var/lib/dazl-release "$STATIC" "$UNIT" "$RELEASE_ROOT" /etc/dazl-prod /etc/dazl-ops /var/lib/dazl-prod-backups /var/cache/dazl-prod-prebuilt /var/lib/dazl-ledger "$WORK"; do
+for p in "$LIB" "$STORE" /var/lib/dazl-release "$STATIC" "$UNIT" "$RELEASE_ROOT" /etc/dazl-prod /etc/dazl-ops /var/lib/dazl-prod-backups /var/cache/dazl-prod-prebuilt /var/lib/dazl-ledger "$WORK" /usr/local/lib/dazl-staging /srv/dazl-staging /srv/dazl-staging-releases /etc/dazl-staging /var/lib/dazl-staging /var/lib/dazl-staging-deploy /var/lib/dazl-staging-prebuilt /var/lib/dazl-staging-recovery /var/lib/dazl-staging-backups /var/cache/dazl-staging-prebuilt /etc/systemd/system/dazl-staging.service /etc/systemd/system/dazl-staging-prebuilt.service; do
   [ ! -e "$p" ] || fail "$p already exists: this machine has a dazl production layout or ran a rehearsal before; nothing done"
 done
 if grep -qs dazl "$CADDYFILE"; then fail "$CADDYFILE already names dazl; nothing done"; fi
@@ -106,6 +107,10 @@ serves() { # <base-url> <generation>: its pages and its bundle answer 200 with e
   rm -f "$t"
   ok "$base serves generation $g's bytes (/, /sign-in, /sign-up and bundle ${CHUNK[$g]})"
 }
+refused_connection() { # <port>: nothing listens there: curl fails with exit 7 (could not connect), not a half-open or failed transfer, and the unit is down
+  local rc=0; curl -sS --max-time 5 -o /dev/null "http://127.0.0.1:$1/api/health" 2>/dev/null || rc=$?
+  [ "$rc" = 7 ] && [ "$(systemctl is-active "dazl-prod@$1.service" || true)" != active ]
+}
 lacks() { # <base-url> <generation>: that generation's bundle is not served there
   local code; code=$(served "$1/_next/static/chunks/${CHUNK[$2]}" /dev/null)
   [ "$code" = 404 ] || fail "$1 answers $code for generation $2's bundle ${CHUNK[$2]}"
@@ -131,19 +136,25 @@ expect_state() { # <prev-port> <prev-sha> <new-sha> <new-port>
   [ "$(cat "$STATE")" = "$want" ] || fail "$STATE is: $(tr '\n' ' ' < "$STATE"); expected: $(tr '\n' ' ' <<<"$want")"
   ok "$STATE records live :$4 ($3) and rollback target :$1"
 }
-deploy() { # <log-name> <sha>: the installer unpacks that commit's scripts, then that bundle's deploy runs as root as the installer runs it; prints its log; returns its status
-  local name=$1 sha=$2 rc=0
-  { env DAZL_REPO_URL="$FORGE_URL/dazl.git" "$LIB/deploy-prod.sh" --prepare "$sha" &&
-    env PROD_PREBUILT_BASE_URL="$FORGE_URL/prod-prebuilt" PROD_REPO_URL="$FORGE_URL/dazl.git" bash "$STORE/$sha/ops/prod/deploy-prod.sh" "$sha"; } > "$WORK/logs/$name.log" 2>&1 || rc=$?
-  sed 's/^/    | /' "$WORK/logs/$name.log"
-  echo "    deploy $sha exited $rc"
-  return "$rc"
-}
 installed() { # <log-name> <installer arguments...>: runs the installed installer, which hands over to the current bundle's deploy
   local name=$1 rc=0; shift
-  env PROD_PREBUILT_BASE_URL="$FORGE_URL/prod-prebuilt" PROD_REPO_URL="$FORGE_URL/dazl.git" "$LIB/deploy-prod.sh" "$@" > "$WORK/logs/$name.log" 2>&1 || rc=$?
+  env DAZL_REPO_URL="$FORGE_URL/dazl.git" PROD_PREBUILT_BASE_URL="$FORGE_URL/prod-prebuilt" PROD_REPO_URL="$FORGE_URL/dazl.git" "$LIB/deploy-prod.sh" "$@" > "$WORK/logs/$name.log" 2>&1 || rc=$?
   sed 's/^/    | /' "$WORK/logs/$name.log"
   echo "    deploy-prod.sh $* exited $rc"
+  return "$rc"
+}
+release() { # <log-name> <sha> <batch file>: the whole gate through the installed entry point: staging, the acceptance batch on staging, the pass, then production
+  local name=$1 sha=$2 batch=$3 att rc=0 gate=0
+  env DAZL_REPO_URL="$FORGE_URL/dazl.git" PROD_PREBUILT_BASE_URL="$FORGE_URL/prod-prebuilt" "$LIB/deploy-prod.sh" --staging "$sha" --checks="$batch" > "$WORK/logs/$name-staging.log" 2>&1 || fail "the installer did not stage $sha: $(tail -3 "$WORK/logs/$name-staging.log")"
+  att=$(sed -n 's/^attempt=//p' "$WORK/logs/$name-staging.log"); [ -n "$att" ] || fail "the installer printed no attempt id"
+  ( cd "$STORE/$sha" && node ops/acceptance/run-batch.mjs "$batch" http://127.0.0.1:3200 "$sha" ) > "$WORK/logs/$name-acceptance.log" 2>&1 || gate=1
+  sed 's/^/    acceptance| /' "$WORK/logs/$name-acceptance.log"
+  if [ "$gate" = 1 ]; then
+    env DAZL_REPO_URL="$FORGE_URL/dazl.git" "$LIB/deploy-prod.sh" --unhold "$sha" --checks="$batch" --attempt="$att" > "$WORK/logs/$name-unhold.log" 2>&1 || fail "--unhold failed"
+  else
+    env DAZL_REPO_URL="$FORGE_URL/dazl.git" "$LIB/deploy-prod.sh" --staged "$sha" --checks="$batch" --attempt="$att" > "$WORK/logs/$name-staged.log" 2>&1 || fail "--staged failed: $(tail -3 "$WORK/logs/$name-staged.log")"
+  fi
+  installed "$name" "$sha" --checks="$batch" --attempt="$att" || rc=$?
   return "$rc"
 }
 bundles() { # <base-url> <generation>...: each generation's bundle answers 200 with exactly the bytes its build published
@@ -163,7 +174,7 @@ step "the app user and the production layout, as the #1083 migration left them"
 useradd --system --user-group --home-dir "$APP_HOME" --no-create-home --shell /usr/sbin/nologin "$APP_USER"
 install -d -o "$APP_USER" -g "$APP_USER" -m 2770 "$RELEASE_ROOT" "$APP_HOME" "$APP_HOME/.cache" "$RELEASE_ROOT/dazl-data"
 install -d -o "$APP_USER" -g "$APP_USER" -m 750 /var/lib/dazl-ledger
-install -d -m 755 "$WORK" "$WORK/logs" "$WORK/expect" "$FORGE" "$FORGE/prod-prebuilt"
+install -d -m 755 "$WORK" "$WORK/logs" "$WORK/expect" "$FORGE" "$FORGE/prod-prebuilt" "$FORGE/staging-prebuilt"
 # The runner image puts the runner user's XDG_CONFIG_HOME and XDG_RUNTIME_DIR in /etc/environment, which every sudo session
 # applies: the app user's browser aborts when it cannot write there. A stock Ubuntu box, as production is, has neither line.
 sed -i '/^XDG_[A-Z_]*=/d' /etc/environment
@@ -251,6 +262,14 @@ cp "$HERE/app/migrate.js" "$SRC/web/rehearsal-migrate.js"
 generation() { # <letter> <lockfile version> [names-missing-bundle]
   local g=$1 lock=$2 defect=${3:-} sha b chunk signup_src
   rm -rf "$SRC/ops"; install -d "$SRC/ops"; git -c safe.directory="$REPO" -C "$REPO" archive HEAD ops | tar -x -C "$SRC"   # the committed tree only
+  # what the staging path and the synthetic acceptance need in the commit: the migrate and seed steps, a passing and a failing batch
+  install -d "$SRC/web/scripts" "$SRC/ops/acceptance/batches" "$SRC/ops/acceptance/checks"
+  echo 'console.log("rehearsal seed: nothing to seed")' > "$SRC/web/scripts/staging-seed.mts"
+  printf '#!/usr/bin/env bash\necho "synthetic staging check ok"\n' > "$SRC/ops/acceptance/checks/rehearsal-ok.sh"
+  printf '#!/usr/bin/env bash\necho "FAIL: synthetic staging check: /sign-up answered 503 on $BASE_URL"\nexit 1\n' > "$SRC/ops/acceptance/checks/rehearsal-bad.sh"
+  chmod 755 "$SRC"/ops/acceptance/checks/rehearsal-*.sh
+  echo '[ { "issue": 9001, "check": "ops/acceptance/checks/rehearsal-ok.sh" } ]' > "$SRC/ops/acceptance/batches/rehearsal-pass.json"
+  echo '[ { "issue": 9002, "check": "ops/acceptance/checks/rehearsal-bad.sh" } ]' > "$SRC/ops/acceptance/batches/rehearsal-fail.json"
   printf 'rehearsal generation %s\n' "$g" > "$SRC/web/GENERATION"
   printf '{\n  "name": "dazl-rehearsal-app",\n  "version": "%s",\n  "lockfileVersion": 3,\n  "requires": true,\n  "packages": { "": { "name": "dazl-rehearsal-app", "version": "%s" } }\n}\n' "$lock" "$lock" > "$SRC/web/package-lock.json"
   git -C "$SRC" add -A
@@ -275,6 +294,17 @@ generation() { # <letter> <lockfile version> [names-missing-bundle]
   printf '{ "name": "next", "version": "0.0.0-rehearsal", "private": true }\n' > "$b/node_modules/next/package.json"
   (cd "$b" && tar -czf "$FORGE/prod-prebuilt/prod-next-$sha.tgz" .next .build-commit && tar -czf "$FORGE/prod-prebuilt/prod-modules-$sha.tgz" node_modules)
   /usr/local/bin/node "$REPO/ops/prod/prebuilt-manifest.mjs" "$FORGE/prod-prebuilt" "$sha" "$b/package-lock.json" >/dev/null
+  # the same build as a staging prebuilt, in staging-prebuilt.yml's layout and manifest
+  (cd "$b" && tar -czf "$FORGE/staging-prebuilt/staging-next-$sha.tgz" .next .build-commit && tar -czf "$FORGE/staging-prebuilt/staging-modules-$sha.tgz" node_modules)
+  python3 - "$FORGE/staging-prebuilt" "$sha" "$b/package-lock.json" "$(/usr/local/bin/node -p process.arch)" "$(/usr/local/bin/node -p process.versions.modules)" "$(/usr/local/bin/node -p process.version)" <<'PY'
+import hashlib, json, os, sys
+d, sha, lock, arch, abi, ver = sys.argv[1:]
+h = lambda f: hashlib.sha256(open(f, 'rb').read()).hexdigest()
+e = lambda n: {'file': n, 'sha256': h(os.path.join(d, n)), 'bytes': os.path.getsize(os.path.join(d, n))}
+m = {'commit': sha, 'arch': arch, 'node_abi': abi, 'node': ver, 'lock_sha256': h(lock),
+     'next': e('staging-next-%s.tgz' % sha), 'modules': e('staging-modules-%s.tgz' % sha), 'run': 'rehearsal'}
+open(os.path.join(d, 'staging-prebuilt-%s.json' % sha), 'w').write(json.dumps(m, indent=2) + '\n')
+PY
   # what the site must serve for this generation: the bytes in its published archive
   install -d "$WORK/expect/$g"
   for f in index sign-in sign-up; do
@@ -291,6 +321,27 @@ chmod -R a+rX "$FORGE"
 code=$(served "$FORGE_URL/prod-prebuilt/prod-prebuilt-${SHA[A]}.json" /dev/null)
 [ "$code" = 200 ] || fail "the forge answers $code over https"
 ok "the forge serves the origin and the prebuilt assets over https"
+
+step "a staging service beside production: the repository's own staging puller and unit, a synthetic staging build and database"
+SVC=dazl-staging; SROOT=/srv/dazl-staging
+useradd --system --user-group --home-dir "$SROOT" --no-create-home --shell /usr/sbin/nologin "$SVC"
+install -d -o "$SVC" -g "$SVC" -m 750 "$SROOT" /var/lib/dazl-staging
+install -d -m 755 /etc/dazl-staging /srv/dazl-staging-releases
+printf 'DAZL_ENV=staging\nPUBLIC_BASE_URL=https://staging.rehearsal.test\nDB_PATH=/var/lib/dazl-staging/app.db\n' > /etc/dazl-staging/env; chmod 600 /etc/dazl-staging/env
+sudo -u "$SVC" python3 -I -c 'import sqlite3, sys
+c = sqlite3.connect(sys.argv[1]); c.execute("create table rehearsal (note text)"); c.execute("insert into rehearsal values (?)", ("synthetic",)); c.commit()' /var/lib/dazl-staging/app.db
+# the installed pair (root-owned, as docs/STAGING.md installs them); a release brings its own copies, which the installer runs from its bundle
+install -d -m 755 /usr/local/lib/dazl-staging
+install -m 755 "$REPO/ops/staging/pull-prebuilt.sh" /usr/local/lib/dazl-staging/pull-prebuilt.sh
+install -m 755 "$REPO/ops/staging/deploy.sh" /usr/local/lib/dazl-staging/deploy.sh
+# the repository's unit with only its site-specific settings filled in; the service runs the stand-in for `next start`
+sed -e "s#^Environment=PROD_ENV_FILE=.*#Environment=PROD_DB_PATH=$DB#" \
+    -e "/^Environment=MIN_FREE_BYTES/a Environment=STAGING_PREBUILT_BASE_URL=$FORGE_URL/staging-prebuilt\nEnvironment=STAGING_REPO_URL=$FORGE_URL/dazl.git\nEnvironment=STAGING_HEALTH_TRIES=12" \
+    "$REPO/ops/staging/dazl-staging-prebuilt.service" > /etc/systemd/system/dazl-staging-prebuilt.service
+sed "s#^ExecStart=.*#ExecStart=/usr/local/bin/node $SROOT/current/web/node_modules/next/dist/bin/next start -p 3200 -H 127.0.0.1#" "$REPO/ops/staging/dazl-staging.service" > /etc/systemd/system/dazl-staging.service
+grep -q '^ExecStart=/usr/local/bin/node ' /etc/systemd/system/dazl-staging.service || fail "the staging unit has no ExecStart to replace"
+systemctl daemon-reload
+ok "staging: $SVC owns $SROOT, its database and env are synthetic, and the puller and unit are the repository's"
 
 step "generation A is live as production runs it: dazl-prod@3104, enabled at boot, behind the dazl.ai block"
 # the app user cannot enter the runner's checkout, so the setup runs a root-owned copy of the release's own script
@@ -314,9 +365,18 @@ as_app timeout -k 5 120 /usr/local/bin/node "$WORK/check-hydration.mjs" "$PUBLIC
 expect_unit 3104 active enabled
 ok "$PUBLIC answers generation A, instance $A_INST, from dazl-prod@3104 running as $APP_USER"
 
-step "1. deploy: the real deploy-prod.sh puts generation B live"
+step "1. deploy through the installed entry point: a failing acceptance batch stops on staging, a passing one goes live"
 B=${SHA[B]}
-deploy deploy-b "$B" || fail "deploy-prod.sh did not deploy generation B"
+caddy_before=$(sha256sum < "$CADDYFILE")
+if release bad-b "$B" ops/acceptance/batches/rehearsal-fail.json; then fail "a release whose acceptance batch failed went live"; fi
+grep -qF "FAIL: synthetic staging check: /sign-up answered 503" "$WORK/logs/bad-b-acceptance.log" || fail "the failed batch printed no reason"
+logged bad-b "has no current pass on staging"
+read -r c i < <(identity "$PUBLIC"); [ "$c $i" = "$A $A_INST" ] || fail "the refused release changed what $PUBLIC serves ($c $i)"
+[ "$(sha256sum < "$CADDYFILE")" = "$caddy_before" ] || fail "the refused release changed $CADDYFILE"
+expect_live 3104; refused_connection 3105 || fail "the refused release started a server on :3105"
+serves "$PUBLIC" A
+ok "the failed acceptance batch stopped $B on staging: its reason was printed, and production still serves generation A, instance $A_INST"
+release deploy-b "$B" ops/acceptance/batches/rehearsal-pass.json || fail "the installed entry point did not release generation B after a passing batch"
 logged deploy-b "10/10 DONE: dazl.ai now $B on :3105"
 ! grep -qF "hard-linked" "$WORK/logs/deploy-b.log" || fail "the deploy of B hard-linked node_modules from A although B's lockfile differs"
 ok "B's node_modules were unpacked from its own archive (its lockfile differs from A's)"
@@ -349,7 +409,7 @@ step "3. refused cutover: generation C's sign-up page names a bundle its build l
 C=${SHA[C]}
 caddy_before=$(sha256sum < "$CADDYFILE")
 backups_before=$(find /etc/caddy -maxdepth 1 -name 'Caddyfile.bak-ops-*' | wc -l)
-if deploy refuse-c "$C"; then fail "deploy-prod.sh put a build whose sign-up page names a missing bundle live"; fi
+if release refuse-c "$C" ops/acceptance/batches/rehearsal-pass.json; then fail "deploy-prod.sh put a build whose sign-up page names a missing bundle live"; fi
 logged refuse-c "the sign-up pages check failed on :3105; NOT switching (dazl.ai still on :3104)"
 [ "$(sha256sum < "$CADDYFILE")" = "$caddy_before" ] || fail "the refused deploy changed $CADDYFILE"
 # every switch, even one switched straight back, first saves a Caddyfile.bak-ops-* copy
@@ -360,7 +420,7 @@ read -r c i < <(identity "$PUBLIC"); [ "$c $i" = "$A $A_INST" ] || fail "$PUBLIC
 serves "$PUBLIC" A
 lacks "$PUBLIC" C
 bundles "$PUBLIC" A B
-[ "$(served http://127.0.0.1:3105/api/health /dev/null)" = 000 ] || fail "something still answers on :3105 after the refusal"
+refused_connection 3105 || fail "the refused candidate on :3105 is not stopped"
 ok "nothing answers on :3105: the refused candidate was stopped"
 expect_unit 3104 active enabled
 expect_unit 3105 inactive disabled
