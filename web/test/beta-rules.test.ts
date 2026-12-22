@@ -75,7 +75,7 @@ test('A: an account that already has autopilot enabled in the database sends not
   assert.equal((await drainFirstTouch(db, 'A', { ...off.d, businessName: 'Acme' })).stopped, 'off')
   assert.equal((await runFollowups(db, 'A', 'Acme', off.d as never)).stopped, 'autopilot_off')
   // the same holds whatever the operator's other switches say (docs/SCHEDULER.md): the older flag unset, or the kill switch on
-  for (const flags of [{}, { AUTOPILOT_ENABLED: '1', AUTOPILOT_KILL: '1' }]) {
+  for (const flags of [{}, { AUTOPILOT_ENABLED: '1', AUTOPILOT_KILL: '1' }] as Record<string, string>[]) {
     const o = sender(flags)
     const stops = [(await runAutopilot(db, 'A', 'Acme', o.d)).stopped, (await drainFirstTouch(db, 'A', { ...o.d, businessName: 'Acme' })).stopped, (await runFollowups(db, 'A', 'Acme', o.d as never)).stopped]
     assert.deepEqual(stops, ['off', 'off', 'autopilot_off'], JSON.stringify(flags))
