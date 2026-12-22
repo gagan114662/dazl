@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
 import test from 'node:test'
 
 type Step = { 'working-directory'?: string; if?: string; run?: string }
@@ -113,27 +114,51 @@ test('#1906 an unlabeled PR never reports a passing or failing full-suite check'
   }
 })
 
-test('only a PR limited to ops/, docs/ and top-level .md files skips the shards', () => {
+test('web scope keeps the tier and widens backup coverage for unclassified paths', () => {
   const script = read('web-ci').jobs.scope.steps.at(-1)!.run!
+  const source = fileURLToPath(new URL('../..', import.meta.url))
   const dir = mkdtempSync(join(tmpdir(), 'scope-'))
-  const git = (...a: string[]) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: dir }).status, 0)
+  const env = { ...process.env }
+  for (const key of ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL']) delete env[key]
+  const git = (...args: string[]) => {
+    const run = spawnSync('git', ['-c', 'user.name=CI fixture', '-c', 'user.email=ci@invalid.test', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, env, encoding: 'utf8' })
+    assert.equal(run.status, 0, run.stderr)
+    return run.stdout.trim()
+  }
+  const copy = (path: string) => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true })
+    copyFileSync(join(source, path), join(dir, path))
+  }
   try {
-    git('init', '-q'); writeFileSync(join(dir, 'seed'), ''); git('add', '.'); git('commit', '-qm', 'seed')
-    for (const [event, files, web, backup] of [
-      ['pull_request', ['ops/prod/a.sh', 'docs/b.md', 'README.md'], 'false', 'false'], ['pull_request', ['ops/a.sh', 'web/lib/a.ts'], 'true', 'false'],
-      ['pull_request', ['.github/workflows/a.yml'], 'true', 'false'], ['pull_request', ['web/README.md'], 'true', 'false'], ['pull_request', ['load/a.mjs'], 'true', 'false'], ['push', ['ops/c.sh'], 'true', 'true'],
-      // the backup tests' own job runs when what they run, copy or load changes, and on a push to main whatever changed
-      ['pull_request', ['ops/backup/code-trust.sh'], 'false', 'true'], ['pull_request', ['web/test/offhost-s3-1080.test.ts'], 'true', 'true'],
-      ['pull_request', ['web/test/helpers/trusted-release-root.mts'], 'true', 'true'], ['pull_request', ['web/scripts/backup/s3.mts'], 'true', 'true'],
-      ['pull_request', ['.github/ci/backup-tests.txt'], 'true', 'true'], ['pull_request', ['web/test/backup-check.test.ts'], 'true', 'false'],
-    ] as const) {
-      for (const f of files) { mkdirSync(dirname(join(dir, f)), { recursive: true }); writeFileSync(join(dir, f), event + files.join()) }
+    git('init', '-q')
+    for (const path of ['.github/scripts/pr-merge-base.mjs', '.github/scripts/ci-coverage-plan.mjs', '.github/scripts/affected-tests.mjs', '.github/ci/backup-tests.txt', 'ops/prod/deploy-prod.sh', 'docs/STAGING.md', 'README.md', 'web/lib/auth-gate.ts', '.github/workflows/web-ci.yml', 'web/README.md', 'ops/backup/code-trust.sh']) copy(path)
+    for (const file of readdirSync(join(source, 'web/test')).filter(name => /\.test\.(ts|mjs)$/.test(name))) copy(`web/test/${file}`)
+    git('add', '.'); git('commit', '-qm', 'base')
+    const base = git('rev-parse', 'HEAD')
+    for (const [index, [files, web, backup]] of ([
+      [['ops/prod/deploy-prod.sh', 'docs/STAGING.md', 'README.md'], 'false', 'true'],
+      [['docs/STAGING.md', 'README.md'], 'false', 'false'],
+      [['web/lib/auth-gate.ts'], 'true', 'true'],
+      [['.github/workflows/web-ci.yml'], 'true', 'true'],
+      [['web/README.md'], 'true', 'true'],
+      [['ops/backup/code-trust.sh'], 'false', 'true'],
+      [['web/test/offhost-s3-1080.test.ts'], 'true', 'true'],
+    ] as const).entries()) {
+      git('checkout', '--detach', base); git('checkout', '-qb', `case-${index}`)
+      for (const file of files) appendFileSync(join(dir, file), '\n')
       git('add', '.'); git('commit', '-qm', 'change')
+      const head = git('rev-parse', 'HEAD')
+      git('checkout', '--detach', base); git('merge', '--no-ff', '-qm', 'merge', head)
+      const merge = git('rev-parse', 'HEAD')
       const out = join(dir, '.git', 'out'); writeFileSync(out, '')
-      const run = spawnSync('bash', ['-e', '-c', script], { cwd: dir, encoding: 'utf8', env: { ...process.env, GITHUB_EVENT_NAME: event, GITHUB_OUTPUT: out } })
+      const run = spawnSync('bash', ['-e', '-c', script], { cwd: dir, encoding: 'utf8', env: { ...env, GITHUB_EVENT_NAME: 'pull_request', GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: join(dir, '.git', 'summary'), GITHUB_SHA: merge, PR_HEAD_SHA: head, PR_EVENT_BASE_SHA: base } })
       assert.equal(run.status, 0, run.stderr)
-      assert.equal(readFileSync(out, 'utf8').trim(), `web=${web}\nbackup=${backup}`, files.join())
+      assert.equal(readFileSync(out, 'utf8').trim(), `base=${base}\nweb=${web}\nbackup=${backup}`, files.join())
     }
+    const out = join(dir, '.git', 'out'); writeFileSync(out, '')
+    const push = spawnSync('bash', ['-e', '-c', script], { cwd: dir, encoding: 'utf8', env: { ...env, GITHUB_EVENT_NAME: 'push', GITHUB_OUTPUT: out } })
+    assert.equal(push.status, 0, push.stderr)
+    assert.equal(readFileSync(out, 'utf8').trim(), 'web=true\nbackup=true')
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 

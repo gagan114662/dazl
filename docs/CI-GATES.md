@@ -6,11 +6,13 @@
    (`.github/scripts/affected-tests.mjs`) while a pull request is a draft, hard 20-minute budget per job. A pull request that is
    not a draft reports the required checks `test-sqlite`, `test-postgres` and `full-suite` under their own names on its own, with
    no label step. Shared plumbing changes fall back to the full suite.
-   The full suite (every pull request that is not a draft, a draft with the label `ready-to-merge`, and every push to main) is one job for the backup tests (`backup-tests`, the files in
-   `.github/ci/backup-tests.txt`) and shards per database (four on SQLite, six on Postgres). Shards are a share of measured seconds
+   The full tier (every ready pull request, a draft with `ready-to-merge` or `quest-approved`, every merge group, and every push to main)
+   uses a separate job for selected backup tests (`backup-tests`, the files in `.github/ci/backup-tests.txt`) and shards per database
+   (four on SQLite, six on Postgres). Shards are a share of measured seconds
    (`.github/ci/test-seconds.json`, `.github/scripts/shard-tests.mjs`), not of file names; re-measure with
-   `.github/scripts/measure-test-seconds.mjs` when a shard runs well over its siblings. On a PR the backup job runs only when
-   `ops/backup/`, the backup tests or their helpers change (the `scope` job decides); on main it always runs. A full run must finish in
+   `.github/scripts/measure-test-seconds.mjs` when a shard runs well over its siblings. The [coverage plan](CI-COVERAGE.md)
+   selects backup tests for their dependencies and conservatively for unclassified or shared changes. Selected tests run on ready
+   or approved PRs; merge groups and main always run them. Drafts without an approval label defer them. A full run must finish in
    under 15 minutes. What ships in one batch: `docs/PROCESS.md`, "Batching".
    The quick `fast-pr` job leaves the backup tests out of its affected run (they take minutes each and hit its 20-minute limit); the backup job runs them.
    An over-budget run fails with "PR CI over the 20-minute budget"; open an optimization issue/lane for it.
