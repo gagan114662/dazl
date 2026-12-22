@@ -8,7 +8,8 @@
 # environment with aiohttp, creates a service token if there is none (printed nowhere: it lives in
 # ~/.config/dazl-buyer-gateway/secrets.env, readable by you only) and starts the gateway on 127.0.0.1 as a systemd user service,
 # its port held by a socket unit. Running it again installs the newest main next to the old release and switches to it, letting
-# the calls the old one is running finish first; the old release stays for a rollback.
+# the calls the old one is running finish first (not the first time over a gateway installed without the socket unit: that one is
+# stopped the old way, so run it then with no search running); the old release stays for a rollback.
 # Settings (environment): DAZL_REF (branch or commit, default main), DAZL_GATEWAY_PORT (default 8901), DAZL_NO_SERVICE=1 (install
 # and check only, do not touch systemd), DAZL_CLAUDE_CODE=1 and DAZL_CODEX_COMMAND (written to the service when set at install).
 # Sign-ins are yours to make as the service user afterwards: `claude auth login` for the Claude plan; the ChatGPT plan is called as a

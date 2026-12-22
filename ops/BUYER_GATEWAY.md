@@ -23,13 +23,14 @@ own user. `GET /health` (with the token) reports `claude_code`, `codex_test`, `p
 
 ## Restarts and stops
 
-A gateway asked to stop (SIGTERM from systemd, or Ctrl-C) finishes the calls it is running before it exits, so a restart does
-not end a search in progress with no leads (#2124):
+A gateway asked to stop (SIGTERM, which is how systemd stops it) finishes the calls it is running before it exits, so a restart
+does not end a search in progress with no leads (#2124):
 
 - `/health` keeps answering 200, with `"draining": true`, and the search bridge (`ops/transport_launcher.py`) keeps answering.
-- A new `/api/hermes/analyze` waits until the running calls are done (at most its 15 s queue wait), then gets 429
-  `gateway_refused`, the answer a full gateway gives. The app asks again about 2 s later, by then of the next process; if it is
-  refused twice more it leaves that one question unanswered at no charge.
+- A new `/api/hermes/analyze` waits until the running calls are done, but no longer than until 10 s before its caller gives up
+  (from `X-Dazl-Deadline-Ms`; its 15 s queue wait without one) or 10 s before the gateway's own wait below runs out. Then it
+  gets 429 `gateway_refused`, the answer a full gateway gives. The app asks again about 2 s later, by then of the next process;
+  if it is refused twice more it leaves that one question unanswered at no charge.
 - Every answer closes its connection, and the gateway waits for connections a caller kept open to close rather than closing
   them itself, since a question may already be on its way down one.
 - All of this takes at most 120 s (`DRAIN_MAX_S`, the app's own wait for an answer); then it closes its ports and exits.
@@ -45,6 +46,9 @@ The unit that runs it must allow this. `install-buyer-gateway.sh` writes these s
 - `TimeoutStopSec=150`, longer than `DRAIN_MAX_S`, before systemd stops it by force.
 - `transport_launcher.py` and `hermes_buyer_gateway.py` from the same release: the launcher runs its two ports through the
   gateway's `serve`.
+
+The first install of these units over a gateway installed before them stops the old gateway the old way, cutting any call it
+is running: run it when `/health` shows no call running (see below). Later installs and restarts let running calls finish.
 
 To stop a gateway, stop its units: `systemctl --user stop dazl-buyer-gateway.socket dazl-buyer-gateway.service` (without the
 socket, the next question starts it again). Never stop it with `kill` or `pkill` by name: a gateway started through Hermes has

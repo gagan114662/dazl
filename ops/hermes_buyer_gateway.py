@@ -13,6 +13,10 @@ DEADLINE_HEADER = 'X-Dazl-Deadline-Ms'
 # (web/lib/llm/subscription-provider.ts), and every running call was asked before the stop, so after this long nobody
 # is waiting for any of them. A unit's TimeoutStopSec must be longer (ops/install-buyer-gateway.sh).
 DRAIN_MAX_S = 120
+# A question held while the gateway stops gets its busy answer this long before its caller would give up on it (the
+# deadline header) or the stop's own wait runs out, whichever is first: a question cut without an answer counts as
+# possibly billed.
+STOP_ANSWER_MARGIN_S = 10
 
 def object_schema(properties):
     return {'type': 'object', 'properties': properties, 'required': list(properties), 'additionalProperties': False}
@@ -566,11 +570,14 @@ def plans_complete(payload, *, claude, codex, ledger):
 
 
 class Drain:
-    """Whether an app's server is stopping (serve). While it is, every answer closes its connection, so the server never
-    has to close a connection a caller may already be sending its next question down."""
+    """Whether an app's server is stopping (serve), the loop time its wait for running calls ends, and how many calls
+    are running. While stopping, every answer closes its connection, so the server never has to close a connection a
+    caller may already be sending its next question down."""
 
     def __init__(self):
         self.draining = False
+        self.ends = None
+        self.running = lambda: 0
 
     def middleware(self):
         from aiohttp import web
@@ -618,9 +625,9 @@ async def serve(sites, *, drain_max_s=DRAIN_MAX_S, stop=None, environ=None):
 
     #2124: a restart that cut a running call ended the whole search, since the app counts a lost answer as possibly
     billed. Stopping, the gateway goes on answering /health, lets every running call finish and be answered, and only
-    then stops listening and exits. A new question waits for those calls (at most its queue deadline) and then gets the
-    busy answer (gateway_refused: nothing ran, so the app asks again, by then of the next process, or goes on without
-    that one answer). The search bridge goes on answering meanwhile.
+    then stops listening and exits. A new question waits for those calls (at most until shortly before its caller would
+    give up) and then gets the busy answer (gateway_refused: nothing ran, so the app asks again, by then of the next
+    process). The search bridge goes on answering meanwhile.
 
     It waits for every connection to close rather than closing one itself: a question can already be on its way down a
     connection the caller kept open, and the app counts a question lost that way as possibly billed too. Every answer
@@ -646,16 +653,18 @@ async def serve(sites, *, drain_max_s=DRAIN_MAX_S, stop=None, environ=None):
     def open_connections():
         return sum(len(runner.server.connections) for runner in runners)
 
-    async def until_closed():
-        # aiohttp tells nothing when a connection closes, so this looks every 50 ms.
-        while open_connections():
+    async def until_quiet():
+        # A call whose caller has gone is waited for too: aiohttp 3.9 drops its connection at once, and a process that
+        # exited around it would wait for its thread with no port open. aiohttp tells nothing when a connection
+        # closes, so this looks every 50 ms.
+        while open_connections() or any(drain.running() for drain in drains):
             await asyncio.sleep(0.05)
 
     async def finish():
-        await until_closed()
+        await until_quiet()
         for site in started:
             await site.stop()
-        await until_closed()  # one accepted just before its listener closed
+        await until_quiet()  # one accepted just before its listener closed
 
     try:
         for app, port in sites:
@@ -664,15 +673,18 @@ async def serve(sites, *, drain_max_s=DRAIN_MAX_S, stop=None, environ=None):
                 drain = app[drain_key()] = Drain()
                 app.middlewares.insert(0, drain.middleware())
             drains.append(drain)
-            runner = web.AppRunner(app, access_log=None)
+            # After a wait that ran out, cleanup gives what is still open 5 s, not aiohttp's 60, so the whole stop stays
+            # inside the unit's TimeoutStopSec.
+            runner = web.AppRunner(app, access_log=None, shutdown_timeout=5)
             await runner.setup()
             runners.append(runner)
             site = web.SockSite(runner, inherited.pop(port)) if port in inherited else web.TCPSite(runner, '127.0.0.1', port)
             await site.start()
             started.append(site)
         await stop.wait()
+        ends = loop.time() + drain_max_s
         for drain in drains:
-            drain.draining = True
+            drain.draining, drain.ends = True, ends
         print('gateway_draining connections=%d' % open_connections(), file=sys.stderr, flush=True)
         try:
             await asyncio.wait_for(finish(), drain_max_s)
@@ -713,6 +725,7 @@ def create_app(token, complete=None, codex=None, codex_ready=None, plans=None):
     import contextvars
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix='hermes-complete')
     drain = Drain()
+    drain.running = lambda: counts['started'] - counts['finished']
     def release():
         nonlocal admitted
         admitted -= 1
@@ -730,12 +743,13 @@ def create_app(token, complete=None, codex=None, codex_ready=None, plans=None):
         counts[reason] += 1
         return web.json_response({'error': 'gateway_' + reason}, status=429)
 
-    async def turned_away(deadline, own=0):
-        # While the gateway stops, a question waits for the calls still running (or its queue deadline) before it gets the
-        # busy answer: the app asks again within seconds and then goes on without it, and the next process takes questions
-        # only once these calls are done. `own` is the caller's own place among them, when it holds one.
+    async def turned_away(hold):
+        # While the gateway stops, a question waits for the calls still running before it gets the busy answer: the app
+        # asks again within seconds, twice, and then goes on without it, and the next process takes questions only once
+        # these calls are done. Calls that waited for a slot are not running and are not waited for.
         loop = asyncio.get_running_loop()
-        while admitted > own and loop.time() < deadline:
+        until = min(hold, drain.ends - STOP_ANSWER_MARGIN_S)
+        while drain.running() and loop.time() < until:
             await asyncio.sleep(0.05)
         return refuse('refused')
 
@@ -753,12 +767,14 @@ def create_app(token, complete=None, codex=None, codex_ready=None, plans=None):
         # A caller can shorten, never extend, the queue deadline. Convert to
         # monotonic time once. Older clients still get the gateway limit.
         raw = request.headers.get(DEADLINE_HEADER)
+        hold = deadline  # how long a question may be held while the gateway stops
         if raw is not None:
             if not (0 < len(raw) <= 15 and raw.isascii() and raw.isdecimal()):
                 return web.json_response({'error': 'invalid_deadline'}, status=400)
-            deadline = min(deadline, loop.time() + (int(raw) / 1000 - time.time()))
+            caller = loop.time() + (int(raw) / 1000 - time.time())
+            deadline, hold = min(deadline, caller), caller - STOP_ANSWER_MARGIN_S
         if drain.draining:
-            return await turned_away(deadline)
+            return await turned_away(hold)
         if admitted >= concurrency * 2:
             return refuse('refused')
         if deadline <= loop.time():
@@ -798,7 +814,7 @@ def create_app(token, complete=None, codex=None, codex_ready=None, plans=None):
             if loop.time() >= deadline:
                 return refuse('expired')
             if drain.draining:  # it waited for a slot while the gateway began to stop: nothing has run yet
-                return await turned_away(deadline, own=1)
+                return await turned_away(hold)
             try:
                 future = loop.run_in_executor(pool, contextvars.copy_context().run, call, payload)
                 dispatched = True

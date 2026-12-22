@@ -860,7 +860,7 @@ class RestartDrain(unittest.IsolatedAsyncioTestCase):
     sent while the old process has gone and the new one is starting must wait for the new one instead of being refused."""
 
     async def test_a_restart_answers_the_running_call_and_the_next_process_answers_what_came_in_between(self):
-        import asyncio, json, re, signal, socket, subprocess, sys, tempfile
+        import asyncio, contextlib, json, re, signal, socket, subprocess, sys, tempfile
         from aiohttp import ClientSession, ClientTimeout, TCPConnector
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
@@ -901,18 +901,37 @@ class RestartDrain(unittest.IsolatedAsyncioTestCase):
                     return seen
             self.fail('%s never logged; it wrote %r' % (word, seen))
 
+        async def off_loop(blocking, unblock, *args):
+            # A thread blocked on a fifo or a pipe outlives a cancelled wait and would keep the test run from ending, so a
+            # wait that runs out first unblocks it: the other end of the fifo opened, or the gateway killed.
+            waiting = asyncio.ensure_future(asyncio.to_thread(blocking, *args))
+            if not (await asyncio.wait({waiting}, timeout=30))[0]:
+                unblock()
+                with contextlib.suppress(Exception):
+                    await waiting
+                self.fail('%s%r still waiting after 30 s' % (blocking.__name__, args[1:]))
+            return waiting.result()
+
+        def fifo(path, mode):
+            other_end = os.O_RDONLY if mode == 'w' else os.O_WRONLY
+            return off_loop(through_fifo, lambda: os.close(os.open(path, other_end | os.O_NONBLOCK)), path, mode)
+
+        def logged(proc, word):
+            return off_loop(read_until, proc.kill, proc, word)
+
         # This client opens a connection per request; the connection kept open between requests is `kept` below.
         client = ClientSession(headers={'Authorization': 'Bearer restart-fixture-token'}, timeout=ClientTimeout(total=30),
                                connector=TCPConnector(force_close=True))
         self.addAsyncCleanup(client.close)
         model = 'http://127.0.0.1:%d' % model_port
 
-        async def kept_health():
-            kept_writer.write(b'GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer restart-fixture-token\r\n\r\n')
+        async def kept_send(method, path, body=b''):
+            kept_writer.write(b'%s %s HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer restart-fixture-token\r\n'
+                              b'Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s' % (method, path, len(body), body))
             await kept_writer.drain()
             head = (await asyncio.wait_for(kept_reader.readuntil(b'\r\n\r\n'), 30)).decode().lower()
             body = json.loads(await kept_reader.readexactly(int(re.search(r'content-length: (\d+)', head).group(1))))
-            return head.split(' ')[1], 'connection: close' in head, body['draining']
+            return head.split(' ')[1], 'connection: close' in head, body
 
         async def ask(prompt):
             async with client.post(model + '/api/hermes/analyze', json={'prompt': prompt, 'max_tokens': 1024}) as response:
@@ -926,11 +945,12 @@ class RestartDrain(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await health(), (200, False))
         kept_reader, kept_writer = await asyncio.open_connection('127.0.0.1', model_port)
         self.addCleanup(kept_writer.close)
-        self.assertEqual(await kept_health(), ('200', False, False))
+        status, closing, body = await kept_send(b'GET', b'/health')
+        self.assertEqual((status, closing, body['draining']), ('200', False, False))
         held = asyncio.create_task(ask('HOLD research turn for the company on the evidence page'))
-        await asyncio.to_thread(through_fifo, started, 'r')
+        await fifo(started, 'r')
         old.send_signal(signal.SIGTERM)
-        await asyncio.to_thread(read_until, old, 'gateway_draining')
+        await logged(old, 'gateway_draining')
 
         self.assertEqual(await health(), (200, True))
         turned = asyncio.create_task(ask('Research turn asked while the gateway stops'))
@@ -939,12 +959,14 @@ class RestartDrain(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(held.done())
         self.assertFalse(turned.done())
 
-        await asyncio.to_thread(through_fifo, release, 'w')
+        await fifo(release, 'w')
         self.assertEqual((await held)[0], 200)
         self.assertEqual(await turned, (429, {'error': 'gateway_refused'}))
-        self.assertEqual(await kept_health(), ('200', True, True))
+        question = json.dumps({'prompt': 'Research turn sent down the connection kept from before the stop', 'max_tokens': 1024})
+        self.assertEqual(await kept_send(b'POST', b'/api/hermes/analyze', question.encode()),
+                         ('429', True, {'error': 'gateway_refused'}))
         self.assertEqual(await asyncio.wait_for(kept_reader.read(), 30), b'')
-        await asyncio.to_thread(read_until, old, 'gateway_drained')
+        await logged(old, 'gateway_drained')
         self.assertEqual(await asyncio.to_thread(old.wait, 20), 0)
 
         between = asyncio.create_task(ask('Research turn asked between the two processes'))
@@ -953,6 +975,94 @@ class RestartDrain(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((status, answer['response']), (200, '{"companies": []}'))
         new.send_signal(signal.SIGTERM)
         self.assertEqual(await asyncio.to_thread(new.wait, 20), 0)
+
+
+class StopHolding(unittest.IsolatedAsyncioTestCase):
+    """#2124: while the gateway stops, a question that has not run waits for the running calls and then gets the busy
+    answer, which the app may safely ask again. A question still waiting for a slot when the stop began waits for the
+    running calls only, not for other waiting questions; and every held question is answered before its caller gives up
+    or the stop's own wait runs out, since an unanswered question counts as possibly billed."""
+
+    async def serve_eight_running(self):
+        import asyncio, threading
+        from aiohttp import ClientSession, ClientTimeout, web
+        release, all_entered, lock, started = threading.Event(), threading.Event(), threading.Lock(), []
+
+        def complete(payload):
+            with lock:
+                started.append(payload['prompt'])
+                if len(started) == 8:
+                    all_entered.set()
+            release.wait(20)
+            return {'response': '{"companies": []}', 'model': gateway.MODEL, 'usage': {'input_tokens': 2140, 'output_tokens': 96}}
+
+        app = gateway.create_app('local-fixture', complete=complete)
+        runner = web.AppRunner(app, access_log=None)
+        await runner.setup()
+        self.addAsyncCleanup(runner.cleanup)
+        await web.TCPSite(runner, '127.0.0.1', 0).start()
+        url = 'http://127.0.0.1:%d' % runner.addresses[0][1]
+        client = ClientSession(headers={'Authorization': 'Bearer local-fixture'}, timeout=ClientTimeout(total=40))
+        self.addAsyncCleanup(client.close)
+
+        async def ask(prompt, deadline_ms=None):
+            headers = {} if deadline_ms is None else {gateway.DEADLINE_HEADER: str(deadline_ms)}
+            async with client.post(url + '/api/hermes/analyze', headers=headers, json={'prompt': prompt}) as response:
+                return response.status, await response.json()
+
+        running = [asyncio.create_task(ask('Research turn %d' % i)) for i in range(8)]
+        self.addAsyncCleanup(asyncio.gather, *running, return_exceptions=True)
+        self.addCleanup(release.set)
+        self.assertTrue(await asyncio.to_thread(all_entered.wait, 5))
+        return app[gateway.drain_key()], ask, running, release, started, client, url
+
+    async def test_questions_waiting_for_a_slot_at_the_stop_are_answered_busy_once_the_running_calls_finish(self):
+        import asyncio
+        drain, ask, running, release, started, client, url = await self.serve_eight_running()
+        queued = [asyncio.create_task(ask('Research turn queued before the stop %d' % i)) for i in range(2)]
+        for _ in range(100):
+            async with client.get(url + '/health') as response:
+                if (await response.json())['admission']['queued'] == 2:
+                    break
+            await asyncio.sleep(0.01)
+        drain.draining, drain.ends = True, asyncio.get_running_loop().time() + gateway.DRAIN_MAX_S
+        new = asyncio.create_task(ask('Research turn asked after the stop'))
+        await asyncio.sleep(0.3)
+        self.assertFalse(any(task.done() for task in queued + [new]))
+        release.set()
+        self.assertEqual([status for status, _ in await asyncio.gather(*running)], [200] * 8)
+        answers = await asyncio.wait_for(asyncio.gather(*queued, new), 3)
+        self.assertEqual(answers, [(429, {'error': 'gateway_refused'})] * 3)
+        self.assertEqual(len(started), 8)
+
+    async def test_a_held_question_is_answered_before_its_caller_or_the_stop_gives_up(self):
+        import asyncio, time
+        drain, ask, running, release, started, client, url = await self.serve_eight_running()
+        loop = asyncio.get_running_loop()
+        drain.draining, drain.ends = True, loop.time() + gateway.DRAIN_MAX_S
+        # The app sends its own give-up time; 11.5 s from now leaves 1.5 s before the busy answer is due.
+        began = loop.time()
+        self.assertEqual(await ask('Research turn with little time left', int(time.time() * 1000) + 11500),
+                         (429, {'error': 'gateway_refused'}))
+        self.assertLess(loop.time() - began, 4)
+        drain.ends = loop.time() + 11.5
+        began = loop.time()
+        self.assertEqual(await ask('Research turn with time to spare', int(time.time() * 1000) + 100000),
+                         (429, {'error': 'gateway_refused'}))
+        self.assertLess(loop.time() - began, 4)
+        self.assertFalse(any(task.done() for task in running))
+        release.set()
+        self.assertEqual([status for status, _ in await asyncio.gather(*running)], [200] * 8)
+        self.assertEqual(len(started), 8)
+
+
+class SocketHandoff(unittest.TestCase):
+    def test_sockets_named_for_another_process_are_not_taken_and_no_child_sees_them(self):
+        # systemd names the process its sockets are for (LISTEN_PID, sd_listen_fds(3)); a gateway started by another
+        # program that kept these variables must not take that process's descriptors as its listening sockets.
+        environ = {'LISTEN_PID': str(os.getppid()), 'LISTEN_FDS': '2', 'LISTEN_FDNAMES': 'model:search', 'HOME': '/home/gateway'}
+        self.assertEqual(gateway.listening_sockets(environ), {})
+        self.assertEqual(environ, {'HOME': '/home/gateway'})
 
 
 if __name__ == '__main__':
