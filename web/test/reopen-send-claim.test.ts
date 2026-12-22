@@ -63,7 +63,7 @@ test('a send that throws is never resent: claim stays, retry and skip are refuse
   assert.throws(() => skipReopen(db, 'A', tid), /send_uncertain/)
   assert.equal(sends, 1)
 })
-for (const [status, replaced] of [[401, false], [401, true], [503, false]] as const) {
+for (const [status, replaced, reason] of [[401, false, 'UNAUTHENTICATED'], [401, true, 'UNAUTHENTICATED'], [403, false, 'PERMISSION_DENIED'], [503, false, 'UNAVAILABLE']] as const) {
   test(`#1804: warm re-open after a successful refresh and Gmail send HTTP ${status}${replaced ? ' from the old connection' : ''}`, async t => {
     const db = mk(); t.after(() => db.close())
     const tid = await seed(db)
@@ -75,7 +75,7 @@ for (const [status, replaced] of [[401, false], [401, true], [503, false]] as co
       assert.equal(JSON.parse(String(init?.body)).threadId, tid)
       sends++
       if (replaced) await connect(db)
-      return json({ error: { code: status, status: status === 401 ? 'UNAUTHENTICATED' : 'UNAVAILABLE' } }, status)
+      return json({ error: { code: status, status: reason } }, status)
     }
     const send = () => sendReopen(db, 'A', tid, { env, now: NOW, master, fetchImpl })
     const refused = status === 401

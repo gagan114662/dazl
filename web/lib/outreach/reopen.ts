@@ -235,6 +235,7 @@ export async function sendReopen(db: Database.Database, tenantId: string, thread
   try {
     res = confirmedSendResult(await (d.sendFn ?? gmailSend)(token, raw, d.fetchImpl, threadId))
   } catch (e) {
+    // Only the explicit authentication refusal is proven for re-opens. A 403 still requires review.
     if (!(e instanceof GmailSendError) || e.status !== 401) throw new OutreachError('send_uncertain')
     const reason = db.transaction(() => {
       const released = db.prepare("UPDATE reopen_messages SET status = 'draft', sent_at = NULL WHERE tenant_id = ? AND thread_id = ? AND status = 'approved' AND sent_at = ?").run(tenantId, threadId, now)
