@@ -4,8 +4,8 @@ import { publicMeta, SITE_BASE, SUPPORT_EMAIL } from '@/lib/site'
 import { FREE_BETA_TERMS } from '@/lib/legal/policy'
 import { liveBillingAvailable } from '@/lib/beta'
 import { PLAN_PRICE_USD_MONTHLY } from '@/lib/plans'
-import { proOfferLines } from '@/lib/billing/pro-offer-copy'
-import { proAllowance } from '@/lib/billing/pro-allowance'
+import { proBuyMoreAnswer, proOfferLines } from '@/lib/billing/pro-offer-copy'
+import { proSearchOffer } from '@/lib/billing/trial-budget'
 import { connection } from 'next/server'
 import { readPublicTrialAllowance } from '../trial-allowance'
 
@@ -22,14 +22,13 @@ async function PricingAllowance() {
 async function ProOffer({ compact = false }: { compact?: boolean }) {
   await connection()
   if (!liveBillingAvailable()) return compact ? 'Payments are not available. There is nothing to buy on this page. Check your plan in the app for your remaining allowance.' : null
-  const included = proAllowance()?.searchesPerMonth ?? null
-  if (compact && included) return <>Yes. Pro includes {included} searches a month that you start yourself, in a workspace with no connected provider account. <a className="underline" href="/app/billing">Review the Pro plan</a></>
-  if (compact) return <>No. Pro does not increase your free search allowance. <a className="underline" href="/app/billing">Review the optional Pro plan</a></>
+  const offer = proSearchOffer()
+  if (compact) { const answer = proBuyMoreAnswer(offer); return <>{answer.text} <a className="underline" href="/app/billing">{answer.link}</a></> }
   return (
     <section className="mt-6 rounded-3xl bg-dazl-ink p-8 text-dazl-canvas" aria-label="Optional Pro plan">
       <h2 className="text-3xl font-semibold">Pro · US${PLAN_PRICE_USD_MONTHLY.pro} per month</h2>
       <div className="mt-3 space-y-2">
-        {proOfferLines(included ?? 0).map(line => <p key={line}>{line}</p>)}
+        {proOfferLines(offer).map(line => <p key={line}>{line}</p>)}
         <p>Renews monthly until canceled. You can stay on Free.</p>
       </div>
       <a className="mt-6 inline-flex min-h-12 items-center gap-3 rounded-full bg-dazl-canvas px-6 font-medium text-dazl-ink hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-dazl-canvas" href="/app/billing" data-testid="pricing-pro-cta">Review Pro in Dazl <span aria-hidden="true">→</span></a>
