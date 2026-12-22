@@ -36,24 +36,36 @@ function countriesForPlace(query: string): string[] {
   return countries.length ? countries : regions
 }
 
-export function resolveSearchMarket(brief: string, profile?: Partial<SearchMarket> | null, account?: Partial<SearchMarket> | null): SearchMarket {
-  // Keep the full brief for the planner. Only explicit positive places can steer provider location.
+function readMarkets(brief: string) {
   const { query, omitted } = audienceParts(brief)
   const exclusions = omitted.flatMap(part => part.split(/[;,]/).flatMap(segment => segment.split(conjunction)))
   const excluded = new Set(exclusions.flatMap(place => {
     const code = marketCountry(place)
     return code ? [code] : countriesIn(place.trim())
   }))
-  if (!query && excluded.size) return { country: null, language: null }
   // Keep comma-qualified cities together. A conjunction only separates places if both sides resolve.
   const coordinated = query.split(conjunction).map((part, i) => countriesForPlace(i ? `near ${part}` : part))
   const namedPlaces = coordinated.filter(countries => countries.length > 0)
-  const queryCountries = [...new Set(namedPlaces.length > 1 ? namedPlaces.flat() : countriesForPlace(query))]
-  // A country mentioned in an excluded buyer type cannot set a default.
-  // It conflicts with a stated destination only when the country itself was excluded.
-  const conflict = queryCountries.length === 1 && exclusions.some(place =>
-    countryName(place.trim().replace(/^(?:in|au|aux|en)\s+/iu, '')) === queryCountries[0])
-  if (queryCountries.length > 1 || conflict) return { country: null, language: null }
+  const countries = [...new Set(namedPlaces.length > 1 ? namedPlaces.flat() : countriesForPlace(query))]
+  // A country in an excluded buyer type does not exclude the whole country.
+  const excludedCountries = new Set(exclusions.map(place =>
+    countryName(place.trim().replace(/^(?:in|au|aux|en)\s+/iu, ''))).filter((code): code is string => !!code))
+  return { query, excluded, countries, excludedCountries }
+}
+
+export const MAX_SEARCH_MARKETS = 4
+export function searchMarketTasks(brief: string): { country: string; original: string }[] | null {
+  const { countries, excludedCountries } = readMarkets(brief)
+  const markets = countries.filter(country => !excludedCountries.has(country))
+  if (markets.length > MAX_SEARCH_MARKETS) return null
+  return markets.map(country => ({ country, original: brief }))
+}
+
+export function resolveSearchMarket(brief: string, profile?: Partial<SearchMarket> | null, account?: Partial<SearchMarket> | null): SearchMarket {
+  // Keep the full brief for the planner. Only explicit positive places can steer provider location.
+  const { query, excluded, countries: queryCountries, excludedCountries } = readMarkets(brief)
+  if (!query && excluded.size) return { country: null, language: null }
+  if (queryCountries.length > 1 || (queryCountries.length === 1 && excludedCountries.has(queryCountries[0]))) return { country: null, language: null }
   const savedProfile = profileMarket(profile)
   const profileCountry = savedProfile.country && !excluded.has(savedProfile.country) ? savedProfile.country : null
   const savedAccount = isoCountry(account?.country)
