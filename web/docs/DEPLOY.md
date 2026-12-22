@@ -36,36 +36,87 @@ instead, and the box only downloads, verifies and unpacks it.
   for any commit on main, also one from before `ops/prod` existed: the manifest tool is taken from the workflow's own
   commit (a second checkout, `.prod-tools`), never from the commit being built.
 
-### Install the v2 deploy tools
+### Install the release installer (the one step that needs root)
 
-Run once as root from the top of a reviewed checkout protected from changes by other users. Compare any existing
-scripts and unit with the reviewed files before replacing them. Resolve unexpected differences first. Keep the run
-environment separate. See the [production runbook](../../ops/prod/README.md) for upgrades and bridge compatibility.
+Only two files are installed by hand: the installer and the runner. Every other script travels with the release it
+deploys: the installer fetches `main`, refuses a commit that is not on it, unpacks that commit's `ops/` folder under
+`/usr/local/lib/dazl-release/<sha>/`, and runs that release's own scripts, first on staging and then on production.
+The workflow and `ops/prod/README.md` describe the same steps.
+
+Run once as root from the top of a reviewed checkout protected from changes by other users, taking every file below from that one commit (the same commit gives the `<sha>` the block ends with, and the one any rollback copies back from). Compare any existing
+scripts and unit with the reviewed files before replacing them, and keep a copy of every file the block below replaces or deletes, and note the ones that did not exist (for the
+rollback of this install, below). Keep the run environment separate. Then, with `<sha>` the commit to start from:
 
 ```bash
 (
   set -eu
   install -d -o root -g root -m 755 /usr/local/lib/dazl-prod /etc/dazl-prod/ports
-  install -o root -g root -m 755 \
-    ops/prod/deploy-prod.sh ops/prod/pull-release.sh ops/prod/run-release.sh \
-    ops/prod/check-pages.py ops/prod/check-hydration.mjs ops/prod/check-bridge.py \
-    /usr/local/lib/dazl-prod/
+  install -o root -g root -m 755 ops/release/installer.sh /usr/local/lib/dazl-prod/deploy-prod.sh
+  install -o root -g root -m 755 ops/prod/run-release.sh /usr/local/lib/dazl-prod/run-release.sh
   install -o root -g root -m 644 'ops/prod/dazl-prod@.service' /etc/systemd/system/
+  install -o root -g root -m 755 ops/staging/deploy.sh ops/staging/pull-prebuilt.sh ops/staging/recovery_point.py \
+    ops/staging/contain.py ops/carry-static.sh ops/health-smoke.mjs /usr/local/lib/dazl-staging/
+  for old in pull-release.sh check-pages.py check-hydration.mjs check-bridge.py; do rm -f "/usr/local/lib/dazl-prod/$old"; done
   systemctl daemon-reload
+  /usr/local/lib/dazl-prod/deploy-prod.sh --prepare <sha>
   ops/prod/check-installed.sh
 )
 ```
 
-**Require exit 0 from `ops/prod/check-installed.sh`.** With no arguments it compares all six files and the unit
-template against the checkout by SHA-256. Look for seven `installed = repo` lines. As root it also checks that
-`ubuntu` can read and execute `run-release.sh`. Stop on any mismatch or access error. The deploy separately checks
+`--prepare` unpacks the commit's scripts without releasing anything, so `--rollback` and `--status` have a release to
+use. The first real run of a release's production scripts is its production deploy; staging only checks that they parse.
+
+**Rollback of this install:** put the saved copies back: `deploy-prod.sh`, `run-release.sh` and the unit in
+`/usr/local/lib/dazl-prod/` and `/etc/systemd/system/`, and `deploy.sh`, `pull-prebuilt.sh` and `recovery_point.py` in
+`/usr/local/lib/dazl-staging/` (remove `contain.py`, `carry-static.sh` and `health-smoke.mjs` there only if they were not there
+before). Also put back the helpers the block deletes from `/usr/local/lib/dazl-prod/` (`pull-release.sh`, `check-pages.py`,
+`check-hydration.mjs`, `check-bridge.py`) from the copies you kept, and take the restored files from the same reviewed commit as
+the scripts they came with, never from a newer one. For each of `contain.py`, `carry-static.sh` and `health-smoke.mjs` in `/usr/local/lib/dazl-staging/`, put back the copy you saved when one existed and remove the file when none did; the same goes for every other path the block writes, so each ends with its prior contents or its prior absence. Then `systemctl daemon-reload`. The releases already running keep serving; the installer's store under
+`/usr/local/lib/dazl-release/` can stay. The #1083 migration (`ops/owner/migrate-prod-app-user-1083.sh`) installs and, on
+`--rollback`, restores the same two production files; it is not a second bootstrap.
+
+**Who does what:** the root commands above are the only part a person runs on the box. Dispatching the production
+workflow and reading its result need no root and can be done by anyone allowed to run workflows.
+
+**Require exit 0 from `ops/prod/check-installed.sh`.** With no arguments it compares the two installed files and the unit
+template against the checkout by SHA-256. Look for three `installed = repo` lines. As root it also checks that
+`dazl-prod`, the service unit's user, can read and execute `run-release.sh`. Stop on any mismatch or access error. The deploy separately checks
 that the scripts and their parent directories are root-owned and protected against other users writing to them.
 Use real files and directories. Symlinks and the old `legacy-v1` script are unsuitable.
 
 The blue/green pair uses **:3104 and :3105**. Before starting the spare instance, v2 writes `DAZL_RELEASE` to
 `/etc/dazl-prod/ports/<port>.conf`. The `dazl-prod@.service` template reads that file and runs
-`/usr/local/lib/dazl-prod/run-release.sh %i` as `ubuntu`. The runner loads the release's `.release.env` and starts
+`/usr/local/lib/dazl-prod/run-release.sh %i` as `dazl-prod`. The runner loads the release's `.release.env` and starts
 Next.js. Let v2 manage the instances, port files and boot settings.
+
+### Serve page files ahead of the app (one-time, as root)
+
+Next lists its page files once, when it starts, so a running release cannot serve files a newer or older release built.
+After the new release has passed its local checks and before Caddy switches, the deploy adds the page files of the live
+release and the new one to `/var/lib/dazl-static`, as the app user (root never reads the release folders). After the switch has
+held it drops the files of older releases. Caddy serves that folder first and sends misses to the app, so a tab opened on either
+version keeps working after a switch, and `--rollback` needs no restart, download or wait. The deploy refuses to start without the
+folder, and refuses to switch unless `https://dazl.ai/_next/static/dazl-static-probe` answers with the value the publisher just wrote there. A page file whose name is already served with other bytes stops the deploy before anything is added.
+
+```
+install -d -o dazl-prod -g dazl-prod -m 755 /var/lib/dazl-static
+```
+
+(`dazl-prod` is the app user the service unit runs as, `PROD_APP_USER`; the web server only needs to read the folder, and the publisher sets world-readable modes itself.) Put the file server in its own file and add `import /etc/caddy/dazl-static.caddy` as a line of the dazl.ai site block, before
+the `reverse_proxy localhost:<port>` line the deploy rewrites. The deploy's port reader stops at a closing brace, so the
+braces must live in the imported file. Then `caddy validate` and reload:
+
+```
+# /etc/caddy/dazl-static.caddy
+route /_next/static/* {
+	file_server {
+		root /var/lib/dazl-static
+		pass_thru
+	}
+}
+```
+
+To undo, remove the `import` line and the folder; the deploy then stops at its first check until the folder is back.
 
 ### Deploy a reviewed release
 
@@ -97,6 +148,11 @@ the ops door. Never use the script directly to bypass that check. Run only one d
    keep both releases running and confirm the routing before retrying.
 
 ### Health probes
+
+One rule decides whether an answer is ready: HTTP 200, a JSON object whose `ok` is true, and a full 40-hex `commit`
+(`ops/health-judge-vectors.json`, version 1). `ops/health-smoke.mjs` holds it for the deploys and checks; the independent
+probes (`ops/uptime/probe.mjs`, the off-host check, its AWS function, the capacity and live-check scripts) each carry a copy
+so none depends on another's files, and each one's test runs every vector. Reading only which commit is serving stays separate.
 
 Probes for a process manager or load balancer: liveness `/api/health/live` (no store touched); `/api/health` adds whether each configured database (SQLite, Postgres when `DATABASE_URL` is set) answers, 503 if not (`node ops/health-smoke.mjs http://127.0.0.1:<live-port> <sha>` exits 0 only when it is ok with that commit); readiness `/api/ready` (same as `/api/health/ready`: store, schema, scan queue). Deep health `/api/health/deep` (not read by any deploy; answered from a 15 s cache): 200 only when the store accepts a write, no scan is stuck in `running` past the reaper limit, and a model-provider credential is present and the provider has not refused the app's own key on its most recent real call (rejected key or no credit; `web/lib/ops/health-deep.ts`). The provider itself is asked only when `DAZL_HEALTH_MODEL_PROBE=anthropic` is set (off by default: one no-cost request at most every `DAZL_HEALTH_MODEL_PROBE_EVERY_S`, default 300 s); a 503 names the failing checks. Errors are JSON lines on stderr (`"level":"error"`) and each request is a JSON line on stdout (`"type":"request"`); both carry `request_id`, also returned to the client as the `x-request-id` response header. E.g. `journalctl -u <service> | grep '<request id>'`.
 

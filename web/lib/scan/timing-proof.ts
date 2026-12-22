@@ -38,7 +38,7 @@ export function isDiscoveryHiringLead(lead: { signal: string; evidence_url: stri
   let url: URL
   try { url = new URL(lead.evidence_url) } catch { return false }
   if (/(^|\.)(?:jobbank\.gc\.ca|indeed\.[a-z.]+|ziprecruiter\.com|myworkdayjobs\.com|greenhouse\.io|lever\.co|ashbyhq\.com|workopolis\.com|workopia\.io)$/i.test(url.hostname)) return true
-  return /(?:^|\/)(?:jobs|careers|vacancies)(?:\/|$)/i.test(url.pathname)
+  return /(?:^|\/)(?:jobs?|careers|vacancies)(?:\/|$)/i.test(url.pathname)
 }
 
 // Discovery stores a display date separately from its origin. An index date can

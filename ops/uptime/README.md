@@ -57,7 +57,7 @@ after `probe.mjs` changes. It may be installed on the production box itself when
 still catches the app, Caddy, the certificate and DNS failing (it goes out to `https://dazl.ai` and back), but
 **not the box being off or unreachable**, so a second machine or a hosted checker is still wanted for that.
 
-**Install as a user timer** (no root; a desktop or another server): the header of `dazl-uptime.service`, or one cron line.
+**Install as a user timer** (no root; a desktop or another server): the header of `dazl-uptime.service` (copy both `probe.mjs` and `health-smoke.mjs`, which it imports), or one cron line.
 
 ## 2b. Stalled workspaces (#1090)
 

@@ -32,7 +32,10 @@ restart_proven() {
   [ -n "${R_INSTANCE:-}" ] && [ "${R_INSTANCE:-}" != "${R_OLD_INSTANCE:-}" ] && [ "${R_MAINPID:-}" != "${R_OLD_MAINPID:-}" ] || return 1
   [ "${R_DB_BOUND:-}" = 1 ] && [ "${R_ENV_STAGING:-}" = 1 ] && [ "${R_GMAIL_OFF:-}" = 1 ] && [ "${R_SAME_RELEASE:-}" = 1 ] && [ "${R_SAME_DB:-}" = 1 ]
 }
-jfield() { printf %s "$2" | grep -o "\"$1\":\"\{0,1\}[^\",}]*" | head -n 1 | sed 's/^[^:]*://; s/"//g'; }   # the FIRST (top-level) field of that name in an /api/health-style body, never a nested check's
+# One readiness verdict (ops/health-smoke.mjs --judge ready, ops/health-judge-vectors.json): prints "<commit> <instance>" for an answer that is
+# HTTP 200 with ok true and a full commit, and "- -" for anything else.
+# The judge is a verified part of this package (lib/health-smoke.mjs, listed in SHA256SUMS), so it runs without a checkout.
+ready() { local out; out=$(curl -sS --max-time "$1" -w '\n%{http_code}' "$2" 2>/dev/null) || { echo '- -'; return; }; printf '%s' "$out" | node "${HERE_PKG:-$HERE}/lib/health-smoke.mjs" --judge ready 2>/dev/null || echo '- -'; }
 SERVICE=dazl-staging.service
 sv() { systemctl show "$SERVICE" -p "$1" --value 2>/dev/null; }
 # A pending systemd job: BOTH the unit's own Job property AND the manager's job list must say "none". A failed property read or a failed listing is never "none".
@@ -68,6 +71,11 @@ file_holders_clear() {   # all of the given files that exist: true only if every
     st=$(holders_state "$rc" "$out")
     [ "$st" = none ] || { echo "open-file check for $f: $st (exit $rc) ${out:+[$out]}" >&2; return 1; }
   done
+}
+# The comparison of what /api/health says against the commit and instance the operator named: prints why it refuses, or nothing.
+identity_refusal() { # <expected commit> <expected instance> <reported commit> <reported instance>
+  [ "$3" = "$1" ] || { echo "health is not ready on $1 (it says: $3)"; return; }
+  [ "$4" = "$2" ] || echo "health reports instance $4, FIXTURE_EXPECT_INSTANCE=$2 (the service restarted or redeployed since it was read)"
 }
 [ "${FIXTURE_988_SOURCE_ONLY:-}" = 1 ] && return 0 2>/dev/null
 MODE=${1:-}; case "$MODE" in preflight|plan|apply) ;; *) echo "usage: $0 preflight|plan|apply" >&2; exit 2;; esac
@@ -131,9 +139,8 @@ assert_state() {
   REL=$(readlink -f -- "$CURRENT"); [ "$(basename "$REL")" = "$EXPECT_BUILD" ] || fail "[$where] current points to $REL, expected a release named $EXPECT_BUILD"
   [ "$(stat -c '%u' -- "$REL")" = 0 ] && [ -z "$(find "$REL" -maxdepth 1 -perm /022 -print -quit)" ] || fail "[$where] $REL is not root-owned and closed to writers"
   [ -d "$REL/web/node_modules/better-sqlite3" ] || fail "[$where] no better-sqlite3 in the release"
-  h=$(curl -fsS --max-time 5 "$LOCAL/api/health" 2>/dev/null) || fail "[$where] health does not answer"
-  [ "$(jfield ok "$h")" = true ] && [ "$(jfield commit "$h")" = "$EXPECT_BUILD" ] || fail "[$where] health is not ok on $EXPECT_BUILD: $h"
-  INST=$(jfield instance "$h"); [ "$INST" = "$EXPECT_INSTANCE" ] || fail "[$where] health reports instance $INST, FIXTURE_EXPECT_INSTANCE=$EXPECT_INSTANCE (the service restarted or redeployed since it was read)"
+  read -r HC INST <<<"$(ready 5 "$LOCAL/api/health")"
+  why=$(identity_refusal "$EXPECT_BUILD" "$EXPECT_INSTANCE" "$HC" "$INST"); [ -z "$why" ] || fail "[$where] $why"
   # the database, production, the lock
   [ -f "$STAGING_DB" ] && [ ! -L "$STAGING_DB" ] && [ "$(readlink -f -- "$STAGING_DB")" = "$STAGING_DB" ] || fail "[$where] $STAGING_DB is not a plain file at that path"
   S_ID=$(stat -c '%d:%i' -- "$STAGING_DB"); [ "$(stat -c '%h' -- "$STAGING_DB")" = 1 ] || fail "[$where] $STAGING_DB has more than one hard link"
@@ -201,9 +208,9 @@ prove_restart() {   # fills R_* from the host, then asks restart_proven. Local a
   local i h r p pid body
   for i in $(seq 1 "$HEALTH_TRIES"); do
     R_ACTIVE=$(sv ActiveState) R_SUB=$(sv SubState) R_MAINPID=$(sv MainPID) R_CONTROLPID=$(sv ControlPID) R_JOB=$(sv Job); [ "$R_JOB" = 0 ] && R_JOB=
-    h=$(curl -fsS --max-time 5 "$LOCAL/api/health" 2>/dev/null || true); R_LOCAL_OK=0; [ "$(jfield ok "$h")" = true ] && R_LOCAL_OK=1; R_LOCAL_COMMIT=$(jfield commit "$h"); R_INSTANCE=$(jfield instance "$h")
-    r=$(curl -fsS --max-time 5 "$LOCAL/api/ready" 2>/dev/null || true); R_READY_OK=0; [ "$(jfield ok "$r")" = true ] && R_READY_OK=1; R_READY_COMMIT=$(jfield commit "$r")
-    p=$(curl -fsS --max-time 8 "$PUBLIC/api/health" 2>/dev/null || true); R_PUBLIC_OK=0; [ "$(jfield ok "$p")" = true ] && R_PUBLIC_OK=1; R_PUBLIC_COMMIT=$(jfield commit "$p"); R_PUBLIC_INSTANCE=$(jfield instance "$p")
+    read -r R_LOCAL_COMMIT R_INSTANCE <<<"$(ready 5 "$LOCAL/api/health")"; R_LOCAL_OK=0; [ "$R_LOCAL_COMMIT" = - ] || R_LOCAL_OK=1
+    read -r R_READY_COMMIT _ <<<"$(ready 5 "$LOCAL/api/ready")"; R_READY_OK=0; [ "$R_READY_COMMIT" = - ] || R_READY_OK=1
+    read -r R_PUBLIC_COMMIT R_PUBLIC_INSTANCE <<<"$(ready 8 "$PUBLIC/api/health")"; R_PUBLIC_OK=0; [ "$R_PUBLIC_COMMIT" = - ] || R_PUBLIC_OK=1
     body=$(curl -fsS --max-time 8 "$PUBLIC/" 2>/dev/null || true); R_BANNER=0; printf %s "$body" | grep -qF "$BANNER" && R_BANNER=1
     pid=$R_MAINPID; R_ENV_STAGING=0 R_GMAIL_OFF=0
     if [ "$pid" -gt 0 ] 2>/dev/null && [ -r "/proc/$pid/environ" ]; then

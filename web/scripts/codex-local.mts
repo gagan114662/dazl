@@ -1,6 +1,6 @@
 // Personal QA only. The matrix's two endpoints are in-process, never listening sockets.
 import { execFile, execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
@@ -12,12 +12,21 @@ import type { fetchPublicHtml } from '../lib/net/public-fetch.ts'
 const model = 'https://codex-local.invalid'
 const sources = 'https://codex-search.invalid'
 const run = promisify(execFile)
-export const childEnv = () => ({ NODE_ENV: 'production' as const, PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR })
+// An allowlist. USER is on it because Claude Code on macOS finds its claude.ai login in the keychain under USER: without it,
+// `claude auth status` says loggedIn false on a signed-in Mac (Claude Code 2.1.353, 2026-12-22).
+export const childEnv = () => ({ NODE_ENV: 'production' as const, PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, USER: process.env.USER })
+// The command that starts Codex where its ChatGPT login lives. A machine that keeps that login under a separate user
+// sets the same DAZL_CODEX_COMMAND the buyer gateway reads (ops/BUYER_GATEWAY.md), e.g. `sudo -n -H -u dazl-codex codex`.
+// No shell runs it: it is split on spaces, so a path inside it cannot contain one.
+export function codexCommand(env: NodeJS.ProcessEnv = process.env): string[] {
+  const words = (env.DAZL_CODEX_COMMAND ?? '').trim().split(/\s+/).filter(Boolean)
+  return words.length ? words : ['codex']
+}
 export function loginFailure(error: unknown) {
   const failure = error as { killed?: boolean; code?: string } | null
   if (failure?.killed) return 'Codex login check timed out. No model calls made.'
   if (failure?.code === 'ENOENT') return 'Codex CLI not found. No model calls made.'
-  return 'Could not verify the Codex login. Sign in with ChatGPT. No API fallback.'
+  return 'Could not verify the Codex login. Sign in with ChatGPT, or set DAZL_CODEX_COMMAND to start a signed-in Codex (bench/README.md). No API fallback.'
 }
 // A managed Mac can deny CLI alias creation even when login succeeds. Ignore
 // only that exact startup warning on stderr. Reject mixed or unknown logins.
@@ -29,7 +38,8 @@ export function chatGptStatus(stdout: string, stderr: string): boolean {
 }
 
 export async function signedIn() {
-  const result = await run('codex', ['login', 'status'], { env: childEnv(), timeout: 15000 })
+  const [file, ...words] = codexCommand()
+  const result = await run(file, [...words, 'login', 'status'], { env: childEnv(), timeout: 15000 })
   return chatGptStatus(result.stdout, result.stderr)
 }
 
@@ -77,18 +87,26 @@ export function completionSchemas(): Record<string, unknown> {
 }
 export function cliTurn(luna = false) {
   const schemas = completionSchemas()
+  const [file, ...words] = codexCommand()
+  // A DAZL_CODEX_COMMAND with words before Codex (sudo -n -H -u <user>) can start it as another user, who must read the
+  // schema here. That user may not reach this folder by its path (a private TMPDIR), so the schema is named relative to
+  // the working directory Codex inherits, and only the folder and the schema are opened for reading. The prompt goes on
+  // stdin, never into a file. Plain `codex` runs as you and keeps both private.
+  const wrapped = words.length > 0
   return async (kind: string, prompt: string, signal: AbortSignal) => {
     const search = kind === 'web_search'
     const args = settings(search, luna)
     const cwd = mkdtempSync(join(tmpdir(), 'dazl-personal-'))
     try {
+      if (wrapped) chmodSync(cwd, 0o755)
       if (kind !== 'text') {
         if (!search && !Object.hasOwn(schemas, kind)) throw new Error('unknown_question')
         writeFileSync(join(cwd, 'output.json'), JSON.stringify(search ? searchSchema : schemas[kind]), { mode: 0o600 })
+        if (wrapped) chmodSync(join(cwd, 'output.json'), 0o644)
         args.push('--output-schema', 'output.json')
       }
       signal.throwIfAborted()
-      const result = run('codex', [...args, '-'], { cwd, signal, env: childEnv(), timeout: search ? 180000 : 100000, maxBuffer: 2000000 })
+      const result = run(file, [...words, ...args, '-'], { cwd, signal, env: childEnv(), timeout: search ? 180000 : 100000, maxBuffer: 2000000 })
       result.child.stdin?.on('error', () => {}).end(prompt)
       const answer = parseTurn((await result).stdout, search)
       return search ? JSON.stringify(JSON.parse(answer).groups) : answer

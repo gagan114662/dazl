@@ -1,6 +1,7 @@
 name: prod-deploy
-# Gate 4 (Gagan, approved 2026-11-16): deploy one GREEN commit to dazl.ai, then one acceptance pass. docs/CI-GATES.md.
-# ops/prod/deploy-prod.sh on the box does the DB backup (step 1), the prebuilt pull, the blue/green switch, the page +
+# Gate 4 (Gagan, approved 2026-11-16): release one GREEN commit: staging first, the acceptance checks there, then dazl.ai
+# and the same checks again. A failed step stops the job, so a failed staging check leaves dazl.ai as it was. docs/CI-GATES.md.
+# The box's installer (ops/release/installer.sh) runs that commit's own deploy scripts. There ops/prod/deploy-prod.sh does the DB backup (step 1), the prebuilt pull, the blue/green switch, the page +
 # hydration smoke and the automatic rollback on any failure. Quest closes issues only on a
 # "Quest live check (prod <sha>): PASS" line. Evidence-only entries are required checks that leave the issue open.
 on:
@@ -30,7 +31,7 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 120
     # A job-level block replaces the workflow-level one, so the two read permissions are repeated. id-token is what
     # lets this job, and only this job, ask AWS for the short-lived role below.
     permissions:
@@ -101,6 +102,55 @@ jobs:
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
           printf '%s\n' "$K" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
           printf '%s\n' "$KH" > ~/.ssh/known_hosts
+      - name: Release to staging with this commit's own scripts
+        env:
+          H: ${{ secrets.PROD_HOST }}
+          U: ${{ secrets.PROD_USER }}
+          CMD: ${{ secrets.PROD_DEPLOY_CMD || 'sudo /usr/local/lib/dazl-prod/deploy-prod.sh' }}
+          SHA: ${{ inputs.sha }}
+          MANIFEST: ${{ inputs.manifest }}
+        run: |
+          # the box records this check list's content id and refuses a pass for any other
+          [[ $MANIFEST =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "the manifest path may hold letters, digits and . _ / - only"; exit 1; }
+          out=$(ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD --staging $SHA --checks=$MANIFEST")
+          printf '%s\n' "$out"
+          # the box names this attempt; every later step and any cleanup carries it, so only this attempt's hold and records are touched
+          attempt=$(sed -n 's/^attempt=//p' <<<"$out" | tail -n 1)
+          [[ $attempt =~ ^[0-9a-f-]{36}$ ]] || { echo "the box did not name the staging attempt"; exit 1; }
+          echo "ATTEMPT=$attempt" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Staging checks (dazl.ai is not touched unless these pass)
+        env:
+          H: ${{ secrets.PROD_HOST }}
+          U: ${{ secrets.PROD_USER }}
+          CMD: ${{ secrets.PROD_DEPLOY_CMD || 'sudo /usr/local/lib/dazl-prod/deploy-prod.sh' }}
+          SHA: ${{ inputs.sha }}
+          MANIFEST: ${{ inputs.manifest }}
+        run: |
+          # A failed check gives staging back to its timer at once; the box's hold would otherwise last until it expires.
+          checks() {
+            node ops/health-smoke.mjs https://staging.dazl.ai "$SHA" 15000 || return 1
+            for p in / /sign-in /sign-up; do c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "https://staging.dazl.ai$p"); echo "$p $c"; [ "$c" = 200 ] || return 1; done
+            node ops/acceptance/run-batch.mjs "$MANIFEST" https://staging.dazl.ai "$SHA" || return 1
+          }
+          if ! checks; then
+            ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD --unhold $SHA --attempt=$ATTEMPT" || true
+            exit 1
+          fi
+      - name: Record the staging pass (the box refuses dazl.ai for a commit without it)
+        env:
+          H: ${{ secrets.PROD_HOST }}
+          U: ${{ secrets.PROD_USER }}
+          CMD: ${{ secrets.PROD_DEPLOY_CMD || 'sudo /usr/local/lib/dazl-prod/deploy-prod.sh' }}
+          SHA: ${{ inputs.sha }}
+          MANIFEST: ${{ inputs.manifest }}
+        run: ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD --staged $SHA --checks=$MANIFEST --attempt=$ATTEMPT"
       - name: Deploy (box backs up DB, smoke-tests, auto-rolls back on failure)
         env:
           H: ${{ secrets.PROD_HOST }}
@@ -108,7 +158,18 @@ jobs:
           # the flag comes from a fixed expression on the input's value (the input's own text never reaches the shell); deploy-prod.sh takes it anywhere on its command line
           CMD: ${{ secrets.PROD_DEPLOY_CMD || 'sudo /usr/local/lib/dazl-prod/deploy-prod.sh' }}${{ inputs.bridge_check == 'warn' && ' --bridge-check=warn' || '' }}
           SHA: ${{ inputs.sha }}
-        run: ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD $SHA"
+          MANIFEST: ${{ inputs.manifest }}
+        run: ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD $SHA --checks=$MANIFEST --attempt=$ATTEMPT"
+      # The role's session lasts at most an hour and this job can run for two, so cleanup asks for a fresh session of the same role (the same
+      # rule-scoped permissions, nothing wider).  The action retries without a deadline of its own, so the step is bounded: it cannot eat the margin after the staging hold or keep the rule open until the job times out.  A failed renewal fails the job, and the close below still runs (always) with the credentials it has.
+      - name: AWS role again for closing the rule (the first session may have expired)
+        if: always() && vars.PROD_DEPLOY_ROLE_ARN != ''
+        timeout-minutes: 3
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.PROD_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.PROD_AWS_REGION || 'us-east-2' }}
+          role-session-name: prod-deploy-close-${{ github.run_id }}
       - name: Close SSH to this runner (runs whether the deploy passed, failed or was cancelled)
         if: always() && vars.PROD_DEPLOY_ROLE_ARN != ''
         env:
@@ -126,20 +187,14 @@ jobs:
             case "$out" in *NotFound*) echo "$cidr is already gone" ;; *) echo "::error::could not close $cidr: $out"; exit 1 ;; esac
           done
       - name: Deployment smoke (health sha + public pages; NOT a feature check)
+        timeout-minutes: 5
         env:
           SHA: ${{ inputs.sha }}
         run: |
-          got=$(curl -fsS --max-time 15 https://dazl.ai/api/health | python3 -c 'import sys,json;print(json.load(sys.stdin)["commit"])')
-          [ "$got" = "$SHA" ] || { echo "::error::dazl.ai serves $got, not $SHA (the box rolled back?)"; exit 1; }
+          node ops/health-smoke.mjs https://dazl.ai "$SHA" 15000 || { echo "::error::dazl.ai is not healthy on $SHA (the box rolled back?)"; exit 1; }
           for p in / /sign-in /sign-up; do c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "https://dazl.ai$p"); echo "$p $c"; [ "$c" = 200 ] || exit 1; done
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
       - name: Scripted acceptance (PASS for complete issue checks, supporting evidence for partial checks)
+        timeout-minutes: 20
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ inputs.sha }}

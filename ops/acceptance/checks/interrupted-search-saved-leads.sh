@@ -3,8 +3,7 @@
 # never offered a repeat the server refuses. Read-only: one health GET, then the LIVE commit's own code is run here on the
 # recorded shape of such a search. The signed-in pages themselves, and a real interruption, are not exercised.
 set -euo pipefail
-live=$(curl -fsS --max-time 30 "$BASE_URL/api/health" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(j.commit||"")})')
-[ "$live" = "$SHA" ] || { echo "live commit is ${live:-unknown}, expected $SHA"; exit 1; }
+node ops/health-smoke.mjs "$BASE_URL" "$SHA" 30000 || { echo "FAIL: $BASE_URL is not healthy on $SHA"; exit 1; }
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 git archive "$SHA" web/lib web/package.json | tar -x -C "$tmp"
 cat > "$tmp/web/check.mts" <<'JS'

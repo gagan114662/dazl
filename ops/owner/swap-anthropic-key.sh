@@ -37,6 +37,9 @@ case "$TARGET" in
   *) echo "FAIL: unknown target; nothing changed"; exit 1 ;;
 esac
 [ -f "$FILE" ] || { echo "FAIL: $FILE is not there; nothing changed"; exit 1; }
+HEALTH_JUDGE=/usr/local/lib/dazl-staging/health-smoke.mjs
+[ -f "$HEALTH_JUDGE" ] && [ ! -L "$HEALTH_JUDGE" ] || { echo "FAIL: the installed health judge is missing; nothing changed"; exit 1; }
+[ "$(stat -c %u -- "$HEALTH_JUDGE")" = 0 ] && [ -z "$(find "$HEALTH_JUDGE" -maxdepth 0 -perm /022)" ] || { echo "FAIL: the installed health judge is not root-owned and protected; nothing changed"; exit 1; }
 python3 - "$FILE" <<'PY' || exit 1
 import os, re, shutil, sys, time
 path = os.path.realpath(sys.argv[1])  # #1083: production's file may be reached through a link; replace the file, never the link
@@ -81,12 +84,13 @@ for name in todo:
     print('%s: ...%s -> ...%s' % (name, old[-4:], new[-4:]))
 PY
 unset NEW_KEY
+# The commit staging serves once it is healthy (200, ok true: the shared verdict, ops/health-smoke.mjs); empty while it is not.
 commit_of() {
-  { curl -s --connect-timeout 2 --max-time 4 "http://127.0.0.1:$1/api/health" 2>/dev/null || true; } | python3 -c 'import sys, json
-try:
-    print(json.load(sys.stdin).get("commit") or "")
-except Exception:
-    print("")'
+  # A transfer that did not complete is not an answer, whatever it delivered before it stopped: the judge sees only the body, never curl's status.
+  local body got rc=0
+  body=$(curl -s --connect-timeout 2 --max-time 4 --max-redirs 0 -w '\n%{http_code}' "http://127.0.0.1:$1/api/health" 2>/dev/null) || rc=$?
+  if [ "$rc" = 0 ]; then got=$(printf '%s' "$body" | node "$HEALTH_JUDGE" --judge ready) || got='- -'; else got='- -'; fi
+  case "${got%% *}" in -) echo ;; *) echo "${got%% *}" ;; esac
 }
 if [ "$TARGET" = staging ]; then
   systemctl restart dazl-staging.service || { echo "FAIL: staging did not restart; the key file IS changed"; exit 1; }

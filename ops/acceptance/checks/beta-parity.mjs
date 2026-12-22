@@ -2,9 +2,12 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { verdict } from '../../health-smoke.mjs'
 
 export async function verifyParity(base, sha, request = fetch) {
-  assert.equal(base, 'https://dazl.ai', 'expected the production origin')
+  // Before the switch a release is checked on staging alone; after it, on both sites.
+  const staging = 'https://staging.dazl.ai'
+  assert.ok(base === 'https://dazl.ai' || base === staging, 'expected the production or staging origin')
   assert.match(sha || '', /^[0-9a-f]{40}$/, 'expected a full commit')
   const getPage = (url, redirect = 'error') => request(url, {
     cache: 'no-store', credentials: 'omit', redirect, signal: AbortSignal.timeout(15000),
@@ -15,10 +18,11 @@ export async function verifyParity(base, sha, request = fetch) {
     assert.equal(response.status, 200, 'unexpected HTTP status for ' + origin + pathname)
     return response
   }
-  const origins = ['https://staging.dazl.ai', base]
+  const origins = base === staging ? [staging] : [staging, base]
   const verifyHealth = async origin => {
-    const health = await (await get(origin + '/api/health')).json()
-    assert.ok(health.ok === true && health.commit === sha, 'unhealthy or unexpected revision at ' + origin)
+    const response = await get(origin + '/api/health')
+    const refused = verdict(response.status, await response.json(), { commit: sha })
+    assert.ok(!refused, 'unhealthy or unexpected revision at ' + origin + ': ' + refused)
   }
   for (const origin of origins) {
     await verifyHealth(origin)
@@ -26,7 +30,7 @@ export async function verifyParity(base, sha, request = fetch) {
     const checker = fileURLToPath(new URL('./beta_pricing.py', import.meta.url))
     // Production must show optional Pro. Staging must stay free-only.
     // Choose the expected offer from the origin, never the returned HTML.
-    const args = origin === base ? [checker, '--production'] : [checker]
+    const args = origin === staging ? [checker] : [checker, '--production']
     const result = spawnSync('python3', args, { input: page, timeout: 5000 })
     assert.equal(result.status, 0, 'unexpected public pricing at ' + origin)
 
@@ -45,5 +49,7 @@ export async function verifyParity(base, sha, request = fetch) {
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   await verifyParity(process.env.BASE_URL, process.env.SHA)
-  console.log('Both sites serve the requested revision and redirect signed-out users to sign in. Staging offers free beta access. Production also offers optional Pro at US$49 per month.')
+  console.log(process.env.BASE_URL === 'https://dazl.ai'
+    ? 'Both sites serve the requested revision and redirect signed-out users to sign in. Staging offers free beta access. Production also offers optional Pro at US$49 per month.'
+    : 'Staging serves the requested revision, redirects signed-out users to sign in and offers free beta access.')
 }

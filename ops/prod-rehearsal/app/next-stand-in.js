@@ -23,6 +23,8 @@ if (args[0] !== 'start' || !Number.isInteger(port) || !host) {
   process.exit(2)
 }
 const commit = fs.readFileSync('.build-commit', 'utf8').trim()
+// A build that carries this marker starts but never answers healthy: the staging rehearsal's release that must be rolled back.
+const unhealthy = fs.existsSync(path.join('.next', 'rehearsal-unhealthy'))
 // The deploy tells a restarted or replaced process from the one it checked by this id.
 const instance = `${process.pid}-${crypto.randomBytes(6).toString('hex')}`
 const build = path.resolve('.next')
@@ -46,8 +48,9 @@ function sendFile(res, file) {
 http.createServer((req, res) => {
   const p = new URL(req.url, 'http://localhost').pathname
   if (p === '/api/health') {
-    const body = JSON.stringify({ ok: true, commit, instance })
-    res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) })
+    const body = JSON.stringify({ ok: !unhealthy, commit, instance })
+    if (unhealthy) console.log(`rehearsal stand-in: commit ${commit} answered /api/health with 503 (unhealthy build)`)
+    res.writeHead(unhealthy ? 503 : 200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) })
     return res.end(body)
   }
   if (p === '/app') {
