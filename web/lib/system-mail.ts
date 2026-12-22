@@ -31,7 +31,7 @@ export function accountMailFrom(env: Record<string, string | undefined> = proces
   if (own) return own
   const system = env.SYSTEM_MAIL_FROM?.trim()
   if (!system) return undefined
-  const named = /^(.*)<[^<>@\s]+@([^<>@\s]+)>$/.exec(system)
+  const named = /^(.*)<\s*[^<>@\s]+@([^<>@\s]+)\s*>$/.exec(system)
   if (named) return `${named[1]}<account@${named[2]}>`
   const bare = /^[^<>@\s]+@([^<>@\s]+)$/.exec(system)
   return bare ? `account@${bare[1]}` : system
@@ -83,7 +83,14 @@ export async function deliverAccountMail(m: SystemMail): Promise<'accepted' | 'r
 export async function sendSystemMail(db: Db, m: SystemMail, env: Record<string, string | undefined> = process.env): Promise<'sent' | 'outbox'> {
   const url = env.SYSTEM_MAIL_SMTP_URL, from = env.SYSTEM_MAIL_FROM
   if (url && from) {
-    await (override ?? await smtp(url))(envelope(m, from, env))
+    try { await (override ?? await smtp(url))(envelope(m, from, env)) } catch (error) {
+      // A provider error can quote the message, which holds a bearer link. Account mail drops its text and cause
+      // here; the failure still propagates to the caller as before.
+      if (!m.account) throw error
+      const { code, responseCode } = (error ?? {}) as { code?: unknown; responseCode?: unknown }
+      throw Object.assign(new Error('Account mail handoff failed'), {
+        ...(typeof code === 'string' ? { code } : {}), ...(typeof responseCode === 'number' ? { responseCode } : {}) })
+    }
     return 'sent'
   }
   await db.run('INSERT INTO system_mail_outbox (id, user_id, to_email, subject, body, created_at) VALUES (?, ?, ?, ?, ?, ?)',

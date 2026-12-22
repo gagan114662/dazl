@@ -1,14 +1,17 @@
 // #2259 row 6: account mail must look like account mail. The fixture is the real 22 December sign-up confirmation that
 // Gmail filed in Spam (headers kept with the DAZL-268 evidence, mail-headers.json): sent from the play-alert sender,
-// plain text only, no Reply-To.
-import { once } from 'node:events'
-import { createServer } from 'node:net'
+// plain text only, no Reply-To. Its sender, subject and wording are kept; the recipient and token are stand-ins.
+// The raw wire format is asserted in account-mail-loopback-2324.test.ts, on its one SMTP listener.
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { accountLinkMail } from '../lib/account-mail.ts'
+import { createPasswordUser } from '../lib/auth-db.ts'
+import { resolveUser } from '../lib/auth-google.ts'
+import { requestEmailChange, requestReset, sendSignupNotice, sendVerification } from '../lib/email-ownership.ts'
+import { bothEngines } from './helpers/engines.ts'
 import { accountMailFrom, deliverAccountMail, sendSystemMail, setTransportForTests, type Transport } from '../lib/system-mail.ts'
 
-const REAL = { from: 'dazl <leads@notify.dazl.ai>', to: 'testdazl681+dazl221signup@gmail.com', subject: 'Confirm your email for dazl' }
+const REAL = { from: 'dazl <leads@notify.dazl.ai>', to: 'owner@example.test', subject: 'Confirm your email for dazl' }
 const TOKEN = 'a'.repeat(64)
 const URL = `https://dazl.ai/verify#t=${TOKEN}`
 const TEXT = `Confirm this is your email address for dazl:\n\n${URL}\n\nThe link works once, for up to 24 hours. If you did not create a dazl account, ignore this email.`
@@ -46,6 +49,7 @@ test('#2259 ACCOUNT_MAIL_FROM wins; a bare SYSTEM_MAIL_FROM gets the account loc
   assert.equal(accountMailFrom({ SYSTEM_MAIL_FROM: 'dazl <leads@notify.dazl.ai>', ACCOUNT_MAIL_FROM: 'dazl accounts <hello@dazl.ai>' }), 'dazl accounts <hello@dazl.ai>')
   assert.equal(accountMailFrom({ SYSTEM_MAIL_FROM: 'leads@notify.dazl.ai' }), 'account@notify.dazl.ai')
   assert.equal(accountMailFrom({ SYSTEM_MAIL_FROM: '"dazl, inc" <leads@notify.dazl.ai>' }), '"dazl, inc" <account@notify.dazl.ai>')
+  assert.equal(accountMailFrom({ SYSTEM_MAIL_FROM: 'dazl < leads@notify.dazl.ai >' }), 'dazl <account@notify.dazl.ai>')
   assert.equal(accountMailFrom({}), undefined)
 })
 
@@ -59,44 +63,67 @@ test('#2259 play alerts and other non-account mail keep SYSTEM_MAIL_FROM, with n
   assert.deepEqual(sent, [{ from: REAL.from, to: REAL.to, subject: '4 new leads', text: 'x' }])
 })
 
-test('#2259 over real SMTP the raw message is multipart/alternative with both parts and no remote content', async () => {
-  let raw = ''
-  const server = createServer(socket => {
-    socket.on('error', () => socket.destroy())
-    socket.write('220 loopback.test\r\n')
-    let input = '', data = false
-    socket.on('data', chunk => {
-      input += chunk.toString()
-      while (input.includes('\r\n')) {
-        const i = input.indexOf('\r\n'), line = input.slice(0, i)
-        input = input.slice(i + 2)
-        if (data) { if (line === '.') { data = false; socket.write('250 accepted\r\n') } else raw += line + '\r\n'; continue }
-        if (/^(EHLO|HELO) /i.test(line)) socket.write('250 loopback.test\r\n')
-        else if (/^(MAIL FROM|RCPT TO):/i.test(line)) socket.write('250 ok\r\n')
-        else if (line === 'DATA') { data = true; socket.write('354 go\r\n') }
-        else if (line === 'QUIT') socket.end('221 bye\r\n')
-        else socket.write('550 no\r\n')
-      }
-    })
-  })
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
+test('#2259 account mail drops the provider error text, which can quote the link, and still rejects', async () => {
+  setTransportForTests(async () => { throw Object.assign(new Error(`554 rejected message containing ${URL}`), { code: 'EENVELOPE', responseCode: 554, response: URL }) })
   try {
-    const address = server.address()
-    assert.ok(address && typeof address !== 'string')
-    await withEnv({ ...prod, SYSTEM_MAIL_SMTP_URL: `smtp://127.0.0.1:${address.port}` }, async () => {
-      assert.equal(await deliverAccountMail(accountLinkMail('u', 'verify', REAL.to, TOKEN)), 'accepted')
-    })
-  } finally { server.close() }
-  const [head = '', ...rest] = raw.split('\r\n\r\n')
-  const unfolded = head.replace(/\r\n[ \t]+/g, ' ')
-  assert.match(unfolded, /^From: dazl <account@notify\.dazl\.ai>$/m)
-  assert.match(unfolded, /^Reply-To: support@dazl\.ai$/m)
-  assert.match(unfolded, /^Content-Type: multipart\/alternative;/m)
-  const body = rest.join('\r\n\r\n').replace(/=\r\n/g, '').replace(/=([0-9A-F]{2})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)))
-  assert.match(body, /Content-Type: text\/plain/)
-  assert.match(body, /Content-Type: text\/html/)
-  assert.ok(body.includes(TEXT.split('\n\n')[0]!))
-  assert.ok(body.includes(`href="${URL}"`))
-  assert.doesNotMatch(body, /<img|<script|src=/i)
+    await assert.rejects(
+      sendSystemMail(null as never, accountLinkMail('u', 'verify', REAL.to, TOKEN), { SYSTEM_MAIL_SMTP_URL: 'smtp://fixture.invalid', SYSTEM_MAIL_FROM: REAL.from }),
+      (error: Error & { code?: string; responseCode?: number }) => {
+        assert.equal(error.message, 'Account mail handoff failed')
+        assert.equal(error.cause, undefined)
+        assert.equal(error.responseCode, 554)
+        assert.equal(JSON.stringify(error).includes(TOKEN), false)
+        return true
+      })
+  } finally { setTransportForTests(null) }
 })
+
+// Every message the app sends about an account, through its real caller, with both sender settings.
+for (const own of [undefined, 'dazl accounts <hello@dazl.ai>']) {
+  bothEngines(`#2259 every account message has the account sender, Reply-To and a button${own ? ' (ACCOUNT_MAIL_FROM set)' : ''}; a play alert keeps the system sender`, async ({ db }) => {
+    const sent: Parameters<Transport>[0][] = []
+    setTransportForTests(async m => { sent.push(m) })
+    try {
+      await withEnv({ ...prod, ACCOUNT_MAIL_FROM: own }, async () => {
+        await createPasswordUser({ id: 'P', email: 'p@example.test', name: 'P', business_name: 'P', password_hash: 'h', salt: 's' }, db)
+        const g = await resolveUser(db, { sub: 'g-1', email: 'g@example.test', name: 'G' })
+        assert.ok('user_id' in g)
+        await sendVerification(db, 'P')
+        await requestReset(db, 'p@example.test')
+        await requestReset(db, 'g@example.test')
+        await sendSignupNotice(db, 'p@example.test')
+        await sendSignupNotice(db, 'g@example.test')
+        await requestEmailChange(db, 'P', 'new@example.test')
+        await sendSystemMail(db, { userId: 'P', to: 'p@example.test', subject: '4 new leads', text: 'x' }, process.env)
+      })
+    } finally { setTransportForTests(null) }
+    const alert = sent.pop()!
+    assert.equal(alert.from, REAL.from)
+    assert.equal(alert.replyTo, undefined)
+    assert.equal(alert.html, undefined)
+    const button = (m: Parameters<Transport>[0]) => /<a href="([^"]+)"[^>]*>([^<]+)<\/a>/.exec(m.html ?? '')?.slice(1)
+    // [subject, recipient, button label, path of the button's link]
+    const expected: [string, string, string, RegExp][] = [
+      ['Confirm your email for dazl', 'p@example.test', 'Confirm email', /^https:\/\/dazl\.ai\/verify#t=[a-f0-9]{64}$/],
+      ['Reset your dazl password', 'p@example.test', 'Reset password', /^https:\/\/dazl\.ai\/reset#t=[a-f0-9]{64}$/],
+      ['Signing in to dazl', 'g@example.test', 'Continue with Google', /^https:\/\/dazl\.ai\/sign-in$/],
+      ['Someone tried to sign up to dazl with your email', 'p@example.test', 'Sign in', /^https:\/\/dazl\.ai\/sign-in$/],
+      ['Someone tried to sign up to dazl with your email', 'g@example.test', 'Sign in', /^https:\/\/dazl\.ai\/sign-in$/],
+      ['Confirm your new email for dazl', 'new@example.test', 'Confirm email', /^https:\/\/dazl\.ai\/verify#t=[a-f0-9]{64}$/],
+      ['Your dazl email is being changed', 'p@example.test', 'Reset password', /^https:\/\/dazl\.ai\/reset$/]]
+    assert.equal(sent.length, expected.length)
+    for (const m of sent) {
+      assert.equal(m.from, own ?? 'dazl <account@notify.dazl.ai>')
+      assert.equal(m.replyTo, 'support@dazl.ai')
+      assert.ok(m.html?.includes('>dazl</p>'), m.subject)
+    }
+    for (const [subject, to, label, href] of expected) {
+      const m = sent.find(x => x.subject === subject && x.to === to)
+      assert.ok(m, `${subject} to ${to}`)
+      const [url = '', text = ''] = button(m) ?? []
+      assert.equal(text, label, subject)
+      assert.match(url, href, subject)
+      assert.ok(m.text.includes(url), `${subject}: the button link is in the plain text`)
+    }
+  })
+}

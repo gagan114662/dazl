@@ -101,9 +101,10 @@ export async function sendSignupNotice(db: Db, email: string): Promise<boolean> 
   const u = await db.get<{ id: string; email: string; g: number | null }>(
     "SELECT u.id, u.email, (SELECT 1 FROM oauth_identities o WHERE o.user_id = u.id AND o.provider = 'google') AS g FROM users u WHERE u.email = ?", [email])
   if (!u) return false
+  const signIn = `${base()}/sign-in`
   const how = u.g ? `sign in with "Continue with Google" at ${base()}/sign-in` : `sign in at ${base()}/sign-in, or reset your password at ${base()}/reset`
   await sendSystemMail(db, accountMail(u.id, u.email, 'Someone tried to sign up to dazl with your email',
-    `Someone tried to create a dazl account with this email address, which already has one. Nothing about your account changed.\n\nIf it was you, ${how}.\n\nIf it was not you, ignore this email.`))
+    `Someone tried to create a dazl account with this email address, which already has one. Nothing about your account changed.\n\nIf it was you, ${how}.\n\nIf it was not you, ignore this email.`, { label: 'Sign in', url: signIn }))
   return true
 }
 
@@ -156,7 +157,7 @@ export async function requestEmailChange(db: Db, userId: string, newEmail: strin
       `Confirm that this is the new email address of your dazl account:\n\n${url}\n\nThe link works once, for 24 hours. If you did not ask for this, ignore this email.`, { label: 'Confirm email', url }))
   }
   await sendSystemMail(db, accountMail(userId, out.old, 'Your dazl email is being changed',
-    `Someone signed in to your dazl account asked to change its email address. It changes only once the new address is confirmed. If it was not you, reset your password at ${base()}/reset and sign out other devices in Settings.`))
+    `Someone signed in to your dazl account asked to change its email address. It changes only once the new address is confirmed. If it was not you, reset your password at ${base()}/reset and sign out other devices in Settings.`, { label: 'Reset password', url: `${base()}/reset` }))
 }
 
 // "Forgot password": always the same outcome for the caller. A password account gets a reset link; a Google-only
@@ -180,7 +181,7 @@ export async function requestReset(db: Db, email: string, now = nowS()): Promise
   }
   await sendSystemMail(db, out.token
     ? accountLinkMail(out.userId, 'reset', out.to, out.token)
-    : accountMail(out.userId, out.to, 'Signing in to dazl', `Someone asked to reset the password of your dazl account. Your account signs in with Google, so there is no password to reset: use "Continue with Google" at ${base()}/sign-in.`))
+    : accountMail(out.userId, out.to, 'Signing in to dazl', `Someone asked to reset the password of your dazl account. Your account signs in with Google, so there is no password to reset: use "Continue with Google" at ${base()}/sign-in.`, { label: 'Continue with Google', url: `${base()}/sign-in` }))
 }
 
 // Opens a reset link: sets the new password (hash computed by the caller), proves the email, uses up every other

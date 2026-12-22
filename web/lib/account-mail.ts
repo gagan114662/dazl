@@ -17,14 +17,18 @@ const digest = (value: string) => createHash('sha256').update(value).digest('hex
 const escapeHtml = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
 // Account mail: the text part is exactly `text`; the HTML part carries the same words. Remote content, images and
-// tracking are left out on purpose: a link-only, image-free message is what a transactional filter expects. With a
-// `link`, the paragraph holding the bare URL becomes a button and the URL is also written out beside it.
+// tracking are left out on purpose: a link-only, image-free message is what a transactional filter expects. The link
+// becomes a button: a paragraph that is only the URL is replaced by it and the URL is written out below; a paragraph
+// that already names the URL keeps its words and gets the button after it.
 export function accountMail(userId: string, to: string, subject: string, text: string, link?: { label: string; url: string }): SystemMail {
   const paragraph = 'margin:0 0 16px;font-size:15px;line-height:1.5;color:#1a1a1a'
-  const body = text.split('\n\n').map(part => part === link?.url
-    ? `<p style="margin:0 0 16px"><a href="${escapeHtml(link.url)}" style="display:inline-block;padding:10px 20px;background:#1a1a1a;color:#ffffff;text-decoration:none;border-radius:6px;font-size:15px">${escapeHtml(link.label)}</a></p>` +
-      `<p style="margin:0 0 16px;font-size:13px;line-height:1.5;color:#555555">Or copy this link into your browser:<br>${escapeHtml(link.url)}</p>`
-    : `<p style="${paragraph}">${escapeHtml(part).replace(/\n/g, '<br>')}</p>`).join('')
+  const button = (l: { label: string; url: string }) => `<p style="margin:0 0 16px"><a href="${escapeHtml(l.url)}" style="display:inline-block;padding:10px 20px;background:#1a1a1a;color:#ffffff;text-decoration:none;border-radius:6px;font-size:15px">${escapeHtml(l.label)}</a></p>`
+  const body = text.split('\n\n').map(part => {
+    if (!link || !part.includes(link.url)) return `<p style="${paragraph}">${escapeHtml(part).replace(/\n/g, '<br>')}</p>`
+    return part === link.url
+      ? button(link) + `<p style="margin:0 0 16px;font-size:13px;line-height:1.5;color:#555555">Or copy this link into your browser:<br>${escapeHtml(link.url)}</p>`
+      : `<p style="${paragraph}">${escapeHtml(part).replace(/\n/g, '<br>')}</p>` + button(link)
+  }).join('')
   const html = `<!doctype html><html><body style="margin:0;padding:24px;background:#ffffff;font-family:Arial,Helvetica,sans-serif">` +
     `<div style="max-width:480px"><p style="margin:0 0 20px;font-size:20px;font-weight:bold;color:#1a1a1a">dazl</p>${body}</div></body></html>`
   return { userId, to, subject, text, html, account: true }
