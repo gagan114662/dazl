@@ -154,7 +154,7 @@ test('a pass on staging never prints the line issues are closed on', () => {
 // Intent (review): a failing step's reason is kept when the check indents its FAIL line, the way it is detected.
 test('a failed check keeps the reason of an indented FAIL line that is not among its last lines', () => {
   const indented = join(dir, 'indented-fail.sh')
-  writeFileSync(indented, 'echo "  FAIL: no sign-in page"; echo "ok: a"; echo "ok: b"; echo "ok: c"; echo "1 step(s) failed"; exit 1\n')
+  writeFileSync(indented, 'echo "ok: health"; echo "  FAIL: no sign-in page"; echo "ok: a"; echo "ok: b"; echo "ok: c"; echo "1 step(s) failed"; exit 1\n')
   const r = run([{ issue: 6, check: indented }])
   assert.equal(r.status, 1)
   assert.match(r.stdout, /#6\s+FAIL: no sign-in page/)
