@@ -16,7 +16,6 @@ import FailedSearch from './failed-search'
 import RetrySearch from './retry-search'
 import StopSearch from './stop-search'
 import { interruptedSearch, validProgress } from './search-recovery'
-import { SUPPORT_EMAIL } from '@/lib/site'
 import LeadFacts from './lead-facts'
 import UsefulLead from './useful-lead'
 import { plainResearchText } from './plain-research-text'
@@ -1551,10 +1550,9 @@ export default function LeadsClient() {
         <section className="card p-4 mb-4 text-sm space-y-2" role="status" data-testid="search-interrupted">
           <h2 className="font-semibold">{recovery === 'storage' ? SAVE_FAILED_LABEL : recovery === 'stopped' ? 'Search stopped' : 'This search ended early'}{saved && ' · Leads saved'}</h2>
           {recovery === 'storage' ? <p>{SAVE_FAILED_DETAIL}</p> : saved && <p>{recovery === 'research' ? 'We couldn’t finish checking every company. ' : 'Some details may be missing. '}You can review saved leads without running the search again.</p>}
-          {recovery === 'blocked' && <p>We need to check the previous run before this search can be repeated. <a className="underline" href={`mailto:${SUPPORT_EMAIL}`}>Contact support</a></p>}
           <div className="flex items-center gap-2 flex-wrap">
             {savedLink}
-            {recovery !== 'blocked' && recovery !== 'storage' && !awaitingResults && !otherActiveJobId && <RetrySearch key={jobId} jobId={jobId} label="Run search again" previousResults={saved} className="btn-ghost btn-sm" wrap="" />}
+            {recovery !== 'storage' && !awaitingResults && !otherActiveJobId && <RetrySearch key={jobId} jobId={jobId} label="Run search again" previousResults={saved} className="btn-ghost btn-sm" wrap="" />}
           </div>
         </section>
       )}
