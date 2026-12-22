@@ -242,7 +242,9 @@ route /_next/static/* {
 C
 chown root:root "$CADDYFILE" /etc/caddy/dazl-static.caddy; chmod 644 "$CADDYFILE" /etc/caddy/dazl-static.caddy
 caddy validate --config "$CADDYFILE" --adapter caddyfile >/dev/null 2>&1 || fail "the rehearsal Caddyfile is not valid"
-others=$(ss -Htlnp '( sport = :80 or sport = :443 )' | grep -v '"caddy"' || true)
+# The hosted runner image's own outbound proxy listens on 127.0.0.2:443, an address the rehearsal's Caddy (bound to 127.0.0.1 and ::1) never uses;
+# anything else on these ports is refused.
+others=$(ss -Htlnp '( sport = :80 or sport = :443 )' | grep -v '"caddy"' | grep -vE '^LISTEN +[0-9]+ +[0-9]+ +127\.0\.0\.2:443 .*"outbound-proxy"' || true)
 [ -z "$others" ] || fail "something other than Caddy listens on :80 or :443: $others"
 systemctl restart caddy
 CA=$(getent passwd caddy | cut -d: -f6)/.local/share/caddy/pki/authorities/local/root.crt

@@ -49,7 +49,7 @@ class WorkflowOrder(unittest.TestCase):
         self.assertNotEqual(renew['with']['role-session-name'], opening['with']['role-session-name'])
         self.assertIn('always()', renew['if'])   # the failed-deploy path as well as the successful one
         self.assertIn('PROD_DEPLOY_ROLE_ARN', renew['if'])
-        self.assertTrue(renew.get('continue-on-error'))
+        self.assertFalse(renew.get('continue-on-error'), 'a failed renewal must not pass quietly')
 
     # Intent (review): the remote key-swap shell's health read, run with stand-ins for curl: a transfer that failed after
     # delivering a healthy-looking 200 answer is not healthy.
