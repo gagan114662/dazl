@@ -19,10 +19,11 @@ step() { echo "== $*"; }
 [ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || fail "this runs only on a GitHub-hosted runner (a disposable machine); refusing this host"
 command -v caddy >/dev/null && fail "this host already has a caddy; refusing to touch it"
 for u in "$PUB" "$WEB" "$SVC_USER"; do ! id "$u" >/dev/null 2>&1 || fail "user $u already exists; refusing this host"; done
-for p in "$ROOT" /srv/dazl-staging /srv/dazl-staging-releases /etc/dazl-staging /var/lib/dazl-staging "/etc/systemd/system/$UNIT"; do
+STAGING_PATHS="/var/lib/dazl-staging-deploy /var/lib/dazl-staging-recovery /var/lib/dazl-staging-prebuilt /var/lib/dazl-staging-backups /var/cache/dazl-staging-prebuilt /var/lib/dazl-rehearsal-prod"
+for p in "$ROOT" /srv/dazl-staging /srv/dazl-staging-releases /etc/dazl-staging /var/lib/dazl-staging $STAGING_PATHS "/etc/systemd/system/$UNIT"; do
   [ ! -e "$p" ] || fail "$p already exists; refusing this host"
 done
-for port in $PORT 3200; do
+for port in $PORT 3200 8443; do
   listening=$(ss -Htln "sport = :$port") || fail "cannot read the listening ports; refusing this host"
   [ -z "$listening" ] || fail "port $port is in use; refusing this host"
 done
@@ -31,9 +32,10 @@ CADDY_PID=
 cleanup() {
   set +e
   [ -z "$CADDY_PID" ] || kill "$CADDY_PID" 2>/dev/null
+  [ -z "${FORGE_PID:-}" ] || kill "$FORGE_PID" 2>/dev/null
   pkill -u "$WEB" 2>/dev/null   # only processes of the user this run created
   systemctl stop "$UNIT" 2>/dev/null; rm -f "/etc/systemd/system/$UNIT"; systemctl daemon-reload 2>/dev/null
-  rm -rf "$ROOT" /srv/dazl-staging /srv/dazl-staging-releases /etc/dazl-staging /var/lib/dazl-staging
+  rm -rf "$ROOT" /srv/dazl-staging /srv/dazl-staging-releases /etc/dazl-staging /var/lib/dazl-staging $STAGING_PATHS
   for u in "$PUB" "$SVC_USER" "$WEB"; do id "$u" >/dev/null 2>&1 && userdel "$u" 2>/dev/null; done
 }
 trap cleanup EXIT
@@ -215,6 +217,8 @@ out=$(preflight "$COMMIT" ffffffffffff); echo "$out" | grep -q "REFUSED: .*healt
 out=$(preflight "$COMMIT" "$INSTANCE"); ! echo "$out" | grep -qE "health is not ready|health reports instance" || fail "the preflight refused the right identity: $out"
 echo "$out" | grep -qF "/var/lib/dazl-staging/app.db is not a plain file at that path" || fail "the control did not reach the check after the identity comparison: $out"
 echo "preflight control said: $(echo "$out" | tail -1)"
+
+. "$REPO/ops/release/rehearse-staging-path.sh"
 
 step "the web server's identity cannot write the folder it serves, nor open the publisher's release folders"
 for gen in a b d; do
