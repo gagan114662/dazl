@@ -78,7 +78,7 @@ test('#2122 the home page does not say every email goes from Gmail', () => {
   assert.match(page, /it goes from your own mailbox: Gmail, or another email account that allows app passwords\./)
 })
 
-test('#1042 #1571 Plays promises no daily repeat to an account that has none, and keeps Watch this weekly', () => {
+test('#1042 #1571 Plays promises no repeat to an account that has none, and Leads offers a weekly one only where it can run', () => {
   const plays = (watches: object[]) => {
     const list = watches.map(w => ({ key: 'watch-w', kind: 'watch', id: 'w', query: 'bakeries', runs: [], last_job_id: null, last_run_at: null, last_status: null, ...w }))
     const first = [{ plays: list, watches, monitors: [], emails: false }]
@@ -91,7 +91,9 @@ test('#1042 #1571 Plays promises no daily repeat to an account that has none, an
   const empty = plays([])
   assert.match(empty, /No plays yet/)
   assert.doesNotMatch(empty, /every day|daily|by itself/i)
-  assert.match(empty, /It runs once\. To repeat it, open the search in Leads and choose Watch this weekly\./)
+  assert.match(empty, /It runs once\. To search again, start it again from Leads\./)
+  assert.doesNotMatch(empty, /weekly/i, 'a new account has no AI key, and lib/watch.ts pauses its repeat at the first run')
+  assert.match(read('app/app/leads/leads-client.tsx'), /\{keyState\?\.has_key && <div[^>]*>\s*<button[^\n]*Watch this weekly<\/button>/, 'the weekly repeat is offered only to an account whose key can run it')
   assert.match(read('app/api/internal/tick/route.ts'), /if \(process\.env\.DAZL_FIRST_PLAY_REPEAT === '1'\)/, 'the repeat stays off unless the operator turns it on')
   const row = { id: 'w', query: 'bakeries', icp: null, active: true, next_run_at: NOW, last_run_at: null, paused_reason: null, last_job_id: null, last_status: null, new_leads: 0 }
   assert.doesNotMatch(plays([{ ...row, auto: false, interval_s: 604800 }]), /daily/i)

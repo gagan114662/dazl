@@ -167,7 +167,7 @@ export default function PlaysClient() {
         : items.length === 0 ? (
           <div className="card p-6 text-sm" data-testid="plays-empty">
             <p className="font-semibold">No plays yet</p>
-            <p className="text-[var(--ink-2)] mt-1">Run your first search from the dazl home page. It runs once. To repeat it, open the search in Leads and choose <b>Watch this weekly</b>.</p>
+            <p className="text-[var(--ink-2)] mt-1">Run your first search from the dazl home page. It runs once. To search again, start it again from Leads.</p>
             <NewSearchLink className="btn-ghost btn-sm mt-3 inline-flex" testid="start-play" />
           </div>
         ) : (

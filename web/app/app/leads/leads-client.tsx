@@ -863,6 +863,10 @@ export default function LeadsClient() {
       queueMicrotask(() => {
         setJobId(id); setStatus('loading')
         if (params.has('lead')) setShowSeen(true)
+        // #1711: a link followed inside the app (a row on the ready list) renders this page before the router writes the
+        // new address, so openLead's first read saw the old one. Here, after mount, the address is the link's.
+        const lead = params.get('lead')
+        if (lead) setOpenLead(lead)
         if (previous && previous !== id && /^[a-f0-9]{24}$/.test(previous)) setRetryOf(previous)
       })
     }
@@ -1480,9 +1484,10 @@ export default function LeadsClient() {
             {icp.icp.exclude.length > 0 && <li>Skipping: {icp.icp.exclude.join('; ')}</li>}
             {icp.icp.window_days ? <li>Only signals from the last {icp.icp.window_days} days</li> : null}
           </ul>
-          <div className="flex items-center gap-3 mt-2">
+          {/* A repeat runs only on the account's own AI key (lib/watch.ts pauses it with no_api_key otherwise): never offered where it cannot run. */}
+          {keyState?.has_key && <div className="flex items-center gap-3 mt-2">
             <button className="underline text-[#111] text-xs" onClick={() => void watchReq({ query: query.trim(), icp: icp.icp })}>Watch this weekly</button>
-          </div>
+          </div>}
           {watchNote && <p className="text-xs text-gray-500 mt-1">{watchNote}</p>}
         </details>
       </>)}

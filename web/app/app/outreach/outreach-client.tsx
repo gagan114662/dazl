@@ -31,6 +31,8 @@ const ERR: Record<string, string> = Object.assign(Object.create(null), {
   approval_changed: 'Approval could not be removed. Check the latest status before taking another action.',
   ...ACCESS_WORDS,
   not_a_draft: 'This email has changed. Review its latest status.',
+  not_skippable: 'This email has changed. Review its latest status.',
+  not_found: 'This email is no longer in your workspace. Reload the page to see the current list.',
   refreshing: 'Checking the saved draft…',
   paused: 'Sending is paused. Check your mailbox settings.',
   test_tenant_recipient: 'This test workspace can only contact its approved test inbox.',
@@ -442,7 +444,7 @@ export default function OutreachClient() {
                   <input disabled={!!busy[m.id]} className="bg-white border border-black/20 rounded px-3 py-2" value={e.subject} maxLength={150} onChange={x => setEdit({ ...edit, [m.id]: { ...e, subject: x.target.value } })} aria-label="Subject" />
                   <textarea disabled={!!busy[m.id]} className="bg-white border border-black/20 rounded px-3 py-2" rows={9} value={e.body} maxLength={3000} onChange={x => setEdit({ ...edit, [m.id]: { ...e, body: x.target.value } })} aria-label="Message" />
                   <div className="flex gap-2"><button disabled={!!busy[m.id]} className={btn} onClick={() => save(m.id)}>{busy[m.id] ? 'Saving…' : 'Save'}</button><button disabled={!!busy[m.id]} className={btn} onClick={() => closeEditor(m.id)}>Cancel</button></div>
-                  {editError[m.id] && <p className="text-xs text-[#111] border-l-2 border-[#111] pl-3" role="alert">{editError[m.id]}</p>}
+                  {editError[m.id] && <p className="text-xs text-[#111] border-l-2 border-[#111] pl-3" role="alert">{editError[m.id]}{editError[m.id] === SAVE_ERR.signed_out && <> <a className="underline" href="/sign-in" target="_blank" rel="noopener">Sign in in a new tab</a></>}</p>}
                 </div>
               ) : (
                 <>

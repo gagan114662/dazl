@@ -244,7 +244,7 @@ try {
     const { ctx, page, writes } = await open({ width, height, watches: [], monitors: [] })
     await page.goto(`${base}/app/plays`, { waitUntil: 'networkidle' })
     await page.getByTestId('plays-empty').waitFor({ timeout: 10000 })
-    assert.match(await page.getByTestId('plays-empty').innerText(), /No plays yet[\s\S]*Watch this weekly/)
+    assert.match(await page.getByTestId('plays-empty').innerText(), /No plays yet[\s\S]*start it again from Leads/)
     assert.equal(await page.getByTestId('plays-empty').getByTestId('start-play').getAttribute('href'), '/app/leads#new-search', 'the empty state starts a search at the search box on Leads')
     await noScroll(page, width); await shot(page, `plays-empty-${tag}`)
     assert.deepEqual(writes, [])
