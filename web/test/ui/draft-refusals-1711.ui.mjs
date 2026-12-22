@@ -108,8 +108,8 @@ async function rowRefused(label, viewport, extra, writes, button, expected) {
   } finally { await ctx.close() }
 }
 
-async function reviewRefused(label, viewport, extra) {
-  const { ctx, page, sent } = await open(viewport, extra, { writes: SIGNED_OUT, readsRefused: true })
+async function reviewRefused(label, viewport, extra, writes, expected) {
+  const { ctx, page, sent } = await open(viewport, extra, { writes, readsRefused: writes === SIGNED_OUT })
   try {
     const section = page.getByRole('region', { name: 'Review drafts' })
     await section.getByRole('checkbox', { name: /Select all eligible drafts/ }).check()
@@ -120,18 +120,19 @@ async function reviewRefused(label, viewport, extra) {
     await settled(page)
     await page.evaluate(() => window.scrollTo(0, 0))
     await shot(page, `${label}`)
-    const expected = 'Approved 0 of 2. No emails sent. Stopped because you are signed out. Sign in again, then review the rest.'
     check(sent.length === 1, `${label}: the review stopped after the first refusal (tried ${sent.length})`)
     check(await textOf(note) === expected, `${label}: the page says "${expected}" (shown: "${await textOf(note)}")`)
     if (extra.isMobile) check(await overflow(page) <= 0, `${label}: no horizontal overflow`)
   } finally { await ctx.close() }
 }
 
-const SAVE_SIGNED_OUT = 'You are signed out, so nothing was saved. Your edits are still here: sign in again in a new tab, then press Save. Sign in in a new tab'
+const SAVE_SIGNED_OUT = 'You are signed out, so nothing was saved. Your edits are still here: sign in again in a new tab and, if you use more than one workspace, switch to this one in Settings there. Then press Save. Sign in in a new tab'
 const SAVE_VIEW_ONLY = 'Your access to this workspace is view-only, so nothing was saved. Ask a workspace admin to make you an operator.'
 const ROW_SIGNED_OUT = 'You are signed out, so nothing was changed or sent. Sign in again, then try again.'
 const ROW_VIEW_ONLY = 'Your access to this workspace is view-only, so nothing was changed or sent. Ask a workspace admin to make you an operator.'
 const ROW_CHANGED = 'This email has changed. Review its latest status.'
+const REVIEW_SIGNED_OUT = 'Approved 0 of 2. No emails sent. Stopped because you are signed out. Sign in again, then review the rest.'
+const REVIEW_VIEW_ONLY = 'Approved 0 of 2. No emails sent. Stopped because your access to this workspace is view-only. Ask a workspace admin to make you an operator.'
 try {
   for (const [width, viewport, extra] of [
     ['desktop', { width: 1280, height: 900 }, {}],
@@ -142,7 +143,8 @@ try {
     await rowRefused(`${width}-approve-signed-out`, viewport, extra, SIGNED_OUT, 'Approve', ROW_SIGNED_OUT)
     await rowRefused(`${width}-approve-view-only`, viewport, extra, VIEW_ONLY, 'Approve', ROW_VIEW_ONLY)
     await rowRefused(`${width}-skip-changed`, viewport, extra, [409, { error: 'not_skippable' }], 'Skip', ROW_CHANGED)
-    await reviewRefused(`${width}-review-signed-out`, viewport, extra)
+    await reviewRefused(`${width}-review-signed-out`, viewport, extra, SIGNED_OUT, REVIEW_SIGNED_OUT)
+    await reviewRefused(`${width}-review-view-only`, viewport, extra, VIEW_ONLY, REVIEW_VIEW_ONLY)
   }
 } finally {
   await b.close(); srv.kill(); rmSync(tmp, { recursive: true, force: true })

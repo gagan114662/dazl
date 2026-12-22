@@ -297,7 +297,7 @@ export default function OutreachClient() {
     draft_changed: 'Someone changed this draft. Your edits are still here. Copy any changes you want to keep, then cancel to review the latest version.',
     not_editable: 'This message can no longer be edited.',
     not_found: 'This message is no longer there. Reload the page.',
-    signed_out: 'You are signed out, so nothing was saved. Your edits are still here: sign in again in a new tab, then press Save.',
+    signed_out: 'You are signed out, so nothing was saved. Your edits are still here: sign in again in a new tab and, if you use more than one workspace, switch to this one in Settings there. Then press Save.',
     view_only: 'Your access to this workspace is view-only, so nothing was saved. Ask a workspace admin to make you an operator.',
   }
   function closeEditor(id: string) {
