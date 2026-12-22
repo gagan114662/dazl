@@ -358,6 +358,7 @@ printf '%s' "$MANIFEST_BODY" > "$out"; echo 200
         (self.t / 'pstate' / 'hold').write_text(f'{int(__import__("time").time()) + 600} {sha} 99999999-9999-4999-8999-999999999999\n')
         r = self.run_installer('--staging', sha, STUB_HANG='1', DAZL_STAGING_RUN_S='1')
         self.assertEqual(r.returncode, 1)
+        self.assertIn('exit 124', r.stderr, 'the start reached its timeout')
         self.assertNotIn(f'stop ', (self.t / 'ran.log').read_text() if (self.t / 'ran.log').exists() else '')
 
     def test_staging_that_does_not_name_its_build_gives_no_pass(self):

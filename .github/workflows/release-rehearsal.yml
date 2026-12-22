@@ -25,5 +25,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Rehearse deploy, refusal and rollback of the page files
-        run: sudo bash ops/release/rehearse-pages.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Rehearse the page files and the packaged fixture preflight
+        run: sudo env "PATH=$PATH" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" bash ops/release/rehearse-pages.sh
