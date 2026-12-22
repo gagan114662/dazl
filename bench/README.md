@@ -26,6 +26,19 @@ Claude dry mode uses one short prompt with no tools or search because cached log
 
 For matched runs, pin both app revisions, the same QA transport and schemas, the CLI version, model, timeouts and discovery limits. Use separate workspaces and output directories. If a case stops, retain it as incomplete. Resolve billing uncertainty and inspect refusals before any further dispatch. Never combine a partial row with a later attempt.
 
+## Matched staging runs
+
+Once **staging-benchmark** is on the default branch, dispatch it in GitHub Actions with `benchmark_pull`, `benchmark_base` and `benchmark_candidate` from the matched run plan. Select the reviewed tooling ref in the dispatch. The workflow refuses to build if either app ref moved. The automatic pull request rehearsal runs both builds without searches when the pull request changes `.github/workflows/staging-benchmark.yml`, `ops/staging-benchmark*` or `web/scripts/staging-benchmark.mts`. A newer rehearsal for the same pull request cancels the previous one. The workflow boots both real staging variants under the network fence, verifies the commit and staging markers, and uploads separate artifacts. Next runtime links are recorded and restored against the installed dependencies rather than carrying Linux-native files to the Mac. These results are not release evidence. The workflow does not publish to shared staging or deploy anything.
+
+On the authorized Mac, fetch both Git commits and download the two artifacts from the same successful run into separate directories. Use only a reviewed workflow and reviewed commits: the Mac runs code from both. From the tooling checkout, with `npm ci` already run in `web/` and Codex CLI signed in to the owner’s ChatGPT subscription with API fallback and paid extra usage disabled, run the case IDs from the matched run plan:
+
+```sh
+node --experimental-strip-types --no-warnings web/scripts/staging-benchmark.mts \
+  "$BASE_SHA" "$PR_SHA" "$BASE_ARTIFACT" "$PR_ARTIFACT" toronto-dental-expanding
+```
+
+The command takes a comma-separated case list; one case on both sides is a proof run, not the launch table. It checks each artifact’s checksum and revision, installs that commit’s runtime dependencies without rebuilding it, and submits each scan to the booted staging app. Each case uses a new local database and a private subscription link to the isolated ChatGPT Codex test adapter used by the local benchmark. It uses no provider API key and does not change shared staging. The output is JSON lines with the exact revisions, settings, counts and spend evidence. `INCOMPLETE`, a missing terminal receipt or any nonzero exit is not a successful pair; do not retry an uncertain call without reconciliation. The local `npm run bench` mode is not staging evidence.
+
 ## Personal ChatGPT QA
 
 Use `npm run bench -- --chatgpt --dry` with the private Codex gateway and search service configured through `HERMES_GATEWAY_URL`, `DAZL_HERMES_GATEWAY_TOKEN` and `HERMES_SEARCH_URL`. Remove `--dry` only for an authorized run. No Anthropic or TinyFish key is required in this mode. The gateway must advertise Codex support. The runner refuses paid contact passes and uses one isolated test workspace at a time. Never point customer traffic at the operator's subscription.

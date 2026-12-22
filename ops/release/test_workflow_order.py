@@ -7,6 +7,7 @@ ssh, curl and node that log what they were asked to do. What the checks themselv
 import os
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -74,16 +75,24 @@ class WorkflowOrder(unittest.TestCase):
         self.assertEqual(ask(18), '')    # partial transfer after the full body and the 200
         self.assertEqual(ask(28), '')
 
-    # Intent (review, hold ends with the checks): SSH is closed before the post-switch steps, so staging's hold after the switch is
-    # their time bound plus a margin; a step without a bound, or a longer bound than the hold, would let the timer move staging mid-batch.
+    # The complete bounded phase after cutover includes credential renewal and closing the firewall rule.
     def test_the_hold_after_the_switch_outlasts_the_bounded_post_switch_steps(self):
-        import re
-        steps_all = yaml.safe_load(WORKFLOW.read_text())['jobs']['deploy']['steps']
-        post = [x for x in steps_all if x.get('name', '').startswith(('Deployment smoke', 'Scripted acceptance'))]
-        self.assertEqual(len(post), 2)
-        self.assertTrue(all('timeout-minutes' in x for x in post), 'each post-switch step is bounded')
-        hold = int(re.search(r'DAZL_HOLD_AFTER_SWITCH_S:-(\d+)', (WORKFLOW.parents[2] / 'ops/release/installer.sh').read_text()).group(1))
-        self.assertGreater(hold, sum(int(x['timeout-minutes']) for x in post) * 60)
+        import test_installer
+
+        job = yaml.safe_load(WORKFLOW.read_text())['jobs']['deploy']
+        post = job['steps'][next(i for i, x in enumerate(job['steps']) if x.get('name', '').startswith('Deploy (')) + 1:]
+        self.assertEqual(len(post), 4)
+        seconds = sum(x['timeout-minutes'] for x in post) * 60
+        fixture = test_installer.InstallerTest()
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        sha = fixture.commit('release')
+        start = int(time.time())
+        result = fixture.release(sha)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        expiry, commit, attempt = fixture.hold().read_text().split()
+        self.assertEqual((commit, attempt), (sha, fixture.attempt))
+        self.assertGreater(int(expiry) - start, seconds)
 
     def play(self, fail=None):
         """Runs the steps; returns (calls the stand-ins logged, name of the step that failed or None)."""
