@@ -1,6 +1,6 @@
 import { discoverContact, discoverSite, emailOnCompanySite, discoverLikelyEmail, discoverRequestReply } from '../../../lib/discover/card.ts'
 import { peopleSearchable } from '../../../lib/people/searchable-holds.ts'
-import { domainBasisFor, publishedContact, type PublishedEmailLead } from '../../../lib/outreach/published-email.ts'
+import { domainBasisFor, emailsInText, publishedContact, type PublishedEmailLead } from '../../../lib/outreach/published-email.ts'
 
 function webUrl(raw: string | null | undefined): URL | null {
   if (!raw) return null
@@ -110,8 +110,7 @@ function emailEvidence(lead: EmailLead): { address: string; source: string | nul
 
   const context = lead.contact_context
   const citesAddress = (excerpt?: string | null) => {
-    const addresses = excerpt?.match(/(?<![a-z0-9._%+@-])[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?![a-z0-9_@-]|\.[a-z0-9-])/gi)
-    return addresses?.some(address => address.toLowerCase() === contact.email)
+    return emailsInText(excerpt ?? '').some(address => address.toLowerCase() === contact.email)
   }
   const contactSource = context && citesAddress(context.excerpt) ? webUrl(context.source_url)?.href : null
   const signalSource = citesAddress(lead.evidence_excerpt) ? lead.source_url : null

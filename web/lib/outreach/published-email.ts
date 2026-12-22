@@ -105,8 +105,9 @@ export function addressCitationUrl(lead: PublishedEmailLead): string | null {
   if (e) return e.source_url ?? lead.source_url ?? null
   return lead.source_url ?? null
 }
+export const EMAIL_IN_TEXT_RE = /(?<![a-z0-9._%+@-])[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?![a-z0-9_@-]|\.[a-z0-9-])/gi
 export function emailsInText(text: string): string[] {
-  return text.match(/(?<![a-z0-9._%+@-])[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?![a-z0-9_@-]|\.[a-z0-9-])/gi) ?? []
+  return text.match(EMAIL_IN_TEXT_RE) ?? []
 }
 
 export function emailSourceUrl(value: string | null | undefined): string | null {
