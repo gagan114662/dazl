@@ -13,15 +13,16 @@
 import { spawnSync } from 'node:child_process'
 import { readFileSync, statSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { buildScriptedReceipt, observeRevision, renderReceiptComment, validCriteria } from './receipts.mjs'
+import { observeRevision, receiptsFor, renderReceiptComment, validCriteria } from './receipts.mjs'
 
 const args = process.argv.slice(2)
 const outAt = args.indexOf('--receipts-out')
 const receiptsOut = outAt >= 0 ? args.splice(outAt, 2)[1] : null
-// Receipt collection is shadow work: all of it together gets this much time (default 30 s), each site read at most 5 s, and
-// whatever is not done by then is skipped with a warning. It can never change a verdict or hold the deploy.
+// Receipt collection is shadow work: the site is read before and after each declared check and all of it together gets this
+// much time (default 10 s, each read at most 3 s); once spent, entries get no receipts and a warning. It can never change a
+// verdict, and a verdict line is printed before the after-read.
 const budgetAt = args.indexOf('--receipts-budget-ms')
-const budgetMs = budgetAt >= 0 ? Number(args.splice(budgetAt, 2)[1]) : 30_000
+const budgetMs = budgetAt >= 0 ? Number(args.splice(budgetAt, 2)[1]) : 10_000
 if (!Number.isFinite(budgetMs) || budgetMs < 0) { console.error('--receipts-budget-ms needs a number of milliseconds'); process.exit(2) }
 let spentMs = 0   // time spent collecting receipts; the checks' own time does not count
 const [manifestPath, base, sha] = args
@@ -67,24 +68,22 @@ let complete = 0
 let supporting = 0
 const receipts = []
 // Receipts are shadow evidence: reading the served commit or writing them can fail without changing a check's verdict.
-// On an evidenceOnly entry (the issue stays open) a criterion is complete only when the entry says this check proves it whole.
-async function collect(issue, check, criteria, evidenceOnly) {
-  const started = Date.now()
+async function observe() {
+  const started = Date.now(), left = budgetMs - spentMs
+  try { return left > 0 ? await observeRevision(base, fetch, Math.min(3_000, left)) : null } finally { spentMs += Date.now() - started }
+}
+function collect(issue, check, criteria, evidenceOnly, before, after) {
   try {
-    const left = budgetMs - spentMs
-    if (left <= 0) { console.log(`::warning::#${issue}: no receipts, the ${budgetMs} ms collection budget is spent`); return }
-    const revision = await observeRevision(base, fetch, Math.min(5_000, left))
-    if (!revision) { console.log(`::warning::#${issue}: no receipts, ${base} did not report a served commit`); return }
+    if (!before || before !== after) { console.log(`::warning::#${issue}: no receipts, ${base} did not serve one readable commit before and after the check`); return }
     const checkDigest = createHash('sha256').update(readFileSync(check)).digest('hex')
     const { GITHUB_SERVER_URL: server, GITHUB_REPOSITORY: repo, GITHUB_RUN_ID: runId } = process.env
     const runUrl = server && repo && runId ? `${server}/${repo}/actions/runs/${runId}` : null
-    for (const criterion of criteria) {
-      receipts.push(buildScriptedReceipt({ issue, criterion, check, checkDigest, baseUrl: base, revision, complete: !evidenceOnly || criterion.complete === true, observedAt: new Date().toISOString(), runId, runUrl }))
-    }
+    receipts.push(...receiptsFor({ issue, check, checkDigest, criteria, evidenceOnly, base, before, after, observedAt: new Date().toISOString(), runId, runUrl }))
   } catch (e) { console.log(`::warning::#${issue}: no receipts (${String(e?.message ?? e).slice(0, 160)})`) }
-  finally { spentMs += Date.now() - started }
 }
 for (const { issue, check, evidenceOnly, criteria } of list) {
+  // nothing is read from the site unless the caller asked for receipts
+  const before = criteria && receiptsOut ? await observe() : null
   const r = spawnSync(check.endsWith('.mjs') ? process.execPath : 'bash', [check], {
     env: { ...process.env, BASE_URL: base, SHA: sha }, encoding: 'utf8', timeout: 120_000,
   })
@@ -94,10 +93,9 @@ for (const { issue, check, evidenceOnly, criteria } of list) {
   if (r.status === 0 && !r.error && !fails.length) {
     if (evidenceOnly) supporting++
     else complete++
-    // nothing is read from the site or written unless the caller asked for receipts
-    if (criteria && receiptsOut) await collect(issue, check, criteria, evidenceOnly === true)
     const prefix = evidenceOnly === true ? `Supporting evidence (prod ${sha}):` : `Quest live check (prod ${sha}): PASS`
     console.log(`${prefix} #${issue}  ${tail}`)
+    if (criteria && receiptsOut) collect(issue, check, criteria, evidenceOnly === true, before, await observe())
   } else {
     failed++
     // every FAIL line the check printed, not only its last three: a check reports each failed step on a line of its own

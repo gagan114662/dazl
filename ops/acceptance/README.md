@@ -15,24 +15,24 @@ output has matched reviewed cases. `--mode enforce` is not used before that.
    check proves whole; the others stay supporting and never verify.
 3. Pass `--receipts-out -` to `run-batch.mjs` (the production deploy workflow does) to print one `Proof receipt v1: {...}`
    log line per receipt, or `--receipts-out f.json`. Without the flag the runner reads and writes nothing for receipts.
-   Collection is shadow work with its own time budget (`--receipts-budget-ms`, default 30000); it never changes a verdict.
-   Each receipt's revision is the commit the site served (`/api/health`) when the check passed, not the requested one.
+   Collection is shadow work with its own time budget (`--receipts-budget-ms`, default 10000 for the whole batch, 3 s a read);
+   it never changes a verdict. The site's `/api/health` is read before and after each declared check (no redirects); the
+   receipt's revision is the commit it served both times, and none is made if they differ.
 
 ## Reading the report
 
-`node ops/acceptance/receipts.mjs report <issue-number> --repo <owner/repo> --health https://dazl.ai --run-id <N> [--run-id <M>]
-[--main-commit <sha>]` fetches every input itself with `gh api`: the issue, its events (the last reopen is the cutoff), its
+`node ops/acceptance/receipts.mjs report <issue-number> --repo <owner/repo> --health https://dazl.ai --run-id <N> [--run-id <M>]` fetches every input itself with `gh api`: the issue, its events (the last reopen is the cutoff), its
 comments and each deploy run's record and job log. It prints `ready`, `partial` or `blocked`, the missing criteria, why each
 receipt was rejected and the `sources` the verdict is bound to. A receipt counts only for the criterion's current wording, on
 production, at the served commit, observed after the last reopen, and from one of two sources: a "Proof receipt" line printed
-in a finished production deploy run's log naming that run (scripted, several runs combine), or a maintainer's reviewer receipt on
+by the acceptance step (`run-batch.mjs`) of a finished production deploy run and naming that run (scripted, several runs combine), or a maintainer's reviewer receipt on
 a line of its own in an issue comment. If the reopen history cannot be read, nothing verifies.
 
 An issue labelled `no-deploy` has nothing on production: its receipts are `repo` receipts whose revision is the main commit
-that holds the deliverable (`--main-commit`, read from GitHub), and a production receipt does not count for it.
+that holds the deliverable; GitHub's compare API must say it is on `main`, and a production receipt does not count for it. `--health` accepts only `https://dazl.ai`.
 
 ## Close preparation
 
 `--mode enforce --draft <file>` prints the existing close comment draft only when every criterion has an eligible receipt
-and the draft's `Live check (prod <commit>): PASS` (or `Repo check (commit <commit>): PASS`) line names the verified commit;
+and the draft passes the live-check gate's own content check (PASS line, evidence beside it) naming the verified commit;
 otherwise it exits 1 and says why. Shadow (the default) changes nothing about how issues close.

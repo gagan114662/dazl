@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { inventory } from '../../ops/acceptance/coverage.mjs'
 import {
   criteriaFromBody, criterionRevision, validCriteria, reportIssue, prepareClose, receiptsFromComments, receiptsFromRunLog, loadRun, buildReport, draftProblem, lastReopened,
-  renderReceiptComment, buildScriptedReceipt, observeRevision, rejections,
+  renderReceiptComment, buildScriptedReceipt, observeRevision, rejections, receiptsFor,
 } from '../../ops/acceptance/receipts.mjs'
 
 const RUN = new URL('../../ops/acceptance/run-batch.mjs', import.meta.url).pathname
@@ -25,10 +25,11 @@ const receipt = (c, over = {}) => ({
   receipt: 1, issue: 2250, criterion: { id: c.id, revision: c.revision },
   check: { kind: 'scripted', id: 'ops/acceptance/checks/localized-event-dates-2250.sh', digest: 'd'.repeat(64) },
   environment: { kind: 'prod', host: 'dazl.ai' }, revision: DEPLOYED, observedAt: '2026-12-22T15:00:00.000Z', result: 'pass',
-  scope: 'complete', evidence: { runId: '99', runUrl: 'https://github.com/o/r/actions/runs/99' }, ...over,
+  scope: 'complete', postedAt: '2026-12-22T15:05:00.000Z', evidence: { runId: '99', runUrl: 'https://github.com/o/r/actions/runs/99' }, ...over,
 })
-const ctx = { issue: 2250, criteria: [c1, c2], deployed: DEPLOYED, mainCommit: MAIN, noDeploy: false, lastReopenedAt: null }
+const ctx = { issue: 2250, criteria: [c1, c2], deployed: DEPLOYED, onMain: new Set([MAIN]), noDeploy: false, lastReopenedAt: null }
 const rep = (receipts, over = {}) => reportIssue({ issue, receipts, deployed: DEPLOYED, lastReopenedAt: null, ...over })
+const EVIDENCE = 'Checked the localized dates on dazl.ai and they matched the posting day for each employer listing.'
 const write = (name, value) => { const p = join(dir, name); writeFileSync(p, typeof value === 'string' ? value : JSON.stringify(value)); return p }
 
 // A site that serves /api/health with a commit, on an ephemeral local port; callers use async spawn so it can answer.
@@ -99,7 +100,8 @@ test('an unread, missing or malformed reopen history verifies nothing, so a pre-
     assert.ok(rejections(receipt(c1), { ...ctx, lastReopenedAt: unread }).some(x => x.startsWith('unread')))
     assert.equal(rep([receipt(c1), receipt(c2)], { lastReopenedAt: unread }).status, 'blocked')
   }
-  assert.equal(lastReopened([{ event: 'closed', created_at: 'x' }, { event: 'reopened', created_at: '2026-12-20T00:00:00Z' }, { event: 'reopened', created_at: '2026-12-21T00:00:00Z' }]), '2026-12-21T00:00:00Z')
+  assert.equal(lastReopened([{ event: 'closed', created_at: '2026-12-19T00:00:00Z' }, { event: 'reopened', created_at: '2026-12-20T00:00:00Z' }, { event: 'reopened', created_at: '2026-12-21T00:00:00Z' }]), '2026-12-21T00:00:00Z')
+  for (const bad of [[null], ['x'], [{ created_at: '2026-12-20T00:00:00Z' }], [{ event: 'closed' }], [{ event: 'closed', created_at: 'x' }], [{ event: 'closed', created_at: '2026-12-19T00:00:00Z' }, 7]]) assert.equal(lastReopened(bad), undefined, JSON.stringify(bad))
   assert.equal(lastReopened([{ event: 'closed', created_at: '2026-12-20T00:00:00Z' }]), null)
   assert.equal(lastReopened([{ event: 'reopened', created_at: 'garbage' }]), undefined)
   assert.equal(lastReopened(undefined), undefined)
@@ -113,9 +115,9 @@ test('a good receipt still counts beside rejected ones, and rejected ones are li
 test('a no-deploy issue verifies on a repo receipt at the main commit, never on a prod one', () => {
   const repo = receipt(c1, { environment: { kind: 'repo', host: '' }, revision: MAIN })
   const one = { number: 2250, body: '- [ ] ' + c1.text }
-  const go = over => reportIssue({ issue: one, labels: ['no-deploy'], receipts: [repo], mainCommit: MAIN, lastReopenedAt: null, ...over })
+  const go = over => reportIssue({ issue: one, labels: ['no-deploy'], receipts: [repo], onMain: new Set([MAIN]), lastReopenedAt: null, ...over })
   assert.equal(go().status, 'ready')
-  assert.equal(go({ mainCommit: OLD }).status, 'blocked')
+  assert.equal(go({ onMain: new Set() }).status, 'blocked')
   assert.ok(rejections(repo, ctx).some(x => x.startsWith('wrong environment')))
   assert.ok(rejections(receipt(c1), { ...ctx, noDeploy: true }).some(x => x.startsWith('wrong environment')))
 })
@@ -123,8 +125,9 @@ test('a no-deploy issue verifies on a repo receipt at the main commit, never on 
 test('reviewer receipts from comments: a maintainer\'s own line counts; quoted, fenced, commented, stranger or scripted copies do not', () => {
   const r = receipt(c1, { check: { kind: 'reviewer', id: 'reviewer:rev' }, evidence: { reviewer: 'rev', url: 'https://github.com/o/r/issues/1#issuecomment-1' } })
   const line = renderReceiptComment(r)
-  const c = (text, assoc = 'MEMBER', login = 'rev') => ({ body: text, author_association: assoc, user: { login } })
+  const c = (text, assoc = 'MEMBER', login = 'rev') => ({ body: text, author_association: assoc, user: { login }, created_at: '2026-12-22T15:06:00Z' })
   assert.equal(receiptsFromComments([c(line)]).length, 1)
+  assert.equal(receiptsFromComments([c(line)])[0].postedAt, '2026-12-22T15:06:00Z')
   for (const copy of [`> ${line}`, '```\n' + line + '\n```', `<!-- ${line} -->`, `see \`${line}\``, `    ${line}`]) assert.equal(receiptsFromComments([c(copy)]).length, 0, copy)
   assert.equal(receiptsFromComments([c(line, 'NONE')]).length, 0)
   assert.equal(receiptsFromComments([c(line, 'MEMBER', 'someone-else')]).length, 0)
@@ -134,17 +137,24 @@ test('reviewer receipts from comments: a maintainer\'s own line counts; quoted, 
   assert.ok(rejections({ ...r, evidence: { reviewer: 'rev', url: 'http://elsewhere.test/x' } }, ctx).some(x => x.startsWith('incomplete')))
 })
 
-const realRun = { id: 99, html_url: 'https://github.com/o/r/actions/runs/99', status: 'completed', path: '.github/workflows/prod-deploy.yml' }
+const realRun = { id: 99, html_url: 'https://github.com/o/r/actions/runs/99', status: 'completed', path: '.github/workflows/prod-deploy.yml', updated_at: '2026-12-22T15:10:00Z' }
+// the log of the deploy job as GitHub records it: the acceptance step's header, then the lines it printed
+const step = (...lines) => ['2026-12-22T15:03:00.0Z ##[group]Run node ops/acceptance/run-batch.mjs "$MANIFEST" https://dazl.ai "$SHA"', '2026-12-22T15:03:00.0Z ##[endgroup]', ...lines].join('\n')
 test('runner receipts count only when read from the log of a finished production deploy run, naming that run', () => {
   const line = r => renderReceiptComment(r)
   const log = [`2026-12-22T15:03:45.9Z ${line(receipt(c1))}`, 'noise', line(receipt(c2))].join('\r\n')
-  assert.equal(receiptsFromRunLog(log, realRun).accepted.length, 2)
-  const other = receiptsFromRunLog(line(receipt(c1, { evidence: { runId: '98', runUrl: 'https://github.com/o/r/actions/runs/98' } })), realRun)
+  assert.equal(receiptsFromRunLog(step(log), realRun).accepted.length, 2)
+  assert.equal(receiptsFromRunLog(step(log), realRun).accepted[0].postedAt, realRun.updated_at)
+  const other = receiptsFromRunLog(step(line(receipt(c1, { evidence: { runId: '98', runUrl: 'https://github.com/o/r/actions/runs/98' } }))), realRun)
   assert.equal(other.accepted.length, 0); assert.equal(other.unverified.length, 1)
-  assert.equal(receiptsFromRunLog('no receipts printed here', realRun).accepted.length, 0)
-  assert.equal(receiptsFromRunLog(`echo "${line(receipt(c1))}"`, realRun).accepted.length, 0)
-  for (const run of [null, { ...realRun, status: 'in_progress' }, { ...realRun, path: '.github/workflows/other.yml' }]) {
-    assert.equal(receiptsFromRunLog(line(receipt(c1)), run).accepted.length, 0)
+  assert.equal(receiptsFromRunLog(step('no receipts printed here'), realRun).accepted.length, 0)
+  assert.equal(receiptsFromRunLog(step(`echo "${line(receipt(c1))}"`), realRun).accepted.length, 0)
+  // the same line printed by any other step of the job (wrong step), or outside any step, is not the acceptance runner's output
+  const other2 = ['2026-12-22T15:02:00.0Z ##[group]Run echo hello', '2026-12-22T15:02:00.0Z ##[endgroup]', line(receipt(c1))].join('\n')
+  assert.equal(receiptsFromRunLog(other2, realRun).accepted.length, 0)
+  assert.equal(receiptsFromRunLog(line(receipt(c1)), realRun).accepted.length, 0)
+  for (const run of [null, { ...realRun, status: 'in_progress' }, { ...realRun, path: '.github/workflows/other.yml' }, { ...realRun, updated_at: undefined }]) {
+    assert.equal(receiptsFromRunLog(step(line(receipt(c1))), run).accepted.length, 0)
   }
 })
 
@@ -158,7 +168,7 @@ test('the served commit is read from /api/health and nothing else is believed', 
 
 test('a runner-built prod receipt for a whole criterion reaches ready; a supporting one does not', async () => {
   const revision = await observeRevision('https://dazl.ai', async () => ({ ok: true, json: async () => ({ commit: DEPLOYED }) }))
-  const mk = (c, complete) => buildScriptedReceipt({ issue: 2250, criterion: c, check: 'ops/acceptance/checks/x.sh', checkDigest: 'd'.repeat(64), baseUrl: 'https://dazl.ai', revision, complete, observedAt: '2026-12-22T15:00:00.000Z', runId: '99', runUrl: 'https://github.com/o/r/actions/runs/99' })
+  const mk = (c, complete) => ({ postedAt: '2026-12-22T15:05:00.000Z', ...buildScriptedReceipt({ issue: 2250, criterion: c, check: 'ops/acceptance/checks/x.sh', checkDigest: 'd'.repeat(64), baseUrl: 'https://dazl.ai', revision, complete, observedAt: '2026-12-22T15:00:00.000Z', runId: '99', runUrl: 'https://github.com/o/r/actions/runs/99' }) })
   assert.equal(rep([mk(c1, true), mk(c2, true)]).status, 'ready')
   const half = rep([mk(c1, true), mk(c2, false)])
   assert.equal(half.status, 'partial'); assert.deepEqual(half.missing, ['c2'])
@@ -167,7 +177,7 @@ test('a runner-built prod receipt for a whole criterion reaches ready; a support
 
 test('close preparation releases the caller\'s draft only when ready, in enforce mode, and when it names the verified commit', () => {
   const partial = rep([receipt(c1)]), ready = rep([receipt(c1), receipt(c2)])
-  const draft = `Live check (prod ${DEPLOYED.slice(0, 8)}): PASS\nChecked the localized dates on dazl.ai and they matched the posting.`
+  const draft = `Live check (prod ${DEPLOYED.slice(0, 8)}): PASS\n${EVIDENCE}`
   const shadow = prepareClose({ report: partial, draft })
   assert.deepEqual([shadow.mode, shadow.draft, shadow.status, shadow.missing, shadow.wouldBlock], ['shadow', draft, 'partial', ['c2'], true])
   assert.equal(prepareClose({ report: partial, draft, mode: 'enforce' }).draft, null)
@@ -177,8 +187,12 @@ test('close preparation releases the caller\'s draft only when ready, in enforce
     const held = prepareClose({ report: ready, draft: bad, mode: 'enforce' })
     assert.equal(held.draft, null); assert.ok(held.draftProblem, bad)
   }
-  assert.equal(draftProblem(`Repo check (commit ${MAIN.slice(0, 10)}): PASS`, { noDeploy: true, revision: MAIN }), null)
-  assert.ok(draftProblem(`Live check (prod ${MAIN.slice(0, 10)}): PASS`, { noDeploy: true, revision: MAIN }))
+  assert.equal(draftProblem(`Repo check (commit ${MAIN.slice(0, 10)}): PASS\n${EVIDENCE}`, { noDeploy: true, revision: MAIN }), null)
+  assert.ok(draftProblem(`Live check (prod ${MAIN.slice(0, 10)}): PASS\n${EVIDENCE}`, { noDeploy: true, revision: MAIN }))
+  // the real close gate refuses a bare PASS line, a placeholder commit and quoted copies, so the draft is not "ready to post"
+  for (const bad of [`Live check (prod ${DEPLOYED.slice(0, 8)}): PASS`, `Live check (prod 1a2b3c4d): PASS\n${EVIDENCE}`, `> Live check (prod ${DEPLOYED.slice(0, 8)}): PASS\n${EVIDENCE}`]) {
+    assert.match(draftProblem(bad, { noDeploy: false, revision: DEPLOYED }), /real close gate/, bad)
+  }
 })
 
 test('run-batch: a batch with a passing, a failing and a legacy entry keeps its verdict and prints receipts only for the passing declared one', async () => {
@@ -194,7 +208,7 @@ test('run-batch: a batch with a passing, a failing and a legacy entry keeps its 
     assert.match(r.stdout, /Supporting evidence \(prod a{40}\): #2250/)
     assert.match(r.stdout, /Quest live check \(prod a{40}\): PASS #4/)
     assert.match(r.stdout, /FAIL #3/)
-    const got = receiptsFromRunLog(r.stdout, { ...realRun, id: 7, html_url: 'https://github.com/o/r/actions/runs/7' }).accepted
+    const got = receiptsFromRunLog(step(r.stdout), { ...realRun, id: 7, html_url: 'https://github.com/o/r/actions/runs/7' }).accepted
     assert.deepEqual(got.map(x => [x.issue, x.criterion.id, x.scope, x.environment.kind, x.revision, x.evidence.runUrl]),
       [[2250, 'c1', 'complete', 'staging', DEPLOYED, 'https://github.com/o/r/actions/runs/7'], [2250, 'c2', 'supporting', 'staging', DEPLOYED, 'https://github.com/o/r/actions/runs/7']])
   })
@@ -248,7 +262,7 @@ test('run-batch: receipt collection stays inside its time budget when the site h
     const r = await run(RUN, [m, `http://127.0.0.1:${srv.address().port}`, DEPLOYED, '--receipts-out', '-', '--receipts-budget-ms', '600'])
     assert.ok(Date.now() - t < 4000, `took ${Date.now() - t} ms`)
     assert.equal(r.status, 0); assert.equal((r.stdout.match(/PASS #\d/g) ?? []).length, 3)
-    assert.match(r.stdout, /budget is spent/); assert.doesNotMatch(r.stdout, /Proof receipt/)
+    assert.match(r.stdout, /no receipts/); assert.doesNotMatch(r.stdout, /Proof receipt/)
   } finally { srv.closeAllConnections?.(); srv.close() }
 })
 
@@ -256,7 +270,7 @@ test('run-batch refuses a malformed criteria list before running any check', () 
   const ok = write('ok4.sh', 'echo fine\n')
   for (const criteria of [[{ id: 'c1' }], [{ id: 'x', revision: '0123456789ab' }], [{ id: ['c1'], revision: '0123456789ab' }], []]) {
     const m = write('m5.json', [{ issue: 1, check: ok }, { issue: 2, check: ok, criteria }])
-    const r = spawnSync(process.execPath, [RUN, m, 'https://dazl.ai', DEPLOYED], { encoding: 'utf8' })
+    const r = spawnSync(process.execPath, [RUN, m, 'http://127.0.0.1:1', DEPLOYED], { encoding: 'utf8' })
     assert.equal(r.status, 1); assert.match(r.stdout, /FAIL #2: criteria must be/); assert.doesNotMatch(r.stdout, /PASS/)
   }
 })
@@ -268,7 +282,7 @@ test('the coverage inventory lists valid criterion links and refuses what the ru
 })
 
 // A GitHub stand-in at the `gh api` boundary: the issue, its events and comments, and deploy runs with their job logs.
-const github = ({ events = [], comments = [], logs = {}, labels = [] } = {}) => path => {
+const github = ({ events = [], comments = [], logs = {}, labels = [], compare = 'ahead' } = {}) => path => {
   const base = 'repos/o/r/'
   if (path === `${base}issues/2250`) return JSON.stringify({ number: 2250, body, labels })
   if (path === `${base}issues/2250/events`) return JSON.stringify(events)
@@ -276,9 +290,10 @@ const github = ({ events = [], comments = [], logs = {}, labels = [] } = {}) => 
   const run = /actions\/runs\/(\d+)$/.exec(path)
   if (run) return JSON.stringify({ ...realRun, id: Number(run[1]), html_url: `https://github.com/o/r/actions/runs/${run[1]}` })
   const jobs = /actions\/runs\/(\d+)\/jobs$/.exec(path)
-  if (jobs) return JSON.stringify({ jobs: [{ id: Number(jobs[1]) * 10, steps: [{ name: 'Scripted acceptance (PASS for complete issue checks)' }] }] })
+  if (jobs) return JSON.stringify({ jobs: [{ id: Number(jobs[1]) * 10, steps: [{ name: 'Scripted acceptance (PASS for complete issue checks)', conclusion: 'success' }] }] })
   const log = /actions\/jobs\/(\d+)\/logs$/.exec(path)
-  if (log) return logs[Number(log[1]) / 10] ?? ''
+  if (log) return step(logs[Number(log[1]) / 10] ?? '')
+  if (/\/compare\/[0-9a-f]{40}\.\.\.main$/.test(path)) return JSON.stringify({ status: compare })
   throw new Error(`unexpected ${path}`)
 }
 const runLine = (c, id) => `2026-12-22T15:03:45.9Z ${renderReceiptComment(receipt(c, { evidence: { runId: String(id), runUrl: `https://github.com/o/r/actions/runs/${id}` } }))}`
@@ -289,7 +304,7 @@ test('the report fetches everything from its sources, binds the verdict to them,
   const one = await buildReport({ repo: 'o/r', number: 2250, runIds: [99], health: 'https://dazl.ai' }, { ghApi: gh, observe: observe(DEPLOYED) })
   assert.equal(one.out.status, 'partial'); assert.deepEqual(one.out.missing, ['c2'])
   assert.deepEqual([one.out.rows[0].revision, one.out.rows[0].receipt.revision, one.out.rows[0].receipt.environment.kind], [c1.revision, DEPLOYED, 'prod'])
-  assert.deepEqual(one.out.sources, { issue: 'o/r#2250', reopen: { events: 0, cutoff: null }, deployed: { site: 'https://dazl.ai', commit: DEPLOYED }, mainCommit: null, runs: [{ id: 99, url: realRun.html_url, verified: true, receipts: 1 }] })
+  assert.deepEqual(one.out.sources, { issue: 'o/r#2250', reopen: { events: 0, cutoff: null }, deployed: { site: 'https://dazl.ai', commit: DEPLOYED }, onMain: [], runs: [{ id: 99, url: realRun.html_url, verified: true, receipts: 1 }] })
   const both = await buildReport({ repo: 'o/r', number: 2250, runIds: [99, 100], health: 'https://dazl.ai' }, { ghApi: gh, observe: observe(DEPLOYED) })
   assert.equal(both.out.status, 'ready'); assert.equal(both.out.sources.runs.length, 2)
   const swapped = await buildReport({ repo: 'o/r', number: 2250, runIds: [99], health: 'https://dazl.ai' }, { ghApi: github({ logs: { 99: runLine(c1, 98) } }), observe: observe(DEPLOYED) })
@@ -314,8 +329,8 @@ test('a deploy run that is unreadable fails the report loudly instead of verifyi
 })
 
 test('a maintainer\'s reviewer receipt comment counts in the same report; enforce releases the real draft only when verified', async () => {
-  const rev = c => ({ body: renderReceiptComment(receipt(c, { check: { kind: 'reviewer', id: 'reviewer:rev' }, evidence: { reviewer: 'rev', url: 'https://github.com/o/r/issues/2250#issuecomment-1' } })), author_association: 'MEMBER', user: { login: 'rev' } })
-  const draft = `Live check (prod ${DEPLOYED.slice(0, 8)}): PASS\nChecked on dazl.ai.`
+  const rev = c => ({ body: renderReceiptComment(receipt(c, { check: { kind: 'reviewer', id: 'reviewer:rev' }, evidence: { reviewer: 'rev', url: 'https://github.com/o/r/issues/2250#issuecomment-1' } })), author_association: 'MEMBER', user: { login: 'rev' }, created_at: '2026-12-22T15:06:00Z' })
+  const draft = `Live check (prod ${DEPLOYED.slice(0, 8)}): PASS\n${EVIDENCE}`
   const opts = (comments, extra = {}) => [{ repo: 'o/r', number: 2250, runIds: [], health: 'https://dazl.ai', mode: 'enforce', draft, ...extra }, { ghApi: github({ comments }), observe: observe(DEPLOYED) }]
   const held = await buildReport(...opts([rev(c1)]))
   assert.equal(held.code, 1); assert.equal(held.out.draft, null)
@@ -327,13 +342,63 @@ test('a maintainer\'s reviewer receipt comment counts in the same report; enforc
   assert.equal(shadow.code, 0); assert.equal(shadow.out.draft, undefined)
 })
 
-test('a no-deploy issue reports from the main commit and a draft naming it', async () => {
-  const comment = { body: renderReceiptComment(receipt(c1, { environment: { kind: 'repo', host: '' }, revision: MAIN, check: { kind: 'reviewer', id: 'reviewer:rev' }, evidence: { reviewer: 'rev', url: 'https://github.com/o/r/pull/1' } })), author_association: 'OWNER', user: { login: 'rev' } }
-  const gh = path => path === 'repos/o/r/issues/2250' ? JSON.stringify({ number: 2250, body: '- [ ] ' + c1.text, labels: [{ name: 'no-deploy' }] }) : path.endsWith('/events') ? '[]' : JSON.stringify([comment])
-  const draft = `Repo check (commit ${MAIN.slice(0, 10)}): PASS\nThe deliverable is on main.`
-  const r = await buildReport({ repo: 'o/r', number: 2250, mainCommit: MAIN, mode: 'enforce', draft }, { ghApi: gh })
-  assert.equal(r.code, 0); assert.equal(r.out.draft, draft)
-  assert.equal((await buildReport({ repo: 'o/r', number: 2250, mainCommit: OLD, mode: 'enforce', draft }, { ghApi: gh })).code, 1)
+test('a no-deploy issue verifies on main only when GitHub says the revision is on main, and its draft must name it', async () => {
+  const comment = { body: renderReceiptComment(receipt(c1, { environment: { kind: 'repo', host: '' }, revision: MAIN, check: { kind: 'reviewer', id: 'reviewer:rev' }, evidence: { reviewer: 'rev', url: 'https://github.com/o/r/pull/1' } })), author_association: 'OWNER', user: { login: 'rev' }, created_at: '2026-12-22T15:06:00Z' }
+  const gh = compare => path => path === 'repos/o/r/issues/2250' ? JSON.stringify({ number: 2250, body: '- [ ] ' + c1.text, labels: [{ name: 'no-deploy' }] }) : path.endsWith('/events') ? '[]' : path.endsWith('/comments') ? JSON.stringify([comment]) : path === `repos/o/r/compare/${MAIN}...main` ? JSON.stringify({ status: compare }) : (() => { throw new Error(`unexpected ${path}`) })()
+  const draft = `Repo check (commit ${MAIN.slice(0, 10)}): PASS\n${EVIDENCE}`
+  const go = (compare, d = draft) => buildReport({ repo: 'o/r', number: 2250, mode: 'enforce', draft: d }, { ghApi: gh(compare) })
+  for (const status of ['identical', 'ahead']) { const r = await go(status); assert.equal(r.code, 0, status); assert.equal(r.out.draft, draft) }
+  for (const status of ['diverged', 'behind']) assert.equal((await go(status)).code, 1, status)
+  const named = await go('ahead', draft.replace(MAIN.slice(0, 10), OLD.slice(0, 10)))
+  assert.equal(named.code, 1); assert.match(named.out.draftProblem, /not the verified/)
+  await assert.doesNotReject(buildReport({ repo: 'o/r', number: 2250 }, { ghApi: (p => p.includes('/compare/') ? (() => { throw new Error('compare failed') })() : gh('ahead')(p)) }))
+})
+
+test('a reviewer comment posted before the last reopen, or an unreadable events history, never verifies', async () => {
+  const rev = at => ({ body: renderReceiptComment(receipt(c1, { check: { kind: 'reviewer', id: 'reviewer:rev' }, observedAt: '2026-12-22T15:00:00.000Z', evidence: { reviewer: 'rev', url: 'https://github.com/o/r/issues/2250#issuecomment-1' } })), author_association: 'MEMBER', user: { login: 'rev' }, created_at: at })
+  const go = (events, at) => buildReport({ repo: 'o/r', number: 2250, health: 'https://dazl.ai' }, { ghApi: github({ events, comments: [rev(at)] }), observe: observe(DEPLOYED) })
+  const reopened = [{ event: 'reopened', created_at: '2026-12-22T16:00:00Z' }]
+  assert.equal((await go(reopened, '2026-12-22T15:06:00Z')).out.rows[0].state, 'missing')
+  assert.ok((await go(reopened, '2026-12-22T16:30:00Z')).out.rows[0].rejected[0].reasons.some(x => x.startsWith('pre-reopen')))   // posted after the reopen, but the check was observed before it
+  assert.equal((await go([{ event: 'closed' }], '2026-12-22T15:06:00Z')).out.sources.reopen, 'unread')
+  const missing = rev(undefined)
+  assert.equal(receiptsFromComments([missing])[0].postedAt, undefined)
+  assert.ok(rejections(receiptsFromComments([missing])[0], ctx).some(x => x.startsWith('incomplete: source time')))
+})
+
+test('production health is read only from the canonical origin, without redirects, and the check must see one release throughout', async () => {
+  const served = (commit, extra = {}) => async (url, opts) => { served.calls.push([String(url), opts.redirect]); return { ok: true, redirected: false, json: async () => ({ commit }), ...extra } }
+  served.calls = []
+  assert.equal(await observeRevision('https://dazl.ai', served(DEPLOYED)), DEPLOYED)
+  assert.deepEqual(served.calls[0], ['https://dazl.ai/api/health', 'error'])
+  assert.equal(await observeRevision('https://dazl.ai', served(DEPLOYED, { redirected: true })), null)
+  await assert.rejects(buildReport({ repo: 'o/r', number: 2250, health: 'https://staging.dazl.ai' }, { ghApi: github(), observe: observe(DEPLOYED) }), /--health must be https:\/\/dazl.ai/)
+  await assert.rejects(buildReport({ repo: 'o/r', number: 2250, health: 'http://dazl.ai' }, { ghApi: github(), observe: observe(DEPLOYED) }), /--health must be/)
+  const make = (before, after) => receiptsFor({ issue: 2250, check: 'ops/acceptance/checks/x.sh', checkDigest: 'd'.repeat(64), criteria: [{ id: 'c1', revision: c1.revision, complete: true }], evidenceOnly: true, base: 'https://dazl.ai', before, after, observedAt: '2026-12-22T15:00:00.000Z', runId: '99', runUrl: realRun.html_url })
+  assert.equal(make(DEPLOYED, DEPLOYED).length, 1)
+  for (const [b, a] of [[DEPLOYED, OLD], [null, DEPLOYED], [DEPLOYED, null]]) assert.equal(make(b, a).length, 0, `${b} ${a}`)
+})
+
+test('runner to ready: a check that passes on production, observed before and after, printed by the acceptance step, read back from the run, verifies its criterion', async () => {
+  const fetchPlan = async () => ({ ok: true, redirected: false, json: async () => ({ commit: DEPLOYED }) })
+  const before = await observeRevision('https://dazl.ai', fetchPlan), after = await observeRevision('https://dazl.ai', fetchPlan)
+  const made = receiptsFor({ issue: 2250, check: 'ops/acceptance/checks/x.sh', checkDigest: 'd'.repeat(64), criteria: [{ id: 'c1', revision: c1.revision, complete: true }, { id: 'c2', revision: c2.revision }], evidenceOnly: true, base: 'https://dazl.ai', before, after, observedAt: '2026-12-22T15:00:00.000Z', runId: '99', runUrl: realRun.html_url })
+  const logs = { 99: made.map(renderReceiptComment).join('\n') }
+  const r = await buildReport({ repo: 'o/r', number: 2250, runIds: [99], health: 'https://dazl.ai' }, { ghApi: github({ logs }), observe: observe(DEPLOYED) })
+  // only the criterion the entry marks complete verifies; the other stays supporting-only: an authentic historical partial shape, no relabel
+  assert.equal(r.out.status, 'partial'); assert.deepEqual(r.out.missing, ['c2'])
+  assert.ok(r.out.rows[1].rejected[0].reasons.some(x => x.startsWith('supporting-only')))
+  // the same receipts detached from the acceptance step, or from the wrong run, verify nothing
+  const wrongStep = github({ logs: {} }); const other = p => /logs$/.test(p) ? ['2026-12-22T15:02:00.0Z ##[group]Run echo hi', '2026-12-22T15:02:00.0Z ##[endgroup]', logs[99]].join('\n') : wrongStep(p)
+  assert.equal((await buildReport({ repo: 'o/r', number: 2250, runIds: [99], health: 'https://dazl.ai' }, { ghApi: other, observe: observe(DEPLOYED) })).out.status, 'blocked')
+  assert.equal((await buildReport({ repo: 'o/r', number: 2250, runIds: [100], health: 'https://dazl.ai' }, { ghApi: github({ logs: { 100: logs[99] } }), observe: observe(DEPLOYED) })).out.status, 'blocked')
+})
+
+test('criteria keep every literal of an item: inline code and HTML stay, nested tasks stay inside, quotes are not appended', () => {
+  const b = '- [ ] Show <code>USD</code> and `EUR` totals\n  - [ ] nested task stays part of it\n> a quoted aside\n- [ ] next'
+  assert.deepEqual(criteriaFromBody(b).map(c => c.text), ['Show <code>USD</code> and `EUR` totals - [ ] nested task stays part of it', 'next'])
+  assert.notEqual(criteriaFromBody(b)[0].revision, criteriaFromBody(b.replace('`EUR`', '`GBP`'))[0].revision)
+  assert.notEqual(criteriaFromBody(b)[0].revision, criteriaFromBody(b.replace('<code>USD</code>', '<code>CAD</code>'))[0].revision)
 })
 
 test('the report command refuses missing arguments and enforce without a draft before reading anything', () => {

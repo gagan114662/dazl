@@ -4,19 +4,20 @@
 // issue gate (.github/scripts/live-check-gate.mjs) and never replaces it: nothing here posts a comment, closes an issue
 // or touches a deploy. Close preparation reads receipts; a person still writes the comment and closes the issue.
 //
-// usage: node ops/acceptance/receipts.mjs report <issue-number> --repo <owner/repo> [--run-id <N> ...] [--health <base-url>]
-//          [--main-commit <sha>] [--mode shadow|enforce --draft f.txt]
+// usage: node ops/acceptance/receipts.mjs report <issue-number> --repo <owner/repo> [--run-id <N> ...] [--health https://dazl.ai]
+//          [--mode shadow|enforce --draft f.txt]
 // Everything the verdict rests on is read from its source by this tool, never from a file someone supplies:
 //   issue, events, comments   GitHub, through `gh api` (the last "reopened" event is the cutoff; unreadable history verifies nothing)
 //   --run-id (repeatable)     that deploy run's record and its job log, through `gh api`; its "Proof receipt" lines count only
 //                             when the run finished, is a production deploy, and each line names it. Several runs combine.
-//   --health                  the site to read the served commit from (/api/health); the deployed revision is observed, never typed
+//   --health                  only the canonical production origin: its /api/health commit is the deployed revision (no redirects)
+//   no-deploy issues          a repo receipt's revision must be on main, checked with GitHub's compare API
 // A maintainer's reviewer receipt comment also counts. README: ops/acceptance/README.md. Exits 1 only in enforce mode when not ready.
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { ownText, PASS_RE, REPO_PASS_RE } from '../../.github/scripts/live-check-gate.mjs'
+import { ownText, passProblem, PASS_RE, REPO_PASS_RE } from '../../.github/scripts/live-check-gate.mjs'
 
 export const RECEIPT_VERSION = 1
 export const MARKER = 'dazl-proof-receipt'
@@ -38,15 +39,18 @@ export const criterionRevision = text => sha256(`criteria-v${CRITERIA_VERSION}\n
 // everything else of an item does: its first line and every following line up to a blank line, a heading or the next
 // top-level item, nested items and lazy continuation included, so the revision covers the criterion's complete text.
 // Ids are positions: moving or editing a criterion changes its id or revision, which makes older receipts stale.
+// Only hidden text (HTML comments, fenced and <pre> blocks) is dropped; inline code and HTML are meaningful literals and stay.
 const withoutHidden = body => String(body ?? '').replace(/\r/g, '').replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
-  .replace(/<!--[\s\S]*?(?:-->|$)/g, '').replace(/<(pre|code)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
+  .replace(/<!--[\s\S]*?(?:-->|$)/g, '').replace(/<pre\b[^>]*>[\s\S]*?(?:<\/pre\s*>|$)/gi, '')
   .replace(/^[ \t]*(```+|~~~+)[\s\S]*?(?:^[ \t]*\1[^\n]*$|(?![\s\S]))/gm, '')
+// A criterion is a task item at the top level (indent 0-1); deeper items, lazy lines and indented lines are its text; a
+// blank line, heading, quote or the next top-level item ends it. Quoted lines are someone else's words, never appended.
 export function criteriaFromBody(body) {
   const out = []
   let open = null
   for (const line of withoutHidden(body).split('\n')) {
-    const m = /^[ \t]{0,3}[-*+][ \t]+\[[ xX]\][ \t]+(\S.*)$/.exec(line)
-    const ends = line.trim() === '' || /^[ \t]{0,3}#{1,6}[ \t]/.test(line) || /^[ \t]?[-*+][ \t]/.test(line)
+    const m = /^[ \t]?[-*+][ \t]+\[[ xX]\][ \t]+(\S.*)$/.exec(line)
+    const ends = line.trim() === '' || /^[ \t]{0,3}(?:#{1,6}[ \t]|>)/.test(line) || /^[ \t]?[-*+][ \t]/.test(line)
     if (m) { open = [m[1]]; out.push(open) } else if (open && !ends) { open.push(line.trim()) } else { open = null }
   }
   return out.map((parts, i) => { const text = parts.join(' '); return { id: `c${i + 1}`, text, revision: criterionRevision(text) } })
@@ -65,14 +69,24 @@ export function environmentOf(baseUrl) {
   return { kind: host === PROD_HOST ? 'prod' : 'staging', host }
 }
 
-// The commit the site itself says it serves, read over the network; null when it cannot be read. The deploy workflow's own
-// smoke step reads the same field, so a receipt is bound to what was observed, not to the revision the caller asked for.
+export const PROD_ORIGIN = 'https://dazl.ai'
+// The commit the site itself says it serves, read over the network; null when it cannot be read or the reply came from
+// somewhere else (a redirect is never followed). The deploy workflow's own smoke step reads the same field.
 export async function observeRevision(baseUrl, fetchImpl = fetch, timeoutMs = 15_000) {
   try {
-    const r = await fetchImpl(new URL('/api/health', baseUrl), { signal: AbortSignal.timeout(timeoutMs) })
+    const r = await fetchImpl(new URL('/api/health', baseUrl), { signal: AbortSignal.timeout(timeoutMs), redirect: 'error' })
+    if (r.redirected) return null
     const commit = r.ok ? (await r.json())?.commit : null
     return FULL_SHA.test(commit ?? '') ? commit : null
   } catch { return null }
+}
+
+// Receipts for one passing check. The site must have served the same commit before and after the check ran, otherwise the
+// check cannot be tied to one release and no receipt is made. `complete` is per criterion: on an evidenceOnly entry only a
+// criterion the manifest marks complete is.
+export function receiptsFor({ issue, check, checkDigest, criteria, evidenceOnly, base, before, after, observedAt, runId, runUrl }) {
+  if (!before || before !== after) return []
+  return criteria.map(criterion => buildScriptedReceipt({ issue, criterion, check, checkDigest, baseUrl: base, revision: after, complete: !evidenceOnly || criterion.complete === true, observedAt, runId, runUrl }))
 }
 
 // A scripted receipt, built by the runner after a check passed. `complete` is whether this check proves the whole criterion.
@@ -99,8 +113,22 @@ export function receiptsFromComments(comments) {
     for (const m of ownText(c.body).matchAll(new RegExp(`^ {0,3}Proof receipt v${RECEIPT_VERSION}: (\\{.*\\})[ \\t]*$`, 'gm'))) {
       let r
       try { r = JSON.parse(m[1]) } catch { continue }
-      if (r?.check?.kind === 'reviewer' && r.evidence?.reviewer === c.user?.login) out.push(r)
+      if (r?.check?.kind === 'reviewer' && r.evidence?.reviewer === c.user?.login) out.push({ ...r, postedAt: c.created_at })
     }
+  }
+  return out
+}
+
+// The lines a step printed: GitHub opens a step with "##[group]Run <script>" ... "##[endgroup]" and the output follows until the
+// next step. Only steps whose script runs the acceptance runner count, so an echo or another step cannot supply a receipt.
+export function acceptanceOutput(log) {
+  const out = []
+  let inHeader = false, header = ''
+  for (const raw of String(log ?? '').replace(/\r/g, '').split('\n')) {
+    const line = raw.replace(/^\S+Z /, '')
+    if (line.startsWith('##[group]Run ')) { inHeader = true; header = line; continue }
+    if (inHeader) { if (line.startsWith('##[endgroup]')) inHeader = false; else header += '\n' + line; continue }
+    if (/ops\/acceptance\/run-batch\.mjs/.test(header)) out.push(raw)
   }
   return out
 }
@@ -108,15 +136,16 @@ export function receiptsFromComments(comments) {
 // Scripted receipts are read from the job log of a finished production deploy run, fetched from GitHub by this tool: `run` is
 // the run's own record and `log` its recorded output; each "Proof receipt v1: {...}" line must name that run. Log lines may
 // carry GitHub's leading timestamp. A run's existence alone proves nothing; its own printed lines are the evidence.
+// The run must have finished, and its acceptance step's own lines are what count; accepted receipts carry the run's finish time.
 export function receiptsFromRunLog(log, run) {
   const accepted = [], unverified = []
-  if (!run || run.status !== 'completed' || !/(^|\/)prod-deploy\.yml$/.test(run.path ?? '')) return { accepted, unverified, run: null }
-  for (const line of String(log ?? '').replace(/\r/g, '').split('\n')) {
+  if (!run || run.status !== 'completed' || !/(^|\/)prod-deploy\.yml$/.test(run.path ?? '') || !Number.isFinite(Date.parse(run.updated_at))) return { accepted, unverified, run: null }
+  for (const line of acceptanceOutput(log)) {
     const m = new RegExp(`^(?:\\S+Z )?Proof receipt v${RECEIPT_VERSION}: (\\{.*\\})\\s*$`).exec(line)
     if (!m) continue
     let r
     try { r = JSON.parse(m[1]) } catch { continue }
-    ;(r?.check?.kind === 'scripted' && String(r.evidence?.runId) === String(run.id) && r.evidence.runUrl === run.html_url ? accepted : unverified).push(r)
+    ;(r?.check?.kind === 'scripted' && String(r.evidence?.runId) === String(run.id) && r.evidence.runUrl === run.html_url ? accepted.push({ ...r, postedAt: run.updated_at }) : unverified.push(r))
   }
   return { accepted, unverified, run }
 }
@@ -126,16 +155,15 @@ export function loadRun(repo, runId, ghApi) {
   const run = JSON.parse(ghApi(`repos/${repo}/actions/runs/${runId}`))
   if (String(run?.id) !== String(runId)) throw new Error(`run ${runId}: GitHub returned another run`)
   const jobs = JSON.parse(ghApi(`repos/${repo}/actions/runs/${runId}/jobs`)).jobs ?? []
-  const log = jobs.filter(j => (j.steps ?? []).some(st => /Scripted acceptance/.test(st.name ?? ''))).map(j => ghApi(`repos/${repo}/actions/jobs/${j.id}/logs`)).join('\n')
+  const log = jobs.filter(j => (j.steps ?? []).some(st => /^Scripted acceptance/.test(st.name ?? '') && ['success', 'failure'].includes(st.conclusion))).map(j => ghApi(`repos/${repo}/actions/jobs/${j.id}/logs`)).join('\n')
   return { run, log }
 }
 
 // created_at of the last "reopened" event; null when there is none; undefined when the history was not read or is malformed.
 export function lastReopened(events) {
   if (!Array.isArray(events)) return undefined
-  const times = events.filter(e => e?.event === 'reopened').map(e => e.created_at)
-  if (times.some(t => !Number.isFinite(Date.parse(t)))) return undefined
-  return times.sort().pop() ?? null
+  if (events.some(e => !e || typeof e !== 'object' || typeof e.event !== 'string' || !Number.isFinite(Date.parse(e.created_at)))) return undefined
+  return events.filter(e => e.event === 'reopened').map(e => e.created_at).sort().pop() ?? null
 }
 
 // Reasons this receipt cannot prove this criterion; [] means it can. Every reason is named so a missing criterion says why.
@@ -153,6 +181,7 @@ export function rejections(r, ctx) {
   need(['prod', 'staging', 'repo'].includes(r.environment?.kind), 'environment')
   need(FULL_SHA.test(r.revision ?? ''), 'full 40-character revision')
   need(Number.isFinite(Date.parse(r.observedAt)), 'observedAt time')
+  need(Number.isFinite(Date.parse(r.postedAt)) && Date.parse(r.observedAt) <= Date.parse(r.postedAt), 'source time no earlier than the observation')
   need(r.check?.id && ['scripted', 'reviewer'].includes(r.check?.kind), 'check identity')
   if (r.check?.kind === 'scripted') need(r.check.digest && (r.evidence?.runId || r.evidence?.runUrl), 'check digest and run')
   if (r.check?.kind === 'reviewer') need(r.evidence?.reviewer && /^https:\/\/github\.com\//.test(r.evidence?.url ?? ''), 'reviewer and GitHub evidence link')
@@ -163,18 +192,18 @@ export function rejections(r, ctx) {
   if (live && FULL_SHA.test(r.revision ?? '') && ctx.deployed && r.revision !== ctx.deployed) why.push(`wrong revision: ${r.revision.slice(0, 8)} is not the deployed ${ctx.deployed.slice(0, 8)}`)
   if (live && !ctx.deployed) why.push('wrong revision: no deployed revision to compare with')
   if (repo && !ctx.noDeploy) why.push(`wrong environment: a repo check counts only on an issue labelled ${NO_DEPLOY_LABEL}`)
-  if (repo && ctx.noDeploy && FULL_SHA.test(r.revision ?? '') && r.revision !== ctx.mainCommit) why.push('wrong revision: not the main commit that holds the deliverable')
+  if (repo && ctx.noDeploy && !ctx.onMain.has(r.revision)) why.push('wrong revision: not verified to be on main')
   if (live && ctx.noDeploy) why.push(`wrong environment: a ${NO_DEPLOY_LABEL} issue closes on a repo check`)
   if (ctx.lastReopenedAt === undefined || (ctx.lastReopenedAt !== null && !Number.isFinite(Date.parse(ctx.lastReopenedAt)))) why.push('unread: the issue\'s reopen history was not read')
-  else if (ctx.lastReopenedAt && Date.parse(r.observedAt) <= Date.parse(ctx.lastReopenedAt)) why.push(`pre-reopen: observed before the issue was reopened (${ctx.lastReopenedAt})`)
+  else if (ctx.lastReopenedAt && (Date.parse(r.observedAt) <= Date.parse(ctx.lastReopenedAt) || Date.parse(r.postedAt) <= Date.parse(ctx.lastReopenedAt))) why.push(`pre-reopen: observed before the issue was reopened (${ctx.lastReopenedAt})`)
   return why
 }
 
 // ready: every criterion has an eligible receipt. partial: some do. blocked: none do, or the issue lists no criteria.
-export function reportIssue({ issue, labels = [], receipts = [], deployed = null, mainCommit = null, lastReopenedAt }) {
+export function reportIssue({ issue, labels = [], receipts = [], deployed = null, onMain = new Set(), lastReopenedAt }) {
   const criteria = criteriaFromBody(issue.body)
   const noDeploy = labels.map(l => String(l).toLowerCase()).includes(NO_DEPLOY_LABEL)
-  const ctx = { issue: issue.number, criteria, deployed, mainCommit, noDeploy, lastReopenedAt }
+  const ctx = { issue: issue.number, criteria, deployed, onMain, noDeploy, lastReopenedAt }
   const rows = criteria.map(c => {
     const rejected = []
     let eligible = null
@@ -190,7 +219,7 @@ export function reportIssue({ issue, labels = [], receipts = [], deployed = null
   const verified = rows.filter(r => r.state === 'verified').length
   const status = rows.length === 0 ? 'blocked' : verified === rows.length ? 'ready' : verified > 0 ? 'partial' : 'blocked'
   return {
-    issue: issue.number, status, verified, criteria: rows.length, noDeploy, revision: (noDeploy ? mainCommit : deployed) ?? null,
+    issue: issue.number, status, verified, criteria: rows.length, noDeploy, revision: (noDeploy ? rows.find(r => r.receipt)?.receipt.revision : deployed) ?? null,
     missing: rows.filter(r => r.state === 'missing').map(r => r.id),
     ...(rows.length === 0 ? { reason: 'the issue lists no "- [ ]" acceptance criteria' } : {}),
     rows, unlinked,
@@ -201,10 +230,13 @@ export function reportIssue({ issue, labels = [], receipts = [], deployed = null
 // the receipts were verified at (a prefix of it): a draft written for another commit is not this issue's proof.
 export function draftProblem(draft, report) {
   if (typeof draft !== 'string') return 'no draft'
-  const m = (report.noDeploy ? REPO_PASS_RE : PASS_RE).exec(ownText(draft))
-  if (!m) return `the draft has no ${report.noDeploy ? '"Repo check (commit <commit>)' : '"Live check (prod <commit>)'}: PASS" line`
-  if (!report.revision) return 'no observed revision to compare the draft with'
-  if (!report.revision.startsWith(m[1])) return `the draft names ${m[1]}, not the verified ${report.revision.slice(0, 12)}`
+  const re = report.noDeploy ? REPO_PASS_RE : PASS_RE
+  // the real close gate's own content check (PASS line, maintainer, evidence beside it), as it will read the posted comment
+  const bad = passProblem({ body: draft, author_association: 'OWNER' }, null, re)
+  if (bad) return `the real close gate would refuse the draft: ${bad}`
+  if (!report.revision) return 'no verified revision to compare the draft with'
+  const named = re.exec(ownText(draft))[1]
+  if (!report.revision.startsWith(named)) return `the draft names ${named}, not the verified ${report.revision.slice(0, 12)}`
   return null
 }
 
@@ -238,7 +270,7 @@ const pages = text => { const v = JSON.parse(text); return Array.isArray(v) && v
 
 // The whole report, with every input fetched from its source (`ghApi` for GitHub, `observe` for the site). Returns
 // { code, out }; `out.sources` says what each part of the verdict was bound to.
-export async function buildReport({ repo, number, runIds = [], health = null, mainCommit = null, mode = 'shadow', draft = null }, { ghApi = ghApiCli, observe = observeRevision } = {}) {
+export async function buildReport({ repo, number, runIds = [], health = null, mode = 'shadow', draft = null }, { ghApi = ghApiCli, observe = observeRevision } = {}) {
   const issue = JSON.parse(ghApi(`repos/${repo}/issues/${number}`))
   if (issue?.number !== number || issue.pull_request) throw new Error(`#${number} is not an issue of ${repo}`)
   let events, comments
@@ -250,15 +282,21 @@ export async function buildReport({ repo, number, runIds = [], health = null, ma
     receipts.push(...got.accepted); unverified.push(...got.unverified)
     runs.push({ id: run.id, url: run.html_url, verified: got.run !== null, receipts: got.accepted.length })
   }
+  if (health && new URL(health).origin !== PROD_ORIGIN) throw new Error(`--health must be ${PROD_ORIGIN}`)
   const deployed = health ? await observe(health) : null
+  // a no-deploy receipt's revision counts only when GitHub says it is on main (the revision is an ancestor of, or is, main)
+  const onMain = new Set()
+  for (const rev of new Set(receipts.filter(r => r?.environment?.kind === 'repo' && FULL_SHA.test(r.revision ?? '')).map(r => r.revision))) {
+    try { if (['identical', 'ahead'].includes(JSON.parse(ghApi(`repos/${repo}/compare/${rev}...main`)).status)) onMain.add(rev) } catch { /* unverifiable: not on main */ }
+  }
   const cutoff = lastReopened(events)
-  const report = reportIssue({ issue, labels: (issue.labels ?? []).map(l => typeof l === 'string' ? l : l?.name), receipts, deployed, mainCommit, lastReopenedAt: cutoff })
+  const report = reportIssue({ issue, labels: (issue.labels ?? []).map(l => typeof l === 'string' ? l : l?.name), receipts, deployed, onMain, lastReopenedAt: cutoff })
   const close = prepareClose({ report, draft, mode })
   return {
     code: mode === 'enforce' && close.wouldBlock ? 1 : 0,
     out: {
       mode, wouldBlock: close.wouldBlock, ...(close.draftProblem ? { draftProblem: close.draftProblem } : {}), ...describe(report, unverified),
-      sources: { issue: `${repo}#${number}`, reopen: events === undefined ? 'unread' : { events: events.length, cutoff }, deployed: health ? { site: health, commit: deployed } : null, mainCommit, runs },
+      sources: { issue: `${repo}#${number}`, reopen: cutoff === undefined ? 'unread' : { events: events.length, cutoff }, deployed: health ? { site: health, commit: deployed } : null, onMain: [...onMain], runs },
       ...(mode === 'enforce' ? { draft: close.draft } : {}),
     },
   }
@@ -272,7 +310,7 @@ async function main(argv) {
   const mode = opt('mode') ?? 'shadow'
   if (mode === 'enforce' && !opt('draft')) { console.error('enforce needs --draft <file>: the close comment to release'); return 2 }
   try {
-    const { code, out } = await buildReport({ repo: opt('repo'), number: Number(number), runIds: all('run-id'), health: opt('health'), mainCommit: opt('main-commit'), mode, draft: opt('draft') ? readFileSync(opt('draft'), 'utf8') : null })
+    const { code, out } = await buildReport({ repo: opt('repo'), number: Number(number), runIds: all('run-id'), health: opt('health'), mode, draft: opt('draft') ? readFileSync(opt('draft'), 'utf8') : null })
     console.log(JSON.stringify(out, null, 2))
     return code
   } catch (e) { console.error(String(e?.message ?? e)); return 2 }
