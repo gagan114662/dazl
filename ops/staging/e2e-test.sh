@@ -7,6 +7,8 @@ set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "run as root"; exit 2; }
 SRC=$(git rev-parse --show-toplevel)
 T=$(mktemp -d /tmp/dazl-staging-e2e.XXXX); chmod 755 "$T"
+# The service user runs git too, and git refuses to start in a working directory it cannot read (a checkout under a private home).
+cd "$T"
 U=dazl-staging-e2e
 id "$U" >/dev/null 2>&1 || useradd --system --home-dir "$T/home" --create-home --shell /usr/sbin/nologin "$U"
 PORT=${E2E_PORT:-3299}
