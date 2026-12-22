@@ -1,4 +1,4 @@
-// #2084: the ONE table of hiring wordings the targeting compiler reads outside its English grammar. Pure data, no imports: client-safe.
+// #2084: the ONE table of hiring wordings the targeting compiler reads outside its English grammar. No imports: client-safe.
 //
 // Each row is a whole clause (anchored at both ends, after trimming and collapsing spaces) in one language, and says which of two
 // states it puts the clause in: the company is hiring, or it is not (denied, stopped, no longer, frozen). Group 1, when the row has
@@ -79,6 +79,13 @@ export const ROLE_LATIN = /^[\p{Script=Latin}][\p{Script=Latin}-]*(?: [\p{Script
 // import, so the scan outcome (lib/scan/scan-outcome.ts, loaded by client components) can carry readings without the compiler.
 export type SignalPath = 'grammar' | 'wording_table' | 'search_model' | 'unread'
 export interface SignalReading { text: string; path: SignalPath; negated: boolean | null; note?: string }
+
+export function reviewedSignalOutcome(readings: SignalReading[], reviewed: boolean): SignalReading[] {
+  if (!reviewed) return readings
+  return readings.map(reading => reading.path === 'unread'
+    ? { ...reading, note: `“${reading.text}”: this wording was not turned into a condition dazl independently checks. Review it against the search results.` }
+    : reading)
+}
 
 export interface WordingMatch { state: WordingState; role: string | null }
 // What the table says about one clause: null when no row reads it. `roleOk` is the caller's test of a job title.

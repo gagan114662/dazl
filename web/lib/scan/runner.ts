@@ -5,6 +5,7 @@ import { tableExists } from '../outreach/send-budget.ts'
 import { scanModelProviders } from '../llm/subscription-provider.ts'
 import { onChatgptTest, withChatgptTestIn } from '../llm/chatgpt-test.ts'
 import { reviewedCriteria } from './brief-parts.ts'
+import { readModelSignals, signalInterpretationGuidance } from './signal-model.ts'
 import { hermesSearchEnabled, runHermesDiscovery, seenPage } from '../search/hermes-search.ts'
 import { withCompanyList } from './company-list-store.ts'
 import type { CompanyList } from '../search/company-base.ts'
@@ -1570,8 +1571,7 @@ async function runJobUntraced(db: Database.Database, job: Job, deps: RunDeps): P
 // The Claude discovery lane (launch brief, Steps 2 and 3; lib/discover). One Claude loop with its own web search and page reads finds
 // the leads; dazl then checks each proof page and stores every lead whose proof names the company as a lead that is SHOWN. What is
 // missing (a date, a person, a website) lowers the lead's confidence and is said on the card; it never hides the lead. A lead whose
-// proof page nobody could confirm goes to review. Nothing here reads the request with rules: the request and the play's offer go to
-// Claude as written.
+// proof page nobody could confirm goes to review. Unread signal wordings retain their original text beside model interpretations.
 // On for an ordinary request on the workspace's own Anthropic key. DAZL_DISCOVER_LANE=0 switches it off.
 // A free-trial scan (dazl's own key) uses it only when the trial's per-scan reserve (DAZL_TRIAL_SCAN_RESERVE_USD) is at least
 // DISCOVER_TRIAL_MIN_USD, and then with a smaller search budget so a run fits that reserve. Below that the scan ends as not available.
@@ -2043,7 +2043,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     'SELECT offer, seller, icp_inferred FROM scan_jobs WHERE id = ? AND user_id = ?', [job.id, job.user_id])
   let profile = job.icp ? normalizeIcp(safeJson(job.icp)) : null
   const savedSource = sells?.icp_inferred
-  const criteria = reviewedCriteria(savedSource, job.watch_id, profile)
+  let criteria = reviewedCriteria(savedSource, job.watch_id, profile)
   const reviewed = criteria && profile ? { signals: profile.signals, exclude: profile.exclude } : undefined
   let profileCarried = savedSource !== 1 && savedSource !== 2 && discoverProfileCarried(savedSource, job.watch_id)
   let saveSource: number | null | undefined
@@ -2085,6 +2085,30 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     const saved = await scanDb.run(`UPDATE scan_jobs SET icp = ?, icp_inferred = ? WHERE ${OWNED_ATTEMPT}`,
       [JSON.stringify(profile), saveSource, ...attemptFence(job)])
     if (saved.changes !== 1) throw new ScanStopped()
+  }
+  let signalGuidance = ''
+  const requestText = (job.query ?? '').replace(/\s+/gu, ' ').toLowerCase()
+  const signalWords = reviewed?.signals ?? profile?.signals.filter(signal => {
+    const text = signal.replace(/\s+/gu, ' ').trim().toLowerCase()
+    return !!text && requestText.includes(text)
+  }) ?? []
+  if (signalWords.length) {
+    try {
+      await assertOwned(scanDb, job)
+      const readings = await readModelSignals(signalWords, key, profileProvider.complete, fetchImpl)
+      await assertOwned(scanDb, job)
+      signalGuidance = signalInterpretationGuidance(readings)
+      if (signalGuidance) criteria += '\n' + signalGuidance
+    } catch (error) {
+      if (error instanceof ScanStopped || error instanceof ScanTimedOut) throw error
+      const code = error instanceof SpendRefused ? refusalCode(error, ledger)
+        : spendAttemptUncertain() || uncertainSpend.has(job) ? 'accounting_uncertain'
+        : spendAttemptRejected() !== null ? rejectionCode(spendAttemptRejected()!) : 'source_error'
+      failureCause.set(job, error)
+      ledger.report({ stop: { code, spend_refusal_reason: error instanceof SpendRefused ? error.reason : null } })
+      finishDiscovery(code)
+      return 'failed'
+    }
   }
   // The lead engine answers this scan when it is switched on, the scan has no spend guard, and it has the money and the time for one
   // engine search. Such a scan that already started a search (an earlier attempt saved its id) always goes back to that search.
@@ -2159,7 +2183,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   // usedEngine: the engine answered (or may have started a search). engineRefused: the status with which it refused to start one.
   let usedEngine = viaEngine, usedHermes = false, engineRefused: number | null = null
   // The run may spend what was reserved, less a margin for the people pass; a full run is held to the owner's US$1 a request.
-  const builtInRun = () => runDiscovery({ query: job.query!, ...(criteria && profile?.signals.length ? { reviewedSignals: profile.signals } : {}), ...(market.country || market.language ? { market } : {}), offer: sells?.offer ?? sells?.seller ?? null, ...(profile ? { profile, profileCarried } : {}), ...(known.length ? { exclude: known } : {}) },
+  const builtInRun = () => runDiscovery({ query: job.query!, ...(reviewed?.signals.length ? { reviewedSignals: reviewed.signals } : {}), ...(signalGuidance ? { signalGuidance } : {}), ...(market.country || market.language ? { market } : {}), offer: sells?.offer ?? sells?.seller ?? null, ...(profile ? { profile, profileCarried } : {}), ...(known.length ? { exclude: known } : {}) },
     { maxUsd: Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8), ...(small ? (room < DISCOVER_SMALL_MIN_USD ? DISCOVER_TINY_BUDGET : DISCOVER_TRIAL_BUDGET) : {}) },
     { apiKey: key, fetch: fetchImpl, providerFetch, discover, enrich })
 
