@@ -451,7 +451,7 @@ switch_caddy() { echo "switch:$1"; }
         # the flag is added to the command by a fixed expression on the input's value: the input's text never reaches the shell
         self.assertIn("}}${{ inputs.bridge_check == 'warn' && ' --bridge-check=warn' || '' }}\n", step)
         self.assertEqual(wf.count('inputs.bridge_check'), 1)
-        self.assertIn('        run: ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD $SHA --checks=$MANIFEST"\n', step)
+        self.assertIn('        run: ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD $SHA --checks=$MANIFEST --attempt=$ATTEMPT"\n', step)
 
     def caddy(self, body, *args):
         # the script's own functions, cut out of it and run on their own (its happy path cannot run in this sandbox)
