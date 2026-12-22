@@ -381,9 +381,12 @@ async function settle(c: CheckedLead, body: string, ask?: AskSignal): Promise<Ch
 // never read (a template edit moves it), a bare "datePublished" string with no node typing it is not evidence, and the age and future
 // guards apply exactly as they do to a printed day.
 // schema.org's own hierarchy, in one place, so a subtype counts by what it IS and never by which site publishes it: NewsArticle,
-// BlogPosting, Report, ScholarlyArticle and TechArticle are subtypes of Article; the six news subtypes are subtypes of NewsArticle.
+// SocialMediaPosting, Report, ScholarlyArticle and TechArticle are subtypes of Article; BlogPosting and DiscussionForumPosting are
+// subtypes of SocialMediaPosting, LiveBlogPosting of BlogPosting; the six news subtypes are subtypes of NewsArticle. A public post
+// carries its day as SocialMediaPosting.datePublished (production 2026-12: dated company posts were cited and left undated).
 const SCHEMA_PARENT: Record<string, string> = {
-  NewsArticle: 'Article', BlogPosting: 'Article', Report: 'Article', ScholarlyArticle: 'Article', TechArticle: 'Article',
+  NewsArticle: 'Article', SocialMediaPosting: 'Article', Report: 'Article', ScholarlyArticle: 'Article', TechArticle: 'Article',
+  BlogPosting: 'SocialMediaPosting', DiscussionForumPosting: 'SocialMediaPosting', LiveBlogPosting: 'BlogPosting',
   ReportageNewsArticle: 'NewsArticle', AnalysisNewsArticle: 'NewsArticle', OpinionNewsArticle: 'NewsArticle',
   BackgroundNewsArticle: 'NewsArticle', ReviewNewsArticle: 'NewsArticle', AskPublicNewsArticle: 'NewsArticle',
 }
@@ -548,7 +551,7 @@ export function profileOnPage(html: string, person: string): string | null {
 // What the proof page itself adds to a confirmed lead: a date (the job board's own record of the posting, else the page's structured
 // data) when the run and the page text gave none, and the named person's LinkedIn profile when the page links it. `html` is dazl's raw
 // read when it has one; otherwise the page is fetched once, and only when something is still missing.
-async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetchImpl: typeof fetch, timeoutMs: number, now: Date): Promise<CheckedLead> {
+async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetchImpl: typeof fetch, timeoutMs: number, now: Date, readerMarkup: string | null = null): Promise<CheckedLead> {
   if (c.proof !== 'confirmed') return c
   const needDate = c.date_source !== 'page', needProfile = !!c.person && !c.linkedin_url
   // a day read from the text (relative, or stated) still leaves the typed markup to read: it is the page's own statement, and only it
@@ -580,6 +583,9 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
   const page = async (): Promise<string | null> => {
     if (raw !== null || !u) return raw
     try { const r = await fetchImpl(u, { redirect: 'follow', signal: AbortSignal.timeout(Math.min(timeoutMs, 8_000)), headers: { 'user-agent': 'Mozilla/5.0 (compatible; dazl/1.0; +https://dazl.ai)', accept: 'text/html,application/xhtml+xml' } }); if (r.ok) raw = (await r.text()).slice(0, 1_500_000) } catch { /* nothing more from the page */ }
+    // A site that answered the run's reader can refuse this second request (999, 403): the reader's copy of the same page's
+    // markup is then the page's own statement, read by the same rules.
+    raw ??= readerMarkup
     return raw
   }
   // A reader's visible "Posted" line does not include JSON-LD deadlines.
@@ -671,6 +677,13 @@ export async function checkLead(lead: DiscoveredLead, seen: SeenPage[] = [], fet
   return { ...dated, date: null, date_source: null, date_on_page: false, date_on_page_field: null, date_proof: null, date_record_url: null, reason_age_days: age, reason_stale: true, reason_date: day }
 }
 
+// The reader's JSON-LD for a page, with the title and text it read, as markup fromPage reads like its own fetch of that page.
+const escapeHtml = (t: string): string => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+function readerMarkup(page: SeenPage): string | null {
+  if (!page.structured?.length) return null
+  return page.structured.map(block => `<script type="application/ld+json">${block}</script>`).join('\n') +
+    `\n<title>${escapeHtml(page.title ?? '')}</title>\n<p>${escapeHtml(page.text ?? '')}</p>`
+}
 async function readLead(lead: DiscoveredLead, seen: SeenPage[], fetchImpl: typeof fetch, timeoutMs: number, now: Date, ask?: AskSignal): Promise<CheckedLead> {
   const key = pageKey(lead.evidence_url)
   const hit = seen.find(p => pageKey(p.url) === key) ?? null
@@ -683,7 +696,7 @@ async function readLead(lead: DiscoveredLead, seen: SeenPage[], fetchImpl: typeo
     // A printed day is only a reason to fetch a missing quote. The full page must independently prove the event.
     if (!u || reader.proof !== 'confirmed' || reader.quote_on_page || reader.signal_seen || reader.proof_check ||
         reader.signal_by || reader.date_certain === false || reader.contradicted_conditions?.length || !dayOnPage(lead.signal_date, hit.text)) {
-      return fromPage(reader, null, u, fetchImpl, timeoutMs, now)
+      return fromPage(reader, null, u, fetchImpl, timeoutMs, now, readerMarkup(hit))
     }
   }
   // Never transfer proof from a redirect. Pin public DNS and bound this additional read.
