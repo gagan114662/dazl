@@ -352,6 +352,16 @@ class PullPrebuiltTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertFalse((self.t / 'pstate' / 'hold').exists())
 
+    def test_a_request_refused_before_it_owns_the_hold_leaves_another_attempts_hold(self):
+        self.publish(B); (self.t / 'pstate').mkdir()
+        other = f'{int(__import__("time").time()) + 600} {A} 99999999-9999-4999-8999-999999999999'
+        (self.t / 'pstate' / 'hold').write_text(other + '\n')
+        d = self.t / 'rel' / B / 'ops/staging'; d.mkdir(parents=True); (d / 'deploy.sh').write_text('#!/bin/sh\n'); (d / 'deploy.sh').chmod(0o755)
+        (self.t / 'pstate' / 'want').write_text(f'{B} {d / "deploy.sh"} {ATT}\n')
+        # a bad setting stops the request after it is read and before it owns the hold
+        self.assertNotEqual(self.run_pull(STAGING_KEEP_BACKUPS='0').returncode, 0)
+        self.assertEqual((self.t / 'pstate' / 'hold').read_text().strip(), other)
+
     def test_the_timers_run_leaves_staging_alone_while_a_release_check_holds_it(self):
         self.publish(B); (self.t / 'pstate').mkdir()
         (self.t / 'pstate' / 'hold').write_text(str(int(__import__('time').time()) + 600) + ' ' + B)

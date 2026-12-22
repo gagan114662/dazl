@@ -24,6 +24,7 @@ on:
         default: false
 permissions:
   actions: read
+  contents: read
 concurrency:
   group: offhost-uptime
 jobs:
@@ -33,6 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
           sparse-checkout: ops/health-smoke.mjs
           sparse-checkout-cone-mode: false
       - name: Ask production for its health, alert on a change
@@ -70,7 +72,10 @@ jobs:
           up=0; why=
           for try in 1 2 3; do
             code=$(curl -s -o health.json -w '%{http_code}' --connect-timeout 10 --max-time 20 "$HEALTH_URL") || code=000
-            if [ "$code" = 200 ] && [ "$( (cat health.json; printf '\n%s' "$code") | node "$GITHUB_WORKSPACE/ops/health-smoke.mjs" --judge ready 2>/dev/null | cut -d' ' -f1)" != - ]; then up=1; break; fi
+            verdict=$( (cat health.json; printf '\n%s' "$code") | node "$GITHUB_WORKSPACE/ops/health-smoke.mjs" --judge ready 2>/dev/null) || verdict=
+            verdict=${verdict%% *}
+            # A judge that is missing or fails prints nothing: that is no verdict, never "up".
+            if [ "$code" = 200 ] && [ -n "$verdict" ] && [ "$verdict" != - ]; then up=1; break; fi
             why="HTTP $code"; [ "$code" = 200 ] && why="HTTP 200 without valid health confirmation"; [ "$code" = 000 ] && why="no answer"
             echo "try $try: $why"
             [ "$try" = 3 ] || sleep 20

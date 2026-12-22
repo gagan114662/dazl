@@ -69,7 +69,7 @@ log() { echo "staging-prebuilt: $*"; }
 # backup is not retried every tick; a build not published yet and low disk are not failures and write none.
 stamp=
 # A release check that did not get its commit live gives staging back to the timer at once.
-fail() { echo "staging-prebuilt: $*" >&2; [ -z "$stamp" ] || touch "$stamp" 2>/dev/null || true; [ -z "${WANT:-}" ] || rm -f -- "$PSTATE/hold"; exit 1; }
+fail() { echo "staging-prebuilt: $*" >&2; [ -z "$stamp" ] || touch "$stamp" 2>/dev/null || true; [ -z "${WANT:-}" ] || [ "$(cut -d" " -f2- "$PSTATE/hold" 2>/dev/null || true)" != "$WANT $ATTEMPT" ] || rm -f -- "$PSTATE/hold"; exit 1; }
 is_sha() { [[ ${1:-} =~ ^[0-9a-f]{40}$ ]]; }
 sha256() { sha256sum -- "$1" | cut -c1-64; }
 val() { sed -n "s/^\(export \)\{0,1\}$1=//p" "$2" | tail -n 1 | sed "s/^[\"']//; s/[\"']$//"; }

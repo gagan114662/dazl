@@ -37,8 +37,8 @@ Times are US Eastern unless marked Z.
 - **Rule:** one deploy script, no hand-run deploys. Every deploy runs a public smoke test and rolls back on its own.
 - **Enforced by (partly automated):** `ops/prod/deploy-prod.sh` runs the health/smoke checks and switches back on
   failure, tested in `ops/prod/test_prod_prebuilt.py` (`test_rollback_*`). The v2 script runs each release as its
-  own supervised unit (`dazl-prod@<port>.service`). The only file a person installs by hand is the small installer
-  (`ops/release/installer.sh`, installed as `deploy-prod.sh`); it runs only a commit that is on `main`, with that
+  own supervised unit (`dazl-prod@<port>.service`). The files a person installs by hand are the small installer
+  (`ops/release/installer.sh`, installed as `deploy-prod.sh`), the runner (`run-release.sh`), the unit and the staging receiver, as `web/docs/DEPLOY.md` lists; the installer runs only a commit that is on `main`, with that
   commit's own scripts, and `ops/release/test_installer.py` pins that. A release passes its checks on staging before
   it switches dazl.ai (`.github/workflows/prod-deploy.yml`, `ops/release/test_workflow_order.py`).
 

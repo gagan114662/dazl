@@ -150,3 +150,15 @@ test('the plain health rule is the shared readiness judge: every vector is up or
   }
   mode.answer = null
 })
+
+// Intent (review, user-timer install): the documented non-root install copies probe.mjs and the judge it imports, and that layout starts.
+test('#1088 the user-timer install layout starts, and refuses to start without the judge file', () => {
+  const dir = mkdtempSync(path.join(T, 'lib-'))
+  writeFileSync(path.join(dir, 'probe.mjs'), readFileSync(probe))
+  const lone = spawnSync('node', [path.join(dir, 'probe.mjs'), '--state', path.join(dir, 's.json'), '--check', `x=http://127.0.0.1:${(server.address() as { port: number }).port}/health`, '--engine-deep', 'off', '--timeout-ms', '2000'], { encoding: 'utf8', timeout: 10_000 })
+  assert.match(lone.stderr, /health-smoke\.mjs/, 'probe.mjs alone is not an install')
+  writeFileSync(path.join(dir, 'health-smoke.mjs'), readFileSync(fileURLToPath(new URL('../../ops/health-smoke.mjs', import.meta.url))))
+  const both = spawnSync('node', [path.join(dir, 'probe.mjs'), '--state', path.join(dir, 's.json'), '--check', `x=http://127.0.0.1:${(server.address() as { port: number }).port}/health`, '--engine-deep', 'off', '--timeout-ms', '2000'], { encoding: 'utf8', timeout: 10_000 })
+  assert.doesNotMatch(both.stderr, /health-smoke|ERR_MODULE/)
+  assert.match(both.stdout, /"up"/)
+})

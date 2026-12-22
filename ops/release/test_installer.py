@@ -344,6 +344,14 @@ printf '%s' "$MANIFEST_BODY" > "$out"; echo 200
         self.assertEqual(r.returncode, 1); self.assertIn('no production build is published', r.stderr)
         self.assertEqual(self.ran(), [], 'staging was not touched')
 
+    def test_a_failed_staging_start_leaves_another_attempts_hold(self):
+        sha = self.commit('one'); (self.t / 'pstate').mkdir()
+        other = f'{int(__import__("time").time()) + 600} {sha} 99999999-9999-4999-8999-999999999999'
+        (self.t / 'pstate' / 'hold').write_text(other + '\n')
+        r = self.run_installer('--staging', sha, STAGING_EXIT='1')
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual((self.t / 'pstate' / 'hold').read_text().strip(), other)
+
     def test_staging_that_does_not_name_its_build_gives_no_pass(self):
         sha = self.commit('one')
         (self.t / 'bin' / 'systemctl').write_text(((self.t / 'bin' / 'systemctl').read_text()).replace('printf', 'true'))

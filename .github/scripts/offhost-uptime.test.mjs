@@ -84,6 +84,11 @@ test('#2253 off-host ping requires one healthy JSON response from a successful r
       const r = run(typeof v.body === 'string' ? v.body : JSON.stringify(v.body), 0, v.status)
       assert.equal(r.status === 0, v.ready, `${v.name}: ${r.stdout}`)
     }
+    // Intent (review, off-host verdict): a judge that is missing prints nothing, and nothing must never read as "up".
+    const noJudge = spawnSync('bash', ['-c', ping], { cwd: dir, encoding: 'utf8', timeout: 3000,
+      env: { PATH: dir + delimiter + process.env.PATH, FIXTURE_BODY: green, FIXTURE_EXIT: '0', FIXTURE_CODE: '200', HEALTH_URL: 'https://fixture.invalid', GITHUB_REPOSITORY: 'example/repo', GITHUB_WORKSPACE: dir } })
+    assert.equal(noJudge.status, 1, noJudge.stdout + noJudge.stderr)
+    assert.doesNotMatch(noJudge.stdout, /production is up/)
     for (const [body, code] of [[red, 0], [`<html>${green}</html>`, 0], [`${red}\n${green}`, 0],
       [`${green}\n${green}`, 0], [`${green}\n${red}`, 0], [JSON.stringify({ ok: true, commit: 'g'.repeat(40) }), 0],
       [JSON.stringify({ ok: 'true', commit: sha }), 0], [JSON.stringify({ ok: true, commit: sha + '\n' }), 0], [green, 28]]) {

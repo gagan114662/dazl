@@ -68,11 +68,12 @@ test('#988 package: restart_proven needs EVERY proof: running as a new process, 
     assert.equal(proven({ [k]: v }), false, `${k}=${v}`)
   assert.equal(bash('restart_proven').status === 0, false, 'with nothing set, nothing is proven')
 })
-test('#988 package: the packaged judge reads the FIRST (top-level) field, so a nested passing check can never make a failing health look ok', () => {
-  const body = '{"ok":false,"commit":"c17b","instance":"6517513f7b26","db":"sqlite","checks":{"sqlite":{"ok":false,"ms":0},"postgres":{"ok":true,"skipped":"not_configured"}}}'
-  const judge = (mode: string) => spawnSync('node', [`${root}ops/staging/fixture-988/lib/health-smoke.mjs`, '--judge', mode], { input: `${body}\n200`, encoding: 'utf8', timeout: 10_000 })
-  assert.equal(judge('identity').stdout.trim(), 'c17b 6517513f7b26')
-  assert.equal(judge('ready').stdout.trim(), '- -')
+test('#988 package: the packaged judge reads the FIRST (top-level) ok, so a nested passing check can never make a failing health look ready', () => {
+  const full = 'c'.repeat(40)
+  const mk = (ok: boolean) => JSON.stringify({ ok, commit: full, instance: '6517513f7b26', db: 'sqlite', checks: { sqlite: { ok: true, ms: 0 }, postgres: { ok: true, skipped: 'not_configured' } } })
+  const judge = (body: string) => spawnSync('node', [`${root}ops/staging/fixture-988/lib/health-smoke.mjs`, '--judge', 'ready'], { input: `${body}\n200`, encoding: 'utf8', timeout: 10_000 }).stdout.trim()
+  assert.equal(judge(mk(true)), `${full} 6517513f7b26`, 'healthy control')
+  assert.equal(judge(mk(false)), '- -', 'top-level ok false with every nested check ok is refused')
 })
 test('#988 package: should_start restarts only to restore a known-good state; a failed or unverified data check, or an unconfirmed stop, never restarts', () => {
   const ss = (stop: number, touched: number, verified: number) => bash(`should_start ${stop} ${touched} ${verified}`).status === 0
