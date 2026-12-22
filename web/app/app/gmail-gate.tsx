@@ -1,13 +1,15 @@
 'use client'
 import { useEffect, useState } from 'react'
 import { GMAIL_EXPLAINER_PATH } from '@/lib/auth-google-explainer'
+import { replyReadingState, type RepliesViewInput } from '@/lib/outreach/replies-view'
 import { Icon } from './ui/icons'
 
-interface RepliesInfo { available: boolean; gmail_status?: 'active' | 'none' | 'needs_reconnect'; consent: { version: string; text: string[]; accepted: boolean }; read_granted: boolean }
+interface RepliesInfo extends RepliesViewInput { available: boolean; consent: { version: string; text: string[]; accepted: boolean } }
 
 // Inline notice for pages that need Gmail reply access. The inbox may need a refresh after a change in another tab. The connect is send-only
 // (#1603), so a mailbox without the old read grant is told plainly that replies are not read here; one that still has
-// it (connected before #1603) is sent to Settings to accept the reply-reading terms.
+// it (connected before #1603) is sent to Settings to accept the reply-reading terms. A workspace that sends from its own
+// mailbox (app password, #2122) is told about that mailbox, never about Gmail.
 export default function GmailGate({ intro }: { intro: string }) {
   const [i, setI] = useState<RepliesInfo | null | undefined>(undefined)
   // #1603 (Qodo): the unverified-app note below is only true until Google verifies the app; the settings
@@ -40,6 +42,22 @@ export default function GmailGate({ intro }: { intro: string }) {
       Reply reading is unavailable. Check the mailbox you sent from for replies and delivery notices.
     </div>
   )
+  const state = replyReadingState(i)
+  if (state === 'own_mailbox' || state === 'own_mailbox_send_only') {
+    const [title, text, href, link] = state === 'own_mailbox_send_only'
+      ? ['Check replies in your own mailbox', 'dazl sends from your mailbox but does not read it, so replies and delivery notices arrive only there. To see replies here, connect it again in Settings with its incoming mail server filled in, then turn on reply reading.', '/app/settings#gmail', 'Add the incoming mail server']
+      : i.consent.accepted
+        ? ['Reply reading is on', 'dazl reads replies to the emails it sends from your own mailbox and shows them in the Inbox.', '/app/inbox', 'Open Inbox']
+        : ['Reply reading is off', 'Your mailbox is connected, but dazl does not read replies until you turn reply reading on. Until then, look for replies and delivery notices in your own mailbox.', '/app/settings#replies', 'Turn on reply reading in Settings']
+    return (
+      <div className="card max-w-xl p-6 text-sm text-[var(--ink-2)]" data-testid="own-mailbox-notice">
+        <Icon name="inbox" className="w-6 h-6 mb-4 text-[var(--rust)]" />
+        <h2 className="text-xl font-semibold mb-2 text-[var(--ink)]">{title}</h2>
+        <p>{text}</p>
+        <a href={href} className="btn-primary min-h-11 mt-5">{link}</a>
+      </div>
+    )
+  }
   if (i.gmail_status === 'needs_reconnect') return (
     <div className="card p-6 text-sm text-[var(--ink-2)]">
       <h2 className="text-xl font-semibold mb-2 text-[var(--ink)]">Gmail needs to reconnect</h2>
