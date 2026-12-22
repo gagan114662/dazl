@@ -25,7 +25,7 @@ const searchEvents = [init(['StructuredOutput', 'WebSearch']), called('WebSearch
 const lines = (events: Event[]) => events.map(e => JSON.stringify(e)).join('\n') + '\n'
 
 // A `claude` that records what it was given and prints the canned answer.
-function stub(t: TestContext, o: { login?: unknown; events?: Event[]; code?: number } = {}) {
+function stub(t: TestContext, o: { login?: unknown; events?: Event[]; stderr?: string; code?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dazl-claude-stub-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const seen = join(dir, 'seen.jsonl'), bin = join(dir, 'claude')
@@ -37,7 +37,7 @@ const stdin = args[0] === '-p' ? fs.readFileSync(0, 'utf8') : ''
 fs.appendFileSync(${JSON.stringify(seen)}, JSON.stringify({ args, env: process.env, cwd: process.cwd(), files: fs.readdirSync('.'), stdin }) + '\\n')
 if (args[0] === '--version') console.log('2.1.353 (Claude Code)')
 else if (args[0] === 'auth') console.log(fs.readFileSync(${JSON.stringify(join(dir, 'login'))}, 'utf8'))
-else { process.stdout.write(fs.readFileSync(${JSON.stringify(join(dir, 'answer'))}, 'utf8')); process.exitCode = ${o.code ?? 0} }
+else { process.stdout.write(fs.readFileSync(${JSON.stringify(join(dir, 'answer'))}, 'utf8')); process.stderr.write(${JSON.stringify(o.stderr ?? '')}); process.exitCode = ${o.code ?? 0} }
 `)
   chmodSync(bin, 0o755)
   return { bin, dir, calls: () => existsSync(seen) ? readFileSync(seen, 'utf8').trim().split('\n').map(l => JSON.parse(l)) : [] }
@@ -147,17 +147,46 @@ test('#2249 a search and a model turn pass through the shared transport; dollars
   await assert.rejects(page('web_search', 'q', AbortSignal.timeout(20_000)), /codex_turn_failed/)
 })
 
-test('#2249 npm run bench -- --claude names its mode and refuses anything but the subscription', async t => {
-  const bench = (bin: string, ...args: string[]) => promisify(execFile)(process.execPath, ['--experimental-strip-types', '--no-warnings', 'scripts/matrix-local.mts', '--codex', '--matrix', '../bench/prompts.json', '--cases', 'toronto-dental-expanding', '--dry', ...args],
-    { cwd: join(import.meta.dirname, '..'), env: { NODE_ENV: 'test', PATH: process.env.PATH, HOME: process.env.HOME, ...FORBIDDEN, DAZL_BENCH_CLAUDE_CLI: bin } })
-    .then(r => ({ code: 0, out: r.stdout + r.stderr }), (e: { code: number; stdout: string; stderr: string }) => ({ code: e.code, out: e.stdout + e.stderr }))
+const bench = (cli: ReturnType<typeof stub>, ...args: string[]) => promisify(execFile)(process.execPath, ['--experimental-strip-types', '--no-warnings', 'scripts/matrix-local.mts', '--codex', '--matrix', '../bench/prompts.json', '--cases', 'toronto-dental-expanding', '--dry', '--claude', ...args],
+  { cwd: join(import.meta.dirname, '..'), env: { NODE_ENV: 'test', PATH: process.env.PATH, HOME: cli.dir, ...FORBIDDEN, DAZL_BENCH_CLAUDE_CLI: cli.bin } })
+  .then(r => ({ code: 0, out: r.stdout + r.stderr }), (e: { code: number; stdout: string; stderr: string }) => ({ code: e.code, out: e.stdout + e.stderr }))
+
+test('#2249 Claude benchmark dry check accepts only a subscription and checks it with one reply', async t => {
   const cli = stub(t)
-  const good = await bench(cli.bin, '--claude')
+  const good = await bench(cli)
   assert.equal(good.code, 0, good.out)
-  assert.match(good.out, new RegExp(`claude-cli .*${CLAUDE_MODEL}.*2\\.1\\.353`))
-  assert.ok(cli.calls().every(c => c.args[0] !== '-p'), 'a dry run makes no model call')
-  const key = await bench(stub(t, { login: { ...LOGIN, authMethod: 'api_key' } }).bin, '--claude')
+  assert.match(good.out, new RegExp(`claude-cli ready: ${CLAUDE_MODEL}, Claude Code 2\\.1\\.353\\b`))
+  assert.match(good.out, /claude-cli ready: .*login verified/)
+  assert.deepEqual(cli.calls().map(c => c.args[0]), ['--version', 'auth', '-p'])
+  const probe = cli.calls().at(-1)
+  assert.equal(probe.args[probe.args.indexOf('--max-turns') + 1], '1')
+  assert.equal(probe.args[probe.args.indexOf('--tools') + 1], '')
+  assert.deepEqual(Object.keys(probe.env).filter(k => /ANTHROPIC|CLAUDE|BEDROCK|VERTEX/i.test(k)), [])
+  const apiKey = stub(t, { login: { ...LOGIN, authMethod: 'api_key' } })
+  const key = await bench(apiKey)
   assert.equal(key.code, 2)
   assert.match(key.out, /claude\.ai subscription/)
-  for (const other of ['--chatgpt', '--luna', '--contacts']) assert.equal((await bench(cli.bin, '--claude', other)).code, 2, other)
+  assert.deepEqual(apiKey.calls().map(c => c.args[0]), ['--version', 'auth'])
+  for (const other of ['--chatgpt', '--luna', '--contacts']) assert.equal((await bench(cli, other)).code, 2, other)
+})
+
+test('Claude Code dry check rejects the reported expired login despite cached subscription status', async t => {
+  const expired = 'Failed to authenticate: this login reached its time limit and cannot be renewed. Run claude auth login to sign in again'
+  for (const output of [{ events: [], stderr: expired, code: 1 }, { events: [result({ is_error: true, result: expired })] }]) {
+    const cli = stub(t, { login: { ...LOGIN, subscriptionType: 'pro' }, ...output })
+    const checked = await bench(cli)
+    assert.equal(checked.code, 2, checked.out)
+    assert.match(checked.out, /Claude Code login has expired\. Run claude auth login/)
+    assert.doesNotMatch(checked.out, /claude-cli ready|Failed to authenticate/)
+    assert.deepEqual(cli.calls().map(c => c.args[0]), ['--version', 'auth', '-p'])
+  }
+})
+
+test('A subscription limit fails the Claude dry check without reporting an expired login', async t => {
+  const cli = stub(t, { events: [init([]), limit({ status: 'rejected' }), result({ is_error: true, api_error_status: 429 })], code: 1 })
+  const checked = await bench(cli)
+  assert.equal(checked.code, 2, checked.out)
+  assert.match(checked.out, /Could not verify the Claude Code subscription/)
+  assert.doesNotMatch(checked.out, /expired|claude-cli ready/)
+  assert.deepEqual(cli.calls().map(c => c.args[0]), ['--version', 'auth', '-p'])
 })

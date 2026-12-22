@@ -2,15 +2,14 @@ import { CompanyIdentities } from './company-identity.ts'
 import { isCarryStub } from './carry-exclusions.ts'
 import { placeTerms } from '../connectors/sitecrawl.ts'
 import { queryProfileOrigin } from './request-target.ts'
-import { auditEventArgs, type AuditEvent } from '../audit.ts'
 import { migrateScanSpendCap } from './spend-cap.ts'
 import { LLM_TIMEOUT_MS } from '../llm/provider.ts'
 import { TINYFISH_TIMEOUT_MS } from '../search/tinyfish.ts'
 import { RENDER_TIMEOUT_MS } from './fetch-page.ts'
 import { APOLLO_TIMEOUT_MS } from '../enrich/apollo.ts'
-import { SETTLE_FREE_ORPHANS_STALE_SQL, STALE_SCANS_SQL } from './free-orphans.ts'
+import { sqliteTransaction, type Param, type Tx, type TxBody } from '../db/client.ts'
+import { parkPendingReservedStep, reapExpiredStep } from './lifecycle-sql.ts'
 import { PDL_TIMEOUT_MS } from '../enrich/pdl.ts'
-import { SELLER_DECISION_INSERT, sellerDecisionArgs, type SellerDecision } from './intelligence.ts'
 import { migrateSellerDecisions } from './intelligence-schema.ts'
 import { randomBytes } from 'node:crypto'
 import { migrateSpendPools } from '../llm/spend-pool.ts'
@@ -22,28 +21,39 @@ import { migrateEvidenceCopies } from './evidence-copies.ts'
 import { migrateRunReport } from './run-report.ts'
 import { QA_CLAUDE_ONLY, QA_LOCAL_EXECUTION, qaClaudeOnlyJob, qaPinnedLocalJob } from './qa-provider-policy.ts'
 import type { Job } from './runner.ts'
+import type { LeadRow, ReviewRow } from './store-db.ts'
 import { ENRICH_STALE_S } from './enrichment.ts'
 
-// Website-review persistence shares the existing legacy scan admission
-// transaction. SQL is intentionally portable and statically visible to the
-// PostgreSQL audit. The audit module still owns argument/redaction policy.
-export function pendingWebsiteReviewSnapshot(db: Database.Database, tenantId: string, jobId: string) {
-  return db.prepare("SELECT query,offer,icp FROM scan_jobs WHERE id=? AND user_id=? AND status='pending'")
-    .get(jobId, tenantId) as {query:string;offer:string;icp:string}|undefined
+const VERIFIED_LEAD_VALUES = `(id, scan_job_id, name, company, contact, signal, source_url, score, evidence_excerpt, event_date, date_status, retrieved_at, confidence, dedup_key, fit, intent, action, why, signals, icp_match, signal_kind, source_kind, evidence_origin, own_fetch_failure, evidence_copy_sha256, evidence_copy_id, timing_note, published_at, event_date_proof, event_date_proof_note, created_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+const HELD_LEAD_VALUES = `(id, scan_job_id, name, company, contact, signal, source_url, score, evidence_excerpt, event_date, date_status, retrieved_at, confidence, dedup_key, review_reason, source_kind, timing_note, published_at, event_date_proof, event_date_proof_note, signal_kind, created_at)
+  VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+
+const verifiedLeadArgs = (jobId: string, l: LeadRow, now: number): Param[] =>
+  [randomBytes(12).toString('hex'), jobId, l.name, l.company, l.contact, l.signal, l.source_url, l.score, l.evidence_excerpt, l.event_date, l.date_status, l.retrieved_at, l.confidence, l.dedup_key,
+    l.fit ?? null, l.intent ?? null, l.action ?? null, l.why ?? null, l.signals ?? null, l.icp_match ?? null, l.signal_kind ?? null, l.source_kind ?? null,
+    l.evidence_origin ?? null, l.own_fetch_failure ?? null, l.evidence_copy_sha256 ?? null, l.evidence_copy_id ?? null, l.timing_note ?? null, l.published_at ?? null, l.event_date_proof ?? null, l.event_date_proof_note ?? null, now]
+const heldLeadArgs = (jobId: string, l: ReviewRow, now: number): Param[] =>
+  [randomBytes(12).toString('hex'), jobId, l.name, l.company, l.signal, l.source_url, l.score, l.evidence_excerpt, l.event_date, l.event_date ? 'unverified' : 'undated', l.dedup_key, l.review_reason,
+    l.source_kind ?? null, l.timing_note ?? null, l.published_at ?? null, l.event_date_proof ?? null, l.event_date_proof_note ?? null, l.signal_kind ?? null, now]
+
+export function* insertVerifiedLeadStep(t: Tx, jobId: string, l: LeadRow, now: number): TxBody<boolean> {
+  return (yield* t.run(`INSERT INTO leads ${VERIFIED_LEAD_VALUES} ON CONFLICT DO NOTHING`, verifiedLeadArgs(jobId, l, now))).changes === 1
 }
-export function consumeWebsiteReviewAudit(db: Database.Database, event: AuditEvent, auditId: string, oldest: number, nonce: string, at: number): boolean {
-  if (!db.inTransaction || !/^[a-f0-9]{24}$/.test(nonce)) return false
-  // Canonical auditEventArgs serializes this constrained hex nonce via
-  // JSON.stringify; the complete delimited receipt member is a portable match.
-  const consumed = db.prepare("SELECT 1 FROM audit_events WHERE tenant_id=? AND action=? AND at>=? AND summary LIKE ? ESCAPE '!'")
-    .get(event.tenantId, event.action, oldest, `%"receipt!_id":"${nonce}"%`)
-  if (consumed) return false
-  const args = auditEventArgs(event, at)
-  args[0] = auditId
-  db.prepare(`INSERT INTO audit_events (id, tenant_id, actor_id, actor_kind, action, resource_type, resource_id, decision, summary, correlation_id, at, seq)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT coalesce(max(seq), 0) + 1 FROM audit_events))`).run(...args)
-  return true
+
+export function* insertHeldLeadStep(t: Tx, jobId: string, l: ReviewRow, now: number): TxBody<boolean> {
+  return (yield* t.run(`INSERT INTO leads ${HELD_LEAD_VALUES} ON CONFLICT DO NOTHING`, heldLeadArgs(jobId, l, now))).changes === 1
 }
+
+// The legacy executor drops CHECK failures as well as duplicate rows. The portable caller rolls invalid results back.
+export function insertVerifiedLeadLegacy(db: Database.Database, jobId: string, l: LeadRow, now: number): boolean {
+  return db.prepare(`INSERT OR IGNORE INTO leads ${VERIFIED_LEAD_VALUES}`).run(...verifiedLeadArgs(jobId, l, now)).changes === 1
+}
+
+export function insertHeldLeadLegacy(db: Database.Database, jobId: string, l: ReviewRow, now: number): boolean {
+  return db.prepare(`INSERT OR IGNORE INTO leads ${HELD_LEAD_VALUES}`).run(...heldLeadArgs(jobId, l, now)).changes === 1
+}
+
 export function storedWebsiteReviewSnapshot(db: Database.Database, tenantId: string, jobId: string, action: string, auditId: string) {
   return db.prepare(`SELECT j.query,j.offer,j.icp,a.summary FROM scan_jobs j JOIN audit_events a
     ON a.tenant_id=j.user_id AND a.resource_id=j.id AND a.action=? AND a.resource_type='scan_job' AND a.decision='allowed'
@@ -83,7 +93,7 @@ export interface ScanInput {
   location: string
 }
 // Free-text request. The legacy columns stay filled (placeholders) so older workers keep working.
-export interface QueryInput { id?: string; query: string; icp?: string | null; sources?: string | null; seller?: string; offer?: string | null; watchId?: string; runBudget?: string | null; icpReviewed?: boolean; icpFromQuery?: boolean; icpRetained?: boolean }
+export interface QueryInput { id?: string; query: string; icp?: string | null; sources?: string | null; seller?: string; offer?: string | null; inheritedOffer?: string | null; watchId?: string; runBudget?: string | null; icpReviewed?: boolean; icpFromQuery?: boolean; icpRetained?: boolean }
 
 // Schema notes for the external worker (Hermes). Everything is enforced in
 // SQLite itself, so a writer that bypasses the web app cannot corrupt state:
@@ -362,7 +372,7 @@ function requestedQueryPlace(icp: string | null | undefined, query: string): str
   return wherePresent ? '-' : placeTerms([], query, '')[0]?.slice(0, 100) || '-'
 }
 
-export function createQueryJob(db: Database.Database, userId: string, input: QueryInput & { inheritedOffer?: string | null }): string {
+export function createQueryJob(db: Database.Database, userId: string, input: QueryInput): string {
   const id = input.id ?? randomBytes(12).toString('hex')   // a caller may fix the id first (a trial reservation is linked to it before the job exists)
   // run_budget is part of the INSERT, so a job is never visible to the runner without its budget.
   const reviewedOffer = (input.offer ?? '').replace(/\s+/g, ' ').trim().slice(0, 150) || null
@@ -433,9 +443,7 @@ export function latestQueryJob(db: Database.Database, userId: string): { query: 
 export function parkPendingReservedJobs(db: Database.Database): void {
   // A PENDING row with a reserved (possibly billed) call (pre-#594 shape): legal pending->running step first
   // (claimed_at = 0, attempts unchanged: no executor ever runs); reapStaleRunningJobs below ends it accounting_uncertain.
-  db.prepare(
-    `UPDATE scan_jobs SET status = 'running', claimed_at = 0 WHERE status = 'pending' AND EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved')`,
-  ).run()
+  sqliteTransaction(db, parkPendingReservedStep)
 }
 import { RELEASE_CREATION_RESERVE_SQL, RELEASE_REFUSAL_RESERVE_SQL, SETTLE_REAPED_TRIAL_SQL } from '../billing/trial-reap.ts'
 import { reportReapedScans } from './failure-report.ts'
@@ -445,17 +453,8 @@ import { reportReapedScans } from './failure-report.ts'
 export const STAGING_CHECK_DEAD_S = 180
 export const REAP_STAGING_CHECKS_SQL = "UPDATE scan_jobs SET status = 'failed', error = 'staging_check_interrupted', finished_at = ? WHERE status = 'running' AND business_name = 'dazl real-company Find work email check (staging test)' AND industry = 'staging check' AND location = 'staging check' AND claimed_at IS NULL AND created_at < ?"
 export function reapStaleRunningJobs(db: Database.Database): void {
-  // #1157: a free (US$0) call left reserved is not 'maybe billed'. Stale scans via scan_jobs' status index, then each scan's rows by (user_id, scan_job_id).
-  { const n = Math.floor(Date.now() / 1000), cut = n - STALE_RUNNING_S; for (const j of db.prepare(STALE_SCANS_SQL).all(cut) as { id: string; user_id: string }[]) db.prepare(SETTLE_FREE_ORPHANS_STALE_SQL).run(n, j.user_id, j.id, j.id, j.user_id, cut) }
-  const cutoff = Math.floor(Date.now() / 1000) - STALE_RUNNING_S
-  const reaped = db.prepare(
-    `UPDATE scan_jobs SET status = CASE WHEN EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved') OR attempts >= ? THEN 'failed' ELSE 'pending' END,
-       error = CASE WHEN EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved') THEN 'accounting_uncertain' WHEN attempts >= ? THEN 'timeout' ELSE error END,
-       finished_at = CASE WHEN EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved') OR attempts >= ? THEN CAST(strftime('%s','now') AS INTEGER) ELSE finished_at END,
-       claimed_at = NULL
-     WHERE status = 'running' AND claimed_at < ?
-     RETURNING id, attempts, status, error`,
-  ).all(MAX_ATTEMPTS, MAX_ATTEMPTS, MAX_ATTEMPTS, cutoff) as { id: string; attempts: number; status: string; error: string | null }[]
+  const now = Math.floor(Date.now() / 1000), cutoff = now - STALE_RUNNING_S
+  const reaped = sqliteTransaction(db, t => reapExpiredStep(t, MAX_ATTEMPTS, now, cutoff))
   reportReapedScans(reaped) // GetFoolish/dazl-qa#32: a scan the reaper ended is reported as the runner reports its own endings
   db.prepare(REAP_STAGING_CHECKS_SQL).run(Math.floor(Date.now() / 1000), Math.floor(Date.now() / 1000) - STAGING_CHECK_DEAD_S)
   try { db.prepare(SETTLE_REAPED_TRIAL_SQL).run(Math.floor(Date.now() / 1000)); db.prepare(RELEASE_CREATION_RESERVE_SQL).run(); db.prepare(RELEASE_REFUSAL_RESERVE_SQL).run() } catch { /* no trial table in this store */ } // a trial scan the reaper just failed is settled (its free scan is given back if interrupted)
@@ -630,10 +629,4 @@ export function cancelJob(db: Database.Database, userId: string, id: string, now
       : db.prepare("UPDATE scan_jobs SET status='failed', error='cancelled', claimed_at=NULL, finished_at=? WHERE id = ? AND user_id = ? AND status='running'").run(now, id, userId)
     return r.changes === 1 ? { ok: true, was_running: wasRunning, ...(kept > 0 ? { kept_leads: kept } : {}) } : { ok: false, reason: 'already_finished' }
   }).immediate()
-}
-
-// Called only in the existing atomic scan-admission transaction. This raw write stays at that legacy boundary;
-// intelligence retrieval and standalone persistence use Db and the same SQL on both engines.
-export function captureSellerDecisions(db: Database.Database, rows: SellerDecision[]): void {
-  for (const r of rows) db.prepare(SELLER_DECISION_INSERT).run(...sellerDecisionArgs(r))
 }

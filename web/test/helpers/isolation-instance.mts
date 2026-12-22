@@ -29,7 +29,7 @@ if (process.env.ISO_MODE === 'write') {
   await applyStripeEvent(db, { id: `evt_${tag}`, type: 'checkout.session.completed', created: now, data: { object: { mode: 'subscription', client_reference_id: T, customer: `cus_${tag}`, subscription: `sub_${tag}` } } })
   const job = await S.createJob(db, T, { business_name: `Biz ${tag}`, industry: 'software', location: 'Toronto' }, null, now)
   await db.run("UPDATE scan_jobs SET status = 'running', attempts = 1, claimed_at = ? WHERE id = ?", [now, job])
-  await S.finishJob(db, { id: job, attempts: 1 }, { status: 'done', error: null, now: now + 5, leads: [
+  await S.finishJob(db, { id: job, user_id: T, attempts: 1 }, { status: 'done', error: null, now: now + 5, leads: [
     { name: 'Pat', company: `SECRET-${tag}-CO`, contact: `pat@${tag}.example`, signal: 'Hiring', source_url: `https://${tag}.example/1`, score: 70, evidence_excerpt: `secret quote ${tag}`, event_date: '2026-10-01', date_status: 'verified', retrieved_at: now, confidence: 80, dedup_key: `${tag}1`, fit: 4, published_at: '2026-09-30', timing_note: `note ${tag}` },
   ] })
   const query = await S.createQueryJob(db, T, { query: `SECRET-${tag}-QUERY`, icp: null, runBudget: null }, now + 10)

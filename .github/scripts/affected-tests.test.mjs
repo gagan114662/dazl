@@ -114,6 +114,24 @@ test('fast PR checks run explicitly changed tests when shared changes require th
   assert.match(readFileSync(env.GITHUB_STEP_SUMMARY, 'utf8'), /Shared changes require the full tier/)
 })
 
+// A draft pull request runs only this selection: if a hook-only change selected nothing, a reverted executable bit on the
+// pre-commit hook would pass fast PR CI and fail only after merge.
+test('a pull request that only changes the pre-commit hook selects the hook regression test', t => {
+  const [cwd] = repo(t)
+  const root = fileURLToPath(new URL('../../', import.meta.url))
+  mkdirSync(join(cwd, '.githooks'))
+  writeFileSync(join(cwd, '.githooks/pre-commit'), readFileSync(join(root, '.githooks/pre-commit')))
+  writeFileSync(join(cwd, 'web/test/pre-commit-hook.test.ts'), readFileSync(join(root, 'web/test/pre-commit-hook.test.ts')))
+  git(cwd, 'add', '--chmod=+x', '.githooks/pre-commit')
+  git(cwd, 'add', 'web/test/pre-commit-hook.test.ts')
+  git(cwd, 'commit', '-m', 'executable hook and its regression test')
+  const base = git(cwd, 'rev-parse', 'HEAD')
+  git(cwd, 'update-index', '--chmod=-x', '.githooks/pre-commit')
+  git(cwd, 'commit', '-m', 'hook mode only')
+  assert.equal(git(cwd, 'diff', '--summary', base, 'HEAD'), 'mode change 100755 => 100644 .githooks/pre-commit')
+  assert.equal(run(cwd, base, 'HEAD'), 'test/pre-commit-hook.test.ts')
+})
+
 test('renamed library source selects its consumers while a docs-only diff selects none', t => {
   const [cwd, base] = repo(t)
   git(cwd, 'mv', 'web/lib/other.ts', 'web/lib/renamed.ts')

@@ -169,3 +169,14 @@ test('#1711 a stale send click cannot claim a newer approval, and #2256 rejected
   assert.equal(row.copy_out, undefined)
   assert.equal(row.whatsapp, undefined)
 })
+
+test('#1711 selected skip requires the same revision and draft status', async t => {
+  const db = fixture()
+  t.after(() => db.close())
+  assert.equal((await approval('skip', 4)).status, 409)
+  assert.equal((await undo(4)).status, 200)
+  assert.equal((await approval('skip', 4)).status, 409)
+  assert.equal((await approval('skip', 5)).status, 200)
+  assert.deepEqual(db.prepare('SELECT status, attempts, sent_at FROM outreach_messages').get(),
+    { status: 'skipped', attempts: 0, sent_at: null })
+})

@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { requireUser } from '@/lib/scan/service'
 import { getDb } from '@/lib/db/client'
-import { tenantTableCounts, tombstone, ALWAYS_RETAINED, type Tombstone } from '@/lib/tenant/lifecycle'
+import { tenantTableCounts, tombstone, workspaceDeletionBlock, workspaceDeletionTarget, ALWAYS_RETAINED, type Tombstone } from '@/lib/tenant/lifecycle'
 import { can } from '@/lib/workspaces'
 import { ledgerPath } from '@/lib/tenant/ledger'
 
@@ -14,11 +14,16 @@ export async function GET() {
   if (!user) return NextResponse.json({ error: 'Not signed in' }, { status: 401 })
   const db = await getDb()
   const t: Tombstone | null = (await tombstone(db, user.tenantId)) ?? null
+  const target = await workspaceDeletionTarget(db, user.tenantId)
+  const owner = can(user.role, 'owners')
   return NextResponse.json({
     tenant: user.tenantId,
+    workspace_kind: target.kind,
+    workspace_name: target.name,
     tables: await tenantTableCounts(db, user.tenantId),
     always_retained: Object.keys(ALWAYS_RETAINED),
-    can_delete: can(user.role, 'owners'),
+    can_delete: owner,
+    deletion_blocked: owner && t?.state !== 'completed' && t?.state !== 'erased' ? await workspaceDeletionBlock(db, user.tenantId, user.actorId) : null,
     // deletion availability (the off-database ledger is configured) is service state, not role state: the panel
     // must not offer an active delete control the route can only 503. The route keeps enforcing regardless.
     deletion_available: !!ledgerPath(),

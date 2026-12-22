@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3'
-import type { Db } from '../db/client.ts'
+import type { Db, Tx, TxBody } from '../db/client.ts'
 import { decryptSecret, encryptSecret } from '../secrets.ts'
 import type { Vendor } from './vendors.ts'
 import { paidVendorOn, usableVendor } from '../paid-vendors.ts'
@@ -66,8 +66,25 @@ export async function removeKey(db: Db, tenantId: string, vendor: Vendor): Promi
 
 // The tenant's most recently added vendor dazl may call. Server-side only. Refs #1099 (lib/paid-vendors.ts): an OpenAI key counts only when
 // the operator named 'openai' in DAZL_PAID_VENDORS; otherwise the newest Anthropic key, as in lib/scan/runner.ts pickVendor.
+type VendorRow = { vendor: Vendor }
+// created_at is whole-second precision on both stores. When two vendors are
+// first saved in the same second, prefer OpenAI deterministically: this matches
+// the owner's subscription route and is portable (PostgreSQL has no rowid).
+// usableVendor still skips OpenAI unless the operator explicitly enables it.
+const VENDOR_SQL = `SELECT vendor FROM tenant_llm_keys WHERE tenant_id = ?
+  ORDER BY created_at DESC, CASE vendor WHEN 'openai' THEN 0 ELSE 1 END, vendor ASC`
+
 export function defaultVendor(db: Database.Database, tenantId: string, env: Record<string, string | undefined> = process.env): Vendor | null {
-  const rows = db.prepare('SELECT vendor FROM tenant_llm_keys WHERE tenant_id = ? ORDER BY created_at DESC, rowid DESC').all(tenantId) as { vendor: Vendor }[]
+  return usableVendor(db.prepare(VENDOR_SQL).all(tenantId) as VendorRow[], env)?.vendor ?? null
+}
+
+export async function readDefaultVendor(db: Db, tenantId: string, env: Record<string, string | undefined> = process.env): Promise<Vendor | null> {
+  const rows = await db.all<VendorRow>(VENDOR_SQL, [tenantId])
+  return usableVendor(rows, env)?.vendor ?? null
+}
+
+export function* defaultVendorStep(t: Tx, tenantId: string, env: Record<string, string | undefined> = process.env): TxBody<Vendor | null> {
+  const rows = yield* t.all<VendorRow>(VENDOR_SQL, [tenantId])
   return usableVendor(rows, env)?.vendor ?? null
 }
 

@@ -165,10 +165,10 @@ export function captureError(e: unknown, ctx: ErrorContext): ErrorRecord | null 
 // event is built field by field below. The full scrubbed record stays in the server's own log (stderr).
 const BUILTIN_ERRORS = new Set(['Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'URIError', 'EvalError', 'AggregateError', 'AbortError', 'TimeoutError', 'DOMException', 'ChunkLoadError'])
 // This app's error classes (test/ops-sentry.test.ts fails when a class extending an Error in lib/ or app/ is missing).
-export const APP_ERROR_CLASSES: ReadonlySet<string> = new Set(['AdmissionRefused', 'SessionCheckTimeout', 'OptionalAngleNoRoom', 'CopyRefused', 'CopyVerifyError', 'CreditRefused', 'DiscoverySaveFailed', 'DraftCopyError', 'EnrichError', 'FixtureError', 'GmailError', 'GmailSendError', 'GmailUnconfirmedSend', 'InboxFixtureError', 'InboxQueryError', 'JobFeedError', 'LeadEngineError', 'LeadEngineFailure', 'LeadRelockNeeded', 'RealCheckNotRead',
+export const APP_ERROR_CLASSES: ReadonlySet<string> = new Set(['AdmissionRefused', 'SessionCheckTimeout', 'OptionalAngleNoRoom', 'CopyRefused', 'CopyVerifyError', 'CreditRefused', 'DiscoverySaveFailed', 'DraftCopyError', 'EnrichError', 'WorkspaceDeletionBlocked', 'FixtureError', 'GmailError', 'GmailSendError', 'GmailUnconfirmedSend', 'InboxFixtureError', 'InboxQueryError', 'JobFeedError', 'LeadEngineError', 'LeadEngineFailure', 'LeadRelockNeeded', 'RealCheckNotRead',
   'LeaseLost', 'LinkLost', 'MemberError', 'MemoryError', 'OutreachError', 'PlayResearchError', 'ProviderError', 'RaceLost', 'ScanFailedError', 'ScanStopped', 'ScanTimedOut', 'SequenceError', 'SourceReviewError', 'SpendAccountingFailed', 'SpendRefused', 'VerifierError', 'VerifySlotRefused',
 
-  'StaleLeaseWrite', 'StatementFailedInTx', 'Timeout',
+  'StaleLeaseWrite', 'StatementFailedInTx', 'Timeout', 'WebsiteApprovalStale',
   // Transport, response decoding and database budget failures. Do not forward their messages.
   'HttpError', 'UnexpectedResponse', 'PgBudgetError',
   // lib/search/hermes-search.ts: the Hermes gateway refused a buyer-search completion (its status and error word only).
