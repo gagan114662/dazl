@@ -85,7 +85,7 @@ import { buyerSourceCitation, companyHostsFromSearch, crawlConcurrency, crawlJob
 import { freeCompanySitesDetailed, siteCompanyKey } from '../connectors/free-site-finder.ts'
 import { effectiveCapUsd, noteAccountLimitRefusal, reserveScanSpend, scanSpendContext, scanSpendRow, spendAttemptLimit, spendAttemptRejected, spendAttemptUncertain } from './spend-cap.ts'
 import { captureError } from '../ops/errors.ts'
-import { savePublishedMailRouting } from '../people/published-mail-routing.ts'
+import { recordPublishedMailRouting } from '../people/published-mail-routing.ts'
 import { credentialStore, withModelKeyOwner } from '../ops/model-credential.ts'
 import { reportScanFailure } from './failure-report.ts'
 import { anthropicCountTokens, callCostUsd, guardProvider, PooledGuard, reserveAllUsd, SpendAccountingFailed, SpendGuard, SpendRefused } from '../llm/spend-guard.ts'
@@ -2455,7 +2455,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     }
   } finally {
     if (routingPending) {
-      await recordMailRouting(db, job)
+      await recordPublishedMailRouting(db, { tenantId: job.user_id, jobId: job.id, attempts: job.attempts })
       endEnrichment(db, job.id, job.attempts)
     }
   }
@@ -3831,13 +3831,6 @@ function paidSiteFinderFor(db: Database.Database, job: Job, deps: { fetchImpl?: 
   }
 }
 
-async function recordMailRouting(db: Database.Database, job: Job, budget?: AbortSignal): Promise<void> {
-  const deadline = AbortSignal.timeout(8_000)
-  const signal = budget ? AbortSignal.any([budget, deadline]) : deadline
-  try { await savePublishedMailRouting(db, job, signal) }
-  catch (error) { captureError(error, { source: 'worker', where: 'published-mail-routing', tenantId: job.user_id, ref: job.id }) }
-}
-
 export async function runPostFinishBounded(db: Database.Database, job: Job, deps: RunDeps, trace: EnrichmentTrace = new EnrichmentTrace(), companyFirst = false): Promise<void> {
   const nativeOnly = companyFirst || qaClaudeOnlyJob(job.run_budget)
   const postCtrl = new AbortController()
@@ -3864,7 +3857,6 @@ export async function runPostFinishBounded(db: Database.Database, job: Job, deps
       // #389: the technology branch's own ledger (sitecrawl.ts techBranch): ran and observed, ran with nothing comparable, errored, or disabled
       noteTech(trace, auditSummary(db, job.user_id, job.id, TECH_AUDIT))
     }
-    await recordMailRouting(db, job, postCtrl.signal)
     if (postCtrl.signal.aborted) trace.note('crawl', 'failed', `cut off at the post-finish budget (${postFinishBudgetMs()} ms): contacts and domains after that point were not read`)
     // Intent-signal enrichment (SEC Form D, public job boards). Bonus rows beside the
     // leads, never part of verification; failures are silent.
@@ -3879,6 +3871,8 @@ export async function runPostFinishBounded(db: Database.Database, job: Job, deps
   } finally {
     clearTimeout(postTimer)
   }
+  // The crawl can exhaust its budget after saving some contacts; DNS still gets a turn.
+  await recordPublishedMailRouting(db, { tenantId: job.user_id, jobId: job.id, attempts: job.attempts })
 }
 
 // In-process scheduler (one Node process). The concurrency budget is shared
