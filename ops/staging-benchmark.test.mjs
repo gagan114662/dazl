@@ -98,4 +98,8 @@ test('Matched staging runner uses the isolated ChatGPT Codex route only', () => 
   assert.match(runner, /provider: 'openai'/)
   assert.match(runner, /mode: 'chatgpt-codex-cli'/)
   assert.doesNotMatch(runner, /from '\.\/claude-local\.mts'|claudeTurn|subscriptionLogin|provider: 'claude'|mode: 'claude-cli'/)
+  const docs = readFileSync(new URL('../bench/README.md', import.meta.url), 'utf8')
+  const matched = docs.split('## Matched staging runs')[1]?.split('## Personal ChatGPT QA')[0] ?? ''
+  assert.match(matched, /owner’s ChatGPT subscription/)
+  assert.doesNotMatch(matched, /Claude Code|Anthropic/)
 })
