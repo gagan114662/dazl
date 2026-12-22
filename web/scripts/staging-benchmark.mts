@@ -99,7 +99,7 @@ async function artifact(root: string, commit: string, bundle: string, env: NodeJ
   return cwd
 }
 
-async function runCase(cwd: string, commit: string, entry: MatrixCase, cap: number, version: string, work: string, env: NodeJS.ProcessEnv) {
+async function runCase(cwd: string, commit: string, entry: MatrixCase, cap: number, work: string, env: NodeJS.ProcessEnv) {
   const local = await mkdtemp(join(work, 'case-'))
   const signal = AbortSignal.any([AbortSignal.timeout(timeoutS * 1000), interrupted.signal])
   const transport = personalTransport(cliTurn())
@@ -207,8 +207,8 @@ async function main() {
       model: 'chatgpt-codex', effort: 'low', prompt_set: createHash('sha256').update(source).digest('hex'), cases: selected, cap_usd: cap,
       timeout_s: timeoutS, limits }))
     for (const entry of cases as MatrixCase[]) {
-      await runCase(before, base, entry, cap, version, work, env)
-      await runCase(after, candidate, entry, cap, version, work, env)
+      await runCase(before, base, entry, cap, work, env)
+      await runCase(after, candidate, entry, cap, work, env)
     }
     console.log(JSON.stringify({ base, candidate, completed_cases_per_side: cases.length, status: 'complete' }))
   } finally { await rm(work, { recursive: true, force: true }) }
