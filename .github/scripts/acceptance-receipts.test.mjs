@@ -593,12 +593,17 @@ test('the report command refuses missing arguments and enforce without a draft b
   }
 })
 
-// The deploy runs the batch runner from the installed release, which carries ops/ only (the rehearsal's first deploy failed on
-// ERR_MODULE_NOT_FOUND when the runner imported .github/scripts through the receipt module).
-test('the batch runner loads from a copy that holds only ops/', () => {
+// The rehearsal starts the batch runner from the installed release bundle, which carries ops/ only (its first deploy failed with
+// ERR_MODULE_NOT_FOUND when the runner reached .github/scripts through the receipt module). The runner and the coverage
+// inventory must therefore load from ops/ alone; the issue report needs the checkout and says so by failing to load.
+test('the batch runner and the inventory load from a copy that holds only ops/', () => {
   const lone = mkdtempSync(join(tmpdir(), 'ops-only-'))
   spawnSync('cp', ['-r', new URL('../../ops', import.meta.url).pathname, lone])
-  const r = spawnSync(process.execPath, [join(lone, 'ops/acceptance/run-batch.mjs')], { encoding: 'utf8' })
-  assert.doesNotMatch(r.stderr, /ERR_MODULE_NOT_FOUND/)
-  assert.match(r.stderr + r.stdout, /usage: run-batch\.mjs/)
+  const run = spawnSync(process.execPath, [join(lone, 'ops/acceptance/run-batch.mjs')], { encoding: 'utf8' })
+  assert.doesNotMatch(run.stderr, /ERR_MODULE_NOT_FOUND/)
+  assert.match(run.stderr + run.stdout, /usage: run-batch\.mjs/)
+  const inv = spawnSync(process.execPath, ['-e', `import(${JSON.stringify(join(lone, 'ops/acceptance/coverage.mjs'))}).then(() => console.log('loaded'))`], { encoding: 'utf8' })
+  assert.match(inv.stdout, /loaded/, inv.stderr)
+  const report = spawnSync(process.execPath, [join(lone, 'ops/acceptance/receipts.mjs'), 'report'], { encoding: 'utf8' })
+  assert.match(report.stderr, /ERR_MODULE_NOT_FOUND.*live-check-gate/s)
 })

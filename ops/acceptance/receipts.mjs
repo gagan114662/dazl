@@ -18,15 +18,10 @@ import { readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
-// The installed release carries only ops/, and the deploy runs run-batch.mjs from there; a static import of the close gate
-// would stop every deploy at module load. Only the report side needs the gate, so it is loaded when present and required there.
-const gate = await import('../../.github/scripts/live-check-gate.mjs').catch(() => null)
-const needGate = () => {
-  if (!gate) throw new Error('the issue report needs .github/scripts/live-check-gate.mjs, which an installed release does not carry')
-  return gate
-}
+import { ownText, passProblem, PASS_RE, REPO_PASS_RE } from '../../.github/scripts/live-check-gate.mjs'
+import { RECEIPT_VERSION, PROD_ORIGIN, environmentOf, observeRevision } from './receipt-writer.mjs'
+export * from './receipt-writer.mjs'
 
-export const RECEIPT_VERSION = 1
 export const MARKER = 'dazl-proof-receipt'
 export const PROD_HOST = 'dazl.ai'
 export const NO_DEPLOY_LABEL = 'no-deploy'
@@ -69,53 +64,6 @@ export function criteriaFromBody(body) {
   return out.map((parts, i) => { const text = parts.join(' '); return { id: `c${i + 1}`, text, revision: criterionRevision(text) } })
 }
 
-// One definition of a valid manifest "criteria" list, used by the runner and by the coverage inventory so the inventory
-// never promises a link the runner cannot use. `complete` marks criteria a check proves whole on an evidenceOnly entry.
-export const validCriteria = list => Array.isArray(list) && list.length > 0 &&
-  list.every(c => c && typeof c === 'object' && typeof c.id === 'string' && /^c[1-9]\d*$/.test(c.id) &&
-    typeof c.revision === 'string' && /^[0-9a-f]{12}$/.test(c.revision) &&
-    (c.complete === undefined || typeof c.complete === 'boolean')) && new Set(list.map(c => c.id)).size === list.length
-
-export const PROD_ORIGIN = 'https://dazl.ai'
-// Production is the canonical HTTPS origin only: the same host over http or on another port is not the production site.
-export function environmentOf(baseUrl) {
-  let url = null
-  try { url = new URL(baseUrl) } catch { /* an unreadable URL is not prod */ }
-  return { kind: url?.origin === PROD_ORIGIN ? 'prod' : 'staging', host: url?.host.toLowerCase() ?? '' }
-}
-// The commit the site itself says it serves, read over the network; null when it cannot be read or the reply came from
-// somewhere else (a redirect is never followed). The deploy workflow's own smoke step reads the same field.
-export async function observeRevision(baseUrl, fetchImpl = fetch, timeoutMs = 15_000) {
-  try {
-    const r = await fetchImpl(new URL('/api/health', baseUrl), { signal: AbortSignal.timeout(timeoutMs), redirect: 'error' })
-    if (r.redirected) return null
-    const commit = r.ok ? (await r.json())?.commit : null
-    return FULL_SHA.test(commit ?? '') ? commit : null
-  } catch { return null }
-}
-
-// Receipts for one passing check. The site must have served the commit the check was given (`sha`, its SHA env) both before and
-// after it ran, otherwise the check cannot be tied to one release and no receipt is made. `complete` is per criterion: on an evidenceOnly entry only a
-// criterion the manifest marks complete is.
-export function receiptsFor({ issue, check, checkDigest, criteria, evidenceOnly, base, sha, before, after, observedAt, runId, runUrl }) {
-  if (!FULL_SHA.test(sha ?? '') || before !== sha || after !== sha) return []
-  return criteria.map(criterion => buildScriptedReceipt({ issue, criterion, check, checkDigest, baseUrl: base, revision: after, complete: !evidenceOnly || criterion.complete === true, observedAt, runId, runUrl }))
-}
-
-// A scripted receipt, built by the runner after a check passed. `complete` is whether this check proves the whole criterion.
-export function buildScriptedReceipt({ issue, criterion, check, checkDigest, baseUrl, revision, complete, observedAt, runId, runUrl }) {
-  return {
-    receipt: RECEIPT_VERSION, issue, criterion: { id: criterion.id, revision: criterion.revision },
-    check: { kind: 'scripted', id: check, digest: checkDigest },
-    environment: environmentOf(baseUrl), revision, observedAt, result: 'pass',
-    scope: complete ? 'complete' : 'supporting',
-    evidence: { runId: runId ?? null, runUrl: runUrl ?? null },
-  }
-}
-
-// A receipt line for a person to review and post. This module never posts it.
-export const renderReceiptComment = r => `Proof receipt v${r.receipt}: ${JSON.stringify(r)}`
-
 // Reviewer receipts from GitHub comments: only a maintainer's comment counts, only on a line of the comment's own text (a quoted,
 // fenced or commented example is someone citing the format), and the receipt must name the comment's own author. Scripted
 // receipts never come from a comment: they come from the deploy run's own log (receiptsFromRunLog), the one scripted source.
@@ -123,7 +71,7 @@ export function receiptsFromComments(comments) {
   const out = []
   for (const c of Array.isArray(comments) ? comments : []) {
     if (typeof c?.body !== 'string' || !TRUSTED.has(c.author_association)) continue
-    for (const m of needGate().ownText(c.body).matchAll(new RegExp(`^ {0,3}Proof receipt v${RECEIPT_VERSION}: (\\{.*\\})[ \\t]*$`, 'gm'))) {
+    for (const m of ownText(c.body).matchAll(new RegExp(`^ {0,3}Proof receipt v${RECEIPT_VERSION}: (\\{.*\\})[ \\t]*$`, 'gm'))) {
       let r
       try { r = JSON.parse(m[1]) } catch { continue }
       if (r?.check?.kind === 'reviewer' && r.evidence?.reviewer === c.user?.login) out.push({ ...r, postedAt: c.created_at })
@@ -279,13 +227,13 @@ export function reportIssue({ issue, labels = [], receipts = [], deployed = null
 // the receipts were verified at (a prefix of it): a draft written for another commit is not this issue's proof.
 export function draftProblem(draft, report) {
   if (typeof draft !== 'string') return 'no draft'
-  const re = report.noDeploy ? needGate().REPO_PASS_RE : needGate().PASS_RE
+  const re = report.noDeploy ? REPO_PASS_RE : PASS_RE
   // the real close gate's own content check (PASS line, maintainer, evidence beside it), as it will read the posted comment
-  const bad = needGate().passProblem({ body: draft, author_association: 'OWNER' }, null, re)
+  const bad = passProblem({ body: draft, author_association: 'OWNER' }, null, re)
   if (bad) return `the real close gate would refuse the draft: ${bad}`
   if (!report.revision) return 'no verified revision to compare the draft with'
   if (report.ambiguous) return 'the draft\'s commit prefix matches more than one fully verified commit; name more of the hash'
-  const named = re.exec(needGate().ownText(draft))[1]
+  const named = re.exec(ownText(draft))[1]
   if (!report.revision.startsWith(named)) return `the draft names ${named}, not the verified ${report.revision.slice(0, 12)}`
   return null
 }
@@ -340,7 +288,7 @@ export async function buildReport({ repo, number, runIds = [], health = null, mo
     try { if (['identical', 'ahead'].includes(JSON.parse(ghApi(`repos/${repo}/compare/${rev}...main`)).status)) onMain.add(rev) } catch { /* unverifiable: not on main */ }
   }
   const cutoff = lastReopened(events)
-  const named = typeof draft === 'string' ? needGate().REPO_PASS_RE.exec(needGate().ownText(draft))?.[1] ?? null : null
+  const named = typeof draft === 'string' ? REPO_PASS_RE.exec(ownText(draft))?.[1] ?? null : null
   const report = reportIssue({ issue, labels: (issue.labels ?? []).map(l => typeof l === 'string' ? l : l?.name), receipts, deployed, onMain, lastReopenedAt: cutoff, named })
   const close = prepareClose({ report, draft, mode })
   return {

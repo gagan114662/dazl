@@ -13,7 +13,7 @@
 import { spawnSync } from 'node:child_process'
 import { readFileSync, statSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { observeRevision, receiptsFor, renderReceiptComment, validCriteria } from './receipts.mjs'
+import { observeRevision, receiptsFor, renderReceiptComment, validCriteria } from './receipt-writer.mjs'
 
 const args = process.argv.slice(2)
 const outAt = args.indexOf('--receipts-out')

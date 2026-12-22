@@ -4,7 +4,7 @@
 // This never executes a check, evaluates its correctness, marks an issue passed or changes GitHub.
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { validCriteria } from './receipts.mjs'
+import { validCriteria } from './receipt-writer.mjs'
 
 export function inventory(issues, manifest) {
   if (!Array.isArray(issues) || !Array.isArray(manifest)) throw new Error('Expected two arrays')
