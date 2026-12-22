@@ -92,7 +92,7 @@ bothEngines('#1932: a settled $0 free step before the refusal does not block the
   })
 })
 
-bothEngines('#1932 (negative): a provider-rejected job with recorded spend keeps its charge and its attempt', async ({ db }) => {
+bothEngines('#1932 (negative) #2124: a provider-rejected job with recorded spend keeps its reserve in the ledger, and the person is not charged', async ({ db }) => {
   await mkUser(db)
   await withTrialEnv(async () => {
     const now = Math.floor(Date.now() / 1000)
@@ -108,7 +108,7 @@ bothEngines('#1932 (negative): a provider-rejected job with recorded spend keeps
     const l = ledger(await ledgerRows(db, 'A'), 'A', today())
     assert.equal(l.attempts, 0, 'the attempt is given back: owner rule 2026-12-12: a failed search is never charged (test/failed-search-not-charged.test.ts)')
     const o = (await readScanStatus(db, 'A', job))?.outcome as { detail?: string }
-    assert.match(o.detail ?? '', /counted against your limits/, 'the counted wording stays when spend was recorded')
+    assert.match(o.detail ?? '', /You weren't charged, and it didn't use a free search\./, 'the copy agrees with the account and attempt totals above')
   })
 })
 
@@ -130,8 +130,7 @@ bothEngines('#1932 (negative): a kept call from an earlier request, then the ref
     const l = ledger(await ledgerRows(db, 'A'), 'A', today())
     assert.deepEqual([l.account, l.attempts, l.today], [0, 0, 0.1102], 'the possibly billed reserve stays on the day-wide ceiling, never on the account: owner rule 2026-12-12: a failed search is never charged (test/failed-search-not-charged.test.ts)')
     const o = (await readScanStatus(db, 'A', job))?.outcome as { detail?: string }
-    assert.match(o.detail ?? '', /counted against your limits/, 'the counted wording stays')
-    assert.doesNotMatch(o.detail ?? '', /didn't use a free search/, 'no free-search promise while a kept call may have billed')
+    assert.match(o.detail ?? '', /You weren't charged, and it didn't use a free search\./, 'the copy agrees with the account and attempt totals above, whatever the day-wide ceiling keeps')
   })
 })
 
@@ -145,7 +144,8 @@ bothEngines('#1932 (guard): a still-running job is never released', async ({ db 
   assert.deepEqual([j?.r, j?.c], [0.0255, 0.0255], 'a running job keeps its reserve columns')
 })
 
-test('#1932 copy control: without a spend read, the provider_rejected wording stays the counted one', () => {
+test('#1932 copy control #2124: without a spend read, a trial provider_rejected stop still says the person was not charged', () => {
   const o = scanOutcome({ id: 'j', status: 'failed', error: 'provider_rejected', funded_by: 'trial' } as ScanRecord)
-  assert.match(o.detail ?? '', /counted against your limits/)
+  assert.match(o.detail ?? '', /You weren't charged\./)
+  assert.doesNotMatch(o.detail ?? '', /counted against your limits/)
 })
