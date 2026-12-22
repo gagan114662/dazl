@@ -126,3 +126,14 @@ test('a note left by a mailbox that is no longer the one read does not reorder t
   db.prepare("UPDATE autopilot_audit SET message_id = ? WHERE id = 'uold'").run(MAILBOX.username.toLowerCase())
   assert.ok(!(await get()).sequences.some(s => s.id === 'newest-stopped'))
 })
+
+test('connecting Gmail while the app-password mailbox and its note stay saved keeps the newest-first list', async () => {
+  const db = await ready()
+  unreadNote(db)
+  const ins = seqRow(db)
+  for (let i = 0; i < 200; i++) ins.run(`appr${i}`, `l${i}`, `m${i}`, 'approved', 1800000000 + i)
+  ins.run('newest-stopped', 'ls', 'ms', 'stopped', 1800009999)
+  assert.ok(!(await get()).sequences.some(s => s.id === 'newest-stopped'), 'while the app-password mailbox sends, open sets come first')
+  db.prepare("INSERT INTO gmail_accounts (tenant_id, email, refresh_ct, status) VALUES ('A', 'owner@gmail.example', 'x', 'active')").run()
+  assert.equal((await get()).sequences[0].id, 'newest-stopped')
+})

@@ -83,13 +83,14 @@ export function unreadNotes(db: Database.Database, tenantId: string, email: stri
 // The sequences page lists this many sets, newest first, ties broken by id (GET /api/outreach/sequences and this one
 // share the order). A confirmation can only name sets in that list, the ones the person could see and stop.
 export const SEQUENCES_LISTED = 200
-// Only the app-password mailbox the workspace reads now, and only its own passed-over notes, put open sets first. A
-// workspace on Gmail, or one whose old app-password mailbox was disconnected or replaced, keeps the plain newest-first
-// list even though the old notes stay on record. Email-done sets stay in the open group: their LinkedIn steps and replies
+// Only the app-password mailbox the workspace sends from now, and only its own passed-over notes, put open sets first. A
+// workspace that sends through Gmail (Gmail wins while it is active, even with an app-password mailbox still saved), or
+// whose old app-password mailbox was disconnected or replaced, keeps the plain newest-first list; the old notes stay on record. Email-done sets stay in the open group: their LinkedIn steps and replies
 // to record are shown only inside that parent, as are drafts. The route and the confirmation validator share this order.
 export function sequencesListOrder(db: Database.Database, tenantId: string): string {
   const box = imapReadingMailbox(db, tenantId)
-  const passedOver = box !== null && unreadNotes(db, tenantId, box.email).count > 0
+  const via = sendingMailbox(db, tenantId)
+  const passedOver = box !== null && via?.kind === 'smtp' && norm(via.email) === norm(box.email) && unreadNotes(db, tenantId, box.email).count > 0
   return passedOver ? "CASE WHEN status IN ('replied','stopped') THEN 1 ELSE 0 END, created_at DESC, id DESC" : 'created_at DESC, id DESC'
 }
 export const listedSequencesSql = (db: Database.Database, tenantId: string) => `SELECT id FROM sequences WHERE tenant_id = ? ORDER BY ${sequencesListOrder(db, tenantId)} LIMIT ${SEQUENCES_LISTED}`
