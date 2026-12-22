@@ -102,6 +102,15 @@ export function parseClaudeTurn(stdout: string, search: boolean, version?: strin
   return { answer, models, equivalent_usd: typeof last.total_cost_usd === 'number' ? last.total_cost_usd : null }
 }
 
+// The CLI's own words only: stdout also holds the text of web pages.
+function cliErrorText(stdout: unknown, stderr: unknown): string {
+  let said = typeof stderr === 'string' ? stderr : ''
+  if (typeof stdout === 'string') for (const line of stdout.split('\n')) {
+    try { const event = object(JSON.parse(line)); if (event.type === 'result' && event.is_error === true) said += '\n' + String(event.result ?? '') } catch { /* not an event */ }
+  }
+  return said
+}
+
 // Never carries the CLI's own words out: stdout and stderr can hold the whole prompt.
 function failure(error: unknown, search: boolean, version?: string): string {
   if (error instanceof Error && /^codex_[a-z_]+$/.test(error.message)) return error.message
@@ -111,13 +120,35 @@ function failure(error: unknown, search: boolean, version?: string): string {
   if (typeof e?.stdout === 'string' && e.stdout.trim()) {
     try { parseClaudeTurn(e.stdout, search, version) } catch (parsed) { if (['codex_limit', 'codex_startup_denied'].includes((parsed as Error).message)) return (parsed as Error).message }
   }
-  // The CLI's own words only: stdout also holds the text of web pages.
-  let said = typeof e?.stderr === 'string' ? e.stderr : ''
-  if (typeof e?.stdout === 'string') for (const line of e.stdout.split('\n')) {
-    try { const event = object(JSON.parse(line)); if (event.type === 'result' && event.is_error === true) said += '\n' + String(event.result ?? '') } catch { /* not an event */ }
-  }
-  if (/usage limit|rate limit|hit your limit|too many requests/i.test(said)) return 'codex_limit'
+  if (/usage limit|rate limit|hit your limit|too many requests/i.test(cliErrorText(e?.stdout, e?.stderr))) return 'codex_limit'
   return 'codex_turn_failed'
+}
+
+async function askClaude(bin: string, args: string[], prompt: string, timeout: number, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted()
+  const cwd = mkdtempSync(join(tmpdir(), 'dazl-personal-'))
+  try {
+    const child = run(bin, args, { cwd, signal, env: childEnv(), timeout, maxBuffer: 8_000_000 })
+    child.child.stdin?.on('error', () => {}).end(prompt)
+    return (await child).stdout
+  } finally { rmSync(cwd, { recursive: true, force: true }) }
+}
+
+// Claude Code can report a cached subscription after the server has stopped accepting its login.
+export async function verifySubscription(version: string, bin = cli()): Promise<void> {
+  let stdout = ''
+  try {
+    stdout = await askClaude(bin, [...claudeSettings(false), '--max-turns', '1'], 'Reply with OK.', 30_000)
+    parseClaudeTurn(stdout, false, version)
+  } catch (error) {
+    const child = error as { stdout?: string; stderr?: string }
+    const output = child.stdout ?? stdout
+    const expired = /^\s*(?:(?:API )?Error: )?Failed to authenticate: this login reached its time limit and cannot be renewed/im
+    if (expired.test(cliErrorText(output, child.stderr)) || expired.test(output)) {
+      throw new Error('Claude Code login has expired. Run claude auth login to sign in again. No benchmark cases started.')
+    }
+    throw new Error('Could not verify the Claude Code subscription with a model reply. No benchmark cases started.')
+  }
 }
 
 export function claudeTurn(bin = cli(), version?: string) {
@@ -126,16 +157,12 @@ export function claudeTurn(bin = cli(), version?: string) {
   let equivalent = 0, unpriced = 0
   const turn = async (kind: string, prompt: string, signal: AbortSignal): Promise<string> => {
     const search = kind === 'web_search', args = claudeSettings(search)
-    const cwd = mkdtempSync(join(tmpdir(), 'dazl-personal-'))
     try {
       if (kind !== 'text') {
         if (!search && !Object.hasOwn(schemas, kind)) throw new Error('unknown_question')
         args.push('--json-schema', JSON.stringify(search ? searchSchema : schemas[kind]))
       }
-      signal.throwIfAborted()
-      const child = run(bin, args, { cwd, signal, env: childEnv(), timeout: search ? 180_000 : 100_000, maxBuffer: 8_000_000 })
-      child.child.stdin?.on('error', () => {}).end(prompt)
-      const parsed = parseClaudeTurn((await child).stdout, search, version)
+      const parsed = parseClaudeTurn(await askClaude(bin, args, prompt, search ? 180_000 : 100_000, signal), search, version)
       for (const model of parsed.models) models.add(model)
       if (parsed.equivalent_usd === null) unpriced++
       else equivalent += parsed.equivalent_usd
@@ -143,7 +170,7 @@ export function claudeTurn(bin = cli(), version?: string) {
     } catch (error) {
       unpriced++
       throw new Error(signal.aborted && signal.reason?.name === 'TimeoutError' ? 'codex_timeout' : failure(error, search, version))
-    } finally { rmSync(cwd, { recursive: true, force: true }) }
+    }
   }
   // What the same tokens would cost at list price, as the CLI reports it. Nothing is charged for a subscription turn, so this never enters
   // the spend ledger. A turn that failed reports no figure and is only counted.
