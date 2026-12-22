@@ -30,14 +30,14 @@ For matched runs, pin both app revisions, the same QA transport and schemas, the
 
 Dispatch the **release-gate** GitHub workflow with `benchmark_pull`, `benchmark_base` and `benchmark_candidate` from the matched run plan. Select the reviewed tooling ref in the dispatch. The workflow refuses to build if either app ref moved. A workflow change also rehearses the two builds on its pull request without sending any searches. The workflow boots both real staging variants under the network fence, verifies the commit and staging markers, and uploads separate artifacts. Next runtime links are recorded and restored against the installed dependencies rather than carrying Linux-native files to the Mac. The workflow does not publish to the shared staging release or deploy anything.
 
-On the authorized Mac, fetch both Git commits and download the two artifacts from the same successful run into separate directories. Use only a reviewed workflow and reviewed commits: the Mac runs code from both. From the tooling checkout, with `npm ci` already run in `web/` and Claude Code signed in to the authorized subscription with paid extra usage off, run the case IDs from the matched run plan:
+On the authorized Mac, fetch both Git commits and download the two artifacts from the same successful run into separate directories. Use only a reviewed workflow and reviewed commits: the Mac runs code from both. From the tooling checkout, with `npm ci` already run in `web/` and Codex CLI signed in to the owner’s ChatGPT subscription with API fallback and paid extra usage disabled, run the case IDs from the matched run plan:
 
 ```sh
 node --experimental-strip-types --no-warnings web/scripts/staging-benchmark.mts \
   "$BASE_SHA" "$PR_SHA" "$BASE_ARTIFACT" "$PR_ARTIFACT" toronto-dental-expanding
 ```
 
-The command takes a comma-separated case list; one case on both sides is a proof run, not the launch table. It checks each artifact’s checksum and revision, installs that commit’s runtime dependencies without rebuilding it, and submits each scan to the booted staging app. Each case uses a new local database and a private subscription link to the same Claude Code adapter as the local benchmark. It uses no provider API key and does not change shared staging. The output is JSON lines with the exact revisions, settings, counts and spend evidence. `INCOMPLETE`, a missing terminal receipt or any nonzero exit is not a successful pair; do not retry an uncertain call without reconciliation. The local `npm run bench` mode is not staging evidence.
+The command takes a comma-separated case list; one case on both sides is a proof run, not the launch table. It checks each artifact’s checksum and revision, installs that commit’s runtime dependencies without rebuilding it, and submits each scan to the booted staging app. Each case uses a new local database and a private subscription link to the isolated ChatGPT Codex test adapter used by the local benchmark. It uses no provider API key and does not change shared staging. The output is JSON lines with the exact revisions, settings, counts and spend evidence. `INCOMPLETE`, a missing terminal receipt or any nonzero exit is not a successful pair; do not retry an uncertain call without reconciliation. The local `npm run bench` mode is not staging evidence.
 
 ## Personal ChatGPT QA
 
