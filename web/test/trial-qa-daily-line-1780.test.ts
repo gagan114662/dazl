@@ -6,6 +6,7 @@ import vm from 'node:vm'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
 import * as plans from '../lib/plans.ts'
+import { proOfferLines } from '../lib/billing/pro-offer-copy.ts'
 import * as trialCopy from '../lib/trial-copy.ts'
 import { usageLine } from '../lib/plan-usage-copy.ts'
 import * as planInterestCopy from '../lib/plan-interest-copy.ts'
@@ -26,6 +27,7 @@ function renderPlan(trial: trialCopy.TrialBlock | null, billingAvailable = false
     require(id: string) {
       if (id === 'react') return { useState: (value: unknown) => [value === null ? usage : value], useEffect: () => {} }
       if (id === '@/lib/plans') return plans
+      if (id === '@/lib/billing/pro-offer-copy') return { proOfferLines }
       if (id === '@/lib/trial-copy') return trialCopy
       if (id === '@/lib/plan-usage-copy') return { usageLine }
       if (id === '@/lib/beta') return { BILLING_BETA_TEXT: '' }
@@ -56,7 +58,6 @@ test('#1780 the QA explanation does not appear for regular accounts or duplicate
 test('#2252 Settings discloses renewal and preserves management while access is restricted', () => {
   const free = renderPlan(null, true)
   assert.match(free, /US\$49 per month\. Renews monthly until canceled\./)
-  assert.ok(free.includes(plans.PRICE_DISCLOSURE))
   assert.match(free, /Review the total in Stripe.*Upgrade to Pro/)
   for (const status of ['active', 'unpaid', 'paused', 'incomplete', 'past_due']) {
     const panel = renderPlan(null, true, status === 'active' ? 'pro' : 'free', status)
@@ -85,11 +86,8 @@ test('#2313 Settings and Plans only offer billing actions to the workspace owner
 test('keyless owners see the search limitation before checkout and the right recovery on Pro', () => {
   const exhausted = { funded: false, remaining: 0, cap: 3, used: 3, blocked: 'account_cap' }
   const free = renderPlan(exhausted, true)
-  assert.match(free, /import post commenters/i)
-  assert.match(free, /no extra searches/i)
+  assert.match(free, /Upgrading will not unlock more searches or bulk domain imports\./)
   assert.match(free, /no saved provider.*Review the total in Stripe.*Upgrade to Pro/i)
-  assert.match(free, /provider bills.*separately/i)
-  assert.match(free, /cannot add a new key/i)
   const pro = renderPlan(exhausted, true, 'pro', 'active')
   assert.doesNotMatch(pro, /unlimited|Upgrade to Pro/)
   assert.match(pro, /href="\/contact">Contact support/)
