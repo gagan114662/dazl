@@ -33,7 +33,7 @@ export function sellerInput(raw: string): { url: string } | { description: strin
     } catch { /* malformed URL */ }
     return { error: 'Enter a public website address or describe your business in a sentence.' }
   }
-  if (value.length < 3 || value.length > 150) return { error: 'Describe your business in 3 to 150 characters, or enter your website.' }
+  if (value.length < 3 || value.length > 600) return { error: 'Describe your business in 3 to 600 characters, or enter your website.' }
   return { description: value }
 }
 
@@ -42,12 +42,26 @@ const join = (items: string[]): string => items.length <= 1 ? (items[0] ?? '') :
 /** The place as the suggested search ends with it. The Leads page reads the same text back (#1601). */
 export const welcomePlace = (where: string[]): string => where.length ? ', ' + join(where) : ''
 
-/** Preserve the whole location. Prefer buyer groups to optional details. The saved
+const withoutRepeatedPlace = (value: string, where: string[]): string => {
+  let answer = value
+  for (const item of where) {
+    const place = item.trim()
+    if (!place) continue
+    const escaped = place.replace(/[\^$.*+?()[\]{}|\\]/g, '\\$&')
+    const placeWithBased = escaped + '(?:[-–—\\s]+based)?'
+    answer = answer.replace(new RegExp('\\s+(?:in|near|around|within)\\s+' + placeWithBased + '(?![\\p{L}\\p{N}])', 'giu'), '')
+    answer = answer.replace(new RegExp('(?<![\\p{L}\\p{N}])' + placeWithBased + '(?![\\p{L}\\p{N}])', 'giu'), '')
+  }
+  return answer.replace(/\s+,/g, ',').replace(/,\s*(?=,|$)/g, '').replace(/\s{2,}/g, ' ').replace(/^[,\s]+|[,\s]+$/g, '').trim()
+}
+
+/** Preserve the whole location once. Prefer buyer groups to optional details. The saved
  * target is projected from the same choices, never from unshown alternatives. */
 function suggestion(read: WelcomeRead) {
-  const buyers = read.who.length ? read.who : read.industries
+  const buyers = (read.who.length ? read.who : read.industries).map(value => withoutRepeatedPlace(value, read.where)).filter(Boolean)
+  const normalizedIndustries = read.industries.map(value => withoutRepeatedPlace(value, read.where)).filter(Boolean)
   const place = welcomePlace(read.where)
-  const industry = read.who.length && read.industries.length ? ' in ' + join(read.industries) : ''
+  const industry = read.who.length && normalizedIndustries.length ? ' in ' + join(normalizedIndustries) : ''
   const size = read.sizes.length ? ', ' + join(read.sizes) : ''
   for (let count = buyers.length; count > 0; count--) {
     const groups = buyers.slice(0, count)
@@ -55,9 +69,9 @@ function suggestion(read: WelcomeRead) {
       const query = join(groups) + detail + place
       if (query.length > 600) continue
       const who = read.who.length ? groups : []
-      const industries = !read.who.length ? groups : industry && detail ? read.industries : []
+      const industries = !read.who.length ? groups : industry && detail ? normalizedIndustries : []
       const sizes = size && detail === industry + size ? read.sizes : []
-      const complete = groups.length === buyers.length && industries.length === read.industries.length && sizes.length === read.sizes.length
+      const complete = groups.length === buyers.length && industries.length === normalizedIndustries.length && sizes.length === read.sizes.length
       const summary = complete ? read.summary : query.slice(0, 300).trimEnd()
       return { query, buyer: { summary, who, industries, sizes, where: read.where, signals: read.signals, exclude: read.exclude } }
     }

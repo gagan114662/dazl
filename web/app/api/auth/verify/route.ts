@@ -29,5 +29,5 @@ export async function POST(req: NextRequest) {
       await activateLifecycleForDb(db, owner.email)
     } catch (e) { captureError(e, { source: 'route', where: '/api/auth/verify:lifecycle', method: 'POST', requestId: requestIdOf(req) }) }
   }
-  return ok ? NextResponse.json({ ok: true }) : NextResponse.json({ error: 'invalid_link' }, { status: 410 })
+  return ok && owner ? NextResponse.json({ ok: true, email: owner.email }) : NextResponse.json({ error: 'invalid_link' }, { status: 410 })
 }

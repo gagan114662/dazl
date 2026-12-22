@@ -54,7 +54,7 @@ const enrollments = (email: string) => raw.prepare('SELECT tenant_id, source FRO
 optInOnboarding(raw, 'T', 'T') // the seller's explicit onboarding opt-in (#417 transition)
 const events = (email: string) => raw.prepare('SELECT kind, activated_at FROM lifecycle_events WHERE email = ? ORDER BY created_at').all(email) as { kind: string; activated_at: number | null }[]
 
-test('unverified signup queues a PENDING conversion only; the verification link activates the cancel', async () => {
+test('#2491 unverified signup returns its confirmed email and activates the cancel', async () => {
   const m = seedWork('newprospect@example.test', 'a')
   const other = seedWork('newprospect@example.test', 'a-other', 'O') // a customer's own work to the same address
   const su = await withJar(new Map(), () => signup.POST(req('/api/auth/signup', { email: 'newprospect@example.test', password: 'a strong password 1', name: 'N', business_name: 'N Co' })))
@@ -67,7 +67,7 @@ test('unverified signup queues a PENDING conversion only; the verification link 
   const token = link('newprospect@example.test', 'verify')!
   assert.ok(token, 'a verification link went to the address')
   const v = await verify.POST(req('/api/auth/verify', { token }))
-  assert.deepEqual(await v.json(), { ok: true })
+  assert.deepEqual(await v.json(), { ok: true, email: 'newprospect@example.test' })
   assert.equal(msgStatus(m), 'skipped', 'ownership proven: the queued work stops')
   // the tenant-visible reason is the generic policy stop; the kind ('signup' here) stays server-side in lifecycle_events (asserted above)
   assert.equal((raw.prepare('SELECT error FROM outreach_messages WHERE id = ?').get(m) as { error: string }).error, 'policy_stop')

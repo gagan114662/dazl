@@ -101,6 +101,14 @@ test('icpFromWebsite: returns a normalized draft ICP with the final source url',
   }
 })
 
+test('#2491 icpFromWebsite accepts a three-sentence description through the server boundary', async () => {
+  const description = 'We provide outsourced bookkeeping and monthly reporting for growing service businesses. Our team handles reconciliations, payroll support, and management accounts. Buyers use us when finance work is taking founders away from customers.'
+  const out = await icpFromWebsite(setup(), 'A', { description }, { master, providers: { anthropic: goodProvider } })
+  assert.ok('icp' in out, JSON.stringify(out))
+  if ('icp' in out) assert.equal(out.sells, description)
+  assert.deepEqual(await icpFromWebsite(setup(), 'A', { description: 'x'.repeat(601) }, { master, providers: { anthropic: goodProvider } }), { error: 'invalid' })
+})
+
 test('icpFromWebsite: a keyless account gets the free read - extracted facts with sources, never a model call (#409)', async () => {
   const empty = new Database(':memory:'); migrateKeys(empty)
   let calls = 0

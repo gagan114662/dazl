@@ -191,7 +191,7 @@ async function readSeller(db: Database.Database, tenantId: string, input: Seller
   // runs on the tenant's own key, or - admitted per read, after a readable page exists - on the trial key.
   const started = Date.now()
   const description = typeof input === 'string' ? '' : input.description.replace(/\s+/g, ' ').trim()
-  if (typeof input !== 'string' && (description.length < 3 || description.length > 150)) return { error: 'invalid' }
+  if (typeof input !== 'string' && (description.length < 3 || description.length > 600)) return { error: 'invalid' }
   const page = typeof input === 'string' ? await fetchPublicHtml(input, deps) : null
   if (page && 'error' in page) return page
   const facts = page ? extractSiteFacts(page.html) : null

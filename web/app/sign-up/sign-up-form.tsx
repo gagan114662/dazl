@@ -146,7 +146,7 @@ const noSubscribe = () => () => {}
 
 // The sign-in form. trialRule (#1704): the free-search rule line, read by app/sign-in/page.tsx at request time. The page's
 // own address is read as an external store (empty on the server) so the return notice needs no state set in an effect.
-export function SignInForm({ trialRule = '', confirmed = false }: { trialRule?: ReactNode; confirmed?: boolean }) {
+export function SignInForm({ trialRule = '', confirmed = false, initialEmail = '' }: { trialRule?: ReactNode; confirmed?: boolean; initialEmail?: string }) {
   const [loading, setLoading] = useState(false)
   const search = useSyncExternalStore(noSubscribe, () => window.location.search, () => '')
   // null until the form is submitted: until then the address's notice shows; a submit replaces it, as before
@@ -202,7 +202,7 @@ export function SignInForm({ trialRule = '', confirmed = false }: { trialRule?: 
         {pendingEmail && <ResendConfirmationButton email={pendingEmail} />}
         <form method="post" onSubmit={handleSubmit} className="flex flex-col gap-3" data-testid="account-signin-form">
           <label className="flex flex-col gap-1 text-sm text-dazl-ink">Email
-            <input name="email" type="email" required placeholder="you@company.com" autoComplete={confirmed ? 'username' : 'email'}
+            <input name="email" type="email" required placeholder="you@company.com" defaultValue={initialEmail} autoComplete={confirmed ? 'username' : 'email'}
               onChange={() => { if (pendingEmail) { setPendingEmail(''); setError('') } }}
               className="field" />
           </label>

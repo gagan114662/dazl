@@ -89,7 +89,7 @@ export default function WelcomeClient() {
       }
       const source = typed ? '' : normalizeWebsite(draft.source || seller.url)
       if (source.length > 200) { setError('That website address is too long to save. Try the homepage or describe your business.'); setStep('site'); return }
-      setRead(typed ? { ...draft, sells: seller.description, source } : { ...draft, source })
+      setRead(typed ? { ...draft, signals: [], source } : { ...draft, source })
       setQuery(suggested); setEditing(false); setKeep({ signals: false, exclude: false }); setStep('review')
     } catch { setError('Could not reach dazl. Your introduction is still here.'); setStep('site') }
     finally { active.current = false }
@@ -155,13 +155,13 @@ export default function WelcomeClient() {
       {step === 'site' && <form onSubmit={e => void infer(e)} id="welcome-form">
         {name && <p className="welcome-greeting">Hi {name}</p>}
         <h1>What do you <span>sell?</span></h1>
-        <p className="welcome-sub" id="welcome-hint">Share your website or a short description. You’ll choose who to reach next.</p>
+        <p className="welcome-sub" id="welcome-hint">Share your website or describe what you sell in up to 600 characters. You’ll choose who to reach next.</p>
         <label htmlFor="welcome-site" className="sr-only">Website or short introduction</label>
         <div className="welcome-input">
-          <textarea id="welcome-site" className="field w-full" rows={2} value={input} autoComplete="off" aria-describedby="welcome-hint" onChange={e => { setInput(e.target.value); setError(''); setManual(false) }} placeholder="yourcompany.com or “We help small teams manage payroll”" />
+          <textarea id="welcome-site" className="field w-full" rows={4} value={input} maxLength={600} autoComplete="off" aria-describedby="welcome-hint" onChange={e => { setInput(e.target.value); setError(''); setManual(false) }} placeholder="yourcompany.com or “We help small teams manage payroll”" />
           {suggesting && nextAction}
         </div>
-        {typed && input.trim().length >= 120 && <p className="text-sm mt-2" aria-live="polite">{150 - seller.description.length} characters left</p>}
+        {typed && <p className="text-sm mt-2" aria-live="polite">{seller.description.length} / 600 characters</p>}
       </form>}
       {working && <div role="status" data-testid="welcome-working">
         <h1>{step === 'starting' ? 'Starting your first search' : typed ? 'Finding your audience' : 'Reading your website'}</h1>
@@ -200,7 +200,7 @@ export default function WelcomeClient() {
             }}>Restore suggestion</button>}
           </div>
         </div>
-        {typed && <p className="text-sm text-[var(--ink-2)] mt-4">Your introduction will replace any saved website.</p>}
+        {typed && <p className="text-sm text-[var(--ink-2)] mt-4">This description will be saved as what you sell.</p>}
       </section>}
       {step === 'unconfirmed' && <h1>Check your leads</h1>}
       {message && <p role="alert" className="text-sm mt-4" data-testid="welcome-error">{message}</p>}

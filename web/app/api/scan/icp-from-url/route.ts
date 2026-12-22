@@ -35,7 +35,7 @@ export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => null)
   const typed = body && typeof body === 'object' && 'description' in body
   const description = typeof body?.description === 'string' ? body.description.replace(/\s+/g, ' ').trim() : ''
-  if (typed && ('url' in body || description.length < 3 || description.length > 150)) return NextResponse.json({ error: 'invalid' }, { status: 400 })
+  if (typed && ('url' in body || description.length < 3 || description.length > 600)) return NextResponse.json({ error: 'invalid' }, { status: 400 })
   let url = typeof body?.url === 'string' ? body.url.trim().slice(0, 300) : ''
   if (url && !/^https?:\/\//i.test(url)) url = `https://${url}`
   // #409: a read that stops before the page is fetched is recorded too (path 'none'), so a bad address or unreadable saved

@@ -45,7 +45,18 @@ test('a website or a description, never both, and no credentials, private scheme
   for (const url of ['example.com', 'https://example.com/product']) assert.deepEqual(sellerInput(url), { url })
   const description = 'I run a translation studio.'
   assert.deepEqual(sellerInput(description), { description })
-  for (const bad of [' ', 'ftp://example.com', 'me@example.com', 'https://a:***@example.com', 'a'.repeat(151)]) assert.ok('error' in sellerInput(bad))
+  for (const bad of [' ', 'ftp://example.com', 'me@example.com', 'https://a:***@example.com', 'a'.repeat(601)]) assert.ok('error' in sellerInput(bad))
+})
+
+test('#2491 accepts a three-sentence description and keeps an inferred location once', () => {
+  const description = 'We provide outsourced bookkeeping and monthly reporting for growing service businesses. Our team handles reconciliations, payroll support, and management accounts. Buyers use us when finance work is taking founders away from customers.'
+  assert.ok(description.length > 150 && description.length <= 600)
+  assert.deepEqual(sellerInput(description), { description })
+  assert.ok('error' in sellerInput('x'.repeat(601)))
+
+  const read = welcomeRead({ ...body, icp: { ...body.icp, who: ['Toronto-based dental practices'], industries: [], where: ['Toronto'], signals: [] } })!
+  assert.equal(welcomeQuery(read), 'dental practices, Toronto')
+  assert.deepEqual(welcomeBuyer(read, welcomeQuery(read)!).who, ['dental practices'], 'the saved audience matches the location-deduplicated preview')
 })
 
 test('reserve the protocol in saved URLs and disclose a counted trial failure', () => {
@@ -108,6 +119,16 @@ test('the greeting uses the account\'s own first name or none; a failed read say
   assert.match(readFailure(429, {}), /several times in the last hour/)
   assert.equal(readFailure(503, { error: 'spend_unavailable', message: 'Your spend budget could not be checked just now.' }), 'Your spend budget could not be checked just now.')
   assert.doesNotMatch(readFailure(502, { error: 'provider_failed' }), /provider_failed|502/)
+})
+
+test('#2491 new-customer setup keeps only supported details and prefills the confirmed email', () => {
+  const page = code('app/app/welcome/welcome-client.tsx')
+  assert.match(page, /maxLength=\{600\}/)
+  assert.match(page, /setRead\(typed \? \{ \.\.\.draft, signals: \[\], source \}/)
+  assert.doesNotMatch(page, /replace any saved website/i)
+  assert.doesNotMatch(code('lib/scan/waiting-list-copy.ts'), /saved leads/i)
+  assert.match(code('app/verify/page.tsx'), /<SignInForm confirmed initialEmail=\{email\} \/>/)
+  assert.match(code('app/sign-up/sign-up-form.tsx'), /defaultValue=\{initialEmail\}/)
 })
 
 test('one input and explicit search, with a refusal path; Home sends a new account there', () => {

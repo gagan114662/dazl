@@ -7,6 +7,7 @@ import { SignInForm } from '../sign-up/sign-up-form'
 // Opened from the verification email. The token is in the #fragment, so it never reaches a server log.
 export default function Verify() {
   const [state, setState] = useState<VerifyResult | 'working' | 'none'>('working')
+  const [email, setEmail] = useState('')
   const started = useRef(false)
   useEffect(() => {
     if (started.current) return
@@ -15,11 +16,18 @@ export default function Verify() {
     history.replaceState(null, '', window.location.pathname)
     if (!token) { queueMicrotask(() => setState('none')); return }
     void fetch('/api/auth/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }) })
-      .then(r => setState(verifyResult(r.status))).catch(() => setState(verifyResult()))
+      .then(async r => {
+        const result = verifyResult(r.status)
+        if (result === 'done') {
+          const body = await r.json().catch(() => null)
+          if (typeof body?.email === 'string') setEmail(body.email)
+        }
+        setState(result)
+      }).catch(() => setState(verifyResult()))
   }, [])
-  // The verification link proves ownership only. Continue with normal credentials
-  // here, without carrying an address or token to another page.
-  if (state === 'done') return <SignInForm confirmed />
+  // The verification link proves ownership only. Continue with normal credentials;
+  // the confirmed address is returned by this same-origin exchange, never put in a URL.
+  if (state === 'done') return <SignInForm confirmed initialEmail={email} />
   return (
     <main id="main" className="min-h-screen flex items-center justify-center glow px-4 py-10">
       <div className="card p-8 sm:p-10 w-full max-w-sm text-center">
