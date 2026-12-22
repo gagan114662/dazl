@@ -86,7 +86,10 @@ PY
 unset NEW_KEY
 # The commit staging serves once it is healthy (200, ok true: the shared verdict, ops/health-smoke.mjs); empty while it is not.
 commit_of() {
-  local got; got=$(curl -s --connect-timeout 2 --max-time 4 --max-redirs 0 -w '\n%{http_code}' "http://127.0.0.1:$1/api/health" 2>/dev/null | node "$HEALTH_JUDGE" --judge ready) || got='- -'
+  # A transfer that did not complete is not an answer, whatever it delivered before it stopped: the judge sees only the body, never curl's status.
+  local body got rc=0
+  body=$(curl -s --connect-timeout 2 --max-time 4 --max-redirs 0 -w '\n%{http_code}' "http://127.0.0.1:$1/api/health" 2>/dev/null) || rc=$?
+  if [ "$rc" = 0 ]; then got=$(printf '%s' "$body" | node "$HEALTH_JUDGE" --judge ready) || got='- -'; else got='- -'; fi
   case "${got%% *}" in -) echo ;; *) echo "${got%% *}" ;; esac
 }
 if [ "$TARGET" = staging ]; then

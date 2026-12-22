@@ -37,6 +37,39 @@ class WorkflowOrder(unittest.TestCase):
         self.assertNotIn('BASH_SOURCE', remote)
         self.assertLess(remote.index('HEALTH_JUDGE='), remote.index('python3 - "$FILE"'))
 
+    # Intent (review): the role's session lasts an hour and the job two, so Close SSH must run on a fresh session.
+    def test_close_ssh_runs_on_a_renewed_aws_session_of_the_same_role(self):
+        job = yaml.safe_load(WORKFLOW.read_text())['jobs']['deploy']['steps']
+        names = [s.get('name', '') for s in job]
+        close = next(i for i, n in enumerate(names) if n.startswith('Close SSH'))
+        renew = job[close - 1]
+        opening = next(s for s in job if s.get('name', '').startswith('AWS role for the firewall rule'))
+        self.assertTrue(renew['uses'].startswith('aws-actions/configure-aws-credentials@'))
+        self.assertEqual(renew['with']['role-to-assume'], opening['with']['role-to-assume'])
+        self.assertNotEqual(renew['with']['role-session-name'], opening['with']['role-session-name'])
+        self.assertIn('always()', renew['if'])   # the failed-deploy path as well as the successful one
+        self.assertIn('PROD_DEPLOY_ROLE_ARN', renew['if'])
+        self.assertTrue(renew.get('continue-on-error'))
+
+    # Intent (review): the remote key-swap shell's health read, run with stand-ins for curl: a transfer that failed after
+    # delivering a healthy-looking 200 answer is not healthy.
+    def test_key_swap_health_read_needs_a_completed_transfer(self):
+        text = KEY_SWAP.read_text().split('set -u\n', 1)[1]
+        func = text[text.index('commit_of() {'):text.index('\n}\n', text.index('commit_of() {')) + 3]
+        judge = Path(__file__).resolve().parents[1] / 'health-smoke.mjs'
+        good = '{"ok":true,"commit":"%s","instance":"0123456789ab"}' % SHA
+
+        def ask(curl_exit):
+            with tempfile.TemporaryDirectory() as d:
+                curl = Path(d) / 'curl'
+                curl.write_text("#!/bin/sh\nprintf '%%s\\n200' '%s'\nexit %d\n" % (good, curl_exit)); curl.chmod(0o755)
+                r = subprocess.run(['bash', '-c', 'HEALTH_JUDGE=%s\n%s\ncommit_of 3200' % (judge, func)], capture_output=True, text=True,
+                                   env={'PATH': d + ':' + os.environ['PATH']})
+                return r.stdout.strip()
+        self.assertEqual(ask(0), SHA)    # the matching control: a completed transfer of a healthy answer
+        self.assertEqual(ask(18), '')    # partial transfer after the full body and the 200
+        self.assertEqual(ask(28), '')
+
     # Intent (review, hold ends with the checks): SSH is closed before the post-switch steps, so staging's hold after the switch is
     # their time bound plus a margin; a step without a bound, or a longer bound than the hold, would let the timer move staging mid-batch.
     def test_the_hold_after_the_switch_outlasts_the_bounded_post_switch_steps(self):

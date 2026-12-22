@@ -160,6 +160,16 @@ jobs:
           SHA: ${{ inputs.sha }}
           MANIFEST: ${{ inputs.manifest }}
         run: ssh -i ~/.ssh/id_deploy -o BatchMode=yes "$U@$H" "$CMD $SHA --checks=$MANIFEST --attempt=$ATTEMPT"
+      # The role's session lasts at most an hour and this job can run for two, so cleanup asks for a fresh session of the same role (the same
+      # rule-scoped permissions, nothing wider). If that renewal fails, the close below still tries the credentials it has.
+      - name: AWS role again for closing the rule (the first session may have expired)
+        if: always() && vars.PROD_DEPLOY_ROLE_ARN != ''
+        continue-on-error: true
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.PROD_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.PROD_AWS_REGION || 'us-east-2' }}
+          role-session-name: prod-deploy-close-${{ github.run_id }}
       - name: Close SSH to this runner (runs whether the deploy passed, failed or was cancelled)
         if: always() && vars.PROD_DEPLOY_ROLE_ARN != ''
         env:
