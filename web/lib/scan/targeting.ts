@@ -428,8 +428,8 @@ function unprovenSignals(icp: string | null | undefined, conds: Condition[]): Un
 // #2084: how each wording saved as a buying signal was read for this request, for the scan outcome. Nothing is dropped silently:
 //   grammar        the English grammar above read it into a condition;
 //   wording_table  the multilingual table (signal-wordings.ts) read it as hiring / not hiring, then the same grammar compiled it;
-//   search_model   neither read it, and the request the search's model is given holds it word for word: the model reads it, the
-//                  plan checks nothing for it, and no lead counts as proven by it;
+//   search_model   neither read it, but the request or separately reviewed signals give it to the search's model as written;
+//                  the plan checks nothing for it, and no lead counts as proven by it;
 //   unread         neither read it and the search model is not given the wording.
 // Pure and deterministic from the job's own stored request and profile, so the outcome can say it for any scan, past or running.
 export type { SignalPath, SignalReading } from './signal-wordings.ts'
@@ -438,7 +438,7 @@ export const MAX_SIGNAL_READINGS = 20
 const REQUEST_SENT_CHARS = 1000
 export const UNREAD_WORDING = (text: string): string => `“${text}”: this wording couldn't be turned into a search; try rewording it`
 const SENT_AS_WRITTEN = (text: string): string => `“${text}”: given to the search's model as written. It could not be turned into a condition dazl checks, so no lead is counted as proven by it; reword it to have it checked`
-export function signalReadings(query: string | null | undefined, icp: string | null | undefined, reviewed = false): SignalReading[] {
+export function signalReadings(query: string | null | undefined, icp: string | null | undefined, reviewed: readonly string[] = []): SignalReading[] {
   let list: unknown = []
   try { list = icp ? (JSON.parse(icp) as { signals?: unknown } | null)?.signals ?? [] : [] } catch { list = [] }
   if (!Array.isArray(list)) return []
@@ -448,7 +448,7 @@ export function signalReadings(query: string | null | undefined, icp: string | n
     if (typeof raw !== 'string' || !raw.trim() || out.length >= MAX_SIGNAL_READINGS) continue
     const text = raw.replace(/\s+/g, ' ').trim()
     if (out.some(r => r.text === text)) continue
-    const path: SignalPath = findAtoms(text).length ? 'grammar' : findAtoms(hiringSignalText(text)).length ? 'wording_table' : reviewed || request.includes(text.toLowerCase()) ? 'search_model' : 'unread'
+    const path: SignalPath = findAtoms(text).length ? 'grammar' : findAtoms(hiringSignalText(text)).length ? 'wording_table' : reviewed.includes(text) || request.includes(text.toLowerCase()) ? 'search_model' : 'unread'
     if (path === 'search_model' || path === 'unread') { out.push({ text, path, negated: null, note: (path === 'unread' ? UNREAD_WORDING : SENT_AS_WRITTEN)(text) }); continue }
     const conds = planConditions(compileTargeting(text).root)
     out.push({ text, path, negated: conds.length > 0 && conds.every(c => c.negated) })
