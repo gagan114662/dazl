@@ -4,7 +4,8 @@
 // - Ledger: dazl_schema_migrations(version, name, checksum, applied_at). An applied file whose checksum changed, or a
 //   ledger version with no file (the DB is ahead of this code), stops the run before anything is applied.
 // - Concurrency: the whole run holds a session advisory lock, so two instances deploying at once apply each migration
-//   exactly once; the second waits, on any pool, then finds nothing left to do.
+//   exactly once; the second waits, even on a pool with server-side lock and statement limits (pgDb), then finds
+//   nothing left to do.
 // SQLite is unchanged: its tables are still created by each module's migrate*() at startup.
 import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
@@ -34,7 +35,8 @@ export interface MigrateResult { applied: number[]; alreadyApplied: number[] }
 // A pgDb pool bounds every lock wait and statement (lib/db/client.ts: 5 s and 15 s), which would end this wait with an
 // error while another migrator is still working. SET LOCAL lifts both bounds for the wait alone: the session-level
 // advisory lock outlives the COMMIT (and a failed one, so the caller unlocks in its finally), and the migrations
-// themselves keep the pool's bounds.
+// themselves keep the pool's bounds. A client-side query_timeout on the pool would still end the wait; no pool here
+// sets one.
 async function waitForMigrateLock(client: pg.PoolClient): Promise<void> {
   await client.query('BEGIN')
   try {
