@@ -303,7 +303,7 @@ const outDir = path.resolve(expand(opt('out') ?? process.env.MATRIX_OUT ?? path.
 mkdirSync(outDir, { recursive: true })
 const stamp = `${new Date().toISOString().slice(0, 10)}-${commit}-${Date.now().toString(36)}`
 writeFileSync(path.join(outDir, `${stamp}.txt`), (modeLine ? modeLine + '\n' : '') + table + '\n')
-if (flag('json') || stopped || localCli) writeFileSync(path.join(outDir, `${stamp}.json`), JSON.stringify({ commit, date, engine, receipts, ...(localCodex ? { codex_model: flag('luna') ? 'gpt-6-luna' : 'cli-default' } : {}), ...(claude ? { claude_model: claude.model, claude_effort: claude.effort, claude_cli_version: claude.version, timeout_s: timeoutS, claude_usage: { ...claude.turn.report(), retried_turns: personal?.retried() } } : {}), mode: claude ? 'claude-cli' : localCodex ? 'codex-cli' : chatgpt ? 'chatgpt' : contacts ? 'contacts' : 'budget', cap_usd: cap, thresholds, planned_cases: cases.length, ...(stopped ? { stopped } : {}), results }, null, 2))
+if (flag('json') || stopped || localCli) writeFileSync(path.join(outDir, `${stamp}.json`), JSON.stringify({ commit, date, engine, receipts, timeout_s: timeoutS, ...(localCodex ? { codex_model: flag('luna') ? 'gpt-6-luna' : 'cli-default' } : {}), ...(claude ? { claude_model: claude.model, claude_effort: claude.effort, claude_cli_version: claude.version, claude_usage: { ...claude.turn.report(), retried_turns: personal?.retried() } } : {}), mode: claude ? 'claude-cli' : localCodex ? 'codex-cli' : chatgpt ? 'chatgpt' : contacts ? 'contacts' : 'budget', cap_usd: cap, thresholds, planned_cases: cases.length, ...(stopped ? { stopped } : {}), results }, null, 2))
 console.log(`engine: ${engine}`)
 if (claude) console.log(modeLine)
 console.log(table)
