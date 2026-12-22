@@ -43,12 +43,13 @@ import { KEEP_MODEL_CALLS_JOB_SQL, SETTLE_FREE_ORPHANS_JOB_SQL } from './free-or
 import { kickQueueRunner, queueTenants } from './queue-runner.ts'
 import { kickSharedScanQueue, sharedScanQueue, renewScanLeases } from '../queue/scan-claimer.ts'
 import { RELEASE_CREATION_RESERVE_SQL, RELEASE_REFUSAL_RESERVE_SQL, SETTLE_REAPED_TRIAL_SQL } from '../billing/trial-reap.ts'
-import { getDb, sqliteDb } from '../db/client.ts'
+import { getDb, sqliteDb, type Db } from '../db/client.ts'
 import { readAccountMarket } from '../settings/search-market-store.ts'
 import { MARKET_NOTICE, resolveSearchMarket, tinyfishMarket, type SearchMarket } from './search-market.ts'
 import { SqliteQueue } from '../queue/sqlite.ts'
 import { failCrashedJob } from './crash.ts'
-import { slotAvailable, acquireSlot, releaseSlot } from './run-slots.ts'
+import { slotAvailable, acquireSlot, releaseSlot, holdScanSlots } from './run-slots.ts'
+import { limitStore } from '../shared/limits.ts'
 import { getDomain } from 'tldts'
 import { hiringPostingVerdict } from './hiring-posting-check.ts'
 import { requestedHiringRoles, matchedHiringRole, type RequestedHiringRole } from './hiring-role-match.ts'
@@ -1281,7 +1282,7 @@ async function tinyfishLeads(db: Database.Database, job: Job, icp: Icp, market: 
   // An adaptive round reads only pages round one never saw: a page already read cannot change the result, and is not paid for twice.
   if (round) { const seen = new Set([...round.skipUrls].map(u => canonicalUrl(u) ?? u)); for (let i = hits.length - 1; i >= 0; i--) if (seen.has(canonicalUrl(hits[i].url) ?? hits[i].url)) hits.splice(i, 1) }
   // Free news search beside TinyFish (lib/search/news.ts): the same queries minus site: restrictions, the ICP's market.
-  if (newsHttp && hits.length > 0) { const seen = new Set(hits.map(h => h.url)); for (const h of (await newsSearch(newsHttp, q.filter(x => !/site:/i.test(x)), icp.language)).hits) if (!seen.has(h.url)) { seen.add(h.url); hits.push(h); diag?.newsUrls?.push(h.url) } }
+  if (newsHttp && hits.length > 0) { const seen = new Set(hits.map(h => h.url)); for (const h of (await newsSearch(newsHttp, q.filter(x => !/site:/i.test(x)), icp.language, { store: await newsSpacingStore(db), beforeRequest: () => assertOwned(db, job) })).hits) if (!seen.has(h.url)) { seen.add(h.url); hits.push(h); diag?.newsUrls?.push(h.url) } }
   if (hits.length === 0) {
     // Every search answered and none returned a result: the evidence really is 0. If any search failed it stays unknown (null).
     if (diag && summarizeTrace(diag.trace).hits_complete === true) Object.assign(diag.info, { evidence_items: 0, evidence_with_page_text: 0, evidence_snippet_only: 0 })
@@ -1367,13 +1368,23 @@ export function newsStatus(leads: LeadDraft[] | null, note: NewsNote): string {
   }
   return partial ?? 'unavailable'   // hits but no usable page evidence: unknown (named as partial when some requests also failed)
 }
-async function newsLeads(job: Job, icp: Icp, provider: Provider, key: string, http: SafeGet, fetchPage: PageFetcher, fetchImpl?: typeof fetch, note?: NewsNote, queries?: string[]): Promise<LeadDraft[] | null> {
+// Where the news source's spacing is shared with other processes (#1396, lib/search/news.ts). A store that cannot be
+// opened leaves this process on its own queue, as before.
+export const newsSpacingStore = async (db?: Database.Database): Promise<Db | undefined> => {
+  if (!db) return undefined
+  try { return await limitStore(db) }
+  catch (e) {
+    console.error('news spacing: shared store unavailable; using this process queue only', e instanceof Error ? e.message.slice(0, 120) : 'error')
+    return undefined
+  }
+}
+async function newsLeads(job: Job, icp: Icp, provider: Provider, key: string, http: SafeGet, fetchPage: PageFetcher, fetchImpl?: typeof fetch, note?: NewsNote, queries?: string[], store?: Database.Database): Promise<LeadDraft[] | null> {
   const complete = provider.complete!
   // `queries` (the corroboration search) replaces the model's query planning: they name the companies whose second half is missing.
   const plan = queries ? { queries, source: 'model' as const } : queryPlan(await complete.call(provider, key, queryPrompt(job.query!, icp, NEWS_PER_SCAN), fetchImpl, 300).catch(e => { if (e instanceof SpendAccountingFailed) throw e; if (e instanceof ProviderError && e.kind === 'auth') throw e; return '' }), job.query!, NEWS_PER_SCAN)
   const q = (queries ? plan.queries : withGeography(sanitizeQueries(plan.queries, job.query!), icp.where)).filter(x => !/site:/i.test(x)) // news search has no site: operator
   if (q.length === 0) return null
-  const found = await newsSearch(http, q, icp.language), hits = found.hits
+  const found = await newsSearch(http, q, icp.language, { store: await newsSpacingStore(store), beforeRequest: store ? () => assertOwned(store, job) : undefined }), hits = found.hits
   if (note) { note.searched = true; note.hits = hits.length; note.attempted = found.attempted; note.failed = found.failed; note.malformed = found.malformed; note.limited = found.limited; note.classes = found.failure_classes; note.http_statuses = found.http_statuses; note.query_classes = found.query_classes; note.retried = found.retried ?? 0; note.gave_up = found.gave_up === true }
   if (hits.length === 0) return null
   const pages = (await Promise.all(hits.slice(0, NEWS_PAGES).map(async h => {
@@ -2659,7 +2670,7 @@ async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Pro
       try {
         ledger.record('search:news', 'started')
         assertOwned(db, job)
-        leads = await newsLeads(job, icpForSources, providers_[vendor], key, deps.newsHttp ?? safeGet, fetchP, deps.fetchImpl, note)
+        leads = await newsLeads(job, icpForSources, providers_[vendor], key, deps.newsHttp ?? safeGet, fetchP, deps.fetchImpl, note, undefined, db)
         if (leads?.length) partial.candidates = leads
         // 'empty' only when the news search ran and returned zero hits; hits with no usable page evidence, or no query to run, stay 'unavailable' (unknown, never a zero).
         ledger.record('search:news', newsStatus(leads, note), note.searched ? note.hits : null)
@@ -3150,7 +3161,7 @@ async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Pro
           ledger.record('corroborate:news', 'started')
           let found: LeadDraft[] | null = null
           let caught = false
-          try { found = await newsLeads(job, icpForSources, providers_[vendor], key, deps.newsHttp ?? safeGet, fetchP, deps.fetchImpl, note, withGeography(targets.map(t => t.query), icpForSources.where)) }
+          try { found = await newsLeads(job, icpForSources, providers_[vendor], key, deps.newsHttp ?? safeGet, fetchP, deps.fetchImpl, note, withGeography(targets.map(t => t.query), icpForSources.where), db) }
           catch (e) { caught = true; if (e instanceof SpendRefused) ledger.record('corroborate:news', note.searched ? partialHold(e) : 'skipped_hold'); else if (!(e instanceof ScanStopped || e instanceof ScanTimedOut || e instanceof SpendAccountingFailed) && !(e instanceof ProviderError && e.kind === 'auth')) ledger.record('corroborate:news', 'error'); if (e instanceof ScanStopped || e instanceof ScanTimedOut || e instanceof SpendRefused || e instanceof SpendAccountingFailed) throw e; if (e instanceof ProviderError && e.kind === 'auth') throw e }
           if (!caught) ledger.record('corroborate:news', newsStatus(found, note), note.searched ? note.hits : null) // never overwrite the catch's provenance
           if (found?.length) { ledger.candidates('corroborate:news', found); for (const l of found) leads.push(l) }
@@ -3260,7 +3271,7 @@ async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Pro
       ledger.record('fallback:news', 'started')
       try {
         assertOwned(db, job)
-        const found = await newsLeads(job, icpForSources!, providers_[vendor], key, deps.newsHttp ?? safeGet, fetchP, deps.fetchImpl, note, blocked.map(b => b.query))
+        const found = await newsLeads(job, icpForSources!, providers_[vendor], key, deps.newsHttp ?? safeGet, fetchP, deps.fetchImpl, note, blocked.map(b => b.query), db)
         const recoveryStatus = newsStatus(found, note)
         ledger.record('fallback:news', recoveryStatus, note.searched ? note.hits : null)
         recoveryRan = RECOVERY_COMPLETE.has(recoveryStatus) ? { searched: true } : { searched: false, why: `the other-press search did not complete: ${recoveryStatus}` }
@@ -3948,19 +3959,26 @@ export async function kickRunner(db: Database.Database, deps: RunDeps = {}): Pro
   const qt = queueTenants()
   if (qt !== null) await kickQueueRunner(db, deps, runJob, { tenants: qt })
   reapStaleJobs(db)
-  while (slotAvailable()) {
-    const job = claimKeyedJob(db, undefined, qt ?? undefined)
-    if (!job) return
-    acquireSlot()
-    const untrack = trackInFlight(job)
-    void runJob(db, job, deps)
-      .catch(e => { failCrashedJob(db, job, e, 'scan-runner') })
-      .finally(() => {
-        untrack()
-        releaseSlot()
-        // a retry may have gone back to pending; the next kick or status poll picks it up
-      })
-  }
+  // The places come first (this process's counter and a shared slot each, #1396): one per waiting scan, so a kick with
+  // nothing waiting writes nothing. From here to the last claim nothing is awaited, as before: a scan that ends or goes
+  // back to pending while this kick runs waits for the next kick. Places not used are given back.
+  const waiting = Number((db.prepare("SELECT count(*) AS n FROM scan_jobs WHERE status = 'pending'").get() as { n: number }).n)
+  const places = await holdScanSlots(db, waiting)
+  try {
+    while (places.length > 0) {
+      const job = claimKeyedJob(db, undefined, qt ?? undefined)
+      if (!job) return
+      const release = places.pop()!
+      const untrack = trackInFlight(job)
+      void runJob(db, job, deps)
+        .catch(e => { failCrashedJob(db, job, e, 'scan-runner') })
+        .finally(() => {
+          untrack()
+          void release()
+          // a retry may have gone back to pending; the next kick or status poll picks it up
+        })
+    }
+  } finally { await Promise.all(places.map(unused => unused())) }
 }
 
 // Preview for the "what are you looking for" form: infers the ICP with the tenant's own key

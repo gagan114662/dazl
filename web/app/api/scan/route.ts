@@ -323,7 +323,7 @@ async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<type
   try {
     let launched: Job | null = null
     if (claudeOnly) {
-      releaseLocalSlot = reserveStrictLocalSlot()
+      releaseLocalSlot = await reserveStrictLocalSlot(await getDb())
       if (!releaseLocalSlot) {
         refused = NextResponse.json({ error: 'qa_local_busy', message: 'The Claude-only worker is busy. Nothing was started.' }, { status: 503 })
         throw new AdmissionRefused()

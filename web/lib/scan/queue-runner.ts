@@ -24,7 +24,7 @@
 //    or route changes are part of activation.
 import type Database from 'better-sqlite3'
 import { SqliteQueue } from '../queue/sqlite.ts'
-import { slotAvailable, acquireSlot, releaseSlot } from './run-slots.ts'
+import { holdScanSlots, maxConcurrent } from './run-slots.ts'
 import type { RunDeps, Job } from './runner.ts'
 import { failCrashedJob } from './crash.ts'
 import { staleRunningSeconds } from './store.ts'
@@ -126,7 +126,12 @@ export async function kickQueueRunner(
 ): Promise<void> {
   const q = new SqliteQueue(db)
   syncPendingScansToQueue(db, q, opts?.leaseSeconds ?? QUEUE_LEASE_S, opts?.tenants)
-  while (slotAvailable()) {
+  // The places come first (this process's counter and a shared slot each, #1396), all at once: from here to the last
+  // claim nothing is awaited, as before, so a scan that ends while this kick runs waits for the next kick. Places
+  // this kick does not use are given back when it returns.
+  const places = await holdScanSlots(db, maxConcurrent())
+  try {
+  while (places.length > 0) {
     // Canary slot policy, pinned EXPLICITLY (not inherited from the adapter
     // default, which a future adapter change could alter): the queue tenant
     // holds at most one in-flight slot, so a continuous queue backlog cannot
@@ -183,7 +188,7 @@ export async function kickQueueRunner(
       `SELECT id, user_id, business_name, industry, location, attempts, query, icp, sources, funded_by, watch_id, csv_domain
        FROM scan_jobs WHERE id = ?`,
     ).get(claim.item.id) as Job
-    acquireSlot()
+    const release = places.pop()!
     const token = claim.token
     void executor(db, { ...jobRow, attempts: jobRow.attempts }, deps)
       // A crash fails the domain row (fenced) and the queue item, not retry: an exception that escaped the executor's own
@@ -196,6 +201,7 @@ export async function kickQueueRunner(
         else if (outcome === 'failed') q.fail(token, { retryable: false, error: 'executor_failed' })
         else q.fail(token, { retryable: true, error: 'executor_retry' })
       })
-      .finally(() => { releaseSlot() })
+      .finally(() => { void release() })
   }
+  } finally { await Promise.all(places.map(unused => unused())) }
 }
