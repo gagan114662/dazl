@@ -1823,12 +1823,22 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
     const select = (omit?: string) => {
       const unique = new Map<string, Found>()
       for (const row of found.values()) {
-        if (row.url === omit) continue
-        // The unhinted cache must not retain any citation learned only from an
-        // authorized hint. Clone away that per-hint metadata on this path.
-        const f: Found = omit && row.additionalMainLinePages
-          ? { ...row, additionalMainLinePages: row.additionalMainLinePages.filter(url => url !== omit) }
-          : omit ? { ...row } : row
+        // The unhinted cache must not retain a citation learned only from an
+        // authorized hint. When the hint is the primary URL, promote a checked
+        // ordinary duplicate instead of discarding that ordinary fact too.
+        let f: Found = row
+        if (omit) {
+          const ordinary = (row.additionalMainLinePages ?? []).filter(url => url !== omit)
+          if (row.url === omit) {
+            const [url, ...additionalMainLinePages] = ordinary
+            if (!url) continue
+            f = { ...row, url, ...(additionalMainLinePages.length ? { additionalMainLinePages } : {}) }
+          } else {
+            f = { ...row }
+            if (ordinary.length) f.additionalMainLinePages = ordinary
+            else delete f.additionalMainLinePages
+          }
+        }
         if (!unique.has(f.kind + f.value)) unique.set(f.kind + f.value, f)
       }
       const all = [...unique.values()], contacts = all.filter(f => f.kind !== 'person'), people = all.filter(f => f.kind === 'person')
