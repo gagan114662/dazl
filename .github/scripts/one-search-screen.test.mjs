@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -9,7 +10,7 @@ import { promisify } from 'node:util'
 const run = promisify(execFile)
 const cwd = fileURLToPath(new URL('../..', import.meta.url))
 const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim()
-// The requested release check uses these markers from the publicly served app landing page.
+// Keep the observed HTTP markup for the failure cases so they can break one marker at a time.
 const landing = '<main id="main" class="app-ui lp min-h-screen flex flex-col front-landing"><section class="front-wrap front-hero"><h1>Find leads worth <span>writing to.</span></h1></section></main>'
 const signInScript = '/_next/static/chunks/sign-in.js'
 
@@ -40,8 +41,12 @@ async function check(t, body, status = 200) {
   }
 }
 
-test('the signed-out release check accepts the app landing page served at /', async t => {
-  const { code, stdout } = await check(t, landing)
+test('the signed-out release check accepts the landing markers in the app being released', async t => {
+  // Feed the current page’s static JSX through HTTP so a copy or class change cannot leave the check pinned to old markup.
+  const source = readFileSync(new URL('../../web/app/page.tsx', import.meta.url), 'utf8')
+  const main = source.match(/<main\b[^>]*>/)?.[0].replace('className=', 'class=') ?? ''
+  const hero = source.match(/<h1\b[^>]*>[\s\S]*?<\/h1>/)?.[0] ?? ''
+  const { code, stdout } = await check(t, `${main}${hero}</main>`)
   assert.equal(code, 0, stdout)
 })
 
