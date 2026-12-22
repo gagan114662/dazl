@@ -74,21 +74,21 @@ export function smtpFollowupWait(db: Database.Database, tenantId: string, sentFr
 // really got a reply, opt-out or failure notice is stopped by the person, which ends it; the confirmation says only that
 // nothing else needs that.
 const unreadKey = (email: string) => norm(email)
-const CHECKED_RE = /^checked (\d+) set (.+)$/
-export function unreadNotes(db: Database.Database, tenantId: string, email: string, setId?: string): { count: number; newest: number | null; checked: number } {
-  if (!tableExists(db, 'autopilot_audit')) return { count: 0, newest: null, checked: 0 }
+const checkedDetail = (count: number, setId: string) => `checked ${count} set ${setId}`
+export function unreadNotes(db: Database.Database, tenantId: string, email: string): { count: number; newest: number | null } {
+  if (!tableExists(db, 'autopilot_audit')) return { count: 0, newest: null }
   const skips = db.prepare("SELECT COUNT(*) AS n, MAX(created_at) AS at FROM autopilot_audit WHERE tenant_id = ? AND action = 'imap_message_unreadable' AND message_id = ?").get(tenantId, unreadKey(email)) as { n: number; at: number | null }
-  const rows = setId === undefined ? [] : db.prepare("SELECT detail FROM autopilot_audit WHERE tenant_id = ? AND action = 'imap_unread_checked' AND message_id = ?").all(tenantId, unreadKey(email)) as { detail: string | null }[]
-  const checked = Math.max(0, ...rows.map(r => { const m = CHECKED_RE.exec(r.detail ?? ''); return m && m[2] === setId ? Number(m[1]) : 0 }))
-  return { count: Number(skips.n), newest: skips.at, checked }
+  return { count: Number(skips.n), newest: skips.at }
 }
 // The sequences page lists this many sets, newest first, ties broken by id (GET /api/outreach/sequences and this one
 // share the order). A confirmation can only name sets in that list, the ones the person could see and stop.
 export const SEQUENCES_LISTED = 200
 export const LISTED_SEQUENCES_SQL = `SELECT id FROM sequences WHERE tenant_id = ? ORDER BY created_at DESC, id DESC LIMIT ${SEQUENCES_LISTED}`
+// Notes only accumulate, so a confirmation of this set at exactly today's count is the one that covers every note.
 export function unreadMessageHold(db: Database.Database, tenantId: string, email: string, rootSentAt: number, setId: string): boolean {
-  const u = unreadNotes(db, tenantId, email, setId)
-  return u.newest !== null && rootSentAt <= u.newest && u.count > u.checked
+  const u = unreadNotes(db, tenantId, email)
+  if (u.newest === null || rootSentAt > u.newest) return false
+  return !db.prepare("SELECT 1 FROM autopilot_audit WHERE tenant_id = ? AND action = 'imap_unread_checked' AND message_id = ? AND detail = ? LIMIT 1").get(tenantId, unreadKey(email), checkedDetail(u.count, setId))
 }
 // 'stale' when the page showed another mailbox, another number of notes or a set outside the list: nothing is recorded.
 export function markUnreadChecked(db: Database.Database, tenantId: string, seen: { mailbox: unknown; count: unknown; ids: unknown }, now = Math.floor(Date.now() / 1000)): 'ok' | 'stale' {
@@ -98,7 +98,7 @@ export function markUnreadChecked(db: Database.Database, tenantId: string, seen:
   if (unreadNotes(db, tenantId, box.email).count !== seen.count) return 'stale'
   const listed = new Set((db.prepare(LISTED_SEQUENCES_SQL).all(tenantId) as { id: string }[]).map(r => r.id))
   if (!seen.ids.every((i: string) => listed.has(i))) return 'stale'
-  for (const id of seen.ids as string[]) auditAt(db, tenantId, 'imap_unread_checked', `checked ${seen.count} set ${id}`, undefined, unreadKey(box.email), now)
+  for (const id of seen.ids as string[]) auditAt(db, tenantId, 'imap_unread_checked', checkedDetail(seen.count, id), undefined, unreadKey(box.email), now)
   return 'ok'
 }
 
