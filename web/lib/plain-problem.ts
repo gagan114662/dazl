@@ -10,7 +10,7 @@ export const SEARCH_PROBLEM_NEXT = { text: 'Try again', href: '/app/leads', reru
 // Owner decision 2026-12-12: customers have no limit control; the limit is raised by asking us.
 export const SPEND_LIMIT = 'This search hit its spending limit. Contact us to raise it.'
 export const SPEND_LIMIT_NEXT = { text: 'Contact us', href: 'mailto:' + SUPPORT_EMAIL + '?subject=' + encodeURIComponent('Raise my search spending limit') }
-// #2124: a search cut off mid-run. What it saved is one click away; the search page offers a repeat only where one is allowed.
+// #2124: a search cut off mid-run after saving leads. What it saved is one click away; one that saved nothing gets Try again.
 export function endedEarlyStep(e: { saved: number; href: string }): { label: string; next: { text: string; href: string } } {
   return { label: `This search ended early.${e.saved > 0 ? ` ${e.saved} ${e.saved === 1 ? 'lead is' : 'leads are'} saved.` : ''}`, next: { text: e.saved > 0 ? 'Review saved leads' : 'Open search', href: e.href } }
 }

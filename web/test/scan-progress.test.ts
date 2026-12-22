@@ -103,26 +103,27 @@ function ptest(name: string, fn: () => Promise<void>) {
   })
 }
 
-ptest('runJob: FAILED — the search source answers 500: the outcome names the source, says a paid step may have been billed, and is not "zero-match"', async () => {
+ptest('runJob: FAILED — the search source answers 500: the outcome names the source, says the step was not run again, and is not "zero-match"', async () => {
   const e = await ending(base({ hits: [], tfPages: {}, own: {}, extraction: [], searchStatus: 500 }))
   assert.equal(e.outcome.kind, 'failed', JSON.stringify([e.outcome, e.job, e.rows]))
   // Provenance: ONLY the source whose own request errored is named. The model search was refused BEFORE it ran (the spend
   // hold), so its row reads skipped_hold and it is never reported as "had an error".
-  assert.equal(e.outcome.label, 'Failed - Web search had an error; the interrupted paid step counted as billed')
+  assert.equal(e.outcome.label, 'Failed - Web search had an error')
   const rep = (runReportFor(e.r.db, 'A', String((e.job as { id: string }).id)) ?? []).at(-1) ?? null
   assert.deepEqual(outcomeInputs(rep, e.rows, String(e.job.status)).failed_sources, ['search:tinyfish'])
   assert.equal((e.rows.find(r => r.collector === 'search:anthropic') as { status?: string } | undefined)?.status, 'skipped_hold')
   // The source whose own request was sent and failed is named failed: its row is 'error', never flipped to skipped_hold by the finish-time hold.
   assert.equal((e.rows.find(r => r.collector === 'search:tinyfish') as { status?: string } | undefined)?.status, 'error')
-  // #594: a 5xx after send may have been billed, so the job error is accounting_uncertain and the outcome says so while still naming the source.
-  assert.equal(e.job.error, 'accounting_uncertain'); assert.match(e.outcome.detail ?? '', /dazl did not run it again automatically: that could bill the same step twice/); assert.doesNotMatch(`${e.outcome.label} ${e.outcome.detail}`, /zero|no compan|nothing matches|sources returned nothing/i)
+  // #594: a 5xx after send may have been billed to dazl, so the job error is accounting_uncertain, the step is not run again, and the
+  // outcome still names the source. #2124: the person is not charged for the failed search.
+  assert.equal(e.job.error, 'accounting_uncertain'); assert.match(e.outcome.detail ?? '', /dazl did not run that step again by itself\. dazl didn't charge you for this search\./); assert.doesNotMatch(`${e.outcome.label} ${e.outcome.detail}`, /zero|no compan|nothing matches|sources returned nothing/i)
   assert.notEqual(e.outcome.kind, 'zero_match')
 })
 
-test('runJob: FAILED — the model search itself answers 500 after send: anthropic is named, never "skipped", billing uncertainty stated', async () => {
+test('runJob: FAILED — the model search itself answers 500 after send: anthropic is named, never "skipped"', async () => {
   const e = await ending(base({ hits: [], tfPages: {}, own: {}, extraction: [], researchError: true, tinyfishOff: true }))
   assert.equal(e.outcome.kind, 'failed', JSON.stringify([e.outcome, e.job, e.rows]))
-  assert.equal(e.outcome.label, 'Failed - Web research with your AI key had an error; the interrupted paid step counted as billed')
+  assert.equal(e.outcome.label, 'Failed - Web research with your AI key had an error')
   assert.equal((e.rows.find(r => r.collector === 'search:anthropic') as { status?: string } | undefined)?.status, 'error')
   assert.equal(e.job.error, 'accounting_uncertain')
   const rep = (runReportFor(e.r.db, 'A', String((e.job as { id: string }).id)) ?? []).at(-1) ?? null
@@ -328,7 +329,7 @@ ptest('runJob: CAUSAL - company path: a sent search answered 5xx (maybe billed) 
   assert.equal(e.job.status, 'failed'); assert.equal(e.job.error, 'accounting_uncertain', `maybe billed, never re-run: ${String(e.job.error)}`)
   assert.equal((e.r.db.prepare('SELECT attempts FROM scan_jobs').get() as { attempts: number }).attempts, 1, 'the terminal attempt never re-attempts')
   assert.equal(companyRow(e)?.status, 'error', 'a source that ran and failed reads error - never skipped, never ok')
-  assert.match(e.outcome.detail ?? '', /did not run it again automatically/, 'the outcome says no automatic re-run (double-bill honesty)')
+  assert.match(e.outcome.detail ?? '', /did not run that step again by itself/, 'the outcome says no automatic re-run (double-bill honesty)')
 })
 
 ptest('runJob: CAUSAL - company path: a sent search that times out (maybe billed) ends accounting_uncertain, NO later paid reserve', async () => {
@@ -460,7 +461,7 @@ test('runJob: CAUSAL converse - company path: TinyFish cleanly empty, then the F
   assert.equal(companyRow(e)?.status, 'unavailable', `TinyFish answered empty - never flipped to error: ${JSON.stringify(e.rows)}`)
   const fallback = e.rows.find(r => r.collector === 'search:anthropic') as { status?: string } | undefined
   assert.equal(fallback?.status, 'error', 'the source whose own request 5xx-ed is named failed')
-  assert.match(e.outcome.detail ?? '', /did not run it again automatically/, 'the outcome says no automatic re-run')
+  assert.match(e.outcome.detail ?? '', /did not run that step again by itself/, 'the outcome says no automatic re-run')
   // The EXACT ledger: the three clean searches settled; the fallback research reserved through the REAL spend ledger
   // and its row stays 'reserved' (maybe billed, never settled) - the durable production-model uncertainty, not a stub signal.
   assert.deepEqual(spendRows(e.r.db), [

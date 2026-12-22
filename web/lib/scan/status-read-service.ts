@@ -61,8 +61,8 @@ export async function readScanStatus(db: Db, tenantId: string, jobId: string) {
   const trial_attempt_restored = (job.error === 'accounting_uncertain' || job.error === 'provider_rejected') && await interruptedTrialAttemptRestored(db, tenantId, job.id)
   // #1910: a finished free search with no lead saved that was given back says so (scan-outcome.ts not_counted), only once it is recorded
   const trial_given_back = currentStatus === 'done' && Number(job.lead_count ?? 0) === 0 && await emptySearchGivenBack(db, tenantId, job.id)
-  // #1727/#1862: the recorded spend (still-reserved started steps + settled actuals) phrases the billed claim; a
-  // failed read passes nothing, so the outcome falls back to the #1157 definite answer instead of inventing one.
+  // #1727/#1862: the recorded spend (still-reserved started steps + settled actuals) tells a search that never ran from one
+  // that stopped partway; a failed read passes nothing, so the outcome falls back to the interruption wording. Neither is charged (#2124).
   const recordedSpend = job.error === 'accounting_uncertain' || job.error === 'provider_rejected' ? await readRecordedSpend(db, tenantId, job.id) : null
   const uncertain_usd = recordedSpend ? (recordedSpend.reservedSteps > 0 ? recordedSpend.reservedUsd : null) : undefined
   const uncertain_steps = recordedSpend ? (recordedSpend.reservedSteps > 0 ? recordedSpend.reservedSteps : null) : undefined
