@@ -122,7 +122,7 @@ test('a repeat of the same proof keeps the saved office line, while a distinct d
     apiKey: 'fixture',
     readPage: async page => page === url || page === other ? { url: page, title, text: snippet, page_age: null } : null,
     onLeadVerified: async lead => {
-      checks.publish(lead)
+      await checks.publish(lead)
       await checks.drain()
       first ??= select.get(id) as string
     },

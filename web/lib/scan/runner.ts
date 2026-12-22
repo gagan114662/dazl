@@ -43,7 +43,7 @@ import { attemptFence, CLAIMED_JOB_COLUMNS, claimSelectedScanStep, finalizeScanS
 import { kickQueueRunner, queueTenants } from './queue-runner.ts'
 import { kickSharedScanQueue, sharedScanQueue, renewScanLeases } from '../queue/scan-claimer.ts'
 import { RELEASE_CREATION_RESERVE_SQL, RELEASE_REFUSAL_RESERVE_SQL, SETTLE_REAPED_TRIAL_SQL } from '../billing/trial-reap.ts'
-import { getDb, sqliteDb, sqliteTransaction, type Db, type DbLike, type Tx, type TxBody } from '../db/client.ts'
+import { asDb, getDb, sqliteDb, sqliteTransaction, type Db, type DbLike, type Tx, type TxBody } from '../db/client.ts'
 import { readAccountMarket } from '../settings/search-market-store.ts'
 import { MARKET_NOTICE, resolveSearchMarket, tinyfishMarket, type SearchMarket } from './search-market.ts'
 import { SqliteQueue } from '../queue/sqlite.ts'
@@ -113,7 +113,7 @@ import { sourceCap } from './source-quality.ts'
 import { MAX_PUT_BACKS, nextRetryTime, onlyProvenRefusals, parsePutBackAt } from './put-back.ts'
 import { SourceRunLedger } from './source-runs.ts'
 import { collectLinkedInPeople, PEOPLE_CONNECTOR } from '../signals/linkedin-people.ts'
-import { addEnrichment, addEnrichmentTx, audit, enrichmentsForLeads, writeAudit, type Enrichment } from '../connectors/store.ts'
+import { addEnrichmentTx, audit, writeAudit, type Enrichment } from '../connectors/store.ts'
 import { newsEnabled, newsSearch, NEWS_PER_SCAN, NEWS_SOURCE, type NewsFailureClasses, type NewsQueryClasses } from '../search/news.ts'
 import { safeGet } from '../sources/http.ts'
 import type { SafeGet } from '../sources/types.ts'
@@ -1892,7 +1892,9 @@ function* streamDiscoveryLeadStep(t: Tx, job: Job, candidate: CheckedLead, rules
 // own website while other companies are still being researched. Allow one
 // waiting group behind the current reads. Partial reads and overflow still
 // fall back to the normal final pass.
-export function discoveryWebsiteChecks(db: Database.Database, job: Job, deps: Pick<RunDeps, 'crawlGet'> & { gapMs?: number } = {}, rules = discoveryRules(db, job)) {
+export function discoveryWebsiteChecks(d: DbLike, job: Job, deps: Pick<RunDeps, 'crawlGet'> & { gapMs?: number } = {}, preloaded?: DiscoveryRules) {
+  const db = asDb(d)
+  let loaded = preloaded
   const active = new Set<Promise<void>>()
   const waiting: Array<() => Promise<void>> = []
   const seen = new Set<string>()
@@ -1902,11 +1904,14 @@ export function discoveryWebsiteChecks(db: Database.Database, job: Job, deps: Pi
   async function readSites() {
     while (!stop.signal.aborted && waiting.length) {
       const next = waiting.shift()
-      if (next) await next()
+      if (!next) return
+      try { await next() }
+      catch (e) { captureError(e, { source: 'worker', where: 'scan:early-site-check', tenantId: job.user_id, ref: job.id }) }
     }
   }
-  function publish(candidate: CheckedLead) {
-    const id = streamDiscoveryLeadProgress(db, job, candidate, rules)
+  async function publish(candidate: CheckedLead) {
+    const rules = loaded ??= 'kind' in d ? await readDiscoveryRules(db, job) : discoveryRules(d, job)
+    const id = await streamDiscoveryLeadProgress(db, job, candidate, rules)
     if (!id || stop.signal.aborted || !sitecrawlEnabled() || waiting.length >= width || seen.size >= MAX_SITES_PER_SCAN) return
     const lead = rules.checkPerson(candidate)
     if (!lead.contact_research || !isShown(lead) || lead.request_reply || lead.email || lead.buyer_excluded) return
@@ -1915,33 +1920,45 @@ export function discoveryWebsiteChecks(db: Database.Database, job: Job, deps: Pi
     // Queue time counts against this read's budget. A later lease, withdrawal
     // or shutdown must invalidate waiting work before even the first request.
     const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(postFinishBudgetMs())])
-    const current = () => {
-      if (signal.aborted) return false
-      const currentLead = db.prepare(`SELECT l.company_domain FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
-        WHERE l.id = ? AND l.company = ? AND l.source_url = ? AND l.review_reason IS NULL AND l.quarantined_at IS NULL
-          AND l.human_confirmed_at IS NULL AND j.id = ? AND j.user_id = ? AND j.attempts = ? AND j.status = 'running'`)
-        .get(id, lead.company.slice(0, 150), lead.evidence_url, job.id, job.user_id, job.attempts) as { company_domain: string | null } | undefined
-      return accountHost(currentLead?.company_domain) === site
-    }
-    if (!current()) return
-    seen.add(site)
     const company = lead.company.slice(0, 150)
-    waiting.push(() => current() ? crawlJob(db, job.user_id, job.id, {
-      attempt: { number: job.attempts, phase: 'running' },
-      leads: [{ id, company, source_url: lead.evidence_url, signal: lead.signal, evidence_excerpt: lead.evidence_quote }],
-      textSites: [{ leadId: id, company, website: site }],
-      companyFirstContacts: true, onlySite: site, get: deps.crawlGet, gapMs: deps.gapMs,
-      signal,
-      allowContact: (_, host, value) => host === site && current() && rules.allowContact(lead, host, value),
-      onContactReadComplete: () => {
-        if (!current()) return
-        const rows = enrichmentsForLeads(db, job.user_id, [id])[id] ?? []
-        const inbox = rows.find(row => row.connector === 'sitecrawl' && row.kind === 'company_route' && row.value && row.source_url)
-        if (inbox && rules.allowContact(lead, site, { email: inbox.value }))
-          addEnrichment(db, job.user_id, id, { ...inbox, connector: 'discover', kind: 'email', label: COMPANY_INBOX_LABEL })
-        complete.set(id, site)
-      },
-    }) : Promise.resolve())
+    const leadSql = `SELECT l.company_domain FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
+        WHERE l.id = ? AND l.company = ? AND l.source_url = ? AND l.review_reason IS NULL AND l.quarantined_at IS NULL
+          AND l.human_confirmed_at IS NULL AND j.id = ? AND j.user_id = ? AND j.attempts = ? AND j.status = 'running'`
+    const params = [id, company, lead.evidence_url, job.id, job.user_id, job.attempts]
+    type SiteRow = { company_domain: string | null }
+    const current = async () => {
+      if (signal.aborted) return false
+      const row = await db.get<SiteRow>(leadSql, params)
+      return !signal.aborted && accountHost(row?.company_domain) === site
+    }
+    if (!await current() || waiting.length >= width || seen.size >= MAX_SITES_PER_SCAN || seen.has(site)) return
+    seen.add(site)
+    waiting.push(async () => {
+      if (!await current()) return
+      await crawlJob(db, job.user_id, job.id, {
+        attempt: { number: job.attempts, phase: 'running' },
+        leads: [{ id, company, source_url: lead.evidence_url, signal: lead.signal, evidence_excerpt: lead.evidence_quote }],
+        textSites: [{ leadId: id, company, website: site }],
+        companyFirstContacts: true, onlySite: site, get: deps.crawlGet, gapMs: deps.gapMs,
+        signal,
+        allowContact: async (_, host, value) => host === site && await current() && rules.allowContact(lead, host, value),
+        onContactReadComplete: async () => {
+          const saved = await db.tx(function* (t) {
+            // Withdrawal and reclaim must not slip between validating the lead and copying its address.
+            if (signal.aborted || !(yield* ownAttemptStep(t, job))) return false
+            const row = yield* t.get<SiteRow>(leadSql + (t.kind === 'pg' ? ' FOR UPDATE OF l' : ''), params)
+            if (signal.aborted || accountHost(row?.company_domain) !== site) return false
+            const inbox = yield* t.get<Enrichment>(`SELECT connector, kind, value, label, confidence, source_url, source_date, retrieved_at
+              FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'sitecrawl' AND kind = 'company_route'
+                AND value <> '' AND source_url <> '' ORDER BY retrieved_at, value, source_url LIMIT 1`, [job.user_id, id])
+            if (inbox && rules.allowContact(lead, site, { email: inbox.value }))
+              yield* addEnrichmentTx(t, job.user_id, id, { ...inbox, connector: 'discover', kind: 'email', label: COMPANY_INBOX_LABEL })
+            return true
+          })
+          if (saved) complete.set(id, site)
+        },
+      })
+    })
     if (active.size >= width) return
     const task = readSites().finally(() => active.delete(task))
     active.add(task)
@@ -2416,7 +2433,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
         },
         companyFirstContacts: true,
         signal,
-        ...(onApolloEvidence ? { onContactReadComplete: (id: string) => completedCrawlIds.push(id) } : {}),
+        ...(onApolloEvidence ? { onContactReadComplete: (id: string) => { completedCrawlIds.push(id) } } : {}),
         ...(findSite ? {
           findSites: async (company, where, id) => {
             if (!jobBankDomainLookups.has(id) || !postFinishAliveStrict(db, job)) return []
