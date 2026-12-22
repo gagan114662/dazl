@@ -83,6 +83,25 @@ test('on the flat plan sorting that finds no company still ends at the allowance
   } finally { globalThis.fetch = real }
 })
 
+test('on the flat plan the first company found is researched even when the question that found it spent the allowance', async () => {
+  const real = globalThis.fetch
+  // Every sorting answer before the allowance's last question finds no buyer; the one that spends it finds six. Dropping them would
+  // end the search as if no buyer had been found.
+  const w = world({ companies: 300, flatPlan: true, onModel: call => {
+    if (call.kind === 'buyer_candidates' && call.n < 36) return Response.json({ text: JSON.stringify({ candidates: [] }), model: CODEX_MODEL })
+  } })
+  globalThis.fetch = w.fetch
+  try {
+    const r = await withEnv({ DAZL_CHATGPT_TEST_USERS: 'private', DAZL_SEARCH_FLAT_PLAN_QUESTIONS: '36' }, () =>
+      withChatgptTest('private', () => runWithoutAccountSpend('test', () => runHermesDiscovery(input, { apiKey: 'fixture', maxUsd: 1, readPage: w.readPage }))))
+    assert.equal(r.stop, 'end_turn', r.note ?? '')
+    const found = w.calls.find(c => c.kind === 'buyer_candidates' && c.n >= 36)
+    assert.equal(found?.n, 36, 'the sorting answer that found buyers was the allowance\'s last question')
+    assert.equal(researched(w).size, 1, 'one company was researched')
+    assert.deepEqual(r.leads.filter(l => l.proof === 'confirmed' && isShown(l)).map(l => l.company), [...researched(w)])
+  } finally { globalThis.fetch = real }
+})
+
 test('control: the same search on a priced key has no question allowance and researches every company it found', async () => {
   const real = globalThis.fetch
   const w = companyWorld(false)

@@ -975,25 +975,27 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // and those held for the companies still being researched or waiting. Research already started is never cut short: the search
     // ends the way it ends at its company limit, with every company it started checked, and no budget stop is recorded.
     let allowanceReached=false
-    const questionRoom = () => {
+    const questionRoom = (found: boolean) => {
       if (!Number.isFinite(limits.flatPlanQuestions)) return Infinity
       const each = Math.max(QUESTIONS_PER_COMPANY, Math.ceil(researchQuestions.reduce((a, b) => a + b, 0) / (researchQuestions.length || 1)))
       let held = backlog * each
       for (const asked of researching.values()) held += Math.max(each - asked(), 0)
-      // Until one company is taken on, the room is at least one while any of the allowance is left: a low setting would otherwise end
-      // the search with no company researched. Sorting that finds no company still ends at the allowance.
-      const room = Math.max(Math.floor((limits.flatPlanQuestions - usage.requests - held) / each), acceptedCount || usage.requests >= limits.flatPlanQuestions ? 0 : 1)
+      // Until one company is taken on, the first company found is researched even past the allowance, and sorting may go on while any
+      // of it is left: a low setting, or a first company found by the question that spent the allowance, would otherwise end the search
+      // with no company researched. Sorting that finds no company still ends at the allowance.
+      const first = acceptedCount ? 0 : found || usage.requests < limits.flatPlanQuestions ? 1 : 0
+      const room = Math.max(Math.floor((limits.flatPlanQuestions - usage.requests - held) / each), first)
       if (room <= 0 && !allowanceReached && !backlog && !active.size) {
         allowanceReached = true
         console.info(JSON.stringify({ type: 'buyer_question_allowance', job_id: deps.jobId, allowance: limits.flatPlanQuestions, requests: usage.requests, per_company: each, companies: researchQuestions.length }))
       }
       return room
     }
-    const admissionRoom = async () => {
+    const admissionRoom = async (found = false) => {
       while (!interrupted.aborted && !budget.stop && acceptedCount < limits.accepted) {
         deps.signal?.throwIfAborted()
         if (agentFailure) throw agentFailure
-        const room = Math.min(limits.confirmed - confirmedCount() - backlog - active.size, questionRoom())
+        const room = Math.min(limits.confirmed - confirmedCount() - backlog - active.size, questionRoom(found))
         if (room > 0) return Math.min(room, limits.accepted - acceptedCount)
         if (backlog) await starting
         else if (active.size) await Promise.race(active)
@@ -1004,7 +1006,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const admit = async (leads: CheckedLead[]) => {
       let sent = 0
       while (sent < leads.length) {
-        const room = await admissionRoom()
+        const room = await admissionRoom(true)
         if (!room) {
           if (budget.stop) budget.unchecked += leads.length - sent
           break
