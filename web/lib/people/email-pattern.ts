@@ -13,7 +13,7 @@
 // no format is learned and no address is built from a name, flag on or off. The verifier reads only guessed rows earlier releases
 // left at rest.
 import type Database from 'better-sqlite3'
-import type { Db } from '../db/client.ts'
+import { sqliteTransaction, type Db, type DbLike, type Tx, type TxBody } from '../db/client.ts'
 import { ROLE, sameSite } from '../connectors/sitecrawl.ts'
 import { US_STATES } from '../scan/place-agreement.ts'
 import { countriesIn } from '../scan/countries.ts'
@@ -485,6 +485,18 @@ export function selectPublishedCandidate(rows: PublishedCandidateRow[], fullName
 export function publishedCandidateFor(db: Database.Database, tenantId: string, leadId: string, fullName: string): { address: string; url: string } | null {
   return selectPublishedCandidate(publishedCandidateRowsForLeads(db, tenantId, [leadId])[leadId] ?? [], fullName)
 }
+export async function publishedCandidateForDb(db: Db, tenantId: string, leadId: string, fullName: string): Promise<{ address: string; url: string } | null> {
+  try {
+    const rows = await db.all<PublishedCandidateRow>(`SELECT c.person, c.address, c.source_url FROM email_candidates c
+      WHERE c.tenant_id = ? AND c.lead_id = ? AND c.tier = 'published' AND c.source_url IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM suppressions WHERE ${OPTED_OUT_SCOPE} AND lower(email) = lower(c.address)) ORDER BY c.address`,
+    [tenantId, leadId, tenantId])
+    return selectPublishedCandidate(rows, fullName)
+  } catch (e) {
+    if (db.kind !== 'sqlite' || !/no such table: (?:email_candidates|suppressions)/i.test(String((e as Error)?.message))) throw e
+    return null
+  }
+}
 // The only label a guessed address may carry. "verified" needs the check outcome AND its provenance; never "published".
 // 'published' needs tier 'published' AND the page it was printed on; a guess can never become 'published'.
 export function candidateLabel(r: { verification: string; checked_at: number | null; verifier: string | null; country_basis: string | null; tier?: string | null; source_url?: string | null }): CandidateLabel {
@@ -504,35 +516,48 @@ export function candidateLabel(r: { verification: string; checked_at: number | n
 // Ambiguity (2026-11-06 review): a printed address two named people could own is attributed to neither (counted in
 // `ambiguous`, not stored), and a guess is skipped when it collides with another person's guess or with an ambiguous
 // printed address, so no address is ever filed under the wrong person.
-export function recordEmailGuesses(db: Database.Database, tenantId: string, leadId: string, site: string, locals: string[], people: string[], ctx: { env?: Record<string, string | undefined>; homeText?: string; where?: string[]; seen?: { address: string; url: string; ctx?: AddressContext[] }[] } = {}): { format: Format | null; confidence: Confidence | null; candidates: number; published: number; ambiguous: number } | null {
+type PrintedAddressContext = { env?: Record<string, string | undefined>; homeText?: string; where?: string[]; seen?: { address: string; url: string; ctx?: AddressContext[] }[] }
+type PublishedResult = { format: Format | null; confidence: Confidence | null; candidates: number; published: number; ambiguous: number } | null
+
+export function recordEmailGuesses(db: Database.Database, tenantId: string, leadId: string, site: string, locals: string[], people: string[], ctx?: PrintedAddressContext): PublishedResult
+export function recordEmailGuesses(db: Db, tenantId: string, leadId: string, site: string, locals: string[], people: string[], ctx?: PrintedAddressContext): Promise<PublishedResult>
+export function recordEmailGuesses(db: DbLike, tenantId: string, leadId: string, site: string, locals: string[], people: string[], ctx?: PrintedAddressContext): PublishedResult | Promise<PublishedResult>
+export function recordEmailGuesses(db: DbLike, tenantId: string, leadId: string, site: string, locals: string[], people: string[], ctx: PrintedAddressContext = {}): PublishedResult | Promise<PublishedResult> {
   const us = usEvidence(ctx.homeText, ctx.where)
   const seenAll = (ctx.seen ?? []).filter(x => x.address.includes('@') && sameSite(x.address.split('@')[1], site))
   const namesAll = people.map(p => ({ person: p, name: splitName(p.split(',')[0] ?? '') })).filter((x): x is { person: string; name: Name } => !!x.name)
   // #1208: the title the crawl recorded beside each person ("Name, Title"), the only text a team card may print between her heading and her mailto
   const titleOf = (person: string) => person.split(',').slice(1).join(',').trim() || undefined
   const pubAll = namesAll.map(x => ({ ...x, pub: publishedFor(x.name, seenAll, namesAll.map(n => n.name), titleOf(x.person)) })).filter((x): x is typeof x & { pub: { address: string; url: string } } => !!x.pub)
-  // The US restriction in DECISIONS applies to guesses. Published rows keep the observed country basis or the reason it was unavailable.
-  let pubWritten = 0
-  if (pubAll.length) {
-    const countryBasis = us.us ? us.basis : us.reason.slice(0, 160)
-    migrateEmailGuess(db)
-    // A guess an earlier release stored for the same address becomes the published row once the site prints it (the key is
-    // lead_id + address, so it would otherwise block the printed address for good); a published row is never overwritten.
-    const ins = db.prepare(`INSERT INTO email_candidates (tenant_id, lead_id, person, address, format, country_basis, tier, source_url) VALUES (?, ?, ?, ?, 'published', ?, 'published', ?)
+  const write = (t: Tx) => writePublishedCandidates(t, tenantId, leadId, us, pubAll)
+  const missingCandidates = (e: unknown) => !pubAll.length && /no such table: email_candidates/i.test(String((e as Error)?.message))
+  if ('kind' in db) return db.tx(write).then(result, e => {
+    if (db.kind === 'sqlite' && missingCandidates(e)) return null
+    throw e
+  })
+  if (pubAll.length) migrateEmailGuess(db)
+  try { return result(sqliteTransaction(db, write)) }
+  catch (e) { if (missingCandidates(e)) return null; throw e }
+
+  function result(pubWritten: number): PublishedResult {
+    if (!pubWritten && !pubAll.length) return null
+    const ambiguousLocals = new Set([...locals, ...seenAll.map(s => s.address.split('@')[0])].filter(l => ownersOf(l, namesAll.map(x => x.name)).length > 1))
+    return { format: null, confidence: null, candidates: 0, published: pubWritten, ambiguous: new Set(seenAll.filter(s => ambiguousLocals.has(s.address.split('@')[0])).map(s => s.address)).size }
+  }
+}
+
+function* writePublishedCandidates(t: Tx, tenantId: string, leadId: string, us: ReturnType<typeof usEvidence>,
+  rows: { person: string; pub: { address: string; url: string } }[]): TxBody<number> {
+  // Geography limits legacy guesses, never proof of a printed address.
+  const countryBasis = us.us ? us.basis : us.reason.slice(0, 160)
+  let written = 0
+  for (const { person, pub } of rows) {
+    written += (yield* t.run(`INSERT INTO email_candidates (tenant_id, lead_id, person, address, format, country_basis, tier, source_url) VALUES (?, ?, ?, ?, 'published', ?, 'published', ?)
       ON CONFLICT (lead_id, address) DO UPDATE SET person = excluded.person, format = 'published', country_basis = excluded.country_basis, tier = 'published', source_url = excluded.source_url, confidence = NULL
-      WHERE email_candidates.tier = 'guessed' AND email_candidates.tenant_id = excluded.tenant_id`)
-    for (const x of pubAll) pubWritten += ins.run(tenantId, leadId, x.person.slice(0, 120), x.pub.address, countryBasis, x.pub.url.slice(0, 500)).changes
+      WHERE email_candidates.tier = 'guessed' AND email_candidates.tenant_id = excluded.tenant_id`,
+    [tenantId, leadId, person.slice(0, 120), pub.address, countryBasis, pub.url.slice(0, 500)])).changes
   }
-  // #1036 / #1250: the buyer's email is only an address the company itself printed. No format is learned and no address is built
-  // from a name, whatever EMAIL_GUESS_ENABLED says; addresses recorded by earlier releases stay at rest and are never shown.
-  if (!us.us) {
-    // This crawl does not show the company in the US: guesses earlier releases recorded on US evidence lose it, so none of them can be
-    // sent to the mailbox check (verification only selects rows with a country_basis). Checked rows keep their history. Nothing ever
-    // gives a guess its basis back.
-    try { db.prepare("UPDATE email_candidates SET country_basis = NULL WHERE tenant_id = ? AND lead_id = ? AND tier = 'guessed' AND verification = 'none'").run(tenantId, leadId) }
-    catch (e) { if (!/no such table/i.test(String((e as Error)?.message))) throw e }
-  }
-  if (!pubWritten && !pubAll.length) return null
-  const ambiguousLocals = new Set([...locals, ...seenAll.map(s => s.address.split('@')[0])].filter(l => ownersOf(l, namesAll.map(x => x.name)).length > 1))
-  return { format: null, confidence: null, candidates: 0, published: pubWritten, ambiguous: new Set(seenAll.filter(s => ambiguousLocals.has(s.address.split('@')[0])).map(s => s.address)).size }
+  // A crawl without US evidence revokes the basis of unchecked guesses left by older versions.
+  if (!us.us) yield* t.run("UPDATE email_candidates SET country_basis = NULL WHERE tenant_id = ? AND lead_id = ? AND tier = 'guessed' AND verification = 'none'", [tenantId, leadId])
+  return written
 }

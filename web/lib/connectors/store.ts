@@ -378,6 +378,10 @@ export function addEnrichment(db: Database.Database, tenantId: string, leadId: s
   db.prepare(ADD_ENRICHMENT_SQL).run(...addEnrichmentParams(tenantId, leadId, e))
 }
 
+export async function writeEnrichment(db: Db, tenantId: string, leadId: string, e: Enrichment): Promise<void> {
+  await db.run(ADD_ENRICHMENT_SQL, addEnrichmentParams(tenantId, leadId, e))
+}
+
 const ADD_CRAWL_PAGE_SQL = `INSERT INTO crawl_pages (id, tenant_id, scan_job_id, site, url, status, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (tenant_id, scan_job_id, site, url) DO NOTHING`
 const crawlPageParams = (tenantId: string, jobId: string, site: string, url: string, status: number, fetchedAt: number): Param[] =>

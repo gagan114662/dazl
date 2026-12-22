@@ -45,7 +45,6 @@ export const RAW_SQLITE_MODULES: Record<string, number> = {
   'app/api/unsubscribe/route.ts': 0,
   'lib/advanced/index.ts': 0,
   'lib/billing/plans-sqlite.ts': 0,
-  'lib/connectors/sitecrawl.ts': 0,
   'lib/connectors/store.ts': 0,
   'lib/crm/index.ts': 0,
   'lib/enrich/index.ts': 0,

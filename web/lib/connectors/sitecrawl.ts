@@ -5,7 +5,7 @@ export { contactPageOnSite }
 import { COMPANY_FIRST_ROLE_LABEL, recordCompanyFirstPublishedDisplay, withdrawCompanyFirstPublishedDisplay } from '../people/company-first-published-display.ts'
 import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
 import { strictOwnContactCards } from './strict-own-contacts.ts'
-import { currentReviewedDomain, domainConfirmed, domainRelationship } from '../signals/domain-basis.ts'
+import { currentReviewedDomainDb, domainConfirmedDb, domainRelationshipDb } from '../signals/domain-basis.ts'
 import { listedProfileLabel, listedProfileUrl, profileFromListedLabel } from '../people/site-profile.ts'
 import { looksLikeJobTitle } from '../people/job-title-name.ts'
 import { multilingualSeniority } from '../people/seniority.ts'
@@ -15,7 +15,7 @@ import https from 'node:https'
 import zlib from 'node:zlib'
 import { Transform, type Readable } from 'node:stream'
 import type Database from 'better-sqlite3'
-import { asDb, type Db } from '../db/client.ts'
+import { asDb, sqliteTransaction, StatementFailedInTx, type Db, type DbLike, type Tx, type TxBody } from '../db/client.ts'
 import robotsParser from 'robots-parser'
 import { getDomain, getDomainWithoutSuffix } from 'tldts'
 import { parse, type DefaultTreeAdapterMap } from 'parse5'
@@ -23,14 +23,14 @@ import { emailsInHtml } from '../scan/emails-in-html.ts'
 import { scanLookupAll } from '../net/scan-dns.ts' // #1463: c-ares, never a libuv pool thread
 import { isIP } from 'node:net'
 import { guardedLookup, isPublicIp } from '../scan/fetch-page.ts'
-import { audit, addEnrichment, recordCrawlPage, type Enrichment } from './store.ts'
+import { addEnrichmentTx, audit, recordCrawlPageDb, writeAudit, writeEnrichment, type Enrichment } from './store.ts'
 import { DOMAIN_UNRESOLVED_KIND, DOMAIN_UNRESOLVED_TOKEN } from './domain-unresolved.ts'
 export { DOMAIN_UNRESOLVED_KIND, DOMAIN_UNRESOLVED_TOKEN, domainUnresolvedWords } from './domain-unresolved.ts'
 import { detectTech, observability, type Observability, type TechHit } from './techstack.ts'
 import { TECH_SCAN_KIND, TECH_CHANGE_KIND, encodeScan, decodeScan, techChanges, changeRow, scanOf, isScanDomain, type TechScan } from '../signals/tech-observations.ts'
 import { publishedDisplayCountry, recordPublishedDisplay, withdrawPublishedDisplay } from '../people/published-display.ts'
 import { qaClaudeOnlyJob } from '../scan/qa-provider-policy.ts'
-import { personalAddresses, publishedCandidateFor, recordEmailGuesses, type AddressContext } from '../people/email-pattern.ts'
+import { personalAddresses, publishedCandidateFor, publishedCandidateForDb, recordEmailGuesses, type AddressContext } from '../people/email-pattern.ts'
 import { decodeEntities } from '../verifier/text.ts'
 import { revealEmails } from '../people/email-reveal.ts'
 import { SEARCHABLE_HOLDS } from '../people/searchable-holds.ts'
@@ -45,7 +45,7 @@ import { findJobBankEmployerSite } from '../discover/jobbank-employer-site.ts'
 import { placeAgreement, cityScoped, geoTerms, ownProbePlace, US_STATES } from '../scan/place-agreement.ts'
 import { isCountryOrRegion, resolveSegment, regionOf, trimCanadianPostalTail } from '../scan/countries.ts'
 import { candidateDomainSuffixes, countryDomainHints } from './country-domain-hints.ts'
-import { addressAgreement, streetKeys, firstPlaceLabel, leadPlaceLabel, recordContactRejection } from '../scan/contact-agreement.ts'
+import { addressAgreement, streetKeys, firstPlaceLabel, leadPlaceLabel, contactRejectionRow } from '../scan/contact-agreement.ts'
 
 // Contact-page crawl. No key. For a verified lead it finds the company's own website, reads a handful of
 // contact/about pages and keeps only business contacts the company itself published there.
@@ -1591,7 +1591,7 @@ function siteLocationProof(pages: LocationPage[], where: string[], company: stri
   return undefined
 }
 
-// onPage (optional) sees the raw HTML of every own-site page read; used only by the email finder (EMAIL_GUESS_ENABLED).
+// Page receipts must settle before a crawl can use their fetch times as proof.
 // buyerRoles (optional): the scan ICP's "who" roles. Listed people whose title shares ICP words are kept first, so for a
 // payroll seller "Head of HR" is not crowded out by a CTO; seniority breaks ties. Without it, seniority only (as before).
 // budgetMs: an intrinsic wall-clock bound for the WHOLE crawl (#871) - robots, home, every polite wait, every own-site page and the
@@ -1600,7 +1600,7 @@ function siteLocationProof(pages: LocationPage[], where: string[], company: stri
 // always finite and positive (crawlBudgetBound): invalid or non-positive inputs become CRAWL_BUDGET_MS, never an unbounded crawl.
 // The return names which bound stopped the crawl (stoppedBy); a budget stop before the homepage reads reason 'time_budget', a caller
 // abort reads reason 'aborted', and both are treated as unread.
-export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(url, 0, TIMEOUT_MS, guardedLookup, opts?.signal, opts?.noRedirect), gapMs = GAP_MS, expectName?: string, social = false, signal?: AbortSignal, onPage?: (html: string, url: string, status: number) => void, buyerRoles?: string, budgetMs: number = CRAWL_BUDGET_MS, buyerDiscovery: { ownAbout: boolean; authorizedHints?: readonly string[] } | null = null): Promise<{ found: Found[]; reason: string; pages: number; tech?: TechHit[]; homeObs?: Observability; homeNorm?: string; homeText?: string; homeHeading?: string; locationPages?: LocationPage[]; stoppedBy?: 'pages' | 'time' | 'aborted'; buyerPages?: number; linkedinPeople?: string | null; withoutHint?: { url: string; found: Found[]; reason: string } }> {
+export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(url, 0, TIMEOUT_MS, guardedLookup, opts?.signal, opts?.noRedirect), gapMs = GAP_MS, expectName?: string, social = false, signal?: AbortSignal, onPage?: (html: string, url: string, status: number) => void | Promise<void>, buyerRoles?: string, budgetMs: number = CRAWL_BUDGET_MS, buyerDiscovery: { ownAbout: boolean; authorizedHints?: readonly string[] } | null = null): Promise<{ found: Found[]; reason: string; pages: number; tech?: TechHit[]; homeObs?: Observability; homeNorm?: string; homeText?: string; homeHeading?: string; locationPages?: LocationPage[]; stoppedBy?: 'pages' | 'time' | 'aborted'; buyerPages?: number; linkedinPeople?: string | null; withoutHint?: { url: string; found: Found[]; reason: string } }> {
   const origin = `https://${site}`
   const stopped = () => signal?.aborted ?? false
   const deadline = Date.now() + crawlBudgetBound(budgetMs)
@@ -1677,7 +1677,7 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
       } }
     const found = new Map<string, Found>(); let pages = 1, buyerPages = 0
     const locationPages: LocationPage[] = [subpageLocationFacts(home.finalUrl, home.body)]
-    onPage?.(home.body, home.finalUrl, home.status)
+    await onPage?.(home.body, home.finalUrl, home.status)
     for (const f of [...extractContacts(home.body, home.finalUrl, site), ...extractPeople(home.body, home.finalUrl, buyerRoles)]) found.set(f.kind + f.value, f)
     const homePage = new URL(home.finalUrl)
     const paths: ({ path: string } & Partial<Pick<BuyerBio, 'name' | 'expectedValue'>>)[] = contactPaths(home.body, homePage, !!buyerRoles).map(path => ({ path }))
@@ -1739,7 +1739,7 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
       if (name && (!buyerPage || page.pathname.replace(/\/+$/, '') !== p.replace(/\/+$/, ''))) continue
       const citedOnly = p === citedAbout && p !== linkedAbout
       if (citedOnly) citedOnlyUrl = r.finalUrl
-      onPage?.(r.body, r.finalUrl, r.status)
+      await onPage?.(r.body, r.finalUrl, r.status)
       if (!citedOnly && r.finalUrl.length <= 500 && (page.hostname.replace(/^www\./, '') === site.replace(/^www\./, '') || page.origin === crawlOrigin)) locationPages.push(subpageLocationFacts(r.finalUrl, r.body))
       if (buyerPage) buyerPages++
       // Require the exact directory name, and preserve extractPeople's role/anti-quote rules.
@@ -1812,7 +1812,11 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
 // that this tenant's comparable observations of the same domain confirm (rules: lib/signals/tech-observations.ts). Reads only rows this
 // crawler wrote; a crawl without an observability verdict records no row. Returns what it did, for the branch ledger (TECH_AUDIT).
 export type TechRecord = { status: string; rows: number }
-export function recordTechObservation(db: Database.Database, tenantId: string, leadId: string, site: string, r: { tech?: TechHit[]; homeObs?: Observability; pages?: number }, at: number): TechRecord {
+type TechRead = { tech?: TechHit[]; homeObs?: Observability; pages?: number }
+export function recordTechObservation(db: Database.Database, tenantId: string, leadId: string, site: string, r: TechRead, at: number): TechRecord {
+  return sqliteTransaction(db, t => writeTechObservation(t, tenantId, leadId, site, r, at))
+}
+function* writeTechObservation(t: Tx, tenantId: string, leadId: string, site: string, r: TechRead, at: number): TxBody<TechRecord> {
   const pages = typeof r.pages === 'number' && Number.isSafeInteger(r.pages) && r.pages >= 0 ? r.pages : 0
   if (!r.homeObs) return { status: `no_observation: no homepage verdict; pages ${pages}`, rows: 0 }
   if (!isScanDomain(site)) return { status: `no_observation: not a comparable domain; pages ${pages}`, rows: 0 }
@@ -1820,13 +1824,13 @@ export function recordTechObservation(db: Database.Database, tenantId: string, l
   const enc = encodeScan(scan)
   if (!enc) return { status: `no_observation: observation not recordable; pages ${pages}`, rows: 0 }
   const date = new Date(at * 1000).toISOString().slice(0, 10)
-  addEnrichment(db, tenantId, leadId, { connector: 'sitecrawl', kind: TECH_SCAN_KIND, value: enc.value, label: enc.label, confidence: null, source_url: scan.url, source_date: date, retrieved_at: at })
-  const rows = db.prepare("SELECT value, label, source_url FROM lead_enrichments WHERE tenant_id = ? AND connector = 'sitecrawl' AND kind = ? AND value LIKE ?").all(tenantId, TECH_SCAN_KIND, `${site}|%`) as { value: string; label: string | null; source_url: string }[]
+  yield* addEnrichmentTx(t, tenantId, leadId, { connector: 'sitecrawl', kind: TECH_SCAN_KIND, value: enc.value, label: enc.label, confidence: null, source_url: scan.url, source_date: date, retrieved_at: at })
+  const rows = yield* t.all<{ value: string; label: string | null; source_url: string }>("SELECT value, label, source_url FROM lead_enrichments WHERE tenant_id = ? AND connector = 'sitecrawl' AND kind = ? AND value LIKE ?", [tenantId, TECH_SCAN_KIND, `${site}|%`])
   const history = rows.map(x => decodeScan(x.value, x.label, x.source_url)).filter((s): s is TechScan => !!s)
   const changes = techChanges(history, site)
   for (const c of changes) {
     const row = changeRow(c)
-    addEnrichment(db, tenantId, leadId, { connector: 'sitecrawl', kind: TECH_CHANGE_KIND, value: row.value, label: row.label, confidence: null, source_url: row.source_url, source_date: row.source_date, retrieved_at: at })
+    yield* addEnrichmentTx(t, tenantId, leadId, { connector: 'sitecrawl', kind: TECH_CHANGE_KIND, value: row.value, label: row.label, confidence: null, source_url: row.source_url, source_date: row.source_date, retrieved_at: at })
   }
   return { status: `observed ${r.homeObs}: ${scan.present.length} technologies, ${changes.length} changes; pages ${pages}`, rows: 1 + changes.length }
 }
@@ -1839,8 +1843,8 @@ export const TECH_AUDIT = 'sitecrawl:tech'
 export const techScanEnabled = (env: Record<string, string | undefined> = process.env) => env.TECH_SCAN_ENABLED !== '0'
 // A closed code, never the message: an error's own text can echo a value (a URL, a token, a provider body), and this status is stored
 // and shown in the run report. Only an error class name of plain letters passes; anything else is 'unknown'.
-const errName = (e: unknown) => { const n = e instanceof Error ? e.name : ''; return typeof n === 'string' && /^[A-Za-z]{1,40}$/.test(n) ? n : 'unknown' }
-export function techBranch(db: Database.Database, tenantId: string, jobId: string, leadId: string, site: string, r: { tech?: TechHit[]; homeObs?: Observability; pages?: number }, at: number, env?: Record<string, string | undefined>): void {
+const errName = (e: unknown) => { const err = e instanceof StatementFailedInTx ? e.cause : e; const n = err instanceof Error ? err.name : ''; return typeof n === 'string' && /^[A-Za-z]{1,40}$/.test(n) ? n : 'unknown' }
+export function techBranch(db: Database.Database, tenantId: string, jobId: string, leadId: string, site: string, r: TechRead, at: number, env?: Record<string, string | undefined>): void {
   let out: TechRecord
   if (!techScanEnabled(env ?? process.env)) out = { status: 'disabled', rows: 0 }
   else {
@@ -1848,6 +1852,17 @@ export function techBranch(db: Database.Database, tenantId: string, jobId: strin
   }
   // the ledger write itself never blocks the crawl (an old schema without connector_audit)
   try { audit(db, { tenantId, connector: TECH_AUDIT, jobId, lookup: site, status: out.status.slice(0, 180), results: out.rows }) } catch { /* nothing to record into */ }
+}
+
+async function techBranchDb(db: Db, tenantId: string, jobId: string, leadId: string, site: string, r: TechRead, at: number, env?: Record<string, string | undefined>): Promise<void> {
+  let out: TechRecord
+  if (!techScanEnabled(env)) out = { status: 'disabled', rows: 0 }
+  else {
+    try { out = await db.tx(t => writeTechObservation(t, tenantId, leadId, site, r, at)) }
+    catch (e) { out = { status: `error: ${errName(e)}`, rows: 0 } }
+  }
+  try { await writeAudit(db, { tenantId, connector: TECH_AUDIT, jobId, lookup: site, status: out.status.slice(0, 180), results: out.rows }) }
+  catch { /* Missing diagnostic storage must not stop contact publication. */ }
 }
 
 // Runs for one finished scan. Never throws, never touches the lead row, one audit row per site.
@@ -2043,12 +2058,16 @@ export function redirectTargetIsCompanys(target: string, company: string, places
 
 // The named reason beside the lead (one row, replaced on a re-run, removed once a site is confirmed): no domain was kept, and why. Never a
 // contact, never a domain row. A lead that already has a confirmed domain keeps it: one failed re-read is not "no website".
-function recordDomainUnresolved(db: Database.Database, tenantId: string, l: { id: string; source_url: string }, code: string, today: string, now: number): void {
+async function recordDomainUnresolved(db: Db, tenantId: string, l: { id: string; source_url: string }, code: string, today: string, now: number): Promise<void> {
   try {
-    if ((db.prepare('SELECT l.company_domain FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ?').get(l.id, tenantId) as { company_domain: string | null } | undefined)?.company_domain) return
-    db.prepare('DELETE FROM lead_enrichments WHERE lead_id = ? AND tenant_id = ? AND connector = ? AND kind = ?').run(l.id, tenantId, 'sitecrawl', DOMAIN_UNRESOLVED_KIND)
-    addEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: DOMAIN_UNRESOLVED_KIND, value: 'No company website confirmed', label: `${DOMAIN_UNRESOLVED_TOKEN}${code}`.slice(0, 200), confidence: null, source_url: /^https?:\/\//.test(l.source_url) ? l.source_url.slice(0, 500) : 'https://invalid.example/', source_date: today, retrieved_at: now })
-  } catch { /* the reason is a note beside the lead; never fails the crawl */ }
+    await db.tx(function* (t) {
+      const lock = t.kind === 'pg' ? ' FOR UPDATE OF l' : ''
+      const row = yield* t.get<{ company_domain: string | null }>(`SELECT l.company_domain FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ?${lock}`, [l.id, tenantId])
+      if (!row || row.company_domain) return
+      yield* t.run('DELETE FROM lead_enrichments WHERE lead_id = ? AND tenant_id = ? AND connector = ? AND kind = ?', [l.id, tenantId, 'sitecrawl', DOMAIN_UNRESOLVED_KIND])
+      yield* addEnrichmentTx(t, tenantId, l.id, { connector: 'sitecrawl', kind: DOMAIN_UNRESOLVED_KIND, value: 'No company website confirmed', label: `${DOMAIN_UNRESOLVED_TOKEN}${code}`.slice(0, 200), confidence: null, source_url: /^https?:\/\//.test(l.source_url) ? l.source_url.slice(0, 500) : 'https://invalid.example/', source_date: today, retrieved_at: now })
+    })
+  } catch { /* The website note must not stop the crawl. */ }
 }
 // Where a host's homepage forwards to when that is ANOTHER site (queenstreetdentalcentre.ca answers 301 -> www.qsdc.ca): the registrable
 // host of the target, or null (no redirect, same site, not https, unreachable). One request, the body is never read; same SSRF-guarded
@@ -2127,10 +2146,11 @@ export async function readCrawlTargets(db: Db, tenantId: string, jobId: string, 
   return { job: owned, leads }
 }
 
-export async function crawlJob(db: Database.Database, tenantId: string, jobId: string, deps: { citedUrls?: string[]; textSites?: { company: string; website: string; leadId?: string }[]; allowContact?: (leadId: string, site: string, value: { name?: string; email?: string | null } | 'site' | 'people') => boolean; buyerCitedUrls?: readonly string[]; atsLookup?: boolean; atsFetch?: typeof fetch; redirectOf?: (host: string) => Promise<string | null>; get?: Get; gapMs?: number; env?: Record<string, string | undefined>; now?: number; leads?: CrawlLead[]; skipEvidenceFetch?: boolean; signal?: AbortSignal; concurrency?: number; nativeOnly?: boolean; companyFirstContacts?: boolean; onlySite?: string; phoneOnlyIds?: ReadonlySet<string>; onBuyerRead?: (event: { site: string; pages: number; stored: number }) => void; onContactReadComplete?: (leadId: string) => void; findSites?: ((company: string, where: string[], leadId: string) => Promise<string[]>) & { recordSite?: (site: string, company: string) => boolean } } = {}): Promise<void> {
+export async function crawlJob(d: DbLike, tenantId: string, jobId: string, deps: { citedUrls?: string[]; textSites?: { company: string; website: string; leadId?: string }[]; allowContact?: (leadId: string, site: string, value: { name?: string; email?: string | null } | 'site' | 'people') => boolean; buyerCitedUrls?: readonly string[]; atsLookup?: boolean; atsFetch?: typeof fetch; redirectOf?: (host: string) => Promise<string | null>; get?: Get; gapMs?: number; env?: Record<string, string | undefined>; now?: number; leads?: CrawlLead[]; skipEvidenceFetch?: boolean; signal?: AbortSignal; concurrency?: number; nativeOnly?: boolean; companyFirstContacts?: boolean; onlySite?: string; phoneOnlyIds?: ReadonlySet<string>; onBuyerRead?: (event: { site: string; pages: number; stored: number }) => void; onContactReadComplete?: (leadId: string) => void; findSites?: ((company: string, where: string[], leadId: string) => Promise<string[]>) & { recordSite?: (site: string, company: string) => boolean } } = {}): Promise<void> {
   try {
     if (!sitecrawlEnabled(deps.env)) return
-    const targets = await readCrawlTargets(asDb(db), tenantId, jobId, deps.leads)
+    const db = asDb(d)
+    const targets = await readCrawlTargets(db, tenantId, jobId, deps.leads)
     if (!targets) return
     const { job: ownedJob, leads } = targets
     const supplied = deps.leads !== undefined
@@ -2180,7 +2200,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
     const localsBySite = new Map<string, Set<string>>()
     const displaySeenBySite = new Map<string, Map<string, { address: string; url: string; ctx: AddressContext[]; literalLocals?: Set<string> }>>()
     const displayCountry = publishedDisplayOnly ? publishedDisplayCountry(where) : null
-    if (displayCountry) withdrawPublishedDisplay(db, tenantId, leads.map(l => l.id))
+    if (displayCountry) await withdrawPublishedDisplay(db, tenantId, leads.map(l => l.id))
     const seenBySite = new Map<string, Map<string, { address: string; url: string; ctx?: AddressContext[] }>>() // email finder: printed addresses + page
     // The scan's buyer roles (ICP "who"), so the 3 people kept per site are the ones the seller wants to reach.
     let buyerRoles: string | undefined
@@ -2211,10 +2231,10 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
       // finder keeps riding the same callback when enabled. The crawl runs under an intrinsic wall-clock budget so a
       // slow host or a polite per-host gap cannot stretch one site's read past CRAWL_BUDGET_MS.
       const strictSeen = new Map<string, { cards: ReturnType<typeof strictOwnContactCards>; at: number }>()
-      const onPage = (html: string, url: string, status: number) => {
+      const onPage = async (html: string, url: string, status: number) => {
         const at = sharedReads.get(cand)?.fetchedAt.get(url) ?? Math.floor((deps.now ?? Date.now()) / 1000)
+        await recordCrawlPageDb(db, tenantId, jobId, cand, url, status, at)
         if (companyFirstContacts) {
-          recordCrawlPage(db, tenantId, jobId, cand, url, status, at)
           if (status === 200 && !strictSeen.has(url)) {
             const page = new URL(url)
             if (page.protocol === 'https:' && !page.port && !page.username && !page.password && !page.search && !page.hash &&
@@ -2235,7 +2255,6 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
           }
         }
         html = revealEmails(html) // #1036: decode Cloudflare-protected / bracketed addresses in place, so `at` and contexts line up
-        recordCrawlPage(db, tenantId, jobId, cand, url, status, Math.floor((deps.now ?? Date.now()) / 1000))
         // #1036: printed personal addresses are always collected (the published tier is a fact, not a guess); only guessing is flagged.
         for (const a of personalAddresses(html, cand)) {
           locals.add(a.local)
@@ -2324,32 +2343,33 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
     // are unresolved; a company sharing only the label/prefix is not a claim.
     // Read once, keeping the optional path closed if the lookup exceeds its bound.
     const CLAIM_CAP = 100
-    let claimants: Map<string,string[]> | undefined
-    const unambiguousCitation = (host: string, leadId: string) => {
-      if (!claimants) {
-        const rows = db.prepare(`SELECT id, company, evidence_excerpt FROM leads
-          WHERE scan_job_id=? AND review_reason IS NULL AND confidence IS NOT NULL LIMIT ?`)
-          .all(jobId, CLAIM_CAP + 1) as (CitationClaim & { id: string })[]
-        claimants = new Map()
-        if (rows.length <= CLAIM_CAP) for (const row of rows) {
-          const claim = citationClaim(row)
-          if (claim) claimants.set(claim.host,[...(claimants.get(claim.host) ?? []),row.id])
-        }
+    const readClaimants = async () => {
+      const rows = await db.all<CitationClaim & { id: string }>(`SELECT id, company, evidence_excerpt FROM leads
+        WHERE scan_job_id = ? AND EXISTS (SELECT 1 FROM scan_jobs j WHERE j.id = leads.scan_job_id AND j.user_id = ?)
+        AND review_reason IS NULL AND confidence IS NOT NULL LIMIT ?`, [jobId, tenantId, CLAIM_CAP + 1])
+      const result = new Map<string, string[]>()
+      if (rows.length <= CLAIM_CAP) for (const row of rows) {
+        const claim = citationClaim(row)
+        if (claim) result.set(claim.host, [...(result.get(claim.host) ?? []), row.id])
       }
-      const matching = claimants.get(host)
+      return result
+    }
+    let claimants: ReturnType<typeof readClaimants> | undefined
+    const unambiguousCitation = async (host: string, leadId: string) => {
+      const matching = (await (claimants ??= readClaimants())).get(host)
       return matching?.length === 1 && matching[0] === leadId
     }
     const readLead = async (l: (typeof leads)[number]): Promise<void> => {
       if (deps.signal?.aborted) return // post-processing deadline: stop starting new sites
       const phoneOnly = companyFirstContacts && deps.phoneOnlyIds?.has(l.id)
-      const currentPhoneHost = () => {
-        const row = db.prepare('SELECT company_domain FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.id = ? AND j.user_id = ?').get(l.id, jobId, tenantId) as { company_domain?: string | null } | undefined
+      const currentPhoneHost = async () => {
+        const row = await db.get<{ company_domain: string | null }>('SELECT l.company_domain FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.id = ? AND j.user_id = ?', [l.id, jobId, tenantId])
         return row?.company_domain?.toLowerCase().replace(/^www\./, '')
       }
-      const phoneHost = phoneOnly ? currentPhoneHost() : undefined
+      const phoneHost = phoneOnly ? await currentPhoneHost() : undefined
       if (phoneOnly && !phoneHost) return
       if (phoneOnly) {
-        db.prepare("DELETE FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'sitecrawl' AND kind = 'company_phone'").run(tenantId, l.id)
+        await db.run("DELETE FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'sitecrawl' AND kind = 'company_phone'", [tenantId, l.id])
       } else if (companyFirstContacts) {
         await withdrawCompanyFirstPublishedDisplay(db, tenantId, l.id)
         if (deps.signal?.aborted || (deps.onlySite && deps.allowContact && !deps.allowContact(l.id, deps.onlySite, 'site'))) return
@@ -2357,9 +2377,9 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         // visit is withheld or cannot re-read the company page.
         // A previous run may also have copied the old shared inbox onto the
         // discovery card. Withdraw both copies before checking the site again.
-        db.prepare(`DELETE FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND (
+        await db.run(`DELETE FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND (
           (connector = 'sitecrawl' AND kind IN ('person', 'email', 'phone', 'contact', 'company_phone', 'company_route'))
-          OR (connector = 'discover' AND kind = 'email' AND label = ?))`).run(tenantId, l.id, COMPANY_INBOX_LABEL)
+          OR (connector = 'discover' AND kind = 'email' AND label = ?))`, [tenantId, l.id, COMPANY_INBOX_LABEL])
       }
       // A lead held because its evidence page blocked us (or needs JavaScript) never has that page fetched again here:
       // the block is known, re-hitting it is pressure on a refusing site, and the answer would be the same. Identity is
@@ -2395,9 +2415,9 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
       // namesakes or entities with overlapping names. Keep the publisher, not the search citation, as provenance.
       const citedSites: string[] = []
       if (!anchored && deps.citedUrls?.length && ev && ev.status === 200 && ev.text === undefined && ev.finalUrl === l.source_url) {
-        const verified = !supplied ? (l.review_reason === null ? l : undefined) : db.prepare(`SELECT company, source_url, evidence_excerpt FROM leads
-          WHERE id = ? AND scan_job_id = ? AND review_reason IS NULL AND confidence IS NOT NULL`).get(l.id, jobId) as
-          { company: string; source_url: string; evidence_excerpt: string | null } | undefined
+        const verified = !supplied ? (l.review_reason === null ? l : undefined) : await db.get<{ company: string; source_url: string; evidence_excerpt: string | null }>(`SELECT l.company, l.source_url, l.evidence_excerpt FROM leads l
+          JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.id = ? AND j.user_id = ?
+          AND l.review_reason IS NULL AND l.confidence IS NOT NULL`, [l.id, jobId, tenantId])
         if (verified?.company === l.company && verified.source_url === l.source_url && verified.evidence_excerpt) {
           const claim = citationClaim(verified)
           const namedHost = claim?.host ?? ''
@@ -2411,7 +2431,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
                   return u.protocol === 'https:' && !u.username && !u.password && !u.port &&
                     u.hostname.replace(/^www\./, '') === namedHost
                 } catch { return false }
-              }) && publisherNamesCitedSite(ev.body,claim.quote) && unambiguousCitation(namedHost,l.id)) {
+              }) && publisherNamesCitedSite(ev.body,claim.quote) && await unambiguousCitation(namedHost, l.id)) {
             sites.push(namedHost); citedSites.push(namedHost); basisOf.set(namedHost, 'evidence_link_text')
           }
         }
@@ -2507,8 +2527,8 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         // Evidence page does not link the company site: probe name-derived domains. Wrong guesses
         // are rejected by the homepage name check inside crawlSite.
         if (probed >= MAX_PROBES_PER_SCAN) {
-          audit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: l.company, status: 'no_site_linked', results: 0 })
-          if (citedSites.length === 0 && structured.length === 0) { recordDomainUnresolved(db, tenantId, l, 'probe_limit_reached', today, nowSec); return }
+          await writeAudit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: l.company, status: 'no_site_linked', results: 0 })
+          if (citedSites.length === 0 && structured.length === 0) { await recordDomainUnresolved(db, tenantId, l, 'probe_limit_reached', today, nowSec); return }
           sites = [...new Set([...citedSites, ...structured])]; unresolved = 'probe_limit_reached'   // no name guess and no search ran for this lead
         } else {
           probed++
@@ -2520,14 +2540,14 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
           // Search remains a fallback, followed by the remaining name guesses, under the same identity/place checks.
           lookupPending = !!deps.findSites && !ownBlocked
           probeGuesses = guesses.filter(notBlockedHost)
-          if (blockedHost && probeGuesses.length !== guesses.length) audit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: blockedHost, status: 'skipped_site_refused_us', results: 0 })
+          if (blockedHost && probeGuesses.length !== guesses.length) await writeAudit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: blockedHost, status: 'skipped_site_refused_us', results: 0 })
           sites = [...new Set([...citedSites, ...fromSlug, ...structured])].filter(notBlockedHost)
           if (!lookupPending) sites = [...new Set([...sites, ...probeGuesses])]
           for (const d of sites) if (!basisOf.has(d)) basisOf.set(d, 'name_probe')
-          if (blockedHost) { const kept = sites.filter(notBlockedHost); if (kept.length !== sites.length) audit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: blockedHost, status: 'skipped_site_refused_us', results: 0 }); sites = kept }
+          if (blockedHost) { const kept = sites.filter(notBlockedHost); if (kept.length !== sites.length) await writeAudit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: blockedHost, status: 'skipped_site_refused_us', results: 0 }); sites = kept }
           const ownCode = l.review_reason === 'needs_javascript' ? 'own_site_needs_javascript' : 'own_site_refused_reading'
           if (ownBlocked) unresolved = ownCode
-          if (sites.length === 0 && !lookupPending) { audit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: l.company, status: 'no_site_linked', results: 0 }); recordDomainUnresolved(db, tenantId, l, ownBlocked ? ownCode : 'no_site_linked', today, nowSec); return }
+          if (sites.length === 0 && !lookupPending) { await writeAudit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: l.company, status: 'no_site_linked', results: 0 }); await recordDomainUnresolved(db, tenantId, l, ownBlocked ? ownCode : 'no_site_linked', today, nowSec); return }
         }
       }
       // The buyer already has a proven address. A phone refresh must not
@@ -2556,7 +2576,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
           // A public record can supply new identity provenance for a host already probed. Re-evaluate it
           // against the cached homepage (no extra network), with recordSite now bound to this company.
           for (const d of [...new Set(found)]) {
-            if (!notBlockedHost(d)) { audit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: blockedHost!, status: 'skipped_site_refused_us', results: 0 }); continue }
+            if (!notBlockedHost(d)) { await writeAudit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: blockedHost!, status: 'skipped_site_refused_us', results: 0 }); continue }
             sites.push(d)
             if (!basisOf.has(d)) basisOf.set(d, 'name_probe')
           }
@@ -2580,7 +2600,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
                 !q.username && !q.password && !q.port && q.hostname.replace(/^www\./, '') === cand ? q.origin : null
             } catch { return null }
           })() : null
-          const reviewed = currentReviewedDomain(db, tenantId, l.id) === cand
+          const reviewed = await currentReviewedDomainDb(db, tenantId, l.id) === cand
           if (sourceOrigin || reviewed) hints = deps.buyerCitedUrls.slice(0, 200).filter(raw => {
             const u = buyerSourceCitation(raw)
             return !!u && (sourceOrigin ? u.origin === sourceOrigin : u.hostname.replace(/^www\./, '') === cand)
@@ -2598,7 +2618,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
           else { asks++; try { to = await redirectOf(cand) } catch { to = null } redirectSeen.set(cand, to) }
           if (to && to !== cand && !basisOf.has(to) && notBlockedHost(to) && !SOCIAL.test(to) && !NOT_OWN_SITE.has(nameLabel(to)) && !NOT_A_COMPANY_TLD.test(to) && redirectTargetIsCompanys(to, l.company, where)) {
             redirects++
-            audit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: cand, status: `redirects_to ${to}`.slice(0, 180), results: 0 })
+            await writeAudit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: cand, status: `redirects_to ${to}`.slice(0, 180), results: 0 })
             basisOf.set(to, 'name_probe'); followed.add(to); sites.push(to)
             r = { found: [], reason: 'name_mismatch', pages: 0 }
             continue
@@ -2653,9 +2673,9 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         // run df4f657f refused linked sites "vs the requested place"). Text-only links and guessed (name_probe) sites keep every check.
         if (!unread(r) && !homeLocationOk && !locationProof && ((guessed && !recordNoGeo) || (!guessed && basis !== 'evidence_own_domain' && !jobBoardRecordDomain && places.length > 0 && (placeRequested || basis !== 'evidence_link_domain_label')))) {
           // Same name, but the homepage names none of the lead's places (or no place is known): not this company.
-          audit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: cand, status: (locationRefusal(basisOf.get(cand) === 'name_probe', places.length > 0, r.homeText, where)).slice(0, 180), results: 0 })
+          await writeAudit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: cand, status: (locationRefusal(basisOf.get(cand) === 'name_probe', places.length > 0, r.homeText, where)).slice(0, 180), results: 0 })
           // a refusal is recorded on the lead only when a homepage was actually read (an unreachable probe is not a wrong-company record)
-          if (r.homeText) recordContactRejection(db, tenantId, l.id, { connector: 'sitecrawl', reason: ((locationRefusal(basisOf.get(cand) === 'name_probe', places.length > 0, r.homeText, where)).slice(0, 180)).slice(0, 180), sourceUrl: `https://${cand}/` })
+          if (r.homeText) await writeEnrichment(db, tenantId, l.id, contactRejectionRow({ connector: 'sitecrawl', reason: ((locationRefusal(basisOf.get(cand) === 'name_probe', places.length > 0, r.homeText, where)).slice(0, 180)).slice(0, 180), sourceUrl: `https://${cand}/` }))
           r = { found: [], reason: 'name_mismatch', pages: 0 }
           continue
         }
@@ -2664,8 +2684,8 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         // A street address in the lead's own evidence: a homepage that lists street addresses and none of them is the lead's is another business with the same name.
         if (!unread(r) && basisOf.get(cand) !== 'evidence_own_domain' && addressAgreement(r.homeText, `${l.evidence_excerpt ?? ''} ${l.signal ?? ''}`) === 'conflict') {
           const reason = `contact rejected: address mismatch ${(streetKeys(r.homeText)[0] ?? 'another address')} vs ${(streetKeys(`${l.evidence_excerpt ?? ''} ${l.signal ?? ''}`)[0] ?? 'the lead\'s address')}`.slice(0, 180)
-          audit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: cand, status: reason, results: 0 })
-          if (r.homeText) recordContactRejection(db, tenantId, l.id, { connector: 'sitecrawl', reason, sourceUrl: `https://${cand}/` })
+          await writeAudit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: cand, status: reason, results: 0 })
+          if (r.homeText) await writeEnrichment(db, tenantId, l.id, contactRejectionRow({ connector: 'sitecrawl', reason, sourceUrl: `https://${cand}/` }))
           r = { found: [], reason: 'name_mismatch', pages: 0 }
           continue
         }
@@ -2673,19 +2693,19 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
           const v = locationProof ? 'agrees' : vHome
           if (v === 'mismatch' || (!locationProof && homeElsewhere) || (v !== 'agrees' && v !== 'no_geography' && cityScoped(where) && basisOf.get(cand) === 'name_probe')) {
             // Reason in plain words, e.g. "contact rejected: location mismatch Pico Rivera, CA vs New York, NY".
-            audit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: cand, status: `contact rejected: location ${v === 'mismatch' ? 'mismatch' : 'unconfirmed'} ${firstPlaceLabel(r.homeText ?? '') ?? 'another place'} vs ${leadPlaceLabel(where)}`.slice(0, 180), results: 0 })
-            if (r.homeText) recordContactRejection(db, tenantId, l.id, { connector: 'sitecrawl', reason: (`contact rejected: location ${v === 'mismatch' ? 'mismatch' : 'unconfirmed'} ${firstPlaceLabel(r.homeText ?? '') ?? 'another place'} vs ${leadPlaceLabel(where)}`.slice(0, 180)).slice(0, 180), sourceUrl: `https://${cand}/` })
+            await writeAudit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: cand, status: `contact rejected: location ${v === 'mismatch' ? 'mismatch' : 'unconfirmed'} ${firstPlaceLabel(r.homeText ?? '') ?? 'another place'} vs ${leadPlaceLabel(where)}`.slice(0, 180), results: 0 })
+            if (r.homeText) await writeEnrichment(db, tenantId, l.id, contactRejectionRow({ connector: 'sitecrawl', reason: (`contact rejected: location ${v === 'mismatch' ? 'mismatch' : 'unconfirmed'} ${firstPlaceLabel(r.homeText ?? '') ?? 'another place'} vs ${leadPlaceLabel(where)}`.slice(0, 180)).slice(0, 180), sourceUrl: `https://${cand}/` }))
             r = { found: [], reason: 'name_mismatch', pages: 0 }
             continue
           }
         }
         if (!unread(r)) break
-        audit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: cand, status: r.reason, results: 0 })
+        await writeAudit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: cand, status: r.reason, results: 0 })
       }
       // A deadline that fired during this crawl leaves a partial read: record nothing (no domain, tech, contacts or audit row) rather than a result that looks complete.
       if (deps.signal?.aborted) return
-      if (phoneOnly && (site !== phoneHost || currentPhoneHost() !== phoneHost)) return
-      if (unread(r)) { recordDomainUnresolved(db, tenantId, l, r.reason === 'time_budget' ? 'time_budget' : robotsStopped && !answered && unresolved === 'not_confirmed' ? 'site_not_readable' : unresolved, today, nowSec); return }
+      if (phoneOnly && (site !== phoneHost || await currentPhoneHost() !== phoneHost)) return
+      if (unread(r)) { await recordDomainUnresolved(db, tenantId, l, r.reason === 'time_budget' ? 'time_budget' : robotsStopped && !answered && unresolved === 'not_confirmed' ? 'site_not_readable' : unresolved, today, nowSec); return }
       // The crawl's own time budget stopping it mid-read is the same class of partial read (#871): the pages actually
       // fetched stay recorded in crawl_pages (facts with their own times), but NO derived domain/tech/contact rows.
       if (r.stoppedBy === 'time') return
@@ -2695,14 +2715,14 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         !deps.allowContact || deps.allowContact(l.id, site, value)
       if ((r.reason === 'ok' || r.reason === 'none_published') && !allowedContact('site')) return
       // The site answered but its robots rules could not be read, or forbid reading it: nothing is read, no domain is kept, and the lead says so (#1122).
-      if (r.reason !== 'ok' && r.reason !== 'none_published') recordDomainUnresolved(db, tenantId, l, r.reason === 'robots_disallow' ? 'site_not_readable' : 'site_not_read', today, nowSec)   // only rules that FORBID reading are a refusal; rules that could not be fetched are just an unread site
+      if (r.reason !== 'ok' && r.reason !== 'none_published') await recordDomainUnresolved(db, tenantId, l, r.reason === 'robots_disallow' ? 'site_not_readable' : 'site_not_read', today, nowSec)   // only rules that FORBID reading are a refusal; rules that could not be fetched are just an unread site
       // The homepage named the company: the domain is confirmed as the company's own site, whether
       // or not it publishes contacts. Record it so leads link out and later runs skip the search.
-      if (!phoneOnly && (r.reason === 'ok' || r.reason === 'none_published')) db.prepare('UPDATE leads SET company_domain = ? WHERE id = ? AND scan_job_id = ? AND EXISTS (SELECT 1 FROM scan_jobs WHERE id = ? AND user_id = ?)').run(site, l.id, jobId, jobId, tenantId)
-      if (r.reason === 'ok' || r.reason === 'none_published') { try { db.prepare('DELETE FROM lead_enrichments WHERE lead_id = ? AND tenant_id = ? AND connector = ? AND kind = ?').run(l.id, tenantId, 'sitecrawl', DOMAIN_UNRESOLVED_KIND) } catch { /* note only */ } }
-      if (!companyFirstContacts && (r.reason === 'ok' || r.reason === 'none_published')) { try { recordEmailGuesses(db, tenantId, l.id, site, [...(localsBySite.get(site) ?? [])], r.found.filter(f => f.kind === 'person').map(f => f.value), { env: deps.env ?? process.env, homeText: r.homeText, where, seen: [...(seenBySite.get(site)?.values() ?? [])] }) } catch { /* never affects the crawl */ } }
+      if (!phoneOnly && (r.reason === 'ok' || r.reason === 'none_published')) await db.run('UPDATE leads SET company_domain = ? WHERE id = ? AND scan_job_id = ? AND EXISTS (SELECT 1 FROM scan_jobs WHERE id = ? AND user_id = ?)', [site, l.id, jobId, jobId, tenantId])
+      if (r.reason === 'ok' || r.reason === 'none_published') { try { await db.run('DELETE FROM lead_enrichments WHERE lead_id = ? AND tenant_id = ? AND connector = ? AND kind = ?', [l.id, tenantId, 'sitecrawl', DOMAIN_UNRESOLVED_KIND]) } catch { /* note only */ } }
+      if (!companyFirstContacts && (r.reason === 'ok' || r.reason === 'none_published')) { try { await recordEmailGuesses(d, tenantId, l.id, site, [...(localsBySite.get(site) ?? [])], r.found.filter(f => f.kind === 'person').map(f => f.value), { env: deps.env ?? process.env, homeText: r.homeText, where, seen: [...(seenBySite.get(site)?.values() ?? [])] }) } catch { /* never affects the crawl */ } }
       if (!companyFirstContacts && displayCountry && (r.reason === 'ok' || r.reason === 'none_published') && publishedDisplayOffice(r.locationPages ?? [], where, l.company, displayCountry)) {
-        try { recordPublishedDisplay(db, tenantId, l.id, site, where, r.found.filter(f => f.kind === 'person'), [...(displaySeenBySite.get(site)?.values() ?? [])]) } catch { /* never affects the crawl */ }
+        try { await recordPublishedDisplay(db, tenantId, l.id, site, where, r.found.filter(f => f.kind === 'person'), [...(displaySeenBySite.get(site)?.values() ?? [])]) } catch { /* never affects the crawl */ }
       }
       let n = 0
       // Provenance of the domain choice. One row per (domain, basis), so a later scan that reaches the same domain a weaker way adds a row
@@ -2712,21 +2732,20 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
       // identity test, so a probed or link-selected domain is recorded as such and never as verified ownership.
       if (r.reason === 'ok' || r.reason === 'none_published') {
         const basis = basisOf.get(site) ?? 'name_probe'
-        addEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'domain', value: `${site}|${basis}`, label: domainBasisToken(basis), confidence: null, source_url: basis === 'name_probe' ? `https://${site}/` : (sourceOf.get(site) ?? ev?.finalUrl ?? l.source_url).slice(0, 500), source_date: today, retrieved_at: Math.floor((deps.now ?? Date.now()) / 1000) })
+        await writeEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'domain', value: `${site}|${basis}`, label: domainBasisToken(basis), confidence: null, source_url: basis === 'name_probe' ? `https://${site}/` : (sourceOf.get(site) ?? ev?.finalUrl ?? l.source_url).slice(0, 500), source_date: today, retrieved_at: Math.floor((deps.now ?? Date.now()) / 1000) })
         // Preserve the page that supplied positive office evidence and its own fetch time.
-        const proofPage = locationProof && db.prepare('SELECT fetched_at FROM crawl_pages WHERE tenant_id = ? AND scan_job_id = ? AND site = ? AND url = ?')
-          .get(tenantId, jobId, site, locationProof.url) as { fetched_at: number } | undefined
+        const proofPage = locationProof && await db.get<{ fetched_at: number }>('SELECT fetched_at FROM crawl_pages WHERE tenant_id = ? AND scan_job_id = ? AND site = ? AND url = ?', [tenantId, jobId, site, locationProof.url])
         const checkedAt = proofPage?.fetched_at ?? Math.floor((deps.now ?? Date.now()) / 1000)
         const proofLabel = locationProof ? `identity-check-v2: ${locationProof.fields ? 'source page fields' : locationProof.posting ? 'employer posting' : 'first-party'} location evidence: ${locationProof.excerpt}` : 'identity-check-v2: homepage names the company and the place or address agrees'
-        addEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'domain_check', value: `${site}|identity_checked`, label: proofLabel.slice(0, 200), confidence: null, source_url: locationProof?.url ?? `https://${site}/`, source_date: new Date(checkedAt * 1000).toISOString().slice(0, 10), retrieved_at: checkedAt })
+        await writeEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'domain_check', value: `${site}|identity_checked`, label: proofLabel.slice(0, 200), confidence: null, source_url: locationProof?.url ?? `https://${site}/`, source_date: new Date(checkedAt * 1000).toISOString().slice(0, 10), retrieved_at: checkedAt })
       }
       for (const t of r.tech ?? []) {
         const e: Enrichment = { connector: 'sitecrawl', kind: 'tech', value: t.name.slice(0, 254), label: `seen on the company website (${t.where})`.slice(0, 200), confidence: null, source_url: `https://${site}/`, source_date: today, retrieved_at: Math.floor((deps.now ?? Date.now()) / 1000) }
-        addEnrichment(db, tenantId, l.id, e); n++
+        await writeEnrichment(db, tenantId, l.id, e); n++
       }
       // #389: this crawl's dated technology observation (what the homepage showed, and whether it could show absence at all), then any
       // change against this tenant's earlier comparable observations of the same domain. Not counted in n; never affects the crawl.
-      techBranch(db, tenantId, jobId, l.id, site, r, Math.floor((deps.now ?? Date.now()) / 1000), deps.env)
+      await techBranchDb(db, tenantId, jobId, l.id, site, r, Math.floor((deps.now ?? Date.now()) / 1000), deps.env)
       // A guessed site passed the name AND location checks, but the evidence never linked it: say so on every contact.
       const guessed = (basisOf.get(site) ?? 'name_probe') === 'name_probe'
       let named = 0
@@ -2742,11 +2761,11 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
               q.hostname.replace(/^www\./, '') === site ? q.origin : null
           } catch { return null }
         })() : null
-        const reviewed = currentReviewedDomain(db, tenantId, l.id) === site
+        const reviewed = await currentReviewedDomainDb(db, tenantId, l.id) === site
         const allowed = (r.reason === 'ok' || r.reason === 'none_published') &&
-          domainRelationship(db, tenantId, l.id, site) === 'established' && (ownOrigin || reviewed)
+          await domainRelationshipDb(db, tenantId, l.id, site) === 'established' && (ownOrigin || reviewed)
         const strictPages = strictSeenForRead.get(r)
-        const confirmedSite = (r.reason === 'ok' || r.reason === 'none_published') && domainConfirmed(db, tenantId, l.id, site)
+        const confirmedSite = (r.reason === 'ok' || r.reason === 'none_published') && await domainConfirmedDb(db, tenantId, l.id, site)
         if (allowed || confirmedSite) {
           // Only retain numbers on pages checked for THIS company. The distinct
           // kind keeps a switchboard out of direct-contact and approval logic.
@@ -2754,14 +2773,14 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
             strictPages?.has(f.url) && f.url.length <= 500 && phonePageOnSite(f.url, site))
           const f = primaryCompanyLine(lines, site, l.source_url, row => row.value, row => row.url)
           if (f && strictPages) {
-            addEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'company_phone', value: f.value,
+            await writeEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'company_phone', value: f.value,
               label: f.label, confidence: null, source_url: f.url, source_date: today,
               retrieved_at: strictPages.get(f.url)!.at })
             n++
           }
         }
         if (phoneOnly) {
-          audit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: site, status: r.reason, results: n })
+          await writeAudit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: site, status: r.reason, results: n })
           return
         }
         const strictBuyers: { person: string; quote: string; name: string; email: string | null; source: string; at: number }[] = []
@@ -2791,9 +2810,9 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
             !/\s(?:at|@|for|with)\s+\S/i.test(titleOf(f)))
           const buyer = chooseSiteBuyer(own, buyerRoles)
           if (buyer && allowedContact({ name: buyer.value.split(',')[0] })) {
-            addEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'person', value: buyer.value.slice(0, 254), label: FALLBACK_BUYER_LABEL, confidence: null,
+            await writeEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'person', value: buyer.value.slice(0, 254), label: FALLBACK_BUYER_LABEL, confidence: null,
               source_url: buyer.url.slice(0, 500), source_date: today, retrieved_at: Math.floor((deps.now ?? Date.now()) / 1000) }); n++; named++
-            try { audit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: site, status: `buyer_fallback basis=${basisOf.get(site) ?? 'unknown'}`.slice(0, 180), results: 1 }) } catch { /* trace only */ }
+            try { await writeAudit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: site, status: `buyer_fallback basis=${basisOf.get(site) ?? 'unknown'}`.slice(0, 180), results: 1 }) } catch { /* trace only */ }
           }
         }
         // Current product readiness selects person and route independently.
@@ -2801,7 +2820,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         if (strictBuyers.length === 1 && allowedContact(strictBuyers[0])) {
           const buyer = strictBuyers[0]
           const dated = { source_url: buyer.source, source_date: new Date(buyer.at * 1000).toISOString().slice(0, 10), retrieved_at: buyer.at }
-          addEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'person', value: buyer.person,
+          await writeEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'person', value: buyer.person,
             label: COMPANY_FIRST_ROLE_LABEL + buyer.quote, confidence: null, ...dated }); n++; named++
           if (buyer.email && hasCompanyFirstBudget(ownedJob.run_budget)) {
             await recordCompanyFirstPublishedDisplay(db, tenantId, l.id, jobId, ownedJob.attempts, { domain: site,
@@ -2809,7 +2828,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
           }
           // Exact own-site published addresses do not require US geography evidence.
           if (buyer.email) {
-            addEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'email', value: buyer.email,
+            await writeEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'email', value: buyer.email,
               label: contextLabel({ excerpt: buyer.name + ' | ' + buyer.email, source_url: buyer.source }), confidence: null, ...dated }); n++
           }
         }
@@ -2818,18 +2837,18 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         // site read for THIS lead (established or identity-confirmed) and printed on that site, never press, support, careers or billing.
         if (allowed || confirmedSite) {
           const row = companyRouteRow(r.found, site, Math.floor((deps.now ?? Date.now()) / 1000), today)
-          if (row && allowedContact({ email: row.value })) { addEnrichment(db, tenantId, l.id, row); n++; routeStored = true }
+          if (row && allowedContact({ email: row.value })) { await writeEnrichment(db, tenantId, l.id, row); n++; routeStored = true }
         }
         // #1122 step 3: still no buyer on a confirmed site that links exactly one LinkedIn company page -> one read of that page's People
         // list in the user's own browser (the dazl LinkedIn Reader), only when the workspace set it up. Nothing is fetched from LinkedIn here.
         if (confirmedSite && buyerRoles && named === 0 && r.linkedinPeople && allowedContact('people')) {
-          try { await enqueueCompanyPeople(asDb(db), tenantId, jobId, l.id, r.linkedinPeople) } catch { /* the queue is optional */ }
+          try { await enqueueCompanyPeople(db, tenantId, jobId, l.id, r.linkedinPeople) } catch { /* the queue is optional */ }
         }
       } else for (const f of r.found) {
         const baseLabel = guessed && profileFromListedLabel(f.label) ? 'listed with this title on this company page, not verified as current staff' : f.label
         const label = guessed ? `${baseLabel}; site found by name search and location match, not linked from the source` : f.label
         const e: Enrichment = { connector: 'sitecrawl', kind: f.kind, value: f.value.slice(0, 254), label: label.slice(0, 200), confidence: null, source_url: f.url.slice(0, 500), source_date: today, retrieved_at: Math.floor((deps.now ?? Date.now()) / 1000) }
-        addEnrichment(db, tenantId, l.id, e); n++
+        await writeEnrichment(db, tenantId, l.id, e); n++
         if (f.kind === 'person' && (!buyerRoles || buyerTitle(titleOf(f), buyerRoles))) named++
       }
       if ((r.reason === 'ok' || r.reason === 'none_published') && r.buyerPages) deps.onBuyerRead?.({ site, pages: r.buyerPages, stored: named })
@@ -2838,7 +2857,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
       // during the scan, as the same published contact the "Find work email" button gives for free. Published, never a guess; on this
       // lead's confirmed site only; the label names the person and says where it was printed.
       // Run 679a7354 (HowGood): no buyer on the site, but the lead's own posting names one. Only on a site established for this lead.
-      const postRef = named === 0 && buyerRoles && (r.reason === 'ok' || r.reason === 'none_published') && domainRelationship(db, tenantId, l.id, site) === 'established' ? atsPostingRef(l.source_url) : null
+      const postRef = named === 0 && buyerRoles && (r.reason === 'ok' || r.reason === 'none_published') && await domainRelationshipDb(db, tenantId, l.id, site) === 'established' ? atsPostingRef(l.source_url) : null
       // the lead's own board only: the posting's org token is this company / this confirmed site's name (Qodo #1513 a)
       if (postRef && buyerRoles && !deps.signal?.aborted && (postingOrgIs(postRef.org, site) || norm(postRef.org) === norm(l.company))) {
         let rec: ReturnType<typeof atsRecord> = null
@@ -2846,12 +2865,12 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         const b = rec && rec !== 'missing' ? reportsToBuyer(`${rec.header} ${rec.description}`, buyerRoles) : null
         if (b && allowedContact({ name: b.name })) {
           const at = Math.floor((deps.now ?? Date.now()) / 1000)
-          addEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'person', value: `${b.name}, ${b.title}`.slice(0, 120), label: OWN_POSTING_PERSON_LABEL, confidence: null, source_url: l.source_url.slice(0, 500), source_date: today, retrieved_at: at }); n++; named++
+          await writeEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'person', value: `${b.name}, ${b.title}`.slice(0, 120), label: OWN_POSTING_PERSON_LABEL, confidence: null, source_url: l.source_url.slice(0, 500), source_date: today, retrieved_at: at }); n++; named++
           // PM (#1513 review): the site's own role mailbox is the COMPANY's contact route, never the buyer's email. It is stored under its own
           // kind (company_route), which no recipient, email count or actionability route reads.
           if (companyFirstContacts && !routeStored) {
             const row = companyRouteRow(r.found, site, at, today)
-            if (row && allowedContact({ email: row.value })) { addEnrichment(db, tenantId, l.id, row); n++ }
+            if (row && allowedContact({ email: row.value })) { await writeEnrichment(db, tenantId, l.id, row); n++ }
           }
         }
       }
@@ -2859,15 +2878,16 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         const have = new Set(r.found.filter(f => f.kind === 'email').map(f => f.value.toLowerCase()))
         for (const f of r.found) {
           if (f.kind !== 'person') continue
-          const pub = publishedCandidateFor(db, tenantId, l.id, f.value.split(',')[0] ?? '')
+          const fullName = f.value.split(',')[0] ?? ''
+          const pub = 'kind' in d ? await publishedCandidateForDb(db, tenantId, l.id, fullName) : publishedCandidateFor(d, tenantId, l.id, fullName)
           if (!pub || !sameSite(pub.address.split('@')[1] ?? '', site) || have.has(pub.address.toLowerCase())) continue
           have.add(pub.address.toLowerCase())
           const excerpt = `${f.value}: their own address, printed on the company website`
           const label = `${contextLabel({ excerpt, source_url: pub.url })}${guessed ? '; site found by name search and location match, not linked from the source' : ''}`
-          addEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'email', value: pub.address.toLowerCase().slice(0, 254), label: label.slice(0, 200), confidence: null, source_url: pub.url.slice(0, 500), source_date: today, retrieved_at: Math.floor((deps.now ?? Date.now()) / 1000) }); n++
+          await writeEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'email', value: pub.address.toLowerCase().slice(0, 254), label: label.slice(0, 200), confidence: null, source_url: pub.url.slice(0, 500), source_date: today, retrieved_at: Math.floor((deps.now ?? Date.now()) / 1000) }); n++
         }
       }
-      audit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: site, status: r.reason, results: n })
+      await writeAudit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: site, status: r.reason, results: n })
       if (r.reason === 'ok' || r.reason === 'none_published') deps.onContactReadComplete?.(l.id)
     }
     // #1037: leads are read CONCURRENTLY (a few at a time) instead of one after another, so more of the scan's leads get their own site checked
@@ -2889,12 +2909,14 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
     if (!deps.leads && !deps.signal?.aborted) {
       try {
         const picked = new Set(leads.map(l => l.id))
-        const rest = db.prepare("SELECT id, source_url, review_reason, confidence FROM leads WHERE scan_job_id = ? AND company <> '' AND company_domain IS NULL AND quarantined_at IS NULL LIMIT 200").all(jobId) as { id: string; source_url: string; review_reason: string | null; confidence: number | null }[]
+        const rest = await db.all<{ id: string; source_url: string; review_reason: string | null; confidence: number | null }>(`SELECT l.id, l.source_url, l.review_reason, l.confidence
+          FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE j.id = ? AND j.user_id = ?
+          AND l.company <> '' AND l.company_domain IS NULL AND l.quarantined_at IS NULL LIMIT 200`, [jobId, tenantId])
         const eligible = (x: { review_reason: string | null; confidence: number | null }) => (x.review_reason === null && x.confidence !== null) || (x.review_reason !== null && crawlEligibleHolds().includes(x.review_reason))
         for (const x of rest) {
-          if (picked.has(x.id) || db.prepare('SELECT 1 FROM lead_enrichments WHERE lead_id = ? AND tenant_id = ? AND connector = ? AND kind = ?').get(x.id, tenantId, 'sitecrawl', DOMAIN_UNRESOLVED_KIND)) continue
+          if (picked.has(x.id) || await db.get('SELECT 1 FROM lead_enrichments WHERE lead_id = ? AND tenant_id = ? AND connector = ? AND kind = ?', [x.id, tenantId, 'sitecrawl', DOMAIN_UNRESOLVED_KIND])) continue
           // a lead the crawl would check but did not reach (it reads the scan's top leads only) is told that, not that it is "held"
-          recordDomainUnresolved(db, tenantId, x, eligible(x) ? 'probe_limit_reached' : 'not_checked', today, Math.floor((deps.now ?? Date.now()) / 1000))
+          await recordDomainUnresolved(db, tenantId, x, eligible(x) ? 'probe_limit_reached' : 'not_checked', today, Math.floor((deps.now ?? Date.now()) / 1000))
         }
       } catch { /* a note only (an older leads table without these columns): never fails the crawl */ }
     }

@@ -48,7 +48,11 @@ function readSync(db: Database.Database, tenantId: string, leadId: string): { le
 }
 async function readDb(db: Db, tenantId: string, leadId: string): Promise<{ lead: ReviewLead | undefined; rows: EvRow[] } | null> {
   let rows: EvRow[]
-  try { rows = await db.all<EvRow>(ROWS_IN_ORDER_SQL, [leadId, tenantId]) } catch { return null }
+  try { rows = await db.all<EvRow>(ROWS_IN_ORDER_SQL, [leadId, tenantId]) }
+  catch (e) {
+    if (db.kind !== 'sqlite' || !/no such column: insert_seq/i.test(String((e as Error)?.message))) return null
+    try { rows = await db.all<EvRow>(ROWS_SQL, [leadId, tenantId]) } catch { return null }
+  }
   let lead: ReviewLead | undefined
   try { lead = await db.get<ReviewLead>(LEAD_SQL, [leadId, tenantId]) } catch { lead = undefined }
   return { lead, rows }
@@ -68,6 +72,10 @@ export function domainConfirmed(db: Database.Database, tenantId: string, leadId:
 }
 export function currentReviewedDomain(db: Database.Database, tenantId: string, leadId: string): string | null {
   const ev = readSync(db, tenantId, leadId)
+  return ev ? reviewedFrom(ev.lead, ev.rows) : null
+}
+export async function currentReviewedDomainDb(db: Db, tenantId: string, leadId: string): Promise<string | null> {
+  const ev = await readDb(db, tenantId, leadId)
   return ev ? reviewedFrom(ev.lead, ev.rows) : null
 }
 export function domainConfirmedFromRows(lead: ReviewLead | undefined, rows: EvRow[], domain: string | null | undefined): boolean {

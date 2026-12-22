@@ -4,7 +4,7 @@
 import type Database from 'better-sqlite3'
 import { placeAgreement, cityScoped, US_STATES } from './place-agreement.ts'
 import { countriesIn } from './countries.ts'
-import { addEnrichment } from '../connectors/store.ts'
+import { addEnrichment, type Enrichment } from '../connectors/store.ts'
 import { domainConfirmed } from '../signals/domain-basis.ts'
 import { WHY_MAX } from './score.ts'
 
@@ -194,8 +194,11 @@ export function contactRejectionCode(reason: string): RejectionCode {
 const KEPT_KINDS = ['contact', 'person', 'email', 'phone']
 // A refused record is kept as a labelled row beside the lead (shown on the card as the reason, never counted as a contact).
 export function recordContactRejection(db: Database.Database, tenantId: string, leadId: string, r: { connector: string; reason: string; sourceUrl: string }): void {
+  addEnrichment(db, tenantId, leadId, contactRejectionRow(r))
+}
+export function contactRejectionRow(r: { connector: string; reason: string; sourceUrl: string }): Enrichment {
   const url = /^https?:\/\//.test(r.sourceUrl) ? r.sourceUrl : 'https://invalid.example/'
-  addEnrichment(db, tenantId, leadId, { connector: r.connector, kind: REJECTED_KIND, value: r.reason.slice(0, 254), label: contactRejectionCode(r.reason), confidence: null, source_url: url.slice(0, 500), source_date: new Date().toISOString().slice(0, 10), retrieved_at: Math.floor(Date.now() / 1000) })
+  return { connector: r.connector, kind: REJECTED_KIND, value: r.reason.slice(0, 254), label: contactRejectionCode(r.reason), confidence: null, source_url: url.slice(0, 500), source_date: new Date().toISOString().slice(0, 10), retrieved_at: Math.floor(Date.now() / 1000) }
 }
 // Last line of defence, run once enrichment has written its contacts: a contact that came from the company's OWN site (sitecrawl) is kept only while its SOURCE is the lead's confirmed domain - the page
 // is on that domain and a published email is at that domain. A lead with no confirmed domain keeps no site contact. Anything else is removed and the refusal is recorded beside the lead (a refused
