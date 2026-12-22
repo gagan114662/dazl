@@ -34,6 +34,8 @@ export function engineRequest(query: string, offer: string | null): string {
   return `${offer?.trim() ? `I sell: ${part(offer)}. ` : ''}I want: ${part(query)}.`
 }
 
+type EngineOwnership = 'yes' | 'stopped' | 'taken_over'
+
 export interface EngineRunOptions {
   customer: string
   request: string
@@ -48,7 +50,7 @@ export interface EngineRunOptions {
   /** Called once with a newly started search's id, before the first poll: the caller saves it on the scan. */
   onStarted: (id: string) => void | Promise<void>
   /** Asked before every poll. 'stopped': the scan was ended, so its search is stopped. 'taken_over': another attempt owns the scan and its search. */
-  owned?: () => 'yes' | 'stopped' | 'taken_over'
+  owned?: () => EngineOwnership | Promise<EngineOwnership>
   now?: () => number
   sleep?: (ms: number) => Promise<void>
 }
@@ -168,7 +170,7 @@ export async function runLeadEngine(client: LeadEngineClient, opts: EngineRunOpt
   let view: Record<string, unknown> | null = null
   let misses = 0, why: CutShort | null = null, askedAt = 0, stopFailed = false
   for (;;) {
-    const own = opts.owned?.() ?? 'yes'
+    const own = opts.owned ? await opts.owned() : 'yes'
     if (own !== 'yes') {
       if (own === 'stopped') await tryStop()
       throw new LeadEngineFailure('abandoned', undefined, true, true)

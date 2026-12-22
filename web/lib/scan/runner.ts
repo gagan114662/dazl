@@ -2105,9 +2105,9 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   }
   const market = resolveSearchMarket(job.query!, profile, await readAccountMarket(scanDb, job.user_id))
   // A reservation that is refused ends this attempt before the engine branch: a search an earlier attempt saved is stopped first.
-  const loop = viaEngine ? undefined : { db, job: job.id, tenant: job.user_id, attempt: job.attempts }
+  const loop = viaEngine ? undefined : { db: scanDb, job: job.id, tenant: job.user_id, attempt: job.attempts }
   const reserve = async () => spendGuards.length
-    ? await reserveNativeSearch(spendGuards, reserveUsd, () => assertOwned(db, job), loop)
+    ? await reserveNativeSearch(spendGuards, reserveUsd, () => assertOwned(scanDb, job), loop)
     : await reserveScanSpend('llm.anthropic.web_search', () => reserveUsd)
   // Hermes completions reserve individually at their bounded transport, so a Hermes run takes no hold here. The lead engine is a
   // paid web search with no per-call gate of its own: whenever it is asked, the hold is taken first, Hermes or not.
@@ -2165,11 +2165,11 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     if (viaEngine && engineCfg) {
       // The claim is renewed before every poll. A scan that was ended (or ran out of its own time) has its search stopped; one that
       // another attempt holds, or will pick up, keeps its search: that attempt polls the id saved below.
-      const owned = () => {
-        try { assertOwned(db, job); return 'yes' as const } catch (e) {
+      const owned = async () => {
+        try { await assertOwned(scanDb, job); return 'yes' as const } catch (e) {
           lost = e
-          const row = db.prepare('SELECT status, attempts FROM scan_jobs WHERE id = ? AND user_id = ?').get(job.id, job.user_id) as { status: string; attempts: number } | undefined
-          return row && (row.status === 'pending' || (row.status === 'running' && row.attempts !== job.attempts)) ? 'taken_over' as const : 'stopped' as const
+          const row = await scanDb.get<{ status: string; attempts: number | string }>('SELECT status, attempts FROM scan_jobs WHERE id = ? AND user_id = ?', [job.id, job.user_id])
+          return row && (row.status === 'pending' || (row.status === 'running' && Number(row.attempts) !== job.attempts)) ? 'taken_over' as const : 'stopped' as const
         }
       }
       try { run = await runLeadEngine(leadEngineClient(engineCfg, fetchImpl ?? fetch), {
@@ -2829,8 +2829,8 @@ async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Pro
             (spendGuards.some(g => g.refused || !(g.reservedUsd + est.estimatedUsd + COMPANY_FIRST_DOWNSTREAM_RESERVE_USD <= g.limitUsd)) ||
               !(await poolRoomFor(spendGuards, est.estimatedUsd + COMPANY_FIRST_DOWNSTREAM_RESERVE_USD)) ||
               !(await scanCapRoomFor(est.estimatedUsd + COMPANY_FIRST_DOWNSTREAM_RESERVE_USD)))) throw new OptionalAngleNoRoom()
-          const hold = await reserveNativeSearch(spendGuards, est.estimatedUsd, () => assertOwned(db, job),
-            { db, job: job.id, tenant: job.user_id, attempt: job.attempts, direct: true })
+          const hold = await reserveNativeSearch(spendGuards, est.estimatedUsd, () => assertOwned(scanDb, job),
+            { db: scanDb, job: job.id, tenant: job.user_id, attempt: job.attempts, direct: true })
           paidPrepared = est
           reportSearch(est, null)
           return {

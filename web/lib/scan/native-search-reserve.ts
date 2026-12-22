@@ -7,11 +7,11 @@ export const NATIVE_SEARCH_ESTIMATED_CEILING_USD = 3.50
 
 // Native search is deliberately a separate soft-estimate lane. All existing reservation caps are kept, including
 // the stricter statutory/configured job cap and the owner's day/month windows; no estimate is a provider billing limit.
-export async function reserveNativeSearch(guards: SpendGuard[], usd: number, checkOwned: () => void,
+export async function reserveNativeSearch(guards: SpendGuard[], usd: number, checkOwned: () => void | Promise<void>,
   loop?: { db: DbLike; tenant: string; job: string; attempt: number; direct?: boolean }) {
   if (!Number.isFinite(usd) || usd <= 0 || !guards.length) throw new SpendRefused('cost_invalid')
   if (usd > NATIVE_SEARCH_ESTIMATED_CEILING_USD) throw new SpendRefused('over_limit')
-  checkOwned()
+  await checkOwned()
   const g = guards.map(x => {
     if (!(x instanceof PooledGuard) || x.trackPending) return x
     const tracked = new PooledGuard(x.pool, { trackPending: true })
@@ -25,7 +25,7 @@ export async function reserveNativeSearch(guards: SpendGuard[], usd: number, che
   const loopGuard = loop && nativePendingId ? g.some(x => !(x instanceof PooledGuard)) ? 'job' : 'cap' : undefined
   let transport
   try {
-    checkOwned()
+    await checkOwned()
     let ownerBooking: { id: string; bookedAt: number; loopGuard?: 'job' | 'cap' } | undefined
     if (nativePendingId) {
       const pool = [...held.pending.keys()][0]
@@ -79,7 +79,7 @@ export async function reserveNativeSearch(guards: SpendGuard[], usd: number, che
   return {
     async beforeDispatch() {
       if (finished) throw new SpendRefused('ownership_lost')
-      checkOwned()
+      await checkOwned()
       if (!loop || !loopGuard || !nativePendingId) return
       const prefix = 'native_loop:' + loopGuard + ':'
       // Direct search already has a typed single-request receipt. A retry is possible
