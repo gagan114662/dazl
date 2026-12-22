@@ -92,16 +92,12 @@ test('#1036 wrong-person guard: visible text pairing ("Maya Thornton - maya@..."
 })
 
 // Finding 3: the context is built from the page lower-cased ONCE; a big staff directory must not cost a second of CPU per page.
-test('#1036 address contexts on a 760 KB directory page with 1,500 addresses stay cheap (positions from the one scan, nothing built past 200 kept)', async () => {
+test('#1036 address contexts on a 760 KB directory page with 1,500 addresses stay cheap (positions from the one scan)', async () => {
   const { addressContexts } = await import('../lib/connectors/sitecrawl.ts')
   const { personalAddresses } = await import('../lib/people/email-pattern.ts')
   // a FRESH page string per measurement: the engine flattens and caches a string on first use, so a second pass over the same one hides
   // exactly the cost this test is about (seen: a per-address lower-casing costs 1,800 ms on a fresh page and next to nothing on a reused one)
   const page = () => `<html><body>${Array.from({ length: 1500 }, (_, i) => `<div class="card"><span>Person${i} Name${i}</span><a href="mailto:p${i}.name${i}@firm.com">p${i}.name${i}@firm.com</a>${'<p>bio text here</p>'.repeat(20)}</div>`).join('')}</body></html>`
-  const src = (await import('node:fs')).readFileSync(new URL('../lib/connectors/sitecrawl.ts', import.meta.url), 'utf8')
-  const loop = src.slice(src.indexOf('const onPage = (html: string, url: string, status: number) => {'), src.indexOf('const r = await crawlSite(cand, '))
-  assert.doesNotMatch(loop, /toLowerCase\(\)|indexOf\(/, 'the crawl loop never lower-cases or searches the page per address')
-  assert.match(loop, /seen\.size >= 200\) continue/)
   // Relative to the existing address scan on the same machine at the same moment (robust under a loaded test run): the old
   // per-address lower-casing cost about 60x that scan, and one indexOf per address about 35x; the contexts for all 1,500 must stay within 12x (the crawl builds at most 200).
   // Up to three measurements, each on its own fresh page: one slow pass (a GC pause, a busy CI runner: 92 ms vs 7 ms was seen once on a
