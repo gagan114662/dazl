@@ -13,7 +13,7 @@ SROOT=/srv/dazl-staging; SRELS=/srv/dazl-staging-releases; SPORT=3200; FORGE_DIR
 TOOLS=$ROOT/tools-staging; SRC=$ROOT/staging-src
 install -d -m 755 "$TOOLS" "$FORGE_DIR" "$FORGE_DIR/staging"
 # root-owned copy of the repository's ops/ folder: pull-prebuilt.sh refuses a deploy script the service account could replace
-cp -a "$REPO/ops" "$TOOLS/ops"; find "$TOOLS/ops" -name __pycache__ -prune -exec rm -rf {} +; chown -R root:root "$TOOLS"; chmod -R go-w "$TOOLS"
+cp -a "$SNAP/ops" "$TOOLS/ops"; chown -R root:root "$TOOLS"; chmod -R go-w "$TOOLS"
 chmod 644 "$TOOLS"/ops/health-smoke.mjs
 install -d -m 755 /etc/dazl-staging /var/lib/dazl-staging /var/lib/dazl-rehearsal-prod
 install -d -o "$SVC_USER" -g "$SVC_USER" -m 750 "$SROOT" /var/lib/dazl-staging
@@ -31,10 +31,10 @@ git init -q --bare -b main "$ORIGIN"; git init -q -b main "$SRC"; git -C "$SRC" 
 declare -A SSHA SCHUNK
 stage_commit() { # <letter> <lockfile version> [unhealthy]
   local g=$1 lock=$2 bad=${3:-} sha b abi
-  rm -rf "$SRC/ops" "$SRC/web"; cp -a "$REPO/ops" "$SRC/ops"; find "$SRC/ops" -name __pycache__ -prune -exec rm -rf {} +
+  rm -rf "$SRC/ops" "$SRC/web"; cp -a "$SNAP/ops" "$SRC/ops"
   install -d "$SRC/web/scripts"
-  printf '{\n  "name": "dazl-rehearsal-app",\n  "private": true,\n  "scripts": { "db:migrate": "node rehearsal-migrate.js" }\n}\n' > "$SRC/web/package.json"
-  cp "$REPO/ops/prod-rehearsal/app/migrate.js" "$SRC/web/rehearsal-migrate.js"
+  printf '{\n  "name": "dazl-rehearsal-app",\n  "private": true,\n  "scripts": { "db:migrate": "python3 -I rehearsal-migrate.py" }\n}\n' > "$SRC/web/package.json"
+  printf 'import os, sqlite3\nc = sqlite3.connect(os.environ["DB_PATH"]); c.execute("update rehearsal set note = ?", ("migrated-%s",)); c.commit()\n' "$g" > "$SRC/web/rehearsal-migrate.py"
   echo 'console.log("rehearsal seed: nothing to seed")' > "$SRC/web/scripts/staging-seed.mts"
   printf '{\n  "name": "dazl-rehearsal-app",\n  "version": "%s",\n  "lockfileVersion": 3,\n  "requires": true,\n  "packages": { "": { "name": "dazl-rehearsal-app", "version": "%s" } }\n}\n' "$lock" "$lock" > "$SRC/web/package-lock.json"
   printf 'staging generation %s\n' "$g" > "$SRC/web/GENERATION"
@@ -79,6 +79,7 @@ for _ in $(seq 30); do curl -s --cacert "$ROOT/forge.pem" -o /dev/null --max-tim
 [ "$(curl -s --cacert "$ROOT/forge.pem" -o /dev/null -w '%{http_code}' --max-time 3 "https://localhost:8443/staging/staging-prebuilt-${SSHA[A]}.json")" = 200 ] || { cat "$ROOT/forge.log" >&2; fail "the synthetic forge does not answer"; }
 
 SLOCAL=http://127.0.0.1:$SPORT
+db_note() { sudo -u "$SVC_USER" python3 -I -c 'import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute("select note from rehearsal").fetchone()[0])' /var/lib/dazl-staging/app.db; }
 stage() { # <generation>: the installed pull-prebuilt.sh asked for that commit, as a release check asks; prints its log; returns its status
   local g=$1 rc=0
   cd / # the service account runs git and node from here, and cannot enter the runner's checkout
@@ -105,14 +106,20 @@ live_is() { # <generation>: the service reports that commit, healthy, and curren
 
 stage A || fail "pull-prebuilt.sh did not stage generation A"
 live_is A; chunk_ok A 200
+[ "$(db_note)" = migrated-A ] || fail "A's migration did not change the database: $(db_note)"
 echo "staged A: its build is live, healthy and serving its page file"
 stage B || fail "pull-prebuilt.sh did not stage generation B"
 live_is B; chunk_ok B 200; chunk_ok A 200
+[ "$(db_note)" = migrated-B ] || fail "B's migration did not change the database: $(db_note)"
 echo "staged B: B is live, and the page file only A built is still served with A's bytes"
 # C starts but never answers healthy: deploy.sh must put B back, with the database restored
 if stage C; then fail "a release that never answered healthy was left live"; fi
+# C really started and answered unhealthy (not a failed restart): its process logged its start, and deploy.sh named the health gate
+journalctl -u "$UNIT" --no-pager -o cat 2>/dev/null | grep -qF "rehearsal stand-in: commit ${SSHA[C]}" || fail "the service never started release C"
+grep -qF "/api/health never answered ok with commit ${SSHA[C]}" "$ROOT/stage-C.log" || fail "the rollback was not caused by C answering unhealthy"
+! grep -qF "the restart command failed" "$ROOT/stage-C.log" || fail "C failed to restart rather than answering unhealthy"
 grep -q "rolled back: ${SSHA[B]} is live again" "$ROOT/stage-C.log" || fail "the deploy did not say it rolled back to B"
 live_is B; chunk_ok B 200; chunk_ok A 200; chunk_ok C 404
 [ ! -e "$SRELS/${SSHA[C]}" ] || fail "the failed release C was left on disk"
-[ "$(sudo -u "$SVC_USER" python3 -I -c 'import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute("select note from rehearsal").fetchone()[0])' /var/lib/dazl-staging/app.db)" = before ] || fail "the database is not the one from before the failed release"
+[ "$(db_note)" = migrated-B ] || fail "the database is not the one from before C's migration (it says $(db_note)); C migrated it to migrated-C"
 echo "rolled back C: B is live again with A's page file still served, and C's file is gone"

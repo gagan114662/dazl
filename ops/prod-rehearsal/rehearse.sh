@@ -85,8 +85,9 @@ on_exit() {
 trap on_exit EXIT
 
 # --- helpers that look at what is served
-served() { # <url> <out-file>: prints the HTTP status (000 when nothing answers); never follows a redirect
-  curl -sS --max-time 15 -o "$2" -w '%{http_code}' "$1" 2>/dev/null || true
+served() { # <url> <out-file>: prints the HTTP status, or 000 when nothing answers or the transfer did not complete; never follows a redirect
+  local code
+  if code=$(curl -sS --max-time 15 -o "$2" -w '%{http_code}' "$1" 2>/dev/null); then echo "$code"; else echo 000; fi
 }
 identity() { # <base-url>: prints "<commit> <instance>" from /api/health, or "- -"
   curl -sS --max-time 10 "$1/api/health" 2>/dev/null | python3 -c 'import json,sys
@@ -199,6 +200,7 @@ cat > "$CADDYFILE" <<C
 {
 	# rehearsal only: certificates from Caddy's own local authority, which this machine trusts
 	local_certs
+	default_bind 127.0.0.1 [::1]
 	skip_install_trust
 }
 
@@ -248,7 +250,7 @@ printf '{\n  "name": "dazl-rehearsal-app",\n  "private": true,\n  "scripts": { "
 cp "$HERE/app/migrate.js" "$SRC/web/rehearsal-migrate.js"
 generation() { # <letter> <lockfile version> [names-missing-bundle]
   local g=$1 lock=$2 defect=${3:-} sha b chunk signup_src
-  rm -rf "$SRC/ops"; cp -a "$REPO/ops" "$SRC/ops"; find "$SRC/ops" -name __pycache__ -prune -exec rm -rf {} +
+  rm -rf "$SRC/ops"; install -d "$SRC/ops"; git -c safe.directory="$REPO" -C "$REPO" archive HEAD ops | tar -x -C "$SRC"   # the committed tree only
   printf 'rehearsal generation %s\n' "$g" > "$SRC/web/GENERATION"
   printf '{\n  "name": "dazl-rehearsal-app",\n  "version": "%s",\n  "lockfileVersion": 3,\n  "requires": true,\n  "packages": { "": { "name": "dazl-rehearsal-app", "version": "%s" } }\n}\n' "$lock" "$lock" > "$SRC/web/package-lock.json"
   git -C "$SRC" add -A

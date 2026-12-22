@@ -139,7 +139,7 @@ it answers.
 ```bash
 /usr/local/lib/dazl-prod/deploy-prod.sh --status                   # the live port, and unit=inactive for a hand-started process
 curl -s https://dazl.ai/api/health                                 # "commit": the 40-hex sha that is live now
-/usr/local/lib/dazl-prod/deploy-prod.sh <that sha>                 # same release on the spare port, as dazl-prod@<spare>; Caddy switches after the smoke checks
+# release that same commit through the prod-deploy workflow (staging first, then the switch); the installer refuses a direct run without a staging pass
 /usr/local/lib/dazl-prod/deploy-prod.sh --status                   # live port: unit=active enabled=enabled
 ps -o user= -p "$(systemctl show -p MainPID --value 'dazl-prod@<new port>.service')"   # the app user, not root
 /usr/local/lib/dazl-prod/deploy-prod.sh --stop-port <old port>     # later: stops the hand-started process (refused while Caddy points at it)
@@ -160,7 +160,7 @@ It ran on production on 2026-12-20.
 **Where the switch is tested:** v2's blue/green switch needs a real host: systemd, `ss`, `/proc` cgroups, Caddy, and a guard
 that reads the real `/etc/caddy/Caddyfile`. `test_prod_v2.py` runs the refusals v2 makes before it changes anything. The
 `prod-deploy-rehearsal` workflow runs a deploy, a `--rollback` and a refused cutover on a throwaway GitHub-hosted runner, on
-every pull request that changes `ops/prod/` or `ops/release/` (`ops/prod-rehearsal/rehearse.sh`). It installs the installer, `run-release.sh`
+every pull request that changes `ops/prod/` or `ops/release/` (`ops/prod-rehearsal/rehearse.sh`). It switches routing but has no staging service and no home-page bridge; the `release-rehearsal` job is a component check (publication, fixture identity, and the staging puller and deploy script on synthetic builds) that switches no app. It installs the installer, `run-release.sh`
 and the unit template byte for byte at the paths above, lets the installer unpack each commit's own `ops/`, and runs that
 bundle's deploy, with a real Caddy for `dazl.ai` pinned to the runner itself. It checks the exact bytes `https://dazl.ai` serves
 after each step, and that both generations' page files stay served from the app user's static folder through the switch, the
