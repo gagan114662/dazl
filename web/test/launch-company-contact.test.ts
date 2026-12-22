@@ -250,6 +250,39 @@ test('#1640 #2251 same-domain leads keep distinct unlinked office citations', as
   }
 })
 
+test('#1640 #2251 a hinted lead keeps ordinary cache citations for an unhinted lead', async t => {
+  const db = new Database(':memory:')
+  t.after(() => db.close())
+  migrateAllSqlite(db)
+  const job = createJob(db, 'owner', { business_name: 'Seller', industry: 'services', location: 'London' })
+  db.prepare("UPDATE scan_jobs SET status='running', icp=? WHERE id=?").run(JSON.stringify({ who: ['Owner'], where: ['London'] }), job)
+  const prose = 'Forest Care provides essential services in London. Our practice welcomes new clients and provides our community with advice and support at every step.'
+  const sources = [origin + '/about-us', origin + '/about']
+  for (const [i, source] of sources.entries()) {
+    db.prepare("INSERT INTO leads (id,scan_job_id,company,source_kind,signal,source_url,evidence_excerpt,confidence,score) VALUES (?,?,?,'discover','Accepting new clients',?,?,90,80)")
+      .run('mixed-lead-' + i, job, 'Forest Care', source, prose)
+  }
+  const get: Get = async raw => {
+    const u = new URL(raw)
+    const pages: Record<string, string> = {
+      '/robots.txt': 'User-agent: *\\nAllow: /',
+      '/': '<p>' + prose + '</p>' + ld({ ...org, telephone: undefined }),
+      '/about-us': '<p>' + prose + '</p><p>Office phone: 416-555-0123</p>',
+      '/about': '<p>' + prose + '</p><p>Office phone: 416-555-0123</p>',
+    }
+    const body = u.origin === origin ? pages[u.pathname] : undefined
+    return { status: body ? 200 : 404, body: body ?? '', finalUrl: raw }
+  }
+  await crawlJob(db, 'owner', job, {
+    get, env: {}, gapMs: 0, companyFirstContacts: true, buyerCitedUrls: [sources[0]],
+  })
+  const id = 'mixed-lead-1'
+  const lead = db.prepare('SELECT * FROM leads WHERE id=?').get(id) as Parameters<typeof leadCardSummary>[0]
+  const rows = visibleLeadChannels(db, 'owner', enrichmentsForLeads(db, 'owner', [id]))[id]
+  assert.deepEqual(displayedCompanyPhones({ ...lead, enrichments: rows }).map(p => [p.number, p.source]),
+    [['416-555-0123', sources[1]]])
+})
+
 test('#1640 #2251 a timed-out optional hint replay keeps the completed ordinary phone result', async t => {
   const db = new Database(':memory:')
   t.after(() => db.close())
@@ -265,16 +298,22 @@ test('#1640 #2251 a timed-out optional hint replay keeps the completed ordinary 
       .run('deadline-lead-' + i, job, 'Forest Care', source, prose)
   }
   const reads: string[] = []
-  const get: Get = async raw => {
+  const get: Get = async (raw, opts) => {
     reads.push(raw)
     const u = new URL(raw)
+    if (u.pathname === '/about-us') {
+      return await new Promise(resolve => {
+        const timer = setTimeout(() => resolve({ status: 200, body: '<p>' + prose + '</p>', finalUrl: raw }), 500)
+        opts?.signal?.addEventListener('abort', () => { clearTimeout(timer); resolve(null) }, { once: true })
+      })
+    }
     const body = u.pathname === '/robots.txt' ? 'User-agent: *\\nAllow: /' :
       u.pathname === '/' ? '<p>' + prose + '</p>' + ld({ ...org, url: timedOrigin + '/', telephone: '+1 416 555 0123' }) :
       '<p>' + prose + '</p>'
     return { status: 200, body, finalUrl: raw }
   }
   await crawlJob(db, 'owner', job, {
-    get, env: { SITECRAWL_CRAWL_BUDGET_MS: '120' }, gapMs: 20,
+    get, env: { SITECRAWL_CRAWL_BUDGET_MS: '150' }, gapMs: 0,
     companyFirstContacts: true, buyerCitedUrls: sources,
   })
   assert.equal(reads.filter(raw => new URL(raw).pathname === '/company').length, 0,

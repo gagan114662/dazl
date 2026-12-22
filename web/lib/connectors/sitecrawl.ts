@@ -1826,8 +1826,9 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
         if (row.url === omit) continue
         // The unhinted cache must not retain any citation learned only from an
         // authorized hint. Clone away that per-hint metadata on this path.
-        const f: Found = omit ? { ...row } : row
-        if (omit) delete f.additionalMainLinePages
+        const f: Found = omit && row.additionalMainLinePages
+          ? { ...row, additionalMainLinePages: row.additionalMainLinePages.filter(url => url !== omit) }
+          : omit ? { ...row } : row
         if (!unique.has(f.kind + f.value)) unique.set(f.kind + f.value, f)
       }
       const all = [...unique.values()], contacts = all.filter(f => f.kind !== 'person'), people = all.filter(f => f.kind === 'person')
