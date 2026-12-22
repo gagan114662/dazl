@@ -37,21 +37,18 @@ const heldLeadArgs = (jobId: string, l: ReviewRow, now: number): Param[] =>
   [randomBytes(12).toString('hex'), jobId, l.name, l.company, l.signal, l.source_url, l.score, l.evidence_excerpt, l.event_date, l.event_date ? 'unverified' : 'undated', l.dedup_key, l.review_reason,
     l.source_kind ?? null, l.timing_note ?? null, l.published_at ?? null, l.event_date_proof ?? null, l.event_date_proof_note ?? null, l.signal_kind ?? null, now]
 
-export function* insertVerifiedLeadStep(t: Tx, jobId: string, l: LeadRow, now: number): TxBody<boolean> {
-  return (yield* t.run(`INSERT INTO leads ${VERIFIED_LEAD_VALUES} ON CONFLICT DO NOTHING`, verifiedLeadArgs(jobId, l, now))).changes === 1
+function* insertLeadStep(t: Tx, values: string, args: Param[], legacyChecks: boolean): TxBody<boolean> {
+  // The SQLite executor has always skipped invalid rows as well as duplicates. Postgres rolls invalid results back.
+  const sql = legacyChecks && t.kind === 'sqlite' ? `INSERT OR IGNORE INTO leads ${values}` : `INSERT INTO leads ${values} ON CONFLICT DO NOTHING`
+  return (yield* t.run(sql, args)).changes === 1
 }
 
-export function* insertHeldLeadStep(t: Tx, jobId: string, l: ReviewRow, now: number): TxBody<boolean> {
-  return (yield* t.run(`INSERT INTO leads ${HELD_LEAD_VALUES} ON CONFLICT DO NOTHING`, heldLeadArgs(jobId, l, now))).changes === 1
+export function* insertVerifiedLeadStep(t: Tx, jobId: string, l: LeadRow, now: number, legacyChecks = false): TxBody<boolean> {
+  return yield* insertLeadStep(t, VERIFIED_LEAD_VALUES, verifiedLeadArgs(jobId, l, now), legacyChecks)
 }
 
-// The legacy executor drops CHECK failures as well as duplicate rows. The portable caller rolls invalid results back.
-export function insertVerifiedLeadLegacy(db: Database.Database, jobId: string, l: LeadRow, now: number): boolean {
-  return db.prepare(`INSERT OR IGNORE INTO leads ${VERIFIED_LEAD_VALUES}`).run(...verifiedLeadArgs(jobId, l, now)).changes === 1
-}
-
-export function insertHeldLeadLegacy(db: Database.Database, jobId: string, l: ReviewRow, now: number): boolean {
-  return db.prepare(`INSERT OR IGNORE INTO leads ${HELD_LEAD_VALUES}`).run(...heldLeadArgs(jobId, l, now)).changes === 1
+export function* insertHeldLeadStep(t: Tx, jobId: string, l: ReviewRow, now: number, legacyChecks = false): TxBody<boolean> {
+  return yield* insertLeadStep(t, HELD_LEAD_VALUES, heldLeadArgs(jobId, l, now), legacyChecks)
 }
 
 // Floor for the stale-running window / queue lease: it must outlive the longest single paid vendor call (a model

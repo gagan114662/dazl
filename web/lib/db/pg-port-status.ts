@@ -128,7 +128,7 @@ export const RAW_SQLITE_MODULES: Record<string, number> = {
   'lib/scan/source-review.ts': 0,
   'lib/scan/source-runs.ts': 0,
   'lib/scan/spend-cap.ts': 2,
-  'lib/scan/store.ts': 10,
+  'lib/scan/store.ts': 8,
   'lib/scan/tech-fixture.ts': 0,
   'lib/scan/timing-proof.ts': 0,
   'lib/scan/trial.ts': 0,

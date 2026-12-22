@@ -62,21 +62,27 @@ const SAVE_MEMORY_SQL = `INSERT INTO tenant_memory (tenant_id, icp, positioning,
        exclusions = excluded.exclusions, objections = excluded.objections, updated_at = excluded.updated_at`
 const nowS = () => Math.floor(Date.now() / 1000)
 
-export function getMemory(db: Database.Database, tenantId: string): Memory | null {
-  return toMemory(db.prepare(MEMORY_SQL).get(tenantId) as MemoryRow | undefined)
+export function getMemory(db: Database.Database, tenantId: string, strictExclusions = false): Memory | null {
+  return toMemory(db.prepare(MEMORY_SQL).get(tenantId) as MemoryRow | undefined, strictExclusions)
 }
-export async function readMemory(db: Db, tenantId: string): Promise<Memory | null> {
-  return toMemory(await db.get<MemoryRow>(MEMORY_SQL, [tenantId]))
+export async function readMemory(db: Db, tenantId: string, strictExclusions = false): Promise<Memory | null> {
+  return toMemory(await db.get<MemoryRow>(MEMORY_SQL, [tenantId]), strictExclusions)
 }
 
-function toMemory(r: MemoryRow | undefined): Memory | null {
+function toMemory(r: MemoryRow | undefined, strictExclusions: boolean): Memory | null {
   if (!r) return null
   const arr = (t: string): unknown[] => { try { const p = JSON.parse(t); return Array.isArray(p) ? p : [] } catch { return [] } }
+  const exclusions = arr(r.exclusions).filter((x): x is string => typeof x === 'string').slice(0, MEMORY_CAPS.exclusions)
+  if (strictExclusions) {
+    // Tolerant settings reads must not turn a malformed exclusion list into permission to publish.
+    const saved: unknown = JSON.parse(r.exclusions)
+    if (!Array.isArray(saved) || saved.length !== exclusions.length) throw new Error('memory_unreadable')
+  }
   return {
     icp: r.icp,
     positioning: r.positioning,
     tone: r.tone,
-    exclusions: arr(r.exclusions).filter((x): x is string => typeof x === 'string').slice(0, MEMORY_CAPS.exclusions),
+    exclusions,
     objections: arr(r.objections).filter((x): x is MemoryObjection => !!x && typeof (x as MemoryObjection).q === 'string' && typeof (x as MemoryObjection).a === 'string').slice(0, MEMORY_CAPS.objections),
     updated_at: Number(r.updated_at),
   }

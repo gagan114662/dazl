@@ -37,7 +37,7 @@ import { buyerFitWorstCaseUsd } from './price-estimate.ts'
 import { readRequestPlan, cachedRequestPlan, planPrompt, PLAN_MAX_TOKENS } from './request-plan.ts'
 import type { Vendor } from '../llm/vendors.ts'
 import { runAutopilot } from '../outreach/autopilot.ts'
-import { insertHeldLeadLegacy, insertVerifiedLeadLegacy, MAX_ATTEMPTS, STALE_RUNNING_S, reapStaleJobs, markSeenBefore } from './store.ts'
+import { insertHeldLeadStep, insertVerifiedLeadStep, MAX_ATTEMPTS, STALE_RUNNING_S, reapStaleJobs, markSeenBefore } from './store.ts'
 import { KEEP_MODEL_CALLS_JOB_SQL, SETTLE_FREE_ORPHANS_JOB_SQL } from './free-orphans.ts'
 import { attemptFence, CLAIMED_JOB_COLUMNS, claimSelectedScanStep, finalizeScanStep, handBackScanStep, ownAttemptStep, renewOwnedAttempt, RENEW_OWNED_ATTEMPT, OWNED_ATTEMPT, type ScanAttempt } from './lifecycle-sql.ts'
 import { kickQueueRunner, queueTenants } from './queue-runner.ts'
@@ -93,7 +93,7 @@ import { settlePinnedTrialReservation, settleTrialReservation, trialCaps, trialT
 import { HARD_CAP_USD, outsideScanSpend, runWithScanSpend, scanCapConfig } from './spend-cap.ts'
 import { recordingFetcher, summarizeProvenance, type FetchOutcome } from './verify-provenance.ts'
 import { applyEvidenceQualityGate, applyIcpGate, GRADING_FAILED_WHY, holdUngraded, icpTextFor, nativeQueryIcpTextFor, NOT_GRADED_WHY, OFFER_UNRESOLVED_WHY, scoreLeads, sellerOfferBlock } from './score.ts'
-import { getMemory, isExcluded, memoryPromptBlock, type Memory } from '../memory.ts'
+import { getMemory, isExcluded, memoryPromptBlock, readMemory, type Memory } from '../memory.ts'
 import { ACTIVE_REJECTIONS_SQL, applyRejections, heldBy, NO_REJECTIONS, readRejections, rejectedPerson, rejectionSet, sameAccount, stripRejectedPeople, type FeedbackRow, type Rejections } from './feedback.ts'
 import { enrichJobSignals } from '../signals/index.ts'
 import { techQueries } from '../signals/tech-observations.ts'
@@ -106,7 +106,7 @@ import { primarySignalKind, type SignalId } from './score.ts'
 import { HIRING_KINDS } from '../play-alerts.ts'
 import { isHiringTrigger } from './scoreboard.ts'
 import { scanEnded, scanStarted } from '../ops/loop-stall.ts'
-import { badgeComplaintLeads, collectCompetitorComplaints, listCompetitors, type ComplaintItem } from '../signals/competitor-reddit.ts'
+import { badgeComplaintLeads, collectCompetitorComplaints, listCompetitors, readCompetitorsStrict, type ComplaintItem } from '../signals/competitor-reddit.ts'
 import { finishUndatedLeads } from './structured-date.ts'
 import { fetchPageDetailed, isFail, type FetchFail, type Page } from './fetch-page.ts'
 import { sourceCap } from './source-quality.ts'
@@ -867,13 +867,6 @@ function keyForIdentity(base: string, host: string, other: string, rows: Publish
   return first && first !== host ? other : base
 }
 
-function discoveryKey(db: Database.Database, job: Job, lead: LeadDraft, review: boolean): string {
-  const base = baseDiscoveryKey(lead, review), host = accountHost(lead.company_domain)
-  if (!host) return base
-  const other = `${base}|${host}`
-  return keyForIdentity(base, host, other, db.prepare(DISCOVERY_IDENTITIES).all(job.id, base, other) as PublishedIdentity[])
-}
-
 function* discoveryKeyStep(t: Tx, job: Job, lead: LeadDraft, review: boolean): TxBody<string> {
   const base = baseDiscoveryKey(lead, review), host = accountHost(lead.company_domain)
   if (!host) return base
@@ -885,8 +878,31 @@ const IDENTIFY_DISCOVERY_LEAD = "UPDATE leads SET source_kind = 'discover', comp
 
 type DiscoveryPublication = { saveContacts: (t: Tx) => TxBody<void>; markEnrichment: (t: Tx) => TxBody<void> }
 
-function finish(db: Database.Database, job: Job, status: 'done' | 'failed' | 'pending', error: string | null, out: VerifyOutcome | null = null, candidates: number | null = null, ledger?: SourceRunLedger, mode?: 'stream' | 'discover', publication?: DiscoveryPublication): boolean {
+function* publishScanRows(t: Tx, job: Job, leads: VerifiedLead[], review: ReviewLead[], now: number, mode?: 'stream' | 'discover'): TxBody<Set<string>> {
   const streaming = mode === 'stream'
+  const insertedKeys = new Set<string>()
+  // Publish the checked identity before evaluating the next result from the same company.
+  for (const l of leads) {
+    const key = mode ? yield* discoveryKeyStep(t, job, l, false) : dedupKey(l)
+    const proof = l.evidence_copy_page ? yield* storeEvidenceCopyStep(t, job.user_id, job.id, job.attempts, l.evidence_copy_page, now) : null
+    const signalKind = (l as VerifiedLead & { signal_kind?: string | null }).signal_kind
+    const inserted = yield* insertVerifiedLeadStep(t, job.id, { ...l, evidence_excerpt: l.excerpt, dedup_key: key,
+      signal_kind: boundKind(signalKind, primarySignalKind(l.signals)) ?? (mode ? eventSignalKind(signalKind) : null),
+      source_kind: sourceKind(job), evidence_copy_id: proof }, now, true)
+    if (mode) yield* t.run(IDENTIFY_DISCOVERY_LEAD, [l.company_domain ?? null, job.id, key, l.source_url])
+    if (inserted || (!streaming && (yield* t.get("SELECT 1 FROM leads WHERE scan_job_id = ? AND dedup_key = ? AND source_kind = 'discover'", [job.id, key])))) insertedKeys.add(`${dedupKey(l)}|${l.source_url}`)
+  }
+  for (const l of review) {
+    const key = mode ? yield* discoveryKeyStep(t, job, l, true) : `review:${dedupKey(l)}`
+    const inserted = yield* insertHeldLeadStep(t, job.id, { ...l, evidence_excerpt: l.excerpt, dedup_key: key,
+      source_kind: sourceKind(job), signal_kind: (l as ReviewLead & { signal_kind?: string | null }).signal_kind === 'hiring' ? 'hiring' : null }, now, true)
+    if (mode) yield* t.run(IDENTIFY_DISCOVERY_LEAD, [l.company_domain ?? null, job.id, key, l.source_url])
+    if (inserted) insertedKeys.add(`${dedupKey(l)}|${l.source_url}`)
+  }
+  return insertedKeys
+}
+
+function finish(db: Database.Database, job: Job, status: 'done' | 'failed' | 'pending', error: string | null, out: VerifyOutcome | null = null, candidates: number | null = null, ledger?: SourceRunLedger, mode?: 'discover', publication?: DiscoveryPublication): boolean {
   if (accountingFailed.has(job)) { status = 'failed'; error = 'accounting_failed'; out = null; candidates = null }
   else if (uncertainSpend.has(job) || spendAttemptUncertain()) { status = 'failed'; error = 'accounting_uncertain'; out = null; candidates = null }
   else if (spendAttemptRejected() !== null && status === 'done') { status = 'failed'; error = rejectionCode(spendAttemptRejected()!); out = null; candidates = null }
@@ -898,7 +914,6 @@ function finish(db: Database.Database, job: Job, status: 'done' | 'failed' | 'pe
   // Provenance is recorded at each call site: a step refused BEFORE it ran (SpendRefused) reads skipped_hold; a step that
   // ran and failed reads error. A row still 'started' here can only come from a rethrown stop/auth/accounting failure - it
   // ran or was interrupted - and write() converts it to error. There is no finish-time blanket conversion.
-  if (streaming && !out) return false
   if (out) excludeSupplied(job, out)
   const leads = out?.leads ?? []
   const review = out?.review ?? []
@@ -906,26 +921,7 @@ function finish(db: Database.Database, job: Job, status: 'done' | 'failed' | 'pe
   const owned = sqliteTransaction(db, function* (t) {
     if (!(yield* ownAttemptStep(t, job))) return false
     const now = Math.floor(Date.now() / 1000)
-    const insertedKeys = new Set<string>()
-    // Publish the checked identity before evaluating the next result from the same company.
-    for (const l of leads) {
-      const key = mode ? yield* discoveryKeyStep(t, job, l, false) : dedupKey(l)
-      const proof = l.evidence_copy_page ? yield* storeEvidenceCopyStep(t, job.user_id, job.id, job.attempts, l.evidence_copy_page, now) : null
-      const signalKind = (l as VerifiedLead & { signal_kind?: string | null }).signal_kind
-      const inserted = insertVerifiedLeadLegacy(db, job.id, { ...l, evidence_excerpt: l.excerpt, dedup_key: key,
-        signal_kind: boundKind(signalKind, primarySignalKind(l.signals)) ?? (mode ? eventSignalKind(signalKind) : null),
-        source_kind: sourceKind(job), evidence_copy_id: proof }, now)
-      if (mode) yield* t.run(IDENTIFY_DISCOVERY_LEAD, [l.company_domain ?? null, job.id, key, l.source_url])
-      if (inserted || (!streaming && (yield* t.get("SELECT 1 FROM leads WHERE scan_job_id = ? AND dedup_key = ? AND source_kind = 'discover'", [job.id, key])))) insertedKeys.add(`${dedupKey(l)}|${l.source_url}`)
-    }
-    for (const l of review) {
-      const key = mode ? yield* discoveryKeyStep(t, job, l, true) : `review:${dedupKey(l)}`
-      const inserted = insertHeldLeadLegacy(db, job.id, { ...l, evidence_excerpt: l.excerpt, dedup_key: key,
-        source_kind: sourceKind(job), signal_kind: (l as ReviewLead & { signal_kind?: string | null }).signal_kind === 'hiring' ? 'hiring' : null }, now)
-      if (mode) yield* t.run(IDENTIFY_DISCOVERY_LEAD, [l.company_domain ?? null, job.id, key, l.source_url])
-      if (inserted) insertedKeys.add(`${dedupKey(l)}|${l.source_url}`)
-    }
-    if (streaming) return true
+    const insertedKeys = yield* publishScanRows(t, job, leads, review, now, mode)
     // Save the contacts before the ledger acknowledges its pending model
     // calls. A rejected contact write must not discard that usage record.
     if (mode === 'discover' && out && publication) yield* publication.saveContacts(t)
@@ -942,10 +938,10 @@ function finish(db: Database.Database, job: Job, status: 'done' | 'failed' | 'pe
     if (limit) putBackScheduled(db, job, limit, Math.floor(Date.now() / 1000))
     return true
   })
-  if (!streaming && owned && status === 'done') void searchFinished(sqliteDb(db), job.user_id, job.id, leads.length, review.length) // #1616: counts only
+  if (owned && status === 'done') void searchFinished(sqliteDb(db), job.user_id, job.id, leads.length, review.length) // #1616: counts only
   // A fault ending reports one event to the error reporter; an expected one (nothing found, a spending stop, no key) reports nothing
   // (lib/scan/failure-report.ts lists every ending). After the write, only for the attempt that wrote it, and it can never change the result.
-  if (!streaming && owned && status === 'failed' && error) reportScanFailure(job, error, failureCause.get(job) ?? null)
+  if (owned && status === 'failed' && error) reportScanFailure(job, error, failureCause.get(job) ?? null)
   return owned
 }
 
@@ -1712,16 +1708,21 @@ function discoveryRules(db: Database.Database, job: Job) {
   const rejections = tableExists(db, 'lead_feedback')
     ? rejectionSet(db.prepare(ACTIVE_REJECTIONS_SQL).all(job.user_id) as FeedbackRow[])
     : NO_REJECTIONS
-  const memory = tableExists(db, 'tenant_memory') ? getMemory(db, job.user_id) : null
-  if (memory) {
-    // The editable Memory read tolerates damaged JSON for display. It cannot waive a hard exclusion.
-    const raw = db.prepare('SELECT exclusions FROM tenant_memory WHERE tenant_id = ?').pluck().get(job.user_id)
-    const saved: unknown = typeof raw === 'string' ? JSON.parse(raw) : null
-    if (!Array.isArray(saved) || saved.length !== memory.exclusions.length) throw new Error('memory_unreadable')
-  }
-  const supplied = lookalikeOf(job)
-  // #1043: the saved competitors list. An old store has no table and so no list; a failed read is not an empty list.
+  const memory = tableExists(db, 'tenant_memory') ? getMemory(db, job.user_id, true) : null
   const competitors = tableExists(db, 'tenant_competitors') ? listCompetitors(db, job.user_id) : []
+  return checkedDiscoveryRules(job, rejections, memory, competitors)
+}
+
+async function readDiscoveryRules(db: Db, job: Job) {
+  const [rejections, memory, competitors] = await Promise.all([
+    readRejections(db, job.user_id), readMemory(db, job.user_id, true), readCompetitorsStrict(db, job.user_id),
+  ])
+  if (!competitors) throw new Error('competitors_unreadable')
+  return checkedDiscoveryRules(job, rejections, memory, competitors)
+}
+
+function checkedDiscoveryRules(job: Job, rejections: Rejections, memory: Memory | null, competitors: string[]) {
+  const supplied = lookalikeOf(job)
   const refOf = (l: CheckedLead) => ({ company: l.company, company_domain: l.domain, contact: l.email, source_url: l.evidence_url,
     event_date: l.proof === 'confirmed' && (l.date_on_page || (l.date_proof === 'ats_structured' && l.date_record_url)) && l.date_certain !== false ? l.date : null })
   const accountHold = (l: CheckedLead): string | null => refHold(refOf(l))
@@ -1776,75 +1777,89 @@ export function savedLeadContactRules(db: Database.Database, job: Job, lead: { c
   }
 }
 
-export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, candidate: CheckedLead, rules = discoveryRules(db, job)): string | undefined {
-  return db.transaction(() => {
-    const owned = db.prepare("SELECT 1 FROM scan_jobs WHERE id=? AND user_id=? AND status='running' AND attempts=?").get(job.id,job.user_id,job.attempts)
-    if (!owned) throw new ScanStopped()
-    if (candidate.proof !== 'confirmed' || candidate.evidence_url.length > 500) return
-    if (rules.accountHold(candidate)) {
-      withdrawDiscoveryLead(db, job, candidate)
-      return
+type DiscoveryRules = ReturnType<typeof discoveryRules>
+export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, candidate: CheckedLead, rules?: DiscoveryRules): string | undefined
+export function streamDiscoveryLeadProgress(db: Db, job: Job, candidate: CheckedLead, rules?: DiscoveryRules): Promise<string | undefined>
+export function streamDiscoveryLeadProgress(db: DbLike, job: Job, candidate: CheckedLead, rules?: DiscoveryRules): string | undefined | Promise<string | undefined> {
+  if ('kind' in db) return (rules ? Promise.resolve(rules) : readDiscoveryRules(db, job)).then(loaded => db.tx(t => streamDiscoveryLeadStep(t, job, candidate, loaded)))
+  const loaded = rules ?? discoveryRules(db, job)
+  return sqliteTransaction(db, t => streamDiscoveryLeadStep(t, job, candidate, loaded))
+}
+
+function* streamDiscoveryLeadStep(t: Tx, job: Job, candidate: CheckedLead, rules: DiscoveryRules): TxBody<string | undefined> {
+  if (!(yield* ownAttemptStep(t, job))) throw new ScanStopped()
+  if (candidate.proof !== 'confirmed' || candidate.evidence_url.length > 500) return
+  if (rules.accountHold(candidate)) {
+    yield* withdrawDiscoveryLeadStep(t, job, candidate)
+    return
+  }
+  const lead = rules.checkPerson(candidate)
+  const now = Math.floor(Date.now() / 1000)
+  // Keep weak proof in review only when contact research finished without ruling the company out.
+  const weak = !isShown(lead)
+  if (weak && (!lead.contact_research || lead.buyer_excluded || lead.contradicted_conditions?.length || RULED_OUT.has(lead.contact_research.reason))) return
+  // One company, one lead in a search. The same company found again on another page (a second pass after an interrupted
+  // search, or a second source) joins the lead already stored: the copy with a named person stays; a bare stored copy gives
+  // way to a fuller one, and only when nobody has acted on it.
+  const host = accountHost(lead.domain)
+  const siblings = yield* t.all<{ id: string; company: string; company_domain: string | null; name: string }>(
+    "SELECT id, company, company_domain, COALESCE(name,'') AS name FROM leads WHERE scan_job_id=? AND source_url<>? ORDER BY insert_seq", [job.id, lead.evidence_url])
+  const twin = siblings.find(r => companyKey(r.company) === companyKey(lead.company.slice(0,150)) &&
+    (!host || !accountHost(r.company_domain) || host === accountHost(r.company_domain)))
+  if (twin) {
+    if (twin.name || !lead.person || !(yield* removeBareLeadStep(t, job, twin.id))) return
+  }
+  if (accountingFailed.has(job) || uncertainSpend.has(job) || spendAttemptUncertain() || spendAttemptRejected() !== null) throw new ScanStopped()
+  const final = discoveredLead(lead, now)
+  const out: VerifyOutcome = weak ? { leads: [], review: [discoveryReviewLead(lead, now)], dropped: {} }
+    : { leads: [final], review: [], dropped: {} }
+  excludeSupplied(job, out)
+  yield* publishScanRows(t, job, out.leads, out.review, now, 'stream')
+  const key = yield* discoveryKeyStep(t, job, final, weak)
+  const row = yield* t.get<{ id: string }>('SELECT id FROM leads WHERE scan_job_id=? AND company=? AND source_url=? AND dedup_key=?',
+    [job.id, final.company, final.source_url, key])
+  if (!row) return
+  // A company shown as soon as its proof page was read is the same lead when its research ends: the person found is put on it,
+  // and the fully checked record's own words replace the early sentence. A name already stored is never overwritten.
+  if (final.name) yield* t.run("UPDATE leads SET name=? WHERE id=? AND COALESCE(name,'')=''", [final.name, row.id])
+  // Replace the quote, event date and proof together, including clearing the date on an undated claim.
+  // Review rows keep the more restrictive date fields written by discoveryReviewLead.
+  if (lead.contact_research && !weak) {
+    const updated = yield* t.run(`UPDATE leads SET signal=?, evidence_excerpt=?, why=COALESCE(?,why), event_date=?, date_status=?,
+      event_date_proof=?, event_date_proof_note=?, timing_note=?, intent=?
+      WHERE id=? AND review_reason IS NULL AND human_confirmed_at IS NULL AND quarantined_at IS NULL`,
+      [final.signal, final.excerpt, final.why ?? null, final.event_date, final.date_status,
+        final.event_date_proof ?? null, final.event_date_proof_note ?? null, final.timing_note ?? null, final.intent ?? null, row.id])
+    // Keep the finished company's qualification with its proof. An undated
+    // match otherwise stays in Research until every other company finishes.
+    if (updated.changes) {
+      yield* t.run("DELETE FROM lead_enrichments WHERE tenant_id=? AND lead_id=? AND connector='discover' AND kind='qualification'", [job.user_id, row.id])
+      if (lead.qualification && lead.qualification.url.length <= 500 && lead.quote_on_page && !lead.buyer_excluded && !lead.proof_check &&
+          !lead.unconfirmed_conditions?.length && lead.contact_research.reason !== 'wrong_person')
+        yield* addEnrichmentTx(t, job.user_id, row.id, profileMatch(lead.qualification, now))
     }
-    const lead = rules.checkPerson(candidate)
-    const now=Math.floor(Date.now()/1000)
-    // Owner rule 2026-12-12: a researched company whose source page was read and names it, but whose proof sentence did not
-    // pass the check, is kept for the person's review ("proof weak") the moment its research ends, with the contact that was
-    // verified. Never as a verified lead; a company the research ruled out, or one not yet researched, is not kept this way.
-    const weak=!isShown(lead)
-    if (weak && (!lead.contact_research || lead.buyer_excluded || lead.contradicted_conditions?.length || RULED_OUT.has(lead.contact_research.reason))) return
-    // One company, one lead in a search. The same company found again on another page (a second pass after an interrupted
-    // search, or a second source) joins the lead already stored: the copy with a named person stays; a bare stored copy gives
-    // way to a fuller one, and only when nobody has acted on it.
-    const host = accountHost(lead.domain)
-    const siblings = db.prepare("SELECT id, company, company_domain, COALESCE(name,'') AS name FROM leads WHERE scan_job_id=? AND source_url<>?").all(job.id, lead.evidence_url) as { id: string; company: string; company_domain: string | null; name: string }[]
-    const twin = siblings.find(r => companyKey(r.company) === companyKey(lead.company.slice(0,150)) &&
-      (!host || !accountHost(r.company_domain) || host === accountHost(r.company_domain)))
-    if (twin) {
-      if (twin.name || !lead.person || !removeBareLead(db,job,twin.id)) return
-    }
-    if (!finish(db,job,'done',null,weak?{leads:[],review:[discoveryReviewLead(lead,now)],dropped:{}}:{leads:[discoveredLead(lead,now)],review:[],dropped:{}},null,undefined,'stream')) throw new ScanStopped()
-    const final=discoveredLead(lead,now)
-    const row=db.prepare('SELECT id FROM leads WHERE scan_job_id=? AND company=? AND source_url=? AND dedup_key=?')
-      .get(job.id,final.company,final.source_url,discoveryKey(db, job, final, weak)) as {id:string}|undefined
-    if (!row) return
-    // A company shown as soon as its proof page was read is the same lead when its research ends: the person found is put on it,
-    // and the fully checked record's own words replace the early sentence. A name already stored is never overwritten.
-    if (final.name) db.prepare("UPDATE leads SET name=? WHERE id=? AND COALESCE(name,'')=''").run(final.name,row.id)
-    // finish() ignores duplicates by company. Replacing a quote must replace its date and proof in the
-    // same write, including clearing a previous date when the new claim has none. Review rows keep the
-    // more restrictive date fields written by discoveryReviewLead.
-    if (lead.contact_research && !weak) {
-      const updated = db.prepare(`UPDATE leads SET signal=?, evidence_excerpt=?, why=COALESCE(?,why), event_date=?, date_status=?,
-        event_date_proof=?, event_date_proof_note=?, timing_note=?, intent=?
-        WHERE id=? AND review_reason IS NULL AND human_confirmed_at IS NULL AND quarantined_at IS NULL`)
-        .run(final.signal,final.excerpt,final.why??null,final.event_date,final.date_status,
-          final.event_date_proof??null,final.event_date_proof_note??null,final.timing_note??null,final.intent??null,row.id)
-      // Keep the finished company's qualification with its proof. An undated
-      // match otherwise stays in Research until every other company finishes.
-      if (updated.changes) {
-        db.prepare("DELETE FROM lead_enrichments WHERE tenant_id=? AND lead_id=? AND connector='discover' AND kind='qualification'").run(job.user_id, row.id)
-        if (lead.qualification && lead.qualification.url.length <= 500 && lead.quote_on_page && !lead.buyer_excluded && !lead.proof_check &&
-            !lead.unconfirmed_conditions?.length && lead.contact_research.reason !== 'wrong_person')
-          addEnrichment(db, job.user_id, row.id, profileMatch(lead.qualification, now))
-      }
-    }
-    if (hasCompanyFirstBudget(job.run_budget)) db.prepare("UPDATE scan_jobs SET run_budget=? WHERE id=? AND user_id=? AND attempts=? AND status='running'").run(unmarkCompanyFirstBudget(job.run_budget??null),job.id,job.user_id,job.attempts)
-    const add=(kind:string,value:string,source:string,label:string)=>{
-      const existing=db.prepare("SELECT 1 FROM lead_enrichments WHERE tenant_id=? AND lead_id=? AND connector='discover' AND kind=? AND value=? AND source_url=?").get(job.user_id,row.id,kind,value.slice(0,254),source)
-      if (!existing) addEnrichment(db,job.user_id,row.id,{connector:'discover',kind,value:value.slice(0,254),label,confidence:null,source_url:source,source_date:new Date(now*1000).toISOString().slice(0,10),retrieved_at:now})
-    }
-    // Shown before its research: the lead says so until the research result replaces these words.
-    if(lead.contact_research) db.prepare("DELETE FROM lead_enrichments WHERE tenant_id=? AND lead_id=? AND connector='discover' AND kind='contact_research' AND value=?").run(job.user_id,row.id,STILL_RESEARCHING)
-    else if(!lead.request_reply&&!lead.person&&!db.prepare("SELECT 1 FROM lead_enrichments WHERE tenant_id=? AND lead_id=? AND connector='discover' AND kind='contact_research'").get(job.user_id,row.id)) add('contact_research',STILL_RESEARCHING,lead.evidence_url,'Contact research result')
-    if(lead.contact_research) add('contact_research',publicContactResearchReason(lead.contact_research.reason),lead.evidence_url,'Contact research result')
-    if(lead.request_reply) add('request_reply',lead.request_reply,lead.evidence_url,REQUEST_REPLY_LABEL)
-    if(lead.person) add('person',[lead.person,lead.title].filter(Boolean).join(', '),lead.person_source_url??lead.evidence_url,buyerPersonLabel(lead))
-    if(lead.email&&lead.email_source_url) add('email',lead.email,lead.email_source_url,discoverEmailLabel(lead.email,lead.person,lead.title))
-    if(lead.linkedin_url) add('linkedin',lead.linkedin_url,lead.person_source_url??lead.evidence_url,'linked from a public page')
-    // Worked out, not read: its own kind and label, so nothing that reads a verified email ever sees it.
-    if(lead.likely_email&&!lead.email) add('likely_email',lead.likely_email,lead.likely_email_source_url??lead.person_source_url??lead.evidence_url,LIKELY_EMAIL_LABEL)
-    return row.id
-  }).immediate()
+  }
+  if (hasCompanyFirstBudget(job.run_budget)) yield* t.run(`UPDATE scan_jobs SET run_budget=? WHERE ${OWNED_ATTEMPT}`,
+    [unmarkCompanyFirstBudget(job.run_budget ?? null), ...attemptFence(job)])
+  const id = row.id
+  function* add(kind: string, value: string, source_url: string, label: string): TxBody<void> {
+    yield* addEnrichmentTx(t, job.user_id, id, { connector: 'discover', kind, value: value.slice(0, 254), label, confidence: null,
+      source_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
+  }
+  // An early lead says research is in progress until its actual result replaces that label.
+  if (lead.contact_research) {
+    yield* t.run("DELETE FROM lead_enrichments WHERE tenant_id=? AND lead_id=? AND connector='discover' AND kind='contact_research' AND value=?", [job.user_id, id, STILL_RESEARCHING])
+    yield* add('contact_research', publicContactResearchReason(lead.contact_research.reason), lead.evidence_url, 'Contact research result')
+  } else if (!lead.request_reply && !lead.person && !(yield* t.get("SELECT 1 FROM lead_enrichments WHERE tenant_id=? AND lead_id=? AND connector='discover' AND kind='contact_research'", [job.user_id, id]))) {
+    yield* add('contact_research', STILL_RESEARCHING, lead.evidence_url, 'Contact research result')
+  }
+  if (lead.request_reply) yield* add('request_reply', lead.request_reply, lead.evidence_url, REQUEST_REPLY_LABEL)
+  if (lead.person) yield* add('person', [lead.person, lead.title].filter(Boolean).join(', '), lead.person_source_url ?? lead.evidence_url, buyerPersonLabel(lead))
+  if (lead.email && lead.email_source_url) yield* add('email', lead.email, lead.email_source_url, discoverEmailLabel(lead.email, lead.person, lead.title))
+  if (lead.linkedin_url) yield* add('linkedin', lead.linkedin_url, lead.person_source_url ?? lead.evidence_url, 'linked from a public page')
+  // Guessed addresses must never reach callers that read verified emails.
+  if (lead.likely_email && !lead.email) yield* add('likely_email', lead.likely_email, lead.likely_email_source_url ?? lead.person_source_url ?? lead.evidence_url, LIKELY_EMAIL_LABEL)
+  return row.id
 }
 
 // A long-running search can stop between companies. Check a finished company's
@@ -1916,36 +1931,45 @@ export function discoveryWebsiteChecks(db: Database.Database, job: Job, deps: Pi
   }
 }
 
-// Takes back a lead that was shown early, before its research, and that the research then ruled out (a competitor, not an end
-// buyer, or a proof that did not hold). Only a lead that is still exactly that early lead is removed: one that carries a
-// person, or that the user confirmed, rejected or wrote to, stays. Same ownership rule as streamDiscoveryLeadProgress.
-// Removes a stored lead of this search that nobody has acted on and that names no one: no person, no contact, not confirmed by
-// a person, not quarantined, no message written to it. True when it was removed.
-function removeBareLead(db: Database.Database, job: Job, id: string): boolean {
-  const row=db.prepare("SELECT id FROM leads WHERE id=? AND scan_job_id=? AND COALESCE(name,'')='' AND human_confirmed_at IS NULL AND quarantined_at IS NULL").get(id,job.id) as {id:string}|undefined
+// An early lead is removable only until the person or a completed contact can rely on it.
+function* removeBareLeadStep(t: Tx, job: Job, id: string): TxBody<boolean> {
+  const row = yield* t.get<{ id: string }>(`SELECT id FROM leads WHERE id=? AND scan_job_id=? AND COALESCE(name,'')=''
+    AND human_confirmed_at IS NULL AND quarantined_at IS NULL${t.kind === 'pg' ? ' FOR UPDATE' : ''}`, [id, job.id])
   if (!row) return false
-  // A shared inbox published by the website pass is company metadata, like a
-  // switchboard. It must not pin a ruled-out or duplicate company to this search.
-  if (db.prepare("SELECT 1 FROM lead_enrichments WHERE tenant_id=? AND lead_id=? AND connector='discover' AND (kind IN ('person','linkedin','request_reply') OR (kind='email' AND COALESCE(label,'') <> ?)) LIMIT 1")
-    .get(job.user_id, row.id, COMPANY_INBOX_LABEL)) return false
-  if (tableExists(db,'outreach_messages') && db.prepare('SELECT 1 FROM outreach_messages WHERE lead_id=? LIMIT 1').get(row.id)) return false
-  for (const t of ['work_email_lookups','email_candidates','email_patterns','lead_enrichments']) if (tableExists(db,t)) db.prepare(`DELETE FROM ${t} WHERE tenant_id = ? AND lead_id = ?`).run(job.user_id,row.id)
-  if (tableExists(db,'lead_sources')) db.prepare('DELETE FROM lead_sources WHERE lead_id = ?').run(row.id)
-  db.prepare('DELETE FROM leads WHERE id = ? AND scan_job_id = ?').run(row.id,job.id)
+  // A shared inbox is company metadata. It must not pin a ruled-out company to the search.
+  if (yield* t.get("SELECT 1 FROM lead_enrichments WHERE tenant_id=? AND lead_id=? AND connector='discover' AND (kind IN ('person','linkedin','request_reply') OR (kind='email' AND COALESCE(label,'') <> ?)) LIMIT 1",
+    [job.user_id, row.id, COMPANY_INBOX_LABEL])) return false
+  // Old SQLite stores can predate some dependent tables; a missing table on Postgres is a migration fault.
+  const tables = t.kind === 'sqlite'
+    ? new Set((yield* t.all<{ name: string; type: string }>('PRAGMA main.table_list')).filter(r => r.type === 'table').map(r => r.name))
+    : null
+  if ((!tables || tables.has('outreach_messages')) && (yield* t.get('SELECT 1 FROM outreach_messages WHERE lead_id=? LIMIT 1', [row.id]))) return false
+  for (const table of ['work_email_lookups', 'email_candidates', 'email_patterns', 'lead_enrichments']) {
+    if (!tables || tables.has(table)) yield* t.run(`DELETE FROM ${table} WHERE tenant_id=? AND lead_id=?`, [job.user_id, row.id])
+  }
+  if (!tables || tables.has('lead_sources')) yield* t.run('DELETE FROM lead_sources WHERE lead_id=?', [row.id])
+  yield* t.run('DELETE FROM leads WHERE id=? AND scan_job_id=?', [row.id, job.id])
   return true
 }
-export function withdrawDiscoveryLead(db: Database.Database, job: Job, lead: CheckedLead): void {
-  db.transaction(() => {
-    const owned = db.prepare("SELECT 1 FROM scan_jobs WHERE id=? AND user_id=? AND status='running' AND attempts=?").get(job.id,job.user_id,job.attempts)
-    if (!owned) throw new ScanStopped()
-    const rows = db.prepare("SELECT id, company_domain FROM leads WHERE scan_job_id=? AND company=? AND source_url=? AND source_kind='discover'")
-      .all(job.id, lead.company.slice(0, 150), lead.evidence_url) as { id: string; company_domain: string | null }[]
-    // A listing may cite two same-name businesses. Never withdraw its neighbour.
-    const host = accountHost(lead.domain)
-    const exact = rows.filter(r => accountHost(r.company_domain) === host)
-    const row = exact.length === 1 ? exact[0] : rows.length === 1 && (!host || !accountHost(rows[0].company_domain)) ? rows[0] : null
-    if (row) removeBareLead(db, job, row.id)
-  }).immediate()
+
+function* withdrawDiscoveryLeadStep(t: Tx, job: Job, lead: CheckedLead): TxBody<void> {
+  const rows = yield* t.all<{ id: string; company_domain: string | null }>("SELECT id, company_domain FROM leads WHERE scan_job_id=? AND company=? AND source_url=? AND source_kind='discover'",
+    [job.id, lead.company.slice(0, 150), lead.evidence_url])
+  // A listing may cite two same-name businesses. Never withdraw its neighbour.
+  const host = accountHost(lead.domain)
+  const exact = rows.filter(r => accountHost(r.company_domain) === host)
+  const row = exact.length === 1 ? exact[0] : rows.length === 1 && (!host || !accountHost(rows[0].company_domain)) ? rows[0] : null
+  if (row) yield* removeBareLeadStep(t, job, row.id)
+}
+
+export function withdrawDiscoveryLead(db: Database.Database, job: Job, lead: CheckedLead): void
+export function withdrawDiscoveryLead(db: Db, job: Job, lead: CheckedLead): Promise<void>
+export function withdrawDiscoveryLead(db: DbLike, job: Job, lead: CheckedLead): void | Promise<void> {
+  function* withdraw(t: Tx): TxBody<void> {
+    if (!(yield* ownAttemptStep(t, job))) throw new ScanStopped()
+    yield* withdrawDiscoveryLeadStep(t, job, lead)
+  }
+  return 'kind' in db ? db.tx(withdraw) : sqliteTransaction(db, withdraw)
 }
 
 async function runDiscoverLane(db: Database.Database, job: Job, key: string, spendGuards: SpendGuard[], ledger: SourceRunLedger, profileProvider: Provider, { fetchImpl, fetchPage, crawlGet, freeSiteFetch, onApolloEvidence, leadEngine, leadEngineSleep }: Pick<RunDeps, 'fetchImpl' | 'fetchPage' | 'crawlGet' | 'freeSiteFetch' | 'onApolloEvidence' | 'leadEngine' | 'leadEngineSleep'>, discover: typeof discoverLeads = discoverLeads, enrich: typeof enrichLeads | null = enrichLeads, trialReserveUsd: number | null = null): Promise<'done' | 'failed'> {
