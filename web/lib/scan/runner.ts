@@ -40,6 +40,7 @@ import type { Vendor } from '../llm/vendors.ts'
 import { runAutopilot } from '../outreach/autopilot.ts'
 import { insertHeldLeadStep, insertVerifiedLeadStep, MAX_ATTEMPTS, STALE_RUNNING_S, reapStaleJobs, markSeenBefore } from './store.ts'
 import { KEEP_MODEL_CALLS_JOB_SQL, SETTLE_FREE_ORPHANS_JOB_SQL } from './free-orphans.ts'
+import { scanJobSpendGuard } from './job-spend-guard.ts'
 import { attemptFence, CLAIMED_JOB_COLUMNS, claimSelectedScanStep, finalizeScanStep, handBackScanStep, ownAttemptStep, ownCompletedAttempt, ownStoredAttemptStep, renewOwnedAttempt, RENEW_OWNED_ATTEMPT, OWNED_ATTEMPT, type ScanAttempt } from './lifecycle-sql.ts'
 import { kickQueueRunner, queueTenants } from './queue-runner.ts'
 import { kickSharedScanQueue, sharedScanQueue, renewScanLeases } from '../queue/scan-claimer.ts'
@@ -2555,13 +2556,8 @@ async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Pro
     // restart cannot spend the limit again. The owner's day/month pool is in the shared store, so neither can a second job,
     // a restart or another instance.
     const guardMax = trial ? Math.min(trial.reserveUsd, jobMax ?? Infinity) : jobMax
-    const jobGuard = guardMax !== null ? new SpendGuard(guardMax, job.spend_reserved_usd ?? 0) : null
+    const jobGuard = guardMax !== null ? scanJobSpendGuard(db, job, guardMax) : null
     if (jobGuard && trial) { jobGuard.label = TRIAL_BUDGET_REASON; trialGuard = jobGuard }
-    if (jobGuard) jobGuard.persist = usd => {
-      // Same job, same tenant, same attempt, still running: exactly one row must change, or the call is refused.
-      const r = db.prepare("UPDATE scan_jobs SET spend_reserved_usd = ? WHERE id = ? AND user_id = ? AND attempts = ? AND status = 'running'").run(usd, job.id, job.user_id, job.attempts)
-      if (r.changes !== 1) throw new SpendRefused('ownership_lost')
-    }
     // The owner pool admits one unsettled ownerGuarded call at a time (lib/llm/spend-pool.ts): a scan waits for one in
     // flight up to its deadline rather than stopping, and stops (budget_stopped) on one that never settled.
     // The pool guard's label is its typed refusal reason: a pool refusal reports owner_pool_limit, never the per-run
@@ -3561,7 +3557,7 @@ async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Pro
       const want = Math.max(1, buyerFitCalls(outcome.leads.filter(l => (l.fit ?? 0) >= 4 && isHiringLead(l)).length))
       fitCalls = 0
       for (let k = 0; k < want; k++) {
-        try { jobGuard.prepay(buyerFitWorstCaseUsd(baseProviders[vendor].configuredModel?.() ?? '')); fitCalls++ } catch (e) { const why = e instanceof Error ? e.message.slice(0, 80) : 'error'; console.error('buyer-fit reservation refused', why); if (fitCalls === 0) fitPrepayRefused = why; break }
+        try { await jobGuard.prepay(buyerFitWorstCaseUsd(baseProviders[vendor].configuredModel?.() ?? '')); fitCalls++ } catch (e) { const why = e instanceof Error ? e.message.slice(0, 80) : 'error'; console.error('buyer-fit reservation refused', why); if (fitCalls === 0) fitPrepayRefused = why; break }
       }
     }
     const owned = finish(db, job, 'done', null, outcome, leads.length + walledLeads.length + selfDescribedLeads.length, ledger)

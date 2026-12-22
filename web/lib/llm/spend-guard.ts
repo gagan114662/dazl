@@ -39,7 +39,30 @@ export class SpendGuard {
   // reservation is refused, the in-memory total is unchanged and no provider call is made: a reservation that exists only in
   // memory would be lost on a restart and spent again.
   persist?: (reservedUsd: number) => void
-  constructor(limitUsd: number, alreadyReservedUsd = 0) { this.limitUsd = limitUsd; this.reservedUsd = Number.isFinite(alreadyReservedUsd) && alreadyReservedUsd > 0 ? alreadyReservedUsd : 0 }
+  private writes = Promise.resolve()
+  private readonly persistAsync?: (reservedUsd: number) => Promise<void>
+  constructor(limitUsd: number, alreadyReservedUsd = 0, persistAsync?: (reservedUsd: number) => Promise<void>) {
+    this.limitUsd = limitUsd
+    this.reservedUsd = Number.isFinite(alreadyReservedUsd) && alreadyReservedUsd > 0 ? alreadyReservedUsd : 0
+    this.persistAsync = persistAsync
+  }
+  get persistent(): boolean { return !!(this.persist || this.persistAsync) }
+  private atWrite(write: () => void | Promise<void>): void | Promise<void> {
+    // Parallel calls must price against the last committed total, not the same pre-write balance.
+    if (!this.persistAsync) return write()
+    const result = this.writes.then(write)
+    this.writes = result.catch(() => {})
+    return result
+  }
+  private save(next: number, apply: () => void): void | Promise<void> {
+    if (this.persistAsync) return this.persistAsync(next).then(apply)
+    this.persist?.(next)
+    apply()
+  }
+  private book(next: number, apply: () => void): void | Promise<void> {
+    const refuse = (e: unknown): never => { throw new SpendRefused(e instanceof SpendRefused ? e.reason : 'reservation_not_saved') }
+    try { return this.save(next, apply)?.catch(refuse) } catch (e) { return refuse(e) }
+  }
   private cost(model: string | undefined, promptBytes: number, maxOut: number): number { return callCostUsd(model, promptBytes, maxOut) }
   check(model: string | undefined, promptBytes: number, maxOut: number): void {
     this.checkUsd(this.cost(model, promptBytes, maxOut))
@@ -49,8 +72,8 @@ export class SpendGuard {
     if (this.coveredByPrepaid(usd)) return   // Qodo #1555: reserveAll checks first; a prepaid call is covered
     if (this.refused || !(this.reservedUsd + usd <= this.limitUsd)) { this.refused = true; throw new SpendRefused(this.label) }
   }
-  reserve(model: string | undefined, promptBytes: number, maxOut: number): void {
-    this.reserveUsd(this.cost(model, promptBytes, maxOut))
+  reserve(model: string | undefined, promptBytes: number, maxOut: number): void | Promise<void> {
+    return this.reserveUsd(this.cost(model, promptBytes, maxOut))
   }
   // A paid step priced in dollars up front (a search-provider call, a research call's worst case).
   // (4)A, run af02437c: a post-finish call (buyer-fit) is paid from an amount reserved and saved while the run still owned its job. The
@@ -63,37 +86,41 @@ export class SpendGuard {
   private coveredByPrepaid(usd: number): boolean { return this.prepaid.length > 0 && !this.refused && Number.isFinite(usd) && usd >= 0 && usd <= this.prepaid[0] }
   // Qodo #1555: a prepayment that does not fit is refused WITHOUT latching the guard: the run is not cut short (or a trial held) for an
   // optional call; the buyer-fit gate then fails closed for lack of a reservation.
-  prepay(usd: number): void {
-    if (this.refused || !(Number.isFinite(usd) && usd >= 0 && this.reservedUsd + usd <= this.limitUsd)) throw new SpendRefused(this.label)
-    if (this.prepaid.length) {   // the normal path, never an earlier prepaid call's amount, reserves this one
-      const queued = this.prepaid; this.prepaid = []
-      try { this.reserveUsd(usd) } finally { this.prepaid = queued }
-    } else this.reserveUsd(usd)
-    this.calls--
-    this.prepaid.push(usd)
+  prepay(usd: number): void | Promise<void> {
+    return this.atWrite(() => {
+      const next = this.reservedUsd + usd
+      if (this.refused || !(Number.isFinite(usd) && usd >= 0 && next <= this.limitUsd)) throw new SpendRefused(this.label)
+      return this.book(next, () => { this.reservedUsd = next; this.prepaid.push(usd) })
+    })
   }
-  reserveUsd(usd: number): void {
-    if (this.coveredByPrepaid(usd)) { this.prepaid.shift(); this.prepaidOpen = true; this.calls++; return }
-    this.checkUsd(usd)
-    const next = this.reservedUsd + usd
-    if (this.persist) {
-      try { this.persist(next) } catch (e) { throw new SpendRefused(e instanceof SpendRefused ? e.reason : 'reservation_not_saved') }
-    }
-    this.reservedUsd = next; this.calls++
+  reserveUsd(usd: number): void | Promise<void> {
+    return this.atWrite(() => {
+      if (this.coveredByPrepaid(usd)) { this.prepaid.shift(); this.prepaidOpen = true; this.calls++; return }
+      this.checkUsd(usd)
+      const next = this.reservedUsd + usd
+      return this.book(next, () => { this.reservedUsd = next; this.calls++ })
+    })
   }
   // After a paid call whose real cost is known: move the reservation to it (delta < 0 releases what it did not use). Money
   // already spent is recorded even past the limit; then the guard counts as refused and every later reservation fails.
-  settle(deltaUsd: number): void {
-    if (this.prepaidOpen) { this.prepaidOpen = false; if (!(deltaUsd > 0)) return }   // within the prepaid amount: already saved
-    if (!Number.isFinite(deltaUsd) || deltaUsd === 0) return
-    const next = Math.max(0, this.reservedUsd + deltaUsd)
-    if (this.persist) this.persist(next)
-    this.reservedUsd = next
-    if (next > this.limitUsd) this.refused = true
+  settle(deltaUsd: number): void | Promise<void> {
+    return this.atWrite(() => {
+      if (this.prepaidOpen) { this.prepaidOpen = false; if (!(deltaUsd > 0)) return }
+      if (!Number.isFinite(deltaUsd) || deltaUsd === 0) return
+      const next = Math.max(0, this.reservedUsd + deltaUsd)
+      return this.save(next, () => { this.reservedUsd = next; if (next > this.limitUsd) this.refused = true })
+    })
   }
   // A call whose cost is unknown: the rest of the limit counts as spent.
-  exhaust(): void { if (this.prepaidOpen) { this.prepaidOpen = false; this.refused = true; return }   // an uncertain prepaid call: nothing more may be reserved after finish
-    if (this.reservedUsd < this.limitUsd) this.settle(this.limitUsd - this.reservedUsd); this.refused = true }
+  exhaust(): void | Promise<void> {
+    return this.atWrite(() => {
+      if (this.prepaidOpen) this.prepaidOpen = false
+      else if (Number.isFinite(this.limitUsd) && this.reservedUsd < this.limitUsd) {
+        return this.save(this.limitUsd, () => { this.reservedUsd = this.limitUsd; this.refused = true })
+      }
+      this.refused = true
+    })
+  }
 }
 
 // The owner's workspace pool, held in the shared store (lib/llm/spend-pool.ts): every job, retry, restart and instance of
@@ -157,7 +184,10 @@ export async function reserveAllUsd(guards: SpendGuard[], usd: number, nativePen
       r.at.set(p, await p.reserveShared(usd, id))
       if (id) r.pending.set(p, id)
     }
-    for (const g of guards.filter(g => !pooled(g)).sort((a, b) => Number(!!b.persist) - Number(!!a.persist))) g.reserveUsd(usd)
+    for (const g of guards.filter(g => !pooled(g)).sort((a, b) => Number(b.persistent) - Number(a.persistent))) {
+      const saved = g.reserveUsd(usd)
+      if (saved) await saved
+    }
   } catch (e) {
     // Release exactly what this reservation took, at the times it took it. Best effort: a failed release over-counts,
     // never under.
@@ -182,7 +212,10 @@ export async function settleAll(guards: SpendGuard[], deltaUsd: number, reported
   for (const g of r.guards) {
     if (r.done.has(g)) continue
     if (pooled(g)) await g.settleShared(deltaUsd, reportedUsd, r.at.get(g)!, r.pending.get(g))
-    else g.settle(deltaUsd)
+    else {
+      const saved = g.settle(deltaUsd)
+      if (saved) await saved
+    }
     r.done.add(g)
   }
   r.settled = true
@@ -297,7 +330,7 @@ async function settleCompletion(g: SpendGuard[], held: Reservation, d: DetailedC
   const record = async () => {
     if ('usd' in cost) { if (!held.settled) await settleAll(g, cost.usd - held.usd, cost.usd, held) }
     else if (cost.unknown === 'no_usage') { if (!held.settled) await settleAll(g, 0, null, held) } // the reservation stands; only its marker goes
-    else for (const x of g) { if (x instanceof PooledGuard) await x.exhaustShared(held.at.get(x)!, held.pending.get(x)); else x.exhaust() }
+    else for (const x of g) { if (x instanceof PooledGuard) await x.exhaustShared(held.at.get(x)!, held.pending.get(x)); else await x.exhaust() }
   }
   try { await record() } catch {
     try { await record() } catch (e) {
