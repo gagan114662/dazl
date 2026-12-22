@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { appendFileSync, readFileSync } from 'node:fs'
 import { declaredIssues, isTagTestPath, ISSUE_RE, main as runTags } from '../../web/scripts/gate-check.mjs'
+import { ownText } from './live-check-gate.mjs'
 
 const sha = (s) => /^[0-9a-f]{40}$/.test(s ?? '')
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' })
@@ -48,26 +49,26 @@ function scope() {
   const env = process.env
   const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8'))
   const pr = event.pull_request
-  const previous = event.changes?.body
   const merge = env.GITHUB_SHA
   if (env.GITHUB_EVENT_NAME !== 'pull_request' || !sha(merge) || !bodyKnown(pr) || !Number.isSafeInteger(pr.number) || pr.number <= 0 ||
-      (previous !== undefined && !bodyKnown({ body: previous?.from })) || !/^\d+$/.test(env.GITHUB_RUN_ID ?? '') || !/^\d+$/.test(env.GITHUB_RUN_ATTEMPT ?? '')) {
+      typeof pr.base?.ref !== 'string' || !pr.base.ref) {
     throw new Error('Unknown pull request scope')
   }
   const [commit, base, head, ...extra] = git('rev-list', '--parents', '-1', 'HEAD').trim().split(' ')
   const current = api(`pulls/${pr.number}`)
-  if (commit !== merge || !sha(base) || !sha(head) || extra.length || pr.head?.sha !== head ||
-      current?.number !== pr.number || current.state !== 'open' || current.head?.sha !== head || current.base?.sha !== base ||
+  // GitHub's recorded base SHA can lag the merge parent. Compare that exact parent's tree, not the API snapshot.
+  if (commit !== merge || !sha(base) || !sha(head) || base === head || extra.length || pr.head?.sha !== head ||
+      current?.number !== pr.number || current.state !== 'open' || current.head?.sha !== head || current.base?.ref !== pr.base.ref ||
       !bodyKnown(current) || (current.body ?? '') !== (pr.body ?? '')) {
-    throw new Error('Stale pull request scope: the checkout or current head, base or body does not match this run')
+    throw new Error('Stale pull request scope: the checkout or current head, target branch or body does not match this run')
   }
 
-  // Keep the prior references on a body edit, and inspect changed test files even without a reference.
-  const referenced = [...new Set([...refs(pr.body), ...refs(previous?.from)])].sort()
+  const referenced = [...new Set(refs(pr.body))].sort()
+  const retired = new Set([...ownText(pr.body ?? '').matchAll(/^Retires tagged tests:[ \t]*#([1-9]\d{0,6})[ \t]*$/gim)].map((match) => match[1]))
   const changed = git('diff', '--name-only', '--no-renames', '-z', base, merge, '--', 'web/test/').split('\0').filter(tagPath)
   const reasons = new Map()
   const select = (n, reason) => reasons.set(n, [...(reasons.get(n) ?? []), reason])
-  if (referenced.length || changed.length) {
+  if (referenced.length || changed.length || retired.size) {
     const before = inventory(base)
     const after = inventory(merge)
     const baseTags = new Set([...before.values()].flat())
@@ -86,15 +87,20 @@ function scope() {
         if (!(reasons.get(n) ?? []).includes('tag in a changed test file')) select(n, 'tag in a changed test file')
       }
     }
+    for (const n of retired) {
+      if (!baseTags.has(n) || headTags.has(n)) throw new Error(`Cannot retire tagged tests for #${n}: the change must remove its final base tag`)
+      reasons.delete(n)
+      console.log(`#${n}: final tag explicitly retired in the pull request body`)
+    }
     for (const n of [...reasons.keys()].sort()) {
       console.log(`#${n}: ${reasons.get(n).join('; ')}`)
       if (!headTags.has(n)) throw new Error(`Missing tagged tests for #${n}: no matching tag remains at this revision`)
     }
   }
   const numbers = [...reasons.keys()].sort().join(',') || 'none'
-  // The PR body and issue labels can change without changing the commit SHA. A different run or attempt must not lend evidence either.
+  // A body edit or an applicability change invalidates receipts even when the commit does not change.
   const revision = createHash('sha256').update(JSON.stringify([
-    pr.number, base, head, merge, pr.body ?? '', previous?.from ?? '', [...reasons].sort(), env.GITHUB_RUN_ID, env.GITHUB_RUN_ATTEMPT,
+    pr.number, pr.base.ref, base, head, merge, pr.body ?? '', [...reasons].sort(),
   ])).digest('hex')
   return { numbers, revision }
 }

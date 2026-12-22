@@ -1,5 +1,5 @@
 name: acceptance-gate
-# docs/design/issue-closure-gate.md. The required tagged-tests verdict distinguishes verified no work from missing
+# README.md documents when the required tagged-tests verdict distinguishes verified no work from missing
 # evidence. The worker runs only for selected issues. Nothing here replaces the evidence required to close an issue.
 on:
   pull_request:

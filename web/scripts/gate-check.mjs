@@ -11,7 +11,7 @@
 //                     and nothing else in the files run failed (runner exit 0).
 // GATE #N: FAIL  otherwise: no test named #N, every tagged test skipped/todo, any failure, runner not started.
 //
-// Usage: node scripts/gate-check.mjs <issue-number> [...]          exit 0 all PASS, 1 any FAIL, 2 bad usage
+// Usage: node scripts/gate-check.mjs <issue-number> [...]          runs the union once; exit 0 all PASS, 1 any FAIL, 2 bad usage
 //        node scripts/gate-check.mjs --list <issue-number> [...]   static scan only (runs nothing): prints
 //          "numbers=<comma-separated issues that declare >= 1 test named #N>"; exit 0, or 2 on bad usage.
 
@@ -50,12 +50,20 @@ function listTestFiles(absDir, skipDirs) {
   return out
 }
 
-export function filesDeclaring(n, dirs = DEFAULT_DIRS) {
-  if (!ISSUE_RE.test(String(n))) throw new Error(`not an issue number: ${JSON.stringify(n)}`)
-  const re = declRe(n)
+function filesByIssue(numbers, dirs) {
+  const result = new Map(numbers.map((n) => [n, []]))
   const skipDirs = dirs === DEFAULT_DIRS ? SKIP_DIRS : new Set(['node_modules'])
-  return dirs.flatMap((d) => listTestFiles(resolve(WEB_ROOT, d), skipDirs)).sort()
-    .filter((f) => re.test(readFileSync(join(WEB_ROOT, f), 'utf8')))
+  const files = [...new Set(dirs.flatMap((d) => listTestFiles(resolve(WEB_ROOT, d), skipDirs)))].sort()
+  for (const file of files) {
+    for (const n of declaredIssues(readFileSync(join(WEB_ROOT, file), 'utf8'))) result.get(n)?.push(file)
+  }
+  return result
+}
+
+export function filesDeclaring(n, dirs = DEFAULT_DIRS) {
+  const number = String(n)
+  if (!ISSUE_RE.test(number)) throw new Error(`not an issue number: ${JSON.stringify(n)}`)
+  return filesByIssue([number], dirs).get(number)
 }
 
 function runFiles(files) {
@@ -75,21 +83,21 @@ function runFiles(files) {
   return { status: res.status, error: res.error ? String(res.error.message ?? res.error) : null, events, stderr: res.stderr ?? '' }
 }
 
-export function gate(n, dirs = DEFAULT_DIRS) {
-  const files = filesDeclaring(n, dirs)
+function resultForIssue(n, files, run) {
   if (files.length === 0) {
     return { n, ok: false, counts: null, files, reason: `no test is NAMED with "#${n}" (comments and describe titles do not count)` }
   }
-  const run = runFiles(files)
+  const names = new Set(files.map((file) => resolve(WEB_ROOT, file)))
+  const events = run.events.filter((e) => typeof e.file === 'string' && names.has(resolve(WEB_ROOT, e.file)))
   const tag = tagIn(n)
-  const tagged = run.events.filter((e) => tag.test(e.name))
+  const tagged = events.filter((e) => tag.test(e.name))
   const c = {
     executed: tagged.filter((e) => !e.skip && !e.todo).length,
     passed: tagged.filter((e) => e.ok && !e.skip && !e.todo).length,
     failed: tagged.filter((e) => !e.ok && !e.todo).length,
     skipped: tagged.filter((e) => e.skip).length,
     todo: tagged.filter((e) => e.todo).length,
-    otherFailed: run.events.filter((e) => !tag.test(e.name) && !e.ok && !e.todo).length,
+    otherFailed: events.filter((e) => !tag.test(e.name) && !e.ok && !e.todo).length,
     exit: run.status,
   }
   const counts = `tagged executed=${c.executed} passed=${c.passed} failed=${c.failed} skipped=${c.skipped} todo=${c.todo}; other failures=${c.otherFailed}; runner exit=${c.exit}`
@@ -97,9 +105,15 @@ export function gate(n, dirs = DEFAULT_DIRS) {
   if (run.error) reason = `test runner did not run: ${run.error}`
   else if (c.executed === 0) reason = 'no tagged test executed (all skipped/todo, or none ran)'
   else if (c.failed > 0 || c.passed !== c.executed) reason = 'a tagged test failed'
-  else if (c.otherFailed > 0 || c.exit !== 0) reason = 'something else in the tagged files failed'
-  const failedNames = run.events.filter((e) => !e.ok && !e.todo).map((e) => e.name).slice(0, 20)
+  else if (c.otherFailed > 0) reason = 'something else in the tagged files failed'
+  else if (c.exit !== 0) reason = 'the selected test run did not finish successfully'
+  const failedNames = events.filter((e) => !e.ok && !e.todo).map((e) => e.name).slice(0, 20)
   return { n, ok: reason === null, c, counts, files, failedNames, reason: reason ?? 'tagged tests executed and passed', stderr: run.stderr }
+}
+
+export function gate(n, dirs = DEFAULT_DIRS) {
+  const files = filesDeclaring(n, dirs)
+  return resultForIssue(n, files, files.length ? runFiles(files) : null)
 }
 
 export function main(argv, dirs = DEFAULT_DIRS, log = console.log, err = console.error) {
@@ -110,14 +124,16 @@ export function main(argv, dirs = DEFAULT_DIRS, log = console.log, err = console
     err(`usage: node scripts/gate-check.mjs [--list] <issue-number> [...]${bad.length ? ` (not an issue number: ${bad.map((b) => JSON.stringify(b)).join(', ')})` : ''}`)
     return 2
   }
-  const nums = [...new Set(args)]
+  const byIssue = filesByIssue([...new Set(args)], dirs)
   if (list) {
-    log(`numbers=${nums.filter((n) => filesDeclaring(n, dirs).length > 0).join(',')}`)
+    log(`numbers=${[...byIssue].filter(([, files]) => files.length > 0).map(([n]) => n).join(',')}`)
     return 0
   }
+  const union = [...new Set([...byIssue.values()].flat())].sort()
+  const run = union.length ? runFiles(union) : null
   let allOk = true
-  for (const n of nums) {
-    const r = gate(n, dirs)
+  for (const [n, files] of byIssue) {
+    const r = resultForIssue(n, files, run)
     allOk &&= r.ok
     log(`GATE #${n}: ${r.ok ? 'PASS' : 'FAIL'} — ${r.reason}${r.counts ? ` (${r.counts})` : ''}${r.files.length ? `; files: ${r.files.join(', ')}` : ''}`)
     if (!r.ok && r.failedNames?.length) err(`  failed: ${r.failedNames.map((s) => JSON.stringify(s)).join(', ')}`)

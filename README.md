@@ -83,9 +83,11 @@ A passing build does not prove that the deployed server serves matching HTML and
 
 ### Tagged-test coverage on pull requests
 
-Use `Refs #N` and name an issue's regression test with `#N`. The required `tagged-tests` verdict uses the pull request's current body, references removed by its latest body edit, tags in changed test files, and the base and proposed merge trees. An issue labelled `needs-tagged-tests` requires a tag even if it did not have one on the base. If the verdict cannot establish scope or a required issue has no tag left, it fails. Reviewers still check issue obligations that aren't visible in these inputs.
+Use `Refs #N` and name an issue's regression test with `#N`. The required `tagged-tests` verdict uses the pull request's current body and issue labels, tags in changed test files, and the exact proposed merge and its base parent. A referenced issue labelled `needs-tagged-tests` requires a tag even if it did not have one on the base. If scope is unknown or a required issue loses its final tag, the verdict fails. Reviewers still check obligations that are not visible in these inputs.
 
-When scope proves no tests are required, the verdict says so and skips the worker. Otherwise, each selected issue must have a passing, executed tagged test from the same workflow run and revision. If the verdict asks for fresh evidence after a selective rerun, rerun all jobs. A passing verdict does not replace live issue-closure checks. CRM sandbox jobs remain manual-only on `main`; this verdict does not establish tagged coverage for the merge queue.
+When deliberately removing an issue's final tag, add a standalone line `Retires tagged tests: #N` and explain the removal in the pull request. The scope check logs each declared retirement and refuses it unless the final base tag is gone.
+
+When scope proves no tests are required, the verdict says so and skips the worker. Otherwise, the worker runs the union of selected files once and reports a result for each issue. The verdict requires passing executed evidence for the same scope and merge revision; a selective rerun can reuse evidence when those inputs are unchanged. A passing verdict does not replace live issue-closure checks. CRM sandbox jobs remain manual-only on `main`; this verdict does not establish tagged coverage for the merge queue.
 
 ## License and notices
 
