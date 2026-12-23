@@ -21,7 +21,7 @@ import { discoverPosting } from '../lib/discover/card.ts'
 import { HIRING_POSTING_FIELDS } from '../lib/discover/hiring-role-plan.ts'
 import { postingRows } from '../lib/discover/posting-details.ts'
 import { verifyBuyerEvidence } from '../lib/search/hermes-verify.ts'
-import { researchBuyer } from '../lib/search/buyer-research-agent.ts'
+import { researchBuyer, withDatedProof } from '../lib/search/buyer-research-agent.ts'
 
 register('./helpers/tsx-loader.mjs', import.meta.url)
 
@@ -92,8 +92,16 @@ test('#1589 research keeps the details with their own page: moved to another pag
   assert.equal(moved.evidence_url, news)
   assert.equal(moved.posting_proven, undefined, 'the posting\'s gap and tools do not follow the lead to a news page')
   assert.deepEqual(postingRows(moved), [])
+  const hireNews = 'https://news.example/ledgerline-first-sales-hire', HIRE_LINE = `On ${printed}, Ledgerline said it is hiring its first salesperson, who will work in HubSpot.`
+  const toHireNews = await verifyBuyerEvidence(checked, [...pages, { url: hireNews, title: 'Ledgerline is hiring', page_age: null, text: HIRE_LINE }],
+    { competitive_relation: 'end_buyer', evidence_url: hireNews, evidence_quote: HIRE_LINE, signal: 'Hiring its first salesperson', signal_date: day })
+  assert.deepEqual([toHireNews.evidence_url, toHireNews.proof], [hireNews, 'confirmed'])
+  assert.equal(toHireNews.posting_proven, undefined, 'a news item about the hire is not the posting, so the tools the posting named are not shown as its words')
   assert.deepEqual(postingRows({ ...moved, posting_proven: checked.posting_proven }), [], 'the posting\'s proof saves nothing for a lead that cites the news page')
   assert.deepEqual(postingRows({ ...checked, proof: 'company_not_on_page' }), [], 'a page that no longer confirms the lead saves nothing from it')
+  const funding = await checkOne({ signal: 'Raised a seed round', evidence_url: news, evidence_quote: `On ${printed}, Ledgerline raised a seed round of $3 million.` })
+  assert.equal(withDatedProof(checked, funding).posting_proven, undefined, 'a dated news item that replaces the posting as proof leaves the posting\'s details behind')
+  assert.deepEqual(withDatedProof(funding, checked).posting_proven, PROVEN, 'a dated posting that replaces another proof brings its own details')
   const same = await verifyBuyerEvidence(checked, pages, { competitive_relation: 'end_buyer', evidence_url: url, evidence_quote: TITLE_LINE, signal: TITLE_LINE, signal_date: day })
   assert.deepEqual(same.posting_proven, PROVEN, 'an answer that says nothing new keeps what the same page proved')
   const stale = await verifyBuyerEvidence({ ...checked, posting_proven: { url, stated_gap: 'You will own a pipeline of 400 accounts.', named_tools: ['Salesforce'] } }, pages,
