@@ -24,6 +24,7 @@ import { pickCrawledEmail, addressCitationUrl, draftEvidenceUrls } from './publi
 import { discoverContact, discoverLikelyEmail, discoverPublicBodyHeld, profileFitScore } from '../discover/card.ts'
 import { discoverLeadSql, discoverNoTable, discoverStatesFromRows, discoverStoredLeadSql, type DiscoverLeadRow, type DiscoverStoredRow } from '../discover/state-db.ts'
 import { personalMailbox } from './work-mailbox.ts'
+import { addressOfPerson } from './generic-inbox.ts'
 import { isQuarantined } from '../scan/quarantine.ts'
 import { isMissingSchema, firstTouchOffer } from '../scan/play-offer-text.ts'
 import { readTenantOffer } from './play-memory.ts'
@@ -629,11 +630,15 @@ type DiscoveryContactEvidence = { kind: string; connector: string; value: string
 const DISCOVERY_CONTACT_EVIDENCE = "((connector = 'discover' AND kind IN ('person', 'email', 'linkedin')) OR kind = 'deliverability')"
 type RecipientRefusal = ReturnType<typeof recipientRefusalCode> | 'suppressed' | 'unreadable' | null
 
+const discoveryContactFromEvidence = (lead: Omit<DiscoveryRecipientLead, 'id'>, enrichments: DiscoveryContactEvidence[]) =>
+  discoverContact({ ...lead, source_kind: 'discover', enrichments })
 const discoveryEmailFromEvidence = (lead: Omit<DiscoveryRecipientLead, 'id'>, enrichments: DiscoveryContactEvidence[]) =>
-  discoverContact({ ...lead, source_kind: 'discover', enrichments })?.email ?? null
+  discoveryContactFromEvidence(lead, enrichments)?.email ?? null
 
+const discoverOwnContact = (db: Database.Database, tenantId: string, leadId: string, name: string | null, companyDomain: string | null) =>
+  discoveryContactFromEvidence({ name, company_domain: companyDomain }, db.prepare(`SELECT kind, connector, value, label, source_url, retrieved_at FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND ${DISCOVERY_CONTACT_EVIDENCE} ORDER BY retrieved_at, id`).all(tenantId, leadId) as DiscoveryContactEvidence[])
 const discoverOwnEmail = (db: Database.Database, tenantId: string, leadId: string, name: string | null, companyDomain: string | null) =>
-  discoveryEmailFromEvidence({ name, company_domain: companyDomain }, db.prepare(`SELECT kind, connector, value, label, source_url, retrieved_at FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND ${DISCOVERY_CONTACT_EVIDENCE} ORDER BY retrieved_at, id`).all(tenantId, leadId) as DiscoveryContactEvidence[])
+  discoverOwnContact(db, tenantId, leadId, name, companyDomain)?.email ?? null
 
 export function discoverRecipientRefusal(db: Database.Database, tenantId: string, leadId: string): RecipientRefusal {
   try {
@@ -681,9 +686,11 @@ const refuse = (v: Verdict): void => { if (!v.ok) throw new OutreachError(v.code
 
 type DraftAddress = { to: string; addressUrl: string; crawled: CrawledRows; own: boolean }
 // The address a discovery lead's draft goes to: the named person's own, as the card decides it (lib/discover/card.ts
-// discoverContact), with the page that prints it. own: the lead has such an address.
+// discoverContact), with the page that prints it. own: the lead has such an address. The company inbox the card shows when no
+// person's own address is published is never drafted to (#2606): the draft would greet a person at a shared desk.
 function discoverDraftAddress(db: Database.Database, tenantId: string, lead: Lead & { company_domain: string | null }, likely: boolean): DraftAddress {
-  const mine = discoverOwnEmail(db, tenantId, lead.id, lead.name, lead.company_domain)
+  const contact = discoverOwnContact(db, tenantId, lead.id, lead.name, lead.company_domain)
+  const mine = contact?.companyInbox ? null : contact?.email ?? null
   let row = mine ? { value: mine.address, source_url: mine.source } : undefined
   // Asked for by a person, and only when no verified address exists: the lead's likely email, by the card's own rule (a named
   // person, the company's own domain, the person's name in the address, never a shared inbox). Every recipient rule still applies.
@@ -808,7 +815,8 @@ function createDraftInner(db: Database.Database, tenantId: string, leadId: strin
   if (publicBody) throw new OutreachError('public_sector_non_buyer')
   let t: ReturnType<typeof composeDraftCopy>
   try {
-    t = composeDraftCopy({ ...lead, ...fitSentence(db, tenantId, lead.id, lead.company_domain) }, businessName, r.pitch ?? '')
+    // #2606: the greeting names the lead's person only when the draft goes to that person's own address, never to a shared inbox.
+    t = composeDraftCopy({ ...lead, name: addressOfPerson(to, lead.name) ? lead.name : '', ...fitSentence(db, tenantId, lead.id, lead.company_domain) }, businessName, r.pitch ?? '')
   } catch (error) {
     if (error instanceof DraftCopyError) throw new OutreachError(error.code)
     throw error
