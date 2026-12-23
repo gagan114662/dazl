@@ -24,6 +24,7 @@ test('funding proof accepts completed raises in an announcement clause or a name
     'We’re thrilled to announce we’ve raised our Series A! We couldn’t have raised this round without our community.',
     'Thrilled to announce we closed our Series A financing round',
     'Tarnavip is pleased to announce that Orbelwick has raised a $10M Series A',
+    'At Tarnavip, we are pleased to announce that Orbelwick raised a Series A',
     'Orbelwick announced its $10M Series A',
   ]) assert.equal(shows(quote), true, quote)
   assert.equal(shows('Proud to announce our seed round led by a returning investor', 'seed'), true)
@@ -94,8 +95,19 @@ test('funding proof still requires the requested company and round stage', () =>
     'Tarnavip, an investor in Orbelwick, is pleased to announce its $10M Series A',
     'Tarnavip which backs Orbelwick is pleased to announce its Series A',
     'We are pleased to announce that Orbelwick, backed by Tarnavip, is opening a Series A round',
+    'At Tarnavip, we are pleased to announce our Series A',
+    'Here at Tarnavip, we are pleased to announce our Series A',
   ]) assert.equal(shows(quote), false, quote)
   assert.equal(shows('Orbelwick is excited to announce its $10M Series B'), false)
+  for (const quote of [
+    'As Orbelwick’s lead investor, we are pleased to announce its Series A',
+    'As Orbelwick’s lead investor, we are pleased to announce the Series A',
+    'On behalf of Orbelwick, we are pleased to announce our Series A',
+    'We are pleased to announce its Series A',
+    'We are pleased to announce their Series A',
+    'Proud to announce its Series A',
+    'Thrilled to announce their Series A',
+  ]) assert.equal(quoteShowsEvent(quote, null, true, 'Tarnavip', 'series a'), false, quote)
   for (const quote of [
     'Tarnavip is pleased to announce that it has backed Orbelwick in its Series A',
     'We are pleased to announce that we funded Orbelwick in its Series A',

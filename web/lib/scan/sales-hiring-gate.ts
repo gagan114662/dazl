@@ -234,8 +234,9 @@ function affirmativeFundingAnnouncement(sentence: string, company: string | null
   if (!intro || FUNDING_NEG.test(sentence) || ANNOUNCEMENT_DENIAL.test(sentence) || !stageOk(sentence, stage)) return false
   const prefix = (intro[1] ?? '').trim()
   const unprefaced = prefix.replace(ANNOUNCEMENT_TIME, '').trim()
-  // Only an explicit first-person subject can replace the full prefix; an investor aside cannot erase a named speaker.
-  const speaker = /,\s*(i|we)$/i.exec(unprefaced)?.[1] ?? unprefaced
+  const prefacedSpeaker = /,\s*(i|we)$/i.exec(unprefaced)
+  // Attribution phrases can identify an investor or another company even before an explicit “we.”
+  const speaker = prefacedSpeaker && !/\b(?:at|as|on\s+behalf\s+of)\s/i.test(unprefaced.slice(0, prefacedSpeaker.index)) ? prefacedSpeaker[1] : unprefaced
   const claim = sentence.slice(intro[0].length)
   if (!mentionsFunding(claim) || FUNDING_HYPO.test(`${prefix} ${claim}`) || NONASSERTIVE_ANNOUNCEMENT.test(prefix) || CONDITIONAL_ROUND.test(claim)) return false
   const leadKey = companyKey(company ?? '')
@@ -243,6 +244,7 @@ function affirmativeFundingAnnouncement(sentence: string, company: string | null
   const round = ANNOUNCED_ROUND.exec(claim)
   if (round) {
     const ending = claim.slice(round[0].length)
+    if (/^(?:i|we)?$/i.test(speaker) && /^(?:its|their)\b/i.test(claim)) return false
     const ownerIsOther = round[1] ? !!leadKey && companyKey(round[1]) !== leadKey : speakerIsOther
     return !ownerIsOther && ROUND_END.test(ending) && !NONASSERTIVE_ANNOUNCEMENT.test(ending) && !FUTURE_ROUND_CREDIT.test(ending)
   }
