@@ -306,7 +306,7 @@ export function discoverLinkedIn(l: ProofLead & { source_kind?: string | null; n
 const missingSignal = (l: ProofLead) => (!l.window_held || !!l.event_missing) && l.review_reason === 'quote_unconfirmed' && !l.quarantined_at && !l.gate_held && !l.human_confirmed_from
 const missingSignalReason = 'The proof page does not confirm the claimed signal'
 // Whether a person can approve a discovery lead (a draft email for them to review; nothing is sent), and if not, the one thing to do.
-// Same rules as lib/outreach/service.ts discoverDraftChecks. The inbox-purpose and deliverability rules are applied by the caller
+// Same rules as the send gate's discovery drafting checkpoint (lib/outreach/send-gate.ts, draft.discover). The inbox-purpose and deliverability rules are applied by the caller
 // (lib/scan/lead-card.ts), which already has them.
 export function discoverApprove(l: ProofLead & { company_domain?: string | null; source_kind?: string | null; name?: string | null; enrichments?: Row[]; recipient_refused?: string | null }, now: Date = new Date()): { ok: true } | { ok: false; reason: string } {
   const held = discoverProofHold(l, now)

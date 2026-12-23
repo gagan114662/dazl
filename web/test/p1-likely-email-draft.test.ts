@@ -6,6 +6,7 @@ import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { addEnrichment } from '../lib/connectors/store.ts'
 import { createDraft, likelyRecipient, sendMessage, LIKELY_NEEDS_CLICK, OutreachError } from '../lib/outreach/service.ts'
 import { createSequence, enrollColdSequence, SequenceError } from '../lib/outreach/sequences.ts'
+import { mayEmail } from '../lib/outreach/send-gate.ts'
 import { discoverLikelyReady, discoverState, discoverHeat, LIKELY_EMAIL_LABEL, LIKELY_READY_LABEL } from '../lib/discover/card.ts'
 
 process.env.DAZL_MASTER_KEY = 'a'.repeat(64)
@@ -65,7 +66,9 @@ test('no automatic sender ever mails a likely email: autopilot, its drain, seque
   assert.equal(code(() => createSequence(db, 'T', mid)), LIKELY_NEEDS_CLICK, 'a timed sequence is never set up on it')
   db.prepare("UPDATE outreach_messages SET status = 'sent', sent_at = ?, gmail_id = 'g1', thread_id = 't1' WHERE id = ?").run(now, mid)
   assert.equal(enrollColdSequence(db, 'T', mid), null, 'no automatic follow-on after the person\'s own send')
-  for (const file of ['../lib/outreach/followups.ts', '../lib/outreach/sequences.ts']) assert.match(fs.readFileSync(new URL(file, import.meta.url), 'utf8'), /likelyRecipient\(db, ?tenantId, ?[a-z]\.lead_id, ?[a-z]\.to_email\)/)
+  // the send gate's checkpoints the follow-up and sequence runners ask for each lead before any later email
+  for (const at of ['followup.lead', 'sequence.lead'] as const)
+    assert.deepEqual(mayEmail(db, at, { tenantId: 'T', leadId: id, to: likely.value }), { ok: false, rule: 'likely_recipient', code: LIKELY_NEEDS_CLICK }, at)
 })
 
 test('once a page verifies the same address it stops being likely', () => {
