@@ -1,5 +1,6 @@
 // The model provider refused a question for its rate limit, and the gateway passed that on with proof that nothing ran. Only then is
-// the question free. A 429 with no proof keeps its estimate, as before, and nothing is ever sent again.
+// the question free in dazl's ledger. A 429 with no proof keeps its estimate there, as before, and nothing is ever sent again.
+// #2124: either way the failed search is not charged to the person.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { CONTRACT, gatewayEnv, scanOf, withEnv, world, type ModelCall } from './helpers/search-budget-world.ts'
@@ -66,23 +67,24 @@ for (const [name, answer] of [
   assert.equal(scan.row().error, 'provider_rate_limited')
   assert.ok(scan.calls().length > 0 && scan.calls().every(c => c.status === 'kept' && c.actual_usd === null))
   assert.ok(cost > 0)
-  assert.match(outcome.detail!, /stays counted/)
+  assert.match(outcome.detail!, /because of its rate limit\. dazl did not retry it by itself\. dazl didn't charge you for this search\./)
 })
 
-test('control: one unproven refusal beside a proven one keeps its estimate, and the search is not called free', async () => {
+test('control: one unproven refusal beside a proven one keeps its estimate, and the search does not read as never run', async () => {
   const { scan, cost, outcome } = await search(call => call.kind === 'buyer_venues' ? unproven() : limited())
   assert.deepEqual([...new Set(scan.calls().map(c => c.status))].sort(), ['kept', 'settled'])
   assert.ok(cost > 0)
-  assert.doesNotMatch(`${outcome.label} ${outcome.detail}`, /you were not charged/i)
+  assert.doesNotMatch(`${outcome.label} ${outcome.detail}`, /did not run/i)
 })
 
-test('a proven limit after paid steps frees only the refused question, and says the rest still counts', async () => {
+test('#2124 a proven limit after paid steps frees only the refused question in the ledger, and the person is not charged', async () => {
   const { scan, w, cost, outcome } = await search(call => { if (call.company === 'Buyer 1 Offices') return limited() })
   assert.equal(scan.row().error, 'provider_rate_limited')
   assert.equal(w.calls.filter(c => c.company === 'Buyer 1 Offices').length, 1)
   assert.equal(scan.calls().filter(c => c.actual_usd === 0).length, 1)
   assert.ok(scan.calls().some(c => c.actual_usd! > 0) && cost > 0)
-  assert.match(outcome.detail!, /That step was not charged.*still count/)
+  assert.match(outcome.detail!, /stopped early\. dazl didn't charge you for this search\./)
+  assert.deepEqual(outcome.next, { text: 'Try again', href: '/app/leads', rerun: true })
 })
 
 test('the other steps of a search free a proven refusal too, and stop the attempt', async () => {
@@ -102,8 +104,8 @@ test('the other steps of a search free a proven refusal too, and stop the attemp
   })
 })
 
-test('only a recorded cost of zero is called free', () => {
+test('only a recorded cost of zero reads as a search that did not run', () => {
   const say = (spend_usd: unknown) => scanOutcome({ id: 'x', status: 'failed', error: 'provider_rate_limited', provider_refusal: 'service', spend_usd } as never).detail!
-  for (const free of [0, '0', 2.7e-17]) assert.match(say(free), /You were not charged/)
-  for (const unknown of [undefined, null, '', true, NaN, -1, 0.01, '0.01']) assert.doesNotMatch(say(unknown), /You were not charged/)
+  for (const free of [0, '0', 2.7e-17]) assert.match(say(free), /this search did not run\. You were not charged and nothing was used from your allowance/)
+  for (const unknown of [undefined, null, '', true, NaN, -1, 0.01, '0.01']) assert.match(say(unknown), /the search stopped early\. dazl didn't charge you/)
 })

@@ -37,7 +37,7 @@ function UnfinishedSearches({ runs, jobs }: { runs: UnfinishedRun[]; jobs: unkno
     // Only the server knows whether the original offer or legacy seller is present.
     // An older response without the flag still lets the member review the search.
     if (job.query && 'has_retry_offer' in job && job.has_retry_offer === true &&
-        (!('error' in job) || (job.error !== 'accounting_uncertain' && job.error !== 'accounting_failed' && job.error !== 'discovery_save_failed'))) retryable.add(job.id)
+        (!('error' in job) || job.error !== 'discovery_save_failed')) retryable.add(job.id)
   }
   // Explain each remedy once. The newest affected group comes first.
   const action = (u: UnfinishedRun) => u.save_failed ? 'storage' : !u.retry ? 'limit' : retryable.has(u.id) ? 'retry' : 'review'
@@ -69,6 +69,7 @@ function UnfinishedSearches({ runs, jobs }: { runs: UnfinishedRun[]; jobs: unkno
                 <div id={`brief-${u.id}`}>
                   {brief && <div className="home-brief">{brief}</div>}
                   {Number.isFinite(at.getTime()) && <time dateTime={at.toISOString()}>{at.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</time>}
+                  {u.note && <div data-testid="free-search-not-used">{u.note}</div>}
                 </div>
                 {kind === 'retry' && <RetrySearch jobId={u.id} label="Try again" className="home-action" wrap="home-retry" testid="unfinished-rerun" />}
                 {kind === 'limit' && <a className="home-action" href={u.href} data-testid="unfinished-raise-limit">Contact us to raise it</a>}

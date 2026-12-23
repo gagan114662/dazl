@@ -71,7 +71,7 @@ test('accounting_uncertain: a paid step of the attempt may have been billed, so 
   assert.deepEqual([row.status, row.error, row.verified, row.candidates], ['failed', 'accounting_uncertain', null, null])
   assert.equal(scan.report().stop?.code, 'accounting_uncertain')
   assert.deepEqual(researched(w.calls), ['Buyer 0 Offices', 'Buyer 1 Offices', 'Buyer 2 Offices'])
-  assert.equal(shown.outcome.label, 'Failed - Finding leads and checking their proof had an error; one paid step counted as billed ($0.01)')
+  assert.equal(shown.outcome.label, 'Failed - Finding leads and checking their proof had an error')
 })
 
 test('a rejected credential: the provider refuses the request, and the scan fails with that', async () => {

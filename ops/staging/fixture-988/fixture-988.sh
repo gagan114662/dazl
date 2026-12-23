@@ -136,7 +136,8 @@ assert_state() {
   tr '\0' '\n' < "/proc/$pid/environ" | grep -qx 'DAZL_ENV=staging' || fail "[$where] the running service is not DAZL_ENV=staging"
   # the immutable release and what is serving
   [ -L "$CURRENT" ] || fail "[$where] $CURRENT is not a symlink"
-  REL=$(readlink -f -- "$CURRENT"); [ "$(basename "$REL")" = "$EXPECT_BUILD" ] || fail "[$where] current points to $REL, expected a release named $EXPECT_BUILD"
+  REL=$(readlink -f -- "$CURRENT"); slot=${REL##*/}
+  [ "${slot%.redeploy}" = "$EXPECT_BUILD" ] || fail "[$where] current points to $REL, expected a release of $EXPECT_BUILD"
   [ "$(stat -c '%u' -- "$REL")" = 0 ] && [ -z "$(find "$REL" -maxdepth 1 -perm /022 -print -quit)" ] || fail "[$where] $REL is not root-owned and closed to writers"
   [ -d "$REL/web/node_modules/better-sqlite3" ] || fail "[$where] no better-sqlite3 in the release"
   read -r HC INST <<<"$(ready 5 "$LOCAL/api/health")"

@@ -7,16 +7,20 @@ import { interruptedTrialAttemptRestored } from '../lib/billing/trial-budget.ts'
 import { seedInterruptedMidRun, seedFailedAtCreation } from './fixtures/scan-billing-1727.ts'
 import { createJob } from '../lib/scan/store-db.ts'
 
-// #1727 / #1862: what the user sees (Past scans card, Home, Leads) must never say 'counted as billed' unless
-// spend was actually recorded for that scan, and a scan that failed at creation must not use a free search.
+// #1727 / #1862: what the user sees (Past scans card, Home, Leads) never says 'counted as billed', and a scan that
+// failed at creation must not use a free search. #2124: a scan that stopped early is not charged to the person even
+// when dazl's own ledger recorded spend for it (owner rule 2026-12-12, test/failed-search-not-charged.test.ts).
 // The three surfaces share scanOutcome; they differ in what they feed it - the status read (Leads) reads the
 // still-reserved spend rows, the history list (Past scans) reads recorded spend and the trial restoration, and
 // Home's journey feeds it the job row alone. Each surface is exercised the way it actually reads.
 
-bothEngines('#1727 control: an interrupted scan WITH a recorded reserved spend step says counted as billed, with its amount', async ({ db }) => {
+bothEngines('#1727 #2124: an interrupted scan WITH a recorded reserved spend step says the person was not charged and offers Try again', async ({ db }) => {
   const job = await seedInterruptedMidRun(db, 'A')
-  const o = (await readScanStatus(db, 'A', job))?.outcome as { label: string; detail?: string }
-  assert.match(o.label, /one paid step counted as billed \(\$0\.0847\)/, 'the billed claim is backed by the recorded reserved step')
+  const o = (await readScanStatus(db, 'A', job))?.outcome as { label: string; detail?: string; next?: unknown }
+  assert.equal(o.label, 'Stopped after an interruption')
+  assert.match(o.detail ?? '', /dazl didn't charge you for this search\./)
+  assert.doesNotMatch(`${o.label} ${o.detail}`, /counted as billed|\$0\.08|against your limits|charged again/)
+  assert.deepEqual(o.next, { text: 'Try again', href: '/app/leads', rerun: true })
 })
 
 bothEngines('#1862: a scan that failed at creation (no paid step ever ran, no spend recorded) never says counted as billed - status read', async ({ db }) => {
@@ -52,7 +56,7 @@ bothEngines('#1862: a scan that failed at creation uses no free search - the tri
   assert.equal(rec.trial_attempt_restored, true, 'the history record carries the restoration, so the card can say the free scan was not used')
 })
 
-bothEngines('#1932 copy: a kept paid call ($0.0847) before the refusal - the provider copy stays counted, never nothing was charged', async ({ db }) => {
+bothEngines('#1932 #2124 copy: a kept paid call ($0.0847) before the refusal stays in the ledger, and the person is told they were not charged', async ({ db }) => {
   await db.run("INSERT INTO users (id, email, name, business_name, password_hash, salt) VALUES ('A', 'a@gmail.com', 'n', 'b', 'x', 'y')")
   await db.run("INSERT INTO oauth_identities (provider, subject, user_id) VALUES ('google', 'sub-A', 'A')")
   const now = Math.floor(Date.now() / 1000)
@@ -63,11 +67,13 @@ bothEngines('#1932 copy: a kept paid call ($0.0847) before the refusal - the pro
   await db.run("UPDATE scan_jobs SET status = 'failed', error = 'provider_rejected', finished_at = ?, claimed_at = NULL, funded_by = 'trial', spend_reserved_usd = 0.1102, spend_cap_reserved_usd = 0.1102 WHERE id = ?", [now + 5, job])
   await db.run("INSERT INTO trial_reservations (id, tenant_id, job_id, reserve_usd, day, created_at, settled_at, settled_attempt) VALUES ('r-kept-first', 'A', ?, 0.75, ?, ?, ?, 1)", [job, Math.floor(now / 86400), now, now + 6])
   const o = (await readScanStatus(db, 'A', job))?.outcome as { label: string; detail?: string }
-  assert.doesNotMatch(o.detail ?? '', /nothing was charged/, 'a kept row may have been billed - the job still holds its cost')
-  assert.match(o.detail ?? '', /counted against your limits/)
+  const kept = await db.get<{ r: number }>('SELECT spend_reserved_usd AS r FROM scan_jobs WHERE id = ?', [job])
+  assert.equal(kept?.r, 0.1102, 'a kept row may have been billed to dazl - the job still holds its cost')
+  assert.match(o.detail ?? '', /You weren't charged/)
+  assert.doesNotMatch(o.detail ?? '', /counted against your limits/)
 })
 
-bothEngines('#1727 copy: accounting_uncertain with one kept $0.05 row does not say You weren\'t charged', async ({ db }) => {
+bothEngines('#1727 #2124 copy: accounting_uncertain with one kept $0.05 row says You weren\'t charged', async ({ db }) => {
   await db.run("INSERT INTO users (id, email, name, business_name, password_hash, salt) VALUES ('A', 'a@gmail.com', 'n', 'b', 'x', 'y')")
   await db.run("INSERT INTO oauth_identities (provider, subject, user_id) VALUES ('google', 'sub-A', 'A')")
   const now = Math.floor(Date.now() / 1000)
@@ -77,6 +83,6 @@ bothEngines('#1727 copy: accounting_uncertain with one kept $0.05 row does not s
   await db.run("UPDATE scan_jobs SET status = 'failed', error = 'accounting_uncertain', finished_at = ?, claimed_at = NULL, funded_by = 'trial', spend_reserved_usd = 0.05, spend_cap_reserved_usd = 0.05 WHERE id = ?", [now + 5, job])
   await db.run("INSERT INTO trial_reservations (id, tenant_id, job_id, reserve_usd, day, created_at, settled_at, settled_attempt) VALUES ('r-kept-acct', 'A', ?, 0.75, ?, ?, NULL, NULL)", [job, Math.floor(now / 86400), now])
   const o = (await readScanStatus(db, 'A', job))?.outcome as { label: string; detail?: string }
-  assert.doesNotMatch(`${o.label} ${o.detail ?? ''}`, /weren't charged/, 'the kept row may have been billed and the ledger still counts the job cost')
-  assert.match(`${o.label} ${o.detail ?? ''}`, /counted as billed/)
+  assert.match(`${o.label} ${o.detail ?? ''}`, /You weren't charged/, 'the kept row may have been billed to dazl; the person is not charged for a failed search')
+  assert.doesNotMatch(`${o.label} ${o.detail ?? ''}`, /counted as billed/)
 })

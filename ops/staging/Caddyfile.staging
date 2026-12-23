@@ -1,6 +1,5 @@
 # Add to /etc/caddy/Caddyfile (after backing it up). Caddy gets the TLS certificate itself once DNS points here.
-# The home page site must answer / here too, as it does for dazl.ai: the release's acceptance check (one-search-screen.sh) reads the
-# search form's section from it on staging before a release goes live (docs/STAGING.md, "Home page on staging").
+# Keep / on the app upstream: one-search-screen.sh checks its landing page before production is switched.
 staging.dazl.ai {
 	reverse_proxy 127.0.0.1:3200
 	header X-Robots-Tag "noindex, nofollow"

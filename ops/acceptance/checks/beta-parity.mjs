@@ -32,7 +32,9 @@ export async function verifyParity(base, sha, request = fetch) {
     // Choose the expected offer from the origin, never the returned HTML.
     const args = origin === staging ? [checker] : [checker, '--production']
     const result = spawnSync('python3', args, { input: page, timeout: 5000 })
-    assert.equal(result.status, 0, 'unexpected public pricing at ' + origin)
+    // Safe for a shared CI log: the checker prints a fixed reason or a traceback, never the page HTML.
+    const reason = result.error?.message ?? String(result.stderr).trim()
+    assert.equal(result.status, 0, 'unexpected public pricing at ' + origin + ': ' + reason)
 
     const appUrl = origin + '/app'
     const entry = await getPage(appUrl, 'manual')

@@ -4,7 +4,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -37,8 +37,8 @@ const template = readFileSync(new URL('template.yaml', dir), 'utf8')
 const tmp = mkdtempSync(path.join(tmpdir(), 'offhost-aws-'))
 test.after(() => rmSync(tmp, { recursive: true, force: true }))
 // The code under test is what would be deployed: the inline code the template carries for each function.
-function inline(file: string): string {
-  const m = new RegExp(`^( +)# code: ${file}\\n\\1ZipFile: \\|\\n((?:\\1 {2}.*\\n)+)`, 'm').exec(template)
+function inline(file: string, source = template): string {
+  const m = new RegExp(`^( +)# code: ${file}\\n\\1ZipFile: \\|\\n((?:\\1 {2}.*\\n)+)`, 'm').exec(source)
   assert.ok(m, `no inline code for ${file} in the template`)
   return m[2].split('\n').map(l => l.slice(m[1].length + 2)).join('\n')
 }
@@ -541,4 +541,24 @@ test('the app health rule is the shared readiness judge: every vector is up or d
     const text = typeof v.body === 'string' ? v.body : JSON.stringify(v.body)
     assert.equal(judgeWhat('http', v.status, text) === null, v.ready, v.name)
   }
+})
+
+// A change to the shared status rule must reach the rebuilt standalone probe, not just agree with it today.
+test('regenerating the inline Lambda applies a changed shared readiness verdict', () => {
+  const scratch = path.join(tmp, 'shared-verdict'), offhost = path.join(scratch, 'offhost-aws')
+  mkdirSync(offhost, { recursive: true })
+  for (const name of ['embed.mjs', 'index.js', 'alert.js', 'template.yaml']) {
+    copyFileSync(new URL(name, dir), path.join(offhost, name))
+  }
+  const shared = readFileSync(new URL('../health-smoke.mjs', dir), 'utf8')
+  writeFileSync(path.join(scratch, 'health-smoke.mjs'), shared.replace('code === 200', 'code === 201'))
+  const built = spawnSync(process.execPath, [path.join(offhost, 'embed.mjs')], { encoding: 'utf8' })
+  assert.equal(built.status, 0, built.stderr)
+  const standalone = path.join(scratch, 'probe.cjs')
+  writeFileSync(standalone, inline('index.js', readFileSync(path.join(offhost, 'template.yaml'), 'utf8')))
+  const changed: Probe = createRequire(import.meta.url)(standalone)
+  const { vectors } = JSON.parse(readFileSync(new URL('../health-judge-vectors.json', dir), 'utf8'))
+  const body = JSON.stringify(vectors.find((v: { name: string }) => v.name === 'healthy').body)
+  assert.equal(changed.judge('http', 200, body)?.k, 'd')
+  assert.equal(changed.judge('http', 201, body), null)
 })

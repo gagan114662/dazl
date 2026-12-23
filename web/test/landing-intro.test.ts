@@ -27,7 +27,7 @@ test('abandoned, invalid and unavailable drafts cannot replace an introduction',
     saveIntroduction(storage, 'studio.example', 100)
     assert.equal(takeIntroduction(storage, time), '')
   }
-  for (const bad of [' ', 'ftp://example.com', 'me@example.com', 'x'.repeat(151)]) {
+  for (const bad of [' ', 'ftp://example.com', 'me@example.com', 'x'.repeat(601)]) {
     saveIntroduction(storage, 'studio.example', 100)
     assert.equal(saveIntroduction(storage, bad, 101), false)
     assert.equal(takeIntroduction(storage, 102), '')

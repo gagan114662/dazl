@@ -67,7 +67,7 @@ test('unverified signup queues a PENDING conversion only; the verification link 
   const token = link('newprospect@example.test', 'verify')!
   assert.ok(token, 'a verification link went to the address')
   const v = await verify.POST(req('/api/auth/verify', { token }))
-  assert.deepEqual(await v.json(), { ok: true })
+  assert.deepEqual(await v.json(), { ok: true, email: 'newprospect@example.test' })
   assert.equal(msgStatus(m), 'skipped', 'ownership proven: the queued work stops')
   // the tenant-visible reason is the generic policy stop; the kind ('signup' here) stays server-side in lifecycle_events (asserted above)
   assert.equal((raw.prepare('SELECT error FROM outreach_messages WHERE id = ?').get(m) as { error: string }).error, 'policy_stop')

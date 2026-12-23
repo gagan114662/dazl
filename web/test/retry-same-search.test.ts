@@ -13,8 +13,9 @@ test('retry retains the original offer and query, not the current profile', asyn
   assert.equal(await retrySearchBody(db,'other',id),null,'other tenants cannot read or retry this search')
   db.prepare('UPDATE scan_jobs SET status=?').run('running')
   await assert.rejects(()=>retrySearchBody(db,'owner',id),/still_running/)
+  // #2124: a failed search whose step lost its answer was not charged to the person, so it runs again like any other failure
   db.prepare('UPDATE scan_jobs SET status=?,error=?').run('failed','accounting_uncertain')
-  await assert.rejects(()=>retrySearchBody(db,'owner',id),/uncertain_cost/)
+  assert.deepEqual(await retrySearchBody(db,'owner',id),{query:'bakery Mississauga',offer:'Wholesale bread'})
   db.prepare('UPDATE scan_jobs SET error=?,offer=NULL,seller=NULL').run('source_error')
   await assert.rejects(()=>retrySearchBody(db,'owner',id),/original_offer_missing/)
   db.close()
@@ -81,7 +82,7 @@ test('only an unclear request can be revised and it retains the tenant offer, ex
     save.run(JSON.stringify(budget))
     for(const error of ['cancelled','source_error','accounting_uncertain','accounting_failed']) {
       db.prepare('UPDATE scan_jobs SET error=?').run(error)
-      await assert.rejects(retrySearchBody(db,'owner',id,revised),error.startsWith('accounting')?/uncertain_cost/:/invalid_revision/)
+      await assert.rejects(retrySearchBody(db,'owner',id,revised),/invalid_revision/)
     }
     db.exec("UPDATE scan_jobs SET error='buyer_intent_unresolved'; ALTER TABLE scan_jobs DROP COLUMN run_budget")
     await assert.rejects(retrySearchBody(db,'owner',id,revised),/original_controls_unavailable/)

@@ -124,8 +124,9 @@ test('a scan through the lane: undated leads stay in research even when their so
   // Both leads are still saved and listed on the Leads page (found in `leads` above); Home used to count both as ready with no action for either.
   assert.equal(why('Northwind Dental'), 'no contact found yet', 'confirmed and dated, with a named person but no address or profile of theirs: not ready yet')
   // #2198 (owner decision): Ready needs a date, so the undated buyer is held for timing again (cb85356d had made it no_contact)
-  assert.equal(why('Harbour Smiles'), 'the signal has no date, so its timing is unknown', 'no date: its Approve is off, so Home does not call it ready')
-  assert.equal(why('Ghost Dental'), 'the signal has no date, so its timing is unknown', 'a proof page the run never saw and dazl could not read is not shown as ready')
+  // #1592: the request asks for an opening, so an undated one is named as that, never as a time window the person did not set
+  assert.equal(why('Harbour Smiles'), 'no event found', 'no date: its Approve is off, so Home does not call it ready')
+  assert.equal(why('Ghost Dental'), 'no event found', 'a proof page the run never saw and dazl could not read is not shown as ready')
   const nw = leads.find(l => l.company === 'Northwind Dental')!
   assert.deepEqual([nw.source_kind, nw.company_domain, nw.event_date, nw.event_date_proof, nw.name], ['discover', 'northwind-dental.example', '2026-10-14', 'page_bound', 'Dana Ruiz'])
   assert.deepEqual(enr[nw.id].filter(e => e.kind === 'person').map(e => [e.value, e.source_url]), [['Dana Ruiz, Practice Owner', 'https://northwind-dental.example/team']])

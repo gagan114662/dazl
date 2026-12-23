@@ -8,6 +8,8 @@ import Link from 'next/link'
 import { Icon } from '../ui/icons'
 import { takeIntroduction } from '@/lib/landing-intro'
 import { WELCOME_HREF, WELCOME_SKIPPED_KEY } from '@/lib/welcome'
+import { saveSearchDraft, takeSearchDraft } from '@/lib/search-draft'
+import { offerLabel } from '@/lib/offer-line'
 
 // The field a refusal's next step points at.
 function focusField(field: 'offer' | 'query') { if (field === 'offer') open('/app/settings#account'); else document.getElementById('app-search-query')?.focus() }
@@ -50,11 +52,23 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
     return () => { live = false }
   }, [profile, sendToSetup])
   const [query, setQuery] = useState('')
+  // A request another page handed over (the leads page's widen action) is shown for the user to start; it never starts here.
+  useEffect(() => {
+    try {
+      const draft = takeSearchDraft(sessionStorage)
+      if (draft) queueMicrotask(() => setQuery(current => current || draft))
+    } catch { /* storage disabled */ }
+  }, [])
   const [reviewNeeded, setReviewNeeded] = useState(false)
   const [busy, setBusy] = useState(false)
   const submitting = useRef(false)
   const [error, setError] = useState('')
   const [refused, setRefused] = useState<StartRefusal | null>(null)
+  // A refusal's next step can leave this page (Settings, Leads, linking Google). What was typed is shown again on the next search box.
+  useEffect(() => {
+    if (!refused) return
+    try { saveSearchDraft(sessionStorage, query) } catch { /* storage disabled */ }
+  }, [refused, query])
   const needsOffer = profileReady && offer.length < 3
   // An account that has not said what it sells starts with the setup (website or introduction, suggested first search), from Home.
   useEffect(() => { if (needsOffer && sendToSetup && !skippedWelcome()) open(WELCOME_HREF) }, [needsOffer, sendToSetup])
@@ -68,6 +82,7 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
     }
     submitting.current = true
     setError(''); setRefused(null); setBusy(true)
+    try { takeSearchDraft(sessionStorage) } catch { /* storage disabled */ }
     try {
       const r = await fetch('/api/scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ offer, query: query.trim() }) })
       const j = await r.json().catch(() => null)
@@ -93,7 +108,7 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
               }} />
             <div className="search-actions mt-3 flex flex-wrap items-center gap-3">
               {sendToSetup && profileReady && !needsOffer && <a className="search-offer" href={SELLS_SETTINGS_HREF} title={offer}>
-                <Icon name="sliders" /><span><span className="sr-only">Edit what you sell. </span><span aria-hidden="true">Selling · </span>{offer}</span>
+                <Icon name="sliders" /><span><span className="sr-only">Edit what you sell. </span><span aria-hidden="true">Selling · </span>{offerLabel(offer)}</span>
               </a>}
               {query.length >= 480 && <small aria-live="polite">{600 - query.length} left</small>}
               {reviewNeeded ? <Link prefetch={false} className="btn-primary" href="/app/leads">Check Leads</Link> :
