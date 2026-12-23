@@ -54,7 +54,9 @@ export interface ReportParts {
     // GetFoolish/dazl-qa#16: the reason-age limit in force for the run, and how many leads lost their date as stale or kept it as uncertain.
     reason_dates?: { max_age_days: number; stale: number; date_uncertain: number }; qualify?: string
     recovery?: import('../search/recovery.ts').RecoveryReport
-    sorting?: { batches: number; unreadable: number; proposed: number; off_list: number; accepted: number; cut: Record<string, number> } } | null
+    sorting?: { batches: number; unreadable: number; proposed: number; off_list: number; accepted: number; cut: Record<string, number> }
+    // #2257: one entry per country a multi-country request named, its original request kept beside the translation.
+    markets?: import('../search/market-sources.ts').MarketSearch[] } | null
 }
 export const MAX_URLS = 120, MAX_CANDIDATES = 80, MAX_REPORT_CHARS = 120_000
 // Table-wide retention: a report older than this is deleted the next time any report is written (reports also go with their job via ON DELETE CASCADE).

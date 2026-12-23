@@ -52,11 +52,11 @@ function namePattern(country: string): RegExp | null {
   return patterns.get(country)!
 }
 
-// "New Mexico" and "New Jersey" are US states, not the countries their last word names.
+// A US state whose name ends in a country's name is that state, not the country.
 const US_STATE_PLACES = bounded(Object.values(US_STATES).filter(name => name.includes(' ')), 'giu')!
 
 /** Which of these countries a search names: by a country name in its own words, or as the place it is about.
- * countriesIn alone reads only the end of each comma segment, so it misses "manufacturers Mexico (hiring OR careers)". */
+ * countriesIn alone reads only the end of each comma segment, so it misses a country named mid-segment, as in "manufacturers <country> (hiring OR careers)". */
 export function namedCountries(query: string, countries: readonly string[]): string[] {
   const text = query.normalize('NFC'), words = text.replace(US_STATE_PLACES, ' ')
   const stated = new Set<string | null>([...countriesIn(text), marketCountry(text)])

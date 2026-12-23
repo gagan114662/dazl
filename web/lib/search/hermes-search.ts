@@ -37,7 +37,7 @@ import {readThroughPublicReader} from './public-reader.ts'
 import {Resolver} from 'node:dns/promises'
 import type {SeenPage} from '../discover/agent.ts'
 import {searchMarketTasks,type SearchMarket} from '../scan/search-market.ts'
-import {excludedCountries,marketWordingQuestion,planMarketQueries,readMarketWording,type LocalWording,type MarketPlan,type MarketSearch,type WordingOutcome} from './market-sources.ts'
+import {excludedCountries,marketWordingQuestion,planMarketQueries,readMarketWording,type LocalWording,type MarketPlan,type WordingOutcome} from './market-sources.ts'
 import { marketCountry, positiveBrief } from '../scan/search-audience.ts'
 import { researchBrief } from '../scan/brief-parts.ts'
 import { vacancyHints } from './vacancy-hints.ts'
@@ -695,7 +695,7 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
 // markets: one entry per market of a request naming two to four countries, searched as one search (market-sources.ts).
 // markets_unsearched: a named market got no answered search of its own, or the request named more than MAX_SEARCH_MARKETS. The
 // result's leads are kept either way; this says that the search did not reach every market it was asked about.
-export type HermesDiscoveryRun = DiscoveryRun & { usage: DiscoverUsage; stop: 'end_turn' | 'error'; failure?: Error; markets?: MarketSearch[]; markets_unsearched?: true }
+export type HermesDiscoveryRun = DiscoveryRun & { usage: DiscoverUsage; stop: 'end_turn' | 'error'; failure?: Error; markets_unsearched?: true }
 export async function runHermesDiscovery(input: { query: string; offer?: string | null; location?:string|null; exclude?: string[]; excludeAccounts?: { company: string; company_domain: string | null }[]; market?:Partial<SearchMarket>; skip?: string[]; criteria?: string; reviewed?: { signals: string[]; exclude: string[] }; ownSite?: string | null }, deps: { apiKey: string; signal?: AbortSignal; maxUsd?: number; jobId?:string; readyTarget?:number; readYield?:()=>Promise<DiscoverCounts|null>; timeLeft?:()=>number; onCompanies?:(list:CompanyList)=>void; onVerification?:(phase:'start'|'finish')=>void; onLeadVerified?:(lead:CheckedLead)=>void|Promise<void>; onLeadWithdrawn?:(lead:CheckedLead)=>void|Promise<void>;onDiscoveryProgress?:(progress:LiveProgress)=>void|Promise<void>; onProgress?:()=>void|Promise<void>; readPage?:(url:string)=>Promise<SeenPage|null>; onPlan?:(plan:{buyer_types:string[];buyer_contacts:string[];location:string})=>void|Promise<void> }): Promise<HermesDiscoveryRun> {
   let recovery:RecoveryReport|undefined
   let pendingVenues: BuyerPlan['venues'] | undefined
