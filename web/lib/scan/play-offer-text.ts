@@ -134,8 +134,9 @@ export function statedOffer(query: string | null | undefined): string | null {
 
 // The offer part of a recorded seller line "<sells> - <website>" (the website, a URL or a bare domain, dropped). The line
 // of a profile that saved a website and nothing about what it sells is the website alone (auth-db.ts sellerLine), and
-// that states no offer: a search, a retry or a draft must not run for "https://example.com".
-const WEBSITE = /^(https?:\/\/)?[\w-]+(\.[\w-]+)+(\/\S*)?$/i
+// that states no offer: a search, a retry or a draft must not run for "https://example.com". A whole line that is one
+// dotted product name ("Node.js") reads as a website too; that fails closed, since the person is asked what they sell.
+const WEBSITE = /^(https?:\/\/)?[\w-]+(\.[\w-]+)+([:/?#]\S*)?$/i
 export function offerOfSeller(seller: string | null | undefined): string | null {
   const s = (seller ?? '').trim()
   if (!s || WEBSITE.test(s)) return null
