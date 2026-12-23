@@ -212,7 +212,7 @@ test('#2251 a verified buyer domain still keeps its own mailbox despite an outsi
   const url = 'https://harbor-works.example/team', email = 'alex@harbor-works.example'
   const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: null } as never
   const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
-  const page = { url, title: 'Team', page_age: null, text: `Harbor Works team. Alex Ellis Director at West Institute ${email}` }
+  const page = { url, title: 'Team', page_age: null, text: `Harbor Works team. Alex Ellis Director at West Institute ${email}`, structured_contacts: [{ name: 'Alex Ellis', role: 'Director', employer: 'West Institute', email }] }
   assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, email)
 })
 
