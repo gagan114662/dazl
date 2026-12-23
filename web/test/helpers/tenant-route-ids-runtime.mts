@@ -25,6 +25,7 @@ const quarantine = await import('../../app/api/leads/[lead]/quarantine/route.ts'
 const leadList = await import('../../app/api/leads/route.ts')
 const leadFeedback = await import('../../app/api/leads/[lead]/feedback/route.ts')
 const warm = await import('../../app/api/leads/[lead]/warm-path/route.ts')
+const brief = await import('../../app/api/leads/[lead]/brief/route.ts')
 const findContact = await import('../../app/api/leads/[lead]/find-contact/route.ts')
 const workEmail = await import('../../app/api/leads/[lead]/work-email/route.ts')
 const missingField = await import('../../app/api/leads/[lead]/missing-field/route.ts')
@@ -112,6 +113,7 @@ test("tenant B cannot read or change tenant A's lead, batch or reply-thread rows
   await asB('GET /api/leads/[lead]/warm-path', () => warm.GET(req(`/api/leads/${L}/warm-path`, 'GET'), ctx({ lead: L })), s => s === 200 || s === 404)
   await asB('POST /api/leads/[lead]/warm-path', () => warm.POST(req(`/api/leads/${L}/warm-path`, 'POST', { contact_url: 'https://www.linkedin.com/in/b-someone', mutual_name: 'B mutual' }), ctx({ lead: L })), s => s === 404 || s === 422) // 422 is also what a nonexistent lead gets: no existence oracle
   await asB('DELETE /api/leads/[lead]/warm-path', () => warm.DELETE(req(`/api/leads/${L}/warm-path`, 'DELETE', { id: f.warmPath }), ctx({ lead: L })), s => s === 404 || s === 200)
+  await asB('GET /api/leads/[lead]/brief', () => brief.GET(req(`/api/leads/${f.confirmed}/brief?format=csv`, 'GET'), ctx({ lead: f.confirmed })), is404)
   await asB('POST /api/leads/[lead]/enrich-retry', () => enrichRetry.POST(req(`/api/leads/${L}/enrich-retry`, 'POST', { provider: 'apollo', step: 'org' }), ctx({ lead: L })), is404)
   await asB('POST /api/leads/[lead]/find-contact', () => findContact.POST(req(`/api/leads/${f.confirmed}/find-contact`, 'POST', {}), ctx({ lead: f.confirmed })), is404)
   await asB('GET /api/leads/[lead]/missing-field', () => missingField.GET(req(`/api/leads/${L}/missing-field`, 'GET'), ctx({ lead: L })), is404)
@@ -169,6 +171,10 @@ test("tenant B cannot read or change tenant A's lead, batch or reply-thread rows
   assert.equal(await st(missingField.GET(req(`/api/leads/${L}/missing-field`, 'GET'), ctx({ lead: L }))), 200)
   assert.equal(await st(missingField.POST(req(`/api/leads/${L}/missing-field`, 'POST', { field: 'email' }), ctx({ lead: L }))), 422)
   assert.equal(await st(workEmail.POST(req(`/api/leads/${L}/work-email`, 'POST', { target: 'ASECRETMUTUAL4q7|VP' }), ctx({ lead: L }))), 422)
+  // #2350: A gets its own lead's brief, with A's website in it
+  const ab = await brief.GET(req(`/api/leads/${f.confirmed}/brief?format=csv`, 'GET'), ctx({ lead: f.confirmed }))
+  assert.equal(ab.status, 200)
+  assert.match(await ab.text(), /asecretdomain4q7/)
   assert.equal(await st(pageSignals.GET(req(`/api/leads/page-signals?lead_id=${L}`, 'GET'))), 200)
   assert.equal(await st(qualifyPreview.GET(req(`/api/leads/qualify-preview?lead_id=${L}`, 'GET'))), 200)
   // #2254: accepting a lead from the card is an explicit, reversible, per-member decision.

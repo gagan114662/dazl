@@ -37,6 +37,8 @@ SCHEMAS = {
         'location': TEXT, 'search_queries': TEXTS,
         'buyer_kind': {'type': 'string', 'enum': ['organisations', 'individuals', 'both']}, 'request_queries': TEXTS,
         'rival_types': TEXTS, 'local_queries': TEXTS,
+        # Which kinds of buying signal the brief asks for, each as the brief's own words or null (web/lib/discover/request-reading.ts).
+        'signal_kinds': object_schema({'hiring': NULLABLE_TEXT, 'new_leader': NULLABLE_TEXT, 'company_event': NULLABLE_TEXT, 'pain_post': NULLABLE_TEXT}),
     }),
     'buyer_venues': object_schema({
         'venues': {'type': 'array', 'items': object_schema({'name': TEXT, 'domain': TEXT, 'kind': TEXT, 'search_query': TEXT, 'listing_url': NULLABLE_TEXT})},
@@ -80,6 +82,9 @@ SCHEMAS = {
     }),
     # Which kinds of business in the public company data are this seller's buyers, and where (web/lib/search/company-base.ts).
     'buyer_company_kinds': object_schema({'buyer_categories': TEXTS, 'seller_categories': TEXTS, 'independent_only': {'type': 'boolean'}, 'places': TEXTS}),
+    # #2257: one request that names several countries, written for each of them in its own language: the request translated (null
+    # when it cannot be translated faithfully) and a few searches (web/lib/search/market-sources.ts checks the answer).
+    'buyer_market_wording': object_schema({'markets': {'type': 'array', 'items': object_schema({'country': TEXT, 'translated': NULLABLE_TEXT, 'queries': TEXTS})}}),
     # Which names in a numbered list are one organisation at one premises: groups of the list's numbers.
     'buyer_same_places': object_schema({'groups': {'type': 'array', 'items': {'type': 'array', 'items': {'type': 'integer'}}}}),
     # The people a company's own pages print (web/lib/search/team-read.ts), several companies to a question, on the small model.
@@ -790,7 +795,7 @@ def create_app(token, complete=None, codex=None, codex_ready=None, plans=None):
             return web.json_response({'error': 'unauthorized'}, status=401)
         return await handler(request)
     async def health(_request):
-        return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0, 'structured_outputs': True, 'schema_max_bytes': SCHEMA_MAX_BYTES, 'competitive_scope': 'end-buyer-v1', 'qualify': 'v1', 'company_kinds': 'v1', 'team_read': 'v1', 'subscription_auth': subscription_auth, 'prompt_cache': True, 'models': list(MODELS), 'codex_test': codex_test, 'plan_handover': plans_ready, 'claude_code': claude_code, 'plans_spent_until': ledger.snapshot(), 'admission': counts, 'draining': drain.draining})
+        return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0, 'structured_outputs': True, 'schema_max_bytes': SCHEMA_MAX_BYTES, 'competitive_scope': 'end-buyer-v1', 'qualify': 'v1', 'company_kinds': 'v1', 'market_wording': 'v1', 'team_read': 'v1', 'subscription_auth': subscription_auth, 'prompt_cache': True, 'models': list(MODELS), 'codex_test': codex_test, 'plan_handover': plans_ready, 'claude_code': claude_code, 'plans_spent_until': ledger.snapshot(), 'admission': counts, 'draining': drain.draining})
     async def analyze(request):
         nonlocal admitted
         loop = asyncio.get_running_loop()

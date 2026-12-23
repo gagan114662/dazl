@@ -3,7 +3,7 @@ import { requireUser } from '@/lib/scan/service'
 import { getDb } from '@/lib/db/client'
 import { tenantReadDenied } from '@/lib/tenant/read-denial'
 import { readCompanyList } from '@/lib/scan/company-list-store'
-import { companyPage, HOST_PAGE, LIST_ATTRIBUTION, type ListedCompany } from '@/lib/search/company-base'
+import { companyRows, LIST_ATTRIBUTION, type ListedCompany } from '@/lib/search/company-base'
 import { csvHead, csvLines, type CsvColumn } from '@/lib/scan/csv'
 import { audit } from '@/lib/audit-route'
 import { denied } from '@/lib/workspace-access'
@@ -39,30 +39,34 @@ export async function GET(req: NextRequest) {
   const data = `${LIST_ATTRIBUTION}, release ${list.release}`
   const lines = (page: ListedCompany[]) => csvLines(page.map(c => ({ ...c, data, sources: c.sources.join(', '),
     website_is: c.website ? c.own_site ? 'its own site' : 'a page on another site' : '' })), COLUMNS)
-  // The first answer is read before the file begins, so a list the host no longer keeps, or a host that is away, gets its own answer.
-  let first: ListedCompany[] = []
+  // The first rows are read before the file begins, so a list the host no longer keeps, or a host that is away, gets its own answer.
+  let rows: AsyncGenerator<ListedCompany[], void> | undefined, first: ListedCompany[] = []
   if (list.kept > 0) {
-    const page = await companyPage(list.id, 0, HOST_PAGE).catch(() => [])
-    if (page === null) return NextResponse.json({ error: 'list_not_kept' }, { status: 410 })
-    if (!page.length) return NextResponse.json({ error: 'company_list_unavailable' }, { status: 503 })
-    first = page
+    const found = await companyRows(list.id).catch(() => undefined)
+    if (found === null) return NextResponse.json({ error: 'list_not_kept' }, { status: 410 })
+    const next = await found?.next().catch(() => undefined)
+    if (!next || next.done) return NextResponse.json({ error: 'company_list_unavailable' }, { status: 503 })
+    rows = found
+    first = next.value.slice(0, list.kept)
   }
-  let offset = first.length
+  let sent = first.length
   const encoder = new TextEncoder()
   const body = new ReadableStream<Uint8Array>({
     start(out) { out.enqueue(encoder.encode(csvHead(COLUMNS) + lines(first))) },
-    // A later answer that fails, or a host that holds fewer companies than the list, errors the stream: the download then breaks in the
-    // browser instead of arriving shorter than the list.
+    // A host that breaks off, or holds fewer companies than the list, errors the stream: the download then breaks in the browser
+    // instead of arriving shorter than the list.
     async pull(out) {
-      if (offset >= list.kept) return out.close()
-      const page = await companyPage(list.id, offset, HOST_PAGE).catch(() => null)
-      if (!page?.length) {
-        console.warn(JSON.stringify({ type: 'company_export_broken', job_id: jobId, offset, kept: list.kept }))
+      if (sent >= list.kept) { await rows?.return(); return out.close() }
+      const next = await rows?.next().catch(() => undefined)
+      if (!next || next.done) {
+        console.warn(JSON.stringify({ type: 'company_export_broken', job_id: jobId, offset: sent, kept: list.kept }))
         throw new Error('company_list_unavailable')
       }
-      offset += page.length
-      out.enqueue(encoder.encode(lines(page)))
+      const part = next.value.slice(0, list.kept - sent)
+      sent += part.length
+      out.enqueue(encoder.encode(lines(part)))
     },
+    async cancel() { await rows?.return() },
   })
   await audit(user, req, { action: 'export.companies', resource: 'scan_job', id: jobId, summary: { kept: list.kept } })
   return new Response(body, { headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="dazl-companies-${jobId}.csv"`, 'cache-control': 'no-store' } })

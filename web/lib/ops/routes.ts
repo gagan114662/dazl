@@ -43,6 +43,7 @@ export const ROUTE_TEMPLATES: readonly string[] = [
   '/api/internal/plan-interest',
   '/api/internal/usable-check',
   '/api/leads',
+  '/api/leads/[lead]/brief',
   '/api/leads/[lead]/confirm',
   '/api/leads/[lead]/domain-review',
   '/api/leads/[lead]/enrich-retry',
