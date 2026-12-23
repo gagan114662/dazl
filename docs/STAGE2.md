@@ -34,6 +34,10 @@ Keep `ops/agent_reader_mcp.py` beside it. No installer or unit is shipped. In th
 A search is run once, even if the run fails. One run at a time; a second search is told the worker is busy. The agent's tools
 are web search and `read_page`, in a sandbox with no home directory and no private network.
 
+With `DAZL_AGENT_SANDBOX=1` in the worker's environment the agent also has `terminal` and `run_python`, for sources that fail
+or will not read. They need Docker and the image on the search host, and their commands are logged beside the trace as
+`<search key>.sandbox.jsonl` ([ops/AGENT_SANDBOX.md](../ops/AGENT_SANDBOX.md)).
+
 ## Where the agent failed: run traces
 
 One JSONL file for each search, on the search host:

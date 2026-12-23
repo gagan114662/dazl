@@ -1,7 +1,7 @@
 # The agent's disposable sandbox (#2591 row 8)
 
 Terminal and Python for the stage-2 agent, for when a source fails or a page will not read. **Off unless
-`DAZL_AGENT_SANDBOX=1`.** Nothing in the app or in any deploy script turns it on or calls it yet.
+`DAZL_AGENT_SANDBOX=1`.** Only the stage-2 worker calls it; no deploy script turns it on.
 
 ## Parts
 
@@ -29,18 +29,11 @@ One JSONL file per run, mode 0600: `start`, `command`, `result`, `end`. Commands
 above. Tokens, keys, URL passwords and the worker's own secret values are replaced with `[redacted]`. The patterns cannot
 know every secret a public page might print.
 
-## Wiring into the stage-2 worker (not done here)
+## In the stage-2 worker
 
-The worker is not on `main` yet. When it is:
-
-1. Wrap the run: `with agent_sandbox.tools(job['key'], trace.path.with_suffix('.sandbox.jsonl')) as wired:`
-2. When `wired` is not `None`, add to the unit `BindReadOnlyPaths={wired['server']}:/run/agent/sandbox_mcp.py` and
-   `BindPaths={wired['socket']}:/run/agent/sandbox.sock`.
-3. Add to `--mcp-config`:
-   `"sandbox": {"command": "/usr/bin/python3", "args": ["/run/agent/sandbox_mcp.py"], "env": {"DAZL_SANDBOX_SOCKET": "/run/agent/sandbox.sock"}}`
-4. Add `wired['allowed_tools']` to `--allowedTools`. Keep `Bash` out of `--tools`.
-
-The worker's prompt says the agent has no shell; update it in the same change.
+With `DAZL_AGENT_SANDBOX=1` the worker (`agent_worker.py`) wraps each run in `agent_sandbox.tools()`, binds the MCP server
+and the run's socket into the agent's unit and allows the two tools. `Bash` stays out. The log is
+`traces/<account hash>/<search key>.sandbox.jsonl`.
 
 ## Tests
 

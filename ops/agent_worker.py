@@ -2,7 +2,8 @@
 
 A small service on 127.0.0.1 of the search host. It does nothing until an operator installs and starts it with a token, and the
 app asks it only with DAZL_STAGE2=1 (web/lib/search/stage2.ts). Each run is a throwaway systemd sandbox whose agent has two
-tools, web search and read_page (ops/agent_reader_mcp.py): no shell, no files, no mail. It runs on the operator's Claude
+tools, web search and read_page (ops/agent_reader_mcp.py): no shell, no files, no mail. With DAZL_AGENT_SANDBOX=1 it also has
+terminal and run_python, which run in a separate throwaway sandbox (ops/agent_sandbox.py), never in the agent's own. It runs on the operator's Claude
 subscription, so the app sends it internal test accounts only. Its answer is a claim; the app re-reads every cited page.
 
 One search is run at most once, whatever happens to the run, so its spend is bounded by one run's caps. One run at a time.
@@ -28,6 +29,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import agent_sandbox
+
 DEFAULTS = {'usd': 1.5, 'turns': 40, 'seconds': 600}
 CEILINGS = {'usd': 5, 'turns': 60, 'seconds': 600}
 KEY = re.compile(r'[0-9a-f]{64}')
@@ -49,6 +52,11 @@ with a quarter of the time left and answer.
 Final answer: only this JSON, no prose, no code fence, one entry per company you proved something about, with its id:
 {"leads":[{"id":"","why_now":{"summary":"","date":null,"date_as_written":"","quote":"","url":""},"person":{"name":"","role":"","quote":"","url":""},"email":{"address":"","url":""}}]}
 why_now, person and email may each be null."""
+
+SANDBOX_SYSTEM = SYSTEM.replace('Your only tools are WebSearch and read_page.', (
+    'Your tools are WebSearch, read_page, terminal and run_python. The last two run in a throwaway sandbox: use them only when a '
+    'source fails or a page will not read. A site that refuses (401, 403, 429 or a bot check) has answered; do not get around it. '
+    'What they print is not proof: cite only pages you opened with read_page.'))
 
 
 def caps(env):
@@ -81,15 +89,22 @@ def checked(job):
         return None
 
 
-def sandbox(unit, claude, token_file, limits, prompt, addresses=()):
+def sandbox(unit, claude, token_file, limits, prompt, addresses=(), wired=None):
     """The command of one run. The walls are those of the measured prototype."""
-    mcp = json.dumps({'mcpServers': {'reader': {'command': '/usr/bin/python3', 'args': ['/run/agent/reader_mcp.py']}}})
+    servers = {'reader': {'command': '/usr/bin/python3', 'args': ['/run/agent/reader_mcp.py']}}
+    allowed, binds = ['WebSearch', 'mcp__reader__read_page'], ''
+    if wired:  # agent_sandbox.tools(): the agent sends text over this run's socket and never sees Docker
+        servers['sandbox'] = {'command': '/usr/bin/python3', 'args': ['/run/agent/sandbox_mcp.py'],
+                              'env': {'DAZL_SANDBOX_SOCKET': '/run/agent/sandbox.sock'}}
+        allowed += wired['allowed_tools']
+        binds = f' {wired["server"]}:/run/agent/sandbox_mcp.py {wired["socket"]}:/run/agent/sandbox.sock'
+    mcp = json.dumps({'mcpServers': servers})
     system = '/run/agent/system.txt'
     script = ('export CLAUDE_CODE_OAUTH_TOKEN="$(cat $CREDENTIALS_DIRECTORY/tok)"\n'
               'exec /run/agent/claude -p "$PROMPT" --model sonnet --effort high'
               f' --max-turns {limits["turns"]} --max-budget-usd {limits["usd"]}'
               f' --system-prompt "$(cat {system})"'
-              ' --tools WebSearch --allowedTools WebSearch mcp__reader__read_page'
+              f' --tools WebSearch --allowedTools {" ".join(allowed)}'
               ' --permission-mode dontAsk --setting-sources "" --mcp-config "$MCP" --strict-mcp-config'
               ' --no-session-persistence --output-format stream-json --verbose')
     denied = ' '.join(['127.0.0.0/8 ::1/128 169.254.0.0/16 fe80::/10 fc00::/7 224.0.0.0/4 ff00::/8',
@@ -100,7 +115,7 @@ def sandbox(unit, claude, token_file, limits, prompt, addresses=()):
         'PrivateTmp=yes', 'PrivateDevices=yes', 'ProtectProc=invisible',
         'TemporaryFileSystem=/srv /opt /var/lib /var/log /var/backups /var/www /run/agent',
         'InaccessiblePaths=-/run/docker.sock -/run/containerd', f'IPAddressDeny={denied}', 'IPAddressAllow=127.0.0.53/32',
-        f'BindReadOnlyPaths={claude}:/run/agent/claude {HERE}/agent_reader_mcp.py:/run/agent/reader_mcp.py {Path(token_file).parent}/system.txt:{system}',
+        f'BindReadOnlyPaths={claude}:/run/agent/claude {HERE}/agent_reader_mcp.py:/run/agent/reader_mcp.py {Path(token_file).parent}/system.txt:{system}{binds}',
         f'LoadCredential=tok:{token_file}', 'WorkingDirectory=/tmp',
     ]
     argv = ['sudo', '-n', 'systemd-run', '--wait', '--pipe', '--collect', '--quiet', f'--unit={unit}']
@@ -183,7 +198,10 @@ class Trace:
                     content = block.get('content')
                     if isinstance(content, list):
                         content = ' '.join(part.get('text', '') for part in content if isinstance(part, dict))
-                    self.step(self.open.pop(block['tool_use_id']), str(content) if block.get('is_error') else None)
+                    started, error = self.open.pop(block['tool_use_id']), str(content) if block.get('is_error') else None
+                    if error and started[0].startswith('mcp__sandbox__'):
+                        error = error.partition('\n')[0]  # the rest is command output; the sandbox's own log has it
+                    self.step(started, error)
         except (ValueError, KeyError, TypeError, AttributeError):
             return
 
@@ -222,7 +240,7 @@ def follow(argv, seconds, trace, stop):
         return None if cut.is_set() else process.returncode, ''.join(lines), errors.read()[-2000:]
 
 
-def run_agent(job, limits, trace):
+def run_agent(job, limits, trace, env=os.environ):
     claude = shutil.which('claude') or str(Path.home() / '.npm-global/bin/claude')
     credentials = json.loads((Path.home() / '.claude/.credentials.json').read_text())
     addresses = [line.split()[3].split('/')[0] for line in
@@ -230,12 +248,14 @@ def run_agent(job, limits, trace):
     prompt = (f'Today is {time.strftime("%Y-%m-%d")}. Time limit: {limits["seconds"]} seconds.\n'
               f'Request: {json.dumps(job["request"])}\nCompanies: {json.dumps(job["companies"])}')
     unit = f'dazl-stage2-{job["key"][:16]}-{int(time.time())}'
-    with tempfile.TemporaryDirectory() as scratch:  # 0700; the token leaves with it
+    log = trace.path.with_suffix('.sandbox.jsonl')
+    # 0700 scratch: the token leaves with it. The sandbox, when on, is destroyed with the run.
+    with tempfile.TemporaryDirectory() as scratch, agent_sandbox.tools(job['key'], log, env) as wired:
         token = Path(scratch) / 'tok'
         token.write_text(credentials['claudeAiOauth']['accessToken'])
         trace.secrets.append(credentials['claudeAiOauth']['accessToken'])
-        (Path(scratch) / 'system.txt').write_text(SYSTEM)
-        code, output, errors = follow(sandbox(unit, os.path.realpath(claude), token, limits, prompt, addresses), limits['seconds'] + 30, trace,
+        (Path(scratch) / 'system.txt').write_text(SANDBOX_SYSTEM if wired else SYSTEM)
+        code, output, errors = follow(sandbox(unit, os.path.realpath(claude), token, limits, prompt, addresses, wired), limits['seconds'] + 30, trace,
                                       lambda: subprocess.run(['sudo', '-n', 'systemctl', 'stop', unit], capture_output=True, timeout=30))
     if code is None:
         return {'state': 'failed', 'reason': 'time_limit'}

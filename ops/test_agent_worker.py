@@ -1,11 +1,13 @@
 """Stage 2 worker: the agent's tools and limits, one run per search, honest failure. No model, no network outside loopback."""
 import json
+import os
 import sys
 import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 from pathlib import Path
 
 import agent_reader_mcp
@@ -115,6 +117,54 @@ class Service(unittest.TestCase):
 
 
 
+class Sandbox(unittest.TestCase):
+    """DAZL_AGENT_SANDBOX=1 adds terminal and run_python (ops/agent_sandbox.py); without it the run is as before."""
+
+    def dispatch(self, env):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        (Path(home.name) / '.claude').mkdir()
+        (Path(home.name) / '.claude/.credentials.json').write_text(json.dumps({'claudeAiOauth': {'accessToken': 'x' * 40}}))
+        trace = agent_worker.Trace(Path(home.name), JOB['tenant'], KEY)
+        seen = {}
+
+        def follow(argv, seconds, trace, stop):
+            seen['argv'] = argv
+            seen['system'] = next(Path(a.split()[-1].split(':')[0]) for a in argv if a.startswith('BindReadOnlyPaths=')
+                                  for a in [a[:a.index(':/run/agent/system.txt') + len(':/run/agent/system.txt')]]).read_text()
+            seen['sockets'] = [Path(part.split(':')[0]) for a in argv if a.startswith('BindReadOnlyPaths=')
+                               for part in a.split('=', 1)[1].split() if part.endswith(':/run/agent/sandbox.sock')]
+            seen['live'] = [path.is_socket() for path in seen['sockets']]
+            return 0, stream('{"leads":[]}'), ''
+
+        with mock.patch.dict(os.environ, {'HOME': home.name}), mock.patch.object(agent_worker, 'follow', follow), \
+                mock.patch.object(agent_worker.shutil, 'which', return_value='/bin/claude'), \
+                mock.patch.object(agent_worker.subprocess, 'run', return_value=mock.Mock(stdout='')):
+            self.assertEqual(agent_worker.run_agent(JOB, agent_worker.caps({}), trace, env)['state'], 'done')
+        return seen
+
+    def test_off_the_agent_has_no_terminal(self):
+        for env in ({}, {'DAZL_AGENT_SANDBOX': '0'}):
+            seen = self.dispatch(env)
+            self.assertNotIn('sandbox', ' '.join(seen['argv']))
+            self.assertIn('--allowedTools WebSearch mcp__reader__read_page --permission-mode', seen['argv'][-1])
+            self.assertEqual(seen['system'], agent_worker.SYSTEM)
+
+    def test_on_the_agent_has_the_two_tools_over_one_socket_that_ends_with_the_run(self):
+        seen = self.dispatch({'DAZL_AGENT_SANDBOX': '1'})
+        argv = seen['argv']
+        self.assertIn('--tools WebSearch --allowedTools WebSearch mcp__reader__read_page mcp__sandbox__terminal mcp__sandbox__run_python --', argv[-1])
+        servers = json.loads(next(a for a in argv if a.startswith('--setenv=MCP=')).split('=', 2)[2])['mcpServers']
+        self.assertEqual(servers['sandbox'], {'command': '/usr/bin/python3', 'args': ['/run/agent/sandbox_mcp.py'],
+                                              'env': {'DAZL_SANDBOX_SOCKET': '/run/agent/sandbox.sock'}})
+        self.assertTrue(any('agent_sandbox_mcp.py:/run/agent/sandbox_mcp.py' in a for a in argv))
+        self.assertEqual(seen['live'], [True])
+        self.assertFalse(seen['sockets'][0].exists())
+        self.assertIn('run_python', seen['system'])
+        self.assertNotIn('Your only tools are WebSearch and read_page', seen['system'])
+        self.assertIn('InaccessiblePaths=-/run/docker.sock -/run/containerd', argv)
+
+
 def assistant(message, tool_id, name, args, usage):
     return json.dumps({'type': 'assistant', 'message': {'id': message, 'usage': usage, 'content': [{'type': 'tool_use', 'id': tool_id, 'name': name, 'input': args}]}})
 
@@ -153,6 +203,12 @@ class Trace(unittest.TestCase):
         self.assertEqual((turn['type'], turn['input_tokens'], turn['output_tokens'], turn['cache_read_input_tokens']), ('turn', 900, 40, 5))
         self.assertEqual((first['tool'], first['args'], first['error'], first['ms']), ('mcp__reader__read_page', {'url': 'https://a.example.com/team'}, 'could not read: HTTPError: 403', 2500))
         self.assertEqual((second['tool'], second['error'], second['ms']), ('WebSearch', None, 3500))
+        self.assertNotIn('private page text', self.trace.path.read_text())
+
+    def test_a_failed_sandbox_command_leaves_its_exit_line_and_not_its_output(self):
+        self.trace.feed(assistant('m1', 't1', 'mcp__sandbox__terminal', {'code': 'false'}, {}))
+        self.trace.feed(answered('t1', 'exit 1\nprivate page text', True))
+        self.assertEqual(self.records()[-1]['error'], 'exit 1')
         self.assertNotIn('private page text', self.trace.path.read_text())
 
     def test_a_cut_run_shows_the_step_it_died_in_and_why(self):
