@@ -244,7 +244,8 @@ export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answ
  // checkLead below still revalidates it against the currently read page.
  const day=suppliedDay??(sameProof&&lead.date_on_page?lead.date:null)
  // #1592: the event type describes the quoted sentence, so it is kept only with that sentence (typed, below), never from an earlier claim.
- const {event_kind:_earlier,...claimless}=lead
+ const claimless={...lead}
+ delete claimless.event_kind
  const kind=EVENT_KINDS.find(k=>k===a.event_kind)
  const typed=(l:CheckedLead):CheckedLead=>kind&&l.proof==='confirmed'&&l.quote_on_page?{...l,event_kind:kind}:l
  const candidate={...claimless,...contact,signal,signal_date:day,evidence_url:url,evidence_quote:quote}

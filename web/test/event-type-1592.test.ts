@@ -85,7 +85,9 @@ function running(query: string) {
 test('a company shown before its research gets the type when the research ends, and loses it with the sentence', async () => {
   const { db, id, job } = running(FUNDING)
   const { lead } = await research(FUNDING, [finish()])
-  const { contact_research: _done, event_kind: _kind, ...early } = lead
+  const early = { ...lead }
+  delete early.contact_research
+  delete early.event_kind
   streamDiscoveryLeadProgress(db, job, { ...early, date: null, date_source: null, date_on_page: false, person: null, email: null } as CheckedLead)
   assert.deepEqual(rowOf(db, id).map(r => r.signal_kind), [null])
   streamDiscoveryLeadProgress(db, job, lead)
