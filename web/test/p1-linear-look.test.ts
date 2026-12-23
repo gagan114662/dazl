@@ -15,10 +15,11 @@ test('signed-in headings and body text follow the landing hierarchy', () => {
   assert.match(rules, /\.search-home \.search-composer:focus-within \{ border-color: var\(--rust\)/)
 })
 
-test('workspace uses the landing brand and warm palette without restyling public pages', () => {
+test('workspace uses the landing brand and warm palette without restyling public pages (which follow the tokens)', () => {
   const landing = read('app/landing.css')
   for (const color of ['#211d1a', '#544f48', '#dedad2', '#b83610', '#fcfbf7']) {
-    assert.ok(landing.includes(color) && rules.includes(color), color)
+    assert.ok(rules.includes(color), color)
+    assert.ok(!landing.includes(color), 'public landing uses the tokens, not ' + color)
   }
   assert.equal(read('app/app/layout.tsx').split('dazl<span aria-hidden="true">✳</span>').length, 3)
   assert.ok(read('app/page.tsx').includes('/stories/crossing.webp'))
@@ -35,7 +36,7 @@ test('sidebar has visible selection, spacious targets and keyboard focus', () =>
   assert.match(read('app/globals.css'), /@import "\.\/signed-in-polish\.css";\n@import "\.\/app-linear\.css";/)
 })
 
-test('the home page keeps its own look: its tokens are untouched', () => {
+test('public pages take their look from the shared tokens (#1601)', () => {
   const tokens = read('app/design-tokens.css')
-  for (const [name, value] of [['canvas', '#fdfcf4'], ['ink', '#221d1a'], ['line', '#ddd7cc'], ['surface', '#ffffff']]) assert.match(tokens, new RegExp('--color-dazl-' + name + ':\\s*' + value))
+  for (const [name, value] of [['canvas', '#fffff9'], ['ink', '#241e20'], ['line', '#e4e4de'], ['surface', '#ffffff']]) assert.match(tokens, new RegExp('--color-dazl-' + name + ':\\s*' + value))
 })

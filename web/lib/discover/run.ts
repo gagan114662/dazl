@@ -33,6 +33,9 @@ export interface DiscoveryRun { pages: string[]; leads: CheckedLead[]; usd: numb
   // The search ended at its own spending limit (lib/search/hermes-search.ts): the refusal that ended it ('scan_spend_cap', its budget;
   // 'over_cap', its cap in the ledger), how many companies it had checked by then and how many it had found and did not reach.
   budget_stop?: { reason: string; checked: number; unchecked: number }
+  // A request naming several countries (lib/search/market-sources.ts): each market's original request beside its translation, and
+  // what its share of the first round was and got.
+  markets?: import('../search/market-sources.ts').MarketSearch[]
   // Leads that still lack a person or contact because the people pass did not reach them (its setting or the money left); said
   // beside the cut_short cause, never dropped silently.
   people_not_looked_up?: number
@@ -55,7 +58,8 @@ export interface DiscoveryRun { pages: string[]; leads: CheckedLead[]; usd: numb
 //   companies_unchecked: some companies' research broke and they were skipped (lib/search/hermes-search.ts).
 //   spend_limit: the search reached its own spending limit and ended with the companies it had checked by then (same file).
 //   account_spend_limit: the same end, reached at the account's day or month spending limit instead of the search's own.
-export const CUT_SHORT = ['second_pass_no_room', 'second_pass_refused', 'second_pass_max_tokens', 'second_pass_pause_turn', 'second_pass_refusal', 'second_pass_unknown', 'search_cap_short', 'people_pass_no_room', 'people_pass_partial_room', 'people_pass_capped', 'people_pass_refused', 'engine_incomplete', 'engine_stopped', 'engine_deadline', 'engine_spend_limit', 'companies_unchecked', 'spend_limit', 'account_spend_limit'] as const
+//   markets_unsearched: the request named several countries and at least one got no answered search of its own (#2257).
+export const CUT_SHORT = ['second_pass_no_room', 'second_pass_refused', 'second_pass_max_tokens', 'second_pass_pause_turn', 'second_pass_refusal', 'second_pass_unknown', 'search_cap_short', 'people_pass_no_room', 'people_pass_partial_room', 'people_pass_capped', 'people_pass_refused', 'engine_incomplete', 'engine_stopped', 'engine_deadline', 'engine_spend_limit', 'companies_unchecked', 'spend_limit', 'account_spend_limit', 'markets_unsearched'] as const
 export type CutShort = typeof CUT_SHORT[number]
 export interface DiscoveryDeps {
   apiKey: string
