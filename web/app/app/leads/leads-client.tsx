@@ -29,7 +29,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import Link from 'next/link'
 import { providerIssueText, type ProviderIssue } from '@/lib/scan/provider-issue-text'
 import type { CostPerVerificationPass } from '@/lib/scan/cost-per-verification-pass'
-import { emptyLeadsMessage, heldCandidateNextStep, heldCandidateReasonText, scanPollMs, statusFailLimit, readyRepeats, reviewListSplit, reviewTimingCopy, scanCountTags, scoreLabel, quoteNote, timingHeadline, visibleReadyLeads, type CurrentScanSplit } from '@/lib/scan/leads-view'
+import { emptyLeadsMessage, heldCandidateNextStep, heldCandidateReasonText, scanPollMs, statusFailLimit, readyRepeats, reviewListSplit, splitNoEvent, reviewTimingCopy, scanCountTags, scoreLabel, quoteNote, timingHeadline, visibleReadyLeads, type CurrentScanSplit } from '@/lib/scan/leads-view'
 import { eventTypeLabel } from '@/lib/events/labels'
 import { findContactOffered } from '@/lib/scan/find-contact-eligible'
 import { contactsFromEnrichments, onlyNameOnly, peopleSourceText, type RankedPerson } from '@/lib/people/rank'
@@ -105,7 +105,7 @@ import { trackClient } from '@/lib/analytics/track-client'
 const NO_GUESSES: unknown[] = [] // a stable empty list: the work-email panel resyncs its guesses when this identity changes
 const isRejection = (r: string | null | undefined) => !!r && /^Rejected(:|$)/.test(r)
 
-interface Lead { lookalike_fit?: LookalikeFit | null; useful_feedback_id?: string | null; signal_kind?: string | null; company_first_published_email?: { address: string; source_url: string; display_only: true } | null; timing?: 'proof_backed' | 'unconfirmed'; timing_reason?: string | null; day_verified?: boolean; window_missed?: boolean; timing_note?: string | null; evidence_copy_id?: string | null; evidence_purged_at?: number | null; evidence_origin?: string | null; own_fetch_failure?: string | null; discovered_via?: string | null; discovered_via_link?: string | null; quarantined_at?: number | null; quarantine_reason?: string | null; source_kind?: string | null; contact_context?: {excerpt:string;source_url:string}|null; currentness_held?: boolean; window_held?: boolean; gate_held?: boolean; stored_intent?: number | null; stored_why?: string | null; fit_rationale?: string | null; timing_proof_gap?: string | null; source_check?: {fetch_status:string;quote_match:boolean;company_named:boolean;contact_match:boolean;checked_at:number} | null; sequence?: { status: string; step: number; next_due_at: number | null; stop_reason: string | null } | null; id: string; name: string; company: string; contact: string | null; signal: string; source_url: string; score: number; evidence_excerpt: string | null; event_date: string | null; date_status: string | null; confidence: number | null; review_reason: string | null; company_domain: string | null; human_confirmed_at: number | null; human_confirmed_from: string | null; fit: number | null; intent: number | null; action: number | null; why: string | null; signals: string | null; icp_match: string | null; watch_new?: number; seen_before?: number; stage?: string | null; enrichments?: { connector: string; kind: string; value: string; label: string | null; confidence: number | null; source_url: string; source_date: string; retrieved_at?: number; entity_status?: 'heuristic' | 'unconfirmed' | null }[]; events?: { id: string; event_type: string; summary: string; source_url: string; source_published_at: string | null; last_seen_at: number; fresh: boolean; entity_status?: 'heuristic' | 'unconfirmed' | null }[]; priority?: { graded: boolean; fit: number | null; intent: number | null; action: number | null; evidence_score: number; reasons: string[]; uncounted: string[] } | null; lookalike?: { state: 'insufficient' | 'scored'; cohort_size: number; matches: number; matched_on: string[] } | null }
+interface Lead { lookalike_fit?: LookalikeFit | null; useful_feedback_id?: string | null; signal_kind?: string | null; company_first_published_email?: { address: string; source_url: string; display_only: true } | null; timing?: 'proof_backed' | 'unconfirmed'; timing_reason?: string | null; day_verified?: boolean; window_missed?: boolean; timing_note?: string | null; evidence_copy_id?: string | null; evidence_purged_at?: number | null; evidence_origin?: string | null; own_fetch_failure?: string | null; discovered_via?: string | null; discovered_via_link?: string | null; quarantined_at?: number | null; quarantine_reason?: string | null; source_kind?: string | null; contact_context?: {excerpt:string;source_url:string}|null; currentness_held?: boolean; window_held?: boolean; event_missing?: boolean; gate_held?: boolean; stored_intent?: number | null; stored_why?: string | null; fit_rationale?: string | null; timing_proof_gap?: string | null; source_check?: {fetch_status:string;quote_match:boolean;company_named:boolean;contact_match:boolean;checked_at:number} | null; sequence?: { status: string; step: number; next_due_at: number | null; stop_reason: string | null } | null; id: string; name: string; company: string; contact: string | null; signal: string; source_url: string; score: number; evidence_excerpt: string | null; event_date: string | null; date_status: string | null; confidence: number | null; review_reason: string | null; company_domain: string | null; human_confirmed_at: number | null; human_confirmed_from: string | null; fit: number | null; intent: number | null; action: number | null; why: string | null; signals: string | null; icp_match: string | null; watch_new?: number; seen_before?: number; stage?: string | null; enrichments?: { connector: string; kind: string; value: string; label: string | null; confidence: number | null; source_url: string; source_date: string; retrieved_at?: number; entity_status?: 'heuristic' | 'unconfirmed' | null }[]; events?: { id: string; event_type: string; summary: string; source_url: string; source_published_at: string | null; last_seen_at: number; fresh: boolean; entity_status?: 'heuristic' | 'unconfirmed' | null }[]; priority?: { graded: boolean; fit: number | null; intent: number | null; action: number | null; evidence_score: number; reasons: string[]; uncounted: string[] } | null; lookalike?: { state: 'insufficient' | 'scored'; cohort_size: number; matches: number; matched_on: string[] } | null }
 // Reject a malformed page as a whole. Dropping a bad row could make a real result look empty.
 function validLeadRow(row: Lead): boolean {
   return typeof row?.id === 'string' && !!row.id && typeof row.company === 'string' &&
@@ -1035,7 +1035,7 @@ export default function LeadsClient() {
   // these rows out of every approval count, draft path and ready signal.
   const researchContacts = unconfirmedTiming.filter(hasResearchContact)
   const researchIds = new Set(researchContacts.map(l => l.id))
-  const remainingResearch = researchLeads.filter(l => !researchIds.has(l.id))
+  const { noEvent, other: remainingResearch } = splitNoEvent(researchLeads.filter(l => !researchIds.has(l.id)))
   const visibleLeads = [...decisionLeads, ...researchContacts]
   const chosen = selectedTab?.job === jobId ? selectedTab.tab : null
   // A saved search may have office numbers but no ready buyer. Start
@@ -1758,7 +1758,9 @@ export default function LeadsClient() {
           // #1579: with no scan open, nothing is said until the past scans have been read ("No leads yet" beside a list of them was false).
           status === 'loading' || status === 'failed' || statusError || awaitingResults ? null
             : !jobId && !pastJobs ? null
-            : renderZeroResultReason(zeroResultScan, jobId) ?? <p className="p-10 text-center text-gray-500 text-sm">{unconfirmedTiming.length > 0
+            : renderZeroResultReason(zeroResultScan, jobId) ?? <p className="p-10 text-center text-gray-500 text-sm">{noEvent.length > 0
+              ? 'No lead here has the event you asked for with a proven date. The companies dazl found are listed under No event found.'
+              : unconfirmedTiming.length > 0
               ? 'Leads with unconfirmed timing are listed under Research only.'
               : status === 'done' && currentView?.marked && currentView.counts?.reviewable === 0
               ? 'No leads passed the checks for review.'
@@ -1788,11 +1790,14 @@ export default function LeadsClient() {
       )}
       {/* The count line's own split (lib/scan/leads-view.ts reviewListSplit): a lead a check can still make usable is listed under "Needs your review",
           every other lead with a reason under "Research only" (#352: that copy never asks the user to check or confirm). A heading shows only with its rows. */}
-      {([['review', reviewSplit.review], ['research', remainingResearch]] as const).map(([part, rows]) => rows.length > 0 && (
-        <div key={part} data-testid={`${part}-list`}>
+      {([['review', reviewSplit.review, false], ['research', noEvent, true], ['research', remainingResearch, false]] as const).map(([part, rows, eventMissing]) => rows.length > 0 && (
+        <div key={eventMissing ? 'no-event' : part} data-testid={`${eventMissing ? 'no-event' : part}-list`}>
           {part === 'review' ? <>
           <h2 className="text-sm font-semibold mt-8 mb-2">Needs your review</h2>
           <p className="text-gray-500 text-xs mb-3">dazl couldn’t verify these leads and won’t email them. Open the source before confirming a lead. It will appear in your list as confirmed by you. The source remains unverified by dazl.</p>
+          </> : eventMissing ? <>
+          <h2 className="text-sm font-semibold mt-8 mb-2" data-testid="no-event-heading">No event found ({rows.length})</h2>
+          <p className="text-gray-500 text-xs mb-3" data-testid="no-event-intro">You asked for companies with a specific event. dazl found these companies, but no source it read proves that event with a date. They are kept apart from your results and won’t receive emails.</p>
           </> : <>
           <h2 className="text-sm font-semibold mt-8 mb-2" data-testid="research-heading">Research only</h2>
           <p className="text-gray-500 text-xs mb-3" data-testid="research-intro">dazl couldn’t verify a recent event for these companies. They won’t receive emails, and checking their sources does not make them ready. Each lead shows the reason and any other searches dazl tried. Try a different event or source in a new search.</p>
