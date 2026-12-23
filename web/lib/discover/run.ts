@@ -166,12 +166,14 @@ function keepsDateAndImprovesContact(candidate: CheckedLead, prior: CheckedLead)
   return dateProofRank(candidate) >= dateProofRank(prior) && discoveryContactRank(candidate) > discoveryContactRank(prior)
 }
 
+// The runner's bare company key is shared within each of the shown and review groups.
+const discoveryGroupKey = (lead: CheckedLead) => `${isShown(lead)}:${companyKey(lead.company) || lead.company.toLowerCase()}`
+const knownSiteGroups = (leads: CheckedLead[]) => new Set(
+  leads.filter(lead => lead.proof !== 'gone' && accountSite(lead.domain)).map(discoveryGroupKey),
+)
+
 function discardUnboundRepeats(leads: CheckedLead[], mode: 'exact-proof' | 'known-site' = 'known-site'): CheckedLead[] {
-  // The runner's bare company key is shared within each of the shown and review groups.
-  const groupKey = (lead: CheckedLead) => `${isShown(lead)}:${companyKey(lead.company) || lead.company.toLowerCase()}`
-  const boundGroups = mode === 'known-site'
-    ? new Set(leads.filter(lead => lead.proof !== 'gone' && accountSite(lead.domain)).map(groupKey))
-    : null
+  const boundGroups = mode === 'known-site' ? knownSiteGroups(leads) : null
   const out: (CheckedLead | null)[] = [...leads]
   for (const [index, lead] of leads.entries()) {
     if (accountSite(lead.domain) || lead.proof === 'gone') continue
@@ -184,7 +186,7 @@ function discardUnboundRepeats(leads: CheckedLead[], mode: 'exact-proof' | 'know
       out[index] = null
       continue
     }
-    if (boundGroups?.has(groupKey(lead))) out[index] = null
+    if (boundGroups?.has(discoveryGroupKey(lead))) out[index] = null
   }
   return out.filter(row => row !== null)
 }
@@ -271,13 +273,13 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
       else { accountingUncertain = true; discoveryUncertain = true }
     }
   }
-  // The people pass can establish a different website for a name-only lead. Let it try without taking a lookup from a known site.
   leads = discardUnboundRepeats(leads, 'exact-proof')
   let enriched = 0
   const wants = (l: CheckedLead) => l.proof !== 'gone' && !l.contradicted_conditions?.length && needsEnrichment(l)
-  // Within each site group, keep the shown leads ahead of review, where a contact is still useful once the person accepts the lead.
-  const eligible = [...leads.filter(isShown), ...leads.filter(l => !isShown(l))].filter(wants)
-  const todo = [...eligible.filter(l => accountSite(l.domain)), ...eligible.filter(l => !accountSite(l.domain))]
+  const boundGroups = knownSiteGroups(leads)
+  const defer = (lead: CheckedLead) => Number(!accountSite(lead.domain) && boundGroups.has(discoveryGroupKey(lead)))
+  // Shown leads keep their priority (owner, 2026-11-24). Within a tier, only a name-only repeat that would collide at save goes last.
+  const todo = leads.filter(wants).sort((a, b) => Number(isShown(b)) - Number(isShown(a)) || defer(a) - defer(b))
   // Review of PR #1690: the pass was only checked once against the run's ceiling, before it started, so a run that had spent nearly
   // all of it could still start a full pass and settle past its reservation (now more likely, with leads in review included). The
   // number of leads the pass may take is what the money left can pay for at a lead's worst case.

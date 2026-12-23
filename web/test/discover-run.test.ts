@@ -80,6 +80,34 @@ test('the people pass: shown leads keep their place ahead of leads in review, th
   assert.equal(by('A Co').person, 'Pat Lee')
 })
 
+test('#854 an unrelated shown lead without a website keeps the first people-pass lookup', async t => {
+  const shown = lead('Example First Credit Union', {
+    signal: 'Opened its newest expansion branch', evidence_url: 'https://www.example-first-east.example/news/branch-opening',
+    evidence_quote: 'Example First Credit Union announces it has officially opened its newest expansion branch in the county.',
+  })
+  const other = lead('Example Community Credit Union', {
+    domain: 'example-community.example', evidence_url: 'https://www.example-community.example/news/merger',
+  })
+  for (const inReview of [true, false]) {
+    const first = result(inReview ? [other, shown] : [shown, other], 0.3, inReview ? [other.company] : [])
+    first.seen[0].text = 'On October 14, 2026: ' + shown.evidence_quote
+    const run = await runDiscovery({ query: 'Find expanding credit unions' }, { maxUsd: 0.5, enrichLeads: 1 }, { apiKey: 'fixture', fetch: never, judge: null,
+      discover: async () => first,
+      enrich: async (leads, { maxLeads }) => ({
+        leads: leads.map((row, i) => row.company === shown.company && i < (maxLeads ?? 0)
+          ? { ...row, person: 'Taylor Example', title: 'President and CEO', person_source_url: shown.evidence_url } : row),
+        usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, searches: 1, requests: 1, usd: 0.01 },
+        seen: [], enriched: 1,
+      }),
+    })
+    const actual = run.leads.map(row => [row.company, row.proof, row.domain, row.person, row.person_source_url])
+    const expectedShown = ['Example First Credit Union', 'confirmed', null, 'Taylor Example', 'https://www.example-first-east.example/news/branch-opening']
+    const expectedOther = ['Example Community Credit Union', inReview ? 'unseen' : 'confirmed', 'example-community.example', null, null]
+    t.diagnostic(JSON.stringify({ inReview, leads: actual }))
+    assert.deepEqual(actual, inReview ? [expectedOther, expectedShown] : [expectedShown, expectedOther])
+  }
+})
+
 // Review of PR #1690: a run that has spent its ceiling starts no people pass, and one with a little left takes only what that pays for.
 test('the people pass never starts past the run\'s ceiling, and takes no more leads than the money left pays for', async () => {
   const sent: (number | undefined)[] = []
