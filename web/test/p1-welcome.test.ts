@@ -117,17 +117,16 @@ test('the greeting uses the account\'s own first name or none; a failed read say
   assert.doesNotMatch(readFailure(502, { error: 'provider_failed' }), /provider_failed|502/)
 })
 
-test('one input and explicit search, with a refusal path; Home sends a new account there', () => {
+test('one input and explicit search, with a refusal path; Home links a new account there', () => {
   const page = code('app/app/welcome/welcome-client.tsx')
   assert.ok(page.indexOf("'/api/settings/profile'") < page.indexOf("fetch('/api/scan', {"))
   assert.equal((page.match(/className="btn-primary/g) ?? []).length, 1)
   for (const banned of ['95% fit', '% fit', 'console.log', 'welcome-card-', 'setEarly(']) assert.equal(page.includes(banned), false, banned)
   assert.match(page, /<TrialRefusalNotice reason=\{refused\.reason\}/)
-  const box = code('app/app/leads/app-search-start.tsx')
-  assert.match(box, /if \(needsOffer && sendToSetup && !skippedWelcome\(\)\) open\(WELCOME_HREF\)/)
-  // Home sends a new account to the setup; Leads (results, and its box where the home page site is not in front) never
-  // bounces away from itself (the release-gate auth smoke caught /app/leads landing on /app/welcome).
-  assert.match(code('app/app/home-search.tsx'), /<AppSearchStart [^\n]*\bsendToSetup \/>/)
-  assert.doesNotMatch(code('app/app/leads/leads-client.tsx'), /sendToSetup/)
+  // #2552: a new account's Home is the conversation, which links to the setup; neither Home nor Leads' box bounces a
+  // person away to it (the release-gate auth smoke once caught /app/leads landing on /app/welcome).
+  const home = code('app/app/home-search.tsx')
+  assert.match(home, /\{ href: WELCOME_HREF, label: START_FROM_SITE \}/)
+  for (const box of [home, code('app/app/leads/app-search-start.tsx')]) assert.doesNotMatch(box, /open\(WELCOME_HREF\)|location\.(?:assign|replace)\(WELCOME_HREF/)
   assert.match(code('app/api/auth/email/route.ts'), /\{ \.\.\.status, name: await accountName\(db, user\.actorId\) \}/)
 })

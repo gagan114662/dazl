@@ -22,8 +22,8 @@ function pages(dir, route) {
   return found
 }
 const routes = pages(path.join(root, 'app'), '/').sort()
-// A new workspace starts at setup. Pricing has its own page.
-const REDIRECTS = { '/app/replies': '/app/social', '/app': '/app/welcome', '/plans': '/', '/about': '/', '/signup': '/sign-up', '/register': '/sign-up', '/signin': '/sign-in', '/login': '/sign-in' }
+// A new workspace starts on Home's conversation (#2552). Pricing has its own page.
+const REDIRECTS = { '/app/replies': '/app/social', '/plans': '/', '/about': '/', '/signup': '/sign-up', '/register': '/sign-up', '/signin': '/sign-in', '/login': '/sign-in' }
 const EXPECTED_REDIRECTS = { '/signup': '/sign-up', '/register': '/sign-up', '/signin': '/sign-in', '/login': '/sign-in' }
 const VIEWPORTS = { desktop: { width: 1280, height: 800 }, mobile: { width: 390, height: 844 } }
 const file = (route, vp) => `${route === '/' ? 'home' : route.slice(1).replaceAll('/', '_')}.${vp}.png`
@@ -46,7 +46,8 @@ try {
       if (!res || res.status() >= 400) errs.push(`HTTP ${res?.status()}`)
       const landed = new URL(page.url()).pathname
       if (landed !== (REDIRECTS[route] ?? route)) errs.push(`landed on ${landed}`)
-      if (route === '/app' && !await page.getByLabel('Website or short introduction', { exact: true }).isVisible()) errs.push('first-run input missing')
+      if (route === '/app' && !await page.getByTestId('talk-log').getByText('Tell me what you sell and who you want to reach.', { exact: false }).isVisible()) errs.push('first-run greeting missing')
+      if (route === '/app/welcome' && !await page.getByLabel('Website or short introduction', { exact: true }).isVisible()) errs.push('first-run input missing')
       if (route === '/pricing' && !await page.getByRole('heading', { name: 'Plans and pricing', level: 1 }).isVisible()) errs.push('pricing heading missing')
       if (route === '/app/billing') {
         const plan = page.getByTestId('billing-plan-page')

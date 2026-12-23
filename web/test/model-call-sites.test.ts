@@ -163,9 +163,9 @@ test('every place that takes the operator\'s key for a model call names whose ke
   for (const rel of SCOPED) assert.match(code(SOURCES.find(s => s.rel === rel)!.text), /\b(withModelKeyOwner|setModelKeyOwner)\(/, `${rel}: must name the key owner (lib/ops/model-credential.ts)`)
   // each scoped module says the key is the app's own somewhere: 'trial' or 'platform'
   for (const rel of SCOPED) assert.match(code(SOURCES.find(s => s.rel === rel)!.text), /(setModelKeyOwner\('platform'\)|owner: [^,}]*'(trial|platform)')/, `${rel}: must mark the operator's key as the app's own`)
-  // The exemption of lib/llm/model-access.ts holds only while both callers create a real
+  // The exemption of lib/llm/model-access.ts holds only while its callers create a real
   // request-local scope and then switch that scope when the platform key is selected.
-  for (const rel of ['lib/replies/threads.ts', 'lib/outreach/sequences.ts']) {
+  for (const rel of ['lib/replies/threads.ts', 'lib/outreach/sequences.ts', 'lib/talk/turn.ts']) {
     const src = code(SOURCES.find(s => s.rel === rel)!.text)
     assert.match(src, /withModelKeyOwner\(/, `${rel}: must establish a request-local key-owner scope`)
     assert.match(src, /setModelKeyOwner\('platform'\)/, `${rel}: must mark the platform key as the app's own`)

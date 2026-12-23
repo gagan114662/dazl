@@ -12,10 +12,8 @@ const routes = appRoutes()
 // The only redirects allowed, each to exactly this destination: renamed pages whose old URL must keep working for
 // bookmarks and old links. Any other route that lands elsewhere (sign-in included) still fails.
 const REDIRECTS = { '/app/replies': '/app/social' }
-// First-run setup (77016a45): Home sends an account that has not said what it sells to the setup page. The seeded smoke
-// account is new and has saved nothing, so Home must land exactly on /app/welcome (which is also loaded as its own page);
-// any other page landing there (Leads included) still fails.
-const FIRST_RUN = { '/app': '/app/welcome' }
+// Home is the conversation for every account (#2552): the seeded smoke account is new and has saved nothing, and Home
+// still lands on itself, as every other page does. The first-run setup is loaded as its own page.
 
 const srv = await startServer()
 const { base } = srv
@@ -32,7 +30,7 @@ try {
     const res = await page.goto(base + route, { waitUntil: 'networkidle' })
     await page.waitForTimeout(500)
     if (!res || res.status() >= 400) errs.push(`HTTP ${res?.status()}`)
-    const landed = new URL(page.url()).pathname, expected = REDIRECTS[route] ?? FIRST_RUN[route] ?? route
+    const landed = new URL(page.url()).pathname, expected = REDIRECTS[route] ?? route
     if (landed !== expected) errs.push(`landed on ${landed}${expected !== route ? ` (expected the redirect to ${expected})` : ''}`)
     const h1 = await page.locator('main h1').first().textContent({ timeout: 5000 }).catch(() => null)
     if (!h1) errs.push('no <h1> rendered')
@@ -54,6 +52,6 @@ try {
   srv.stop()
 }
 // Every allowed redirect must still exist as a page here, so a stale entry cannot hide a removed route.
-for (const from of [...Object.keys(REDIRECTS), ...Object.values(FIRST_RUN)]) if (!routes.includes(from)) failures.push(`${from}: allowed redirect listed but no such page`)
+for (const from of Object.keys(REDIRECTS)) if (!routes.includes(from)) failures.push(`${from}: allowed redirect listed but no such page`)
 if (failures.length) { console.log(`\n${failures.length} problem(s) across ${routes.length} pages`); process.exit(1) }
 console.log(`\nAll ${routes.length} /app pages loaded from the production build without errors.`)

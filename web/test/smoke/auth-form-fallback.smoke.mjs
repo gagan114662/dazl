@@ -126,10 +126,9 @@ try {
       if (await p3.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)) failures.push('/sign-up overflows the mobile viewport')
       await submit.tap()
     } else await submit.click()
-    // With its script the app runs: Home sends a new account that has not said what it sells to the first-run setup
-    // (77016a45, app/app/leads/app-search-start.tsx sendToSetup), so a fresh sign-up finishes on /app/welcome, exactly there.
-    const firstRun = u => u.pathname === '/app/welcome'
-    await p3.waitForFunction(() => /Check your email/.test(document.body.innerText) || location.pathname === '/app/welcome', null, { timeout: 15000 }).catch(() => {})
+    // With its script the app runs: a fresh sign-up finishes on Home, exactly there, where a new account talks to dazl (#2552).
+    const firstRun = u => u.pathname === '/app'
+    await p3.waitForFunction(() => /Check your email/.test(document.body.innerText) || (location.pathname === '/app' && !!document.querySelector('[data-testid="talk-log"]')), null, { timeout: 15000 }).catch(() => {})
     const ok = types.length === 1 && types[0].includes('application/json') && (/Check your email/.test(await p3.locator('body').innerText()) || firstRun(new URL(p3.url())))
     console.log(`${ok ? 'ok  ' : 'FAIL'} hydrated form at ${width}px posts JSON (${types.join(',')}) and finishes (landed ${new URL(p3.url()).pathname})`)
     if (!ok) failures.push(`the hydrated sign-up form did not post JSON exactly once and finish at ${width}px`)

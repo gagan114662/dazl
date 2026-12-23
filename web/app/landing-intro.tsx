@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { saveIntroduction } from '../lib/landing-intro'
-import { sellerInput, WELCOME_SKIPPED_KEY } from '../lib/welcome'
+import { sellerInput } from '../lib/welcome'
 
 export default function LandingIntro() {
   const [error, setError] = useState('')
@@ -13,7 +13,6 @@ export default function LandingIntro() {
     if ('error' in seller) { setError(seller.error); return }
     try {
       if (saveIntroduction(sessionStorage, text)) {
-        sessionStorage.removeItem(WELCOME_SKIPPED_KEY)
         // Only the form action navigates. The unnamed field stays out of the request.
         event.currentTarget.submit()
         return

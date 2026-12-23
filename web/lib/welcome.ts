@@ -181,6 +181,5 @@ export function readFailure(status: number, body: unknown): string {
   return own || READ_FAILED[typeof j.error === 'string' ? j.error : ''] || 'dazl could not read that site just now. Try again, or describe what you sell instead.'
 }
 
-/** Where Home sends an account that has not said what it sells; a person who chose to skip is not sent again this visit. */
+/** The setup page: a seller's website or introduction read into a suggested first search. Home's conversation links to it. */
 export const WELCOME_HREF = '/app/welcome'
-export const WELCOME_SKIPPED_KEY = 'dazl-welcome-skipped'

@@ -4,7 +4,7 @@ import { checkHome } from './signed-home-check.mjs'
 
 await checkHome([1280, 390], async ({ page, visit, state, writes, shot }) => {
   const form = page.getByTestId('app-search-start')
-  const start = form.getByRole('button', { name: 'Start search' })
+  const start = form.getByRole('button', { name: 'Send' })
   for (const failure of [{ status:503, json:{error:'unavailable'} }, { json:{} }]) {
     state.read = () => failure
     await visit()
@@ -25,17 +25,21 @@ await checkHome([1280, 390], async ({ page, visit, state, writes, shot }) => {
     assert.ok(await start.isEnabled())
     assert.equal(await form.getByRole('alert').count(), 0)
   }
+  // #2552: a new account talks to dazl on Home, which offers the website setup as a link and never sends it there.
   state.read = () => ({json:{ sells: '', website: '' }})
   await visit()
+  assert.equal(new URL(page.url()).pathname, '/app')
+  await page.getByTestId('talk-log').getByText('Tell me what you sell and who you want to reach.', { exact: false }).waitFor()
+  assert.ok(await start.isEnabled(), 'a new seller can say what it sells here')
+  await page.getByRole('link', { name: 'Start from your website instead' }).click()
   await page.waitForURL('**/app/welcome')
   assert.equal(await page.locator('#welcome-form').getByRole('textbox', { name: 'Website or short introduction' }).count(), 1)
   await page.getByRole('button', { name: 'Skip for now' }).click()
   await page.waitForURL('**/app/settings#account')
   await page.getByTestId('sells-panel').waitFor()
   await visit()
-  await page.getByTestId('needs-offer').waitFor()
-  assert.ok(await start.isDisabled())
-  await page.getByRole('link',{ name:'Set it up' }).click()
+  assert.equal(new URL(page.url()).pathname, '/app', 'skipping the setup does not lead back to it')
+  await page.getByRole('link', { name: 'Start from your website instead' }).click()
   await page.waitForURL('**/app/welcome')
   await page.getByTestId('welcome-next').waitFor()
   assert.deepEqual(writes, [], 'no inference, save, send or search without an explicit request')

@@ -89,7 +89,7 @@ try {
     assert.equal(await query.getAttribute('placeholder'), 'Try “Independent dental practices”')
     assert.equal(await query.inputValue(), '', 'an example is never a submitted search')
     assert.ok(await home.getByRole('link', {name:/Edit what you sell/}).isVisible())
-    assert.ok(await home.getByRole('button', { name: 'Start search' }).isEnabled())
+    assert.ok(await home.getByRole('button', { name: 'Send' }).isEnabled())
     assert.ok(await home.getByRole('heading').evaluate(h => parseFloat(getComputedStyle(h).fontSize) >= 34))
     assert.ok(await query.evaluate(e => parseFloat(getComputedStyle(e).fontSize) >= 16))
     assert.ok(await home.evaluate(e => e.scrollWidth <= e.clientWidth), 'search fits without clipping')
@@ -152,7 +152,7 @@ try {
     assert.equal(await page.getByTestId('home-results').count(), 0)
     if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `home-empty-${width}.png`) })
     assert.equal(await page.locator('[data-testid^=tile-]').count(), 0)
-    assert.ok(await page.getByTestId('app-search-start').getByRole('button', { name: 'Start search' }).isEnabled())
+    assert.ok(await page.getByTestId('app-search-start').getByRole('button', { name: 'Send' }).isEnabled())
     assert.equal(await page.getByTestId('new-search').count(), 0)
     out.push('empty workspace: one search form and no empty results or tiles'); await ctx.close() }
   { const { ctx, page } = await open(390, OFF)

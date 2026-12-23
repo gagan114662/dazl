@@ -10,7 +10,7 @@ await checkHome([1280, 390], async ({ page, visit, state, writes, shot }) => {
   const reading = page.waitForRequest(r => new URL(r.url()).pathname === '/api/settings/profile')
   const loading = visit()
   const form = page.getByTestId('app-search-start')
-  const start = form.getByRole('button', { name: 'Start search' })
+  const start = form.getByRole('button', { name: 'Send' })
   const field = form.getByLabel('Who do you want to reach?')
   try {
     await reading

@@ -134,6 +134,7 @@ export const ROUTE_TEMPLATES: readonly string[] = [
   '/api/settings/search-market',
   '/api/sources/capabilities',
   '/api/stripe',
+  '/api/talk',
   '/api/tasks/complete',
   '/api/tasks/next',
   '/api/tenant/lifecycle',

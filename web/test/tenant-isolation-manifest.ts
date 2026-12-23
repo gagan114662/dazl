@@ -231,6 +231,7 @@ export const ROUTES: RouteEntry[] = [
   { path: 'unsubscribe', method: 'GET', auth: 'public', note: "HMAC token; acts only on the token's own message" },
   { path: 'unsubscribe', method: 'POST', auth: 'public', note: "HMAC token; acts only on the token's own message" },
   { path: 'usage', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'read' },
+  { path: 'talk', method: 'POST', auth: 'session', crossTenant: 'session-scope', role: 'operate' }, // #2552: reads only the session's own saved offer; company names come from the caller's own page
   { path: 'tenant/lifecycle', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'read' },
   { path: 'tenant/lifecycle/export', method: 'POST', auth: 'session', crossTenant: { covered: 'helpers/tenant-lifecycle-routes-runtime.mts' }, role: 'export', fresh: true },
   { path: 'tenant/lifecycle/delete', method: 'POST', auth: 'session', crossTenant: 'session-scope', role: 'owners', fresh: true },

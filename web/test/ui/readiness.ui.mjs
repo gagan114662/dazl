@@ -51,7 +51,7 @@ await checkHome(process.env.WIDTH ? [Number(process.env.WIDTH)] : [1280, 390], a
   assert.equal(await avoid.inputValue(), saved.skip_kinds)
   await shot('persisted')
   await visit()
-  assert.ok(await page.getByRole('button',{name:'Start search'}).isEnabled())
+  assert.ok(await page.getByRole('button',{name:'Send'}).isEnabled())
   assert.equal(await page.getByTestId('setup-details').count(), 0)
   assert.equal(writes.length, 3, 'saving and reloading never starts a search or sends a message')
 })
