@@ -9,6 +9,10 @@ const ACCEPT = '.csv,.tsv,.xlsx,.docx,.pdf,.txt,.md'
 const size = (n: number) => n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : n === 0 ? '0 KB' : `${Math.max(1, Math.round(n / 1024))} KB`
 const day = (s: number) => new Date(s * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
 
+// null when the list could not be read
+const readSpace = (): Promise<Space | null> => fetch('/api/files').then(r => r.ok ? r.json() : null)
+  .then((j: unknown) => j && Array.isArray((j as Space).files) ? j as Space : null, () => null)
+
 export default function FilesPanel({ canChange }: { canChange: boolean }) {
   const [space, setSpace] = useState<Space | null>(null)
   const [failed, setFailed] = useState(false)
@@ -16,15 +20,9 @@ export default function FilesPanel({ canChange }: { canChange: boolean }) {
   const [busy, setBusy] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
 
-  async function load() {
-    try {
-      const r = await fetch('/api/files')
-      const j = r.ok ? await r.json() : null
-      if (!j || !Array.isArray(j.files)) throw new Error(String(r.status))
-      setSpace(j); setFailed(false)
-    } catch { setFailed(true) }
-  }
-  useEffect(() => { void load() }, [])
+  const show = (s: Space | null) => { if (s) { setSpace(s); setFailed(false) } else setFailed(true) }
+  const load = async () => show(await readSpace())
+  useEffect(() => { void readSpace().then(show) }, [])
 
   async function upload(file: File) {
     setBusy(true); setMsg('')
