@@ -108,7 +108,9 @@ import { trackClient } from '@/lib/analytics/track-client'
 const NO_GUESSES: unknown[] = [] // a stable empty list: the work-email panel resyncs its guesses when this identity changes
 const isRejection = (r: string | null | undefined) => !!r && /^Rejected(:|$)/.test(r)
 
-interface Lead { lookalike_fit?: LookalikeFit | null; useful_feedback_id?: string | null; signal_kind?: string | null; company_first_published_email?: { address: string; source_url: string; display_only: true } | null; timing?: 'proof_backed' | 'unconfirmed'; timing_reason?: string | null; day_verified?: boolean; window_missed?: boolean; timing_note?: string | null; evidence_copy_id?: string | null; evidence_purged_at?: number | null; evidence_origin?: string | null; own_fetch_failure?: string | null; discovered_via?: string | null; discovered_via_link?: string | null; quarantined_at?: number | null; quarantine_reason?: string | null; source_kind?: string | null; contact_context?: {excerpt:string;source_url:string}|null; currentness_held?: boolean; window_held?: boolean; event_missing?: boolean; gate_held?: boolean; stored_intent?: number | null; stored_why?: string | null; fit_rationale?: string | null; timing_proof_gap?: string | null; source_check?: {fetch_status:string;quote_match:boolean;company_named:boolean;contact_match:boolean;checked_at:number} | null; sequence?: { status: string; step: number; next_due_at: number | null; stop_reason: string | null } | null; id: string; name: string; company: string; contact: string | null; signal: string; source_url: string; score: number; evidence_excerpt: string | null; event_date: string | null; date_status: string | null; confidence: number | null; review_reason: string | null; company_domain: string | null; human_confirmed_at: number | null; human_confirmed_from: string | null; fit: number | null; intent: number | null; action: number | null; why: string | null; signals: string | null; icp_match: string | null; watch_new?: number; seen_before?: number; stage?: string | null; enrichments?: { connector: string; kind: string; value: string; label: string | null; confidence: number | null; source_url: string; source_date: string; retrieved_at?: number; entity_status?: 'heuristic' | 'unconfirmed' | null }[]; events?: { id: string; event_type: string; summary: string; source_url: string; source_published_at: string | null; last_seen_at: number; fresh: boolean; entity_status?: 'heuristic' | 'unconfirmed' | null }[]; priority?: { graded: boolean; fit: number | null; intent: number | null; action: number | null; evidence_score: number; reasons: string[]; uncounted: string[] } | null; lookalike?: { state: 'insufficient' | 'scored'; cohort_size: number; matches: number; matched_on: string[] } | null }
+interface Lead {
+  legacy_alternate_email?: string
+  lookalike_fit?: LookalikeFit | null; useful_feedback_id?: string | null; signal_kind?: string | null; company_first_published_email?: { address: string; source_url: string; display_only: true } | null; timing?: 'proof_backed' | 'unconfirmed'; timing_reason?: string | null; day_verified?: boolean; window_missed?: boolean; timing_note?: string | null; evidence_copy_id?: string | null; evidence_purged_at?: number | null; evidence_origin?: string | null; own_fetch_failure?: string | null; discovered_via?: string | null; discovered_via_link?: string | null; quarantined_at?: number | null; quarantine_reason?: string | null; source_kind?: string | null; contact_context?: {excerpt:string;source_url:string}|null; currentness_held?: boolean; window_held?: boolean; event_missing?: boolean; gate_held?: boolean; stored_intent?: number | null; stored_why?: string | null; fit_rationale?: string | null; timing_proof_gap?: string | null; source_check?: {fetch_status:string;quote_match:boolean;company_named:boolean;contact_match:boolean;checked_at:number} | null; sequence?: { status: string; step: number; next_due_at: number | null; stop_reason: string | null } | null; id: string; name: string; company: string; contact: string | null; signal: string; source_url: string; score: number; evidence_excerpt: string | null; event_date: string | null; date_status: string | null; confidence: number | null; review_reason: string | null; company_domain: string | null; human_confirmed_at: number | null; human_confirmed_from: string | null; fit: number | null; intent: number | null; action: number | null; why: string | null; signals: string | null; icp_match: string | null; watch_new?: number; seen_before?: number; stage?: string | null; enrichments?: { connector: string; kind: string; value: string; label: string | null; confidence: number | null; source_url: string; source_date: string; retrieved_at?: number; entity_status?: 'heuristic' | 'unconfirmed' | null }[]; events?: { id: string; event_type: string; summary: string; source_url: string; source_published_at: string | null; last_seen_at: number; fresh: boolean; entity_status?: 'heuristic' | 'unconfirmed' | null }[]; priority?: { graded: boolean; fit: number | null; intent: number | null; action: number | null; evidence_score: number; reasons: string[]; uncounted: string[] } | null; lookalike?: { state: 'insufficient' | 'scored'; cohort_size: number; matches: number; matched_on: string[] } | null }
 // Reject a malformed page as a whole. Dropping a bad row could make a real result look empty.
 function validLeadRow(row: Lead): boolean {
   return typeof row?.id === 'string' && !!row.id && typeof row.company === 'string' &&
@@ -1152,7 +1154,7 @@ export default function LeadsClient() {
               const timing = l.timing === 'proof_backed' ? timingHeadline({ timing: l.timing }) : c.timing
               // #1037: the person to contact, on the row itself (lib/people/lead-person.ts); null = "No buyer named yet".
               const lp = leadPerson(l.enrichments, icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : '', undefined, identityOf({ id: l.id, contact: l.contact }, l.enrichments ?? []))
-              const contactLine = lp ? c.contact : c.contactNoPerson
+              const contactLine = l.legacy_alternate_email ? `Published alternate: ${l.legacy_alternate_email}` : lp ? c.contact : c.contactNoPerson
               const email = emailsInText(contactLine ?? '')[0]
               const discovered = discoverContact(l)?.email
               const citedContact = !isDiscoverLead(l) && l.contact_context && publishedEmail(l) === email?.toLowerCase()
@@ -1163,8 +1165,11 @@ export default function LeadsClient() {
               const visibleLine = email && !emailSource ? contactLine?.slice(0, contactLine.indexOf(email)).replace(/ - $/, '').trim() : contactLine
               const recipient = isDiscoverLead(l) ? discovered?.address : publishedEmail(l)
               const approval = c.approve.ok && (!emailSource || email.toLowerCase() !== recipient?.toLowerCase())
-                ? { ok: false as const, reason: 'The recipient needs a visible email source before you can approve.' }
-                : c.approve
+                ? { ok: false as const, reason: l.legacy_alternate_email ? 'The original draft address cannot receive mail.'
+                  : 'The recipient needs a visible email source before you can approve.' }
+                : !c.approve.ok && l.legacy_alternate_email
+                  ? { ...c.approve, reason: c.approve.reason.replace(/^This address /, 'The original draft address ') }
+                  : c.approve
               return <div data-testid="lead-card">
                 <LeadHeatBadge lead={l} />
                 {/* Below sm the actions sit under the identity so the company, contact and any warning get the full width. */}
@@ -1193,7 +1198,8 @@ export default function LeadsClient() {
                   <CompanyPhones lead={l} />
                   <ContactStatusLine status={c.contactStatus} />
                   {/* #384: published where, deliverable or not, and whose route - three separate facts, never one "verified". */}
-                  {c.route && <ul data-testid="contact-route" className="text-xs text-[var(--ink-2)] mt-1 space-y-0.5">
+                  {l.legacy_alternate_email ? <p className="text-xs text-[var(--ink-2)] mt-1">The mail server accepted this alternate. It is not used for drafts.</p>
+                    : c.route && <ul data-testid="contact-route" className="text-xs text-[var(--ink-2)] mt-1 space-y-0.5">
                     <li data-testid="contact-provenance">{c.route.provenance.text}</li>
                     <li data-testid="contact-deliverability" className={c.route.emailReadiness === 'blocked' ? 'text-[#111] font-medium' : undefined}>{c.route.deliverability.text}</li>
                     <li data-testid="contact-person-route">{c.route.personRoute.text}</li>
@@ -1299,7 +1305,7 @@ export default function LeadsClient() {
                 ))}
               </div>
             )}
-            {l.evidence_excerpt && <blockquote className="text-gray-500 text-xs border-l border-white/10 pl-3 my-1">{l.human_confirmed_at ? quoteNote(l.source_check?.quote_match).prefix : ''}&ldquo;{sourceQuoteDisplay(l.evidence_excerpt, discoverContact(l)?.email?.address ?? publishedEmail(l))}&rdquo;</blockquote>}
+            {l.evidence_excerpt && <blockquote className="text-gray-500 text-xs border-l border-white/10 pl-3 my-1">{l.human_confirmed_at ? quoteNote(l.source_check?.quote_match).prefix : ''}&ldquo;{sourceQuoteDisplay(l.evidence_excerpt, l.legacy_alternate_email ?? discoverContact(l)?.email?.address ?? publishedEmail(l))}&rdquo;</blockquote>}
             {l.window_held && !isDiscoverLead(l) && <p className="text-xs border-l-2 border-black pl-3 my-2">Outside the time window you asked for, or its date is unknown - research only. It cannot be drafted or sent, even after you review the source. Run a scan with a wider window to include it.</p>}
             {l.gate_held && !isDiscoverLead(l) && <p className="text-xs border-l-2 border-black pl-3 my-2" data-testid="gate-held">A required check (the sales-hiring proof) has not passed. Research only: checking the source cannot change that; only a new scan where the check passes can.</p>}
             {l.currentness_held && !l.window_held && !l.gate_held && !isDiscoverLead(l) && (l.timing === 'proof_backed'
