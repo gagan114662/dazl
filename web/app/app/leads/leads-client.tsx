@@ -10,13 +10,15 @@ import { hasResearchContact, researchResultContacts, resultContacts } from './re
 import { CompanyPhones } from './company-phones'
 import { discoverRequestReply } from '@/lib/discover/card'
 import { windowNotice } from '@/lib/scan/window-notice'
+import { saveSearchDraft } from '@/lib/search-draft'
+import { SEARCH_FORM_HREF } from '@/lib/search-entry'
 import { proNote } from '@/lib/trial-copy'
 import { zeroResultReason } from '@/lib/zero-result-reason'
 import FailedSearch from './failed-search'
+import SignalNotes from './signal-notes'
 import RetrySearch from './retry-search'
 import StopSearch from './stop-search'
 import { interruptedSearch, validProgress } from './search-recovery'
-import { SUPPORT_EMAIL } from '@/lib/site'
 import LeadFacts from './lead-facts'
 import UsefulLead from './useful-lead'
 import { plainResearchText } from './plain-research-text'
@@ -41,10 +43,11 @@ import { undatedProofProspects } from '@/lib/scan/proof-undated'
 import { OpportunityCardView } from './opportunity-card'
 import { discoverDateHold, discoverHeatRank, discoverLikelyReady, discoverRoleUnconfirmed } from '@/lib/discover/card'
 import { LeadHeatBadge } from './lead-heat-badge'
-import { plainRun, SAVE_FAILED_LABEL, SAVE_FAILED_DETAIL } from '@/lib/plain-problem'
+import { FREE_SEARCH_NOT_USED, plainRun, SAVE_FAILED_LABEL, SAVE_FAILED_DETAIL } from '@/lib/plain-problem'
 import { approveState, cardCounts, leadCardSummary } from '@/lib/scan/lead-card'
 import LeadsTable from './leads-table'
 import { rejectOne, pushOne, type BulkResult } from './leads-bulk.ts'
+import { presetsFor, rejectReason, feedbackCode } from './reject-reasons.ts'
 import { readyRoutes, readyRoutesLine } from './ready-routes.ts'
 import { SearchLine } from './search-line'
 import { useSearchView } from './search-view'
@@ -99,20 +102,7 @@ import { statedOffer } from '@/lib/scan/play-offer-text'
 import { runNewLabel } from '@/lib/run-new-label'
 import { trackClient } from '@/lib/analytics/track-client'
 
-// Reject on the card is the existing reversible quarantine, with its own reason so the card can say "Rejected".
-// Reject asks for an optional reason (a preset or a few words); it is stored as "Rejected" or "Rejected: <reason>".
-// A preset is also a structured reason (#385, lib/scan/feedback.ts): later runs do not bring that account, person or
-// event back, and Undo resets it. Free text alone only quarantines: nothing is learned from it. Wrong person needs a
-// person on the lead, wrong timing a dated event, so they are offered only then.
 const NO_GUESSES: unknown[] = [] // a stable empty list: the work-email panel resyncs its guesses when this identity changes
-const REJECT_PRESETS: { label: string; code: string; needs?: 'person' | 'date' }[] = [
-  { label: 'Wrong industry', code: 'wrong_industry' }, { label: 'Wrong location', code: 'wrong_location' },
-  { label: 'Wrong person', code: 'wrong_person', needs: 'person' }, { label: 'Wrong timing', code: 'wrong_timing', needs: 'date' },
-  { label: 'Competitor', code: 'competitor' }, { label: 'Already a customer', code: 'existing_relationship' }, { label: 'Not useful', code: 'not_useful' },
-]
-const presetsFor = (l: { name: string; contact: string | null; event_date: string | null }) =>
-  REJECT_PRESETS.filter(p => p.needs === 'person' ? !!(l.name.trim() || l.contact) : p.needs === 'date' ? /^\d{4}-\d{2}-\d{2}$/.test(l.event_date ?? '') : true)
-const rejectReason = (why: string) => { const t = why.replace(/\s+/g, ' ').trim().slice(0, 120); return t ? `Rejected: ${t}` : 'Rejected' }
 const isRejection = (r: string | null | undefined) => !!r && /^Rejected(:|$)/.test(r)
 
 interface Lead { lookalike_fit?: LookalikeFit | null; useful_feedback_id?: string | null; signal_kind?: string | null; company_first_published_email?: { address: string; source_url: string; display_only: true } | null; timing?: 'proof_backed' | 'unconfirmed'; timing_reason?: string | null; day_verified?: boolean; window_missed?: boolean; timing_note?: string | null; evidence_copy_id?: string | null; evidence_purged_at?: number | null; evidence_origin?: string | null; own_fetch_failure?: string | null; discovered_via?: string | null; discovered_via_link?: string | null; quarantined_at?: number | null; quarantine_reason?: string | null; source_kind?: string | null; contact_context?: {excerpt:string;source_url:string}|null; currentness_held?: boolean; window_held?: boolean; gate_held?: boolean; stored_intent?: number | null; stored_why?: string | null; fit_rationale?: string | null; timing_proof_gap?: string | null; source_check?: {fetch_status:string;quote_match:boolean;company_named:boolean;contact_match:boolean;checked_at:number} | null; sequence?: { status: string; step: number; next_due_at: number | null; stop_reason: string | null } | null; id: string; name: string; company: string; contact: string | null; signal: string; source_url: string; score: number; evidence_excerpt: string | null; event_date: string | null; date_status: string | null; confidence: number | null; review_reason: string | null; company_domain: string | null; human_confirmed_at: number | null; human_confirmed_from: string | null; fit: number | null; intent: number | null; action: number | null; why: string | null; signals: string | null; icp_match: string | null; watch_new?: number; seen_before?: number; stage?: string | null; enrichments?: { connector: string; kind: string; value: string; label: string | null; confidence: number | null; source_url: string; source_date: string; retrieved_at?: number; entity_status?: 'heuristic' | 'unconfirmed' | null }[]; events?: { id: string; event_type: string; summary: string; source_url: string; source_published_at: string | null; last_seen_at: number; fresh: boolean; entity_status?: 'heuristic' | 'unconfirmed' | null }[]; priority?: { graded: boolean; fit: number | null; intent: number | null; action: number | null; evidence_score: number; reasons: string[]; uncounted: string[] } | null; lookalike?: { state: 'insufficient' | 'scored'; cohort_size: number; matches: number; matched_on: string[] } | null }
@@ -361,6 +351,8 @@ export default function LeadsClient() {
   // Provider failures during THIS scan (rejected/rate-limited key etc.). null = audit store unreadable: not recorded, never read as 'no issues'.
   const [providerIssues, setProviderIssues] = useState<ProviderIssue[] | null>(null)
   const [providerIssuesUnknown, setProviderIssuesUnknown] = useState(false) // API said null: record unreadable - not an all-clear
+  // #1862 #1727 #2084: what the open search's outcome says beside its result: a failed free search given back, signals to reword
+  const [outcomeNotes, setOutcomeNotes] = useState<{ job: string; freeSearchKept: boolean; wordings: ScanOutcome['wordings'] | null } | null>(null)
   const [clarification, setClarification] = useState<{ job: string; query: string } | null>(null)
   const [stopReason, setJobError] = useState('')
 
@@ -583,7 +575,8 @@ export default function LeadsClient() {
   async function confirmReject() {
     if (!rejecting || contactPending[rejecting.id]) return
     const { id, why } = rejecting
-    if (await quarantine(id, false, rejectReason(why), REJECT_PRESETS.find(p => p.label === why.trim())?.code)) {
+    const lead = leads.find(l => l.id === id)
+    if (await quarantine(id, false, rejectReason(why), lead && peopleSearchable(lead.review_reason) ? feedbackCode(why) : undefined)) {
       setRejecting(active => active?.id === id ? null : active)
       setCardResult({ kind: 'rejected', id, company: leads.find(l => l.id === id)?.company ?? 'This lead', reason: why.trim() || undefined })
     }
@@ -665,11 +658,11 @@ export default function LeadsClient() {
     try { return await run() } finally { contactRequests.current.delete(leadId) }
   }
   const bulkActions = {
-    reject: (leadId: string) => bulkStep(leadId, async () => {
-      const reason = rejectReason('')
-      const r = await rejectOne(leadId, reason)
+    reject: (leadId: string, why = '') => bulkStep(leadId, async () => {
+      const reason = rejectReason(why)
+      const r = await rejectOne(leadId, reason, fetch, feedbackCode(why))
       if (r.ok) applyLeadDecision(leadId, { quarantined_at: Math.floor(Date.now() / 1000), quarantine_reason: reason })
-      return r
+      return { ...r, kind: 'reject' as const }
     }),
     ...(crmOn ? { push: (leadId: string) => bulkStep(leadId, () => pushOne(leadId)).finally(() => loadCrmStates([leadId])) } : {}),
   }
@@ -720,6 +713,8 @@ export default function LeadsClient() {
       const notice = report?.attempt === s.attempts ? report?.market_notice : null
       setMarketNotice(typeof notice === 'string' ? { job: jobId, text: notice } : null)
       if (!stop) setZeroResultStatus((s.status === 'done' || (s.status === 'failed' && s.error === 'no_candidates')) && s.lead_count === 0 ? { jobId, scan: s } : null)
+      const said = s.outcome as ScanOutcome | null | undefined
+      setOutcomeNotes({ job: jobId, freeSearchKept: s.status === 'failed' && said?.free_search_kept === true, wordings: s.status === 'done' ? said?.wordings ?? null : null })
       setClarification(jobId && s.status === 'failed' && s.error === 'buyer_intent_unresolved' && typeof s.query === 'string'
         ? { job: jobId, query: s.query } : null)
       setStatus(s.status); setLive(s.status === 'running' && s.live && typeof s.live === 'object' ? s.live as LiveProgress : null); setEnrichInterrupted(s.enrichment?.state === 'interrupted'); setEmptyReason(typeof s.empty_reason === 'string' ? s.empty_reason : null); setCapacityNote(typeof s.capacity_note === 'string' ? { job: jobId!, text: s.capacity_note } : null); setStopRefusalReason(typeof s.stop_refusal_reason === 'string' ? s.stop_refusal_reason : null); setJobError(s.error ?? ''); setFailedRefusal(s.status === 'failed' ? (s.outcome as ScanOutcome | null)?.refusal ?? null : null); setSpendLimit(s.status === 'failed' && (s.outcome as ScanOutcome | null)?.spend_limit === true); setDoneNotice(doneNotice(s)); setLeadsSoFar(s.lead_count ?? 0); setProgress(Array.isArray(s.progress) ? s.progress : null); setStartedAt(typeof s.running_since === 'number' ? s.running_since : null); setLastProgressAt(typeof s.last_progress_at === 'number' ? s.last_progress_at : null); setCreatedAt(s.created_at ?? null); setAttempt(s.attempts ? [s.attempts, s.max_attempts ?? 3] : null); setNow(Math.floor(Date.now() / 1000))
@@ -868,6 +863,10 @@ export default function LeadsClient() {
       queueMicrotask(() => {
         setJobId(id); setStatus('loading')
         if (params.has('lead')) setShowSeen(true)
+        // #1711: a link followed inside the app (a row on the ready list) renders this page before the router writes the
+        // new address, so openLead's first read saw the old one. Here, after mount, the address is the link's.
+        const lead = params.get('lead')
+        if (lead) setOpenLead(lead)
         if (previous && previous !== id && /^[a-f0-9]{24}$/.test(previous)) setRetryOf(previous)
       })
     }
@@ -1046,8 +1045,8 @@ export default function LeadsClient() {
       const contact = resultContacts(l)
       return contact.email || contact.lines.length
     })))
-  const leadTab: LeadTab = researchContacts.length && (researchIds.has(openLead ?? '') ||
-    startInResearch || chosen === 'research') ? 'research'
+  const leadTab: LeadTab = chosen === 'research' || (researchContacts.length > 0 && (researchIds.has(openLead ?? '') ||
+    startInResearch)) ? 'research'
     : chosen === 'approved' || chosen === 'rejected' ? chosen : 'review'
   const repeats = readyRepeats(readyCandidates)
   const savedLink = leads.length > 0 || (currentView && hiddenCount > 0)
@@ -1125,19 +1124,7 @@ export default function LeadsClient() {
                     <button disabled={!!contactPending[l.id]} onClick={() => setRejecting(rejecting?.id === l.id ? null : { id: l.id, why: '' })} aria-expanded={rejecting?.id === l.id} className="btn-ghost btn-sm"><Icon name="x" className="w-3.5 h-3.5" />Reject</button>
                   </div>}
                 </div>
-                {rejecting?.id === l.id && !l.quarantined_at && <div className="mt-2 border-l-2 border-black pl-3 text-xs" data-testid="reject-reason">
-                  <fieldset disabled={!!contactPending[l.id]} className="min-w-0">
-                  <p className="mb-1.5 font-semibold">Why reject? <span className="font-normal text-[var(--ink-3)]">(optional)</span><InfoTip>It leaves this list; nothing is drafted, sent or exported, and Undo brings it back.</InfoTip></p>
-                  <div className="flex flex-wrap gap-1.5 mb-1.5">{presetsFor(l).map(({ label: r }) => <button key={r} type="button" aria-pressed={rejecting.why === r} onClick={() => setRejecting({ id: l.id, why: rejecting.why === r ? '' : r })} className={`border rounded-full px-2 py-0.5 ${rejecting.why === r ? 'border-black bg-black/5' : 'border-black/20'}`}>{r}</button>)}</div>
-                  {/* Escape in the reason box cancels the reject step only; it does not also close the lead panel around it. */}
-                  <form className="flex gap-2 items-center" onSubmit={e => { e.preventDefault(); void confirmReject() }}>
-                    <input className="field flex-1 text-xs" aria-label="Reason (optional)" placeholder="Reason (optional)" maxLength={120} value={rejecting.why} autoFocus onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setRejecting(null) } }} onChange={e => setRejecting({ id: l.id, why: e.target.value })} />
-                    <button className="btn-primary text-xs px-3 py-1.5">Confirm reject</button>
-                    <button type="button" className="underline" onClick={() => setRejecting(null)}>Cancel</button>
-                  </form>
-                  </fieldset>
-                  {contactMsg[l.id] && <p className="mt-2" role="status">{contactMsg[l.id]}</p>}
-                </div>}
+                {rejectForm(l)}
                 <div className="lead-contact-notes">
                   {/* How far the contact is established (app/app/leads/contact-status.tsx). */}
                   <CompanyPhones lead={l} />
@@ -1282,6 +1269,24 @@ export default function LeadsClient() {
     </div>
   )
 
+  const rejectForm = (l: (typeof leads)[number]) => {
+    const searchable = peopleSearchable(l.review_reason)
+    return rejecting?.id === l.id && !l.quarantined_at ? <div className="mt-2 border-l-2 border-black pl-3 text-xs" data-testid="reject-reason">
+                  <fieldset disabled={!!contactPending[l.id]} className="min-w-0">
+                  <p className="mb-1.5 font-semibold">Why reject? <span className="font-normal text-[var(--ink-3)]">(optional)</span><InfoTip>Nothing is drafted, sent or exported. Undo restores the lead.</InfoTip></p>
+                  {!searchable && <p className="mb-1.5">This rejection does not keep this name out of later searches.</p>}
+                  {searchable && <div className="flex flex-wrap gap-1.5 mb-1.5">{presetsFor(l).map(({ label: r }) => <button key={r} type="button" aria-pressed={rejecting.why === r} onClick={() => setRejecting({ id: l.id, why: rejecting.why === r ? '' : r })} className={`border rounded-full px-2 py-0.5 ${rejecting.why === r ? 'border-black bg-black/5' : 'border-black/20'}`}>{r}</button>)}</div>}
+                  {/* Escape in the reason box cancels the reject step only; it does not also close the lead panel around it. */}
+                  <form className="flex gap-2 items-center" onSubmit={e => { e.preventDefault(); void confirmReject() }}>
+                    <input className="field flex-1 text-xs" aria-label="Reason (optional)" placeholder="Reason (optional)" maxLength={120} value={rejecting.why} autoFocus onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setRejecting(null) } }} onChange={e => setRejecting({ id: l.id, why: e.target.value })} />
+                    <button className="btn-primary text-xs px-3 py-1.5">Confirm reject</button>
+                    <button type="button" className="underline" onClick={() => setRejecting(null)}>Cancel</button>
+                  </form>
+                  </fieldset>
+                  {contactMsg[l.id] && <p className="mt-2" role="status">{contactMsg[l.id]}</p>}
+                </div> : null
+  }
+
   const researchDetails = (l: (typeof leads)[number]) => {
     const channels = researchResultContacts(l)
     const proof = emailSourceUrl(l.source_url)
@@ -1292,6 +1297,8 @@ export default function LeadsClient() {
       <p className="my-4 text-[var(--ink-2)]">{discoverDateHold(l)} This lead stays out of outreach.</p>
       {channels.email && <ResearchPublishedEmail lead={l} />}
       {channels.lines.length > 0 && <CompanyPhones lead={l} />}
+      <button type="button" className="btn-ghost btn-sm" disabled={!!contactPending[l.id]} aria-expanded={rejecting?.id === l.id} onClick={() => setRejecting(rejecting?.id === l.id ? null : { id: l.id, why: '' })}>Reject</button>
+      {rejectForm(l)}
       <div className="lead-evidence border-t mt-5 pt-4">
         <h3>Source evidence</h3>
         <p className="my-2">{plainResearchText(l.signal) ?? 'The event details need checking.'}</p>
@@ -1449,12 +1456,18 @@ export default function LeadsClient() {
       {icp && (<>
         {/* Owner direction (#204): when the user's own constraint excluded results, say so and offer to widen it explicitly - never relax it quietly. */}
         {(() => {
-          const wn = windowNotice(leads, icp.icp.window_days)
+          const wn = windowNotice(leads, icp.icp.window_days, new Date(), icp.query)
           if (!wn) return null
+          const widen = wn.widen
           return (
-            <p className="text-xs text-[#555] mb-2">
-              {wn.text}
-            </p>
+            <div className="text-xs text-[#555] mb-2" data-testid="window-notice">
+              <p>{wn.text}</p>
+              {/* GetFoolish/dazl-qa#6: a search starts only from the one search form, so widening opens it with the request filled in. */}
+              {widen && <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+                <a className="btn-ghost btn-sm" href={SEARCH_FORM_HREF} data-testid="widen-window" onClick={() => { try { saveSearchDraft(sessionStorage, widen.request) } catch { /* storage disabled: the form opens empty */ } }}>{widen.label}</a>
+                <span>{widen.note}</span>
+              </p>}
+            </div>
           )
         })()}
         <details className="text-sm text-gray-400 mb-4">
@@ -1471,9 +1484,10 @@ export default function LeadsClient() {
             {icp.icp.exclude.length > 0 && <li>Skipping: {icp.icp.exclude.join('; ')}</li>}
             {icp.icp.window_days ? <li>Only signals from the last {icp.icp.window_days} days</li> : null}
           </ul>
-          <div className="flex items-center gap-3 mt-2">
+          {/* A repeat runs only on the account's own AI key (lib/watch.ts pauses it with no_api_key otherwise): never offered where it cannot run. */}
+          {keyState?.has_key && <div className="flex items-center gap-3 mt-2">
             <button className="underline text-[#111] text-xs" onClick={() => void watchReq({ query: query.trim(), icp: icp.icp })}>Watch this weekly</button>
-          </div>
+          </div>}
           {watchNote && <p className="text-xs text-gray-500 mt-1">{watchNote}</p>}
         </details>
       </>)}
@@ -1551,21 +1565,22 @@ export default function LeadsClient() {
         <section className="card p-4 mb-4 text-sm space-y-2" role="status" data-testid="search-interrupted">
           <h2 className="font-semibold">{recovery === 'storage' ? SAVE_FAILED_LABEL : recovery === 'stopped' ? 'Search stopped' : 'This search ended early'}{saved && ' · Leads saved'}</h2>
           {recovery === 'storage' ? <p>{SAVE_FAILED_DETAIL}</p> : saved && <p>{recovery === 'research' ? 'We couldn’t finish checking every company. ' : 'Some details may be missing. '}You can review saved leads without running the search again.</p>}
-          {recovery === 'blocked' && <p>We need to check the previous run before this search can be repeated. <a className="underline" href={`mailto:${SUPPORT_EMAIL}`}>Contact support</a></p>}
           <div className="flex items-center gap-2 flex-wrap">
             {savedLink}
-            {recovery !== 'blocked' && recovery !== 'storage' && !awaitingResults && !otherActiveJobId && <RetrySearch key={jobId} jobId={jobId} label="Run search again" previousResults={saved} className="btn-ghost btn-sm" wrap="" />}
+            {recovery !== 'storage' && !awaitingResults && !otherActiveJobId && <RetrySearch key={jobId} jobId={jobId} label="Run search again" previousResults={saved} className="btn-ghost btn-sm" wrap="" />}
           </div>
         </section>
       )}
       {jobId && (!recovery || spendLimit) && status === 'failed' && <FailedSearch key={jobId} jobId={jobId} spendLimit={spendLimit}
         clarify={stopReason === 'buyer_intent_unresolved' && clarification?.job === jobId ? clarification.query : undefined} />}
+      {jobId && status === 'failed' && outcomeNotes?.job === jobId && outcomeNotes.freeSearchKept && <p className="text-sm mb-4" role="status" data-testid="free-search-not-used">{FREE_SEARCH_NOT_USED}</p>}
 
       {/* A retry reads this tenant's original brief on the server and goes through ordinary admission and spending gates. */}
       {jobId && status === 'failed' && failedRefusal === 'own_key' && <p className="text-sm mb-4"><a className="underline" href="/app/settings" data-testid="scan-refused-key">Open Settings</a></p>}
       {jobId && marketNotice?.job === jobId && <p className="card p-3 mb-4 text-sm" role="status">{marketNotice.text}</p>}
       {jobId && capacityNote?.job === jobId && <p className="card p-3 mb-4 text-sm" role="status" data-testid="capacity-note">{capacityNote.text}</p>}
       {jobId && status === 'done' && !awaitingResults && doneNote && (!zeroResultScan || visibleLeads.length > 0) && <ScanDoneNotice notice={doneNote} />}
+      {jobId && status === 'done' && outcomeNotes?.job === jobId && <SignalNotes wordings={outcomeNotes.wordings} />}
       {jobId && statusError && (
         <p role="status" className="text-[var(--ink-2)] text-sm mb-4" data-testid="scan-status-error">{statusError === 'not_found'
           ? <>That scan was not found in this account. <Link className="underline text-[#111]" href="/app/leads">View your past scans</Link>.</>
@@ -1627,7 +1642,7 @@ export default function LeadsClient() {
             const interrupted = interruptedSearch(j.status, j.error, j.lead_count > 0)
             const plain = plainRun(h0.run)
             const h = interrupted && !h0.run.spend_limit
-              ? { ...h0, run: { ...h0.run, tag: j.lead_count > 0 ? 'Partial results' : 'Stopped', label: interrupted === 'storage' ? SAVE_FAILED_LABEL : interrupted === 'stopped' ? 'Search stopped' : 'This search ended early', detail: null }, next: null }
+              ? { ...h0, run: { ...h0.run, tag: j.lead_count > 0 ? 'Partial results' : 'Stopped', label: interrupted === 'storage' ? SAVE_FAILED_LABEL : interrupted === 'stopped' ? 'Search stopped' : 'This search ended early', detail: h0.run.free_search_kept ? FREE_SEARCH_NOT_USED : null }, next: null }
               : h0.run.group === 'technical' ? { ...h0, run: plain, next: plain.next } : h0
             // until the current counts arrive, no verdict at all: never the scan-time "N need your review" for a moment
             const pending = currentRuns === null && o.kind !== 'running' && o.kind !== 'enriching'
@@ -1709,9 +1724,9 @@ export default function LeadsClient() {
         </details>:null
       })()}
       {jobId && savedLink && <div id="saved-leads" tabIndex={-1} className="scroll-mt-20" />}
-      {jobId && visibleLeads.length > 0 && (() => {
+      {jobId && (visibleLeads.length > 0 || chosen === 'research') && (() => {
         const n = cardCounts(decisionLeads, draftedLeads, approved)
-        const tabs: LeadTab[] = researchContacts.length ? ['review', 'research', 'approved', 'rejected'] : ['review', 'approved', 'rejected']
+        const tabs: LeadTab[] = researchContacts.length || chosen === 'research' ? ['review', 'research', 'approved', 'rejected'] : ['review', 'approved', 'rejected']
         return <div className="flex flex-wrap items-center gap-2 mb-2">
           <div className="decision-tabs" role="tablist" aria-label="Filter leads" data-testid="lead-tabs">
             {tabs.map(t => {
@@ -1738,7 +1753,7 @@ export default function LeadsClient() {
         Published contacts with unconfirmed timing. Open a company to review its sources. These leads stay out of outreach.
       </p>}
       <div className={visibleLeads.length ? 'card overflow-hidden divide-y divide-[var(--line)]' : ''}>
-        {visibleLeads.length === 0 ? (
+        {visibleLeads.length === 0 && leadTab !== 'research' ? (
           // Loading, failed and status-error states have their own truthful copy above.
           // #1579: with no scan open, nothing is said until the past scans have been read ("No leads yet" beside a list of them was false).
           status === 'loading' || status === 'failed' || statusError || awaitingResults ? null
@@ -1819,9 +1834,13 @@ export default function LeadsClient() {
                   return <div className="mt-3" data-testid="review-actions">
                   <div className="flex flex-wrap gap-2">
                     <a className="btn-ghost text-xs px-3 py-1.5" href={l.source_url} target="_blank" rel="noopener noreferrer nofollow">Open source</a>
+                    {!l.quarantined_at && <button type="button" onClick={() => setRejecting(rejecting?.id === l.id ? null : { id: l.id, why: '' })} disabled={!!contactPending[l.id]} aria-expanded={rejecting?.id === l.id} className="btn-ghost text-xs px-3 py-1.5">Reject</button>}
+                    {l.quarantined_at && <button type="button" onClick={() => void quarantine(l.id, true)} disabled={!!contactPending[l.id]} className="btn-ghost text-xs px-3 py-1.5">Undo rejection</button>}
                     {showAction && <button onClick={() => confirmReview(l.id)} disabled={!!contactPending[l.id]} className="btn-primary min-h-11 text-xs px-3 py-1.5">{a.label}</button>}
                   </div>
-                  {contactMsg[l.id] && <p role="status" className="text-xs mt-2">{contactMsg[l.id]}</p>}
+                  {l.quarantined_at && <p className="text-xs mt-2">{l.quarantine_reason || 'Rejected'}</p>}
+                  {rejectForm(l)}
+                  {rejecting?.id !== l.id && contactMsg[l.id] && <p role="status" className="text-xs mt-2">{contactMsg[l.id]}</p>}
                   {showAction && <p className="text-xs text-[#555] mt-1" data-testid="review-hint">{a.hint}</p>}
                 </div> })()}
               </div>

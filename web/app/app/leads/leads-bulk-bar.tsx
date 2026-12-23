@@ -6,9 +6,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { BULK_MAX, bulkRunner, bulkProgress, bulkSummary, type BulkActions, type BulkKind, type BulkResult } from './leads-bulk.ts'
 
-export function LeadsBulkBar({ chosen, actions, scope, note, onDone, onClear }: {
+export function LeadsBulkBar({ chosen, actions, scope, note, onDone, onClear, reasons }: {
   chosen: string[]                               // ids of the ticked rows still in the list, in list order
   actions: BulkActions
+  reasons?: { label: string; code: string }[]
   scope: string                                  // the search and tab the selection belongs to
   note: string                                   // the last result, kept by the list with the selection
   onDone: (scope: string, results: Record<string, BulkResult>, note: string) => void
@@ -16,6 +17,7 @@ export function LeadsBulkBar({ chosen, actions, scope, note, onDone, onClear }: 
 }) {
   const [progress, setProgress] = useState('')
   const [confirming, setConfirming] = useState(false)
+  const [reason, setReason] = useState('')
   const result = useRef<HTMLParagraphElement>(null)
   // Leaving stops the run: when the bar unmounts (another tab or search, or the list itself goes) or its scope changes,
   // nothing more is sent for rows the person can no longer see.
@@ -28,6 +30,8 @@ export function LeadsBulkBar({ chosen, actions, scope, note, onDone, onClear }: 
     else if (cancelled.current) { cancelled.current = false; reject.current?.focus() }
   }, [confirming])
 
+  const effectiveReason = reason && reasons?.some(option => option.label === reason) ? reason : ''
+
   async function run(kind: BulkKind) {
     const act = actions[kind]
     if (!act || runner.busy() || chosen.length === 0) return
@@ -35,7 +39,7 @@ export function LeadsBulkBar({ chosen, actions, scope, note, onDone, onClear }: 
     const ids = [...chosen]
     setProgress(bulkProgress(kind, 0, ids.length))
     try {
-      const out = await runner.run(ids, act, { onStep: (n, total) => setProgress(bulkProgress(kind, n, total)) })
+      const out = await runner.run(ids, id => act(id, kind === 'reject' && reasons ? effectiveReason : undefined), { onStep: (n, total) => setProgress(bulkProgress(kind, n, total)) })
       if (out) onDone(started, out.results, bulkSummary(kind, ids.length, out.results, out))
       // The rows acted on may have left the list, and the bar's buttons with them: focus goes to the result, never to
       // nowhere. Not after the person left for another tab or search: their focus is theirs.
@@ -43,6 +47,7 @@ export function LeadsBulkBar({ chosen, actions, scope, note, onDone, onClear }: 
     } finally {
       setProgress('')
       setConfirming(false)
+      setReason('')
     }
   }
 
@@ -56,8 +61,12 @@ export function LeadsBulkBar({ chosen, actions, scope, note, onDone, onClear }: 
         {confirming
           ? <>
             <span>Reject {chosen.length === 1 ? 'this lead' : `these ${chosen.length} leads`}? You can undo each one under Rejected.</span>
+            {reasons && <label>Reason <select aria-label="Reason for rejection" value={effectiveReason} disabled={running} onChange={e => setReason(e.target.value)}>
+              <option value="">No reason</option>
+              {reasons.map(option => <option key={option.code} value={option.label}>{option.label}</option>)}
+            </select></label>}
             <button {...quiet} ref={confirm} data-testid="bulk-reject-confirm" className="btn-primary btn-sm" onClick={() => void run('reject')}>Reject {chosen.length}</button>
-            <button {...quiet} data-testid="bulk-reject-cancel" className="btn-ghost btn-sm" onClick={() => { if (!running) { cancelled.current = true; setConfirming(false) } }}>Cancel</button>
+            <button {...quiet} data-testid="bulk-reject-cancel" className="btn-ghost btn-sm" onClick={() => { if (!running) { cancelled.current = true; setConfirming(false); setReason('') } }}>Cancel</button>
           </>
           : <>
             {actions.reject && <button {...quiet} ref={reject} data-testid="bulk-reject" className="btn-ghost btn-sm" title="Moves the selected leads to Rejected. Each can be undone." onClick={() => { if (!running) setConfirming(true) }}>Reject</button>}

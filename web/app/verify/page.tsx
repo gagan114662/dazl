@@ -1,12 +1,13 @@
 'use client'
 import { useEffect, useRef, useState } from 'react'
-import { verifyResult, verifyResultCopy, type VerifyResult } from './result'
+import { confirmedEmail, verifyResult, verifyResultCopy, type VerifyResult } from './result'
 import { ResendConfirmation } from '../resend-confirmation'
 import { SignInForm } from '../sign-up/sign-up-form'
 
 // Opened from the verification email. The token is in the #fragment, so it never reaches a server log.
 export default function Verify() {
   const [state, setState] = useState<VerifyResult | 'working' | 'none'>('working')
+  const [email, setEmail] = useState('')
   const started = useRef(false)
   useEffect(() => {
     if (started.current) return
@@ -15,11 +16,14 @@ export default function Verify() {
     history.replaceState(null, '', window.location.pathname)
     if (!token) { queueMicrotask(() => setState('none')); return }
     void fetch('/api/auth/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }) })
-      .then(r => setState(verifyResult(r.status))).catch(() => setState(verifyResult()))
+      .then(async r => {
+        setEmail(confirmedEmail(await r.json().catch(() => null)))
+        setState(verifyResult(r.status))
+      }).catch(() => setState(verifyResult()))
   }, [])
   // The verification link proves ownership only. Continue with normal credentials
-  // here, without carrying an address or token to another page.
-  if (state === 'done') return <SignInForm confirmed />
+  // here. The confirmed address fills the form on this page and is not carried to another one.
+  if (state === 'done') return <SignInForm confirmed email={email} />
   return (
     <main id="main" className="min-h-screen flex items-center justify-center glow px-4 py-10">
       <div className="card p-8 sm:p-10 w-full max-w-sm text-center">

@@ -51,7 +51,7 @@ test('off by default; enabling needs current consent, all attestations, sender i
 
 test('operator flag and kill switch stop everything', async () => {
   const db = await setup(); ok(db); lead(db, 'a@one.example'); const { sent, d } = sends()
-  assert.equal((await runAutopilot(db, 'A', 'Acme', { ...d, flags: {} })).stopped, 'not_available')
+  assert.equal((await runAutopilot(db, 'A', 'Acme', { ...d, flags: { AUTOPILOT_AVAILABLE: '1' } })).stopped, 'not_available')
   assert.equal((await runAutopilot(db, 'A', 'Acme', { ...d, flags: { ...ON, AUTOPILOT_KILL: '1' } })).stopped, 'not_available')
   assert.equal(sent.length, 0)
 })

@@ -13,7 +13,7 @@ import { sendWorkspaceStallAlerts, workspaceStallReasons, WORKSPACE_STALL_COPY }
 const HOUR = 3600
 const DAY = 24 * HOUR
 const NOW = 1900000000
-const ENV = { OPS_ALERT_WEBHOOK_URL: 'https://alerts.example.test/hook', SEQUENCES_ENABLED: '1', AUTOPILOT_ENABLED: '1' }
+const ENV = { OPS_ALERT_WEBHOOK_URL: 'https://alerts.example.test/hook', SEQUENCES_ENABLED: '1', AUTOPILOT_AVAILABLE: '1', AUTOPILOT_ENABLED: '1' }
 const hashOf = (tenant: string) => createHash('sha256').update(tenant).digest('hex').slice(0, 12)
 
 function fixture(env: Record<string, string | undefined> = ENV) {
@@ -172,6 +172,29 @@ test('#1090 reply checks with no success for six hours alert only while sending 
       assert.deepEqual(await off.reasons('reply', NOW + DAY), [])
     } finally { off.raw.close() }
   } finally { raw.close() }
+})
+
+// #2037 (live on dazl.ai, beta switch off): a workspace whose stored setting still says autopilot is on was told
+// "dazl has not been able to check for replies ... while scheduled sending is on" while Settings said autopilot is not
+// available during the beta. Without the beta switch (lib/beta.ts) nothing is scheduled, so neither notice holds.
+test('#2037 while autopilot is not available during the beta, a stored autopilot setting raises no reply or held-sending notice', async () => {
+  const facts = (f: ReturnType<typeof fixture>) => {
+    f.account('kept')
+    f.raw.exec(`INSERT INTO autopilot_settings(tenant_id,enabled) VALUES ('kept',1);
+      INSERT INTO autopilot_work(message_id,tenant_id,lead_id,reason,authority,created_at) VALUES ('m1','kept','l','consent_required','{}',${NOW - DAY});`)
+    f.progress('kept', 'reply_sync', 'hold', null, 'reading_not_enabled')
+  }
+  const beta = fixture({ ...ENV, AUTOPILOT_AVAILABLE: undefined })
+  const available = fixture()
+  try {
+    facts(beta); facts(available)
+    // the tick times each condition from the first time it sees it (lib/ops/workspace-stalls.ts inspect), so both run once first
+    await available.run(NOW)
+    assert.deepEqual(await beta.run(NOW), { mail: 0, operator: 0 })
+    assert.deepEqual(await available.reasons('kept', NOW + DAY), ['send_held', 'reply_stale'], 'the same workspace with autopilot available')
+    assert.deepEqual(await beta.reasons('kept', NOW + DAY), [])
+    assert.deepEqual(await beta.run(NOW + DAY), { mail: 0, operator: 0 })
+  } finally { beta.raw.close(); available.raw.close() }
 })
 
 test('#1090 a search still running past its deadline alerts its own workspace', async () => {

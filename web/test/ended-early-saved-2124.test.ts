@@ -1,5 +1,6 @@
-// #2124: a search cut off mid-run keeps the companies it had already checked, and never offers a repeat the server refuses.
-// The Leads page said so; Home, the Campaigns list and the campaign page said only "This search hit a problem. Try again".
+// #2124: a search cut off mid-run keeps the companies it had already checked, and one that saved nothing offers the same
+// search again. The Leads page said so; Home, the Campaigns list and the campaign page said only "This search hit a problem. Try again".
+// A failed search is not charged to the person, so a lost step's cost never blocks the repeat.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { scanOutcome } from '../lib/scan/scan-outcome.ts'
@@ -30,14 +31,12 @@ test('an interrupted search with saved leads says how many and opens them, on ev
   }
 })
 
-test('a stop with an unknown charge and no leads never offers the repeat the server refuses', () => {
+test('a stop with an unknown cost and no leads offers the same search again on every screen', () => {
   for (const error of ['accounting_uncertain', 'accounting_failed']) {
     const j = job(error, 0)
-    for (const next of [plainRun(runStatusOf(j)).next, listed(j).next]) {
-      assert.equal(next?.href, open, error)
-      assert.equal((next as { rerun?: true }).rerun, undefined, error)
-    }
-    assert.deepEqual([home(j).line, home(j).action], ['This search ended early.', { label: 'Open search', href: open }], error)
+    assert.deepEqual([plainRun(runStatusOf(j)).label, plainRun(runStatusOf(j)).next], [SEARCH_PROBLEM, { text: 'Try again', href: '/app/leads', rerun: true }], error)
+    assert.deepEqual(listed(j).next, { label: 'Try again', href: '/app/leads', rerun: true }, error)
+    assert.equal(home(j).action?.rerun_job, id, error)
   }
 })
 
@@ -60,7 +59,8 @@ test('a real run whose third request loses its answer: the two checked companies
     assert.equal(await runJob(scan.db, scan.job, scan.deps), 'failed')
     const status = await scan.shown() as { lead_count: number }
     assert.deepEqual([scan.row().error, status.lead_count], ['accounting_uncertain', 2])
-    await assert.rejects(retrySearchBody(scan.db, scan.job.user_id, scan.id), /uncertain_cost/)
+    const again = await retrySearchBody(scan.db, scan.job.user_id, scan.id)
+    assert.deepEqual([again?.query, again?.offer], ['bakery Oakville', 'Office bakery catering'], 'the same search can run again')
     const run = plainRun(runStatusOf({ ...scan.row(), id: scan.id, lead_count: status.lead_count } as never))
     assert.deepEqual([run.label, run.next], ['This search ended early. 2 leads are saved.', { text: 'Review saved leads', href: `/app/leads?job_id=${scan.id}` }])
   })

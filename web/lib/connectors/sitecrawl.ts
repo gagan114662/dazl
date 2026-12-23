@@ -42,7 +42,7 @@ export { OWN_POSTING_PERSON_LABEL }
 import { atsGtmBoard } from '../signals/ats-gtm.ts'
 import { roleContradicted, roleEndedByDate, titleMatches } from '../people/rank.ts'
 import { findJobBankEmployerSite } from '../discover/jobbank-employer-site.ts'
-import { placeAgreement, cityScoped, geoTerms, ownProbePlace, US_STATES } from '../scan/place-agreement.ts'
+import { placeAgreement, cityScoped, geoTerms, ownProbePlace, US_STATES, wholeUs } from '../scan/place-agreement.ts'
 import { isCountryOrRegion, resolveSegment, regionOf, trimCanadianPostalTail } from '../scan/countries.ts'
 import { candidateDomainSuffixes, countryDomainHints } from './country-domain-hints.ts'
 import { addressAgreement, streetKeys, firstPlaceLabel, leadPlaceLabel, recordContactRejection } from '../scan/contact-agreement.ts'
@@ -404,13 +404,27 @@ function printedJobBankSite(html: string, sourceUrl: string): string | null {
   }
 }
 
+// Whether the host of the lead's OWN proof page is the company's site. nameLabel keeps the second level of a multi-part public
+// suffix (a "name.com.au" host reads "namecom"), so a company whose proof page sat on its own .com.au or .co.uk site was handled
+// as a name guess and refused for stating no city (production, December 2026). Here the label is read without its suffix, and
+// the name is also tried with "&" dropped ("A & B" / ab) and spelled out letter by letter with every word kept, so a leading
+// "The" its domain keeps still matches ("The Name" / thename), since norm spells "&" as "and" and drops "the". The spelled name
+// must equal the label: it keeps words norm drops, so under labelMatches' prefix rule "Smith Group" would take smithgrouptravel.com.
+// The name is never tested against a pattern: the protected literal scanner reads that as targeting one company. Only the proof
+// page's own host is read this way; linked hosts keep nameLabel.
+function proofHostIsCompanys(hostname: string, company: string, want: string): boolean {
+  const label = (getDomainWithoutSuffix(hostname.toLowerCase().replace(/^www\./, '')) ?? '').replace(/[^a-z0-9]/g, '')
+  const spelled = company.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '')
+  return labelMatches(label, want) || labelMatches(label, norm(company.replace(/&/g, ' '))) || (label.length >= 4 && label === spelled)
+}
+
 export function findCompanySitesWithBasis(company: string, evidenceHtml: string, evidenceUrl: string): { site: string; basis: DomainBasis; structured?: boolean }[] {
   const want = norm(company); if (want.length < 4) return []
   let base: URL; try { base = new URL(evidenceUrl) } catch { return [] }
   const own = registrable(base.hostname)
   const out: { site: string; basis: DomainBasis; structured?: boolean }[] = []
   const push = (site: string, basis: DomainBasis) => { if (!out.some(o => o.site === site)) out.push({ site, basis }) }
-  if (!SOCIAL.test(own) && labelMatches(nameLabel(base.hostname), want)) push(own, 'evidence_own_domain')
+  if (!SOCIAL.test(own) && (labelMatches(nameLabel(base.hostname), want) || proofHostIsCompanys(base.hostname, company, want))) push(own, 'evidence_own_domain')
   const byText: string[] = []
   for (const m of evidenceHtml.matchAll(/<a\b[^>]*\bhref\s*=\s*["']([^"'#]+)["'][^>]*>([\s\S]{0,200}?)<\/a>/gi)) {
     let u: URL; try { u = new URL(m[1].replace(/&amp;/g, '&'), base) } catch { continue }
@@ -1423,7 +1437,7 @@ const sleepAbort = (ms: number, signal?: AbortSignal) => new Promise<boolean>((r
 })
 const lastHit = new Map<string, number>()
 
-type LocationPage = { url: string; statements: string[]; offices: { heading: string; address: string; ownSection: boolean }[]; footerOffices: { heading: string; address: string }[]; hiringMarkets: { heading: string; employer: string }[] }
+type LocationPage = { url: string; headed: boolean; statements: string[]; offices: { heading: string; address: string; ownSection: boolean }[]; footerOffices: { heading: string; address: string }[]; hiringMarkets: { heading: string; employer: string }[] }
 type LocationProof = { url: string; excerpt: string; posting?: true; fields?: true }
 
 function subpageLocationFacts(url: string, body: string): LocationPage {
@@ -1472,7 +1486,7 @@ function subpageLocationFacts(url: string, body: string): LocationPage {
       }
     }
   }
-  return { url, statements, offices, footerOffices, hiringMarkets }
+  return { url, headed: /<h[1-6]\b/i.test(visibleMarkup), statements, offices, footerOffices, hiringMarkets }
 }
 
 const OFFICE_CLAIM = /^(?:is |are )?(?:(?:headquartered|based|located) (?:in|at)|(?:office|headquarters)\s*[:,-])\s+/i
@@ -1548,6 +1562,14 @@ function contactOfficeConflicts(pages: LocationPage[], where: string[], company:
     footerOffices.some(({ address }) => conflicts(address)))
 }
 
+const OWN_ADDRESS_PAGE = /\/(?:contact(?:-us)?|about(?:-us)?|locations?|offices?)(?:\/|$)/i
+// Headings a business writes over its own address on its contact page ("Address", "Head Office", "Where to find us", "Contact us").
+const OWN_ADDRESS_HEADING = /^(?:(?:our|office|mailing|street|postal) address|address|head ?office|headquarters|hq|main office|our (?:office|offices|location|locations)|location|visit us|find us|where to find us|contact(?: us| information| details)?|get in touch)\s*:?$/i
+// A text that IS an address: it starts with the street number, optionally after a unit number ("#300-12 Main St.", "3-2800 Main
+// Street"), and names a street. Prose that only mentions an address ("conveniently located on 12 Main St.") does not start this way.
+const ADDRESS_START = /^#?(?:\d{1,5}[a-z]?\s*[-–/]\s*)?\d{1,5}[a-z]?\s+[\p{L}\d]/iu
+const addressLine = (text: string) => text.length <= 240 && !FOREIGN_SUBJECT.test(text) && ADDRESS_START.test(text.trim()) && streetKeys(text).length > 0
+
 function siteLocationProof(pages: LocationPage[], where: string[], company: string, alternateOfficeOnly: boolean, guessed: boolean): LocationProof | undefined {
   if (!where.length) return undefined
   const key = norm(company)
@@ -1557,7 +1579,7 @@ function siteLocationProof(pages: LocationPage[], where: string[], company: stri
   const agrees = (fragment: string, alreadyBound = false) => (guessed
     ? probeScopeAgreement(fragment, where, company, alreadyBound) : placeAgreement(fragment, where, company)) === 'agrees' &&
     !ownAddressElsewhere(fragment, where)
-  for (const { url, statements, offices, footerOffices, hiringMarkets } of pages) {
+  for (const { url, headed, statements, offices, footerOffices, hiringMarkets } of pages) {
     const footer = footerOffices.find(({ heading, address }) => requestedPlaces.has(norm(heading)) && !FOREIGN_SUBJECT.test(address) && agrees(address, true))
     if (footer) return { url, excerpt: `${footer.heading}: ${footer.address}` }
     // The existing exact same-company ATS link binds the hiring heading.
@@ -1565,6 +1587,20 @@ function siteLocationProof(pages: LocationPage[], where: string[], company: stri
     const market = hiringMarkets.find(({ heading, employer }) => norm(employer) === key && agrees(heading, true))
     if (market) return { url, excerpt: `employer's own hiring page lists ${market.heading}` }
     if (alternateOfficeOnly || new URL(url).pathname === '/') continue
+    // The homepage stated no city (alternateOfficeOnly is false), so the address the site's own contact or about page prints for
+    // the business is where the business is. On a contact page with headings it counts only under the business's own address
+    // heading or its own name: an address under any other heading may be a stockist's, client's or partner's. A page with no
+    // heading at all counts only when it prints one address line, since a page listing several may list other businesses. An
+    // about page with headings is not read here: its addresses are not grouped by heading, so nothing ties one to the business.
+    // The heading or the lone line is what ties the address to the business, so the place check is told it is bound; the address
+    // must still agree with the requested place, and an address elsewhere proves nothing, so a namesake stays refused.
+    if (OWN_ADDRESS_PAGE.test(new URL(url).pathname)) {
+      const lines = [...new Set(statements.filter(addressLine))]
+      if (!headed && lines.length === 1 && agrees(lines[0], true)) return { url, excerpt: lines[0] }
+      const office = offices.find(({ heading, address }) => (OWN_ADDRESS_HEADING.test(heading.trim()) || norm(heading) === key) &&
+        addressLine(address) && agrees(address, true))
+      if (office) return { url, excerpt: `${office.heading}: ${office.address}` }
+    }
     for (const paragraph of statements) {
       for (const sentence of paragraph.split(/(?<=[.!?])\s+/)) {
         if (FOREIGN_SUBJECT.test(sentence)) continue
@@ -1607,7 +1643,7 @@ function siteLocationProof(pages: LocationPage[], where: string[], company: stri
 // always finite and positive (crawlBudgetBound): invalid or non-positive inputs become CRAWL_BUDGET_MS, never an unbounded crawl.
 // The return names which bound stopped the crawl (stoppedBy); a budget stop before the homepage reads reason 'time_budget', a caller
 // abort reads reason 'aborted', and both are treated as unread.
-export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(url, 0, TIMEOUT_MS, guardedLookup, opts?.signal, opts?.noRedirect), gapMs = GAP_MS, expectName?: string, social = false, signal?: AbortSignal, onPage?: (html: string, url: string, status: number) => void, buyerRoles?: string, budgetMs: number = CRAWL_BUDGET_MS, buyerDiscovery: { ownAbout: boolean; authorizedHints?: readonly string[] } | null = null): Promise<{ found: Found[]; reason: string; pages: number; tech?: TechHit[]; homeObs?: Observability; homeNorm?: string; homeText?: string; homeHeading?: string; locationPages?: LocationPage[]; stoppedBy?: 'pages' | 'time' | 'aborted'; buyerPages?: number; linkedinPeople?: string | null; withoutHint?: { url: string; found: Found[]; reason: string } }> {
+export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(url, 0, TIMEOUT_MS, guardedLookup, opts?.signal, opts?.noRedirect), gapMs = GAP_MS, expectName?: string, social = false, signal?: AbortSignal, onPage?: (html: string, url: string, status: number) => void, buyerRoles?: string, budgetMs: number = CRAWL_BUDGET_MS, buyerDiscovery: { ownAbout: boolean; authorizedHints?: readonly string[] } | null = null): Promise<{ found: Found[]; reason: string; pages: number; tech?: TechHit[]; homeObs?: Observability; homeNorm?: string; homeText?: string; homeHeading?: string; locationPages?: LocationPage[]; stoppedBy?: 'pages' | 'time' | 'aborted'; buyerPages?: number; linkedinPeople?: string | null; allowsExactPage?: (page: URL) => boolean; withoutHint?: { url: string; found: Found[]; reason: string } }> {
   const origin = `https://${site}`
   const stopped = () => signal?.aborted ?? false
   const deadline = Date.now() + crawlBudgetBound(budgetMs)
@@ -1660,6 +1696,7 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
     if (!rob) return timeStop ? { found: [], reason: 'time_budget', pages: 0, stoppedBy: 'time' } : (abortStop || stopped()) ? { found: [], reason: 'aborted', pages: 0, stoppedBy: 'aborted' } : { found: [], reason: 'robots_unreachable', pages: 0 }
     if (rob.status >= 500) return { found: [], reason: 'robots_error', pages: 0 }
     let robots: Robots = rob.status >= 400 ? { allows: () => true, delayMs: 0 } : parseRobots(rob.body, site)
+    let robotsResponse = rob
     if (!robots.allows('/')) return { found: [], reason: 'robots_disallow', pages: 0 }
     const home = await polite(`${origin}/`, robots.delayMs)
     if (!home || home.status >= 400) return timeStop ? { found: [], reason: 'time_budget', pages: 0, stoppedBy: 'time' } : (abortStop || stopped()) ? { found: [], reason: 'aborted', pages: 0, stoppedBy: 'aborted' } : { found: [], reason: 'site_unreachable', pages: 0 }
@@ -1679,6 +1716,7 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
         const rob2 = await polite(`${land.origin}/robots.txt`, 0)
         if (!rob2 || rob2.status >= 500) return { found: [], reason: rob2 ? 'robots_error' : 'robots_unreachable', pages: 1 }
         robots = rob2.status >= 400 ? { allows: () => true, delayMs: robots.delayMs } : parseRobots(rob2.body, land.hostname)
+        robotsResponse = rob2
         if (!robots.allows(land.pathname)) return { found: [], reason: 'robots_disallow', pages: 1 }
         crawlOrigin = land.origin
       } }
@@ -1688,10 +1726,14 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
     for (const f of [...extractContacts(home.body, home.finalUrl, site), ...extractPeople(home.body, home.finalUrl, buyerRoles)]) found.set(f.kind + f.value, f)
     const homePage = new URL(home.finalUrl)
     const paths: ({ path: string } & Partial<Pick<BuyerBio, 'name' | 'expectedValue'>>)[] = contactPaths(home.body, homePage, !!buyerRoles).map(path => ({ path }))
-    // The public robots response only authorizes this exact origin. A home
-    // redirect to a www alias (or redirected robots response) is not authority
-    // for direct exact buyer reads there. Ordinary crawl paths are unchanged.
+    // Direct buyer reads still require an unredirected origin and robots URL.
+    // The phone fallback reuses a read, so its rules can come from redirected
+    // robots.txt as long as that file governs the evidence page's own origin.
     const exactBuyerOrigin = homePage.origin === origin && rob.finalUrl === `${origin}/robots.txt`
+    const phoneRobots = URL.parse(robotsResponse.finalUrl)
+    const allowsExactPage = buyerDiscovery?.ownAbout && phoneRobots?.pathname === '/robots.txt'
+      ? (page: URL) => page.origin === phoneRobots.origin && robots.allows(page.pathname)
+      : undefined
     const linkedAbout = exactBuyerOrigin && buyerDiscovery?.ownAbout && buyerRoles ? linkedBuyerAboutPath(home.body, homePage) : null
     // The caller supplies hints only after an independent exact owned-origin
     // observation. Recheck origin after the normal homepage name check above.
@@ -1845,7 +1887,7 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
       return { found: [...contactSlots(contacts), ...people.sort(buyerRoles ? byBuyerThenSeniority(buyerRoles) : bySeniority).slice(0, 3)], reason: contacts.length ? 'ok' : 'none_published' }
     }
     const sb = stoppedBy ?? (timeStop ? 'time' as const : abortStop ? 'aborted' as const : undefined)
-    return { ...select(), ...(citedOnlyUrl ? { withoutHint: { url: citedOnlyUrl, ...select(citedOnlyUrl) } } : {}), buyerPages, pages, linkedinPeople: companyPeopleUrl(home.body), tech: detectTech(home.body), homeObs: observability(home.status, home.body), homeNorm, homeText, homeHeading: heading, locationPages, ...(sb ? { stoppedBy: sb } : {}) }
+    return { ...select(), ...(citedOnlyUrl ? { withoutHint: { url: citedOnlyUrl, ...select(citedOnlyUrl) } } : {}), ...(allowsExactPage ? { allowsExactPage } : {}), buyerPages, pages, linkedinPeople: companyPeopleUrl(home.body), tech: detectTech(home.body), homeObs: observability(home.status, home.body), homeNorm, homeText, homeHeading: heading, locationPages, ...(sb ? { stoppedBy: sb } : {}) }
   } finally {
     clearTimeout(deadlineTimer) // cleared on EVERY exit - return, throw or reject (#871 CI: a rejecting Get leaked the 45s budget timer and held the child past the 60s spawn timeout)
   }
@@ -1933,6 +1975,7 @@ export function placeTerms(where: string[], evidenceText: string, company = ''):
 // and the asked place does not appear in one, the page belongs to a business somewhere else - however many times it also names the asked city as an area it serves.
 const ZIP_ADDRESS = /([A-Z][\p{L}'.-]+(?: [A-Z][\p{L}'.-]+){0,2}),\s*([A-Z]{2})\s+\d{5}(?:-\d{4})?\b/gu
 export function ownAddressElsewhere(home: string, where: string[]): boolean {
+  if (wholeUs(where)) return false // every US address is inside a search of the whole country
   const terms = geoTerms(where)
   const ours = new Set(Object.entries(US_STATES).filter(([ab, name]) => terms.some(x => x === name || x === ab.toLowerCase() || x.endsWith(`, ${ab.toLowerCase()}`))).map(([ab]) => ab))
   let elsewhere = false, here = false
@@ -2830,11 +2873,20 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
             .map(f => f.additionalMainLinePages?.includes(l.source_url) && checkedLinePage(l.source_url)
               ? { ...f, url: l.source_url } : f)
             .filter(f => checkedLinePage(f.url))
-          const f = primaryCompanyLine(lines, site, l.source_url, row => row.value, row => row.url)
-          if (f && strictPages) {
+          let f = primaryCompanyLine(lines, site, l.source_url, row => row.value, row => row.url)
+          // Reuse the lead's own read, not the shared site's contacts: an unlinked
+          // source can prove a visible main line without supplying people or schema.
+          if (!f && allowed && ownOrigin && ev && !checkedLinePage(ev.finalUrl) && ev.finalUrl.length <= 500 && phonePageOnSite(ev.finalUrl, site)) {
+            const page = new URL(ev.finalUrl)
+            if (page.href === ev.finalUrl && r.allowsExactPage?.(page)) {
+              f = extractContacts(visibleMarkup(ev.body), ev.finalUrl, site)
+                .find(row => row.kind === 'phone' && row.label === 'Company main line')
+            }
+          }
+          if (f) {
             addEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'company_phone', value: f.value,
               label: f.label, confidence: null, source_url: f.url, source_date: today,
-              retrieved_at: strictPages.get(f.url)!.at })
+              retrieved_at: strictPages?.get(f.url)?.at ?? nowSec })
             n++
           }
         }
