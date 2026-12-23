@@ -28,21 +28,20 @@ export default function FilesPanel({ canChange }: { canChange: boolean }) {
     setBusy(true); setMsg('')
     const r = await fetch('/api/files', { method: 'POST', headers: { 'content-type': 'application/octet-stream', 'x-file-name': encodeURIComponent(file.name) }, body: file }).catch(() => null)
     const j = r ? await r.json().catch(() => ({})) : {}
-    setBusy(false)
     if (picker.current) picker.current.value = ''
-    if (!r || !r.ok) { setMsg(j.error || 'Could not upload that file. Try again.'); return }
-    setMsg(`Uploaded ${j.file.name}.`)
-    await load()
+    // The list is read again before the message, so "Uploaded" never shows beside a list without the file.
+    if (r?.ok) await load()
+    setBusy(false)
+    setMsg(r?.ok ? `Uploaded ${j.file.name}.` : j.error || 'Could not upload that file. Try again.')
   }
 
   async function remove(f: FileInfo) {
     if (!window.confirm(`Delete ${f.name}? It cannot be brought back.`)) return
     setBusy(true); setMsg('')
     const r = await fetch(`/api/files/${f.id}`, { method: 'DELETE', headers: { 'content-type': 'application/json' } }).catch(() => null)
+    if (r?.ok) await load()
     setBusy(false)
-    if (!r || !r.ok) { setMsg('Could not delete that file. Try again.'); return }
-    setMsg(`Deleted ${f.name}.`)
-    await load()
+    setMsg(r?.ok ? `Deleted ${f.name}.` : 'Could not delete that file. Try again.')
   }
 
   if (failed) return <div className="card p-6 mb-4"><h2 className="font-semibold mb-1">Files</h2><p className="text-sm" role="alert" data-testid="files-unread">Could not load your files just now. Refresh to try again.</p></div>
