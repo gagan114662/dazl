@@ -16,7 +16,8 @@
 //   4. stopped threads render their stopped text (domain_unconfirmed, deliberately long company name);
 //   5. at 390px identity, sent count, hold reason and schedule date stack full-width and readable;
 //   6. at 320px (the original #471 acceptance viewport) the account-hold banner and the long
-//      stopped text stay readable with no horizontal scroll.
+//      stopped text stay readable with no horizontal scroll;
+//   7. a tab left open rechecks at the due and reply-sync freshness cutoffs or on return; an expired response cannot promise a send.
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -26,6 +27,7 @@ import { tmpdir } from 'node:os'
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { pickUiPort } from '../helpers/ui-port.mjs'
+import { READ_CONSENT_VERSION } from '../../lib/outreach/read-consent.ts'
 const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const require = createRequire(path.join(dir, 'package.json'))
 const notRun = reason => { console.log(`NOT RUN${process.env.SMOKE_ALLOW_SKIP === '1' ? ' (allowed by SMOKE_ALLOW_SKIP=1)' : ''}: ${reason}`); process.exit(process.env.SMOKE_ALLOW_SKIP === '1' ? 0 : 2) }
@@ -176,7 +178,70 @@ try {
   }
   await nar.close()
   db3.prepare('UPDATE autopilot_settings SET consent_version = ? WHERE tenant_id = ?').run(snap.consent_version, tenant)
-  db3.close()
+  const failures = []
+  try {
+    db3.prepare('DELETE FROM followup_messages WHERE tenant_id = ?').run(tenant)
+    db3.prepare('INSERT INTO mail_read_consent (tenant_id, version) VALUES (?, ?)').run(tenant, READ_CONSENT_VERSION)
+    db3.prepare(`INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, thread_id, sent_from, sent_at)
+      SELECT 'fxFHoriginal', t.tenant_id, t.lead_id, t.to_email, 'Quick introduction', 'Would more details help?', 'sent', t.thread_id, g.email, ?
+      FROM followup_threads t JOIN gmail_accounts g ON g.tenant_id = t.tenant_id
+      WHERE t.tenant_id = ? AND t.thread_id = 'fxFHT1'`).run(now - 4 * D, tenant)
+    const control = db3.prepare("SELECT to_email FROM followup_threads WHERE tenant_id = ? AND thread_id = 'fxFHT1'").get(tenant)
+    const activity = db3.prepare("UPDATE followup_threads SET last_activity_at = ? WHERE tenant_id = ? AND thread_id = 'fxFHT1'")
+    const progress = db3.prepare(`INSERT INTO scheduler_progress (tenant_id, kind, last_attempt_at, last_success_at, last_outcome)
+      VALUES (?, 'reply_sync', ?, ?, ?) ON CONFLICT(tenant_id, kind) DO UPDATE SET last_attempt_at = excluded.last_attempt_at,
+      last_success_at = excluded.last_success_at, last_outcome = excluded.last_outcome`)
+    const interval = 120
+    for (const scenario of ['due boundary', 'freshness boundary', 'late response', 'tab return']) {
+      const browserStartedAt = Math.floor(Date.now() / 1000)
+      const live = await ctx.newPage()
+      const releaseRefresh = Promise.withResolvers()
+      try {
+        const due = scenario === 'due boundary'
+        const delayed = scenario === 'late response'
+        activity.run(browserStartedAt - 3 * D + (due ? interval : -1), tenant)
+        progress.run(tenant, browserStartedAt, browserStartedAt - 7200 + (due ? -interval : interval), due ? 'failure' : 'success')
+        const expire = () => progress.run(tenant, browserStartedAt, browserStartedAt - 7201, 'failure')
+        const crossBoundary = () => live.clock.fastForward((interval + 5) * 1000)
+        await live.clock.install()
+        if (delayed) {
+          let first = true
+          await live.route('**/api/outreach/followups', async route => {
+            if (!first) { await releaseRefresh.promise; return route.continue() }
+            first = false
+            const response = await route.fetch()
+            expire()
+            await crossBoundary()
+            await route.fulfill({ response })
+          })
+        }
+        await live.goto(`${base}/app/follow-ups`, { waitUntil: 'load' })
+        const row = live.getByTestId('active-row').filter({ hasText: control.to_email })
+        if (delayed) {
+          await row.waitFor()
+          assert.equal(await row.getByText(/^next one/).count(), 0, 'a response received after its cutoff must not publish the old promise')
+          assert.equal(await row.getByText(/^schedule said/).count(), 1, 'the schedule stays visible while the expired response is checked again')
+          releaseRefresh.resolve()
+        } else {
+          await row.getByText(/^next one/).waitFor()
+          assert.equal(await row.getByText('next one due now, if still eligible', { exact: true }).count(), due ? 0 : 1, `${scenario}: the row starts on the expected side of the boundary`)
+          if (due) activity.run(browserStartedAt - 3 * D - 1, tenant)
+          else expire()
+          // Leave the clock before the cutoff on return so only the focus event can refresh the row.
+          if (scenario === 'tab return') await live.evaluate(() => window.dispatchEvent(new Event('focus')))
+          else await crossBoundary()
+        }
+        const stale = row.getByText('held: replies haven’t synced in the last two hours')
+        await stale.waitFor({ timeout: 8000 }).catch(async () => {
+          assert.fail(`${scenario} left an open row showing ${await row.getByText(/^next one/).count() ? 'a send promise' : 'no reply-sync hold'}`)
+        })
+        assert.equal(await row.getByText(/^next one/).count(), 0, `${scenario}: no send date after the hold`)
+        assert.equal(await row.getByText(/^schedule said/).count(), 1, `${scenario}: the hold keeps the schedule visible`)
+        console.log(`${scenario}: ${(await stale.innerText()).replace(/\s+/g, ' ')}`)
+      } catch (e) { failures.push(e) } finally { releaseRefresh.resolve(); await live.close() }
+    }
+  } finally { db3.close() }
+  if (failures.length) throw new AggregateError(failures, 'Follow-ups boundary checks failed')
   console.log('follow-ups held-state UI check passed: promised dates only when the runner would send; held threads show reason + configuration date, never a promise; account-hold banners (consent/paused/uncertain/off); stopped text; 390px and 320px readable, no horizontal scroll')
 } finally {
   await b.close(); srv.kill(); rmSync(tmp, { recursive: true, force: true })

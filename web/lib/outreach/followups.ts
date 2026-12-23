@@ -17,7 +17,7 @@ import { llmFollowupText } from './draft-llm.ts'
 import { getMasterKey } from '../secrets.ts'
 import { displayStopReason } from './lifecycle.ts'
 import { OPTED_OUT_SQL, optedOutParams } from './opt-out-scope.ts'
-import { freshOwnReplyAddress } from './reply-reading.ts'
+import { freshOwnReplyAddress, hasReadConsentDb } from './reply-reading.ts'
 import { unreadSend } from './sent-from.ts'
 
 // Follow-ups only for people who replied with interest (a ledger row) and only fill silence.
@@ -192,7 +192,7 @@ export async function runFollowups(db: Database.Database, tenantId: string, busi
 // makes at send time (lead review, website, currentness, contact purpose, evidence) are not repeated here: a date shown
 // can still be skipped then, never the reverse.
 export type FollowupHold = 'not_available' | 'autopilot_off' | 'autopilot_paused' | 'consent_outdated' | 'followups_off' | 'uncertain_send' | 'gmail_or_identity' | 'reply_reading_unavailable'
-export type ThreadHold = 'authority_unreadable' | 'undeliverable' | 'sequence' | 'suppressed' | 'no_consent' | 'replied_again' | 'daily_cap' | 'reply_reading_unavailable'
+export type ThreadHold = 'authority_unreadable' | 'undeliverable' | 'sequence' | 'suppressed' | 'no_consent' | 'replied_again' | 'daily_cap' | 'reply_reading_unavailable' | 'reply_sync_stale'
 export interface FollowupThreadView {
   thread_id: string
   company: string
@@ -212,6 +212,8 @@ export interface FollowupOverview {
   account: string | null
   gmailNeedsReconnect: boolean
   hold: FollowupHold | null
+  checked_at: number
+  recheck_at: number | null
   threads: FollowupThreadView[]
   sent: { thread_id: string; company: string; to_email: string; step: number; status: string; created_at: number }[]
 }
@@ -221,8 +223,11 @@ export interface FollowupOverview {
 // of the tenant's own scan (OWN_LEAD), so a thread that named another tenant's lead shows no company rather than theirs.
 const OWN_LEAD = 'EXISTS (SELECT 1 FROM scan_jobs j WHERE j.id = l.scan_job_id AND j.user_id = t.tenant_id)'
 // A table an older database does not have yet holds nothing; any other read error is not "no hold" and throws.
+async function ifSchema<T>(query: Promise<T>): Promise<T | undefined> {
+  try { return await query } catch (e) { if (isMissingSchema(e)) return undefined; throw e }
+}
 async function exists(db: Db, sql: string, args: Param[]): Promise<boolean> {
-  try { return !!(await db.get(sql, args)) } catch (e) { if (isMissingSchema(e)) return false; throw e }
+  return !!(await ifSchema(db.get(sql, args)))
 }
 // A follow-up claim the runner left 'sending' (or 'uncertain') longer than this pauses the account (runFollowups).
 const STALE_CLAIM_SECONDS = 600
@@ -271,14 +276,20 @@ async function threadHold(db: Db, tenantId: string, t: { lead_id: string; to_ema
 }
 
 export async function followupOverview(db: Db, tenantId: string, opts: { flags?: Record<string, string | undefined>; now?: number } = {}): Promise<FollowupOverview> {
-  const now = opts.now ?? Math.floor(Date.now() / 1000)
+  const checkedAt = opts.now ?? Date.now() / 1000
+  // Match the runner's integer-second cutoff without rounding the display deadline.
+  const now = Math.floor(checkedAt)
   const acct = await readGmailStatus(db, tenantId)
   let hold = await accountHold(db, tenantId, opts.flags ?? process.env, now, acct?.status === 'active')
   const sendOnly = !hold && acct?.read_granted === false
-  const freshSince = now - REPLY_SAFETY_STALE_S
-  const imap = sendOnly ? await freshOwnReplyAddress(db, tenantId, freshSince) : null
-  if (sendOnly && (!imap || !(await exists(db, `SELECT 1 FROM scheduler_progress
-    WHERE tenant_id = ? AND kind = 'reply_sync' AND last_success_at >= ?`, [tenantId, freshSince])))) hold = 'reply_reading_unavailable'
+  const gmailReads = !hold && acct?.read_granted === true && await hasReadConsentDb(db, tenantId)
+  const imap = sendOnly ? await freshOwnReplyAddress(db, tenantId, now - REPLY_SAFETY_STALE_S) : null
+  const sync = gmailReads || imap ? await ifSchema(db.get<{ last_success_at: number | null }>(`SELECT last_success_at FROM scheduler_progress
+    WHERE tenant_id = ? AND kind = 'reply_sync'`, [tenantId])) : undefined
+  const lastSuccess = Number(sync?.last_success_at ?? 0)
+  const syncStaleAt = lastSuccess ? lastSuccess + REPLY_SAFETY_STALE_S + 1 : null
+  const syncFresh = syncStaleAt !== null && now < syncStaleAt
+  if (sendOnly && (!imap || !syncFresh)) hold = 'reply_reading_unavailable'
   const capFull = hold ? false : await capReached(db, tenantId, now)
   const rows = await db.all<{ thread_id: string; lead_id: string; to_email: string; last_activity_at: number; last_lead_reply_at: number | null; last_followup_at: number | null; followups_sent: number; stopped: string | null; company: string; name: string }>(
     `SELECT t.thread_id, t.lead_id, t.to_email, t.last_activity_at, t.last_lead_reply_at, t.last_followup_at, t.followups_sent, t.stopped,
@@ -292,11 +303,23 @@ export async function followupOverview(db: Db, tenantId: string, opts: { flags?:
     const scheduled = r.stopped || Number(r.followups_sent) >= MAX_FOLLOWUPS || r.last_lead_reply_at === null
       ? null
       : Number(r.last_activity_at) + (GAPS_DAYS[Number(r.followups_sent)] ?? GAPS_DAYS[GAPS_DAYS.length - 1]) * 86400
-    // A date is promised only when the runner would actually send: no account-wide hold and none on this thread. The
-    // cap holds a thread that is due now; a later date stays, since the rolling window may have room by then.
     const h = scheduled === null ? null : hold ?? await threadHold(db, tenantId, r, now, imap) ?? (capFull && scheduled <= now ? 'daily_cap' : null)
     threads.push({ thread_id: r.thread_id, company: r.company, name: r.name, to_email: r.to_email, last_lead_reply_at: r.last_lead_reply_at,
       followups_sent: Number(r.followups_sent), stopped: displayStopReason(r.stopped), scheduled_at: scheduled, next_due_at: h ? null : scheduled, hold: h })
+  }
+  if (gmailReads && !syncFresh) {
+    const due = threads.filter(t => t.next_due_at !== null && t.next_due_at <= now)
+    const recipients = [...new Set(due.map(t => norm(t.to_email)))]
+    if (recipients.length) {
+      // Like replySafetyStale, only a recipient with send history could have an unseen reply or opt-out.
+      const history = await ifSchema(db.all<{ to_email: string }>(`SELECT DISTINCT to_email FROM outreach_messages
+        WHERE tenant_id = ? AND status IN ('sent','sending','uncertain') AND to_email IN (${recipients.map(() => '?').join(',')})`, [tenantId, ...recipients]))
+      const contacted = new Set(history?.map(m => m.to_email))
+      for (const t of due) if (contacted.has(norm(t.to_email))) {
+        t.hold = 'reply_sync_stale'
+        t.next_due_at = null
+      }
+    }
   }
   const sent = await db.all<{ thread_id: string; company: string; to_email: string; step: number; status: string; created_at: number }>(
     `SELECT m.thread_id, m.step, m.status, m.created_at, t.to_email, COALESCE(l.company, '') AS company
@@ -304,7 +327,11 @@ export async function followupOverview(db: Db, tenantId: string, opts: { flags?:
      LEFT JOIN leads l ON l.id = t.lead_id AND ${OWN_LEAD}
      WHERE m.tenant_id = ? ORDER BY m.created_at DESC, m.thread_id, m.step DESC LIMIT 100`, [tenantId])
   const enabled = Number((await db.get<{ f: number }>(FOLLOWUPS_ENABLED_SQL, [tenantId]))?.f) === 1
-  return { enabled, account: acct?.status === 'active' ? acct.email : null, gmailNeedsReconnect: acct?.status === 'needs_reconnect', hold, threads, sent }
+  const nextDates = threads.flatMap(t => t.next_due_at === null ? [] : [t.next_due_at])
+  const boundaries = nextDates.filter(due => due > now)
+  if (gmailReads && syncStaleAt !== null && syncFresh && nextDates.length) boundaries.push(syncStaleAt)
+  return { enabled, account: acct?.status === 'active' ? acct.email : null, gmailNeedsReconnect: acct?.status === 'needs_reconnect', hold, checked_at: checkedAt,
+    recheck_at: boundaries.length ? Math.min(...boundaries) : null, threads, sent }
 }
 
 // What the follow-ups page should ask for (lib/outreach/followup-ask.ts, client-safe).

@@ -1,14 +1,12 @@
 'use client'
 import Link from 'next/link'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import GmailGate from '../gmail-gate'
 import { GMAIL_EXPLAINER_PATH } from '@/lib/auth-google-explainer'
+import { subscribeFocusRefresh } from '@/lib/focus-refresh'
 import { followupAsk } from '@/lib/outreach/followup-ask'
 import { ACCOUNT_COOLDOWN_WORDS, RECIPIENT_COOLDOWN_WORDS } from '@/lib/outreach/recipient-cooldown'
-
-interface Thread { thread_id: string; company: string; name: string; to_email: string; last_lead_reply_at: number | null; followups_sent: number; scheduled_at: number | null; next_due_at: number | null; hold: string | null; stopped: string | null }
-interface Sent { thread_id: string; company: string; to_email: string; step: number; status: string; created_at: number }
-interface Overview { enabled: boolean; account: string | null; gmailNeedsReconnect: boolean; hold: string | null; threads: Thread[]; sent: Sent[] }
+import type { FollowupOverview } from '@/lib/outreach/followups'
 // Why nothing will be sent (lib/outreach/followups.ts accountHold/threadHold): the runner's own checks, read-only.
 const HOLD: Record<string, string> = {
   not_available: 'automatic sending is not available on this server',
@@ -19,6 +17,7 @@ const HOLD: Record<string, string> = {
   uncertain_send: 'an earlier send has an unknown result - check your Gmail Sent folder first',
   gmail_or_identity: 'Gmail or your sender details need attention',
   reply_reading_unavailable: 'reply reading is unavailable',
+  reply_sync_stale: 'replies haven’t synced in the last two hours',
   sequence: 'this lead is in a sequence, which sends instead',
   authority_unreadable: 'the safety check is temporarily unavailable',
   undeliverable: 'this address can’t receive email',
@@ -41,9 +40,10 @@ const STOPPED: Record<string, string> = { replied: 'They replied again - the seq
 const day = (t: number) => new Date(t * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
 
 export default function FollowupsClient() {
-  const [data, setData] = useState<Overview | null>(null)
-  const [now, setNow] = useState(0)
+  const [snapshot, setSnapshot] = useState<{ data: FollowupOverview; deadline: number | null } | null>(null)
+  const [scheduleExpired, setScheduleExpired] = useState(false)
   const [error, setError] = useState('')
+  const overviewRequest = useRef<AbortController | null>(null)
   const [warm, setWarm] = useState<Warm[]>([])
   const [reopens, setReopens] = useState<Warm[]>([])
   const [warmMsg, setWarmMsg] = useState('')
@@ -85,29 +85,46 @@ export default function FollowupsClient() {
       }
       const reconnect = j.error === 'gmail_reconnect_needed'
       setWarmMsg(typeof j.error === 'string' && known[j.error] ? known[j.error] : 'Could not do that')
-      if (reconnect) setData(current => current && { ...current, account: null, gmailNeedsReconnect: true })
+      if (reconnect) setSnapshot(current => current && { ...current, data: { ...current.data, account: null, gmailNeedsReconnect: true } })
       void loadWarm() // the row may have changed under this page: drop stale controls
       if (reconnect || j.error === 'connection_replaced' || j.error === 'gmail_not_connected') void loadOverview()
       return
     }
     setWarm(j.warm); setReopens(j.reopens)
   }
-  const loadOverview = () =>
-    fetch('/api/outreach/followups').then(async r => {
-      if (!r.ok) { setError(r.status === 401 ? 'Sign in first.' : 'Could not load follow-ups'); return }
-      const result = await r.json()
-      setNow(Math.floor(Date.now() / 1000))
-      setData(result)
+  const loadOverview = useCallback(async () => {
+    overviewRequest.current?.abort()
+    const request = new AbortController()
+    overviewRequest.current = request
+    const startedAt = performance.now()
+    setScheduleExpired(true)
+    try {
+      const response = await fetch('/api/outreach/followups', { signal: request.signal })
+      if (request.signal.aborted) return
+      if (!response.ok) { setError(response.status === 401 ? 'Sign in first.' : 'Could not load follow-ups'); return }
+      const result: FollowupOverview = await response.json()
+      if (request.signal.aborted) return
+      // Count the request's elapsed time against the server's window before showing any promise.
+      const deadline = result.recheck_at == null ? null : startedAt + (result.recheck_at - result.checked_at) * 1000
+      setScheduleExpired(deadline !== null && performance.now() >= deadline)
+      setSnapshot({ data: result, deadline })
       setError('')
-    }).catch(() => setError('Could not load follow-ups'))
-  useEffect(() => { void loadOverview() }, [])
+    } catch { if (!request.signal.aborted) setError('Could not load follow-ups') }
+  }, [])
+  useEffect(() => {
+    void loadOverview()
+    const unsubscribe = subscribeFocusRefresh((_, kind) => { if (kind === 'focus') void loadOverview() })
+    return () => { unsubscribe(); overviewRequest.current?.abort() }
+  }, [loadOverview])
 
   useEffect(() => {
-    if (!data?.threads.some(t => !t.stopped && t.next_due_at)) return
-    const timer = window.setInterval(() => setNow(Math.floor(Date.now() / 1000)), 30_000)
-    return () => window.clearInterval(timer)
-  }, [data])
+    if (snapshot?.deadline == null) return
+    const delay = Math.min(Math.max(0, snapshot.deadline - performance.now()), 2_147_483_647)
+    const timer = window.setTimeout(() => void loadOverview(), delay)
+    return () => window.clearTimeout(timer)
+  }, [snapshot, loadOverview])
 
+  const data = snapshot?.data
   const active = (data?.threads ?? []).filter(t => !t.stopped)
   const stopped = (data?.threads ?? []).filter(t => t.stopped)
   const reconnect = data?.gmailNeedsReconnect && reopens.some(t => t.reopen?.status === 'draft')
@@ -147,7 +164,9 @@ export default function FollowupsClient() {
                 </div>
                 <div className={SIDE}>
                   {t.followups_sent} of 2 sent
-                  {t.next_due_at && <div>{t.next_due_at <= now ? 'next one due now' : `next one ${day(t.next_due_at)}`}, if still eligible</div>}
+                  {t.next_due_at && (scheduleExpired
+                    ? <div>schedule said {day(t.next_due_at)}</div>
+                    : <div>{t.next_due_at <= data.checked_at ? 'next one due now' : `next one ${day(t.next_due_at)}`}, if still eligible</div>)}
                   {!t.next_due_at && t.scheduled_at && t.hold && <div data-testid="thread-held">held: {HOLD[t.hold] ?? t.hold}<br /><span className="text-[#999]">schedule said {day(t.scheduled_at)}</span></div>}
                 </div>
               </div>
