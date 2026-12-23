@@ -1,3 +1,4 @@
+import { acceptedMailbox } from './helpers/mailbox-evidence.ts'
 // #1792 regression (test-only): lead fit must hold official public bodies out of Ready and out of drafting, while real
 // private buyers with the same evidence stay Ready and draftable. Runs the real fit gate (applyBuyerFitGate, #1825) on a
 // scan of 5 public bodies (town, school board, hospital, provincial ministry, library) plus 2 private buyers, then reads each
@@ -42,13 +43,14 @@ function build() {
       // 4fb339bc: Ready by email needs the address verified on its source page
       { connector: 'discover', kind: 'email', value: `dana@${r.mailDomain}`, label: 'email verified on source page', source_url: `https://${r.domain}/contact` },
     ]) addEnrichment(db, 'T', id, { ...e, confidence: null, source_date: '2026-11-22', retrieved_at: Math.floor(Date.now() / 1000) })
+    addEnrichment(db, 'T', id, acceptedMailbox(`dana@${r.mailDomain}`))
   }
   db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = 'J'").run()
   return { db, ids }
 }
 const asLead = (db: Database.Database, id: string) => {
   const l = db.prepare('SELECT * FROM leads WHERE id = ?').get(id) as Record<string, unknown>
-  const enrichments = db.prepare('SELECT connector, kind, value, label, source_url FROM lead_enrichments WHERE lead_id = ?').all(id)
+  const enrichments = db.prepare('SELECT connector, kind, value, label, source_url, retrieved_at FROM lead_enrichments WHERE lead_id = ?').all(id)
   return { ...l, enrichments } as never
 }
 const refusal = (fn: () => unknown): string | null => { try { fn(); return null } catch (e) { return (e as { code?: string; message?: string }).code ?? (e as Error).message } }

@@ -46,6 +46,7 @@
 // (lib/db/migrations/pg/*_play_alerts.sql).
 import type Database from 'better-sqlite3'
 import type { Tx, TxBody } from './db/client.ts'
+import { watchSignalKey } from './discover/watch-signal.ts'
 
 export function migratePlayAlerts(db: Database.Database): void {
   db.exec(`CREATE TABLE IF NOT EXISTS play_alerts (
@@ -164,8 +165,8 @@ export const sameEventAs = (held: Pick<PlayAlert, 'event_date' | 'signal_kind'>,
 // below it).
 export const SEEDED = '~seeded'
 export const SEED_MAX = 5000
-const SEED_PLAY_SQL = `SELECT q.company, q.company_domain, q.event_date, q.event_date_proof, q.signal_kind, q.job_id, q.play_id, q.at FROM (
-    SELECT l.company, l.company_domain, l.event_date, l.event_date_proof, l.signal_kind, j.id AS job_id, w.id AS play_id, COALESCE(j.finished_at, j.created_at) AS at, l.score AS score, l.id AS lead_id
+const SEED_PLAY_SQL = `SELECT q.company, q.company_domain, q.name, q.source_url, q.event_date, q.event_date_proof, q.signal_kind, q.job_id, q.play_id, q.at FROM (
+    SELECT l.company, l.company_domain, l.name, l.source_url, l.event_date, l.event_date_proof, l.signal_kind, j.id AS job_id, w.id AS play_id, COALESCE(j.finished_at, j.created_at) AS at, l.score AS score, l.id AS lead_id
     FROM watches w JOIN scan_jobs j ON j.watch_id = w.id AND j.user_id = w.user_id JOIN leads l ON l.scan_job_id = j.id
     WHERE w.user_id = ? AND j.status = 'done' AND l.watch_new = 1 AND ${VISIBLE_LEAD}
       AND (j.created_at < w.created_at OR EXISTS (SELECT 1 FROM watch_seen s WHERE s.watch_id = w.id AND s.seen_key = 'mail:' || j.id))
@@ -174,7 +175,7 @@ const SEED_PLAY_SQL = `SELECT q.company, q.company_domain, q.event_date, q.event
 const SEED_MONITOR_SQL = `SELECT q.company, q.event_key, q.play_id, q.job_id, q.at FROM (
     SELECT a.company, a.event_key, a.monitor_id AS play_id, a.run_id AS job_id, a.at AS at, a.id AS id
     FROM monitor_alerts a WHERE a.user_id = ? AND a.kind IN ('new_company', 'new_signal') ORDER BY a.at DESC, a.id LIMIT ${SEED_MAX}) q ORDER BY q.at, q.id`
-type SeedPlay = { company: string; company_domain: string | null; event_date: string | null; event_date_proof: string | null; signal_kind: string | null; job_id: string; play_id: string; at: number }
+type SeedPlay = { company: string; company_domain: string | null; name: string | null; source_url: string | null; event_date: string | null; event_date_proof: string | null; signal_kind: string | null; job_id: string; play_id: string; at: number }
 type SeedMonitor = { company: string; event_key: string; play_id: string; job_id: string; at: number }
 export function* seedPlayAlertsStep(t: Tx, tenantId: string, keysOf: (l: { company: string; company_domain: string | null }) => AlertKeys): TxBody<boolean> {
   if (yield* t.get(ALERT_ROW_SQL, [tenantId, SEEDED])) return false
@@ -197,5 +198,18 @@ export function* seedPlayAlertsStep(t: Tx, tenantId: string, keysOf: (l: { compa
     yield* holdKeysStep(t, tenantId, it.keys, held ?? it.owner, it.at)
   }
   yield* t.run(ALERT_CLAIM_SQL, [tenantId, SEEDED, 'watch', '', '', null, null, null, 0])
+  return true
+}
+
+const SIGNALS_SEEDED = '~seeded-signals-v1'
+export function* seedSignalAlertsStep(t: Tx, tenantId: string): TxBody<boolean> {
+  if (yield* t.get(ALERT_ROW_SQL, [tenantId, SIGNALS_SEEDED])) return false
+  for (const r of yield* t.all<SeedPlay>(SEED_PLAY_SQL, [tenantId])) {
+    const key = watchSignalKey(r)
+    if (!key) continue
+    yield* claimAlertStep(t, { tenantId, keys: { domainKey: null, nameKey: key }, playKind: 'watch', playId: r.play_id,
+      jobId: r.job_id, eventDate: r.event_date, signalKind: alertKindOf(r), now: Number(r.at) })
+  }
+  yield* t.run(ALERT_CLAIM_SQL, [tenantId, SIGNALS_SEEDED, 'watch', '', '', null, null, null, 0])
   return true
 }

@@ -1,3 +1,4 @@
+import { acceptedMailbox } from './mailbox-evidence.ts'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
 import { addEnrichment } from '../../lib/connectors/store.ts'
@@ -36,6 +37,7 @@ try {
         source_url: `https://${host}/team`, source_date: day, retrieved_at: now,
       })
     }
+    addEnrichment(db, tenant, id, acceptedMailbox(`lee.rivera@${host}`, now))
   }
   db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = ?").run(job)
 

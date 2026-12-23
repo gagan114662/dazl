@@ -95,7 +95,7 @@ test('watch: new leads flagged and remembered once per company key, only for thi
   assert.deepEqual(out[0], {
     fresh: 2,
     leads: [{ id: 'l1', watch_new: 0 }, { id: 'l2', watch_new: 1 }, { id: 'l3', watch_new: 1 }, { id: 'l4', watch_new: 0 }, { id: 'lb', watch_new: 0 }],
-    seen: [{ watch_id: 'wA', seen_key: '' }, { watch_id: 'wA', seen_key: 'acmedental' }, { watch_id: 'wA', seen_key: 'seen.example' }],
+    seen: [{ watch_id: 'wA', seen_key: 'acmedental' }, { watch_id: 'wA', seen_key: 'seen.example' }],
   })
   for (const r of out.slice(1)) assert.deepEqual(r, out[0])
 })
