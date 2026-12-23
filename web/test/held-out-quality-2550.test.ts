@@ -89,7 +89,7 @@ test('#2550 the rates are passes over judged companies for each segment and coun
   assert.deepEqual(cells.map(c => [c.segment, c.country, c.companies, c.read, c.right_company, c.working_contact, c.named_person]), [
     ['food_and_drink', 'DE', 1, 1, 1, 1, 1],
     ['health_and_medical', 'CA', 3, 2, 1, 1, 0],
-    ['all', 'all', 4, 3, 2, 2, 1],
+    [null, null, 4, 3, 2, 2, 1],
   ])
   const table = ratesTable(cells)
   assert.match(table, /\| health_and_medical \| CA \| 3 \| 2 \| 1 \(50%\) \| 1 \(50%\) \| 0 \(0%\) \|/)

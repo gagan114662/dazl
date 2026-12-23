@@ -74,11 +74,12 @@ export async function judgeCompany(c: HeldOutCompany, readSite: ReadSite, lookup
   return { ...base, right_company: v(nameOnPage(c.name, seen.homeNorm, seen.heading)), working_contact: v(working), named_person: v(named), pages: seen.pages.length, judged_at: now() }
 }
 
-export interface CellRates { segment: string; country: string; companies: number; read: number; right_company: number; working_contact: number; named_person: number }
+/** One segment in one country; the total row has neither (null), and the table prints it as all. */
+export interface CellRates { segment: string | null; country: string | null; companies: number; read: number; right_company: number; working_contact: number; named_person: number }
 
 /** Passes and companies read for each segment and country, sorted, then one row for all of them. */
 export function rates(judged: Iterable<Judged>): CellRates[] {
-  const cells = new Map<string, CellRates>(), all: CellRates = { segment: 'all', country: 'all', companies: 0, read: 0, right_company: 0, working_contact: 0, named_person: 0 }
+  const cells = new Map<string, CellRates & { segment: string; country: string }>(), all: CellRates = { segment: null, country: null, companies: 0, read: 0, right_company: 0, working_contact: 0, named_person: 0 }
   for (const j of judged) {
     const key = `${j.segment}\u0000${j.country}`
     const cell = cells.get(key) ?? { segment: j.segment, country: j.country, companies: 0, read: 0, right_company: 0, working_contact: 0, named_person: 0 }
@@ -99,5 +100,5 @@ export function rates(judged: Iterable<Judged>): CellRates[] {
 export function ratesTable(cells: CellRates[]): string {
   const rate = (n: number, of: number) => of ? `${n} (${Math.round(n / of * 100)}%)` : `${n} (-)`
   return ['| Segment | Country | Companies | Site read | Right company | Working contact | Named person |', '|---|---|---|---|---|---|---|',
-    ...cells.map(c => `| ${c.segment} | ${c.country} | ${c.companies} | ${c.read} | ${rate(c.right_company, c.read)} | ${rate(c.working_contact, c.read)} | ${rate(c.named_person, c.read)} |`)].join('\n')
+    ...cells.map(c => `| ${c.segment ?? 'all'} | ${c.country ?? 'all'} | ${c.companies} | ${c.read} | ${rate(c.right_company, c.read)} | ${rate(c.working_contact, c.read)} | ${rate(c.named_person, c.read)} |`)].join('\n')
 }
