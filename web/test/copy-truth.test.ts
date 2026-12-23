@@ -82,7 +82,7 @@ test('homepage approval wording matches the sending contract (#338, #1428): you 
   const claims = page.replace(GOOGLE_FOOTER, '').split(/(?<=[.!?'])\s+/).filter(x => /\byou approve\b/i.test(x))
   assert.ok(claims.length >= 3, 'step 3, the proof strip and the free card all state it')
   for (const c of claims) assert.match(c, /You approve every (email|one)/, c)
-  assert.match(page, /Every message is reviewed and sent by you, from your own Gmail\. Autopilot is not available during the beta\./)
+  assert.match(page, /Every message is reviewed and sent by you, from your own mailbox\. Autopilot is not available during the beta\./)
   assert.doesNotMatch(page, /without your individual review/)
   // Autopilot is one switch per account (autopilot_settings keyed by tenant): no per-Play claim.
   assert.match(ap, /tenant_id TEXT PRIMARY KEY/)
@@ -101,7 +101,7 @@ test('homepage evidence and coverage claims match what a scan returns (Instinct 
   const introduction = page.slice(page.indexOf('<h1'), page.indexOf('<LandingDemo'))
   assert.match(introduction, /Share your website or describe your business\. dazl suggests who to reach, finds leads and shows you the sources\./)
   assert.doesNotMatch(introduction, /showing that intent right now|proof for each lead|ready to buy/i)
-  assert.match(page, /You approve every email before it sends\. Email goes from your own Gmail\./)
+  assert.match(page, /You approve every email before it sends\. Email goes from your own mailbox\./)
   assert.match(page, /Each ready lead shows the exact line from its source page, with the link\./)
   assert.match(page, /Anything missing, such as a date or a person, is said on the lead\./)
   // Any business is welcome; results are not promised for every market.

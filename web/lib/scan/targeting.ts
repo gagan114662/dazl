@@ -429,16 +429,19 @@ function unprovenSignals(icp: string | null | undefined, conds: Condition[]): Un
 //   grammar        the English grammar above read it into a condition;
 //   wording_table  the multilingual table (signal-wordings.ts) read it as hiring / not hiring, then the same grammar compiled it;
 //   search_model   neither read it, and the request the search's model is given holds it word for word: the model reads it, the
-//                  plan checks nothing for it, and no lead counts as proven by it;
-//   unread         neither read it and it is not in the request: nothing looked for it, and the person is told to reword it.
+//                  plan checks nothing for it, and no lead counts as proven by it. Signals the person reviewed for this search
+//                  (origin 4) are sent to the model beside the request, so they are read this way too (brief-parts.ts);
+//   unread         neither read it and it is not in the request: nothing looked for it.
+// The person is told to reword a wording only when it is theirs for this search: in the request, or reviewed with it. Signals dazl
+// inferred, or carried over from a saved profile as background, are recorded without a note: rewording them would change nothing.
 // Pure and deterministic from the job's own stored request and profile, so the outcome can say it for any scan, past or running.
 export type { SignalPath, SignalReading } from './signal-wordings.ts'
 export const MAX_SIGNAL_READINGS = 20
 // the request as the search's model receives it is cut at this length (lib/discover/agent.ts userMessage)
 const REQUEST_SENT_CHARS = 1000
-export const UNREAD_WORDING = (text: string): string => `“${text}”: this wording couldn't be turned into a search; try rewording it`
-const SENT_AS_WRITTEN = (text: string): string => `“${text}”: part of the request the search's model reads, as written. It could not be turned into a condition dazl checks, so no lead is counted as proven by it; reword it to have it checked`
-export function signalReadings(query: string | null | undefined, icp: string | null | undefined): SignalReading[] {
+export const UNREAD_WORDING = (text: string): string => `“${text}”: dazl didn't search for this wording. Try rewording it.`
+export const SENT_AS_WRITTEN = (text: string): string => `“${text}”: dazl searched for this as you wrote it, but couldn't turn it into something it can check on each lead. Try rewording it.`
+export function signalReadings(query: string | null | undefined, icp: string | null | undefined, origin: number | null = 0): SignalReading[] {
   let list: unknown = []
   try { list = icp ? (JSON.parse(icp) as { signals?: unknown } | null)?.signals ?? [] : [] } catch { list = [] }
   if (!Array.isArray(list)) return []
@@ -448,8 +451,11 @@ export function signalReadings(query: string | null | undefined, icp: string | n
     if (typeof raw !== 'string' || !raw.trim() || out.length >= MAX_SIGNAL_READINGS) continue
     const text = raw.replace(/\s+/g, ' ').trim()
     if (out.some(r => r.text === text)) continue
-    const path: SignalPath = findAtoms(text).length ? 'grammar' : findAtoms(hiringSignalText(text)).length ? 'wording_table' : request.includes(text.toLowerCase()) ? 'search_model' : 'unread'
-    if (path === 'search_model' || path === 'unread') { out.push({ text, path, negated: null, note: (path === 'unread' ? UNREAD_WORDING : SENT_AS_WRITTEN)(text) }); continue }
+    const path: SignalPath = findAtoms(text).length ? 'grammar' : findAtoms(hiringSignalText(text)).length ? 'wording_table' : origin === 4 || request.includes(text.toLowerCase()) ? 'search_model' : 'unread'
+    if (path === 'search_model' || path === 'unread') {
+      const note = path === 'search_model' ? SENT_AS_WRITTEN(text) : origin === 0 ? UNREAD_WORDING(text) : undefined
+      out.push({ text, path, negated: null, ...(note ? { note } : {}) }); continue
+    }
     const conds = planConditions(compileTargeting(text).root)
     out.push({ text, path, negated: conds.length > 0 && conds.every(c => c.negated) })
   }

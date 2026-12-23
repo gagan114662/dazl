@@ -66,7 +66,7 @@ test('both policies are final, with no placeholder and no draft notice (privacy:
   }
   assert.doesNotMatch(read('lib/legal/policy.ts'), /DRAFT_NOTICE/)
   // Each text has its own date. The privacy policy's moved with its #1428 revision, then with global unsubscribes (2026-12-14).
-  assert.match(privacy, /^Last updated: 18 December 2026\./)
+  assert.match(privacy, /^Last updated: 22 December 2026\./)
   assert.match(terms, /^Last updated: 18 December 2026\./)
   // every owner-supplied fact is shown somewhere in the text
   for (const v of Object.values(OWNER_PLACEHOLDERS)) assert.ok(privacy.includes(v) || terms.includes(v), `${v} is not shown`)
@@ -299,7 +299,7 @@ test('every shipped source has a disclosure entry named in the policy', () => {
   for (const [id, name] of Object.entries(PUBLIC_SOURCES)) assert.ok(privacy.includes(name), `privacy policy does not name ${name} (${id})`)
 })
 
-test('Gmail: the policy states send access only, which is all the default grant asks for (#1428)', () => {
+test('Gmail connected through Google: the policy states send access only, which is all the default grant asks for (#1428)', () => {
   assert.equal(FACTS.gmailSendScope, GMAIL_SEND_SCOPE)
   assert.equal(FACTS.gmailReadScope, GMAIL_READ_SCOPE)
   const scopes = /const SCOPES = \[([^\]]+)\]/.exec(read('lib/gmail/oauth.ts'))

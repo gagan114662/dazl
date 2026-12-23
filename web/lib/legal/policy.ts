@@ -32,7 +32,7 @@ export const FREE_BETA_TERMS = "The beta plan stays free unless you choose to su
 export const OWNER_PLACEHOLDERS = {
   legalName: 'Mathematricks - F.Z.E',
   companyRegistration: 'a Free Zone Establishment with limited liability in the Ajman Free Zone, United Arab Emirates (licence and registration no. 47839, first issued 23 July 2025; authorized capital AED 100,000), with its premises at Office C1-1F-SF11592, Ajman Free Zone C1 Building, Ajman, United Arab Emirates',
-  lastUpdated: '18 December 2026',
+  lastUpdated: '22 December 2026',
   termsLastUpdated: '18 December 2026',   // the terms of service
   privacyContact: 'privacy@dazl.ai',
   systemMailProvider: 'Resend',   // production's SYSTEM_MAIL_SMTP_URL host is smtp.resend.com (checked 2026-11-22)
@@ -233,7 +233,7 @@ export const PRIVACY: Section[] = [
   { heading: 'What we collect about you (customers)', paragraphs: [
     'Account details: your name, email address, optional business name, and a salted scrypt hash of your password (never the password itself). If you sign in with Google, the name, email address and account identifier Google returns.',
     'Session records: a hash of each sign-in token, a coarse device label such as "Chrome on macOS" (the raw browser header is not stored), and when the session was last used.',
-    `We store any credentials from a previously connected Anthropic account, any enrichment or CRM keys you save, your Gmail authorization and any social-site session you save for the optional advanced connector. These are stored encrypted (AES-256-GCM, with a key held only in the server environment); the secrets themselves are never included in a data export.`,
+    `We store any credentials from a previously connected Anthropic account, any enrichment or CRM keys you save, your Gmail authorization, the app password of a mailbox you connect and any social-site session you save for the optional advanced connector. These are stored encrypted (AES-256-GCM, with a key held only in the server environment); the secrets themselves are never included in a data export.`,
     'Your business profile, the prospects your searches find, and the drafts and messages you send.',
   ] },
   { heading: 'What we hold about prospects', paragraphs: [
@@ -248,8 +248,15 @@ export const PRIVACY: Section[] = [
     'To run your account, find and score prospects, draft outreach, send the messages you approve, and keep the service secure.',
     'Your search request, your business profile and page text about prospects are sent to Anthropic, whose Claude models find and score leads (including the web searches and page reads the model makes for your search) and write drafts. dazl no longer accepts new AI credentials. When the free trial is available, dazl provides the Anthropic access for trial searches.',
   ] },
-  { heading: 'Gmail', paragraphs: [
-    'Outreach is sent from your own Gmail account, and only the messages you approve. Connecting it grants send access only (gmail.send). dazl does not ask for access to read your mailbox and does not read your replies.',
+  // Two connection types, each held to its code by test/truthful-copy.test.ts: Google (lib/gmail/oauth.ts) and an app
+  // password (lib/email/smtp-store.ts, imap-monitor.ts; the read conditions are lib/outreach/mailbox.ts imapReadingMailbox).
+  { heading: 'Your mailbox and replies', paragraphs: [
+    'Outreach is sent from the mailbox you connect, and only the messages you approve. There are two ways to connect a mailbox, and they differ in whether dazl can read replies.',
+    'Gmail connected through Google: connecting it grants send access only (gmail.send). dazl does not ask for access to read your mailbox and does not read your replies through this connection. They arrive in your own Gmail inbox.',
+    'A mailbox connected with an app password (this can also be a Gmail address): dazl sends through your outgoing mail server. dazl stores the address, the mail server names and the app password; the app password is encrypted. dazl reads replies only when you have added your incoming mail server and turned on reply reading in Settings. Otherwise this connection only sends.',
+    'While reply reading is on, dazl checks that inbox automatically every few minutes, and when you ask it to check. It looks at the sender and message-reference lines of new mail, and downloads only messages that appear to be replies to emails sent through dazl or delivery-failure notices. The first check also covers mail from at least the week before, and further back if dazl sent email from that address earlier. dazl does not mark, move or delete your mail.',
+    'For a reply, dazl keeps the sender, the time, a short excerpt and how it was classified, not the full message. For a delivery-failure notice that matches no email sent through dazl, it keeps only an identifier, the time and that it did not match. dazl uses replies and notices to show you who answered, to stop later messages where needed and to honor opt-outs.',
+    'You can turn off reply reading, remove the incoming mail server or disconnect the mailbox in Settings at any time. dazl then stops reading that inbox.',
   ] },
   { heading: 'dazl Connect browser extension', paragraphs: [
     'dazl Connect is an optional Chrome extension. If you install it and connect it from dazl Settings, it opens the LinkedIn pages your workspace asks for (company People pages, profiles and post comments) in a background tab in your own browser, using the LinkedIn account you are already signed in to there. It reads the names, job titles and profile links shown on those pages, sends them to your dazl workspace over HTTPS, and closes the tab.',
