@@ -1,12 +1,9 @@
 import type Database from 'better-sqlite3'
-import { contactPurposeRestricted } from './contact-purpose-db.ts'
-import { currentnessHeld } from './currentness.ts'
-import { conversionBlockedNow } from './lifecycle.ts'
 import { readyMailbox } from './mailbox.ts'
-import { anyUncertainSend, manualSendCap, tableExists } from './send-budget.ts'
+import { manualSendCap } from './send-budget.ts'
+import { mayEmail, type Who } from './send-gate.ts'
 import { GAPS_S, sequenceStepText } from './sequences.ts'
-import { replySafetyStale } from './store.ts'
-import { composeBody, copyOutBlockReason, crossPlayCooldown, leadPhones, phoneOptedOut, copyOutEmail, domainHoldCode, domainReviewHeld, getSettings, isSuppressed, leadEvidenceEligible, leadHeld, leadHoldCode, OutreachError, dispatchMailboxHold, recipientAllowed, recipientRefusalCode, sendBlockReason, sentToday, testFixtureSend, unsubToken, type Deps } from './service.ts'
+import { composeBody, copyOutBlockReason, leadPhones, phoneOptedOut, copyOutEmail, getSettings, isSuppressed, OutreachError, sendBlockReason, sentToday, unsubToken, type Deps } from './service.ts'
 import { readAccountZone } from '../account-zone.ts'
 import { asDb } from '../db/client.ts'
 import { getMasterKey } from '../secrets.ts'
@@ -25,32 +22,19 @@ interface ManualRow { id: string; lead_id: string; to_email: string; subject: st
 const manualRow = (db: Database.Database, tenantId: string, id: string) =>
   db.prepare('SELECT id, lead_id, to_email, subject, status, test, words_rev, sent_manually_at, followup_sent_manually_at, whatsapp_to FROM outreach_messages WHERE id = ? AND tenant_id = ?').get(id, tenantId) as ManualRow | undefined
 
-const paused = (db: Database.Database, tenantId: string) =>
-  tableExists(db, 'autopilot_settings') && !!(db.prepare('SELECT paused FROM autopilot_settings WHERE tenant_id = ?').get(tenantId) as { paused: number } | undefined)?.paused
-
-// Why the follow-up to this email is held right now (a code), or null. The same holds a Send runs for the recipient and the
-// lead, then reply freshness, the sender details (the footer goes into the copied text) and the day's limit.
+// Why the follow-up to this email is held right now (a code), or null: the send gate's copy-out follow-up checkpoint, the
+// same holds a Send runs for the recipient and the lead, then reply freshness, the sender details (the footer goes into the
+// copied text) and the day's limit.
 function followupHold(db: Database.Database, tenantId: string, m: ManualRow, now: number, zone?: string | null): string | null {
-  const fixture = testFixtureSend(db, tenantId, m)
-  if (isSuppressed(db, tenantId, m.to_email)) return 'suppressed'
-  // sent on WhatsApp: their answer is in the person's own chat, which dazl can't read, so no email follow-up is lined up
-  if (m.whatsapp_to) return 'sent_on_whatsapp'
-  if (contactPurposeRestricted(db, tenantId, m.lead_id, m.to_email)) return 'not_sales_contact'
-  const hold = dispatchMailboxHold(db, tenantId, m.lead_id, m.to_email)
-  if (hold) return hold
-  if (!recipientAllowed(db, tenantId, m.to_email)) return recipientRefusalCode(tenantId, m.to_email)
-  if (leadHeld(db, tenantId, m.lead_id)) return leadHoldCode(db, tenantId, m.lead_id)
-  if (!fixture && currentnessHeld(db, tenantId, m.lead_id)) return 'lead_currentness_unconfirmed'
-  if (!fixture && !leadEvidenceEligible(db, tenantId, m.lead_id)) return 'lead_evidence_withdrawn'
-  if (!fixture && domainReviewHeld(db, tenantId, m.lead_id, m.to_email)) return domainHoldCode(db, tenantId, m.lead_id, m.to_email)
-  if (!fixture && conversionBlockedNow(db, tenantId, m.to_email)) return 'converted'
-  if (anyUncertainSend(db, tenantId)) return 'already_uncertain'
-  if (paused(db, tenantId)) return 'paused'
-  if (!fixture && replySafetyStale(db, tenantId, m.to_email, now)) return 'reply_sync_stale'
-  if (!getSettings(db, tenantId)) return 'sender_identity_missing'
-  if (sentToday(db, tenantId, now, zone) + 1 > manualSendCap(db, tenantId, now)) return 'daily_cap'
-  return null
+  const v = mayEmail(db, 'copy_out.followup', followupWho(tenantId, m, now), {
+    // sent on WhatsApp: their answer is in the person's own chat, which dazl can't read, so no email follow-up is lined up
+    whatsapp: () => m.whatsapp_to ? 'sent_on_whatsapp' : null,
+    sender: () => getSettings(db, tenantId) ? null : 'sender_identity_missing',
+    limit: () => sentToday(db, tenantId, now, zone) + 1 > manualSendCap(db, tenantId, now) ? 'daily_cap' : null,
+  })
+  return v.ok ? null : v.code
 }
+const followupWho = (tenantId: string, m: ManualRow, now: number): Who => ({ tenantId, leadId: m.lead_id, to: m.to_email, test: m.test, now })
 
 type FollowupState = { state: 'sent'; at: number } | { state: 'held'; reason: string } | { state: 'scheduled'; due_at: number } | { state: 'ready'; due_at: number }
 
@@ -61,8 +45,9 @@ function followupState(db: Database.Database, tenantId: string, m: ManualRow, no
   if (hold) return { state: 'held', reason: hold }
   const due = Number(m.sent_manually_at) + GAPS_S[1]
   if (now < due) return { state: 'scheduled', due_at: due }
-  const cooldown = recording || testFixtureSend(db, tenantId, m) ? null : crossPlayCooldown(db, tenantId, m.to_email, m.lead_id, now)
-  return cooldown ? { state: 'held', reason: cooldown } : { state: 'ready', due_at: due }
+  // Recording a follow-up the person already sent never asks the cooldown: the contact happened.
+  const cooldown = recording ? null : mayEmail(db, 'copy_out.followup_due', followupWho(tenantId, m, now))
+  return cooldown && !cooldown.ok ? { state: 'held', reason: cooldown.code } : { state: 'ready', due_at: due }
 }
 
 // The follow-up email to copy: a reply on the same subject, the sequence's step-2 words for this lead, then the sender's
