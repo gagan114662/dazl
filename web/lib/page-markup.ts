@@ -5,6 +5,28 @@ type Options = { quotes?: boolean; keepUnclosed?: boolean }
 type Tag = { start: number; end: number; opening: string; name: string; closing: boolean; hidden: boolean; bodyEnd?: number }
 const rawText = new Set(['script', 'style', 'noscript'])
 
+// Where the tag that opens at `start` ends (its '>'), or the page's length when it never does. A quoted '>' is still part of the tag:
+// never expose attribute contents as evidence. As in a browser, a quote opens a value only right after an attribute's '='. A stray
+// one (style="..."">) is part of a name; read as an opening quote it swallowed the page up to the next quote, and every one after it.
+export function tagEnd(html: string, start: number): number {
+  let state: 'tag' | 'gap' | 'name' | 'named' | 'before' | 'bare' = 'tag', quote = ''
+  for (let i = start + 1; i < html.length; i++) {
+    const c = html[i]
+    if (quote) { if (c === quote) { quote = ''; state = 'gap' } continue }
+    if (c === '>') return i
+    const space = c === ' ' || c === '\n' || c === '\t' || c === '\r' || c === '\f'
+    if (state === 'before') { if (c === '"' || c === "'") quote = c; else if (!space) state = 'bare' }
+    else if (state === 'bare') { if (space) state = 'gap' }
+    else if (state === 'tag') { if (space || (c === '/' && i > start + 1)) state = 'gap' }
+    else if (state === 'gap') { if (!space && c !== '/') state = 'name' }
+    else if (c === '=') state = 'before'
+    else if (c === '/') state = 'gap'
+    else if (space) state = 'named'
+    else state = 'name'
+  }
+  return html.length
+}
+
 function* tokens(html: string, options: Options): Generator<Tag> {
   const noClose = new Set<string>()
   for (let i = 0; i < html.length;) {
@@ -16,14 +38,7 @@ function* tokens(html: string, options: Options): Generator<Tag> {
       yield { start, end: i, opening: '', name: '', closing: false, hidden: true }
       continue
     }
-    // A quoted '>' is still part of the tag. Never expose attribute contents as evidence.
-    let quote = ''
-    for (i = start + 1; i < html.length; i++) {
-      const c = html[i]
-      if (quote) { if (c === quote) quote = '' }
-      else if (c === '"' || c === "'") quote = c
-      else if (c === '>') break
-    }
+    i = tagEnd(html, start)
     if (i === html.length) {
       yield { start, end: i, opening: '', name: '', closing: false, hidden: true }
       return
@@ -146,18 +161,21 @@ export function visibleMarkup(html: string): string {
   const src = visibleHtml(html.slice(0, 2_000_000))
   const out: string[] = []; const stack: Array<{ tag: string; hide: boolean }> = []
   let hiddenDepth = 0, last = 0
-  const tagRe = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>/g
+  const tagRe = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)/g
   for (let m: RegExpExecArray | null; (m = tagRe.exec(src)); ) {
+    const end = tagEnd(src, m.index)
+    if (end === src.length) break
+    const whole = src.slice(m.index, end + 1)
     if (!hiddenDepth) out.push(src.slice(last, m.index))
-    last = m.index + m[0].length
+    last = tagRe.lastIndex = end + 1
     const tag = m[2].toLowerCase()
     if (m[1]) {
       const i = stack.map(e => e.tag).lastIndexOf(tag)
       if (i >= 0) { for (const e of stack.splice(i)) if (e.hide) hiddenDepth-- }
-      if (!hiddenDepth) out.push(m[0])
+      if (!hiddenDepth) out.push(whole)
       continue
     }
-    const attrs = m[3]
+    const attrs = whole.slice(m[0].length, -1)
     const bare = attrs.replace(/(["'])[^"']*\1/g, ' ')
     const val = (n: string) => new RegExp(`\\b${n}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(attrs)
     const ariaM = val('aria-hidden'), styleM = val('style'), classM = val('class')
@@ -168,7 +186,7 @@ export function visibleMarkup(html: string): string {
     const selfClose = VOID_TAG.test(tag) || /\/\s*$/.test(attrs)
     if (!selfClose) { stack.push({ tag, hide }); if (hide) hiddenDepth++ }
     else if (hide) { /* a hidden void element carries no text */ continue }
-    if (!hiddenDepth) out.push(m[0])
+    if (!hiddenDepth) out.push(whole)
   }
   if (!hiddenDepth) out.push(src.slice(last))
   return out.join('')
