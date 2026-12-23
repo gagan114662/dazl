@@ -13,13 +13,16 @@ host, and the crawler reads that cache. A search's list rows take their site con
 - Over https with the certificate verified, or over http where https fails and http answers; its robots.txt is asked the same way.
   A website listed as `http://` is asked over http.
 - robots.txt is obeyed for the `dazl-contact-check` and `dazl` groups, else `*`, longest rule first (RFC 9309). A robots.txt that
-  cannot be reached, answers with a server error or is sent as another type than text means the site is not read. A missing one (any
-  4xx) means no rule. One asking for more than 60 seconds between requests is taken as asking not to be read.
+  cannot be reached, answers with a server error or 429 (too many requests) or is sent as another type than text means the site is
+  not read. A missing one (any other 4xx) means no rule. One asking for more than 60 seconds between requests is taken as asking not
+  to be read.
 - One request at a time to a site, 2 seconds apart, or the robots.txt `Crawl-delay` when it is longer. Sites of one registrable
   domain read at once (a chain's branches, each on its own host) share that: one request at a time to the domain, 2 seconds apart.
 - The home page (the site's root when the listed page is gone) and up to three of the links on it to the same host whose last path
-  part names a team, about or contact page as a whole (`/contact-us/`, `/aboutus.html`, `/meet-the-team/`; not
-  `/services/contact-lenses/`), team pages first. Only a 200 answer is a page: a host's bot check can answer 202.
+  part names a team, legal notice, about or contact page as a whole, in the crawler's languages (English, German, French, Spanish,
+  Italian, Portuguese, Dutch and Arabic): `/contact-us/`, `/aboutus.html`, `/meet-the-team/`, `/impressum/`, `/mentions-legales/`;
+  not `/services/contact-lenses/` or `/kontaktlinsen/`. Team pages and legal notices go first. Only a 200 answer is a page: a host's
+  bot check can answer 202. A page that answers 429 ends the site's read: nothing more is asked.
 - Public internet addresses only. A website whose name points at a private or local address is never asked: the search host runs
   private services.
 - Up to ten redirects. A chain that reaches another owner's website at any hop (a domain for sale, a parked page, a spam page) is
@@ -92,5 +95,4 @@ sampled (first run) or of the sites crawled (second run).
 **One search's list.** On the 1,000 companies of one search's list (the list the batched-read speed test on #2550 used), at 200 sites
 at once: 958 sites done in 80 seconds and all 1,000 in 393 (the last ones ask for up to 60 seconds between requests in robots.txt).
 777 read, 523 with an own-domain email, 640 with any email, 225 with a named person, 609 with a phone, with no model call. These counts
-were read while the reader also took a site's legal notice and pages named in seven other languages; it now takes the team, about and
-contact pages above, so they are not yet measured for the current page choice.
+were read with an earlier version of the page choice above; they are not yet measured for the current one.
