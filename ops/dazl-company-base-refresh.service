@@ -1,0 +1,10 @@
+[Unit]
+Description=Copy the newest Overture Maps places release for the dazl company base
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/share/dazl-company-base/venv/bin/python %h/.local/share/dazl-company-base/company_base.py refresh
+Nice=15
+MemoryMax=2500M
+UMask=0077
+NoNewPrivileges=true

@@ -26,6 +26,7 @@ import {atsPostingRef,atsRecordUrl} from '../sources/ats-posting.ts'
 import {namesPlace,ownWebsiteAmong,researchBuyer} from './buyer-research-agent.ts'
 import {LiveProgressTracker,type LiveProgress} from '../scan/live-progress.ts'
 import {searchPlace,areaOf,WIDE_AREA_PROMPT} from './wide-area.ts'
+import {findCompanies,type CompanyList,type ListedCompany} from './company-base.ts'
 import {placeAgreement,leadingCityCountry} from '../scan/place-agreement.ts'
 import {listingCountry} from './listing-country.ts'
 import {localLanguageName,searchLocale} from './search-locale.ts'
@@ -124,6 +125,14 @@ const limitCut=(reason:string)=>reason===OWNER_POOL_LIMIT_REASON?'account_spend_
 /** What a search that ended at its spending limit says, in plain words. */
 export const stoppedAtBudgetNote=(checked:number,unchecked:number,reason='scan_spend_cap',pagesUnread=0):string=>`The search stopped at ${limitName(reason)} after checking ${checked} ${checked===1?'company':'companies'}.${unchecked?` ${unchecked} more it had found ${unchecked===1?'was':'were'} not checked.`:''}${pagesUnread?` ${pagesUnread} ${pagesUnread===1?'page':'pages'} it had found ${pagesUnread===1?'was':'were'} not read.`:''}`
 const RESEARCH_LOOKAHEAD = 6
+// No company of the list is started with less than this left of the scan's own time limit: its research must be able to end.
+const LIST_RESEARCH_MS = 5 * 60_000
+// With this many companies that have a website of their own, hunting for more on the web adds nothing. It is also how many of them
+// one search researches: a search of 2026-12-22 used about 11 model requests for each company it researched.
+const LIST_ENOUGH = 40
+// A company of the list as research takes it: a name and its listed website, with nothing about it proven yet.
+const DATED_REQUEST = /\b(last|past|since|recent|newly|days|weeks|months)\b/i
+const listedLead = (c: ListedCompany): CheckedLead => ({ company: c.name, domain: null, signal: '', signal_date: null, evidence_url: c.website!, evidence_quote: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: '', proof: 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false, page_age: null, date: null, date_source: null })
 const MODEL = 'claude-sonnet-4-6'
 const MAX_TOKENS = 4096
 // prod's private search tunnel (127.0.0.1:18902 forwards to the search app, ops/transport_launcher.py :48903). Port 8001 on
@@ -251,7 +260,7 @@ async function qualifyOffered(signal: AbortSignal | undefined): Promise<QualifyS
   } catch { return 'off:probe_failed' }
 }
 
-async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_qualify'='buyer_verification', stableChars=0, { together, retryAllowed = true, beforeRetry }: { together?: () => Promise<void>; retryAllowed?: boolean; beforeRetry?: () => Promise<void> } = {}): Promise<unknown> {
+async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_qualify'|'buyer_company_kinds'='buyer_verification', stableChars=0, { together, retryAllowed = true, beforeRetry }: { together?: () => Promise<void>; retryAllowed?: boolean; beforeRetry?: () => Promise<void> } = {}): Promise<unknown> {
   let url: string, hold: Awaited<ReturnType<typeof reserveScanSpend>>
   const shared = roomOf(usage)
   // Gives back what this question set aside in the search's room: its answer is in, or it was never sent.
@@ -315,6 +324,7 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     if (contract.completion_contract !== 'single-anthropic-v1' || contract.model !== MODEL || contract.max_tokens !== MAX_TOKENS || contract.tool_calls !== false || contract.retries !== 0 || contract.structured_outputs !== true || contract.schema_max_bytes !== 4096 || contract.competitive_scope !== 'end-buyer-v1') throw new Error('gateway_unbounded')
     // A gateway that does not offer the qualify question yet: not asked, so nothing is cut on it (the research runs as before).
     if (responseKind === 'buyer_qualify' && contract.qualify !== 'v1') throw new Error('qualify_unavailable')
+    if (responseKind === 'buyer_company_kinds' && contract.company_kinds !== 'v1') throw new Error('company_kinds_unavailable')
     // Trial switch (off unless the operator names a model): research turns may run on another model the gateway offers and
     // dazl has a price for. Its answers are held to a shorter length, so a reply that runs away costs little and reads as
     // one bad turn. Every other step stays on MODEL.
@@ -659,9 +669,10 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
   return plan
 }
 
-export async function runHermesDiscovery(input: { query: string; offer?: string | null; location?:string|null; exclude?: string[]; excludeAccounts?: { company: string; company_domain: string | null }[]; market?:Partial<SearchMarket>; skip?: string[]; criteria?: string; reviewed?: { signals: string[]; exclude: string[] } }, deps: { apiKey: string; signal?: AbortSignal; maxUsd?: number; jobId?:string; readyTarget?:number; readYield?:()=>Promise<DiscoverCounts|null>; timeLeft?:()=>number; onVerification?:(phase:'start'|'finish')=>void; onLeadVerified?:(lead:CheckedLead)=>void|Promise<void>; onLeadWithdrawn?:(lead:CheckedLead)=>void|Promise<void>;onDiscoveryProgress?:(progress:LiveProgress)=>void|Promise<void>; onProgress?:()=>void|Promise<void>; readPage?:(url:string)=>Promise<SeenPage|null>; onPlan?:(plan:{buyer_types:string[];buyer_contacts:string[];location:string})=>void|Promise<void> }): Promise<DiscoveryRun & { usage: DiscoverUsage; stop: 'end_turn' | 'error'; failure?: Error }> {
+export async function runHermesDiscovery(input: { query: string; offer?: string | null; location?:string|null; exclude?: string[]; excludeAccounts?: { company: string; company_domain: string | null }[]; market?:Partial<SearchMarket>; skip?: string[]; criteria?: string; reviewed?: { signals: string[]; exclude: string[] }; ownSite?: string | null }, deps: { apiKey: string; signal?: AbortSignal; maxUsd?: number; jobId?:string; readyTarget?:number; readYield?:()=>Promise<DiscoverCounts|null>; timeLeft?:()=>number; onCompanies?:(list:CompanyList)=>void; onVerification?:(phase:'start'|'finish')=>void; onLeadVerified?:(lead:CheckedLead)=>void|Promise<void>; onLeadWithdrawn?:(lead:CheckedLead)=>void|Promise<void>;onDiscoveryProgress?:(progress:LiveProgress)=>void|Promise<void>; onProgress?:()=>void|Promise<void>; readPage?:(url:string)=>Promise<SeenPage|null>; onPlan?:(plan:{buyer_types:string[];buyer_contacts:string[];location:string})=>void|Promise<void> }): Promise<DiscoveryRun & { usage: DiscoverUsage; stop: 'end_turn' | 'error'; failure?: Error }> {
   let recovery:RecoveryReport|undefined
   let pendingVenues: BuyerPlan['venues'] | undefined
+  let pendingCompanies: Promise<ListedCompany[]> = Promise.resolve([])
   let progressFailure: unknown = null
   const locale = searchLocale(input.market?.country)
   const pulse = async () => {
@@ -692,6 +703,13 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // When the search was picked up (against the job's creation time this gives the wait in the queue), and how long the plan took.
     const pickedUp=Date.now();console.info(JSON.stringify({type:'buyer_search_started',job_id:deps.jobId,at:new Date(pickedUp).toISOString()}))
     const target = researchBrief(input.query, input.reviewed)
+    // The companies that fit (#1910, company-base.ts) are looked up beside the plan and saved the moment they are in, so they are on
+    // screen before any research and stay there when it fails. Without the list the search goes on exactly as before.
+    const onCompanies = deps.onCompanies
+    if (onCompanies && process.env.DAZL_COMPANY_LIST !== '0') pendingCompanies = findCompanies({ query: input.query, offer: input.offer, location: input.location, market: input.market, skip: input.skip, exclude: input.exclude, excludeSites: [input.ownSite, ...(input.excludeAccounts ?? []).map(a => a.company_domain)] },
+      { ask: prompt => analyze(prompt, deps.signal, usage, deps.maxUsd ?? 1, 'buyer_company_kinds'), signal: deps.signal, jobId: deps.jobId })
+      .then(found => { if (found) onCompanies(found.list); return found?.best ?? [] })
+      .catch(error => { console.warn(JSON.stringify({ type: 'company_list_failed', job_id: deps.jobId, reason: error instanceof Error && /^[a-z_]{1,60}$/.test(error.message) ? error.message : 'failed' })); return [] })
     const plan = await planBuyers(input.query, input.offer ?? null, deps.signal, usage, deps.maxUsd ?? 1,
       pending => { pendingVenues = pending }, input.location,input.market,(input.skip??[]).slice(0,24),input.criteria,target)
     // Who buys, as this search worked it out, for the business profile. Never a reason for the search to fail.
@@ -822,14 +840,20 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       receive(data)
     }
     const readyTarget = Math.min(deps.readyTarget ?? 0, limits.confirmed)
-    const rounds = agentMode && deps.readYield && readyTarget > 0
+    // Research takes its companies from the list, best first. With enough of them the web is not searched for companies at all (one
+    // search spent 99 web searches on that, 2026-12-22); with fewer, the web search runs as well. A request about something that
+    // happened, or about named people, still starts from the web, because the list holds neither; the list then fills what time is left.
+    const listed = agentMode ? (await pendingCompanies).filter(c => c.own_site).map(listedLead) : []
+    const listFirst = !hiring.patterns.length && !peopleRoles.length && !DATED_REQUEST.test(target)
+    const fromList = listFirst && listed.length >= LIST_ENOUGH
+    const rounds = fromList ? { initial: [], reserve: [] } : agentMode && deps.readYield && readyTarget > 0
       ? sourceRounds(plan.search_queries) : { initial: plan.search_queries, reserve: [] }
     const sourceDeadline = sourceWindow(false, sourceCooldown).deadline
-    const sources:Array<Promise<unknown>>=[freeQueries(rounds.initial,usage,sourceSignal,pulse,receiveWeb,locale,sourceCooldown,false,sourceDeadline)]
+    const sources:Array<Promise<unknown>>=fromList?[]:[freeQueries(rounds.initial,usage,sourceSignal,pulse,receiveWeb,locale,sourceCooldown,false,sourceDeadline)]
     if(!agentMode&&process.env.DAZL_OSM_SOURCES!=='0')sources.push(osmBuyerListings(plan.location,plan.buyer_types,sourceSignal).then(rows=>receive({['OpenStreetMap named buyer listings '+plan.location]:rows})))
     const sourcing=Promise.allSettled(sources).then(lanes=>{
       for(let i=0;i<lanes.length;i++)if(lanes[i].status==='rejected')console.warn(JSON.stringify({type:'buyer_source_unavailable',source:i===0?'web_search':'openstreetmap'}))
-      if(lanes.every(lane=>lane.status==='rejected'))sourceFailure=new Error('search_sources_unavailable')
+      if(lanes.length&&lanes.every(lane=>lane.status==='rejected'))sourceFailure=new Error('search_sources_unavailable')
       console.info(JSON.stringify({type:'buyer_search_sources',job_id:deps.jobId,queries:rounds.initial.length,...sourceStats,source_urls:byUrl.size}))
       sourceFinished=true;wake?.();wake=null
     })
@@ -1063,7 +1087,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       const supported = checked.filter(l => !merged.has(l) && l.proof === 'confirmed' && !l.buyer_excluded && isShown(l))
       const reason = recoveryReason(stored, { proposals: sorting.proposed, accepted: acceptedCount,
         confirmed: supported.length, named: supported.filter(l => l.person).length,
-        datedNeeded: !!hiring.patterns.length || /\b(last|past|since|recent|newly|days|weeks|months)\b/i.test(target),
+        datedNeeded: !!hiring.patterns.length || DATED_REQUEST.test(target),
         dated: supported.filter(l => l.date && !l.reason_stale && (l.date_on_page || l.date_proof === 'ats_structured')).length })
       recovery = { first_queries: rounds.initial.length, first_urls: byUrl.size,
         first_ready: stored?.ready ?? 0, target: readyTarget, reason, second_queries: 0, new_urls: 0, outcome: 'coverage_limit' }
@@ -1094,8 +1118,27 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       recovery.new_urls = byUrl.size - recovery.first_urls
       console.info(JSON.stringify({ type: 'buyer_search_recovery', job_id: deps.jobId, ...recovery }))
     }
+    const admitListed = async () => {
+      if (!listed.length) return
+      deps.onVerification?.('start')
+      let taken = 0
+      for (const lead of listed) {
+        await pulse(); deps.signal?.throwIfAborted()
+        if (taken >= LIST_ENOUGH || (deps.timeLeft && deps.timeLeft() < LIST_RESEARCH_MS)) break
+        // The search has the ready leads it was asked for: the rest of the list stays on screen and costs nothing more.
+        if (readyTarget && taken && ((await deps.readYield?.())?.ready ?? 0) >= readyTarget) break
+        const site = sourceIdentity(lead.evidence_url)
+        if (excludedAccount(lead.company, site) || duplicate(lead.company, site) || published.some(e => sameWebsite(e.site, lead.evidence_url))) continue
+        seen.push({ name: lead.company, site })
+        if (!await admit([lead])) break
+        taken++
+      }
+      if (taken) successfulBatches++
+      console.info(JSON.stringify({ type: 'buyer_list_research', job_id: deps.jobId, offered: listed.length, taken }))
+    }
     try {
     budget.wake=()=>{wake?.();wake=null}
+    if (listFirst) await admitListed()
     while(pending.length||peoplePending.length||!sourceFinished||!decided){
       await pulse();deps.signal?.throwIfAborted()
       if (budget.stop || !(await admissionRoom())) break
@@ -1309,6 +1352,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     checked.push(...group.filter(l=>!excludedAccount(l.company,accountHost(l.domain))));acceptedCount+=leads.length
     if (confirmedCount() >= limits.confirmed || acceptedCount >= limits.accepted) break
     }
+    if (!listFirst) await admitListed()
     } finally {sourceController.abort();await sourcing;await starting;await Promise.all(active);await requestsRunning}
     if(agentFailure)throw agentFailure
     if (recovery && recovery.outcome === 'coverage_limit') {
@@ -1325,7 +1369,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     checked.unshift(...requestLeads)
     await pulse();deps.signal?.throwIfAborted()
     if (interrupted.aborted) checkBilling(usage)
-    if(sourceFailure&&!byUrl.size)throw sourceFailure
+    if(sourceFailure&&!byUrl.size&&!listed.length)throw sourceFailure
     // The search's own budget is used up. This is where the search ends, with everything whose research had ended: a company
     // confirmed (stored the moment its research ended), a public request found, and (#1910) a company whose research ended
     // without confirming it, which goes to the person's review as it does in a search that ran to its end. Running out of room
@@ -1410,6 +1454,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // The parallel venue question can still be settling after a failed or invalid company plan, an abort or a budget stop.
     // It already handles its own rejection. Join it before copying usage totals into the result, preserving the original error.
     await pendingVenues
+    await pendingCompanies
     return result([], 'error', error instanceof Error ? error.message : 'buyer_search_failed', [], error instanceof Error ? error : new Error('buyer_search_failed'))
   }
 }

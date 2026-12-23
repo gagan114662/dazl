@@ -1,12 +1,15 @@
 import { savedCompetitor } from './competitor-hold.ts'
 import { runClaudeWebSearch, ClaudeSearchError, CLAUDE_SEARCH_MODEL, CLAUDE_COMPANY_FIRST_MAX_CALLS, COMPANY_FIRST_MAX_PUBLISHER_READS, type ClaudeSearchEstimate, type ClaudeSearchUsage } from '../llm/claude-web-search.ts'
 import { skipKinds } from '../search/skip-kinds.ts'
-import type { LiveProgress } from './live-progress.ts'
 import { tableExists } from '../outreach/send-budget.ts'
 import { scanModelProviders } from '../llm/subscription-provider.ts'
 import { onChatgptTest, withChatgptTestIn } from '../llm/chatgpt-test.ts'
 import { reviewedCriteria } from './brief-parts.ts'
 import { hermesSearchEnabled, runHermesDiscovery, seenPage } from '../search/hermes-search.ts'
+import { withCompanyList } from './company-list-store.ts'
+import type { CompanyList } from '../search/company-base.ts'
+import type { LiveProgress } from './live-progress.ts'
+import { readSellerProfile } from '../auth-db.ts'
 import { saveSearchBuyers } from './typed-offer.ts'
 import { searchCapByUser } from './search-cap.ts'
 import { applyCarriedExclusions } from './carry-exclusions.ts'
@@ -1690,9 +1693,14 @@ const RULED_OUT=new Set(['competitor_excluded','outside_service_area','buyer_fit
 // company the research ruled out, or one for which nothing readable was found, is dropped and counted, never listed.
 export const reviewableDiscovery=(l:CheckedLead):boolean=>!l.buyer_excluded&&!(l.contact_research&&(RULED_OUT.has(l.contact_research.reason)||l.contact_research.reason==='no_readable_source'))
 // What the running search has found and is checking, for the progress card. Only the attempt that owns the job writes it.
-export function saveLiveProgress(db: Database.Database, job: Job, progress: LiveProgress): void {
-  db.prepare("UPDATE scan_jobs SET live_progress = ? WHERE id = ? AND user_id = ? AND status = 'running' AND attempts = ?").run(JSON.stringify(progress), job.id, job.user_id, job.attempts)
+function saveProgress(db: Database.Database, job: Pick<Job, 'id' | 'user_id' | 'attempts'>, change: { list?: CompanyList; progress?: LiveProgress }): void {
+  const own = "id = ? AND user_id = ? AND status = 'running' AND attempts = ?", key = [job.id, job.user_id, job.attempts]
+  const row = db.prepare(`SELECT live_progress FROM scan_jobs WHERE ${own}`).get(...key) as { live_progress: string | null } | undefined
+  if (row) db.prepare(`UPDATE scan_jobs SET live_progress = ? WHERE ${own}`).run(withCompanyList(row.live_progress, change), ...key)
 }
+export const saveLiveProgress = (db: Database.Database, job: Pick<Job, 'id' | 'user_id' | 'attempts'>, progress: LiveProgress): void => saveProgress(db, job, { progress })
+// The companies that fit this search (#1910), stored beside its progress and kept when the search ends, however it ends.
+export const saveCompanyList = (db: Database.Database, job: Pick<Job, 'id' | 'user_id' | 'attempts'>, list: CompanyList): void => saveProgress(db, job, { list })
 
 function profileMatch(q: NonNullable<CheckedLead['qualification']>, now: number): Enrichment {
   return { connector: 'discover', kind: 'qualification',
@@ -2163,9 +2171,10 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     usedHermes = true
     if (!job.watch_id) known.push(...interruptedCompanies(db, job, sells?.offer || sells?.seller || null))
     const result = await runHermesDiscovery(
-      { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, location:job.location, exclude: known, ...(excludeAccounts.length ? { excludeAccounts } : {}), market, skip: sellerSkipKinds(db, job.user_id), criteria, reviewed },
+      { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, location:job.location, exclude: known, ...(excludeAccounts.length ? { excludeAccounts } : {}), market, skip: sellerSkipKinds(db, job.user_id), criteria, reviewed, ownSite: (await readSellerProfile(process.env.DATABASE_URL ? await getDb() : sqliteDb(db), job.user_id).catch(() => null))?.website },
       { apiKey: key, signal: undefined, jobId: job.id,
         readyTarget: configuredWantShown(),
+        onCompanies: list => saveCompanyList(db, job, list),
         readYield: () => discoverJobCounts(sqliteDb(db), job.user_id, job.id),
         ...(timeLimit ? { timeLeft: () => timeLimit.at - timeLimit.now() } : {}),
         onPlan: async plan=>{ await saveSearchBuyers(process.env.DATABASE_URL?await getDb():sqliteDb(db), job.user_id, sells?.offer ?? null, plan) }, onLeadVerified: websites.publish, onLeadWithdrawn: lead=>withdrawDiscoveryLead(db,job,lead), onDiscoveryProgress: progress=>saveLiveProgress(db,job,progress), onProgress: async()=>{ assertOwned(db,job); if(sharedScanQueue()){const queue=process.env.DATABASE_URL?await getDb():sqliteDb(db);await renewScanLeases(queue,sqliteDb(db),STALE_RUNNING_S)} }, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: hermesSearchEnabled() && (process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === job.user_id && id.trim() !== '*') ? Infinity : searchCapByUser(job.user_id) ?? Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8),
