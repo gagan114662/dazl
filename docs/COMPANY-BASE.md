@@ -20,6 +20,13 @@ unchecked. Ready keeps its own rules (`web/lib/scan`). The research then works t
 7. `GET /api/scan/companies/export` downloads every company the list keeps as one CSV file (#2550), with the email and phone as listed
    and unchecked. It reads the search host 400 companies at a time; an answer that fails part-way breaks the download instead of
    leaving it shorter than the list.
+8. Each company of a page and of the download carries what its own website publishes (#2550): the emails at its own domain and the
+   phones its pages show, each with the page it is on, and the day the site was read (UTC). `ops/company_base.py` reads them from a page
+   cache of raw HTML through `site_contacts` in `ops/contact_crawler.py` and fetches nothing itself: `Base(pages=...)` takes any object
+   whose `pages(host)` gives each cached page of that site as its address, HTML and read time. With no cache given, as the service
+   runs today, or none of a site's pages cached, a company shows none. The web keeps an email only at the company's own domain and
+   anything only from a page of its own site, or of the same name under another ending where its home page moved. Reading takes about
+   14 ms a page; the answer for each site is kept in memory for the last 100,000 sites read.
 
 ## Where it runs, and why
 
