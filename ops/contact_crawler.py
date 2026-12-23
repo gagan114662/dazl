@@ -315,6 +315,8 @@ FOREIGN = re.compile(r'(?:https?://|www\.)([\w.-]+\.[a-z]{2,24})|@([\w-]+(?:\.[\
 def mailbox_names(name):
     words = [unicodedata.normalize('NFKD', w).encode('ascii', 'ignore').decode().lower() for w in HONORIFIC.sub('', name).split()]
     words = [re.sub(r'[^a-z]', '', w) for w in words if w not in PARTICLES]
+    if len(words) < 2:
+        return set()
     first, last = words[0], words[-1]
     return {first + last, last + first, first[0] + last, first + last[0], last + first[0]} if len(first) >= 2 and len(last) >= 2 and first != last else set()
 
@@ -575,7 +577,8 @@ async def read_site(host, website, fetch, sleep=asyncio.sleep):
                 if urlsplit(url).scheme != 'https':
                     raise Stop('robots_error')
                 continue
-            if page.status >= 500 or page.status < 200 or 300 <= page.status < 400:
+            # A robots.txt sent as another type has an unread body: it is not taken for one without rules.
+            if page.status >= 500 or page.status < 200 or 300 <= page.status < 400 or (page.status < 400 and page.type not in TEXT_TYPES):
                 raise Stop('robots_error')
             robots = Robots('' if page.status >= 400 else page.body)
             if robots.delay > MAX_DELAY:

@@ -12,7 +12,7 @@ The rules are those of the search's own contact crawl (`web/lib/connectors/sitec
 
 - https only. A listed `http://` website is read over https, or not at all.
 - robots.txt is obeyed for the `dazl-contact-check` and `dazl` groups, else `*`, longest rule first (RFC 9309). A robots.txt that
-  cannot be reached or answers with a server error means the site is not read. A missing one (any 4xx) means no rule.
+  cannot be reached, answers with a server error or is sent as another type than text means the site is not read. A missing one (any 4xx) means no rule.
 - One request every 2 seconds to a site, or the robots.txt `Crawl-delay` when it is longer. Sites of one domain are read one at a time.
 - At most 5 pages: the home page and, of the links on it to the same site, the legal notice, the contact page, the team page and the
   about page, one of each.
