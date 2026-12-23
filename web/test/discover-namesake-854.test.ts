@@ -119,6 +119,23 @@ for (const [spread, replies] of Object.entries(replays)) test(`#854 the built-in
   if (spread === 'two passes') assert.match(followup, /Example First Credit Union[^\n]*example-first-east\.example/)
 })
 
+
+test('#854 same-name rows with unknown websites stay separate until their own proof resolves them', () => {
+  const parsed = parseLeads(JSON.stringify({ leads: [
+    { company, domain: null, signal: branch.signal, signal_date: branch.date, evidence_url: branch.url, evidence_quote: branch.quote },
+    { company, domain: null, signal: merger.signal, signal_date: merger.date, evidence_url: merger.url, evidence_quote: merger.quote },
+  ] }), 2)
+  assert.deepEqual(parsed.leads.map(row => [row.domain, row.evidence_url]), [[null, branch.url], [null, merger.url]])
+  assert.equal(parsed.parse_counts?.duplicate, 0)
+})
+
+test('#854 an exact proof repeat with unknown websites still fills the contact instead of taking another slot', () => {
+  const hit = { company, domain: null, signal: branch.signal, signal_date: branch.date, evidence_url: branch.url, evidence_quote: branch.quote }
+  const parsed = parseLeads(JSON.stringify({ leads: [hit, { ...hit, ...publishedContact }] }), 2)
+  assert.deepEqual(parsed.leads.map(row => [row.domain, row.evidence_url, row.person]), [[null, branch.url, 'Taylor Example']])
+  assert.equal(parsed.parse_counts?.duplicate, 1)
+})
+
 test('#854 an exact proof repeat fills the website without clearing the previously cited contact', () => {
   const hit = { company, signal: branch.signal, signal_date: branch.date, evidence_url: branch.url, evidence_quote: branch.quote }
   const parsed = parseLeads(JSON.stringify({ leads: [

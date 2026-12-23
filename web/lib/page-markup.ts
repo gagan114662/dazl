@@ -5,6 +5,28 @@ type Options = { quotes?: boolean; keepUnclosed?: boolean }
 type Tag = { start: number; end: number; opening: string; name: string; closing: boolean; hidden: boolean; bodyEnd?: number }
 const rawText = new Set(['script', 'style', 'noscript'])
 
+// Where the tag that opens at `start` ends (its '>'), or the page's length when it never does. A quoted '>' is still part of the tag:
+// never expose attribute contents as evidence. As in a browser, a quote opens a value only right after an attribute's '='. A stray
+// one (style="..."">) is part of a name; read as an opening quote it swallowed the page up to the next quote, and every one after it.
+export function tagEnd(html: string, start: number): number {
+  let state: 'tag' | 'gap' | 'name' | 'named' | 'before' | 'bare' = 'tag', quote = ''
+  for (let i = start + 1; i < html.length; i++) {
+    const c = html[i]
+    if (quote) { if (c === quote) { quote = ''; state = 'gap' } continue }
+    if (c === '>') return i
+    const space = c === ' ' || c === '\n' || c === '\t' || c === '\r' || c === '\f'
+    if (state === 'before') { if (c === '"' || c === "'") quote = c; else if (!space) state = 'bare' }
+    else if (state === 'bare') { if (space) state = 'gap' }
+    else if (state === 'tag') { if (space || (c === '/' && i > start + 1)) state = 'gap' }
+    else if (state === 'gap') { if (!space && c !== '/') state = 'name' }
+    else if (c === '=') state = 'before'
+    else if (c === '/') state = 'gap'
+    else if (space) state = 'named'
+    else state = 'name'
+  }
+  return html.length
+}
+
 function* tokens(html: string, options: Options): Generator<Tag> {
   const noClose = new Set<string>()
   for (let i = 0; i < html.length;) {
@@ -16,14 +38,7 @@ function* tokens(html: string, options: Options): Generator<Tag> {
       yield { start, end: i, opening: '', name: '', closing: false, hidden: true }
       continue
     }
-    // A quoted '>' is still part of the tag. Never expose attribute contents as evidence.
-    let quote = ''
-    for (i = start + 1; i < html.length; i++) {
-      const c = html[i]
-      if (quote) { if (c === quote) quote = '' }
-      else if (c === '"' || c === "'") quote = c
-      else if (c === '>') break
-    }
+    i = tagEnd(html, start)
     if (i === html.length) {
       yield { start, end: i, opening: '', name: '', closing: false, hidden: true }
       return

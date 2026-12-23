@@ -21,7 +21,7 @@ export function previewSignals(value: string) {
   return lines.map(({ text, line }) => {
     if (text.length > 200) return { line, message: 'Too long to check. Try a shorter sentence.' }
     const plan = compileTargeting(text)
-    if (!plan.root) return { line, message: 'No clear search condition found. Try a short English phrase with one specific event. Keep any exclusions.' }
+    if (!plan.root) return { line, message: 'No clear search condition found in this preview. Check the original signal. Keep any exclusions.' }
     const labels = new Map(planConditions(plan.root).map(({ cond }) => [cond.id, cond.text] as const))
     const reading = wording(plan.root, labels)
     const caution = plan.ambiguities.length || plan.unproven.length ? ' This may be incomplete. Rephrase and check again.' : ''

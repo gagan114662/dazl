@@ -92,6 +92,7 @@ test('#2259 a conflicting region in an About office heading prevents location pr
 for (const [heading, about] of [
   ['Our partners', headingDirectory('Our partners')],
   ['Clients', `<section><header><h2>Clients</h2></header><div>${directory}</div></section>`],
+  ['a client eyebrow wrapped with an office heading', `<section><header><p>Clients</p><h2>Locations</h2></header><ul>${directory.replace(/^<p>Offices<\/p><ul>|<\/ul>$/g, '')}</ul></section>`],
   ['a client heading with a subtitle', `<section><div><h2>Our clients</h2><p>Teams we serve</p></div><div>${directory}</div></section>`],
 ] as const) {
   test(`#2259 an address under ${heading} does not place a guessed site`, async t => {
