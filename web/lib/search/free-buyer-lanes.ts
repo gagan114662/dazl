@@ -49,8 +49,8 @@ export async function resolvePlace(location:string,signal?:AbortSignal,fetchImpl
  const places=await geocode(location,signal,fetchImpl),found=Array.isArray(places)?places[0]:null
  const [s,n,w,e]=Array.isArray(found?.boundingbox)?found.boundingbox.map(Number):[]
  if(![s,n,w,e].every(Number.isFinite)||s>=n||w>=e)return null
- const country=found.address?.country_code,shape=found.geojson
- return {box:[s,w,n,e],country:typeof country==='string'&&/^[a-z]{2}$/i.test(country)?country.toUpperCase():null,
+ const code=String(found.address?.country_code??''),country=/^[a-z]{2}$/i.test(code)?code.toUpperCase():null,shape=found.geojson
+ return {box:[s,w,n,e],country,
   shape:shape?.type==='Polygon'||shape?.type==='MultiPolygon'?{type:shape.type,coordinates:shape.coordinates}:null}
 }
 export async function osmBuyerListings(location:string,types:string[],signal?:AbortSignal,fetchImpl:typeof fetch=fetch):Promise<HermesSearchResult[]>{
