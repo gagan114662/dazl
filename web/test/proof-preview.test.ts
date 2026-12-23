@@ -79,6 +79,16 @@ bothEngines('loadProofInput: reads only the owning tenant\'s run and its own lea
   assert.equal(p.status === 'ready' && p.companies[0].company, 't1 company')
 })
 
+bothEngines('loadProofInput carries event type into the event-request hold', async ({ db }) => {
+  await db.run("INSERT INTO scan_jobs (id, user_id, status, business_name, industry, location, query) VALUES ('job-event-kind', 't1', 'pending', 'Synthetic', 'software', 'Toronto', 'Companies that raised funding')")
+  await db.run("UPDATE scan_jobs SET status = 'running' WHERE id = 'job-event-kind'")
+  await db.run("INSERT INTO leads (id, scan_job_id, company, signal, source_url, evidence_excerpt, event_date, date_status, event_date_proof, signal_kind, source_kind, confidence, score) VALUES ('event-kind-lead', 'job-event-kind', 'Wrong Event Co', 'Won a customer', 'https://news.test/wrong-event', 'We won a customer.', ?, 'unverified', 'page_bound', 'customer_win', 'discover', 80, 70)", [day(5)])
+  await db.run("UPDATE scan_jobs SET status = 'done', finished_at = ? WHERE id = 'job-event-kind'", [Math.floor(NOW / 1000)])
+  const loaded = await loadProofInput(db, 't1', 'job-event-kind', { inferredOffer: OFFER, spendUsd: null, now: NOW })
+  assert.equal(loaded?.leads[0].window_held, true)
+  assert.deepEqual(buildProofPreview(loaded!, NOW), { status: 'hold', runId: 'job-event-kind', reason: 'no_usable_results' })
+})
+
 test('HOLD: every emitted field obeys the privacy contract, URLs included; impossible calendar dates are rejected', () => {
   const p = buildProofPreview(input([
     lead({ id: 'a', company: 'Acme (owner@acme.test)', score: 99 }),
