@@ -18,6 +18,14 @@ Status as of October 22, 2026. Code and automated tests are not the same as a pa
 | Campaign counts | Sent, replies, permanent bounces and opt-outs | "No bounce reported" means sent minus recorded permanent bounces, not confirmed delivery. Opens and bookings are not tracked. |
 | Source workers | Separate optional connector services | Retained dependencies, not a claim that every connector has passed a live test. See each worker's documented coverage and platform restrictions. |
 
+### Ready leads
+
+Ready requires an eligible address published by the company and a stored positive check: either mail routing for its domain or acceptance of that mailbox.
+An eligible company inbox can count when the company publishes no address for the named buyer; it is labelled “company inbox”.
+Domain routing is labelled “mail server found, mailbox not checked”. Inferred, refused and unchecked addresses do not count.
+Published contact evidence stays visible, and LinkedIn and public-post replies remain separate manual routes.
+A positive check is not a guarantee of delivery.
+
 ### Send safeguards
 
 - The approved recipient, subject and body are checked before sending. Editing a sequence removes its approval.

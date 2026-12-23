@@ -4,7 +4,7 @@
 // On the Db layer (SQLite or Postgres). A caller still on the synchronous store runs discoverStoredSql itself and hands the rows over.
 import type { Db } from '../db/client.ts'
 import { windowHeld } from '../outreach/currentness.ts'
-import { discoverCounts, discoverPublicBodyHeld, discoverState, type DiscoverCounts, type DiscoverState } from './card.ts'
+import { discoverCounts, discoverPublicBodyHeld, discoverState, type DiscoverCounts, type DiscoverState, type DiscoverStateLead } from './card.ts'
 
 // The columns of a lead its state is read from, for a caller that reads the workspace's own lead rows itself (aliased `l`). The
 // caller selects its search's columns beside them: j.query, j.icp, j.run_budget, and j.offer and j.seller for the public-body rule
@@ -21,10 +21,10 @@ const leadsSql = (n: number) => `SELECT l.id, l.scan_job_id, l.review_reason, l.
 // counts as Ready in the header and campaign counts exactly as it does on the lead's own card; without it the counts held every
 // undated MATCH 80+ lead in Research while its card said Ready (prod search 2026-12-15, Halifax dental clinics).
 export const discoverStoredSql = (n: number) => `SELECT e.lead_id, e.kind, e.connector, e.value, e.label, e.source_url, e.retrieved_at,
-    CASE WHEN s.email IS NULL THEN 0 ELSE 1 END AS suppressed
+    CASE WHEN e.kind = 'email' AND EXISTS (SELECT 1 FROM suppressions s WHERE s.email = LOWER(TRIM(e.value))
+      AND (s.tenant_id = e.tenant_id OR s.reason = 'unsubscribe')) THEN 1 ELSE 0 END AS suppressed
   FROM lead_enrichments e JOIN leads l ON l.id = e.lead_id
   JOIN scan_jobs j ON j.id = l.scan_job_id AND j.user_id = ?
-  LEFT JOIN suppressions s ON e.kind = 'email' AND s.tenant_id = e.tenant_id AND s.email = LOWER(TRIM(e.value))
   WHERE e.tenant_id = ? AND l.scan_job_id IN (${marks(n)}) AND l.source_kind = 'discover'
   AND ((e.connector = 'discover' AND e.kind IN ('person', 'email', 'linkedin', 'request_reply', 'qualification')) OR e.kind = 'deliverability')
   AND e.value != '' ORDER BY e.retrieved_at, e.id`
@@ -33,7 +33,8 @@ export const discoverNoTable = (e: unknown): DiscoverStoredRow[] => { if (/no su
 
 // lead id -> state, per search. A search with no discovery lead has no entry. Rows that are not discovery leads are ignored.
 export type DiscoverStates = Map<string, Map<string, DiscoverState>>
-export function discoverStatesFromRows(rows: DiscoverLeadRow[], stored: DiscoverStoredRow[], now = new Date()): DiscoverStates {
+type StateOf = (lead: DiscoverStateLead) => DiscoverState
+export function discoverStatesFromRows(rows: DiscoverLeadRow[], stored: DiscoverStoredRow[], now = new Date(), stateOf: StateOf = discoverState): DiscoverStates {
   const byLead = new Map<string, DiscoverStoredRow[]>()
   for (const r of stored) byLead.set(r.lead_id, [...(byLead.get(r.lead_id) ?? []), r])
   const out: DiscoverStates = new Map()
@@ -44,25 +45,27 @@ export function discoverStatesFromRows(rows: DiscoverLeadRow[], stored: Discover
     const window_held = l.window_held || windowHeld({ ...l, query: l.query ?? null, icp: l.icp ?? null }, now)
     const enrichments = byLead.get(l.id) ?? []
     // gate_held: the required check of the older engine never applies to a discovery lead (lib/scan/held-state.ts answers null for one)
-    job.set(l.id, discoverState({ ...l, window_held, gate_held: false, public_body_held: discoverPublicBodyHeld({ ...l, enrichments }, l), enrichments }))
+    job.set(l.id, stateOf({ ...l, window_held, gate_held: false, public_body_held: discoverPublicBodyHeld({ ...l, enrichments }, l), enrichments }))
     out.set(l.scan_job_id, job)
   }
   return out
 }
 // For a caller that has already read the lead rows: one more read, and none when no row is a discovery lead.
-export async function discoverStatesOfDb(db: Db, tenantId: string, rows: DiscoverLeadRow[], now = new Date()): Promise<DiscoverStates> {
+export async function discoverStatesOfDb(db: Db, tenantId: string, rows: DiscoverLeadRow[], now = new Date(), stateOf: StateOf = discoverState): Promise<DiscoverStates> {
   const jobIds = [...new Set(rows.filter(r => r.source_kind === 'discover').map(r => r.scan_job_id))]
   if (!jobIds.length) return new Map()
   let stored: DiscoverStoredRow[]
   try { stored = await db.all<DiscoverStoredRow>(discoverStoredSql(jobIds.length), [tenantId, tenantId, ...jobIds]) } catch (e) { stored = discoverNoTable(e) }
-  return discoverStatesFromRows(rows, stored, now)
+  return discoverStatesFromRows(rows, stored, now, stateOf)
 }
-export async function discoverStatesForDb(db: Db, tenantId: string, jobIds: string[], now = new Date()): Promise<DiscoverStates> {
+export async function discoverStatesForDb(db: Db, tenantId: string, jobIds: string[], now = new Date(), stateOf: StateOf = discoverState): Promise<DiscoverStates> {
   if (!jobIds.length) return new Map()
-  return discoverStatesOfDb(db, tenantId, await db.all<DiscoverLeadRow>(leadsSql(jobIds.length), [tenantId, ...jobIds]), now)
+  return discoverStatesOfDb(db, tenantId, await db.all<DiscoverLeadRow>(leadsSql(jobIds.length), [tenantId, ...jobIds]), now, stateOf)
 }
-// One search's counts; null when it has no discovery lead (an older search keeps its own counts).
-export async function discoverJobCounts(db: Db, tenantId: string, jobId: string): Promise<DiscoverCounts | null> {
-  const s = (await discoverStatesForDb(db, tenantId, [jobId])).get(jobId)
+// One search's counts; null when it has no discovery lead (an older search keeps its own counts). A running scan's own stops (its
+// second search round and its company-list research) pass discoverStateBeforeRouting (lib/discover/card.ts); every count a person
+// sees keeps the default.
+export async function discoverJobCounts(db: Db, tenantId: string, jobId: string, stateOf: StateOf = discoverState): Promise<DiscoverCounts | null> {
+  const s = (await discoverStatesForDb(db, tenantId, [jobId], new Date(), stateOf)).get(jobId)
   return s ? discoverCounts(s.values()) : null
 }

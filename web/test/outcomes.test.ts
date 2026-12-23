@@ -2,10 +2,20 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { outcomes, type OutcomeMsg, type OutcomeReply, type RepliesPage } from '../lib/outcomes.ts'
 import type { PreviewLead } from '../lib/journey.ts'
+import { routedDomain } from './helpers/mailbox-evidence.ts'
 import { ownSiteBuyerRows } from './helpers/own-site-buyer.ts'
 
-const lead = (id: string, o: Partial<PreviewLead> = {}): PreviewLead => ({ id, company: `Co ${id}`, signal: 's', source_url: 'https://n.example/a', evidence_excerpt: 'q', event_date: '2026-10-01', date_status: 'unverified', day_verified: true, review_reason: null, fit: 4, intent: 4, why: 'w', icp_match: null, company_domain: `${id}.example`, contact: `a@${id}.example`, quarantined_at: null, confidence: 90, human_confirmed_at: null, currentness_held: false, window_held: false, enrichments: ownSiteBuyerRows(`${id}.example`), ...o })   // #1037: names its buyer on its own site
-const msg = (id: string, lead_id: string, status: string): OutcomeMsg => ({ id, lead_id, to_email: `a@${lead_id}.example`, subject: 'Hi', status, created_at: 1, sent_at: status === 'sent' ? 2 : null })
+const hostOf = (id: string) => `dental-${id}.example`
+const contactOf = (id: string) => `dana.reyes@${hostOf(id)}`
+const lead = (id: string, o: Partial<PreviewLead> = {}): PreviewLead => {
+  const host = hostOf(id), contact = contactOf(id)
+  return { id, company: `Bright Dental ${id}`, signal: 'Opened a second clinic', source_url: `https://${host}/news/second-clinic`,
+    evidence_excerpt: `Bright Dental opened a second clinic. Contact Dana Reyes at ${contact}.`,
+    event_date: '2026-10-01', date_status: 'unverified', day_verified: true, review_reason: null, fit: 4, intent: 4, why: 'Opened a clinic',
+    icp_match: null, company_domain: host, contact, quarantined_at: null, confidence: 90, human_confirmed_at: null,
+    currentness_held: false, window_held: false, enrichments: [...ownSiteBuyerRows(host), routedDomain(host)], ...o }
+}
+const msg = (id: string, lead_id: string, status: string): OutcomeMsg => ({ id, lead_id, to_email: contactOf(lead_id), subject: 'Hi', status, created_at: 1, sent_at: status === 'sent' ? 2 : null })
 const reply = (lead_id: string | null, classification: string): OutcomeReply => ({ gmail_id: `g${lead_id}${classification}`, thread_id: `t${lead_id}${classification}`, lead_id, from_email: 'x@y.example', excerpt: 'e', classification, received_at: 3, company: null, lead_name: null, stopped: null })
 const J = 'a'.repeat(24)
 const page = (threads: OutcomeReply[], complete = true, needsOwner = threads.length): RepliesPage => ({ threads, complete, needsOwner })
@@ -15,7 +25,7 @@ test('sorts one play into opportunities, drafts, approved-unsent, sent, conversa
     leads: [lead('1'), lead('2'), lead('3', { review_reason: 'identity_mismatch' })],
     messages: [msg('m1', '1', 'draft'), msg('m2', '2', 'approved'), msg('m3', '2', 'sent'), msg('m4', '1', 'uncertain'), msg('other', 'zz', 'draft')],
     replies: page([reply('2', 'positive'), reply('1', 'other'), reply('1', 'opt_out'), reply('2', 'auto'), reply('zz', 'positive'), reply(null, 'positive')]) })
-  assert.equal(o.split?.opportunities.length, 2)
+  assert.deepEqual(o.split?.opportunities.map(l => l.id), ['1', '2'])
   assert.deepEqual(o.drafts?.map(m => m.id), ['m1'], 'another play\'s draft is never counted')
   assert.deepEqual(o.approved?.map(m => m.id), ['m2'])
   assert.deepEqual(o.sent?.map(m => m.id), ['m3'])

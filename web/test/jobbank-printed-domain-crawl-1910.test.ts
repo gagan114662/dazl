@@ -8,6 +8,7 @@ import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { PAGE_PROVEN_EMAIL_LABEL } from '../lib/discover/card.ts'
 import { discoverStatesForDb } from '../lib/discover/state-db.ts'
 import { createJob, listLeads } from '../lib/scan/store.ts'
+import { routedDomain } from './helpers/mailbox-evidence.ts'
 
 const company = 'Aspen Dental'
 const site = 'https://cedarfield.example/'
@@ -24,7 +25,6 @@ async function crawl(t: TestContext, source: string, finalUrl: string, city: str
     .run('L', job, company, 'Hiring in Toronto', source, 90, 90)
   if (replay) {
     const day = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)
-    // 4fb339bc (#2197): READY needs a specific reason (a why or signal of 20+ characters) beside the grade
     const why = 'Hiring two dental assistants for its Toronto clinic.'
     db.prepare("UPDATE leads SET source_kind = 'discover', event_date = ?, fit = 4, intent = 4, why = ? WHERE id = 'L'").run(day, why)
     db.prepare(`INSERT INTO leads (id, scan_job_id, company, company_domain, signal, source_url,
@@ -34,6 +34,7 @@ async function crawl(t: TestContext, source: string, finalUrl: string, city: str
       addEnrichment(db, 'T', 'ready', { connector: 'discover', kind, value, label: kind === 'email' ? PAGE_PROVEN_EMAIL_LABEL : 'fixture',
         source_url: 'https://buyer.example/team', source_date: day, retrieved_at: Date.parse(day) / 1000, confidence: null })
     }
+    addEnrichment(db, 'T', 'ready', routedDomain('buyer.example', Date.parse(day) / 1000))
   }
   const reads: string[] = []
   await crawlJob(db, 'T', job, {

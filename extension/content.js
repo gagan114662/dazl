@@ -8,12 +8,12 @@ const first = (root, sels) => { for (const s of sels) { const e = root.querySele
 async function scroll(times) {
   for (let i = 0; i < times; i++) { window.scrollBy(0, Math.round(window.innerHeight * 0.9)); await sleep(1500) }
 }
-function cards(cardSel, nameSels, titleSels) {
+function cards(cardSel, nameSels, titleSels, commentSels = []) {
   const out = []
   for (const card of document.querySelectorAll(cardSel)) {
     const a = card.querySelector('a[href*="/in/"]')
     if (!a) continue
-    out.push({ href: a.getAttribute('href'), name: text(first(card, nameSels)) || text(a), title: text(first(card, titleSels)) })
+    out.push({ href: a.getAttribute('href'), name: text(first(card, nameSels)) || text(a), title: text(first(card, titleSels)), comment: text(first(card, commentSels)) })
   }
   return out
 }
@@ -25,7 +25,8 @@ function companyPeople() {
 function postEngagement() {
   return X.people(cards('article.comments-comment-entity, article.comments-comment-item, .comments-comment-item',
     ['.comments-comment-meta__description-title', '.comments-post-meta__name-text', '[aria-hidden="true"]'],
-    ['.comments-comment-meta__description-subtitle', '.comments-post-meta__headline']))
+    ['.comments-comment-meta__description-subtitle', '.comments-post-meta__headline'],
+    ['.comments-comment-item__main-content']))
 }
 function profile() {
   const name = text(first(document, ['main h1', 'h1']))
