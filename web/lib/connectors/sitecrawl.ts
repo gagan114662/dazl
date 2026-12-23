@@ -1542,7 +1542,8 @@ function linkedCountryIdentity(html: string, url: string, site: string, company:
     }
     const name = text.join(' ').trim()
     const hostLabel = name.toLowerCase().replace(/^https?:\/\//, '').replace(/^www\.|\/$/g, '')
-    if (norm(name) === companyKey || (companyPage && hostLabel === site)) return true
+    const directoryWebsite = /^(?:visit\s+)?website$/i.test(name) && labelMatches(nameLabel(target.hostname), companyKey)
+    if (norm(name) === companyKey || (companyPage && (hostLabel === site || directoryWebsite))) return true
   }
   return false
 }

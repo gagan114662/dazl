@@ -86,6 +86,12 @@ test('#2259: a Canada-wide publisher link keeps the inbox when the company print
   assert.deepEqual(await run(canadian, ['Canada'], { linked: true, quote: canadian.company }), kept(canadian, 'evidence_link_domain_label'))
 })
 
+for (const linkText of ['Website', 'Visit website']) {
+  test(`#2259: a company-specific directory link labeled ${linkText} keeps the published inbox on a Canada-wide search`, async () => {
+    assert.deepEqual(await run(canadian, ['Canada'], { linked: true, quote: canadian.company, linkText }), kept(canadian, 'evidence_link_domain_label'))
+  })
+}
+
 test('#2259: a US-wide guess keeps the inbox when its ZIP address matches the directory evidence', async () => {
   assert.deepEqual(await run(american, ['United States']), kept(american, 'name_probe'))
 })
