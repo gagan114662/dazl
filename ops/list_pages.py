@@ -52,12 +52,10 @@ def kind(url, first):
     """What a page is to the team read, which reads team pages first: the home page, or a team, about or contact page by its path."""
     if first:
         return 'home'
-    path = urlsplit(url).path
-    if company_pages.PEOPLE.search(path):
-        return 'team'
-    for word in ('about', 'contact'):
-        if word in path.lower():
-            return word
+    path = urlsplit(url).path.lower()
+    for word, name in (('team', 'team'), ('staff', 'team'), ('people', 'team'), ('about', 'about'), ('contact', 'contact')):
+        if word in path:
+            return name
     return None
 
 
