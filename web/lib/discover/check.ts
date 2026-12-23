@@ -4,7 +4,7 @@ import { atsPostingRef } from '../sources/ats-posting.ts'
 // Reads a lead's proof page ourselves and labels the lead. It never hides one (launch brief, Step 3): a page we could not
 // read, or that does not name the company, lowers what we say about the lead and is shown to the user as such.
 import type { DiscoveredLead, SeenPage } from './agent.ts'
-import { directEmployerConflict } from './enrich.ts'
+import { directEmployerConflict, siteNamesCompany } from './enrich.ts'
 import { pageReadings } from './page-copies.ts'
 import { emailsInText } from '../outreach/published-email.ts'
 import { revealEmails } from '../people/email-reveal.ts'
@@ -271,7 +271,10 @@ export async function checkEmailSource<T extends Pick<DiscoveredLead, 'email' | 
     }
     // Every reading of the cited page this run holds is checked, not only the one that proves the address (lib/discover/page-copies.ts).
     const readings = page ? [page, ...seen.filter(item => item !== page && emailPageKey(item.url) === key)].flatMap(pageReadings) : []
-    if (page && (!lead.company || !lead.person || !directEmployerConflict(lead.company, lead.person, lead.title ?? null, email, { ...page, copies: readings.slice(1) }, lead.domain ?? null))) return lead
+    // The buyer's own staff heading shields a contact only on a website of the buyer's that names it, as in verifyContact.
+    const { company, domain, person } = lead
+    const own = company && domain && readings.some(reading => !!reading.text && siteNamesCompany(company, domain, reading.text)) ? domain : null
+    if (page && (!company || !person || !directEmployerConflict(company, person, lead.title ?? null, email, { ...page, copies: readings.slice(1) }, own))) return lead
   }
   return { ...lead, email: null, email_source_url: null }
 }
