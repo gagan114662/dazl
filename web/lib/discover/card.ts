@@ -129,7 +129,7 @@ export function discoverContact(l: { source_kind?: string | null; name?: string 
     const doctor = /^dr\.?\s/i.test(person.name) || /\b(?:dentist|doctor|dds|dmd|[a-z]*odontist)\b/i.test(person.title ?? '')
     return nameBound(local, person.name) || (doctor && nameBound(local.replace(/^dr[._-]?/, ''), person.name))
   }
-  const named = mails.filter(own)
+  const named = mails.filter(row => own(row) && !inboxes.some(inbox => inbox.value!.trim().toLowerCase() === row.value!.trim().toLowerCase()))
   const e = named.find(row => emailOnCompanySite(row.value!, row.source_url, l.company_domain))
     ?? named[0]
   const sharedInbox = mails.some(r => isGenericInbox(r.value)), otherAddress = mails.some(r => !isGenericInbox(r.value) && !own(r))

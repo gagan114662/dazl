@@ -23,7 +23,7 @@ import { parse, type DefaultTreeAdapterMap } from 'parse5'
 import { emailsInHtml } from '../scan/emails-in-html.ts'
 import { scanLookupAll } from '../net/scan-dns.ts' // #1463: c-ares, never a libuv pool thread
 import { isIP } from 'node:net'
-import { guardedLookup, isPublicIp } from '../scan/fetch-page.ts'
+import { guardedLookup, htmlToText, isPublicIp } from '../scan/fetch-page.ts'
 import { audit, addEnrichment, recordCrawlPage, type Enrichment } from './store.ts'
 import { DOMAIN_UNRESOLVED_KIND, DOMAIN_UNRESOLVED_TOKEN } from './domain-unresolved.ts'
 export { DOMAIN_UNRESOLVED_KIND, DOMAIN_UNRESOLVED_TOKEN, domainUnresolvedWords } from './domain-unresolved.ts'
@@ -2206,7 +2206,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
     // identity check. Site-level outcomes (robots, unreachable) are the same for every lead and are reused as they are.
     type Crawled = Awaited<ReturnType<typeof crawlSite>>
     const siteRead = new Map<string, Crawled>()
-    const strictSeenForRead = new WeakMap<Crawled, Map<string, { cards: ReturnType<typeof strictOwnContactCards>; at: number }>>()
+    const strictSeenForRead = new WeakMap<Crawled, Map<string, { cards: ReturnType<typeof strictOwnContactCards>; shared: string[]; at: number }>>()
     type SharedReads = { deadline: number; pages: number; responses: Map<string, Awaited<ReturnType<Get>>>; fetchedAt: Map<string, number> }
     const sharedReads = new Map<string, SharedReads>()
     const hintedRead = new Map<string, Map<string, Crawled>>()
@@ -2242,7 +2242,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
       // Every page the crawl fetches is recorded with its exact URL and its own completion time (#871); the email
       // finder keeps riding the same callback when enabled. The crawl runs under an intrinsic wall-clock budget so a
       // slow host or a polite per-host gap cannot stretch one site's read past CRAWL_BUDGET_MS.
-      const strictSeen = new Map<string, { cards: ReturnType<typeof strictOwnContactCards>; at: number }>()
+      const strictSeen = new Map<string, { cards: ReturnType<typeof strictOwnContactCards>; shared: string[]; at: number }>()
       const onPage = (html: string, url: string, status: number) => {
         const at = sharedReads.get(cand)?.fetchedAt.get(url) ?? Math.floor((deps.now ?? Date.now()) / 1000)
         if (companyFirstContacts) {
@@ -2252,10 +2252,10 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
             if (page.protocol === 'https:' && !page.port && !page.username && !page.password && !page.search && !page.hash &&
                 page.href === url && (page.hostname.replace(/^www\./, '') === cand || page.hostname.endsWith(`.${cand}`))) {
               // Qodo #1553: the crawl reaches an own subdomain only through the site's own redirect (app.uare.ai/site); its cards are the site's
-              strictSeen.set(url, { cards: strictOwnContactCards(html, cand), at })
+              strictSeen.set(url, { cards: strictOwnContactCards(html, cand), shared: htmlToText(html, true).shared_company_emails.map(item => item.address), at })
             }
           }
-          return // no reveal, inferred pattern, guessed or alternative display addresses
+          return // no inferred pattern, guessed or alternative display addresses
         }
         if (displayCountry && status === 200) {
           // Display-only observations require the literal address; do not decode obfuscation here.
@@ -2433,6 +2433,9 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         // visit is withheld or cannot re-read the company page.
         // A previous run may also have copied the old shared inbox onto the
         // discovery card. Withdraw both copies before checking the site again.
+        db.prepare(`DELETE FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'discover' AND kind = 'email'
+          AND lower(value) IN (SELECT lower(value) FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'discover' AND kind = 'email' AND label = ?)`)
+          .run(tenantId, l.id, tenantId, l.id, COMPANY_INBOX_LABEL)
         db.prepare(`DELETE FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND (
           (connector = 'sitecrawl' AND kind IN ('person', 'email', 'phone', 'contact', 'company_phone', 'company_route'))
           OR (connector = 'discover' AND kind = 'email' AND label = ?))`).run(tenantId, l.id, COMPANY_INBOX_LABEL)
@@ -2914,7 +2917,10 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         // contact@ ...) counts as its contact when no named person's own address is published. Stored as the company route, from a
         // site read for THIS lead (established or identity-confirmed) and printed on that site, never press, support, careers or billing.
         if (allowed || confirmedSite) {
-          const row = companyRouteRow(r.found, site, Math.floor((deps.now ?? Date.now()) / 1000), today)
+          const shared = [...(strictPages ?? [])].flatMap(([url, page]) => page.shared.map(value => ({ url, value, at: page.at })))
+            .find(item => item.value.length <= 254 && item.url.length <= 500 && sameSite(item.value.split('@')[1] ?? '', site) && contactPageOnSite(item.url, site) && isFounderRoute({ connector: 'sitecrawl', kind: 'email', value: item.value, source_url: item.url }) && (!ownOrigin || new URL(item.url).origin === ownOrigin))
+          const row = shared ? { connector: 'sitecrawl', kind: 'company_route', value: shared.value, label: COMPANY_ROUTE_LABEL, confidence: null, source_url: shared.url, source_date: today, retrieved_at: shared.at }
+            : companyRouteRow(r.found, site, Math.floor((deps.now ?? Date.now()) / 1000), today)
           if (row && allowedContact({ email: row.value })) { addEnrichment(db, tenantId, l.id, row); n++; routeStored = true }
         }
         // #1122 step 3: still no buyer on a confirmed site that links exactly one LinkedIn company page -> one read of that page's People

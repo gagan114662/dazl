@@ -921,11 +921,11 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         if (shown && hasContact(l) && !prior.contact && sameSite && (prior.lead.domain || l.domain)) {
           // Keep the first event, its URL, date, confidence and proof together.
           // The second page is a source for the contact alone.
-          const { person, title, person_source_url, email, email_source_url, linkedin_url,
+          const { person, title, person_source_url, email, email_source_url, email_company_inbox, linkedin_url,
             likely_email, likely_email_source_url, contact_research } = l
           prior.contact = true
           prior.lead = { ...prior.lead, domain: prior.lead.domain ?? l.domain, person, title, person_source_url,
-            email, email_source_url, linkedin_url, likely_email, likely_email_source_url, contact_research }
+            email, email_source_url, email_company_inbox, linkedin_url, likely_email, likely_email_source_url, contact_research }
           await deps.onLeadVerified?.(prior.lead)
         }
         return

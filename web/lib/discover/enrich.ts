@@ -104,6 +104,16 @@ const legalName = (value:string):string => {
  if(words[0]==='the')words.shift()
  return words.join(' ')
 }
+const legalForm = (value:string):string => {
+ const words=fold(value).match(/[a-z0-9]+/g)??[]
+ const suffix:string[]=[]
+ while(words.length&&LEGAL_FORM.includes(words.at(-1)!))suffix.unshift(words.pop()!)
+ return suffix.map(word=>({limited:'ltd',corporation:'corp',company:'co'} as Record<string,string>)[word]??word).join(' ')
+}
+const sameLegalName = (a:string,b:string):boolean => {
+ const left=legalForm(a),right=legalForm(b)
+ return !!legalName(a)&&legalName(a)===legalName(b)&&(!left||!right||left===right)
+}
 /** Join only an explicit indexed employer field to a role-only profile headline.
  * This remains search metadata, never a fetched biography, email or date proof. */
 function observedProfileHeadline(page:SeenPage|undefined,company:string):string{
@@ -119,7 +129,7 @@ function observedProfileHeadline(page:SeenPage|undefined,company:string):string{
  const rest=title.match(/^.*?\s[-–—|]\s([\s\S]*)$/)?.[1]
  if(!rest||/\b(?:at|with)\s|@|\s[-–—|]\s/i.test(rest)||/\b(?:ex|former|formerly|previously|past|retired|emeritus|assistant to)\b/i.test(snippet))return title
  const employer=snippet.match(/(?:^|[·•\n])\s*Experience:\s*([^·•\n]+)/i)?.[1]?.trim()
- return employer&&legalName(employer)===legalName(company)?title+' - '+employer:title
+ return employer&&sameLegalName(employer,company)?title+' - '+employer:title
 }
 // Letters after a name that are not part of it: dotted abbreviations (b.ed., ph.d, p.eng.) and common designations, at the end only.
 const CREDENTIALS = /(?:\s+(?:(?:[a-z]{1,4}\.){1,3}[a-z]{0,4}\.?|mba|cpa|cfa|phd|pmp|rece|cga|cma|ca|msc|bsc|ba|ma|md|jd|llb|llm|peng|cfp|crp|sres|abr|csc)(?=\s|$))+\s*$/
@@ -530,7 +540,7 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     ? [personPage] : personPage.split(/\r?\n[ \t]*\r?\n/)
   const schemaPeople=(url:string|null)=>url?seen.get(url)?.structured_contacts??[]:[]
   const schemaEmployer=(employer:string|null,url:string|null)=>employer
-    ? !!legalName(employer)&&verifiedCompanyNames(lead.company,domain,seen).some(name=>legalName(name)===legalName(employer))
+    ? !(legalName(employer)===legalName(lead.company)&&legalForm(employer)&&legalForm(lead.company)&&legalForm(employer)!==legalForm(lead.company))&&verifiedCompanyNames(lead.company,domain,seen).some(name=>sameLegalName(name,employer))
     : ownPage(url)&&isPeoplePageExact(url??'')
   const schemaPerson=person&&isPersonName(person)&&title&&schemaPeople(candidate.person_source_url).some(record=>samePerson(person,record.name)&&record.role&&containsPhrase(record.role.replace(/&/g,' and '),title.replace(/&/g,' and '))&&!/\b(?:former|retired|emeritus|assistant to)\b/i.test(record.role)&&schemaEmployer(record.employer,candidate.person_source_url))
   // A company page can publish a partner's mailbox; proximity alone does not override explicit contrary employment evidence.

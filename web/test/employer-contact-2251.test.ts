@@ -368,3 +368,23 @@ test('comma-separated staff headings still identify a shared company mailbox', (
   assert.equal(result.email, address)
   assert.equal(result.email_company_inbox, true)
 })
+
+for (const title of [null, 'Director']) test(`#2251 rejects a different explicit legal form with ${title ?? 'no proposed role'}`, () => {
+  const url = 'https://harbor-works.example/team', email = 'alex@outside.example'
+  const lead = { company: 'Harbor Works LLC', domain: 'harbor-works.example', person: null } as never
+  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title, person_source_url: url, email, email_source_url: url, linkedin_url: null }
+  const page = { url, title: 'Our Team', page_age: null, text: `Alex Ellis Director ${email}`, structured_contacts: [{ name: 'Alex Ellis', role: 'Director', employer: 'Harbor Works Inc', email }] }
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
+})
+
+test('group-recipient links alone do not establish a shared company mailbox', () => {
+  const url = 'https://harbor-works.example/team', email = 'alex@harbor-works.example'
+  const link = `<a href="mailto:${email},casey@harbor-works.example">Email the team</a>`
+  const html = `<article><h3>Alex Ellis</h3><p>Director</p>${link}</article><article><h3>Casey Ward</h3><p>Manager</p>${link}</article><footer>${link}</footer>`
+  const page = seenPage(url, { ...htmlToText(html, true), retrievedAt: 1 })
+  assert.equal(page.shared_company_emails?.length, 0)
+  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
+  const result = verifyContact({ company: 'Harbor Works', domain: candidate.domain, person: null } as never, candidate, new Map([[url, page]]))
+  assert.equal(result.email, null)
+  assert.notEqual(result.email_company_inbox, true)
+})

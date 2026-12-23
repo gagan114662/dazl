@@ -291,7 +291,7 @@ export function htmlToText(html: string, includeEmailLinks = false): { text: str
   const title = decode(body.match(/<title[^<>]*>([\s\S]*?)<\/title>/i)?.[1] ?? '')
   // Keep each published address at its source. Appending a deduplicated list to the
   // page invents a relationship between unrelated mailboxes and the last staff card.
-  const content = includeEmailLinks ? revealEmails(body).replace(/&commat;/gi, '@').replace(/&period;/gi, '.')
+  const emailLinks = (includeGroups: boolean) => includeEmailLinks ? revealEmails(body).replace(/&commat;/gi, '@').replace(/&period;/gi, '.')
     .replace(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi, (whole, attributes: string, label: string) => {
       const attrs = ' ' + attributes
       if ([...attrs.matchAll(/\shref\s*=/gi)].length !== 1) return whole
@@ -302,19 +302,21 @@ export function htmlToText(html: string, includeEmailLinks = false): { text: str
         const recipients = decodeURIComponent(decode(raw.slice(7)).split('?')[0]).split(/[,;]/).map(s => s.trim())
         if (!recipients.every(s => /^[a-z0-9._%+-]{1,64}@[a-z0-9.-]+\.[a-z]{2,}$/i.test(s))) return whole
         // A group link is a list, not a single directly attributed recipient.
-        if (recipients.length > 1) return ` ${label} [${recipients.join(', ')}] `
+        if (recipients.length > 1) return includeGroups ? ` ${label} [${recipients.join(', ')}] ` : ` ${label} `
         const address = recipients[0]
         if (decode(stripHtml(label)).trim().toLowerCase() === address.toLowerCase()) return whole
         return ` ${label} ${address} `
       } catch { return whole }
     }) : body
+  const content = emailLinks(true)
+  const sharedContent = emailLinks(false)
   const text = decode(stripHtml(content)).replace(/\s+/g, ' ').trim()
   const plain = (value: string) => decode(stripHtml(value)).replace(/\s+/g, ' ').trim()
   const heading_sections = sectionEvidence(content, htmlHeadings(content), plain)
   const containerNames = new Set(['article', 'footer'])
-  const containers = htmlContainers(content, containerNames)
+  const containers = htmlContainers(sharedContent, containerNames)
   const sections = containers.filter(section => section.name === 'article').length >= 2 && containers.some(section => section.name === 'footer')
-    ? htmlContainers(visibleMarkup(content), containerNames) : []
+    ? htmlContainers(visibleMarkup(sharedContent), containerNames) : []
   const emails = (value: string) => new Set((plain(value).toLowerCase().match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g) ?? []))
   const footer = new Set(sections.filter(section => section.name === 'footer').flatMap(section => [...emails(section.body)]))
   const people = new Map<string, Set<string>>()
