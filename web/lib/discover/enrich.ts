@@ -504,12 +504,12 @@ export function siteNamesCompany(company: string, domain: string, text: string):
 
 // Several affiliations printed for one person: "Director at Harbor Works and Advisor at West Institute". An "and" or "or" starts
 // another affiliation only when a role and "at", "with" or "for" follow it; "Smith and Jones" stays one employer's name.
-const CO_AFFILIATION = /\s+(?:and|or)\s+(?=(?:[\p{L}\d'’-]+\s+){1,8}?(?:at|with|for)\s)/u
-const ROLE_AT = /^(?:[\p{L}\d'’-]+\s+){1,8}?(?:at|with|for)\s+(?:the\s+)?([\s\S]+)$/u
+const CO_AFFILIATION = /\s+(?:and|or)\s+(?=(?:[\p{L}\d'’-]+\s+){1,8}?(?:at|with|for)\s)/iu
+const ROLE_AT = /^(?:[\p{L}\d'’-]+\s+){1,8}?(?:at|with|for)\s+(?:the\s+)?([\s\S]+)$/iu
 // A past role: "former Advisor at", "previously Director at", printed before the employer.
 const past = (before: string) => /\b(?:former|formerly|previously|past|retired|emeritus)\b/i.test(before)
 // The affiliation joined in front of a proposed role: "Advisor at West Institute and " before "Director at Harbor Works".
-const EARLIER_AFFILIATION = /(?:^|[\s,;(–—-])(?:[\p{L}\d'’-]+\s+){1,8}?(?:at|with|for)\s+(?:the\s+)?([^.;\n]+?)\s+(?:and|or)\s+(?:the\s+)?$/u
+const EARLIER_AFFILIATION = /(?:^|[\s,;(–—-])(?:[\p{L}\d'’-]+\s+){1,8}?(?:at|with|for)\s+(?:the\s+)?([^.;\n]+?)\s+(?:and|or)\s+(?:the\s+)?$/iu
 
 // One reading of a page ties this address to another organisation. ownSite: the page is on the buyer's own website.
 function readingConflict(company: string, buyer: string, title: string | null, address: string, page: SeenPage, ownSite: boolean): boolean {
@@ -577,9 +577,11 @@ function readingConflict(company: string, buyer: string, title: string | null, a
       const employerEvidence = !!name.form || (name.core !== buyerName.core && containsPhrase(employer, company)) || mailboxSpells(employer)
       return !ownTradeName(employer) && !related(employer) && !roleScope && employerEvidence && employer.split(/\b(?:and|or)\b/i).length === 1 && !!first && first === first.toUpperCase() && first !== first.toLowerCase() && different(employer)
     }
+    // The proposed role's own employer decides as for one employer, wherever it is listed. Beyond it, every stated employer is
+    // shown to be another organisation, or one is and the mailbox is on its name: an employer without that evidence may be the
+    // buyer under another name, so it alone never refuses the address.
+    if (direct && conflict(affiliations[before ? 1 : 0])) return true
     const others = affiliations.filter(conflict)
-    // Every stated employer is shown to be another organisation; or one is, and the mailbox is on its name. An employer without
-    // that evidence may be the buyer under another name, so it alone never refuses the address.
     return !!others.length && (others.length === affiliations.length || others.some(({ employer }) => mailboxSpells(employer)))
   })
 }
@@ -766,7 +768,7 @@ async function enrichOne(client: Anthropic, lead: DiscoveredLead, offer: string 
     if (res.stop_reason !== 'pause_turn') break
     messages.push({ role: 'assistant', content: res.content as Anthropic.ContentBlockParam[] })
   }
-  for (const [url, page] of seen) if (!allSeen.has(url) || page.text) allSeen.set(url, page)
+  for (const [url, page] of seen) if (!allSeen.has(url) || page.text) allSeen.set(url, withEarlierCopy(page, allSeen.get(url)))
   const verified = keepSeenProfile(verifyContact(lead, parseEnriched(text), seen), seen)
   // A lone address on a team page can still belong to another person.
   const buyerName = lead.person ?? verified.person

@@ -74,9 +74,9 @@ export interface DiscoverUsage { input_tokens: number; output_tokens: number; ca
 // read_url: the address the reader's redirects ended on, when they moved it.
 // heading_sections and copies are read by the other-employer check only: lib/section-evidence.ts and lib/discover/page-copies.ts.
 export interface SeenPage { url: string; title: string | null; page_age: string | null; text: string | null; lined?: string; navigation_links?: string[]; navigation_hints?: import('../scan/fetch-page.ts').NavigationHint[]; job_links?: import('../scan/fetch-page.ts').JobLink[]; search_title?:string; search_snippet?: string; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[]; structured?: string[]; read_at?: number; read_url?: string; heading_sections?: HeadingSection[]; copies?: SeenPage[] }
-/** A page as Claude's web_fetch tool returned it: HTML when it carries heading tags, otherwise the tool's Markdown-like text. */
+/** A page as Claude's web_fetch tool returned it: Markdown-like text, or HTML; its '#' and <h1>-<h6> headings are both read. */
 export function fetchedPage(url: string, title: string | null, page_age: string | null, text: string | null): SeenPage {
-  const heading_sections = !text ? [] : /<h[1-6]\b/i.test(text) ? htmlToText(text, true).heading_sections ?? [] : markdownSections(text)
+  const heading_sections = !text ? [] : [...markdownSections(text), ...(/<h[1-6]\b/i.test(text) ? htmlToText(text, true).heading_sections ?? [] : [])]
   return { url, title, page_age, text, ...(heading_sections.length ? { heading_sections } : {}) }
 }
 export interface DiscoverResult { leads: DiscoveredLead[]; usage: DiscoverUsage; stop: string; model: string; note: string | null; seen: SeenPage[]; parse_counts?: ParseDropCounts }

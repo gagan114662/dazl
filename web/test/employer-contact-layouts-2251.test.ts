@@ -71,10 +71,11 @@ for (const [outer, expected] of [['Partners', null], ['Program', 'alex@other.exa
   assert.equal((await checkEmailSource(lead, [page])).email, expected)
 })
 
-for (const [names, expected] of [[true, 'alex@other.example'], [false, null]] as const) test(`#2251 the buyer's staff heading ${names ? 'shields' : 'does not shield'} a first-pass contact on a buyer-domain page that ${names ? 'names' : 'does not name'} the buyer`, async () => {
-  const url = 'https://hw-group.example/summit', email = 'alex@other.example'
-  const page = readHtml(url, `<title>Summit</title><h2>Speakers</h2><h3>Our team</h3><p>${names ? 'Harbor Works. ' : ''}Alex Ellis Director ${email}</p>`)
-  const lead = { company: 'Harbor Works', domain: 'hw-group.example', person: 'Alex Ellis', title: 'Director', email, email_source_url: url }
+// The proposed domain is the model's guess: the staff heading shields a contact only where the address spells the buyer's name.
+for (const [domain, expected] of [['harbor-works.example', 'alex@other.example'], ['hw-group.example', null]] as const) test(`#2251 the buyer's staff heading ${expected ? 'shields a first-pass contact on a domain that spells' : 'does not shield a first-pass contact on a proposed domain that does not spell'} the buyer's name`, async () => {
+  const url = `https://${domain}/summit`, email = 'alex@other.example'
+  const page = readHtml(url, `<title>Speakers | Harbor Works Summit</title><h2>Speakers</h2><h3>Our team</h3><p>Harbor Works. Alex Ellis Director ${email}</p>`)
+  const lead = { company: 'Harbor Works', domain, person: 'Alex Ellis', title: 'Director', email, email_source_url: url }
   assert.equal((await checkEmailSource(lead, [page])).email, expected)
 })
 
@@ -87,13 +88,25 @@ for (const title of ['Senior Staff Scientist', null]) test(`#2251 a person whose
   assert.equal(verifyContact(lead, candidate, new Map([[team, { url: team, title: 'Our Team', page_age: null, text: twoAffiliations }]])).email, null)
 })
 
-for (const wording of ['Alex Ellis Director at Harbor Works and Advisor at West Institute', 'Alex Ellis, Advisor at West Institute and Director at Harbor Works.', 'Alex Ellis Director at Harbor Works and Advisor at West Institute LLC', 'Alex Ellis Director at West Institute LLC and Advisor at Meridian'])
+const teamPage = (text: string) => { const url = 'https://harbor-works.example/team'; return { url, seen: new Map([[url, { url, title: 'Team', page_age: null, text }]]) } }
+for (const wording of ['Alex Ellis Director at Harbor Works and Advisor at West Institute', 'Alex Ellis, Advisor at West Institute and Director at Harbor Works.', 'Alex Ellis Director at Harbor Works and Advisor at West Institute LLC', 'Alex Ellis Director At Harbor Works And Advisor At West Institute'])
   for (const [email, expected] of [['alex@westinstitute.example', null], ['alex@consultant.example', 'alex@consultant.example'], ['alex@harborworks.example', 'alex@harborworks.example']] as const)
     test(`#2251 "${wording}" ${expected ? 'keeps' : 'refuses'} ${email}`, () => {
-      const url = 'https://harbor-works.example/team'
-      const page = { url, title: 'Team', page_age: null, text: `${wording} ${email}` }
-      assert.equal(verifyContact(harborLead, harborCandidate(email, url), new Map([[url, page]])).email, expected)
+      const { url, seen } = teamPage(`${wording} ${email}`)
+      assert.equal(verifyContact(harborLead, harborCandidate(email, url), seen).email, expected)
     })
+
+// With no role proposed, an employer without evidence beside one with a legal form may be the buyer under another name.
+for (const [title, email, expected] of [[null, 'alex@consultant.example', 'alex@consultant.example'], [null, 'alex@westinstitute.example', null], ['Director', 'alex@consultant.example', null]] as const) test(`#2251 "Director at West Institute LLC and Advisor at Meridian" ${expected ? 'keeps' : 'refuses'} ${email} ${title ? 'for the proposed director role' : 'with no role proposed'}`, () => {
+  const { url, seen } = teamPage(`Alex Ellis Director at West Institute LLC and Advisor at Meridian ${email}`)
+  assert.equal(verifyContact(harborLead, { ...harborCandidate(email, url), title }, seen).email, expected)
+})
+
+// A buyer-side affiliation beside the proposed role never loosens the single-employer refusal.
+for (const buyerSide of ['Consultant for Harbor Works', 'speaker at Harbor Works']) test(`#2251 "${buyerSide}" beside the proposed role at another employer does not keep its mailbox`, () => {
+  const email = 'alex@consultant.example', { url, seen } = teamPage(`Alex Ellis, ${buyerSide} and Director at West Agency LLC ${email}`)
+  assert.equal(verifyContact(harborLead, harborCandidate(email, url), seen).email, null)
+})
 
 test('#2251 a person whose stated employers are all shown to be other organisations loses an unrelated mailbox too', () => {
   const url = 'https://harbor-works.example/team', email = 'alex@consultant.example'
@@ -133,15 +146,33 @@ test('#2251 the reading that kept the speakers heading is still checked after fo
   assert.equal((await verifyBuyerEvidence(summitLead, [readHtml(harbor, summitHtml(email)), ...later], answer(email))).email, null)
 })
 
-// Claude's web_fetch tool returns the page as Markdown-like text; enrichment keeps its headings for the contact check.
-for (const [heading, expected] of [['Speakers', null], ['Our team', 'alex@other.example']] as const) test(`#2251 enrichment ${expected ? 'keeps' : 'refuses'} a fetched contact nested under ${heading}`, async () => {
+// Claude's web_fetch tool returns the page as Markdown-like text, or as HTML; enrichment keeps its headings for the contact check.
+const fetchedSummit = { markdown: (heading: string, email: string) => `# Harbor Works Summit\n\n## ${heading}\n\n### Keynote\n\nHarbor Works. Alex Ellis, Director. ${email}`,
+  html: (heading: string, email: string) => `<h1>Harbor Works Summit</h1><h2>${heading}</h2><h3>Keynote</h3><p>Harbor Works. Alex Ellis, Director. ${email}</p>`,
+  'markdown quoting a tag': (heading: string, email: string) => `# Harbor Works Summit\n\nSession pages use <h2> headings.\n\n## ${heading}\n\n### Keynote\n\nHarbor Works. Alex Ellis, Director. ${email}` }
+for (const format of Object.keys(fetchedSummit) as (keyof typeof fetchedSummit)[])
+  for (const [heading, expected] of [['Speakers', null], ['Our team', 'alex@other.example']] as const) test(`#2251 enrichment ${expected ? 'keeps' : 'refuses'} a fetched contact nested under ${heading} (${format})`, async () => {
+    const email = 'alex@other.example'
+    const lead = { company: 'Harbor Works', domain: 'harbor-works.example', signal: 'Summit', signal_date: null, evidence_url: harbor, evidence_quote: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'high', why: '' } as const
+    const data = fetchedSummit[format](heading, email)
+    const fetch: typeof globalThis.fetch = async () => sseResponse(sseEvents({ id: 'msg_fixture', model: 'claude-haiku-5-5', stop_reason: 'end_turn', content: [
+      { type: 'web_fetch_tool_result', tool_use_id: 'srvtoolu_fixture', content: { type: 'web_fetch_result', url: harbor, content: { title: 'Harbor Works Summit', source: { type: 'text', data } } } },
+      { type: 'text', text: JSON.stringify({ domain: lead.domain, person: 'Alex Ellis', title: 'Director', person_source_url: harbor, email, email_source_url: harbor }) },
+    ], usage: { input_tokens: 100, output_tokens: 30, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, server_tool_use: { web_search_requests: 1 } } }))
+    const result = await enrichLeads([lead], {}, { apiKey: 'fixture-only', fetch })
+    assert.equal(result.leads[0].email, expected)
+  })
+
+test('#2251 the pages enrichment hands on keep an earlier lead\'s reading of the page beside a later flattened one', async () => {
   const email = 'alex@other.example'
-  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', signal: 'Summit', signal_date: null, evidence_url: harbor, evidence_quote: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'high', why: '' } as const
-  const data = `# Harbor Works Summit\n\n## ${heading}\n\n### Keynote\n\nHarbor Works. Alex Ellis, Director. ${email}`
+  const leads = ['Harbor Works', 'Pier Supply'].map(company => ({ company, domain: null, signal: 'Summit', signal_date: null, evidence_url: harbor, evidence_quote: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'high', why: '' }) as const)
+  const readings = [summitHtml(email), flat(email).text]
   const fetch: typeof globalThis.fetch = async () => sseResponse(sseEvents({ id: 'msg_fixture', model: 'claude-haiku-5-5', stop_reason: 'end_turn', content: [
-    { type: 'web_fetch_tool_result', tool_use_id: 'srvtoolu_fixture', content: { type: 'web_fetch_result', url: harbor, content: { title: 'Harbor Works Summit', source: { type: 'text', data } } } },
-    { type: 'text', text: JSON.stringify({ domain: lead.domain, person: 'Alex Ellis', title: 'Director', person_source_url: harbor, email, email_source_url: harbor }) },
+    { type: 'web_fetch_tool_result', tool_use_id: 'srvtoolu_fixture', content: { type: 'web_fetch_result', url: harbor, content: { title: 'Harbor Works Summit', source: { type: 'text', data: readings.shift() ?? '' } } } },
+    { type: 'text', text: JSON.stringify({ domain: null, person: null, title: null, person_source_url: null, email: null, email_source_url: null }) },
   ], usage: { input_tokens: 100, output_tokens: 30, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, server_tool_use: { web_search_requests: 1 } } }))
-  const result = await enrichLeads([lead], {}, { apiKey: 'fixture-only', fetch })
-  assert.equal(result.leads[0].email, expected)
+  const result = await enrichLeads([...leads], {}, { apiKey: 'fixture-only', fetch }, 1)
+  assert.equal(readings.length, 0)
+  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', email, email_source_url: harbor }
+  assert.equal((await checkEmailSource(lead, result.seen)).email, null)
 })
