@@ -17,7 +17,7 @@ import { auditAt, getState, pause } from './autopilot.ts'
 import { grantConsent } from './ledger.ts'
 import { recheckSendAuthority } from './send-authority.ts'
 import { clearSignalContext } from './attribution.ts'
-import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewHeld, domainHoldCode, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, dispatchMailboxHold, recipientAllowed, recipientRefusalCode, crossPlayCooldown, testFixtureSend, testRecipientApproved, unsubToken, type Deps } from './service.ts'
+import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewHeld, domainHoldCode, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, dispatchMailboxHold, recipientAllowed, recipientRefusalCode, crossPlayCooldown, recheckPlayCooldown, testFixtureSend, testRecipientApproved, unsubToken, type Deps } from './service.ts'
 import { getMasterKey } from '../secrets.ts'
 import { OPTED_OUT_SQL, optedOutParams } from './opt-out-scope.ts'
 import { readKey } from '../llm/key-store.ts'
@@ -721,7 +721,9 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
     const handoff = (): Held | null => {
       const held = recheck()
       if (held) return held
-      const why = recheckSendAuthority(db, tenantId, { to: s.to_email, sender: from, now: d.now ?? Math.floor(Date.now() / 1000), consentScope: 'sequence', consentEvidenceRef: `sequence:${s.id}`, expectRefreshCt: tokenGen, smtpConnectionId: smtp?.connectionId })
+      const handoffNow = d.now ?? Math.floor(Date.now() / 1000)
+      const why = recheckSendAuthority(db, tenantId, { to: s.to_email, sender: from, now: handoffNow, consentScope: 'sequence', consentEvidenceRef: `sequence:${s.id}`, expectRefreshCt: tokenGen, smtpConnectionId: smtp?.connectionId })
+        ?? recheckPlayCooldown(db, tenantId, { to_email: s.to_email, lead_id: s.lead_id, test: s.msg_test }, handoffNow)
       if (!why) return null
       release(); skip(why)
       return {}

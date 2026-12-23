@@ -247,6 +247,15 @@ export function crossPlayCooldown(db: Database.Database, tenantId: string, toEma
   return lastOtherPlayAccount(db, tenantId, leadId, since) === null ? null : 'account_cooldown'
 }
 
+// A failed read before transport must release the scheduler's claim, not mark delivery uncertain.
+export function recheckPlayCooldown(db: Database.Database, tenantId: string, m: { to_email: string; lead_id: string; test: number }, now: number): PlayCooldown | 'authority_unreadable' | null {
+  try {
+    return testFixtureSend(db, tenantId, m) ? null : crossPlayCooldown(db, tenantId, m.to_email, m.lead_id, now)
+  } catch {
+    return 'authority_unreadable'
+  }
+}
+
 function requirePlayCooldownClear(db: Database.Database, tenantId: string, toEmail: string, leadId: string): void {
   const hold = crossPlayCooldown(db, tenantId, toEmail, leadId)
   if (hold) throw new OutreachError(hold)
@@ -1117,7 +1126,7 @@ function sendAccountReason(db: Database.Database, tenantId: string, m: StoredMsg
 // already made ("I sent it", by email or WhatsApp) never asks: the contact happened, and an unrecorded one would stay
 // approved and go again.
 function contactHoldForSend(db: Database.Database, tenantId: string, m: StoredMsg, now: number) {
-  return m.status === 'approved' && !testFixtureSend(db, tenantId, m) ? otherPlayContactHold(db, tenantId, m, now) : null
+  return (m.status === 'approved' || m.status === 'sending') && !testFixtureSend(db, tenantId, m) ? otherPlayContactHold(db, tenantId, m, now) : null
 }
 
 // ---------- copy-out: the person sends an approved email themselves (Refs #2198) ----------
@@ -1307,6 +1316,9 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
         try { why = d.authorize() } catch (e) { captureError(e, { source: 'worker', where: 'outreach:send:recheck', tenantId }); release('authority_unreadable') }
         if (why!) release(why!)
       }
+      // An off-app send can be recorded while this claim is waiting on the provider.
+      const cooldown = contactHoldForSend(db, tenantId, final, nowS(d))
+      if (cooldown) release(cooldown)
     } catch (e) {
       if (e instanceof OutreachError) throw e
       captureError(e, { source: 'worker', where: 'outreach:send:recheck', tenantId })
@@ -1379,19 +1391,17 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
     return release(e instanceof GmailError && e.kind === 'reconnect' ? 'gmail_reconnect_needed' : isConnectionReplaced(e, db, tenantId) ? 'connection_replaced' : 'gmail_unavailable')
   }
 
-  // Token refresh is asynchronous. Recheck authorization and suppression after it,
-  // immediately before handing the immutable MIME bytes to Gmail.
-  // The sending identity first: the account may have been disconnected or reconnected to another address meanwhile. The
-  // message goes out only from the address read before the refresh (and, when given, the one the caller authorized).
-  handoffRecheck(() => {
-    const sender = db.prepare('SELECT email FROM gmail_accounts WHERE tenant_id = ?').get(tenantId) as { email: string } | undefined
-    if (!sender || sender.email.toLowerCase() !== acct.email.toLowerCase() || (d.expectSender !== undefined && d.expectSender.toLowerCase() !== sender.email.toLowerCase())) release('sender_changed')
-  }, { sender: acct.email, expectRefreshCt: tokenGen })
   const unsubUrl = unsubscribeUrl(d.master ?? getMasterKey())
   const raw = toBase64Url(buildMime({
     fromName: settings!.sender_name, fromEmail: acct.email, to: m.to_email, subject: m.subject,
     body: composeBody(m.body, settings!, unsubUrl), messageId: `dazl.${id}@${acct.email.split('@')[1]}`, unsubscribeUrl: unsubUrl, date: new Date(nowS(d) * 1000),
   }))
+  // A refresh can outlive the connection that started it. Keep the final checks outside the transport's
+  // error handler so a known refusal never becomes an uncertain send.
+  handoffRecheck(() => {
+    const sender = db.prepare('SELECT email FROM gmail_accounts WHERE tenant_id = ?').get(tenantId) as { email: string } | undefined
+    if (!sender || sender.email.toLowerCase() !== acct.email.toLowerCase() || (d.expectSender !== undefined && d.expectSender.toLowerCase() !== sender.email.toLowerCase())) release('sender_changed')
+  }, { sender: acct.email, expectRefreshCt: tokenGen })
   try {
     const out = confirmedSendResult(await (d.sendFn ?? gmailSend)(token, raw, d.fetchImpl))
     if (m.test) console.log('outreach TEST MODE send', id, m.to_email)

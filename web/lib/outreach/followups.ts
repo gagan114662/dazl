@@ -12,7 +12,7 @@ import { auditAt, autopilotAvailable, CONSENT_VERSION, DEFAULT_DAILY, getState, 
 import { autopilotInBeta } from '../beta.ts'
 import { hasConsent } from './ledger.ts'
 import { recheckSendAuthority } from './send-authority.ts'
-import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, dispatchMailboxHold, recipientAllowed, recipientRefusalCode, crossPlayCooldown, testFixtureSend, unsubToken, type Deps, type DomainReviewStatus } from './service.ts'
+import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, dispatchMailboxHold, recipientAllowed, recipientRefusalCode, crossPlayCooldown, recheckPlayCooldown, testFixtureSend, unsubToken, type Deps, type DomainReviewStatus } from './service.ts'
 import { composeFollowupCopy } from './draft-copy.ts'
 import { llmFollowupText } from './draft-llm.ts'
 import { getMasterKey } from '../secrets.ts'
@@ -168,6 +168,11 @@ export async function runFollowups(db: Database.Database, tenantId: string, busi
         if (repliedAgain) db.prepare("UPDATE followup_threads SET stopped = 'replied_again' WHERE tenant_id = ? AND thread_id = ? AND stopped IS NULL").run(tenantId, t.thread_id)
         skip(repliedAgain ? 'replied again, left for you' : 'thread changed')
         continue
+      }
+      const cooldown = recheckPlayCooldown(db, tenantId, { to_email: t.to_email, lead_id: t.lead_id, test: orig.test }, d.now ?? Math.floor(Date.now() / 1000))
+      if (cooldown) {
+        db.prepare("DELETE FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND step = ? AND status = 'sending'").run(tenantId, t.thread_id, t.followups_sent)
+        skip(cooldown); continue
       }
       const r = confirmedSendResult(await (d.sendFn ?? gmailSend)(token, raw, d.fetchImpl, t.thread_id))
       db.prepare("UPDATE followup_messages SET status = 'sent', gmail_id = ? WHERE tenant_id = ? AND thread_id = ? AND step = ?").run(r.id, tenantId, t.thread_id, t.followups_sent)
