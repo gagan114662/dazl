@@ -25,23 +25,43 @@ const defaultMxLookup: MxLookup = async domain => {
   return new Resolver({ timeout: 2000, tries: 1 }).resolveMx(domain)
 }
 
-/** The DNS mail-server check for one published address. Looks up the address's own domain, once. `at` in seconds. */
-export async function checkPublishedMx(address: string, lookup: MxLookup = defaultMxLookup, at: number = Math.floor(Date.now() / 1000)): Promise<EmailCheck> {
-  const domain = (address.trim().split('@')[1] ?? '').toLowerCase().replace(/\.$/, '')
-  if (!domain || emailDomainInvalid(address)) return say('could_not_verify', 'This address is not on a domain that can receive email.', at)
+// What one DNS mail-server question about a domain can answer, as a code (#2550: the lead base keeps it for every address, with its time).
+//   mx               - the domain lists a mail server
+//   null_mx          - RFC 7505: its one record has an empty exchange, which means the domain takes no mail
+//   no_mx            - the domain exists and lists no mail server
+//   no_domain        - the domain is not registered
+//   not_mail_domain  - a name that can never take mail (an IP address, a reserved name); it is never looked up
+//   lookup_failed    - the question did not finish: nothing is known, and it is asked again later
+// The verdict is the word a recorded deliverability check uses (contact-route.ts): mx_found or no_mx; null when nothing can be recorded.
+export type MxReason = 'mx' | 'null_mx' | 'no_mx' | 'no_domain' | 'not_mail_domain' | 'lookup_failed'
+export interface DomainMx { verdict: 'mx_found' | 'no_mx' | null; reason: MxReason; checked_at: number }
+const NOTE: Record<MxReason, string> = {
+  mx: MX_FOUND, null_mx: 'The domain says it does not accept email.', no_mx: 'The domain publishes no mail server record.',
+  no_domain: 'The domain of this address was not found.', not_mail_domain: 'This address is not on a domain that can receive email.',
+  lookup_failed: 'The mail server lookup did not finish. Try again later.',
+}
+
+/** The DNS mail-server reading of one domain, asked once. `at` in seconds. */
+export async function checkDomainMx(domain: string, lookup: MxLookup = defaultMxLookup, at: number = Math.floor(Date.now() / 1000)): Promise<DomainMx> {
+  const read = (reason: MxReason): DomainMx => ({ verdict: reason === 'mx' ? 'mx_found' : reason === 'lookup_failed' ? null : 'no_mx', reason, checked_at: at })
+  const name = domain.trim().toLowerCase().replace(/\.$/, '')
+  if (!name || emailDomainInvalid(`mailbox@${name}`)) return read('not_mail_domain')
   let records: Awaited<ReturnType<MxLookup>>
-  try { records = await lookup(domain) }
+  try { records = await lookup(name) }
   catch (e) {
     const code = e && typeof e === 'object' && 'code' in e ? String((e as { code: unknown }).code) : ''
-    if (code === 'ENOTFOUND') return say('could_not_verify', 'The domain of this address was not found.', at)
-    if (code === 'ENODATA') return say('could_not_verify', 'The domain publishes no mail server record.', at)
-    return say('could_not_verify', 'The mail server lookup did not finish. Try again later.', at)
+    return read(code === 'ENOTFOUND' ? 'no_domain' : code === 'ENODATA' ? 'no_mx' : 'lookup_failed')
   }
-  if (!Array.isArray(records) || records.length === 0) return say('could_not_verify', 'The domain publishes no mail server record.', at)
-  // RFC 7505: a single record with an empty exchange means the domain takes no mail.
+  if (!Array.isArray(records) || records.length === 0) return read('no_mx')
   const servers = records.filter(r => typeof r?.exchange === 'string' && r.exchange.replace(/\.$/, '').trim() !== '')
-  if (servers.length === 0) return say('could_not_verify', 'The domain says it does not accept email.', at)
-  return say('mx_found', MX_FOUND, at)
+  return read(servers.length === 0 ? 'null_mx' : 'mx')
+}
+
+/** The DNS mail-server check for one published address. Looks up the address's own domain, once. `at` in seconds. */
+export async function checkPublishedMx(address: string, lookup: MxLookup = defaultMxLookup, at: number = Math.floor(Date.now() / 1000)): Promise<EmailCheck> {
+  const domain = address.trim().split('@')[1] ?? ''
+  const reading = emailDomainInvalid(address) ? 'not_mail_domain' : (await checkDomainMx(domain, lookup, at)).reason
+  return say(reading === 'mx' ? 'mx_found' : 'could_not_verify', NOTE[reading], at)
 }
 
 /** The state of a check already recorded for this exact address (lead_enrichments kind 'deliverability'); null when none is. */

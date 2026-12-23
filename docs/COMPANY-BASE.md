@@ -59,6 +59,37 @@ is 25 random rows judged from their name, category and address only; no website 
 The weak spot is the UK: the data files holiday cottages and serviced flats under `hotel`. The research's own fit check is what sorts
 those out; the list does not.
 
+## Email quality (#2550 step 3)
+
+`web/scripts/email-quality.mts` gives every address in a contacts file (the base's listed emails, or the contact crawler's) what free
+checks can say about it, from `web/lib/people/email-quality.ts`:
+
+- **kind:** `person` when the address carries the name of the person its source names beside it, `role` for a shared or function desk
+  (the lead card's and the draft check's own rules), `unnamed` otherwise. A listing names nobody, so its addresses are never `person`.
+- **own_domain:** the address is on the company's own website domain.
+- **mx:** the DNS mail-server reading of its domain (`mx_found` or `no_mx`, the words a recorded deliverability check uses) and when it
+  was taken. A lookup that did not finish records nothing and is asked again on the next run. Nothing opens a mail server or sends mail.
+- **source** and **seen_at:** the page or listing that printed it, and when that was read. A line without them is refused.
+
+The address is the one its source printed; nothing builds or alters one. Each domain is asked once. Finished readings are appended to a
+domains file as they are taken, so a stopped run asks again only what it did not finish, and a reading older than 30 days is retaken. The
+files hold addresses and stay on the search host.
+
+Measured 2026-12-23 on 10,000 companies with a listed email (2,000 each, a fixed random pick), release 2026-12-16.0, 32 lookups at once
+through the host's own resolver: 6,196 domains in 24 s (259 a second, 135 MB peak); a second run asked only the 36 unfinished ones.
+Readings take about 89 MB a million domains; the annotated file about 514 MB a million addresses, or 66 MB written as `.gz`.
+
+| Country | Addresses | `mx_found` | `no_mx` | Not finished | `role` | On own domain |
+|---|---|---|---|---|---|---|
+| AE | 1,999 | 1,846 | 144 | 9 | 804 | 797 |
+| CA | 2,000 | 1,945 | 49 | 6 | 716 | 862 |
+| DE | 1,995 | 1,854 | 136 | 5 | 1,057 | 1,095 |
+| GB | 1,999 | 1,903 | 84 | 12 | 779 | 850 |
+| US | 2,000 | 1,914 | 82 | 4 | 431 | 688 |
+| All | 9,993 | 9,462 (94.7%) | 495 | 36 | 3,787 (37.9%) | 4,292 (43.0%) |
+
+Seven listed values were not one whole address and were refused. A mail server for the domain says nothing about the mailbox itself.
+
 ## Licence and attribution
 
 Overture's own page: https://docs.overturemaps.org/attribution/ . Places data is under CDLA Permissive 2.0 (Meta, Microsoft and others),
