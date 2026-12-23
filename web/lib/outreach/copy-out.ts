@@ -6,7 +6,7 @@ import { readyMailbox } from './mailbox.ts'
 import { anyUncertainSend, manualSendCap, tableExists } from './send-budget.ts'
 import { GAPS_S, sequenceStepText } from './sequences.ts'
 import { replySafetyStale } from './store.ts'
-import { composeBody, copyOutBlockReason, leadPhones, phoneOptedOut, copyOutEmail, domainHoldCode, domainReviewHeld, getSettings, isSuppressed, leadEvidenceEligible, leadHeld, leadHoldCode, OutreachError, dispatchMailboxHold, recipientAllowed, recipientRefusalCode, sentToday, testFixtureSend, unsubToken, type Deps } from './service.ts'
+import { composeBody, copyOutBlockReason, crossPlayCooldown, leadPhones, phoneOptedOut, copyOutEmail, domainHoldCode, domainReviewHeld, getSettings, isSuppressed, leadEvidenceEligible, leadHeld, leadHoldCode, OutreachError, dispatchMailboxHold, recipientAllowed, recipientRefusalCode, sendBlockReason, sentToday, testFixtureSend, unsubToken, type Deps } from './service.ts'
 import { readAccountZone } from '../account-zone.ts'
 import { asDb } from '../db/client.ts'
 import { getMasterKey } from '../secrets.ts'
@@ -54,13 +54,15 @@ function followupHold(db: Database.Database, tenantId: string, m: ManualRow, now
 
 type FollowupState = { state: 'sent'; at: number } | { state: 'held'; reason: string } | { state: 'scheduled'; due_at: number } | { state: 'ready'; due_at: number }
 
-function followupState(db: Database.Database, tenantId: string, m: ManualRow, now: number, zone?: string | null): FollowupState | null {
+function followupState(db: Database.Database, tenantId: string, m: ManualRow, now: number, zone?: string | null, recording = false): FollowupState | null {
   if (m.status !== 'sent' || m.sent_manually_at == null) return null
   if (m.followup_sent_manually_at != null) return { state: 'sent', at: Number(m.followup_sent_manually_at) }
   const hold = followupHold(db, tenantId, m, now, zone)
   if (hold) return { state: 'held', reason: hold }
   const due = Number(m.sent_manually_at) + GAPS_S[1]
-  return now < due ? { state: 'scheduled', due_at: due } : { state: 'ready', due_at: due }
+  if (now < due) return { state: 'scheduled', due_at: due }
+  const cooldown = recording || testFixtureSend(db, tenantId, m) ? null : crossPlayCooldown(db, tenantId, m.to_email, m.lead_id, now)
+  return cooldown ? { state: 'held', reason: cooldown } : { state: 'ready', due_at: due }
 }
 
 // The follow-up email to copy: a reply on the same subject, the sequence's step-2 words for this lead, then the sender's
@@ -95,7 +97,7 @@ export async function markFollowupSentManually(db: Database.Database, tenantId: 
   return db.transaction((): 'recorded' | 'already_sent' => {
     const m = manualRow(db, tenantId, id)
     if (!m) throw new OutreachError('not_found')
-    const st = followupState(db, tenantId, m, now, zone)
+    const st = followupState(db, tenantId, m, now, zone, true)
     if (!st) throw new OutreachError('not_sent_manually')
     if (st.state === 'sent') return 'already_sent'
     if (st.state === 'held') throw new OutreachError(st.reason)
@@ -132,7 +134,10 @@ export async function withCopyOut<T extends { id: string; status: string; draft_
       // An approved email may have lost eligibility since approval. Keep
       // the reason visible even when a connected mailbox hides copy-out.
       // A sequence only prevents manual copy-out, not a first-step send.
-      if (mailboxReady) return held && held !== 'copy_out_sequence' ? { ...withWa, send_hold: held } : withWa
+      if (mailboxReady) {
+        const sendHold = held === 'copy_out_sequence' ? sendBlockReason(db, tenantId, r.id, { now, zone }) : held
+        return sendHold ? { ...withWa, send_hold: sendHold } : withWa
+      }
       const copy_out: CopyOutView = email ? { email: { to: email.to, subject: email.subject, body: email.body }, words_rev: email.words_rev } : { held: held ?? 'sender_identity_missing' }
       return { ...withWa, copy_out }
     }
