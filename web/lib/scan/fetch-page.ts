@@ -278,9 +278,11 @@ function visibleNavigationLabels(html:string):Map<number,string>{
   if('tagName' in node){
    const attr=(name:string)=>node.attrs.find(a=>a.name===name)?.value
    const style=attr('style')??'',classes=attr('class')??''
+   const responsive=/(?:^|\s)(?:(?:sm|md|lg|xl|2xl):(?:block|inline|inline-block|flex|inline-flex|grid|inline-grid|table)|d-(?:sm|md|lg|xl|xxl)-(?:block|inline|inline-block|flex|inline-flex|grid|table))(?:\s|$)/i.test(classes)
    if(attr('hidden')!==undefined||attr('aria-hidden')?.trim().toLowerCase()==='true'||
       /display\s*:\s*none|visibility\s*:\s*hidden/i.test(style)||
-      /(?:^|\s)(?:hidden|d-none|invisible|sr-only|visually-hidden)(?:\s|$)/i.test(classes))continue
+      /(?:^|\s)(?:invisible|sr-only|visually-hidden)(?:\s|$)/i.test(classes)||
+      !responsive&&/(?:^|\s)(?:hidden|d-none)(?:\s|$)/i.test(classes))continue
    if(node.tagName==='a'&&node.sourceCodeLocation){current=node.sourceCodeLocation.startOffset;labels.set(current,[])}
   }else if(node.nodeName==='#text'&&'value' in node&&current!==undefined)labels.get(current)?.push(node.value)
   if('childNodes' in node)for(let i=node.childNodes.length-1;i>=0;i--)stack.push({node:node.childNodes[i],anchor:current})
@@ -303,9 +305,9 @@ export function buyerNavigation(html:string,base:string):{navigation_links:strin
    if(u.protocol!=='https:'||u.username||u.password||u.port&&u.port!=='443'||u.hostname.replace(/^www\./,'')!==origin.hostname.replace(/^www\./,''))continue
    const label=(labels.get(a.index??-1)??'').trim().replace(/[^\p{L}\p{N}]+/gu,'-')
    const hint=isPeopleNavigationPath('/'+label)?peoplePageKind('/'+label):-1
-   if(hint>=0&&hints.size<24)hints.set(u.href,Math.min(hints.get(u.href)??hint,hint))
+   if(hint>=0&&(hints.has(u.href)||hints.size<24))hints.set(u.href,Math.min(hints.get(u.href)??hint,hint))
    if(!/staff|team|people|leadership|contact|about|news|press|blog|career|jobs|vacanc|events|project|portfolio|case.stud/i.test(u.pathname+' '+a[2])&&!isPeopleNavigationPath(u.pathname))continue
-   out.add(u.href);if(out.size>=24)break
+   if(out.size<24)out.add(u.href)
   }catch{ /* a malformed navigation target is not a request */ }
  }
  return {navigation_links:[...out],navigation_hints:[...hints].map(([url,kind])=>({url,kind}))}

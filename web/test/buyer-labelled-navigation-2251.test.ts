@@ -29,6 +29,18 @@ test('#2251 hidden ancestor and hidden child text do not create visible-label hi
  assert.deepEqual(nav.navigation_hints,[{url:'https://example-atelier.example/p/245',kind:0}])
 })
 
+test('#2251 responsive navigation is visible at its display breakpoint',()=>{
+ const markup='<nav class="hidden md:flex"><a href="/p/243">Team</a></nav><nav class="d-none d-lg-flex"><a href="/p/244">Team</a></nav><nav class="hidden"><a href="/p/245">Team</a></nav><nav class="d-none"><a href="/p/246">Team</a></nav>'
+ assert.deepEqual(buyerNavigation(markup,home).navigation_hints,[{url:'https://example-atelier.example/p/243',kind:0},{url:'https://example-atelier.example/p/244',kind:0}])
+})
+
+test('#2251 a full navigation-link list does not suppress later visible hints',()=>{
+ const menu=Array.from({length:24},(_,i)=>`<a href="/news/story-${i}">News</a>`).join('')
+ const nav=buyerNavigation(menu+'<a href="/p/243">Team</a>',home)
+ assert.equal(nav.navigation_links.length,24)
+ assert.deepEqual(nav.navigation_hints,[{url:'https://example-atelier.example/p/243',kind:0}])
+})
+
 async function run(markup:string,teamText:string,answer=record){
  const reads:string[]=[]
  const nav=buyerNavigation(markup,home)
@@ -47,6 +59,15 @@ test('#2251 labelled team destination is read once before legal and about, withi
  assert.ok(!reads.includes('https://example-atelier.example/p/243#other'))
 })
 
+test('#2251 same-page fragments do not spend a sweep slot, but route fragments do',async()=>{
+ const markup='<a href="#team">Team</a><a href="/#/team">Team</a><a href="/#/contact">Contact</a><a href="/p/243#equipe">Notre équipe</a><a href="/mentions-legales">Mentions légales</a>'
+ const {reads}=await run(markup,'Example Atelier. Arden Example, Geschäftsführer. arden.example@example-atelier.example.')
+ assert.deepEqual(reads.slice(0,4),[home,'https://example-atelier.example/#/team',target,'https://example-atelier.example/#/contact'])
+ assert.ok(!reads.includes('https://example-atelier.example/#team'))
+ const hashbang=await run('<a href="/#!/team">Team</a>','Example Atelier.')
+ assert.ok(hashbang.reads.includes('https://example-atelier.example/#!/team'))
+})
+
 test('#2251 a generic label does not promote an opaque destination to the sweep',async()=>{
  const {reads}=await run('<a href="/p/243#equipe">Read more</a>','Example Atelier. Arden Example, Geschäftsführer. arden.example@example-atelier.example.')
  assert.ok(!reads.includes(target))
@@ -58,7 +79,8 @@ test('#2251 reading a labelled page does not itself prove a shared, guessed or c
   'Example Atelier. Arden Example, Geschäftsführer.',
   'Example Atelier. Arden Example, Geschäftsführer. Bela Example, Büroleitung. bela.example@example-atelier.example.',
  ]){
-  const {result}=await run('<a href="/p/243#equipe">Notre équipe</a>',body)
+  const {reads,result}=await run('<a href="/p/243#equipe">Notre équipe</a>',body)
+  assert.ok(reads.includes(target))
   assert.equal(result.email,null)
  }
 })
