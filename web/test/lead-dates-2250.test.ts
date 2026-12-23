@@ -13,7 +13,7 @@ import { discoveredLead } from '../lib/scan/runner.ts'
 
 type Rec = { url: string; title: string; company: string; blocks: string[]; text: string }
 const rec = (name: string): Rec => JSON.parse(readFileSync(new URL(`./fixtures/lead-dates-2250/${name}`, import.meta.url), 'utf8')) as Rec
-const seen = (r: Rec, markup = true): SeenPage => ({ url: r.url, title: r.title, page_age: null, text: r.text, ...(markup ? { structured: r.blocks } : {}) })
+const seen = (r: Rec, markup = true, read_at?: number): SeenPage => ({ url: r.url, title: r.title, page_age: null, text: r.text, ...(markup ? { structured: r.blocks } : {}), ...(read_at ? { read_at } : {}) })
 const html = (r: Rec): string => r.blocks.map(b => `<script type="application/ld+json">${b}</script>`).join('\n') + `\n<p>${r.text}</p>`
 // What the job board answered to the check's own request in production: status 999, which a Response cannot carry.
 const refused = (async () => ({ ok: false, status: 999, url: '', headers: new Headers(), body: null, text: async () => '' })) as unknown as typeof fetch
@@ -64,11 +64,16 @@ test('#2250 the moment a page was read is never the day of its event', async () 
   const now = new Date('2026-12-22T22:18:23Z')
   const quote = 'The Facility Manager III ensures that client facilities are operated and maintained cost-effectively, safely, efficiently as per the operating parameters of the Statement of Work and management contract.'
   const stamped = (datePosted: string): Rec => ({ ...r, blocks: r.blocks.map(b => JSON.stringify({ ...JSON.parse(b), datePosted })) })
-  // The page states the read itself: the same instant, minutes before it, or the bare day of the read.
-  for (const at of ['2026-12-22T22:18:23.000Z', '2026-12-22T22:05:00.000Z', '2026-12-22']) {
-    const checked = await checkLead(leadOf(r, quote), [seen(stamped(at))], refused, 5_000, now)
+  // The page states a read itself: the check's moment, minutes before it, the bare day of the read, midnight of that day in the page's
+  // own zone, the reader's moment when the check runs half an hour later on the reader's copy, or a bare day that is still the read's
+  // day in the Americas after UTC has turned.
+  const reads: [string, Date, number?][] = [['2026-12-22T22:18:23.000Z', now], ['2026-12-22T22:05:00.000Z', now], ['2026-12-22', now],
+    ['2026-12-22T00:00:00-05:00', now], ['2026-12-22T22:18:23.000Z', new Date('2026-12-22T22:50:00Z'), now.getTime()],
+    ['2026-12-22', new Date('2026-12-23T02:00:00Z')]]
+  for (const [at, checkedAt, readAt] of reads) {
+    const checked = await checkLead(leadOf(r, quote), [seen(stamped(at), true, readAt)], refused, 5_000, checkedAt)
     assert.deepEqual([checked.proof, checked.date, checked.date_on_page], ['confirmed', null, false], at)
-    assert.deepEqual([discoveredLead(checked, now.getTime()).event_date, discoveredLead(checked, now.getTime()).date_status], [null, 'undated'], at)
+    assert.deepEqual([discoveredLead(checked, checkedAt.getTime()).event_date, discoveredLead(checked, checkedAt.getTime()).date_status], [null, 'undated'], at)
   }
   // A posting time the page states hours before the read is when the role was posted, and dates it.
   const posted = await checkLead(leadOf(r, quote), [seen(r)], refused, 5_000, now)
@@ -88,5 +93,10 @@ test('#2250 a directory home page\'s publish date never dates a company it lists
     const checked = await checkLead(leadOf(r, quote), [seen(r)], fetchImpl, 5_000, now)
     assert.deepEqual([checked.proof, checked.date, checked.date_on_page], ['confirmed', null, false])
     assert.equal(discoveredLead(checked, now.getTime()).event_date, null)
+  }
+  // The same front door under a language path, a home file or a language parameter, its markup naming that address as the page.
+  for (const front of ['https://suppliers-directory.example/en/', 'https://suppliers-directory.example/home', 'https://suppliers-directory.example/?lang=en']) {
+    const there: Rec = { ...r, url: front, blocks: r.blocks.map(b => b.split('https://suppliers-directory.example/#webpage').join(`${front}#webpage`)) }
+    assert.equal(structuredDay(html(there), now, false, new URL(front)), null, front)
   }
 })
