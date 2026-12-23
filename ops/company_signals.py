@@ -11,9 +11,10 @@ alone never joins, because many companies share a name, and a signal on the wron
 The first source is SEC's quarterly Form D data sets (US, free, no key): a company files a Form D within 15 days of the first sale
 of an exempt offering, so it is a dated record of money raised ('funding'), of an offering with nothing sold yet ('offering'), or of
 shares issued for an acquisition. Investment funds and amendments are left out: a fund is not a buyer, and an amendment re-files an
-older offering.
+older offering. The filings made since the newest data set are read day by day from EDGAR's daily index.
 
-  python company_signals.py ingest [quarters]   read the newest Form D data sets not read yet (default 4: about a year)
+  python company_signals.py ingest [quarters]   read the newest Form D data sets not read yet (default 4: about a year), then each
+                                                finished day since
   python company_signals.py join                match every signal to the base's current copy
   python company_signals.py report              counts only, no names
 """
@@ -28,8 +29,9 @@ import time
 import zipfile
 from datetime import date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
-from company_base import folded, home, site_of
+from company_base import folded, home, names_site, site_of
 
 SOURCE = 'sec-form-d'
 LISTING = 'https://www.sec.gov/data-research/sec-markets-data/form-d-data-sets'
@@ -116,28 +118,35 @@ def form_d_signals(zip_bytes, today):
     for s in t['FORMDSUBMISSION']:
         accession = s.get('ACCESSIONNUMBER', '')
         issuer, offering = issuers.get(accession), offerings.get(accession)
-        if not issuer or not offering or s.get('TESTORLIVE') != 'LIVE' or s.get('SUBMISSIONTYPE') != 'D' or offering.get('INDUSTRYGROUPTYPE') == FUND:
-            continue
-        filed = sec_day(s.get('FILING_DATE'))
-        cik = issuer.get('CIK', '').strip()
-        if not filed or not FIRST_FILING <= filed <= today or not re.fullmatch(r'\d{10}-\d\d-\d{6}', accession) or not re.fullmatch(r'\d{1,10}', cik):
-            continue
-        first_sale = iso_day(offering.get('SALE_DATE') or '')
-        if offering.get('YETTOOCCUR') == 'true' or not first_sale or not FIRST_FILING <= first_sale <= filed:
-            first_sale = None  # Form D is due within 15 days AFTER the first sale: a later one is a typing error, not a date
-        code = issuer.get('STATEORCOUNTRY', '').strip()
-        us = bool(re.fullmatch('[A-Z]{2}', code))  # EDGAR writes US states as two letters and every other country with a digit
-        name = issuer.get('ENTITYNAME', '').strip()[:200]
-        if not name:
-            continue
-        sold = dollars(offering.get('TOTALAMOUNTSOLD'))
-        kind = 'acquisition' if offering.get('ISBUSINESSCOMBINATIONTRANS') == 'true' else 'funding' if sold else 'offering'
-        out.append({'source': SOURCE, 'id': accession, 'kind': kind, 'date': filed.isoformat(), 'first_sale': first_sale and first_sale.isoformat(), 'amount_sold': sold,
-                    'amount_offered': dollars(offering.get('TOTALOFFERINGAMOUNT')), 'industry': offering.get('INDUSTRYGROUPTYPE') or None, 'name': name,
-                    'city': issuer.get('CITY', '').strip()[:100] or None, 'region': f'US-{code}' if us else None, 'country': 'US' if us else None,
-                    'phone': us_phone(issuer.get('ISSUERPHONENUMBER')) if us else '',
-                    'url': f'https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace("-", "")}/{accession}-index.htm'})
+        if issuer and offering and s.get('TESTORLIVE') == 'LIVE' and s.get('SUBMISSIONTYPE') == 'D':
+            found = signal_of(accession, sec_day(s.get('FILING_DATE')), issuer, offering, today)
+            if found:
+                out.append(found)
     return out
+
+
+def signal_of(accession, filed, issuer, offering, today):
+    """One original Form D as a signal, from its issuer and offering under the data sets' column names, or None when it is a fund's
+    or its filing date, number, filer or name is missing or not a real one."""
+    cik = issuer.get('CIK', '').strip()
+    if offering.get('INDUSTRYGROUPTYPE') == FUND or not filed or not FIRST_FILING <= filed <= today or not re.fullmatch(r'\d{10}-\d\d-\d{6}', accession) \
+            or not re.fullmatch(r'\d{1,10}', cik):
+        return None
+    first_sale = iso_day(offering.get('SALE_DATE') or '')
+    if offering.get('YETTOOCCUR') == 'true' or not first_sale or not FIRST_FILING <= first_sale <= filed:
+        first_sale = None  # Form D is due within 15 days AFTER the first sale: a later one is a typing error, not a date
+    code = issuer.get('STATEORCOUNTRY', '').strip()
+    us = bool(re.fullmatch('[A-Z]{2}', code))  # EDGAR writes US states as two letters and every other country with a digit
+    name = issuer.get('ENTITYNAME', '').strip()[:200]
+    if not name:
+        return None
+    sold = dollars(offering.get('TOTALAMOUNTSOLD'))
+    kind = 'acquisition' if offering.get('ISBUSINESSCOMBINATIONTRANS') == 'true' else 'funding' if sold else 'offering'
+    return {'source': SOURCE, 'id': accession, 'kind': kind, 'date': filed.isoformat(), 'first_sale': first_sale and first_sale.isoformat(), 'amount_sold': sold,
+            'amount_offered': dollars(offering.get('TOTALOFFERINGAMOUNT')), 'industry': offering.get('INDUSTRYGROUPTYPE') or None, 'name': name,
+            'city': issuer.get('CITY', '').strip()[:100] or None, 'region': f'US-{code}' if us else None, 'country': 'US' if us else None,
+            'phone': us_phone(issuer.get('ISSUERPHONENUMBER')) if us else '',
+            'url': f'https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace("-", "")}/{accession}-index.htm'}
 
 
 def ingest_form_d(store, fetch, today, quarters=4):
@@ -156,9 +165,101 @@ def ingest_form_d(store, fetch, today, quarters=4):
     return done
 
 
+# ---- the same source, day by day -------------------------------------------------------------------------------------------------
+# SEC publishes a quarter's data set weeks after the quarter ends, so the newest filings are read one by one from EDGAR's daily index:
+# each day's list of filings, then each original Form D's own document, which holds the same fields as the data set's rows.
+
+DAILY = 'https://www.sec.gov/Archives/edgar/daily-index/{year}/QTR{quarter}/'
+
+
+def daily_filings(text):
+    """(cik, accession, filing day as YYYYMMDD) of every original Form D in one day's form index, once each: a filing made by several
+    companies together is listed under each of them."""
+    found = {}
+    for m in re.finditer(r'(?m)^D {2,}.+? {2,}(\d{1,10}) +(\d{8}) +edgar/data/\d+/(\d{10}-\d\d-\d{6})\.txt\s*$', text):
+        found.setdefault(m.group(3), (m.group(1), m.group(3), m.group(2)))
+    return list(found.values())
+
+
+def form_d_doc(xml_bytes, accession, filed, today):
+    """The signal of one filing's own document (primary_doc.xml), dated by the filing day the daily index states for it."""
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.fromstring(xml_bytes)
+    except ET.ParseError:
+        raise Unreadable('form_d_document_unreadable') from None
+    issuer, offering = root.find('primaryIssuer'), root.find('offeringData')
+    if root.tag != 'edgarSubmission' or issuer is None or offering is None:
+        raise Unreadable('form_d_document_unreadable')
+
+    def text(at, path):
+        return (at.findtext(path) or '').strip()
+    if text(root, 'submissionType') != 'D' or text(root, 'testOrLive') != 'LIVE' or text(offering, 'typeOfFiling/newOrAmendment/isAmendment') != 'false':
+        return None
+    try:
+        day = datetime.strptime(filed, '%Y%m%d').date()
+    except ValueError:
+        return None
+    return signal_of(accession, day, {
+        'CIK': text(issuer, 'cik'), 'ENTITYNAME': text(issuer, 'entityName'), 'CITY': text(issuer, 'issuerAddress/city'),
+        'STATEORCOUNTRY': text(issuer, 'issuerAddress/stateOrCountry'), 'ISSUERPHONENUMBER': text(issuer, 'issuerPhoneNumber')}, {
+        'INDUSTRYGROUPTYPE': text(offering, 'industryGroup/industryGroupType'), 'SALE_DATE': text(offering, 'typeOfFiling/dateOfFirstSale/value'),
+        'YETTOOCCUR': text(offering, 'typeOfFiling/dateOfFirstSale/yetToOccur'),
+        'ISBUSINESSCOMBINATIONTRANS': text(offering, 'businessCombinationTransaction/isBusinessCombinationTransaction'),
+        'TOTALOFFERINGAMOUNT': text(offering, 'offeringSalesAmounts/totalOfferingAmount'), 'TOTALAMOUNTSOLD': text(offering, 'offeringSalesAmounts/totalAmountSold')}, today)
+
+
+def after_quarter(year, quarter):
+    """The first day of the quarter after this one."""
+    return date(year + quarter // 4, quarter % 4 * 3 + 1, 1)
+
+
+def ingest_daily(store, fetch, today):
+    """Read every finished day after the newest data set read, each day stored whole or not at all. today is the date in New York:
+    EDGAR's days are Eastern days, and a day's index is read only once that day is over. Returns {day: signals kept}, None for a day
+    left unread because none of its documents could be fetched."""
+    import urllib.error
+    quarters = [p for p in store.parts(SOURCE) if re.fullmatch(r'\d{4}q[1-4]', p)]
+    if not quarters:
+        raise Unreadable('form_d_no_data_set')  # the days are read only after a data set: nothing tells where to start otherwise
+    start = after_quarter(int(max(quarters)[:4]), int(max(quarters)[5]))
+    done = {}
+    while start < today:
+        folder = DAILY.format(year=start.year, quarter=(start.month - 1) // 3 + 1)
+        try:
+            listed = json.loads(fetch(folder + 'index.json'))['directory']['item']
+        except urllib.error.HTTPError as e:
+            if e.code in (403, 404) and (today - start).days < 7:
+                break  # SEC makes a quarter's folder with its first day's index, so a quarter's first days have none
+            raise
+        days = sorted(m.group(1) for m in (re.fullmatch(r'form\.(\d{8})\.idx', i.get('name', '')) for i in listed) if m)
+        for day in days:
+            if not start.strftime('%Y%m%d') <= day < today.strftime('%Y%m%d') or store.has(SOURCE, day):
+                continue
+            filings, found, read = daily_filings(fetch(folder + f'form.{day}.idx').decode('latin-1')), [], 0
+            for cik, accession, filed in filings:
+                try:
+                    doc = fetch(f'https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace("-", "")}/primary_doc.xml')
+                except urllib.error.HTTPError as e:
+                    if e.code == 404:
+                        continue  # a filing SEC took down or never put in this form: there is nothing to read
+                    raise
+                read += 1
+                signal = form_d_doc(doc, accession, filed, today)  # an unreadable answer stops the run before the day is stored
+                if signal:
+                    found.append(signal)
+            if filings and not read:
+                done[day] = None  # left unread for the next run: SEC may have moved every document, and a day of nothing must not be kept
+                continue
+            store.put(SOURCE, day, found)
+            done[day] = len(found)
+        start = after_quarter(start.year, (start.month - 1) // 3 + 1)
+    return done
+
+
 def sec_fetch(url):
     import urllib.request
-    time.sleep(0.2)  # SEC allows 10 requests a second; this reads a few files a run and stays far below it
+    time.sleep(0.2)  # SEC allows 10 requests a second; one request at a time with this pause stays well below it
     request = urllib.request.Request(url, headers={'User-Agent': USER_AGENT, 'Accept-Encoding': 'identity'})
     with urllib.request.urlopen(request, timeout=120) as response:
         return response.read()
@@ -195,7 +296,9 @@ def match(signal, rows):
     by_town = [r for r in same if here and town(r['city'], r['region']) == here]
     if not by_town:
         return [], 'none'
-    if len({r['host'] or r['id'] for r in by_town}) > 1:
+    # Rows are one company when they share a website of its own. A website that does not carry the name, such as a page on a site of
+    # many businesses, says nothing about who the row is, so each such row counts as its own company.
+    if len({r['host'] if r['host'] and names_site(r['name'], r['host']) else r['id'] for r in by_town}) > 1:
         return [], 'ambiguous'  # two companies of that name in one town: either may be the filer
     return by_town, 'town'
 
@@ -215,7 +318,7 @@ def candidates(c, table, found):
     c.executemany('insert into wanted values (?, ?, ?, ?, ?)', wanted)
     got = c.execute(f"""
         with near as (select id, name, phone, city, region, website, country, {SQL_KEY.format('name')} as key,
-                        right(regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g'), 10) as phone10, {SQL_TOWN.format('city')} as town
+                        right(regexp_replace(regexp_replace(coalesce(phone, ''), '(?i)\\s*(?:ext|x|#)\\.?\\s*\\d+\\s*$', ''), '[^0-9]', '', 'g'), 10) as phone10, {SQL_TOWN.format('city')} as town
                       from {table} where country in (select distinct country from wanted))
         select distinct near.id, near.name, near.phone, near.city, near.region, near.website from near join wanted w
           on w.country = near.country and w.key = near.key and ((w.phone is not null and w.phone = near.phone10) or (w.town = near.town and w.region = near.region))
@@ -279,6 +382,9 @@ class Store:
                                 [(s['source'], s['id'], s['kind'], s['date'], json.dumps(s, ensure_ascii=False)) for s in found])
             self.db.execute('insert or replace into part values (?, ?, ?, ?)', (source, part, len(found), int(time.time())))
 
+    def parts(self, source):
+        return [r[0] for r in self.db.execute('select part from part where source = ?', (source,))]
+
     def all_signals(self):
         return [json.loads(r[0]) for r in self.db.execute('select data from signal order by source, id')]
 
@@ -314,9 +420,10 @@ class Store:
 
 
 if __name__ == '__main__':
-    store, today = Store(), date.today()
+    store, today = Store(), datetime.now(ZoneInfo('America/New_York')).date()
     if sys.argv[1:2] == ['ingest'] and len(sys.argv) <= 3:
-        print(json.dumps(ingest_form_d(store, sec_fetch, today, int(sys.argv[2]) if len(sys.argv) == 3 else 4)))
+        quarters = ingest_form_d(store, sec_fetch, today, int(sys.argv[2]) if len(sys.argv) == 3 else 4)
+        print(json.dumps({'quarters': quarters, 'days': ingest_daily(store, sec_fetch, today)}))
     elif sys.argv[1:] == ['join']:
         print(json.dumps(join(store)))
     elif sys.argv[1:] == ['report']:
