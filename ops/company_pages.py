@@ -13,16 +13,18 @@ security-policy header longer than aiohttp's 8,190 bytes (`HEADER_BYTES`); the r
 server. A hand check of 30 sites that another run of 523 left unread found 6 that answer only over http (`FALLBACK`) and 7 behind
 more than two redirects (`REDIRECTS`).
 
-Sites are read politely: as dazl-contact-check, obeying robots.txt (RFC 9309) and its crawl delay, one request to a site at a time
-and GAP seconds apart, over https with the certificate verified, or over http where https fails and http answers (its robots.txt
-too). A redirect chain that reaches another owner's website (a domain market, a parked page, a spam page) is not read.
+Sites are read politely: as dazl-contact-check, obeying robots.txt (RFC 9309) and its crawl delay, one request to a site (and,
+through Web, to a registrable domain) at a time and GAP seconds apart, over https with the certificate verified, or over http where
+https fails and http answers (its robots.txt too). A redirect chain that reaches another owner's website (another registrable domain:
+a domain market, a parked page, a spam page) is not read.
 
-A cache is one SQLite file on the search host. It holds what companies publish, people's names and addresses included, so it never
-leaves that host.
+A cache is one SQLite file on the search host, readable by its owner only. It holds what companies publish, people's names and
+addresses included, so it never leaves that host.
 """
 import asyncio
 import ipaddress
 import json
+import os
 import re
 import socket
 import sqlite3
@@ -35,7 +37,6 @@ from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 import aiohttp
 from aiohttp.abc import AbstractResolver
 
-from company_base import domain
 
 UA = 'dazl-contact-check/1.0 (+https://dazl.ai/bot)'
 TOKENS = ('dazl-contact-check', 'dazl')  # the robots.txt groups obeyed, as the search's own crawl does
@@ -97,6 +98,7 @@ class Web:
 
     def __init__(self, concurrency=160):
         self.concurrency = concurrency
+        self.domains = {}  # registrable domain: [its lock, requests holding or waiting for it, when its last request ended]
 
     async def __aenter__(self):
         self.session = client(PublicResolver(), self.concurrency)
@@ -107,8 +109,28 @@ class Web:
         await self.session.close()
 
     async def fetch(self, url):
-        async with self.gate:  # a request waits here, not for a pooled connection, which aiohttp bills to the request's 10 s
-            return await fetch(self.session, url)
+        """One request at a time to a registrable domain, GAP after the last one ended: read_site keeps one site's requests apart,
+        and this keeps apart two sites of one domain (a chain's branches) read at once."""
+        loop = asyncio.get_running_loop()
+        key = registrable(urlsplit(url).hostname or '')
+        slot = self.domains.setdefault(key, [asyncio.Lock(), 0, float('-inf')])
+        slot[1] += 1
+        try:
+            async with slot[0]:
+                await asyncio.sleep(max(0.0, slot[2] + GAP - loop.time()))
+                try:
+                    async with self.gate:  # a request waits here, not for a pooled connection, which aiohttp bills to the request's 10 s
+                        return await fetch(self.session, url)
+                finally:
+                    slot[2] = loop.time()
+        finally:
+            slot[1] -= 1
+            if not slot[1]:
+                loop.call_later(GAP, self.forget, key, slot)
+
+    def forget(self, key, slot):
+        if not slot[1] and self.domains.get(key) is slot:  # a run of a million sites keeps only the domains it is reading
+            del self.domains[key]
 
 
 async def body(content, cap=PAGE_BYTES):
@@ -291,10 +313,57 @@ def choose_pages(html, url):
 
 # ---- one site -----------------------------------------------------------------------------------------------------------------
 
+# Ubuntu's publicsuffix package (installed on the search host and in CI). Its private section is kept: two sites on one hosting
+# suffix (a.github.io, b.github.io) are two owners, as web/lib/verifier/text.ts reads them with tldts.
+SUFFIXES = Path('/usr/share/publicsuffix/public_suffix_list.dat')
+SUFFIX_RULES = {}
+
+
+def suffix_rules():
+    if not SUFFIX_RULES:
+        rules = {}
+        for line in SUFFIXES.read_text(encoding='utf-8').splitlines():
+            rule = line.strip().split(' ')[0].lower()
+            if rule and not rule.startswith('//'):
+                kind = '!' if rule.startswith('!') else '*' if rule.startswith('*.') else ''
+                name = rule.removeprefix('!').removeprefix('*.')
+                for form in {name, *ascii_form(name)}:
+                    rules[(kind, form)] = True
+        SUFFIX_RULES.update(rules)
+    return SUFFIX_RULES
+
+
+def ascii_form(name):
+    try:
+        return [name.encode('idna').decode('ascii')]
+    except UnicodeError:
+        return []
+
+
+def registrable(host):
+    """The domain its owner registered (the public suffix list's registrable domain): shop.example.co.uk is example.co.uk. A host
+    that is itself a suffix, or an address, is its own."""
+    host = (host or '').lower().rstrip('.')
+    try:
+        ipaddress.ip_address(host.strip('[]'))
+        return host
+    except ValueError:
+        pass
+    rules, labels = suffix_rules(), host.split('.')
+    for i in range(len(labels)):
+        name = '.'.join(labels[i:])
+        if ('!', name) in rules:
+            return name
+        if ('', name) in rules or ('*', '.'.join(labels[i + 1:])) in rules and i + 1 < len(labels):
+            return '.'.join(labels[i - 1:]) if i else host
+    return '.'.join(labels[-2:])
+
+
 def same_owner(listed, landed):
-    """Whether a home page that moved stayed with its company: the same name under another ending (example.co.uk to example.com).
-    Anything else (a domain market, a parked page, a web agency, a new owner) says nothing about the company listed."""
-    return domain(listed).split('.')[0] == domain(landed).split('.')[0]
+    """Whether a page that moved stayed with its company: the same registrable domain (example.com to en.example.com). A same name
+    under another ending (example.co.uk to example.com) is not proof of one owner by itself, and a domain market, a parked page, a
+    web agency or a new owner says nothing about the company listed."""
+    return registrable(listed) == registrable(landed)
 
 
 async def read_site(website, fetch, sleep=asyncio.sleep):
@@ -387,6 +456,8 @@ class Cache:
     def __init__(self, path):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.path = Path(path)
+        os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))  # its pages name people and their addresses; SQLite's journal takes this mode
+        os.chmod(path, 0o600)
         self.db, self.lock = sqlite3.connect(path, check_same_thread=False), threading.Lock()
         self.db.execute('create table if not exists sites (host text primary key, status text not null, read_at integer not null, '
                         'url text not null, pages blob not null) without rowid')

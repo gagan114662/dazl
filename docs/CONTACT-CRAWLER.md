@@ -15,21 +15,25 @@ host, and the crawler reads that cache. A search's list rows take their site con
 - robots.txt is obeyed for the `dazl-contact-check` and `dazl` groups, else `*`, longest rule first (RFC 9309). A robots.txt that
   cannot be reached, answers with a server error or is sent as another type than text means the site is not read. A missing one (any
   4xx) means no rule. One asking for more than 60 seconds between requests is taken as asking not to be read.
-- One request at a time to a site, 2 seconds apart, or the robots.txt `Crawl-delay` when it is longer.
+- One request at a time to a site, 2 seconds apart, or the robots.txt `Crawl-delay` when it is longer. Sites of one registrable
+  domain read at once (a chain's branches, each on its own host) share that: one request at a time to the domain, 2 seconds apart.
 - The home page (the site's root when the listed page is gone) and, of the links on it to the same site, the legal notice, the
   contact page, the team page and the about page, one of each, named in English, German, French, Spanish, Italian, Portuguese, Dutch
   or Arabic.
 - Public internet addresses only. A website whose name points at a private or local address is never asked: the search host runs
   private services.
 - Up to ten redirects. A chain that reaches another owner's website at any hop (a domain for sale, a parked page, a spam page) is
-  recorded as `moved` and nothing on it is kept. A move to the same name under another ending (`example.co.uk` to `example.com`) is
-  the same company.
+  recorded as `moved` and nothing on it is kept. Another owner's website is one on another registrable domain by the public suffix
+  list, its private part included (`a.github.io` and `b.github.io` are two owners): a move to the same name under another ending
+  (`example.co.uk` to `example.com`) is not proof of one owner by itself, so it is `moved` too. On one search's list of 1,000 sites,
+  7 moved so.
 
 ## What it keeps
 
 - **Email addresses** as a visitor sees them: `mailto:` links, addresses in the visible text, Cloudflare-protected addresses and the
-  bracketed `name [at] example [dot] com` form. None is guessed or built from a pattern. An address on the company's own domain is
-  marked `own`; another one (a free mailbox, a booking partner) is kept but not marked.
+  bracketed `name [at] example [dot] com` form. None is guessed or built from a pattern, and markup a visitor is never shown (a
+  `<template>`, a script) gives none. An address on the company's own registrable domain is marked `own`; another one (a free
+  mailbox, a booking partner) is kept but not marked.
 - **Phone numbers** from `tel:` links, structured data and lines labelled as a telephone. Fax lines are not read.
 - **Named people** with a leading, ownership or management role (owner, founder, director, manager, `Geschäftsführer`, `gérant` and
   their equivalents): from structured data that names a person with such a job title or as founder; from a legal notice's
