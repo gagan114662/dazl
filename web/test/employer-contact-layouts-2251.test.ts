@@ -115,6 +115,8 @@ for (const [wording, email, title, expected] of [
   ['Alex Ellis, formerly at Harbor Works and now Director at West Agency LLC', 'alex@westagency.example', 'Director', null],
   ['Alex Ellis, former Director at Harbor Works, Advisor at West Institute LLC', 'alex@westinstitute.example', 'Advisor', null],
   ['Alex Ellis, former Director at West Agency LLC', 'alex@consultant.example', 'Director', 'alex@consultant.example'],
+  ['Alex Ellis Advisor at West Institute LLC and former Director at Harbor Works', 'alex@westinstitute.example', 'Director', null],
+  ['Alex Ellis Advisor at West Institute LLC and former Director at Harbor Works', 'alex@consultant.example', 'Director', null],
   ['Alex Ellis, former Advisor at West Institute LLC and Director at Harbor Works', 'alex@westinstitute.example', 'Director', 'alex@westinstitute.example'],
 ] as const) test(`#2251 "${wording}" ${expected ? 'keeps' : 'refuses'} ${email} for the proposed ${title.toLowerCase()} role`, () => {
   const { url, seen } = teamPage(`${wording} ${email}`)
