@@ -23,6 +23,12 @@ test('#2251 visible labels supply same-site hints, not attributes or generic tex
  assert.ok(!nav.navigation_hints.some(h=>h.url.endsWith('/p/44')||h.url.endsWith('/p/45')))
 })
 
+test('#2251 hidden ancestor and hidden child text do not create visible-label hints',()=>{
+ const markup='<nav hidden><a href="/p/243">Team</a></nav><a href="/p/244"><span hidden>Team</span></a><a href="/p/245"><span>Team</span></a>'
+ const nav=buyerNavigation(markup,home)
+ assert.deepEqual(nav.navigation_hints,[{url:'https://example-atelier.example/p/245',kind:0}])
+})
+
 async function run(markup:string,teamText:string,answer=record){
  const reads:string[]=[]
  const nav=buyerNavigation(markup,home)

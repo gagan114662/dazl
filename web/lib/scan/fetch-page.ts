@@ -1,3 +1,4 @@
+import { parse, type DefaultTreeAdapterMap } from 'parse5'
 import { jsonLdBodies, stripHtml, visibleHtml } from '../page-markup.ts'
 import { publicPeople } from '../contacts/public-schema.ts'
 import { isPeopleNavigationPath, peoplePageKind } from '../search/people-pages.ts'
@@ -266,10 +267,31 @@ function documentBase(clean:string,page:URL):URL{
 
 export type NavigationHint = { url: string; kind: number }
 
+type MarkupNode = DefaultTreeAdapterMap['node']
+function visibleNavigationLabels(html:string):Map<number,string>{
+ const labels=new Map<number,string[]>(),root=parse(html,{sourceCodeLocationInfo:true}) as MarkupNode
+ const stack:{node:MarkupNode;anchor?:number}[]=[{node:root}]
+ let visited=0
+ while(stack.length&&++visited<=50_000){
+  const {node,anchor}=stack.pop()!
+  let current=anchor
+  if('tagName' in node){
+   const attr=(name:string)=>node.attrs.find(a=>a.name===name)?.value
+   const style=attr('style')??'',classes=attr('class')??''
+   if(attr('hidden')!==undefined||attr('aria-hidden')?.trim().toLowerCase()==='true'||
+      /display\s*:\s*none|visibility\s*:\s*hidden/i.test(style)||
+      /(?:^|\s)(?:hidden|d-none|invisible|sr-only|visually-hidden)(?:\s|$)/i.test(classes))continue
+   if(node.tagName==='a'&&node.sourceCodeLocation){current=node.sourceCodeLocation.startOffset;labels.set(current,[])}
+  }else if(node.nodeName==='#text'&&'value' in node&&current!==undefined)labels.get(current)?.push(node.value)
+  if('childNodes' in node)for(let i=node.childNodes.length-1;i>=0;i--)stack.push({node:node.childNodes[i],anchor:current})
+ }
+ return new Map([...labels].map(([index,parts])=>[index,parts.join(' ')]))
+}
+
 // Labels guide page selection only; they do not establish employment or a recipient.
 export function buyerNavigation(html:string,base:string):{navigation_links:string[];navigation_hints:NavigationHint[]}{
  const origin=new URL(base),out=new Set<string>(),hints=new Map<string,number>()
- const clean=visibleHtml(html)
+ const clean=visibleHtml(html),labels=visibleNavigationLabels(clean)
  const posting=linkedPosting(clean,origin)
  if(posting)out.add(posting)
  const from=documentBase(clean,origin)
@@ -279,9 +301,8 @@ export function buyerNavigation(html:string,base:string):{navigation_links:strin
   try{
    const u=new URL(decode(href[1]??href[2]??href[3]),from)
    if(u.protocol!=='https:'||u.username||u.password||u.port&&u.port!=='443'||u.hostname.replace(/^www\./,'')!==origin.hostname.replace(/^www\./,''))continue
-   const label=decode(stripHtml(a[2])).trim().replace(/[^\p{L}\p{N}]+/gu,'-')
-   const hidden=/\s(?:hidden(?:\s|=|$)|aria-hidden\s*=\s*['"]?true(?:['"\s]|$)|style\s*=\s*['"][^'"]*(?:display\s*:\s*none|visibility\s*:\s*hidden))/i.test(' '+a[1])
-   const hint=!hidden&&isPeopleNavigationPath('/'+label)?peoplePageKind('/'+label):-1
+   const label=(labels.get(a.index??-1)??'').trim().replace(/[^\p{L}\p{N}]+/gu,'-')
+   const hint=isPeopleNavigationPath('/'+label)?peoplePageKind('/'+label):-1
    if(hint>=0&&hints.size<24)hints.set(u.href,Math.min(hints.get(u.href)??hint,hint))
    if(!/staff|team|people|leadership|contact|about|news|press|blog|career|jobs|vacanc|events|project|portfolio|case.stud/i.test(u.pathname+' '+a[2])&&!isPeopleNavigationPath(u.pathname))continue
    out.add(u.href);if(out.size>=24)break
