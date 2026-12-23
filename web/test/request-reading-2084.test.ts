@@ -23,7 +23,7 @@ const seed = { company: 'Buyer Offices', domain: null, person: null, title: null
 
 async function researchPrompt(brief: string, reading?: RequestReading): Promise<string> {
   const prompts: string[] = []
-  await researchBuyer(seed, { location: null, offer: 'Office software', roles: ['Office Manager'], brief }, {
+  await researchBuyer(seed, { location: '', offer: 'Office software', roles: ['Office Manager'], brief }, {
     search: async () => [], read: async () => null, mx: async () => true, publish: () => {}, ...(reading ? { reading } : {}),
     ask: async prompt => { prompts.push(prompt); return { action: 'finish', record: null } },
   }).catch(() => {})
