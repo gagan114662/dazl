@@ -13,7 +13,8 @@ import { publishedEmail, type DiscoveredLead, type DiscoverUsage, type SeenPage 
 import { retryingProviderFetch, type ProviderRetryOptions } from '../llm/provider-retry.ts'
 import { isPeoplePageExact } from '../search/people-pages.ts'
 import { NEW_LEADER_CONTACT_RULE } from './new-leader-plan.ts'
-import { externalHeading } from '../section-evidence.ts'
+import { externalHeading, markdownSections, ownStaffHeading, sectionEvidence } from '../section-evidence.ts'
+import { htmlHeadings, stripHtml } from '../page-markup.ts'
 
 export const ENRICH_MODEL = process.env.DAZL_DISCOVER_ENRICH_MODEL?.trim() || 'claude-haiku-5-5'
 // US$ per million tokens for the default small model, and per web search.
@@ -97,7 +98,7 @@ const COMPANY_FILLER = ['the', 'and', 'inc', 'llc', 'ltd', 'limited', 'corp', 'c
 const fold = (s: string | null | undefined): string => (s ?? '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '')
 export const companyWords = (company: string | null | undefined): string[] => (fold(company).replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').match(/[a-z0-9]{3,}/g) ?? []).filter(w => !COMPANY_FILLER.includes(w)).slice(0, 2)
 const OVER = /\b(?:ex|former|formerly|previously|past)\b/
-const LEGAL_FORM = ['inc', 'llc', 'ltd', 'limited', 'corp', 'corporation', 'gmbh', 'plc', 'pty', 'llp', 'co', 'company']
+const LEGAL_FORM = ['incorporated', 'inc', 'pllc', 'lp', 'llc', 'ltd', 'limited', 'corp', 'corporation', 'gmbh', 'plc', 'pty', 'llp', 'co', 'company']
 const legalName = (value:string):string => {
  const words=fold(value).match(/[a-z0-9]+/g)??[]
  while(words.length&&LEGAL_FORM.includes(words.at(-1)!))words.pop()
@@ -108,8 +109,7 @@ const legalForm = (value:string):string => {
  const words=fold(value).match(/[a-z0-9]+/g)??[]
  const suffix:string[]=[]
  while(words.length&&LEGAL_FORM.includes(words.at(-1)!))suffix.unshift(words.pop()!)
- const aliases=new Map([['limited','ltd'],['corporation','corp'],['company','co']])
- return suffix.map(word=>aliases.get(word)??word).join(' ')
+ return suffix.map(formKey).join(' ')
 }
 const sameLegalName = (a:string,b:string):boolean => {
  const left=legalForm(a),right=legalForm(b)
@@ -548,13 +548,15 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     const page=url?seen.get(url):undefined
     if(!page)return false
     const bound=(text:string)=>addressBesideName(text,buyer,address)&&printedForBuyer(text,buyer,address)
-    if(page.heading_sections?.some(section=>externalHeading(section.heading)&&bound(section.text)))return true
-    if(page.title&&externalHeading(page.title)&&page.text&&bound(page.text))return true
+    const ownStaff=ownPage(url)&&page.heading_sections?.some(section=>ownStaffHeading(section.heading)&&bound(section.text))
+    if(page.heading_sections?.some(section=>externalHeading(section.heading)&&bound(section.text))&&!ownStaff)return true
+    if(page.title&&externalHeading(page.title)&&page.text&&bound(page.text)&&!(ownPage(url)&&ownStaffHeading(page.title)))return true
     if(schemaPeople(url).some(record=>samePerson(buyer,record.name)&&record.email?.toLowerCase()===address&&!!record.employer&&!containsPhrase(record.employer,buyer)&&!schemaEmployer(record.employer,url)))return true
     if(!page.text)return false
     const role=title?.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')
     const pattern=role?new RegExp(`\\b${role}\\s+(at|with|for|of)\\s+(?:the\\s+)?([^.;\\n]{2,120})`,'i'):null
     const stated=/^\s*(?:is\s+(?:an?\s+)?(?!former\b|retired\b|emeritus\b)(?:[\p{L}\d'’-]+\s+){1,8}(at|with|for|of)|works\s+(at|for)|is\s+employed\s+(by))\s+(?:the\s+)?([^.;\n]{2,120})/iu
+    const listed=/^\s*[,–—-]\s*(?!former\b|retired\b|emeritus\b)(?:[\p{L}\d'’-]+\s+){1,8}(at|with|for|of)\s+(?:the\s+)?([^.;\n]{2,120})/iu
     const addresses=/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g
     return [...aroundName(page.text,buyer,300)].some(({before,after})=>{
       const next=[...after.toLowerCase().matchAll(addresses)][0]
@@ -562,9 +564,9 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
       const leading=previous?.[0]===address&&/^[\s|,;:–—-]*$/u.test(before.slice(previous.index+previous[0].length))
       if(next?.[0]!==address&&!leading)return false
       const sentence=(next?after.slice(0,next.index):after).split(/(?<=[.!?])\s+/u)[0]
-      const direct=pattern?.exec(sentence),description=direct?null:stated.exec(sentence)
-      const relation=direct?.[1]??description?.[1]??description?.[2]??description?.[3]
-      const employer=(direct?.[2]??description?.[4]??'').split(/\s+(?:and|or)\s+|[,|]/i)[0].trim()
+      const direct=pattern?.exec(sentence),description=direct?null:stated.exec(sentence),compact=direct||description?null:listed.exec(sentence)
+      const relation=direct?.[1]??description?.[1]??description?.[2]??description?.[3]??compact?.[1]
+      const employer=(direct?.[2]??description?.[4]??compact?.[2]??'').split(new RegExp(`\\s+(?:and|or)\\s+(?=(?:[\\p{L}\\d'’-]+\\s+){1,8}(?:at|with|for|of)\\s)|,(?!\\s*(?:${FORM})\\b)|\\|`, 'iu'))[0].trim()
       if(!employer)return false
       if(relation?.toLowerCase()==='of'){
         const label=fold(getDomainWithoutSuffix(address.split('@')[1]??'')).replace(/[^a-z0-9]/g,'')
@@ -725,7 +727,10 @@ async function enrichOne(client: Anthropic, lead: DiscoveredLead, offer: string 
       if (b.type === 'web_search_tool_result' && Array.isArray(b.content)) for (const r of b.content) if (r.type === 'web_search_result' && !seen.has(r.url)) seen.set(r.url, { url: r.url, title: r.title ?? null, page_age: r.page_age ?? null, text: null })
       if (b.type === 'web_fetch_tool_result' && b.content.type === 'web_fetch_result') {
         const src = b.content.content?.source
-        seen.set(b.content.url, { url: b.content.url, title: b.content.content?.title ?? null, page_age: null, text: src && src.type === 'text' ? src.data.slice(0, 200_000) : null })
+        const text = src && src.type === 'text' ? src.data.slice(0, 200_000) : null
+        const heading_sections = !text ? [] : /<h[1-6]\b/i.test(text)
+          ? sectionEvidence(text, htmlHeadings(text), value => stripHtml(value).replace(/\s+/g, ' ').trim()) : markdownSections(text)
+        seen.set(b.content.url, { url: b.content.url, title: b.content.content?.title ?? null, page_age: null, text, heading_sections })
       }
     }
     text = res.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map(b => b.text).join('')

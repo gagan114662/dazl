@@ -256,3 +256,66 @@ test('#2251 a partner heading explicitly identifying own staff retains a busines
   const externalPage = seenPage(url, { ...htmlToText(external, true), retrievedAt: 1 })
   assert.equal(verifyContact(lead, candidate, new Map([[url, externalPage]])).email, null)
 })
+
+test('#2251 a compact directory role names the outside employer even without a proposed title', () => {
+  const url = 'https://harbor-works.example/team', email = 'alex@west-institute.example'
+  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: null } as never
+  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: null, person_source_url: url, email, email_source_url: url, linkedin_url: null }
+  const page = { url, title: 'Team', page_age: null, text: `Alex Ellis, Director at West Institute, ${email}` }
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
+})
+
+for (const [company, expected] of [['Harbor and Works', 'alex@harborandworks.example'], ['Harbor', null]] as const) test(`#2251 keeps the full employer name with a conjunction for ${company}`, () => {
+  const url = 'https://harbor.example/team', email = 'alex@harborandworks.example'
+  const lead = { company, domain: 'harbor.example', person: null } as never
+  const candidate = { domain: 'harbor.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
+  const page = { url, title: 'Team', page_age: null, text: `Alex Ellis Director at Harbor and Works. ${email}` }
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, expected)
+})
+
+for (const structured of [false, true]) test(`#2251 treats Inc and Incorporated as the same employer in ${structured ? 'structured' : 'prose'} evidence`, () => {
+  const url = 'https://harbor-works.example/team', email = 'alex@other.example'
+  const lead = { company: 'Harbor Works Inc.', domain: 'harbor-works.example', person: null } as never
+  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
+  const page = { url, title: 'Team', page_age: null, text: structured ? `Alex Ellis Director ${email}` : `Alex Ellis Director at Harbor Works Incorporated. ${email}`, ...(structured ? { structured_contacts: [{ name: 'Alex Ellis', role: 'Director', employer: 'Harbor Works Incorporated', email }] } : {}) }
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, email)
+})
+
+test('#2251 own-staff exception applies to the buyer section, not another publisher', () => {
+  const own = 'https://harbor-works.example/team', outside = 'https://publisher.example/partners', email = 'alex@other.example'
+  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: null } as never
+  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: outside, email, email_source_url: own, linkedin_url: null }
+  const ownPage = { url: own, title: 'Team', page_age: null, text: `Alex Ellis Director ${email}` }
+  const publisher = seenPage(outside, { ...htmlToText(`<title>Our Partners — Our Staff</title><p>Alex Ellis Director ${email}</p>`, true), retrievedAt: 1 })
+  assert.equal(verifyContact(lead, candidate, new Map([[own, ownPage], [outside, publisher]])).email, null)
+})
+
+test('#2251 a buyer staff subsection stays available within a partners section', () => {
+  const own = 'https://harbor-works.example/team', email = 'alex@other.example'
+  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: null } as never
+  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: own, email, email_source_url: own, linkedin_url: null }
+  const staffPage = seenPage(own, { ...htmlToText(`<title>Team</title><h2>Partners</h2><h3>Our Staff</h3><p>Alex Ellis Director ${email}</p>`, true), retrievedAt: 1 })
+  assert.equal(verifyContact(lead, candidate, new Map([[own, staffPage]])).email, email)
+})
+
+for (const format of ['markdown', 'html']) test(`#2251 enrichment keeps fetched ${format} speaker-section evidence for contact verification`, async () => {
+  const { enrichLeads } = await import('../lib/discover/enrich.ts')
+  const { sseEvents, sseResponse } = await import('./helpers/claude-sse.ts')
+  const url = 'https://harbor-works.example/conference', email = 'alex@other.example'
+  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', signal: 'Conference', signal_date: null, evidence_url: url, evidence_quote: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'high', why: '' } as const
+  const fetch: typeof globalThis.fetch = async () => sseResponse(sseEvents({ id: 'msg_fixture', model: 'claude-haiku-5-5', stop_reason: 'end_turn', content: [
+    { type: 'web_fetch_tool_result', tool_use_id: 'srvtoolu_fixture', content: { type: 'web_fetch_result', url, content: { title: 'Conference', source: { type: 'text', data: format === 'html' ? `<h1>Conference</h1><h2>Speakers</h2><p>Alex Ellis Director ${email}</p>` : `# Conference\n\n## Speakers\n\nAlex Ellis Director ${email}` } } } },
+    { type: 'text', text: JSON.stringify({ domain: lead.domain, person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url }) },
+  ], usage: { input_tokens: 100, output_tokens: 30, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, server_tool_use: { web_search_requests: 1 } } }))
+  const result = await enrichLeads([lead], {}, { apiKey: 'fixture-only', fetch })
+  assert.equal(result.accountingUncertain, false)
+  assert.equal(result.leads[0].email, null)
+})
+
+test('#2251 a comma before an explicit different legal form does not hide the outside employer', () => {
+  const url = 'https://harbor-works.example/team', email = 'alex@other.example'
+  const lead = { company: 'Harbor Works Inc.', domain: 'harbor-works.example', person: null } as never
+  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
+  const page = { url, title: 'Team', page_age: null, text: `Alex Ellis Director at Harbor Works, LLC. ${email}` }
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
+})

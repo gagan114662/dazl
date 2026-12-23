@@ -1,5 +1,5 @@
 import type {SeenPage} from '../discover/agent.ts'
-import { sectionEvidence } from '../section-evidence.ts'
+import { markdownPlain, markdownSections } from '../section-evidence.ts'
 
 // Some public request boards answer a server with a browser challenge instead of the page. A person reads them through a
 // rendering reader; so does this. Keyless and free (r.jina.ai), used only for a PUBLIC page the direct reader could not open,
@@ -29,11 +29,8 @@ export async function readThroughPublicReader(url:string,opts:{gapMs?:number;tim
    const cut=raw.indexOf('Markdown Content:');if(cut<0)return null
    const markdown=raw.slice(cut+'Markdown Content:'.length).trim()
    const links=[...new Set([...markdown.matchAll(/\]\(([^)\s]+)\)/g)].flatMap(m=>{try{const u=new URL(m[1],target);return ['http:','https:'].includes(u.protocol)?[u.href]:[]}catch{return []}}))].slice(0,200)
-   // Preserve section boundaries before removing the reader's Markdown headings.
-   const headings=[...markdown.matchAll(/^(#{1,6})[ \t]+([^\n]+)$/gm)].map(heading=>({level:heading[1].length,start:heading.index,end:heading.index+heading[0].length,label:heading[2]}))
-   const plain=(value:string)=>value.replace(/!\[[^\]]*\]\([^)]*\)/g,' ').replace(/\[([^\]]*)\]\([^)]*\)/g,'$1').replace(/^#{1,6}\s*/gm,'').replace(/[*_`]{1,3}/g,'').replace(/[^\S\n]+/g,' ').replace(/ ?\n[ \n]*/g,'\n').trim()
-   const heading_sections=sectionEvidence(markdown,headings,plain)
-   const text=plain(markdown)
+   const heading_sections=markdownSections(markdown)
+   const text=markdownPlain(markdown)
    if(text.length<200)return null
    const title=/^Title: (.+)$/m.exec(raw.slice(0,cut))?.[1]?.trim()||null
    return {url,title,page_age:null,text,navigation_links:links,heading_sections} as SeenPage
