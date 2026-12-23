@@ -26,7 +26,8 @@ const FIELDS = { name: 'Dana Lee', email: 'dana@fixture-1116.test', business_nam
 const formReq = (fields: Record<string, string>, headers: Record<string, string> = {}) => new NextRequest('http://localhost/api/auth/signup', {
   method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', host: 'localhost', origin: 'http://localhost', 'x-forwarded-for': `10.11.0.${++ip}`, ...headers }, body: new URLSearchParams(fields).toString() })
 const users = () => (raw.prepare('SELECT count(*) AS n FROM users').get() as { n: number }).n
-const noValues = (loc: string, fields: Record<string, string>) => { for (const v of Object.values(fields)) assert.equal(decodeURIComponent(loc).includes(v), false, `no field value in the redirect address: ${loc}`) }
+// an empty value (a blank stamp) is in every address, so only a value with characters can leak
+const noValues = (loc: string, fields: Record<string, string>) => { for (const v of Object.values(fields)) if (v) assert.equal(decodeURIComponent(loc).includes(v), false, `no field value in the redirect address: ${loc}`) }
 
 test('#1116 a native form post creates the account and redirects to "check your email", with no field value in the address', async () => {
   const res = await signup.POST(formReq(FIELDS))

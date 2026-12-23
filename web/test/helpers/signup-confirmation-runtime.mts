@@ -375,10 +375,13 @@ test('#2259 a sign-up posted straight to the route, as in December, makes no acc
   // a stamp a full day old still works, so a page left open overnight signs up; the page's own stamp makes the account and its one link
   const dayOld = await withJar(new Map(), () => signup.POST(req('/api/auth/signup', { ...december('script-day@example.test'), form_stamp: signUpStamp(now - SIGNUP_STAMP_TTL_S + 5) })))
   assert.equal(dayOld.status, 200)
+  // a page rendered by an instance whose clock runs half a minute ahead of the route's still signs up
+  const ahead = await withJar(new Map(), () => signup.POST(req('/api/auth/signup', { ...december('script-ahead@example.test'), form_stamp: signUpStamp(now + 30) })))
+  assert.equal(ahead.status, 200)
   const fresh = await withJar(new Map(), () => signup.POST(req('/api/auth/signup', { ...december('script-new@example.test'), form_stamp: page })))
   assert.equal(fresh.status, 200); assert.equal((await fresh.json()).check_email, true)
   assert.deepEqual(mails('script-new@example.test').map(m => m.subject), ['Confirm your email for dazl'])
-  assert.equal(users(), before.users + 2)
+  assert.equal(users(), before.users + 3)
   console.log('SIGNUP PAGE STAMP ok')
 })
 
