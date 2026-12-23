@@ -10,7 +10,8 @@ host, and the crawler reads that cache. A search's list rows take their site con
 
 `read_site` in `ops/company_pages.py` follows the rules of the search's own contact crawl (`web/lib/connectors/sitecrawl.ts`):
 
-- https only, with the certificate verified. A listed `http://` website is read over https, or not at all.
+- Over https with the certificate verified, or over http where https fails and http answers; its robots.txt is asked the same way.
+  A website listed as `http://` is asked over http.
 - robots.txt is obeyed for the `dazl-contact-check` and `dazl` groups, else `*`, longest rule first (RFC 9309). A robots.txt that
   cannot be reached, answers with a server error or is sent as another type than text means the site is not read. A missing one (any
   4xx) means no rule. One asking for more than 60 seconds between requests is taken as asking not to be read.
@@ -20,8 +21,9 @@ host, and the crawler reads that cache. A search's list rows take their site con
   or Arabic.
 - Public internet addresses only. A website whose name points at a private or local address is never asked: the search host runs
   private services.
-- A home page that redirects to another owner's website (a domain for sale, a parked page, a web agency) is recorded as `moved` and
-  nothing on it is kept. A move to the same name under another ending (`example.co.uk` to `example.com`) is the same company.
+- Up to ten redirects. A chain that reaches another owner's website at any hop (a domain for sale, a parked page, a spam page) is
+  recorded as `moved` and nothing on it is kept. A move to the same name under another ending (`example.co.uk` to `example.com`) is
+  the same company.
 
 ## What it keeps
 
@@ -40,7 +42,7 @@ host, and the crawler reads that cache. A search's list rows take their site con
 ## The page cache and the contacts file
 
 The page cache is one SQLite file on the search host (`Cache` in `ops/company_pages.py`): one row a website, keyed by its host, with
-its `status` (`read`, or why not: `robots_disallow`, `robots_error`, `robots_delay`, `not_https`, `tls_error`, `not_public`, `moved`,
+its `status` (`read`, or why not: `robots_disallow`, `robots_error`, `robots_delay`, `tls_error`, `not_public`, `moved`,
 `redirects`, an HTTP status, and the fetch errors), when it was read, and each page's HTML as sent. It holds what companies publish,
 people's names and addresses included, so it and everything read from it stay on that host and never go into this repository.
 
@@ -57,9 +59,9 @@ were read and how many have an email on their own domain, any email, a named per
 ## Measured (23 December 2026)
 
 Two random samples of 10,000 companies with a website of their own, 2,000 in each of the US, the UK, Canada, Germany and the UAE,
-read at 64 sites at once on the search host by the crawler's own reader, under the rules above, before they moved into
-`ops/company_pages.py`. The first ran whole on the code before its review fixes. The second ran on the final
-code and was stopped at 5,362 sites when the work moved to reading one search's list fast (below). Shares are of all companies
+read at 64 sites at once on the search host by the crawler's own reader, before its rules moved into `ops/company_pages.py`; it read
+over https only and followed at most five redirects. The first ran whole on the code before its review fixes. The second ran on the
+final code and was stopped at 5,362 sites when the work moved to reading one search's list fast (below). Shares are of all companies
 sampled (first run) or of the sites crawled (second run).
 
 | | First run (10,000) | Second run (5,362) |
