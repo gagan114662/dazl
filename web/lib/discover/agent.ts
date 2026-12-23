@@ -5,6 +5,9 @@
 // A record is a claim with its proof attached (evidence_url, signal_date). lib/discover/check.ts then reads the proof page
 // itself and labels the record; it never hides one.
 import Anthropic from '@anthropic-ai/sdk'
+import { htmlToText } from '../scan/fetch-page.ts'
+import { markdownSections, type HeadingSection } from '../section-evidence.ts'
+import { withEarlierCopy } from './page-copies.ts'
 import { classifyProviderFailure } from '../llm/provider-refusal.ts'
 import { accountSite } from '../scan/company-identity.ts'
 import type { SearchMarket } from '../scan/search-market.ts'
@@ -71,7 +74,13 @@ export interface DiscoverUsage { input_tokens: number; output_tokens: number; ca
 // refuses its second read of the same page (production 2026-12: a job board answered the reader and refused the next request).
 // read_at: when the reader read the page, in milliseconds since the epoch; a typed time at that moment is the page's render stamp.
 // read_url: the address the reader's redirects ended on, when they moved it.
-export interface SeenPage { url: string; title: string | null; page_age: string | null; text: string | null; lined?: string; navigation_links?: string[]; navigation_hints?: import('../scan/fetch-page.ts').NavigationHint[]; job_links?: import('../scan/fetch-page.ts').JobLink[]; search_title?:string; search_snippet?: string; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[]; shared_mailboxes?: string[]; structured?: string[]; read_at?: number; read_url?: string }
+// heading_sections and copies are read by the other-employer check only: lib/section-evidence.ts and lib/discover/page-copies.ts.
+export interface SeenPage { url: string; title: string | null; page_age: string | null; text: string | null; lined?: string; navigation_links?: string[]; navigation_hints?: import('../scan/fetch-page.ts').NavigationHint[]; job_links?: import('../scan/fetch-page.ts').JobLink[]; search_title?:string; search_snippet?: string; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[]; shared_mailboxes?: string[]; structured?: string[]; read_at?: number; read_url?: string; heading_sections?: HeadingSection[]; copies?: SeenPage[] }
+/** A page as Claude's web_fetch tool returned it: Markdown-like text, or HTML; its '#' and <h1>-<h6> headings are both read. */
+export function fetchedPage(url: string, title: string | null, page_age: string | null, text: string | null): SeenPage {
+  const heading_sections = !text ? [] : [...markdownSections(text), ...(/<h[1-6]\b/i.test(text) ? htmlToText(text, true).heading_sections ?? [] : [])]
+  return { url, title, page_age, text, ...(heading_sections.length ? { heading_sections } : {}) }
+}
 export interface DiscoverResult { leads: DiscoveredLead[]; usage: DiscoverUsage; stop: string; model: string; note: string | null; seen: SeenPage[]; parse_counts?: ParseDropCounts }
 
 // #1589, #1590, #1592: the hiring, new-person-in-role and company-event rules apply only when the request asks for that signal.
@@ -289,7 +298,8 @@ export async function discoverLeads(input: DiscoverInput, deps: { apiKey: string
       if (b.type === 'web_search_tool_result' && Array.isArray(b.content)) for (const r of b.content) if (r.type === 'web_search_result' && !seen.has(r.url)) seen.set(r.url, { url: r.url, title: r.title ?? null, page_age: r.page_age ?? null, text: null })
       if (b.type === 'web_fetch_tool_result' && b.content.type === 'web_fetch_result') {
         const src = b.content.content?.source
-        seen.set(b.content.url, { url: b.content.url, title: b.content.content?.title ?? seen.get(b.content.url)?.title ?? null, page_age: seen.get(b.content.url)?.page_age ?? null, text: src && src.type === 'text' ? src.data.slice(0, 400_000) : null })
+        const earlier = seen.get(b.content.url)
+        seen.set(b.content.url, withEarlierCopy(fetchedPage(b.content.url, b.content.content?.title ?? earlier?.title ?? null, earlier?.page_age ?? null, src && src.type === 'text' ? src.data.slice(0, 400_000) : null), earlier))
       }
     }
     const answer = res.content.filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === 'text').map(b => b.text).join('')
