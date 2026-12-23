@@ -543,16 +543,7 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
       if(!containsPhrase(nearby,title)||!companies.some(company=>containsPhrase(nearby,company)))return false
       // "Title at Other Employer" is an explicit conflicting binding. A compact own-site card such as
       // "Buyer. Person, Title. person@practice.example" has no competing employer and remains valid.
-      const escaped=title.replace(/[.*+?^${}()|[\]\\]/g,'\\  const outsideEmployerConfirmed=(url:string|null,buyer:string,email:string)=>{
-    const source=url?seen.get(url)?.text:null
-    if(schemaPeople(url).some(record=>samePerson(buyer,record.name)&&record.email?.toLowerCase()===email&&!!record.employer&&schemaEmployer(record.employer,url)))return true
-    if(!source||!title)return false
-    const companies=verifiedCompanyNames(lead.company,domain,seen)
-    return [...aroundName(source,buyer,300)].some(({after})=>{
-      const sentence=after.split(/(?<=[.!?])\s+/u)[0]
-      return companies.some(company=>profileRoleAtEmployer(sentence,title,company,true))
-    })
-  }')
+      const escaped=title.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')
       const namesAnother=new RegExp(`\\b${escaped}\\s+(?:at|with|for|of)\\b`,'i').test(sentence)
       return !namesAnother||companies.some(company=>containsPhrase(sentence,company))
     })
