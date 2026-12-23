@@ -19,7 +19,8 @@ process.env.HERMES_GATEWAY_URL = 'http://hermes.fixture.test:8900/api/hermes/ana
 process.env.DAZL_GATEWAY_OUTAGE_WAIT_MS = '0'
 process.env.HERMES_SEARCH_URL = 'http://search.fixture.test:8001'
 process.env.DAZL_HERMES_GATEWAY_TOKEN = 'fixture-service-token-only'
-const { runHermesDiscovery } = await import('../lib/search/hermes-search.ts')
+const { readableSite, runHermesDiscovery } = await import('../lib/search/hermes-search.ts')
+const { fetchPageDetailed } = await import('../lib/scan/fetch-page.ts')
 
 const recorded = JSON.parse(readFileSync(new URL('./fixtures/company-list-1910.json', import.meta.url), 'utf8')) as { id: string; release: string; total: number; rows: Record<string, unknown>[] }
 const TREE = 'food_and_drink(restaurant(pizza_restaurant)),health_care(physical_therapy),services_and_business(caterer,property_management)'
@@ -104,7 +105,7 @@ test('the list stays with its search through later progress, a full progress rec
 const contract = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, structured_outputs: true, schema_max_bytes: 4096, competitive_scope: 'end-buyer-v1', subscription_auth: true }
 async function search(town: string, { list = true, rows = recorded.rows, planFails = false, query = 'Property managers', readyAfter = Infinity } = {}) {
   let webSearches = 0, pages = 0, saved: CompanyList | null = null, savedBeforeResearch = false
-  const asked: Record<string, number> = {}, researched = new Set<string>()
+  const asked: Record<string, number> = {}, researched = new Set<string>(), opened: string[] = []
   const original = globalThis.fetch
   globalThis.fetch = async (input, init) => {
     const u = new URL(String(input))
@@ -130,9 +131,9 @@ async function search(town: string, { list = true, rows = recorded.rows, planFai
     const result = await quiet(() => runWithoutAccountSpend('test', () => runHermesDiscovery({ query: `${query} in ${town}`, offer: 'Window cleaning', market: { country: 'CA' } }, {
       apiKey: 'unused', maxUsd: Infinity, readyTarget: 5, readYield: async () => ({ ready: researched.size > readyAfter ? 5 : 0 }) as never,
       onCompanies: l => { saved = l },
-      readPage: async url => { pages++; researched.add(new URL(url).hostname); return { url, title: 'Page', text: 'A page about the business and its buildings.', page_age: null } },
+      readPage: async url => { pages++; opened.push(url); researched.add(new URL(url).hostname); return { url, title: 'Page', text: 'A page about the business and its buildings.', page_age: null } },
     } as Parameters<typeof runHermesDiscovery>[1])))
-    return { result, webSearches, pages, asked, researched, saved: saved as CompanyList | null, savedBeforeResearch }
+    return { result, webSearches, pages, asked, researched, opened, saved: saved as CompanyList | null, savedBeforeResearch }
   } finally { globalThis.fetch = original }
 }
 
@@ -148,6 +149,22 @@ test('with enough listed companies the web is not searched for companies, and re
   assert.ok(after.researched.size >= 30 && after.researched.size <= 45, `one search takes a bounded number of them: ${after.researched.size}`)
   const own = recorded.rows.filter(r => r.own_site).map(r => new URL(String(r.website)).hostname)
   assert.ok([...after.researched].slice(0, 3).every(h => own.slice(0, 6).includes(h)), 'best first')
+})
+
+// Found on dazl.ai 2026-12-23: 36 of the first 50 listed sites of a search were http:// and the reader refused each one unread, so
+// those companies were researched without their own website and never graded, and none could become ready.
+test('a website the listings store as http is opened over https, the only kind the page reader opens', async () => {
+  const none = { includeEmailLinks: true, includeNavigationLinks: true, allow: () => true, blocked: () => {} }
+  assert.deepEqual(await fetchPageDetailed('http://builder.example/', async () => null, AbortSignal.timeout(1000), none), { fail: 'refused' }, 'the reader itself takes https only')
+  const rows = recorded.rows.filter(r => r.own_site).slice(0, 6).map(r => ({ ...r, website: String(r.website).replace(/^https:/, 'http:') }))
+  const { opened } = await search('Http Town, Ontario, Canada', { rows })
+  const hosts = rows.map(r => new URL(r.website).hostname)
+  const own = opened.filter(u => hosts.includes(new URL(u).hostname))
+  assert.ok(own.length >= 3, `listed sites opened: ${own.length}`)
+  assert.deepEqual(own.filter(u => !u.startsWith('https://')), [])
+  assert.equal(readableSite('http://builder.example/about?x=1'), 'https://builder.example/about?x=1')
+  assert.equal(readableSite('https://builder.example/'), 'https://builder.example/')
+  assert.equal(readableSite('http://builder.example:8080/'), 'http://builder.example:8080/')
 })
 
 test('the research of the list stops once the search has the ready leads it was asked for', async () => {
