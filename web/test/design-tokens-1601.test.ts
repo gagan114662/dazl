@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
@@ -21,8 +22,23 @@ function contrast(first: string, second: string) {
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
 }
 
-// GetFoolish/dazl-qa#46: the theme's colours, radii and fonts are now the home page's (test/one-look-tokens-qa46.test.ts
-// holds each one to its original); this file keeps the theme's shape and its contrast floor.
+// The written spec of #1601: warm off-white, warm near-black, a grotesk for headings.
+test('#1601: public pages use the spec colours and self-hosted grotesk headings', () => {
+  const css = tokens()
+  assert.equal(value(css, 'color-dazl-canvas'), '#fffff9')
+  assert.equal(value(css, 'color-dazl-ink'), '#241e20')
+  const layout = read('../app/layout.tsx')
+  assert.ok(layout.includes("FIRST_PAINT = { backgroundColor: '#fffff9', color: '#241e20' }"))
+  for (const family of ['Dazl Display', 'Dazl Sans']) {
+    const url = read('../app/globals.css').match(new RegExp('font-family: "' + family + '"; src: url\\("/fonts/([^"]+)"'))?.[1]
+    assert.ok(url, family + ' is loaded from this app')
+    const hash = createHash('sha256').update(readFileSync(new URL('../public/fonts/' + url, import.meta.url))).digest('hex')
+    assert.equal(url.split('.')[1], hash.slice(0, 8), url + ' carries its own hash (cached for a year)')
+    assert.ok(layout.includes('href="/fonts/' + url + '"'), url + ' is preloaded')
+  }
+  for (const licence of ['InterTight-OFL.txt', 'Inter-LICENSE.txt']) assert.match(read('../public/fonts/' + licence), /SIL Open Font License/i)
+})
+
 test('#1601: the app loads a shared Tailwind theme and exposes its fonts through it', () => {
   assert.match(read('../app/globals.css'), /@import "\.\/design-tokens\.css";/)
   const css = tokens()
@@ -30,7 +46,7 @@ test('#1601: the app loads a shared Tailwind theme and exposes its fonts through
   assert.equal(value(css, 'text-dazl-feature--font-weight'), '400')
   assert.equal(value(css, 'container-dazl-page'), '77.5rem')
   assert.match(value(css, 'font-dazl-body') ?? '', /^"Dazl Sans",/)
-  assert.match(value(css, 'font-dazl-display') ?? '', /^"Dazl Serif",/)
+  assert.match(value(css, 'font-dazl-display') ?? '', /^"Dazl Display",/)
   const globals = read('../app/globals.css')
   assert.match(globals, /\nbody \{ font-family: var\(--font-dazl-body\);/)
   assert.doesNotMatch(read('../app/layout.tsx'), /next\/font/)

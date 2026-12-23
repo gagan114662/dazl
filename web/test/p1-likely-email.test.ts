@@ -1,29 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { CheckedLead } from '../lib/discover/check.ts'
-import { learnedFormat, likelyEmail } from '../lib/search/likely-email.ts'
 import { researchBuyer } from '../lib/search/buyer-research-agent.ts'
 import { discoverContact, discoverLikelyEmail, discoverState, LIKELY_EMAIL_LABEL } from '../lib/discover/card.ts'
 
 const team = 'https://buyer.example/team'
 const staff = 'Our team. Jordan Carroll, Sales Director jordan.carroll@buyer.example. Sam Okafor, Controller sam.okafor@buyer.example. General enquiries info@buyer.example. Dana Ruiz, Office Manager.'
-const pages = (text: string, url = team) => [{ url, text }]
-
-test('the format is learned only from addresses the company\'s own website prints beside its people\'s names', () => {
-  assert.deepEqual(learnedFormat('buyer.example', pages(staff)), { format: 'first.last', support: 2, learned_from: team, mail_domain: 'buyer.example' })
-  assert.equal(likelyEmail('Dana Ruiz', 'buyer.example', pages(staff))?.address, 'dana.ruiz@buyer.example')
-  assert.equal(likelyEmail('Dana Ruiz', 'buyer.example', pages('Jordan Carroll jcarroll@buyer.example. Dana Ruiz, Office Manager.'))?.address, 'druiz@buyer.example')
-})
-
-test('nothing is guessed without a printed address to learn from', () => {
-  assert.equal(likelyEmail('Dana Ruiz', 'buyer.example', pages('Dana Ruiz, Office Manager. Call us.')), null, 'no address on the site')
-  assert.equal(likelyEmail('Dana Ruiz', 'buyer.example', pages('Dana Ruiz, Office Manager. info@buyer.example sales@buyer.example')), null, 'shared inboxes teach nothing')
-  assert.equal(likelyEmail('Dana Ruiz', 'buyer.example', pages(staff, 'https://directory.example/buyer')), null, 'another site\'s page teaches nothing')
-  assert.equal(likelyEmail('Dana Ruiz', 'buyer.example', pages('Jordan Carroll jordan.carroll@other.example')), null, 'another domain\'s addresses teach nothing')
-  assert.equal(likelyEmail('Dana Ruiz', 'buyer.example', pages('Jordan Carroll jordan.carroll@buyer.example. Sam Okafor sokafor@buyer.example.')), null, 'two formats equally supported: no pattern')
-  assert.equal(likelyEmail('Dana', 'buyer.example', pages(staff)), null, 'a bare first name is not a person')
-  assert.equal(likelyEmail('Dana Ruiz', 'buyer.example', pages('Our mascot zx81@buyer.example. Jordan Carroll, Sales Director.')), null, 'an address no name explains teaches nothing')
-})
 
 const quote = 'Buyer Offices operates an Oakville office for forty staff.'
 const seed = { company: 'Buyer Offices', domain: null, person: null, title: null, email: null, signal: quote, why: quote, evidence_url: team, proof: 'listed', confidence: 'medium' } as CheckedLead
@@ -48,15 +30,11 @@ test('a likely email is shown as likely and is never a verified contact, a recip
   assert.match(LIKELY_EMAIL_LABEL, /not verified/)
 })
 
-test('a staff directory that prints a title between the name and the address still teaches the format, at the organisation\'s mail domain', () => {
+test('a likely email on the card is vouched for only by a page on the lead\'s own website', () => {
   const dir = 'https://secondary.board.example/lakeside/contact-us/'
-  const text = 'Lakeside C.S.S. Main Office LAKE.school@board.example \n Dana Ruiz Principal RuizD@board.example \n Jordan Carroll Vice-Principal CarrollJ@board.example \n Sam Okafor Vice-Principal OkaforS@board.example \n Robin Vale Head of Guidance'
-  assert.deepEqual(learnedFormat('secondary.board.example', [{ url: dir, text }]), { format: 'lastf', support: 3, learned_from: dir, mail_domain: 'board.example' })
-  assert.equal(likelyEmail('Robin Vale', 'secondary.board.example', [{ url: dir, text }])?.address, 'valer@board.example')
-  // the card shows it: the page that taught the format is on the company's own website
+  // the card shows it only when the page that printed it is on the company's own website
   const lead = { source_kind: 'discover', name: 'Robin Vale', company_domain: 'secondary.board.example', enrichments: [
     { connector: 'discover', kind: 'person', value: 'Robin Vale, Head of Guidance', source_url: dir }, { connector: 'discover', kind: 'likely_email', value: 'valer@board.example', source_url: dir, label: LIKELY_EMAIL_LABEL }] }
   assert.equal(discoverLikelyEmail(lead as never)?.address, 'valer@board.example')
   assert.equal(discoverLikelyEmail({ ...lead, enrichments: [lead.enrichments[0], { ...lead.enrichments[1], source_url: 'https://directory.example/x' }] } as never), null, 'another site\'s page never vouches for another domain\'s address')
-  assert.equal(likelyEmail('Robin Vale', 'secondary.board.example', [{ url: dir, text: text.replaceAll('@board.example', '@unrelated.example') }]), null, 'an unrelated mail domain teaches nothing')
 })

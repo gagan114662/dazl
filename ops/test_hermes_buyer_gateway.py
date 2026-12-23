@@ -109,7 +109,7 @@ class BoundedCompletion(unittest.TestCase):
 
     def test_the_plan_can_be_asked_as_two_questions_and_a_research_record_places_the_organisation(self):
         SCHEMAS = gateway.SCHEMAS
-        self.assertEqual(set(SCHEMAS['buyer_company_plan']['required']), (set(SCHEMAS['buyer_plan']['required']) - {'venues'}) | {'rival_types', 'local_queries'})
+        self.assertEqual(set(SCHEMAS['buyer_company_plan']['required']), (set(SCHEMAS['buyer_plan']['required']) - {'venues'}) | {'rival_types', 'local_queries', 'signal_kinds'})
         self.assertEqual(SCHEMAS['buyer_venues']['required'], ['venues'])
         self.assertEqual(SCHEMAS['buyer_venues']['properties']['venues'], SCHEMAS['buyer_plan']['properties']['venues'])
         record = SCHEMAS['buyer_research_turn']['properties']['record']
