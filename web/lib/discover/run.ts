@@ -52,8 +52,6 @@ export interface DiscoveryRun { pages: string[]; leads: CheckedLead[]; usd: numb
 //   people_pass_no_room / people_pass_refused: leads lack a person or contact, and the money left did not allow looking them up.
 //   people_pass_partial_room: the money left paid for looking up only some of the leads the pass was going to take.
 //   people_pass_capped: the run's own setting (a profile's lookup limit, DAZL_DISCOVER_ENRICH_LEADS) left some leads not looked up yet.
-//   engine_*: a run answered by the lead engine (lib/lead-engine/run.ts). engine_incomplete / engine_stopped: the engine's search
-//     ended that way on its own account. engine_deadline / engine_spend_limit: this app stopped it, out of time or at what it may spend.
 //   companies_unchecked: some companies' research broke and they were skipped (lib/search/hermes-search.ts).
 //   spend_limit: the search reached its own spending limit and ended with the companies it had checked by then (same file).
 //   account_spend_limit: the same end, reached at the account's day or month spending limit instead of the search's own.
