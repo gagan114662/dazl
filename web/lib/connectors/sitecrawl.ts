@@ -1576,7 +1576,8 @@ function siteLocationProof(pages: LocationPage[], where: string[], company: stri
   if (!where.length) return undefined
   const key = norm(company)
   if (key.length < 3 || company.length > 160) return undefined
-  const requestedPlaces = new Set(geoTerms(where).map(norm))
+  const placeLabels = geoTerms(where)
+  const requestedPlaces = new Set(placeLabels.map(norm))
   const ukScope = guessed && probeCountry(where) === 'GB'
   const agrees = (fragment: string, alreadyBound = false) => (guessed
     ? probeScopeAgreement(fragment, where, company, alreadyBound) : placeAgreement(fragment, where, company)) === 'agrees' &&
@@ -1633,14 +1634,21 @@ function siteLocationProof(pages: LocationPage[], where: string[], company: stri
       return { url, excerpt: `${heading}: ${address}` }
     }
   }
-  return guessed && !alternateOfficeOnly ? aboutOfficeProof(pages, requestedPlaces, address => agrees(address, true)) : undefined
+  return guessed && !alternateOfficeOnly ? aboutOfficeProof(pages, placeLabels, address => agrees(address, true)) : undefined
 }
 
-function aboutOfficeProof(pages: LocationPageWithAboutOffices[], requestedPlaces: ReadonlySet<string>, agrees: (address: string) => boolean): LocationProof | undefined {
+function officePlaceKey(label: string): string {
+  const [city, ...regions] = label.split(',')
+  // regionOf treats periods as word breaks, so dotted postal codes need them removed first.
+  return [norm(city), ...regions.map(part => regionOf(part.replace(/\./g, '')) ?? norm(part))].join(',')
+}
+
+function aboutOfficeProof(pages: LocationPageWithAboutOffices[], placeLabels: string[], agrees: (address: string) => boolean): LocationProof | undefined {
+  const requestedPlaces = new Set(placeLabels.map(officePlaceKey))
   for (const { url, aboutOffices } of pages) {
     const office = aboutOffices?.find(({ heading, address }) => {
       const city = heading.split(',')[0].trim()
-      if (isCountryOrRegion(city) || !requestedPlaces.has(norm(heading)) || !/^#?\d/.test(address) || streetKeys(address).length !== 1) return false
+      if (isCountryOrRegion(city) || !requestedPlaces.has(officePlaceKey(heading)) || !/^#?\d/.test(address) || streetKeys(address).length !== 1) return false
       // Match the postal locality, not a city name that happens to be part of the street name.
       const printed = firstPlaceLabel(address)?.split(',').slice(0, 1) ?? address.split(',').slice(1)
       return printed.some(part => norm(part) === norm(city)) && agrees(address)
