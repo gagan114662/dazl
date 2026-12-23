@@ -43,8 +43,8 @@ test('#2122 the form offers the incoming server, shows how reading went in plain
 
 test('#2122 the saved incoming server is shown and kept on a re-save, removing it is its own button, and the Inbox says when reading is failing', () => {
   const form = read('../app/app/settings/email/smtp-form.tsx')
-  assert.match(form, /name="imapHost"[^>]*defaultValue=\{incoming\?\.host \?\? ''\}/)
-  assert.match(form, /key=\{incoming\?\.host \?\? ''\}/) // the field follows the saved value when it changes
+  assert.match(form, /name="imapHost"[^>]*defaultValue=\{kept\?\.host \?\? ''\}/)
+  assert.match(form, /key=\{kept\?\.host \?\? ''\}/) // the field follows the saved value when it changes
   assert.match(form, /JSON\.stringify\(\{ id: mailbox\.id, part: 'incoming' \}\)/)
   assert.match(form, />Remove incoming server</)
   assert.match(form, /reads replies that arrive after you turn this on/)

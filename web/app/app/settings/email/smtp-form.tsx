@@ -49,6 +49,8 @@ export default function SmtpForm() {
   const [confirmation, setConfirmation] = useState<{ username: string; host: string; snapshot: Loaded } | null>(null)
   const setLoaded = (l: Loaded) => { setShown(l); setUnknown(false) }
   const { mailbox, incoming, consent } = loaded
+  // The form below saves an app-password mailbox; a Microsoft sign-in's incoming server does not take an app password
+  const kept = mailbox?.sign_in === 'microsoft' ? null : incoming
   // Loaded once, and again whenever another panel changes reply reading; only the newest load is shown.
   useEffect(() => {
     const controller = new AbortController()
@@ -250,13 +252,13 @@ export default function SmtpForm() {
         </div>
         <div>
           <label className="block mb-1" htmlFor="smtp-incoming">Incoming mail server (optional)</label>
-          <input id="smtp-incoming" aria-describedby="smtp-incoming-help" name="imapHost" key={incoming?.host ?? ''} defaultValue={incoming?.host ?? ''} onChange={event => {
+          <input id="smtp-incoming" aria-describedby="smtp-incoming-help" name="imapHost" key={kept?.host ?? ''} defaultValue={kept?.host ?? ''} onChange={event => {
             const input = event.currentTarget
             const username = input.form?.elements.namedItem('username')
             setConfirmation(username instanceof HTMLInputElement && username.value && input.value
               ? { username: username.value, host: input.value, snapshot: loaded } : null)
           }} maxLength={253} autoCapitalize="none" spellCheck={false} className={field} />
-          <p id="smtp-incoming-help" className="mt-1 text-xs text-[var(--ink-2)]">Add it to let dazl read replies and delivery notices for the emails it sends from this mailbox, with the same email address and app password. Look up “IMAP server” in your email provider’s help pages. dazl connects on port 993 and never marks, moves or deletes your mail. It reads replies that arrive after you turn this on (and the week before); older mail, mail outside the inbox (spam or another folder) and mail moved into the inbox later are not read. {incoming ? 'Saving keeps this server. To stop reading, use Remove incoming server above.' : 'Leave it empty to only send.'}</p>
+          <p id="smtp-incoming-help" className="mt-1 text-xs text-[var(--ink-2)]">Add it to let dazl read replies and delivery notices for the emails it sends from this mailbox, with the same email address and app password. Look up “IMAP server” in your email provider’s help pages. dazl connects on port 993 and never marks, moves or deletes your mail. It reads replies that arrive after you turn this on (and the week before); older mail, mail outside the inbox (spam or another folder) and mail moved into the inbox later are not read. {kept ? 'Saving keeps this server. To stop reading, use Remove incoming server above.' : 'Leave it empty to only send.'}</p>
         </div>
         <button type="submit" disabled={saving || loadingMailbox} className="btn-primary self-start">
           {saving ? 'Checking…' : mailbox ? 'Use this mailbox' : 'Connect mailbox'}
