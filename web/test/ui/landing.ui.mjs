@@ -51,7 +51,7 @@ try {
       const heading = getComputedStyle(el)
       return { size: parseFloat(heading.fontSize), font: heading.fontFamily }
     })
-    assert.ok(headingStyle.size >= (kind === 'mobile' ? 42 : 75) && /Dazl Serif/.test(headingStyle.font), 'the landing stylesheet must apply, not just load')
+    assert.ok(headingStyle.size >= (kind === 'mobile' ? 42 : 75) && /Dazl Display/.test(headingStyle.font), 'the landing stylesheet must apply, not just load')
     const alignment = await hero.getByRole('link', {name: 'See how it works'}).evaluate(el => {
       const range = document.createRange()
       range.selectNodeContents(el)

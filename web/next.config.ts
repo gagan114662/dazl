@@ -58,7 +58,7 @@ const nextConfig: NextConfig = {
     // The self-hosted font files (public/fonts) carry the start of their sha256 in the file name, so a changed font is a
     // new address and a year's immutable cache is safe. Only those names get it (FONT_FILE_PATTERN); the licence files
     // beside them have fixed names and are cached for an hour. Listed after the catch-all so these Cache-Control
-    // values are the ones sent. test/one-look-tokens-qa46.test.ts holds every font file to the pattern.
+    // values are the ones sent. test/design-tokens-1601.test.ts holds every font file to the pattern.
     const fonts = [{ key: 'Cache-Control', value: 'public, max-age=31536000, immutable' }]
     const fontLicences = [{ key: 'Cache-Control', value: 'public, max-age=3600' }]
     return [
