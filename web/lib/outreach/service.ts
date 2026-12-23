@@ -1032,6 +1032,8 @@ export function approve(db: Database.Database, tenantId: string, id: string, seq
     if (excluded) throw new OutreachError(excluded)
     checkRecipientMailbox(db, tenantId, m)
     if (!testFixtureSend(db,tenantId,m) && currentnessHeld(db,tenantId,m.lead_id)) throw new OutreachError('lead_currentness_unconfirmed')
+    const held = testFixtureSend(db, tenantId, m) ? null : discoverDraftHold(db, tenantId, m.lead_id)
+    if (held) throw new OutreachError(held)
     // Read under the write lock, the same lock the identity review action takes, so a withdraw cannot slip in between this check and the update.
     if (!testFixtureSend(db, tenantId, m) && domainReviewHeld(db, tenantId, m.lead_id, m.to_email)) throw new OutreachError(domainHoldCode(db, tenantId, m.lead_id, m.to_email))
     if (!testFixtureSend(db, tenantId, m)) requirePlayCooldownClear(db, tenantId, m.to_email, m.lead_id) // #855, under the write lock

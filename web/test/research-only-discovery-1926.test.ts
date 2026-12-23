@@ -173,11 +173,20 @@ test('an approved draft whose lead turns research only is not copied out, record
   const view = (await withCopyOut(db, tenant, listMessages(db, tenant))).messages.find(m => m.id === id)
   assert.deepEqual(view?.copy_out, { held: 'lead_research_only' })
   await assert.rejects(markSentManually(db, tenant, id, { wordsRev: rev }), (e: unknown) => e instanceof OutreachError && e.code === 'lead_research_only')
+  await assert.rejects(markSentManually(db, tenant, id, { wordsRev: rev, whatsapp: '+15550100000' }), (e: unknown) => e instanceof OutreachError && e.code === 'lead_research_only')
   assert.equal(sendBlockReason(db, tenant, id, { skipAccount: true }), 'lead_research_only')
   assert.equal((words(db, id) as { status: string }).status, 'approved')
 
   db.prepare('UPDATE leads SET fit = 4 WHERE id = ?').run('page-dated')
   assert.equal(copyOutBlockReason(db, tenant, id), null)
+
+  db.prepare("UPDATE leads SET review_reason = 'quote_unconfirmed' WHERE id = ?").run('page-dated')
+  assert.equal(heldState(cardOf(db, 'page-dated'))?.state, 'review')
+  assert.equal(copyOutBlockReason(db, tenant, id), 'lead_needs_review')
+  assert.deepEqual((await withCopyOut(db, tenant, listMessages(db, tenant))).messages.find(m => m.id === id)?.copy_out, { held: 'lead_needs_review' })
+  await assert.rejects(markSentManually(db, tenant, id, { wordsRev: rev }), (e: unknown) => e instanceof OutreachError && e.code === 'lead_needs_review')
+  assert.equal(sendBlockReason(db, tenant, id, { skipAccount: true }), 'lead_needs_review')
+  assert.equal((words(db, id) as { status: string }).status, 'approved')
 })
 
 test('a lead that turns research only while the mailbox token refreshes stops the send at the last recheck, and the Ready lead then sends', async t => {
@@ -190,6 +199,9 @@ test('a lead that turns research only while the mailbox token refreshes stops th
   const state = new URL(startOAuth(db, tenant, { env, now })).searchParams.get('state')!
   await completeOAuth(db, tenant, 'c', state, { env, master, now, fetchImpl: (async () => json({ refresh_token: 'test-token', scope: `https://www.googleapis.com/auth/gmail.send ${GMAIL_READ_SCOPE}`, id_token: 'x.' + Buffer.from(JSON.stringify({ email: 'pat@workspace.example', email_verified: true })).toString('base64url') + '.y' })) as typeof fetch })
   const id = createDraft(db, tenant, 'page-dated', 'Workspace', { manual: true })
+  db.prepare('UPDATE leads SET fit = 1 WHERE id = ?').run('page-dated')
+  assert.throws(() => approve(db, tenant, id), (e: unknown) => e instanceof OutreachError && e.code === 'lead_research_only')
+  db.prepare('UPDATE leads SET fit = 4 WHERE id = ?').run('page-dated')
   approve(db, tenant, id)
 
   let duringRefresh: (() => void) | null = () => db.prepare('UPDATE leads SET fit = 1 WHERE id = ?').run('page-dated')
