@@ -5,13 +5,15 @@
 // to the planner's searches in each market's locale. Fixtures: the public benchmark request (bench/prompts.json
 // latam-nearshoring-new-plant), the subscription's recorded translation of it (fixtures/market-translation-2257), a plan in the
 // request's own words (no recorded planner answer exists), the exclusion and German requests of search-market-tasks-2257.test.ts,
-// and public postings in Mexico City as their board returned them (fixtures/1201-alertmedia-greenhouse.json).
+// public postings in Mexico City as their board returned them (fixtures/1201-alertmedia-greenhouse.json), and the open company
+// data's recorded answer of company-base-1910.test.ts (fixtures/company-list-1910.json), its companies placed in one country or two.
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { bothEngines } from './helpers/engines.ts'
 import { costing } from './helpers/search-budget-world.ts'
 import { runWithScanSpend, runWithoutAccountSpend, scanCapConfig, scanSpendCalls } from '../lib/scan/spend-cap.ts'
+import { resolveSearchMarket } from '../lib/scan/search-market.ts'
 import type { Db } from '../lib/db/client.ts'
 
 process.env.HERMES_GATEWAY_URL = 'http://hermes.fixture.test:8900/api/hermes/analyze'
@@ -43,12 +45,19 @@ interface Options {
   wording?: unknown
   tokens?: (kind: string) => { input_tokens: number; output_tokens: number } | null
   search?: (body: { queries: string[]; locale?: string }) => Response | null
+  // The companies the open company data lists for the request's places, which resolve to Mexico or Brazil.
+  list?: Record<string, unknown>[]
 }
+const TREE = 'services_and_business(manufacturer)'
+const FINISH = { action: 'finish', queries: null, url: null, domain: null, record: null }
 function gateway(o: Options) {
   const asked: Asked[] = [], posts: { queries: string[]; locale?: string }[] = []
   const fetch = (async (input: unknown, init?: RequestInit) => {
     const url = new URL(String(input))
-    if (url.pathname === '/health') return Response.json({ ...CONTRACT, market_wording: 'v1', ...o.contract })
+    if (url.pathname === '/health') return Response.json({ ...CONTRACT, market_wording: 'v1', ...(o.list ? { company_kinds: 'v1' } : {}), ...o.contract })
+    if (url.hostname.includes('nominatim')) return Response.json([{ boundingbox: ['-10', '10', '-60', '-40'], address: { country_code: /Bra[sz]il/.test(url.searchParams.get('q') ?? '') ? 'br' : 'mx' }, geojson: null }])
+    if (url.hostname === 'search.fixture.test' && url.pathname === '/companies/categories') return o.list ? Response.json({ release: '2026-12-16.0', tree: TREE }) : new Response('', { status: 404 })
+    if (url.hostname === 'search.fixture.test' && url.pathname === '/companies') return Response.json({ id: 'ab'.repeat(12), release: '2026-12-16.0', total: o.list!.length, kept: o.list!.length, with_website: o.list!.length, with_email: 0, rows: o.list })
     if (url.hostname === 'search.fixture.test') {
       if (init?.method !== 'POST') return new Response('ok')
       const body = JSON.parse(String(init.body)) as { queries: string[]; locale?: string }
@@ -59,7 +68,8 @@ function gateway(o: Options) {
     const { response_kind: kind, prompt } = JSON.parse(String(init?.body)) as { response_kind: string; prompt: string }
     asked.push({ kind, prompt })
     if (kind === 'buyer_market_wording' && o.wording instanceof Response) return o.wording
-    const answer = kind === 'buyer_company_plan' ? o.plan : kind === 'buyer_venues' ? { venues: [] } : kind === 'buyer_market_wording' ? o.wording : kind === 'buyer_candidates' ? { candidates: [] } : {}
+    const answer = kind === 'buyer_company_plan' ? o.plan : kind === 'buyer_venues' ? { venues: [] } : kind === 'buyer_market_wording' ? o.wording : kind === 'buyer_candidates' ? { candidates: [] }
+      : kind === 'buyer_company_kinds' ? { buyer_categories: ['manufacturer'], seller_categories: [], independent_only: false, places: ['Mexico', 'Brazil'] } : kind === 'buyer_research_turn' ? FINISH : {}
     const tokens = o.tokens ? o.tokens(kind) : costing(0.003)
     return Response.json({ model: CONTRACT.model, ...(tokens ? { usage: tokens } : {}), response: JSON.stringify(answer) })
   }) as typeof globalThis.fetch
@@ -67,11 +77,11 @@ function gateway(o: Options) {
 }
 type Gateway = ReturnType<typeof gateway>
 type Input = Parameters<typeof runHermesDiscovery>[0]
-async function search(g: Gateway, input: Input, ledger?: { db: Db; job: string }) {
+async function search(g: Gateway, input: Input, ledger?: { db: Db; job: string }, deps: Partial<Parameters<typeof runHermesDiscovery>[1]> = {}) {
   const real = globalThis.fetch
   globalThis.fetch = g.fetch
   try {
-    const run = () => runHermesDiscovery(input, { apiKey: 'fixture', maxUsd: 1, readPage: async () => null })
+    const run = () => runHermesDiscovery(input, { apiKey: 'fixture', maxUsd: 1, readPage: async () => null, ...deps })
     if (!ledger) return await runWithoutAccountSpend('test', run)
     await ledger.db.run("INSERT INTO scan_jobs (id,user_id,business_name,industry,location,status,attempts) VALUES (?,?,?,?,?,'running',1)", [ledger.job, tenant, 'Seller', 'manufacturing', 'Mexico or Brazil'])
     return await runWithScanSpend({ db: ledger.db, jobId: ledger.job, tenantId: tenant, attempt: 1, cap: scanCapConfig({}), accountLimits: null, requestMaxUsd: 1 }, run)
@@ -232,4 +242,57 @@ test('#2257: when one market\'s searches all fail, the other market\'s results a
   const read = g.asked.filter(a => a.kind === 'buyer_candidates').map(a => a.prompt).join('\n')
   for (const posting of postings) assert.ok(read.includes(posting.url), 'every result the answered market found is looked at')
   assert.equal(postings.length, 4)
+})
+
+test('#2257: a request naming two countries and excluding one of them is searched in the remaining country\'s locale', async () => {
+  // The exclusion request of search-market-tasks-2257.test.ts, its market resolved as the scan runner resolves it.
+  const query = 'Companies in France and Germany excluding France'
+  const g = gateway({ plan: companies('Germany', ['companies in Germany', 'companies Germany (hiring OR careers OR vacancies)']), contract: { market_wording: undefined } })
+  const r = await search(g, { query, market: resolveSearchMarket(query) })
+  assert.equal(r.stop, 'end_turn', r.note ?? '')
+  assert.ok(g.posts.length > 0)
+  assert.deepEqual([...new Set(g.posts.map(post => post.locale))], ['de-DE'])
+  assert.equal(r.markets_unsearched, undefined)
+})
+
+// The recorded company rows, placed in the given countries in turn.
+const listedIn = (...countries: string[]) => (JSON.parse(readFileSync(new URL('./fixtures/company-list-1910.json', import.meta.url), 'utf8')) as { rows: Record<string, unknown>[] }).rows
+  .map((row, i) => ({ ...row, country: countries[i % countries.length] }))
+const LIST_REQUEST = 'Manufacturers in Mexico and Brazil'
+const manufacturers = companies('Mexico and Brazil', ['manufacturers Mexico', 'manufacturers Brazil'])
+
+test('#2257: a company list with companies in only one named country does not stand in for the web: the other country is searched in its locale', async () => {
+  const g = gateway({ plan: manufacturers, contract: { market_wording: undefined }, list: listedIn('MX') })
+  const r = await search(g, { query: LIST_REQUEST }, undefined, { onCompanies: () => {} })
+  assert.ok(g.kinds().includes('buyer_company_kinds'), 'the list was looked up')
+  assert.ok(g.posts.some(post => post.locale === 'pt-BR'), JSON.stringify(g.posts))
+  assert.ok(r.markets!.find(m => m.country === 'BR')!.answered > 0, JSON.stringify(r.markets))
+  assert.equal(r.markets_unsearched, undefined)
+})
+
+test('#2257: a company list with companies in every named country stands in for the web', async () => {
+  const g = gateway({ plan: manufacturers, contract: { market_wording: undefined }, list: listedIn('MX', 'BR') })
+  const r = await search(g, { query: LIST_REQUEST }, undefined, { onCompanies: () => {} })
+  assert.deepEqual(g.posts, [], 'no web search for companies')
+  assert.equal(r.markets_unsearched, undefined)
+})
+
+// People's requests, as a seller of moving services for households would type them: the plan searches request posts only.
+const households = (requests: string[]) => ({ seller_category: 'moving services', buyer_kind: 'individuals', buyer_types: [], buyer_contacts: [], location: 'Mexico or Brazil', search_queries: [], request_queries: requests, local_queries: [] })
+const PEOPLE_REQUEST = 'Families moving house in Mexico or Brazil'
+
+test('#2257: a people-only request naming two countries says a country went unsearched when no answered request search names it', async () => {
+  const g = gateway({ plan: households(['family looking for movers to Mexico']) })
+  const r = await search(g, { query: PEOPLE_REQUEST })
+  assert.equal(r.stop, 'end_turn', r.note ?? '')
+  assert.ok(sent(g).length > 0, 'the request posts were searched')
+  assert.equal(r.markets_unsearched, true)
+})
+
+test('#2257: a people-only request whose answered request searches name every named country is not partial for them', async () => {
+  const g = gateway({ plan: households(['family looking for movers to Mexico', 'family looking for movers to Brazil']) })
+  const r = await search(g, { query: PEOPLE_REQUEST })
+  assert.equal(r.stop, 'end_turn', r.note ?? '')
+  assert.ok(sent(g).some(query => MEXICO.test(query)) && sent(g).some(query => BRAZIL.test(query)), JSON.stringify(sent(g)))
+  assert.equal(r.markets_unsearched, undefined)
 })

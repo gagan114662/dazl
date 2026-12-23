@@ -37,7 +37,7 @@ import {readThroughPublicReader} from './public-reader.ts'
 import {Resolver} from 'node:dns/promises'
 import type {SeenPage} from '../discover/agent.ts'
 import {searchMarketTasks,type SearchMarket} from '../scan/search-market.ts'
-import {excludedCountries,marketWordingQuestion,planMarketQueries,readMarketWording,type LocalWording,type MarketPlan,type WordingOutcome} from './market-sources.ts'
+import {excludedCountries,marketWordingQuestion,namedCountries,planMarketQueries,readMarketWording,type LocalWording,type MarketPlan,type WordingOutcome} from './market-sources.ts'
 import { marketCountry, positiveBrief } from '../scan/search-audience.ts'
 import { researchBrief } from '../scan/brief-parts.ts'
 import { vacancyHints } from './vacancy-hints.ts'
@@ -721,10 +721,12 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
   const interrupted = interruption.signal
   const sourcingSignal = deps.signal ? AbortSignal.any([deps.signal, interrupted]) : interrupted
   let qualifyState: QualifyState | null = null
-  let marketPlan: MarketPlan | null = null, marketsOverLimit = false
+  // marketsMissed: the request named more than MAX_SEARCH_MARKETS, or a path that does not split the search by market (people's
+  // requests) left a named market without an answered search of its own.
+  let marketPlan: MarketPlan | null = null, marketsMissed = false
   // How the company-picking step went, so a search that ends with no companies says why (run report discover.sorting).
   const sorting: SortingCounts = { batches: 0, unreadable: 0, proposed: 0, off_list: 0, accepted: 0, cut: {} }
-  const result = (leads: CheckedLead[], stop: 'end_turn' | 'error', note: string | null, pages: string[] = [], failure?: Error): HermesDiscoveryRun => ({ leads, usage, stop, note, pages, ...(qualifyState ? { qualify: qualifyState } : {}), ...(marketPlan ? { markets: marketPlan.markets.map(market => ({ ...market })) } : {}), ...(marketsOverLimit || marketPlan?.markets.some(market => !market.queries || !market.answered) ? { markets_unsearched: true as const } : {}), ...(sorting.batches || sorting.unreadable ? { sorting: { ...sorting, cut: { ...sorting.cut } } } : {}), usd: usage.usd, searches: usage.searches, requests: usage.requests, passes: recovery?.second_queries ? 2 : usage.searches ? 1 : 0, ...(recovery ? { recovery } : {}), enriched: 0, emailDropped: 0, model: MODEL, ...(failure ? { failure } : {}) })
+  const result = (leads: CheckedLead[], stop: 'end_turn' | 'error', note: string | null, pages: string[] = [], failure?: Error): HermesDiscoveryRun => ({ leads, usage, stop, note, pages, ...(qualifyState ? { qualify: qualifyState } : {}), ...(marketPlan ? { markets: marketPlan.markets.map(market => ({ ...market })) } : {}), ...(marketsMissed || marketPlan?.markets.some(market => !market.queries || !market.answered) ? { markets_unsearched: true as const } : {}), ...(sorting.batches || sorting.unreadable ? { sorting: { ...sorting, cut: { ...sorting.cut } } } : {}), usd: usage.usd, searches: usage.searches, requests: usage.requests, passes: recovery?.second_queries ? 2 : usage.searches ? 1 : 0, ...(recovery ? { recovery } : {}), enriched: 0, emailDropped: 0, model: MODEL, ...(failure ? { failure } : {}) })
   try {
     const agentMode=process.env.DAZL_BUYER_RESEARCH_AGENT!=='0'
     // The search's own spending limit refused a question (budgetRefusal). From then on nothing new is started: no further group
@@ -770,7 +772,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // People and households ask in public instead of publishing a buyer: the request boards are read first when the buyers are
     // people only; otherwise after the company search has answered and alongside the company research, so a slow board never delays the first company lead.
     const sourceCooldown={until:0}
-    const requestLeads:CheckedLead[]=[]
+    const requestLeads:CheckedLead[]=[],requestsAnswered=new Set<string>()
     const limits=searchLimits()
     // The first question of every search, as a person would ask it: where do THESE buyers post requests or show they are buying?
     // Board and researcher callbacks can contain raw queries, URLs, hosts and provider replies.
@@ -792,7 +794,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         // Public tenders are secondary to company research. Private and mixed searches still need the full board search.
         const procurementLimit=plan.buyer_kind==='organisations'?limits.queries:undefined
         requestLeads.push(...await findRequestPosts({offer:input.offer??null,brief:target,location:plan.location,queries:plan.request_queries,venues,procurementLimit},{
-          search:async queries=>{const hits=await freeQueries(queries,usage,sourcingSignal,pulse,undefined,locale,sourceCooldown,procurementLimit!==undefined);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},
+          search:async queries=>{const hits=await freeQueries(queries,usage,sourcingSignal,pulse,undefined,locale,sourceCooldown,procurementLimit!==undefined);for(const q of Object.keys(hits))requestsAnswered.add(q);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},
           // A board that answers a server with a browser challenge is read through the keyless public reader instead.
           read:async url=>{await pulse();if(interrupted.aborted||budget.stop)return null;return await read(url).catch(()=>null)??await readThroughPublicReader(url)},
           ask:async prompt=>{if(budget.stop)throw budget.stop;return analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_requests').catch(error=>{outOfBudget(error);throw error})},
@@ -810,9 +812,15 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // When no such request turns up and the plan also named kinds of organisation, those are looked for instead of ending empty.
     // A plan that also names kinds of organisation is searched both ways at once: the company search does not wait for the requests.
     const requestsRead=false
+    // #2257: the markets of a request naming two to four countries, its reviewed exclusions applied (null: more than four).
+    const tasks = input.market?.country ? undefined : searchMarketTasks(target)
+    marketsMissed = tasks === null
     if(plan.buyer_kind==='individuals'&&plan.buyer_types.length&&plan.search_queries.length)plan.buyer_kind='both'
     if(plan.buyer_kind==='individuals'){
       await requestLane()
+      // People's requests are searched as the plan wrote them, not split by market: a named market was searched only when an
+      // answered request search names it.
+      if(tasks&&tasks.length>1&&tasks.some(task=>![...requestsAnswered].some(q=>namedCountries(q,[task.country],new Map([[task.country,task.places]])).length)))marketsMissed=true
       // The budget ran out while the request pages were being read: the requests already found are the result; with none, it is the budget stop.
       const stopped=budget.stop
       if(stopped&&!requestLeads.length)throw stopped
@@ -880,10 +888,13 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // Research takes its companies from the list, best first. With enough of them the web is not searched for companies at all (one
     // search spent 99 web searches on that, 2026-12-22); with fewer, the web search runs as well. A request about something that
     // happened, or about named people, still starts from the web, because the list holds neither; the list then fills what time is left.
-    const listed = agentMode ? (await pendingCompanies).filter(c => c.own_site).map(listedLead) : []
+    const listedCompanies = agentMode ? (await pendingCompanies).filter(c => c.own_site) : [], listed = listedCompanies.map(listedLead)
     const aboutEvent = DATED_REQUEST.test(target) || requestAsksForCompanyEvent(target, input.reviewed?.signals)
     const listFirst = !hiring.patterns.length && !peopleRoles.length && !aboutEvent
-    const fromList = listFirst && listed.length >= LIST_ENOUGH
+    // #2257: for a request naming several countries the list stands in for the web only when it holds companies in each of them;
+    // otherwise the web is searched as well, each market in its own share.
+    const listCoversMarkets = !tasks || tasks.length < 2 || tasks.every(task => listedCompanies.some(c => c.country?.toUpperCase() === task.country))
+    const fromList = listFirst && listed.length >= LIST_ENOUGH && listCoversMarkets
     const rounds: { initial: string[]; reserve: string[] } = fromList ? { initial: [], reserve: [] } : agentMode && deps.readYield && readyTarget > 0
       ? sourceRounds(plan.search_queries) : { initial: plan.search_queries, reserve: [] }
     const stopsSearch=(error:unknown)=>!!deps.signal?.aborted||!!progressFailure||uncertainRuns.has(usage)||refusedRuns.has(usage)||spendAttemptUncertain()||
@@ -893,8 +904,6 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // asked in its own locale, and the round is no larger than for one market. One wording question, asked only when the web is
     // searched, adds searches in each market's language; without its answer every market is still searched in its own locale.
     // The second round (recover below) is asked without a locale.
-    const tasks = input.market?.country ? undefined : searchMarketTasks(target)
-    marketsOverLimit = tasks === null
     let sourceLocale: string | null | ReadonlyMap<string, string | null> = locale, onWeb = receiveWeb, wordingRefused = false
     if (tasks && tasks.length > 1 && !fromList && rounds.initial.length) {
       const excluded = excludedCountries(target, tasks.map(task => task.country))
@@ -904,7 +913,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       const contract = question ? await gatewayContract(deps.signal) : null
       if (question && contract && typeof contract === 'object' && contract.market_wording === 'v1') {
         try {
-          wording = readMarketWording(await analyze(question.prompt, deps.signal, usage, deps.maxUsd ?? 1, 'buyer_market_wording'), question.asked, excluded)
+          wording = readMarketWording(await analyze(question.prompt, deps.signal, usage, deps.maxUsd ?? 1, 'buyer_market_wording'), question.asked, new Map(tasks.map(task => [task.country, task.places])))
           outcome = wording ? 'answered' : 'invalid'
         } catch (error) {
           // An unknown charge, a refusal or a stop ends the search here, before any search is sent; its budget ends it at its limit.
