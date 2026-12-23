@@ -360,15 +360,15 @@ class Base:
         return {**head, 'offset': offset, 'rows': rows}
 
     def whole(self, key):
-        """The kept file itself, opened for reading. Still open, it stays readable when trim removes it."""
+        """The kept file itself, opened for reading. Still open, it stays readable when trim removes it, so its time is set
+        through the open file."""
         if not isinstance(key, str) or not ID.fullmatch(key):
             raise Unusable('invalid_list')
-        path = self.lists / f'{key}.gz'
         try:
-            f = path.open('rb')
+            f = (self.lists / f'{key}.gz').open('rb')
         except FileNotFoundError:
             raise Unusable('list_not_kept') from None
-        os.utime(path)
+        os.utime(f.fileno())
         return f
 
     def trim(self, keep, most=STORE_BYTES):

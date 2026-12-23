@@ -72,7 +72,7 @@ export async function companyRows(id: string, fetchImpl: typeof fetch = fetch): 
     const first = await companyPage(id, 0, HOST_PAGE, fetchImpl)
     return first && paged(id, first, fetchImpl)
   }
-  if (!response.ok || !response.body) throw new Error('company_list_unavailable')
+  if (!response.ok || !response.body) { stop.abort(); throw new Error('company_list_unavailable') }
   return streamed(response.body, stop)
 }
 
