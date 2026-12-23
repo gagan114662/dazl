@@ -1,17 +1,17 @@
-"""The contact crawler (#2550 design step 2): what it keeps from a company's own pages, and how politely and safely it reads them.
+"""The contact crawler (#2550 design step 2): what it keeps from a company's own pages, read from the page cache of
+ops/company_pages.py (which reads the sites, and whose tests own how politely and safely).
 
 The pages below keep the markup of real company pages read on 2026-12-23 (a German manufacturer's Impressum, a German electrician's
 team page, a Dubai law firm's team page, an English hotel's contact page behind Cloudflare, a Canadian clinic's home page). Every
 company, person, address, email and phone number in them is replaced (the public repo holds no person's details).
 """
-import asyncio
 import json
 import os
-import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 
+import company_pages
 import contact_crawler as crawler
 
 # A German manufacturer's Impressum: the company's own part first, then the web designer's credit with its owner.
@@ -171,177 +171,49 @@ class Pages(unittest.TestCase):
         self.assertEqual([e['address'] for e in got['emails']], ['frontdesk@clinic.example'])
         self.assertEqual([p['dial'] for p in got['phones']], ['+19055550199'])
 
-    def test_the_pages_read_after_the_home_page_are_its_own_legal_contact_team_and_about_pages(self):
-        self.assertEqual(crawler.choose_pages(CLINIC_HOME, 'https://www.clinic.example/'), [
-            'https://www.clinic.example/site/impressum', 'https://www.clinic.example/site/contact-us',
-            'https://www.clinic.example/site/meet-our-team', 'https://www.clinic.example/site/about-us'])
 
+class Cached(unittest.TestCase):
+    """Contacts read from the page cache: each site's pages as company_pages.read_site kept them, with the time they were read."""
 
-class RobotsRules(unittest.TestCase):
-    def test_the_longest_matching_rule_wins_for_our_group_and_its_delay_is_read(self):
-        robots = crawler.Robots('User-agent: *\nDisallow: /\n\nUser-agent: dazl\nAllow: /\nDisallow: /private\nAllow: /private/contact$\n'
-                                'Disallow: /*.pdf$\nCrawl-delay: 7\n')
-        self.assertEqual([robots.allows(p) for p in ('/', '/kontakt/', '/private/x', '/private/contact', '/private/contact/x', '/a/b.pdf')],
-                         [True, True, False, True, False, False])
-        self.assertEqual(robots.delay, 7)
-        self.assertFalse(crawler.Robots('User-agent: *\nDisallow: /\n').allows('/contact'))
-        self.assertTrue(crawler.Robots('User-agent: otherbot\nDisallow: /\n').allows('/contact'))
-
-
-class Response:
-    def __init__(self, status, body='', type='text/html', location=None):
-        self.status, self.body, self.type, self.location = status, body, type, location
-
-
-class Site:
-    """A website served from memory. Records every address asked for and the clock time of each ask."""
-
-    def __init__(self, pages):
-        self.pages, self.asked, self.now = pages, [], 0.0
-
-    async def fetch(self, url):
-        self.asked.append((url, self.now))
-        answer = self.pages.get(url)
-        if isinstance(answer, Exception):
-            raise answer
-        return answer or Response(404, 'not here')
-
-    async def sleep(self, seconds):
-        self.now += seconds
-
-
-HOME = '<html><body><a href="/impressum/">Impressum</a><a href="/kontakt/">Kontakt</a><a href="/private/team/">Team</a></body></html>'
-
-
-class Reading(unittest.TestCase):
-    def read(self, pages, website='https://beispiel-metall.example/'):
-        site = Site(pages)
-        result = asyncio.run(crawler.read_site('beispiel-metall.example', website, site.fetch, site.sleep))
-        return result, site
-
-    def test_a_site_is_read_over_https_two_seconds_apart_and_robots_txt_keeps_its_private_pages_unread(self):
-        root = 'https://www.beispiel-metall.example'
-        result, site = self.read({f'{root}/robots.txt': Response(200, 'User-agent: *\nDisallow: /private/\n', 'text/plain'),
-                                  f'{root}/': Response(200, HOME), f'{root}/impressum/': Response(200, IMPRESSUM),
-                                  f'{root}/kontakt/': Response(301, location=f'{root}/kontakt/neu/'),
-                                  f'{root}/kontakt/neu/': Response(200, '<p>Schreiben Sie an <a href="mailto:anfrage@beispiel-metall.example">uns</a></p>')},
-                                 website='http://www.beispiel-metall.example/start.html')
-        self.assertEqual([url for url, _ in site.asked], [f'{root}/robots.txt', f'{root}/', f'{root}/impressum/', f'{root}/kontakt/', f'{root}/kontakt/neu/'])
-        times = [t for _, t in site.asked]
-        self.assertTrue(all(b - a >= crawler.GAP for a, b in zip(times, times[1:])), times)
-        self.assertEqual((result['status'], result['pages']), ('read', 3))
-        self.assertEqual(sorted(e['address'] for e in result['contacts']['emails']), ['anfrage@beispiel-metall.example', 'info@beispiel-metall.example'])
-        self.assertEqual(people(result['contacts']), [('Bernd Muster', 'Vertreten durch', None)])
-
-    def test_robots_txt_that_refuses_us_or_cannot_be_read_stops_the_site_and_one_that_is_missing_does_not(self):
-        root = 'https://beispiel-metall.example'
-        for answer, status in ((Response(200, 'User-agent: *\nDisallow: /\n', 'text/plain'), 'robots_disallow'),
-                               (Response(503, 'busy'), 'robots_error'), (crawler.FetchError('unreachable'), 'unreachable'),
-                               (Response(200, '', 'application/octet-stream'), 'robots_error')):
-            result, site = self.read({f'{root}/robots.txt': answer, f'{root}/': Response(200, HOME)})
-            self.assertEqual((result['status'], [u for u, _ in site.asked]), (status, [f'{root}/robots.txt']))
-        result, _ = self.read({f'{root}/': Response(200, IMPRESSUM)})
-        self.assertEqual(result['status'], 'read')
-
-    def test_a_redirect_to_plain_http_is_not_followed_and_a_robots_delay_is_kept(self):
-        root = 'https://beispiel-metall.example'
-        result, site = self.read({f'{root}/robots.txt': Response(200, 'User-agent: *\nCrawl-delay: 5\n', 'text/plain'),
-                                  f'{root}/': Response(200, HOME), f'{root}/impressum/': Response(302, location='http://beispiel-metall.example/impressum/')})
-        self.assertNotIn('http://beispiel-metall.example/impressum/', [u for u, _ in site.asked])
-        self.assertEqual(site.asked[1][1] - site.asked[0][1], 5)
-        self.assertEqual(result['status'], 'read')
-
-    def test_a_home_page_that_moves_to_another_owners_website_gives_no_contacts_and_one_that_moves_to_its_own_does(self):
-        root = 'https://beispiel-metall.example'
-        landing = 'https://domain-market.example/buy?d=beispiel-metall.example'
-        result, site = self.read({f'{root}/': Response(301, location=landing), 'https://domain-market.example/robots.txt': Response(200, '', 'text/plain'),
-                                  landing: Response(200, '<p>sales@domain-market.example</p><a href="/contact">Contact</a>')})
-        self.assertEqual((result['status'], result['final_host'], result['contacts']), ('moved', 'domain-market.example', None))
-        self.assertEqual([u for u, _ in site.asked], [f'{root}/robots.txt', f'{root}/'])
-        result, _ = self.read({f'{root}/': Response(301, location='https://www.beispiel-metall.co.example/'),
-                               'https://www.beispiel-metall.co.example/': Response(200, '<p>info@beispiel-metall.co.example, Tel. 0361 555 0100</p>')})
-        self.assertEqual((result['status'], result['final_host']), ('read', 'beispiel-metall.co.example'))
-        self.assertEqual([(e['address'], e['own']) for e in result['contacts']['emails']], [('info@beispiel-metall.co.example', True)])
-        self.assertEqual([p['dial'] for p in result['contacts']['phones']], ['03615550100'])
-
-
-class Safety(unittest.TestCase):
-    def test_a_website_on_this_computers_own_addresses_is_never_asked(self):
-        from aiohttp import web
-        from aiohttp.test_utils import TestServer
-
-        seen = []
-
-        async def handler(request):
-            seen.append(request.path)
-            return web.Response(text='<a href="mailto:secret@internal.example">x</a>', content_type='text/html')
-
-        async def go():
-            app = web.Application()
-            app.router.add_get('/{tail:.*}', handler)
-            async with TestServer(app, host='127.0.0.1') as server:
-                async with crawler.Web() as web_reader:
-                    out = []
-                    for website in (f'https://localhost:{server.port}/', f'https://127.0.0.1:{server.port}/', f'http://localhost:{server.port}/'):
-                        try:
-                            await web_reader.fetch(website)
-                            out.append('fetched')
-                        except crawler.FetchError as error:
-                            out.append(error.kind)
-                    return out
-
-        self.assertEqual(asyncio.run(go()), ['not_public', 'not_public', 'not_https'])
-        self.assertEqual(seen, [])
-
-
-class Storing(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
-        self.db = Path(self.folder.name) / 'contacts.sqlite'
+        self.path = Path(self.folder.name) / 'pages.sqlite'
+        cache = company_pages.Cache(self.path)
+        cache.put('lawfirm.example', {'status': 'read', 'url': 'https://lawfirm.example/', 'pages': [
+            {'url': 'https://lawfirm.example/', 'html': '<p>Lawyers and legal consultants</p>'},
+            {'url': 'https://lawfirm.example/our-team/', 'html': LAW_TEAM}]}, 1798050000)
+        cache.put('beispiel-metall.example', {'status': 'read', 'url': 'https://www.beispiel-metall.example/', 'pages': [
+            {'url': 'https://www.beispiel-metall.example/impressum/', 'html': IMPRESSUM}]}, 1798053600)
+        cache.put('erosion.example', {'status': 'read', 'url': 'https://www.erosion.example/', 'pages': [
+            {'url': 'https://www.erosion.example/', 'html': STRIP}]}, 1798057200)
+        cache.put('closed.example', {'status': 'robots_disallow', 'url': 'https://closed.example/', 'pages': []}, 1798060800)
 
     def tearDown(self):
         self.folder.cleanup()
 
-    def test_a_crawl_that_stops_goes_on_where_it_stopped_and_reads_no_site_twice(self):
-        pages = {f'https://site{i}.example/': Response(200, f'<p>info@site{i}.example</p>') for i in range(4)}
-        site = Site(pages)
-        sites = [(f'site{i}.example', f'https://site{i}.example/') for i in range(4)]
-        first = asyncio.run(crawler.crawl(sites[:2], crawler.Store(self.db), site.fetch, sleep=site.sleep, floor=0))
-        second = asyncio.run(crawler.crawl(sites, crawler.Store(self.db), site.fetch, sleep=site.sleep, floor=0))
-        self.assertEqual((first['read'], second['read'], second['skipped']), (2, 2, 2))
-        homes = [u for u, _ in site.asked if not u.endswith('robots.txt')]
-        self.assertEqual(sorted(homes), sorted(pages))
-        with sqlite3.connect(self.db) as c:
-            stored = dict(c.execute('select host, contacts from sites').fetchall())
-        self.assertEqual(json.loads(stored['site3.example'])['emails'][0]['address'], 'info@site3.example')
+    def test_the_contacts_file_gives_each_address_at_the_companys_own_domain_with_its_person_page_and_read_time(self):
+        # #2550: "Your contact output can feed scripts/email-quality.mts (PR #2555) as JSONL with email, website, person, source and
+        # seen_at." A web designer's or another firm's address on a company's page is not that company's, so it is not in the file.
+        out = Path(self.folder.name) / 'contacts.jsonl'
+        crawler.main(['contacts', '--cache', str(self.path), '--out', str(out)])
+        lines = [json.loads(line) for line in out.read_text().splitlines()]
+        team = 'https://lawfirm.example/our-team/'
+        self.assertEqual(sorted(lines, key=lambda line: line['email']), [
+            {'email': 'info@beispiel-metall.example', 'website': 'https://www.beispiel-metall.example/', 'person': None,
+             'source': 'https://www.beispiel-metall.example/impressum/', 'seen_at': 1798053600},
+            {'email': 'office@erosion.example', 'website': 'https://www.erosion.example/', 'person': None,
+             'source': 'https://www.erosion.example/', 'seen_at': 1798057200},
+            {'email': 'office@lawfirm.example', 'website': 'https://lawfirm.example/', 'person': None, 'source': team, 'seen_at': 1798050000},
+            {'email': 'omar.sample@lawfirm.example', 'website': 'https://lawfirm.example/', 'person': 'Omar Sample', 'source': team,
+             'seen_at': 1798050000},
+            {'email': 'press@lawfirm.example', 'website': 'https://lawfirm.example/', 'person': None, 'source': team, 'seen_at': 1798050000}])
 
-    def test_a_crawl_does_not_start_when_the_disk_is_below_the_floor_the_company_base_refresh_needs(self):
-        site = Site({'https://site0.example/': Response(200, '<p>info@site0.example</p>')})
-        free = __import__('shutil').disk_usage(self.folder.name).free
-        with self.assertRaises(crawler.DiskLow):
-            asyncio.run(crawler.crawl([('site0.example', 'https://site0.example/')], crawler.Store(self.db), site.fetch, sleep=site.sleep, floor=free + 10**12))
-        self.assertEqual(site.asked, [])
-        self.assertGreaterEqual(crawler.FREE_FLOOR, __import__('company_base').COPY_FREE_BYTES)
-
-    def test_the_report_counts_companies_reached_with_an_own_email_a_named_person_and_disk_per_million(self):
-        store = crawler.Store(self.db)
-        store.sample([('a.example', 'https://a.example/', 'DE', True), ('b.example', 'https://b.example/', 'DE', False),
-                      ('c.example', 'https://c.example/', 'GB', False), ('d.example', 'https://d.example/', 'GB', True)])
-        email = {'address': 'info@a.example', 'own': True, 'page': 'https://a.example/'}
-        person = {'name': 'Bernd Muster', 'role': 'Inhaber', 'page': 'https://a.example/impressum'}
-        store.save('a.example', {'status': 'read', 'pages': 3, 'final_host': None, 'contacts': {'emails': [email], 'phones': [], 'people': [person]}}, 1000)
-        store.save('b.example', {'status': 'read', 'pages': 1, 'final_host': None,
-                                 'contacts': {'emails': [{**email, 'address': 'x@other.example', 'own': False}], 'phones': [], 'people': []}}, 1100)
-        store.save('c.example', {'status': 'robots_error', 'pages': 0, 'final_host': None, 'contacts': None}, 1200)
-        store.run(started=1000, ended=1000 + 1800, sites=3, concurrency=8)
-        got = crawler.report(store)
-        self.assertEqual((got['companies'], got['crawled'], got['read']), (4, 3, 2))
-        self.assertEqual((got['with_own_email'], got['with_any_email'], got['with_person'], got['with_listed_email']), (1, 2, 1, 2))
-        self.assertEqual(got['companies_per_hour'], 6.0)
-        self.assertEqual(got['countries']['DE']['with_own_email'], 1)
-        self.assertEqual(got['countries']['GB']['crawled'], 1)
-        self.assertEqual(got['statuses'], {'read': 2, 'robots_error': 1})
-        self.assertEqual(got['bytes_per_million'], round(os.path.getsize(self.db) / 3 * 1_000_000))
+    def test_the_report_counts_the_sites_read_with_an_own_email_a_named_person_and_a_phone(self):
+        got = crawler.report(company_pages.Cache(self.path))
+        self.assertEqual(got['statuses'], {'read': 3, 'robots_disallow': 1})
+        self.assertEqual((got['sites'], got['read'], got['with_own_email'], got['with_any_email'], got['with_person'], got['with_person_email'],
+                          got['with_phone']), (4, 3, 3, 3, 2, 1, 2))
+        self.assertEqual(got['bytes_per_million'], round(os.path.getsize(self.path) / 4 * 1_000_000))
 
 
 if __name__ == '__main__':
