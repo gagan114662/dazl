@@ -51,6 +51,32 @@ async function open(box) {
   await box.waitFor()
   if (!await box.evaluate(el => el.open)) await box.locator(':scope > summary').click()
 }
+async function openSources(page) {
+  await open(page.getByTestId('play-settings'))
+  await open(page.getByTestId('more-sources'))
+}
+async function checkEmailLayout(box, control, mobile) {
+  const field = box.getByLabel('New email address')
+  await field.waitFor()
+  assert.equal(await field.getAttribute('placeholder'), 'New email address')
+  assert.equal(await control.isEnabled(), false)
+  const { row, input, button, rem, viewport } = await field.evaluate(el => {
+    const row = el.parentElement
+    const bounds = node => { const { left, right, top, bottom, width } = node.getBoundingClientRect(); return { left, right, top, bottom, width } }
+    return { row: bounds(row), input: bounds(el), button: bounds(row.querySelector('button')), rem: parseFloat(getComputedStyle(document.documentElement).fontSize), viewport: innerWidth }
+  })
+  assert.ok(Math.abs(input.left - row.left) < 1)
+  if (mobile) {
+    assert.ok(row.left >= 0 && row.right <= viewport)
+    assert.ok(input.bottom <= button.top)
+    assert.ok(Math.abs(input.width - row.width) < 1)
+    assert.ok(Math.abs(button.width - row.width) < 1)
+  } else {
+    assert.ok(Math.abs(input.top - button.top) < 1)
+    assert.ok(input.right < button.left && Math.abs(button.right - row.right) < 1)
+    assert.ok(input.width >= 12 * rem)
+  }
+}
 const cases = [
   { id: 'confirmation-link', heading: 'Sign-in details', label: 'Send confirmation link', path: '/api/auth/email/send-verification', receipt: { ok: true, sent: true }, success: `We sent a link to ${email}. It works for up to 24 hours.` },
   { id: 'change-email', heading: 'Sign-in details', label: 'Change email', path: '/api/auth/email', receipt: { ok: true, message: `If ${changedEmail} can be used, we sent it a confirmation link. Your email changes when you open it.` }, success: /Your email changes when you open it/,
@@ -120,7 +146,7 @@ try {
   browser = await chromium.launch()
   for (const width of widths) {
     const ctx = await newContext(browser, server)
-    let state, scenario, failure, writes, blockEmailRead, sent
+    let state, scenario, failure, writes, blockEmailRead, sent, holdWrite
     await ctx.route('**/api/**', async route => {
       const req = route.request(), url = new URL(req.url()), path = url.pathname, method = req.method()
       if (url.origin !== server.base) return route.abort()
@@ -133,6 +159,8 @@ try {
       if (path !== scenario?.path || method !== (scenario.method ?? 'POST')) return route.fulfill({ status: 405, json: { error: 'Unexpected write' } })
       writes += 1
       sent?.push(req.postDataJSON())
+      if (holdWrite) await holdWrite
+      if (failure === 'pro-only') return route.fulfill({ status: 402, json: { error: 'pro_only' } })
       if (failure === 'offline') return route.abort('connectionreset')
       if (failure === 'gateway') return route.fulfill({ status: 502, contentType: 'text/html', body: '<title>502 Bad Gateway</title><h1>502 Bad Gateway</h1>' })
       if (failure === 'malformed') return route.fulfill({ json: ({
@@ -188,18 +216,27 @@ try {
       const view = new URL(scenario.view ?? settings, server.base)
       await page.goto(view.href)
       if (scenario.section) await open(page.getByTestId(`settings-more-${scenario.section}`))
-      if (scenario.view === leads) { await open(page.getByTestId('play-settings')); await open(page.getByTestId('more-sources')) }
+      if (scenario.view === leads) await openSources(page)
       const box = scenario.box?.(page) ?? (scenario.dialog ? page.getByRole('dialog', { name: scenario.dialog }) : scenario.summary ? drawer(page, scenario.summary) : card(page, scenario.heading))
       if (scenario.summary) await open(box)
-      await scenario.prep?.(box, page)
       const control = scenario.control?.(box) ?? button(box, scenario.label)
+      // #674: the field and button need separate full-width rows on phones without changing the desktop row.
+      if (scenario.id === 'change-email') await check('change-email-layout', () => checkEmailLayout(box, control, width === 390))
+      await scenario.prep?.(box, page)
       const act = () => scenario.act ? scenario.act(control) : control.click()
       const activeModes = scenario.id === 'confirmation-link' ? [...modes, 'mail'] : modes
       for (const [index, mode] of activeModes.entries()) {
         failure = mode
         const before = writes
         await check(`${scenario.id}-${failure}`, async () => {
-          if (index && scenario.retry) await scenario.retry(box)
+          if (scenario.id === 'change-email' && failure === 'offline') {
+            let release
+            holdWrite = new Promise(resolve => { release = resolve })
+            try {
+              await act()
+              await control.and(box.locator('button:disabled')).waitFor()
+            } finally { release(); holdWrite = null }
+          } else if (index && scenario.retry) await scenario.retry(box)
           else await act()
           const message = box.getByText(error[failure](outcomes[scenario.id]), { exact: true })
           await message.waitFor()
@@ -294,15 +331,53 @@ try {
         failure = missing[0]
         await page.goto(view.href)
         if (scenario.section) await open(page.getByTestId(`settings-more-${scenario.section}`))
-        if (scenario.view === leads) {
-          await open(page.getByTestId('play-settings')); await open(page.getByTestId('more-sources')); await open(box)
-        }
+        if (scenario.view === leads) { await openSources(page); await open(box) }
         await check(failure, async () => {
           const before = writes
           await act()
           await box.getByText(missing[1], { exact: true }).waitFor()
           await control.waitFor({ state: 'hidden' })
           assert.equal(writes, before + 1)
+        })
+      }
+    }
+    // QA #2: an upgrade is only offered when the server says plans can be bought.
+    for (const billing of [false, true]) {
+      const note = billing ? 'Upgrade in Settings.' : 'Pro is not on sale during the beta.'
+      const mode = billing ? 'billing-on' : 'billing-off'
+      await check(`more-sources-${mode}`, async () => {
+        state = structuredClone(response)
+        state['/api/usage'] = { plan: 'free', billing_available: billing }
+        await page.goto(server.base + leads)
+        await openSources(page)
+        const source = page.getByTestId('pro-sources-note')
+        await source.waitFor()
+        assert.equal(await source.textContent(), `Bulk domain import and post-commenter import are on the Pro plan. ${note}`)
+        const links = source.getByRole('link')
+        assert.equal(await links.count(), billing ? 1 : 0)
+        if (billing) assert.equal(await links.getAttribute('href'), '/app/settings#plan')
+      })
+      for (const id of ['import-csv', 'resume-csv', 'import-commenters']) {
+        await check(`${id}-pro-only-${mode}`, async () => {
+          scenario = cases.find(c => c.id === id)
+          state = structuredClone(response)
+          state['/api/usage'] = { plan: 'pro', billing_available: billing }
+          writes = 0; sent = []; failure = null; exceptions.length = 0
+          await page.goto(server.base + leads)
+          await openSources(page)
+          const box = drawer(page, scenario.summary)
+          await open(box)
+          await scenario.prep?.(box, page)
+          const control = scenario.control?.(box) ?? button(box, scenario.label)
+          failure = 'pro-only'
+          if (scenario.act) await scenario.act(control)
+          else await control.click()
+          const prefix = id === 'import-commenters' ? 'Commenter import' : 'Bulk import'
+          await box.getByText(`${prefix} is a Pro feature. ${note}`, { exact: true }).waitFor()
+          assert.equal(await control.isEnabled(), true)
+          await scenario.preserved?.(box)
+          assert.equal(writes, 1)
+          assert.deepEqual(exceptions, [])
         })
       }
     }

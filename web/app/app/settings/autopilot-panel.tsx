@@ -9,25 +9,26 @@ interface Info { available: boolean; unavailable_text?: string; state: St; conse
 const KEYS = ['business_published', 'relevant_to_role', 'responsible_sender']
 const LABELS = ['The addresses I target are published by the business for business use.', 'My emails are relevant to the recipient\'s role.', 'I am the sender and responsible for these emails.']
 
+async function fetchAutopilot(): Promise<Info | null> {
+  const next = await fetch('/api/outreach/autopilot').then(r => r.ok ? r.json() : null).catch(() => null)
+  return next?.state ? next : null
+}
+
 export default function AutopilotPanel() {
   const [i, setI] = useState<Info | null>(null)
   const [ack, setAck] = useState<boolean[]>([false, false, false])
   const [cap, setCap] = useState(20)
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
-  async function load() {
-    const next = await fetch('/api/outreach/autopilot').then(r => r.ok ? r.json() : null).catch(() => null)
-    if (!next?.state) return false
-    setI(next)
-    return true
-  }
-  useEffect(() => { void load() }, [])
+  useEffect(() => { void fetchAutopilot().then(next => { if (next) setI(next) }) }, [])
   async function act(body: object) {
     if (busy) return
     setBusy(true); setMsg('')
     try {
       await postJson('/api/outreach/autopilot', body, acknowledged)
-      if (!await load()) setMsg('The autopilot setting changed, but the panel could not refresh. Reload Settings to see it.')
+      const next = await fetchAutopilot()
+      if (next) setI(next)
+      else setMsg('The autopilot setting changed, but the panel could not refresh. Reload Settings to see it.')
     } catch (e) {
       setMsg(actionFailure('the autopilot setting changed', e))
     } finally { setBusy(false) }
