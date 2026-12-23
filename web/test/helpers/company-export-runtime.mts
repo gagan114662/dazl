@@ -21,25 +21,25 @@ const A = { id: 'owner-a', business_name: 'Window cleaning' }, B = { id: 'owner-
 // The search host as ops/company_base.py answers GET /companies/{id}: rows from offset, at most `limit`, 404 for a list it no longer keeps.
 // `most` is how many it sends in one answer, whatever was asked; `failAt` breaks the answer that starts there.
 let asked: string[] = []
-function host({ most = 400, gone = false, failAt = -1, holds = rows.length } = {}) {
+function host({ most = 400, gone = false, failAt = -1, holds = rows.length, from = recorded } = {}) {
   asked = []
   globalThis.fetch = (async (input: unknown) => {
     const u = new URL(String(input))
     asked.push(u.pathname + u.search)
-    if (u.hostname !== 'search.fixture.test' || u.pathname !== `/companies/${recorded.id}`) throw new Error(`unexpected request ${u.href}`)
+    if (u.hostname !== 'search.fixture.test' || u.pathname !== `/companies/${from.id}`) throw new Error(`unexpected request ${u.href}`)
     if (gone) return Response.json({ error: 'list_not_kept' }, { status: 404 })
     const offset = Number(u.searchParams.get('offset')), limit = Number(u.searchParams.get('limit'))
     if (offset === failAt) return Response.json({ error: 'company_base_unavailable' }, { status: 503 })
-    return Response.json({ id: recorded.id, release: recorded.release, offset, rows: rows.slice(0, holds).slice(offset, offset + Math.min(limit, most)) })
+    return Response.json({ id: from.id, release: from.release, offset, rows: from.rows.slice(0, holds).slice(offset, offset + Math.min(limit, most)) })
   }) as typeof fetch
 }
 
-function seed() {
+function seed(from = recorded) {
   const db = new Database(':memory:')
   migrateAllSqlite(db); setScanDb(db)
   const job = createJob(db, A.id, { business_name: A.business_name, industry: 'property management', location: 'Hamilton' })
   // The list as the search saved it, its id and counts only, while its research is still running and has saved no lead.
-  const list = { id: recorded.id, release: recorded.release, total: rows.length, kept: rows.length, with_website: rows.length, with_email: rows.length, places: ['Hamilton, Ontario, Canada'], kinds: ['property_management'] }
+  const list = { id: from.id, release: from.release, total: from.rows.length, kept: from.rows.length, with_website: from.rows.length, with_email: from.rows.length, places: ['Hamilton, Ontario, Canada'], kinds: ['property_management'] }
   db.prepare("UPDATE scan_jobs SET status='running', query='Property managers in Hamilton', live_progress=? WHERE id=?").run(JSON.stringify({ list }), job)
   return { db, job }
 }
@@ -74,6 +74,23 @@ test('GET /api/scan/companies/export: every kept company of a search downloads i
   assert.match(head[phone], /not checked/, 'a listed phone is said to be unchecked')
   assert.ok(body.every(r => r[data] === 'Overture Maps Foundation, overturemaps.org, release 2026-12-16.0'), 'every row names the open data it is from')
   assert.equal(db.prepare('SELECT COUNT(*) FROM leads').pluck().get(), 0)
+})
+
+// #2550: "put your crawled contacts into ... the CSV download ... only on-page, checked contacts, never guessed ones." The rows of
+// test/fixtures/company-site-2550.json, a recorded answer of ops/company_base.py over a page cache of company-published pages.
+test('each downloaded company carries the email and phone its own website publishes, the page they are on and the day it was read', async () => {
+  const site = JSON.parse(readFileSync(new URL('../fixtures/company-site-2550.json', import.meta.url), 'utf8')) as typeof recorded
+  const { job } = seed(site)
+  setUser(A); host({ from: site })
+  const [head, ...body] = parseCsv((await (await get(job)).text()).replace(/^\uFEFF/, ''))
+  const col = (start: string) => { const i = head.findIndex(h => h.startsWith(start)); assert.ok(i >= 0, `a ${start} column`); return i }
+  const [name, email, phone, page, read] = ['Company', 'Email on Its Website', 'Phone on Its Website', 'Found On', 'Website Read On'].map(col)
+  assert.deepEqual(body.map(r => [r[name], r[email], r[phone], r[page], r[read]]), [
+    ['Beispiel Metall', 'info@beispiel-metall.example', "'+49 (0) 3600 / 46 77 – 0", 'https://www.beispiel-metall.example/impressum/', '2026-12-23'],
+    ['Hotel', 'stay@hotel.example', '01803 555 225', 'https://hotel.example/contact', '2026-12-22'],
+    ['Erosion Control', 'office@erosion.example', '4035550022', 'https://www.erosion.example/', '2026-12-23'],
+    ['Not Read', '', '', '', ''],
+  ])
 })
 
 test('a list the search host no longer keeps, or a host that is away, is said instead of a shorter file', async () => {
