@@ -273,7 +273,9 @@ async function threadHold(db: Db, tenantId: string, t: { lead_id: string; to_ema
 }
 
 export async function followupOverview(db: Db, tenantId: string, opts: { flags?: Record<string, string | undefined>; now?: number } = {}): Promise<FollowupOverview> {
-  const now = opts.now ?? Math.floor(Date.now() / 1000)
+  const checkedAt = opts.now ?? Date.now() / 1000
+  // Match the runner's integer-second cutoff without rounding the display deadline.
+  const now = Math.floor(checkedAt)
   const acct = await readGmailStatus(db, tenantId)
   let hold = await accountHold(db, tenantId, opts.flags ?? process.env, now, acct?.status === 'active')
   const sendOnly = !hold && acct?.read_granted === false
@@ -325,7 +327,7 @@ export async function followupOverview(db: Db, tenantId: string, opts: { flags?:
   const nextDates = threads.flatMap(t => t.next_due_at === null ? [] : [t.next_due_at])
   const boundaries = nextDates.filter(due => due > now)
   if (gmailReads && syncStaleAt !== null && syncFresh && nextDates.length) boundaries.push(syncStaleAt)
-  return { enabled, account: acct?.status === 'active' ? acct.email : null, hold, checked_at: now,
+  return { enabled, account: acct?.status === 'active' ? acct.email : null, hold, checked_at: checkedAt,
     recheck_at: boundaries.length ? Math.min(...boundaries) : null, threads, sent }
 }
 

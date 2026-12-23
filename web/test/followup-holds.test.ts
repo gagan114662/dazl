@@ -2,7 +2,7 @@
 // followups.ts accountHold/threadHold, the runner's own checks in its own order). Configuration (scheduled_at) and the
 // real schedule (next_due_at) are both shown; a held thread says why. Read-only: no automation or consent changes,
 // no provider calls, no sends. Synthetic fixtures; SQLite and Postgres; tenant-scoped.
-import test from 'node:test'
+import test, { mock } from 'node:test'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
 import { migrateConnectors } from '../lib/connectors/store.ts'
@@ -135,6 +135,13 @@ bothEngines('a due Gmail follow-up waits for reply sync instead of showing next 
   const future = [`th-${tenant}-2`, NOW + 2 * DAY, NOW + 2 * DAY, null]
   const eligible = [future, ...[1, 3].map(i => [`th-${tenant}-${i}`, scheduledAt, scheduledAt, null])]
   assert.deepEqual(await at(NOW - 1), eligible, 'exactly two hours since success is still fresh, even after a later failed attempt')
+  const clock = mock.method(Date, 'now', () => NOW * 1000 - 100)
+  try {
+    const o = await followupOverview(observed, tenant, { flags: FLAGS })
+    const due = o.threads.find(t => t.thread_id === `th-${tenant}-1`)
+    assert.deepEqual([o.checked_at, o.recheck_at, due?.next_due_at], [NOW - 0.1, NOW, scheduledAt],
+      'the last fresh second keeps only 100 ms of display validity without holding the due row early')
+  } finally { clock.mock.restore() }
   assert.deepEqual(await at(NOW), [future, ...[1, 3].map(i => [`th-${tenant}-${i}`, scheduledAt, null, 'reply_sync_stale'])],
     'one second past two hours holds both due rows without changing the later row')
   assert.deepEqual(historyReads, [[tenant, recipients[0].to_email, recipients[2].to_email]], 'one scoped history read covers both due recipients')
