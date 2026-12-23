@@ -44,7 +44,7 @@ function lead(o: { linkedin?: boolean; email?: boolean; proof?: string | null; t
   const id = (++n).toString(16).padStart(24, 'b')
   db.prepare(`INSERT INTO leads (id, scan_job_id, name, company, company_domain, signal, source_url, evidence_excerpt,
     event_date, event_date_proof, date_status, timing_note, source_kind, signal_kind, score, confidence, fit, intent)
-    VALUES (?, ?, 'Dana Ruiz', ?, 'fieldcrew.example', 'Raised a $10M Series A to build back-office software for specialty contractors', ?, ?, ?, ?, 'unverified', ?, 'discover', 'funding', 85, 85, 4, 4)`)
+    VALUES (?, ?, 'Dana Ruiz', ?, 'fieldcrew.example', 'Raised a $10M Series A to build back-office software for specialty contractors', ?, ?, ?, ?, 'unverified', ?, 'discover', 'raised_funding', 85, 85, 4, 4)`)
     .run(id, JOB, post.company, post.url, EXCERPT, day, o.proof === undefined ? 'page_bound' : o.proof, o.timing_note ?? null)
   const rows: [string, string, string][] = [['person', 'Dana Ruiz, Founder & CEO', 'named on a public page']]
   if (o.linkedin !== false) rows.push(['linkedin', PROFILE, 'linked from a public page'])

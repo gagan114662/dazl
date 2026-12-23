@@ -49,6 +49,7 @@ export const ROUTE_TEMPLATES: readonly string[] = [
   '/api/leads/[lead]/enrich-retry',
   '/api/leads/[lead]/feedback',
   '/api/leads/[lead]/find-contact',
+  '/api/leads/[lead]/linkedin-draft',
   '/api/leads/[lead]/missing-field',
   '/api/leads/[lead]/quarantine',
   '/api/leads/[lead]/warm-path',
