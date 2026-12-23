@@ -131,6 +131,7 @@ export const ROUTE_TEMPLATES: readonly string[] = [
   '/api/settings/feedback',
   '/api/settings/llm-key',
   '/api/settings/memory',
+  '/api/settings/search-memory',
   '/api/settings/profile',
   '/api/settings/smtp',
   '/api/settings/search-market',
