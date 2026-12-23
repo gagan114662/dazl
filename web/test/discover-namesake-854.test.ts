@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { userMessage } from '../lib/discover/agent.ts'
 import { isShown } from '../lib/discover/check.ts'
 import { runDiscovery } from '../lib/discover/run.ts'
 import { sseEvents, sseResponse } from './helpers/claude-sse.ts'
@@ -24,6 +25,10 @@ const merger = {
 const branchPage = { url: branch.url, text: `February 18, 2025 – ${branch.quote} ${branch.contactLine}` }
 const mergerPage = { url: merger.url, text: `As of March 25, 2025, it’s official — ${merger.quote}` }
 const repeatedBranch = { ...branch, domain: 'www.example-first-east.example' }
+const branchSubdomain = { ...branch, domain: 'research.example-first-east.example' }
+const unconfirmed = { ...branch, url: 'https://www.example-first-east.example/news/branch-notice' }
+const unconfirmedPage = { url: unconfirmed.url, text: `${company} shares its holiday hours.` }
+const query = 'Find credit unions named Example First Credit Union that are expanding'
 
 function reply(model: string, value: unknown, pages: { url: string; text: string }[]) {
   return sseResponse(sseEvents({
@@ -41,10 +46,18 @@ function reply(model: string, value: unknown, pages: { url: string; text: string
   }))
 }
 
-for (const spread of ['one answer', 'two passes', 'after a name-only hit'] as const) test(`#854 the built-in finder keeps both namesakes and their own proof: ${spread}`, async t => {
+const unboundBranch = { ...branch, domain: null }
+const replays = {
+  'one answer with a subdomain repeat': [[branch, branchSubdomain, merger]],
+  'capped first answer': [[unboundBranch, branch, merger]],
+  'two passes': [[branch], [repeatedBranch, merger]],
+  'after a name-only hit': [[unboundBranch], [repeatedBranch, merger]],
+  'separate proof without a website': [[unboundBranch, merger]],
+  'website resolved by enrichment': [[unboundBranch, unconfirmed]],
+}
+for (const [spread, replies] of Object.entries(replays)) test(`#854 the built-in finder preserves proof by account: ${spread}`, async t => {
   t.mock.timers.enable({ apis: ['Date'], now: new Date('2025-04-03T12:00:00Z') })
-  const replies = spread === 'one answer' ? [[branch, repeatedBranch, merger], []]
-    : [[spread === 'two passes' ? branch : { ...branch, domain: null }], [repeatedBranch, merger]]
+  const resolvedByEnrichment = spread === 'website resolved by enrichment'
   let turns = 0
   let followup = ''
   const providerFetch: typeof fetch = async (input, init) => {
@@ -54,27 +67,36 @@ for (const spread of ['one answer', 'two passes', 'after a name-only hit'] as co
     const prompt = String(request.messages[0].content)
     if (request.model === 'claude-haiku-5-5') {
       return prompt.includes(branch.url)
-        ? reply(request.model, { person: 'Taylor Example', title: 'President and CEO', person_source_url: branch.url }, [branchPage])
-        : reply(request.model, {}, [mergerPage])
+        ? reply(request.model, { domain: resolvedByEnrichment ? branch.domain : null, person: 'Taylor Example', title: 'President and CEO', person_source_url: branch.url }, [branchPage])
+        : reply(request.model, {}, [])
     }
     const sources = replies[turns++]
     assert.ok(sources, 'unexpected extra search pass')
     if (turns === 2) followup = prompt
-    const pages = [branchPage, mergerPage].filter(page => sources.some(source => source.url === page.url))
+    const pages = [branchPage, mergerPage, unconfirmedPage].filter(page => sources.some(source => source.url === page.url))
     return reply(request.model, { leads: sources.map(source => ({
       company, domain: source.domain, signal: source.signal, signal_date: source.date,
       evidence_url: source.url, evidence_quote: source.quote,
     })) }, pages)
   }
-  const run = await runDiscovery({ query: 'Find credit unions named Example First Credit Union that are expanding' },
-    { maxUsd: 1, wantShown: 2 }, { apiKey: 'fixture', providerFetch, judge: null })
+  const run = await runDiscovery({ query, ...(spread === 'capped first answer' ? { maxLeads: 2 } : {}) },
+    { maxUsd: 1, wantShown: resolvedByEnrichment ? 1 : 2 }, { apiKey: 'fixture', providerFetch, judge: null })
   const actual = run.leads.map(lead => [lead.domain, lead.evidence_url, lead.date, isShown(lead), lead.person, lead.person_source_url])
   t.diagnostic(JSON.stringify({ passes: run.passes, leads: actual }))
-  assert.deepEqual(actual, [
-    [branch.domain, branch.url, '2025-02-18', true, 'Taylor Example', branch.url],
-    [merger.domain, merger.url, '2025-03-25', true, null, null],
-  ])
-  assert.equal(run.passes, spread === 'one answer' ? 1 : 2)
-  if (spread === 'one answer') assert.equal(run.parse_counts?.duplicate, 1)
+  const expected = [[spread === 'separate proof without a website' ? null : branch.domain, branch.url, '2025-02-18', true, 'Taylor Example', branch.url]]
+  if (!resolvedByEnrichment) expected.push([merger.domain, merger.url, '2025-03-25', true, null, null])
+  assert.deepEqual(actual, expected)
+  assert.equal(run.passes, replies.length)
+  assert.equal(turns, replies.length)
+  if (spread === 'one answer with a subdomain repeat' || spread === 'capped first answer') assert.equal(run.parse_counts?.duplicate, 1)
   if (spread === 'two passes') assert.match(followup, /Example First Credit Union[^\n]*example-first-east\.example/)
+})
+
+test('#854 watch history excludes a known website and an unbound repeat without excluding other known websites', () => {
+  const prompt = userMessage({ query, exclude: [company], excludeAccounts: [
+    { company, company_domain: branchSubdomain.domain },
+    { company, company_domain: null },
+  ] }, '2025-04-03', 10)
+  assert.match(prompt, /Example First Credit Union \(example-first-east\.example\); Example First Credit Union \(website unknown; exclude only a repeat without its own website\)/)
+  assert.match(prompt, /exclude only that organisation, not a namesake with a different own website/)
 })
