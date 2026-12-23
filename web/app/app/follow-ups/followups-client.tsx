@@ -1,4 +1,5 @@
 'use client'
+import Link from 'next/link'
 import { useEffect, useState } from 'react'
 import GmailGate from '../gmail-gate'
 import { GMAIL_EXPLAINER_PATH } from '@/lib/auth-google-explainer'
@@ -7,7 +8,7 @@ import { ACCOUNT_COOLDOWN_WORDS, RECIPIENT_COOLDOWN_WORDS } from '@/lib/outreach
 
 interface Thread { thread_id: string; company: string; name: string; to_email: string; last_lead_reply_at: number | null; followups_sent: number; scheduled_at: number | null; next_due_at: number | null; hold: string | null; stopped: string | null }
 interface Sent { thread_id: string; company: string; to_email: string; step: number; status: string; created_at: number }
-interface Overview { enabled: boolean; account: string | null; hold: string | null; threads: Thread[]; sent: Sent[] }
+interface Overview { enabled: boolean; account: string | null; gmailNeedsReconnect: boolean; hold: string | null; threads: Thread[]; sent: Sent[] }
 // Why nothing will be sent (lib/outreach/followups.ts accountHold/threadHold): the runner's own checks, read-only.
 const HOLD: Record<string, string> = {
   not_available: 'automatic sending is not available on this server',
@@ -45,13 +46,13 @@ export default function FollowupsClient() {
   const [error, setError] = useState('')
   const [warm, setWarm] = useState<Warm[]>([])
   const [reopens, setReopens] = useState<Warm[]>([])
-  const [warmMsg, setWarmMsg] = useState<{ text: string; reconnect?: boolean } | null>(null)
+  const [warmMsg, setWarmMsg] = useState('')
   const loadWarm = () => fetch('/api/outreach/reopen').then(r => r.ok ? r.json() : null).then(j => { if (j) { setWarm(j.warm); setReopens(j.reopens) } }).catch(() => {})
   useEffect(() => { void loadWarm() }, [])
   async function reopenAction(action: string, threadId: string, body?: string) {
-    setWarmMsg(null)
+    setWarmMsg('')
     let r: Response
-    try { r = await fetch('/api/outreach/reopen', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action, thread_id: threadId, ...(body !== undefined ? { body } : {}) }) }) } catch { setWarmMsg({ text: 'Could not reach the server. Reload before trying again.' }); return }
+    try { r = await fetch('/api/outreach/reopen', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action, thread_id: threadId, ...(body !== undefined ? { body } : {}) }) }) } catch { setWarmMsg('Could not reach the server. Reload before trying again.'); return }
     const j = await r.json().catch(() => ({}))
     if (!r.ok) {
       const known: Record<string, string> = {
@@ -83,7 +84,8 @@ export default function FollowupsClient() {
         already_uncertain: 'An earlier send has an unknown result. Check your Gmail Sent folder first.',
       }
       const reconnect = j.error === 'gmail_reconnect_needed'
-      setWarmMsg({ text: typeof j.error === 'string' && known[j.error] ? known[j.error] : 'Could not do that', reconnect })
+      setWarmMsg(typeof j.error === 'string' && known[j.error] ? known[j.error] : 'Could not do that')
+      if (reconnect) setData(current => current && { ...current, account: null, gmailNeedsReconnect: true })
       void loadWarm() // the row may have changed under this page: drop stale controls
       if (reconnect || j.error === 'connection_replaced' || j.error === 'gmail_not_connected') void loadOverview()
       return
@@ -108,6 +110,7 @@ export default function FollowupsClient() {
 
   const active = (data?.threads ?? []).filter(t => !t.stopped)
   const stopped = (data?.threads ?? []).filter(t => t.stopped)
+  const reconnect = data?.gmailNeedsReconnect && reopens.some(t => t.reopen?.status === 'draft')
   return (
     <div className="@container p-4 sm:p-8 max-w-3xl">
       <h1 className="text-2xl font-semibold tracking-tight mb-1">Follow-ups</h1>
@@ -118,7 +121,7 @@ export default function FollowupsClient() {
       {data?.hold && data.hold !== 'followups_off' && data.threads.some(t => t.scheduled_at) && (
         <p className="text-sm mb-6 border-l-2 border-[#e8b04a] pl-3" role="status" data-testid="followups-held">Nothing will be sent right now: {HOLD[data.hold] ?? data.hold}. Dates below are the schedule, not a promise.</p>
       )}
-      {data?.account && !warmMsg?.reconnect && <p className="text-xs text-[#555] -mt-4 mb-6">Gmail connected as <span className="font-medium">{data.account}</span>.</p>}
+      {data?.account && <p className="text-xs text-[#555] -mt-4 mb-6">Gmail connected as <span className="font-medium">{data.account}</span>.</p>}
       {error && <p className="text-[#111] text-sm border-l-2 border-[#111] pl-3" role="status">{error}</p>}
       {data && followupAsk(data) === 'connect' && (
         <div className="mb-6">
@@ -169,8 +172,10 @@ export default function FollowupsClient() {
                   <ReopenRow key={t.thread_id} t={t} onAction={reopenAction} />
                 ))}
               </div>
-              {warmMsg && <p className="text-[#111] text-xs mb-4 border-l-2 border-[#111] pl-3" role="status">
-                {warmMsg.text}{warmMsg.reconnect && <> <a href={GMAIL_EXPLAINER_PATH} className="font-medium underline underline-offset-2">Reconnect Gmail</a></>}
+              {(reconnect || warmMsg) && <p className="text-[#111] text-xs mb-4 border-l-2 border-[#111] pl-3" role="status">
+                {/* Client navigation lets the editor's blur save finish when the link is clicked. */}
+                {reconnect && <><Link href={GMAIL_EXPLAINER_PATH} prefetch={false} className="font-medium underline underline-offset-2">Reconnect Gmail</Link> before sending your re-open.</>}
+                {reconnect && warmMsg && ' '}{warmMsg}
               </p>}
             </>
           )}

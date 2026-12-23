@@ -210,6 +210,7 @@ export interface FollowupThreadView {
 export interface FollowupOverview {
   enabled: boolean
   account: string | null
+  gmailNeedsReconnect: boolean
   hold: FollowupHold | null
   threads: FollowupThreadView[]
   sent: { thread_id: string; company: string; to_email: string; step: number; status: string; created_at: number }[]
@@ -303,7 +304,7 @@ export async function followupOverview(db: Db, tenantId: string, opts: { flags?:
      LEFT JOIN leads l ON l.id = t.lead_id AND ${OWN_LEAD}
      WHERE m.tenant_id = ? ORDER BY m.created_at DESC, m.thread_id, m.step DESC LIMIT 100`, [tenantId])
   const enabled = Number((await db.get<{ f: number }>(FOLLOWUPS_ENABLED_SQL, [tenantId]))?.f) === 1
-  return { enabled, account: acct?.status === 'active' ? acct.email : null, hold, threads, sent }
+  return { enabled, account: acct?.status === 'active' ? acct.email : null, gmailNeedsReconnect: acct?.status === 'needs_reconnect', hold, threads, sent }
 }
 
 // What the follow-ups page should ask for (lib/outreach/followup-ask.ts, client-safe).
