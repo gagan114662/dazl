@@ -5,6 +5,7 @@ import { rateLimit } from '@/lib/rate-limit'
 import { readPlan } from '@/lib/plans'
 import { getDb } from '@/lib/db/client'
 import { crawlJob } from '@/lib/connectors/sitecrawl'
+import { recordPublishedMailRouting } from '@/lib/people/published-mail-routing'
 import { enrichJobSignals } from '@/lib/signals'
 import { commenterBatchStatus, enrichCommenters, importCommenters, MAX_PROFILES, parseImport } from '@/lib/scan/commenter-import'
 import { denied } from '@/lib/workspace-access'
@@ -38,7 +39,10 @@ export async function POST(req: NextRequest) {
     // Enrichment is a bonus on top of the import, but never a silent one.
     await enrichCommenters(db, user.tenantId, batchId).catch((e) => console.error('[commenters] enrich failed:', e instanceof Error ? e.message.slice(0, 120) : 'error'))
     const leadRows = db.prepare("SELECT id, company, source_url FROM leads WHERE scan_job_id = ? AND company <> ''").all(jobId) as { id: string; company: string; source_url: string }[]
-    if (leadRows.length > 0) await crawlJob(db, user.tenantId, jobId, { leads: leadRows, skipEvidenceFetch: true }).catch(() => {})
+    if (leadRows.length > 0) {
+      await crawlJob(db, user.tenantId, jobId, { leads: leadRows, skipEvidenceFetch: true }).catch(() => {})
+      await recordPublishedMailRouting(db, { tenantId: user.tenantId, jobId, leadIds: leadRows.map(({ id }) => id) })
+    }
     await enrichJobSignals(db, user.tenantId, jobId, {}).catch(() => {})
   })
   return NextResponse.json({

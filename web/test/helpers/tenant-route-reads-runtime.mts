@@ -119,6 +119,7 @@ test('tenant read route inventory: A and B each get their own content, never the
     { name: 'GET /api/scan/jobs', call: () => jobsGET(), own: { A: [MA.biz], B: [MB.biz] } },
     { name: 'GET /api/scan/latest', call: () => latestGET(), own: { A: [MA.q], B: [MB.q] } },
     { name: 'GET /api/scan/status', call: t => statusGET(get(`/api/scan/status?job_id=${j(t)}&passive=1`)), own: { A: [a.job], B: [b.job] }, id: h => statusGET(get(`/api/scan/status?job_id=${h}&passive=1`)) },
+    { name: 'GET /api/scan/filtered-fit', call: t => filteredFitGET(get(`/api/scan/filtered-fit?job_id=${j(t)}`)), own: { A: [], B: [] }, id: h => filteredFitGET(get(`/api/scan/filtered-fit?job_id=${h}`)) },
     { name: 'GET /api/scan/rejected', call: t => rejectedGET(get(`/api/scan/rejected?job_id=${j(t)}`)), own: { A: [MA.co, a.lead], B: [MB.co, b.lead] }, id: h => rejectedGET(get(`/api/scan/rejected?job_id=${h}`)) },
     { name: 'GET /api/scan/filtered-fit', call: t => filteredFitGET(get(`/api/scan/filtered-fit?job_id=${j(t)}`)), own: { A: [], B: [] }, id: h => filteredFitGET(get(`/api/scan/filtered-fit?job_id=${h}`)) },
     { name: 'GET /api/scan/companies', call: t => companiesGET(get(`/api/scan/companies?job_id=${j(t)}`)), own: { A: [MA.q], B: [MB.q] }, id: h => companiesGET(get(`/api/scan/companies?job_id=${h}`)) },
