@@ -291,7 +291,7 @@ function roundObject(words: string): boolean {
 }
 function reportsRound(after: string): boolean {
   const object = after.replace(REPORT_TIME, ' ')
-  if (/^\s*that\b/i.test(object) || CONDITIONAL_ROUND.test(object)) return false
+  if (/^\s*that\b/i.test(object)) return false
   const head = ROUND_HEAD.exec(object)
   if (!head || !roundObject(object.slice(0, head.index))) return false
   const tail = object.slice(head.index + head[0].length)
