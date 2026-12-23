@@ -1415,6 +1415,10 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     if (!listFirst) await admitListed()
     } finally {sourceController.abort();await sourcing;await starting;await Promise.all(active);await requestsRunning}
     if(agentFailure)throw agentFailure
+    // #2326: a search with fewer companies than RESEARCH_STALLS never reaches the outage count. When no company's research ended
+    // and no research turn was answered after the last stall, it is the same outage: it ends interrupted, which the runner takes
+    // up again after a pause, never as a finished search that found nothing.
+    if(!researchDone&&researchStalls.get(usage))interruption.abort(new ResearchInterrupted(null,'codex_turn_timeout'))
     if (recovery && recovery.outcome === 'coverage_limit') {
       if (budget.stop) recovery.outcome = 'budget_limit'
       else if (interrupted.aborted) recovery.outcome = 'interrupted'

@@ -172,6 +172,15 @@ test('#2326 three companies reaped twice in a row are an outage: research stops 
   assert.ok(scan.calls().every(c => c.status === 'settled' && c.actual_usd === 0))
 })
 
+test('#2326 a search of fewer companies than the outage count, every one reaped twice, is an outage too', async () => {
+  const { scan, result, w } = await run({ companies: 2, onModel: call => { if (call.kind === 'buyer_research_turn') return timedOutTurn() } })
+  assert.equal(result, 'failed')
+  assert.equal(scan.row().error, 'research_interrupted')
+  assert.equal(scan.leads().length, 0)
+  assert.deepEqual(w.calls.filter(c => c.kind === 'buyer_research_turn').map(c => c.company), [0, 0, 1, 1].map(i => w.companies[i]))
+  assert.ok(scan.calls().every(c => c.status === 'settled' && c.actual_usd === 0))
+})
+
 test('#2326 answered qualify questions do not hide research turns that all time out', async () => {
   const { scan, result, w } = await run({ onModel: call => {
     if (call.kind === 'buyer_qualify') return Response.json({ text: '{}' })
