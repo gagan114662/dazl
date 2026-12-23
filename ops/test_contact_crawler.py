@@ -151,10 +151,11 @@ class Pages(unittest.TestCase):
         self.assertEqual(people(crawler.read_page(PRACTICE, 'https://pt.example/', 'pt.example')), [])
         self.assertEqual(people(crawler.read_page(STAFF, 'https://law.example/staff', 'law.example')), [('Brenda McExample', 'Secretarial Manager', None)])
 
-    def test_headings_testimonials_from_other_firms_and_the_companys_own_name_are_not_taken_for_its_people(self):
+    def test_headings_testimonials_from_other_firms_and_the_companys_own_name_are_not_taken_for_its_people_but_a_title_before_a_name_is(self):
         self.assertEqual(people(crawler.read_page(HEADINGS, 'https://taxes.example/', 'taxes.example')), [])
         self.assertEqual(people(crawler.read_page(TESTIMONIALS, 'https://mailsecurity.example/', 'mailsecurity.example')), [])
-        self.assertEqual(people(crawler.read_page(AGENCY, 'https://beispielfeier.example/impressum', 'beispielfeier.example')), [])
+        self.assertEqual(people(crawler.read_page(AGENCY, 'https://beispielfeier.example/impressum', 'beispielfeier.example')),
+                         [('Erika Muster', 'Inhaberin', None)])
         self.assertEqual(people(crawler.read_page(DENTAL_TEAM, 'https://beispieldentalcare.example/about/our-team/', 'beispieldentalcare.example')),
                          [('Angela Sample', 'Practice Manager', None)])
 
