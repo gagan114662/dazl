@@ -749,7 +749,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // Only these fixed numeric and boolean fields belong in operational telemetry.
     const noteCounts = (event: Record<string, unknown>) => {
       const out: Record<string, number | boolean> = {}
-      for (const k of ['direct', 'results', 'pages', 'read', 'snippet', 'text_bytes', 'proposed', 'accepted', 'role_from_profile', 'role_from_page', 'site_searched', 'kept_on_first_look', 'dated_sign']) {
+      for (const k of ['direct', 'results', 'pages', 'read', 'snippet', 'text_bytes', 'proposed', 'accepted', 'role_from_profile', 'role_from_page', 'site_searched', 'kept_on_first_look']) {
         const value = event[k]
         if (typeof value === 'boolean' || (typeof value === 'number' && Number.isSafeInteger(value))) out[k] = value
       }
