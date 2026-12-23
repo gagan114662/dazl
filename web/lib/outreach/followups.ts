@@ -6,6 +6,7 @@ import type { Db, Param } from '../db/client.ts'
 import { isMissingSchema } from '../scan/play-offer-text.ts'
 import { norm, replySafetyStale, REPLY_SAFETY_STALE_S } from './store.ts'
 import { buildMime, toBase64Url } from '../gmail/mime.ts'
+import { gmailReconnectNotice } from '../gmail/notice.ts'
 import { GmailSendError, confirmedSendResult, getAccessTokenBound, gmailSend, isConnectionReplaced, gmailStatus, markNeedsReconnectBound, readGmailStatus, type OAuthDeps } from '../gmail/oauth.ts'
 import { auditAt, autopilotAvailable, CONSENT_VERSION, DEFAULT_DAILY, getState, pause } from './autopilot.ts'
 import { autopilotInBeta } from '../beta.ts'
@@ -330,7 +331,7 @@ export async function followupOverview(db: Db, tenantId: string, opts: { flags?:
   const nextDates = threads.flatMap(t => t.next_due_at === null ? [] : [t.next_due_at])
   const boundaries = nextDates.filter(due => due > now)
   if (gmailReads && syncStaleAt !== null && syncFresh && nextDates.length) boundaries.push(syncStaleAt)
-  return { enabled, account: acct?.status === 'active' ? acct.email : null, gmailNeedsReconnect: acct?.status === 'needs_reconnect', hold, checked_at: checkedAt,
+  return { enabled, account: acct?.status === 'active' ? acct.email : null, gmailNeedsReconnect: gmailReconnectNotice(acct?.status), hold, checked_at: checkedAt,
     recheck_at: boundaries.length ? Math.min(...boundaries) : null, threads, sent }
 }
 
