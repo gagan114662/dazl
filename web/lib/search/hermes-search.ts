@@ -127,7 +127,8 @@ export const stoppedAtBudgetNote=(checked:number,unchecked:number,reason='scan_s
 const RESEARCH_LOOKAHEAD = 6
 // No company of the list is started with less than this left of the scan's own time limit: its research must be able to end.
 const LIST_RESEARCH_MS = 5 * 60_000
-// Enough companies with a website of their own that hunting for more on the web adds nothing: more than one search has time to research.
+// With this many companies that have a website of their own, hunting for more on the web adds nothing. It is also how many of them
+// one search researches: a search of 2026-12-22 used about 11 model requests for each company it researched.
 const LIST_ENOUGH = 40
 // A company of the list as research takes it: a name and its listed website, with nothing about it proven yet.
 const DATED_REQUEST = /\b(last|past|since|recent|newly|days|weeks|months)\b/i
@@ -1123,7 +1124,9 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       let taken = 0
       for (const lead of listed) {
         await pulse(); deps.signal?.throwIfAborted()
-        if (deps.timeLeft && deps.timeLeft() < LIST_RESEARCH_MS) break
+        if (taken >= LIST_ENOUGH || (deps.timeLeft && deps.timeLeft() < LIST_RESEARCH_MS)) break
+        // The search has the ready leads it was asked for: the rest of the list stays on screen and costs nothing more.
+        if (readyTarget && taken && ((await deps.readYield?.())?.ready ?? 0) >= readyTarget) break
         const site = sourceIdentity(lead.evidence_url)
         if (excludedAccount(lead.company, site) || duplicate(lead.company, site) || published.some(e => sameWebsite(e.site, lead.evidence_url))) continue
         seen.push({ name: lead.company, site })

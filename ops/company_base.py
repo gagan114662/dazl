@@ -1,14 +1,15 @@
 """dazl's company base: every business of the kinds a search asks for, in a place, from Overture Maps open data.
 
 One small service on 127.0.0.1, beside the search service (ops/transport_launcher.py passes /companies on to it, so production
-reaches it through the tunnel it already has). It reads the public Places files with DuckDB, a query at a time, and keeps each
-finished list as one compressed file, so paging a list of thousands never reads the source again. No key, no model, no paid call,
-and nothing about a customer is stored: a list is public data under the hash of the question.
+reaches it through the tunnel it already has). `refresh` copies the columns a list needs out of the public Places files (about 5 GB,
+from 13); a search then reads only that copy, because reading the bucket took 32 seconds for Germany and minutes for the whole US.
+Each finished list is kept as one compressed file, so paging a list of thousands never reads the copy again. No key, no model, no
+paid call, and nothing about a customer is stored: a list is public data under the hash of the question.
 
 What a row is: a business as public directories list it. Its email, phone and website are as listed and unchecked, and it carries
 no date and no buying signal. Licence and attribution: https://docs.overturemaps.org/attribution/ (see NOTICE_TEXT).
 
-  python company_base.py refresh   read the newest release's own category values (a few minutes; run at install and monthly)
+  python company_base.py refresh   copy the newest release and read its own category values (about 15 minutes; at install and monthly)
   python company_base.py serve     answer on DAZL_COMPANY_BASE_PORT (default 48904)
 """
 import gzip
@@ -32,6 +33,7 @@ MAX_PAGE = 400
 TREE_BYTES = 24_000     # the category question must fit the gateway's 32,000 byte prompt with the brief
 STORE_BYTES = 2_000_000_000
 CHAIN_SITES = 5         # a name or website with this many addresses in the result is a chain, for a search that wants independents
+COPY_FREE_BYTES = 8_000_000_000  # what must be free before a copy starts: the old one stays until the new one is complete
 NOTICE_TEXT = 'Overture Maps Foundation, overturemaps.org'
 ID = re.compile(r'[0-9a-f]{24}')
 NAME = re.compile(r'[a-z0-9_]{2,80}')
@@ -171,6 +173,7 @@ def merge(rows):
         for field in ('email', 'phone', 'address'):
             row[field] = row[field] or next((g[field] for g in group if g[field]), None)
         row['own_site'] = bool(row['host'] and row['host'] not in shared)
+        row['named_site'] = row['own_site'] and (names_site(row['name'], row['host']) or (row['email'] or '').endswith('@' + row['host']))
         row['locations'] = len({(folded(g['address']), folded(g['city'])) for g in group})
         row['brand'] = next((g['brand'] for g in group if g['brand']), None)
         row['sources'] = sorted({s for g in group for s in g['sources']})
@@ -189,8 +192,8 @@ def arrange(rows, spec):
             same[folded(r['name'])] = same.get(folded(r['name']), 0) + r['locations']
         rows = [r for r in rows if not r['brand'] and r['locations'] < CHAIN_SITES and same[folded(r['name'])] < CHAIN_SITES]
     order = {c: i for i, c in enumerate(spec['categories'])}
-    # A company with a website of its own and an email comes first: it is the one that can be researched and written to.
-    rows.sort(key=lambda r: (-r['own_site'], -bool(r['email']), min((order[c] for c in r['kinds'] if c in order), default=len(order)),
+    # A company whose website is plainly its own and that lists an email comes first: it can be researched and written to.
+    rows.sort(key=lambda r: (-r['named_site'], -r['own_site'], -bool(r['email']), min((order[c] for c in r['kinds'] if c in order), default=len(order)),
                              -r['confidence'], r['id']))
     return rows
 
@@ -234,40 +237,46 @@ def clean_spec(raw, known):
             'independent_only': raw.get('independent_only') is True, 'places': cleaned}
 
 
-def source(release):
-    return f"read_parquet('s3://{BUCKET}/release/{release}/theme=places/type=place/*')"
-
-
-def connect():
+def connect(network=False):
     import duckdb
     c = duckdb.connect()
-    c.execute("install httpfs; load httpfs; install spatial; load spatial; set s3_region='us-west-2'; set memory_limit='1500MB'; "
-              "set threads=24; set preserve_insertion_order=false")
+    if network:  # refresh only: a search needs no network at all
+        c.execute("install httpfs; load httpfs; install spatial; set s3_region='us-west-2'; set threads=12")
+    else:
+        c.execute("load spatial; set threads=4")
+    c.execute("set memory_limit='1500MB'")
     return c
 
 
-def read_places(c, table, spec, confidence=CONFIDENCE):
+SLIM = """select id::varchar as id, names."primary" as name, taxonomy."primary" as category, taxonomy.hierarchy as kinds,
+  coalesce(taxonomy.alternates, []) as also, websites[1] as website, emails[1] as email, phones[1] as phone, addresses[1].freeform as address,
+  addresses[1].locality as city, addresses[1].region as region, addresses[1].country as country, confidence, brand.names."primary" as brand,
+  list_sort(list_distinct(list_transform(sources, lambda s: s.dataset))) as sources, bbox.xmin as x, bbox.ymin as y
+  from {source} where confidence >= {confidence} and coalesce(operating_status, '') <> 'permanently_closed'
+    and names."primary" is not null and taxonomy."primary" is not null order by country, category"""
+
+
+def slim(c, source, target, confidence=CONFIDENCE):
+    """The copy of one source file: open businesses above the confidence cut, sorted so a country is read without the others."""
+    c.execute(f"copy ({SLIM.format(source=source, confidence=confidence)}) to '{target}' (format parquet, compression zstd, row_group_size 50000)")
+
+
+def read_places(c, table, spec):
     """The businesses of the asked kinds inside each place's real boundary (its rectangle and country when no boundary is known).
     A business is matched on its category's whole path, so a parent category covers everything under it."""
     out = {}
     for p in spec['places']:
         south, west, north, east = p['box']
         got = c.execute(f"""
-            with near as (select id, names."primary" as name, taxonomy."primary" as category, taxonomy.hierarchy as kinds, taxonomy.alternates as also,
-              websites[1] as website, emails[1] as email, phones[1] as phone, addresses[1] as a, confidence, brand.names."primary" as brand,
-              list_distinct(list_transform(sources, lambda s: s.dataset)) as sources, bbox.xmin as x, bbox.ymin as y
-              from {table}
-              where bbox.xmin between $west and $east and bbox.ymin between $south and $north and confidence >= $confidence
-                and coalesce(operating_status, '') <> 'permanently_closed' and list_has_any(taxonomy.hierarchy, $categories))
-            select id, name, category, kinds, website, email, phone, a.freeform, a.locality, a.region, a.country, confidence, brand, sources
-            from near where name is not null and coalesce(a.country, $country) = $country
-              and not list_has_any(list_append(coalesce(kinds, []), category), $rivals) and not list_has_any(coalesce(also, []), $rivals)
-              and ($shape is null or ST_Contains(ST_GeomFromGeoJSON($shape), ST_Point(x, y)))""",
-            {'west': west, 'east': east, 'south': south, 'north': north, 'confidence': confidence, 'categories': spec['categories'],
-             'rivals': spec['exclude_categories'], 'country': p['country'], 'shape': json.dumps(p['shape']) if p['shape'] else None}).fetchall()
+            with near as (select * from {table} where (country = $country or country is null) and x between $west and $east
+              and y between $south and $north and list_has_any(kinds, $categories) and not list_has_any(kinds, $rivals) and not list_has_any(also, $rivals))
+            select id, name, category, kinds, website, email, phone, address, city, region, country, confidence, brand, sources
+            from near where $shape is null or ST_Contains(ST_GeomFromGeoJSON($shape), ST_Point(x, y))""",
+            {'west': west, 'east': east, 'south': south, 'north': north, 'categories': spec['categories'], 'rivals': spec['exclude_categories'],
+             'country': p['country'], 'shape': json.dumps(p['shape']) if p['shape'] else None}).fetchall()
         for r in got:
             website, host = site_of(r[4])
-            out[r[0]] = {'id': r[0], 'name': r[1].strip()[:200], 'category': r[2], 'kinds': r[3] or [], 'website': website, 'host': host,
+            out[r[0]] = {'id': r[0], 'name': r[1].strip()[:200], 'category': r[2], 'kinds': r[3], 'website': website, 'host': host,
                          'email': listed_email(r[5]), 'phone': r[6], 'address': r[7], 'city': r[8], 'region': r[9], 'country': r[10] or p['country'],
                          'confidence': r[11], 'brand': r[12], 'sources': sorted(s for s in r[13] or [] if s)}
     return list(out.values())
@@ -291,7 +300,7 @@ class Base:
     def read_source(self, release, spec):
         c = connect()
         try:
-            return read_places(c, source(release), spec)
+            return read_places(c, f"read_parquet('{self.folder}/places-{release}/*.parquet')", spec)
         finally:
             c.close()
 
@@ -339,18 +348,34 @@ class Base:
 
 
 def refresh(folder=None):
-    """Read the newest release's category values. The lists go on using the old release until this has finished."""
+    """Copy the newest release and read its category values. Lists go on using the old copy until the new one is complete."""
+    import shutil
     import urllib.request
     listing = urllib.request.urlopen(f'https://{BUCKET}.s3.amazonaws.com/?list-type=2&prefix=release/&delimiter=/', timeout=30).read().decode()
     release = max(re.findall(r'<Prefix>release/(\d{4}-\d\d-\d\d\.\d+)/</Prefix>', listing))
     folder = Path(folder or home())
-    c = connect()
-    rows = c.execute(f'select taxonomy.hierarchy, count(*) from {source(release)} where taxonomy.hierarchy is not null and confidence >= {CONFIDENCE} group by 1').fetchall()
-    data = {'release': release, 'read_at': int(time.time()), 'values': len({r[0][-1] for r in rows if r[0]}), 'tree': category_tree(rows)}
-    folder.mkdir(parents=True, exist_ok=True)
+    done, half = folder / f'places-{release}', folder / f'half-{release}'
+    c = connect(network=True)
+    if not done.exists():
+        half.mkdir(parents=True, exist_ok=True)
+        c.execute(f"set temp_directory='{half}/tmp'")
+        if shutil.disk_usage(folder).free < COPY_FREE_BYTES:
+            raise SystemExit(f'not enough free disk: {COPY_FREE_BYTES} bytes are needed')
+        files = [r[0] for r in c.execute(f"select file from glob('s3://{BUCKET}/release/{release}/theme=places/type=place/*') order by 1").fetchall()]
+        for n, name in enumerate(files):  # a file already copied is kept, so a broken-off refresh goes on where it stopped
+            if not (half / f'{n}.parquet').exists():
+                slim(c, f"read_parquet('{name}')", half / f'{n}.part')
+                (half / f'{n}.part').replace(half / f'{n}.parquet')
+        shutil.rmtree(half / 'tmp', ignore_errors=True)
+        half.replace(done)
+    rows = c.execute(f"select kinds, count(*) from read_parquet('{done}/*.parquet') group by 1").fetchall()
+    data = {'release': release, 'read_at': int(time.time()), 'places': sum(r[1] for r in rows), 'values': len({r[0][-1] for r in rows if r[0]}), 'tree': category_tree(rows)}
     part = folder / 'categories.part'
     part.write_text(json.dumps(data))
     part.replace(folder / 'categories.json')
+    for old in [*folder.glob('places-*'), *folder.glob('half-*')]:
+        if old != done:
+            shutil.rmtree(old)
     return {**data, 'tree': len(data['tree'])}
 
 
@@ -358,7 +383,7 @@ def app(base=None):
     import asyncio
     from aiohttp import web
     base = base or Base()
-    reading = asyncio.Semaphore(2)  # two source reads at once: each may use 1.5 GB
+    reading = asyncio.Semaphore(2)  # two reads of the copy at once: each may use 1.5 GB
 
     def answer(work):
         async def handler(request):
