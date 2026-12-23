@@ -19,11 +19,12 @@ import { campaignDetail } from '../lib/outreach/campaign-detail.ts'
 import { leadStatus, qualificationLines } from '../lib/outreach/campaign-view.ts'
 import { campaignStatus, currentQual, currentRun, runStatusOf } from '../lib/run-status.ts'
 import { leadCardSummary } from '../lib/scan/lead-card.ts'
+import { readyRoutes } from '../app/app/leads/ready-routes.ts'
 
 const T = 'A', J = 'a'.repeat(24)
 // What every page must report for the search below.
 // #2198 (owner decision): Ready needs a date, so the undated LinkedIn lead is research again (08e04d2b had counted it ready_linkedin)
-const WANT: DiscoverCounts = { found: 9, ready: 2, ready_email: 1, ready_linkedin: 1, ready_request: 0, no_contact: 2, review: 1, research: 3, rejected: 1 }
+const WANT: DiscoverCounts = { found: 9, ready: 1, ready_email: 1, ready_linkedin: 1, ready_request: 0, no_contact: 2, review: 1, research: 3, rejected: 1 }
 
 function build() {
   const db = new Database(':memory:')
@@ -38,7 +39,8 @@ function build() {
   const ownEmail = (id: string) => row(id, 'email', `dana.ruiz@${id}.example`)
   const profile = (id: string) => row(id, 'linkedin', 'https://www.linkedin.com/in/dana-ruiz/')
 
-  lead('email'); person('email'); ownEmail('email')                                    // ready by email: Approve is on
+  lead('email'); person('email'); ownEmail('email')
+  row('email', 'deliverability', '@email.example|mx_found')
   lead('linkedin'); person('linkedin'); profile('linkedin')                             // manual LinkedIn action, with no email for Ready
   lead('nobody')                                                                        // no contact: dated proof, nobody named
   lead('inbox'); person('inbox'); row('inbox', 'email', 'info@inbox.example'); row('inbox', 'linkedin', 'https://www.linkedin.com/company/inbox/')   // no contact: a shared inbox and a company page reach nobody
@@ -57,19 +59,20 @@ function apiLeads(db: Database.Database) {
   return rows.map(l => ({ ...l, stored_intent: l.intent, gate_held: false, enrichments: enr[l.id] ?? [] })) as unknown as PreviewLead[]
 }
 
-test('one search, every state: Home, the Leads header, the Campaigns list, past scans and the campaign page report the same numbers', async () => {
+test('#2012 Home, Leads, Campaigns and past scans count the same routing-checked work address, not the manual LinkedIn route', async t => {
   const db = build()
+  t.after(() => db.close())
   const leads = apiLeads(db)
   assert.equal(leads.length, 9)
 
   // The Leads page header (GET /api/leads discover_counts).
   assert.deepEqual(await discoverJobCounts(sqliteDb(db), T, J), WANT, 'Leads header')
+  assert.equal(readyRoutes(leads).ready, WANT.ready, 'Leads badge count')
 
-  // Home, the current search's card (lib/journey.ts previewSplit): "Leads ready", "need your review", "research only", "no contact yet".
+  // Home, the current search's card (lib/journey.ts previewSplit): "Leads ready", "need your review", "research only", "no confirmed work email".
   const split = previewSplit(leads)
   assert.deepEqual({ ready: split.opportunities.length, review: split.review.length, research: split.research.length, no_contact: split.noContact.length, rejected: split.rejected.length },
-    { ready: WANT.ready, review: WANT.review, research: WANT.research, no_contact: WANT.no_contact, rejected: WANT.rejected }, 'Home card')
-  assert.ok(split.opportunities.every(l => l.contactReady), 'every ready lead on Home has its contact')
+    { ready: WANT.ready, review: WANT.review, research: WANT.research, no_contact: WANT.no_contact + WANT.ready_linkedin, rejected: WANT.rejected }, 'Home card')
 
   // Home's "Ready leads" tile and the checked list (lib/outreach/home-ready.ts judges each lead with leadHoldReason).
   const job = getJob(db, T, J) as { id: string; query: string | null; icp: string | null }
@@ -78,7 +81,9 @@ test('one search, every state: Home, the Leads header, the Campaigns list, past 
   const tally = (reason: string | null) => [...why.values()].filter(x => x === reason).length
   assert.equal(tally(null), WANT.ready, 'Home tile: ready')
   assert.equal(tally('needs your review'), WANT.review, 'Home tile: review')
-  assert.equal(tally('no contact found yet'), WANT.no_contact, 'Home tile: no contact')
+  assert.equal(why.get('nobody'), 'no contact found yet', 'Home distinguishes truly absent contact')
+  assert.equal(why.get('inbox'), 'no confirmed work email', 'Home does not say a published inbox was never found')
+  assert.equal(why.get('linkedin'), 'LinkedIn only')
   assert.equal(tally('rejected'), WANT.rejected, 'Home tile: rejected')
   assert.equal(why.get('unsure2'), 'the signal has no date, so its timing is unknown')
   assert.equal(why.get('undated'), 'the signal has no date, so its timing is unknown')
@@ -91,9 +96,9 @@ test('one search, every state: Home, the Leads header, the Campaigns list, past 
   assert.equal(card.discovery.leads, WANT.found)
   assert.deepEqual([card.qualification.sourceChecked + card.qualification.confirmedByYou, card.qualification.needsReview, card.qualification.research, card.qualification.noContact, card.qualification.rejected, card.qualification.unverified, card.qualification.held],
     [WANT.ready, WANT.review, WANT.research, WANT.no_contact, WANT.rejected, 0, 0], 'Campaigns list: the same leads in the funnel\'s own columns')
-  assert.equal(card.contact.withContact, WANT.ready, '"with a contact" means ready by email')
+  assert.equal(card.contact.withContact, WANT.ready + WANT.ready_linkedin, 'manual contact stays listed separately from Ready')
   assert.equal(card.contact.readyWithContact, WANT.ready)
-  assert.deepEqual(qualificationLines(card.qualification, card.discovery.leads), ['2 ready (1 by email, 1 on LinkedIn)', '2 with no contact yet, 1 needs your review, 3 research only, 1 rejected'])
+  assert.deepEqual(qualificationLines(card.qualification, card.discovery.leads), ['1 ready by work email', '1 on LinkedIn, 2 with no confirmed work email, 1 needs your review, 3 research only, 1 rejected'])
 
   // Leads > Past scans (GET /api/campaigns/history).
   const past = campaignStatus((await historyCampaigns(db, sqliteDb(db), T, [J]))[0], recorded as never)
@@ -107,7 +112,7 @@ test('one search, every state: Home, the Leads header, the Campaigns list, past 
   const page = currentRun(runStatusOf(recorded as never), q)
 
   // One sentence for the search, the same on all three.
-  const line = '9 leads found: 2 ready (1 by email, 1 on LinkedIn), 2 with no contact yet, 1 needs your review, 3 research only, 1 rejected'
+  const line = '9 leads found: 1 ready by work email, 1 on LinkedIn, 2 with no confirmed work email, 1 needs your review, 3 research only, 1 rejected'
   assert.equal(discoverCountsLine(WANT), line)
   assert.deepEqual([card.run?.label, past.run?.label, page.label], [line, line, line])
   assert.deepEqual([card.run?.tag, past.run?.tag, page.tag], ['Leads found', 'Leads found', 'Leads found'])
@@ -115,7 +120,7 @@ test('one search, every state: Home, the Leads header, the Campaigns list, past 
   // Lead by lead: the campaign page's label, the state, and the actions the Leads card offers agree.
   const status = new Map(detail.leads.map(l => [l.id, leadStatus(l, []).text]))
   assert.deepEqual(Object.fromEntries(status), {
-    email: 'Ready - approve it to draft an email', linkedin: 'Ready - message them on LinkedIn', nobody: 'No contact found yet', inbox: 'No contact found yet',
+    email: 'Ready - approve it to draft an email', linkedin: 'Message them on LinkedIn', nobody: 'No confirmed work email', inbox: 'No confirmed work email',
     unsure: 'Needs your review', unsure2: 'Research only - checking the source cannot make it ready', undated: 'Research only - checking the source cannot make it ready', unfit: 'Research only - checking the source cannot make it ready', gone: 'Rejected' })
   for (const l of leads) {
     const s = discoverState(l as never), c = leadCardSummary(l as never)
@@ -125,15 +130,19 @@ test('one search, every state: Home, the Leads header, the Campaigns list, past 
   }
 })
 
-test('Home never calls a lead ready that has no action: a search with proof but nobody to reach says so and counts 0 ready', () => {
+test('#2012 Home and Campaigns explain missing mailbox proof without counting an unchecked published address', t => {
   const db = build()
-  db.prepare("DELETE FROM leads WHERE id NOT IN ('nobody', 'inbox')").run()
+  t.after(() => db.close())
+  db.prepare("DELETE FROM leads WHERE id NOT IN ('nobody', 'email')").run()
+  db.prepare("DELETE FROM lead_enrichments WHERE lead_id = 'email' AND kind = 'deliverability'").run()
   const play = { id: J, status: 'done', error: null, query: 'q', csv_domain: null, created_at: 1, candidates: 2, verified: 2, needs_review: 0, dropped: 0, lead_count: 2, test_only: false }
   const j = journey({ profile: { sells: 'x' }, jobs: [play], leads: apiLeads(db), drafts: null })
   assert.equal(j.stage, 'no_contact')
   assert.equal(j.split?.opportunities.length, 0)
-  assert.equal(j.line, '0 opportunities. 2 leads have proof but no contact found yet.')
-  assert.equal(listCampaigns(db, T)[0].next.label, '2 leads have proof but no contact yet. Open the search to see them')
+  assert.equal(j.line, '0 opportunities. 2 leads have proof but no confirmed work email.')
+  const campaign = listCampaigns(db, T)[0]
+  assert.equal(campaign.next.label, 'Approve 1 lead to draft emails')
+  assert.deepEqual(campaign.contact, { withContact: 0, readyWithContact: 0, draftable: 1 })
 })
 
 test('an older-engine lead in the same account keeps its own rules', async () => {

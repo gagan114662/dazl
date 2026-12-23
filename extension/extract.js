@@ -23,7 +23,8 @@
     for (const r of records || []) {
       const url = profileUrl(r && r.href), name = cleanName(r && r.name), title = squash(r && r.title).slice(0, 200)
       if (!url || !name || !title || /^linkedin member$/i.test(name) || seen.has(url)) continue
-      seen.add(url); out.push({ name, title, profile_url: url })
+      const comment = squash(r.comment).slice(0, 500)
+      seen.add(url); out.push({ name, title, profile_url: url, ...(comment ? { comment } : {}) })
       if (out.length >= 100) break
     }
     return out

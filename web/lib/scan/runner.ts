@@ -17,7 +17,7 @@ import { searchCapByUser } from './search-cap.ts'
 import { applyCarriedExclusions } from './carry-exclusions.ts'
 import { reserveNativeSearch } from './native-search-reserve.ts'
 import { discoverLeads, discoverProfileCarried, type EventKind } from '../discover/agent.ts'
-import { CONDITION_CONTRADICTED, CONDITION_UNCONFIRMED, discoverEmailLabel, LIKELY_EMAIL_LABEL, PAGE_PROVEN_EMAIL_LABEL, COMPANY_INBOX_LABEL, STILL_RESEARCHING, ROLE_NOT_CONFIRMED } from '../discover/card.ts'
+import { CONDITION_CONTRADICTED, CONDITION_UNCONFIRMED, discoverEmailLabel, LIKELY_EMAIL_LABEL, PAGE_PROVEN_EMAIL_LABEL, COMPANY_INBOX_LABEL, STILL_RESEARCHING, ROLE_NOT_CONFIRMED, discoverStateBeforeRouting } from '../discover/card.ts'
 import { isShown, type CheckedLead } from '../discover/check.ts'
 import { enrichLeads, samePerson } from '../discover/enrich.ts'
 import { DATE_UNCERTAIN_NOTE, reasonDateCounts, reasonLimitDays, reasonStaleNote } from '../discover/reason-dates.ts'
@@ -26,6 +26,7 @@ import { configuredWantShown, runDiscovery, type DiscoveryRun } from '../discove
 import { ENGINE_REQUEST_TIMEOUT_MS, leadEngineClient, leadEngineConfig, type LeadEngineConfig } from '../lead-engine/client.ts'
 import { ENGINE_POLL_MS, ENGINE_STOP_GRACE_MS, engineCustomer, engineRequest, LeadEngineFailure, runLeadEngine } from '../lead-engine/run.ts'
 import { enqueuePostEngagement } from '../linkedin-tasks/engagers.ts'
+import { competitorSearchBrief, savedCompetitorTargets } from '../linkedin-tasks/competitor-targets.ts'
 import { enqueueLanePeople, type LaneLead } from '../linkedin-tasks/lane-people.ts'
 import { COMPANY_FIRST_EXTRACTION, COMPANY_FIRST_SEARCH, companyFirstDiscoveryEnabled, hasCompanyFirstBudget, unmarkCompanyFirstBudget } from '../company-first/product-discovery.ts'
 import { qaClaudeOnlyNativeSearchJob } from './qa-provider-policy.ts'
@@ -90,6 +91,7 @@ import { buyerSourceCitation, companyHostsFromSearch, crawlConcurrency, crawlJob
 import { freeCompanySitesDetailed, siteCompanyKey } from '../connectors/free-site-finder.ts'
 import { effectiveCapUsd, noteAccountLimitRefusal, reserveScanSpend, scanSpendContext, scanSpendRow, servedCostUsd, spendAttemptLimit, spendAttemptRejected, spendAttemptUncertain } from './spend-cap.ts'
 import { captureError } from '../ops/errors.ts'
+import { recordPublishedMailRouting } from '../people/published-mail-routing.ts'
 import { credentialStore, withModelKeyOwner } from '../ops/model-credential.ts'
 import { reportScanFailure } from './failure-report.ts'
 import { anthropicCountTokens, callCostUsd, COUNT_FACTOR, guardProvider, PooledGuard, reserveAllUsd, SpendAccountingFailed, SpendGuard, SpendRefused } from '../llm/spend-guard.ts'
@@ -2051,7 +2053,9 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   }
   const sells = await scanDb.get<{ offer: string | null; seller: string | null; icp_inferred: number | null }>(
     'SELECT offer, seller, icp_inferred FROM scan_jobs WHERE id = ? AND user_id = ?', [job.id, job.user_id])
-  let profile = job.icp ? normalizeIcp(safeJson(job.icp)) : null
+  const savedProfile = job.icp ? safeJson(job.icp) : null
+  const competitorTargets = job.watch_id ? savedCompetitorTargets(savedProfile) : []
+  let profile = normalizeIcp(savedProfile)
   const savedSource = sells?.icp_inferred
   let criteria = reviewedCriteria(savedSource, job.watch_id, profile)
   const reviewed = criteria && profile ? { signals: profile.signals, exclude: profile.exclude } : undefined
@@ -2093,7 +2097,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   if (saveSource !== undefined) {
     await assertOwned(scanDb, job)
     const saved = await scanDb.run(`UPDATE scan_jobs SET icp = ?, icp_inferred = ? WHERE ${OWNED_ATTEMPT}`,
-      [JSON.stringify(profile), saveSource, ...attemptFence(job)])
+      [JSON.stringify(competitorTargets.length && profile ? { ...profile, competitor_targets: competitorTargets } : profile), saveSource, ...attemptFence(job)])
     if (saved.changes !== 1) throw new ScanStopped()
   }
   // What this run may still spend: the tightest of the job's own budget, the account's limits and the scan's cap. With room for a full
@@ -2228,7 +2232,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   // usedEngine: the engine answered (or may have started a search). engineRefused: the status with which it refused to start one.
   let usedEngine = viaEngine, usedHermes = false, engineRefused: number | null = null
   // The run may spend what was reserved, less a margin for the people pass; a full run is held to the owner's US$1 a request.
-  const builtInRun = () => runDiscovery({ query: job.query!, ...(reviewed?.signals.length ? { reviewedSignals: reviewed.signals } : {}), ...(signalGuidance ? { signalGuidance } : {}), ...(market.country || market.language ? { market } : {}), offer: sells?.offer ?? sells?.seller ?? null, ...(profile ? { profile, profileCarried } : {}), ...(knownNames.length ? { exclude: knownNames } : {}), ...(knownSites.length ? { excludeAccounts: knownSites } : {}) },
+  const builtInRun = () => runDiscovery({ query: job.query!, ...(reviewed?.signals.length ? { reviewedSignals: reviewed.signals } : {}), ...(signalGuidance ? { signalGuidance } : {}), ...(competitorTargets.length ? { competitorTargets } : {}), ...(market.country || market.language ? { market } : {}), offer: sells?.offer ?? sells?.seller ?? null, ...(profile ? { profile, profileCarried } : {}), ...(knownNames.length ? { exclude: knownNames } : {}), ...(knownSites.length ? { excludeAccounts: knownSites } : {}) },
     { maxUsd: Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8), ...(small ? (room < DISCOVER_SMALL_MIN_USD ? DISCOVER_TINY_BUDGET : DISCOVER_TRIAL_BUDGET) : {}) },
     { apiKey: key, fetch: fetchImpl, providerFetch, discover, enrich })
 
@@ -2248,13 +2252,13 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     let listed = false
     // A later round skips the companies an earlier one confirmed (found) and spends only what that one left (spent).
     const round = (found: CheckedLead[], spent: number) => runHermesDiscovery(
-      { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, location:job.location, exclude: known, ...(excludeAccounts.length || found.length ? { excludeAccounts: [...excludeAccounts, ...found.map(l => ({ company: l.company, company_domain: l.domain ?? null }))] } : {}), market, skip: sellerSkipKinds(db, job.user_id), criteria, reviewed, ownSite },
+      { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, location:job.location, exclude: known, ...(excludeAccounts.length || found.length ? { excludeAccounts: [...excludeAccounts, ...found.map(l => ({ company: l.company, company_domain: l.domain ?? null }))] } : {}), market, skip: sellerSkipKinds(db, job.user_id), criteria: [criteria, competitorSearchBrief(competitorTargets)].filter(Boolean).join('\n'), reviewed, ownSite },
       { apiKey: key, signal: undefined, jobId: job.id,
         readyTarget: configuredWantShown(),
         // Every round looks the company list up, since its companies are among those the round researches. A later round's list
         // leaves out the companies already found, so only the first list is saved and shown.
         onCompanies: (list: CompanyList) => { if (!listed) saveCompanyList(db, job, list); listed = true },
-        readYield: () => discoverJobCounts(sqliteDb(db), job.user_id, job.id),
+        readYield: () => discoverJobCounts(sqliteDb(db), job.user_id, job.id, discoverStateBeforeRouting),
         ...(timeLimit ? { timeLeft: () => timeLimit.at - timeLimit.now() } : {}),
         onPlan: async plan=>{ await saveSearchBuyers(process.env.DATABASE_URL?await getDb():sqliteDb(db), job.user_id, sells?.offer ?? null, plan) }, onLeadVerified: websites.publish, onLeadWithdrawn: lead=>withdrawDiscoveryLead(db,job,lead), onDiscoveryProgress: progress=>saveLiveProgress(db,job,progress), onProgress: renew, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: maxUsd - spent,
         // A test hands in its own page reader (fetchPage), as every other step of a scan takes it; without one the search reads the web itself.
@@ -2403,6 +2407,10 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   // lead is dropped and counted, never listed. Every other unconfirmed lead still goes to the person's review.
   const gone = checked.filter(l => l.proof === 'gone'), live = checked.filter(l => l.proof !== 'gone')
   const shown = live.filter(isShown), unconfirmed = live.filter(l => !isShown(l) && reviewableDiscovery(l)), ruledOut = live.filter(l => !isShown(l) && !reviewableDiscovery(l))
+  for (const lead of ruledOut) {
+    const reason = lead.buyer_excluded ? 'competitor_excluded' : lead.contact_research?.reason
+    if (reason && RULED_OUT.has(reason)) auditDrop(decisions)([discoveredLead(lead, now)], `fit_filter:${reason}`)
+  }
   const out: VerifyOutcome = {
     leads: shown.map(l => discoveredLead(l, now)),
     // GetFoolish/dazl-qa#15: a lead whose proof contradicts a condition the request states is held under its own reason.
@@ -2415,7 +2423,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   const contradicted = unconfirmed.filter(l => l.contradicted_conditions?.length).map(l => discoveredLead(l, now))
   for (const l of contradicted) decisions.push({ key: `${dedupKey(l)}|${l.source_url}`, company: l.company, url: l.source_url, outcome: 'review', reason: CONDITION_CONTRADICTED })
   if (decisions.length) ledger.report({ audit: decisions })
-  ledger.report({ discover: { stop: run.stop, note: run.note, budget: small ? (room < DISCOVER_SMALL_MIN_USD ? 'smallest' : 'small') : 'full', ...(usedEngine ? { via: 'lead_engine' as const } : {}), ...(engineRefused !== null ? { engine_refused: engineRefused } : {}), searches: run.searches, source_urls: new Set(run.pages.map(url => canonicalUrl(url) ?? url)).size, requests: run.requests, passes: run.passes, returned: run.leads.length, shown: shown.length, ...(run.cut_short?.length ? { cut_short: run.cut_short } : {}), ...(run.people_not_looked_up ? { people_not_looked_up: run.people_not_looked_up } : {}), ...(run.conditions?.length ? { conditions: run.conditions } : {}), ...(run.parse_counts ? { parse_counts: run.parse_counts } : {}), contact_research:checked.map(l=>({company:l.company,...(l.contact_research??{reason:'research_not_completed',pages_read:0,team_pages_read:0,linkedin_match:false})})), usd: run.accountingUncertain ? null : run.usd, ...(run.emailDropped ? { email_dropped: 'not_on_source', emails_dropped: run.emailDropped } : {}), reason_dates: reasonDateCounts(live, reasonLimitDays()), ...(run.qualify ? { qualify: run.qualify } : {}), ...(run.recovery ? { recovery: run.recovery } : {}), ...(run.sorting ? { sorting: run.sorting } : {}) } })
+  ledger.report({ discover: { fit_filter_recorded: true, fit_filter_complete: false, stop: run.stop, note: run.note, budget: small ? (room < DISCOVER_SMALL_MIN_USD ? 'smallest' : 'small') : 'full', ...(usedEngine ? { via: 'lead_engine' as const } : {}), ...(engineRefused !== null ? { engine_refused: engineRefused } : {}), searches: run.searches, source_urls: new Set(run.pages.map(url => canonicalUrl(url) ?? url)).size, requests: run.requests, passes: run.passes, returned: run.leads.length, shown: shown.length, ...(run.cut_short?.length ? { cut_short: run.cut_short } : {}), ...(run.people_not_looked_up ? { people_not_looked_up: run.people_not_looked_up } : {}), ...(run.conditions?.length ? { conditions: run.conditions } : {}), ...(run.parse_counts ? { parse_counts: run.parse_counts } : {}), contact_research:checked.map(l=>({company:l.company,...(l.contact_research??{reason:'research_not_completed',pages_read:0,team_pages_read:0,linkedin_match:false})})), usd: run.accountingUncertain ? null : run.usd, ...(run.emailDropped ? { email_dropped: 'not_on_source', emails_dropped: run.emailDropped } : {}), reason_dates: reasonDateCounts(live, reasonLimitDays()), ...(run.qualify ? { qualify: run.qualify } : {}), ...(run.recovery ? { recovery: run.recovery } : {}), ...(run.sorting ? { sorting: run.sorting } : {}) } })
   // The search ended at its own spending limit with companies already checked (lib/search/hermes-search.ts): that is where it ends, not
   // a failure. The job finishes done with those leads, and the report's stop block names the limit that ended it, as it does for a
   // search a limit stopped before it had anything to keep.
@@ -2491,10 +2499,12 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     }
   }
   let crawlPending = false
+  let routingPending = false
   function* markEnrichment(t: Tx): TxBody<void> {
-    if ((needsContactCrawl.length || phoneOnly.length) && sitecrawlEnabled()) {
+    crawlPending = !!(needsContactCrawl.length || phoneOnly.length) && sitecrawlEnabled()
+    routingPending = crawlPending || [...byId.values()].some(l => !!l.email && !!l.email_source_url)
+    if (routingPending) {
       yield* beginDiscoveryEnrichmentStep(t, job.id, job.user_id, job.attempts, Math.floor(Date.now() / 1000))
-      crawlPending = true
     } else if (verificationStarted !== null && verificationFinished !== null) {
       yield* recordInlineVerificationStep(t, job.id, job.user_id, job.attempts, verificationStarted, verificationFinished)
     }
@@ -2502,9 +2512,9 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   const published = finishDiscovery(run.discoveryUncertain ? 'accounting_uncertain' : null,
     out, candidates.length, { saveContacts, markEnrichment })
   if (!published || run.discoveryUncertain) return 'failed'
-  if (crawlPending) {
-    const completedCrawlIds = needsContactCrawl.filter(row => websites.completed(row.id, byId.get(row.id)?.domain ?? null)).map(row => row.id)
-    try {
+  try {
+    if (crawlPending) {
+      const completedCrawlIds = needsContactCrawl.filter(row => websites.completed(row.id, byId.get(row.id)?.domain ?? null)).map(row => row.id)
       const signal = AbortSignal.timeout(postFinishBudgetMs())
       const findSite = jobBankDomainLookups.size
         ? freeSiteFinderFor(db, job, { freeSiteFetch, crawlGet }, signal)
@@ -2546,15 +2556,20 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
           catch { /* evidence observation never changes the scan result */ }
         }
       }
-    } finally {
+    } else if (!needsContactCrawl.length && onApolloEvidence) {
+      try { onApolloEvidence([]) } catch { /* evidence observation never changes the scan result */ }
+    }
+  } finally {
+    if (routingPending) {
+      await recordPublishedMailRouting(db, { tenantId: job.user_id, jobId: job.id, attempts: job.attempts })
       endEnrichment(db, job.id, job.attempts)
     }
-  } else if (!needsContactCrawl.length && onApolloEvidence) {
-    try { onApolloEvidence([]) } catch { /* evidence observation never changes the scan result */ }
   }
   // LinkedIn posts the run turned up: when this workspace has connected dazl Connect, the user's own browser reads who engaged with
   // them, and those people arrive later as leads of this request (lib/linkedin-tasks/engagers.ts). Never fails the scan.
-  try { await enqueuePostEngagement(sqliteDb(db), job.user_id, job.id, [...checked.map(l => l.evidence_url), ...run.pages]) } catch { /* the scan's own leads stand */ }
+  if (!competitorTargets.length) {
+    try { await enqueuePostEngagement(sqliteDb(db), job.user_id, job.id, [...checked.map(l => l.evidence_url), ...run.pages]) } catch { /* the scan's own leads stand */ }
+  }
   // ...and the company People page of a lead whose person has no LinkedIn profile yet (lib/linkedin-tasks/lane-people.ts)
   try { await enqueueLanePeople(sqliteDb(db), job.user_id, job.id, forLinkedIn) } catch { /* the scan's own leads stand */ }
   return 'done'
@@ -3964,6 +3979,8 @@ export async function runPostFinishBounded(db: Database.Database, job: Job, deps
   } finally {
     clearTimeout(postTimer)
   }
+  // The crawl can exhaust its budget after saving some contacts; DNS still gets a turn.
+  await recordPublishedMailRouting(db, { tenantId: job.user_id, jobId: job.id, attempts: job.attempts })
 }
 
 // In-process scheduler (one Node process). The concurrency budget is shared

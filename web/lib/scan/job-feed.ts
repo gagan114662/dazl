@@ -6,6 +6,7 @@ import { fetchPageDetailed, isFail, type FetchFail, type Page } from './fetch-pa
 import { companyKey, hasPhrase, norm, pageHeadingNames } from './evidence.ts'
 import { crawlJob, rawGet, type Get } from '../connectors/sitecrawl.ts'
 import { guardedLookup } from './fetch-page.ts'
+import { recordPublishedMailRouting } from '../people/published-mail-routing.ts'
 import { migrateSourceReview } from './source-review.ts'
 
 // A public job feed lists companies that posted a role. A posting is a hiring signal and nothing more: it does not
@@ -95,6 +96,10 @@ async function runCrawls(db: Database.Database, tenant: string, targets: CrawlTa
       })
       status = signal.aborted ? 'cut_off' : completed ? 'finished' : 'failed'
     } catch { status = 'failed' }
+    const claim = db.prepare("SELECT 1 FROM hiring_feed_crawl WHERE lead_id = ? AND tenant_id = ? AND status = 'reading' AND claim = ?")
+    await recordPublishedMailRouting(db, { tenantId: tenant, jobId: t.job_id, leadIds: [t.id] }, {
+      signal, current: () => claim.get(t.id, tenant, t.claim) !== undefined,
+    })
     // Only the read that still holds this company's claim may record its outcome. A stale worker finishing after a retry took over changes nothing.
     db.prepare("UPDATE hiring_feed_crawl SET status = ?, finished_at = ? WHERE lead_id = ? AND tenant_id = ? AND status = 'reading' AND claim = ?").run(status, Math.floor(Date.now() / 1000), t.id, tenant, t.claim)
   }

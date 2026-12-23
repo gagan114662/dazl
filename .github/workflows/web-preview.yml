@@ -58,6 +58,8 @@ jobs:
           node --experimental-strip-types test/ui/signed-offer-preflight-1436.ui.mjs --seller-description
       - name: Signed clipped-offer Home card (real browser and routes)
         run: node --experimental-strip-types test/ui/signed-home-clipped-offer-1436.ui.mjs
+      - name: Signed Try again on a watch run saved without an offer (real browser and routes)
+        run: SHOTS=preview/watch-retry node --experimental-strip-types test/ui/signed-watch-retry-2124.ui.mjs
       - name: Signed workspace auth shell and stream completion
         run: node --experimental-strip-types test/smoke/signed-app-shell.smoke.mjs
       - name: Signed terminal and active accounting holds (real route and ledger)
