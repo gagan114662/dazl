@@ -2229,6 +2229,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         }
       }
     } catch { /* no ICP: evidence places only */ }
+    const countryWide = where.length > 0 && where.every(place => resolveSegment(place, true) !== null)
     // The display-only importer is optional. A missing policy must not erase ordinary crawl geography.
     let publishedDisplayOnly = false
     if (!companyFirstContacts && nativeOnly && !deps.leads) publishedDisplayOnly = qaClaudeOnlyJob(ownedJob.run_budget)
@@ -2797,6 +2798,15 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
             continue
           }
         }
+        // A national place match can place a business but cannot tell two namesakes apart.
+        // Unlike a source-backed candidate, a name probe needs a current review of this lead and domain.
+        if (guessed && countryWide && (r.reason === 'ok' || r.reason === 'none_published') && currentReviewedDomain(db, tenantId, l.id) !== cand) {
+          const reason = 'contact rejected: no evidence ties the guessed website to the lead company'
+          audit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: cand, status: reason, results: 0 })
+          recordContactRejection(db, tenantId, l.id, { connector: 'sitecrawl', reason, sourceUrl: `https://${cand}/` })
+          r = { found: [], reason: 'name_mismatch', pages: 0 }
+          continue
+        }
         if (!unread(r)) break
         audit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: cand, status: r.reason, results: 0 })
       }
@@ -2826,8 +2836,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
       // Provenance of the domain choice. One row per (domain, basis), so a later scan that reaches the same domain a weaker way adds a row
       // instead of being swallowed by the first. For link bases source_url is the cited page holding the link; for name_probe it is only the
       // homepage the crawl read, which did not produce the domain. Not counted in n: a domain row is not a contact.
-      // The homepage name check is the only
-      // identity test, so a probed or link-selected domain is recorded as such and never as verified ownership.
+      // A probed or link-selected domain does not become verified ownership just by passing the crawl checks.
       if (r.reason === 'ok' || r.reason === 'none_published') {
         const basis = basisOf.get(site) ?? 'name_probe'
         addEnrichment(db, tenantId, l.id, { connector: 'sitecrawl', kind: 'domain', value: `${site}|${basis}`, label: domainBasisToken(basis), confidence: null, source_url: basis === 'name_probe' ? `https://${site}/` : (sourceOf.get(site) ?? ev?.finalUrl ?? l.source_url).slice(0, 500), source_date: today, retrieved_at: Math.floor((deps.now ?? Date.now()) / 1000) })
