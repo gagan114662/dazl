@@ -92,6 +92,8 @@ test('#1589 research keeps the details with their own page: moved to another pag
   assert.equal(moved.evidence_url, news)
   assert.equal(moved.posting_proven, undefined, 'the posting\'s gap and tools do not follow the lead to a news page')
   assert.deepEqual(postingRows(moved), [])
+  assert.deepEqual(postingRows({ ...moved, posting_proven: checked.posting_proven }), [], 'the posting\'s proof saves nothing for a lead that cites the news page')
+  assert.deepEqual(postingRows({ ...checked, proof: 'company_not_on_page' }), [], 'a page that no longer confirms the lead saves nothing from it')
   const same = await verifyBuyerEvidence(checked, pages, { competitive_relation: 'end_buyer', evidence_url: url, evidence_quote: TITLE_LINE, signal: TITLE_LINE, signal_date: day })
   assert.deepEqual(same.posting_proven, PROVEN, 'an answer that says nothing new keeps what the same page proved')
   const stale = await verifyBuyerEvidence({ ...checked, posting_proven: { url, stated_gap: 'You will own a pipeline of 400 accounts.', named_tools: ['Salesforce'] } }, pages,
