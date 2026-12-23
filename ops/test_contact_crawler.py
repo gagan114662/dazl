@@ -96,6 +96,20 @@ PRACTICE = """<header><h1>Inner Strength Physical Therapy</h1></header><footer><
 <p><a href="mailto:innerstrength@pt.example">innerstrength@pt.example</a></p></footer>"""
 # ... and an Irish law firm's staff list, one person a line with the role after a dash.
 STAFF = """<div class="staff"><p>Aidan Kelly</p><p>Brenda McExample – Secretarial Manager</p><p>Partner since 2009</p></div>"""
+# What the 10,000-company proof showed next: a tax firm's heading broken over two lines, a shipping firm's section headings ...
+HEADINGS = """<section><h2>Your Trusted</h2><h3>Tax Partner</h3><p>Year Round</p></section>
+<section><h3>Rail Freight</h3><p>Ride the rails to smarter logistics with our cost-effective rail freight solutions, a balance between
+speed and savings.</p><h3>CEO Message</h3></section>"""
+# ... customers' testimonials on a software firm's and a sign maker's home pages, each signed by someone at the customer's firm ...
+TESTIMONIALS = """<blockquote><p>We have relied on their email security for twenty years.</p><p>Peter Sample, CFO, Partner, and Support
+Engineer,</p><p>Other Technologies</p></blockquote><div class="temoignage"><p>Michel Exemple</p><p>Président à Autre Enseigne North
+America et XYZ</p><p>Du travail très bien fait.</p></div>"""
+# ... an event agency's legal notice, its owner's title and name on one line under the agency's name ...
+AGENCY = """<h1>Impressum</h1><p>Angaben gemäß § 5 TMG</p><p>Eventagentur Beispielfeier</p><p>Inhaberin Erika Muster</p>
+<p>Musterstr. 20</p>"""
+# ... and a dental practice's team page that opens with a card for the practice itself.
+DENTAL_TEAM = """<div class="team"><h3>Beispiel Dental Care</h3><p>Practice Owner</p></div>
+<div class="team"><h3>Angela Sample</h3><p>Practice Manager</p></div>"""
 
 
 def people(contacts):
@@ -136,6 +150,13 @@ class Pages(unittest.TestCase):
         self.assertEqual(people(crawler.read_page(MENU, 'https://www.wein.example/', 'wein.example')), [])
         self.assertEqual(people(crawler.read_page(PRACTICE, 'https://pt.example/', 'pt.example')), [])
         self.assertEqual(people(crawler.read_page(STAFF, 'https://law.example/staff', 'law.example')), [('Brenda McExample', 'Secretarial Manager', None)])
+
+    def test_headings_testimonials_from_other_firms_and_the_companys_own_name_are_not_taken_for_its_people(self):
+        self.assertEqual(people(crawler.read_page(HEADINGS, 'https://taxes.example/', 'taxes.example')), [])
+        self.assertEqual(people(crawler.read_page(TESTIMONIALS, 'https://mailsecurity.example/', 'mailsecurity.example')), [])
+        self.assertEqual(people(crawler.read_page(AGENCY, 'https://beispielfeier.example/impressum', 'beispielfeier.example')), [])
+        self.assertEqual(people(crawler.read_page(DENTAL_TEAM, 'https://beispieldentalcare.example/about/our-team/', 'beispieldentalcare.example')),
+                         [('Angela Sample', 'Practice Manager', None)])
 
     def test_structured_data_gives_phone_email_and_leaders_but_not_its_author_or_staff_without_a_leading_role(self):
         got = crawler.read_page(CLINIC_HOME, 'https://www.clinic.example/', 'clinic.example')
