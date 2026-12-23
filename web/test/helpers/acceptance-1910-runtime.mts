@@ -1,4 +1,4 @@
-// #1910 acceptance runtime: prod job 0e6a919e's Austin rows through homeReady (the readiness and hold
+// #1910 acceptance runtime: the Austin fixture's rows through homeReady (the readiness and hold
 // pipeline Home's Ready tile and the Leads page share). Runs in a child process with the scan-route loader
 // (the '@/lib' alias), like the #1040/#1831 runtimes.
 import { test } from 'node:test'
@@ -27,9 +27,9 @@ test('#1910 acceptance: the Austin rows give 0 Ready, each lead held for the rea
   // The captured rows all needed a source check. It could not supply a missing fit grade or signal date.
   const undated = 'the signal has no date, so its timing is unknown'
   for (const [name, reason] of [
-    ['Resplendent Agency', 'profile fit has not been checked yet'],
-    ['Zilker Media', undated],
-    ['DIGI Search', undated],
+    ['Larkspur Agency', 'profile fit has not been checked yet'],
+    ['Quillfern Media', undated],
+    ['Brindlecove Search', undated],
   ] as const) {
     const c = byCompany.get(name)
     assert.ok(c, `${name} is judged`)

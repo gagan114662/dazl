@@ -14,12 +14,12 @@ const fetchPage = (body: string) => (async () => new Response(body, { status: 20
 // ============================================================================
 // NON-HIRING SIGNALS: Article.datePublished IS valid evidence
 // ============================================================================
-const expansionUrl = 'https://resplendent.agency/opening-new-office-toronto/'
-const expansionLead: DiscoveredLead = { company: 'Resplendent Agency', domain: 'resplendent.agency', signal: 'Opening a new office in Toronto', signal_date: null, evidence_url: expansionUrl, evidence_quote: 'Resplendent Agency is opening a new office in Toronto', person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'high', why: 'Expansion' }
-const expansionHtml = (withDate: boolean) => `<html><head>${withDate ? `<script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@graph': [{ '@type': 'Article', headline: 'Opening a new office in Toronto', datePublished: '2026-09-17T17:24:16+00:00', dateModified: '2026-09-17T17:31:48+00:00' }] })}</script>` : ''}</head><body><h1>Resplendent Agency</h1><p>We are opening a new office in Toronto.</p></body></html>`
+const expansionUrl = 'https://larkspur-agency.example/opening-new-office-toronto/'
+const expansionLead: DiscoveredLead = { company: 'Larkspur Agency', domain: 'larkspur-agency.example', signal: 'Opening a new office in Toronto', signal_date: null, evidence_url: expansionUrl, evidence_quote: 'Larkspur Agency is opening a new office in Toronto', person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'high', why: 'Expansion' }
+const expansionHtml = (withDate: boolean) => `<html><head>${withDate ? `<script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@graph': [{ '@type': 'Article', headline: 'Opening a new office in Toronto', datePublished: '2026-09-17T17:24:16+00:00', dateModified: '2026-09-17T17:31:48+00:00' }] })}</script>` : ''}</head><body><h1>Larkspur Agency</h1><p>We are opening a new office in Toronto.</p></body></html>`
 
 test('NON-HIRING: Article.datePublished is page evidence for expansion signals', async () => {
-  const result = await checkLead(expansionLead, [{ url: expansionUrl, title: 'Resplendent Agency expansion', page_age: '2 days ago', text: null }], fetchPage(expansionHtml(true)), 12_000, NOW)
+  const result = await checkLead(expansionLead, [{ url: expansionUrl, title: 'Larkspur Agency expansion', page_age: '2 days ago', text: null }], fetchPage(expansionHtml(true)), 12_000, NOW)
   assert.deepEqual([result.date_source, result.date], ['page', '2026-09-17'], 'Article.datePublished should date non-hiring signals')
   assert.notEqual(result.date, '2026-11-24', 'index age should not be used')
   const discoveryLead = { event_date: result.date, timing_note: null }
