@@ -1,6 +1,7 @@
 // #1040 rendered check: Home's "Last 30 days" on the REAL production build and CSS, with a session and every /api/* call
 // answered from a stub. It proves, at 1280 and 390 px: the four tiles show the counts and link to Leads / Outreach / Inbox;
-// latest leads and replies remain accessible, including filtered lists of held leads. Empty workspaces show the search
+// latest leads and replies remain accessible, including filtered lists of held leads. The scope line claims no per-company
+// count, and a limited ready read's lead-row count says it repeats companies. Empty workspaces show the search
 // form alone, never a row of zeros. Failed reads are explicit. No
 // horizontal scroll. NOT part of `npm test`. Run:  cd web && npm run build && node test/ui/home-results-1040.ui.mjs
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
@@ -94,6 +95,7 @@ try {
     assert.equal(await page.getByTestId('tile-ready').evaluate(el => getComputedStyle(el).flexDirection), 'column', 'the metric value and label cannot run together')
     if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `dashboard-${width}.png`) })
     const sec = page.getByTestId('home-results'); await sec.waitFor({ timeout: 20000 })
+    assert.equal(await page.getByTestId('results-scope').textContent(), 'These numbers cover every search in the last 30 days. Open a search for its own totals.', 'the scope line claims no unit that a lead-row count would break')
     const tile = async id => (await page.getByTestId(`tile-${id}`).textContent()).replace(/\s+/g, ' ').trim()
     await page.waitForFunction(() => !/\.\.\./.test(document.querySelector('[data-testid=tile-ready]')?.textContent ?? '...'), null, { timeout: 20000 })
     assert.equal(await tile('ready'), '3Ready leads', 'the Leads page\'s ready count (acceptance 1)'); assert.match(await page.getByTestId('new-leads').textContent(), /^\(25 new companies\)$/, 'the count beside Latest leads is the companies the ready read judged (ready + not ready), not lead rows'); assert.equal(await tile('contacted'), '4Contacted'); assert.equal(await tile('replied'), '2Replied'); assert.equal(await tile('interested'), '1Interested')
@@ -196,11 +198,18 @@ try {
     out.push(`1833 at ${width}px: rejected and no_mx ready rows say "This address can't receive email", a usable address shows`); await ctx.close() }
   // finding 2: a limit cut the count: "or more", and how many leads were checked - never a total that is not one
   { const cut = mk({ capped: true, leads_checked: 600, leads_in_window: 1000, scans_checked: 3, scans_in_window: 5, scans: [{ job_id: JA, ready: 2 }], held: [{ reason: 'needs your review', count: 3, job_id: JB, scans: 1 }], companies: [...co(2, JA, ''), ...co(3, JB, 'needs your review')] })
-    const { ctx, page } = await open(1280, FULL, cut)
-    await page.getByTestId('ready-partial').waitFor({ timeout: 20000 })
-    assert.equal((await page.getByTestId('tile-ready').textContent()).replace(/\s+/g, ' '), '2 or moreReady leadsFirst 600 of 1000 leads checked, newest scans first')
-    assert.equal(await page.getByTestId('ready-held').count(), 0)
-    out.push('limit reached: ready or more and exact scope'); await ctx.close() }
+    for (const width of [1280, 390]) {
+      const { ctx, page } = await open(width, FULL, cut)
+      await page.getByTestId('ready-partial').waitFor({ timeout: 20000 })
+      assert.equal((await page.getByTestId('tile-ready').textContent()).replace(/\s+/g, ' '), '2 or moreReady leadsFirst 600 of 1000 leads checked, newest scans first')
+      assert.equal(await page.getByTestId('ready-held').count(), 0)
+      // the count falls back to lead rows, which can repeat a company, and says so
+      assert.equal(await page.getByTestId('new-leads').textContent(), '(4 found; a company found more than once counts each time)')
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `${width}: no horizontal scroll`)
+      if (process.env.SHOTS) { await page.evaluate(() => document.fonts.ready); await page.getByTestId('home-results').screenshot({ path: path.join(process.env.SHOTS, `home-results-limit-${width}.png`) }) }
+      await ctx.close()
+    }
+    out.push('limit reached: ready or more, exact scope, and a lead-row count that says it repeats companies') }
   // Zero Ready never produces a misleading tile. The checked list must still contain every held lead.
   { const zero = mk({ scans_checked: 3, scans_in_window: 3, scans: [], held: [{ reason: 'needs your review', count: 12, job_id: null, scans: 3 }, { reason: 'a required check has not passed', count: 1, job_id: JC, scans: 1 }], companies: [...co(6, JA, 'needs your review'), ...co(6, JB, 'needs your review'), ...co(1, JC, 'a required check has not passed')] })
     const { ctx, page } = await open(390, FULL, zero)
