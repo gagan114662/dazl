@@ -6,7 +6,7 @@
 // itself and labels the record; it never hides one.
 import Anthropic from '@anthropic-ai/sdk'
 import { classifyProviderFailure } from '../llm/provider-refusal.ts'
-import { accountHost } from '../scan/company-identity.ts'
+import { accountSite } from '../scan/company-identity.ts'
 import type { SearchMarket } from '../scan/search-market.ts'
 import { newLeaderPlan, requestAsksForNewLeader } from './new-leader-plan.ts'
 import { profileMarketLines } from './profile-market.ts'
@@ -113,8 +113,16 @@ const host = (v: unknown): string | null => {
 
 // A reported site can disambiguate a namesake, but the proof URL is not necessarily the company's site.
 export function sameDiscoveryAccount(a: Pick<DiscoveredLead, 'company' | 'domain'>, b: Pick<DiscoveredLead, 'company' | 'domain'>): boolean {
-  const left = accountHost(a.domain), right = accountHost(b.domain)
-  return a.company.toLowerCase() === b.company.toLowerCase() && left === right
+  return a.company.toLowerCase() === b.company.toLowerCase() && accountSite(a.domain) === accountSite(b.domain)
+}
+
+export function sameDiscoveryProof(a: DiscoveredLead, b: DiscoveredLead): boolean {
+  return a.company.toLowerCase() === b.company.toLowerCase() && a.evidence_url === b.evidence_url &&
+    a.evidence_quote === b.evidence_quote && a.signal === b.signal && a.signal_date === b.signal_date
+}
+
+export function discoveryContactRank(lead: DiscoveredLead): number {
+  return (lead.email && lead.email_source_url ? 2 : 0) + (lead.person && lead.person_source_url ? 1 : 0)
 }
 
 // The model's final text -> lead records. Anything that is not a company with a signal and a proof URL is dropped here,
@@ -145,7 +153,7 @@ export function parseLeads(text: string, max: number): { leads: DiscoveredLead[]
     const alternate = l.alternate_evidence as { url?: unknown; quote?: unknown; date?: unknown } | null | undefined
     const alternateUrl = httpUrl(alternate?.url), alternateQuote = str(alternate?.quote, 300)
     const eventKind = EVENT_KINDS.find(kind => kind === l.event_kind)   // one of the five words, or nothing
-    out.push({
+    const lead: DiscoveredLead = {
       company, signal, evidence_url, domain, signal_date: day(l.signal_date), evidence_quote: str(l.evidence_quote, 300) || null,
       ...(alternateUrl && alternateQuote ? { alternate_evidence: { url: alternateUrl, quote: alternateQuote, date: day(alternate?.date) } } : {}),
       person, title: person ? str(l.title, 150) || null : null, person_source_url: person ? httpUrl(l.person_source_url) : null,
@@ -154,7 +162,21 @@ export function parseLeads(text: string, max: number): { leads: DiscoveredLead[]
       ...publishedEmail(l.email, l.email_source_url),
       confidence: l.confidence === 'high' || l.confidence === 'low' ? l.confidence : 'medium', why: str(l.why, 300),
       ...(eventKind ? { event_kind: eventKind } : {}),
+    }
+    const site = accountSite(domain)
+    // Only the same claim on the same first-party page can fill a missing site without taking another slot.
+    const repeat = out.findIndex(prior => {
+      const priorSite = accountSite(prior.domain)
+      return (site === null) !== (priorSite === null) && (site ?? priorSite) === accountSite(evidence_url) && sameDiscoveryProof(prior, lead)
     })
+    if (repeat !== -1) {
+      const prior = out[repeat]
+      const best = discoveryContactRank(lead) > discoveryContactRank(prior) ? lead : prior
+      out[repeat] = { ...best, domain: site ? lead.domain : prior.domain }
+      parse_counts.duplicate++
+      continue
+    }
+    out.push(lead)
     if (out.length >= max) break
   }
   parse_counts.accepted = out.length
@@ -168,10 +190,10 @@ export function usd(u: Omit<DiscoverUsage, 'usd'>): number {
 // What the engine is asked, as one message. With a carried profile the request is named as the whole search before the background.
 export function userMessage(input: DiscoverInput, today: string, max: number): string {
   const profile = profileLines(input.profile, input.profileCarried === true, input.market)
-  const accounts = (input.excludeAccounts ?? []).map(row => ({ name: str(row.company, 80), site: accountHost(row.company_domain) })).filter(row => row.name && row.site)
+  const accounts = (input.excludeAccounts ?? []).map(row => ({ name: str(row.company, 80), site: accountSite(row.company_domain) })).filter(row => row.name)
   const scopedNames = new Set(accounts.map(row => row.name.toLowerCase()))
   const excluded = [...new Set([
-    ...accounts.map(row => `${row.name} (${row.site})`),
+    ...accounts.map(row => row.site ? `${row.name} (${row.site})` : `${row.name} (website unknown; exclude only a repeat without its own website)`),
     ...(input.exclude ?? []).map(name => str(name, 80)).filter(name => name && !scopedNames.has(name.toLowerCase())),
   ])].slice(0, 80)
   const marketHint = [

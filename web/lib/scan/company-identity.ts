@@ -19,6 +19,12 @@ export function accountHost(value: string | null | undefined): string | null {
   } catch { return null }
 }
 
+// Use the registrable site for identity only; contact proof still uses the precise host it was published on.
+export function accountSite(value: string | null | undefined): string | null {
+  const host = accountHost(value)
+  return host && (getDomain(host, { allowPrivateDomains: true }) ?? host)
+}
+
 export const AMBIGUOUS_COMPANY = 'Several companies share this name. Check the company website.'
 
 // Record all observed names before resolving name-only rows. If a second site arrives, an earlier
@@ -27,12 +33,10 @@ export class CompanyIdentities {
   private sites = new Map<string, string | null>()
 
   observe(nameKey: string, domain: string | null | undefined, id: string): string {
-    const host = accountHost(domain)
+    const account = accountSite(domain)
     const name = 'n:' + nameKey
-    if (!host) return nameKey ? name : 'id:' + id
-    // Only aggregate at the registrable domain for account counts. Keep the
-    // precise host for validating where a contact was actually published.
-    const site = 'd:' + (getDomain(host, { allowPrivateDomains: true }) ?? host)
+    if (!account) return nameKey ? name : 'id:' + id
+    const site = 'd:' + account
     if (nameKey) {
       const prior = this.sites.get(name)
       this.sites.set(name, prior === undefined || prior === site ? site : null)

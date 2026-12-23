@@ -5,8 +5,8 @@
 //   3. a small-model pass fills the person, website and published email that shown leads still lack.
 // Nothing is hidden: every lead comes back with its label. What a run may spend is stated by the caller.
 import { combineParseDropCounts, type ParseDropCounts } from './parse-drop-counts.ts'
-import { discoverLeads, sameDiscoveryAccount, type DiscoverInput, type DiscoverUsage, type DiscoveredLead, type SeenPage } from './agent.ts'
-import { accountHost } from '../scan/company-identity.ts'
+import { discoveryContactRank, discoverLeads, sameDiscoveryAccount, sameDiscoveryProof, type DiscoverInput, type DiscoverUsage, type DiscoveredLead, type SeenPage } from './agent.ts'
+import { accountSite } from '../scan/company-identity.ts'
 import { atsPostingRef } from '../sources/ats-posting.ts'
 import { companyKey } from '../scan/evidence.ts'
 import { configuredSearchAllowance, createSearchBudget, searchAllowance } from './search-budget.ts'
@@ -158,10 +158,33 @@ async function checkRunLeads(result: { leads: DiscoveredLead[]; seen: SeenPage[]
 }
 
 function discardUnboundRepeats(leads: CheckedLead[]): CheckedLead[] {
-  // A reported website can replace a name-only hit, but not at the cost of losing the only confirmed proof.
-  const namedSites = leads.filter(lead => accountHost(lead.domain))
-  return leads.filter(lead => accountHost(lead.domain) || !namedSites.some(site =>
-    site.company.toLowerCase() === lead.company.toLowerCase() && (isShown(site) || !isShown(lead))))
+  const out: (CheckedLead | null)[] = [...leads]
+  for (const [index, lead] of leads.entries()) {
+    if (accountSite(lead.domain)) continue
+    // Another lead corroborates the exact first-party citation, not every hit with the same name.
+    const citeSite = accountSite(lead.evidence_url)
+    const match = citeSite ? out.findIndex(other => other && accountSite(other.domain) === citeSite &&
+      sameDiscoveryProof(other, lead) && (isShown(other) || !isShown(lead))) : -1
+    const bound = out[match]
+    if (!bound) continue
+    if (isShown(lead) === isShown(bound) && (!bound.date || lead.date) && discoveryContactRank(lead) > discoveryContactRank(bound)) {
+      out[match] = { ...lead, domain: bound.domain }
+    }
+    out[index] = null
+  }
+  return out.filter(row => row !== null)
+}
+
+function coalesceEnrichedAccounts(leads: CheckedLead[]): CheckedLead[] {
+  const out: CheckedLead[] = []
+  for (const lead of leads) {
+    const match = accountSite(lead.domain) ? out.findIndex(other => sameDiscoveryAccount(other, lead)) : -1
+    if (match === -1) { out.push(lead); continue }
+    const prior = out[match], shown = isShown(lead), priorShown = isShown(prior)
+    // Keep a whole row so selecting a better contact does not splice it onto another citation.
+    if (shown !== priorShown ? shown : (!prior.date || lead.date) && discoveryContactRank(lead) > discoveryContactRank(prior)) out[match] = lead
+  }
+  return out
 }
 
 export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget, deps: DiscoveryDeps): Promise<DiscoveryRun> {
@@ -277,8 +300,7 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
         return { lead: checked, dropped: !!updated.email && !checked.email }
       }))
       emailDropped += merged.filter(item => item.dropped).length
-      leads = merged.map(item => item.lead)
-
+      leads = coalesceEnrichedAccounts(merged.map(item => item.lead))
     } catch (e) {
       // #2124: a SpendRefused is thrown BEFORE the request is sent - nothing was dispatched or billed, so it is a clean refusal, not
       // accounting_uncertain. Only a genuine failure (a request that may have been billed) marks the attempt uncertain.
