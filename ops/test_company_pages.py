@@ -405,15 +405,18 @@ class Keeping(unittest.TestCase):
             reader.join()
         self.assertEqual(got, [[{'url': 'https://www.physio-clinic.example/contact-us/', 'html': CONTACT, 'read_at': 1798050000}], []])
 
-    def test_the_cache_file_is_readable_and_writable_by_its_owner_only(self):
-        # Review of #2564: its pages name a company's people and their addresses, on a host other services share.
+    def test_the_cache_file_is_readable_and_writable_by_its_owner_only_and_one_made_before_is_made_so(self):
+        # Review of #2564: its pages name a company's people and their addresses, on a host other services share. A cache made before
+        # this rule was readable by every account there.
         umask = os.umask(0o022)
         try:
             with tempfile.TemporaryDirectory() as folder:
-                path = Path(folder) / 'pages.sqlite'
-                pages.Cache(path).put('physio-clinic.example', {'status': 'read', 'url': 'https://www.physio-clinic.example/',
-                                                                'pages': [{'url': 'https://www.physio-clinic.example/', 'html': CONTACT}]}, 1798050000)
-                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+                new, old = Path(folder) / 'pages.sqlite', Path(folder) / 'older.sqlite'
+                old.touch(0o644)
+                for path in (new, old):
+                    pages.Cache(path).put('physio-clinic.example', {'status': 'read', 'url': 'https://www.physio-clinic.example/',
+                                                                    'pages': [{'url': 'https://www.physio-clinic.example/', 'html': CONTACT}]}, 1798050000)
+                self.assertEqual([stat.S_IMODE(path.stat().st_mode) for path in (new, old)], [0o600, 0o600])
         finally:
             os.umask(umask)
 
