@@ -59,7 +59,7 @@ test('#2084: a completed search renders its actual actionable signal status', as
     const text = await panel.innerText()
     assert.match(text, /Eröffnet einen neuen Standort/)
     assert.match(text, /dazl searched for this as you wrote it/)
-    assert.match(text, /no lead is counted as proven by it/)
+    assert.match(text, /couldn.t turn it into something it can check on each lead/)
     assert.equal(await panel.getByRole('link').getAttribute('href'), '/app/business')
   } finally {
     await browser.close()
@@ -158,7 +158,7 @@ test('#2084 #1862 #1727 #1042: Leads ties notices to the current job and gates w
       await load({ ...base, status, outcomeNotes: note })
       const notice = page.getByTestId('free-search-not-used')
       assert.equal(await notice.count(), expected, label)
-      if (expected) assert.equal(await notice.innerText(), "This search didn't use up a free search.")
+      if (expected) assert.equal(await notice.innerText(), "You weren't charged, and this search didn't use up a free search.")
     }
     for (const [label, keyState, expected] of [
       ['key available', { has_key: true, trial: null }, 1],
