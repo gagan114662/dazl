@@ -9,7 +9,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import type { Db, Tx, TxBody } from './db/client.ts'
 import { revokeAllSessionsTx } from './sessions.ts'
 import { sendSystemMail, systemMailAvailable } from './system-mail.ts'
-import { accountLinkMail, deliverAccountLink, queueAccountLink, VERIFY_TTL_S } from './account-mail.ts'
+import { accountLinkMail, accountMail, deliverAccountLink, queueAccountLink, VERIFY_TTL_S } from './account-mail.ts'
 
 // SQLite: migrateAuth (lib/auth-db.ts); PG: 0023_email_ownership.sql.
 export const EMAIL_TOKENS_DDL = `
@@ -101,9 +101,13 @@ export async function sendSignupNotice(db: Db, email: string): Promise<boolean> 
   const u = await db.get<{ id: string; email: string; g: number | null }>(
     "SELECT u.id, u.email, (SELECT 1 FROM oauth_identities o WHERE o.user_id = u.id AND o.provider = 'google') AS g FROM users u WHERE u.email = ?", [email])
   if (!u) return false
+  const signIn = `${base()}/sign-in`
   const how = u.g ? `sign in with "Continue with Google" at ${base()}/sign-in` : `sign in at ${base()}/sign-in, or reset your password at ${base()}/reset`
-  await sendSystemMail(db, { userId: u.id, to: u.email, subject: 'Someone tried to sign up to dazl with your email',
-    text: `Someone tried to create a dazl account with this email address, which already has one. Nothing about your account changed.\n\nIf it was you, ${how}.\n\nIf it was not you, ignore this email.` })
+  await sendSystemMail(db, accountMail(u.id, u.email, 'Someone tried to sign up to dazl with your email',
+    `Someone tried to create a dazl account with this email address, which already has one. Nothing about your account changed.\n\nIf it was you, ${how}.\n\nIf it was not you, ignore this email.`, { summary: u.g
+      ? 'Someone tried to create a dazl account with your email address, which already has one and was not changed, so if it was you sign in with Google, and if not, ignore this email.'
+      : `Someone tried to create a dazl account with your email address, which already has one and was not changed, so if it was you sign in, or reset your password at ${base()}/reset, and if not, ignore this email.`,
+      label: 'Sign in', url: signIn }))
   return true
 }
 
@@ -150,10 +154,13 @@ export async function requestEmailChange(db: Db, userId: string, newEmail: strin
     return { old: u.email, token: taken ? null : yield* issue(t, userId, 'change', newEmail, VERIFY_TTL_S, now) }
   })
   if (!out) return
-  if (out.token) await sendSystemMail(db, { userId, to: newEmail, subject: 'Confirm your new email for dazl',
-    text: `Confirm that this is the new email address of your dazl account:\n\n${base()}/verify#t=${out.token}\n\nThe link works once, for 24 hours. If you did not ask for this, ignore this email.` })
-  await sendSystemMail(db, { userId, to: out.old, subject: 'Your dazl email is being changed',
-    text: `Someone signed in to your dazl account asked to change its email address. It changes only once the new address is confirmed. If it was not you, reset your password at ${base()}/reset and sign out other devices in Settings.` })
+  if (out.token) {
+    const url = `${base()}/verify#t=${out.token}`
+    await sendSystemMail(db, accountMail(userId, newEmail, 'Confirm your new email for dazl',
+      `Confirm that this is the new email address of your dazl account:\n\n${url}\n\nThe link works once, for 24 hours. If you did not ask for this, ignore this email.`, { summary: 'Confirm that this is the new email address of your dazl account with the link below, which works once for 24 hours; if you did not ask for this, ignore this email.', label: 'Confirm email', url }))
+  }
+  await sendSystemMail(db, accountMail(userId, out.old, 'Your dazl email is being changed',
+    `Someone signed in to your dazl account asked to change its email address. It changes only once the new address is confirmed. If it was not you, reset your password at ${base()}/reset and sign out other devices in Settings.`, { summary: 'Someone signed in to your dazl account asked to change its email address, which changes only once the new address is confirmed, so if it was not you, reset your password and sign out other devices in Settings.', label: 'Reset password', url: `${base()}/reset` }))
 }
 
 // "Forgot password": always the same outcome for the caller. A password account gets a reset link; a Google-only
@@ -177,7 +184,7 @@ export async function requestReset(db: Db, email: string, now = nowS()): Promise
   }
   await sendSystemMail(db, out.token
     ? accountLinkMail(out.userId, 'reset', out.to, out.token)
-    : { userId: out.userId, to: out.to, subject: 'Signing in to dazl', text: `Someone asked to reset the password of your dazl account. Your account signs in with Google, so there is no password to reset: use "Continue with Google" at ${base()}/sign-in.` })
+    : accountMail(out.userId, out.to, 'Signing in to dazl', `Someone asked to reset the password of your dazl account. Your account signs in with Google, so there is no password to reset: use "Continue with Google" at ${base()}/sign-in.`, { summary: 'Someone asked to reset the password of your dazl account, but it signs in with Google, so there is no password to reset.', label: 'Continue with Google', url: `${base()}/sign-in` }))
 }
 
 // Opens a reset link: sets the new password (hash computed by the caller), proves the email, uses up every other

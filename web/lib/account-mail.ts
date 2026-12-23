@@ -24,6 +24,20 @@ const htmlEscape = (value: string) => value.replace(/[&<>"']/g, char => {
   }
 })
 
+// Account notices: the text part is exactly `text`. The HTML part is the dazl name, one sentence (`summary`, which keeps
+// the warnings the text carries), one button and the same URL written out. Remote content, images and tracking are
+// left out on purpose, so the message stays short and loads nothing.
+export type AccountAction = { summary: string; label: string; url: string }
+export function accountMail(userId: string, to: string, subject: string, text: string, action: AccountAction): SystemMail {
+  const small = 'margin:0 0 16px;font-size:13px;line-height:1.5;color:#555555'
+  const html = `<!doctype html><html><body style="margin:0;padding:24px;background:#ffffff;font-family:Arial,Helvetica,sans-serif">` +
+    `<div style="max-width:480px"><p style="margin:0 0 20px;font-size:20px;font-weight:bold;color:#1a1a1a">dazl</p>` +
+    `<p style="margin:0 0 16px;font-size:15px;line-height:1.5;color:#1a1a1a">${htmlEscape(action.summary)}</p>` +
+    `<p style="margin:0 0 16px"><a href="${htmlEscape(action.url)}" style="display:inline-block;padding:10px 20px;background:#1a1a1a;color:#ffffff;text-decoration:none;border-radius:6px;font-size:15px">${htmlEscape(action.label)}</a></p>` +
+    `<p style="${small}">Or copy this link into your browser:<br>${htmlEscape(action.url)}</p></div></body></html>`
+  return { userId, to, subject, text, html, account: true }
+}
+
 function accountLinkHtml(purpose: Purpose, link: string): string {
   const verify = purpose === 'verify'
   const heading = verify ? 'Confirm your email' : 'Reset your password'
@@ -53,10 +67,10 @@ export function accountLinkMail(userId: string, purpose: Purpose, to: string, to
   return purpose === 'verify'
     ? { userId, to, subject: 'Confirm your email for dazl',
       text: `Welcome to dazl. Confirm this is your email address to finish creating your account:\n\n${link}\n\nThe link works once, for up to 24 hours. If you did not create a dazl account, ignore this email.`,
-      html: accountLinkHtml(purpose, link) }
+      html: accountLinkHtml(purpose, link), account: true }
     : { userId, to, subject: 'Reset your dazl password',
       text: `Someone asked to reset the password of your dazl account. To choose a new one:\n\n${link}\n\nThe link works once, for up to 30 minutes, and signs your account out everywhere. If it was not you, ignore this email.`,
-      html: accountLinkHtml(purpose, link) }
+      html: accountLinkHtml(purpose, link), account: true }
 }
 
 // Used inside account creation too. The placeholder is unrelated to any future bearer.
