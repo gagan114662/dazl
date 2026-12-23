@@ -281,12 +281,35 @@ test('COUNCIL-3 a quote header naming an address ends the new text, dated or not
 
 // Instinct's HOLD on #429: explicit rejections with positive words later, and the quoted-tail case.
 test('HOLD explicit rejections never grant consent, whatever positive words follow', () => {
-  for (const t of ['Hard pass, sounds good otherwise', 'Zero interest, call me if needed', "I'll pass, but sounds good", "We'll pass for now, let's talk next year", 'No interest, tell me more anyway', "We're good, thanks", 'Not for me, call me if that changes', 'I politely decline, sounds good though'])
+  for (const t of ['Hard pass, sounds good otherwise', 'Zero interest, call me if needed', "I'll pass, but sounds good", "We'll pass for now, let's talk next year", 'No interest, tell me more anyway', 'Not for me, call me if that changes', 'I politely decline, sounds good though'])
     assert.equal(classifyReply(t), 'negative', t)
+  // "all set" and "I'm good" also accept meetings (#2562): held for a person, and positive wording after them is still no interest
+  for (const t of ["We're good, thanks", "We're all set, thanks. Happy to chat if that changes"])
+    assert.equal(classifyReply(t), 'uncertain', t)
   // a bare "pass" or "zero" next to positive wording is held for review, never interest
   for (const t of ['Please pass this along, sounds good', 'Zero budget this quarter, but tell me more'])
     assert.equal(classifyReply(t), 'uncertain', t)
   assert.equal(classifyReply('Sounds good, tell me more'), 'positive')
+})
+
+// #2562: replies accepting a meeting were read as a no ("all set", "I'm good") and suppressed the address. Wording
+// that is a no in one reply and a yes in another is held for a person and suppresses nothing; an opt-out still stops.
+test('#2562 a reply accepting a meeting is held for a person and suppresses nothing; an opt-out in the same sync still stops its address', async () => {
+  const db = new Database(':memory:'); migrateScan(db); migrateOutreach(db); migrateConnectors(db); migrateAutopilot(db); migrateLedger(db); migrateReplies(db)
+  await tenant(db, 'A', 'me@a-seller.example')
+  const accepts = ["We're all set for Tuesday at 2.", "I'm good with Thursday, send the invite.", 'Sure, Thursday at 2 works.']
+  const leads = accepts.map((_, i) => sent(db, 'A', `meet${i}@buyer.example`))
+  const out = sent(db, 'A', 'out@buyer.example')
+  const threads: Record<string, unknown[]> = { [out.thread]: [msg('out-r', 'out@buyer.example', part('text/plain', 'Please unsubscribe me'))] }
+  accepts.forEach((t, i) => { threads[leads[i].thread] = [msg(`meet${i}-r`, `meet${i}@buyer.example`, part('text/plain', t))] })
+  const r = await syncReplies(db, 'A', { env: genv, master, now: NOW, fetchImpl: gmail(threads, []) })
+  assert.equal(r.error, undefined)
+  assert.equal(r.optOuts, 1, 'only the unsubscribe counts as an opt-out')
+  assert.deepEqual(accepts.map((_, i) => cls(db, 'A', `meet${i}-r`)), ['uncertain', 'uncertain', 'other'])
+  assert.deepEqual(leads.map(l => stopped(db, 'A', l.thread)), ['review', 'review', null])
+  for (const [i, t] of accepts.entries()) assert.equal(isSuppressed(db, 'A', `meet${i}@buyer.example`), false, t)
+  assert.equal(cls(db, 'A', 'out-r'), 'opt_out')
+  assert.equal(isSuppressed(db, 'A', 'out@buyer.example'), true)
 })
 
 test('HOLD quoted-tail case: opt-out wording after an address-style quote header holds the thread for review, never a fresh opt-out', () => {

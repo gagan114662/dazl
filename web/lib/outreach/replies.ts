@@ -77,8 +77,8 @@ export const hasReadConsent = (db: Database.Database, tenantId: string) =>
 // ---------- classification (rules only; conservative) ----------
 // opt_out / negative: stop and suppress (future sends to the address too). positive: the only class that can grant
 // consent, English phrases only, and never when any opt-out, negative or ambiguous wording is present. uncertain: the
-// reply could not be read (malformed, empty, attachments only), uses wording that might be an opt-out ("stop",
-// "remove", "spam"...), or is in a script these rules do not read: it BLOCKS the thread for human review (no
+// reply could not be read (malformed, empty, attachments only), uses wording that might be an opt-out or a no ("stop",
+// "remove", "all set"...), or is in a script these rules do not read: it BLOCKS the thread for human review (no
 // automated follow-up, consent revoked) without suppressing anyone. other: read, nothing recognised, review only.
 export type ReplyClass = 'opt_out' | 'negative' | 'positive' | 'auto' | 'uncertain' | 'other'
 // A phrase is matched as whole words, in any language (letters on either side mean another word).
@@ -100,13 +100,15 @@ const NEGATIVE = words([
   'not interested', 'no thanks', 'no thank you', 'not for us', 'not a fit', 'no longer interested', 'wrong person',
   // explicit rejections: a later positive word never turns them into interest
   'hard pass', "(?:i'?ll|we'?ll|i will|we will|going to|gonna) pass", 'pass(?: on this| for now| on that)', 'zero interest', 'no interest',
-  'not for me', "(?:we'?re|i'?m) (?:all )?(?:good|set)(?:,? thanks)?", '(?:politely |respectfully )?decline', 'thanks,? but no',
+  'not for me', '(?:politely |respectfully )?decline', 'thanks,? but no',
   'no (?:me |nos )?interesa', 'no estoy interesad[oa]', 'no estamos interesados', 'pas int[ée]ress[ée]e?s?', 'non merci',
   'kein interesse', 'nicht interessiert', 'n[aã]o tenho interesse', 'n[aã]o estou interessad[oa]', 'non sono interessat[oa]', 'non siamo interessati',
   'geen interesse', 'niet ge[ïi]nteresseerd',
 ])
-// Might be an opt-out, might not: a person reads it.
-const AMBIGUOUS = words(['stop', 'stopp', 'remove', 'unsub\\p{L}*', 'spam', 'abuse', 'gdpr', 'dsgvo', 'rgpd', 'lgpd', 'baja', 'block(?:ed)?', 'blacklist', 'report(?:ed)? (?:you|this)', 'how did you get my'])
+// Might be an opt-out or a no, might not: a person reads it. "We're all set" and "I'm good" decline and also accept a
+// meeting ("all set for Tuesday at 2", #2562), so they hold the thread and suppress nothing.
+const AMBIGUOUS = words(['stop', 'stopp', 'remove', 'unsub\\p{L}*', 'spam', 'abuse', 'gdpr', 'dsgvo', 'rgpd', 'lgpd', 'baja', 'block(?:ed)?', 'blacklist', 'report(?:ed)? (?:you|this)', 'how did you get my',
+  "(?:we'?re|i'?m) (?:all )?(?:good|set)"])
 // Any negation or hedge anywhere in a reply that also says something positive ("Not really interested", "Please
 // dont call me", "Maybe interested later", "Why would I be interested?"): the positive wording cannot be trusted, so a
 // person reads it.
