@@ -531,10 +531,30 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     const source=url?seen.get(url)?.text:null
     if(schemaPeople(url).some(record=>samePerson(buyer,record.name)&&record.email?.toLowerCase()===email&&!!record.employer&&schemaEmployer(record.employer,url)))return true
     if(!source||!title)return false
+    // A named subsite may publish the parent organisation's mailbox (school.board.example -> board.example).
+    // That is the same organisation boundary, not an unrelated employer.
+    const addressDomain=email.split('@')[1]
+    if(domain&&addressDomain&&domain.endsWith('.'+addressDomain))return true
+    const companies=verifiedCompanyNames(lead.company,domain,seen)
+    return [...aroundName(source,buyer,300)].some(({before,after})=>{
+      const sentence=after.split(/(?<=[.!?])\s+/u)[0]
+      if(companies.some(company=>profileRoleAtEmployer(sentence,title,company,true)))return true
+      const nearby=`${before} ${buyer} ${after}`
+      if(!containsPhrase(nearby,title)||!companies.some(company=>containsPhrase(nearby,company)))return false
+      // "Title at Other Employer" is an explicit conflicting binding. A compact own-site card such as
+      // "Buyer. Person, Title. person@practice.example" has no competing employer and remains valid.
+      const escaped=title.replace(/[.*+?^${}()|[\]\\]/g,'\\  const outsideEmployerConfirmed=(url:string|null,buyer:string,email:string)=>{
+    const source=url?seen.get(url)?.text:null
+    if(schemaPeople(url).some(record=>samePerson(buyer,record.name)&&record.email?.toLowerCase()===email&&!!record.employer&&schemaEmployer(record.employer,url)))return true
+    if(!source||!title)return false
     const companies=verifiedCompanyNames(lead.company,domain,seen)
     return [...aroundName(source,buyer,300)].some(({after})=>{
       const sentence=after.split(/(?<=[.!?])\s+/u)[0]
       return companies.some(company=>profileRoleAtEmployer(sentence,title,company,true))
+    })
+  }')
+      const namesAnother=new RegExp(`\\b${escaped}\\s+(?:at|with|for|of)\\b`,'i').test(sentence)
+      return !namesAnother||companies.some(company=>containsPhrase(sentence,company))
     })
   }
   // A page on someone else's website whose own title opens with the company's name (its profile in a directory, an association's
