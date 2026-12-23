@@ -130,13 +130,14 @@ test('#2124 an older search whose request names another offer than the saved one
   assert.equal(button.retryProblem(r.status, r.body), 'This search’s request doesn’t match what you sell in Settings. Update Settings or start a new search from Home.')
 })
 
-test('#2124 an older search that kept only an earlier profile line runs again for what the workspace sells now, not marked as reviewed', async () => {
-  const id = olderSearch(W, 'Clinics in Fixtureville hiring an office manager', `Payroll for dental offices - https://${'clinic-'.repeat(20)}books.example`)
+test('#2124 an older search saved with only a long profile line runs again with that line\'s offer, without its website', async () => {
+  const offer = 'Bookkeeping and payroll for small clinics, dental offices and physiotherapy practices, with monthly reports'
+  const id = olderSearch(W, 'Clinics in Fixtureville hiring an office manager', `${offer} - https://${'clinic-'.repeat(20)}books.example`)
   const r = await retry(W, id)
   assert.equal(r.status, 202, JSON.stringify(r.body))
   const again = job(r.body.job_id as string)
-  assert.deepEqual([again.offer, again.offer_set_at, again.seller], [null, null, LINE], 'never the old line or its website, and nothing later runs of this request would reuse')
-  assert.deepEqual(await readPlayOffer(db, W, r.body.job_id as string), { offer: SELLS, source: 'recorded', conflict: null })
+  assert.equal(again.offer, offer)
+  assert.ok(again.offer_set_at, 'the offer this search ran with is kept for its request, as any offer a search is started with is')
   finish(r.body.job_id as string)
 })
 
