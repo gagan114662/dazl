@@ -10,11 +10,12 @@ test('#1620 the heading and the scope line name every search and the window', ()
 })
 
 // Production (2026-11-24): 15 lead rows in the window came from 13 companies, so a line saying every company counts once was
-// untrue of any number that counts lead rows. The scope line claims no unit; the counts that repeat a company say so themselves.
+// untrue of any number that counts lead rows. The scope line claims no unit; the Latest leads fallback and the by-signal Leads
+// column, which count lead rows, say that a company can repeat.
 test('#1620 Home shows the heading and the scope line for the window its results cover, with no per-company claim', () => {
-  for (const days of [30, 7]) {
+  for (const [days, unnamed, totals] of [[30, 0, '15 leads from 13 companies'], [7, 2, '15 leads from 13 companies; 2 without a company name']] as const) {
     const results = {
-      since: 100, window_days: days, tiles: { leads: 15, contacted: 2, replied: 1, interested: 0 }, companies: 13, unnamed_leads: 0,
+      since: 100, window_days: days, tiles: { leads: 15, contacted: 2, replied: 1, interested: 0 }, companies: 13, unnamed_leads: unnamed,
       by_signal: [{ signal: 'hiring', leads: 9, contacted: 2, replied: 1, interested: 0 }, { signal: 'unknown', leads: 6, contacted: 0, replied: 0, interested: 0 }],
       latest_leads: [{ id: 'l', job_id: 'a'.repeat(24), company: 'Example Offices', created_at: 104 }], latest_replies: [],
     }
@@ -24,6 +25,6 @@ test('#1620 Home shows the heading and the scope line for the window its results
     assert.doesNotMatch(html, /counts once|one count per company|once for each search/)
     assert.match(html, /data-testid="new-leads">\(15 found; a company found more than once counts each time\)<\/span>/)
     const footnote = html.match(/data-testid="results-by-signal">[\s\S]*?<p class="home-count">([^<]*)<\/p>/)?.[1]
-    assert.equal(footnote, '15 leads from 13 companies. In the Leads column, a company found more than once counts each time. Contacted counts sent emails. Replied and Interested count conversations.')
+    assert.equal(footnote, `${totals}. In the Leads column, a company found more than once counts each time. Contacted counts sent emails. Replied and Interested count conversations.`)
   }
 })
