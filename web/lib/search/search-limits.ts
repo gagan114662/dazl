@@ -20,10 +20,6 @@ export interface SearchLimits {
   flatPlanQuestions: number
 }
 export function searchLimits(env: Record<string, string | undefined> = process.env): SearchLimits {
-  const parallel = whole(env.DAZL_SEARCH_RESEARCH_PARALLEL, 3, 1, 12)
-  // An operator using the subscription shares a single interactive account.
-  // Leave capacity for the planner and qualification calls. A lower configured
-  // limit still wins, and a provider refusal still stops the run.
   return {
     planQueries: whole(env.DAZL_SEARCH_PLAN_QUERIES, 40, 1, 200),
     queries: whole(env.DAZL_SEARCH_QUERIES, 90, 1, 400),
@@ -31,7 +27,10 @@ export function searchLimits(env: Record<string, string | undefined> = process.e
     pageChars: whole(env.DAZL_SEARCH_PAGE_CHARS, 4000, 400, 20000),
     confirmed: whole(env.DAZL_SEARCH_CONFIRMED_STOP, 150, 1, 2000),
     accepted: whole(env.DAZL_SEARCH_ACCEPTED_STOP, 400, 1, 5000),
-    parallel: onChatgptTest() ? Math.min(parallel, 2) : parallel,
+    // #2326: the operator's own test route researches as many companies at once as any other search, so its first confirmed
+    // buyer arrives as soon as a customer's would. The gateway's slots bound the load: a question still refused as busy after
+    // its retries skips only its company, and the result says companies went unchecked.
+    parallel: whole(env.DAZL_SEARCH_RESEARCH_PARALLEL, 3, 1, 12),
     // A priced search ends at its spending limit. A benchmark run on the flat plan has no such end, so it may set an allowance
     // (36 fits its 300 seconds). Unset, a customer's search on the flat plan is not capped: 36 would research about four companies.
     flatPlanQuestions: onChatgptTest() && env.DAZL_SEARCH_FLAT_PLAN_QUESTIONS?.trim() ? whole(env.DAZL_SEARCH_FLAT_PLAN_QUESTIONS, 36, 10, 2000) : Infinity,
