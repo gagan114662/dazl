@@ -8,10 +8,12 @@ import type { SearchMarket } from '../scan/search-market.ts'
 import { resolvePlace } from './free-buyer-lanes.ts'
 
 export interface CompanyList { id: string; release: string; total: number; kept: number; with_website: number; with_email: number; more?: boolean; places: string[]; kinds: string[] }
-export interface ListedCompany { id: string; name: string; category: string | null; website: string | null; own_site: boolean; listed_email: string | null; listed_phone: string | null; address: string | null; city: string | null; region: string | null; country: string | null; locations: number; sources: string[]; site: SiteContacts | null }
+export interface ListedCompany { id: string; name: string; category: string | null; website: string | null; own_site: boolean; listed_email: string | null; listed_phone: string | null; address: string | null; city: string | null; region: string | null; country: string | null; locations: number; sources: string[]; site: SiteContacts | null; team: TeamOnSite | null }
 /** #2550: what the company's own website publishes, as read from its cached pages by ops/company_base.py; each with the page it is
  * on. An email is one at the company's own domain, never one guessed from a name. null: none of its pages has been read. */
 export interface SiteContacts { emails: { address: string; page: string }[]; phones: { number: string; page: string }[]; read: string }
+/** What the company's own website prints, as the team read checked it (list-team-read.ts): its people, and its addresses. */
+export interface TeamOnSite { people: { name: string; title: string | null; email: string | null }[]; emails: string[] }
 export const LIST_ATTRIBUTION = 'Overture Maps Foundation, overturemaps.org'
 export const LIST_PAGE = 50
 /** The most companies the search host sends in one page (MAX_PAGE in ops/company_base.py, which refuses a larger ask). */
@@ -20,7 +22,7 @@ const HOST_PAGE = 400
 const FOR_RESEARCH = 400
 const MAX_PLACES = 6
 
-const searchHost = () => (process.env.HERMES_SEARCH_URL || 'http://127.0.0.1:18902').replace(/\/$/, '')
+export const searchHost = () => (process.env.HERMES_SEARCH_URL || 'http://127.0.0.1:18902').replace(/\/$/, '')
 const bounded = (ms: number, signal?: AbortSignal) => signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms)
 const text = (v: unknown, max: number): string | null => typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null
 const count = (v: unknown): number | null => Number.isSafeInteger(v) && (v as number) >= 0 ? v as number : null
@@ -58,6 +60,14 @@ function siteContacts(v: unknown, site: string | null): SiteContacts | null {
   return { emails: emails.slice(0, 20), phones: phones.slice(0, 20), read }
 }
 
+function teamOnSite(v: unknown): TeamOnSite | null {
+  if (!v || typeof v !== 'object') return null
+  const t = v as Record<string, unknown>
+  if (!Array.isArray(t.people) || !Array.isArray(t.emails)) return null
+  const people = t.people.slice(0, 12).flatMap(p => { const name = text(p?.name, 200); return name ? [{ name, title: text(p.title, 200), email: text(p.email, 254) }] : [] })
+  return { people, emails: texts(t.emails, 20, 254) }
+}
+
 function listed(v: unknown): ListedCompany[] {
   return (Array.isArray(v) ? v : []).flatMap(r => {
     const id = text(r?.id, 80), name = text(r?.name, 200)
@@ -65,7 +75,7 @@ function listed(v: unknown): ListedCompany[] {
     let website = text(r.website, 500)
     try { if (!website || !/^https?:$/.test(new URL(website).protocol)) website = null } catch { website = null }
     const own_site = r.own_site === true && !!accountHost(website)
-    return [{ id, name, category: text(r.category, 80), website, own_site, listed_email: text(r.listed_email, 254), listed_phone: text(r.listed_phone, 40), address: text(r.address, 200), city: text(r.city, 100), region: text(r.region, 100), country: text(r.country, 2), locations: count(r.locations) ?? 1, sources: texts(r.sources, 12, 60), site: siteContacts(r.site, own_site ? accountHost(website) : null) }]
+    return [{ id, name, category: text(r.category, 80), website, own_site, listed_email: text(r.listed_email, 254), listed_phone: text(r.listed_phone, 40), address: text(r.address, 200), city: text(r.city, 100), region: text(r.region, 100), country: text(r.country, 2), locations: count(r.locations) ?? 1, sources: texts(r.sources, 12, 60), site: siteContacts(r.site, own_site ? accountHost(website) : null), team: teamOnSite(r.team) }]
   })
 }
 
