@@ -597,7 +597,9 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
   // board path. Only the sole posting for this employer can date the exact
   // title printed as the main heading. Never borrow an article's byline.
   let metadata = markup && (needMarkupDate || hiring) ? structuredEvidence(markup, now, hiring, u) : null
-  if (!hiring && needMarkupDate && markup && metadata?.sole && u && c.quote_on_page && c.signal_seen) {
+  // A board URL already marks this as hiring, but a bare role title still needs to become an explicit
+  // hiring claim before its posting day can qualify. Run the same exact-title binding in both cases (#2250).
+  if (needMarkupDate && markup && metadata?.sole && u && c.quote_on_page && c.signal_seen) {
     const norm = (s: string | null | undefined) => (s ?? '').normalize('NFC').trim().replace(/\s+/g,' ').toLowerCase()
     const title = norm(metadata.sole.title)
     if (title && norm(c.signal) === title && norm(c.evidence_quote) === title) {
