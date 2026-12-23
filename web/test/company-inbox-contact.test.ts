@@ -53,10 +53,22 @@ test('the company inbox is the email when no named person\'s own address is publ
   assert.equal(none?.person, null, 'nobody is made up')
 })
 
-test('the named person\'s own address always wins over the company inbox', () => {
+test('the named person\'s own address wins over a different company inbox', () => {
   const c = discoverContact(lead([person, inbox(), { kind: 'email', value: 'sean@capemetal.example', source_url: site, label: PAGE_PROVEN_EMAIL_LABEL }]) as never)
   assert.equal(c?.email?.address, 'sean@capemetal.example')
   assert.equal(c?.companyInbox, undefined)
+})
+
+// Owner ruling (#2251): a mailbox the site prints for several named staff and in its footer is the company's, even when it spells
+// one of their names. A lead saved before that ruling may also hold it as the person's own address, from another page.
+test('an address the website read keeps as the company inbox stays the company inbox when it is also stored as the person\'s own', () => {
+  const shared = 'seanwilliams@capemetal.example'
+  const c = discoverContact(lead([person, inbox(shared, 'https://capemetal.example/team'),
+    { kind: 'email', value: shared, source_url: 'https://capemetal.example/', label: PAGE_PROVEN_EMAIL_LABEL }]) as never)
+  assert.equal(c?.email?.address, shared)
+  assert.equal(c?.email?.source, 'https://capemetal.example/team')
+  assert.equal(c?.companyInbox, true)
+  assert.equal(c?.person?.name, 'Sean Williams')
 })
 
 test('an inbox neither at the company\'s own domain nor printed on its own site is not used', () => {

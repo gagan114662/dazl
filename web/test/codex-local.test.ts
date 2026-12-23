@@ -44,6 +44,14 @@ test('search requires a real search event and a completed turn', () => {
   assert.equal(parseTurn(item('web_search') + '\n' + message, true), '[]')
 })
 
+test('an unserved GET on the search adapter is a 404, not an auth stop', async () => {
+  // The benchmark's company lookup fetches /companies/categories here. Before this rule the request fell through to the
+  // gateway auth check and ended the case as wrong_route.
+  const local = personalTransport(async () => '{}')
+  const route = chatgptRoute(local.env)!
+  assert.equal((await local.send(new URL('/companies/categories', route.search))).status, 404)
+})
+
 test('private search and model round trip use only the selected transport', async () => {
   const calls: string[] = []
   const local = personalTransport(async kind => {
