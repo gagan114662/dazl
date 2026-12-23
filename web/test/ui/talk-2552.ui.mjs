@@ -10,13 +10,17 @@
 //   3. "why this one?" answers from the lead itself with no model call; "write to ..." shows the draft; "send it" with no
 //      draft on screen sends nothing; "send it" with the draft on screen approves and sends that draft's words, in order;
 //   4. "only Ontario" sends the current search and the leads on screen with the message, and starts the changed search;
+//      a change asked for while that search runs waits for it to end and then starts (the search route runs one at a time);
+//   6. (review of #2552) a draft stops being the one "send it" means once another lead is written to; a model reading of
+//      send is acted on alone only for a short command right after the draft, otherwise the draft is shown again with
+//      its button; the draft shows the footer the send adds; a long company name never blocks the conversation;
 //   5. no reply carries a record id or an internal word; the thread comes back after a reload, and never for another
 //      workspace or person.
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import assert from 'node:assert/strict'
 import path from 'node:path'
@@ -36,21 +40,27 @@ const port = pickUiPort(); const base = `http://127.0.0.1:${port}`
 const srv = spawn(process.execPath, [require.resolve('next/dist/bin/next'), 'start', '-p', String(port), '-H', '127.0.0.1'], { cwd: dir, env: { PATH: process.env.PATH, DB_PATH: DB, SITECRAWL_ENABLED: '0', NEWS_SEARCH_ENABLED: '0', NODE_OPTIONS: `--experimental-strip-types --import ${path.join(dir, 'test/helpers/net-fence.ts')}` }, stdio: 'ignore' })
 for (let i = 0; i < 150; i++) { try { await fetch(base + '/sign-in'); break } catch { await new Promise(r => setTimeout(r, 200)) } }
 
+// The longest company name POST /api/talk takes (lib/talk/limits.ts); the stub below refuses a longer one, as the route does.
+const COMPANY_MAX = Number(readFileSync(path.join(dir, 'lib/talk/limits.ts'), 'utf8').match(/TALK_COMPANY_MAX = (\d+)/)[1])
 const SAVED = 'Walk-in cooler repair for restaurants'
 const OTTAWA = 'restaurants in Ottawa opening a second location'
 const ONTARIO = 'restaurants in Ontario opening a second location'
+const PATIO = 'restaurants in Ontario with a patio opening a second location'
 const J1 = 'a'.repeat(24), J2 = 'b'.repeat(24), J3 = 'c'.repeat(24)
-const L1 = '1'.repeat(24), L2 = '2'.repeat(24), L3 = '3'.repeat(24)
+const L1 = '1'.repeat(24), L2 = '2'.repeat(24), L3 = '3'.repeat(24), L4 = '4'.repeat(24)
+// A company's whole public page title as its name: longer than the conversation sends, so the page cuts it.
+const LONG = 'The Valley Heritage Mill Restaurant, Banquet Hall, Bakery and Catering Company, serving weddings, conferences and family gatherings since 1952'
 // Fictional companies on reserved .example domains; a company inbox, never a person's.
 const lead = (id, company, host, o = {}) => ({ id, name: '', company, contact: null, signal: `${company} is opening a second location`, source_url: `https://${host}/news/second-location`, score: 70, evidence_excerpt: `${company} is opening its second location this spring, with a larger kitchen.`, event_date: null, date_status: null, confidence: 80, review_reason: null, company_domain: host, human_confirmed_at: null, human_confirmed_from: null, fit: 8, intent: 7, action: 6, why: 'A second kitchen needs cold storage installed and serviced.', signals: null, icp_match: null, quarantined_at: null, ...o })
 const LEADS = [
   lead(L1, 'Harbour Street Bistro', 'harbourstreetbistro.example'),
   lead(L2, 'Glebe Noodle House', 'glebenoodles.example', { contact: 'hello@glebenoodles.example', event_date: '2026-11-30', day_verified: true }),
   lead(L3, 'Rideau Grill', 'rideaugrill.example', { review_reason: 'quote_unconfirmed' }),
+  lead(L4, LONG, 'valleyheritagemill.example'),
 ]
 const COMPANY = (n, name, city) => ({ id: `c${n}`, name, category: 'restaurant', website: `https://${name.toLowerCase().replace(/[^a-z]+/g, '')}.example`, own_site: true, listed_email: null, listed_phone: n % 2 ? '+1 613 555 01' + String(n).padStart(2, '0') : null, address: null, city, region: 'CA-ON', country: 'CA', locations: 1, sources: ['overture'] })
 const COMPANIES = ['Harbour Street Bistro', 'Glebe Noodle House', 'Rideau Grill', 'Byward Table', 'Elgin Street Diner', 'Westboro Kitchen'].map((n, i) => COMPANY(i + 1, n, 'Ottawa'))
-const DRAFT = { id: 'm1', lead_id: L2, to_email: 'hello@glebenoodles.example', subject: 'Cold storage for your second kitchen', body: 'Hello,\n\nCongratulations on the second location. We repair and service walk-in coolers for restaurants.\n\nWould a short call next week help?', status: 'draft', draft_revision: 3 }
+const DRAFT = { id: 'm1', lead_id: L2, to_email: 'hello@glebenoodles.example', subject: 'Cold storage for your second kitchen', body: 'Hello,\n\nCongratulations on the second location. We repair and service walk-in coolers for restaurants.\n\nWould a short call next week help?', send_footer: 'Cold Line Service\n100 Example Road, Ottawa, ON\nTo stop these emails, reply "unsubscribe".', status: 'draft', draft_revision: 3 }
 
 const shots = process.env.SHOTS
 const b = await chromium.launch(process.env.DAZL_UI_CHROMIUM ? { executablePath: process.env.DAZL_UI_CHROMIUM } : {})
@@ -58,7 +68,7 @@ const failures = []
 async function scene(name, { sells, tenant = 't1', actor = 'u1', width = 1280, height = 900 }, run) {
   const ctx = await b.newContext({ viewport: { width, height } })
   await ctx.addCookies([{ name: 'dazl_session', value: token, url: base }])
-  const s = { sells, tenant, actor, talk: [], scans: [], drafts: [], reviews: [], status: {}, message: { ...DRAFT }, mailbox: true }
+  const s = { sells, tenant, actor, talk: [], scans: [], jobs: [], drafts: [], reviews: [], status: {}, message: { ...DRAFT }, mailbox: true }
   await ctx.route('**/*', async route => {
     const req = route.request(); const u = new URL(req.url()); const p = u.pathname; const m = req.method()
     if (u.origin !== base) return route.abort()
@@ -72,15 +82,22 @@ async function scene(name, { sells, tenant = 't1', actor = 'u1', width = 1280, h
     if (p === '/api/home/results') return json({ window_days: 30, since: 0, reply_reading: false, tiles: { leads: 0, contacted: 0, replied: null, interested: null }, by_signal: [], companies: 0, unnamed_leads: 0, latest_leads: [], latest_replies: [] })
     if (p === '/api/home/ready') return json({ window_days: 30, ready: 0, judged: 0, scans_checked: 0, scans_in_window: 0, capped: false, leads_checked: 0, leads_in_window: 0, scans: [], held: [], companies: [] })
     if (p === '/api/scan/jobs') return json({ jobs: [], totals: { searches: 0, finished: 0 } })
-    if (p === '/api/talk' && m === 'POST') { s.talk.push(body); return json({ turn: s.answer(body) }) }
+    if (p === '/api/talk' && m === 'POST') {
+      s.talk.push(body)
+      if (body.leads?.some(n => n.length > COMPANY_MAX)) return json({ error: 'Bad request' }, 400)
+      return json({ turn: s.answer(body) })
+    }
     if (p === '/api/scan' && m === 'POST') {
       s.scans.push(body)
+      // One search at a time, as the search route refuses a second while one runs.
+      if (s.jobs.some(j => (s.status[j] ?? 0) < 3)) return json({ error: 'scan_active', message: 'A scan is still running or finishing. Wait for it to end before starting another.' }, 409)
       if (body.offer && body.offer !== s.sells) s.sells = body.offer
-      return json({ job_id: [J1, J2, J3][s.scans.length - 1] }, 202)
+      const job = [J1, J2, J3][s.jobs.length]; s.jobs.push(job)
+      return json({ job_id: job }, 202)
     }
     const job = u.searchParams.get('job_id')
     if (p === '/api/scan/status') { s.status[job] = (s.status[job] ?? 0) + 1; return json({ status: s.status[job] >= 3 ? 'done' : 'running' }) }
-    if (p === '/api/scan/companies') return json({ list: { id: 'l1', release: '2026-11', total: 412, kept: 412, with_website: 300, with_email: 120, more: false, places: ['Ottawa, ON'], kinds: ['restaurant'] }, running: true, companies: COMPANIES, state: 'ok' })
+    if (p === '/api/scan/companies') return json({ list: { id: 'l1', release: '2026-11', total: 412, kept: 412, with_website: 300, with_email: 120, more: false, places: ['Ottawa, ON'], kinds: ['restaurant'] }, running: true, offset: 0, page_size: 50, attribution: 'Overture Maps Foundation, overturemaps.org', companies: COMPANIES, state: 'ok' })
     if (p === '/api/leads') return json({ job_id: job, status: 'running', leads: (s.status[job] ?? 0) >= 2 ? LEADS : [] })
     if (p === '/api/outreach' && m === 'POST') { s.drafts.push(body); return json({ id: s.message.id }, 201) }
     if (p === '/api/outreach' && m === 'GET') return json({ messages: [s.message], mailbox_ready: s.mailbox })
@@ -94,7 +111,15 @@ async function scene(name, { sells, tenant = 't1', actor = 'u1', width = 1280, h
   const page = await ctx.newPage()
   const log = page.getByTestId('talk-log')
   const shot = async n => { if (shots) { await page.waitForTimeout(300); await page.screenshot({ path: path.join(shots, `${n}.png`) }) } }
-  const say = async (text, until) => { await page.locator('#app-search-query').fill(text); await page.locator('#app-search-query').press('Enter'); if (until) await log.getByText(until, { exact: false }).first().waitFor({ timeout: 15000 }) }
+  // Sends one message and waits for a NEW line holding `until`: a reply said before does not count.
+  const say = async (text, until) => {
+    const seen = until ? await log.getByText(until, { exact: false }).count() : 0
+    await page.locator('#app-search-query').fill(text); await page.locator('#app-search-query').press('Enter')
+    for (let t = Date.now(); until && await log.getByText(until, { exact: false }).count() <= seen;) {
+      if (Date.now() - t > 15000) throw new Error(`no new reply "${until}" after "${text}"`)
+      await page.waitForTimeout(100)
+    }
+  }
   try { await run({ page, log, s, shot, say }) } catch (e) { failures.push(`${name}: ${e.stack ?? e.message}`) }
   await ctx.close()
 }
@@ -125,6 +150,7 @@ await scene('new account', { sells: '' }, async ({ page, log, s, shot, say }) =>
 // 2-5. A returning account.
 await scene('returning account', { sells: SAVED }, async ({ page, log, s, shot, say }) => {
   s.answer = body => /only ontario/i.test(body.message) ? { do: 'search', query: ONTARIO, sells: null }
+    : /patio/i.test(body.message) ? { do: 'search', query: PATIO, sells: null }
     : /^send/i.test(body.message) ? { do: 'send' }
     : /^write/i.test(body.message) ? { do: 'draft', lead: 2 }
     : { do: 'search', query: OTTAWA, sells: null }
@@ -139,9 +165,10 @@ await scene('returning account', { sells: SAVED }, async ({ page, log, s, shot, 
   assert.deepEqual(s.scans, [{ offer: SAVED, query: OTTAWA }])
   for (const n of ['Harbour Street Bistro', 'Byward Table', 'Elgin Street Diner']) await log.getByText(n).first().waitFor()
   assert.equal(await log.getByText('Westboro Kitchen').count(), 0, 'five companies, not the whole list')
+  assert.match(await log.locator('li.talk-dazl', { has: page.locator('.talk-companies') }).innerText(), /Business listings: Overture Maps Foundation, overturemaps\.org, release 2026-11\.[\s\S]*OpenStreetMap contributors/, 'the listings are credited as on Leads')
   await log.getByText('I found companies with a reason to reach out:').waitFor({ timeout: 15000 })
   const leads = log.locator('.talk-leads > li')
-  assert.equal(await leads.count(), 2, 'the lead kept for a closer look is not listed as ready')
+  assert.equal(await leads.count(), 3, 'the lead kept for a closer look is not listed as ready')
   assert.match(await leads.nth(0).innerText(), /Harbour Street Bistro[\s\S]*A second kitchen needs cold storage[\s\S]*No dated source · No contact found yet · harbourstreetbistro\.example/)
   assert.match(await leads.nth(1).innerText(), /Glebe Noodle House[\s\S]*Date seen on the source page: 30 Nov 2026 · hello@glebenoodles\.example · glebenoodles\.example/)
   await log.getByText('That is everything for this search.', { exact: false }).waitFor({ timeout: 15000 })
@@ -163,10 +190,18 @@ await scene('returning account', { sells: SAVED }, async ({ page, log, s, shot, 
 
   await say('write to Glebe Noodle House', 'Here is a draft to hello@glebenoodles.example.')
   assert.deepEqual(s.drafts, [{ lead_id: L2 }])
-  const draft = log.locator('.talk-draft').last()
-  assert.match(await draft.innerText(), /To hello@glebenoodles\.example[\s\S]*Cold storage for your second kitchen[\s\S]*Would a short call next week help\?/)
+  assert.match(await log.locator('.talk-draft').last().innerText(), /To hello@glebenoodles\.example[\s\S]*Cold storage for your second kitchen[\s\S]*Would a short call next week help\?[\s\S]*Added when it is sent:[\s\S]*100 Example Road, Ottawa, ON/)
   assert.deepEqual(s.reviews, [], 'a draft on screen is not sent until they say so')
   await shot('after-draft-desktop')
+  await leads.nth(0).getByRole('button', { name: 'Write to them' }).click()
+  await log.getByText('I cannot write to Harbour Street Bistro yet.', { exact: false }).nth(1).waitFor()
+  await say('send it', 'There is no email on screen to send yet.')
+  assert.deepEqual(s.reviews, [], 'writing to another lead puts the earlier draft away: "send it" no longer sends it')
+
+  await say('write to Glebe Noodle House', 'Here is a draft to hello@glebenoodles.example.')
+  await say('send it to Glebe Noodle House', 'To send this email to hello@glebenoodles.example, press Send it below.')
+  assert.deepEqual(s.reviews, [], 'a send message that names a lead is not acted on alone: the draft is shown with its button')
+  const draft = log.locator('.talk-draft').last()
   await say('send it', 'Sent to hello@glebenoodles.example.')
   assert.deepEqual(s.reviews, ['approve:3', 'send:3'], 'the shown words are approved, then sent')
   assert.equal(await draft.getByRole('button', { name: 'Send it' }).count(), 0, 'a sent draft offers no second send')
@@ -174,8 +209,15 @@ await scene('returning account', { sells: SAVED }, async ({ page, log, s, shot, 
   await say('only Ontario', `I am looking for: ${ONTARIO}.`)
   const refine = s.talk.at(-1)
   assert.equal(refine.search, OTTAWA)
-  assert.deepEqual(refine.leads, ['Harbour Street Bistro', 'Glebe Noodle House'])
+  assert.deepEqual(refine.leads, ['Harbour Street Bistro', 'Glebe Noodle House', LONG.slice(0, COMPANY_MAX)], 'a long name is sent cut, never refused')
   assert.deepEqual(s.scans.at(-1), { offer: SAVED, query: ONTARIO })
+
+  await say('and only ones with a patio', 'One search runs at a time. I will look for this as soon as the current one ends:')
+  assert.equal(s.talk.at(-1).search, ONTARIO, 'the change is made to the search that runs now')
+  assert.equal(s.jobs.length, 2, 'the change waits while the search runs')
+  await log.getByText(`I am looking for: ${PATIO}.`).waitFor({ timeout: 20000 })
+  assert.deepEqual(s.scans.at(-1), { offer: SAVED, query: PATIO })
+  assert.equal(s.jobs.length, 3, 'it starts once the running search ended')
 
   const text = await log.innerText()
   assert.doesNotMatch(text, INTERNAL, 'no record id or internal word in the conversation')

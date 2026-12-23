@@ -11,6 +11,7 @@ import { sqliteDb } from '../lib/db/client.ts'
 import { saveKey } from '../lib/llm/key-store.ts'
 import { poolRows } from '../lib/llm/spend-pool.ts'
 import { interpretTurn, readTurn, talkInput, type TalkContext } from '../lib/talk/turn.ts'
+import { sendAsSaid } from '../lib/talk/send-gate.ts'
 import { explainLead, talkLead, talkTrouble } from '../app/app/talk/talk-words.ts'
 
 const master = randomBytes(32)
@@ -96,10 +97,20 @@ test('"why this one?" gives the reason, the page and its words, and says what is
 })
 
 test('a message that could not be read is said in plain words, never as its code', () => {
-  for (const code of ['spend_limit', 'accounting_pending', 'rate_limited', 'unreadable', 'unavailable', 'no_model', undefined]) {
+  for (const code of ['spend_limit', 'accounting_pending', 'spend_refused', 'rate_limited', 'unreadable', 'unavailable', 'no_model', 'forbidden', undefined]) {
     const said = talkTrouble(code)
     assert.match(said, /^[A-Z][^_{}]+\.$/, String(code))
     if (code) assert.equal(said.includes(code), false, code)
   }
   assert.match(talkTrouble('spend_limit'), /Nothing was charged for this one/)
+})
+
+// Review of #2552: "nothing is sent without approval", and the model reads "send it" beside company names taken from public
+// pages. Its reading of send is acted on alone only for the person's own short command; anything else shows the button.
+test('"send it" is taken on the model\'s reading alone only as a short command that names no lead and no number', () => {
+  const leads = ['Harbour Street Bistro', 'Glebe Noodle House']
+  for (const said of ['send it', 'Yes, send it now', 'envoie-le', 'Go ahead and send']) assert.equal(sendAsSaid(said, leads), true, said)
+  for (const said of ['send it to Glebe Noodle House', 'why is 2 a fit?', 'send it to harbour street   bistro', 'send it, then write to the other ones on the list', '']) {
+    assert.equal(sendAsSaid(said, leads), false, said)
+  }
 })

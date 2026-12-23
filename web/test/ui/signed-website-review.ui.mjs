@@ -228,7 +228,7 @@ try {
   assert.equal(bare.body.error,'offer_conflict')
   assert.equal(db.prepare('SELECT count(*) FROM scan_jobs WHERE user_id=?').pluck().get(boxActor),0)
   // Since 94bc2f43 the box no longer asks what you sell: it sends the saved line. With none saved it says so, links to the
-  // setup, and cannot start; Leads stays Leads (only Home sends to the setup).
+  // setup, and cannot start; Leads stays Leads (Home links to the setup).
   await box.getByTestId('needs-offer').waitFor()
   assert.equal(await box.getByRole('button',{name:'Start search',exact:true}).isDisabled(),true,'no search without a saved offer')
   assert.equal(new URL(page.url()).pathname,'/app/leads')

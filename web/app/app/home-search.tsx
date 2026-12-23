@@ -11,28 +11,31 @@ import { takeIntroduction, saveIntroduction } from '@/lib/landing-intro'
 import { saveSearchDraft, takeSearchDraft } from '@/lib/search-draft'
 import { offerLabel } from '@/lib/offer-line'
 import { sellerInput, WELCOME_HREF } from '@/lib/welcome'
-import { TALK_LEADS_MAX, TALK_MESSAGE_MAX } from '@/lib/talk/limits'
+import { TALK_COMPANY_MAX, TALK_LEADS_MAX, TALK_MESSAGE_MAX } from '@/lib/talk/limits'
+import { sendAsSaid } from '@/lib/talk/send-gate'
 import TrialRefusalNotice from './trial-refusal-notice'
 import PlanInterestBox from './plan-interest-box'
 import { Icon } from './ui/icons'
 import {
-  alreadyDrafted, ASK_SELLS, cannotDraft, companiesFound, draftChanged, DRAFT_FAILED, draftShown, explainLead, GREETING_NEW,
-  leadsFound, LOST_SEARCH, MORE_ON_LEADS, NO_DRAFT, NO_LEADS_YET, NOT_ON_LIST, NO_MAILBOX, START_FROM_SITE, searchEnded, searching,
+  alreadyDrafted, ASK_SELLS, cannotDraft, companiesFound, confirmSend, draftChanged, DRAFT_FAILED, draftShown, explainLead, GREETING_NEW,
+  leadsFound, LOST_SEARCH, MORE_ON_LEADS, NO_DRAFT, NO_LEADS_YET, NOT_ON_LIST, NOT_STARTED, NO_MAILBOX, queued, START_FROM_SITE, searchEnded, searching,
   SEND_FAILED, SEND_UNCERTAIN, sentTo, talkCompany, talkLead, talkTrouble, toCheck, UNCONFIRMED_START,
   type TalkCompany, type TalkLead,
 } from './talk/talk-words'
 
 type Goto = { href: string; label: string }
-interface Draft { id: string; to: string; subject: string; body: string; rev: number }
+// footer: the sender's name, address and unsubscribe line the send adds, shown so the person sees every word that goes out.
+interface Draft { id: string; to: string; subject: string; body: string; footer: string | null; rev: number }
 type Item = { n: number; from: 'you'; text: string }
-  | { n: number; from: 'dazl'; text: string; links?: Goto[]; companies?: TalkCompany[]; leads?: TalkLead[]; first?: number; draft?: Draft }
+  | { n: number; from: 'dazl'; text: string; links?: Goto[]; companies?: TalkCompany[]; credit?: { by: string; release: string }; leads?: TalkLead[]; first?: number; draft?: Draft }
 interface Search { query: string; job: string | null; ended: boolean; companies: boolean; more: boolean }
-interface Convo { items: Item[]; search: Search | null; leads: TalkLead[]; focus: number | null; draft: Draft | null }
-const EMPTY: Convo = { items: [], search: null, leads: [], focus: null, draft: null }
+// pending: a change asked for while this conversation's search runs; it starts when that search ends.
+interface Convo { items: Item[]; search: Search | null; pending: { query: string; sells: string | null } | null; leads: TalkLead[]; focus: number | null; draft: Draft | null }
+const EMPTY: Convo = { items: [], search: null, pending: null, leads: [], focus: null, draft: null }
 // What a search start came to. A search that did not start gives the person's words back to the box to change.
 type Started = 'started' | 'asked' | 'stopped'
 // Refusals POST /api/talk answers for this message alone; any other failure means no model could read it.
-const READ_REFUSALS = new Set(['spend_limit', 'accounting_pending', 'rate_limited', 'unreadable'])
+const READ_REFUSALS = new Set(['spend_limit', 'accounting_pending', 'spend_refused', 'rate_limited', 'unreadable', 'forbidden'])
 const JOB = /^[0-9a-f]{24}$/
 const POLL_MS = 4000
 const KEPT_ITEMS = 80
@@ -59,9 +62,11 @@ function restore(key: string): Convo | null {
   } catch { return null }
 }
 
-interface Message { id: string; to_email?: string | null; subject?: string | null; body?: string | null; status?: string; draft_revision?: number | null }
+interface Message { id: string; to_email?: string | null; subject?: string | null; body?: string | null; send_footer?: string | null; status?: string; draft_revision?: number | null }
 const asDraft = (m: Message): Draft | null => typeof m.id === 'string' && Number.isSafeInteger(m.draft_revision) && m.to_email
-  ? { id: m.id, to: m.to_email, subject: m.subject ?? '', body: m.body ?? '', rev: m.draft_revision as number } : null
+  ? { id: m.id, to: m.to_email, subject: m.subject ?? '', body: m.body ?? '', footer: m.send_footer?.trim() ? m.send_footer : null, rev: m.draft_revision as number } : null
+// The log keeps its last KEPT_ITEMS lines. A draft whose line has left the log is no longer on screen, so it can no longer be sent.
+const onScreen = (c: Convo): Convo => c.draft && !c.items.some(i => i.from === 'dazl' && i.draft?.id === c.draft!.id) ? { ...c, draft: null } : c
 async function readMessages(query: string): Promise<{ messages: Message[]; mailbox: boolean } | null> {
   const r = await fetch(`/api/outreach?${query}`, { cache: 'no-store' })
   const j = r.ok ? await readJson(r) : null
@@ -74,9 +79,9 @@ export default function HomeSearch() {
   // Every change goes through the ref first, so an action that changes the thread and then reads it sees its own change.
   const change = useCallback((f: (old: Convo) => Convo) => { const next = f(cRef.current); cRef.current = next; setC(next) }, [])
   const say = useCallback((text: string, extra: Omit<Extract<Item, { from: 'dazl' }>, 'n' | 'from' | 'text'> = {}) =>
-    change(old => ({ ...old, items: [...old.items, { n: (old.items.at(-1)?.n ?? 0) + 1, from: 'dazl' as const, text, ...extra }].slice(-KEPT_ITEMS) })), [change])
+    change(old => onScreen({ ...old, items: [...old.items, { n: (old.items.at(-1)?.n ?? 0) + 1, from: 'dazl' as const, text, ...extra }].slice(-KEPT_ITEMS) })), [change])
   const heard = useCallback((text: string) =>
-    change(old => ({ ...old, items: [...old.items, { n: (old.items.at(-1)?.n ?? 0) + 1, from: 'you' as const, text }].slice(-KEPT_ITEMS) })), [change])
+    change(old => onScreen({ ...old, items: [...old.items, { n: (old.items.at(-1)?.n ?? 0) + 1, from: 'you' as const, text }].slice(-KEPT_ITEMS) })), [change])
 
   const [key, setKey] = useState<string | null>(null)
   const [offer, setOffer] = useState('')
@@ -107,6 +112,25 @@ export default function HomeSearch() {
     }).catch(() => {})
     return () => { live = false }
   }, [])
+  // A workspace switched in another tab switches it for this one too: the thread shown, and saved, is the one of the
+  // workspace the session is in now. Thread and key change in one render, so one is never saved under the other.
+  useEffect(() => {
+    if (!key) return
+    let live = true
+    const check = () => {
+      if (document.visibilityState !== 'visible') return
+      void fetch('/api/workspace', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(j => {
+        const tenant = j?.current?.tenant_id, actor = j?.you?.id
+        if (!live || typeof tenant !== 'string' || typeof actor !== 'string') return
+        const k = storeKey(tenant, actor)
+        if (k === key) return
+        const saved = restore(k) ?? EMPTY
+        cRef.current = saved; setC(saved); setKey(k)
+      }).catch(() => {})
+    }
+    window.addEventListener('focus', check); document.addEventListener('visibilitychange', check)
+    return () => { live = false; window.removeEventListener('focus', check); document.removeEventListener('visibilitychange', check) }
+  }, [key])
   useEffect(() => {
     if (!key) return
     try { sessionStorage.setItem(key, JSON.stringify(c)) } catch { /* storage full or disabled: the thread lasts this page */ }
@@ -141,12 +165,13 @@ export default function HomeSearch() {
       if (draft) queueMicrotask(() => setText(current => current || draft))
     } catch { /* storage disabled */ }
   }, [])
-  // A refusal's next step can leave this page (Settings, Leads, linking Google): what was typed is offered again there.
+  // A refusal's next step can leave this page (Settings, Leads, linking Google): what is in the box, or else what was said,
+  // is offered again there.
   useEffect(() => {
     if (!refused) return
     const last = [...cRef.current.items].reverse().find(i => i.from === 'you')?.text ?? ''
-    try { saveSearchDraft(sessionStorage, last) } catch { /* storage disabled */ }
-  }, [refused])
+    try { saveSearchDraft(sessionStorage, text.trim() || last) } catch { /* storage disabled */ }
+  }, [refused, text])
 
   const startSearch = useCallback(async (query: string, stated: string | null): Promise<Started> => {
     const sells = stated ?? offer
@@ -162,12 +187,19 @@ export default function HomeSearch() {
     if (r.ok && job) {
       // The search route saved a newly stated offer to the profile; the box shows it from now on.
       if (stated) setOffer(stated)
-      change(old => ({ ...old, search: { query, job, ended: false, companies: false, more: false }, leads: [], focus: null }))
+      change(old => ({ ...old, search: { query, job, ended: false, companies: false, more: false }, pending: null, leads: [], focus: null, draft: null }))
       say(searching(query), { links: [{ href: leadsHref(job), label: 'Open on Leads' }] })
       return 'started'
     }
     if (r.ok || !j || (r.status >= 500 && !j.error)) return unknown()
+    const running = cRef.current.search
+    if (j.error === 'scan_active' && running?.job && !running.ended) {
+      change(old => ({ ...old, pending: { query, sells: stated } }))
+      say(queued(query))
+      return 'asked'
+    }
     setRefused(startRefusal(r.status, j, billing))
+    say(NOT_STARTED)
     return 'stopped'
   }, [offer, billing, change, say])
 
@@ -179,7 +211,8 @@ export default function HomeSearch() {
 
   const writeTo = useCallback(async (lead: TalkLead) => {
     const at = cRef.current.leads.findIndex(l => l.id === lead.id)
-    if (at >= 0) change(old => ({ ...old, focus: at + 1 }))
+    // The draft on screen until now is no longer the one "send it" means, whether or not this one is written.
+    change(old => ({ ...old, focus: at >= 0 ? at + 1 : old.focus, draft: null }))
     if (!lead.draft.ok) { say(cannotDraft(lead, lead.draft.reason)); return }
     try {
       const r = await post('/api/outreach', { lead_id: lead.id })
@@ -211,7 +244,7 @@ export default function HomeSearch() {
     if (m.status === 'sent') { change(old => ({ ...old, draft: null })); say(sentTo(shown.to)); return }
     const now = asDraft(m)
     if (!now || (m.status !== 'draft' && m.status !== 'approved')) { fail(null); return }
-    if (now.rev !== shown.rev || now.subject !== shown.subject || now.body !== shown.body) {
+    if (now.rev !== shown.rev || now.subject !== shown.subject || now.body !== shown.body || now.footer !== (shown.footer ?? null)) {
       change(old => ({ ...old, draft: now }))
       say(draftChanged(now.to), { draft: now, links: [{ href: outreachHref(now.id), label: 'Change the words on Outreach' }] })
       return
@@ -242,7 +275,10 @@ export default function HomeSearch() {
     const draftOpen = now.draft !== null
     let r: Response | null = null, j: Record<string, unknown> | null = null
     try {
-      r = await post('/api/talk', { message, search: now.search?.query ?? null, leads: now.leads.map(l => l.company), focus: now.focus, draft: draftOpen }, 60000)
+      r = await post('/api/talk', {
+        message, search: now.pending?.query ?? now.search?.query ?? null,
+        leads: now.leads.map(l => l.company.replace(/\s+/g, ' ').trim().slice(0, TALK_COMPANY_MAX)), focus: now.focus, draft: draftOpen,
+      }, 60000)
       j = await readJson(r)
     } catch { /* no answer reads as no model below */ }
     const turn = r?.ok && j?.turn && typeof j.turn === 'object' ? j.turn as Record<string, unknown> : null
@@ -251,7 +287,7 @@ export default function HomeSearch() {
       // When no model could read it, a first message from a seller whose offer is saved is the search itself, as Home's
       // search box was before the conversation.
       if (!READ_REFUSALS.has(code) && !now.search && offer.length >= 3 && message.length >= 3) return startSearch(message, null)
-      say(talkTrouble(code))
+      say(talkTrouble(code), code === 'no_model' ? { links: [{ href: '/app/settings', label: 'Open Settings' }] } : {})
       return
     }
     const lead = typeof turn.lead === 'number' ? now.leads[turn.lead - 1] : undefined
@@ -259,7 +295,13 @@ export default function HomeSearch() {
     if ((turn.do === 'explain' || turn.do === 'draft') && !lead) say(now.leads.length ? NOT_ON_LIST : NO_LEADS_YET)
     else if (turn.do === 'explain' && lead) explain(lead)
     else if (turn.do === 'draft' && lead) await writeTo(lead)
-    else if (turn.do === 'send') await send()
+    else if (turn.do === 'send') {
+      const lastSaid = [...now.items].reverse().find(i => i.from === 'dazl')
+      const shown = now.draft
+      if (!shown) say(NO_DRAFT)
+      else if (lastSaid?.from === 'dazl' && lastSaid.draft?.id === shown.id && lastSaid.draft.rev === shown.rev && sendAsSaid(message, now.leads.map(l => l.company))) await send()
+      else say(confirmSend(shown.to), { draft: shown, links: [{ href: outreachHref(shown.id), label: 'Change the words on Outreach' }] })
+    }
     else if (turn.do === 'say' && typeof turn.text === 'string') say(turn.text)
     else say(talkTrouble('unreadable'))
   }, [offer, startSearch, explain, writeTo, send, say])
@@ -289,32 +331,44 @@ export default function HomeSearch() {
   // The search's progress, read every few seconds while it runs: the first listed companies, then each lead as research
   // backs it, then one line when it ends. Reads only; the status read also wakes a queued search, as Leads' does.
   const job = c.search && !c.search.ended ? c.search.job : null
+  const startRef = useRef(startSearch)
+  useEffect(() => { startRef.current = startSearch }, [startSearch])
   useEffect(() => {
     if (!job) return
     let live = true, timer: ReturnType<typeof setTimeout> | undefined
+    // The change asked for while this search ran starts once it has ended.
+    const next = () => {
+      const p = cRef.current.pending
+      if (!p) return
+      change(old => ({ ...old, pending: null }))
+      void startRef.current(p.query, p.sells)
+    }
     const tick = async () => {
       try {
         const s = await fetch(`/api/scan/status?job_id=${job}`, { cache: 'no-store' })
         if (!live) return
-        if (s.status === 404) { change(old => old.search?.job === job ? { ...old, search: { ...old.search, ended: true } } : old); say(LOST_SEARCH); return }
+        if (s.status === 404) { change(old => old.search?.job === job ? { ...old, search: { ...old.search, ended: true } } : old); say(LOST_SEARCH); next(); return }
         const status = s.ok ? String((await readJson(s))?.status ?? '') : ''
         if (!live) return
         if (!cRef.current.search?.companies) {
           const cr = await fetch(`/api/scan/companies?job_id=${job}&offset=0`, { cache: 'no-store' })
           const cj = cr.ok ? await readJson(cr) : null
-          const list = cj?.list as { total?: number; more?: boolean; places?: string[] } | null | undefined
+          const list = cj?.list as { total?: number; more?: boolean; places?: string[]; release?: string } | null | undefined
           const rows = Array.isArray(cj?.companies) ? (cj.companies as Parameters<typeof talkCompany>[0][]) : []
           if (live && list && rows.length && cRef.current.search?.job === job) {
             change(old => old.search ? { ...old, search: { ...old.search, companies: true } } : old)
-            say(companiesFound(Number(list.total) || rows.length, list.more === true, Array.isArray(list.places) ? list.places.slice(0, 3) : []), { companies: rows.slice(0, COMPANIES_SHOWN).map(talkCompany) })
+            const credit = typeof cj?.attribution === 'string' && typeof list.release === 'string' ? { by: cj.attribution, release: list.release } : undefined
+            say(companiesFound(Number(list.total) || rows.length, list.more === true, Array.isArray(list.places) ? list.places.slice(0, 3) : []), { companies: rows.slice(0, COMPANIES_SHOWN).map(talkCompany), credit })
           }
         }
         const lr = await fetch(`/api/leads?job_id=${job}`, { cache: 'no-store' })
         const lj = lr.ok ? await readJson(lr) : null
         if (!live || cRef.current.search?.job !== job) return
+        // A leads read that did not answer says nothing about the search: it is read again, never taken as no leads.
+        if (!Array.isArray(lj?.leads)) throw new Error('leads not read')
         const rows = Array.isArray(lj?.leads) ? lj.leads as (Parameters<typeof talkLead>[0] & { quarantined_at?: number | null; review_reason?: string | null })[] : []
         const shown = new Set(cRef.current.leads.map(l => l.id))
-        const fresh = rows.filter(l => l.quarantined_at == null && !l.review_reason && l.company && !shown.has(l.id)).map(talkLead)
+        const fresh = rows.filter(l => l.quarantined_at == null && !l.review_reason && l.company?.trim() && !shown.has(l.id)).map(talkLead)
         const room = TALK_LEADS_MAX - shown.size
         const add = fresh.slice(0, Math.max(0, room))
         if (add.length) {
@@ -330,6 +384,7 @@ export default function HomeSearch() {
           const toLook = rows.filter(l => l.quarantined_at == null && !!l.review_reason).length
           change(old => old.search ? { ...old, search: { ...old.search, ended: true } } : old)
           say([searchEnded(status, cRef.current.leads.length), toLook ? toCheck(toLook) : ''].filter(Boolean).join(' '), { links: [{ href: leadsHref(job), label: 'Open on Leads' }] })
+          next()
           return
         }
       } catch { /* a missed read is read again on the next tick */ }
@@ -360,6 +415,7 @@ export default function HomeSearch() {
               <span className="talk-meta">{[co.phone, co.email].filter(Boolean).join(' · ') || 'No phone or email listed'}</span>
             </li>)}
           </ul>}
+          {i.from === 'dazl' && i.credit && <p className="talk-meta">Business listings: <a href="https://docs.overturemaps.org/attribution/" target="_blank" rel="noopener noreferrer">{i.credit.by}</a>, release {i.credit.release}. Includes data from Meta, Microsoft and Foursquare, merged and filtered by dazl. Area boundaries © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>.</p>}
           {i.from === 'dazl' && i.leads && <ol className="talk-leads" start={i.first}>
             {i.leads.map(l => <li key={l.id}>
               <strong>{l.company}</strong>
@@ -375,6 +431,7 @@ export default function HomeSearch() {
             <p className="talk-meta">To {i.draft.to}</p>
             <p><strong>{i.draft.subject}</strong></p>
             <p className="talk-body">{i.draft.body}</p>
+            {i.draft.footer && <><p className="talk-meta">Added when it is sent:</p><p className="talk-body">{i.draft.footer}</p></>}
             {c.draft?.id === i.draft.id && c.draft.rev === i.draft.rev &&
               <button type="button" className="btn-ghost btn-sm" disabled={busy} onClick={() => void act('Send it', send)}>Send it</button>}
           </div>}

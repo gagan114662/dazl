@@ -30,7 +30,7 @@ test('counts come from the dates, so a source-reviewed lead (review_reason clear
     request: 'Companies that recently announced opening a new office or facility in the past 180 days',
     days: 180,
     label: 'New search with a 180-day window',
-    note: 'Opens the search form with your request set to the last 180 days. Nothing runs until you press Start search, and that search uses your usual search budget.',
+    note: 'Opens the search form with your request set to the last 180 days. Nothing runs until you send it, and that search uses your usual search budget.',
   })
 })
 

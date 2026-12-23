@@ -54,9 +54,18 @@ export function talkTrouble(code: unknown): string {
   if (code === 'accounting_pending') return 'The cost of an earlier request is still being recorded, so I am paused for a few minutes. Try again shortly.'
   if (code === 'rate_limited') return 'That is a lot of messages in a short time. Wait a few minutes and try again.'
   if (code === 'unreadable') return 'I did not catch that. Could you say it another way?'
+  if (code === 'spend_refused') return 'I cannot read messages right now, and nothing was charged for this one. Try again in a few minutes.'
+  if (code === 'no_model') return 'No AI model is connected for this workspace, so I cannot read messages yet. Settings shows how to connect one.'
+  if (code === 'forbidden') return 'Your role in this workspace cannot ask me to search or write. The workspace owner can change your role.'
   return 'I cannot read messages right now. Try again in a moment.'
 }
 
+// A model reading of "send it" that the page does not act on alone (lib/talk/send-gate.ts): the draft is shown again.
+export const confirmSend = (to: string) => `To send this email to ${to}, press Send it below. I send nothing until you do.`
+// A search start the search route refused: its reason and next step are shown under the message box.
+export const NOT_STARTED = 'That search did not start. The reason is under the message box.'
+// A change asked for while this conversation's search still runs: one search runs at a time, so it starts when this one ends.
+export const queued = (query: string) => `One search runs at a time. I will look for this as soon as the current one ends: ${sentence(query)}`
 export const searching = (query: string) => `I am looking for: ${sentence(query)} Companies that fit will show up here as I find them.`
 
 export function companiesFound(total: number, more: boolean, places: string[]): string {

@@ -9,7 +9,7 @@ import { captureError } from '@/lib/ops/errors'
 import { requestIdOf } from '@/lib/ops/request-log'
 import { interpretTurn, talkInput, type TalkError } from '@/lib/talk/turn'
 
-const STATUS: Record<TalkError, number> = { no_model: 503, spend_limit: 429, accounting_pending: 503, unavailable: 502, unreadable: 502 }
+const STATUS: Record<TalkError, number> = { no_model: 503, spend_limit: 429, accounting_pending: 503, spend_refused: 503, unavailable: 502, unreadable: 502 }
 
 // #2552: one message of Home's conversation, read into one action (lib/talk/turn.ts). It reads the account's saved offer
 // and makes one bounded model call on the account's spend pool; it starts, writes and sends nothing itself.

@@ -15,8 +15,7 @@ import { usableVendor } from '../paid-vendors.ts'
 import { credentialStore, setModelKeyOwner, withModelKeyOwner } from '../ops/model-credential.ts'
 import { offerLine } from '../offer-line.ts'
 import { MAX_QUERY } from '../scan/icp.ts'
-import { TALK_LEADS_MAX, TALK_MESSAGE_MAX } from './limits.ts'
-const COMPANY_MAX = 120
+import { TALK_COMPANY_MAX, TALK_LEADS_MAX, TALK_MESSAGE_MAX } from './limits.ts'
 const SAY_MAX = 400
 // An action is a short JSON object; a say answer is two sentences at most.
 export const TALK_MAX_TOKENS = 400
@@ -29,7 +28,7 @@ export type Turn =
   | { do: 'draft'; lead: number }
   | { do: 'send' }
   | { do: 'say'; text: string }
-export type TalkError = 'no_model' | 'spend_limit' | 'accounting_pending' | 'unavailable' | 'unreadable'
+export type TalkError = 'no_model' | 'spend_limit' | 'accounting_pending' | 'spend_refused' | 'unavailable' | 'unreadable'
 
 const tidy = (v: unknown): string => typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : ''
 
@@ -45,7 +44,7 @@ export function talkInput(body: unknown): { message: string; ctx: Omit<TalkConte
   const leads = b.leads === undefined ? [] : b.leads
   if (!Array.isArray(leads) || leads.length > TALK_LEADS_MAX) return null
   const names = leads.map(tidy)
-  if (names.some(n => n.length < 1 || n.length > COMPANY_MAX)) return null
+  if (names.some(n => n.length < 1 || n.length > TALK_COMPANY_MAX)) return null
   const focus = b.focus === null || b.focus === undefined ? null : b.focus
   if (focus !== null && (!Number.isInteger(focus) || (focus as number) < 1 || (focus as number) > names.length)) return null
   if (b.draft !== undefined && typeof b.draft !== 'boolean') return null
@@ -118,7 +117,11 @@ export async function interpretTurn(db: Database.Database, tenantId: string, mes
     } catch (e) {
       // The call happened but its cost could not be recorded: later calls are refused until that settles, so say so.
       if (spendAccountingFailed(e)) return { error: 'accounting_pending' as const }
-      if (spendRefused(e)) return { error: e.reason === 'over_limit' || e.reason === OWNER_POOL_LIMIT_REASON ? 'spend_limit' as const : 'unavailable' as const }
+      // A refused reservation sent nothing; which refusal it was decides what the person is told. None of them is "no model".
+      if (spendRefused(e)) {
+        if (e.reason === 'over_limit' || e.reason === OWNER_POOL_LIMIT_REASON) return { error: 'spend_limit' as const }
+        return { error: e.reason === 'accounting_unsettled' || e.reason === 'accounting_uncertain' ? 'accounting_pending' as const : 'spend_refused' as const }
+      }
       return { error: 'unavailable' as const }
     }
     const turn = readTurn(text)
