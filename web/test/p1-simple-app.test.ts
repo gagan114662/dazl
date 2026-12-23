@@ -54,12 +54,12 @@ test('Settings is three sections: Plan, Account, Connect your email; every other
   assert.match(page, /<OpenOnHash \/>/)
 })
 
-// The signed-in look is now its own (owner decision 2026-12-12, test/p1-linear-look.test.ts); the home page's tokens stay as they were.
+// The signed-in look is now its own (owner decision 2026-12-12, test/p1-linear-look.test.ts); the public tokens follow the #1601 spec.
 test('the layout file holds spacing only; the look lives in app-linear.css', () => {
   const css = code('app/signed-in-polish.css')
   assert.doesNotMatch(css, /#fff\b|#ffffff|background-color|--canvas|--line\s*:|font-dazl-display/)
   const tokens = read('app/design-tokens.css')
-  for (const [name, value] of [['canvas', '#fdfcf4'], ['ink', '#221d1a'], ['line', '#ddd7cc'], ['surface', '#ffffff']])
+  for (const [name, value] of [['canvas', '#fffff9'], ['ink', '#241e20'], ['line', '#e4e4de'], ['surface', '#ffffff']])
     assert.match(tokens, new RegExp('--color-dazl-' + name + ':\\s*' + value))
 })
 
