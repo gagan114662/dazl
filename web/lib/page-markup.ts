@@ -191,3 +191,21 @@ export function visibleMarkup(html: string): string {
   if (!hiddenDepth) out.push(src.slice(last))
   return out.join('')
 }
+
+// The outermost elements with one of the given names, each with its inner markup. An element inside another one is part of that
+// one, never a container of its own. Comments, scripts and templates are never read for one.
+export function htmlContainers(html: string, names: ReadonlySet<string>): { name: string; body: string }[] {
+  const out: { name: string; body: string }[] = []
+  let open: { name: string; content: number; depth: number } | null = null
+  for (const tag of tags(html, {})) {
+    if (tag.hidden || !names.has(tag.name)) continue
+    if (!tag.closing) {
+      if (!open) open = { name: tag.name, content: tag.end, depth: 1 }
+      else if (tag.name === open.name) open.depth++
+    } else if (open && tag.name === open.name && --open.depth === 0) {
+      out.push({ name: open.name, body: html.slice(open.content, tag.start) })
+      open = null
+    }
+  }
+  return out
+}
