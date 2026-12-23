@@ -12,13 +12,16 @@ const email = 'smoke@example.test'
 const csv = '/api/scan/csv'
 const commenters = '/api/scan/commenters'
 const batchId = '460ecd67dd1cc5df9a739c59'
-const csvBatch = { batch_id: batchId, total: 1, note: null, counts: { pending: 1 }, rows: [{ domain: 'example.com', status: 'pending' }] }
+const pendingCsvRow = { domain: 'example.com', status: 'pending', job_id: null, leads: null, error: null, note: null }
+const csvBatch = { batch_id: batchId, total: 1, note: null, created_at: at, counts: { pending: 1 }, rows: [pendingCsvRow] }
+const resumedCsvBatch = { ...csvBatch, counts: { queued: 1 }, rows: [{ ...pendingCsvRow, status: 'queued', job_id: '041d103eb72c6e8ac65ad9f0', leads: 0 }], quota_stop: false }
 const commentBatch = { batch_id: batchId, total: 1, note: null, job_id: null, context: 'Commented on my post about CRM switching costs', rows: [] }
 const commentCsv = 'profile_url\nhttps://www.linkedin.com/in/import-test-profile-42'
 const personal = { tenant: 'smoke-user', tables: {}, always_retained: [], deletion: null, can_delete: true, deletion_available: true, workspace_kind: 'personal' }
 const team = { ...personal, tenant: 'team-workspace', workspace_kind: 'team', workspace_name: 'Editorial workspace' }
 const current = { tenant_id: personal.tenant, name: 'Personal workspace', kind: 'personal', role: 'owner' }
 const reddit = { platform: 'reddit', allowed: true, supported: true, consent: true, connected: true, enabled: true, last4: '1234', high_risk: true }
+const autopilotState = { enabled: true, paused: false, pause_reason: null, consent_current: true, daily_cap: 20 }
 const response = {
   '/api/auth/email': { email, verified: false, google: false },
   '/api/auth/reauth': { fresh: false, fresh_until: at, method: 'password' },
@@ -28,7 +31,14 @@ const response = {
   '/api/workspace/invitations': { invitations: [] },
   '/api/auth/sessions': { sessions: [{ public_id: 'current', created_at: at, last_seen_at: at, device: 'Chrome on Linux', current: true }, { public_id: 'other', created_at: at, last_seen_at: at, device: 'Safari on macOS', current: false }] },
   '/api/tenant/lifecycle': team,
-  '/api/outreach/autopilot': { available: false, state: { enabled: true }, audit: [] },
+  '/api/outreach/autopilot': {
+    available: false,
+    state: autopilotState,
+    consent: { version: '2026-10-20', text: ['dazl will email leads for you from your own Gmail without asking you first, within the daily limits you set, after the first sends have been approved by you.'] },
+    warmup: 10,
+    max_daily: 50,
+    audit: [],
+  },
   '/api/settings/advanced': { available: true, version: 'v1', platforms: [reddit] },
   '/api/settings/calcom': { configured: false, can_configure: true, secret: null, webhook_url: 'https://example.test/api/webhooks/calcom', bookings: [], now: at },
   '/api/usage': { plan: 'pro' },
@@ -96,7 +106,7 @@ const cases = [
     seed: state => { state['/api/tenant/lifecycle'] = personal }, prep: async (_box, page) => {
       const data = card(page, 'Your data'); await data.getByLabel('Confirm deletion').fill('DELETE'); await button(data, 'Delete this account').click()
     } },
-  { id: 'autopilot', heading: 'Autopilot (email)', section: 'email', label: 'Clear that setting', path: '/api/outreach/autopilot', receipt: { ok: true, state: { enabled: false } }, gone: true,
+  { id: 'autopilot', heading: 'Autopilot (email)', section: 'email', label: 'Clear that setting', path: '/api/outreach/autopilot', receipt: { ok: true, state: { ...autopilotState, enabled: false } }, gone: true,
     change: state => { state['/api/outreach/autopilot'].state.enabled = false } },
   { id: 'connector', section: 'tools', label: 'Turn off', path: '/api/settings/advanced', receipt: { ok: true }, success: 'Session ending in 1234, off',
     box: page => page.locator('#connectors .border-t').filter({ has: page.getByText('Reddit', { exact: true }) }), change: state => { state['/api/settings/advanced'].platforms[0].enabled = false } },
@@ -109,7 +119,7 @@ const cases = [
   { id: 'import-csv', view: leads, summary: 'Bulk import company domains (Pro)', path: csv, receipt: batchReceipt, success: /1 domain imported/,
     control: box => box.locator('input[type="file"]'), act: field => field.setInputFiles({ name: 'domains.csv', mimeType: 'text/csv', buffer: Buffer.from('example.com\n') }),
     retry: box => button(box, 'Retry import').click(), preserved: async box => assert.equal(await box.locator('input[type="file"]').evaluate(el => el.files?.[0]?.name), 'domains.csv') },
-  { id: 'resume-csv', view: leads, summary: 'Bulk import company domains (Pro)', label: 'Resume', path: `${csv}/${batchId}`, receipt: { ...csvBatch, counts: { queued: 1 }, rows: [{ domain: 'example.com', status: 'queued' }] }, success: /1 domains: 1 queued/,
+  { id: 'resume-csv', view: leads, summary: 'Bulk import company domains (Pro)', label: 'Resume', path: `${csv}/${batchId}`, receipt: resumedCsvBatch, success: /1 domains: 1 queued/,
     prep: async box => { await cases.find(c => c.id === 'import-csv').act(box.locator('input[type="file"]')) }, preserved: box => box.getByText('1 domains: 1 waiting').waitFor() },
   { id: 'import-commenters', view: leads, summary: 'Import post commenters (Pro)', label: 'Import', path: commenters, receipt: commentReceipt, success: /1 person imported/,
     prep: async box => { await box.locator('input[maxlength]').fill(commentBatch.context); await box.locator('textarea').fill(commentCsv) },
@@ -173,7 +183,7 @@ try {
       if (failure === 'batch-gone') return route.fulfill({ status: 404, json: { error: 'Not found' } })
       if (failure === 'deletion-stopped' || failure === 'deletion-partial') {
         const step = failure === 'deletion-stopped' ? 'requested' : 'erased'
-        state['/api/tenant/lifecycle'].deletion = { state: step, requested_at: at, policy: { suppressions: 'retain' }, retained: null }
+        state['/api/tenant/lifecycle'].deletion = { state: step, requested_at: at, requested_by: `user:${personal.tenant}`, policy: { suppressions: 'retain' }, retained: null, completed_at: null }
         return failure === 'deletion-stopped'
           ? route.fulfill({ status: 409, json: { ok: false, error: deletionStepError, state: step } })
           : route.fulfill({ json: { ...scenario.receipt, state: step } })
