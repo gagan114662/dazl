@@ -2,7 +2,7 @@ import { jsonLdBodies, sectionMarkup, stripHtml, visibleHtml, visibleMarkup } fr
 import { aboutOfficeEntries, type AboutOffice } from './about-offices.ts'
 import { COMPANY_INBOX_LABEL } from '../discover/card.ts'
 import { companyPhoneKey, contactPageOnSite, phonePageOnSite, primaryCompanyLine, sharedMailboxPageOnSite } from '../discover/company-lines.ts'
-export { contactPageOnSite }
+export { contactPageOnSite, visibleMarkup }
 import { COMPANY_FIRST_ROLE_LABEL, recordCompanyFirstPublishedDisplay, withdrawCompanyFirstPublishedDisplay } from '../people/company-first-published-display.ts'
 import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
 import { strictOwnContactCards } from './strict-own-contacts.ts'
@@ -258,8 +258,14 @@ export function homeHeading(rawHtml: string): string {
   for (const m of html.slice(0, 400_000).matchAll(/<meta\b[^>]*\bproperty\s*=\s*["']og:site_name["'][^>]*\bcontent\s*=\s*["']([^"']{1,200})["']/gi)) { if (parts.length < 8) parts.push(m[1]) }
   return parts.join(' | ').replace(/&amp;/g, '&').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 2000)
 }
+// A listing often adds what the business does after its name ("Hamilton Electricals - Licensed Electrical Contractor"). The name alone is
+// enough when it has two or more words and the page prints it as one of its own name fields (title, h1, og:site_name), never in passing.
+const TAGLINE = /\s+[-|\u2013\u2014\u00b7]\s+[\s\S]*$/
 export function nameOnPage(company: string, homeNorm: string, heading = ''): boolean {
   if (homeNorm.includes(norm(company))) return true
+  const name = company.trim().replace(TAGLINE, ''), short = norm(name)
+  if (name !== company.trim() && name.split(/\s+/).length >= 2 && short.length >= 8 &&
+      heading.split(/\s[-|\u2013\u2014\u00b7:]\s|[|\u2013\u2014\u00b7]/).some(part => norm(part) === short)) return true
   const stem = identityNorm(company)
   if (stem !== norm(company)) {
     for (const seg of heading.split(/\s[|\u2013\u2014\u00b7:-]\s|[|\u2013\u2014\u00b7]/)) {

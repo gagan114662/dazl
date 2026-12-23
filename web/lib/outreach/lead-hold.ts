@@ -7,7 +7,7 @@ import { currentnessHeld, currentnessHeldFromRow, leadEventMissing, leadWindowHe
 import { requiredGateHeld, requiredGatesForRows, SALES_GATE_HELD } from '../scan/held-state.ts'
 import { eventDayVerified, surfaceStoredIntent, TIMING_REQUESTED } from '../scan/scoreboard.ts'
 import { jobWindowDays } from '../scan/window.ts'
-import { heldReason, publishedAddressRefused, type PreviewLead } from '../journey.ts'
+import { heldReason, publishedMailboxDecision, type PreviewLead } from '../journey.ts'
 import { checkedMailboxesForLeads } from '../people/email-pattern.ts'
 import { isUnconfirmedTimingResearch } from '../lead-state.ts'
 import { discoverRecipientRefusal, discoverRecipientRefusalsForJob } from './service.ts'
@@ -25,13 +25,13 @@ export const timingOptsFor = (job: Parameters<typeof jobWindowDays>[0]): TimingO
 }
 
 // Candidate checks are mailbox facts only. They do not become published contacts.
-export function legacyMailboxRefusals(
+export function legacyMailboxDecisions(
   db: Database.Database, tenantId: string, leads: readonly { id: string }[],
   enrichments: Record<string, PreviewLead['enrichments']>,
-): Set<string> {
+): Map<string, ReturnType<typeof publishedMailboxDecision>> {
   const legacy = (leads as readonly (PreviewLead & { source_kind?: string | null })[])
     .filter(lead => lead.source_kind !== 'discover')
-  if (!legacy.length) return new Set()
+  if (!legacy.length) return new Map()
 
   const candidates = checkedMailboxesForLeads(db, tenantId, legacy.map(lead => lead.id))
   const checks: Record<string, NonNullable<PreviewLead['enrichments']>> = {}
@@ -40,9 +40,13 @@ export function legacyMailboxRefusals(
     ;(checks[row.lead_id] ??= []).push({ connector: 'mailbox-check', kind: 'deliverability',
       value: `${row.address}|${verdict}`, label: null, source_url: '', retrieved_at: row.checked_at })
   }
-  return new Set(legacy.filter(lead => publishedAddressRefused({
+  return new Map(legacy.map(lead => [lead.id, publishedMailboxDecision({
     ...lead, enrichments: [...(enrichments[lead.id] ?? []), ...(checks[lead.id] ?? [])],
-  })).map(lead => lead.id))
+  })]))
+}
+
+export function legacyMailboxRefusals(...args: Parameters<typeof legacyMailboxDecisions>): Set<string> {
+  return new Set([...legacyMailboxDecisions(...args)].filter(([, decision]) => decision.refused).map(([id]) => id))
 }
 
 // null = ready; otherwise the first failing check's own words.

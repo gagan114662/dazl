@@ -38,6 +38,26 @@ function inlineText(node: Element): string {
   return parts.join(' ').trim().replace(/\s+/g, ' ')
 }
 
+function visibleText(node: Element): string {
+  if (hidden(node)) return ''
+  const pending = [...node.childNodes].reverse()
+  const parts: string[] = []
+  let length = 0
+  let visited = 0
+  while (pending.length) {
+    if (++visited > 128 || pending.length > 128) return ''
+    const child = pending.pop()!
+    if ('value' in child) {
+      length += child.value.length
+      if (length > 400) return ''
+      parts.push(child.value)
+    } else if (element(child) && !hidden(child) && !/^(?:script|style|template)$/.test(child.tagName)) {
+      for (let i = child.childNodes.length - 1; i >= 0; i--) pending.push(child.childNodes[i])
+    }
+  }
+  return parts.join(' ').trim().replace(/\s+/g, ' ')
+}
+
 function childrenWithoutProse(node: Parent): Element[] {
   if (node.childNodes.some(child => 'value' in child && child.value.trim())) return []
   return node.childNodes.filter(element)
@@ -84,7 +104,8 @@ export function aboutOfficeEntries(markup: string): AboutOffice[] {
       const marker = sectionHeading(node)
       const level = headingLevel(marker)
       if (level) while ((foreignLevels.at(-1) ?? 0) >= level) foreignLevels.pop()
-      const title = level || /^(?:p|header)$/.test(marker.tagName) ? inlineText(marker) : ''
+      const headerText = node.tagName === 'header' ? visibleText(node) : ''
+      const title = otherBusiness.test(headerText) ? headerText : level || /^(?:p|header)$/.test(marker.tagName) ? inlineText(marker) : ''
       if (otherBusiness.test(title)) foreignLevels.push(level)
       if (foreignLevels.length) continue
       if (officeSection.test(title)) {

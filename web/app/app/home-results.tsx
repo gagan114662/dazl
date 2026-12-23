@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react'
 import type { HomeResults } from '@/lib/outreach/home-results'
 import type { HomeReady } from '@/lib/outreach/home-ready'
 import { homeWindowHeading, homeWindowScope, latestLeadsCount } from '@/lib/outreach/hold-words'
+import { signalLabel, bySignalFootnote } from '@/lib/outreach/signal-label'
 import RetrySearch from './leads/retry-search'
 import { unfinishedRuns, type UnfinishedRun } from '@/lib/scan/unfinished-runs'
 import './home-results.css'
@@ -98,15 +99,15 @@ export default function HomeResultsPanel() {
   }, [])
   // GetFoolish/dazl-qa#48: the searches that did not finish, from the list Past scans reads. The public home page sends a person here
   // ("previous activity") when a search fails, so the failed search and its reason are on this page. A read that fails lists none.
-  const [jobs, setJobs] = useState<unknown[] | null>(null)
+  const [jobs, setJobs] = useState<unknown[] | 'failed' | null>(null)
   useEffect(() => {
     void fetch('/api/scan/jobs').then(x => x.ok ? x.json() : Promise.reject(new Error(String(x.status))))
-      .then(j => setJobs(j && typeof j === 'object' && Array.isArray(j.jobs) ? j.jobs : [])).catch(() => setJobs([]))
+      .then(j => setJobs(j && typeof j === 'object' && Array.isArray(j.jobs) ? j.jobs : [])).catch(() => setJobs('failed'))
   }, [])
   if (r === null) return null
   if (r === 'failed') return <p className="home-notice" role="status" data-testid="results-unread">Your last 30 days could not be loaded. Refresh to retry.</p>
   const t = r.tiles
-  const unfinished: UnfinishedRun[] = jobs ? unfinishedRuns(jobs, r.since) : []
+  const unfinished: UnfinishedRun[] = Array.isArray(jobs) ? unfinishedRuns(jobs, r.since) : []
   const readyScans = ready && ready !== 'failed' ? ready.scans ?? [] : []
   // The verdict belongs to one winning lead per company. A later search can find the same company
   // without clearing its checks, so a company name alone must never authorize a readiness label.
@@ -125,7 +126,9 @@ export default function HomeResultsPanel() {
       <span className="home-label">{label}</span>
       <MetricArrow />
     </Link>)
-  // Nothing found, sent or failed yet: Home is the search field alone, with no headings, tiles or small print.
+  // A failed history read is unknown, never an empty workspace: do not invite a duplicate search.
+  if (empty && jobs === 'failed') return <p className="home-notice" role="status" data-testid="history-unread">Recent search history could not be loaded. Refresh to retry.</p>
+  // An empty Home keeps the search field as its next step.
   if (empty && unfinished.length === 0) return null
   const noneReady = !!ready && ready !== 'failed' && ready.ready === 0
   return (
@@ -153,6 +156,17 @@ export default function HomeResultsPanel() {
         </div>
         {noneReady && partial && <p className="home-notice" role="status">{partial}. <Link href={readyHref}>View checked leads</Link></p>}
         {t.replied === null && <p className="home-notice" role="status" data-testid="reading-off">Reply counts are unknown. Check your inbox for replies. New Gmail connections allow sending only. <Link href="/app/settings#gmail">Review mailbox settings</Link>.</p>}
+        {r.by_signal.length > 0 && <div className="home-signals" data-testid="results-by-signal">
+          <h3>Results by signal</h3>
+          <div className="home-signals-scroll"><table>
+            <thead><tr><th scope="col">Signal</th><th scope="col">Leads</th><th scope="col">Contacted</th><th scope="col">Replied</th><th scope="col">Interested</th></tr></thead>
+            <tbody>{r.by_signal.map(s => <tr key={s.signal}>
+              <th scope="row">{signalLabel(s.signal)}</th><td data-label="Leads">{s.leads}</td><td data-label="Contacted">{s.contacted}</td>
+              <td data-label="Replied">{s.replied ?? 'Unknown'}</td><td data-label="Interested">{s.interested ?? 'Unknown'}</td>
+            </tr>)}</tbody>
+          </table></div>
+          <p className="home-count">{bySignalFootnote(t.leads, r.companies, r.unnamed_leads)}. The lead count includes a company once for each search that found it. Contacted counts sent emails. Replied and Interested count conversations.</p>
+        </div>}
         <div className="home-activity">
           {r.latest_leads.length > 0 && <div className="home-column">
             <h3>Latest leads <span className="home-count" data-testid="new-leads">{latestLeadsCount(t.leads, ready)}</span></h3>
@@ -180,7 +194,7 @@ export default function HomeResultsPanel() {
           </div>}
         </div>
       </>}
-      {unfinished.length > 0 && <UnfinishedSearches runs={unfinished} jobs={jobs ?? []} />}
+      {unfinished.length > 0 && <UnfinishedSearches runs={unfinished} jobs={Array.isArray(jobs) ? jobs : []} />}
     </section>
   )
 }
