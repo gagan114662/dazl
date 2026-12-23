@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs'
 import { checkLead, structuredDay } from '../lib/discover/check.ts'
 import type { DiscoveredLead, SeenPage } from '../lib/discover/agent.ts'
 import { discoveredLead } from '../lib/scan/runner.ts'
+import { discoveryHiringDateProven, isDiscoveryHiringLead } from '../lib/scan/timing-proof.ts'
 
 type Rec = { url: string; title: string; company: string; blocks: string[]; text: string }
 const rec = (name: string): Rec => JSON.parse(readFileSync(new URL(`./fixtures/lead-dates-2250/${name}`, import.meta.url), 'utf8')) as Rec
@@ -73,6 +74,17 @@ test('#2250 a public post dates a lead by its SocialMediaPosting.datePublished, 
   const announced = "I'm proud to announce Fieldcrew's $10M Series A led by Harbor Point Capital, with continued support from Keystone Ventures and Northgate Labs, and a new partnership with Meridian Properties."
   const embeds = html({ ...blog, blocks: [...blog.blocks, ...r.blocks] })
   assert.deepEqual([structuredDay(embeds, now, false, new URL(blog.url), announced)?.day, structuredDay(embeds, now, false, new URL(blog.url), announced)?.field], ['2026-03-25', 'BlogPosting.datePublished'])
+})
+
+// The plural wording that dates the posting above names hiring. The same words about someone else do not: a sentence about customers on
+// the same job page takes no posting day, and a buyer's post saying what it is looking for is not a hiring lead, so its own published
+// day is read by the post's rules (wording from careers-quote.test.ts and need-evidence.test.ts).
+test('#2250 only hiring wording takes a posting day: a customer\'s or a buyer\'s "looking for a" does not', () => {
+  const r = rec('job-board-refused.json')
+  const customers = 'Our customers are looking for a faster way to close their books, and finance teams are seeking tools that scale.'
+  assert.equal(discoveryHiringDateProven({ signal: customers, evidence_url: r.url, date: '2026-11-27', date_source: 'page', proof: 'confirmed', date_on_page: true }, 365, new Date('2026-12-20T21:52:27Z')), false)
+  const buyer = "I'm the founder of Tallyline, a B2B SaaS company, and we're looking for a lead list vendor."
+  assert.equal(isDiscoveryHiringLead({ signal: buyer, evidence_url: rec('funding-post.json').url }), false)
 })
 
 // Production 2026-12-22: a job page's lead was shown dated the day dazl read the page. This posting was read that day; the page printed

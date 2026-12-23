@@ -623,7 +623,7 @@ export function profileOnPage(html: string, person: string): string | null {
 // What the proof page itself adds to a confirmed lead: a date (the job board's own record of the posting, else the page's structured
 // data) when the run and the page text gave none, and the named person's LinkedIn profile when the page links it. `html` is dazl's raw
 // read when it has one; otherwise the page is fetched once, and only when something is still missing.
-async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetchImpl: typeof fetch, timeoutMs: number, now: Date, readerMarkup: string | null = null, readAt: number | null = null): Promise<CheckedLead> {
+async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetchImpl: typeof fetch, timeoutMs: number, now: Date, readerRaw: string | null = null, readAt: number | null = null): Promise<CheckedLead> {
   if (c.proof !== 'confirmed') return c
   const needDate = c.date_source !== 'page', needProfile = !!c.person && !c.linkedin_url
   // a day read from the text (relative, or stated) still leaves the typed markup to read: it is the page's own statement, and only it
@@ -662,7 +662,7 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
     // A site that answered the run's reader can refuse this second request (999, 403) or answer it with an empty body: the reader's
     // copy of the same page's markup is then the page's own statement, read by the same rules. A page the site now says is gone (404,
     // 410, or a redirect to its home page) states nothing, and a later read in this check does not ask again.
-    if (!removed && !raw) raw = readerMarkup ?? raw
+    if (!removed && !raw) raw = readerRaw ?? raw
     return raw
   }
   // A reader's visible "Posted" line does not include JSON-LD deadlines.
