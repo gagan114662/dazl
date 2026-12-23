@@ -4,6 +4,7 @@
 // few companies to a question; every name and address is checked here against those pages; the checked people go back to the
 // search host, which shows them beside their company in the list (company-list.tsx) and keeps them for the contact crawler.
 import { SpendRefused } from '../llm/spend-guard.ts'
+import { accountHost } from '../scan/company-identity.ts'
 import { htmlToText } from '../scan/fetch-page.ts'
 import { searchHost } from './company-base.ts'
 import { readTeams, type TeamAsk, type TeamCompany, type TeamRead } from './team-read.ts'
@@ -107,7 +108,8 @@ export async function readListTeams(listId: string, ask: TeamAsk, o: { goOn: (er
       for await (const line of lines(answer.body!)) {
         if (object(line).done === true) { ended = true; return }
         const site = listedSite(line)
-        if (!site) continue
+        // A shared host (a social or directory page) is nobody's own website: the people it prints are not this company's.
+        if (!site || !accountHost(site.website)) continue
         done.sites++
         websites.set(site.id, site.website)
         yield site

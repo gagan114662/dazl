@@ -121,3 +121,19 @@ test('a host answer that ends before its last line keeps what came and says the 
   const done = await readListTeams('f'.repeat(24), async (_prompt, batch) => answer(batch), { fetch, goOn: () => false, together: 1 })
   assert.deepEqual([done.stopped, done.sites, saved.length], ['host_stream_cut', TEAM_READ_COMPANIES + 1, TEAM_READ_COMPANIES + 1])
 })
+
+// A company listed with its page on a shared site (a social or directory host) is not that site: the people printed there are not its people.
+test("a listed website on a shared host is not asked about, and no one is saved for it", { timeout: 10_000 }, async () => {
+  const shared = { ...site(2), company_id: "c2", website: "https://www.facebook.com/harbour-works-2" }
+  const saved: string[] = [], asked: string[] = []
+  const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (String(input).endsWith("/people")) {
+      const rows = JSON.parse(String(init?.body)).rows as { company_id: string }[]
+      saved.push(...rows.map(r => r.company_id))
+      return Response.json({ kept: rows.length })
+    }
+    return new Response([shared, site(1), { done: true }].map(line => JSON.stringify(line) + "\n").join(""))
+  }) as typeof globalThis.fetch
+  const done = await readListTeams("9".repeat(24), async (_prompt, batch) => { asked.push(...batch.map(c => c.id)); return answer(batch) }, { fetch, goOn: () => false, together: 1 })
+  assert.deepEqual([asked, saved, done.sites], [["c1"], ["c1"], 1])
+})
