@@ -24,8 +24,8 @@ export function seedHomeReadyDeliverability(extraCases = false) {
     for (const r of ownSiteBuyerRows(domain)) addEnrichment(db, 'A', id, r)
     addEnrichment(db, 'A', id, { connector: 'sitecrawl', kind: 'email', value: `dana@${domain}`, label: null, confidence: null, source_url: `https://${domain}/contact`, source_date: recent, retrieved_at: NOW })
     if (alternate) {
-      addEnrichment(db, 'A', id, { connector: 'sitecrawl', kind: 'email', value: `dana.buyer@${domain}`, label: null, confidence: null, source_url: `https://${domain}/contact`, source_date: recent, retrieved_at: NOW })
-      addEnrichment(db, 'A', id, { connector: 'scan:deliverability', kind: 'deliverability', value: `dana.buyer@${domain}|accepted`, label: null, confidence: null, source_url: `https://${domain}/contact`, source_date: recent, retrieved_at: NOW })
+      addEnrichment(db, 'A', id, { connector: 'sitecrawl', kind: 'email', value: `dana.reyes@${domain}`, label: null, confidence: null, source_url: `https://${domain}/contact`, source_date: recent, retrieved_at: NOW })
+      addEnrichment(db, 'A', id, { connector: 'scan:deliverability', kind: 'deliverability', value: `dana.reyes@${domain}|accepted`, label: null, confidence: null, source_url: `https://${domain}/contact`, source_date: recent, retrieved_at: NOW })
     }
     if (candidate) db.prepare("INSERT INTO email_candidates (tenant_id, lead_id, person, address, format, verification, checked_at) VALUES ('A', ?, 'Dana Buyer', ?, 'first', 'undeliverable', ?)").run(id, `dana@${domain}`, NOW)
     if (verdict) addEnrichment(db, 'A', id, { connector: 'scan:deliverability', kind: 'deliverability', value: `${domainRow ? `@${domain}` : `dana@${domain}`}|${verdict}`, label: null, confidence: null, source_url: `https://${domain}/contact`, source_date: recent, retrieved_at: NOW })
@@ -37,6 +37,7 @@ export function seedHomeReadyDeliverability(extraCases = false) {
     lead('candidate', null, false, true)
     lead('alternate', 'rejected', false, false, true)
     lead('unknown', null)
+    lead('routing', 'mx_found', true)
   }
   db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = ?").run(J)
   return db

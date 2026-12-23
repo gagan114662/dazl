@@ -1,5 +1,5 @@
-// Review of #1578, route seam: GET /api/leads (real handler, stubbed session, no network) while the recipient check's own read of a
-// discovery lead's published address fails. The list must not serialize that as "not refused": the lead comes back marked unreadable,
+// Review of #1578, route seam: GET /api/leads (real handler, stubbed session, no network) while the recipient check cannot read
+// the suppression ledger for a discovery lead. The list must not serialize that as "not refused": the lead comes back marked unreadable,
 // the card keeps Approve off and says why, and the failure is recorded. While the read works, nothing changes.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -18,13 +18,13 @@ test('#1578 GET /api/leads: an unreadable recipient check is "unreadable" on the
   const real = new Database(':memory:'); migrateAllSqlite(real)
   let unreadable = false
   let reads = 0
-  // The same store, except that the recipient check's read of the published address throws while `unreadable` is on. Every other
+  // The same store, except that the suppression batch throws while `unreadable` is on. Every other
   // statement of the request runs as written.
   const db = new Proxy(real, { get(target, prop) {
     if (prop === 'prepare') return (sql: string) => {
-      const contactEvidence = sql.includes("connector = 'discover' AND kind IN ('person', 'email', 'linkedin')")
-      if (contactEvidence || sql.includes('FROM suppressions') || sql.startsWith('SELECT l.name, l.company_domain FROM leads')) reads++
-      if (unreadable && contactEvidence) throw new Error('synthetic unreadable-query control')
+      const suppressionBatch = sql.startsWith('SELECT email FROM suppressions')
+      if (sql.includes('FROM suppressions') || sql.includes("connector = 'discover' AND kind IN ('person', 'email', 'linkedin')") || sql.startsWith('SELECT l.name, l.company_domain FROM leads')) reads++
+      if (unreadable && suppressionBatch) throw new Error('suppression ledger unavailable')
       return target.prepare(sql)
     }
     const v = Reflect.get(target, prop) as unknown
@@ -61,13 +61,13 @@ test('#1578 GET /api/leads: an unreadable recipient check is "unreadable" on the
     assert.deepEqual([ok.own.refused, ok.own.approve], [null, { ok: true }])
     assert.equal(ok.free.refused, 'personal_email')
     assert.equal(seen.length, 0)
-    // the read fails: neither lead is "not refused", and neither can be approved
+    // A known personal address stays refused even when the ledger cannot be read.
     unreadable = true
     const bad = await read()
-    assert.deepEqual([bad.own.refused, bad.free.refused], ['unreadable', 'unreadable'])
+    assert.deepEqual([bad.own.refused, bad.free.refused], ['unreadable', 'personal_email'])
     assert.deepEqual(bad.own.approve, { ok: false, reason: 'dazl could not check this address just now, so Approve stays off. Reload the page to try again.' })
     assert.equal(bad.free.approve.ok, false)
-    assert.equal(seen.length, 1, 'one operator error per failed evidence batch')
+    assert.equal(seen.length, 1, 'one operator error per failed suppression batch')
     assert.ok(seen.every(r => r.source === 'route' && r.where === '/api/leads' && r.tenant === null))
     // and it clears with the fault: no state was written by the failed read
     unreadable = false
@@ -81,7 +81,7 @@ test('#1578 GET /api/leads: an unreadable recipient check is "unreadable" on the
     reads = 0
     await read(40)
     assert.equal(reads, atTwenty, 'recipient query count stays constant at 20 and 40 leads')
-    assert.equal(reads, 2, 'one evidence read and one suppression read')
+    assert.equal(reads, 2, "one discovery count read and one suppression read, without rereading the visible leads’ evidence")
     const suppress = real.prepare("INSERT INTO suppressions (tenant_id, email, reason) VALUES (?, ?, 'manual')")
     suppress.run('other-tenant', 'dana@northwind-dental.example')
     assert.equal((await read()).own.refused, null)
