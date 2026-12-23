@@ -65,6 +65,22 @@ test('#2259 city headings under the company office heading can also place a gues
   assert.match(result.proof?.label ?? '', /Austin: 870 Canal Avenue/)
 })
 
+test('#2259 an About office heading can spell out the requested postal region', async () => {
+  const about = headingDirectory('Our offices').replace('<h3>Austin</h3>', '<h3>Austin, Texas</h3>')
+  const result = await crawl(about, 'Austin, TX')
+  assert.deepEqual(result.contacts, [mailbox])
+  assert.equal(result.proof?.source_url, aboutUrl)
+  assert.match(result.proof?.label ?? '', /Austin, Texas: 870 Canal Avenue/)
+})
+
+test('#2259 a conflicting region in an About office heading prevents location proof', async () => {
+  const about = headingDirectory('Our offices').replace('<h3>Austin</h3>', '<h3>Austin, Pennsylvania</h3>')
+  const result = await crawl(about, 'Austin, TX')
+  assert.deepEqual(result.contacts, [])
+  assert.equal(result.proof, undefined)
+  assert.match(result.refusal ?? '', /location unconfirmed/)
+})
+
 for (const [heading, about] of [
   ['Our partners', headingDirectory('Our partners')],
   ['Clients', `<section><header><h2>Clients</h2></header><div>${directory}</div></section>`],
