@@ -100,5 +100,7 @@ test('a later plan for another stage does not qualify the announced round', () =
     ['Orbelwick announced its Series A. It is expected to close in March, two years after its seed.', 'series a'],
     ['Proud to announce our seed round. The round has not closed, ahead of a Series A next year.', 'seed'],
     ['Proud to announce our seed round. The round has not closed, ahead of a Series A next year.', null],
+    // The "pleased to announce" reading keeps refusing any qualification; this change does not loosen it.
+    ['Proud to announce our Series A. We plan to raise a Series B next year.', 'series a'],
   ] as const) assert.equal(shows(later, 'Orbelwick', stage), false, `${later} (${stage})`)
 })
