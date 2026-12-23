@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
 import { crawlJob, type Get } from '../lib/connectors/sitecrawl.ts'
-import { countryStreet, countryStreetScope } from '../lib/connectors/country-street-address.ts'
+import { countryStreet, countryStreetScope, evidenceStreetAgreement } from '../lib/connectors/country-street-address.ts'
 import { migrateConnectors } from '../lib/connectors/store.ts'
 import { createQueryJob, migrateScan } from '../lib/scan/store.ts'
 
@@ -112,6 +112,17 @@ test('#2259: a guessed street match cannot borrow another ZIP code or omit it', 
 test('#2259: a matching street and ZIP do not override a conflicting state in the corroborating address', async () => {
   const quote = american.quote.replace('Dallas, TX', 'Los Angeles, CA')
   assert.deepEqual(await run(american, ['United States'], { quote }), [])
+})
+
+test('#2259: a publisher state without a city can contradict a matching street and ZIP', async () => {
+  const address = countryStreet(american.street, 'US')
+  assert.ok(address)
+  const matching = american.quote.replace(' #600W, Dallas, TX,', ', TX')
+  const conflicting = matching.replace(', TX ', ', CA ')
+  assert.equal(evidenceStreetAgreement(address, matching, 'US'), 'agrees')
+  const rows = await run(american, ['United States'], { quote: conflicting })
+  assert.deepEqual({ verdict: evidenceStreetAgreement(address, conflicting, 'US'), enrichmentCount: rows.length },
+    { verdict: 'conflict', enrichmentCount: 0 })
 })
 
 test('#2259: a matching ZIP does not override a country contradiction in the corroborating address', async () => {
