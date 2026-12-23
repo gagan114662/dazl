@@ -12,6 +12,7 @@ import { createJob } from '../../lib/scan/store.ts'
 
 process.env.HERMES_SEARCH_URL = 'http://search.fixture.test:8001'
 const { GET } = await import('../../app/api/scan/companies/export/route.ts')
+const { GET: companiesPage } = await import('../../app/api/scan/companies/route.ts')
 
 type Row = { id: string; name: string; website: string | null; listed_email: string | null; listed_phone: string | null; city: string | null }
 const recorded = JSON.parse(readFileSync(new URL('../fixtures/company-list-1910.json', import.meta.url), 'utf8')) as { id: string; release: string; rows: Row[] }
@@ -104,4 +105,15 @@ test("another account's search downloads nothing and answers like one that does 
   assert.deepEqual(asked, [], 'no company was read for the other account')
   setUser(null)
   assert.equal((await get(job)).status, 401)
+})
+
+// A list is no longer cut at 100,000, so it can hold over a million companies and the page route must reach all of them.
+test('GET /api/scan/companies: a page past the millionth company of a long list is read', async () => {
+  const { db, job } = seed()
+  const list = JSON.parse((db.prepare('SELECT live_progress FROM scan_jobs WHERE id=?').get(job) as { live_progress: string }).live_progress).list
+  db.prepare('UPDATE scan_jobs SET live_progress=? WHERE id=?').run(JSON.stringify({ list: { ...list, total: 1_289_462, kept: 1_289_462 } }), job)
+  setUser(A); host()
+  const res = await companiesPage(new NextRequest(`http://localhost/api/scan/companies?job_id=${job}&offset=1000000`, { method: 'GET' }))
+  assert.equal(res.status, 200)
+  assert.deepEqual(asked, [`/companies/${recorded.id}?offset=1000000&limit=50`])
 })

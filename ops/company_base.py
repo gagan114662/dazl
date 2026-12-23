@@ -431,7 +431,9 @@ class Base:
                 self.room()
                 with gzip.open(part, 'wb', compresslevel=3) as f, open(f'{work}.rows', 'rb') as rows:
                     f.write((json.dumps(head) + '\n').encode())
-                    shutil.copyfileobj(rows, f, 1 << 20)
+                    while chunk := rows.read(1 << 20):
+                        f.write(chunk)
+                        self.room()
                 part.replace(self.lists / f'{key}.gz')
             finally:
                 c.close()

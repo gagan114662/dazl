@@ -202,6 +202,17 @@ class Lists(unittest.TestCase):
             self.assertEqual([p.name for p in store.lists.iterdir()], [], 'no list and no part of one')
             self.assertEqual([p.name for p in store.building.iterdir()], [], 'and no working files')
 
+    def test_the_disk_floor_holds_while_the_list_is_compressed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            release_copy(folder, [place(f'{i:04}', f'Hotel {i}') for i in range(50)])
+            store = base.Base(folder)
+            def room():  # the disk reaches its floor while the compressed list is being written
+                if any(store.lists.glob('*.part')):
+                    raise base.Unusable('not_enough_disk')
+            with mock.patch.object(store, 'room', room), self.assertRaisesRegex(base.Unusable, 'not_enough_disk'):
+                store.build(question())
+            self.assertEqual([p.name for p in [*store.lists.iterdir(), *store.building.iterdir()]], [], 'no list, no part of one, no working files')
+
 
 def awkward(pick):
     """One listing's texts as directories write them, with the spaces, schemes, ports, symbols and odd letters that trip parsers.
