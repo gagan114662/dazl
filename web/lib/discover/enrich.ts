@@ -558,10 +558,14 @@ function readingConflict(company: string, buyer: string, title: string | null, a
     const direct = pattern?.exec(sentence), match = direct ?? stated.exec(sentence)
     if (!match) return false
     const rolePhrase = match[0].slice(0, -match[1].length)
-    if (past(sentence.slice(0, match.index) + rolePhrase)) return false
+    // "former" before an earlier "and" belongs to that earlier role: "former Advisor at Harbor Works and Director at ..." is a
+    // current directorship.
+    if (past(sentence.slice(0, match.index).split(/\s(?:and|or)\s/i).at(-1)! + rolePhrase)) return false
     // Every affiliation printed for the person, each with its role: "Advisor at West Institute and Director at Harbor Works".
+    // A past one is left out, as #2511 leaves out a single past role.
     const [first, ...more] = match[1].split(CO_AFFILIATION)
-    const before = direct ? EARLIER_AFFILIATION.exec(sentence.slice(0, direct.index)) : null
+    const earlier = direct ? EARLIER_AFFILIATION.exec(sentence.slice(0, direct.index)) : null
+    const before = earlier && !past(earlier[0].slice(0, earlier[0].lastIndexOf(earlier[1]))) ? earlier : null
     const affiliations = [
       ...(before ? [{ role: before[0].slice(0, before[0].lastIndexOf(before[1])), employer: before[1] }] : []),
       { role: rolePhrase, employer: first },

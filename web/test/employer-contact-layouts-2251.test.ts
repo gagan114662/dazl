@@ -108,6 +108,18 @@ for (const buyerSide of ['Consultant for Harbor Works', 'speaker at Harbor Works
   assert.equal(verifyContact(harborLead, harborCandidate(email, url), seen).email, null)
 })
 
+// A past role printed before the proposed one belongs to that earlier role alone.
+for (const [wording, email, expected] of [
+  ['Alex Ellis, former Advisor at Harbor Works and Director at West Agency LLC', 'alex@westagency.example', null],
+  ['Alex Ellis, former Advisor at Harbor Works and Director at West Agency LLC', 'alex@consultant.example', null],
+  ['Alex Ellis, formerly at Harbor Works and now Director at West Agency LLC', 'alex@westagency.example', null],
+  ['Alex Ellis, former Director at West Agency LLC', 'alex@consultant.example', 'alex@consultant.example'],
+  ['Alex Ellis, former Advisor at West Institute LLC and Director at Harbor Works', 'alex@westinstitute.example', 'alex@westinstitute.example'],
+] as const) test(`#2251 "${wording}" ${expected ? 'keeps' : 'refuses'} ${email} for the proposed director role`, () => {
+  const { url, seen } = teamPage(`${wording} ${email}`)
+  assert.equal(verifyContact(harborLead, harborCandidate(email, url), seen).email, expected)
+})
+
 test('#2251 a person whose stated employers are all shown to be other organisations loses an unrelated mailbox too', () => {
   const url = 'https://harbor-works.example/team', email = 'alex@consultant.example'
   const page = { url, title: 'Team', page_age: null, text: `Alex Ellis Director at West Institute LLC and Advisor at East Lab Inc ${email}` }
