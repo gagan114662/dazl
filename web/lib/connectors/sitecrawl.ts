@@ -1,7 +1,7 @@
 import { jsonLdBodies, sectionMarkup, stripHtml, visibleHtml, visibleMarkup } from '../page-markup.ts'
 import { aboutOfficeEntries, type AboutOffice } from './about-offices.ts'
 import { COMPANY_INBOX_LABEL } from '../discover/card.ts'
-import { companyPhoneKey, contactPageOnSite, phonePageOnSite, primaryCompanyLine } from '../discover/company-lines.ts'
+import { companyPhoneKey, contactPageOnSite, phonePageOnSite, primaryCompanyLine, sharedMailboxPageOnSite } from '../discover/company-lines.ts'
 export { contactPageOnSite, visibleMarkup }
 import { COMPANY_FIRST_ROLE_LABEL, recordCompanyFirstPublishedDisplay, withdrawCompanyFirstPublishedDisplay } from '../people/company-first-published-display.ts'
 import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
@@ -1069,11 +1069,12 @@ const titleNorm = (s: string) => s.toLowerCase().normalize('NFKD').replace(/\p{M
 // Run 679a7354 (HowGood): the lead's own ATS posting is the employer's own record. "Reports to: <Name>, <Title>" there names a person the
 // company itself published; it counts as a buyer only when the name is a person's name (not a title) and the title is a requested buyer role.
 export const COMPANY_ROUTE_LABEL = "the company's own published role mailbox: a company contact route, not the buyer's email"
-export function companyRouteRow(found: { kind: string; value: string; url: string }[], site: string, at: number, today: string): Enrichment | null {
+// shared: a mailbox the page prints in two or more named staff sections and its footer (sharedStaffMailboxes), kept from any page of the site.
+export function companyRouteRow(found: { kind: string; value: string; url: string; shared?: boolean }[], site: string, at: number, today: string): Enrichment | null {
   // An inbox on a customer-hosted page is not the host company's contact.
   // Keep the exact public URL. Never truncate a long URL into a different citation.
   const f = found.find(f => f.kind === 'email' && f.value.length <= 254 && f.url.length <= 500 &&
-    sameSite(f.value.split('@')[1] ?? '', site) && contactPageOnSite(f.url, site) &&
+    sameSite(f.value.split('@')[1] ?? '', site) && (f.shared ? sharedMailboxPageOnSite(f.url, site) : contactPageOnSite(f.url, site)) &&
     isFounderRoute({ connector: 'sitecrawl', kind: 'email', value: f.value, source_url: f.url }))
   return f ? { connector: 'sitecrawl', kind: 'company_route', value: f.value.toLowerCase().slice(0, 254), label: COMPANY_ROUTE_LABEL, confidence: null, source_url: f.url.slice(0, 500), source_date: today, retrieved_at: at } : null
 }
@@ -2967,7 +2968,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
       let routeStored = false
       // Owner ruling (#2251): a mailbox this read's own pages print for two or more named people and in their footer is the company's
       // shared mailbox (lib/scan/fetch-page.ts sharedStaffMailboxes), so it can be the company route, after the site's role mailboxes.
-      const routes = [...r.found, ...[...(strictSeenForRead.get(r) ?? [])].flatMap(([url, page]) => page.shared.map(value => ({ kind: 'email', value, url })))]
+      const routes = [...r.found, ...[...(strictSeenForRead.get(r) ?? [])].flatMap(([url, page]) => page.shared.map(value => ({ kind: 'email', value, url, shared: true })))]
       if (companyFirstContacts) {
         // The guarded crawl and old verifier still select this exact buyer.
         // Establishing a name/place-matched probe alone cannot authorize proof.
