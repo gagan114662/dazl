@@ -7,7 +7,10 @@ import type { SearchMarket } from '../scan/search-market.ts'
 import { resolvePlace } from './free-buyer-lanes.ts'
 
 export interface CompanyList { id: string; release: string; total: number; kept: number; with_website: number; with_email: number; more?: boolean; places: string[]; kinds: string[] }
-export interface ListedCompany { id: string; name: string; category: string | null; website: string | null; own_site: boolean; listed_email: string | null; listed_phone: string | null; address: string | null; city: string | null; region: string | null; country: string | null; locations: number; sources: string[] }
+export interface ListedCompany { id: string; name: string; category: string | null; website: string | null; own_site: boolean; listed_email: string | null; listed_phone: string | null; address: string | null; city: string | null; region: string | null; country: string | null; locations: number; sources: string[]; filings?: ListedFiling[] }
+// #2550 step 4: an SEC Form D filing ops/company_signals.py joined to the company by its name and its phone or town. It is not proof
+// of anything until its own page is read (buyer-research-agent.ts filedSign).
+export interface ListedFiling { id: string; kind: 'funding' | 'offering' | 'acquisition'; date: string; url: string }
 export const LIST_ATTRIBUTION = 'Overture Maps Foundation, overturemaps.org'
 export const LIST_PAGE = 50
 /** The most companies the search host sends in one answer (MAX_PAGE in ops/company_base.py, which refuses a larger ask). */
@@ -31,13 +34,25 @@ export function companyList(v: unknown): CompanyList | null {
   return { id, release, total, kept, with_website, with_email, ...(l.more === true ? { more: true } : {}), places: texts(l.places, MAX_PLACES, 120), kinds: texts(l.kinds, 12, 80) }
 }
 
+const FILING_KINDS: ReadonlySet<unknown> = new Set(['funding', 'offering', 'acquisition'])
+// Only a filing whose address is its own page on SEC's EDGAR, the one its accession number names, as ops/company_signals.py writes it.
+function filings(v: unknown): ListedFiling[] {
+  return (Array.isArray(v) ? v : []).flatMap(s => {
+    const id = text(s?.id, 20), date = text(s?.date, 10), url = text(s?.url, 200)
+    const cik = /^https:\/\/www\.sec\.gov\/Archives\/edgar\/data\/(\d{1,10})\//.exec(url ?? '')?.[1]
+    if (s?.source !== 'sec-form-d' || !id || !/^\d{10}-\d\d-\d{6}$/.test(id) || !date || !/^\d{4}-\d\d-\d\d$/.test(date) || !FILING_KINDS.has(s.kind) ||
+      !cik || url !== `https://www.sec.gov/Archives/edgar/data/${cik}/${id.replace(/-/g, '')}/${id}-index.htm`) return []
+    return [{ id, kind: s.kind, date, url }]
+  }).slice(0, 3)
+}
+
 function listed(v: unknown): ListedCompany[] {
   return (Array.isArray(v) ? v : []).flatMap(r => {
     const id = text(r?.id, 80), name = text(r?.name, 200)
     if (!id || !name) return []
     let website = text(r.website, 500)
     try { if (!website || !/^https?:$/.test(new URL(website).protocol)) website = null } catch { website = null }
-    return [{ id, name, category: text(r.category, 80), website, own_site: r.own_site === true && !!accountHost(website), listed_email: text(r.listed_email, 254), listed_phone: text(r.listed_phone, 40), address: text(r.address, 200), city: text(r.city, 100), region: text(r.region, 100), country: text(r.country, 2), locations: count(r.locations) ?? 1, sources: texts(r.sources, 12, 60) }]
+    return [{ id, name, category: text(r.category, 80), website, own_site: r.own_site === true && !!accountHost(website), listed_email: text(r.listed_email, 254), listed_phone: text(r.listed_phone, 40), address: text(r.address, 200), city: text(r.city, 100), region: text(r.region, 100), country: text(r.country, 2), locations: count(r.locations) ?? 1, sources: texts(r.sources, 12, 60), filings: filings(r.signals) }]
   })
 }
 

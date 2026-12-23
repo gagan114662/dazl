@@ -1,5 +1,5 @@
 import {discoveryHiringDateProven,isDiscoveryHiringLead} from '../scan/timing-proof.ts'
-import {reasonLimitDays} from '../discover/reason-dates.ts'
+import {reasonAgeDays,reasonLimitDays,reasonStale} from '../discover/reason-dates.ts'
 import {emailsInHtml} from '../scan/emails-in-html.ts'
 import {isGenericInbox} from '../outreach/generic-inbox.ts'
 import {inWideArea,WIDE_AREA_PROMPT} from './wide-area.ts'
@@ -9,7 +9,8 @@ import {isPeoplePage,peoplePageKind} from './people-pages.ts'
 import {companyKey,hasPhrase} from '../scan/evidence.ts'
 import {accountHost} from '../scan/company-identity.ts'
 import {dateMentions,eventYears} from '../scan/date-in-text.ts'
-import {companyOnPage,isShown,quoteOnPage,wholeLineStatement,wholeStatementOnPage,type CheckedLead,type Qualification} from '../discover/check.ts'
+import {companyOnPage,dayOnPage,isShown,quoteOnPage,wholeLineStatement,wholeStatementOnPage,type CheckedLead,type Qualification} from '../discover/check.ts'
+import type {ListedFiling} from './company-base.ts'
 import type {SeenPage} from '../discover/agent.ts'
 import {evidenceExcerpt,nonSalesMailbox,verifyBuyerEvidence} from './hermes-verify.ts'
 import {requestRules} from '../discover/request-rules.ts'
@@ -303,6 +304,22 @@ function requestedDatedSign(brief:string,dated:CheckedLead):boolean{
   [],{query,icp:null,salesGatePassed:false,competitors:null,now:Date.now()})).truth
  return (!plan.root||proved(plan)==='pass')&&(!whole.root||proved(whole)!=='fail')
 }
+// #2550 step 4: an SEC Form D filing the business list joined to a company is its dated proof only when the filing's own SEC page
+// says so: the page is that filing (its accession number), names the company, prints the filing day and is a Form D. The amounts the
+// filing reports are not on that page, so the reason says only what the page does. The request's own conditions still decide.
+const FORM_D_TITLE='Form D - Notice of Exempt Offering of Securities'
+function filedSign(current:CheckedLead,filing:ListedFiling,age:number,page:SeenPage|null,brief:string):CheckedLead|null{
+ const text=page?.text??''
+ if(!text.includes(filing.id)||!companyOnPage(current.company,text)||!dayOnPage(filing.date,text)||!quoteOnPage(FORM_D_TITLE,text))return null
+ const dated:CheckedLead={...current,signal:'Filed a Form D notice of an exempt offering of securities with the SEC',signal_date:filing.date,evidence_url:filing.url,
+  evidence_quote:FORM_D_TITLE,proof:'confirmed',proof_read_by:'dazl',quote_on_page:true,signal_seen:true,claim_lacks:[],date_on_page:true,page_age:null,
+  date:filing.date,date_source:'page',reason_age_days:age}
+ for(const k of ['event_kind','alternate_evidence','signal_by','proof_check','unconfirmed_conditions','contradicted_conditions','date_on_page_field','date_proof',
+  'date_record_url','date_certain','reason_stale','reason_date'] as const)delete dated[k]
+ // A Form D is a notice of money raised or being raised; one for a business combination is not funding, and stays untyped.
+ if(filing.kind!=='acquisition')dated.event_kind='funding'
+ return requestedDatedSign(brief,dated)?dated:null
+}
 export async function researchBuyer(lead:CheckedLead,context:{location:string;offer:string|null;roles:string[];customer_kinds?:string[];brief?:string;rival_kinds?:string[]},deps:ResearchDeps):Promise<CheckedLead>{
  const pages=new Map<string,SeenPage>((deps.initialEvidence??[]).map(p=>[p.url,{...p}]))
  const mx=new Map<string,boolean>(),done=new Map<string,string>(),finishes=new Map<string,number>(),unreadable=new Set<string>()
@@ -498,10 +515,15 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   // The kind of event the old proof was labelled with does not pass to the new one (the model names none), so the new proof is untyped.
   // It shares the people lookup's rest, and a buyer whose research stopped on the scan's budget or whose proof left a condition of the
   // request unconfirmed gets none.
-  if(!signSearched&&deps.fitCheck&&reason!=='research_budget_stopped'&&checked.proof==='confirmed'&&isShown(checked)&&!checked.buyer_excluded&&
+  if(!signSearched&&reason!=='research_budget_stopped'&&checked.proof==='confirmed'&&isShown(checked)&&!checked.buyer_excluded&&
    !checked.unconfirmed_conditions?.length&&!(checked.date&&checked.date_source==='page')&&!checked.date_on_page){
    signSearched=true
-   if(!peopleLookupResting())try{
+   // A company from the business list may carry the SEC filings joined to it (#2550 step 4). Its newest one, when young enough to be a
+   // reason, is read on its own SEC page first: it needs no search and no question to the model. Otherwise the web look goes on as before.
+   const filing=lead.listed_filings?.[0],age=filing?reasonAgeDays(filing.date,new Date()):null
+   const filed=filing&&age!==null&&!reasonStale(age,reasonLimitDays())?filedSign(checked,filing,age,await open(filing.url),context.brief??''):null
+   if(filed){checked=withDatedProof(checked,filed);deps.note?.({dated_sign:true,dated_filing:true})}
+   else if(deps.fitCheck&&!peopleLookupResting())try{
     const found=await timed(()=>deps.search(datedSignQueries(checked.company,context.location,context.brief??'')));searches++
     const hits=found.filter(p=>webUrl(p.url)&&p.url!==checked.evidence_url&&!/linkedin\.com\/in\//i.test(p.url)&&companyOnPage(checked.company,`${p.search_title??p.title??''} ${p.search_snippet??''}`)).slice(0,3)
     for(const p of found)if(webUrl(p.url)&&!pages.has(p.url))pages.set(p.url,p)

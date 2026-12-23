@@ -18,6 +18,7 @@ import itertools
 import json
 import os
 import re
+import sqlite3
 import sys
 import time
 import unicodedata
@@ -31,6 +32,7 @@ CONFIDENCE = 0.6
 MAX_ROWS = 100_000      # kept of one list, best first; the full count is always reported
 MAX_SOURCE_ROWS = MAX_ROWS  # read of one question, the most reachable first, so a whole large country fits the service's memory
 MAX_PAGE = 400
+SIGNALS_PER_ROW = 3     # the newest dated signals sent with each company of a list
 TREE_BYTES = 24_000     # the category question must fit the gateway's 32,000 byte prompt with the brief
 STORE_BYTES = 2_000_000_000
 CHAIN_SITES = 5         # a name or website with this many addresses in the result is a chain, for a search that wants independents
@@ -192,6 +194,7 @@ def merge(rows):
         row['locations'] = len({(folded(g['address']), folded(g['city'])) for g in group})
         row['brand'] = next((g['brand'] for g in group if g['brand']), None)
         row['sources'] = sorted({s for g in group for s in g['sources']})
+        row['members'] = [g['id'] for g in group]
         out.append(row)
     return out
 
@@ -341,7 +344,9 @@ class Base:
             with gzip.open(part, 'wt', encoding='utf-8', compresslevel=5) as f:
                 f.write(json.dumps(head) + '\n')
                 for r in rows[:MAX_ROWS]:
-                    f.write(json.dumps(shown(r), ensure_ascii=False) + '\n')
+                    # The ids of every listing merged into the row, for the signals joined to any of them (signed, below).
+                    members = {'members': r['members']} if len(r['members']) > 1 else {}
+                    f.write(json.dumps({**shown(r), **members}, ensure_ascii=False) + '\n')
             part.replace(self.lists / f'{key}.gz')
             self.trim(key)
         return self.page(key, 0, first)
@@ -357,7 +362,27 @@ class Base:
             os.utime(path)  # a list somebody still opens is kept longest
         except FileNotFoundError:
             raise Unusable('list_not_kept') from None
-        return {**head, 'offset': offset, 'rows': rows}
+        return {**head, 'offset': offset, 'rows': self.signed(head['release'], rows)}
+
+    def signed(self, release, rows):
+        """Each row with the dated signals joined to its company (ops/company_signals.py), newest first. They only add to a row and never
+        decide which rows there are: with no store of them, or one that cannot be read, every row is as listed."""
+        found, path = {}, self.folder / 'signals.sqlite'
+        if rows and path.exists():
+            import company_signals  # here, not at the top: it imports this module
+            try:
+                store = company_signals.Store(path)
+                try:
+                    found = store.signals_for(release, [i for r in rows for i in r.get('members') or [r['id']]])
+                finally:
+                    store.db.close()
+            except sqlite3.Error as error:
+                print(f'company_signals_unread kind={type(error).__name__}', file=sys.stderr, flush=True)
+        for r in rows:
+            got = {(s['source'], s['id']): s for i in r.pop('members', None) or [r['id']] for s in found.get(i, [])}
+            r['signals'] = [{k: s[k] for k in ('source', 'id', 'kind', 'date', 'url')}
+                            for s in sorted(got.values(), key=lambda s: s['date'], reverse=True)[:SIGNALS_PER_ROW]]
+        return rows
 
     def trim(self, keep, most=STORE_BYTES):
         files = sorted(((p.stat().st_mtime, p.stat().st_size, p) for p in self.lists.glob('*.gz')), reverse=True)

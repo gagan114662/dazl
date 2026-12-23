@@ -114,6 +114,42 @@ class Service(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await client.get('/companies/' + '0' * 24)).status, 404)
                     self.assertEqual((await client.post('/companies', data='x')).status, 400)
 
+    async def test_each_company_of_a_list_carries_the_filings_joined_to_it_newest_first(self):
+        # #2550 step 4: the dated SEC Form D filings ops/company_signals.py joined to the base's companies come with each company of a
+        # list, so the search can make one its dated reason. A company merged from two listings carries what either was joined to.
+        # The filings are real ones of the 2026Q3 data set and of the day 2026-12-22.
+        from aiohttp.test_utils import TestClient, TestServer
+        import company_signals
+
+        def filing(accession, cik, kind, day):
+            return {'source': 'sec-form-d', 'id': accession, 'kind': kind, 'date': day, 'first_sale': None, 'amount_sold': None, 'amount_offered': None,
+                    'industry': 'Other', 'name': 'Hotel A', 'city': None, 'region': None, 'country': 'US', 'phone': '',
+                    'url': f'https://www.sec.gov/Archives/edgar/data/{cik}/{accession.replace("-", "")}/{accession}-index.htm'}
+        newer, older = filing('0002170568-26-000001', 2170568, 'funding', '2026-12-22'), filing('0001193125-26-298515', 1860160, 'offering', '2026-08-04')
+
+        def read(release, spec):
+            return [row('a', 'Hotel A', 'https://hotela.example/'), row('b', 'Hotel A', 'https://hotela.example/rooms'), row('c', 'Hotel C')], False
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / 'categories.json').write_text(json.dumps({'release': '2026-12-16.0', 'tree': TREE}))
+            async with TestClient(TestServer(base.app(base.Base(folder, read)))) as client:
+                bare = await (await client.post('/companies', json={**question(), 'first': 5})).json()
+                self.assertEqual([(r['id'], r['signals']) for r in bare['rows']], [('b', []), ('c', [])], 'with no store of filings the list is as listed')
+                store = company_signals.Store(Path(folder) / 'signals.sqlite')
+                store.put('sec-form-d', '2026q4', [newer, older])
+                store.set_joins('2026-12-16.0', [('a', 'sec-form-d', older['id'], 'phone'), ('b', 'sec-form-d', newer['id'], 'town')])
+                store.set_joins('2025-01-01.0', [('c', 'sec-form-d', newer['id'], 'town')])
+                store.db.close()
+                made = await (await client.post('/companies', json={**question(), 'first': 5})).json()
+                page = await (await client.get(f"/companies/{made['id']}?offset=0&limit=5")).json()
+                for rows in (made['rows'], page['rows']):
+                    self.assertEqual([r['id'] for r in rows], ['b', 'c'])
+                    self.assertEqual(rows[0]['signals'], [{k: s[k] for k in ('source', 'id', 'kind', 'date', 'url')} for s in (newer, older)])
+                    self.assertEqual(rows[1]['signals'], [], 'a join made for another release of the base is not this company')
+                    self.assertNotIn('members', rows[0])
+                (Path(folder) / 'signals.sqlite').write_bytes(b'not a database' * 100)
+                broken = await (await client.get(f"/companies/{made['id']}?offset=0&limit=5")).json()
+                self.assertEqual([(r['id'], r['signals']) for r in broken['rows']], [('b', []), ('c', [])], 'a store that cannot be read leaves the list as listed')
+
     async def test_without_the_service_the_search_service_says_so(self):
         from aiohttp.test_utils import TestClient, TestServer
         import transport_launcher
