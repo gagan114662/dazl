@@ -82,7 +82,7 @@ test('#2084 #1862 #1727 #1042: rendered notices belong to the current job and we
   const count = (html: string) => (html.match(/data-testid="free-search-not-used"/g) ?? []).length
   const failed = renderLeads({ ...base, status: 'failed', outcomeNotes: free })
   assert.equal(count(failed), 1)
-  assert.ok(failed.includes("This search didn&#x27;t use up a free search."))
+  assert.ok(failed.includes("You weren&#x27;t charged, and this search didn&#x27;t use up a free search."))
   assert.equal(count(renderLeads({ ...base, status: 'failed', outcomeNotes: { ...free, job: other } })), 0, 'free-search notice for another job')
   assert.equal(count(renderLeads({ ...base, status: 'failed', outcomeNotes: { ...free, freeSearchKept: false } })), 0)
   assert.equal(count(renderLeads({ ...base, status: 'failed', outcomeNotes: null })), 0)
