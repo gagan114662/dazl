@@ -474,9 +474,11 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   }
   // A shown buyer whose proof carries no day the page states (production 2026-12: 127 of the last 135 leads, most proved by a sentence
   // saying what the company does) gets one look for a dated sign of this organisation: one search call of up to two queries, up to three
-  // results whose title or snippet names it, and the model's pick of one sentence from them. The usual check decides: only a confirmed proof whose day the
-  // page itself states replaces the undated one, and the contact stays as it was verified. It shares the people lookup's rest, and a
-  // buyer whose research stopped on the scan's budget or whose proof left a condition of the request unconfirmed gets none.
+  // results whose title or snippet names it, and the model's pick of one sentence from them. The usual check decides: only a confirmed
+  // proof whose day the page itself states replaces the undated one, and the contact stays as it was verified. The kind of event the old
+  // proof was labelled with does not pass to the new one (the model names none), so the new proof is untyped. It shares the people
+  // lookup's rest, and a buyer whose research stopped on the scan's budget or whose proof left a condition of the request unconfirmed
+  // gets none.
   if(!signSearched&&deps.fitCheck&&reason!=='research_budget_stopped'&&checked.proof==='confirmed'&&isShown(checked)&&!checked.buyer_excluded&&
    !checked.unconfirmed_conditions?.length&&!(checked.date&&checked.date_source==='page')&&!checked.date_on_page){
    signSearched=true
@@ -503,7 +505,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
      const quote=r&&typeof r.evidence_quote==='string'?r.evidence_quote.trim():'',url=r&&typeof r.evidence_url==='string'?r.evidence_url:''
      if(quote&&passages.some(p=>p.url===url)){
       const {domain,person,title,person_source_url,email,email_source_url,linkedin_url}=checked
-      const dated=await verifyBuyerEvidence({...lead,company:checked.company},[...pages.values()],{domain,person,title,person_source_url,email,email_source_url,linkedin_url,signal:quote,evidence_quote:quote,evidence_url:url,signal_date:typeof r!.signal_date==='string'?r!.signal_date:null},undefined,{narrowQuote:true})
+      const dated=await verifyBuyerEvidence({...lead,company:checked.company,event_kind:undefined},[...pages.values()],{domain,person,title,person_source_url,email,email_source_url,linkedin_url,signal:quote,evidence_quote:quote,evidence_url:url,signal_date:typeof r!.signal_date==='string'?r!.signal_date:null},undefined,{narrowQuote:true})
       const day=!!dated.date&&dated.date_source==='page'&&(dated.date_on_page||(dated.date_proof==='ats_structured'&&!!dated.date_record_url))
       const sound=dated.company===checked.company&&dated.evidence_url===url&&companyOnPage(checked.company,quote)&&(!!site||namesPlace(quote,context.location))&&dated.proof==='confirmed'&&isShown(dated)&&dated.quote_on_page&&!dated.buyer_excluded&&
        !dated.proof_check&&!dated.unconfirmed_conditions?.length&&!dated.reason_stale&&dated.date_certain!==false

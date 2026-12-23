@@ -33,10 +33,10 @@ const home = 'https://www.fieldcrew.example/', team = 'https://www.fieldcrew.exa
 const about = 'Today, Fieldcrew powers payroll , compliance , and workforce management for specialty contractors - replacing spreadsheets, paper time cards, and fragmented systems with a single platform built specifically for construction teams.'
 const announced = "I'm proud to announce Fieldcrew's $10M Series A led by Harbor Point Capital, with continued support from Keystone Ventures and Northgate Labs, and a new partnership with Meridian Properties."
 async function research(t: TestContext, pick: Record<string, unknown> | null, page: Rec = blog,
-  { now = '2026-12-21T12:00:00Z', proof = { url: home, quote: about }, domain = 'fieldcrew.example' }: { now?: string; proof?: { url: string; quote: string }; domain?: string | null } = {}) {
+  { now = '2026-12-21T12:00:00Z', proof = { url: home, quote: about }, domain = 'fieldcrew.example', kind }: { now?: string; proof?: { url: string; quote: string }; domain?: string | null; kind?: CheckedLead['event_kind'] } = {}) {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse(now) })
   const seed = { company: 'Fieldcrew', domain: null, person: null, title: null, email: null, signal: about, why: 'Runs payroll for contractors.',
-    evidence_url: home, proof: 'listed', confidence: 'medium' } as CheckedLead
+    evidence_url: home, proof: 'listed', confidence: 'medium', ...(kind ? { event_kind: kind } : {}) } as CheckedLead
   const record = { domain, evidence_url: proof.url, evidence_quote: proof.quote, signal: proof.quote, signal_date: null, person: 'Dana Ruiz',
     title: 'Founder & CEO', person_source_url: team, email: domain ? 'dana.ruiz@fieldcrew.example' : null, email_source_url: domain ? team : null, competitive_relation: 'end_buyer',
     why: 'Runs payroll for contractors.', status: 'complete' }
@@ -70,7 +70,8 @@ test.beforeEach(t => {
 })
 
 test('#2250 an undated buyer takes its own dated sign and keeps its verified contact', async t => {
-  const { lead, searched, asked } = await research(t, { signal: announced, evidence_quote: announced, evidence_url: blog.url, signal_date: null })
+  // The discovery loop labelled the undated proof an expansion; the funding sentence that replaces it is not stored as one.
+  const { lead, searched, asked } = await research(t, { signal: announced, evidence_quote: announced, evidence_url: blog.url, signal_date: null }, blog, { kind: 'expansion' })
   assert.equal(searched.length, 1)
   assert.match(searched[0][0], /funding/)
   assert.equal(asked.length, 1)
@@ -79,6 +80,7 @@ test('#2250 an undated buyer takes its own dated sign and keeps its verified con
   assert.deepEqual([lead.person, lead.title, lead.email, lead.email_source_url, lead.why],
     ['Dana Ruiz', 'Founder & CEO', 'dana.ruiz@fieldcrew.example', team, 'Runs payroll for contractors.'])
   assert.equal(discoveredLead(lead, Date.now()).date_status, 'verified')
+  assert.deepEqual([lead.event_kind, discoveredLead(lead, Date.now()).signal_kind], [undefined, undefined])
 })
 
 test('#2250 with no dated sign, one the page does not print, or one printed without a day, the lead stays on its undated proof', async t => {
