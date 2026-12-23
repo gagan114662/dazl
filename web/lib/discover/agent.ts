@@ -6,6 +6,7 @@
 // itself and labels the record; it never hides one.
 import Anthropic from '@anthropic-ai/sdk'
 import { classifyProviderFailure } from '../llm/provider-refusal.ts'
+import { accountSite } from '../scan/company-identity.ts'
 import type { SearchMarket } from '../scan/search-market.ts'
 import { newLeaderPlan, requestAsksForNewLeader } from './new-leader-plan.ts'
 import { profileMarketLines } from './profile-market.ts'
@@ -23,7 +24,7 @@ const MAX_SEARCHES = process.env.DAZL_DISCOVER_SEARCHES
 const MAX_FETCHES = Number(process.env.DAZL_DISCOVER_FETCHES || 12)
 const MAX_CONTINUATIONS = 4
 
-export interface DiscoverInput { query: string; offer?: string | null; today?: Date; maxLeads?: number; maxSearches?: number; maxFetches?: number; exclude?: string[]; profile?: DiscoverProfile | null; profileCarried?: boolean; reviewedSignals?: string[]; market?: SearchMarket }
+export interface DiscoverInput { query: string; offer?: string | null; today?: Date; maxLeads?: number; maxSearches?: number; maxFetches?: number; exclude?: string[]; excludeAccounts?: { company: string; company_domain: string | null }[]; profile?: DiscoverProfile | null; profileCarried?: boolean; reviewedSignals?: string[]; market?: SearchMarket }
 // The customer's saved buyer profile for this play, in their own words. One they reviewed for THIS search narrows the request; the
 // request's own words win where they differ. One carried over unreviewed from an earlier search (profileCarried, #1579) is background
 // only: a new typed request for other buyers ran beside "Toronto agencies hiring an SDR" on production and found nothing, twice.
@@ -64,7 +65,7 @@ export interface DiscoveredLead {
 export interface DiscoverUsage { input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number; searches: number; requests: number; usd: number }
 // A page Claude's own tools returned during the run: a search result (title, and the page's age when the index knows it) or a page it
 // opened (its text). check.ts uses these to tell a proof URL the run really saw from one the model made up.
-export interface SeenPage { url: string; title: string | null; page_age: string | null; text: string | null; navigation_links?: string[]; job_links?: import('../scan/fetch-page.ts').JobLink[]; search_title?:string; search_snippet?: string; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[] }
+export interface SeenPage { url: string; title: string | null; page_age: string | null; text: string | null; lined?: string; navigation_links?: string[]; job_links?: import('../scan/fetch-page.ts').JobLink[]; search_title?:string; search_snippet?: string; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[] }
 export interface DiscoverResult { leads: DiscoveredLead[]; usage: DiscoverUsage; stop: string; model: string; note: string | null; seen: SeenPage[]; parse_counts?: ParseDropCounts }
 
 // #1589, #1590, #1592: the hiring, new-person-in-role and company-event rules apply only when the request asks for that signal.
@@ -110,6 +111,20 @@ const host = (v: unknown): string | null => {
   return /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/.test(s) ? s : null
 }
 
+// A reported site can disambiguate a namesake, but the proof URL is not necessarily the company's site.
+export function sameDiscoveryAccount(a: Pick<DiscoveredLead, 'company' | 'domain'>, b: Pick<DiscoveredLead, 'company' | 'domain'>): boolean {
+  return a.company.toLowerCase() === b.company.toLowerCase() && accountSite(a.domain) === accountSite(b.domain)
+}
+
+export function sameDiscoveryProof(a: DiscoveredLead, b: DiscoveredLead): boolean {
+  return a.company.toLowerCase() === b.company.toLowerCase() && a.evidence_url === b.evidence_url &&
+    a.evidence_quote === b.evidence_quote && a.signal === b.signal && a.signal_date === b.signal_date
+}
+
+export function discoveryContactRank(lead: DiscoveredLead): number {
+  return (lead.email && lead.email_source_url ? 2 : 0) + (lead.person && lead.person_source_url ? 1 : 0)
+}
+
 // The model's final text -> lead records. Anything that is not a company with a signal and a proof URL is dropped here,
 // because without those three there is nothing to show or check.
 export function parseLeads(text: string, max: number): { leads: DiscoveredLead[]; note: string | null; parse_counts?: ParseDropCounts } {
@@ -117,7 +132,7 @@ export function parseLeads(text: string, max: number): { leads: DiscoveredLead[]
   let raw: unknown
   try { raw = JSON.parse(m ? m[1] : text) } catch { return { leads: [], note: 'unreadable answer' } }
   const o = (raw && typeof raw === 'object' ? raw : {}) as { leads?: unknown; note?: unknown }
-  const out: DiscoveredLead[] = [], seen = new Set<string>()
+  const out: DiscoveredLead[] = []
   const items = Array.isArray(o.leads) ? o.leads : []
   // Raw includes any entries past the existing accepted-lead cap, where parsing stops.
   const parse_counts = parseDropCounts(items.length)
@@ -128,16 +143,18 @@ export function parseLeads(text: string, max: number): { leads: DiscoveredLead[]
       parse_counts[missingParserField(company, signal)]++
       continue
     }
-    const key = company.toLowerCase()
-    if (seen.has(key)) { parse_counts.duplicate++; continue }
-    seen.add(key)
+    const domain = host(l.domain)
+    if (out.some(prior => sameDiscoveryAccount(prior, { company, domain }))) {
+      parse_counts.duplicate++
+      continue
+    }
     const person = str(l.person, 120) || null
     const linkedin = httpUrl(l.linkedin_url)
     const alternate = l.alternate_evidence as { url?: unknown; quote?: unknown; date?: unknown } | null | undefined
     const alternateUrl = httpUrl(alternate?.url), alternateQuote = str(alternate?.quote, 300)
     const eventKind = EVENT_KINDS.find(kind => kind === l.event_kind)   // one of the five words, or nothing
-    out.push({
-      company, signal, evidence_url, domain: host(l.domain), signal_date: day(l.signal_date), evidence_quote: str(l.evidence_quote, 300) || null,
+    const lead: DiscoveredLead = {
+      company, signal, evidence_url, domain, signal_date: day(l.signal_date), evidence_quote: str(l.evidence_quote, 300) || null,
       ...(alternateUrl && alternateQuote ? { alternate_evidence: { url: alternateUrl, quote: alternateQuote, date: day(alternate?.date) } } : {}),
       person, title: person ? str(l.title, 150) || null : null, person_source_url: person ? httpUrl(l.person_source_url) : null,
       // a person's own profile only (/in/<name>): a company page is not the person's LinkedIn (#1037)
@@ -145,7 +162,22 @@ export function parseLeads(text: string, max: number): { leads: DiscoveredLead[]
       ...publishedEmail(l.email, l.email_source_url),
       confidence: l.confidence === 'high' || l.confidence === 'low' ? l.confidence : 'medium', why: str(l.why, 300),
       ...(eventKind ? { event_kind: eventKind } : {}),
+    }
+    const site = accountSite(domain)
+    // Only the same claim on the same first-party page can fill a missing site without taking another slot.
+    const repeat = out.findIndex(prior => {
+      const priorSite = accountSite(prior.domain)
+      return (site === null) !== (priorSite === null) && (site ?? priorSite) === accountSite(evidence_url) && sameDiscoveryProof(prior, lead)
     })
+    if (repeat !== -1) {
+      const prior = out[repeat]
+      const [best, other] = discoveryContactRank(lead) > discoveryContactRank(prior) ? [lead, prior] : [prior, lead]
+      const alternate = best.alternate_evidence ?? other.alternate_evidence
+      out[repeat] = { ...best, domain: site ? lead.domain : prior.domain, ...(alternate ? { alternate_evidence: alternate } : {}) }
+      parse_counts.duplicate++
+      continue
+    }
+    out.push(lead)
     if (out.length >= max) break
   }
   parse_counts.accepted = out.length
@@ -159,6 +191,12 @@ export function usd(u: Omit<DiscoverUsage, 'usd'>): number {
 // What the engine is asked, as one message. With a carried profile the request is named as the whole search before the background.
 export function userMessage(input: DiscoverInput, today: string, max: number): string {
   const profile = profileLines(input.profile, input.profileCarried === true, input.market)
+  const accounts = (input.excludeAccounts ?? []).map(row => ({ name: str(row.company, 80), site: accountSite(row.company_domain) })).filter(row => row.name)
+  const scopedNames = new Set(accounts.map(row => row.name.toLowerCase()))
+  const excluded = [...new Set([
+    ...accounts.map(row => row.site ? `${row.name} (${row.site})` : `${row.name} (website unknown; exclude only a repeat without its own website)`),
+    ...(input.exclude ?? []).map(name => str(name, 80)).filter(name => name && !scopedNames.has(name.toLowerCase())),
+  ])].slice(0, 80)
   const marketHint = [
     input.market?.country ? `Search market country ${input.market.country}. The request's specific places take precedence.` : '',
     input.market?.language ? `Prefer sources in language ${input.market.language} when relevant to the request.` : '',
@@ -168,8 +206,7 @@ export function userMessage(input: DiscoverInput, today: string, max: number): s
     ...profile, marketHint,
     input.reviewedSignals?.length ? 'REVIEWED SIGNALS TO LOOK FOR: ' + JSON.stringify(input.reviewedSignals) : '',
     input.profile?.carry_exclude?.length ? `Mandatory exclusions (apply even when the profile above is background): ${input.profile.carry_exclude.map(c => str(c, 200)).filter(Boolean).join('; ')}` : '',
-    // a play that runs again: the companies it already found are not leads this time
-    input.exclude?.length ? `Already found, do not return these companies again: ${input.exclude.slice(0, 80).map(c => str(c, 80)).filter(Boolean).join('; ')}` : '',
+    excluded.length ? `Already found, do not return these companies again: ${excluded.join('; ')}. Where a website is given, exclude only that organisation, not a namesake with a different own website.` : '',
     `Return up to ${max} leads.`].filter(Boolean).join('\n')
 }
 

@@ -1,0 +1,11 @@
+{
+  "company": "BGIS",
+  "country": "Canada",
+  "industry": "facility management",
+  "url": "https://notify.careers/postings/2f8eea83-4281-4680-a195-5e26f83267fc",
+  "fetched": "2026-12-22",
+  "blocks": [
+    "{\"@context\":\"https://schema.org\",\"@type\":\"JobPosting\",\"title\":\"Quality Analyst\",\"description\":\"SUMMARY The Quality Analyst is accountable for supporting the regional Quality Manager with their day-to-day quality and internal audit activities. BGIS is a global leader in integrated facility management services. With a combined team of over 10,000 globally, BGIS relentlessly focuses on delivering innovative service solutions that create value for its clients.\",\"datePosted\":\"2026-12-14T23:31:47.000Z\",\"hiringOrganization\":{\"@type\":\"Organization\",\"name\":\"BGIS\",\"sameAs\":\"https://www.bgis.com/\"},\"employmentType\":\"FULL_TIME\",\"jobLocation\":{\"@type\":\"Place\",\"address\":{\"@type\":\"PostalAddress\",\"addressLocality\":\"Vancouver\",\"addressRegion\":\"British Columbia\",\"addressCountry\":\"Canada\"}}}"
+  ],
+  "text": "Quality Analyst Posted 12/14/2026, 6:31 PM Found by Notify 12/15/2026, 4:55 PM BGIS is a global leader in integrated facility management services. With a combined team of over 10,000 globally, BGIS relentlessly focuses on delivering innovative service solutions that create value for its clients."
+}

@@ -13,7 +13,7 @@ import { claimKeyedJob, runJob } from '../../lib/scan/runner.ts'
 import { createQueryJob, listLeads } from '../../lib/scan/store.ts'
 import { setScanDb } from './tenant-route-db.ts'
 
-for (const dns of ['mx_found', 'no_mx', 'unfinished'] as const) test(`#1980 a crawled published address keeps its separate DNS result (${dns})`, async t => {
+for (const dns of ['mx_found', 'no_mx', 'unfinished', 'timeout_then_mx'] as const) test(`#1980 a crawled published address keeps its separate DNS result (${dns})`, async t => {
   const db = new Database(':memory:')
   t.after(() => db.close())
   migrateAllSqlite(db)
@@ -23,12 +23,14 @@ for (const dns of ['mx_found', 'no_mx', 'unfinished'] as const) test(`#1980 a cr
   saveKey(db, tenant, 'anthropic', 'sk-ant-test', master)
   const company = 'Fern Dental'
   const place = 'Austin, TX'
-  const host = 'ferndental.com'
+  const host = 'fern-dental.example'
   const queries: string[] = []
   t.mock.method(Resolver.prototype, 'resolveMx', async (domain: string) => {
     queries.push(domain)
-    if (dns === 'unfinished') throw Object.assign(new Error('queryMx timed out'), { code: 'ETIMEOUT' })
-    return dns === 'no_mx' ? [{ exchange: '', priority: 0 }] : [{ exchange: 'aspmx.l.google.com', priority: 1 }]
+    if (dns === 'unfinished' || (dns === 'timeout_then_mx' && queries.length === 1)) {
+      throw Object.assign(new Error('queryMx timed out'), { code: 'ETIMEOUT' })
+    }
+    return dns === 'no_mx' ? [{ exchange: '', priority: 0 }] : [{ exchange: `mx.${host}`, priority: 1 }]
   })
   const origin = 'https://' + host
   const evidence = origin + '/careers'
@@ -68,7 +70,8 @@ for (const dns of ['mx_found', 'no_mx', 'unfinished'] as const) test(`#1980 a cr
     },
     crawlGet: async url => ({ status: pages.has(url) ? 200 : 404, body: pages.get(url) ?? '', finalUrl: url }),
   }), 'done')
-  assert.deepEqual(queries, [host])
+  const routed = dns === 'mx_found' || dns === 'timeout_then_mx'
+  assert.deepEqual(queries, dns === 'unfinished' || dns === 'timeout_then_mx' ? [host, host] : [host])
   const at = Math.floor(Date.now() / 1_000)
   const result = await homeReady(tenant, at)
   assert.equal(result.judged, 1)
@@ -76,11 +79,11 @@ for (const dns of ['mx_found', 'no_mx', 'unfinished'] as const) test(`#1980 a cr
   assert.ok(lead)
   const enrichments = enrichmentsForLeads(db, tenant, [lead.id])[lead.id] ?? []
   assert.deepEqual(enrichments.filter(row => row.kind === 'deliverability').map(row => row.value),
-    dns === 'unfinished' ? [] : [`@${host}|${dns}`])
+    dns === 'unfinished' ? [] : [`@${host}|${routed ? 'mx_found' : 'no_mx'}`])
   const route = leadCardSummary({ ...lead, enrichments }).route
   assert.equal(route?.email, address)
-  assert.equal(result.ready, dns === 'mx_found' ? 1 : 0)
-  if (dns === 'mx_found') {
+  assert.equal(result.ready, routed ? 1 : 0)
+  if (routed) {
     assert.match(route?.deliverability.text ?? '', /mail server found, mailbox not checked/i)
     assert.deepEqual(result.scans, [{ job_id: jobId, ready: 1 }])
     assert.equal(result.companies[0]?.details?.email, address)

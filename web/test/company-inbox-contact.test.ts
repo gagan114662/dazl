@@ -95,3 +95,25 @@ test('the crawl\'s company route is the site\'s own contact inbox, never press, 
   assert.equal(row('info@othersite.example'), null, 'another site\'s address')
   assert.equal(row('info@capemetal.example', 'https://directory.example/cape-metal'), null, 'printed on another site')
 })
+
+// Found on dazl.ai 2026-12-23: five well-matched trades companies print service@, dispatch@ or generalinfo@ on their own site and were
+// saved with no email, because only info@, sales@, office@ and the like were read as an inbox.
+test('Batch 5 customer desks count as Ready company inboxes only with positive routing', () => {
+  const read = (local: string, page = site, domain = 'capemetal.example') => companyRouteRow(extractContacts(`<p>Call or write: ${local}@${domain}</p>`, page, 'capemetal.example'), 'capemetal.example', 1, '2026-12-23')
+  for (const desk of ['service', 'dispatch', 'generalinfo', 'general.info', 'estimates', 'quotes', 'ventas', 'vertrieb', 'devis', 'segreteria']) {
+    const email = `${desk}@capemetal.example`
+    const published = read(desk)
+    assert.ok(published, desk)
+    assert.equal(published.value, email, desk)
+    assert.equal(published.source_url, site)
+    assert.ok(isGenericInbox(email), desk + ' is a desk, never a person')
+    const stored = [person, inbox(published.value, published.source_url)].map(row => ({ ...row, connector: 'discover' }))
+    const routed = lead([], { enrichments: [...stored, routedDomain('capemetal.example')] })
+    assert.equal(discoverContact(routed as never)?.companyInbox, true, desk)
+    assert.equal(discoverState(routed as never), 'ready_email', desk)
+    assert.equal(discoverState(lead([], { enrichments: stored }) as never), 'no_contact', desk)
+  }
+  for (const other of ['careers', 'billing', 'support', 'privacy', 'legal', 'accounts', 'service.careers', 'selfservice', 'jason', 'storey', 'shopland', 'noreply']) assert.equal(read(other), null, other)
+  assert.equal(read('service', 'https://directory.example/contact'), null, 'printed on another site')
+  assert.equal(read('service', site, 'otherbiz.example'), null, 'at another business')
+})

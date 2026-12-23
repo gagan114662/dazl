@@ -19,7 +19,7 @@ const LABEL: Record<EmailCheckState, string> = { mx_found: 'MX found', mailbox_a
 const say = (state: EmailCheckState, note: string, at: number | null): EmailCheck => ({ state, label: LABEL[state], note, checked_at: at })
 const MX_FOUND = 'The domain has a mail server. The mailbox itself was not checked.'
 
-// One short DNS question, asked once: a slow or silent resolver is "could not verify", never a long wait and never a guess.
+// Bound each DNS attempt; retry policy belongs to the caller's time and ownership budget.
 const defaultMxLookup: MxLookup = async domain => {
   const { Resolver } = await import('node:dns/promises')
   return new Resolver({ timeout: 2000, tries: 1 }).resolveMx(domain)
@@ -27,17 +27,21 @@ const defaultMxLookup: MxLookup = async domain => {
 
 type PublishedMx = { verdict: 'mx_found' | 'no_mx' | null; note: string; checked_at: number }
 
-export async function lookupPublishedMx(address: string, lookup: MxLookup = defaultMxLookup, at: number = Math.floor(Date.now() / 1000)): Promise<PublishedMx> {
+export async function lookupPublishedMx(address: string, lookup: MxLookup = defaultMxLookup,
+  at: number = Math.floor(Date.now() / 1000), retryTimeoutWhile?: () => Promise<boolean>): Promise<PublishedMx> {
   const result = (verdict: PublishedMx['verdict'], note: string): PublishedMx => ({ verdict, note, checked_at: at })
   const domain = (address.trim().split('@')[1] ?? '').toLowerCase().replace(/\.$/, '')
   if (!domain || emailDomainInvalid(address)) return result(null, 'This address is not on a domain that can receive email.')
   let records: Awaited<ReturnType<MxLookup>>
-  try { records = await lookup(domain) }
-  catch (e) {
-    const code = e && typeof e === 'object' && 'code' in e ? String((e as { code: unknown }).code) : ''
-    if (code === 'ENOTFOUND') return result('no_mx', 'The domain of this address was not found.')
-    if (code === 'ENODATA') return result('no_mx', 'The domain publishes no mail server record.')
-    return result(null, 'The mail server lookup did not finish. Try again later.')
+  for (let attempt = 0; ; attempt++) {
+    try { records = await lookup(domain); break }
+    catch (e) {
+      const code = e && typeof e === 'object' && 'code' in e ? String((e as { code: unknown }).code) : ''
+      if (code === 'ENOTFOUND') return result('no_mx', 'The domain of this address was not found.')
+      if (code === 'ENODATA') return result('no_mx', 'The domain publishes no mail server record.')
+      if (code === 'ETIMEOUT' && attempt === 0 && await retryTimeoutWhile?.()) continue
+      return result(null, 'The mail server lookup did not finish. Try again later.')
+    }
   }
   if (!Array.isArray(records)) return result(null, 'The mail server lookup did not finish. Try again later.')
   if (records.length === 0) return result('no_mx', 'The domain publishes no mail server record.')

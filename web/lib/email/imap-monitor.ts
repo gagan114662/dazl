@@ -117,7 +117,7 @@ export async function syncImapReplies(db: Database.Database, tenantId: string, d
     // step is a single message: one that cannot be read at all is then skipped by name instead of failing every pass.
     const scan = uids.slice(0, limits.maxScan)
     const started = Date.now()
-    let handled = 0, bodies = 0, lastDate: number | null | undefined
+    let handled = 0, bodies = 0, skipped = 0, lastDate: number | null | undefined
     // Whether another step of at most `worst` bytes fits this pass. The first step always does: every pass moves forward.
     const room = (worst: number) => handled === 0 || (session!.bytesRead() + worst <= limits.passBytes && Date.now() - started <= limits.passMs)
     const past = (uid: number, at?: number | null) => {
@@ -127,10 +127,14 @@ export async function syncImapReplies(db: Database.Database, tenantId: string, d
       saveImapPosition(db, tenantId, box.id, { ...done }, attempt)
     }
     // One message bigger than this reader accepts even in part (the server ignored the size asked for). Nothing of it is
-    // kept: it is noted for a person and passed over. The connection is closed by then, so the pass ends here.
+    // kept: it is noted for a person and passed over. The note is dated by when dazl found it, never by the provider's
+    // date for the message: that date can predate a send (an import, clock skew) and would let the set's send checks
+    // ignore the unread item. Nor does it count as a read of anything: it gives the cursor no date. The connection is
+    // closed by then.
     const unreadable = (uid: number) => {
-      auditAt(db, tenantId, 'imap_message_unreadable', 'one message in the mailbox was too large to read and was skipped; if you are expecting a reply, check the mailbox', undefined, undefined, now)
+      auditAt(db, tenantId, 'imap_message_unreadable', 'one message in the mailbox was too large to read and was skipped; if you are expecting a reply, check the mailbox', undefined, box.email.trim().toLowerCase(), now)
       out.reviews++
+      skipped++
       past(uid)
     }
     const tooLarge = (e: unknown) => e instanceof ImapError && e.tooLarge
@@ -182,10 +186,13 @@ export async function syncImapReplies(db: Database.Database, tenantId: string, d
         past(uid, head?.internalDate)
       }
     }
-    // What this pass left for the next: everything listed that it did not get to.
-    const remaining = uids.length - handled
+    // What this pass left for the next: everything listed that it did not get to, and every message it passed over unread.
+    // A passed-over message may be an opt-out, so a pass that skipped one is not a complete read: it does not refresh the
+    // read time that sending waits on. The position still moves on, so the next pass is not stuck behind it.
+    const unread = uids.length - handled
+    const remaining = unread + skipped
     // Nothing left: the position is the end of the mailbox as it was opened (a new position skips mail older than the window).
-    if (remaining === 0 && !ended) done.lastUid = Math.max(done.lastUid, inbox.uidNext - 1)
+    if (unread === 0 && !ended) done.lastUid = Math.max(done.lastUid, inbox.uidNext - 1)
     if (remaining > 0) {
       out.remaining = remaining
       // read only as far as the stored position, not as of now

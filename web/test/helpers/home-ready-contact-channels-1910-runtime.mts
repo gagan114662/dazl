@@ -64,7 +64,8 @@ try {
   assert.equal(byEmail.details?.email, 'lee.rivera@work-email.example')
   assert.equal(home.companies.find(company => company.lead_id === 'personal')?.reason, 'LinkedIn only')
   assert.equal(home.companies.find(company => company.lead_id === 'company')?.reason, 'work email not confirmed')
-  assert.equal(home.companies.find(company => company.lead_id === 'undated')?.reason, 'the signal has no date, so its timing is unknown')
+  // #1592: This search requires a dated opening, not just a company that fits.
+  assert.equal(home.companies.find(company => company.lead_id === 'undated')?.reason, 'no event found')
 } finally {
   db.close()
 }

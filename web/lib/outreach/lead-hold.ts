@@ -2,7 +2,8 @@
 // exactly as GET /api/leads computes them for this lead (gate verdict, time-window and currentness holds, timing-adjusted intent,
 // its enrichments), then lib/journey.ts heldReason. Relative imports only, so scripts (web/scripts/matrix-local.mts) can use it.
 import type Database from 'better-sqlite3'
-import { currentnessHeld, currentnessHeldFromRow, leadWindowHeld, qualificationsFor, windowHeld } from './currentness.ts'
+import { requestedEventMissing } from '../discover/requested-event.ts'
+import { currentnessHeld, currentnessHeldFromRow, leadEventMissing, leadWindowHeld, qualificationsFor, windowHeld } from './currentness.ts'
 import { requiredGateHeld, requiredGatesForRows, SALES_GATE_HELD } from '../scan/held-state.ts'
 import { eventDayVerified, surfaceStoredIntent, TIMING_REQUESTED } from '../scan/scoreboard.ts'
 import { jobWindowDays } from '../scan/window.ts'
@@ -71,7 +72,7 @@ export function leadHoldReason(db: Database.Database, tenantId: string, lead: Re
   const surfaced = surfaceStoredIntent(lead as never, timing)
   const recipientRefused = lead.source_kind === 'discover' ? discoverRecipientRefusal(db, tenantId, lead.id) : null
   const row = { ...lead, recipient_refused: recipientRefused, stored_intent: lead.intent ?? null, ...surfaced, enrichments, day_verified: eventDayVerified(lead as never, { now: at }),   // #1176: a proven day counts
-    window_held: leadWindowHeld(db, tenantId, lead.id, at), currentness_held: currentnessHeld(db, tenantId, lead.id, at), gate_held: requiredGateHeld(db, tenantId, lead.id) !== null }
+    window_held: leadWindowHeld(db, tenantId, lead.id, at), event_missing: leadEventMissing(db, tenantId, lead.id), currentness_held: currentnessHeld(db, tenantId, lead.id, at), gate_held: requiredGateHeld(db, tenantId, lead.id) !== null }
   const preview = row as unknown as PreviewLead
   const mailbox = legacyMailboxStates(db, tenantId, [{ ...preview, icp }], { [lead.id]: preview.enrichments }).get(lead.id)
   if (mailbox) {
@@ -139,7 +140,7 @@ export async function homeHoldBatch(db: Database.Database, tenant: string, ids: 
     return reasonForPreview({
       ...l, ...surfaced, ...(overlay ? { review_reason: SALES_GATE_HELD, confidence: null } : {}),
       recipient_refused: mailboxes.get(l.id)?.unreadable ? 'unreadable' : refusals.get(l.id) ?? null, stored_intent: l.intent ?? null,
-      day_verified: eventDayVerified(l, { now: at }), window_held: windowHeld(l, at),
+      day_verified: eventDayVerified(l, { now: at }), window_held: windowHeld(l, at), event_missing: requestedEventMissing(l),
       currentness_held: current, gate_held: gate, email_cannot_receive_mail: mailboxes.get(l.id)?.refused,
       work_email_ready: mailboxes.has(l.id) ? !!mailboxes.get(l.id)?.email : undefined,
     } as PreviewLead, surfaced.timing)

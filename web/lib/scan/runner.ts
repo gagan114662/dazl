@@ -1,12 +1,15 @@
 import { savedCompetitor } from './competitor-hold.ts'
 import { runClaudeWebSearch, ClaudeSearchError, CLAUDE_SEARCH_MODEL, CLAUDE_COMPANY_FIRST_MAX_CALLS, COMPANY_FIRST_MAX_PUBLISHER_READS, type ClaudeSearchEstimate, type ClaudeSearchUsage } from '../llm/claude-web-search.ts'
 import { skipKinds } from '../search/skip-kinds.ts'
-import type { LiveProgress } from './live-progress.ts'
 import { tableExists } from '../outreach/send-budget.ts'
 import { scanModelProviders } from '../llm/subscription-provider.ts'
 import { onChatgptTest, withChatgptTestIn } from '../llm/chatgpt-test.ts'
 import { reviewedCriteria } from './brief-parts.ts'
 import { hermesSearchEnabled, runHermesDiscovery, seenPage } from '../search/hermes-search.ts'
+import { withCompanyList } from './company-list-store.ts'
+import type { CompanyList } from '../search/company-base.ts'
+import type { LiveProgress } from './live-progress.ts'
+import { readSellerProfile } from '../auth-db.ts'
 import { saveSearchBuyers } from './typed-offer.ts'
 import { searchCapByUser } from './search-cap.ts'
 import { applyCarriedExclusions } from './carry-exclusions.ts'
@@ -1617,9 +1620,10 @@ const ENGINE_MAX_MS = 10 * 60_000   // searches take about 1 to 9 minutes; one s
 const ENGINE_DEADLINE_MARGIN_MS = ENGINE_STOP_GRACE_MS + 2 * ENGINE_REQUEST_TIMEOUT_MS + ENGINE_POLL_MS
 const DISCOVER_SCORE = { high: 85, medium: 65, low: 45 } as const
 // #1592: the kind of company event the discovery loop named, as the lead's stored signal type (lib/scan/score.ts SIGNALS), so the lead
-// is counted and labelled under it wherever a signal type is. "other" has no signal type and stays untyped. A hiring lead keeps
-// hiring's own rules whatever kind came with it. Only a discovery lead is stored this way (finish), and only when nothing graded it.
-const EVENT_SIGNAL_KIND: Record<EventKind, SignalId | null> = { funding: 'raised_funding', expansion: 'expansion', launch: 'product_launch', contract: 'customer_win', other: null }
+// is counted and labelled under it wherever a signal type is. "other" keeps an explicit marker, so a new unclassified event cannot
+// look like a legacy row saved before event types existed. A hiring lead keeps hiring's own rules whatever kind came with it.
+// Only a discovery lead is stored this way (finish), and only when nothing graded it.
+const EVENT_SIGNAL_KIND: Record<EventKind, SignalId | null> = { funding: 'raised_funding', expansion: 'expansion', launch: 'product_launch', contract: 'customer_win', other: 'other_event' }
 const EVENT_SIGNAL_KINDS: ReadonlySet<string> = new Set(Object.values(EVENT_SIGNAL_KIND).filter((kind): kind is SignalId => kind !== null))
 const eventSignalKind = (kind: string | null | undefined): string | null => kind && EVENT_SIGNAL_KINDS.has(kind) ? kind : null
 export function discoveredLead(l: CheckedLead, now: number): VerifiedLead & { signal_kind?: SignalId } {
@@ -1691,9 +1695,14 @@ const RULED_OUT=new Set(['competitor_excluded','outside_service_area','buyer_fit
 // company the research ruled out, or one for which nothing readable was found, is dropped and counted, never listed.
 export const reviewableDiscovery=(l:CheckedLead):boolean=>!l.buyer_excluded&&!(l.contact_research&&(RULED_OUT.has(l.contact_research.reason)||l.contact_research.reason==='no_readable_source'))
 // What the running search has found and is checking, for the progress card. Only the attempt that owns the job writes it.
-export function saveLiveProgress(db: Database.Database, job: Job, progress: LiveProgress): void {
-  db.prepare("UPDATE scan_jobs SET live_progress = ? WHERE id = ? AND user_id = ? AND status = 'running' AND attempts = ?").run(JSON.stringify(progress), job.id, job.user_id, job.attempts)
+function saveProgress(db: Database.Database, job: Pick<Job, 'id' | 'user_id' | 'attempts'>, change: { list?: CompanyList; progress?: LiveProgress }): void {
+  const own = "id = ? AND user_id = ? AND status = 'running' AND attempts = ?", key = [job.id, job.user_id, job.attempts]
+  const row = db.prepare(`SELECT live_progress FROM scan_jobs WHERE ${own}`).get(...key) as { live_progress: string | null } | undefined
+  if (row) db.prepare(`UPDATE scan_jobs SET live_progress = ? WHERE ${own}`).run(withCompanyList(row.live_progress, change), ...key)
 }
+export const saveLiveProgress = (db: Database.Database, job: Pick<Job, 'id' | 'user_id' | 'attempts'>, progress: LiveProgress): void => saveProgress(db, job, { progress })
+// The companies that fit this search (#1910), stored beside its progress and kept when the search ends, however it ends.
+export const saveCompanyList = (db: Database.Database, job: Pick<Job, 'id' | 'user_id' | 'attempts'>, list: CompanyList): void => saveProgress(db, job, { list })
 
 function profileMatch(q: NonNullable<CheckedLead['qualification']>, now: number): Enrichment {
   return { connector: 'discover', kind: 'qualification',
@@ -1849,10 +1858,10 @@ export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, can
     // more restrictive date fields written by discoveryReviewLead.
     if (lead.contact_research && !weak) {
       const updated = db.prepare(`UPDATE leads SET signal=?, evidence_excerpt=?, why=COALESCE(?,why), event_date=?, date_status=?,
-        event_date_proof=?, event_date_proof_note=?, timing_note=?, intent=?
+        event_date_proof=?, event_date_proof_note=?, timing_note=?, intent=?, signal_kind=?
         WHERE id=? AND review_reason IS NULL AND human_confirmed_at IS NULL AND quarantined_at IS NULL`)
         .run(final.signal,final.excerpt,final.why??null,final.event_date,final.date_status,
-          final.event_date_proof??null,final.event_date_proof_note??null,final.timing_note??null,final.intent??null,row.id)
+          final.event_date_proof??null,final.event_date_proof_note??null,final.timing_note??null,final.intent??null,eventSignalKind(final.signal_kind),row.id)
       // Keep the finished company's qualification with its proof. An undated
       // match otherwise stays in Research until every other company finishes.
       if (updated.changes) {
@@ -2151,7 +2160,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   // usedEngine: the engine answered (or may have started a search). engineRefused: the status with which it refused to start one.
   let usedEngine = viaEngine, usedHermes = false, engineRefused: number | null = null
   // The run may spend what was reserved, less a margin for the people pass; a full run is held to the owner's US$1 a request.
-  const builtInRun = () => runDiscovery({ query: job.query!, ...(criteria && profile?.signals.length ? { reviewedSignals: profile.signals } : {}), ...(market.country || market.language ? { market } : {}), offer: sells?.offer ?? sells?.seller ?? null, ...(profile ? { profile, profileCarried } : {}), ...(known.length ? { exclude: known } : {}) },
+  const builtInRun = () => runDiscovery({ query: job.query!, ...(criteria && profile?.signals.length ? { reviewedSignals: profile.signals } : {}), ...(market.country || market.language ? { market } : {}), offer: sells?.offer ?? sells?.seller ?? null, ...(profile ? { profile, profileCarried } : {}), ...(known.length ? { exclude: known, excludeAccounts } : {}) },
     { maxUsd: Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8), ...(small ? (room < DISCOVER_SMALL_MIN_USD ? DISCOVER_TINY_BUDGET : DISCOVER_TRIAL_BUDGET) : {}) },
     { apiKey: key, fetch: fetchImpl, providerFetch, discover, enrich })
 
@@ -2164,10 +2173,12 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     usedHermes = true
     if (!job.watch_id) known.push(...interruptedCompanies(db, job, sells?.offer || sells?.seller || null))
     const result = await runHermesDiscovery(
-      { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, location:job.location, exclude: known, ...(excludeAccounts.length ? { excludeAccounts } : {}), market, skip: sellerSkipKinds(db, job.user_id), criteria, reviewed },
+      { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, location:job.location, exclude: known, ...(excludeAccounts.length ? { excludeAccounts } : {}), market, skip: sellerSkipKinds(db, job.user_id), criteria, reviewed, ownSite: (await readSellerProfile(process.env.DATABASE_URL ? await getDb() : sqliteDb(db), job.user_id).catch(() => null))?.website },
       { apiKey: key, signal: undefined, jobId: job.id,
         readyTarget: configuredWantShown(),
+        onCompanies: list => saveCompanyList(db, job, list),
         readYield: () => discoverJobCounts(sqliteDb(db), job.user_id, job.id),
+        ...(timeLimit ? { timeLeft: () => timeLimit.at - timeLimit.now() } : {}),
         onPlan: async plan=>{ await saveSearchBuyers(process.env.DATABASE_URL?await getDb():sqliteDb(db), job.user_id, sells?.offer ?? null, plan) }, onLeadVerified: websites.publish, onLeadWithdrawn: lead=>withdrawDiscoveryLead(db,job,lead), onDiscoveryProgress: progress=>saveLiveProgress(db,job,progress), onProgress: async()=>{ assertOwned(db,job); if(sharedScanQueue()){const queue=process.env.DATABASE_URL?await getDb():sqliteDb(db);await renewScanLeases(queue,sqliteDb(db),STALE_RUNNING_S)} }, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: hermesSearchEnabled() && (process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === job.user_id && id.trim() !== '*') ? Infinity : searchCapByUser(job.user_id) ?? Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8),
         // A test hands in its own page reader (fetchPage), as every other step of a scan takes it; without one the search reads the web itself.
         ...(fetchPage ? { readPage: async (url: string) => { const page = await fetchPage(url); return page && 'text' in page ? seenPage(url, page) : null } } : {}) }

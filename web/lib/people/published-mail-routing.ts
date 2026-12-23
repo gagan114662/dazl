@@ -64,12 +64,15 @@ async function savePublishedMailRouting(db: Db, { tenantId, jobId, leadIds }: Ro
       else domains.set(domain, [ref])
     }
   }
-  // One bounded DNS lookup per domain, not per lead. Write only while the same attempt owns the scan.
+  // Share each DNS result across all leads at the domain. Retrying and writing both require the same scan owner.
   const groups = [...domains]
   const owner = [tenantId, jobId, job.attempts, job.status]
+  const ownsAttempt = async () => available() && !!(await db.get(OWNED_ATTEMPT, owner)) && available()
   for (let i = 0; i < groups.length && available(); i += 10) {
-    if (!(await db.get(OWNED_ATTEMPT, owner)) || !available()) return
-    const batch = await Promise.all(groups.slice(i, i + 10).map(async ([domain, refs]) => ({ domain, refs, check: await lookupPublishedMx(refs[0].address) })))
+    if (!(await ownsAttempt())) return
+    const batch = await Promise.all(groups.slice(i, i + 10).map(async ([domain, refs]) => ({
+      domain, refs, check: await lookupPublishedMx(refs[0].address, undefined, undefined, ownsAttempt),
+    })))
     await db.tx(function* (tx) {
       if (!available() || !(yield* tx.get(OWNED_ATTEMPT, owner))) return
       for (const { domain, refs, check } of batch) {
