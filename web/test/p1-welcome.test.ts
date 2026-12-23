@@ -36,7 +36,9 @@ test('the 600 character limit uses complete rules, even when clipping them would
   const read = welcomeRead({ ...body, icp: draft })!
   const query = welcomeQuery(read)!
   assert.equal((query + '. Skip: ' + draft.exclude.join('; ')).length, 601)
-  assert.equal(firstSearchBrief(read, query), null)
+  // dazl's own suggestion is never refused (#2491): the last rule is left out whole, and the saved target keeps all four.
+  assert.equal(firstSearchBrief(read, query), query + '. Skip: ' + draft.exclude.slice(0, 3).join('; '))
+  assert.deepEqual(welcomeBuyer(read, query).exclude, draft.exclude)
   draft.exclude[3] = draft.exclude[3].slice(1)
   assert.equal(firstSearchBrief(welcomeRead({ ...body, icp: draft })!, query)?.length, 600)
 })
@@ -98,7 +100,12 @@ test('the full brief counts all confirmed signals and exclusions; oversized cons
   assert.equal(welcome.firstSearchBrief(read, '  Hospitals  in Porto '), 'Hospitals in Porto')
   assert.equal(welcome.firstSearchBrief({ ...read, signals: [], exclude: [] }, search), search)
   const long = { ...read, exclude: Array.from({ length: 6 }, (_, i) => 'x'.repeat(117) + i) }
-  assert.equal(welcome.firstSearchBrief(long, search), null)
+  // Too long for the brief: whole constraints are left out of it, and the saved target, which the search also reads, holds every one.
+  const brief = welcome.firstSearchBrief(long, search)!
+  assert.ok(brief.length <= 600 && brief.endsWith(long.exclude.slice(0, brief.split('; ').length).join('; ')))
+  assert.deepEqual(welcome.welcomeBuyer(long, search).exclude, long.exclude)
+  // Words the person wrote are theirs to shorten: never cut, and never sent without the filters they kept.
+  assert.equal(welcome.firstSearchBrief(long, 'Hospitals in Porto', { signals: false, exclude: true }), null)
 })
 
 test('the greeting uses the account\'s own first name or none; a failed read says why in plain words', () => {
