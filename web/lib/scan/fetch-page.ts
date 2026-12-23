@@ -305,7 +305,7 @@ export function buyerNavigation(html:string,base:string):{navigation_links:strin
   try{
    const u=new URL(decode(href[1]??href[2]??href[3]),from)
    if(u.protocol!=='https:'||u.username||u.password||u.port&&u.port!=='443'||u.hostname.replace(/^www\./,'')!==origin.hostname.replace(/^www\./,''))continue
-   const label=(labels.get(a.index??-1)??'').trim().replace(/[^\p{L}\p{N}]+/gu,'-')
+   const label=(labels.get(a.index??-1)??'').replace(/[^\p{L}\p{N}]+/gu,'-').replace(/^-|-$/g,'')
    const hint=isPeopleNavigationPath('/'+label)?peoplePageKind('/'+label):-1
    if(hint>=0&&(hints.has(u.href)||hints.size<24))hints.set(u.href,Math.min(hints.get(u.href)??hint,hint))
    if(!/staff|team|people|leadership|contact|about|news|press|blog|career|jobs|vacanc|events|project|portfolio|case.stud/i.test(u.pathname+' '+a[2])&&!isPeopleNavigationPath(u.pathname))continue
