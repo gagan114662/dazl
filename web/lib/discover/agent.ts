@@ -121,6 +121,10 @@ export function sameDiscoveryProof(a: DiscoveredLead, b: DiscoveredLead): boolea
     a.evidence_quote === b.evidence_quote && a.signal === b.signal && a.signal_date === b.signal_date
 }
 
+export function discoveryContactRank(lead: DiscoveredLead): number {
+  return (lead.email && lead.email_source_url ? 2 : 0) + (lead.person && lead.person_source_url ? 1 : 0)
+}
+
 // The model's final text -> lead records. Anything that is not a company with a signal and a proof URL is dropped here,
 // because without those three there is nothing to show or check.
 export function parseLeads(text: string, max: number): { leads: DiscoveredLead[]; note: string | null; parse_counts?: ParseDropCounts } {
@@ -166,7 +170,9 @@ export function parseLeads(text: string, max: number): { leads: DiscoveredLead[]
       return (site === null) !== (priorSite === null) && (site ?? priorSite) === accountSite(evidence_url) && sameDiscoveryProof(prior, lead)
     })
     if (repeat !== -1) {
-      if (site) out[repeat] = lead
+      const prior = out[repeat]
+      const best = discoveryContactRank(lead) > discoveryContactRank(prior) ? lead : prior
+      out[repeat] = { ...best, domain: site ? lead.domain : prior.domain }
       parse_counts.duplicate++
       continue
     }

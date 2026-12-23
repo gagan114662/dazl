@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { userMessage } from '../lib/discover/agent.ts'
+import { parseLeads, userMessage } from '../lib/discover/agent.ts'
 import { isShown } from '../lib/discover/check.ts'
 import { runDiscovery } from '../lib/discover/run.ts'
 import { sseEvents, sseResponse } from './helpers/claude-sse.ts'
@@ -28,7 +28,10 @@ const repeatedBranch = { ...branch, domain: 'www.example-first-east.example' }
 const branchSubdomain = { ...branch, domain: 'research.example-first-east.example' }
 const unconfirmed = { ...branch, url: 'https://www.example-first-east.example/news/branch-notice' }
 const unconfirmedPage = { url: unconfirmed.url, text: `${company} shares its holiday hours.` }
+const followupBranch = { ...branch, url: 'https://www.example-first-east.example/news/branch-opening-follow-up' }
+const followupPage = { url: followupBranch.url, text: `February 18, 2025 – ${branch.quote} ${branch.contactLine}` }
 const query = 'Find credit unions named Example First Credit Union that are expanding'
+const publishedContact = { person: 'Taylor Example', title: 'President and CEO', person_source_url: branch.url }
 
 function reply(model: string, value: unknown, pages: { url: string; text: string }[]) {
   return sseResponse(sseEvents({
@@ -54,10 +57,13 @@ const replays = {
   'after a name-only hit': [[unboundBranch], [repeatedBranch, merger]],
   'separate proof without a website': [[unboundBranch, merger]],
   'website resolved by enrichment': [[unboundBranch, unconfirmed]],
+  'enrichment finds a contact on the other confirmed row': [[unboundBranch, followupBranch]],
 }
 for (const [spread, replies] of Object.entries(replays)) test(`#854 the built-in finder preserves proof by account: ${spread}`, async t => {
   t.mock.timers.enable({ apis: ['Date'], now: new Date('2025-04-03T12:00:00Z') })
-  const resolvedByEnrichment = spread === 'website resolved by enrichment'
+  const keepFollowup = spread === 'enrichment finds a contact on the other confirmed row'
+  const resolvedByEnrichment = keepFollowup || spread === 'website resolved by enrichment'
+  const carriesFirstContact = spread === 'after a name-only hit'
   let turns = 0
   let followup = ''
   const providerFetch: typeof fetch = async (input, init) => {
@@ -66,30 +72,44 @@ for (const [spread, replies] of Object.entries(replays)) test(`#854 the built-in
     const request = JSON.parse(String(init?.body))
     const prompt = String(request.messages[0].content)
     if (request.model === 'claude-haiku-5-5') {
-      return prompt.includes(branch.url)
-        ? reply(request.model, { domain: resolvedByEnrichment ? branch.domain : null, person: 'Taylor Example', title: 'President and CEO', person_source_url: branch.url }, [branchPage])
-        : reply(request.model, {}, [])
+      if (prompt.includes(followupBranch.url)) return reply(request.model, { ...publishedContact, person_source_url: followupBranch.url }, [followupPage])
+      if (!prompt.includes(branch.url)) return reply(request.model, {}, [])
+      const contact = keepFollowup ? {} : publishedContact
+      return reply(request.model, { ...contact, domain: resolvedByEnrichment ? branch.domain : null }, [branchPage])
     }
     const sources = replies[turns++]
     assert.ok(sources, 'unexpected extra search pass')
     if (turns === 2) followup = prompt
-    const pages = [branchPage, mergerPage, unconfirmedPage].filter(page => sources.some(source => source.url === page.url))
+    const pages = [branchPage, mergerPage, unconfirmedPage, followupPage].filter(page => sources.some(source => source.url === page.url))
     return reply(request.model, { leads: sources.map(source => ({
       company, domain: source.domain, signal: source.signal, signal_date: source.date,
       evidence_url: source.url, evidence_quote: source.quote,
+      ...(carriesFirstContact && turns === 1 ? publishedContact : {}),
     })) }, pages)
   }
   const run = await runDiscovery({ query, ...(spread === 'capped first answer' ? { maxLeads: 2 } : {}) },
-    { maxUsd: 1, wantShown: resolvedByEnrichment ? 1 : 2 }, { apiKey: 'fixture', providerFetch, judge: null })
+    { maxUsd: 1, wantShown: resolvedByEnrichment ? 1 : 2 }, { apiKey: 'fixture', providerFetch, judge: null, ...(carriesFirstContact ? { enrich: null } : {}) })
   const actual = run.leads.map(lead => [lead.domain, lead.evidence_url, lead.date, isShown(lead), lead.person, lead.person_source_url])
   t.diagnostic(JSON.stringify({ passes: run.passes, leads: actual }))
-  const expected = [[spread === 'separate proof without a website' ? null : branch.domain, branch.url, '2025-02-18', true, 'Taylor Example', branch.url]]
+  const proof = keepFollowup ? followupBranch.url : branch.url
+  const expected = [[spread === 'separate proof without a website' ? null : branch.domain, proof, '2025-02-18', true, 'Taylor Example', proof]]
   if (!resolvedByEnrichment) expected.push([merger.domain, merger.url, '2025-03-25', true, null, null])
   assert.deepEqual(actual, expected)
   assert.equal(run.passes, replies.length)
   assert.equal(turns, replies.length)
   if (spread === 'one answer with a subdomain repeat' || spread === 'capped first answer') assert.equal(run.parse_counts?.duplicate, 1)
   if (spread === 'two passes') assert.match(followup, /Example First Credit Union[^\n]*example-first-east\.example/)
+})
+
+test('#854 an exact proof repeat fills the website without clearing the previously cited contact', () => {
+  const hit = { company, signal: branch.signal, signal_date: branch.date, evidence_url: branch.url, evidence_quote: branch.quote }
+  const parsed = parseLeads(JSON.stringify({ leads: [
+    { ...hit, ...publishedContact, domain: null },
+    { ...hit, domain: branch.domain },
+  ] }), 2)
+  assert.deepEqual(parsed.leads.map(row => [row.domain, row.evidence_url, row.person, row.title, row.person_source_url]), [
+    [branch.domain, branch.url, 'Taylor Example', 'President and CEO', branch.url],
+  ])
 })
 
 test('#854 watch history excludes a known website and an unbound repeat without excluding other known websites', () => {
