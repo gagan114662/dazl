@@ -29,6 +29,7 @@ VERSION = 1  # raised when the same question would give another list: old files 
 # Measured on the release of 2026-12-16 (docs/COMPANY-BASE.md has the samples). Overture's score is only "does this place exist".
 CONFIDENCE = 0.6
 MAX_ROWS = 100_000      # kept of one list, best first; the full count is always reported
+MAX_SOURCE_ROWS = MAX_ROWS  # refuse broader raw matches before Python can materialize an unbounded country-wide result
 MAX_PAGE = 400
 TREE_BYTES = 24_000     # the category question must fit the gateway's 32,000 byte prompt with the brief
 STORE_BYTES = 2_000_000_000
@@ -132,13 +133,21 @@ def names_site(name, host):
 
 
 def shared_hosts(rows):
-    """Websites that carry many businesses' pages (a social network, a booking site, a site builder), told from the rows alone: several
-    differently named businesses are listed on it and it is hardly any of their names."""
-    names = {}
+    """Website hosts that carry many businesses' pages. Group subdomains by their registrable-looking parent so site builders such as
+    one-business-per-subdomain are not mistaken for each business's own site."""
+    groups = {}
     for r in rows:
         if r['host']:
-            names.setdefault(r['host'], {}).setdefault(folded(r['name']), r['name'])
-    return {h for h, group in names.items() if len(group) > 1 and sum(names_site(n, h) for n in group.values()) < 0.3 * len(group)}
+            key = domain(r['host'])
+            entry = groups.setdefault(key, {'hosts': set(), 'names': {}})
+            entry['hosts'].add(r['host'])
+            entry['names'].setdefault(folded(r['name']), r['name'])
+    shared = set()
+    for key, entry in groups.items():
+        names = entry['names']
+        if len(names) > 1 and sum(names_site(n, key) for n in names.values()) < 0.3 * len(names):
+            shared.update(entry['hosts'])
+    return shared
 
 
 def merge(rows):
@@ -191,7 +200,9 @@ def arrange(rows, spec):
     """The finished list: merged, without the seller, the companies already known and (when asked) chains, best first."""
     hosts = {h.lower().removeprefix('www.') for h in spec['exclude_hosts']}
     names = {folded(n) for n in spec['exclude_names']}
-    rows = [r for r in merge(rows) if r['host'] not in hosts and folded(r['name']) not in names]
+    def related(host):
+        return bool(host and any(host == h or host.endswith('.' + h) or h.endswith('.' + host) for h in hosts))
+    rows = [r for r in merge(rows) if not related(r['host']) and folded(r['name']) not in names]
     if spec['independent_only']:
         same = {}
         for r in rows:
@@ -273,13 +284,19 @@ def read_places(c, table, spec):
     out = {}
     for p in spec['places']:
         south, west, north, east = p['box']
+        remaining = MAX_SOURCE_ROWS - len(out)
+        if remaining <= 0:
+            raise Unusable('too_many_listings')
         got = c.execute(f"""
             with near as (select * from {table} where (country = $country or country is null) and x between $west and $east
               and y between $south and $north and list_has_any(kinds, $categories) and not list_has_any(kinds, $rivals) and not list_has_any(also, $rivals))
             select id, name, category, kinds, website, email, phone, address, city, region, country, confidence, brand, sources
-            from near where $shape is null or ST_Contains(ST_GeomFromGeoJSON($shape), ST_Point(x, y))""",
+            from near where $shape is null or ST_Contains(ST_GeomFromGeoJSON($shape), ST_Point(x, y))
+            limit {remaining + 1}""",
             {'west': west, 'east': east, 'south': south, 'north': north, 'categories': spec['categories'], 'rivals': spec['exclude_categories'],
              'country': p['country'], 'shape': json.dumps(p['shape']) if p['shape'] else None}).fetchall()
+        if len(got) > remaining:
+            raise Unusable('too_many_listings')
         for r in got:
             website, host = site_of(r[4])
             out[r[0]] = {'id': r[0], 'name': r[1].strip()[:200], 'category': r[2], 'kinds': r[3], 'website': website, 'host': host,

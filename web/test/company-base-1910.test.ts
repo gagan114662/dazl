@@ -158,8 +158,15 @@ test('the research of the list stops once the search has the ready leads it was 
 test('a short list is researched and the web is searched as well; a request about an event still starts on the web', async () => {
   const few = await search('Few Town, Ontario, Canada', { rows: recorded.rows.slice(0, 5) })
   assert.ok(few.webSearches > 10); assert.ok(few.researched.size >= 3)
-  const event = await search('Event Town, Ontario, Canada', { query: 'Property managers that opened in the last 90 days' })
-  assert.ok(event.webSearches > 10); assert.equal(event.saved!.total, recorded.total)
+  for (const [town, query] of [
+    ['Event Town, Ontario, Canada', 'Property managers that opened in the last 90 days'],
+    ['Funding Town, Ontario, Canada', 'Property managers that just raised funding'],
+    ['Opening Town, Ontario, Canada', 'Property managers opening a new location'],
+  ] as const) {
+    const event = await search(town, { query })
+    assert.ok(event.webSearches > 10, `an event request starts on the web: ${query}`)
+    assert.equal(event.saved!.total, recorded.total)
+  }
 })
 
 test('the list is saved although the plan, and so the whole search, fails', async () => {

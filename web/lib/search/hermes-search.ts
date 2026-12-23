@@ -44,6 +44,7 @@ import {countriesIn,regionsIn,countryOfRegion,isCountryOrRegion} from '../scan/c
 import {placeIn} from '../sources/jobboards.ts'
 import {regionName,storedPlace} from '../scan/stored-placeholders.ts'
 import {appointmentQuery,describesPeople,rolesIn,peopleQueries,combinePeopleQueries,peopleFrom,employerFitPrompt,fittingPeople,personLead,type ProfileLine} from './people-first.ts'
+import { requestAsksForCompanyEvent } from '../discover/company-event-plan.ts'
 
 // Is anything listening at the search service's address? One plain GET of its root: a live service answers at once, with
 // any status (the search app answers 404 there), so an answer of any kind is "reachable". Only a connection that could not be
@@ -131,7 +132,6 @@ const LIST_RESEARCH_MS = 5 * 60_000
 // one search researches: a search of 2026-12-22 used about 11 model requests for each company it researched.
 const LIST_ENOUGH = 40
 // A company of the list as research takes it: a name and its listed website, with nothing about it proven yet.
-const DATED_REQUEST = /\b(last|past|since|recent|newly|days|weeks|months)\b/i
 const listedLead = (c: ListedCompany): CheckedLead => ({ company: c.name, domain: null, signal: '', signal_date: null, evidence_url: c.website!, evidence_quote: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: '', proof: 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false, page_age: null, date: null, date_source: null })
 const MODEL = 'claude-sonnet-4-6'
 const MAX_TOKENS = 4096
@@ -844,7 +844,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // search spent 99 web searches on that, 2026-12-22); with fewer, the web search runs as well. A request about something that
     // happened, or about named people, still starts from the web, because the list holds neither; the list then fills what time is left.
     const listed = agentMode ? (await pendingCompanies).filter(c => c.own_site).map(listedLead) : []
-    const listFirst = !hiring.patterns.length && !peopleRoles.length && !DATED_REQUEST.test(target)
+    const listFirst = !hiring.patterns.length && !peopleRoles.length && !requestAsksForCompanyEvent(target, input.reviewed?.signals)
     const fromList = listFirst && listed.length >= LIST_ENOUGH
     const rounds = fromList ? { initial: [], reserve: [] } : agentMode && deps.readYield && readyTarget > 0
       ? sourceRounds(plan.search_queries) : { initial: plan.search_queries, reserve: [] }

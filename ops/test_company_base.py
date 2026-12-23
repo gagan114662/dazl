@@ -36,20 +36,46 @@ class Lists(unittest.TestCase):
                 row('3', 'Moor View', None, address='5 Hill Rd', city='Leeds', phone='+44 113 496 0000'),
                 row('4', 'Moor View', None, address='5 hill rd', city='leeds', sources=['Foursquare']),
                 row('5', 'Alpha Inn', 'https://social.example/alpha'), row('6', 'Beta Lodge', 'https://social.example/beta'), row('7', 'Gamma House', 'https://social.example/gamma'),
-                row('8', 'Branch Agency', 'https://north.agency.co.uk/'), row('9', 'Branch Agency', 'https://south.agency.co.uk/'), row('a', 'Other Agency', 'https://west.other.co.uk/')]
+                row('8', 'Branch Agency', 'https://north.agency.co.uk/'), row('9', 'Branch Agency', 'https://south.agency.co.uk/'), row('a', 'Other Agency', 'https://west.other.co.uk/'),
+                row('b', 'Builder Alpha', 'https://builder-alpha.wixsite.com/rooms'), row('c', 'Builder Beta', 'https://builder-beta.wixsite.com/rooms')]
         got = {r['id']: r for r in base.merge(rows)}
-        self.assertEqual(set(got), {'2', '3', '5', '6', '7', '9', 'a'})
+        self.assertEqual(set(got), {'2', '3', '5', '6', '7', '9', 'a', 'b', 'c'})
         self.assertEqual((got['2']['locations'], got['2']['email']), (2, 'stay@harbourhotel.example'))
         self.assertEqual(got['3']['sources'], ['Foursquare', 'meta'])
         self.assertFalse(got['5']['own_site'])
+        self.assertFalse(got['b']['own_site'])
+        self.assertFalse(got['c']['own_site'])
 
     def test_the_seller_known_companies_and_chains_are_left_out_and_the_reachable_come_first(self):
         rows = [row('1', 'Seller Hotel', 'https://www.seller.example/'), row('2', 'Known Hotel'), row('3', 'No Site Hotel', confidence=0.99),
                 row('4', 'Quiet Hotel', 'https://quiethotel.example'), row('5', 'Best Hotel', 'https://besthotel.example', email='a@besthotel.example'),
-                row('6', 'Brand Hotel', brand='Big Brand')] + [row(f'c{i}', 'Chain Hotel', address=f'{i} High St', city='York') for i in range(5)]
-        spec = question(exclude_hosts=['seller.example'], exclude_names=['known hotel'], independent_only=True)
+                row('6', 'Brand Hotel', brand='Big Brand'), row('7', 'Seller Branch', 'https://branch.seller.example/'),
+                row('8', 'Seller Apex', 'https://other.example/')] + [row(f'c{i}', 'Chain Hotel', address=f'{i} High St', city='York') for i in range(5)]
+        spec = question(exclude_hosts=['seller.example', 'shop.other.example'], exclude_names=['known hotel'], independent_only=True)
         self.assertEqual([r['id'] for r in base.arrange(rows, spec)], ['5', '4', '3'])
         self.assertIn('6', [r['id'] for r in base.arrange(rows, {**spec, 'independent_only': False})])
+
+    def test_a_country_wide_result_is_bounded_before_python_materializes_it(self):
+        class Result:
+            def fetchall(self):
+                return [('1', 'One', 'hotel', ['hotel'], None, None, None, None, None, None, 'GB', 0.8, None, []),
+                        ('2', 'Two', 'hotel', ['hotel'], None, None, None, None, None, None, 'GB', 0.8, None, []),
+                        ('3', 'Three', 'hotel', ['hotel'], None, None, None, None, None, None, 'GB', 0.8, None, [])]
+
+        class Connection:
+            def execute(self, query, params):
+                self.query = query
+                return Result()
+
+        connection = Connection()
+        original = base.MAX_SOURCE_ROWS
+        try:
+            base.MAX_SOURCE_ROWS = 2
+            with self.assertRaisesRegex(base.Unusable, 'too_many_listings'):
+                base.read_places(connection, 'places', question())
+            self.assertIn('limit 3', connection.query)
+        finally:
+            base.MAX_SOURCE_ROWS = original
 
     def test_a_question_is_checked_and_unknown_kinds_are_refused(self):
         known = base.tree_names(TREE)
