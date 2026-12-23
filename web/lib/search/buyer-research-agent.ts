@@ -459,12 +459,16 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   // A company discovered by name can establish its own website only after
   // qualification. Recheck the original answer against the original page.
   // Never transfer a directory's unnamed statement or a different buyer's match.
+  // A company from the business list was read on the website the list gives it (a host no other listing shares), so that website
+  // stands for one the research found and named, unless the research found the company's website is another one. Only a MATCH at
+  // the bar is kept: a grade under it still cuts nothing here, as for any answer the page backs without naming the company.
   const site=accountHost(record.domain)
-  if(!qualification&&reconsider&&site&&record.company===lead.company&&record.proof==='confirmed'&&
+  const listed=lead.listed_site&&accountHost(lead.evidence_url)===lead.listed_site&&(!site||site===lead.listed_site)?lead.listed_site:null
+  const ownSite=site&&accountHost(lead.evidence_url)===site&&ownWebsiteAmong(lead.company,context.location.split(',')[0],[lead.evidence_url])===site?site:listed
+  if(!qualification&&reconsider&&ownSite&&record.company===lead.company&&record.proof==='confirmed'&&
      isShown(record)&&record.quote_on_page&&!record.buyer_excluded&&!record.proof_check&&!record.unconfirmed_conditions?.length&&
-     !record.reason_stale&&record.date_certain!==false&&accountHost(lead.evidence_url)===site&&
-     ownWebsiteAmong(lead.company,context.location.split(',')[0],[lead.evidence_url])===site){
-   const match=reconsider(site)
+     !record.reason_stale&&record.date_certain!==false){
+   const match=reconsider(ownSite)
    if(match?.verdict==='MATCH'&&match.score>=QUALIFY_BAR)qualification=match
   }
   let checked:CheckedLead={...record,...(qualification?{qualification}:{}),contact_research:{reason,pages_read:reads,team_pages_read:teamReads,linkedin_match:!!record.linkedin_url,turns}}
