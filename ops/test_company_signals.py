@@ -197,10 +197,20 @@ class Store(unittest.TestCase):
             self.assertEqual(store.signals_for('2026-11-12.0', [OFFICE['id']]), {})
 
 
-# Real lines of SEC's daily index for 2026-12-22: an original Form D by a company, one by a fund, an amendment and another form.
-DAILY_INDEX = """Form Type   Company Name                                                  CIK         Date Filed  File Name
----------------------------------------------------------------------------------------------------------------------------------------------
-10-K             Atmos Energy Kansas Securitization I, LLC                     1967097     20261222    edgar/data/1967097/0001967097-26-000007.txt
+# Real lines of SEC's daily index for 2026-12-22: its header, an original Form D by a company, one by a fund, an amendment and another form.
+INDEX_HEADER = """Description:           Daily Index of EDGAR Dissemination Feed by Form Type
+Last Data Received:    Dec 22, 2026
+Comments:              webmaster@sec.gov
+Anonymous FTP:         ftp://ftp.sec.gov/edgar/
+ 
+ 
+ 
+ 
+Form Type   Company Name                                                  CIK
+      Date Filed  File Name
+--------------------------------------------------------------------------------------------------------------------------------------------
+"""
+DAILY_INDEX = INDEX_HEADER + """10-K             Atmos Energy Kansas Securitization I, LLC                     1967097     20261222    edgar/data/1967097/0001967097-26-000007.txt
 D                1860 LLC                                                      2170568     20261222    edgar/data/2170568/0002170568-26-000001.txt
 D                3i North American Infrastructure Fund II A LP                 2169639     20261222    edgar/data/2169639/0002169639-26-000002.txt
 D/A              2W Capital Fund, LP                                           2101497     20261222    edgar/data/2101497/0002101497-26-000001.txt
@@ -343,14 +353,15 @@ class Daily(unittest.TestCase):
             answers[new_year + 'index.json'] = folder_listing('20270104', '20270105')
             self.assertEqual(signals.ingest_daily(store, fetch, date(2027, 1, 5)), {'20270104': 1})
 
-    def test_a_filing_sec_no_longer_serves_is_left_out_an_unreadable_one_stops_the_run_and_a_day_with_none_is_read_again(self):
+    def test_a_day_waits_a_week_for_a_missing_filing_and_an_unreadable_answer_stops_the_run(self):
         import urllib.error
         gone = urllib.error.HTTPError(FILING_DOC, 404, 'Not Found', {}, None)
         fund = FILING.replace('<industryGroupType>Residential', '<industryGroupType>Pooled Investment Fund').encode()
+        error_page = b'<!DOCTYPE html><html><head><title>Request Rate Threshold Exceeded</title></head><body></body></html>'
 
-        def run(filing, other):
+        def run(filing, other, today=TODAY, index=DAILY_INDEX.encode()):
             def fetch(url):
-                answer = {DAILY_FOLDER + 'index.json': folder_listing('20261222'), DAILY_FOLDER + 'form.20261222.idx': DAILY_INDEX.encode(),
+                answer = {DAILY_FOLDER + 'index.json': folder_listing('20261222'), DAILY_FOLDER + 'form.20261222.idx': index,
                           FILING_DOC: filing, FUND_DOC: other}[url]
                 if isinstance(answer, Exception):
                     raise answer
@@ -358,11 +369,15 @@ class Daily(unittest.TestCase):
             with tempfile.TemporaryDirectory() as folder:
                 store = signals.Store(Path(folder) / 'signals.sqlite')
                 store.put('sec-form-d', '2026q3', [])
-                return signals.ingest_daily(store, fetch, TODAY), store.has('sec-form-d', '20261222')
-        self.assertEqual(run(gone, fund), ({'20261222': 0}, True))
+                return signals.ingest_daily(store, fetch, today), store.has('sec-form-d', '20261222')
+        self.assertEqual(run(gone, fund), ({'20261222': None}, False))  # the day after: SEC may not have put the filing up yet
+        self.assertEqual(run(gone, fund, date(2026, 12, 30)), ({'20261222': 0}, True))  # still missing a week on: taken as gone
+        self.assertEqual(run(gone, gone, date(2026, 12, 30)), ({'20261222': None}, False))  # none fetched: SEC may have moved them all
+        self.assertEqual(run(gone, fund, index=INDEX_HEADER.encode()), ({'20261222': 0}, True))  # a day with no Form D at all
         with self.assertRaises(signals.Unreadable):
             run(FILING.encode(), b'<html>moved</html>')  # one unreadable answer: the day is not stored, so the next run reads it again
-        self.assertEqual(run(gone, gone), ({'20261222': None}, False))  # nothing could be fetched: tried again, and later days still read
+        with self.assertRaises(signals.Unreadable):
+            run(FILING.encode(), fund, index=error_page)  # an error page in place of the day's index is not a day without filings
 
 
 def duckdb_here():

@@ -175,6 +175,8 @@ DAILY = 'https://www.sec.gov/Archives/edgar/daily-index/{year}/QTR{quarter}/'
 def daily_filings(text):
     """(cik, accession, filing day as YYYYMMDD) of every original Form D in one day's form index, once each: a filing made by several
     companies together is listed under each of them."""
+    if not re.search(r'(?m)^Form Type +Company Name +CIK\s+Date Filed +File Name\s*\n-{20,}\s*$', text):
+        raise Unreadable('form_d_day_index_unreadable')  # an error page or a changed index is not a day without filings
     found = {}
     for m in re.finditer(r'(?m)^D {2,}.+? {2,}(\d{1,10}) +(\d{8}) +edgar/data/\d+/(\d{10}-\d\d-\d{6})\.txt\s*$', text):
         found.setdefault(m.group(3), (m.group(1), m.group(3), m.group(2)))
@@ -217,7 +219,7 @@ def after_quarter(year, quarter):
 def ingest_daily(store, fetch, today):
     """Read every finished day after the newest data set read, each day stored whole or not at all. today is the date in New York:
     EDGAR's days are Eastern days, and a day's index is read only once that day is over. Returns {day: signals kept}, None for a day
-    left unread because none of its documents could be fetched."""
+    left unread to be tried again."""
     import urllib.error
     quarters = [p for p in store.parts(SOURCE) if re.fullmatch(r'\d{4}q[1-4]', p)]
     if not quarters:
@@ -236,20 +238,23 @@ def ingest_daily(store, fetch, today):
         for day in days:
             if not start.strftime('%Y%m%d') <= day < today.strftime('%Y%m%d') or store.has(SOURCE, day):
                 continue
-            filings, found, read = daily_filings(fetch(folder + f'form.{day}.idx').decode('latin-1')), [], 0
+            filings, found, read, missing = daily_filings(fetch(folder + f'form.{day}.idx').decode('latin-1')), [], 0, 0
             for cik, accession, filed in filings:
                 try:
                     doc = fetch(f'https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace("-", "")}/primary_doc.xml')
                 except urllib.error.HTTPError as e:
                     if e.code == 404:
-                        continue  # a filing SEC took down or never put in this form: there is nothing to read
+                        missing += 1
+                        continue
                     raise
                 read += 1
                 signal = form_d_doc(doc, accession, filed, today)  # an unreadable answer stops the run before the day is stored
                 if signal:
                     found.append(signal)
-            if filings and not read:
-                done[day] = None  # left unread for the next run: SEC may have moved every document, and a day of nothing must not be kept
+            # Left unread for the next run: a day where none could be fetched (SEC may have moved every document), and a day missing a
+            # filing that SEC may not have put up yet. A week on, a filing still missing is taken as one SEC took down.
+            if filings and not read or missing and (today - datetime.strptime(day, '%Y%m%d').date()).days < 7:
+                done[day] = None
                 continue
             store.put(SOURCE, day, found)
             done[day] = len(found)

@@ -141,8 +141,9 @@ signal at all, is refused whole and not marked read. Searches do not read the si
 SEC publishes a quarter's data set weeks after the quarter ends, so the filings made since the newest data set are read day by day
 from EDGAR's daily index: each finished day's list of filings, then each original Form D's own document, read into the same signal
 and dated by the filing day the index states. A day counts as finished once it is over in New York. A day is stored whole or not at
-all: an answer that is not a Form D document, or any error other than a missing filing, stops the run, and the next run reads that day
-again. A filing SEC no longer serves is left out. A day whose documents all answer as missing is left unread and tried again.
+all: an answer that is not the day's index or a Form D document, or any error other than a missing filing, stops the run, and the
+next run reads that day again. A day missing a filing waits a week for it, after which that filing is taken as withdrawn and left out.
+A day whose documents all answer as missing is left unread and tried again.
 
 Measured on 2026-12-23 with the four newest data sets (2025 Q4 to 2026 Q3) and the copy of release 2026-12-16.0, on the busy build box:
 
