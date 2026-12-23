@@ -1,5 +1,5 @@
 import { parse, type DefaultTreeAdapterMap } from 'parse5'
-import { htmlContainers, jsonLdBodies, stripHtml, visibleHtml, visibleMarkup } from '../page-markup.ts'
+import { jsonLdBodies, stripHtml, visibleHtml, visibleMarkup } from '../page-markup.ts'
 import { publicPeople } from '../contacts/public-schema.ts'
 import { isPeopleNavigationPath, peoplePageKind } from '../search/people-pages.ts'
 import { reserveScanSpend, unitCostUsd } from './spend-cap.ts'
