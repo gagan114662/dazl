@@ -90,16 +90,6 @@ class Lists(unittest.TestCase):
         self.assertIsNone(base.listed_email('see website'))
 
 
-class Pages:
-    """A page cache: the raw HTML of each page a company published, keyed by its host and the page's address."""
-
-    def __init__(self, by_host):
-        self.by_host = by_host
-
-    def pages(self, host):
-        return self.by_host.get(host, [])
-
-
 class Service(unittest.IsolatedAsyncioTestCase):
     async def test_a_list_is_built_once_paged_from_disk_and_reached_through_the_search_service(self):
         from aiohttp.test_utils import TestClient, TestServer
@@ -128,18 +118,23 @@ class Service(unittest.IsolatedAsyncioTestCase):
         # #2550: a search's list rows and its download carry the contacts the company's own pages print, from the page cache the
         # search's page reading fills (raw HTML per page, keyed by company and address); never an address on another firm's domain.
         from aiohttp.test_utils import TestClient, TestServer
+        import company_pages
         import transport_launcher
-        from test_contact_crawler import HOME, HOTEL, IMPRESSUM, STRIP
+        from test_company_pages import HOME
+        from test_contact_crawler import HOTEL, IMPRESSUM, STRIP
         read_at = 1798041600  # 2026-12-23 00:00 UTC
-        cache = Pages({
-            'beispiel-metall.example': [{'url': 'https://www.beispiel-metall.example/', 'html': HOME, 'read_at': read_at},
-                                        {'url': 'https://www.beispiel-metall.example/impressum/', 'html': IMPRESSUM, 'read_at': read_at + 2}],
-            'hotel.example': [{'url': 'https://hotel.example/contact', 'html': HOTEL, 'read_at': read_at - 86400}],
-            'erosion.example': [{'url': 'https://www.erosion.example/', 'html': STRIP, 'read_at': read_at}],
-        })
         companies = [row('0001', 'Beispiel Metall', 'https://www.beispiel-metall.example/'), row('0002', 'Hotel', 'hotel.example'),
                      row('0003', 'Erosion Control', 'https://www.erosion.example/'), row('0004', 'Not Read', 'https://not-read.example/')]
         with tempfile.TemporaryDirectory() as folder:
+            cache = company_pages.Cache(Path(folder) / 'pages.sqlite')  # as company_pages.read_site filled it
+            cache.put('beispiel-metall.example', {'status': 'read', 'url': 'https://www.beispiel-metall.example/', 'pages': [
+                {'url': 'https://www.beispiel-metall.example/', 'html': HOME},
+                {'url': 'https://www.beispiel-metall.example/impressum/', 'html': IMPRESSUM}]}, read_at)
+            cache.put('hotel.example', {'status': 'read', 'url': 'https://hotel.example/', 'pages': [
+                {'url': 'https://hotel.example/contact', 'html': HOTEL}]}, read_at - 86400)
+            cache.put('erosion.example', {'status': 'read', 'url': 'https://www.erosion.example/', 'pages': [
+                {'url': 'https://www.erosion.example/', 'html': STRIP}]}, read_at)
+            cache.put('not-read.example', {'status': 'robots_disallow', 'url': 'https://not-read.example/', 'pages': []}, read_at)
             (Path(folder) / 'categories.json').write_text(json.dumps({'release': '2026-12-16.0', 'tree': TREE}))
             async with TestServer(base.app(base.Base(folder, lambda release, spec: (companies, False), pages=cache))) as inner:
                 async with TestClient(TestServer(transport_launcher.search_app(companies=str(inner.make_url('')).rstrip('/')))) as client:

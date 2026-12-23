@@ -90,12 +90,14 @@ test('a listed company carries the contacts its own website publishes, each with
     ['Erosion Control', { emails: [{ address: 'office@erosion.example', page: 'https://www.erosion.example/' }], phones: [{ number: '4035550022', page: 'https://www.erosion.example/' }], read: '2026-12-23' }],
     ['Not Read', null],
   ])
-  // An answer that put another firm's address, or a contact from a page on another site, on a row shows neither; one whose read day is
-  // not a day shows no site contacts at all.
+  // An answer that put another firm's address, or a contact from a page on another site (one of the same name under another ending
+  // included: no proof of one owner), on a row shows neither; a page of its own site read over http, where only http answers, is its
+  // own. One whose read day is not a day shows no site contacts at all.
   const hotel = (read: string) => companyPage(site.id, 0, 1, async () => Response.json({ rows: [{ ...site.rows[1], site: { read,
-    emails: [{ address: 'bookings@partner-agency.example', page: 'https://hotel.example/contact' }, { address: 'stay@hotel.example', page: 'https://elsewhere.example/' }],
-    phones: [{ number: '01803 555 225', page: 'https://elsewhere.example/' }] } }] }))
-  assert.deepEqual((await hotel('2026-12-22'))![0].site, { emails: [], phones: [], read: '2026-12-22' })
+    emails: [{ address: 'bookings@partner-agency.example', page: 'https://hotel.example/contact' }, { address: 'stay@hotel.example', page: 'https://elsewhere.example/' },
+      { address: 'stay@hotel.example', page: 'https://www.hotel.test/contact' }, { address: 'stay@hotel.example', page: 'http://hotel.example/contact' }],
+    phones: [{ number: '01803 555 225', page: 'https://elsewhere.example/' }, { number: '01803 555 225', page: 'https://hotel.test/' }] } }] }))
+  assert.deepEqual((await hotel('2026-12-22'))![0].site, { emails: [{ address: 'stay@hotel.example', page: 'http://hotel.example/contact' }], phones: [], read: '2026-12-22' })
   assert.equal((await hotel('yesterday'))![0].site, null)
 })
 
