@@ -109,7 +109,7 @@ export const API_HOSTS: Record<string, { name: string; role: HostRole; off?: key
   'www.sec.gov': { name: 'SEC EDGAR', role: 'public_source' }, // filing documents (primary_doc.xml) read by lib/research/sources/sec-form-d.ts
   'weworkremotely.com': { name: 'We Work Remotely (public job feed)', role: 'public_source' },
   'www.wikidata.org': { name: 'Wikidata (company official website)', role: 'public_source' }, // #1122 lib/connectors/free-site-finder.ts: the lead's company NAME only
-  'nominatim.openstreetmap.org': { name: 'OpenStreetMap Nominatim (business website tag)', role: 'public_source' }, // #1122 lib/connectors/free-site-finder.ts: the lead's company name and the request's place only
+  'nominatim.openstreetmap.org': { name: 'OpenStreetMap Nominatim (business website tag, and where a searched place is)', role: 'public_source' }, // #1122 lib/connectors/free-site-finder.ts: the lead's company name and the request's place only
   'html.duckduckgo.com': { name: 'DuckDuckGo HTML search (company website lookup)', role: 'public_source' }, // #1122 lib/connectors/free-site-finder.ts last step: the lead's company name and the request's place only
   // 40ecda72 lib/search/free-buyer-lanes.ts osmBuyerListings: public Overpass API servers for OpenStreetMap data, tried in
   // order; each receives a map bounding box and business-category tags only (no lead, account or customer data).
@@ -135,6 +135,7 @@ export const NON_REQUEST_HOSTS: Record<string, string> = {
   'www.gdeltproject.org': 'citation link GDELT terms require; the API host is api.gdeltproject.org',
   'blog.gdeltproject.org': 'documentation link in a comment',
   'www.linkedin.com': 'constructed profile/company links; LinkedIn pages are read only in the customer\'s own browser by the dazl Connect extension, never by this server',
+  'docs.overturemaps.org': 'attribution link shown under the company list; the data itself (Overture Maps places, public S3 bucket overturemaps-us-west-2, CDLA Permissive 2.0 / Apache 2.0 / CC0) is copied whole by ops/company_base.py on the search host, so nothing about a search or an account is ever sent to it',
   'wa.me': 'WhatsApp click-to-chat link the customer opens and sends from their own WhatsApp, one at a time; dazl requests nothing there',
   'www.youtube.com': 'evidence links to videos; data comes from the YouTube Data API (www.googleapis.com)',
   'news.ycombinator.com': 'evidence and directory links; search goes through hn.algolia.com',
@@ -155,7 +156,7 @@ export const NON_REQUEST_HOSTS: Record<string, string> = {
   'www.showmelocal.com': 'static SEO directory suggestion data (lib/seo/directories.ts)',
   'www.reddit.com': 'static SEO directory suggestion data (lib/seo/directories.ts); the optional advanced connector reads Reddit through the customer\'s own session',
   'www.producthunt.com': 'static SEO directory suggestion data (lib/seo/directories.ts)',
-  'www.openstreetmap.org': 'static SEO directory suggestion data (lib/seo/directories.ts)',
+  'www.openstreetmap.org': 'static SEO directory suggestion data (lib/seo/directories.ts), and the attribution link for area boundaries under the company list',
   'www.nextdoor.com': 'static SEO directory suggestion data (lib/seo/directories.ts)',
   'www.manta.com': 'static SEO directory suggestion data (lib/seo/directories.ts)',
   'www.killerstartups.com': 'static SEO directory suggestion data (lib/seo/directories.ts)',

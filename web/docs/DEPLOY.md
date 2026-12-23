@@ -136,7 +136,12 @@ checks. The run file contains plain `KEY=value` lines. Keep `DATABASE_URL` unset
 Verify the merged environment against the [launch readiness checks](../lib/ops/launch-checks.ts) before deployment.
 Set a nonempty `SYSTEM_MAIL_FROM` and a valid `SYSTEM_MAIL_SMTP_URL` with a hostname and the `smtp://` or
 `smtps://` scheme. Use the provider's submission port. Port 25 is rejected. The default is 465 for SMTPS or
-`secure=true` and 587 otherwise. Keep credentials out of logs. Require the spare release to pass `/api/ready`.
+`secure=true` and 587 otherwise. Keep credentials out of logs.
+Account mail (sign-up confirmation, password reset, sign-in and email-change notices) is sent from `ACCOUNT_MAIL_FROM` when
+it is set. Otherwise it uses `SYSTEM_MAIL_FROM` with the local part replaced by `account`, so
+`dazl <leads@notify.dazl.ai>` becomes `dazl <account@notify.dazl.ai>`. It carries `Reply-To: support@dazl.ai` and a text and an
+HTML part. Play alerts and the inbound mail relay keep `SYSTEM_MAIL_FROM`. The SMTP provider must accept the account
+address as a sender: the sending domain must be verified for any local part, or the address verified on its own. Require the spare release to pass `/api/ready`.
 
 Require a successful [release gate](#release-gate-before-every-production-deploy) **and** a successful
 `main-green` commit status on the exact 40-character SHA. If either is missing or failed, stop.
