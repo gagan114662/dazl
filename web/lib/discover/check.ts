@@ -450,7 +450,11 @@ function structuredEvidence(html: string, now: Date, hiringOnly: boolean, pageUr
     ? text((/<h1\b[^>]*>([\s\S]*?)<\/h1>/i.exec(html) ?? /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html))?.[1] ?? '')
     : ''
   const gone = expired.some(node => datesThisPosting({ ...node, postings }, heading, pageUrl))
-  const date = gone || found === null || articleDays.size > 1 ? null : { ...(found as StructuredDay), postings }
+  // A job page can carry generic Article.datePublished filler beside its JobPosting.
+  // That is when the page was published, not when a non-hiring event happened (#2250).
+  // Fail closed instead of turning the page-read day into a buyer event.
+  const date = gone || found === null || articleDays.size > 1 || (!hiringOnly && postings > 0)
+    ? null : { ...(found as StructuredDay), postings }
   return { date, gone, hasExpiredPosting: expired.length > 0,
     sole: postings === 1 ? { employer, title: postingTitle } : null }
 }
