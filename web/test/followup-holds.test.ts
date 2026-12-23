@@ -102,6 +102,20 @@ bothEngines('#1804 a due warm follow-up loses its promised date when Gmail recon
   assert.deepEqual(await state(), [sender, null, null, scheduledAt, scheduledAt], 'reading the original inbox separately does not cause a false hold')
 })
 
+bothEngines('#1804 the follow-ups overview reports reconnect only for the affected mailbox', async ({ db }) => {
+  await ready(db, 'ta')
+  await db.run("UPDATE gmail_accounts SET status = 'needs_reconnect' WHERE tenant_id = 'ta'")
+  const mailbox = async (tenant: string) => {
+    const o = await view(db, tenant)
+    return { connected: o.account !== null, gmailNeedsReconnect: o.gmailNeedsReconnect }
+  }
+  assert.deepEqual(await mailbox('ta'), { connected: false, gmailNeedsReconnect: true })
+  assert.deepEqual(await mailbox('tb'), { connected: false, gmailNeedsReconnect: false })
+
+  await db.run("UPDATE gmail_accounts SET status = 'active' WHERE tenant_id = 'ta'")
+  assert.deepEqual(await mailbox('ta'), { connected: true, gmailNeedsReconnect: false })
+})
+
 bothEngines('thread holds: owned by a sequence, suppressed, or no valid follow-up consent', async ({ db }) => {
   await ready(db, 'tb', 4)
   await db.run("INSERT INTO sequences (id, tenant_id, lead_id, message_id, to_email) VALUES ('sq1', 'tb', 'lead-tb-1', 'm1', 'sam1@buyer.example')")
