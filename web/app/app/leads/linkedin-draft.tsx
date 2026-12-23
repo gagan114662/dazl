@@ -12,9 +12,11 @@ function CopyBox({ label, value, onChange, max }: { label: string; value: string
     catch { setStatus('Select the text and copy it yourself. Nothing was sent.') }
   }
   const over = max !== undefined && value.length > max
+  // Tall enough to show the whole draft before anyone copies it: its lines plus room for one wrapped line.
+  const rows = Math.min(16, Math.max(3, value.split('\n').length + 2))
   return <div className="space-y-1">
     <label className="block font-semibold">{label}
-      <textarea className="mt-1 w-full border border-[var(--line)] rounded p-2 text-xs font-normal text-[#111] bg-white" rows={max ? 3 : 9} value={value} onChange={e => onChange(e.target.value)} />
+      <textarea className="mt-1 w-full border border-[var(--line)] rounded p-2 text-xs font-normal text-[#111] bg-white" rows={rows} value={value} onChange={e => onChange(e.target.value)} />
     </label>
     <div className="flex flex-wrap items-center gap-2">
       <button type="button" className="btn-ghost btn-sm" onClick={() => void copy()}>Copy</button>
