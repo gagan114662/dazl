@@ -42,7 +42,9 @@ Beside the research, every listed company with a website of its own has its page
 4. The read may spend 40% of the search's spending limit, priced at the model's list price: a question is asked only when its worst
    cost fits beside what is spent and what the questions still out may cost. It stops after 15 minutes or three minutes before the
    search's own time ends. A refused budget, an unknown charge or a stopped search stops it; a stopped read still waits for the
-   questions it has out. The research does not wait for it; the search ends once the last answer is saved.
+   questions it has out. The research does not wait for it; the search ends once the last answer is saved. While it runs it renews
+   the search's lease every 30 seconds, since a search whose research is done waits for it alone and the host may send no site for
+   minutes; a renewal that fails stops it as a stopped search.
 
 The pages and the checked reads stay on the search host in one SQLite file (`DAZL_COMPANY_PAGES`, by default
 `~/.local/share/dazl-company-base/pages.sqlite`), each page's HTML whole, under the website's host without `www.`. A site read in the
