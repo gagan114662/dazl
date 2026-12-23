@@ -366,8 +366,9 @@ export async function historyCampaignsDb(db: Db, tenantId: string, jobIds: strin
     const q = listQual(qualification)
     const posts = publicPosts(dStates, byChecks)
     // A no-contact lead can still have a LinkedIn profile that the full Campaigns card gives priority to.
-    const onlyPostRoutes = posts > 0 && dc?.no_contact === 0 && q.sourceChecked + q.confirmedByYou === posts
-    const exact = needsReview > 0 || (!mailed.has(j.id) && (q.sourceChecked + q.confirmedByYou === 0 || onlyPostRoutes))
+    const passed = q.sourceChecked + q.confirmedByYou
+    const onlyPostRoutes = dc && posts > 0 && dc.no_contact === 0 && dc.ready_email === 0 && dc.ready_linkedin === 0 && passed === dc.ready
+    const exact = needsReview > 0 || (!mailed.has(j.id) && (posts > 0 ? onlyPostRoutes : passed === 0))
     const next = checksPending(j, shown) ?? (exact ? nextAction({ ...base, discovery: { candidates: null, leads: found.length }, contact: { withContact: 0, readyWithContact: 0, draftable: 0 }, outreach: { drafts: 0, approved: 0, sent: 0, draftsReady: 0, draftsSetup: 0, draftsHeld: 0, approvedReady: 0, approvedSetup: 0, approvedHeld: 0 }, sequence: { active: 0, stopped: 0 }, reply: { replied: 0, interested: 0, bounced: 0, optOuts: 0 } }, 0, posts)
       : { label: 'Open its campaign', href: `/app/campaigns/${j.id}` })
     return { ...base, next }
