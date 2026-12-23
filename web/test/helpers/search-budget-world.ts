@@ -20,6 +20,9 @@ export function gatewayEnv(): void {
   process.env.HERMES_COMPLETION_BACKOFF_MS = '1'
   // Waiting out a restarted gateway is tested on its own (test/gateway-restart-2124.test.ts); the other tests expect an outage to end the step at once.
   process.env.DAZL_GATEWAY_OUTAGE_WAIT_MS = '0'
+  // Taking up research again after the service stopped answering is tested on its own (test/search-resume-2124.test.ts); the
+  // other tests expect a research outage to end the search.
+  process.env.DAZL_RESEARCH_RESUME_MS = '0'
 }
 
 // kind: the step (plan, venues, candidates, research turn, same-place question). company: the company a research turn is about.

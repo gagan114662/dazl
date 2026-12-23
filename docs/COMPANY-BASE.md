@@ -17,6 +17,9 @@ unchecked. Ready keeps its own rules (`web/lib/scan`). The research then works t
    about an event or named people still starts on the web. At most 40 listed companies are researched, fewer once the search has its
    ready leads.
 6. `GET /api/scan/companies` gives one page of 50. The page never holds more than that.
+7. `GET /api/scan/companies/export` downloads every company the list keeps as one CSV file (#2550), with the email and phone as listed
+   and unchecked. It reads the search host 400 companies at a time; an answer that fails part-way breaks the download instead of
+   leaving it shorter than the list.
 
 ## Where it runs, and why
 
@@ -195,3 +198,39 @@ moved, searches work as before without a list.
 
 Production: only the normal release. Check the tunnel with `curl -s 127.0.0.1:18902/companies/categories | head -c 100`. To switch the
 list off, set `DAZL_COMPANY_LIST=0` and restart.
+
+## Dated signals (#2550, step 4)
+
+`ops/company_signals.py` reads public, dated events in bulk, ahead of any search, and joins each one to a company of the base. It
+uses no key, no model and no paid call. A signal keeps the date its source states for it and the public page that shows it. A
+date the source does not clearly state is left out, never guessed.
+
+A signal joins a company only when both carry the same name (legal form, punctuation and a leading "the" aside) and the same
+phone number, or the same town when only one company there has that name. A name alone
+never joins: many companies share one, and a signal on the wrong company would give it a false date.
+
+The first source is SEC's quarterly Form D data sets (US companies). Each original Form D a company files is one signal: `funding`
+when money was raised, `offering` when nothing is sold yet, or `acquisition` when the shares were issued to buy another company. It
+is dated by SEC's filing date and carries the date of first sale when the form states one no later than the filing, the amount sold,
+and the filing's page on sec.gov. Investment funds and amendments are left out. A data set whose columns changed, or that gives no
+signal at all, is refused whole and not marked read. Searches do not read the signals yet; showing them on the list is a later change.
+
+Measured on 2026-12-23 with the four newest data sets (2025 Q4 to 2026 Q3) and the copy of release 2026-12-16.0, on the busy build box:
+
+| Filings kept | Read (s) | Join (s) | Companies given a signal | By phone | By town | Name shared in one town (left out) | No match | Outside the US | Store |
+|---|---|---|---|---|---|---|---|---|---|
+| 17,796 (13,946 funding, 3,194 offering, 656 acquisition) | 5.8 | 259 (620 MB) | 1,100 | 604 | 528 | 32 | 15,575 | 1,057 | 10 MB |
+
+Twenty joins were drawn at random, ten by phone and ten by town. In all 20, the filing's page on sec.gov names the filer and states
+the stored date, and the company of the base has the filer's name and town. Of the 18 with a website, 15 home pages name the company,
+1 is the practice group the filer belongs to, 1 has no title and 1 refused the request. Only 273 of the signals were under 90 days
+old on that day, because the newest data set ends on 30 September. Fresher filings need SEC's daily index, a later change.
+
+Run it as the user that runs `dazl-company-base`, one heavy job at a time (the join reads every US row of the copy):
+
+```sh
+install -m 644 ops/company_signals.py ~/.local/share/dazl-company-base/company_signals.py
+~/.local/share/dazl-company-base/venv/bin/python ~/.local/share/dazl-company-base/company_signals.py ingest 4   # newest 4 quarters not read yet
+~/.local/share/dazl-company-base/venv/bin/python ~/.local/share/dazl-company-base/company_signals.py join       # for the copy in use
+~/.local/share/dazl-company-base/venv/bin/python ~/.local/share/dazl-company-base/company_signals.py report     # counts only
+```
