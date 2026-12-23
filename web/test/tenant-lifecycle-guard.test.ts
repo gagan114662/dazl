@@ -290,7 +290,7 @@ bothEngines('guard count: every guarded table has an INSERT and an UPDATE guard,
   const want = guardTriggers(scope).map(g => g.name).sort()
   const accountCols = Object.entries(ACCOUNT_COLUMNS).filter(([t]) => scope.some(s => s.table === t)).reduce((n, [, cs]) => n + cs.length, 0)
   assert.equal(want.length, 2 * (scope.length + 2 + accountCols), `${scope.length} guarded tables, users and organizations, ${accountCols} account column(s): two guards each`)
-  assert.equal(want.length, 244) // Adds INSERT and UPDATE guards for workspace_stall_state (0097, #1090) and sequence_linkedin_steps (0098, #1039).
+  assert.equal(want.length, 246) // Adds INSERT and UPDATE guards for tenant_files (0104, #2591).
   // The static Postgres migrations must carry exactly this generated set, not the fork's: only the sqlite path derives
   // its guards from the live schema, so a stale migration leaves post-fork tables unguarded on pg (#554 review). Tables
   // added after 0039 carry their own guards in their own migration (migrations are immutable once applied): 0040 guards
@@ -308,7 +308,7 @@ bothEngines('guard count: every guarded table has an INSERT and an UPDATE guard,
     '0068_play_alerts.sql', '0070_published_work_email_display.sql', '0071_company_first_published_email_display.sql',
     '0072_li_extension_tasks.sql', '0073_scan_native_search_calls.sql', '0075_apollo_credit_ledger.sql',
     '0080_plan_interest.sql', '0086_mailbox_connections.sql', '0090_whatsapp_phone_optouts.sql',
-    '0097_workspace_stall_state.sql', '0098_sequence_linkedin_steps.sql',
+    '0097_workspace_stall_state.sql', '0098_sequence_linkedin_steps.sql', '0104_tenant_files.sql',
   ]
     .flatMap(f => [...readFileSync(new URL(`../lib/db/migrations/pg/${f}`, import.meta.url), 'utf8').matchAll(/CREATE TRIGGER (tomb_\w+) BEFORE/g)].map(m => m[1])).sort()
   assert.deepEqual(pgNames, want, 'the static PG migrations drifted from the generated guard set')
