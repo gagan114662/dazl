@@ -105,10 +105,10 @@ for (const own of [undefined, 'dazl accounts <hello@dazl.ai>']) {
     // [subject, recipient, button label, path of the button's link]
     const expected: [string, string, string, RegExp, RegExp][] = [
       ['Confirm your email for dazl', 'p@example.test', 'Confirm email', /^https:\/\/dazl\.ai\/verify#t=[a-f0-9]{64}$/, /up to 24 hours.*ignore this email/],
-      ['Reset your dazl password', 'p@example.test', 'Reset password', /^https:\/\/dazl\.ai\/reset#t=[a-f0-9]{64}$/, /30 minutes, and signs your account out everywhere.*ignore/],
+      ['Reset your dazl password', 'p@example.test', 'Reset password', /^https:\/\/dazl\.ai\/reset#t=[a-f0-9]{64}$/, /30 minutes and signs your account out everywhere.*ignore/],
       ['Signing in to dazl', 'g@example.test', 'Continue with Google', /^https:\/\/dazl\.ai\/sign-in$/, /no password to reset/],
-      ['Someone tried to sign up to dazl with your email', 'p@example.test', 'Sign in', /^https:\/\/dazl\.ai\/sign-in$/, /reset your password at https:\/\/dazl\.ai\/reset; if not, ignore/],
-      ['Someone tried to sign up to dazl with your email', 'g@example.test', 'Sign in', /^https:\/\/dazl\.ai\/sign-in$/, /sign in with Google; if not, ignore/],
+      ['Someone tried to sign up to dazl with your email', 'p@example.test', 'Sign in', /^https:\/\/dazl\.ai\/sign-in$/, /reset your password at https:\/\/dazl\.ai\/reset, and if not, ignore/],
+      ['Someone tried to sign up to dazl with your email', 'g@example.test', 'Sign in', /^https:\/\/dazl\.ai\/sign-in$/, /sign in with Google, and if not, ignore/],
       ['Confirm your new email for dazl', 'new@example.test', 'Confirm email', /^https:\/\/dazl\.ai\/verify#t=[a-f0-9]{64}$/, /for 24 hours; if you did not ask for this, ignore/],
       ['Your dazl email is being changed', 'p@example.test', 'Reset password', /^https:\/\/dazl\.ai\/reset$/, /sign out other devices in Settings/]]
     assert.equal(sent.length, expected.length)
@@ -125,7 +125,9 @@ for (const own of [undefined, 'dazl accounts <hello@dazl.ai>']) {
       assert.match(url, href, subject)
       assert.ok(m.text.includes(url), `${subject}: the button link is in the plain text`)
       assert.equal(m.html!.split(url).length - 1, 2, `${subject}: the link is the button and written out once`)
-      assert.equal(m.html!.match(/<p /g)!.length, 4, `${subject}: name, one sentence, button, written link`)
+      const summary = /<\/p><p style="[^"]*">([^<]+)<\/p><p style="[^"]*"><a /.exec(m.html!)?.[1] ?? ''
+      assert.match(summary, /^[A-Z][^]*\.$/, `${subject}: the summary ends with its one full stop`)
+      assert.doesNotMatch(summary, /[.!?]\s+[A-Za-z]/, `${subject}: the summary is one sentence`)
       assert.match(m.html!, warning, subject)
     }
   })

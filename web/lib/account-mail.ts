@@ -18,7 +18,7 @@ const escapeHtml = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;')
 
 // Account mail: the text part is exactly `text`. The HTML part is the dazl name, one sentence (`summary`, which keeps
 // the warnings the text carries), one button and the same URL written out. Remote content, images and tracking are
-// left out on purpose: a short image-free message is what a transactional filter expects.
+// left out on purpose, so the message stays short and loads nothing.
 export type AccountAction = { summary: string; label: string; url: string }
 export function accountMail(userId: string, to: string, subject: string, text: string, action: AccountAction): SystemMail {
   const small = 'margin:0 0 16px;font-size:13px;line-height:1.5;color:#555555'
@@ -36,10 +36,10 @@ export function accountLinkMail(userId: string, purpose: Purpose, to: string, to
   return purpose === 'verify'
     ? accountMail(userId, to, 'Confirm your email for dazl',
       `Confirm this is your email address for dazl:\n\n${url}\n\nThe link works once, for up to 24 hours. If you did not create a dazl account, ignore this email.`,
-      { summary: 'Confirm this is your email address for dazl. The link works once, for up to 24 hours; if you did not create a dazl account, ignore this email.', label: 'Confirm email', url })
+      { summary: 'Confirm this is your email address for dazl with the link below, which works once for up to 24 hours; if you did not create a dazl account, ignore this email.', label: 'Confirm email', url })
     : accountMail(userId, to, 'Reset your dazl password',
       `Someone asked to reset the password of your dazl account. To choose a new one:\n\n${url}\n\nThe link works once, for up to 30 minutes, and signs your account out everywhere. If it was not you, ignore this email.`,
-      { summary: 'Someone asked to reset the password of your dazl account. The link works once, for up to 30 minutes, and signs your account out everywhere; if it was not you, ignore this email.', label: 'Reset password', url })
+      { summary: 'Someone asked to reset the password of your dazl account, so use the link below, which works once for up to 30 minutes and signs your account out everywhere; if it was not you, ignore this email.', label: 'Reset password', url })
 }
 
 // Used inside account creation too. The placeholder is unrelated to any future bearer.
