@@ -5,7 +5,7 @@
 // Nothing is built from a name: an address that is not printed is never kept.
 import { isGenericInbox, nameBound, tiedToName } from '../outreach/generic-inbox.ts'
 import { isPersonName, looksLikeJobTitle } from '../people/job-title-name.ts'
-import { otherPersonFits, roleMailbox } from '../discover/enrich.ts'
+import { otherPersonFits, PERSON_BLOCK, roleMailbox } from '../discover/enrich.ts'
 import { registrable } from '../verifier/text.ts'
 
 export const TEAM_READ_MODEL = 'claude-haiku-4-5'
@@ -140,7 +140,8 @@ function foldPage(url: string, raw: string): FoldedPage {
     if (piece) { folded += piece; for (let j = 0; j < piece.length; j++) at.push(i) }
     else if (folded && !folded.endsWith(' ')) { folded += ' '; at.push(i) }
   }
-  return { url, raw, lower: raw.toLowerCase(), folded, at }
+  // A capital dotted I lower-cases to two characters, which would move every address after it away from the names' places.
+  return { url, raw, lower: raw.replaceAll('İ', 'i').toLowerCase(), folded, at }
 }
 
 // Where the name stands on the page, as places in the page text: its words in order, with at most two short words between
@@ -170,11 +171,14 @@ function addressPlaces(page: FoldedPage, email: string): number[] {
   return places
 }
 
+// The first word of a mail link's label ("Email Dana"), which would else read as a first name with the person's own as surname.
+const LINK_VERB = /(?<![\p{L}\p{N}])(?:e-?mail|mail|contact|message)(?=[^\S\n]+\p{Lu})/giu
 const ANY_ADDRESS = /[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+/g
 // Is the address printed in this person's own entry on the page? A list prints each person's address after their name (name,
 // title, phone, address) or, on some pages, before it: `after` says which. After: the nearest listed name before the address is
 // theirs and no other address stands between them. Before: the same, the other way. So the next person's name, printed right
-// after an address, does not take it. `unlisted` are lines of the page printed as a name the read did not list: each opens an
+// after an address, does not take it. An address that carries nothing of the person is theirs only as far from their name as a
+// person's block reaches (enrich.ts PERSON_BLOCK): farther on it is another part of the page. `unlisted` are lines of the page printed as a name the read did not list: each opens an
 // entry of its own, so that person's address does not fall to the listed person above them. An address printed in two people's
 // entries, or three times or more on one page, is a shared desk (a region's or a team's), whoever the read gave it to.
 function inOwnEntry(page: FoldedPage, email: string, name: string, names: string[], after: boolean, unlisted: ReadonlySet<string> = new Set()): boolean {
@@ -188,9 +192,10 @@ function inOwnEntry(page: FoldedPage, email: string, name: string, names: string
   const addresses = [...page.lower.matchAll(ANY_ADDRESS)].map(m => m.index!)
   const places = addressPlaces(page, email)
   if (places.length >= 3) return false
+  const reach = tiedToName(email.split('@')[0]!, name) ? Infinity : PERSON_BLOCK
   const owners = places.map(at => {
     const mark = after ? marks.filter(m => m.at < at).at(-1) : marks.find(m => m.at > at)
-    if (!mark) return undefined
+    if (!mark || Math.abs(at - mark.at) > reach) return undefined
     const [from, to] = after ? [mark.at, at] : [at + email.length, mark.at]
     return addresses.some(other => other > from && other < to) ? undefined : mark.n
   })
@@ -319,7 +324,9 @@ function checkCompany(company: TeamCompany, reply: Reply): TeamRead {
     // A shared inbox, or one named for the person's own job or department (inkoop@ printed for the head of purchasing), is the
     // company's, never this person's.
     const mailbox = local.split('+')[0]!.replace(/[._-]/g, '').replace(/\d+$/, '')
-    if (isGenericInbox(email) || local.split(/[._+-]/).some(token => isGenericInbox(token + '@x')) || roleMailbox(mailbox, person.said)) { if (printedAnywhere(email)) inboxes.add(email); return null }
+    // The website's own name as a mailbox (harbourworks@harbourworks) is the company's, unless it is also this person's name.
+    const companys = mailbox === domainOf(email.split('@')[1])!.split('.')[0]!.replace(/-/g, '') && !tiedToName(local, person.name) && !nameBound(local, person.name)
+    if (companys || isGenericInbox(email) || local.split(/[._+-]/).some(token => isGenericInbox(token + '@x')) || roleMailbox(mailbox, person.said)) { if (printedAnywhere(email)) inboxes.add(email); return null }
     // Printed whole on the page that names the person (#2004: an address that is not printed is never kept).
     const pagesWith = pages.filter(pg => namePlaces(pg, person.name).length && addressPlaces(pg, email).length)
     if (!pagesWith.length) return null
@@ -331,7 +338,7 @@ function checkCompany(company: TeamCompany, reply: Reply): TeamRead {
     // person's only when the page prints it in their own entry.
     // Every two capitalised words side by side are read as a name too, for cards run together on one line (enrich.ts). The person
     // is named as the page spells them, so their own name in capitals or with its accents is not someone else's.
-    if (pagesWith.some(pg => otherPersonFits(pg.raw, pg.raw.slice(...nameSpans(pg, person.name)[0]!), email))) return null
+    if (pagesWith.some(pg => otherPersonFits(pg.raw.replace(LINK_VERB, verb => verb.toLowerCase()), pg.raw.slice(...nameSpans(pg, person.name)[0]!), email))) return null
     const self = letters(person.name)
     const others = [...names, ...printedNames()].filter(n => !letters(n).includes(self) && fits(local, n))
     if (others.some(n => nameBound(local, n)) && !nameBound(local, person.name)) return null

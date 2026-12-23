@@ -233,7 +233,7 @@ function* aroundName(text: string, name: string, radius: number) {
 // when it is the first address after the name (or the last one before it), no further than a card is long, and its local part
 // spells their name. Another address in between means another person's card began; far away is another part of the page.
 // So does another person's name label ("Another Person: ...") standing between the name and the address.
-const PERSON_BLOCK = 1200
+export const PERSON_BLOCK = 1200
 // A line that starts with another person's name and a colon: their entry in a list, not this person's.
 const OTHER_NAME_LABEL = /(?:^|[\n;|])\s*(?:[\p{Lu}][\p{L}'’-]+ +){1,3}[\p{Lu}][\p{L}'’-]+\s*:/u
 function addressInPersonBlock(text: string, name: string, email: string): boolean {
