@@ -10,7 +10,7 @@ import { listedProfileLabel, listedProfileUrl, profileFromListedLabel } from '..
 import { looksLikeJobTitle } from '../people/job-title-name.ts'
 import { multilingualSeniority } from '../people/seniority.ts'
 import {contactContext,contextLabel} from '../outreach/contact-context.ts'
-import { GENERAL_DESK } from '../outreach/generic-inbox.ts'
+import { CUSTOMER_DESK, GENERAL_DESK } from '../outreach/generic-inbox.ts'
 import https from 'node:https'
 import zlib from 'node:zlib'
 import { Transform, type Readable } from 'node:stream'
@@ -879,7 +879,7 @@ export function extractContacts(html: string, pageUrl: string, site: string): Fo
     const m = /^([^@\s]+)@([^@\s]+)$/.exec(e.trim().toLowerCase()); if (!m) continue
     // the role test reads the mailbox's base name: separators and a +tag are part of the address, not of
     // the role word ("info+site" is the info mailbox; "jane+news" is still a personal mailbox)
-    if (!sameSite(m[2], site) || !(ROLE.test(m[1].replace(/\+.*$/, '').replace(/[._-]/g, '')) || GENERAL_DESK.test(m[1]))) continue
+    if (!sameSite(m[2], site) || !(ROLE.test(m[1].replace(/\+.*$/, '').replace(/[._-]/g, '')) || GENERAL_DESK.test(m[1]) || CUSTOMER_DESK.test(m[1].replace(/[._-]/g, '')))) continue
     if (/\.(png|jpe?g|gif|svg|webp)$/i.test(m[2])) continue
     const value = `${m[1]}@${m[2]}`
     if (!out.has('email' + value)) add({ kind: 'email', value, label: contextLabel(contactContext(html, value, pageUrl)), url: pageUrl })
