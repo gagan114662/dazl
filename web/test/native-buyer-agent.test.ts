@@ -488,18 +488,26 @@ for(const mode of ['local research','country verifier'] as const)test(`the outag
  }
  const real=globalThis.fetch,realInfo=console.info;const planEvents:Array<Record<string,unknown>>=[];const docs=[{url:'https://fallback.fixture.test/team',title:'Fallback Offices',snippet:'Fallback Offices operates an Oakville office for forty staff.'}];let plans=0
  const offer='Blue Orchard catering pilot', query='Heads of operations at offices planning the Sealed Expansion'
- const publicQueries:string[]=[]
+ const text=legacy?docs[0].snippet:docs[0].title+'. Dana Ruiz, Office Manager. dana.ruiz@fallback.fixture.test. '+docs[0].snippet
+ const publicQueries:string[]=[], unexpectedRequests:string[]=[]
  let researchTurns=0
  console.info=(...args:unknown[])=>{try{const event=JSON.parse(String(args[0]));if(event.type==='buyer_search_plan')planEvents.push(event)}catch{}}
  globalThis.fetch=async(input,init)=>{
-  const u=new URL(String(input));if(u.pathname==='/health')return Response.json(contract)
-  const b=JSON.parse(String(init?.body))
-  if(u.hostname==='search.fixture.test'){
-   assert.equal(u.pathname,'/search')
-   publicQueries.push(...b.queries)
-   return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,docs])))
+  const u=new URL(input instanceof Request?input.url:String(input))
+  const method=init?.method??(input instanceof Request?input.method:'GET')
+  if(u.hostname==='hermes.fixture.test'&&u.pathname==='/health')return Response.json(contract)
+  if(u.href==='http://search.fixture.test:8001/'&&method==='GET')return new Response(null,{status:204})
+  if(u.href==='http://search.fixture.test:8001/search'&&method==='POST'){
+   const {queries}=JSON.parse(String(init?.body)) as {queries:string[]}
+   publicQueries.push(...queries)
+   return Response.json(Object.fromEntries(queries.map(q=>[q,docs])))
   }
-  assert.equal(u.hostname,'hermes.fixture.test')
+  if(u.href===docs[0].url&&method==='GET')return new Response(`<article>${text}</article>`,{headers:{'Content-Type':'text/html'}})
+  if(u.hostname!=='hermes.fixture.test'||u.pathname!=='/api/hermes/analyze'){
+   unexpectedRequests.push(u.href)
+   return new Response(null,{status:404})
+  }
+  const b=JSON.parse(String(init?.body))
   if(b.response_kind==='buyer_venues')return Response.json({text:JSON.stringify({venues:[{name:'Requests Board',domain:'requests.fixture.test',search_query:`site:requests.fixture.test ${query}`}]})})
   if(b.response_kind==='buyer_company_plan'){plans++;return Response.json({error:'completion_unavailable'},{status:502})}
   if(b.response_kind==='buyer_candidates'){const batch=JSON.parse(b.prompt.split('EVIDENCE: ')[1]);return Response.json({text:JSON.stringify({candidates:batch.map((p:{title:string;url:string})=>({company:p.title,evidence_url:p.url,signal:p.title+' operates an Oakville office for forty staff.',buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer'}))})})}
@@ -513,9 +521,9 @@ for(const mode of ['local research','country verifier'] as const)test(`the outag
  try{
   const saved:string[]=[],locations:string[]=[]
   const geography=legacy?{market:{country:'CA'}}:{location:place}
-  const text=legacy?docs[0].snippet:docs[0].title+'. Dana Ruiz, Office Manager. dana.ruiz@fallback.fixture.test. '+docs[0].snippet
   const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query,offer,...geography},{apiKey:'fixture',readPage:async url=>url===docs[0].url?{...docs[0],text,page_age:null}:null,onPlan:p=>{locations.push(p.location)},onLeadVerified:l=>{saved.push(l.company)}}))
   t.diagnostic(`Public search received ${publicQueries.length} queries; company planning made ${plans} attempts; ${saved.length} company was published from the fixture page.`)
+  assert.deepEqual(unexpectedRequests,[])
   assert.ok(publicQueries.some(q=>q.includes('business directory'))&&publicQueries.every(q=>q.includes(place)),JSON.stringify(publicQueries))
   assert.doesNotMatch(publicQueries.join('\n'),/Blue Orchard|Sealed Expansion|Heads? of operations/i)
   assert.ok(researchTurns>0)
@@ -526,26 +534,31 @@ for(const mode of ['local research','country verifier'] as const)test(`the outag
  }finally{globalThis.fetch=real;console.info=realInfo}
 })
 
-test('the outage fallback does not use a private brief as the public query when no location is supplied',async t=>{
+test('the outage fallback does not depend on a location mentioned only in the private brief',async t=>{
  const real=globalThis.fetch
- const publicQueries:string[]=[]
+ const publicQueries:string[]=[], unexpectedRequests:string[]=[]
  globalThis.fetch=async(input,init)=>{
-  const url=new URL(String(input))
-  if(url.pathname==='/health')return Response.json(contract)
-  const body=JSON.parse(String(init?.body))
-  if(url.hostname==='search.fixture.test'){
-   publicQueries.push(...body.queries)
-   return Response.json(Object.fromEntries(body.queries.map((q:string)=>[q,[]])))
+  const url=new URL(input instanceof Request?input.url:String(input))
+  if(url.hostname==='hermes.fixture.test'&&url.pathname==='/health')return Response.json(contract)
+  if(url.hostname==='search.fixture.test'&&url.pathname==='/search'){
+   const {queries}=JSON.parse(String(init?.body)) as {queries:string[]}
+   publicQueries.push(...queries)
+   return Response.json(Object.fromEntries(queries.map(q=>[q,[]])))
   }
-  assert.equal(url.hostname,'hermes.fixture.test')
+  if(url.hostname!=='hermes.fixture.test'||url.pathname!=='/api/hermes/analyze'){
+   unexpectedRequests.push(url.href)
+   return new Response(null,{status:404})
+  }
+  const body=JSON.parse(String(init?.body))
   if(body.response_kind==='buyer_venues')return Response.json({text:JSON.stringify({venues:[]})})
   assert.equal(body.response_kind,'buyer_company_plan')
   return Response.json({error:'completion_unavailable'},{status:502})
  }
  try{
-  const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'Find buyers for the Copper Lantern pilot'},{apiKey:'fixture'}))
+  const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'Find buyers in Toronto, Canada for the Copper Lantern pilot'},{apiKey:'fixture'}))
   t.diagnostic(`Public search received ${publicQueries.length} queries; the search returned ${r.stop}.`)
   assert.deepEqual(publicQueries,[])
+  assert.deepEqual(unexpectedRequests,[])
   assert.equal(r.stop,'error')
   assert.equal(r.failure?.message,'buyer_completion_unavailable')
  }finally{globalThis.fetch=real}
