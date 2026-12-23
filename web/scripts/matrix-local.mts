@@ -245,7 +245,7 @@ for await (const r of runMatrixCases(cases, async c => {
   const tenantId = tenantOf(c)
   personal?.startCase()
   const before = personal?.usage()
-  if (chatgpt) process.env.DAZL_CHATGPT_TEST_USERS = tenantId
+  if (chatgpt) { process.env.DAZL_CHATGPT_TEST_USERS = tenantId; process.env.DAZL_SEARCH_FLAT_PLAN_QUESTIONS ||= '36' }
   let scanId: string | undefined
   let candidates: Parameters<NonNullable<RunDeps['onApolloEvidence']>>[0] | undefined
   let run: typeof runJob | undefined

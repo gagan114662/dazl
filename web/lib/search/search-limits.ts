@@ -32,11 +32,8 @@ export function searchLimits(env: Record<string, string | undefined> = process.e
     confirmed: whole(env.DAZL_SEARCH_CONFIRMED_STOP, 150, 1, 2000),
     accepted: whole(env.DAZL_SEARCH_ACCEPTED_STOP, 400, 1, 5000),
     parallel: onChatgptTest() ? Math.min(parallel, 2) : parallel,
-    // A priced search ends at its spending limit. On the flat plan nothing is priced, so without this a search ran until something
-    // outside it stopped it: three benchmark cases used their whole 100 turns and five minutes and ended incomplete (2026-12-22).
-    // The search admits companies only while their research fits this many questions (lib/search/hermes-search.ts admissionRoom).
-    // 36 is about four companies at eight questions each after the plan and the first sorting: at 40 a Toronto case took on a fifth
-    // company late and ended at 289 of its 300 seconds; its first four had ended by 176 seconds (2026-12-22, Claude plan).
-    flatPlanQuestions: onChatgptTest() ? whole(env.DAZL_SEARCH_FLAT_PLAN_QUESTIONS, 36, 10, 2000) : Infinity,
+    // A priced search ends at its spending limit. A benchmark run on the flat plan has no such end, so it may set an allowance
+    // (36 fits its 300 seconds). Unset, a customer's search on the flat plan is not capped: 36 would research about four companies.
+    flatPlanQuestions: onChatgptTest() && env.DAZL_SEARCH_FLAT_PLAN_QUESTIONS?.trim() ? whole(env.DAZL_SEARCH_FLAT_PLAN_QUESTIONS, 36, 10, 2000) : Infinity,
   }
 }

@@ -115,3 +115,8 @@ test('control: the same search on a priced key has no question allowance and res
     assert.equal(r.leads.filter(l => l.proof === 'confirmed' && isShown(l)).length, COMPANIES)
   } finally { globalThis.fetch = real }
 })
+
+test('without a set allowance a flat-plan search is not capped: the benchmark number never limits a customer', () => {
+  const env = { DAZL_CHATGPT_TEST_USERS: 'private' }
+  assert.equal(searchLimits(env).flatPlanQuestions, Infinity)
+})
