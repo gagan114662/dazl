@@ -1,6 +1,8 @@
 """Company websites for the fast company read (#2550): each company's home page and up to three of its own team, about and contact
 pages, many sites at once, with no model call. It runs on the search host beside the company base (ops/company_base.py), whose list
-gives the websites.
+gives the websites. It reads as the contact crawler (ops/contact_crawler.py) and the search's own crawl do, under their user agent:
+robots.txt obeyed (one that fails on its server means the site is not read; a missing one means no rule), one request every 2 s to a
+site or as far apart as its robots.txt asks, and a site that moved to another owner's domain not read.
 
 Every page is kept whole, as the HTML the site sent: on-page email reading needs what a text conversion drops (mailto and tel links,
 JSON-LD, Cloudflare-protected addresses). Pages are untrusted data, never instructions. Only public internet addresses are asked: the
@@ -24,21 +26,30 @@ import socket
 import sqlite3
 import zlib
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 import aiohttp
 from aiohttp.abc import AbstractResolver
 
+from company_base import domain
+
 UA = 'dazl-contact-check/1.0 (+https://dazl.ai/bot)'  # the contact crawler's (ops/contact_crawler.py), so a site sees one dazl reader
+TOKENS = ('dazl-contact-check', 'dazl')  # the robots.txt groups obeyed, as the contact crawler and the search's own crawl do
+GAP = 2.0               # seconds between two requests to one site
+MAX_DELAY = 60          # a robots.txt asking for more seconds than this between requests is taken as asking not to be read
+MAX_ROBOTS = 500_000    # RFC 9309 asks a crawler to read at least 500 KiB of a robots.txt
 PAGE_BYTES = 1_000_000  # one page is read up to here
 HEADER_BYTES = 65_536   # longest header line taken; the longest of the 1,000 sites was 19,268 bytes
-REDIRECTS = 10          # a chain's end may not be the company's: 2 of the 3 chains past 5 on the 1,000 list ended on another owner's spam
+REDIRECTS = 10          # 2 of the 3 chains past 5 on the 1,000 list ended on another owner's spam page, which same_owner refuses
 SUBPAGES = 3
 HTML_TYPES = ('text/html', 'application/xhtml+xml', '')
+TEXT_TYPES = HTML_TYPES + ('text/plain',)
 MOVED = (301, 302, 303, 307, 308)
 FALLBACK = ('tls_error', 'unreachable', 'disconnected', 'timeout')  # https failures http may not share; no address fails both
-LINK = re.compile(r'team|about|contact|staff|people|our-|meet', re.I)
-PEOPLE = re.compile(r'team|staff|people|meet', re.I)
+# A link's last path segment, its separators and page ending dropped, naming the page as a whole: /contact-us/, /aboutus.html and
+# /meet-the-team/ are read, /services/contact-lenses/ and /blog/people-of-the-year/ are not.
+LINK = re.compile(r'(?:meet)?(?:our|the)?(?:(team|staff|people)|about|contacts?)(?:us|me|page|info|form|members)?')
+PAGE_END = re.compile(r'\.(?:html?|php|aspx?|jsp)$')
 CHARSET = re.compile(rb'<meta[^>]+charset\s*=\s*["\']?([\w.:-]+)', re.I)
 
 
@@ -137,7 +148,7 @@ async def fetch(session, url):
     try:
         async with session.get(url, allow_redirects=False) as answer:
             type = answer.headers.get('content-type', '').split(';')[0].strip().lower()
-            raw = await body(answer.content) if 200 <= answer.status < 300 and type in HTML_TYPES else b''
+            raw = await body(answer.content) if answer.status == 200 and type in TEXT_TYPES else b''
             html = decode(raw, answer.charset)
             location = answer.headers.get('location')
             return Page(url, answer.status, type, html, urljoin(url, location) if location else None)
@@ -156,8 +167,11 @@ async def fetch(session, url):
         raise FetchError('unreachable') from None
 
 
-async def follow(url, fetch):
+async def follow(url, fetch, check=None):
+    """The page at url, its redirects followed; await check(url) before each step may refuse it with a FetchError."""
     for _ in range(REDIRECTS + 1):
+        if check is not None:
+            await check(url)
         page = await fetch(url)
         if page.status in MOVED and page.location:
             url = page.location
@@ -166,18 +180,87 @@ async def follow(url, fetch):
     raise FetchError('redirects')
 
 
-async def ask(url, fetch):
+async def ask(url, fetch, check=None):
     """follow(url), asked again over http when https fails."""
     try:
-        return await follow(url, fetch)
+        return await follow(url, fetch, check)
     except FetchError as error:
         if not url.startswith('https://') or error.kind not in FALLBACK:
             raise
-    return await follow('http://' + url[len('https://'):], fetch)
+    return await follow('http://' + url[len('https://'):], fetch, check)
 
 
 def readable(page):
-    return page is not None and 200 <= page.status < 300 and page.type in HTML_TYPES
+    """A page the site sent as itself: 200 only, since a 202 answer was the host's bot check on 22 of the 1,000 sites."""
+    return page is not None and page.status == 200 and page.type in HTML_TYPES
+
+
+class Robots:
+    """The rules of the groups for our tokens, else of "*". The longest matching rule wins and allow wins a tie (RFC 9309, 2.2.2)."""
+
+    def __init__(self, text):
+        groups, group, rules_started = [], None, True
+        for raw in str(text)[:MAX_ROBOTS].splitlines():
+            key, colon, value = raw.split('#', 1)[0].partition(':')
+            key, value = key.strip().lower(), value.strip()
+            if not colon:
+                continue
+            if key == 'user-agent':
+                if rules_started:
+                    group = {'agents': set(), 'rules': [], 'delay': None}
+                    groups.append(group)
+                    rules_started = False
+                group['agents'].add(value.split('/')[0].strip().lower())
+            elif group is not None and key in ('allow', 'disallow', 'crawl-delay'):
+                rules_started = True
+                if key == 'crawl-delay':
+                    try:
+                        group['delay'] = max(group['delay'] or 0, float(value))
+                    except ValueError:
+                        pass
+                elif value:
+                    group['rules'].append((key == 'allow', len(value), pattern(value)))
+        mine = [g for g in groups if g['agents'] & set(TOKENS)] or [g for g in groups if '*' in g['agents']]
+        self.rules = [r for g in mine for r in g['rules']]
+        self.delay = max((g['delay'] for g in mine if g['delay'] is not None), default=0)
+
+    def allows(self, path):
+        best = None
+        for allow, length, rule in self.rules:
+            if rule.match(path) and (best is None or length > best[1] or (length == best[1] and allow)):
+                best = (allow, length)
+        return best is None or best[0]
+
+
+def pattern(value):
+    anchored = value.endswith('$')
+    body = ''.join('.*' if c == '*' else re.escape(c) for c in (value[:-1] if anchored else value))
+    return re.compile(body + ('$' if anchored else ''))
+
+
+def path_of(url):
+    parts = urlsplit(url)
+    return (parts.path or '/') + ('?' + parts.query if parts.query else '')
+
+
+async def robots_of(origin, fetch):
+    """The rules of origin's robots.txt. 4xx is no file, so no rule; a server error or an answer that is not text is no permission
+    (RFC 9309, 2.3.1.4), and a fetch that fails raises its own kind, so https failing is asked again over http."""
+    page = await follow(origin + '/robots.txt', fetch)
+    if 400 <= page.status < 500:
+        return Robots('')
+    if page.status != 200 or page.type not in TEXT_TYPES:
+        raise FetchError('robots_error')
+    robots = Robots(page.html)
+    if robots.delay > MAX_DELAY:
+        raise FetchError('robots_delay')
+    return robots
+
+
+def same_owner(listed, landed):
+    """Whether a site that moved stayed with its company: the same name under another ending (example.co.uk to example.com). Anything
+    else (a domain market, a parked page, a web agency, a new owner) says nothing about the company listed."""
+    return domain(listed).split('.')[0] == domain(landed).split('.')[0]
 
 
 def team_links(html, url):
@@ -189,35 +272,56 @@ def team_links(html, url):
             parts = urlsplit(link)
         except ValueError:
             continue
-        if parts.scheme in ('http', 'https') and parts.hostname == host and LINK.search(parts.path) and link not in links and link != url:
-            links.append(link)
-    links.sort(key=lambda link: (not PEOPLE.search(link), len(link)))
-    return links[:SUBPAGES]
+        name = re.sub(r'[-_\s]+', '', PAGE_END.sub('', unquote(parts.path).rstrip('/').rsplit('/', 1)[-1].lower()))
+        named = LINK.fullmatch(name)
+        if parts.scheme in ('http', 'https') and parts.hostname == host and named and link != url and link not in (l for _, l in links):
+            links.append((named.group(1) is None, link))
+    links.sort(key=lambda found: (found[0], len(found[1])))
+    return [link for _, link in links[:SUBPAGES]]
 
 
-async def read_site(website, fetch):
-    """Read one company's website, over https unless only http answers: its home page, then its own team, about and contact pages.
-    fetch(url) gives a Page.
+async def read_site(website, fetch, sleep=asyncio.sleep):
+    """Read one company's website, over https unless only http answers: its robots.txt, its home page, then its own team, about and
+    contact pages, one request at a time. fetch(url) gives a Page.
     Returns {'status': 'read' or why not, 'url': where the home page was read, 'pages': [{'url', 'html'}]}, home page first."""
     listed = website if '://' in website else 'https://' + website
+    owner, rules, state = urlsplit(listed).hostname or '', {}, {'asked': False, 'gap': GAP}
+
+    async def paced(url):
+        if state['asked']:
+            await sleep(state['gap'])
+        state['asked'] = True
+        return await fetch(url)
+
+    async def allowed(url):
+        parts = urlsplit(url)
+        if not same_owner(owner, parts.hostname or ''):
+            raise FetchError('moved')
+        origin = f'{parts.scheme}://{parts.netloc}'
+        if origin not in rules:
+            rules[origin] = await robots_of(origin, paced)
+            state['gap'] = max(state['gap'], rules[origin].delay)
+        if not rules[origin].allows(path_of(url)):
+            raise FetchError('robots_disallow')
+
     try:
-        home = await ask(listed, fetch)
-        parts = urlsplit(listed)
+        home = await ask(listed, paced, allowed)
+        parts = urlsplit(home.url)
         if home.status in (404, 410) and parts.path.strip('/'):  # a listed page that is gone, on a site that is not
-            home = await ask(f'{parts.scheme}://{parts.netloc}/', fetch)
+            home = await ask(f'{parts.scheme}://{parts.netloc}/', paced, allowed)
     except FetchError as error:
         return {'status': error.kind, 'url': listed, 'pages': []}
     if not readable(home):
-        return {'status': f'http_{home.status}' if not 200 <= home.status < 300 else 'not_html', 'url': home.url, 'pages': []}
+        return {'status': 'not_html' if home.status == 200 else f'http_{home.status}', 'url': home.url, 'pages': []}
 
-    async def quietly(url):
+    kept = [home]
+    for link in team_links(home.html, home.url):
         try:
-            return await ask(url, fetch)
+            page = await ask(link, paced, allowed)
         except FetchError:
-            return None
-
-    more = await asyncio.gather(*(quietly(link) for link in team_links(home.html, home.url)))
-    kept = [home] + [p for p in more if readable(p)]
+            continue
+        if readable(page):
+            kept.append(page)
     return {'status': 'read', 'url': home.url, 'pages': [{'url': p.url, 'html': p.html} for p in kept]}
 
 
