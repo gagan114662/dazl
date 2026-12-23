@@ -519,18 +519,17 @@ export function directEmployerConflict(company: string, buyer: string, title: st
   const pageHost = (host(page.url) ?? '').replace(/[^a-z0-9]/g, '')
   const personKey = fold(buyer).replace(/[^a-z0-9]/g, '')
   const ownPage = (!!page.title && fold(page.title).trim() === fold(company).trim()) || siteNamesCompany(company, host(page.url) ?? '', '') || (containsPhrase(company, buyer) && !!personKey && pageHost.includes(personKey) && containsPhrase(text, company))
-  const related = (name: string, role: string | null) => {
+  // Only a relationship the buyer's own page states relates an outside employer. Without one, a named agent's
+  // brokerage mailbox is omitted: a missing address is safer than a wrong recipient.
+  const related = (name: string) => {
     if (!bound(text) || !ownPage) return false
-    const companyRole = fold(company).replace(fold(buyer), '').match(/[a-z]{4,}/g) ?? []
-    const roleWords = fold(role).match(/[a-z]{4,}/g) ?? []
-    const agent = containsPhrase(company, buyer) && companyRole.some(word => roleWords.some(part => part.slice(0, 4) === word.slice(0, 4))) && entity(name).core.split(' ').some(word => BUSINESS_KIND.includes(word))
     const parentInEntry = [...aroundName(text, buyer, 300)].some(({ after }) => {
       const end = after.toLowerCase().indexOf(address)
       return end >= 0 && containsPhrase(after.slice(0, end).split(/(?<=[.!?])\s+/u)[0], `parent company ${name}`)
     })
-    return agent || parentInEntry || containsPhrase(text, `${company} is affiliated with ${name}`) || containsPhrase(text, `${company} is a subsidiary of ${name}`) || containsPhrase(text, `${name} is the parent company of ${company}`)
+    return parentInEntry || containsPhrase(text, `${company} is affiliated with ${name}`) || containsPhrase(text, `${company} is a subsidiary of ${name}`) || containsPhrase(text, `${name} is the parent company of ${company}`)
   }
-  if (page.structured_contacts?.some(record => samePerson(buyer, record.name) && record.email?.toLowerCase() === address && !!record.employer && different(record.employer) && !related(record.employer, record.role))) return true
+  if (page.structured_contacts?.some(record => samePerson(buyer, record.name) && record.email?.toLowerCase() === address && !!record.employer && different(record.employer) && !related(record.employer))) return true
   if (!bound(text)) return false
   const role = title?.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const pattern = role ? new RegExp(`\\b${role}\\s+(?:at|with|for)\\s+(?:the\\s+)?([^.;\\n]{2,120})`, 'i') : null
@@ -551,7 +550,7 @@ export function directEmployerConflict(company: string, buyer: string, title: st
     const label = email.split('@')[1]?.split('.')[0] ?? ''
     const distinctive = companyWords(employer)[0]
     const employerEvidence = !!name.form || (name.core !== buyerName.core && containsPhrase(employer, company)) || (!!distinctive && distinctive.length >= 4 && label.toLowerCase().startsWith(distinctive))
-    return !ownTradeName && !related(employer, title) && !roleScope && employerEvidence && employer.split(/\b(?:and|or)\b/i).length === 1 && !!first && first === first.toUpperCase() && first !== first.toLowerCase() && different(employer)
+    return !ownTradeName && !related(employer) && !roleScope && employerEvidence && employer.split(/\b(?:and|or)\b/i).length === 1 && !!first && first === first.toUpperCase() && first !== first.toLowerCase() && different(employer)
   })
 }
 
