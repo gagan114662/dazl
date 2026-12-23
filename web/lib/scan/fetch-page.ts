@@ -307,10 +307,15 @@ export function htmlToText(html: string, includeEmailLinks = false): { text: str
       } catch { return whole }
     }) : body
   const text = decode(stripHtml(content)).replace(/\s+/g, ' ').trim()
-  const headings = [...content.matchAll(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1\s*>/gi)].slice(0, 100)
+  const headings = [...content.matchAll(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1\s*>/gi)]
+  const ends = new Array<number>(headings.length), stack: number[] = []
+  for (let i = headings.length - 1; i >= 0; i--) {
+    while (stack.length && Number(headings[stack[stack.length - 1]][1]) > Number(headings[i][1])) stack.pop()
+    ends[i] = stack.length ? headings[stack[stack.length - 1]].index! : content.length
+    stack.push(i)
+  }
   const heading_sections = headings.map((h, i) => {
-    const next = headings.slice(i + 1).find(n => Number(n[1]) <= Number(h[1]))
-    const section = content.slice(h.index! + h[0].length, next?.index ?? content.length)
+    const section = content.slice(h.index! + h[0].length, ends[i])
     return { heading: decode(stripHtml(h[2])).replace(/\s+/g, ' ').trim(), text: decode(stripHtml(section)).replace(/\s+/g, ' ').trim() }
   }).filter(section => section.heading && section.text)
   return { text, title: title.replace(/\s+/g, ' ').trim().slice(0, 300), published: publishedDate(html), structured: ldJsonBlocks(html), heading_sections }

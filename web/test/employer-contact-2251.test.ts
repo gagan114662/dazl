@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { verifyContact } from '../lib/discover/enrich.ts'
 import { htmlToText } from '../lib/scan/fetch-page.ts'
 import { seenPage } from '../lib/search/hermes-search.ts'
+import { readThroughPublicReader } from '../lib/search/public-reader.ts'
 
 // #2251: anonymised public team-page wording.
 const url = 'https://north-university.example/our-team/'
@@ -64,6 +65,27 @@ test('#2251 an external speaker section does not supply the buyer email', () => 
   const html = '<title>CASE Speakers</title><h2>SPEAKERS</h2><p>Full Name Email Institution Department Alex Collins alexcollins@west-lab.example West Lab AI &amp; Earth and Environmental Sciences</p>'
   const page = seenPage(url, { ...htmlToText(html), retrievedAt: 1 })
   assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
+})
+
+// #2251: anonymised public speaker-directory wording through the rendered-reader path.
+test('#2251 a rendered external speaker section does not supply the buyer email', async () => {
+  const url = 'https://stat.north-university.example/conference'
+  const lead = { company: 'North University', domain: 'stat.north-university.example', person: null } as never
+  const candidate = { domain: 'stat.north-university.example', person: 'Alex Collins', title: null, person_source_url: url, email: 'alexcollins@west-lab.example', email_source_url: url, linkedin_url: null }
+  const reading = 'Title: CASE Speakers\n\nMarkdown Content:\nAlumni Graduate Students Staff Graduate Program Undergraduate Program Research Research Areas Research Centers Events 60th Anniversary Conference CASE Speakers CASE Home About Speakers Travel Schedule\n\n## SPEAKERS\n\nFull Name Email Institution Department Alex Collins alexcollins@west-lab.example West Lab AI & Earth and Environmental Sciences'
+  const originalFetch = globalThis.fetch
+  const originalSetting = process.env.DAZL_PUBLIC_READER
+  process.env.DAZL_PUBLIC_READER = '1'
+  globalThis.fetch = async () => new Response(reading, { status: 200 })
+  try {
+    const page = await readThroughPublicReader(url, { gapMs: 0 })
+    assert.ok(page)
+    assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
+  } finally {
+    globalThis.fetch = originalFetch
+    if (originalSetting === undefined) delete process.env.DAZL_PUBLIC_READER
+    else process.env.DAZL_PUBLIC_READER = originalSetting
+  }
 })
 
 // #2251: anonymised public contact wording.
