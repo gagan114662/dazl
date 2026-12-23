@@ -1,4 +1,5 @@
 import { test } from 'node:test'
+import { Resolver } from 'node:dns/promises'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
 import { migrateScan } from '../lib/scan/store.ts'
@@ -28,8 +29,10 @@ test('feed parsing keeps only company: role items on the pinned posting host and
   assert.deepEqual(parseRoleWords(' Account Executive, account executive ,SDR role'), ['account executive', 'sdr role'])
 })
 
-test('intake saves only postings whose page shows the posting line, as ungraded needs-review hiring signals, then reads the company site contact', async () => {
+test('#1980 hiring intake saves routing for a published contact without confirming the hiring signal', async t => {
   const db = new Database(':memory:'); migrateScan(db); migrateOutreach(db); migrateConnectors(db)
+  t.after(() => db.close())
+  t.mock.method(Resolver.prototype, 'resolveMx', async () => [{ exchange: 'aspmx.l.google.com', priority: 1 }])
   const pages: Record<string, string> = {
     '/remote-jobs/acmeco-sdr': '<html><body>Acmeco is hiring <a href="https://acmeco.example/">Acmeco</a></body></html>',
     '/robots.txt': 'User-agent: *\nAllow: /',
@@ -56,6 +59,8 @@ test('intake saves only postings whose page shows the posting line, as ungraded 
   assert.deepEqual(db.prepare('SELECT status,verified,needs_review,candidates FROM scan_jobs').get(), { status: 'done', verified: 0, needs_review: 1, candidates: 1 })
   const emails = db.prepare("SELECT value FROM lead_enrichments WHERE kind='email' ORDER BY value").all()
   assert.deepEqual(emails, [{ value: 'hello@acmeco.example' }, { value: 'press@acmeco.example' }])
+  assert.deepEqual(db.prepare("SELECT value, source_url FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND kind = 'deliverability'").all('A', r.leads[0].lead_id),
+    [{ value: '@acmeco.example|mx_found', source_url: 'https://acmeco.example/contact' }])
   // A second click for the same company saves nothing new.
   const again = await createHiringFeedIntake(db, 'A', 'sales-and-marketing', 'sales development', { fetchFeed: async () => XML, get, gapMs: 0, env: {}, fetchPage: async () => ({ title: 'Acmeco', text: 'Remote Sales Development Representative at Acmeco', retrievedAt: 1800000000 }) })
   await again.crawl

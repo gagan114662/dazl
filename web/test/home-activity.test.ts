@@ -1,42 +1,11 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import test from 'node:test'
-import vm from 'node:vm'
-import { createElement, type ComponentType } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
-import ts from 'typescript'
-import * as counts from '../lib/outreach/hold-words.ts'
-import * as signals from '../lib/outreach/signal-label.ts'
 import * as history from '../lib/scan/unfinished-runs.ts'
+import { renderHomePanel } from './helpers/home-panel.ts'
 
-// Render the real panel and retry button without a browser, requests, or a running app.
-const require = createRequire(import.meta.url)
-function component(path: string, imports: Record<string, unknown>) {
-  const source = readFileSync(new URL('../app/app/' + path, import.meta.url), 'utf8')
-  const { outputText } = ts.transpileModule(source, {
-    fileName: path, compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
-  })
-  const exports = {} as { default: ComponentType }
-  vm.runInNewContext(outputText, { exports, require: (id: string) => imports[id] ?? require(id) })
-  return exports
-}
-const button = component('leads/retry-search.tsx', { '@/lib/scan/waiting-list-copy': await import('../lib/scan/waiting-list-copy.ts') })
 const empty = { since: 100, window_days: 30, tiles: { leads: 0, contacted: 0, replied: 0, interested: 0 }, by_signal: [], companies: 0, unnamed_leads: 0, latest_leads: [], latest_replies: [] }
 const failure = (i: number) => ({ id: String(i).repeat(24), created_at: 100 + i, status: 'failed', query: 'Request ' + i, can_retry: true, error: 'provider_rejected' })
-function render(jobs: unknown[] | 'failed' | null, results: unknown = empty, ready: unknown = { ready: 0, judged: 1 }) {
-  const state = [results, ready, jobs]
-  const panel = component('home-results.tsx', {
-    react: { useState: () => [state.shift()], useEffect: () => {} },
-    'next/link': { default: 'a' },
-    './home-results.css': {},
-    './leads/retry-search': button,
-    '@/lib/outreach/hold-words': counts,
-    '@/lib/outreach/signal-label': signals,
-    '@/lib/scan/unfinished-runs': history,
-  })
-  return renderToStaticMarkup(createElement(panel.default))
-}
+const render = (jobs: unknown[] | 'failed' | null, results: unknown = empty, ready: unknown = { ready: 0, judged: 1 }) => renderHomePanel(results, ready, jobs)
 
 test('Home prioritizes results and folds recent interruptions into one explanation, with one retry per request', () => {
   const html = render([failure(1), failure(3), failure(2)], {
@@ -130,7 +99,7 @@ test('latest leads show readiness only for the exact checked lead and search, an
     assert.match(row, /<time [^>]+>Added /)
   }
   assert.match(html, /data-testid="latest-replies">.*href="\/app\/inbox\?status=all".*Another firm.*Interested.*<time [^>]+>Received /)
-  assert.match(html, /Each company counts once across all searches in the last 30 days/)
+  assert.match(html, /These numbers cover every search in the last 30 days/)
 })
 
 test('a partial ready check with no ready leads retains the coverage warning and duplicate boundary without a zero tile', () => {
@@ -141,7 +110,7 @@ test('a partial ready check with no ready leads retains the coverage warning and
   assert.doesNotMatch(html, /tile-ready|>Ready<\/span>/)
   assert.match(html, /data-testid="ready-partial">First 2 of 4 leads checked, newest scans first/)
   assert.match(html, /href="\/app\/leads\/checked">View checked leads/)
-  assert.match(html, /4 found, counting a company once for each search that found it/)
+  assert.match(html, /4 found; a company found more than once counts each time/)
 })
 
 test('#2124 Home explains a result save failure and links to the original search without a retry', () => {

@@ -1,14 +1,10 @@
+import { acceptedMailbox } from './helpers/mailbox-evidence.ts'
 // #1926 Part A (Quest live check on prod 2a148c60, comment 7226366442): a scan's summary line (discoverJobCounts /
 // discoverCountsLine, the ONE state in lib/discover/card.ts) disagrees with the scan's own cards on existing stored
 // scans. What the stored record itself decides, and what it does not:
 //
-//   Shape 3 — "0 on LinkedIn" but a card in To decide says "Ready to reach on LinkedIn". The person's own
-//   published address exists but cannot be used (on the do-not-contact list, undeliverable, or not the company's
-//   own site/domain), so Approve is off and the card offers the LinkedIn action. The state buried the lead in
-//   no_contact. FIXED here: the state names ready_linkedin for exactly that lead, and the counts' ready total is
-//   the sum of its parts. Home's rule does NOT move: a usable work email is what makes a lead ready there
-//   (#2007), so discoverNotReady keeps the no-contact words for a ready_linkedin lead — the Austin replay and
-//   lead-results-1707 pin that surface, and the last test below pins it here too.
+//   Shape 3 — an unusable email should not hide the card's manual LinkedIn route. Its own count and the
+//   verified-email Ready count are separate (#2012).
 //
 //   Shapes 1+2 — "1 ready (1 by email), 0 research only" / "1 with no contact yet, 0 research only", but the
 //   cards sit under Research only. The card side of that split is the page's timing rule (surfaceStoredIntent):
@@ -110,7 +106,7 @@ function buckets(db: Database.Database, jobId: string) {
   return { research, review, cards, byId }
 }
 
-test('shape 3: an own address that cannot be used (do-not-contact) with the person\'s LinkedIn profile counts ready on LinkedIn, as its card says', async () => {
+test('shape 3: an own address that cannot be used (do-not-contact) with the person\'s LinkedIn profile keeps a separate LinkedIn action without counting as Ready', async () => {
   const db = buildDb()
   const J = job(db)
   lead(db, J, 's3'); person(db, 's3'); ownEmail(db, 's3'); profile(db, 's3')
@@ -119,21 +115,16 @@ test('shape 3: an own address that cannot be used (do-not-contact) with the pers
   const b = buckets(db, J)
   const card = b.cards.get('s3')!
   assert.equal(card.approve.ok, false, 'Approve is off: the address is on the do-not-contact list')
-  assert.ok(card.linkedin, 'the card offers the person\'s LinkedIn profile: "Ready to reach on LinkedIn"')
+  assert.ok(card.linkedin, 'the card retains the person’s LinkedIn action')
   assert.equal(b.research.has('s3'), false, 'the card is in To decide, not Research only')
-  assert.equal(counts?.no_contact, 0, 'the summary must not call it "no contact yet": a contact route is ready')
-  assert.equal(counts?.ready_linkedin, 1, 'the summary counts it ready on LinkedIn, like the card')
-  assert.equal(counts?.ready, 1)
-  assert.equal(discoverCountsLine(counts!), '1 lead found: 1 ready (0 by email, 1 on LinkedIn), 0 with no contact yet, 0 need your review, 0 research only, 0 rejected')
-  // Home's surface does not move with the counts for THIS lead, even after 08e04d2b made ready_linkedin ready on Home: the
-  // page and Home read the do-not-contact verdict as recipient_refused, which holds the lead with the no-contact words, and
-  // lead-results-1707 (#2007) pins that a suppressed address keeps the company out of Ready even with a profile. The counts
-  // (stored rows, `suppressed`) still name ready_linkedin: that disagreement needs an owner decision on whether the
-  // do-not-contact list covers the person or only the address.
-  assert.equal(discoverNotReady(b.byId.get('s3') as never), 'no contact found yet', 'Home still holds it: the address is on the do-not-contact list (#2007)')
+  assert.equal(counts?.no_contact, 0, 'the profile is reported separately from leads without a contact route')
+  assert.equal(counts?.ready_linkedin, 1, 'the summary and card both recognize the manual route')
+  assert.equal(counts?.ready, 0)
+  assert.equal(discoverCountsLine(counts!), '1 lead found: 0 ready by work email, 1 on LinkedIn, 0 with no confirmed work email, 0 need your review, 0 research only, 0 rejected')
+  assert.notEqual(discoverNotReady(b.byId.get('s3') as never), null, '#2007: the suppressed address does not enter Home Ready')
 })
 
-test('shape 3: an own address published off the company\'s site, with the person\'s profile, counts ready on LinkedIn', async () => {
+test('shape 3: an own address published off the company\'s site, with the person\'s profile, counts only in the manual LinkedIn bucket', async () => {
   const db = buildDb()
   const J = job(db)
   lead(db, J, 's3b'); person(db, 's3b'); profile(db, 's3b')
@@ -143,11 +134,11 @@ test('shape 3: an own address published off the company\'s site, with the person
   assert.equal(b.cards.get('s3b')!.approve.ok, false, 'Approve is off: the address is not the company\'s own')
   assert.ok(b.cards.get('s3b')!.linkedin, 'the card offers the LinkedIn action')
   assert.equal(counts?.ready_email, 0)
-  assert.equal(counts?.ready_linkedin, 1, 'the summary counts it ready on LinkedIn, like the card')
+  assert.equal(counts?.ready_linkedin, 1, 'the summary and card both recognize the manual route')
   assert.equal(counts?.no_contact, 0)
 })
 
-test('shape 3: an own address the deliverability check rejected, with the person\'s profile, counts ready on LinkedIn', async () => {
+test('shape 3: an own address the deliverability check rejected, with the person\'s profile, counts only in the manual LinkedIn bucket', async () => {
   const db = buildDb()
   const J = job(db)
   lead(db, J, 's3c'); person(db, 's3c'); ownEmail(db, 's3c'); profile(db, 's3c')
@@ -159,7 +150,7 @@ test('shape 3: an own address the deliverability check rejected, with the person
   assert.equal(counts?.no_contact, 0)
 })
 
-test('the captured Austin lead with its date proven afterwards: the counts name its LinkedIn channel, and Home counts it ready on LinkedIn once graded', () => {
+test('the captured Austin lead with its date proven afterwards: the counts name its LinkedIn channel without adding Home Ready', () => {
   // The real captured lead (test/fixtures/austin-0e6a919e.ts, prod job 0e6a919e) after the replay's own update:
   // an exact, dated first-party posting is persisted (page_bound), leaving its published address — a .invalid
   // address on the company's own team page — still not a usable work email on the company domain.
@@ -174,12 +165,10 @@ test('the captured Austin lead with its date proven afterwards: the counts name 
   const graded = { ...leadRow, fit: 4, intent: 4 }
   assert.equal(discoverState(graded as never), 'ready_linkedin', 'the state names the channel its card offers')
   const counts = discoverCounts([discoverState(graded as never)])
-  assert.equal(counts.ready, 1)
+  assert.equal(counts.ready, 0)
   assert.equal(counts.ready_linkedin, 1)
   assert.equal(counts.no_contact, 0)
-  // 08e04d2b: Home counts a named, titled buyer with their own LinkedIn profile ready; the off-site .invalid address is
-  // still never an email contact.
-  assert.equal(discoverNotReady(graded as never), null, 'Home counts it ready on LinkedIn (08e04d2b)')
+  assert.notEqual(discoverNotReady(graded as never), null, 'the manual action does not put the lead in Home Ready')
   assert.equal(discoverState(graded as never) === 'ready_email', false, 'the published off-site address is still not a usable work email')
 })
 
@@ -187,6 +176,7 @@ test('boundary (shapes 1+2): a checker-confirmed structured/relative-age date is
   const db = buildDb()
   const J = job(db)
   lead(db, J, 'b1', { proof: null }); person(db, 'b1'); ownEmail(db, 'b1')
+  addEnrichment(db, T, 'b1', acceptedMailbox('dana.ruiz@b1.example'))
   lead(db, J, 'b2', { proof: null })
   finish(db, J)
   const counts = await discoverJobCounts(sqliteDb(db), T, J)
@@ -220,6 +210,7 @@ test('control: a genuinely Ready lead counts ready_email and renders a Ready car
   const db = buildDb()
   const J = job(db)
   lead(db, J, 'ok'); person(db, 'ok'); ownEmail(db, 'ok'); finish(db, J)
+  addEnrichment(db, T, 'ok', acceptedMailbox('dana.ruiz@ok.example'))
   const counts = await discoverJobCounts(sqliteDb(db), T, J)
   const b = buckets(db, J)
   assert.equal(counts?.ready_email, 1)
@@ -230,7 +221,7 @@ test('control: a genuinely Ready lead counts ready_email and renders a Ready car
 
 // 08e04d2b: a named buyer with a confirmed role (Founder) and their own LinkedIn profile is READY on LinkedIn; it is never
 // an email recipient (Approve stays off).
-test('control: a LinkedIn-only lead with no address of the person\'s own counts ready on LinkedIn, never ready by email', async () => {
+test('control: a LinkedIn-only lead with no address of the person\'s own counts only in the manual LinkedIn bucket, never ready by email', async () => {
   const db = buildDb()
   const J = job(db)
   lead(db, J, 'li'); person(db, 'li'); profile(db, 'li'); finish(db, J)
@@ -248,6 +239,7 @@ test('control: a lead the person confirmed themselves is usable on their confirm
   const db = buildDb()
   const J = job(db)
   lead(db, J, 'cf', { proof: null, review: 'source_review_required' }); person(db, 'cf'); ownEmail(db, 'cf'); finish(db, J)
+  addEnrichment(db, T, 'cf', acceptedMailbox('dana.ruiz@cf.example'))
   assert.equal(await confirmLeadReview(sqliteDb(db), T, 'cf'), true, 'the person checked the source and confirmed the lead')
   const counts = await discoverJobCounts(sqliteDb(db), T, J)
   const b = buckets(db, J)

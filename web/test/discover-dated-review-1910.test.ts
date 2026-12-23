@@ -1,3 +1,4 @@
+import { acceptedMailbox } from './helpers/mailbox-evidence.ts'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { discoverApprove, discoverNotReady, discoverState } from '../lib/discover/card.ts'
@@ -40,6 +41,7 @@ test('a verified date is acknowledged while the rest of the source proof awaits 
     enrichments: [
       { connector: 'discover', kind: 'person', value: 'Eli Ward, Owner', label: 'named on a public page', source_url: 'https://orchard.example/team' },
       { connector: 'discover', kind: 'email', value: 'eli@orchard.example', label: 'email verified on source page', source_url: 'https://orchard.example/team' },
+      acceptedMailbox('eli@orchard.example'),
     ],
   }
   assert.equal(discoverState(lead), 'review')

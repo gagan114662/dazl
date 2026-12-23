@@ -257,6 +257,29 @@ test('the shared CLI cap counts search batches and model turns and stops before 
   assert.equal(calls, 100)
 })
 
+// A run of the 16 core prompts stopped at its first one (2026-12-22): the 100 turns were one allowance for the whole run, so a
+// later prompt had only what the earlier ones left. Each prompt now starts with the full 100.
+test('each benchmark case starts with its own 100 turns, whatever the cases before it used', async () => {
+  let calls = 0
+  const local = personalTransport(async kind => { calls++; return kind === 'web_search' ? '[[]]' : '{}' })
+  const route = chatgptRoute(local.env)!
+  const complete = () => local.send(route.gateway, { method: 'POST', headers: { Authorization: 'Bearer ' + route.token },
+    body: JSON.stringify({ transport: 'codex', prompt: 'analysis', max_tokens: 32 }) })
+  const search = () => local.send(new URL('/search', route.search), { method: 'POST', body: JSON.stringify({ queries: ['a'] }) })
+  // the first case finishes after 18 search turns and 50 model turns
+  local.startCase()
+  for (let i = 0; i < 18; i++) assert.equal((await search()).status, 200)
+  for (let i = 0; i < 50; i++) assert.equal((await complete()).status, 200)
+  local.startCase()
+  for (let i = 0; i < 40; i++) assert.equal((await search()).status, 200)
+  for (let i = 0; i < 60; i++) assert.equal((await complete()).status, 200, `the second case's model turn ${i + 1}`)
+  assert.equal(local.stopped(), false)
+  await assert.rejects(complete(), /codex_stopped/, 'its 101st turn is refused')
+  assert.equal(local.reason(), 'codex_turn_cap')
+  assert.deepEqual(local.usage(), { model_turns: 110, search_turns: 58 })
+  assert.equal(calls, 168)
+})
+
 // #2249 (2026-12-19): a real Toronto run was discarded at 178 s after 45 good turns because one CLI turn exited with an unclassified failure.
 test('#2249 one unclassified turn failure is tried once more and counted; a second one, or any classified failure, still stops the case', async () => {
   const post = (local: ReturnType<typeof personalTransport>) => {
