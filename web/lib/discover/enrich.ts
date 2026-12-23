@@ -190,6 +190,33 @@ function containsPhrase(text: string, phrase: string): boolean {
   return !!target && ` ${normalize(text)} `.includes(` ${target} `)
 }
 
+// The legal form at the end of a company's name, as one key per form ("Inc." and "Incorporated" are the same form).
+const FORM_KEY = new Map([['incorporated', 'inc'], ['limited', 'ltd'], ['corporation', 'corp'], ['company', 'co']])
+const FORM = 'incorporated|inc|pllc|llc|llp|lp|limited|ltd|corporation|corp|company|co|gmbh|plc|pty|a\\.?\\s?[şs]|s\\.a|b\\.v|s\\.r\\.l'
+const formKey = (form: string): string => { const k = fold(form).replace(/[^a-z]/g, ''); return FORM_KEY.get(k) ?? k }
+/** Where a text names this company without the legal form it is saved with ("Acme Tire Supply" for "Acme Tire Supply, Inc."). At
+ *  least two words must remain. A name that goes on ("Acme Tire Supply Canada", "Great Acme Tire Supply") or that carries another
+ *  legal form ("Acme Tire Supply Ltd") is another company. */
+function namedWithoutForm(text: string, company: string): number[] {
+  const forms = new Set<string>()
+  let core = company.normalize('NFKC').replace(/\([^)]*\)/g, ' ').trim()
+  for (let m; (m = new RegExp(`[\\s,]+(${FORM})\\.?$`, 'iu').exec(core)); core = core.slice(0, m.index)) forms.add(formKey(m[1]))
+  const words = core.replace(/&/g, ' and ').match(/[\p{L}\p{M}\p{N}]+/gu) ?? []
+  if (words.filter(w => w.toLowerCase() !== 'and').length < 2) return []
+  const name = words.map(w => w.toLowerCase() === 'and' ? '(?:and|&)' : w).join('[^\\p{L}\\p{N}&|\\n]+')
+  const page = text.normalize('NFKC'), found: number[] = []
+  for (const m of page.matchAll(new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${name}(?![\\p{L}\\p{M}\\p{N}])`, 'giu'))) {
+    const before = page.slice(Math.max(0, m.index - 60), m.index), after = page.slice(m.index + m[0].length, m.index + m[0].length + 60)
+    const form = new RegExp(`^[\\s,]+(${FORM})(?![\\p{L}\\p{N}])`, 'iu').exec(after)
+    const entity = !!form && /^\p{Lu}/u.test(form[1])   // "... Supply as buyer" is a sentence going on, not a form
+    if (entity && !forms.has(formKey(form![1]))) continue
+    if (!entity && /^(?:[ \t]+(?:[\p{Lu}\p{N}]|&|and\s+\p{Lu})|[-–&]\S)/u.test(after)) continue
+    if (/(?:(?<![\p{L}\p{N}])(?!The\b)\p{Lu}[\p{L}\p{M}\p{N}'’.]*[ \t]+|&\s*|\S-)$/u.test(before)) continue
+    found.push(m.index)
+  }
+  return found
+}
+
 function* aroundName(text: string, name: string, radius: number) {
   const words = name.normalize('NFKC').match(/[\p{L}\p{M}\p{N}]+/gu)
   if (!words?.length) return
@@ -449,10 +476,11 @@ function profileRoleAtEmployer(headline:string, role:string, company:string, pro
 export function siteNamesCompany(company: string, domain: string, text: string): boolean {
   if (containsPhrase(text, company)) return true
   const words = fold(company).replace(/\([^)]*\)?/g, ' ').replace(/&/g, ' and ').match(/[a-z0-9]+/g) ?? []
-  while (words.length > 1 && LEGAL_FORM.includes(words.at(-1)!)) words.pop()
+  while (words.length > 1 && (LEGAL_FORM.includes(words.at(-1)!) || (words.length > 2 && words.at(-1) === 'pllc'))) words.pop()
   if (!words.length) return false
   const core = words.join(' ')
-  if (core !== fold(company) && words.join('').length >= 4 && containsPhrase(text, core)) return true
+  // The company's "&" is read as "and" above, so the page's is too.
+  if (words.join('').length >= 4 && containsPhrase(text.replace(/&/g, ' and '), core)) return true
   // A name given with a branch or a description at its end ("Royal LePage Realty Plus Oakville, Brokerage") is named by a page
   // that prints the rest as one phrase of three or more words and prints each left-out word somewhere too.
   for (const drop of [1, 2]) {
@@ -502,7 +530,8 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
   // the company's name having to stand beside each of them again. A host that carries many organisations' own posts is never such a page.
   const personTitle = candidate.person_source_url ? seen.get(candidate.person_source_url)?.title ?? '' : ''
   const opens = (text: string, name: string) => { const n = (v: string) => v.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim().replace(/^the /, ''); return !!n(name) && (n(text) + ' ').startsWith(n(name) + ' ') }
-  const aboutCompany = !!personTitle && !/(?:^|\.)(?:linkedin|facebook|instagram|twitter|x|youtube|tiktok|reddit)\.com$/i.test(host(candidate.person_source_url ?? '') ?? '') && verifiedCompanyNames(lead.company, domain, seen).some(name => name.trim().split(/\s+/).length >= 2 && opens(personTitle, name))
+  const aboutCompany = !!personTitle && !/(?:^|\.)(?:linkedin|facebook|instagram|twitter|x|youtube|tiktok|reddit)\.com$/i.test(host(candidate.person_source_url ?? '') ?? '') && (verifiedCompanyNames(lead.company, domain, seen).some(name => name.trim().split(/\s+/).length >= 2 && opens(personTitle, name))
+    || namedWithoutForm(personTitle.trim().replace(/^the /i, ''), lead.company)[0] === 0)
   // A page of the company's own website that is about this one person (their own profile page: the page's title or its address
   // carries their name) may print the role anywhere on it, not only within a few words of the name: a profile opens with the
   // name and gives the role further down. The role must still be printed on that page, and a past role is still refused.
@@ -517,7 +546,7 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
   const verifiedPerson = schemaPerson || ownProfile || (person && isPersonName(person) && title && entries.some(entry => {
     for (const { before, after } of aroundName(entry, person, 300)) {
       const nearby = `${before} ${person} ${after}`
-      if (!containsPhrase(nearby.replace(/&/g, ' and '), title.replace(/&/g, ' and ')) || (!ownPage(candidate.person_source_url) && !containsPhrase(nearby, lead.company) && !aboutCompany)) continue
+      if (!containsPhrase(nearby.replace(/&/g, ' and '), title.replace(/&/g, ' and ')) || (!ownPage(candidate.person_source_url) && !containsPhrase(nearby, lead.company) && !namedWithoutForm(nearby, lead.company).length && !aboutCompany)) continue
       if (!/\b(?:former|retired|emeritus|assistant to)\b/i.test(`${before.slice(-30)} ${person} ${after.slice(0, 50)}`)) return true
     }
     return false

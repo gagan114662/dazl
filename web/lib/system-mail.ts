@@ -18,8 +18,8 @@ export const OUTBOX_DDL = `
   CREATE INDEX IF NOT EXISTS system_mail_outbox_created ON system_mail_outbox (created_at);
 `
 export const OUTBOX_RETAIN_S = 24 * 60 * 60
-export type SystemMail = { userId: string; to: string; subject: string; text: string }
-export type Transport = (m: { from: string; to: string; subject: string; text: string }) => Promise<void>
+export type SystemMail = { userId: string; to: string; subject: string; text: string; html?: string }
+export type Transport = (m: { from: string; to: string; subject: string; text: string; html?: string }) => Promise<void>
 
 let override: Transport | null = null
 // Tests replace the SMTP transport; the app never calls this.
@@ -37,6 +37,13 @@ async function smtp(url: string, accountLink = false): Promise<Transport> {
 
 export const systemMailAvailable = (env: Record<string, string | undefined> = process.env): boolean => !!(env.SYSTEM_MAIL_SMTP_URL && env.SYSTEM_MAIL_FROM)
 
+// Keep the configured mailbox address while giving account mail a human sender name. A configured
+// display name is preserved; only a bare address gets the product name added.
+export function systemMailSender(from: string): string {
+  const value = from.trim()
+  return /^[^@\s<>]+@[^@\s<>]+$/.test(value) ? `dazl <${value}>` : value
+}
+
 // A configured account-link delivery never falls back to the local outbox, even if the mail
 // configuration disappears during a retry. Transport exceptions may contain the recipient or the link.
 // Do not log or persist them. If the server may have accepted DATA, never resend automatically.
@@ -44,7 +51,7 @@ export async function deliverAccountMail(m: SystemMail): Promise<'accepted' | 'r
   const { SYSTEM_MAIL_SMTP_URL: url, SYSTEM_MAIL_FROM: from } = process.env
   if (!url || !from) return 'retry'
   try {
-    await (override ?? await smtp(url, true))({ from, to: m.to, subject: m.subject, text: m.text })
+    await (override ?? await smtp(url, true))({ from: systemMailSender(from), to: m.to, subject: m.subject, text: m.text, ...(m.html ? { html: m.html } : {}) })
     return 'accepted'
   } catch (error) {
     const { command, code, responseCode, timeoutType } = (error ?? {}) as { command?: string; code?: string; responseCode?: number; timeoutType?: string }
@@ -61,7 +68,7 @@ export async function deliverAccountMail(m: SystemMail): Promise<'accepted' | 'r
 export async function sendSystemMail(db: Db, m: SystemMail, env: Record<string, string | undefined> = process.env): Promise<'sent' | 'outbox'> {
   const url = env.SYSTEM_MAIL_SMTP_URL, from = env.SYSTEM_MAIL_FROM
   if (url && from) {
-    await (override ?? await smtp(url))({ from, to: m.to, subject: m.subject, text: m.text })
+    await (override ?? await smtp(url))({ from: systemMailSender(from), to: m.to, subject: m.subject, text: m.text, ...(m.html ? { html: m.html } : {}) })
     return 'sent'
   }
   await db.run('INSERT INTO system_mail_outbox (id, user_id, to_email, subject, body, created_at) VALUES (?, ?, ?, ?, ?, ?)',

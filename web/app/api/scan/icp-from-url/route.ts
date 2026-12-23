@@ -14,6 +14,7 @@ import { trialPrincipal } from '@/lib/billing/trial-budget'
 import { hasKey } from '@/lib/llm/key-store'
 import { DRAFT_UNREADABLE_COPY, PROVIDER_FAILED_COPY } from '@/lib/error-copy'
 import { icpFromWebsite } from '@/lib/scan/icp-from-site'
+import { INTRODUCTION_MAX } from '@/lib/offer-line'
 import { latestQueryJob } from '@/lib/scan/store'
 import { denied } from '@/lib/workspace-access'
 import { audit } from '@/lib/audit-route'
@@ -35,7 +36,7 @@ export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => null)
   const typed = body && typeof body === 'object' && 'description' in body
   const description = typeof body?.description === 'string' ? body.description.replace(/\s+/g, ' ').trim() : ''
-  if (typed && ('url' in body || description.length < 3 || description.length > 150)) return NextResponse.json({ error: 'invalid' }, { status: 400 })
+  if (typed && ('url' in body || description.length < 3 || description.length > INTRODUCTION_MAX)) return NextResponse.json({ error: 'invalid' }, { status: 400 })
   let url = typeof body?.url === 'string' ? body.url.trim().slice(0, 300) : ''
   if (url && !/^https?:\/\//i.test(url)) url = `https://${url}`
   // #409: a read that stops before the page is fetched is recorded too (path 'none'), so a bad address or unreadable saved
@@ -106,7 +107,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: out.error, ...('trial' in out && out.trial ? { trial: out.trial } : {}) }, { status })
   }
   if (typed && 'icp' in out) {
-    return NextResponse.json({ icp: out.icp, sells: description })
+    return NextResponse.json({ icp: out.icp, sells: out.sells })
   }
   let draftReceipt: string | null = null
   if ('icp' in out && out.icp.research && siteKey(out.source) === siteKey(out.icp.research.site)) {

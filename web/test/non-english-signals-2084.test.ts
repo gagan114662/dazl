@@ -158,8 +158,8 @@ test('#2084 the scan outcome says how each saved wording was read, and labels th
     ['équipe commerciale en construction', 'unread', null],          // saved, but not in the request: nothing read it
   ])
   assert.equal(readings[4].note, UNREAD_WORDING('équipe commerciale en construction'))
-  assert.match(readings[4].note!, /couldn't be turned into a search; try rewording it/)
-  assert.match(readings[3].note!, /as written/)
+  assert.match(readings[4].note!, /didn't search for this wording\. Try rewording it\./)
+  assert.match(readings[3].note!, /as you wrote it/)
   assert.equal(readings[0].note, undefined)
   // carried on the outcome of the scan, whatever it ended as, without changing what the outcome says
   const record = { id: 'j1', status: 'done', error: null, candidates: 3, verified: 2, needs_review: 1, dropped: 0, lead_count: 3 }

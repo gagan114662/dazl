@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { GMAIL_EXPLAINER_PATH } from '@/lib/auth-google-explainer'
 import { CONSENT_NEEDED_NOTICE, performReplyAction, replyReadingState, type GmailStatus } from '@/lib/outreach/replies-view'
 
-interface Info { available: boolean; gmail_connected: boolean; gmail_status?: GmailStatus; consent: { version: string; text: string[]; accepted: boolean }; bounce_scan: { version: string; text: string[]; accepted: boolean }; read_granted: boolean; mailbox_reads?: boolean; followups_enabled: boolean; autopilot_available?: boolean; autopilot_on: boolean; inbound: { from_email: string; excerpt: string; classification: string; received_at: number }[] }
+interface Info { available: boolean; gmail_connected: boolean; gmail_status?: GmailStatus; consent: { version: string; text: string[]; accepted: boolean }; bounce_scan: { version: string; text: string[]; accepted: boolean }; read_granted: boolean; mailbox_reads?: boolean; own_mailbox?: boolean; followups_enabled: boolean; autopilot_available?: boolean; autopilot_on: boolean; inbound: { from_email: string; excerpt: string; classification: string; received_at: number }[] }
 
 export default function RepliesPanel() {
   const [i, setI] = useState<Info | null>(null)
@@ -69,6 +69,10 @@ export default function RepliesPanel() {
             <ul className="list-disc pl-5 text-[#555]">{i.consent.text.map((t, k) => <li key={k}>{t}</li>)}</ul>
             <button className="btn-primary" onClick={() => act('consent', i.consent.version)}>Turn on reply reading</button>
           </>}
+        </div>
+      ) : state === 'own_mailbox_send_only' ? (
+        <div className="text-sm space-y-2">
+          <p className="text-[#555]">Reading replies: off. Your mailbox is connected for sending only, so replies and delivery-failure notices arrive only there. To let dazl read them, connect it again under Send from your own mailbox with its incoming mail server filled in.</p>
         </div>
       ) : state === 'needs_reconnect' ? (
         <div className="text-sm space-y-2">
