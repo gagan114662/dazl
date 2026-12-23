@@ -3,9 +3,10 @@
 //   1. one Claude loop finds leads; dazl checks each proof page;
 //   2. if fewer than `wantShown` leads are shown and the budget has room, a second loop looks for different companies;
 //   3. a small-model pass fills the person, website and published email that shown leads still lack.
-// Nothing is hidden: every lead comes back with its label. What a run may spend is stated by the caller.
+// What a run may spend is stated by the caller.
 import { combineParseDropCounts, type ParseDropCounts } from './parse-drop-counts.ts'
-import { discoverLeads, type DiscoverInput, type DiscoverUsage, type DiscoveredLead, type SeenPage } from './agent.ts'
+import { discoveryContactRank, discoverLeads, sameDiscoveryAccount, sameDiscoveryProof, type DiscoverInput, type DiscoverUsage, type DiscoveredLead, type SeenPage } from './agent.ts'
+import { accountSite } from '../scan/company-identity.ts'
 import { atsPostingRef } from '../sources/ats-posting.ts'
 import { companyKey } from '../scan/evidence.ts'
 import { configuredSearchAllowance, createSearchBudget, searchAllowance } from './search-budget.ts'
@@ -156,6 +157,52 @@ async function checkRunLeads(result: { leads: DiscoveredLead[]; seen: SeenPage[]
   return checked
 }
 
+function dateProofRank(lead: CheckedLead): number {
+  if (!lead.date) return 0
+  return lead.proof === 'confirmed' && (lead.date_on_page || (lead.date_proof === 'ats_structured' && lead.date_record_url)) ? 2 : 1
+}
+
+function keepsDateAndImprovesContact(candidate: CheckedLead, prior: CheckedLead): boolean {
+  return dateProofRank(candidate) >= dateProofRank(prior) && discoveryContactRank(candidate) > discoveryContactRank(prior)
+}
+
+// The runner's bare company key is shared within each of the shown and review groups.
+const discoveryGroupKey = (lead: CheckedLead) => `${isShown(lead)}:${companyKey(lead.company) || lead.company.toLowerCase()}`
+const knownSiteGroups = (leads: CheckedLead[]) => new Set(
+  leads.filter(lead => lead.proof !== 'gone' && accountSite(lead.domain)).map(discoveryGroupKey),
+)
+
+function discardUnboundRepeats(leads: CheckedLead[], mode: 'exact-proof' | 'known-site' = 'known-site'): CheckedLead[] {
+  const boundGroups = mode === 'known-site' ? knownSiteGroups(leads) : null
+  const out: (CheckedLead | null)[] = [...leads]
+  for (const [index, lead] of leads.entries()) {
+    if (accountSite(lead.domain) || lead.proof === 'gone') continue
+    const citeSite = accountSite(lead.evidence_url)
+    const match = citeSite ? out.findIndex(other => other && other.proof !== 'gone' && accountSite(other.domain) === citeSite &&
+      sameDiscoveryProof(other, lead) && (isShown(other) || !isShown(lead))) : -1
+    const bound = out[match]
+    if (bound) {
+      if (isShown(lead) === isShown(bound) && keepsDateAndImprovesContact(lead, bound)) out[match] = { ...lead, domain: bound.domain }
+      out[index] = null
+      continue
+    }
+    if (boundGroups?.has(discoveryGroupKey(lead))) out[index] = null
+  }
+  return out.filter(row => row !== null)
+}
+
+function coalesceEnrichedAccounts(leads: CheckedLead[]): CheckedLead[] {
+  const out: CheckedLead[] = []
+  for (const lead of leads) {
+    const match = accountSite(lead.domain) ? out.findIndex(other => sameDiscoveryAccount(other, lead)) : -1
+    if (match === -1) { out.push(lead); continue }
+    const prior = out[match], shown = isShown(lead), priorShown = isShown(prior)
+    // Keep a whole row so selecting a better contact does not splice it onto another citation.
+    if (shown !== priorShown ? shown : keepsDateAndImprovesContact(lead, prior)) out[match] = lead
+  }
+  return out
+}
+
 export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget, deps: DiscoveryDeps): Promise<DiscoveryRun> {
   const discover = deps.discover ?? discoverLeads, enrich = deps.enrich === undefined ? enrichLeads : deps.enrich
   // The profile limits each pass, while one durable ceiling applies across all passes and enrichment.
@@ -195,16 +242,17 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
   const cutShort = new Set<CutShort>()
   let capped = first.stop === 'search_cap'
   // A second pass for different companies, when the first came up short and a pass of the same size still fits the budget.
-  const wantsSecond = !accountingUncertain && leads.filter(isShown).length < want && first.stop !== 'refusal' && first.stop !== 'search_cap'
+  const wantsSecond = !accountingUncertain && first.stop !== 'refusal' && first.stop !== 'search_cap' && discardUnboundRepeats(leads).filter(isShown).length < want
   if (wantsSecond && !(first.usage.usd + PEOPLE_PASS_USD <= remaining())) cutShort.add('second_pass_no_room')
   if (wantsSecond && first.usage.usd + PEOPLE_PASS_USD <= remaining()) {
     try {
-      const second = await discover({ ...sized, exclude: [...(input.exclude ?? []), ...first.leads.map(l => l.company)] }, api)
+      const second = await discover({ ...sized,
+        excludeAccounts: [...(input.excludeAccounts ?? []), ...first.leads.map(l => ({ company: l.company, company_domain: l.domain }))],
+      }, api)
       add(second.usage)
       parseCounts = combineParseDropCounts(parseCounts, second.parse_counts)
       pages.push(...second.seen.map(p => p.url))
-      const known = new Set(leads.map(l => l.company.toLowerCase()))
-      const more = await check({ ...second, leads: second.leads.filter(l => !known.has(l.company.toLowerCase())) })
+      const more = await check({ ...second, leads: second.leads.filter(lead => !leads.some(prior => sameDiscoveryAccount(prior, lead))) })
       seen.push(...second.seen)
       leads = [...leads, ...more]
       passes = 2
@@ -225,13 +273,13 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
       else { accountingUncertain = true; discoveryUncertain = true }
     }
   }
-  // People, websites and published emails for the leads that lack them: the shown ones first, then the ones that wait for the person's
-  // review (owner, 2026-11-24). A lead in review with no contact cannot be acted on once the person accepts it, and a free search at
-  // the launch budget returned 10 of 39 leads that way with no people pass at all (staging benchmark, `171d9102`). The pass takes
-  // the first `enrichLeads` of this list, so shown leads never lose their place. A lead whose proof page is gone gets no call.
+  leads = discardUnboundRepeats(leads, 'exact-proof')
   let enriched = 0
   const wants = (l: CheckedLead) => l.proof !== 'gone' && !l.contradicted_conditions?.length && needsEnrichment(l)
-  const todo = [...leads.filter(l => isShown(l) && wants(l)), ...leads.filter(l => !isShown(l) && wants(l))]
+  const boundGroups = knownSiteGroups(leads)
+  const defer = (lead: CheckedLead) => Number(!accountSite(lead.domain) && boundGroups.has(discoveryGroupKey(lead)))
+  // Shown leads keep their priority (owner, 2026-11-24). Within a tier, only a name-only repeat that would collide at save goes last.
+  const todo = leads.filter(wants).sort((a, b) => Number(isShown(b)) - Number(isShown(a)) || defer(a) - defer(b))
   // Review of PR #1690: the pass was only checked once against the run's ceiling, before it started, so a run that had spent nearly
   // all of it could still start a full pass and settle past its reservation (now more likely, with leads in review included). The
   // number of leads the pass may take is what the money left can pay for at a lead's worst case.
@@ -254,11 +302,12 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
       providerRefused ||= e.providerRefused === true
       enriched = e.enriched
       accountingUncertain = e.accountingUncertain === true
-      const byCompany = new Map(e.leads.map(l => [l.company, l]))
+      // The enrichment pass returns one row per input in that order, even when it could not fill anything.
+      const byLead = new Map(todo.map((lead, index) => [lead, e.leads[index]]))
       const sourcePages = [...e.seen, ...seen]
       // Only a new address needs rechecking. The merge keeps an already-proven address and its citation.
       const merged = await Promise.all(leads.map(async lead => {
-        const candidate = byCompany.get(lead.company)
+        const candidate = byLead.get(lead)
         if (!candidate || lead.proof === 'gone') return { lead, dropped: false }
         const updated = { ...lead, ...mergeEnriched(lead, candidate) }
         if (lead.email) return { lead: updated, dropped: false }
@@ -266,8 +315,7 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
         return { lead: checked, dropped: !!updated.email && !checked.email }
       }))
       emailDropped += merged.filter(item => item.dropped).length
-      leads = merged.map(item => item.lead)
-
+      leads = coalesceEnrichedAccounts(merged.map(item => item.lead))
     } catch (e) {
       // #2124: a SpendRefused is thrown BEFORE the request is sent - nothing was dispatched or billed, so it is a clean refusal, not
       // accounting_uncertain. Only a genuine failure (a request that may have been billed) marks the attempt uncertain.
@@ -281,6 +329,7 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
     add({ usd: judge.usage.usd, searches: 0, requests: judge.usage.requests })
     accountingUncertain ||= judge.usage.accountingUncertain === true
   }
+  leads = discardUnboundRepeats(leads)
   if (capped && leads.filter(isShown).length < want) cutShort.add('search_cap_short')
   return { pages, leads, ...(providerRefused ? { providerRefused: true } : {}), ...(conditions.length ? { conditions } : {}), ...(cutShort.size ? { cut_short: CUT_SHORT.filter(c => cutShort.has(c)) } : {}), ...(notLookedUp > 0 && cutShort.size ? { people_not_looked_up: notLookedUp } : {}), ...(parseCounts ? { parse_counts: parseCounts } : {}), usd: usage.usd, searches: usage.searches, requests: usage.requests, passes, enriched, emailDropped, stop: accountingUncertain ? 'accounting_uncertain' : stop, model, ...(discoveryUncertain ? { discoveryUncertain: true } : {}),
     note: accountingUncertain ? 'Some research could not be accounted for. Earlier evidence is kept; the full spending reservation remains held.' : note, accountingUncertain }
