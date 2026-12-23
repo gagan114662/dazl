@@ -123,10 +123,12 @@ const cutProse = (s: string, maxWords: number): string => {
 // A page's dateline before its first sentence: "October 30, 2025 - ", "Sept. 4, 2025 - ", "Thursday, October 30th, 2025 ", and in a
 // press release the place first ("LEEDS, UK, October 30 2025 – ", "Leeds, England | October 30, 2025 ") or after ("October 30, 2025
 // (Leeds) - "). It is never event proof.
-const DAY_LINE = /^(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\s+)?(?:(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}|\d{4}-\d{2}-\d{2})(?:\s*\([^()]{1,60}\))?(?:\s*[,|:–—-])?(?:\s+|$)/i
+const DAY = `(?:(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?,?\\s+\\d{4}|\\d{4}-\\d{2}-\\d{2})`
+const BARE_DAY = new RegExp(`^${DAY}(?:\\s*[,|:–—-])?(?:\\s+|$)`, 'i')
+const DAY_LINE = new RegExp(`^(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\\s+)?${DAY}(?:\\s*\\([^()]{1,60}\\))?(?:\\s*[,|:–—-])?(?:\\s+|$)`, 'i')
 // No i flag: under it \p{Lu} also matches lower case.
 const PLACE_LINE = /^\p{Lu}[\p{L}.'’-]*(?: \p{Lu}[\p{L}.'’-]*){0,3}(?:, \p{Lu}[\p{L}.]*(?: \p{Lu}[\p{L}.]*){0,2})?\s*[,|]\s*/u
-const TRAILING_DAY = /(?<=[.!?])\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}\.?$/i
+const TRAILING_DAY = new RegExp(`(?<=[.!?])\\s+${DAY}\\.?$`, 'i')
 function withoutDateline(line: string): string {
   const place = PLACE_LINE.exec(line)?.[0] ?? ''
   const day = DAY_LINE.exec(line.slice(place.length))
@@ -148,6 +150,7 @@ const lowerFirstSafe = (s: string, company: string): string => {
 const FINITE = '(?:is|are|was|were|has|have|had|will|won|began|grew|built|bought|sold|took|made|got|led|said|set|became|chose|hit|cut|put|brought|\\p{Ll}{2,}(?<!e)ed)'
 // A press release says "X today announced ..."; where the line is told back the word goes, since the email gives the day itself.
 const PREDICATE = new RegExp(`^(?:(?:also|just|today|\\p{Ll}+ly) )?(${FINITE})\\b`, 'u')
+const PLAIN_PREDICATE = new RegExp(`^(?:(?:also|just|\\p{Ll}+ly) )?(${FINITE})\\b`, 'u')
 const OTHER_VOICE = /(?<![\p{L}\p{N}])(?:[Ww]e|[Oo]urs?|us|[Mm]y|[Yy]ours?|[Yy]ou|I(?:['’]m|['’]ve| am| have| was))(?![\p{L}\p{N}])/u
 const LEGAL_SUFFIX = new Set('inc incorporated ltd limited llc llp lp plc corp corporation co company gmbh ag sa sas bv nv ab pty pte'.split(' '))
 const nameWord = (w: string) => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
@@ -159,14 +162,16 @@ const initials = (company: string): string[] => {
 }
 // "X named best studio", "X awarded £2m contract", "X acquired by Y", "X selected to supply ..." are passive headlines with the "was" left out.
 const PASSIVE_HEADLINE = /^(?:(?:named|awarded|selected|shortlisted|crowned|ranked|recogni[sz]ed|nominated)\b|(?:\p{L}+ed|hit|built|bought|sold|chosen|set) (?:by|as|among|for|of|over|at)\b|(?:sold|set|chosen) to\b|\p{L}+ed to (?!(?:an?|the|its|their)\b)\p{Ll})/u
-function statementVerb(line: string, company: string): string {
+// plain leaves out "The", brackets, asides with commas and "today": a line found only through them must end its sentence (`plain` in
+// composeDraftCopy).
+function statementVerb(line: string, company: string, plain = false): string {
   const words = line.split(/\s+/).filter(Boolean)
   const name = company.split(/\s+/).map(nameWord).filter(Boolean)
   while (name.length > 1 && LEGAL_SUFFIX.has(name.at(-1)!)) name.pop()
   // The name may follow where the company is ("Leeds-based X opened ..."); a publisher may shorten it ("IBM" for "IBM Canada").
   let at = -1, end = -1
   // "The Cedar Studio Board will ..." names it too.
-  const before = /-based$/i.test(words[0] ?? '') ? 3 : nameWord(words[0] ?? '') === 'the' && name[0] !== 'the' ? 1 : 0
+  const before = /-based$/i.test(words[0] ?? '') ? 3 : !plain && nameWord(words[0] ?? '') === 'the' && name[0] !== 'the' ? 1 : 0
   for (let i = 0; i <= before && name.length && at < 0; i++) if (name.every((w, k) => nameWord(words[i + k] ?? '') === w)) { at = i; end = i + name.length }
   if (at < 0 && name.length && nameWord(words[0] ?? '') === name[0]) { at = 0; end = 1; while (end < name.length && nameWord(words[end] ?? '') === name[end]) end++ }
   if (at < 0 && /^(?:the|this) (?:company|firm|business|team|group|practice|agency|studio|clinic)\b/i.test(line)) { at = 0; end = 2 }
@@ -175,8 +180,8 @@ function statementVerb(line: string, company: string): string {
   // "X (XYZ) opened ...", and "X Iron Works (X) opened ..." where the bracket a few words on gives the name again or its short form:
   // the words up to the bracket are the company's full name, not another company.
   const shut = (k: number) => { for (let j = k; j < Math.min(words.length, k + 4); j++) if (/\)[,;]?$/.test(words[j])) return j + 1; return -1 }
-  if (/^\(/.test(words[end] ?? '') && shut(end) > 0) end = shut(end)
-  else {
+  if (!plain && /^\(/.test(words[end] ?? '') && shut(end) > 0) end = shut(end)
+  else if (!plain) {
     const same = (w: string) => { const n = nameWord(w); return n === name.join('') || initials(company).includes(n) }
     for (let k = end + 1; k <= end + 4 && k < words.length && /^\p{Lu}/u.test(words[k - 1]); k++) {
       const bracket = /^\(([^()\s]+)\)[,;]?$/u.exec(words[k])
@@ -188,29 +193,30 @@ function statementVerb(line: string, company: string): string {
   if (PASSIVE_HEADLINE.test(rest)) return ''
   // "X, a design firm, opened ...", "X, a charity for children, youth and families, is opening ...". Further name words after the name
   // ("X Hospitality opened ...") may be another company.
-  let said = PREDICATE.exec(rest)
-  if (!said && /,$/.test(words[end - 1])) for (const m of rest.slice(0, 160).matchAll(/, /g)) if ((said = PREDICATE.exec(rest.slice(m.index + 2)))) break
+  let said = (plain ? PLAIN_PREDICATE : PREDICATE).exec(rest)
+  if (!said && /,$/.test(words[end - 1])) {
+    if (plain) said = PLAIN_PREDICATE.exec(/^[^,]{1,80}, (.+)$/.exec(rest)?.[1] ?? '')
+    else for (const m of rest.slice(0, 160).matchAll(/, /g)) if ((said = PREDICATE.exec(rest.slice(m.index + 2)))) break
+  }
   return said && !describesCompany(said[1], said.input.slice(said[0].length)) ? said[1] : ''
 }
 // A news page often runs its headline into its first sentence with no stop between them: "Cedar Studio Opens Leeds Office Cedar Studio
 // today opened ...", "Studio Opens in Leeds … CS is opening ...", "Council Meets at Town Hall Today, Cedar Studio hosted ...". The
 // sentence starts where the company is named again after a headline, a run of title-case words and small words with no sentence end
 // in it that does not end on "and", "with" or the like, so "Leeds Council and Cedar Studio opened ..." never loses who else did it. A
-// short form at that point is said as the name it stands for, and only when the headline spelled the name out.
+// short form at that point is not read as the company: the headline may name another body by the same letters.
 const HEAD_WORD = /^(?:[\p{Lu}\p{N}$£€#…][^()]*$|(?:a|an|the|of|to|for|at|in|on|by|and|or|&|[-–—])$)/u
 const OPEN_END = /^(?:a|an|the|of|to|for|at|in|on|by|and|or|&|with|from|[-–—])$/i
 const OPEN_END_WORD = /(?:^|\s)(?:a|an|the|of|to|for|at|in|on|by|and|or|&|with|from|as|that|which|its|their|his|her|is|are|was|were|has|have|will|be|[-–—])$/i
 function afterHeadline(line: string, company: string): string {
   if (!company || statementVerb(line, company)) return line
-  const words = line.split(' '), full = company.split(/\s+/).map(nameWord).join(' ')
+  const words = line.split(' ')
   for (let i = 2; i < Math.min(words.length - 1, 20); i++) {
     const last = words[i - 1]
     if (!HEAD_WORD.test(last) || /[.!?:;,]$/.test(last.replace(/(?:…|\.{3})$/u, ''))) return line
     if (OPEN_END.test(last)) continue
-    let rest = words.slice(i).join(' ').replace(/^(?:…|\.{3})\s*/u, '').replace(/^Today,\s+(?=\p{Lu})/u, '')
-    const first = rest.split(' ')[0]
-    if (/[()]/.test(first)) continue
-    if (/^\p{Lu}{2,6}$/u.test(first) && initials(company).includes(first.toLowerCase()) && ` ${words.slice(0, i).map(nameWord).join(' ')} `.includes(` ${full} `)) rest = company + rest.slice(first.length)
+    const rest = words.slice(i).join(' ').replace(/^(?:…|\.{3})\s*/u, '').replace(/^Today,\s+(?=\p{Lu})/u, '')
+    if (/[()]/.test(rest.split(' ')[0])) continue
     if (statementVerb(rest, company)) return rest
   }
   return line
@@ -268,7 +274,7 @@ function isPostingPage(lead: DraftCopyLead, role: string): boolean {
 // line is not used at all: no opener and no reason for writing. A good line that happens to hold one loses its opener too;
 // that is the safe side. A denial word counts only whole, with its own endings: a name beginning with "Halt", "Alleg" or
 // "Stopp", "cutting-edge", "not-for-profit" and a ribbon cutting used to drop checked events.
-const DISPUTED = /\b(?:not(?![- ]for[- ]profit\b)|never|no longer|without|den(?:y|ies|ied)|disput(?:e|es|ed|ing)|alleg(?:e|es|ed|edly|ing|ations?)|accus(?:e|es|ed|ing|ations?|ers?)|lawsuit|rumou?r(?:s|ed)?|cancel(?:s|led|ed|ling|ing|lations?)?|paus(?:e|es|ed|ing)|halt(?:s|ed|ing)?|stopp(?:ed|ing|ages?)|suspend(?:s|ed|ing)?|withdr(?:aw|aws|awn|awing|awals?|ew)|clos(?:ed|ing|es)|layoffs?|laid off|(?<!ribbon[- ])cut(?:s|ting)?(?!-edge\b| the ribbon)|false|incorrect|untrue|retract(?:s|ed|ing|ions?)?|correction|no one|nobody|critics?|claim(?:s|ed)|failed|fails?(?!-))\b|n['’]t\b/i
+const DISPUTED = /\b(?:not(?![- ]for[- ]profit\b)|never|no longer|without|den(?:y|ies|ied)|disput(?:e|es|ed|ing)|alleg(?:e|es|ed|edly|ing|ations?)|accus(?:e|es|ed|ing|ations?|ers?)|lawsuit|rumou?r(?:s|ed)?|cancel(?:s|led|ed|ling|ing|lations?)?|paus(?:e|es|ed|ing)|halt(?:s|ed|ing)?|stopp(?:ed|ing|ages?)|suspend(?:s|ed|ing)?|withdr(?:aw|aws|awn|awing|awals?|ew)|clos(?:ed|ing|es|ures?)|pull(?:s|ed|ing)? (?:out|back)|pulled|layoffs?|laid off|(?<!ribbon[- ])cut(?:s|ting)?(?!-edge\b| the ribbon)|false|incorrect|untrue|retract(?:s|ed|ing|ions?)?|correction|no one|nobody|critics?|claim(?:s|ed)|failed|fails?(?!-))\b|n['’]t\b/i
 const ADVERSE = /\b(?:fine[sd]?|sue[sd]?|suing|lawsuits?|legal action|accus(?:e|es|ed|ing|ations?|ers?)|alleg(?:e|es|ed|edly|ing|ations?)|hack(?:ed|ers?|ing)|breach\w*|cyber ?-?attack\w*|attack\w*|ransomware|bankrupt\w*|insolven\w*|liquidat\w*|(?:in|into|entered|enters) administration|administrators|receivership|investigat\w*|probe[sd]?|fraud\w*|penalt\w*|loss(?:es)?|lost|missed|liabilit\w*|collaps\w*|scandal\w*|recall(?:s|ed)|guilty|convict\w*|deaths?|died|killed|fatal\w*|injur\w*|redundanc\w*|layoffs?|laid off|lays off|job cuts|shut(?:s|ting)? down|scrap\w*|abandon\w*|ditch\w*|postpon\w*|delay\w*|fired|sack(?:ed|s|ing)|w(?:ind(?:s|ing)?|ound) up|downsiz\w*|shr[aiu]nk\w*|exit\w*|went bust|quit\w*|resign\w*)\b/i
 // Words that say something began or grew. A saved event kind of that sort says the same.
 const GROWTH = /\b(?:open(?:s|ed|ing)?|rais(?:es|ed|ing)|w[io]n(?:s|ning)?|hir(?:es|ed|ing)|recruiting|launch\w*|expand\w*|expansion|grow(?:s|ing|th)?|grew|creat(?:es|ed|ing)|add(?:s|ed|ing)|appoint\w*|invest(?:s|ed|ing|ment)|buil(?:ds?|t|ding)|acquir(?:es|ed|ing)|bought|secur(?:es|ed|ing)|sign(?:s|ed)|mov(?:es|ed|ing)|partner(?:s|ed|ing))\b/i
@@ -421,7 +427,8 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
   // A page's display dateline is never event proof. Remove it before
   // composing, even if the result is a complete sentence or a short name.
   // A "Greenfield...today announced" glued by an ellipsis is read as the words it joins; a day printed after the last sentence is a dateline.
-  const raw = withoutDateline(clean(excerpt, 450, true)).replace(/^Today,\s+(?=\p{Lu})/u, '').replace(/(?<=\p{L})(?:\.{3}|…)(?=\p{Ll})/gu, ' ')
+  const saved = clean(excerpt, 450, true)
+  const raw = withoutDateline(saved).replace(/^Today,\s+(?=\p{Lu})/u, '').replace(/(?<=\p{L})(?:\.{3}|…)(?=\p{Ll})/gu, ' ')
     .replace(TRAILING_DAY, '')
   // The words that are and are not allowed stay those of the whole line (raw); only the sentence told back starts after a headline.
   const stated = afterHeadline(raw, company)
@@ -435,21 +442,23 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
     ? new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(new Date(lead.event_date))
     : null
   const hiring = isHiringTrigger(lead.signal ?? '', lead.signal_kind ?? null) || isPostingPage(lead, postedRole(whole, company))
-  // In a job title the same words describe the job ("Fraud Analyst"), and "no longer hiring" is no posting at all.
+  // In a job title the same words describe the job ("Fraud Analyst"), and "no longer hiring" is no posting at all. A sentence about the
+  // company ("The Cedar Arts Board halted recruiting ...") is no job title, so every word of it counts.
   const title = hiring ? postedRole(whole, company) : ''
-  const outsideTitle = title ? raw.replace(title, ' ') : raw
+  const outsideTitle = title && !statementVerb(whole, company) ? raw.replace(title, ' ') : raw
   const barred = (hiring && NOT_HIRING.test(raw)) || ADVERSE.test(outsideTitle) || DISPUTED.test(outsideTitle)
   const seen = barred ? '' : whole
-  // A line that stops without a full stop may have been cut short where it was saved ("... at 418 Station Ro", "..., marking a new chapter
-  // in its long history of connecting people, ideas and resources to strengthen"). What is told back ends before its last clause: a
-  // closing ", marking ..." if there is one, since it only comments on what happened, or else the last ", ..." (not one with "and" or "or" in
-  // it, which ends a list), and only while the statement keeps its verb. A line that ends on a word such as "of" or "the" is not repeated at all.
-  const closed = /[.!?)"”]$/.test(sentence)
-  const found = statementVerb(seen, company)
-  const comment = /,\s+\p{Ll}+ing\b(?![^]*,\s+\p{Ll}+ing\b)[^]*$/u.exec(seen), clause = /,\s+(?![^,]*\b(?:and|or)\b)[^,]*$/.exec(seen)
-  const trimmed = closed || !found ? seen : seen.slice(0, (comment ?? clause)?.index ?? seen.length)
-  const tell = statementVerb(trimmed, company) === found ? trimmed : seen
-  const verb = !closed && OPEN_END_WORD.test(tell) ? '' : found
+  // A line that stops without a full stop may have been cut short where it was saved ("... at 418 Station Ro", "... to strengthen"). It is
+  // told back up to its last sentence end when it has one. With none, it is told back only when it is plain: the saved line, less a bare
+  // day, starts with the company's name and its verb at once. Page text with a dateline, headline, bracket or aside around the sentence is
+  // where saved lines are cut, so such a line must end its sentence. A line that ends on a word such as "of" or "the" is never told back.
+  // Dropping a last clause instead could drop "subject to planning approval" or "according to ..." and say more than the line.
+  const last = /[.!?)"”]$/.test(sentence) ? undefined : [...seen.matchAll(/[.!?](?=\s)/g)].filter(m => !NOT_SENTENCE_END.test(seen.slice(0, m.index! + 1))).at(-1)
+  const tell = last ? seen.slice(0, last.index) : seen
+  const closed = /[.!?)"”]$/.test(sentence) || !!last
+  const found = statementVerb(tell, company)
+  const plain = !!found && statementVerb(tell, company, true) === found && saved.replace(BARE_DAY, '').startsWith(tell)
+  const verb = found && (closed || plain) && !(!closed && OPEN_END_WORD.test(tell)) ? found : ''
   // What the source is called when its line cannot be repeated. Without a saved event kind it is not called news.
   const source = hiring ? 'posting' : NEWS_KINDS.has(lead.signal_kind ?? '') ? 'news' : 'update'
   const role = verb || !hiring ? '' : postedRole(seen, company)
@@ -457,7 +466,7 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
   const ongoing = /^(?:is|are|has|have|will)$/.test(verb)
   const named = company && !sentence.includes('?') && (signalDay || source === 'news')
   const said = (/^(?:the|this)\b/i.test(tell) ? lowerFirstSafe(tell, company) : tell).replace(new RegExp(`\\btoday (?=${verb}\\b)`, 'u'), '')
-  const own = signalDay || (hiring && role) ? '' : ownStatement(seen, lead, company)
+  const own = signalDay || (hiring && role) || (!closed && OPEN_END_WORD.test(seen)) ? '' : ownStatement(seen, lead, company)
   const opener = own ? `I saw on your site that ${own}.` : verb
     ? signalDay
       ? ongoing
