@@ -60,3 +60,35 @@ python contact_crawler.py report --db PATH                                      
 social network, or in more than one country is left out), reads them, and prints counts only: companies, how many were read, how many
 have an email on their own domain, any email, a named person, a phone, and how many the company base already listed with an email;
 companies an hour; and disk a million sites.
+
+## Measured (23 December 2026)
+
+Two random samples of 10,000 companies with a website of their own, 2,000 in each of the US, the UK, Canada, Germany and the UAE,
+read at 64 sites at once on the search host. The first ran whole on the code before its review fixes. The second ran on the final
+code and was stopped at 5,362 sites when the work moved to reading one search's list fast (below). Shares are of all companies
+sampled (first run) or of the sites crawled (second run).
+
+| | First run (10,000) | Second run (5,362) |
+|---|---|---|
+| Companies an hour | 28,459 | not recorded (stopped) |
+| Read | 5,682 (57%) | 3,101 (58%) |
+| Email on the company's own domain | 3,045 (30%) | 1,671 (31%) |
+| ... whose domain has a mail (MX) record | 3,007 (30%) | |
+| Any email | 4,085 (41%) | 2,232 (42%) |
+| Named person with a leading role | 1,257 (13%) | 673 (13%) |
+| Named person with their own mailbox | 182 (2%) | 101 (2%) |
+| Phone | 3,833 (38%) | 2,104 (39%) |
+| Own-domain email the company base did not list | 1,323 (13%) | |
+| Store | 4.3 MB, so about 430 MB a million companies | |
+
+- Why a site was not read (first run): unreachable 18%, an HTTP error 8% (mostly 401 or 403 from bot protection), no working https
+  7%, a home page that moved to another owner 5%, robots.txt refused or unreadable 2%, timeout 2%. No site failed the reader.
+- Named people, checked by hand against their pages, 40 at random from each run: 30 of the 37 still on their page were right in the
+  first run, 32 of 39 in the second (a fresh sample after the fixes), about 82%. The rest: a customer's testimonial signed with
+  their own firm, link text, a public office named in a legal notice, a two-word company name.
+- The "checked email" here is only the MX lookup; whether an address takes mail is checked elsewhere.
+- Memory: about 300 MB while crawling at 200 sites at once; the proof's sampling query peaks at 1.6 GB.
+
+**One search's list.** On the 1,000 companies of one search's list (the list the batched-read speed test on #2550 used), at 200 sites
+at once: 958 sites done in 80 seconds and all 1,000 in 393 (the last ones ask for up to 60 seconds between requests in robots.txt).
+777 read, 523 with an own-domain email, 640 with any email, 225 with a named person, 609 with a phone, with no model call.
