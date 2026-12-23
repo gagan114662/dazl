@@ -6,6 +6,8 @@ import asyncio
 import os
 import socket
 import stat
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -224,6 +226,27 @@ class Sites(unittest.TestCase):
         root = f'http://localhost:{port}'
         self.assertEqual([p['url'] for p in result['pages']], [f'{root}/', f'{root}/meet-the-team/', f'{root}/contact/', f'{root}/aboutus.html'])
 
+    def test_a_german_sites_legal_notice_team_and_contact_pages_are_read_before_its_about_page(self):
+        # A German, Austrian or Swiss company must publish an Impressum: who runs it, its address, phone and email. Its links name its
+        # pages in German, so none of them was read beside the home page.
+        links = ['/leistungen/', '/ueber-uns/', '/kontakt/', '/impressum/', '/datenschutz/', '/unser-team/']
+        home = '<html><body><p>Steuerberatung seit 1998.</p>' + ''.join(f'<a href="{link}">{link}</a>' for link in links) + '</body></html>'
+        page = '<html><body><p>Eine Seite der Kanzlei.</p></body></html>'
+        result, port = read({'/': (200, home, {}), **{link: (200, page, {}) for link in links}}, '/')
+        root = f'http://localhost:{port}'
+        self.assertEqual([p['url'] for p in result['pages']], [f'{root}/', f'{root}/impressum/', f'{root}/unser-team/', f'{root}/kontakt/'])
+
+    def test_legal_notice_team_about_and_contact_pages_are_named_in_the_languages_the_contact_crawler_reads(self):
+        site = 'https://firma.example'
+        named = ['/imprint/', '/legal-notice/', '/mentions-legales/', '/mentions-l%C3%A9gales/', '/aviso-legal/', '/note-legali/',
+                 '/colofon/', '/notre-%C3%A9quipe/', '/l%27equipe/', '/nuestro-equipo/', '/ons-team/', '/ansprechpartner/', '/mitarbeiter/',
+                 '/who-we-are/', '/leadership/', '/contactez-nous/', '/contacto/', '/contato/', '/contatti/', '/get-in-touch/',
+                 '/%C3%BCber-uns/', '/qui-sommes-nous/', '/quienes-somos/', '/sobre-nosotros/', '/chi-siamo/', '/quem-somos/', '/over-ons/',
+                 '/اتصل-بنا/', '/من-نحن/', '/فريقنا/']
+        not_named = ['/kontaktlinsen/', '/equipos-deportivos/', '/sobre-ruedas/', '/blog/impressum-fuer-blogger/', '/legal/', '/teamwork/']
+        self.assertEqual([path for path in named if pages.team_links(f'<a href="{path}">a</a>', site + '/') != [site + path]], [])
+        self.assertEqual([path for path in not_named if pages.team_links(f'<a href="{path}">a</a>', site + '/')], [])
+
     def test_a_listed_page_that_moved_with_its_company_and_is_gone_there_is_read_from_the_new_sites_root(self):
         # The gone page's root is asked on the site that answered it: the listed host can be an older one of the company's own domain.
         home = (FIRST + REST).decode()
@@ -393,6 +416,57 @@ class Pacing(unittest.TestCase):
         (first, second), other = sorted((asked['https://north.chain.example/'], asked['https://south.chain.example/'])), asked['https://other.example/']
         self.assertGreaterEqual(second[0] - first[1], 0.3 - 0.01)
         self.assertLess(other[0] - first[0], 0.05)
+
+
+class HostileAndHandWritten(unittest.TestCase):
+    def test_a_robots_txt_saved_with_a_byte_order_mark_is_obeyed(self):
+        # Windows editors start a file with one; it hid the first line, so the group it opens was read as no rule at all.
+        self.assertFalse(pages.Robots('\ufeffUser-agent: *\nDisallow: /\n').allows('/'))
+
+    def test_a_rule_and_a_path_are_compared_percent_encoded_however_each_is_written(self):
+        # RFC 9309, 2.2.2. A German site's /über-uns/ is linked raw and ruled encoded, or the other way round.
+        for rule in ('/über-uns/', '/%C3%BCber-uns/', '/%c3%bcber-uns/'):
+            robots = pages.Robots(f'User-agent: *\nDisallow: {rule}\n')
+            self.assertEqual([robots.allows(p) for p in ('/über-uns/', '/%C3%BCber-uns/', '/%c3%bcber-uns/', '/kontakt/')],
+                             [False, False, False, True], rule)
+
+    def test_a_rule_of_many_wildcards_is_answered_at_once(self):
+        # As a regular expression it backtracked for minutes, holding every other site's read.
+        code = ('import company_pages as p\n'
+                'assert p.Robots("User-agent: *\\nDisallow: /" + "*a" * 12 + "*b\\n").allows("/" + "a" * 200)\n')
+        subprocess.run([sys.executable, '-c', code], check=True, timeout=10, cwd=Path(__file__).resolve().parent)
+
+    def test_a_site_that_rate_limits_its_robots_txt_is_not_asked_for_a_page(self):
+        # 429 is a 4xx that says slow down, not that there is no file.
+        log = []
+        result, port = read({'/robots.txt': (429, 'Too many requests', {}), '/': (200, (FIRST + REST).decode(), {})}, '/', log=log)
+        self.assertEqual((result['status'], log), ('robots_error', [f'localhost:{port}/robots.txt']))
+
+    def test_a_charset_that_is_not_a_web_charset_is_not_used(self):
+        # Python decodes punycode in time that grows with the square of the page's length, and idna only strictly.
+        raw = 'Bäckerei-abc'.encode()
+        self.assertEqual([pages.decode(raw, name) for name in ('punycode', 'idna', 'undefined')], ['Bäckerei-abc'] * 3)
+
+    def test_links_written_without_quotes_with_spaces_or_with_character_references_are_read(self):
+        # HTML minifiers drop the quotes; some site builders write an umlaut as a character reference.
+        site = 'https://firma.example'
+        for tag, path in (('<a href=/impressum/>a</a>', '/impressum/'), ('<a HREF = "/kontakt/">a</a>', '/kontakt/'),
+                          ('<a href="/&#252;ber-uns/">a</a>', '/über-uns/'), ("<a href='/contact/#form'>a</a>", '/contact/')):
+            self.assertEqual(pages.team_links(tag, site + '/'), [site + path], tag)
+
+
+    def test_a_listed_website_that_is_no_address_says_so_instead_of_ending_the_run(self):
+        # The list's websites are as their sources wrote them; one unclosed bracket raised out of read_site.
+        result, _ = read({}, '', scheme='', host='[accounting-firm.example')
+        self.assertEqual(result, {'status': 'no_address', 'url': 'https://[accounting-firm.example', 'pages': []})
+
+    def test_a_site_that_says_too_many_requests_is_not_asked_for_another_page(self):
+        log = []
+        home = (FIRST + REST).decode()
+        result, port = read({'/': (200, home, {}), '/our-team/': (429, 'Too many requests', {}), '/contact-us/': (200, CONTACT, {})},
+                            '/', log=log)
+        self.assertEqual((result['status'], len(result['pages'])), ('read', 1))
+        self.assertNotIn(f'localhost:{port}/contact-us/', log)
 
 
 class Keeping(unittest.TestCase):
