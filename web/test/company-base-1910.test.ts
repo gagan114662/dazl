@@ -103,7 +103,7 @@ test('the list stays with its search through later progress, a full progress rec
 
 // ---- the search itself ----
 const contract = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, structured_outputs: true, schema_max_bytes: 4096, competitive_scope: 'end-buyer-v1', subscription_auth: true }
-async function search(town: string, { list = true, rows = recorded.rows, planFails = false, query = 'Property managers', readyAfter = Infinity, team = false, gatewayTeam = team, teamSites = 6, flatPlan = false } = {}) {
+async function search(town: string, { list = true, rows = recorded.rows, planFails = false, query = 'Property managers', readyAfter = Infinity, team = false, gatewayTeam = null as boolean | null, teamSites = 6, flatPlan = false } = {}) {
   let webSearches = 0, pages = 0, saved: CompanyList | null = null, savedBeforeResearch = false
   const teamModels = new Set<string>(), teamSaved: { website: string; people: { name: string; email: string | null }[] }[] = []
   const asked: Record<string, number> = {}, researched = new Set<string>(), opened: string[] = []
@@ -111,7 +111,7 @@ async function search(town: string, { list = true, rows = recorded.rows, planFai
   globalThis.fetch = async (input, init) => {
     const u = new URL(String(input))
     if (u.hostname.includes('nominatim')) return Response.json([place])
-    if (u.pathname === '/health') return Response.json({ ...contract, ...(flatPlan ? { codex_test: true } : {}), ...(list ? { company_kinds: 'v1' } : {}), ...(gatewayTeam ? { team_read: 'v1', models: [contract.model, 'claude-haiku-4-5'] } : {}) })
+    if (u.pathname === '/health') return Response.json({ ...contract, ...(flatPlan ? { codex_test: true } : {}), ...(list ? { company_kinds: 'v1' } : {}), ...((gatewayTeam ?? team) ? { team_read: 'v1', models: [contract.model, 'claude-haiku-4-5'] } : {}) })
     if (u.pathname === '/companies/categories') return list ? Response.json({ release: recorded.release, tree: TREE }) : new Response('404', { status: 404 })
     if (u.pathname === '/companies') return Response.json({ ...recorded, kept: recorded.total, with_website: rows.length, with_email: 0, rows })
     if (u.hostname === 'search.fixture.test') {
