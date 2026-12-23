@@ -1119,8 +1119,8 @@ CREATE TABLE tenant_files (
       kind       TEXT NOT NULL CHECK (kind IN ('csv', 'tsv', 'txt', 'md', 'xlsx', 'docx', 'pdf')),
       size       INTEGER NOT NULL CHECK (size BETWEEN 1 AND 5242880),
       sha256     TEXT NOT NULL CHECK (length(sha256) = 64),
-      content    TEXT NOT NULL,
       created_at INTEGER NOT NULL,
+      content    TEXT NOT NULL,
       UNIQUE (tenant_id, seq)
     );
 

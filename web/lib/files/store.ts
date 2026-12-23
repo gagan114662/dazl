@@ -1,9 +1,10 @@
 // A workspace's own files (#2591 row 7): spreadsheets and documents a member uploads, lists, downloads and deletes, in a
 // space no other workspace can reach. Off unless DAZL_FILES_ENABLED=1.
 //
-// The bytes live in the database, base64 in a TEXT column, never on the server's disk: no name or id a caller sends ever
-// becomes a path, so nothing here can read or write a server file. Base64 TEXT keeps both engines on the column types the
-// Postgres translator accepts (scripts/pg-migrate/translate-schema.ts) and on the Db layer's string parameters.
+// The bytes live in the database, base64 in a TEXT column, never as a file of their own: no name or id a caller sends
+// ever becomes a path, so nothing here can read or write a server file. Base64 TEXT keeps both engines on the column
+// types the Postgres translator accepts (scripts/pg-migrate/translate-schema.ts) and on the Db layer's string
+// parameters.
 // tenant_id is the row's tenant column (lib/tenant/scope.ts), so the workspace's data export carries its files and the
 // workspace's deletion erases them (lib/tenant/lifecycle.ts). Postgres: lib/db/migrations/pg/0104_tenant_files.sql.
 //
@@ -37,18 +38,21 @@ export const FILE_KINDS = Object.keys(KINDS) as FileKind[]
 const isKind = (v: string): v is FileKind => Object.hasOwn(KINDS, v)
 const OLD_FORMATS: Record<string, string> = { xls: 'xlsx', xlsm: 'xlsx', xlsb: 'xlsx', doc: 'docx', docm: 'docx' }
 
+// One static statement, so the SQL audit (lib/db/sql-audit.ts) reads it as schema setup; its limits are MAX_NAME,
+// FILE_KINDS and MAX_FILE_BYTES written out, and test/tenant-files-2591.test.ts holds them to those constants. content
+// is the last column: SQLite reads a column stored after a large value only by walking that value's overflow pages.
 export function migrateFiles(db: Database.Database): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS tenant_files (
       id         TEXT PRIMARY KEY,
       tenant_id  TEXT NOT NULL,
       seq        INTEGER NOT NULL,
-      name       TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND ${MAX_NAME}),
-      kind       TEXT NOT NULL CHECK (kind IN (${FILE_KINDS.map(k => `'${k}'`).join(', ')})),
-      size       INTEGER NOT NULL CHECK (size BETWEEN 1 AND ${MAX_FILE_BYTES}),
+      name       TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 160),
+      kind       TEXT NOT NULL CHECK (kind IN ('csv', 'tsv', 'txt', 'md', 'xlsx', 'docx', 'pdf')),
+      size       INTEGER NOT NULL CHECK (size BETWEEN 1 AND 5242880),
       sha256     TEXT NOT NULL CHECK (length(sha256) = 64),
-      content    TEXT NOT NULL,
       created_at INTEGER NOT NULL,
+      content    TEXT NOT NULL,
       UNIQUE (tenant_id, seq)
     );
   `)

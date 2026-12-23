@@ -5,7 +5,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { checkUpload, cleanFileName } from '../lib/files/store.ts'
+import Database from 'better-sqlite3'
+import { sqliteDb } from '../lib/db/client.ts'
+import { checkUpload, cleanFileName, migrateFiles, saveFile, FILE_KINDS, MAX_FILE_BYTES, MAX_FILES, MAX_NAME } from '../lib/files/store.ts'
 import { briefSheet, briefWord, domainWorkbook, onePagePdf } from './helpers/files-fixtures.ts'
 
 const kind = (name: string, bytes: Buffer) => { const r = checkUpload(name, bytes); return r.ok ? r.kind : `refused ${r.status}` }
@@ -48,6 +50,27 @@ test('#2591 files: a sheet saved as UTF-16 "Unicode text" is refused with how to
   assert.equal(r.ok, false)
   assert.match(!r.ok ? r.error : '', /UTF-8/)
   assert.equal(kind('domains.csv', Buffer.alloc(0)), 'refused 400')
+})
+
+test('#2591 files: the table refuses what the upload check refuses, and a workspace keeps at most MAX_FILES files', async () => {
+  const raw = new Database(':memory:'); migrateFiles(raw)
+  let n = 0
+  const put = (name: string, kind: string, size: number) => { n++; raw.prepare("INSERT INTO tenant_files (id, tenant_id, seq, name, kind, size, sha256, content, created_at) VALUES (?, 'A', ?, ?, ?, ?, ?, 'eA==', 1)").run(`f${n}`, n, name, kind, size, '0'.repeat(64)) }
+  for (const k of FILE_KINDS) put(`x.${k}`, k, 1)
+  put('n'.repeat(MAX_NAME), 'csv', MAX_FILE_BYTES)
+  assert.throws(() => put('n'.repeat(MAX_NAME + 1), 'csv', 1), /CHECK constraint/)
+  assert.throws(() => put('x.csv', 'csv', MAX_FILE_BYTES + 1), /CHECK constraint/)
+  assert.throws(() => put('x.exe', 'exe', 1), /CHECK constraint/)
+
+  const fresh = new Database(':memory:'); migrateFiles(fresh)
+  const db = sqliteDb(fresh)
+  const sheet = (i: number) => ({ name: `domains-${i}.csv`, kind: 'csv' as const, bytes: Buffer.from('Company domain\r\nfieldcrew.example\r\n') })
+  for (let i = 0; i < MAX_FILES; i++) assert.equal((await saveFile(db, 'A', sheet(i))).ok, true, `file ${i + 1}`)
+  const over = await saveFile(db, 'A', sheet(MAX_FILES))
+  assert.equal(over.ok ? 'kept' : over.status, 413)
+  assert.match(over.ok ? '' : over.error, new RegExp(`${MAX_FILES} files`))
+  assert.equal(fresh.prepare("SELECT count(*) FROM tenant_files WHERE tenant_id = 'A'").pluck().get(), MAX_FILES)
+  assert.equal((await saveFile(db, 'B', sheet(0))).ok, true, 'the count is per workspace')
 })
 
 test('#2591 files: a name keeps no folder path, control or direction characters, so it can never point at a server file', () => {
