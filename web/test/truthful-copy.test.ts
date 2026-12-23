@@ -165,7 +165,7 @@ test('#1862 #1727 a failed free search says it did not use up a free search, onl
   } as Record<string, Row>)) assert.deepEqual((await says(await add(o))).map(Boolean), [false, false, false], why)
   raw.close()
 
-  const job = (i: number, kept: boolean) => ({ id: String(i).repeat(24), created_at: NOW + i, status: 'failed', error: 'source_error', query: `Request ${i}`, has_retry_offer: true, ...(kept ? { free_search_kept: true } : {}) })
+  const job = (i: number, kept: boolean) => ({ id: String(i).repeat(24), created_at: NOW + i, status: 'failed', error: 'source_error', query: `Request ${i}`, can_retry: true, ...(kept ? { free_search_kept: true } : {}) })
   const state = [{ since: 0, window_days: 30, tiles: { leads: 0, contacted: 0, replied: 0, interested: 0 }, latest_leads: [], latest_replies: [] }, { ready: 0, judged: 0 }, [job(1, true), job(2, false)]]
   const Home = component('app/app/home-results.tsx', { react: { useState: () => [state.shift()], useEffect: () => {} }, 'next/link': { default: 'a' }, './home-results.css': {}, '@/lib/outreach/hold-words': holdWords, '@/lib/scan/unfinished-runs': unfinished })
   const rows = renderToStaticMarkup(createElement(Home)).match(/<li\b.*?<\/li>/g)!.map(text)
