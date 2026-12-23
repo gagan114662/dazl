@@ -16,6 +16,7 @@ const MSG: Record<string, [number, string]> = {
   lead_excluded: [409, 'This company is on your reviewed exclusions, so it is not drafted.'],
   lead_existing_customer: [409, 'This company is on the customer list you gave dazl, so it is not drafted.'],
   fixture_recipient: [409, 'This is a test-only fixture lead, so it is not drafted.'],
+  suppressed: [409, 'This person unsubscribed or is on your do-not-contact list, so dazl does not draft a LinkedIn message to them.'],
   sales_hiring_check_failed: [409, 'The required sales-hiring check failed for this lead, so it is not drafted.'],
   lead_not_verified: [409, 'dazl has not confirmed this lead\'s proof page yet. Check the source under Needs your review first.'],
   lead_currentness_unconfirmed: [409, 'The date of this lead\'s reason is not confirmed, so it is not drafted. Review the source on Leads first.'],

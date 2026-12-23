@@ -40,21 +40,24 @@ const JOB = 'a'.repeat(24)
 db.prepare(`INSERT INTO scan_jobs (id, user_id, business_name, industry, location, query, status, seller)
   VALUES (?, 'A', 'Workspace', 'software', '-', 'Construction software companies that just raised money', 'running', 'We help newly funded software companies hire their first sales team')`).run(JOB)
 let n = 0
-function lead(o: { linkedin?: boolean; email?: boolean; proof?: string | null; timing_note?: string | null } = {}): string {
+function lead(o: { linkedin?: boolean; profile?: string; email?: boolean; proof?: string | null; timing_note?: string | null } = {}): string {
   const id = (++n).toString(16).padStart(24, 'b')
   db.prepare(`INSERT INTO leads (id, scan_job_id, name, company, company_domain, signal, source_url, evidence_excerpt,
     event_date, event_date_proof, date_status, timing_note, source_kind, signal_kind, score, confidence, fit, intent)
     VALUES (?, ?, 'Dana Ruiz', ?, 'fieldcrew.example', 'Raised a $10M Series A to build back-office software for specialty contractors', ?, ?, ?, ?, 'unverified', ?, 'discover', 'raised_funding', 85, 85, 4, 4)`)
     .run(id, JOB, post.company, post.url, EXCERPT, day, o.proof === undefined ? 'page_bound' : o.proof, o.timing_note ?? null)
   const rows: [string, string, string][] = [['person', 'Dana Ruiz, Founder & CEO', 'named on a public page']]
-  if (o.linkedin !== false) rows.push(['linkedin', PROFILE, 'linked from a public page'])
+  if (o.linkedin !== false) rows.push(['linkedin', o.profile ?? PROFILE, 'linked from a public page'])
   if (o.email) rows.push(['email', 'dana@fieldcrew.example', 'published on a public page'])
   for (const [kind, value, label] of rows) addEnrichment(db, 'A', id, { kind, value, label, connector: 'discover', confidence: null, source_url: post.url, source_date: day, retrieved_at: now })
   return id
 }
 const ready = lead(), noProfile = lead({ linkedin: false }), indexDated = lead({ proof: null, timing_note: 'The page prints no date. This is the day the search index dates the page.' }), rejected = lead()
+const companyPage = lead({ profile: 'https://www.linkedin.com/company/fieldcrew-example/' }), unconfirmed = lead(), optedOut = lead({ email: true })
 db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = ?").run(JOB)
 db.prepare('UPDATE leads SET quarantined_at = ? WHERE id = ?').run(now, rejected)
+db.prepare("UPDATE leads SET review_reason = 'quote_unconfirmed' WHERE id = ?").run(unconfirmed)
+db.prepare("INSERT INTO suppressions (tenant_id, email, reason) VALUES ('A', 'dana@fieldcrew.example', 'manual')").run()
 
 const asUser = (id: string | null) => setUser(id ? { id, business_name: id === 'A' ? 'Harbor Hiring' : 'Other Co' } : null)
 const get = (id: string) => draftRoute.GET(new NextRequest(`http://localhost/api/leads/${id}/linkedin-draft`), { params: Promise.resolve({ lead: id }) })
@@ -94,7 +97,7 @@ test('with the flag on, the named buyer gets a connection note and a message fro
   } finally { delete process.env.DAZL_LINKEDIN_DRAFTS }
 })
 
-test("with the flag on, B with A's lead id gets not found; a lead with no profile, a held date or a rejection gets its reason", async () => {
+test("with the flag on, B with A's lead id gets not found; a lead with no personal profile, unconfirmed proof, a held date, a rejection or an opt-out gets its reason", async () => {
   process.env.DAZL_LINKEDIN_DRAFTS = '1'
   try {
     const before = written()
@@ -103,7 +106,7 @@ test("with the flag on, B with A's lead id gets not found; a lead with no profil
     assert.equal(other.status, 404)
     assert.doesNotMatch(await other.text(), /Dana|Fieldcrew|dana-ruiz/)
     asUser('A')
-    for (const [id, code] of [[noProfile, 'no_linkedin_profile'], [indexDated, 'lead_currentness_unconfirmed'], [rejected, 'lead_quarantined']] as const) {
+    for (const [id, code] of [[noProfile, 'no_linkedin_profile'], [companyPage, 'no_linkedin_profile'], [unconfirmed, 'lead_not_verified'], [indexDated, 'lead_currentness_unconfirmed'], [rejected, 'lead_quarantined'], [optedOut, 'suppressed']] as const) {
       const res = await get(id)
       assert.equal(res.status, 409, `${code}: ${await res.clone().text()}`)
       const j = await res.json() as { code: string; error: string }

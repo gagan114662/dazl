@@ -708,6 +708,14 @@ export function discoverRecipientRefusals(
 export function linkedinDraft(db: Database.Database, tenantId: string, leadId: string, businessName: string): LinkedinDraft {
   const lead = ownedDraftLead(db, tenantId, leadId)
   if (lead.source_kind !== 'discover') throw new OutreachError('no_linkedin_profile')
+  // Someone who opted out of email, or is on the workspace's do-not-contact list, is not written to on LinkedIn either: LinkedIn steps
+  // stop the same way (linkedin-steps.ts). A bounce is not an opt-out; it is often why LinkedIn is the way to reach them.
+  const optedOut = db.prepare(`SELECT 1 FROM suppressions WHERE ${OPTED_OUT_SCOPE} AND reason <> 'bounce' AND email IN (
+      SELECT lower(trim(value)) FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND kind IN ('email', 'likely_email')
+      UNION SELECT lower(trim(contact)) FROM leads WHERE id = ? AND contact IS NOT NULL
+      UNION SELECT lower(trim(to_email)) FROM outreach_messages WHERE tenant_id = ? AND lead_id = ?) LIMIT 1`)
+    .get(tenantId, tenantId, leadId, leadId, tenantId, leadId)
+  if (optedOut) throw new OutreachError('suppressed')
   const { state, qualification } = discoverProofChecks(db, tenantId, lead, leadId)
   const enrichments = db.prepare(`SELECT kind, connector, value, label, source_url, retrieved_at FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND ${DISCOVERY_CONTACT_EVIDENCE} ORDER BY retrieved_at, id`).all(tenantId, leadId) as DiscoveryContactEvidence[]
   const reach = discoverLinkedIn({ ...lead, review_reason: state?.review_reason ?? null, qualification, enrichments })
