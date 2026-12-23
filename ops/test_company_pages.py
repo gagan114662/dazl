@@ -344,6 +344,19 @@ class Safety(unittest.TestCase):
 
         self.assertEqual((asyncio.run(go()), asked), (['not_public', 'not_public'], []))
 
+    def test_an_own_address_written_in_digits_the_client_reads_as_an_address_is_never_asked(self):
+        # Review of #2564: full-width digits are not an address to ipaddress but are 127.0.0.1 to the client, which then connects
+        # without asking the resolver; a leading zero makes a part octal (012.0.0.1 is 10.0.0.1).
+        asked = []
+
+        async def go():
+            async with serve({'/': (200, (FIRST + REST).decode(), {})}, asked) as server:
+                async with pages.Web() as reader:
+                    return [(await pages.read_site(f'http://{host}:{server.port}/', reader.fetch))['status']
+                            for host in ('１２７.0.0.1', '127。0。0。1', '012.0.0.1', '127.1')]
+
+        self.assertEqual((asyncio.run(go()), asked), (['not_public'] * 4, []))
+
 
 class Owners(unittest.TestCase):
     def test_a_hosts_owner_is_its_registrable_domain_by_the_public_suffix_list_private_suffixes_included(self):

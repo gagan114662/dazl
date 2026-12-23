@@ -122,10 +122,16 @@ def parse(html):
 # ---- email addresses ---------------------------------------------------------------------------------------------------------
 
 ADDRESS = re.compile(r'[a-z0-9][a-z0-9._%+-]{0,63}@(?:[a-z0-9](?:[a-z0-9-]{0,62})?\.){1,8}[a-z]{2,24}', re.I)
+# An address in running text is taken whole or not at all: never the tail of a longer local part, or of a name with a letter or an
+# apostrophe the pattern does not take, which would be an address nobody printed. Other scripts' letters may touch it ("邮箱info@").
+INSIDE = r'a-z0-9_%+\u00c0-\u024f'
+FOUND = re.compile(rf'(?<![{INSIDE}])(?<![{INSIDE}][.\'\u2019-])' + ADDRESS.pattern + r'(?![a-z0-9-])', re.I)
+MOST_PER_PAGE = 200     # one page's addresses and numbers kept; comparing thousands of numbers with each other takes minutes
+MOST_PER_ROW = 20       # what one company's row carries of each (web/lib/search/company-base.ts keeps no more)
 FILE = re.compile(r'\.(?:png|jpe?g|gif|webp|svg|css|js)$', re.I)
 AT = r'\s*(?:\[\s*at\s*\]|\(\s*at\s*\)|\{\s*at\s*\})\s*'
 DOT = r'\s*(?:\[\s*dot\s*\]|\(\s*dot\s*\)|\{\s*dot\s*\})\s*'
-BRACKETED = re.compile(rf'(?<![\w.%+-])([a-z0-9][a-z0-9._%+-]{{0,63}}){AT}([a-z0-9][a-z0-9-]{{0,62}}(?:(?:\.|{DOT})[a-z0-9-]{{1,63}}){{1,8}})(?![\w-])', re.I)
+BRACKETED = re.compile(rf'(?<![\w.%+\'\u2019-])([a-z0-9][a-z0-9._%+-]{{0,63}}){AT}([a-z0-9][a-z0-9-]{{0,62}}(?:(?:\.|{DOT})[a-z0-9-]{{1,63}}){{1,8}})(?![\w-])', re.I)
 
 
 # Names reserved for examples (RFC 2606): a form's "name@example.com" hint is not an address. (The .example names in the tests are
@@ -156,7 +162,7 @@ def emails(reader):
         found += [address(part) for part in re.split(r'[,;]', target.split('?')[0])]
     found += [unprotect(h) for h in reader.protected]
     for line in reader.lines:
-        found += [address(m.group(0)) for m in ADDRESS.finditer(line)]
+        found += [address(m.group(0)) for m in FOUND.finditer(line)]
         found += [address(m.group(1) + '@' + re.sub(DOT, '.', m.group(2), flags=re.I)) for m in BRACKETED.finditer(line)]
     return list(dict.fromkeys(a for a in found if a))
 
@@ -387,10 +393,12 @@ def read_page(html, url, site, also=(), named=True):
         numbers += [phone(m.group(1)) for m in LABELLED.finditer(line)]
     found = list(dict.fromkeys(a for a in found if a))
     domains = {registrable(h) for h in (site, *also)}
+    found.sort(key=lambda a: registrable(a.split('@')[1]) not in domains)  # the company's own are kept first
+    found = found[:MOST_PER_PAGE]
     own = [a for a in found if registrable(a.split('@')[1]) in domains]
     phones = []
     for n in numbers:
-        if n and not any(same_number(n['dial'], p['dial']) for p in phones):
+        if n and len(phones) < MOST_PER_PAGE and not any(same_number(n['dial'], p['dial']) for p in phones):
             phones.append({**n, 'page': url})
     return {'emails': [{'address': a, 'own': a in own, 'page': url} for a in found], 'phones': phones,
             'people': [{**p, 'page': url} for p in people(reader, site, own)] if named else []}
@@ -435,8 +443,8 @@ def site_contacts(host, pages):
     if not pages:
         return None
     found = read_cached(host, pages, named=False)
-    return {'emails': [{'address': e['address'], 'page': e['page']} for e in found['emails'] if e['own']],
-            'phones': [{'number': n['number'], 'page': n['page']} for n in found['phones']],
+    return {'emails': [{'address': e['address'], 'page': e['page']} for e in found['emails'] if e['own']][:MOST_PER_ROW],
+            'phones': [{'number': n['number'], 'page': n['page']} for n in found['phones']][:MOST_PER_ROW],
             'read': time.strftime('%Y-%m-%d', time.gmtime(max(int(page['read_at']) for page in pages)))}
 
 
@@ -492,6 +500,7 @@ def main(argv=None):
         return
     # The file holds people's names and addresses: readable by this account only.
     with os.fdopen(os.open(args.out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w', encoding='utf-8') as out:
+        os.fchmod(out.fileno(), 0o600)  # a file that was already there keeps its mode otherwise
         for line in published(cache):
             out.write(json.dumps(line, ensure_ascii=False) + '\n')
 

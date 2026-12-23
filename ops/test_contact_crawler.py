@@ -198,6 +198,18 @@ class Owners(unittest.TestCase):
                          [('Sara Example', 'Managing Partner', None, 'https://lawfirm.example/our-team/'),
                           ('Sara Example', None, 'sara.example@lawfirm.example', 'https://lawfirm.example/contact/')])
 
+    def test_only_an_address_the_page_prints_whole_is_taken_never_the_tail_of_a_longer_or_accented_one(self):
+        # Review of #2564: an overlong local part, or one with a letter the pattern does not take, lost its start and the rest was kept.
+        page = '<p>' + 'a' * 65 + '@clinic.example</p><p>rené.dupont@clinic.example</p><p>o\'brien@clinic.example</p><p>邮箱info@clinic.example</p>'
+        got = crawler.read_page(page, 'https://clinic.example/', 'clinic.example')
+        self.assertEqual([e['address'] for e in got['emails']], ['info@clinic.example'])
+
+    def test_a_page_that_prints_thousands_of_contacts_gives_a_companys_row_no_more_than_twenty_of_each(self):
+        # Review of #2589: every one was sent for each of up to 400 rows of a list.
+        page = ''.join(f'<p><a href="mailto:a{i}@clinic.example">a</a><a href="tel:+1555{i:07d}">t</a></p>' for i in range(3000))
+        got = crawler.site_contacts('clinic.example', [{'url': 'https://clinic.example/', 'html': page, 'read_at': 1798050000}])
+        self.assertEqual((len(got['emails']), len(got['phones'])), (20, 20))
+
 
 class Cached(unittest.TestCase):
     """Contacts read from the page cache: each site's pages as company_pages.read_site kept them, with the time they were read."""
@@ -234,6 +246,13 @@ class Cached(unittest.TestCase):
             {'email': 'omar.sample@lawfirm.example', 'website': 'https://lawfirm.example/', 'person': 'Omar Sample', 'source': team,
              'seen_at': 1798050000},
             {'email': 'press@lawfirm.example', 'website': 'https://lawfirm.example/', 'person': None, 'source': team, 'seen_at': 1798050000}])
+
+    def test_a_contacts_file_that_others_could_already_read_is_narrowed_to_its_owner(self):
+        out = Path(self.folder.name) / 'contacts.jsonl'
+        out.write_text('')
+        out.chmod(0o644)
+        crawler.main(['contacts', '--cache', str(self.path), '--out', str(out)])
+        self.assertEqual(out.stat().st_mode & 0o777, 0o600)
 
     def test_the_report_counts_the_sites_read_with_an_own_email_a_named_person_and_a_phone(self):
         got = crawler.report(company_pages.Cache(self.path))
