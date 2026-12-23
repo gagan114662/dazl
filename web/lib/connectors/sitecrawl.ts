@@ -2800,7 +2800,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         }
         // A national place match can place a business but cannot tell two namesakes apart.
         // Unlike a source-backed candidate, a name probe needs a current review of this lead and domain.
-        if (guessed && countryWide && (r.reason === 'ok' || r.reason === 'none_published') && currentReviewedDomain(db, tenantId, l.id) !== cand) {
+        if (companyFirstContacts && guessed && countryWide && (r.reason === 'ok' || r.reason === 'none_published') && currentReviewedDomain(db, tenantId, l.id) !== cand) {
           const reason = 'contact rejected: no evidence ties the guessed website to the lead company'
           audit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: cand, status: reason, results: 0 })
           recordContactRejection(db, tenantId, l.id, { connector: 'sitecrawl', reason, sourceUrl: `https://${cand}/` })
