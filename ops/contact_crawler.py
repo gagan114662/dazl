@@ -235,7 +235,14 @@ online view all news blog careers jobs privacy policy terms legal notice welcome
 customer support sales management leadership staff people board directors partners company group street road avenue suite floor
 über uber ueber uns unser unsere kontakt aufnehmen start impressum datenschutz leistungen karriere aktuell geschichte ansprechpartner
 standort anfahrt team nous notre équipe equipe contactez accueil mentions légales nosotros nuestro nuestra equipo contacto contato sobre
-quienes somos inicio chi siamo'''.split())
+quienes somos inicio chi siamo your my his her their its we you'''.split())
+# A legal notice's own titles, written before the name with no colon ("Inhaberin A B"). English titles are left out: "Director
+# Business Development" puts a capitalised department where these put a name.
+TITLE_FIRST = re.compile(r'(?:inhaber\w*|mitinhaber\w*|geschäftsführ\w*|gérant\w*|propriétaire|titolare|eigenaar|zaakvoerder)', re.I)
+# A section heading's own words ("CEO Message", "Grußwort des Vorstands") beside a title.
+HEADING = re.compile(r'(?<!\w)(?:messages?|grußwort|grusswort|nachricht|mot|mensaje|messaggio)(?!\w)', re.I)
+# A title naming where its holder works ("President at A B"): another firm's person when that firm is not the site's own.
+EMPLOYER = re.compile(r'(?<!\w)(?:at|à|bei|chez)\s+([A-ZÀ-Þ][\w&.-]*)')
 PARTICLES = {'van', 'von', 'der', 'den', 'de', 'da', 'di', 'du', 'del', 'della', 'la', 'le', 'al', 'el', 'bin', 'ibn', 'ten', 'ter', 'zu'}
 HONORIFIC = re.compile(r'^(?:(?:dr|prof|dipl|ing|mag|mr|mrs|ms|sir|dame)\.?(?:-\w+\.?)?\s+)+', re.I)
 
@@ -261,11 +268,26 @@ SENTENCE = re.compile(r"(?<!\w)(?:a|an|the|your|our)(?!\w)|['\u2019]s(?!\w)", re
 DASH = re.compile(r'\s+[\u2013\u2014|-]\s+|,\s+')
 
 
-def role_line(text, links=()):
+def letters(text):
+    return re.sub(r'[^a-z0-9]', '', folded(text))
+
+
+def titled(text):
+    """(title, name) when the text is a legal notice's title and then a name with nothing between them ("Inhaberin A B"), else None."""
+    title, _, rest = ' '.join(text.split()).partition(' ')
+    return (title, rest) if TITLE_FIRST.fullmatch(title) and person_name(rest) else None
+
+
+def role_line(text, links=(), site=''):
     """The text when it is a title: short, naming a leading role, and not a menu item, a sentence ("Become a member-owner"), a
-    possessive ("Chairman's message") or another person's own line ("A B - Office Manager")."""
+    possessive ("Chairman's message"), a heading ("CEO message"), another person's own line ("A B - Office Manager", "Inhaberin A B"),
+    a title cut off at a comma whose next line names the holder's firm, or a title at another firm than the site's own."""
     if len(text) > 60 or len(text.split()) > 8 or re.search(r'[:@]|https?://|www\.', text) or not ROLE.search(text) or person_name(text) or text in links \
-            or SENTENCE.search(text) or person_name(DASH.split(text)[0]):
+            or SENTENCE.search(text) or person_name(DASH.split(text)[0]) or HEADING.search(text) or titled(text) \
+            or re.search(r'(?:[,&]|\s(?:and|und|et|y))$', text.strip()):
+        return None
+    label = letters(domain(site).split('.')[0]) if site else ''
+    if any(letters(m.group(1)) not in label for m in EMPLOYER.finditer(text)):
         return None
     return text
 
@@ -302,9 +324,13 @@ def people(reader, site, own):
     cards (a name, then its role on one of the next two lines) and its named mailboxes (a.b@ the company's own domain beside "A B")."""
     found = []
 
+    site_name = letters(domain(site).split('.')[0])
+
     def add(name, role, email=None):
         name = person_name(name)
-        if name:
+        # A card or credit for the company itself ("A B Dental Care" on abdentalcare.com). Two words are kept: a one-person firm's
+        # site is often its owner's name.
+        if name and not (len(name.split()) >= 3 and letters(name) == site_name):
             found.append({'name': name, 'role': role, 'email': email})
 
     for block in reader.ld:
@@ -331,13 +357,15 @@ def people(reader, site, own):
             for part in re.split(r',|;| und | and | et | y | & ', names):
                 add(part.strip(), label.strip())
         parts = DASH.split(line, maxsplit=1)
-        if len(parts) == 2 and person_name(parts[0]) and role_line(parts[1], links):
+        if not foreign and (pair := titled(line)):
+            add(pair[1], pair[0])
+        elif len(parts) == 2 and person_name(parts[0]) and role_line(parts[1], links, site):
             add(parts[0], parts[1])
         elif person_name(line):
             for after in lines[i + 1:i + 3]:
-                if person_name(after) or person_name(DASH.split(after)[0]):
+                if person_name(after) or person_name(DASH.split(after)[0]) or titled(after):
                     break
-                if role_line(after, links):
+                if role_line(after, links, site):
                     add(line, after)
                     break
     runs = [name for line in lines for run in capitalised_runs(line) if (name := person_name(run))]
