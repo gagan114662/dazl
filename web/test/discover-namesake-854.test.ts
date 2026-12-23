@@ -4,25 +4,26 @@ import { isShown } from '../lib/discover/check.ts'
 import { runDiscovery } from '../lib/discover/run.ts'
 import { sseEvents, sseResponse } from './helpers/claude-sse.ts'
 
-const company = 'Community First Credit Union'
-const beachwalk = {
-  domain: 'communityfirstfl.org',
-  url: 'https://www.communityfirstfl.org/connect/community/media-releases/community-first-credit-union-opens-new-beachwalk-branch',
-  date: '2025-02-12',
+// The two press-release shapes are preserved, with names, domains, locations and dates anonymized.
+const company = 'Example First Credit Union'
+const branch = {
+  domain: 'example-first-east.example',
+  url: 'https://www.example-first-east.example/news/branch-opening',
+  date: '2025-02-18',
   signal: 'Opened its newest expansion branch',
-  quote: 'Community First Credit Union announces it has officially opened its newest expansion branch at 525 Beachwalk Shore Drive in St. Johns County.',
-  contactLine: '“St. Johns County has been growing rapidly, and we’ve been strategically building our network to serve even more members with neighborhood branches,” said Sam Inman, president and CEO of Community First Credit Union.',
+  quote: 'Example First Credit Union announces it has officially opened its newest expansion branch in the county.',
+  contactLine: '“The county has been growing rapidly, and we’ve been strategically building our network to serve even more members with neighborhood branches,” said Taylor Example, president and CEO of Example First Credit Union.',
 }
-const vocality = {
-  domain: 'comfirstcu.org',
-  url: 'https://www.comfirstcu.org/blog/vocality-community-cu-has-merged-into-community-first-cu',
-  date: '2025-04-01',
-  signal: 'Merged with Vocality Community Credit Union',
-  quote: 'Vocality Community Credit Union (VCCU) has now legally merged into Community First Credit Union (CFCU)!',
+const merger = {
+  domain: 'example-first-west.example',
+  url: 'https://www.example-first-west.example/news/merger',
+  date: '2025-03-25',
+  signal: 'Merged with Example Neighborhood Credit Union',
+  quote: 'Example Neighborhood Credit Union (ENCU) has now legally merged into Example First Credit Union (EFCU)!',
 }
-const beachwalkPage = { url: beachwalk.url, text: `February 12, 2025 – ${beachwalk.quote} ${beachwalk.contactLine}` }
-const vocalityPage = { url: vocality.url, text: `As of April 1, 2025, it’s official — ${vocality.quote}` }
-const repeatedBeachwalk = { ...beachwalk, domain: 'www.communityfirstfl.org' }
+const branchPage = { url: branch.url, text: `February 18, 2025 – ${branch.quote} ${branch.contactLine}` }
+const mergerPage = { url: merger.url, text: `As of March 25, 2025, it’s official — ${merger.quote}` }
+const repeatedBranch = { ...branch, domain: 'www.example-first-east.example' }
 
 function reply(model: string, value: unknown, pages: { url: string; text: string }[]) {
   return sseResponse(sseEvents({
@@ -42,8 +43,8 @@ function reply(model: string, value: unknown, pages: { url: string; text: string
 
 for (const spread of ['one answer', 'two passes', 'after a name-only hit'] as const) test(`#854 the built-in finder keeps both namesakes and their own proof: ${spread}`, async t => {
   t.mock.timers.enable({ apis: ['Date'], now: new Date('2025-04-03T12:00:00Z') })
-  const replies = spread === 'one answer' ? [[beachwalk, repeatedBeachwalk, vocality], []]
-    : [[spread === 'two passes' ? beachwalk : { ...beachwalk, domain: null }], [repeatedBeachwalk, vocality]]
+  const replies = spread === 'one answer' ? [[branch, repeatedBranch, merger], []]
+    : [[spread === 'two passes' ? branch : { ...branch, domain: null }], [repeatedBranch, merger]]
   let turns = 0
   let followup = ''
   const providerFetch: typeof fetch = async (input, init) => {
@@ -52,28 +53,28 @@ for (const spread of ['one answer', 'two passes', 'after a name-only hit'] as co
     const request = JSON.parse(String(init?.body))
     const prompt = String(request.messages[0].content)
     if (request.model === 'claude-haiku-5-5') {
-      return prompt.includes(beachwalk.url)
-        ? reply(request.model, { person: 'Sam Inman', title: 'President and CEO', person_source_url: beachwalk.url }, [beachwalkPage])
-        : reply(request.model, {}, [vocalityPage])
+      return prompt.includes(branch.url)
+        ? reply(request.model, { person: 'Taylor Example', title: 'President and CEO', person_source_url: branch.url }, [branchPage])
+        : reply(request.model, {}, [mergerPage])
     }
     const sources = replies[turns++]
     assert.ok(sources, 'unexpected extra search pass')
     if (turns === 2) followup = prompt
-    const pages = [beachwalkPage, vocalityPage].filter(page => sources.some(source => source.url === page.url))
+    const pages = [branchPage, mergerPage].filter(page => sources.some(source => source.url === page.url))
     return reply(request.model, { leads: sources.map(source => ({
       company, domain: source.domain, signal: source.signal, signal_date: source.date,
       evidence_url: source.url, evidence_quote: source.quote,
     })) }, pages)
   }
-  const run = await runDiscovery({ query: 'Find credit unions named Community First Credit Union that are expanding' },
+  const run = await runDiscovery({ query: 'Find credit unions named Example First Credit Union that are expanding' },
     { maxUsd: 1, wantShown: 2 }, { apiKey: 'fixture', providerFetch, judge: null })
   const actual = run.leads.map(lead => [lead.domain, lead.evidence_url, lead.date, isShown(lead), lead.person, lead.person_source_url])
   t.diagnostic(JSON.stringify({ passes: run.passes, leads: actual }))
   assert.deepEqual(actual, [
-    [beachwalk.domain, beachwalk.url, '2025-02-12', true, 'Sam Inman', beachwalk.url],
-    [vocality.domain, vocality.url, '2025-04-01', true, null, null],
+    [branch.domain, branch.url, '2025-02-18', true, 'Taylor Example', branch.url],
+    [merger.domain, merger.url, '2025-03-25', true, null, null],
   ])
   assert.equal(run.passes, spread === 'one answer' ? 1 : 2)
   if (spread === 'one answer') assert.equal(run.parse_counts?.duplicate, 1)
-  if (spread === 'two passes') assert.match(followup, /Community First Credit Union[^\n]*communityfirstfl\.org/)
+  if (spread === 'two passes') assert.match(followup, /Example First Credit Union[^\n]*example-first-east\.example/)
 })

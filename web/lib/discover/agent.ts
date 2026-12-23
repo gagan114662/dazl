@@ -91,7 +91,7 @@ ${hiring ? HIRING_CONTACT_RULE + '\n' : ''}- Give an email address only when a p
 - The email must be the named person's own work address. A shared inbox (info@, sales@, hello@, contact@, reception@, founders@ and the like) is not a contact: leave email null rather than give one.
 - The company's website domain should be its own site, not a directory or news site. If you are not sure, set it to null.
 - Never invent a company, a person, a date, a quote or a URL. Every URL you return must be one you saw in a search result or opened.
-- Different companies are worth more than several items about one company. Companies with the same name but different own websites are separate leads. Aim for the number of leads asked for, but return fewer good ones over more weak ones.
+- Different companies are worth more than several items about one company. Aim for the number of leads asked for, but return fewer good ones over more weak ones.
 
 confidence: "high" when the proof page clearly shows the dated signal and the company clearly matches the request; "medium" when one of those is partly unclear; "low" when you are unsure but it is still worth a look.
 
