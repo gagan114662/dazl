@@ -1,5 +1,5 @@
 import {checkLead,quoteOnPage,wholeStatementOnPage,isShown,oneSpelling,type CheckedLead} from '../discover/check.ts'
-import type {SeenPage} from '../discover/agent.ts'
+import {EVENT_KINDS,type SeenPage} from '../discover/agent.ts'
 import {parseEnriched,verifyContact,pickSeenProfile,verifiedCompanyNames,profileRole} from '../discover/enrich.ts'
 import {discoverContact,discoverEmailLabel,PAGE_BESIDE_NAME_EMAIL_LABEL,PAGE_PROVEN_EMAIL_LABEL} from '../discover/card.ts'
 import {addressBesideName,type Enriched} from '../discover/enrich.ts'
@@ -243,7 +243,12 @@ export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answ
  // A null optional extraction cannot erase a checked day for the same proof.
  // checkLead below still revalidates it against the currently read page.
  const day=suppliedDay??(sameProof&&lead.date_on_page?lead.date:null)
- const candidate={...lead,...contact,signal,signal_date:day,evidence_url:url,evidence_quote:quote}
+ // #1592: the event type describes the quoted sentence, so it is kept only with that sentence (typed, below), never from an earlier claim.
+ const claimless={...lead}
+ delete claimless.event_kind
+ const kind=EVENT_KINDS.find(k=>k===a.event_kind)
+ const typed=(l:CheckedLead):CheckedLead=>kind&&l.proof==='confirmed'&&l.quote_on_page&&l.signal_seen&&l.date?{...l,event_kind:kind}:l
+ const candidate={...claimless,...contact,signal,signal_date:day,evidence_url:url,evidence_quote:quote}
  if(!seen.get(url)?.text)return {...lead,...contact}
  const result=await checkLead(candidate,[...seen.values()],undefined,undefined,now)
  // A verbatim quote longer than one sentence cannot be stated by any single statement, and statements are never pooled
@@ -254,10 +259,11 @@ export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answ
   for(const sentence of sentences){
    if(sentence===quote.trim()||!names(sentence,lead.company))continue
    const narrowed=await checkLead({...candidate,signal:sentence,evidence_quote:sentence},[...seen.values()],undefined,undefined,now)
-   if(narrowed.proof==='confirmed'&&narrowed.signal_seen)return narrowed
+   // The sentence kept may not be the one that states the event: only its own day shows that it is.
+   if(narrowed.proof==='confirmed'&&narrowed.signal_seen)return narrowed.date?typed(narrowed):narrowed
   }
  }
- return result
+ return typed(result)
 }
 export interface BuyerVerificationDeps {stopAfterRealCompanies?:number;initialEvidence?:(lead:CheckedLead)=>SeenPage[];search:(queries:string[])=>Promise<SeenPage[]>;read:(url:string)=>Promise<SeenPage|null>;extract:(prompt:string)=>Promise<unknown>;now?:Date;buyerRoles?:string[];onLeadVerified?:(lead:CheckedLead)=>void|Promise<void>}
 export async function verifyDiscoveredBuyers(leads:CheckedLead[],location:string,offer:string|null,deps:BuyerVerificationDeps):Promise<CheckedLead[]>{
