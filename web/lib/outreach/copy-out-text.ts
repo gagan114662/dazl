@@ -70,6 +70,8 @@ export const COPY_OUT_WORDS: Record<string, string> = {
   lead_existing_customer: 'This company is on the customer list you gave dazl, so it is not emailed.',
   lead_currentness_unconfirmed: 'The timing of this lead is unconfirmed, so it cannot be emailed yet.',
   lead_evidence_withdrawn: 'The lead confirmation behind this email was withdrawn. Re-confirm the lead on the Leads page first.',
+  lead_research_only: 'This lead is research only now, so this email is not copied out or recorded as sent.',
+  lead_needs_review: 'This lead needs your review again. Check its source on Leads before sending this email.',
   domain_unconfirmed: 'The website behind this email is not confirmed as the right company. Confirm it on the Leads page first.',
   review_unreadable: 'The website check could not be read just now. Try again in a minute.',
   lead_quarantined: 'This lead is held for review, so it cannot be emailed.',

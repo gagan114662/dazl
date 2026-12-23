@@ -28,7 +28,13 @@ A restart refuses connections for a short while. The app does not end the search
 answers. The wait is 90 seconds at most for each outage, shared by every question of one search, at most three outages per search
 (`DAZL_GATEWAY_OUTAGE_WAIT_MS`, `0` turns it off). It applies on the operator's plans only (the Codex transport, or the Claude plan
 with `subscription_auth`); a stalled answer is not a restart and is never asked again. A gateway that stays down longer ends the
-research as before, keeping the companies already checked.
+research, keeping the companies already checked.
+
+Research that ended because the research service stopped answering is taken up again once (`web/lib/search/resume-research.ts`).
+The search waits a minute (`DAZL_RESEARCH_RESUME_MS`, at most 150 seconds, `0` turns it off), keeping its claim on the job, then
+researches the companies it has not confirmed, within what the first round left of its budget. It does not resume when its time
+limit would end first. If research stops again, the search ends as before with the companies of both rounds. A search stopped by
+its owner, a charge of unknown cost or a refusal is never taken up again.
 ## Restarts and stops
 
 A gateway asked to stop (SIGTERM, which is how systemd stops it) finishes the calls it is running before it exits, so a restart
