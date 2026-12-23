@@ -35,7 +35,7 @@ const home = 'https://www.fieldcrew.example/', team = 'https://www.fieldcrew.exa
 const about = 'Today, Fieldcrew powers payroll , compliance , and workforce management for specialty contractors - replacing spreadsheets, paper time cards, and fragmented systems with a single platform built specifically for construction teams.'
 const announced = "I'm proud to announce Fieldcrew's $10M Series A led by Harbor Point Capital, with continued support from Keystone Ventures and Northgate Labs, and a new partnership with Meridian Properties."
 async function research(t: TestContext, pick: Record<string, unknown> | null, page: Rec = blog,
-  { now = '2026-12-21T12:00:00Z', proof = { url: home, quote: about }, domain = 'fieldcrew.example', kind, brief = 'Companies that raised a Series A in the last 365 days' }: { now?: string; proof?: { url: string; quote: string }; domain?: string | null; kind?: CheckedLead['event_kind']; brief?: string } = {}) {
+  { now = '2026-12-21T12:00:00Z', proof = { url: home, quote: about }, domain = 'fieldcrew.example', kind, brief = 'Construction software companies in Toronto' }: { now?: string; proof?: { url: string; quote: string }; domain?: string | null; kind?: CheckedLead['event_kind']; brief?: string } = {}) {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse(now) })
   const seed = { company: 'Fieldcrew', domain: null, person: null, title: null, email: null, signal: about, why: 'Runs payroll for contractors.',
     evidence_url: home, proof: 'listed', confidence: 'medium', ...(kind ? { event_kind: kind } : {}) } as CheckedLead
@@ -72,10 +72,10 @@ test.beforeEach(t => {
 })
 
 test('#2250 an undated buyer takes its own dated sign and keeps its verified contact', async t => {
-  // The discovery loop labelled the undated proof an expansion; the funding sentence that replaces it is not stored as one.
+  // The request names no particular sign, so the company's dated funding announcement is one. The discovery loop labelled the undated
+  // proof an expansion; the funding sentence that replaces it is not stored as one.
   const { lead, searched, asked } = await research(t, { signal: announced, evidence_quote: announced, evidence_url: blog.url, signal_date: null }, blog, { kind: 'expansion' })
   assert.equal(searched.length, 1)
-  assert.match(searched[0][0], /funding/)
   assert.equal(asked.length, 1)
   assert.ok(asked[0].includes(announced), 'the model is shown the sentence that names the company')
   assert.deepEqual([lead.evidence_url, lead.evidence_quote, lead.date, lead.date_on_page, lead.proof], [blog.url, announced, '2026-03-25', true, 'confirmed'])
@@ -86,14 +86,21 @@ test('#2250 an undated buyer takes its own dated sign and keeps its verified con
 })
 
 test('#2250 a dated replacement must prove the requested event and its requested window', async t => {
+  const funding = (days: number) => `Companies that raised a Series A in the last ${days} days`
   const wrong = 'On December 15, 2026, Fieldcrew opened a new office in Toronto.'
   const wrongPage = { ...blog, title: 'Fieldcrew opens a new office', blocks: [], text: `${blog.text} ${wrong}` }
-  const other = await research(t, { signal: wrong, evidence_quote: wrong, evidence_url: wrongPage.url, signal_date: '2026-12-15' }, wrongPage)
+  const other = await research(t, { signal: wrong, evidence_quote: wrong, evidence_url: wrongPage.url, signal_date: '2026-12-15' }, wrongPage, { brief: funding(365) })
   assert.deepEqual([other.asked.length, other.lead.evidence_url, other.lead.date], [1, home, null], 'a launch cannot replace requested funding')
   t.mock.timers.reset()
-  const old = await research(t, { signal: announced, evidence_quote: announced, evidence_url: blog.url, signal_date: null }, blog,
-    { brief: 'Companies that raised a Series A in the last 90 days' })
+  // A raise the request's own rules read as completed, on the company's post dated 2026-03-25: inside a year, outside 90 days.
+  const raised = 'Fieldcrew announced its $10M Series A led by Harbor Point Capital.'
+  const page = { ...blog, text: `${blog.text} ${raised}` }
+  const pick = { signal: raised, evidence_quote: raised, evidence_url: blog.url, signal_date: null }
+  const old = await research(t, pick, page, { brief: funding(90) })
   assert.deepEqual([old.asked.length, old.lead.evidence_url, old.lead.date], [1, home, null], 'a funding event outside the requested window cannot replace the proof')
+  t.mock.timers.reset()
+  const recent = await research(t, pick, page, { brief: funding(365) })
+  assert.deepEqual([recent.lead.evidence_url, recent.lead.evidence_quote, recent.lead.date], [blog.url, raised, '2026-03-25'])
 })
 
 test('#2250 with no dated sign, one the page does not print, or one printed without a day, the lead stays on its undated proof', async t => {
