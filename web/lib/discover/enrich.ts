@@ -534,7 +534,7 @@ export function directEmployerConflict(company: string, buyer: string, title: st
     const siteName = (host(page.url) ?? '').replace(/[^a-z0-9]/g, '')
     const personName = fold(buyer).replace(/[^a-z0-9]/g, '')
     const ownAgent = containsPhrase(company, buyer) && ((!!page.title && containsPhrase(page.title, company)) || (!!personName && siteName.includes(personName)))
-    const roleScope = !name.form && (/\bfor\s+(?:the\s+)?/i.test(match[0]) && !/^\s*(?:works|is employed)\b/i.test(match[0]) || /\b(?:office|branch|department|region)\s*$/i.test(employer))
+    const roleScope = !name.form && (/\bfor\s+(?:the\s+)?/i.test(match[0]) && !/^\s*(?:works|is employed)\b/i.test(match[0]) || /\b(?:office|branch|department|region)\s*$/i.test(name.core))
     const label = email.split('@')[1]?.split('.')[0] ?? ''
     const distinctive = companyWords(employer)[0]
     const employerEvidence = !!name.form || (name.core !== buyerName.core && containsPhrase(employer, company)) || (!!distinctive && distinctive.length >= 4 && label.toLowerCase().startsWith(distinctive))
