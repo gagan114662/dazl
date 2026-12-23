@@ -71,6 +71,13 @@ for (const [outer, expected] of [['Partners', null], ['Program', 'alex@other.exa
   assert.equal((await checkEmailSource(lead, [page])).email, expected)
 })
 
+for (const [names, expected] of [[true, 'alex@other.example'], [false, null]] as const) test(`#2251 the buyer's staff heading ${names ? 'shields' : 'does not shield'} a first-pass contact on a buyer-domain page that ${names ? 'names' : 'does not name'} the buyer`, async () => {
+  const url = 'https://hw-group.example/summit', email = 'alex@other.example'
+  const page = readHtml(url, `<title>Summit</title><h2>Speakers</h2><h3>Our team</h3><p>${names ? 'Harbor Works. ' : ''}Alex Ellis Director ${email}</p>`)
+  const lead = { company: 'Harbor Works', domain: 'hw-group.example', person: 'Alex Ellis', title: 'Director', email, email_source_url: url }
+  assert.equal((await checkEmailSource(lead, [page])).email, expected)
+})
+
 // Several affiliations: #2251's anonymised public team-page wording, before it was shortened to one affiliation.
 const team = 'https://north-university.example/our-team/'
 const twoAffiliations = 'Alex M. Ellis is a Senior Staff Scientist at the West Institute’s Laboratory and the Professor of Earth Sciences at East University. Email: aellis@west.example'
@@ -80,7 +87,7 @@ for (const title of ['Senior Staff Scientist', null]) test(`#2251 a person whose
   assert.equal(verifyContact(lead, candidate, new Map([[team, { url: team, title: 'Our Team', page_age: null, text: twoAffiliations }]])).email, null)
 })
 
-for (const wording of ['Alex Ellis Director at Harbor Works and Advisor at West Institute', 'Alex Ellis, Advisor at West Institute and Director at Harbor Works.'])
+for (const wording of ['Alex Ellis Director at Harbor Works and Advisor at West Institute', 'Alex Ellis, Advisor at West Institute and Director at Harbor Works.', 'Alex Ellis Director at Harbor Works and Advisor at West Institute LLC'])
   for (const [email, expected] of [['alex@westinstitute.example', null], ['alex@consultant.example', 'alex@consultant.example'], ['alex@harborworks.example', 'alex@harborworks.example']] as const)
     test(`#2251 "${wording}" ${expected ? 'keeps' : 'refuses'} ${email}`, () => {
       const url = 'https://harbor-works.example/team'
