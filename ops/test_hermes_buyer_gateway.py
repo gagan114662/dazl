@@ -81,6 +81,17 @@ class BoundedCompletion(unittest.TestCase):
         self.assertEqual(item['properties']['competitive_relation']['enum'], ['end_buyer', 'same_category', 'close_substitute', 'unknown'])
         self.assertNotIn('tools', sent[0])
 
+    def test_a_team_read_goes_to_the_small_model_with_its_shape_in_the_prompt_not_a_schema(self):
+        # web/lib/search/team-read.ts: held to a schema the small model wrote about three times slower and calls asked at
+        # once waited for each other, so the app states the shape and checks every field against the company's pages.
+        calls, deps = self.fixture()
+        gateway.complete_once({'prompt': 'Fixture pages', 'max_tokens': 4096, 'model': 'claude-haiku-4-5', 'response_kind': 'buyer_team_read'}, **deps)
+        sent = [kw for name, kw in calls if name == 'create']
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]['model'], 'claude-haiku-4-5')
+        self.assertNotIn('output_config', sent[0])
+        self.assertEqual([kw for name, kw in calls if name == 'resolve'][0]['target_model'], 'claude-haiku-4-5')
+
     def test_research_agent_has_an_enforced_action_and_record_schema(self):
         import json
         calls, deps = self.fixture()
@@ -281,6 +292,9 @@ class AuthenticatedGateway(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(contract.get('tool_calls'), False)
             self.assertEqual(contract.get('retries'), 0)
             self.assertIs(contract.get('subscription_auth'), False)
+            # The app asks a team read only of a gateway that offers it, on a model the gateway serves.
+            self.assertEqual(contract.get('team_read'), 'v1')
+            self.assertIn('claude-haiku-4-5', contract.get('models'))
             result = await client.post('/api/hermes/analyze', headers=headers, json={'prompt': 'fixture', 'model': gateway.MODEL, 'max_tokens': 1024})
             self.assertEqual(result.status, 200)
             self.assertEqual((await result.json()).get('model'), gateway.MODEL)
@@ -839,6 +853,13 @@ class ClaudeCodeRoute(unittest.TestCase):
             with self.assertRaises(gateway.ClaudeFailed):
                 gateway.claude_code_complete({'prompt': 'x', **({'response_kind': kind} if kind else {})}, run=run, environ=self.ENV)
         self.assertEqual(limits, [45, 45, 100, 100], 'two research turns must fit in the time the app waits')
+
+    def test_a_team_read_runs_on_the_model_it_names_without_a_schema(self):
+        run, seen = self.run_with(self.stream(self.INIT, self.RESULT))
+        gateway.claude_code_complete({'prompt': 'x', 'model': 'claude-haiku-4-5', 'response_kind': 'buyer_team_read'}, run=run, environ=self.ENV)
+        command = seen[0][0]
+        self.assertEqual(command[command.index('--model') + 1], 'claude-haiku-4-5')
+        self.assertNotIn('--json-schema', command)
 
     def test_the_model_asked_is_the_one_the_gateway_says_it_serves(self):
         # dazl stops a search whose answer comes from a model it has no price for.
