@@ -620,7 +620,7 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     const address = candidate.email.trim().toLowerCase(), [local, addressDomain] = address.split('@')
     const source = seen.get(candidate.email_source_url!)?.text
     if (!local || !addressDomain || !source || !printedForBuyer(source, person, address)) return null
-    // A consumer mailbox is never a work email, and another employer's contact cannot be assigned to this buyer.
+    // Cross-domain addresses must not use a consumer provider or belong to another employer.
     if (addressDomain !== domain && (CONSUMER_MAIL.test(addressDomain) || !addressBesideName(source, person, address) || directEmployerConflict(lead.company, person, title, address, seen.get(candidate.email_source_url!)!) || (candidate.person_source_url && seen.has(candidate.person_source_url) && directEmployerConflict(lead.company, person, title, address, seen.get(candidate.person_source_url)!)))) return null
     const mailbox = local.split('+')[0].replace(/[._-]/g, '').replace(/\d+$/, '')
     // A desk word anywhere in the address (harbour.team@, sales.oakville@) makes it a desk, whatever "name" it was given.
