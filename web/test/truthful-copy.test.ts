@@ -72,8 +72,12 @@ test('#2122 the privacy page describes both ways to connect a mailbox, and when 
 
 test('#2122 the home page does not say every email goes from Gmail', async () => {
   // The visitor's session decides which calls to action the page streams; the copy about mail must hold for each.
+  const strings = (props: Record<string, unknown>) => Object.fromEntries(Object.entries(props).filter(([, value]) => typeof value === 'string'))
+  const child = (props: Record<string, unknown>) => createElement('span', { 'data-component-props': JSON.stringify(strings(props)) })
   const home = (session: () => Promise<boolean>) => pageModule('app/page.tsx', {
-    'next/link': { default: 'a' }, 'next/image': { default: ({ alt }: { alt: string }) => createElement('img', { alt }) },
+    'next/link': { default: 'a' }, 'next/image': { default: (props: Record<string, unknown>) => createElement('img', strings(props)) },
+    './trial-allowance': { PublicTrialAllowance: child }, './landing-intro': { default: child }, './source-story': { default: child },
+    './landing-menu': { default: child }, './landing-demo': { default: child },
     'next/headers': { cookies: async () => ({ get: () => undefined }) },
     'next/server': { connection: async () => undefined },
     '@/lib/site': site, '@/lib/legal/policy': { FREE_BETA_TERMS },
@@ -106,7 +110,7 @@ test('#2122 the home page does not say every email goes from Gmail', async () =>
   const metadata = home(async () => false).metadata as { title: unknown; description: unknown; openGraph: { title: unknown; description: unknown }; twitter: { title: unknown; description: unknown } }
   const previews = [metadata.title, metadata.description, metadata.openGraph.title, metadata.openGraph.description, metadata.twitter.title, metadata.twitter.description]
   for (const shown of previews) assert.ok(typeof shown === 'string' && shown.length > 0)
-  assert.doesNotMatch(previews.join('\n'), /own Gmail/)
+  assert.doesNotMatch(JSON.stringify(metadata), /own Gmail/)
   const bannerHtml = renderToStaticMarkup(createElement(Banner))
   assert.match(text(bannerHtml), /reach them from your own mailbox/)
   assert.doesNotMatch(bannerHtml, /Gmail/)

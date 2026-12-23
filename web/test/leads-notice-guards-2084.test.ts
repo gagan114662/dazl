@@ -88,9 +88,11 @@ test('#2084 #1862 #1727 #1042: rendered notices belong to the current job and we
   assert.equal(count(renderLeads({ ...base, status: 'failed', outcomeNotes: null })), 0)
   // Only a failed search gave its free search back: every other state the page can hold shows no notice, even with a kept note.
   for (const status of ['', 'loading', 'pending', 'queued', 'running', 'enriching', 'done']) assert.equal(count(renderLeads({ ...base, status, outcomeNotes: free })), 0, `free-search notice while ${status || 'unset'}`)
-  for (const [keyState, expected] of [[{ has_key: true, trial: null }, 1], [{ has_key: false, trial: { remaining: 1 } }, 0], [null, 0]] as const) {
-    const html = renderLeads({ ...base, keyState })
-    assert.ok(html.includes('Profile used:'))
-    assert.equal((html.match(/Watch this weekly/g) ?? []).length, expected, 'weekly watch needs a key')
+  for (const status of ['', 'loading', 'pending', 'queued', 'running', 'enriching', 'done', 'failed']) {
+    for (const [keyState, expected] of [[{ has_key: true, trial: null }, 1], [{ has_key: false, trial: { remaining: 1 } }, 0], [null, 0]] as const) {
+      const html = renderLeads({ ...base, status, keyState })
+      assert.ok(html.includes('Profile used:'))
+      assert.equal((html.match(/Watch this weekly/g) ?? []).length, expected, `weekly watch needs a key while ${status || 'unset'}`)
+    }
   }
 })
