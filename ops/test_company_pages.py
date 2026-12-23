@@ -6,6 +6,8 @@ import asyncio
 import os
 import socket
 import stat
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -414,6 +416,43 @@ class Pacing(unittest.TestCase):
         (first, second), other = sorted((asked['https://north.chain.example/'], asked['https://south.chain.example/'])), asked['https://other.example/']
         self.assertGreaterEqual(second[0] - first[1], 0.3 - 0.01)
         self.assertLess(other[0] - first[0], 0.05)
+
+
+class HostileAndHandWritten(unittest.TestCase):
+    def test_a_robots_txt_saved_with_a_byte_order_mark_is_obeyed(self):
+        # Windows editors start a file with one; it hid the first line, so the group it opens was read as no rule at all.
+        self.assertFalse(pages.Robots('\ufeffUser-agent: *\nDisallow: /\n').allows('/'))
+
+    def test_a_rule_and_a_path_are_compared_percent_encoded_however_each_is_written(self):
+        # RFC 9309, 2.2.2. A German site's /über-uns/ is linked raw and ruled encoded, or the other way round.
+        for rule in ('/über-uns/', '/%C3%BCber-uns/', '/%c3%bcber-uns/'):
+            robots = pages.Robots(f'User-agent: *\nDisallow: {rule}\n')
+            self.assertEqual([robots.allows(p) for p in ('/über-uns/', '/%C3%BCber-uns/', '/%c3%bcber-uns/', '/kontakt/')],
+                             [False, False, False, True], rule)
+
+    def test_a_rule_of_many_wildcards_is_answered_at_once(self):
+        # As a regular expression it backtracked for minutes, holding every other site's read.
+        code = ('import company_pages as p\n'
+                'assert p.Robots("User-agent: *\\nDisallow: /" + "*a" * 12 + "*b\\n").allows("/" + "a" * 200)\n')
+        subprocess.run([sys.executable, '-c', code], check=True, timeout=10, cwd=Path(__file__).resolve().parent)
+
+    def test_a_site_that_rate_limits_its_robots_txt_is_not_asked_for_a_page(self):
+        # 429 is a 4xx that says slow down, not that there is no file.
+        log = []
+        result, port = read({'/robots.txt': (429, 'Too many requests', {}), '/': (200, (FIRST + REST).decode(), {})}, '/', log=log)
+        self.assertEqual((result['status'], log), ('robots_error', [f'localhost:{port}/robots.txt']))
+
+    def test_a_charset_that_is_not_a_web_charset_is_not_used(self):
+        # Python decodes punycode in time that grows with the square of the page's length, and idna only strictly.
+        raw = 'Bäckerei-abc'.encode()
+        self.assertEqual([pages.decode(raw, name) for name in ('punycode', 'idna', 'undefined')], ['Bäckerei-abc'] * 3)
+
+    def test_links_written_without_quotes_with_spaces_or_with_character_references_are_read(self):
+        # HTML minifiers drop the quotes; some site builders write an umlaut as a character reference.
+        site = 'https://firma.example'
+        for tag, path in (('<a href=/impressum/>a</a>', '/impressum/'), ('<a HREF = "/kontakt/">a</a>', '/kontakt/'),
+                          ('<a href="/&#252;ber-uns/">a</a>', '/über-uns/'), ("<a href='/contact/#form'>a</a>", '/contact/')):
+            self.assertEqual(pages.team_links(tag, site + '/'), [site + path], tag)
 
 
 class Keeping(unittest.TestCase):
