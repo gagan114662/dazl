@@ -24,6 +24,7 @@ import { domainReviewFor } from './domain-review.ts'
 import { deliverabilityBlocked, type RouteRow } from './contact-route.ts'
 import { classifyPurpose, pickCrawledEmail, addressCitationUrl, draftEvidenceUrls } from './published-email.ts'
 import { discoverContact, discoverLikelyEmail, emailOnCompanySite, discoverProofHold } from '../discover/card.ts'
+import { discoverLeadSql, discoverNoTable, discoverStatesFromRows, discoverStoredLeadSql, type DiscoverLeadRow, type DiscoverStoredRow } from '../discover/state-db.ts'
 import { isGenericInbox } from './generic-inbox.ts'
 import { undeliverableAddress } from './undeliverable-address.ts'
 import { isQuarantined } from '../scan/quarantine.ts'
@@ -174,6 +175,19 @@ export function leadEvidenceState(db: Database.Database, tenantId: string, leadI
 }
 export function leadEvidenceEligible(db: Database.Database, tenantId: string, leadId: string): boolean {
   return leadEvidenceState(db, tenantId, leadId) !== 'unverified'
+}
+
+// #1926: a saved draft of a discovery lead is approved, copied out or sent only while its lead is neither research only nor back in
+// review, by the lead's ONE state as its card and every count read it (lib/discover/state-db.ts). A draft made before its lead's
+// grade, reason or proof changed, or by an older release, keeps its words and goes no further.
+export type DiscoverDraftHold = 'lead_research_only' | 'lead_needs_review'
+export function discoverDraftHold(db: Database.Database, tenantId: string, leadId: string): DiscoverDraftHold | null {
+  const lead = db.prepare(discoverLeadSql).get(tenantId, leadId) as DiscoverLeadRow | undefined
+  if (!lead) return null
+  let stored: DiscoverStoredRow[]
+  try { stored = db.prepare(discoverStoredLeadSql).all(tenantId, tenantId, leadId) as DiscoverStoredRow[] } catch (e) { stored = discoverNoTable(e) }
+  const state = discoverStatesFromRows([lead], stored).get(lead.scan_job_id)?.get(lead.id)
+  return state === 'research' ? 'lead_research_only' : state === 'review' ? 'lead_needs_review' : null
 }
 
 // Server-created test material (test = 1) addressed to the currently allowlisted,
@@ -991,6 +1005,8 @@ function approveChecks(db: Database.Database, tenantId: string, id: string, sequ
 
   if (!testFixtureSend(db,tenantId,m) && currentnessHeld(db,tenantId,m.lead_id)) throw new OutreachError('lead_currentness_unconfirmed')
   if (!testFixtureSend(db, tenantId, m) && !leadEvidenceEligible(db, tenantId, m.lead_id)) throw new OutreachError('lead_evidence_withdrawn')
+  const held = testFixtureSend(db, tenantId, m) ? null : discoverDraftHold(db, tenantId, m.lead_id)
+  if (held) throw new OutreachError(held)
   return m
 }
 
@@ -1093,6 +1109,8 @@ function sendPreChecks(db: Database.Database, tenantId: string, pre: StoredMsg):
   if (leadHeld(db, tenantId, pre.lead_id)) throw new OutreachError(leadHoldCode(db, tenantId, pre.lead_id))
   if (!testFixtureSend(db,tenantId,pre) && currentnessHeld(db,tenantId,pre.lead_id)) throw new OutreachError('lead_currentness_unconfirmed')
   if (!testFixtureSend(db, tenantId, pre) && !leadEvidenceEligible(db, tenantId, pre.lead_id)) throw new OutreachError('lead_evidence_withdrawn')
+  const held = testFixtureSend(db, tenantId, pre) ? null : discoverDraftHold(db, tenantId, pre.lead_id)
+  if (held) throw new OutreachError(held)
   if (!testFixtureSend(db, tenantId, pre) && domainReviewHeld(db, tenantId, pre.lead_id, pre.to_email)) throw new OutreachError(domainHoldCode(db, tenantId, pre.lead_id, pre.to_email))
   if (anyUncertainSend(db, tenantId)) throw new OutreachError('already_uncertain')
   if (tableExists(db, 'autopilot_settings') && (db.prepare('SELECT paused FROM autopilot_settings WHERE tenant_id = ?').get(tenantId) as { paused: number } | undefined)?.paused) throw new OutreachError('paused')
@@ -1299,6 +1317,7 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
       if (leadHeld(db,tenantId,m.lead_id)) release(leadHoldCode(db,tenantId,m.lead_id))
       if (!testFixtureSend(db,tenantId,m) && currentnessHeld(db,tenantId,m.lead_id)) release('lead_currentness_unconfirmed')
       if (!testFixtureSend(db,tenantId,m) && !leadEvidenceEligible(db,tenantId,m.lead_id)) release('lead_evidence_withdrawn')
+      { const held = testFixtureSend(db, tenantId, m) ? null : discoverDraftHold(db, tenantId, m.lead_id); if (held) release(held) }
       if (!testFixtureSend(db,tenantId,m) && domainReviewHeld(db,tenantId,m.lead_id,m.to_email)) release(domainHoldCode(db,tenantId,m.lead_id,m.to_email))
       if (isSuppressed(db,tenantId,m.to_email)) release('suppressed')
       { const why = recheckSendAuthority(db, tenantId, { to: m.to_email, now: nowS(d), ...authority }); if (why) release(why) } // the shared recheck (send-authority.ts); the first-touch set above stays
