@@ -217,3 +217,18 @@ test('questions do not become claims and a long technical source is not called n
     assert.match(d.body, /I came across Cedar Studio/)
   }
 })
+
+// Review of the live composer over a dazl.ai account's newest 2,287 leads on 8afb451ad (2026-12-23): 15 of 878 named
+// contacts were greeted "Hi Dr.," and three "Hi K.," (people replaced).
+test('#1710 a title or an initial is never greeted as the first name', () => {
+  const hi = (name: string) => composeDraftCopy(lead({ name }), 'Northstar Bookkeeping', OFFER).body.split('\n')[0]
+  assert.equal(hi('Dr. Nadia Ross'), 'Hi Nadia,')
+  assert.equal(hi('Dr Nadia Ross'), 'Hi Nadia,')
+  assert.equal(hi('Dr. Ross'), 'Hi Dr. Ross,')
+  assert.equal(hi('K. Ross'), 'Hi there,')
+  assert.equal(hi('Dr. K. Ross'), 'Hi there,')
+  assert.equal(hi('Dr.'), 'Hi there,')
+  // control
+  assert.equal(hi('Nadia Ross'), 'Hi Nadia,')
+  assert.equal(hi("Mary-Jane O'Neil"), 'Hi Mary-Jane,')
+})

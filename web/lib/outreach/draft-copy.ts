@@ -152,11 +152,24 @@ function statementVerb(line: string, company: string): string {
   const rest = words.slice(end).join(' ')
   if (OTHER_VOICE.test(`${words.slice(0, at).join(' ')} ${rest}`) || /[|•·]|\s[-–—]\s*$/.test(line)) return ''
   if (PASSIVE_HEADLINE.test(rest)) return ''
-  const direct = PREDICATE.exec(rest)
-  if (direct) return direct[1]
   // "X, a design firm, opened ...". Further name words after the name ("X Hospitality opened ...") may be another company.
   const aside = /,$/.test(words[end - 1]) ? /^[^,]{1,80}, (.+)$/.exec(rest)?.[1] : undefined
-  return PREDICATE.exec(aside ?? '')?.[1] ?? ''
+  const said = PREDICATE.exec(rest) ?? PREDICATE.exec(aside ?? '')
+  return said && !describesCompany(said[1], said.input.slice(said[0].length)) ? said[1] : ''
+}
+// "X is a family-owned bakery", "X has the perfect room", "X has been serving the city for 20 years" and "X was founded on a
+// simple belief" say what the company is, not what happened: repeated back to the company they read as flattery, not as a
+// reason for writing. "is" or "are" stays only before what is going on or planned ("is hiring", "is expected to open", "is now
+// open"); "has" or "have" only before what was done ("has opened", "has been acquired"); how it began stays out.
+const ADVERB = '(?:(?:\\p{Ll}+ly|also|still|now|officially|currently|just|recently) )?'
+const UNDER_WAY = new RegExp(`^\\s+${ADVERB}(?:(?!(?:some|any|every|no)thing\\b)\\p{Ll}{2,}ing\\b|(?:expected|set|due|about|going|scheduled|slated|poised|planned|proud|pleased|excited|delighted|thrilled) to\\b|(?:now|officially) open\\b)`, 'u')
+const DONE = new RegExp(`^\\s+${ADVERB}(?:been\\s+)?(?:\\p{Ll}{2,}ed|won|grown|begun|built|bought|sold|taken|made|got|gotten|led|set|chosen|hit|cut|put|brought|given|drawn|undergone)\\b`, 'u')
+const ORIGIN = /^\s+(?:\p{Ll}+ly )?(?:founded|established|born|built|started|formed|incorporated|created)\b/u
+function describesCompany(verb: string, after: string): boolean {
+  if (/^(?:is|are)$/.test(verb)) return !UNDER_WAY.test(after)
+  if (/^(?:has|have)$/.test(verb)) return !DONE.test(after)
+  if (/^(?:was|were)$/.test(verb)) return ORIGIN.test(after)
+  return /^(?:began|started)$/.test(verb) && /^\s+(?:in|as|out|back|life)\b/.test(after)
 }
 // A posting's title line, without the job board's own text around it. '' when what is left is not a title.
 function postedRole(line: string, company: string): string {
@@ -189,8 +202,9 @@ function isPostingPage(lead: DraftCopyLead, role: string): boolean {
 }
 // Words that deny, stop or dispute an event, and bad news about the company. One of either anywhere in the cited line and the
 // line is not used at all: no opener and no reason for writing. A good line that happens to hold one loses its opener too;
-// that is the safe side.
-const DISPUTED = /\b(?:not|never|no longer|without|den(?:y|ies|ied)|disput\w+|alleg\w+|accus\w+|lawsuit|rumou?r\w*|cancel\w*|paus(?:e|es|ed|ing)|halt\w*|stopp\w+|suspend\w*|withdr[ae]w\w*|clos(?:ed|ing|es)|layoffs?|laid off|cut(?:s|ting)?|false|incorrect|untrue|retract\w*|correction|no one|nobody|critics?|claim(?:s|ed)|failed|fails?(?!-))\b|n['’]t\b/i
+// that is the safe side. A word that only begins like one of these is not it: a name starting with "Halt", "cutting-edge",
+// "not-for-profit", "not only" and a ribbon cutting used to drop checked events.
+const DISPUTED = /\b(?:not(?!-| only\b)|never|no longer|without|den(?:y|ies|ied)|disput\w+|alleg\w+|accus\w+|lawsuit|rumou?r\w*|cancel\w*|paus(?:e|es|ed|ing)|halt(?:s|ed|ing)?|stopp\w+|suspend\w*|withdr[ae]w\w*|clos(?:ed|ing|es)|layoffs?|laid off|(?<!ribbon[- ])cut(?:s|ting)?(?!-| the ribbon)|false|incorrect|untrue|retract\w*|correction|no one|nobody|critics?|claim(?:s|ed)|failed|fails?(?!-))\b|n['’]t\b/i
 const ADVERSE = /\b(?:fine[sd]?|sue[sd]?|suing|lawsuits?|legal action|accus\w+|alleg\w+|hack(?:ed|ers?|ing)|breach\w*|cyber ?-?attack\w*|attack\w*|ransomware|bankrupt\w*|insolven\w*|liquidat\w*|(?:in|into|entered|enters) administration|administrators|receivership|investigat\w*|probe[sd]?|fraud\w*|penalt\w*|loss(?:es)?|lost|missed|liabilit\w*|collaps\w*|scandal\w*|recall(?:s|ed)|guilty|convict\w*|deaths?|died|killed|fatal\w*|injur\w*|redundanc\w*|layoffs?|laid off|lays off|job cuts|shut(?:s|ting)? down|scrap\w*|abandon\w*|ditch\w*|postpon\w*|delay\w*|fired|sack(?:ed|s|ing)|w(?:ind(?:s|ing)?|ound) up|downsiz\w*|shr[aiu]nk\w*|exit\w*|went bust|quit\w*|resign\w*)\b/i
 // Words that say something began or grew. A saved event kind of that sort says the same.
 const GROWTH = /\b(?:open(?:s|ed|ing)?|rais(?:es|ed|ing)|w[io]n(?:s|ning)?|hir(?:es|ed|ing)|recruiting|launch\w*|expand\w*|expansion|grow(?:s|ing|th)?|grew|creat(?:es|ed|ing)|add(?:s|ed|ing)|appoint\w*|invest(?:s|ed|ing|ment)|buil(?:ds?|t|ding)|acquir(?:es|ed|ing)|bought|secur(?:es|ed|ing)|sign(?:s|ed)|mov(?:es|ed|ing)|partner(?:s|ed|ing))\b/i
@@ -372,11 +386,19 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
   }
 }
 
+// A title before the name is not the name ("Hi Dr.,"), and an initial alone is not a first name ("Hi K.,"). With only a
+// surname after the title, the title stays with it ("Hi Dr. Ross,").
+const HONORIFIC = /^(?:dr|mr|mrs|ms|mx|miss|prof|sir|dame|rev)\.?$/i
+const GIVEN = /^(?!\p{L}\.?$)[\p{L}][\p{L}\p{M}'’.-]{0,48}$/u
 // A reply already has context. Don't introduce a new claim from the search
 // signal, paste the source URL, or guess that the recipient needs the offer.
 export function followupName(name: string | null | undefined): string {
-  const first = clean(name ?? '', 150).split(' ')[0]
-  return /^[\p{L}][\p{L}\p{M}'’.-]{0,48}$/u.test(first) ? first : 'there'
+  const words = clean(name ?? '', 150).split(' ').filter(Boolean)
+  if (HONORIFIC.test(words[0] ?? '')) {
+    if (words.length === 2 && GIVEN.test(words[1])) return `${words[0]} ${words[1]}`
+    return GIVEN.test(words[1] ?? '') ? words[1] : 'there'
+  }
+  return GIVEN.test(words[0] ?? '') ? words[0] : 'there'
 }
 
 export function composeFollowupCopy(name: string | null, replied: boolean, last: boolean, bookingUrl?: string | null): string {

@@ -214,3 +214,48 @@ test('#1710 a job title does not override a closed or cancelled listing', () => 
     assert.doesNotMatch(body({ signal: 'Hiring an office manager', signal_kind: null, evidence_excerpt }), /That posting is why|posting for /, evidence_excerpt)
   }
 })
+
+// Review of the live composer over the newest 2,287 leads of a dazl.ai account on 8afb451ad (2026-12-23): 58 undated
+// drafts told the company what it is, as if it were news ("I saw X is a locally owned moving company"), and checked dated
+// events were dropped because a place or business name began with the letters of a denial word. The lines below are
+// written in those drafts' shapes; no company, place or address in them comes from a lead.
+const undated = (evidence_excerpt: string) => opener({ evidence_excerpt, event_date: null, event_date_proof: null, signal_kind: null })
+const neutral = 'I came across Cedar Studio and thought it was worth writing directly.'
+
+test('#1710 a line that says what the company is, not what happened, is never repeated back to it', () => {
+  for (const line of [
+    'Cedar Studio is a locally owned and operated moving company with offices in two towns.',
+    'Cedar Studio is open 7 days a week.',
+    'Cedar Studio is dedicated mainly to family law.',
+    'Cedar Studio has been practicing out of its town for over fifteen years.',
+    'Cedar Studio has the right room for meetings, breakfasts and talks.',
+    'Cedar Studio was founded on a simple idea: good work should be easy to find.',
+    'Cedar Studio began in 1990 with one van and a small shop.',
+  ]) assert.equal(undated(line), neutral, line)
+  // with a checked day the page is still named, without repeating the description
+  assert.equal(opener({ evidence_excerpt: 'Cedar Studio is a small accounting firm.' }), 'I saw the October 30, 2025 news about Cedar Studio.')
+})
+
+test('#1710 control: what is going on, planned or done stays the reason for writing', () => {
+  for (const line of [
+    'Cedar Studio is expected to open in spring 2027',
+    'Cedar Studio has permanently relocated to 14 Station Road, Suite 300',
+    'Cedar Studio is undertaking a pilot project near its main office',
+    'Cedar Studio is now open in Leeds',
+    'Cedar Studio has been acquired by a larger studio',
+    'Cedar Studio has announced the opening of its new workshop',
+  ]) assert.equal(undated(`${line}.`), `I saw ${line}.`, line)
+})
+
+test('#1710 a name that begins with the letters of a denial word does not drop a checked event', () => {
+  for (const line of [
+    'Cedar Studio opened a second office in Haltwhistle',
+    'Cedar Studio opened a studio with cutting-edge recording rooms in Leeds',
+    'Cedar Studio opened its Leeds office with a ribbon cutting',
+    'Cedar Studio, a not-for-profit gallery, opened a second office',
+  ]) assert.match(body({ evidence_excerpt: line }), new RegExp(`I saw that on October 30, 2025, ${line}\\.[^]*That news is why I'm writing to you\\.`), line)
+  // control: the words themselves still stop the opener
+  for (const line of ['Cedar Studio halted its Leeds expansion', 'Cedar Studio halts hiring in Leeds', 'Cedar Studio cuts 40 jobs', 'Cedar Studio will not open the Leeds office']) {
+    assert.equal(opener({ evidence_excerpt: line }), neutral, line)
+  }
+})
