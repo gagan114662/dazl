@@ -147,6 +147,7 @@ const DISCOVER_CUT_SHORT_WORDS: Record<string, string> = Object.assign(Object.cr
   companies_unchecked: 'some companies could not be checked, so the search finished with the leads it had',
   spend_limit: 'the search reached its spending limit, so it finished with the companies it had already checked',
   account_spend_limit: "the account reached its daily or monthly AI limit, so the search finished with the companies it had already checked",
+  markets_unsearched: 'not every country named in the request was searched',
 })
 export function outcomeInputs(report: unknown, rows: SourceRunRow[], jobStatus: string): { failed_sources: string[]; reject_reasons: Record<string, number> | null; search_hits: number | null; partial_sources: string[]; stop_refusal_reason: string | null; provider_refusal?: 'service' | 'own_key' | 'own_key_credit' | 'request'; retry_at?: number; empty_reason?: string; stop_room?: { left_usd: number; needed_usd: number } } & SourceFindings {
   const rep = (report && typeof report === 'object' ? report : {}) as { discover?: { stop?: string; searches?: number; returned?: number; shown?: number; cut_short?: unknown; people_not_looked_up?: unknown } | null; funnel?: { review_reasons?: Record<string, number>; drop_reasons?: Record<string, number> }; search?: { hits_unique_urls?: number | null; hits_raw?: number | null; ok?: number | null; attempted?: number | null } | null; stop?: { code?: string | null; spend_refusal_reason?: string | null; room?: { left_usd?: unknown; needed_usd?: unknown } | null; retry_at?: unknown } | null }

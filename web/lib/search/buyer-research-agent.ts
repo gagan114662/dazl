@@ -13,6 +13,7 @@ import {companyOnPage,isShown,quoteOnPage,wholeLineStatement,wholeStatementOnPag
 import type {SeenPage} from '../discover/agent.ts'
 import {evidenceExcerpt,nonSalesMailbox,verifyBuyerEvidence} from './hermes-verify.ts'
 import {requestRules} from '../discover/request-rules.ts'
+import type {RequestReading} from '../discover/request-reading.ts'
 import {compileTargeting,evaluatePlan,planConditions} from '../scan/targeting.ts'
 import {planProofs} from '../scan/targeting-proof.ts'
 import {beforeSkip,SKIP_LABEL} from '../scan/brief-parts.ts'
@@ -25,6 +26,8 @@ export interface ResearchDeps {
  localCompanies?:boolean
  // Positive vacancy titles from the reviewed brief, shared with candidate discovery.
  vacancyPatterns?:readonly RegExp[]
+ // The plan's model reading of the signal kinds the brief asks for (absent: the grammar reads the brief, request-reading.ts).
+ reading?:RequestReading
  // stable: how many opening characters of the prompt are the same on every turn of this search (the standing instructions and
  // the seller), so the model service can keep them and charge a tenth for them from the second turn on.
  ask:(prompt:string,stable?:number)=>Promise<unknown>
@@ -715,7 +718,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
  // Tool results replace feedback. Keep the objective in the standing instructions on every turn.
  // People and event searches still need their original contact and event research.
  // event_kind is defined for every request in the standing instructions, because the record always carries it.
- const requestPlan=requestRules(context.brief,null,{eventKind:false})
+ const requestPlan=requestRules(context.brief,null,{eventKind:false},deps.reading)
  let eventPageOffered=false
  const notReadable=(url:string)=>unreadable.has(url)
  const localLookup=deps.localCompanies&&!deps.vacancyPatterns?.length&&!lead.person&&!lead.email&&!lead.linkedin_url
