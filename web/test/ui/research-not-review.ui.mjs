@@ -97,7 +97,7 @@ try {
     await page.getByTestId('app-search-start').waitFor()
     await page.waitForLoadState('networkidle')
     assert.equal(new URL(page.url()).pathname, '/app')
-    assert.ok(await page.getByRole('button', {name:'Send'}).isEnabled())
+    assert.ok(await page.getByRole('button', {name:'Start search'}).isEnabled())
     assert.equal(await page.getByTestId('tile-ready').count(),0)
     assert.equal(await page.getByTestId('ready-card').count(), 0)
     assert.equal(await page.getByRole('button', { name: 'Review leads' }).count(), 0)

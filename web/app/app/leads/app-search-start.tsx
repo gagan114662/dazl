@@ -5,21 +5,28 @@ import { offersPlanInterest, type PlanInterestState } from '@/lib/plan-interest-
 import TrialRefusalNotice from '../trial-refusal-notice'
 import PlanInterestBox from '../plan-interest-box'
 import Link from 'next/link'
-import { WELCOME_HREF } from '@/lib/welcome'
+import { Icon } from '../ui/icons'
+import { takeIntroduction } from '@/lib/landing-intro'
+import { WELCOME_HREF, WELCOME_SKIPPED_KEY } from '@/lib/welcome'
 import { saveSearchDraft, takeSearchDraft } from '@/lib/search-draft'
+import { offerLabel } from '@/lib/offer-line'
 
 // The field a refusal's next step points at.
 function focusField(field: 'offer' | 'query') { if (field === 'offer') open('/app/settings#account'); else document.getElementById('app-search-query')?.focus() }
 
 // Loading the search's own page is a page load, outside the component (as the sign-in forms do).
 function open(to: string) { window.location.assign(to) }
+// A person who pressed "Skip for now" on the setup is not sent back to it during this visit.
+function skippedWelcome(): boolean { try { return sessionStorage.getItem(WELCOME_SKIPPED_KEY) === '1' } catch { return false } }
 
 // billing / planInterest / onPlanInterest: the page's own read of GET /api/usage, as every refusal on Leads uses. A
 // refused search says its reason and carries its control (lib/scan/start-refusal.ts), as the removed form did.
-// What you sell is not asked here (owner decision 2026-12-12): it is saved in Settings, or said in Home's conversation. The
-// search sends the saved line; an account with none saved is pointed at the setup, never searched without one. This box is
-// Leads' own (Home is a conversation, app/app/home-search.tsx): a person opening Leads stays on Leads.
-export default function AppSearchStart({ billing, planInterest, onPlanInterest }: { billing: boolean; planInterest: PlanInterestState | null; onPlanInterest: (next: PlanInterestState) => void }) {
+// What you sell is not asked here (owner decision 2026-12-12): it is saved at sign-up and edited in Settings. The search
+// sends the saved line; an account with none saved is sent to Settings to add it, never searched without one.
+export const SELLS_SETTINGS_HREF = '/app/settings#account'
+// sendToSetup: only Home passes it (lib/welcome.ts: "Where Home sends an account that has not said what it sells"). Leads
+// shows its results, and its box only says what is missing and links to the setup: a person opening Leads stays on Leads.
+export default function AppSearchStart({ billing, planInterest, onPlanInterest, sendToSetup = false }: { billing: boolean; planInterest: PlanInterestState | null; onPlanInterest: (next: PlanInterestState) => void; sendToSetup?: boolean }) {
   const [offer, setOffer] = useState('')
   const [example, setExample] = useState('')
   const [profile, setProfile] = useState<'loading' | 'ready' | 'failed'>('loading')
@@ -31,6 +38,10 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest }
       if (!live) return
       // Only a successful read of an empty offer means this is a new seller.
       if (typeof saved?.sells !== 'string') { setProfile('failed'); return }
+      // Never use a visitor's draft to overwrite a returning workspace.
+      if (sendToSetup && saved.sells.trim().length >= 3) {
+        try { takeIntroduction(sessionStorage) } catch { /* storage disabled */ }
+      }
       // The prompt is a hint only. Never start a search or silently attach
       // constraints from a stored audience to a new brief.
       const previous = saved.buyer?.request ?? saved.buyer?.summary
@@ -39,7 +50,7 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest }
       setProfile('ready')
     }).catch(() => { if (live) setProfile('failed') })
     return () => { live = false }
-  }, [profile])
+  }, [profile, sendToSetup])
   const [query, setQuery] = useState('')
   // A request another page handed over (the leads page's widen action) is shown for the user to start; it never starts here.
   useEffect(() => {
@@ -59,6 +70,8 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest }
     try { saveSearchDraft(sessionStorage, query) } catch { /* storage disabled */ }
   }, [refused, query])
   const needsOffer = profileReady && offer.length < 3
+  // An account that has not said what it sells starts with the setup (website or introduction, suggested first search), from Home.
+  useEffect(() => { if (needsOffer && sendToSetup && !skippedWelcome()) open(WELCOME_HREF) }, [needsOffer, sendToSetup])
   async function start(e: React.FormEvent) {
     e.preventDefault()
     if (submitting.current || reviewNeeded || !profileReady || needsOffer) return
@@ -82,9 +95,11 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest }
     <div className="w-full">
       <form id="new-search" onSubmit={e => void start(e)} className="w-full" data-testid="app-search-start">
         <h1 id="app-search-heading" className="text-3xl sm:text-4xl font-bold tracking-tight mb-4"><label htmlFor="app-search-query">Who do you want to <span>reach?</span></label></h1>
+        {sendToSetup && <p id="search-hint" className="search-hint">Find potential customers and see the evidence behind each match.</p>}
         <div className="search-scene">
           <div className="search-composer">
-            <textarea id="app-search-query" className="field w-full" rows={3} required minLength={3} maxLength={600} value={query} onChange={e => { setQuery(e.target.value); setError('') }} placeholder={example ? 'Try “' + example + '”' : 'Who’s a good fit? Add a role, location or buying signal.'}
+            {sendToSetup && <Icon name="search" className="composer-icon" />}
+            <textarea id="app-search-query" aria-describedby={sendToSetup ? 'search-hint' : undefined} className="field w-full" rows={3} required minLength={3} maxLength={600} value={query} onChange={e => { setQuery(e.target.value); setError('') }} placeholder={example ? 'Try “' + example + '”' : 'Who’s a good fit? Add a role, location or buying signal.'}
               onKeyDown={e => {
                 if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) {
                   e.preventDefault()
@@ -92,11 +107,15 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest }
                 }
               }} />
             <div className="search-actions mt-3 flex flex-wrap items-center gap-3">
+              {sendToSetup && profileReady && !needsOffer && <a className="search-offer" href={SELLS_SETTINGS_HREF} title={offer}>
+                <Icon name="sliders" /><span><span className="sr-only">Edit what you sell. </span><span aria-hidden="true">Selling · </span>{offerLabel(offer)}</span>
+              </a>}
               {query.length >= 480 && <small aria-live="polite">{600 - query.length} left</small>}
               {reviewNeeded ? <Link prefetch={false} className="btn-primary" href="/app/leads">Check Leads</Link> :
                 <button className="btn-primary" disabled={busy || !profileReady || needsOffer} aria-keyshortcuts="Control+Enter Meta+Enter"
                   aria-busy={busy} title={busy ? 'Starting...' : 'Start search'}>
-                  {busy ? 'Starting...' : 'Start search'}
+                  <span className={sendToSetup ? 'sr-only' : undefined}>{busy ? 'Starting...' : 'Start search'}</span>
+                  {sendToSetup && <Icon name="arrow" />}
                 </button>}
               {profile === 'failed' && <p className="text-sm" role="alert">Could not load what you sell. <button type="button" className="underline underline-offset-2" onClick={() => setProfile('loading')}>Try again</button></p>}
               {needsOffer && <p className="text-sm" role="status" data-testid="needs-offer">First tell dazl what you sell. <a className="underline underline-offset-2" href={WELCOME_HREF}>Set it up</a></p>}

@@ -3,8 +3,8 @@
 // Counts come from the event dates themselves (windowStatus), not from review_reason: an ordinary source review clears
 // review_reason but never the window hold (#198, outreach/currentness.ts), so a reviewed lead still counts here.
 // Quarantined leads are left out: they are excluded for another reason. Nothing here starts a search: the action only
-// fills the search form with the widened request (lib/search-draft.ts), and a search runs only when the user sends it
-// from there (GetFoolish/dazl-qa#6: a search is started from that one form; Home's conversation box since #2552).
+// fills the search form with the widened request (lib/search-draft.ts), and a search runs only when the user presses
+// Start search there (GetFoolish/dazl-qa#6: a search is started from that one form).
 import { eventDateForWindow } from '../discover/timing.ts'
 import { windowStatus, widenRequest } from './window.ts'
 
@@ -34,7 +34,7 @@ export function windowNotice(leads: NoticeLead[], windowDays: number | null | un
     widen: wider && {
       ...wider,
       label: `New search with a ${wider.days}-day window`,
-      note: `Opens the search form with your request set to the last ${wider.days} days. Nothing runs until you send it, and that search uses your usual search budget.`,
+      note: `Opens the search form with your request set to the last ${wider.days} days. Nothing runs until you press Start search, and that search uses your usual search budget.`,
     },
   }
 }

@@ -8,10 +8,10 @@
 // Missing playwright/build: NOT RUN, exit 2.
 import { loadPlaywright, startServer } from '../smoke/harness.mjs'
 
-// Home is checked as a new account sees it (/app: the conversation, #2552) and as a returning account sees it
-// (/app?known=1: the browser is answered a known business for the saved profile, as test/ui/touch-targets.ui.mjs does),
-// and the first-run setup Home links to as its own page.
-const PAGES = ['/app', '/app/welcome', '/app?known=1', '/app/inbox', '/app/settings']
+// A new account's Home sends it to the first-run setup (77016a45), so that page is checked as a new account sees it, and
+// Home as a returning account sees it (/app?known=1: the browser is answered a known business for the saved profile,
+// as test/ui/touch-targets.ui.mjs does).
+const PAGES = ['/app/welcome', '/app?known=1', '/app/inbox', '/app/settings']
 const KNOWN_PROFILE = { website: 'https://harborledger.example', sells: 'Payment tooling for clinics', business_name: 'Harbor Ledger', buyer: null }
 const VIEWPORTS = [{ width: 1280, height: 800 }, { width: 390, height: 844 }]
 const { chromium } = loadPlaywright()

@@ -175,6 +175,23 @@
 .app-shell .goal-entry .talk-links a,
 .app-shell .goal-entry .talk-log a { color: var(--rust); text-decoration: underline; text-underline-offset: 2px; }
 .app-shell .goal-entry .talk-links a { display: inline-flex; align-items: center; min-height: 44px; }
+.app-shell .goal-entry .search-actions .talk-mic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: flex-end;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--goal-line);
+  border-radius: 50%;
+  background: #fff;
+  color: var(--goal-muted);
+}
+.app-shell .goal-entry .search-actions .talk-mic svg { width: 20px; height: 20px; }
+.app-shell .goal-entry .search-actions .talk-mic[data-listening] { border-color: var(--rust); color: var(--rust); }
+.app-shell .goal-entry .search-actions .talk-mic:focus-visible { outline: 2px solid var(--rust); outline-offset: 3px; }
+.app-shell .goal-entry .search-actions:has(.talk-mic) .search-offer { max-width: calc(100% - 108px); }
 .app-shell .goal-entry.welcome { max-width: 760px; }
 .app-shell .goal-entry.welcome .welcome-step { color: var(--goal-muted); font-size: 13px; }
 .app-shell .goal-entry.welcome .welcome-step::before { content: none; }

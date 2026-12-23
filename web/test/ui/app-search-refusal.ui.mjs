@@ -6,7 +6,7 @@
 // again; the notice stays and moves on to Link Google; a bare code shows its sentence and a next step that focuses
 // the field (or, for what you sell, opens Settings where it is saved). SKIP (exit 0) without esbuild/playwright.
 // Since 94bc2f43 the box asks only who to reach: what you sell is the account's saved line (GET /api/settings/profile,
-// stubbed here as saved), sent with the search; an account with none saved is offered the setup, and Home asks it in its conversation (#2552).
+// stubbed here as saved), sent with the search; an account with none saved is sent to the setup from Home only.
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'

@@ -116,7 +116,7 @@ test('the line under the search box and the saved line never end inside a word',
   assert.equal(offerLine('Payroll help ' + 'for growing teams '.repeat(6) + '(including year-end filing, benefits and reviews)').includes('('), false, 'an open parenthesis would be refused by the search')
   assert.equal(clipWords('清洁服务'.repeat(50), 150).length, 150, 'text without spaces is still bounded')
   assert.equal(welcomeRead({ sells: words, icp: DRAFT })!.sells, offerLine(words))
-  assert.match(code('app/app/home-search.tsx'), /\{offerLabel\(offer\)\}/)
+  assert.match(code('app/app/leads/app-search-start.tsx'), /\{offerLabel\(offer\)\}/)
   const panel = code('app/app/settings/sells-panel.tsx')
   assert.doesNotMatch(panel.match(/<input id="settings-sells"[^\n]*/)![0], /maxLength/, 'a pasted description is counted, not cut')
   assert.match(panel, /data-testid="settings-sells-count"/)

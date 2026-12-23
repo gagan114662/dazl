@@ -10,7 +10,10 @@ const { chromium } = loadPlaywright()
 
 const routes = appRoutes()
 const REDIRECTS = { '/app/replies': '/app/social' } // renamed pages, as in app-pages.smoke.mjs
-// Home is the conversation for every account (#2552), so the seeded new account's Home lands on itself, as every page must.
+// First-run setup (77016a45): Home sends an account that has not said what it sells to /app/welcome. The seeded smoke account
+// is new and has saved nothing, so Home lands there, exactly there (as in app-pages.smoke.mjs). Every other page, Leads
+// included, must land on itself: only Home sends to the setup.
+const FIRST_RUN = { '/app': '/app/welcome' }
 const srv = await startServer()
 const { base, token } = srv
 const failures = []
@@ -36,7 +39,7 @@ try {
     page.on('response', r => { const u = new URL(r.url()); if (u.pathname.startsWith('/api/') && r.status() === 401) errs.push(`${u.pathname} refused as signed out`) })
     const res = await page.goto(base + route, { waitUntil: 'networkidle' })
     await page.waitForTimeout(500)
-    const expected = REDIRECTS[route] ?? route
+    const expected = REDIRECTS[route] ?? FIRST_RUN[route] ?? route
     if (!res || res.status() >= 400) errs.push(`HTTP ${res?.status()}`)
     if (navs.includes('/sign-in')) errs.push(`went through /sign-in: ${navs.join(' > ')}`)
     if (new URL(page.url()).pathname !== expected) errs.push(`landed on ${new URL(page.url()).pathname}`)

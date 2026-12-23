@@ -23,6 +23,10 @@ the run file, so an edit to the run file reaches the app only with the next depl
 Signed-in searches use `/app#new-search` even when a separate home page
 sets `HOME_SEARCH_FORM=on`. See [search entry points](../lib/search-entry.ts).
 
+Home's conversation (#2552, #2591 row 4) is off by default. `DAZL_TALK_ENABLED=1` makes signed-in Home one
+conversation with dazl, with voice input where the browser offers speech recognition, and opens `POST /api/talk`.
+Unset, Home keeps its search box and that route answers 404. The app reads it per request, so a restart applies it.
+
 Account deletion (#359): `DAZL_TOMBSTONE_LEDGER` - an append-only file outside the database and backup directories (for example /var/lib/dazl-ledger/tombstones.jsonl, owned by the app user, which appends to it, and made append-only by root with `chattr +a`: `ops/backup/install-prod.sh` sets the flag, #1089); keep a copy off-host with the backups (set the same path as `DAZL_TOMBSTONE_LEDGER` in `/etc/dazl-backup/env` and create the file empty at provisioning: `ops/backup/offhost-copy.sh` then ships an encrypted copy after every backup and `dazl-backup-check` alerts when it lags). Unset = the settings page refuses account deletion (503); export still works. docs/TENANT-LIFECYCLE.md.
 Optional: `OPS_ALERT_WEBHOOK_URL` (https; receives each scrubbed error record, throttled; see `lib/ops/errors.ts`), `SENTRY_DSN` (https; the same records as Sentry events, throttled; `SENTRY_ENVIRONMENT` optional), `DAZL_SCAN_SHARED_QUEUE` (`1` claims scans through the shared work queue, `lib/queue/scan-claimer.ts`, and kicks the scan runner every tick; default off, see docs/PLATFORM.md), `SCAN_PER_TENANT_MAX` (1: with the shared queue on, how many of one tenant's scans run at once, 1 to 8), `SCAN_MAX_CONCURRENT` (3), `SCAN_RENDER_URL` and `SCAN_RENDER_TOKEN` (separate renderer container only), `DAZL_ANTHROPIC_MODEL`, `DAZL_OPENAI_MODEL`, `SCAN_STALE_RUNNING_S`, `SCAN_PAGE_TIMEOUT_MS`, `SCAN_LLM_TIMEOUT_MS`, `SCAN_MAX_AGE_DAYS`.
 Not used in this release: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET (Gmail is PR #13, separate).

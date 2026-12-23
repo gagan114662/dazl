@@ -3,8 +3,7 @@
 // Runs the real production build with a throwaway database. /api/settings/profile goes to the REAL route (and that
 // temporary database); every other /api/* call is answered from a stub in the browser: no scan, no model call, no key
 // check, no email. Off-host requests are aborted. It proves:
-//   1. a new account's Home is the conversation (#2552), which links to the website setup; the person can skip that
-//      setup to Account without saving or starting a search;
+//   1. a new account is offered setup and can skip to Account without saving or starting a search;
 //   2. Outreach asks for sender name and address inline, saves them via PUT /api/outreach/settings, and then shows them.
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
 // The server runs under test/helpers/net-fence.ts, so it cannot reach any non-loopback host either.
@@ -58,13 +57,10 @@ const shot = async name => { await page.waitForTimeout(400); if (process.env.SHO
 
 // The real empty seller record must not be mistaken for a returning customer.
 await page.goto(base + '/app', { waitUntil: 'networkidle' })
-await page.getByTestId('talk-log').getByText('Tell me what you sell and who you want to reach.', { exact: false }).waitFor()
-assert.equal(new URL(page.url()).pathname, '/app')
-await shot('home')
-await page.getByRole('link', { name: 'Start from your website instead' }).click()
 await page.waitForURL('**/app/welcome')
 await page.getByTestId('welcome-next').waitFor()
 assert.equal(await page.locator('#welcome-form').getByRole('textbox', { name: 'Website or short introduction' }).count(), 1)
+await shot('home')
 await page.getByTestId('welcome-skip').click()
 await page.waitForURL('**/app/settings#account')
 await page.getByTestId('sells-panel').waitFor()

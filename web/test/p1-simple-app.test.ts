@@ -18,7 +18,9 @@ test('the sidebar is exactly Search, Leads, Inbox, Settings: no groups, no More,
 
 test('Home is one question, one field and Start search; what you sell and the second New search button are gone', () => {
   const page = code('app/app/page.tsx')
-  assert.deepEqual([...page.matchAll(/<([A-Z]\w+) \/>/g)].map(m => m[1]), ['HomeSearch', 'HomeResultsPanel'])
+  // #2591 row 4: the conversation takes the field's place only with DAZL_TALK_ENABLED=1, which is off by default.
+  assert.match(page, /\{talkEnabled\(\) \? <Conversation \/> : <HomeSearch \/>\}/)
+  assert.deepEqual([...page.matchAll(/<([A-Z]\w+) \/>/g)].map(m => m[1]), ['Conversation', 'HomeSearch', 'HomeResultsPanel'])
   for (const gone of ['NewSearchLink', 'Welcome to dazl', 'ReadyCard', 'Journey', 'Readiness', 'FeatureDiscovery', 'setup-details', '<details'])
     assert.equal(page.includes(gone), false, gone)
   const box = code('app/app/leads/app-search-start.tsx')

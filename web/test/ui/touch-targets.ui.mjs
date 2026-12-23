@@ -12,9 +12,9 @@ import { fileURLToPath } from 'node:url'
 import { loadPlaywright, startServer } from '../smoke/harness.mjs'
 
 const MIN = 44
-// Home is measured as a new account sees it (/app: the conversation's greeting and its setup link, #2552) and as a returning
-// account does (/app?known=1: profile stubbed as a known business); the first-run setup it links to is a page of its own.
-const PAGES = ['/app', '/app/welcome', '/app?known=1', '/app/plays', '/app/leads?job_id=' + 'b'.repeat(24) + '&passive=1', '/app/inbox', '/app/settings', '/sign-in', '/sign-up']
+// A new account's first page is the first-run setup (77016a45: Home sends an account that has saved nothing to /app/welcome),
+// so the new-account case is measured there; /app?known=1 (profile stubbed as a known business) is Home.
+const PAGES = ['/app/welcome', '/app?known=1', '/app/plays', '/app/leads?job_id=' + 'b'.repeat(24) + '&passive=1', '/app/inbox', '/app/settings', '/sign-in', '/sign-up']
 const VIEWPORT = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2, reducedMotion: 'reduce' }
 
 // Explicit exceptions (the #672 acceptance allows a written list with reasons). Each rule names what it matches.
@@ -152,7 +152,8 @@ try {
       } catch (e) { failures.push(`${path}: the lead panel could not be measured (${String(e.message).split('\n')[0].slice(0, 120)})`) }
     }
     // The app's nav lives behind the Menu label below md (hidden until the checkbox is on): open it the way a user does, so its
-    // rows are measured too (the closed-menu run missed 36px rows, #672 live review).
+    // rows are measured too (the closed-menu run missed 36px rows, #672 live review). A new account starts on /app/welcome
+    // (77016a45); /app?known=1 (profile stubbed as a known business) is Home.
     // The first-run setup is a focused page: signed-in-polish.css hides the app header and nav while [data-onboarding] is on
     // the page, so there is no Menu to open there. Check it stays hidden rather than skipping the page silently.
     if (path === '/app/welcome') {

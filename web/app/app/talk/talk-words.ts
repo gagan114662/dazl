@@ -108,3 +108,18 @@ export const LOST_SEARCH = 'I lost track of that search. Leads lists every searc
 // Leads kept for a closer look are not listed here; the conversation says how many there are, never hides that they exist.
 export const toCheck = (n: number) => n === 1 ? 'Leads also has 1 company that needs a closer look before you reach out.' : `Leads also has ${n} companies that need a closer look before you reach out.`
 export const START_FROM_SITE = 'Start from your website instead'
+
+// #2591 row 4 (voice): the microphone button and why listening stopped. 'aborted' is the person's own stop: nothing to say.
+export const VOICE_START = 'Speak your message'
+export const VOICE_STOP = 'Stop listening'
+export const VOICE_LISTENING = 'Listening. Speak now; your words appear in the box when you pause.'
+export const VOICE_NOTE = 'Your browser turns what you say into words in the box. Nothing is sent until you press Send.'
+const VOICE_TROUBLE: Record<string, string> = {
+  'not-allowed': 'The microphone is blocked for this site. Allow it in your browser, or type your message.',
+  'service-not-allowed': 'The microphone is blocked for this site. Allow it in your browser, or type your message.',
+  'no-speech': 'I did not hear anything. Press the microphone and speak again, or type your message.',
+  'audio-capture': 'No microphone was found. Type your message instead.',
+  network: 'Your browser could not reach its speech service. Type your message instead.',
+  aborted: '',
+}
+export const voiceTrouble = (code: string): string => VOICE_TROUBLE[code] ?? 'Listening stopped. Press the microphone to try again, or type your message.'

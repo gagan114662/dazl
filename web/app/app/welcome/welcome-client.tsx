@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { Icon } from '../ui/icons'
 import { takeIntroduction } from '@/lib/landing-intro'
-import { firstName, firstSearchBrief, introductionLength, readFailure, savedWelcomeBuyer, sellerInput, welcomeAudience, welcomeBuyer, welcomeQuery, welcomeRead, welcomeSearch, type WelcomeRead } from '@/lib/welcome'
+import { firstName, firstSearchBrief, introductionLength, readFailure, savedWelcomeBuyer, sellerInput, welcomeAudience, welcomeBuyer, welcomeQuery, welcomeRead, welcomeSearch, WELCOME_SKIPPED_KEY, type WelcomeRead } from '@/lib/welcome'
 import { normalizeWebsite } from '@/lib/onboarding'
 import { INTRODUCTION_MAX, OFFER_LINE_MAX } from '@/lib/offer-line'
 import { saveSearchDraft, takeSearchDraft } from '@/lib/search-draft'
@@ -144,7 +144,7 @@ export default function WelcomeClient() {
     } finally { active.current = false }
     setStep('review')
   }
-  function skip() { go('/app/settings#account') }
+  function skip() { try { sessionStorage.setItem(WELCOME_SKIPPED_KEY, '1') } catch { /* asked again next visit */ } go('/app/settings#account') }
 
   const suggesting = step === 'site' && !manual
   const nextLabel = manual ? 'Set up manually' : suggesting ? 'Suggest customers' : 'Find my first leads'

@@ -2,7 +2,7 @@
 // #198 live check, point 4 (owner direction #204): a search's time window held older results, and the leads page said so
 // with no way to widen it. The leads page offers a new search with twice the window beside the notice; showing or
 // pressing it starts nothing. Pressing it opens the one search form (GetFoolish/dazl-qa#6) with the request rewritten to
-// the wider window, and a search starts only when that request is sent from there (Home's conversation box, #2552). Only undated
+// the wider window, and a search starts only when Start search is pressed there, with that request. Only undated
 // results: no widening is offered (no window brings them back). SHOT_LEADS / SHOT_FORM save screenshots.
 // SKIP (exit 0) without esbuild/playwright.
 import { createRequire } from 'node:module'
@@ -52,8 +52,6 @@ async function open(leads, width = 1280) {
     if (u.pathname === '/app.css' && process.env.APP_CSS) return route.fulfill({ path: process.env.APP_CSS, contentType: 'text/css' })
     if (!u.pathname.startsWith('/api/')) return route.fulfill({ status: 204, body: '' })
     calls.push(`${m} ${u.pathname}`)
-    // Home reads each message with POST /api/talk first; answered as a server with no model, a first message is the search.
-    if (u.pathname === '/api/talk' && m === 'POST') return json(route, { error: 'no_model' }, 503)
     if (u.pathname === '/api/scan' && m === 'POST') { posted.push(req.postDataJSON()); return json(route, { job_id: NEXT_JOB }) }
     if (u.pathname === '/api/scan/status') return json(route, { status: 'done', lead_count: leads.length, query: REQUEST, icp: ICP, icp_source: 'inferred', attempts: 1, max_attempts: 3 })
     if (u.pathname === '/api/leads') return json(route, { job_id: u.searchParams.get('job_id'), status: 'done', hidden_count: 0, leads })
@@ -69,7 +67,7 @@ async function open(leads, width = 1280) {
 // POST /api/track is the page's usage event (leads_shown); every other write would be the page acting on the user's behalf.
 const started = calls => calls.filter(c => !c.startsWith('GET ') && c !== 'POST /api/track')
 
-// 1. Older results: the notice offers the wider search, and nothing starts until it is sent from the form.
+// 1. Older results: the notice offers the wider search, and nothing starts until Start search on the form.
 {
   const { page, calls, posted, errors } = await open(OLDER_AND_UNDATED)
   const notice = page.getByTestId('window-notice')
@@ -77,7 +75,7 @@ const started = calls => calls.filter(c => !c.startsWith('GET ') && c !== 'POST 
   const widen = notice.getByRole('link', { name: 'New search with a 180-day window' })
   await widen.waitFor()
   assert.equal(await widen.getAttribute('href'), '/app#new-search')
-  await notice.getByText('Opens the search form with your request set to the last 180 days. Nothing runs until you send it, and that search uses your usual search budget.').waitFor()
+  await notice.getByText('Opens the search form with your request set to the last 180 days. Nothing runs until you press Start search, and that search uses your usual search budget.').waitFor()
   await page.waitForTimeout(500)
   assert.deepEqual(started(calls), [], 'showing the offer starts nothing')
   if (process.env.SHOT_LEADS) await notice.scrollIntoViewIfNeeded().then(() => page.screenshot({ path: process.env.SHOT_LEADS }))
@@ -93,8 +91,8 @@ const started = calls => calls.filter(c => !c.startsWith('GET ') && c !== 'POST 
   assert.equal(posted.length, 0)
   if (process.env.SHOT_FORM) await page.screenshot({ path: process.env.SHOT_FORM })
   await start.click()
-  await page.getByTestId('talk-log').getByText(`I am looking for: ${WIDENED}.`).waitFor({ timeout: 10000 })
-  assert.equal(posted.length, 1, 'sending it starts one search')
+  await page.waitForURL(`http://dazl.test/app/leads?job_id=${NEXT_JOB}`)
+  assert.equal(posted.length, 1, 'Start search starts one search')
   assert.equal(posted[0].query, WIDENED, 'the search started is the widened request')
   await page.goto('http://dazl.test/app#new-search')
   await page.locator('#app-search-query').waitFor()
@@ -112,4 +110,4 @@ const started = calls => calls.filter(c => !c.startsWith('GET ') && c !== 'POST 
   await page.close()
 }
 await browser.close()
-console.log('OK: older results offer a 180-day search that only fills the form; sending it starts it once; undated-only results offer no widening (all calls stubbed)')
+console.log('OK: older results offer a 180-day search that only fills the form; Start search sends it once; undated-only results offer no widening (all calls stubbed)')

@@ -3,7 +3,7 @@ import { MAX_QUERY } from './scan/icp.ts'
 // A request handed to the search form by another page of the app in the same tab (the leads page's widen action,
 // lib/scan/window-notice.ts). Like the landing introduction (lib/landing-intro.ts) it stays in this tab: never in the
 // address, so a request does not reach server logs or browser history. The form only shows it; nothing is sent or run
-// until the user sends it.
+// until the user presses Start search.
 type TabStore = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 const KEY = 'dazl:search-draft'
 const TTL = 10 * 60 * 1000

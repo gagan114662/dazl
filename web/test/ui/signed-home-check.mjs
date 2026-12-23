@@ -19,9 +19,6 @@ export async function checkHome(widths, exercise) {
       const state = { profile, read: () => ({ json: profile }), save: null, scan: null }
       await page.route(server.base + '/api/**', async route => {
         const req = route.request(), path = new URL(req.url()).pathname
-        // Home's conversation (#2552) asks POST /api/talk to read each message; here it answers as a server with no model,
-        // so a first message is the search, as Home's box always was. Reading a message stores nothing, so it is not a write.
-        if (path === '/api/talk') return route.fulfill({ status: 503, json: { error: 'no_model' } })
         if (req.method() !== 'GET') {
           const data = req.postDataJSON()
           writes.push({ method:req.method(), path, data })

@@ -81,11 +81,10 @@ const cases = {
   },
   async refused() {
     let started = false
-    // Home reads each message with POST /api/talk first (#2552); answered as a server with no model, a first message is the search.
-    const { page, close } = await open('/app', { 'GET /api/settings/profile': profile, 'POST /api/talk': { status: 503, body: { error: 'no_model' } }, 'POST /api/scan': () => started ? { body: { job_id: 'c'.repeat(24) } } : refusal })
-    const start = async name => { await page.waitForFunction(() => !document.querySelector('form#new-search button')?.disabled); await page.getByRole('button', { name }).click() }
+    const { page, close } = await open('/app', { 'GET /api/settings/profile': profile, 'POST /api/scan': () => started ? { body: { job_id: 'c'.repeat(24) } } : refusal })
+    const start = async () => { await page.waitForFunction(() => !document.querySelector('form#new-search button')?.disabled); await page.getByRole('button', { name: 'Start search' }).click() }
     await page.locator('#app-search-query').fill('Clinics that opened a second site')
-    await start('Send')
+    await start()
     await page.getByTestId('search-refused').waitFor()
     assert.equal(await page.locator('#app-search-query').inputValue(), 'Clinics that opened a second site')
     await page.locator('#app-search-query').fill('Clinics that opened a third site')
@@ -93,7 +92,7 @@ const cases = {
     await page.waitForURL('**/app/leads')
     await page.waitForFunction(() => document.querySelector('#app-search-query')?.value === 'Clinics that opened a third site')
     // a search that starts leaves nothing behind
-    started = true; await start('Start search'); await page.waitForURL('**/app/leads?job_id=*'); await page.waitForTimeout(300)
+    started = true; await start(); await page.waitForURL('**/app/leads?job_id=*'); await page.waitForTimeout(300)
     assert.equal(await page.locator('#app-search-query').inputValue(), '')
     await close()
   },
