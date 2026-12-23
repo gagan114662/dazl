@@ -64,11 +64,14 @@ class WholePages(unittest.TestCase):
         self.assertEqual(asyncio.run(go()), FIRST + REST)
 
 
-def serve(routes):
-    """A real HTTP server on this computer for the routes {path: (status, html, headers)}, and a session with the module's own limits
-    that may reach it (the public-only resolver refuses this computer's own addresses, as it should)."""
+def serve(routes, asked=None):
+    """A real HTTP server on this computer for the routes {path: (status, html, headers)}; html given as bytes is sent with no charset."""
     async def handler(request):
+        if asked is not None:
+            asked.append(request.path)
         status, html, headers = routes.get(request.path, (404, '<html><body>Not found</body></html>', {}))
+        if isinstance(html, bytes):
+            return web.Response(status=status, body=html, headers={'Content-Type': 'text/html', **headers})
         return web.Response(status=status, text=html, content_type='text/html', headers=headers)
 
     app = web.Application()
@@ -77,6 +80,7 @@ def serve(routes):
 
 
 def read(routes, path):
+    """read_site through a session with the module's own limits that may reach this computer, which Web's resolver refuses."""
     async def go():
         async with serve(routes) as server:
             async with pages.client(aiohttp.ThreadedResolver()) as session:
@@ -105,6 +109,14 @@ class Sites(unittest.TestCase):
         self.assertEqual(result['pages'], [{'url': f'{root}/', 'html': home}, {'url': f'{root}/our-team/', 'html': team},
                                            {'url': f'{root}/contact-us/', 'html': CONTACT}])
 
+    def test_a_page_that_names_its_charset_only_in_its_own_markup_keeps_its_accented_letters(self):
+        # 6 of the pages read from the 1,000 sites name iso-8859-1 or windows-1252 in a <meta> tag, in this form, and one of those sites
+        # names no charset in its answer. Read as UTF-8, a name or address with an accent would lose it.
+        home = ('<html><head><meta http-equiv="Content-Type" content="text/html; charset=iso-8859-1"><title>Comptabilité Exemple</title>'
+                '</head><body><p>Comptabilité, impôts et paie pour les entreprises de Montréal.</p></body></html>')
+        result, _ = read({'/': (200, home.encode('iso-8859-1'), {})}, '/')
+        self.assertEqual(result['pages'][0]['html'], home)
+
     def test_a_site_behind_its_hosts_bot_check_keeps_no_page_and_says_why(self):
         # 68 of the 1,000 sites answered with their host's bot check whatever the request said, like this "Just a moment..." page with
         # status 403. It is not the company's page.
@@ -112,6 +124,20 @@ class Sites(unittest.TestCase):
                  'content="text/html; charset=UTF-8"><meta name="robots" content="noindex,nofollow"></head><body></body></html>')
         result, port = read({'/': (403, check, {})}, '/')
         self.assertEqual(result, {'status': 'http_403', 'url': f'http://localhost:{port}/', 'pages': []})
+
+
+class Safety(unittest.TestCase):
+    def test_a_website_on_this_computers_own_addresses_is_never_asked(self):
+        # The search host runs private services on its own addresses: a listed website that is one, or a name that resolves to one,
+        # is refused before any request reaches it.
+        asked = []
+
+        async def go():
+            async with serve({'/': (200, (FIRST + REST).decode(), {})}, asked) as server:
+                async with pages.Web() as reader:
+                    return [(await pages.read_site(f'http://{host}:{server.port}/', reader.fetch))['status'] for host in ('127.0.0.1', 'localhost')]
+
+        self.assertEqual((asyncio.run(go()), asked), (['not_public', 'not_public'], []))
 
 
 class Keeping(unittest.TestCase):

@@ -37,6 +37,7 @@ HTML_TYPES = ('text/html', 'application/xhtml+xml', '')
 MOVED = (301, 302, 303, 307, 308)
 LINK = re.compile(r'team|about|contact|staff|people|our-|meet', re.I)
 PEOPLE = re.compile(r'team|staff|people|meet', re.I)
+CHARSET = re.compile(rb'<meta[^>]+charset\s*=\s*["\']?([\w.:-]+)', re.I)
 
 
 class FetchError(Exception):
@@ -70,10 +71,10 @@ class PublicResolver(AbstractResolver):
         await self.inner.close()
 
 
-def client(resolver, concurrency=80):
-    """The one session every page is asked through. Web passes the public-only resolver."""
+def client(resolver, concurrency=160):
+    """The one session every page is asked through, concurrency requests at once. Web passes the public-only resolver."""
     return aiohttp.ClientSession(
-        connector=aiohttp.TCPConnector(resolver=resolver, limit=concurrency * 2, ttl_dns_cache=300),
+        connector=aiohttp.TCPConnector(resolver=resolver, limit=concurrency, ttl_dns_cache=300),
         timeout=aiohttp.ClientTimeout(total=10),
         headers={'User-Agent': UA, 'Accept': 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8'},
         max_line_size=HEADER_BYTES, max_field_size=HEADER_BYTES)
@@ -82,18 +83,20 @@ def client(resolver, concurrency=80):
 class Web:
     """Pages from the internet, public addresses only: async with Web() as web: await read_site(website, web.fetch)."""
 
-    def __init__(self, concurrency=80):
+    def __init__(self, concurrency=160):
         self.concurrency = concurrency
 
     async def __aenter__(self):
         self.session = client(PublicResolver(), self.concurrency)
+        self.gate = asyncio.Semaphore(self.concurrency)
         return self
 
     async def __aexit__(self, *exc):
         await self.session.close()
 
     async def fetch(self, url):
-        return await fetch(self.session, url)
+        async with self.gate:  # a request waits here, not for a pooled connection, which aiohttp bills to the request's 10 s
+            return await fetch(self.session, url)
 
 
 async def body(content, cap=PAGE_BYTES):
@@ -108,6 +111,19 @@ async def body(content, cap=PAGE_BYTES):
     return bytes(data)
 
 
+def decode(raw, declared):
+    """The page's text in the charset its answer names, else the one its own <meta> names in its first 1,024 bytes (where HTML says to
+    look), else UTF-8. Older sites name iso-8859-1 or windows-1252 only in the page; read as UTF-8, every accented letter is lost."""
+    named = CHARSET.search(raw[:1024])
+    for charset in (declared, named.group(1).decode('ascii') if named else None):
+        if charset:
+            try:
+                return raw.decode(charset, errors='replace')
+            except LookupError:
+                pass
+    return raw.decode('utf-8', errors='replace')
+
+
 async def fetch(session, url):
     """One page, its redirect not followed (read_site follows it, so every step is asked through here)."""
     try:
@@ -120,10 +136,7 @@ async def fetch(session, url):
         async with session.get(url, allow_redirects=False) as answer:
             type = answer.headers.get('content-type', '').split(';')[0].strip().lower()
             raw = await body(answer.content) if 200 <= answer.status < 300 and type in HTML_TYPES else b''
-            try:
-                html = raw.decode(answer.charset or 'utf-8', errors='replace')
-            except LookupError:
-                html = raw.decode('utf-8', errors='replace')
+            html = decode(raw, answer.charset)
             location = answer.headers.get('location')
             return Page(url, answer.status, type, html, urljoin(url, location) if location else None)
     except aiohttp.ClientSSLError:  # before ClientConnectorError, which the TLS errors are kinds of
