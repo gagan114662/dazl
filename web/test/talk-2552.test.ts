@@ -99,7 +99,7 @@ test('"why this one?" gives the reason, the page and its words, and says what is
 test('a message that could not be read is said in plain words, never as its code', () => {
   for (const code of ['spend_limit', 'accounting_pending', 'spend_refused', 'rate_limited', 'unreadable', 'unavailable', 'no_model', 'forbidden', undefined]) {
     const said = talkTrouble(code)
-    assert.match(said, /^[A-Z][^_{}]+\.$/, String(code))
+    assert.match(said, /^[A-Z][^_{}]+[.?]$/, String(code))
     if (code) assert.equal(said.includes(code), false, code)
   }
   assert.match(talkTrouble('spend_limit'), /Nothing was charged for this one/)

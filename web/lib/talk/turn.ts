@@ -75,6 +75,9 @@ Write query and text in the language of the message. Never invent a company, per
 export function readTurn(text: string): Turn | null {
   const start = text.indexOf('{'), end = text.lastIndexOf('}')
   if (start < 0 || end <= start) return null
+  // An object inside a list is a list of actions, not one: the page never acts on part of an answer.
+  const list = text.indexOf('[')
+  if (list >= 0 && list < start) return null
   let parsed: unknown
   try { parsed = JSON.parse(text.slice(start, end + 1)) } catch { return null }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
