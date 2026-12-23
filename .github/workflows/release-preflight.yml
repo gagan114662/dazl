@@ -36,7 +36,7 @@ jobs:
       - name: Ops tests (ops/test_*.py)
         if: env.FULL_CI == 'true'
         run: |
-          bash "$GITHUB_WORKSPACE/.github/scripts/apt-install.sh" -qq --no-install-recommends python3-aiohttp
+          bash "$GITHUB_WORKSPACE/.github/scripts/apt-install.sh" -qq --no-install-recommends python3-aiohttp publicsuffix
           /usr/bin/python3 -c 'import aiohttp'
           /usr/bin/python3 -m unittest discover -s ops -p 'test_*.py'
       # ops/staging has no __init__.py, so discovery over ops never reaches it (#907/#908 tests): its own step.

@@ -403,7 +403,11 @@ async def read_site(website, fetch, sleep=asyncio.sleep):
     about and contact pages, one request at a time. fetch(url) gives a Page.
     Returns {'status': 'read' or why not, 'url': where the home page was read, 'pages': [{'url', 'html'}]}, home page first."""
     listed = website if '://' in website else 'https://' + website
-    owner, rules, state = urlsplit(listed).hostname or '', {}, {'asked': False, 'gap': GAP}
+    try:
+        owner = urlsplit(listed).hostname or ''
+    except ValueError:
+        return {'status': 'no_address', 'url': listed, 'pages': []}
+    rules, state = {}, {'asked': False, 'gap': GAP}
 
     async def paced(url):
         if state['asked']:
@@ -438,6 +442,8 @@ async def read_site(website, fetch, sleep=asyncio.sleep):
             page = await ask(link, paced, allowed)
         except FetchError:
             continue
+        if page.status == 429:  # the site asks to be left alone
+            break
         if readable(page):
             kept.append(page)
     return {'status': 'read', 'url': home.url, 'pages': [{'url': p.url, 'html': p.html} for p in kept]}
