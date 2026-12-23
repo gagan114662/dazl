@@ -109,6 +109,11 @@ test('#2259: a guessed street match cannot borrow another ZIP code or omit it', 
   }
 })
 
+test('#2259: a matching street and ZIP do not override a conflicting state in the corroborating address', async () => {
+  const quote = orca.quote.replace('Dallas, TX', 'Los Angeles, CA')
+  assert.deepEqual(await run(orca, ['United States'], { quote }), [])
+})
+
 test('#2259: a matching ZIP does not override a country contradiction in the corroborating address', async () => {
   const quote = orca.quote.replace('United States', 'Mexico')
   assert.deepEqual(await run(orca, ['United States'], { quote }), [])

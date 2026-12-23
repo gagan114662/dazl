@@ -37,7 +37,7 @@ const POSTAL_REGION: Record<string, RegExp> = {
   'CA-pe': /^(?:C)/, 'CA-qc': /^(?:G|H|J|K1A)/, 'CA-sk': /^(?:S|R8A)/, 'CA-yt': /^(?:Y)/,
 }
 
-type StreetAddress = { street: string; postal: string | null; unit?: string }
+type StreetAddress = { street: string; postal: string | null; region: string; unit?: string }
 
 export function countryStreet(address: string, scope: CountryScope): StreetAddress | null {
   if (address.length > 240 || !STREET_START.test(address)) return null
@@ -62,7 +62,7 @@ export function countryStreet(address: string, scope: CountryScope): StreetAddre
       const formatMatches = scope === 'US' ? /^\d{5}$/.test(code) : /^[A-Z]\d[A-Z]\d[A-Z]\d$/.test(code)
       if (!formatMatches || !POSTAL_REGION[region]?.test(code)) return null
     } else if (verdict !== 'agrees') return null
-    return { street, postal: postal ? postalKey(postal[1]) : null, unit: unitKey(address) }
+    return { street, postal: postal ? postalKey(postal[1]) : null, region, unit: unitKey(address) }
   }
   return null
 }
@@ -78,7 +78,16 @@ export function evidenceStreetAgreement(address: StreetAddress, evidence: string
   if (writtenCountry) parts.pop()
   const unit = unitKey(evidence)
   if (address.unit && unit && address.unit !== unit) return 'conflict'
-  const postal = POSTAL_TAIL.exec(parts.join(',').trim().replace(/[.\s]+$/, ''))
+  const localAddress = parts.join(',').trim().replace(/[.\s]+$/, '')
+  const postal = POSTAL_TAIL.exec(localAddress)
+  const place = addressGeography(postal ? localAddress.slice(0, postal.index) : localAddress)
+  const words = place.split(/[\s,]+/)
+  let evidenceRegion: string | null = null
+  for (let n = Math.min(4, words.length - 1); n > 0; n--) {
+    evidenceRegion = regionOf(words.slice(-n).join(' '))
+    if (evidenceRegion) break
+  }
+  if (evidenceRegion && (countryOfRegion(evidenceRegion) !== scope || evidenceRegion !== address.region)) return 'conflict'
   if (!address.postal || !postal) return 'unknown'
   return postalKey(postal[1]) === address.postal ? 'agrees' : 'conflict'
 }
