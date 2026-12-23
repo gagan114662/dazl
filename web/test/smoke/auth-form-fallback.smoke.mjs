@@ -197,6 +197,10 @@ try {
     if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/signup-stamp-${kind}.png` })
     await ctx.close()
   }
+  // each visit gets its own stamp: the page is rendered per request, never served from a shared cache
+  const stampOf = async () => { const r = await fetch(mailSrv.base + '/sign-up'); return { stamp: /name="form_stamp" value="([^"]*)"/.exec(await r.text())?.[1] ?? '', cache: r.headers.get('cache-control') ?? '' } }
+  const first = await stampOf(); await new Promise(r => setTimeout(r, 1100)); const second = await stampOf()
+  stampOk(first.stamp !== '' && second.stamp !== '' && first.stamp !== second.stamp && !/s-maxage|public/.test(first.cache), `two visits a second apart get different stamps (cache-control: ${first.cache})`)
   const script = { name: 'Test User', email: 'smoke-stamp-script@invalid.test', business_name: 'Test Company', password: FIX.password }
   const json = await fetch(mailSrv.base + '/api/auth/signup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(script) })
   const jsonBody = await json.json().catch(() => ({}))

@@ -9,6 +9,8 @@ import { getMasterKey } from './secrets.ts'
 export const SIGNUP_STAMP_FIELD = 'form_stamp'
 // A sign-up page left open longer than this asks to be reloaded (lib/signup-form-fallback.ts, code 'stale').
 export const SIGNUP_STAMP_TTL_S = 24 * 60 * 60
+// The page and the route may run on different instances; a clock this far ahead of the route's still counts.
+const CLOCK_SKEW_S = 60
 
 const stampKey = (env: NodeJS.ProcessEnv) => createHmac('sha256', getMasterKey(env)).update('dazl-signup-stamp-v1').digest()
 const mac = (key: Buffer, issued: number) => createHmac('sha256', key).update(String(issued)).digest('base64url').slice(0, 32)
@@ -27,7 +29,7 @@ export function signUpStampValid(value: unknown, nowS: number = Math.floor(Date.
   const m = /^(\d{1,12})\.([A-Za-z0-9_-]{32})$/.exec(value)
   if (!m) return false
   const issued = Number(m[1])
-  if (issued > nowS || nowS - issued > SIGNUP_STAMP_TTL_S) return false
+  if (issued > nowS + CLOCK_SKEW_S || nowS - issued > SIGNUP_STAMP_TTL_S) return false
   let key: Buffer
   try { key = stampKey(env) } catch { return false }
   return timingSafeEqual(Buffer.from(m[2]), Buffer.from(mac(key, issued)))

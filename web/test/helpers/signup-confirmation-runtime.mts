@@ -262,6 +262,10 @@ test('without mail delivery sign-up is exactly main\'s: the new account is signe
     assert.deepEqual(fresh.jar, ['dazl_session'], 'signed in, as on main')
     const row = raw.prepare('SELECT email_confirmation_required AS f, email_verified_at AS v FROM users WHERE email = ?').get('nomail-new@example.test') as { f: number; v: unknown }
     assert.deepEqual({ ...row }, { f: 0, v: null }, 'no requirement without a way to confirm; nothing marked verified')
+    // #2259: the page's stamp is checked only where dazl mails; without a sender a post with none is main's sign-up
+    const unstampedJar = new Map<string, string>()
+    const unstamped = await withJar(unstampedJar, () => signup.POST(req('/api/auth/signup', { email: 'nomail-unstamped@example.test', password: PW, name: 'Test User', business_name: 'Test Company' })))
+    assert.equal(unstamped.status, 200); assert.deepEqual(await unstamped.json(), { ok: true, redirect: '/app' }); assert.deepEqual([...unstampedJar.keys()], ['dazl_session'])
     const known = await signUp({ email: 'nomail-known@example.test', password: PW }), pending = await signUp({ email: 'nomail-pending@example.test', password: PW })
     assert.deepEqual(seen(known), seen(pending)); assert.equal(known.status, 400)
     assert.deepEqual(JSON.parse(known.text), { error: 'We could not create an account with those details. Try signing in instead.' }, 'main\'s 400')
@@ -356,7 +360,7 @@ test('#2259 a sign-up posted straight to the route, as in December, makes no acc
     ['altered signature', { ...december('script-new@example.test'), form_stamp: flipped }],
     ['another server\'s key', { ...december('script-new@example.test'), form_stamp: signUpStamp(now, { DAZL_MASTER_KEY: randomBytes(32).toString('base64') }) }],
     ['older than a day', { ...december('script-new@example.test'), form_stamp: signUpStamp(now - SIGNUP_STAMP_TTL_S - 1) }],
-    ['issued in the future', { ...december('script-new@example.test'), form_stamp: signUpStamp(now + 60) }],
+    ['issued in the future', { ...december('script-new@example.test'), form_stamp: signUpStamp(now + 120) }],
     ['not a string', { ...december('script-new@example.test'), form_stamp: [page] }],
   ] as const
   for (const [why, body] of refused) {
