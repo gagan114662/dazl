@@ -67,13 +67,15 @@ export function countryStreet(address: string, scope: CountryScope): StreetAddre
   return null
 }
 
-export function evidenceStreetAgreement(address: StreetAddress, evidence: string): 'agrees' | 'conflict' | 'unknown' {
+export function evidenceStreetAgreement(address: StreetAddress, evidence: string, scope: CountryScope): 'agrees' | 'conflict' | 'unknown' {
   const streets = streetKeys(evidence)
   if (!streets.length) return 'unknown'
   if (!streets.includes(address.street)) return 'conflict'
   if (streets.length !== 1) return 'unknown'
   const parts = evidence.split(',')
-  if (parts.length > 1 && resolveSegment(parts.at(-1) ?? '', true)) parts.pop()
+  const writtenCountry = parts.length > 1 && resolveSegment(parts.at(-1) ?? '', true)
+  if (writtenCountry && writtenCountry !== scope) return 'conflict'
+  if (writtenCountry) parts.pop()
   const unit = unitKey(evidence)
   if (address.unit && unit && address.unit !== unit) return 'conflict'
   const postal = POSTAL_TAIL.exec(parts.join(',').trim().replace(/[.\s]+$/, ''))

@@ -1490,7 +1490,6 @@ function subpageLocationFacts(url: string, body: string, readCountryAddresses = 
   return { url, headed: /<h[1-6]\b/i.test(visibleMarkup), statements, offices, footerOffices, hiringMarkets, ...(readCountryAddresses ? { countryAddresses: countryAddressBlocks(url, body) } : {}) }
 }
 
-
 type CountryAddressBlock = { line: string; heading: string; underForeignHeading: boolean; standalone?: true }
 
 function countryAddressBlocks(url: string, body: string): CountryAddressBlock[] {
@@ -1514,7 +1513,7 @@ function countryAddressBlocks(url: string, body: string): CountryAddressBlock[] 
     }
   }
   if (!headed && addressPage) {
-    const lines = [...new Set(blocks.map(b => b.line).filter(line => countryStreet(line, 'US') || countryStreet(line, 'CA')))]
+    const lines = [...new Set(blocks.map(b => b.line).filter(addressLine))]
     if (lines.length === 1) return [{ line: lines[0], heading: '', underForeignHeading: false, standalone: true }]
   }
   return blocks
@@ -1560,7 +1559,7 @@ function countryLocationProof(pages: LocationPage[], scope: NonNullable<ReturnTy
       const address = countryStreet(ownName ? named[2] : line, scope)
       if (!address) continue
       // The address places the site. It cannot identify a namesake on a country-wide search.
-      const evidenceMatch = evidenceStreetAgreement(address, evidence)
+      const evidenceMatch = evidenceStreetAgreement(address, evidence, scope)
       if (evidenceMatch === 'conflict' || (!linked && evidenceMatch !== 'agrees')) continue
       return { url, excerpt: heading ? `${heading}: ${line}` : line }
     }

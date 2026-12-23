@@ -37,19 +37,21 @@ const toi = {
 }
 type Fixture = typeof konverge
 
-async function run(fixture: Fixture, where: string[], { linked = false, quote = fixture.quote, heading = 'Address', otherSection = '', headless = false } = {}) {
+async function run(fixture: Fixture, where: string[], { linked = false, quote = fixture.quote, heading = 'Address', otherSection = '',
+  headless = false, linkText, homeAddress = '', omitContactAddress = false }: { linked?: boolean; quote?: string; heading?: string;
+    otherSection?: string; headless?: boolean; linkText?: string; homeAddress?: string; omitContactAddress?: boolean } = {}) {
   const { company, sourceTitle, site, source, street, email } = fixture
   const contact = `https://${site}/contact-us/`
-  const href = linked ? `<a href="https://www.${site}/">www.${site}/</a>` : ''
+  const href = linked ? `<a href="https://www.${site}/">${linkText ?? `www.${site}/`}</a>` : ''
   const get: Get = async url => {
     const request = new URL(url)
     let body: string | undefined
     if (url === source) body = `<title>${sourceTitle}</title>${href}<p>${quote}</p>`
     if (request.hostname === site) {
       if (request.pathname === '/robots.txt') body = 'User-agent: *\nDisallow:'
-      if (request.pathname === '/') body = `<h1>${company}</h1><a href="${contact}">Contact us</a>`
+      if (request.pathname === '/') body = `<h1>${company}</h1>${homeAddress ? `<p>${homeAddress}</p>` : ''}<a href="${contact}">Contact us</a>`
       if (url === contact) {
-        const address = `<p>${street}</p>`
+        const address = omitContactAddress ? '' : `<p>${street}</p>`
         const mailbox = `<p><a href="mailto:${email}">${email}</a></p>`
         body = headless ? `${otherSection}${address}${mailbox}` : `<h1>Contact us</h1>${otherSection}<h3>${heading}</h3>${address}<h3>General inquiries</h3>${mailbox}`
       }
@@ -107,8 +109,30 @@ test('#2259: a guessed street match cannot borrow another ZIP code or omit it', 
   }
 })
 
+test('#2259: a matching ZIP does not override a country contradiction in the corroborating address', async () => {
+  const quote = orca.quote.replace('United States', 'Mexico')
+  assert.deepEqual(await run(orca, ['United States'], { quote }), [])
+})
+
 test('#2259: a publisher link does not override the distinct suite printed by the same directory', async () => {
   assert.deepEqual(await run(konverge, ['Canada'], { linked: true }), [])
+})
+
+test('#2259: an unattributed directory link cannot identify a namesake in the requested country', async () => {
+  const listing = { ...konverge, sourceTitle: 'Computer Programming Services in Toronto, ON | ProfileCanada.com' }
+  assert.deepEqual(await run(listing, ['Canada'], { linked: true, quote: 'Konverge Digital Solutions', linkText: 'Website' }), [])
+})
+
+test('#2259: a homepage company heading alone does not attribute a street to the site owner', async () => {
+  assert.deepEqual(await run(konverge, ['Canada'], {
+    linked: true, quote: 'Konverge Digital Solutions', homeAddress: konverge.street, omitContactAddress: true,
+  }), [])
+})
+
+test('#2259: a labeled office may place a multi-office site unless its homepage contradicts the country', async () => {
+  const options = { linked: true, quote: 'Konverge Digital Solutions', otherSection: `<h3>Office Address</h3><p>${orca.street}</p>` }
+  assert.deepEqual(await run(konverge, ['Canada'], options), kept(konverge, 'evidence_link_domain_label'))
+  assert.deepEqual(await run(konverge, ['Canada'], { ...options, homeAddress: `${konverge.company}, ${orca.street}` }), [])
 })
 
 test('#2259: a single unheaded contact address counts, while a list without labels does not', async () => {
