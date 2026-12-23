@@ -39,7 +39,7 @@ Rule: `docs/DECISIONS.md` 2026-10-26 "guessed email addresses (US only, verified
     Attribution needs the page to identify the person unambiguously: when two named people could both own a printed
     address (e.g. `asmith@` for Anna and Alex Smith), it is attributed to neither and is not stored under either. A printed
     address is not proof of who owns it, nor that its mailbox exists.
-   - **guessed rows** (from earlier releases) carry no pattern confidence any more. Only `tier = 'guessed'` rows left at rest
+   - **guessed rows** (from earlier releases) keep the confidence they were written with; none are written now. Only `tier = 'guessed'` rows with `confidence = 'high'` left at rest
      are read by the mailbox verifier (part 3).
    No extra fetches: addresses come from pages the crawl already reads (`crawlSite` hands each page's HTML and URL).
 
