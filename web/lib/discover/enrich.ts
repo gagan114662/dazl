@@ -285,7 +285,7 @@ function namesakeNearer(field: string, buyer: string, local: string): boolean {
 // Pages often run cards together on one line ("Dana Ruiz Owner Diego (Dee) Ruiz Designer"), so every two capitalised words side by
 // side are read as a name, with a nickname in brackets or quotes or an initial allowed between them.
 const NAME_GAP = /^[^\S\n]+(?:(?:[("“'‘](\p{Lu}[\p{L}’'-]*)[)"”'’]|\p{Lu}\.)[^\S\n]+)?$/u
-function otherPersonFits(text: string, buyer: string, email: string): boolean {
+export function otherPersonFits(text: string, buyer: string, email: string): boolean {
   const local = email.split('@')[0].replace(/\d+$/, ''), source = text.normalize('NFC')
   const fits = (name: string) => nameSpellings(name).some(parts => nameBound(local, parts.join(' ')))
   const buyerWords = nameSpellings(buyer), own = new Set(buyerWords.flat())

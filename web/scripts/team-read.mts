@@ -53,7 +53,9 @@ async function ask(python: string, agent: string, prompt: string, uses: Use[]): 
     const said = String((error as { stderr?: unknown })?.stderr ?? '').trim().split('\n').at(-1) ?? ''
     throw new Error(/rate.?limit|429|usage limit/i.test(said) ? 'claude_limit' : /subscription_auth_required/.test(said) ? 'claude_not_on_subscription' : `call_failed ${said.split(':')[0]!.slice(0, 80)}`)
   }
-  const reply = object(JSON.parse(stdout))
+  let reply: Json
+  // A parse error quotes what it read, and that may be the answer: only a fixed reason is passed on.
+  try { reply = object(JSON.parse(stdout)) } catch { throw new Error('call_answer_not_json') }
   const usage = object(reply.usage)
   if (reply.model !== TEAM_READ_MODEL && !String(reply.model ?? '').startsWith(TEAM_READ_MODEL)) throw new Error('model_not_served')
   uses.push({ input_tokens: Number(usage.input_tokens ?? 0) + Number(usage.cache_read_input_tokens ?? 0) + Number(usage.cache_creation_input_tokens ?? 0), output_tokens: Number(usage.output_tokens ?? 0), seconds: (Date.now() - started) / 1000, cut_short: reply.stop_reason === 'max_tokens' })

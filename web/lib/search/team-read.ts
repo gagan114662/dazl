@@ -4,8 +4,8 @@
 // address is printed on that same page, on the company's own domain, and the page ties it to this person and to nobody else.
 // Nothing is built from a name: an address that is not printed is never kept.
 import { isGenericInbox, nameBound, tiedToName } from '../outreach/generic-inbox.ts'
-import { isPersonName } from '../people/job-title-name.ts'
-import { roleMailbox } from '../discover/enrich.ts'
+import { isPersonName, looksLikeJobTitle } from '../people/job-title-name.ts'
+import { otherPersonFits, roleMailbox } from '../discover/enrich.ts'
 import { registrable } from '../verifier/text.ts'
 
 export const TEAM_READ_MODEL = 'claude-haiku-4-5'
@@ -16,7 +16,7 @@ export const TEAM_READ_PROMPT_BYTES = 30_000
 // about fewer (Dec 2026); the time a read takes is set by how much it writes, so smaller questions cost no time.
 export const TEAM_READ_COMPANIES = 4
 export const TEAM_READ_PEOPLE = 12
-// A company's pages are cut to this much text. A long page keeps its short lines (names, titles, addresses) first.
+// A company's pages are cut to this much text, the page most likely to list people first.
 export const TEAM_READ_COMPANY_BYTES = 12_000
 const LONG_LINE = 160
 
@@ -55,7 +55,7 @@ const domainOf = (value: string | null | undefined) => { const h = value ? (valu
 // The lines of a page a team read needs, within a byte budget. Lines an earlier page of this company already gave (a menu or
 // footer every page repeats) are not given again; a line repeated within the page (each partner's "Partner") is. A long line (a
 // biography) keeps its opening, where the name and role stand.
-export function pageExcerpt(text: string, room: number, given: ReadonlySet<string> = new Set()): string {
+export function pageExcerpt(text: string, room: number, given: ReadonlySet<string> = new Set(), gave?: Set<string>): string {
   const out: string[] = []
   let used = 0
   for (const raw of text.split(/\r?\n/)) {
@@ -63,10 +63,12 @@ export function pageExcerpt(text: string, room: number, given: ReadonlySet<strin
     // soft hyphen) are dropped: the model copied one into its answer's punctuation, which then did not parse.
     let line = raw.replace(/\p{Cf}/gu, '').replace(/\s+/g, ' ').trim().replace(/^(?:={3,}|-{3,})/, '').trim()
     if (!line || given.has(line)) continue
-    if (line.length > LONG_LINE && !line.includes('@')) line = line.slice(0, LONG_LINE) + ' …'
+    // Cut by whole characters: half of a pair the page wrote as two (an emoji) cannot be sent on.
+    if (line.length > LONG_LINE && !line.includes('@')) line = Array.from(line).slice(0, LONG_LINE).join('') + ' …'
     const size = bytes(line) + 1
-    if (used + size > room) break
+    if (used + size > room) continue
     out.push(line)
+    gave?.add(raw.replace(/\p{Cf}/gu, '').replace(/\s+/g, ' ').trim().replace(/^(?:={3,}|-{3,})/, '').trim())
     used += size
   }
   return out.join('\n')
@@ -87,8 +89,10 @@ export function companyBlock(company: TeamCompany, label: string, room = TEAM_RE
   let left = room - bytes(head)
   for (const page of pageOrder(company.pages)) {
     const top = `--- page ${page.url}`
-    const body = pageExcerpt(page.text, Math.max(0, left - bytes(top) - 2), given)
-    for (const line of page.text.split(/\r?\n/)) given.add(line.replace(/\s+/g, ' ').trim())
+    // Only the lines this page gave are not given again: a line the room cut from it may still come from a later page.
+    const gave = new Set<string>()
+    const body = pageExcerpt(page.text, Math.max(0, left - bytes(top) - 2), given, gave)
+    for (const line of gave) given.add(line)
     if (!body) continue
     parts.push(top, body)
     left -= bytes(top) + bytes(body) + 2
@@ -121,14 +125,18 @@ export function teamPrompts(companies: TeamCompany[]): { prompt: string; compani
 // A page folded for finding printed words, with the place in the page text of each folded character, so a name found in the
 // folded text and an address found in the page text are measured in the same places.
 interface FoldedPage { url: string; raw: string; lower: string; folded: string; at: number[] }
+// An address or a link is not where a page prints a name: jan.smit@ or /team/jan-smit is read as a word break.
+const NOT_WORDS = /[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+|\bhttps?:\/\/\S+|\bwww\.\S+/gi
 function foldPage(url: string, raw: string): FoldedPage {
   let folded = ''
   const at: number[] = []
+  const hidden = new Uint8Array(raw.length)
+  for (const m of raw.matchAll(NOT_WORDS)) hidden.fill(1, m.index!, m.index! + m[0].length)
   for (let i = 0; i < raw.length; i++) {
     // A mark written as its own character (e + combining accent) belongs to the letter before it, and an invisible format character
     // (soft hyphen, zero-width space) is not shown: neither is a word break.
-    if (/[\p{M}\p{Cf}]/u.test(raw[i]!)) continue
-    const piece = letters(raw[i]!)
+    if (!hidden[i] && /[\p{M}\p{Cf}]/u.test(raw[i]!)) continue
+    const piece = hidden[i] ? '' : letters(raw[i]!)
     if (piece) { folded += piece; for (let j = 0; j < piece.length; j++) at.push(i) }
     else if (folded && !folded.endsWith(' ')) { folded += ' '; at.push(i) }
   }
@@ -138,11 +146,16 @@ function foldPage(url: string, raw: string): FoldedPage {
 // Where the name stands on the page, as places in the page text: its words in order, with at most two short words between
 // them (a middle initial, "van", "de").
 function namePlaces(page: FoldedPage, name: string): number[] {
+  return nameSpans(page, name).map(([from]) => from)
+}
+// The same, each as where the name starts and ends in the page text.
+function nameSpans(page: FoldedPage, name: string): [number, number][] {
   const words = letters(name).split(' ').filter(Boolean)
   if (words.length < 2) return []
   const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${words.map(escape).join('(?: [\\p{L}\\p{N}]{1,3}){0,2} ')}(?![\\p{L}\\p{N}])`, 'gu')
-  return [...page.folded.matchAll(pattern)].map(m => page.at[m.index!]!)
+  return [...page.folded.matchAll(pattern)].map(m => spanOf(page, m))
 }
+const spanOf = (page: FoldedPage, m: RegExpMatchArray): [number, number] => [page.at[m.index!]!, page.at[m.index! + m[0].length - 1]! + 1]
 
 // Where the whole address is printed on the page. Not a piece of a longer address: no address character just before it, no
 // further domain label after it, and not the tail of an address the page broke over a space ("anna. berg. lund@").
@@ -161,31 +174,48 @@ const ANY_ADDRESS = /[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+/g
 // Is the address printed in this person's own entry on the page? A list prints each person's address after their name (name,
 // title, phone, address) or, on some pages, before it: `after` says which. After: the nearest listed name before the address is
 // theirs and no other address stands between them. Before: the same, the other way. So the next person's name, printed right
-// after an address, does not take it, and the address of someone the read did not list does not fall to the person above them.
-// An address printed in two people's entries, or three times or more on one page, is a shared desk (a region's or a team's),
-// whoever the read gave it to.
-function inOwnEntry(page: FoldedPage, email: string, name: string, names: string[], after: boolean): boolean {
-  const marks = names.flatMap(n => namePlaces(page, n).map(at => ({ at, n }))).sort((x, y) => x.at - y.at)
+// after an address, does not take it. `unlisted` are lines of the page printed as a name the read did not list: each opens an
+// entry of its own, so that person's address does not fall to the listed person above them. An address printed in two people's
+// entries, or three times or more on one page, is a shared desk (a region's or a team's), whoever the read gave it to.
+function inOwnEntry(page: FoldedPage, email: string, name: string, names: string[], after: boolean, unlisted: ReadonlySet<string> = new Set()): boolean {
+  const marks = names.flatMap(n => namePlaces(page, n).map(at => ({ at, n: n as string | null })))
+  let start = 0
+  for (const line of page.raw.split('\n')) {
+    if (unlisted.has(line.replace(/\s+/g, ' ').trim())) marks.push({ at: start, n: null })
+    start += line.length + 1
+  }
+  marks.sort((x, y) => x.at - y.at)
   const addresses = [...page.lower.matchAll(ANY_ADDRESS)].map(m => m.index!)
   const places = addressPlaces(page, email)
   if (places.length >= 3) return false
   const owners = places.map(at => {
     const mark = after ? marks.filter(m => m.at < at).at(-1) : marks.find(m => m.at > at)
-    if (!mark) return null
+    if (!mark) return undefined
     const [from, to] = after ? [mark.at, at] : [at + email.length, mark.at]
-    return addresses.some(other => other > from && other < to) ? null : mark.n
+    return addresses.some(other => other > from && other < to) ? undefined : mark.n
   })
-  return owners.includes(name) && owners.every(owner => owner === null || owner === name)
+  return owners.includes(name) && owners.every(owner => owner === undefined || owner === name)
 }
 
-// A title counts when it is printed within this many characters of the person's name (enrich.ts reads a role as near).
+// A title counts when it is printed within this many characters of the person's name (enrich.ts reads a role as near) and nearer
+// to it than to any other listed person's name, so a colleague's title in the next entry is not this person's. The distance is
+// the text between the two, so a long name is as near to its title as a short one; between a name above and a name below at the
+// same distance (name, title, name, title), the title is the name's above it.
 const TITLE_NEAR = 300
-function titleNear(page: FoldedPage, name: string, title: string): boolean {
+const between = ([a, b]: [number, number], [c, d]: [number, number]) => a >= d ? a - d : c >= b ? c - b + 0.5 : 0
+function titleNear(page: FoldedPage, name: string, title: string, names: string[]): boolean {
   const t = letters(title)
   if (!t) return false
-  const places = namePlaces(page, name)
+  const own = nameSpans(page, name)
+  const others = names.filter(n => n !== name).flatMap(n => nameSpans(page, n))
   const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${escape(t)}(?![\\p{L}\\p{N}])`, 'gu')
-  return [...page.folded.matchAll(pattern)].some(m => places.some(p => Math.abs(page.at[m.index!]! - p) <= TITLE_NEAR))
+  return [...page.folded.matchAll(pattern)].some(m => {
+    const span = spanOf(page, m)
+    // A past role or an assistant's is not the person's own (enrich.ts refuses the same words before a role).
+    if (/\b(?:former|formerly|retired|emeritus|assistant to(?: the)?)\s*$/i.test(page.raw.slice(Math.max(0, span[0] - 30), span[0]))) return false
+    const nearest = Math.min(...own.map(o => between(span, o)))
+    return nearest <= TITLE_NEAR && others.every(o => between(span, o) > nearest)
+  })
 }
 
 const text = (value: string, max = 200) => value.trim() && value.length <= max ? value.replace(/\s+/g, ' ').trim() : null
@@ -221,12 +251,16 @@ export function answerLines(answer: string): Map<string, Reply> {
 // The model's answer for one prompt, checked against the companies' own pages.
 export function readTeamAnswer(answer: string, companies: TeamCompany[]): TeamRead[] {
   const replies = answerLines(answer)
+  // An answer with words in it and not one person or inbox line (a refusal, prose) was not read: its companies get no rows, rather
+  // than rows that say their pages name nobody. An empty answer is the instructions' own answer for pages that name nobody.
+  if (!replies.size && answer.split(/\r?\n/).some(line => line.trim() && !/^\s*```/.test(line))) throw new Error('model_response_invalid')
   return companies.map((company, index) => checkCompany(company, replies.get(String(index + 1)) ?? { people: [], inboxes: [] }))
 }
 
 function checkCompany(company: TeamCompany, reply: Reply): TeamRead {
   const pages = company.pages.filter(p => p.text).map(p => foldPage(p.url, p.text))
-  const own = new Set([domainOf(company.website), ...pages.map(p => domainOf(p.url))].filter((d): d is string => !!d))
+  // The listed website's own domain. Not a page's: a page reached by a redirect can stand on another owner's site.
+  const own = new Set((company.website ? [domainOf(company.website)] : pages.map(p => domainOf(p.url))).filter((d): d is string => !!d))
   const onOwnDomain = (email: string) => own.has(domainOf(email.split('@')[1]) ?? '')
   // People: a name printed on one of the pages, once each.
   const people: { name: string; title: string | null; said: string | null; email: string | null; page: FoldedPage }[] = []
@@ -235,12 +269,11 @@ function checkCompany(company: TeamCompany, reply: Reply): TeamRead {
     if (!name || !isPersonName(name) || people.some(q => letters(q.name) === letters(name))) continue
     const page = pages.find(pg => namePlaces(pg, name).length)
     if (!page) continue
-    const title = text(saidTitle)
-    const email = text(saidEmail, 254)?.toLowerCase() ?? null
-    people.push({ name, title: title && titleNear(page, name, title) ? title : null, said: title, email, page })
+    people.push({ name, title: null, said: text(saidTitle), email: text(saidEmail, 254)?.toLowerCase() ?? null, page })
     if (people.length >= TEAM_READ_PEOPLE) break
   }
   const names = people.map(p => p.name)
+  for (const p of people) p.title = p.said && titleNear(p.page, p.name, p.said, names) ? p.said : null
   const fits = (local: string, who: string) => nameBound(local, who) || tiedToName(local, who)
   // Which side of a name this page prints its address: read from the addresses that carry their owner's name. After, unless
   // most of those stand before.
@@ -259,6 +292,18 @@ function checkCompany(company: TeamCompany, reply: Reply): TeamRead {
     sides.set(page, before <= after)
     return before <= after
   }
+  // Lines of the pages that may be a person's name (two to five words, no digits or address), for an address made of a name the
+  // read did not list. A line taken for a name that is not one only keeps an address from someone; it never gives one.
+  let printed: string[] | null = null
+  const printedNames = () => printed ??= [...new Set(pages.flatMap(pg => pg.raw.split(/\r?\n/)).map(l => l.replace(/\s+/g, ' ').trim())
+    .filter(l => l.length <= 60 && !/[\d@]/.test(l) && l.split(' ').length >= 2 && l.split(' ').length <= 5 && isPersonName(l)))]
+  // Name lines the read did not list, for the entries an address can stand in (inOwnEntry): written as names are, every word
+  // capitalised but a joining word, and not a listed person's title, a job title or the company's own name. A line taken for a
+  // name that is not one only keeps an address from someone.
+  const notNames = new Set([...people.map(p => p.said), company.name].filter((v): v is string => !!v).map(letters))
+  let unlisted: Set<string> | null = null
+  const unlistedNames = () => unlisted ??= new Set(printedNames().filter(l => l.split(' ').every(w => /^(?:\p{Lu}|(?:van|von|de|der|den|du|da|di|del|la|le|zu|af|av)$)/u.test(w))
+    && !notNames.has(letters(l)) && !looksLikeJobTitle(l) && !names.some(n => letters(l).includes(letters(n)) || letters(n).includes(letters(l)))))
   const inboxes = new Set<string>()
   const printedAnywhere = (email: string) => pages.some(pg => addressPlaces(pg, email).length)
   const keptEmail = (person: typeof people[number]): string | null => {
@@ -274,13 +319,19 @@ function checkCompany(company: TeamCompany, reply: Reply): TeamRead {
     if (!pagesWith.length) return null
     // Given to two people: it belongs to neither for sure.
     if (people.filter(q => q.email === email).length > 1) return null
-    // #2406: an address that carries another person's name on this page is theirs, not this person's. One that carries the
-    // names of two people (two of the same first name), or of nobody, is this person's only when the page prints it in their
-    // own entry.
-    const others = names.filter(n => n !== person.name && fits(local, n))
-    if (!others.length && fits(local, person.name)) return email
+    // #2406: an address made of another person's name is theirs, not this person's, whether the read listed them or the pages
+    // only print their name. One made of this person's own name and nobody else's is theirs. One that carries the names of two
+    // people, or only a surname or first name they share with a colleague (peder.rask@ for Lise Rask), or of nobody, is this
+    // person's only when the page prints it in their own entry.
+    // Every two capitalised words side by side are read as a name too, for cards run together on one line (enrich.ts). The person
+    // is named as the page spells them, so their own name in capitals or with its accents is not someone else's.
+    if (pagesWith.some(pg => otherPersonFits(pg.raw, pg.raw.slice(...nameSpans(pg, person.name)[0]!), email))) return null
+    const self = letters(person.name)
+    const others = [...names, ...printedNames()].filter(n => !letters(n).includes(self) && fits(local, n))
+    if (others.some(n => nameBound(local, n)) && !nameBound(local, person.name)) return null
+    if (!others.length && nameBound(local, person.name)) return email
     if (others.length && !fits(local, person.name)) return null
-    return pagesWith.some(pg => inOwnEntry(pg, email, person.name, names, addressAfterName(pg))) ? email : null
+    return pagesWith.some(pg => inOwnEntry(pg, email, person.name, names, addressAfterName(pg), unlistedNames())) ? email : null
   }
   const kept: TeamPerson[] = people.map(person => ({ name: person.name, title: person.title, email: keptEmail(person), source_url: person.page.url }))
   for (const raw of reply.inboxes.slice(0, 20)) {
@@ -308,9 +359,13 @@ export async function readTeams(companies: TeamCompany[], ask: TeamAsk, o: { tog
         continue
       }
       rows.push(...read)
-      await o.onRead?.(read)
+      // A caller that fails to take rows stops the reads as a failed ask does, so no question is asked with nobody to take it.
+      try { await o.onRead?.(read) } catch (error) { next = prompts.length; throw error }
     }
   }
-  await Promise.all(Array.from({ length: Math.max(1, Math.min(o.together ?? 8, prompts.length)) }, worker))
+  // Every worker is waited for, also after one has failed: a question still out is this read's spend until it is answered.
+  const ends = await Promise.allSettled(Array.from({ length: Math.max(1, Math.min(o.together ?? 8, prompts.length)) }, worker))
+  const failed = ends.find(end => end.status === 'rejected')
+  if (failed) throw failed.reason
   return rows
 }

@@ -494,9 +494,9 @@ def claude_code_complete(payload, *, run=None, environ=None, now=None):
     kind = payload.get('response_kind')
     if kind is not None and (not isinstance(kind, str) or kind not in SCHEMAS):
         raise ValueError('unsupported_response_kind')
-    # A call that names another model the gateway offers (a team read on the small one) is answered by it.
+    # A team read is answered by the small model it names; every other kind as before.
     named = payload.get('model', MODEL)
-    model = named if named != MODEL else environ.get('DAZL_CLAUDE_CODE_MODEL') or CLAUDE_CODE_MODEL
+    model = named if kind == 'buyer_team_read' and named != MODEL else environ.get('DAZL_CLAUDE_CODE_MODEL') or CLAUDE_CODE_MODEL
     command = claude_command(environ) + ['-p', '--model', model, '--effort', 'low',
         '--restricted', '--safe-mode', '--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands', '--no-chrome',
         '--no-session-persistence', '--permission-mode', 'dontAsk', '--permission-prompts', 'none', '--tools', '',
@@ -542,7 +542,7 @@ def claude_code_complete(payload, *, run=None, environ=None, now=None):
         raise ClaudeFailed(502)
     usage = result.get('usage') if isinstance(result.get('usage'), dict) else {}
     models = list(result.get('modelUsage') or {})
-    return {'response': text, 'model': models[0] if models else CLAUDE_CODE_MODEL,
+    return {'response': text, 'model': models[0] if models else model,
             'usage': {'input_tokens': int(usage.get('input_tokens') or 0), 'output_tokens': int(usage.get('output_tokens') or 0)}, 'stop_reason': 'end_turn'}
 
 
