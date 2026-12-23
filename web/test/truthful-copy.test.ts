@@ -39,7 +39,7 @@ function pageModule(path: string, imports: Record<string, unknown>): { default: 
 const component = (path: string, imports: Record<string, unknown>) => pageModule(path, imports).default
 const text = (html: string) => html.replace(/<[^>]+>/g, '').replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/\s+/g, ' ')
 
-const KEPT = "This search didn't use up a free search."
+const KEPT = "You weren't charged, and this search didn't use up a free search."
 const NOW = 1_800_000_000
 function store() {
   const raw = new Database(':memory:'); migrateAllSqlite(raw)

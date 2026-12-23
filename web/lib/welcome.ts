@@ -82,11 +82,14 @@ function suggestion(read: WelcomeRead) {
   const place = welcomePlace(read.where)
   const industry = read.who.length && read.industries.length ? ' in ' + join(read.industries) : ''
   const size = read.sizes.length ? ', ' + join(read.sizes) : ''
-  for (let count = buyers.length; count > 0; count--) {
+  // Leave room for what to skip, so the search and its exclusions are sent together. When they cannot both fit, the search wins:
+  // the saved target still carries every exclusion.
+  const skip = read.exclude.length ? ('. ' + SKIP_LABEL + read.exclude.join('; ')).length : 0
+  for (const limit of [600 - skip, 600]) for (let count = buyers.length; count > 0; count--) {
     const groups = buyers.slice(0, count)
     for (const detail of [industry + size, industry, '']) {
       const query = join(groups) + detail + place
-      if (query.length > 600) continue
+      if (query.length > limit) continue
       const who = read.who.length ? groups : []
       const industries = !read.who.length ? groups : industry && detail ? read.industries : []
       const sizes = size && detail === industry + size ? read.sizes : []
@@ -119,11 +122,18 @@ type KeepCriteria = { signals: boolean; exclude: boolean }
 export function firstSearchBrief(read: WelcomeRead, query: string, keep?: KeepCriteria): string | null {
   const search = welcomeSearch(query)
   const buyer = welcomeBuyer(read, search, keep)
-  const parts = [search]
-  if (buyer.signals?.length) parts.push(SIGNAL_LABEL + buyer.signals.join('; '))
-  if (buyer.exclude?.length) parts.push(SKIP_LABEL + buyer.exclude.join('; '))
-  const brief = parts.join('. ')
-  return brief.length <= 600 ? brief : null
+  const signals = [...buyer.signals ?? []], exclude = [...buyer.exclude ?? []]
+  const suggested = search === suggestion(read)?.query
+  // The brief has 600 characters. A search the person wrote or chose filters for is never shortened behind their back: they are asked
+  // to. dazl's own suggestion must never stop them, so its signs, then its exclusions, are left out whole and from the end. Nothing is
+  // lost: the saved target holds them all, and the search adds the target's filters to the brief (lib/scan/brief-parts.ts).
+  for (;;) {
+    const brief = [search, signals.length ? SIGNAL_LABEL + signals.join('; ') : '', exclude.length ? SKIP_LABEL + exclude.join('; ') : ''].filter(Boolean).join('. ')
+    if (brief.length <= 600) return brief
+    if (!suggested) return null
+    if (signals.length) signals.pop()
+    else exclude.pop()
+  }
 }
 
 /** A rewritten audience keeps only criteria the seller explicitly selected for it. */
