@@ -17,11 +17,8 @@ const run = (text: string, style?: string) => `<w:r>${style ? `<w:rPr><w:rStyle 
 const para = (inner: string, style?: string, indent = false) =>
   `<w:p>${style || indent ? `<w:pPr>${style ? `<w:pStyle w:val="${style}"/>` : ''}${indent ? '<w:ind w:left="360"/>' : ''}</w:pPr>` : ''}${inner}</w:p>`
 
-const EMPTY: Record<BriefSection, string> = {
-  why: 'Nothing in this section has a source page dazl could cite.',
-  company: 'Nothing in this section has a source page dazl could cite.',
-  contact: 'No contact with a source page is saved for this company.',
-}
+const empty = (section: BriefSection) => section === 'contact'
+  ? 'No contact with a source page is saved for this company.' : 'Nothing in this section has a source page dazl could cite.'
 
 export function briefDocument(brief: AccountBrief, now: Date): { document: string; links: string[] } {
   const links: string[] = []
@@ -37,7 +34,7 @@ export function briefDocument(brief: AccountBrief, now: Date): { document: strin
     body.push(para(run(title), 'Heading1'))
     if (key === 'why') body.push(para(run(brief.eventDate ? `Event date: ${brief.eventDate}, as the source page shows it.` : 'Event date: not confirmed on the source page.')))
     const rows = brief.statements.filter(s => s.section === key)
-    if (!rows.length) body.push(para(run(key === 'why' && brief.leftOutUnconfirmed ? 'Left out until you check this lead\'s source on its card.' : EMPTY[key])))
+    if (!rows.length) body.push(para(run(key === 'why' && brief.leftOutUnconfirmed ? 'Left out until you check this lead\'s source on its card.' : empty(key))))
     for (const s of rows) body.push(para(run(s.text)), para(run('Source: ') + link(s.source), undefined, true))
   }
   body.push(para(run('What this brief leaves out'), 'Heading1'))

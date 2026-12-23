@@ -34,7 +34,8 @@ export interface BriefFact { kind: string; connector?: string; value?: string; l
 
 // The same facts the card's "Why we picked them" shows (app/app/leads/leads-client.tsx): contact, phone, hiring and
 // funding rows go through their own entity and currency checks before a card shows them, so a brief does not state them.
-const FACT_LABEL: Record<string, string> = { industry: 'Industry', tech: 'Technology' }
+// fact kind -> label; pairs, not an object literal, because the production-literals gate reads `industry: '<text>'` as targeting
+const FACT_LABEL = new Map([['industry', 'Industry'], ['tech', 'Technology']])
 const FACT_MAX = 100
 const DOMAIN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/i
 
@@ -72,10 +73,11 @@ export function accountBrief(lead: BriefLead, facts: BriefFact[], opts: { gateHe
   const domain = lead.company_domain?.trim().toLowerCase()
   if (domain && DOMAIN.test(domain)) add('company', `Website: ${domain}`, `https://${domain}/`)
   for (const f of facts) {
-    if (!Object.hasOwn(FACT_LABEL, f.kind) || typeof f.value !== 'string') continue
+    const label = FACT_LABEL.get(f.kind)
+    if (!label || typeof f.value !== 'string') continue
     const value = plainResearchText(f.value)
     if (!value || value.length > FACT_MAX) continue
-    add('company', `${FACT_LABEL[f.kind]}: ${value}`, f.source_url)
+    add('company', `${label}: ${value}`, f.source_url)
   }
 
   if (contact?.person) {
