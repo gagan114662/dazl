@@ -9,7 +9,7 @@ import path from 'node:path'
 const require = createRequire(import.meta.url)
 const esbuild = require('esbuild')
 const { chromium } = require('playwright')
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 
 test('#2084: a completed search renders its actual actionable signal status', async () => {
   const out = execFileSync(process.execPath, [

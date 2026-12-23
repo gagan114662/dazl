@@ -2107,8 +2107,9 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
       const uncertain = spendAttemptUncertain() || uncertainSpend.has(job) || hasUnsettledCall(db, job) ||
         (error instanceof ProviderError && error.charge === 'uncertain')
       const rejected = spendAttemptRejected()
-      if (!uncharged || uncertain || rejected !== null) {
+      if (!uncharged || uncertain || rejected !== null || (error instanceof ProviderError && error.kind === 'auth')) {
         const code = uncertain ? 'accounting_uncertain'
+          : error instanceof ProviderError && error.kind === 'auth' ? 'key_rejected'
           : rejected !== null ? rejectionCode(rejected)
           : error instanceof ProviderError && error.charge === 'rejected' ? rejectionCode(error.status)
           : error instanceof SpendRefused ? refusalCode(error, ledger) : 'source_error'

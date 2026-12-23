@@ -15,7 +15,7 @@ import { acceptReadConsent } from '../../lib/outreach/replies.ts'
 
 const origin = 'http://localhost'
 const master = randomBytes(32)
-const wires = new Map<string, { dial: ImapDial; lookups: number; dials: number }>()
+const wires = new Map<string, { dial: ImapDial; lookups: number; dials: number; commands: string[] }>()
 let networkAttempts = 0
 
 beforeEach(() => {
@@ -56,8 +56,7 @@ export function syncWithWire(db: Database.Database, tenant: string, deps: Mailbo
   })
 }
 
-// One redacted RFC-style reply. The read-only command contract is covered by imap-monitor-2122.test.ts.
-function replyWire(reference: string, excerpt: string, now: Date): ImapDial {
+function replyWire(reference: string, excerpt: string, now: Date, commands: string[]): ImapDial {
   const headers = `In-Reply-To: ${reference}\r\n\r\n`
   const raw = `In-Reply-To: ${reference}\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n${excerpt}\r\n`
   const [, day, month, year, time] = now.toUTCString().split(' ')
@@ -72,6 +71,7 @@ function replyWire(reference: string, excerpt: string, now: Date): ImapDial {
       write(line) {
         const [tag, ...parts] = line.trimEnd().split(' ')
         const command = parts.join(' ')
+        commands.push(command.startsWith('LOGIN ') ? 'LOGIN' : command)
         const fetch = (section: string, data: string) =>
           `* 1 FETCH (UID 4 ${date} RFC822.SIZE ${Buffer.byteLength(raw)} ${section}<0> {${Buffer.byteLength(data)}}\r\n${data})\r\n`
         let response = ''
@@ -116,12 +116,22 @@ async function installMailbox(raw: Database.Database, tenant: string, consent: b
     (id, tenant_id, lead_id, to_email, subject, body, status, smtp_message_id, sent_from, sent_at)
     VALUES (?, ?, ?, '', 'Following up', 'Would you have time to take a look?', 'sent', ?, ?, ?)`)
     .run(sent, tenant, randomBytes(12).toString('hex'), reference, mailbox, Math.floor(now.getTime() / 1000) - 60)
-  wires.set(tenant, { dial: replyWire(reference, excerpt, now), lookups: 0, dials: 0 })
+  const commands: string[] = []
+  wires.set(tenant, { dial: replyWire(reference, excerpt, now, commands), lookups: 0, dials: 0, commands })
   return { tenant, sent, excerpt }
 }
 
 function storedReplies(raw: Database.Database) {
   return raw.prepare('SELECT tenant_id AS tenant, outreach_message_id AS sent, excerpt FROM inbound_messages').all()
+}
+function assertReadOnly(tenant: string) {
+  const commands = wires.get(tenant)!.commands
+  assert.ok(commands.includes('EXAMINE INBOX'))
+  assert.ok(commands.some(command => command.startsWith('UID SEARCH ')))
+  assert.ok(commands.some(command => command.startsWith('UID FETCH ')))
+  for (const command of commands) {
+    assert.match(command, /^(?:LOGIN|EXAMINE INBOX|UID SEARCH .+|UID FETCH .+BODY\.PEEK\[.+|LOGOUT)$/)
+  }
 }
 function assertNoAccess(tenant: string) {
   const wire = wires.get(tenant)!
@@ -147,6 +157,7 @@ test('#2122 tick discovers IMAP-only workspaces, ingests a reply and records no 
   const progress = raw.prepare('SELECT tenant_id, kind, last_outcome FROM scheduler_progress ORDER BY tenant_id, kind').all()
   assert.deepEqual(progress, [{ tenant_id: expected.tenant, kind: 'reply_sync', last_outcome: 'success' }])
   assert.deepEqual([result.ok, result.tenants, result.tenant_holds, result.tenant_failures, result.first_touches, result.sequences], [true, 1, 0, 0, 0, 0])
+  assertReadOnly('scheduled')
   assertNoAccess('no-consent')
   assertNoAccess('no-incoming-server')
   t.diagnostic(`HTTP ${response.status}; inbound rows: ${rows.length}; successful reply stages: ${progress.length}; sending stages: 0`)
@@ -169,6 +180,7 @@ test('#2122 Check now counts and stores a distinct reply through the real IMAP r
   const rows = storedReplies(raw)
   assert.deepEqual(rows, [expected], 'Check now stores the referenced reply, not just a successful response')
   assert.deepEqual([result.ok, result.sync.replies, result.sync.error, result.followups], [true, 1, undefined, null])
+  assertReadOnly('manual')
   t.diagnostic(`HTTP ${response.status}; reported replies: ${result.sync.replies}; inbound rows: ${rows.length}; follow-ups: 0`)
 })
 

@@ -180,6 +180,8 @@ for (const [label, provider] of [
 for (const [label, failure, error] of [
   ['an uncertain charge', new ProviderError('retry', 'subscription_link_failed', 'uncertain'), 'accounting_uncertain'],
   ['a provider rejection', new ProviderError('retry', 'subscription_link_refused', 'rejected', 429), 'provider_rate_limited'],
+  ['a rejected key', new ProviderError('auth', 'key rejected', 'rejected', 401), 'key_rejected'],
+  ['an uncharged rejected key', new ProviderError('auth', 'key rejected', 'none', 401), 'key_rejected'],
   ['a spend refusal', new SpendRefused('over_cap'), 'budget_stopped'],
 ] as const) {
   test(`#2084: ${label} stops before discovery`, async () => {

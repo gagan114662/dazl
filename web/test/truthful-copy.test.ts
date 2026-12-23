@@ -3,8 +3,9 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import vm from 'node:vm'
+import { Writable } from 'node:stream'
 import { createElement, type ComponentType } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
+import { renderToPipeableStream, renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
 import Database from 'better-sqlite3'
 import { FREE_BETA_TERMS, PRIVACY } from '../lib/legal/policy.ts'
@@ -68,7 +69,7 @@ test('#2122 the privacy page describes both ways to connect a mailbox, and when 
   assert.match(said, /does not mark, move or delete/)
 })
 
-test('#2122 the home page does not say every email goes from Gmail', () => {
+test('#2122 the home page does not say every email goes from Gmail', async () => {
   const Home = component('app/page.tsx', {
     'next/link': { default: 'a' }, 'next/image': { default: () => null },
     'next/headers': { cookies: async () => ({ get: () => undefined }) },
@@ -77,7 +78,16 @@ test('#2122 the home page does not say every email goes from Gmail', () => {
     '@/lib/auth-gate': { checkSessionWithin: async () => false },
   })
   const Banner = component('app/banner.tsx', {})
-  const page = text(renderToStaticMarkup(createElement(Home)))
+  const rendered = await new Promise<string>((resolve, reject) => {
+    let html = ''
+    const sink = new Writable({
+      write(chunk, _encoding, done) { html += chunk.toString(); done() },
+      final(done) { resolve(html); done() },
+    })
+    sink.on('error', reject)
+    const stream = renderToPipeableStream(createElement(Home), { onAllReady() { stream.pipe(sink) }, onError: reject })
+  })
+  const page = text(rendered)
   const banner = text(renderToStaticMarkup(createElement(Banner)))
   assert.equal((page.match(/own Gmail/g) ?? []).length, 1)
   assert.ok(page.includes('dazl uses Google APIs only to sign you in and to send emails you approve from your own Gmail.'))

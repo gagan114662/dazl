@@ -76,7 +76,7 @@ test('#2084 #1862 #1727 #1042: rendered notices belong to the current job and we
   assert.ok(signalSection.includes('the search model receives this wording as written if the search runs'))
   assert.ok(signalSection.includes('href="/app/business"'))
   assert.equal(signalCount(renderLeads({ ...base, outcomeNotes: { ...notes, job: other } })), 0, 'signal for another job')
-  for (const status of ['running', 'failed']) assert.equal(signalCount(renderLeads({ ...base, status })), 0, `signal while ${status}`)
+  for (const status of ['', 'loading', 'pending', 'queued', 'running', 'enriching', 'failed']) assert.equal(signalCount(renderLeads({ ...base, status })), 0, `signal while ${status || 'unset'}`)
   for (const wordings of [null, []]) assert.equal(signalCount(renderLeads({ ...base, outcomeNotes: { ...notes, wordings } })), 0)
   const free = { job, freeSearchKept: true, wordings: null }
   const count = (html: string) => (html.match(/data-testid="free-search-not-used"/g) ?? []).length

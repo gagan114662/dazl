@@ -12,7 +12,7 @@ if (process.env.DAZL_SIGNAL_BOUNDARY === 'control') {
   const supplied = scanOutcome({ ...record, wordings: readings })
   assert.deepEqual(supplied.wordings, readings)
   assert.deepEqual({ ...supplied, wordings: undefined }, { ...base, wordings: undefined })
-} else if (process.env.DAZL_SIGNAL_BOUNDARY === 'wordings') {
+} else if (['wordings', 'wordings-control'].includes(process.env.DAZL_SIGNAL_BOUNDARY)) {
   const { readHiringWording } = await import('../../lib/scan/signal-wordings.ts')
   const roleOk = role => /^SDRs?$/i.test(role)
   assert.deepEqual(readHiringWording('stellt SDRs ein', roleOk), { state: 'hiring', role: 'SDRs' })
