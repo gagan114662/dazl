@@ -14,7 +14,7 @@ import { SEARCH_FORM_HREF } from './search-entry.ts'
 // - running: still searching or finishing.
 export type RunGroup = 'running' | 'technical' | 'extraction' | 'no_match' | 'results'
 // partial: the scan's own cause when its result is partial (lib/scan/scan-outcome.ts); kept through currentRun, which may replace the detail.
-export interface RunStatus { group: RunGroup; tag: string; kind: ScanOutcomeKind; label: string; detail: string | null; next: { text: string; href: string; rerun?: true } | null; partial?: string | null; spend_limit?: true; save_failed?: true; ended_early?: ScanOutcome['ended_early'] }
+export interface RunStatus { group: RunGroup; tag: string; kind: ScanOutcomeKind; label: string; detail: string | null; next: { text: string; href: string; rerun?: true } | null; partial?: string | null; spend_limit?: true; save_failed?: true; ended_early?: ScanOutcome['ended_early']; free_search_kept?: true }
 
 const GROUP: Record<ScanOutcomeKind, RunGroup> = {
   running: 'running', enriching: 'running',
@@ -34,7 +34,7 @@ const TAG: Record<ScanOutcomeKind, string> = {
 // leads = the run's saved lead count when known: an older run that did not record its check counts but did save leads
 // has results (its counts are what is missing), so it keeps the pipeline's next action.
 export function runStatus(o: ScanOutcome, leads?: number | null): RunStatus {
-  const partial = { ...(o.save_failed ? { save_failed: true as const } : {}), ...(o.partial ? { partial: o.partial } : {}), ...(o.spend_limit ? { spend_limit: true as const } : {}), ...(o.ended_early ? { ended_early: o.ended_early } : {}) }
+  const partial = { ...(o.save_failed ? { save_failed: true as const } : {}), ...(o.partial ? { partial: o.partial } : {}), ...(o.spend_limit ? { spend_limit: true as const } : {}), ...(o.ended_early ? { ended_early: o.ended_early } : {}), ...(o.free_search_kept ? { free_search_kept: true as const } : {}) }
   if (o.kind === 'unrecorded' && (leads ?? 0) > 0) return { group: 'results', tag: 'Leads found (counts not recorded)', kind: o.kind, label: o.label, detail: o.detail ?? null, next: o.next, ...partial }
   return { group: GROUP[o.kind], tag: TAG[o.kind], kind: o.kind, label: o.label, detail: o.detail ?? null, next: o.next, ...partial }
 }
