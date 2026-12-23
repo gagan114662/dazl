@@ -56,7 +56,7 @@ export function actionMessage(action: string, ok: boolean, body: unknown): strin
   const err = named
   if (err === 'reading_not_enabled') return 'Replies were not checked: reply reading is off.'
   if (err === 'gmail_unavailable') return 'Replies were not checked: Gmail could not be reached. Try again, or reconnect Gmail.'
-  if (err === 'imap_sign_in_failed') return 'Replies were not checked: your mailbox refused the app password or Microsoft sign-in it was connected with. Connect it again in Settings.'
+  if (err === 'imap_sign_in_failed') return 'Replies were not checked: your mailbox refused the app password. Connect it again with a new one.'
   if (err === 'imap_unavailable') return 'Replies were not checked: your mailbox could not be reached. Try again later.'
   if (err) return 'Replies were not checked. Try again later.'
   return 'Checked replies.'

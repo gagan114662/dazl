@@ -65,7 +65,7 @@ const ERR: Record<string, string> = Object.assign(Object.create(null), {
   lead_needs_review: 'This lead needs your review again. Check its source on Leads first; until then this draft cannot be approved or sent.',
   already_sending: 'This message is already being sent.',
   send_outcome_unknown: 'Your mailbox did not confirm that send. Check your Sent folder before trying again. An empty Sent folder alone does not show it was not delivered.',
-  smtp_sign_in_failed: 'Your mailbox refused the sign-in. Nothing was sent. Connect it again in Settings, then try again.',
+  smtp_sign_in_failed: 'Your mailbox refused the sign-in. Nothing was sent. Check the app password in Settings, then try again.',
   smtp_rejected: 'Your mailbox refused this email before sending it. Nothing was sent.',
   smtp_unavailable: 'Your mailbox could not be reached just now. Nothing was sent. Try again in a minute.',
   sender_changed: 'The mailbox you send from changed. Nothing was sent. Check Settings, then try again.',
