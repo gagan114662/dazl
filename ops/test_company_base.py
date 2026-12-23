@@ -118,6 +118,12 @@ class Lists(unittest.TestCase):
         self.assertFalse(got['c']['own_site'])
         self.assertTrue(got['9']['own_site'])
 
+    def test_listings_joined_one_to_the_next_are_one_company_however_long_the_chain(self):
+        # each listing shares a street with the one before or a phone with the one after: one company, ten addresses
+        rows = [place(f'{k:02}', 'Harbour Hotel', address=f'{k // 2} Quay', city='Whitby', phone=f'+44 113 496 {(k + 1) // 2:04}') for k in range(20)]
+        made, got = built(rows)
+        self.assertEqual((made['total'], made['listings'], [r['locations'] for r in got.values()]), (1, 20, [10]))
+
     def test_the_seller_known_companies_and_chains_are_left_out_and_the_reachable_come_first(self):
         rows = [place('1', 'Seller Hotel', 'https://www.seller.example/'), place('2', 'Known Hotel'), place('3', 'No Site Hotel', confidence=0.99),
                 place('4', 'Quiet Hotel', 'https://quiethotel.example'), place('5', 'Best Hotel', 'https://besthotel.example', email='a@besthotel.example'),
@@ -184,6 +190,18 @@ class Lists(unittest.TestCase):
             self.assertEqual([made['rows'][0]['id'], ids[0], ids[60_000], ids[60_001]], ['b0000000', 'b0000000', 'b0119998', 'b0000003'])
             self.assertEqual(list((Path(folder) / 'building').iterdir()), [], 'the working copy of a build is removed')
 
+    def test_a_list_stopped_part_way_leaves_nothing_behind(self):
+        with tempfile.TemporaryDirectory() as folder:
+            release_copy(folder, [place(f'{i:04}', f'Hotel {i}') for i in range(50)])
+            store = base.Base(folder)
+            def room():  # the disk fills once the list's lines are written, before they are compressed
+                if any(store.building.glob('*.rows')):
+                    raise base.Unusable('not_enough_disk')
+            with mock.patch.object(store, 'room', room), self.assertRaisesRegex(base.Unusable, 'not_enough_disk'):
+                store.build(question())
+            self.assertEqual([p.name for p in store.lists.iterdir()], [], 'no list and no part of one')
+            self.assertEqual([p.name for p in store.building.iterdir()], [], 'and no working files')
+
 
 def awkward(pick):
     """One listing's texts as directories write them, with the spaces, schemes, ports, symbols and odd letters that trip parsers.
@@ -240,7 +258,7 @@ class Store(unittest.IsolatedAsyncioTestCase):
         async with TestClient(TestServer(transport_launcher.search_app(companies='http://127.0.0.1:9'))) as client:
             self.assertEqual((await client.get('/companies/categories')).status, 503)
 
-    async def test_a_list_needs_room_on_disk_and_a_stopped_one_leaves_nothing_behind(self):
+    async def test_a_list_needs_room_on_disk_and_what_a_stopped_service_left_goes_at_start(self):
         from aiohttp.test_utils import TestClient, TestServer
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / 'categories.json').write_text(json.dumps({'release': RELEASE, 'tree': TREE}))
