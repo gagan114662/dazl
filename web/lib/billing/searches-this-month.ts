@@ -10,19 +10,26 @@ import { freeSearchUse, proAllowanceFor, type LedgerRow } from './trial-budget.t
 // counts and what was recorded for it. Read-only, tenant-scoped (every member of the workspace reads it, as the Leads history).
 // Each fact comes from the record its counter already reads, never a second rule:
 //   - a Dazl-paid search (funded_by 'trial': a free search, or a Pro plan's included search) is used, given back or still
-//     settling by its reservation (trial-budget.ts freeSearchUse, the rule the free-search count uses);
+//     settling by its reservation (trial-budget.ts freeSearchUse, the rule the free-search count uses). Which count it drew on
+//     follows admission: on a Pro plan a search started by hand is an included search (POST /api/scan admits it with
+//     includedPlan), and any other Dazl-paid search is admitted by the free rules yet still counts toward the month's
+//     included searches (proMonthLedger counts every Dazl-paid search). No search records the plan it ran under, so a plan
+//     change during the month is read as the current plan;
 //   - any other search counts toward the plan's monthly count by COUNTED_SCAN_SQL (lib/plans.ts, the quota's own predicate);
 //   - its recorded cost is the job's one cost (job-cost.ts, #1517), and paid steps that never reported a cost are the per-call
 //     ledger's 'reserved' rows, counted the way the Leads history counts them;
 //   - its limit is the most the cap ledger lets it reserve (spend_cap_usd), lowered to a free search's own reserve.
 export type SearchStart = 'you' | 'recurring' | 'import'
 export type SearchUse = 'free_used' | 'free_given_back' | 'free_settling' | 'counted' | 'not_counted' | 'unknown'
+// The Dazl-paid count a search drew on (null when the workspace's own connection paid).
+export type DrawsOn = 'free' | 'included' | 'free_and_included' | null
 export interface MonthSearch {
   id: string; at: number; started: SearchStart; status: string; error: string | null; use: SearchUse; paid_by_dazl: boolean
-  cost_usd: number | null; unsettled_steps: number; unsettled_usd: number; limit_usd: number | null
+  draws_on: DrawsOn; cost_usd: number | null; unsettled_steps: number; unsettled_usd: number; limit_usd: number | null
 }
-// allowance: which count the month's reset matters to. 'included' = a Pro plan with included searches, 'own' = a workspace with
-// its own provider connection (the monthly count), 'free' = free searches only, which are per account and never start again.
+// allowance: which count the month's reset matters to. 'own' = a workspace with its own provider connection, whose searches
+// run on it whatever the plan (POST /api/scan funds by dazl only without one), so the monthly count; 'included' = a Pro plan
+// with included searches; 'free' = free searches only, which are per account and never start again.
 export interface SearchesThisMonth { since: number; resets_at: number; allowance: 'included' | 'own' | 'free'; searches: MonthSearch[]; more: boolean }
 
 // A month holds at most this many rows on the page; `more` says the month has older ones beyond them.
@@ -66,7 +73,7 @@ export async function searchesThisMonth(db: Db, tenantId: string, nowS = Math.fl
        WHERE c.user_id = ? AND c.status = 'reserved' AND c.reserve_usd > 0 AND c.scan_job_id IN (${holes}) GROUP BY c.scan_job_id`, [tenantId, ...ids])) unsettled.set(r.id, { n: Number(r.n), usd: num(r.usd) ?? 0 })
   }
   const pro = await proAllowanceFor(db, tenantId, env)
-  const allowance = pro ? 'included' : await readHasKey(db, tenantId, env) ? 'own' : 'free'
+  const allowance = await readHasKey(db, tenantId, env) ? 'own' : pro ? 'included' : 'free'
   const searches = page.map((j): MonthSearch => {
     const trial = j.funded_by === 'trial'
     const r = trial ? reservations.get(j.id) : undefined
@@ -75,10 +82,11 @@ export async function searchesThisMonth(db: Db, tenantId: string, nowS = Math.fl
       : truthy(j.counted) ? 'counted' : 'not_counted'
     const limits = [num(j.spend_cap_usd), r ? num(r.reserve_usd) : null].filter((v): v is number => v !== null && v > 0)
     const held = unsettled.get(j.id)
+    const started: SearchStart = j.csv_domain ? 'import' : j.watch_id || truthy(j.monitor_run) ? 'recurring' : 'you'
     return {
-      id: j.id, at: Number(j.created_at), started: j.csv_domain ? 'import' : j.watch_id || truthy(j.monitor_run) ? 'recurring' : 'you',
+      id: j.id, at: Number(j.created_at), started,
       status: effectiveStatus({ status: j.status, enrich_started_at: num(j.enrich_started_at), enrich_finished_at: num(j.enrich_finished_at) }, nowS), error: j.error,
-      use, paid_by_dazl: trial, cost_usd: recordedJobCostUsd(j.spend_reserved_usd, j.spend_cap_reserved_usd),
+      use, paid_by_dazl: trial, draws_on: !trial ? null : !pro ? 'free' : started === 'you' ? 'included' : 'free_and_included', cost_usd: recordedJobCostUsd(j.spend_reserved_usd, j.spend_cap_reserved_usd),
       unsettled_steps: held?.n ?? 0, unsettled_usd: held?.usd ?? 0, limit_usd: limits.length ? Math.min(...limits) : null,
     }
   })

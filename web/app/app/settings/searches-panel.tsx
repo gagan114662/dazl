@@ -27,7 +27,7 @@ export default function SearchesPanel() {
       {shown.length > 0 && (
         <ul className="flex flex-col gap-3" data-testid="searches-list">
           {shown.map(s => {
-            const use = searchUseText(s, m.allowance), cost = costText(s, m.allowance)
+            const use = searchUseText(s), cost = costText(s)
             return (
               <li key={s.id} className="text-sm border-t border-[var(--line)] pt-3" data-testid="searches-row">
                 <p className="flex flex-wrap gap-x-2">
