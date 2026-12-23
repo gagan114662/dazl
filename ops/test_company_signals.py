@@ -113,6 +113,26 @@ class FormD(unittest.TestCase):
         self.assertEqual((not_yet['first_sale'], not_yet['date']), (None, '2026-07-08'))
         self.assertIsNone(kept(set_cell('OFFERING', ACQUISITION, 'TOTALOFFERINGAMOUNT', 'Indefinite'))['amount_offered'])
 
+    def test_an_offering_with_nothing_sold_yet_is_not_called_funding(self):
+        unsold = set_cell('OFFERING', '0002154860-26-000001', 'TOTALAMOUNTSOLD', '0')
+        self.assertEqual({s['id']: s['kind'] for s in signals.form_d_signals(data_set(unsold), TODAY)}['0002154860-26-000001'], 'offering')
+
+    def test_a_source_that_changed_is_refused_and_nothing_of_it_is_kept(self):
+        def renamed(tables):
+            tables['FORMDSUBMISSION'][0][2] = 'FILINGDATE'
+
+        def only_funds(tables):
+            for r in tables['OFFERING'][1:]:
+                r[1] = signals.FUND
+        with self.assertRaises(signals.Unreadable):
+            signals.form_d_signals(data_set(renamed), TODAY)
+        with tempfile.TemporaryDirectory() as folder:
+            store = signals.Store(Path(folder) / 'signals.sqlite')
+            for listing, quarter in ((LISTING, data_set(renamed)), (LISTING, data_set(only_funds)), ('<p>This page has moved.</p>', None)):
+                with self.assertRaises(signals.Unreadable):
+                    signals.ingest_form_d(store, lambda url: listing.encode() if url == signals.LISTING else quarter, TODAY, quarters=1)
+            self.assertFalse(store.has('sec-form-d', '2026q3'))
+
     def test_the_newest_data_sets_are_found_on_secs_own_page(self):
         self.assertEqual(signals.quarters_listed(LISTING)[:2], [
             ('2026q3', 'https://www.sec.gov/files/datastandardsinnovation/data/form-d-data-sets/2026q3_d.zip'),
@@ -145,6 +165,8 @@ class Join(unittest.TestCase):
         self.assertEqual(signals.core('Inc.'), '')
         self.assertEqual(signals.us_phone('+1 (512) 555-0170 ext. 12'), '5125550170')
         self.assertEqual(signals.us_phone('5555555555'), '')
+        self.assertEqual(signals.us_phone('1234567890'), '')
+        self.assertEqual(signals.core('The Company'), '')
 
 
 class Store(unittest.TestCase):

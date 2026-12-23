@@ -97,10 +97,11 @@ A signal joins a company only when both carry the same name (legal form, punctua
 phone number, or the same town when only one company there has that name. A name alone
 never joins: many companies share one, and a signal on the wrong company would give it a false date.
 
-The first source is SEC's quarterly Form D data sets (US companies). Each original Form D a company files is one signal: `funding`,
-or `acquisition` when the shares were issued to buy another company. It is dated by SEC's filing date and carries the date of
-first sale when the form states one no later than the filing, the amount sold, and the filing's page on sec.gov. Investment funds
-and amendments are left out. Searches do not read the signals yet; showing them on the list is a later change.
+The first source is SEC's quarterly Form D data sets (US companies). Each original Form D a company files is one signal: `funding`
+when money was raised, `offering` when nothing is sold yet, or `acquisition` when the shares were issued to buy another company. It
+is dated by SEC's filing date and carries the date of first sale when the form states one no later than the filing, the amount sold,
+and the filing's page on sec.gov. Investment funds and amendments are left out. A data set whose columns changed, or that gives no
+signal at all, is refused whole and not marked read. Searches do not read the signals yet; showing them on the list is a later change.
 
 Measured on 2026-12-23 with the four newest data sets (2025 Q4 to 2026 Q3) and the copy of release 2026-12-16.0, on the busy build box:
 

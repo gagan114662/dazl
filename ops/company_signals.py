@@ -9,8 +9,9 @@ AND agree on a second published fact: the same phone number, or the same town wi
 alone never joins, because many companies share a name, and a signal on the wrong company is a false date for it.
 
 The first source is SEC's quarterly Form D data sets (US, free, no key): a company files a Form D within 15 days of the first sale
-of an exempt offering, so it is a dated record of money raised, or of shares issued for an acquisition. Investment funds and
-amendments are left out: a fund is not a buyer, and an amendment re-files an older offering.
+of an exempt offering, so it is a dated record of money raised ('funding'), of an offering with nothing sold yet ('offering'), or of
+shares issued for an acquisition. Investment funds and amendments are left out: a fund is not a buyer, and an amendment re-files an
+older offering.
 
   python company_signals.py ingest [quarters]   read the newest Form D data sets not read yet (default 4: about a year)
   python company_signals.py join                match every signal to the base's current copy
@@ -69,12 +70,23 @@ def dollars(text):
 
 
 def us_phone(text):
-    """The ten digits of a US number, or '' when there are none or they are a stand-in such as 5555555555. An extension is dropped."""
+    """The ten digits of a US number, or '' when there are none or they cannot be one (an area code or exchange starting with 0 or 1,
+    or a stand-in such as 5555555555). An extension is dropped."""
     head = re.split(r'(?i)\s*(?:ext|x|#)\.?\s*\d+\s*$', str(text or ''))[0]
     digits = re.sub(r'\D', '', head)
     if len(digits) == 11 and digits[0] == '1':
         digits = digits[1:]
-    return digits if len(digits) == 10 and len(set(digits)) > 2 else ''
+    return digits if re.fullmatch(r'[2-9]\d\d[2-9]\d{6}', digits) and len(set(digits)) > 2 else ''
+
+
+# The columns read. A data set without one of them is refused whole: SEC renaming a column must stop the read, not store a quarter of nothing.
+COLUMNS = {'FORMDSUBMISSION': {'ACCESSIONNUMBER', 'FILING_DATE', 'SUBMISSIONTYPE', 'TESTORLIVE'},
+           'ISSUERS': {'ACCESSIONNUMBER', 'IS_PRIMARYISSUER_FLAG', 'CIK', 'ENTITYNAME', 'CITY', 'STATEORCOUNTRY', 'ISSUERPHONENUMBER'},
+           'OFFERING': {'ACCESSIONNUMBER', 'INDUSTRYGROUPTYPE', 'SALE_DATE', 'YETTOOCCUR', 'ISBUSINESSCOMBINATIONTRANS', 'TOTALOFFERINGAMOUNT', 'TOTALAMOUNTSOLD'}}
+
+
+class Unreadable(ValueError):
+    """A source answered with something this reader does not know: nothing of it is stored."""
 
 
 def tables(zip_bytes):
@@ -86,10 +98,12 @@ def tables(zip_bytes):
             name = Path(member).stem.upper()
             if name in ('FORMDSUBMISSION', 'ISSUERS', 'OFFERING'):
                 text = z.read(member).decode('utf-8', errors='replace')
-                out[name] = list(csv.DictReader(io.StringIO(text), delimiter='\t', quoting=csv.QUOTE_NONE))
-    missing = {'FORMDSUBMISSION', 'ISSUERS', 'OFFERING'} - set(out)
-    if missing:
-        raise ValueError('form_d_tables_missing')
+                reader = csv.DictReader(io.StringIO(text), delimiter='\t', quoting=csv.QUOTE_NONE)
+                if not COLUMNS[name] <= set(reader.fieldnames or ()):
+                    raise Unreadable('form_d_columns_missing')
+                out[name] = list(reader)
+    if set(out) != set(COLUMNS):
+        raise Unreadable('form_d_tables_missing')
     return out
 
 
@@ -116,8 +130,9 @@ def form_d_signals(zip_bytes, today):
         name = issuer.get('ENTITYNAME', '').strip()[:200]
         if not name:
             continue
-        out.append({'source': SOURCE, 'id': accession, 'kind': 'acquisition' if offering.get('ISBUSINESSCOMBINATIONTRANS') == 'true' else 'funding',
-                    'date': filed.isoformat(), 'first_sale': first_sale and first_sale.isoformat(), 'amount_sold': dollars(offering.get('TOTALAMOUNTSOLD')),
+        sold = dollars(offering.get('TOTALAMOUNTSOLD'))
+        kind = 'acquisition' if offering.get('ISBUSINESSCOMBINATIONTRANS') == 'true' else 'funding' if sold else 'offering'
+        out.append({'source': SOURCE, 'id': accession, 'kind': kind, 'date': filed.isoformat(), 'first_sale': first_sale and first_sale.isoformat(), 'amount_sold': sold,
                     'amount_offered': dollars(offering.get('TOTALOFFERINGAMOUNT')), 'industry': offering.get('INDUSTRYGROUPTYPE') or None, 'name': name,
                     'city': issuer.get('CITY', '').strip()[:100] or None, 'region': f'US-{code}' if us else None, 'country': 'US' if us else None,
                     'phone': us_phone(issuer.get('ISSUERPHONENUMBER')) if us else '',
@@ -128,9 +143,14 @@ def form_d_signals(zip_bytes, today):
 def ingest_form_d(store, fetch, today, quarters=4):
     """Read the newest data sets not read yet. A quarter is stored whole or not at all, so a broken-off run goes on where it stopped."""
     done = {}
-    for quarter, url in quarters_listed(fetch(LISTING).decode('utf-8', errors='replace'))[:quarters]:
+    listed = quarters_listed(fetch(LISTING).decode('utf-8', errors='replace'))
+    if not listed:
+        raise Unreadable('form_d_listing_changed')  # SEC's page lists every quarter since 2008: none found is a changed page, not "up to date"
+    for quarter, url in listed[:quarters]:
         if not store.has(SOURCE, quarter):
             found = form_d_signals(fetch(url), today)
+            if not found:
+                raise Unreadable('form_d_quarter_empty')  # thousands of companies file each quarter: none kept means the reader is wrong
             store.put(SOURCE, quarter, found)
             done[quarter] = len(found)
     return done
@@ -148,8 +168,7 @@ def sec_fetch(url):
 
 def core(name):
     """A company's name without its legal form, a leading "the" or punctuation; '' when nothing is left to tell it apart."""
-    text = LEGAL.sub('', ' ' + folded(name)).strip()
-    text = re.sub(r'^the ', '', text)
+    text = LEGAL.sub('', ' ' + re.sub(r'^the( |$)', '', folded(name))).strip()
     letters = text.replace(' ', '')
     return text if len(letters) >= 3 and not letters.isdigit() else ''
 
@@ -270,9 +289,9 @@ class Store:
 
     def signals_for(self, release, places):
         """{place id: its signals, newest first} for the companies of one release that have any."""
-        out = {}
+        out, places = {}, list(dict.fromkeys(places))
         for i in range(0, len(places), 500):
-            chunk = list(places[i:i + 500])
+            chunk = places[i:i + 500]
             for place, how, data in self.db.execute(
                     f"""select j.place, j.how, s.data from joined j join signal s on s.source = j.source and s.id = j.id
                         where j.release = ? and j.place in ({','.join('?' * len(chunk))}) order by s.date desc, s.id""", (release, *chunk)):
