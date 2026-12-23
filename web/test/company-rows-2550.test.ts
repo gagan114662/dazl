@@ -7,9 +7,10 @@ import { companyRows, type ListedCompany } from '../lib/search/company-base.ts'
 process.env.HERMES_SEARCH_URL = 'http://search.fixture.test:8001'
 const LIST = 'ab'.repeat(12)
 const company = (i: number): ListedCompany => ({ id: `place-${i}`, name: i % 2 ? `Café Größe ${i}` : `東京ホテル ${i}`, category: 'hotel', website: `https://hotel${i}.example/`,
-  own_site: true, listed_email: `desk@hotel${i}.example`, listed_phone: null, address: `${i} Rue de l'Église`, city: 'Montréal', region: 'QC', country: 'CA', locations: 1, sources: ['meta'] })
+  own_site: true, listed_email: `desk@hotel${i}.example`, listed_phone: null, address: `${i} Rue de l'Église`, city: 'Montréal', region: 'QC', country: 'CA', locations: 1, sources: ['meta'], team: null })
 const companies = Array.from({ length: 40 }, (_, i) => company(i))
-const file = (rows: unknown[]) => new TextEncoder().encode([{ id: LIST, release: '2026-12-16.0', kept: rows.length }, ...rows].map(r => JSON.stringify(r) + '\n').join(''))
+// The kept file has no team reads (ops/list_pages.py adds them to a page of a list only), so its rows are written without one.
+const file = (rows: ListedCompany[]) => new TextEncoder().encode([{ id: LIST, release: '2026-12-16.0', kept: rows.length }, ...rows.map(row => Object.fromEntries(Object.entries(row).filter(([key]) => key !== 'team')))].map(r => JSON.stringify(r) + '\n').join(''))
 
 // The answer's bytes in parts of `part`, so lines and the characters in them are split between parts; `hold` stops sending at that byte.
 function host(bytes: Uint8Array, { part = 1, hold = -1 } = {}) {
