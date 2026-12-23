@@ -11,7 +11,7 @@ import { auditAt, autopilotAvailable, CONSENT_VERSION, DEFAULT_DAILY, getState, 
 import { autopilotInBeta } from '../beta.ts'
 import { hasConsent } from './ledger.ts'
 import { recheckSendAuthority } from './send-authority.ts'
-import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, dispatchMailboxHold, recipientAllowed, recipientRefusalCode, testFixtureSend, unsubToken, type Deps, type DomainReviewStatus } from './service.ts'
+import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, dispatchMailboxHold, recipientAllowed, recipientRefusalCode, crossPlayCooldown, testFixtureSend, unsubToken, type Deps, type DomainReviewStatus } from './service.ts'
 import { composeFollowupCopy } from './draft-copy.ts'
 import { llmFollowupText } from './draft-llm.ts'
 import { getMasterKey } from '../secrets.ts'
@@ -78,22 +78,6 @@ export async function runFollowups(db: Database.Database, tenantId: string, busi
     if (!hasConsent(db, tenantId, t.to_email, 'email', 'followup', now)) { skip('no valid consent'); continue }
     if (accountSendCount(db,tenantId,now) >= Math.min(ACCOUNT_SEND_CAP,cur.daily_cap)) return stop('daily_cap')
 
-    // at most once: the claim row is unique per thread and step
-    // The identity check and the claim are one write transaction (the lock the review action takes). A held thread is stopped for good,
-    // like a withdrawn lead confirmation: re-confirming the website does not restart it.
-    // An unreadable review state is a retryable fault: skip this round without stopping the thread.
-    const claim = db.transaction((): { changes: number } | Exclude<DomainReviewStatus, 'ok'> => {
-      const st = domainReviewStatus(db, tenantId, t.lead_id, t.to_email)
-      if (st !== 'ok') return st
-      return db.prepare("INSERT OR IGNORE INTO followup_messages (tenant_id, thread_id, step, status, created_at) VALUES (?, ?, ?, 'sending', ?)").run(tenantId, t.thread_id, t.followups_sent, now)
-    }).immediate()
-    if (claim === 'recipient_provenance_missing') { skip(claim); continue }
-    if (claim === 'unreadable') { skip('review_unreadable'); continue }
-    // A quarantined lead stops its thread for good, like an unconfirmed website (releasing it does not restart it).
-    if (claim === 'quarantined') { db.prepare("UPDATE followup_threads SET stopped = 'lead_quarantined' WHERE tenant_id = ? AND thread_id = ? AND stopped IS NULL").run(tenantId, t.thread_id); skip('lead_quarantined'); continue }
-    if (claim === 'required') { db.prepare("UPDATE followup_threads SET stopped = 'domain_unconfirmed' WHERE tenant_id = ? AND thread_id = ? AND stopped IS NULL").run(tenantId, t.thread_id); skip('domain_unconfirmed'); continue }
-    if (claim.changes !== 1) { skip('already claimed'); continue }
-    if (accountSendCount(db,tenantId,now) > Math.min(ACCOUNT_SEND_CAP,cur.daily_cap)) { db.prepare('DELETE FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND step = ?').run(tenantId,t.thread_id,t.followups_sent); return stop('daily_cap') }
     // A lead can have another message. A warm reply belongs to the sent
     // first touch in this exact workspace, thread and recipient mailbox.
     const original = () => db.prepare(`SELECT m.id, m.subject, m.test, l.name, l.company, l.signal, l.source_url
@@ -103,7 +87,25 @@ export async function runFollowups(db: Database.Database, tenantId: string, busi
       .get(tenantId, t.lead_id, t.to_email, t.thread_id) as
       { id: string; subject: string; test: number; name: string; company: string; signal: string; source_url: string } | undefined
     const orig = original()
-    if (!orig) { db.prepare('DELETE FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND step = ?').run(tenantId, t.thread_id, t.followups_sent); skip('original missing'); continue }
+    if (!orig) { skip('original missing'); continue }
+
+    // A website rejection retires the thread. A cooldown or an unreadable review only delays it.
+    // The claim and both checks share the write lock with website review and other plays' claims.
+    const claim = db.transaction((): { changes: number } | Exclude<DomainReviewStatus, 'ok'> | NonNullable<ReturnType<typeof crossPlayCooldown>> => {
+      const st = domainReviewStatus(db, tenantId, t.lead_id, t.to_email)
+      if (st !== 'ok') return st
+      const cooldown = testFixtureSend(db, tenantId, { to_email: t.to_email, test: orig.test }) ? null : crossPlayCooldown(db, tenantId, t.to_email, t.lead_id, now)
+      if (cooldown) return cooldown
+      return db.prepare("INSERT OR IGNORE INTO followup_messages (tenant_id, thread_id, step, status, created_at) VALUES (?, ?, ?, 'sending', ?)").run(tenantId, t.thread_id, t.followups_sent, now)
+    }).immediate()
+    if (claim === 'recipient_provenance_missing') { skip(claim); continue }
+    if (claim === 'unreadable') { skip('review_unreadable'); continue }
+    // A quarantined lead stops its thread for good, like an unconfirmed website (releasing it does not restart it).
+    if (claim === 'quarantined') { db.prepare("UPDATE followup_threads SET stopped = 'lead_quarantined' WHERE tenant_id = ? AND thread_id = ? AND stopped IS NULL").run(tenantId, t.thread_id); skip('lead_quarantined'); continue }
+    if (claim === 'required') { db.prepare("UPDATE followup_threads SET stopped = 'domain_unconfirmed' WHERE tenant_id = ? AND thread_id = ? AND stopped IS NULL").run(tenantId, t.thread_id); skip('domain_unconfirmed'); continue }
+    if (typeof claim === 'string') { skip(claim); continue }
+    if (claim.changes !== 1) { skip('already claimed'); continue }
+    if (accountSendCount(db,tenantId,now) > Math.min(ACCOUNT_SEND_CAP,cur.daily_cap)) { db.prepare('DELETE FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND step = ?').run(tenantId,t.thread_id,t.followups_sent); return stop('daily_cap') }
     // #413: stale safety ingest holds the follow-up (claim row removed, thread untouched) until reply_sync recovers.
     if (!testFixtureSend(db, tenantId, { to_email: t.to_email, test: orig.test }) && replySafetyStale(db, tenantId, t.to_email, now)) { db.prepare('DELETE FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND step = ?').run(tenantId, t.thread_id, t.followups_sent); skip('reply_sync_stale'); continue }
     const master = d.master ?? getMasterKey()

@@ -17,7 +17,7 @@ import { auditAt, getState, pause } from './autopilot.ts'
 import { grantConsent } from './ledger.ts'
 import { recheckSendAuthority } from './send-authority.ts'
 import { clearSignalContext } from './attribution.ts'
-import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewHeld, domainHoldCode, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, dispatchMailboxHold, recipientAllowed, recipientRefusalCode, testFixtureSend, testRecipientApproved, unsubToken, type Deps } from './service.ts'
+import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewHeld, domainHoldCode, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, dispatchMailboxHold, recipientAllowed, recipientRefusalCode, crossPlayCooldown, testFixtureSend, testRecipientApproved, unsubToken, type Deps } from './service.ts'
 import { getMasterKey } from '../secrets.ts'
 import { OPTED_OUT_SQL, optedOutParams } from './opt-out-scope.ts'
 import { readKey } from '../llm/key-store.ts'
@@ -544,10 +544,15 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
     // #417: the conversion guard is atomic with the claim (one immediate transaction), so a verification that
     // landed before this transaction blocks the send; one landing after it is stopped by the next boundary.
     const claim = db.transaction(() => {
-      if (!testFixtureSend(db, tenantId, { to_email: s.to_email, test: s.msg_test }) && conversionBlockedNow(db, tenantId, s.to_email)) return null
+      if (!testFixtureSend(db, tenantId, { to_email: s.to_email, test: s.msg_test })) {
+        if (conversionBlockedNow(db, tenantId, s.to_email)) return null
+        const cooldown = crossPlayCooldown(db, tenantId, s.to_email, s.lead_id, now)
+        if (cooldown) return cooldown
+      }
       return db.prepare("UPDATE sequence_steps SET status = 'sending', claimed_at = ? WHERE tenant_id = ? AND sequence_id = ? AND step = ? AND status = 'approved'").run(now, tenantId, s.id, stepRow.step)
     }).immediate()
     if (claim === null) { stopSequenceForThread(db, tenantId, s.lead_id, 'stopped', 'converted', now); skip('converted'); continue }
+    if (typeof claim === 'string') { skip(claim); continue }
     if (claim.changes !== 1) { skip('already claimed'); continue }
     if (sentShared24h() > dailyCap) { db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ?").run(tenantId,s.id,stepRow.step); return stop('daily_cap') }
     const master = d.master ?? getMasterKey()

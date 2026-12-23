@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import GmailGate from '../gmail-gate'
 import { GMAIL_EXPLAINER_PATH } from '@/lib/auth-google-explainer'
 import { followupAsk } from '@/lib/outreach/followup-ask'
+import { ACCOUNT_COOLDOWN_WORDS, RECIPIENT_COOLDOWN_WORDS } from '@/lib/outreach/recipient-cooldown'
 
 interface Thread { thread_id: string; company: string; name: string; to_email: string; last_lead_reply_at: number | null; followups_sent: number; scheduled_at: number | null; next_due_at: number | null; hold: string | null; stopped: string | null }
 interface Sent { thread_id: string; company: string; to_email: string; step: number; status: string; created_at: number }
@@ -55,6 +56,8 @@ export default function FollowupsClient() {
     if (!r.ok) {
       const known: Record<string, string> = {
         suppressed: 'That address unsubscribed or bounced.',
+        recipient_cooldown: RECIPIENT_COOLDOWN_WORDS,
+        account_cooldown: ACCOUNT_COOLDOWN_WORDS,
         already_created: 'A re-open already exists for this thread.',
         send_uncertain: 'This send may already have gone out. Check your Gmail Sent folder before doing anything else.',
         gmail_reconnect_needed: 'Nothing was sent. Your re-open is still a draft.',

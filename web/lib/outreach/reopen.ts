@@ -12,7 +12,7 @@ import { contactPurposeRestricted } from './contact-purpose-db.ts'
 import { currentnessHeld } from './currentness.ts'
 import { accountSendCount, anyUncertainSend, tableExists } from './send-budget.ts'
 import { recheckSendAuthority } from './send-authority.ts'
-import { composeBody, getSettings, isSuppressed, leadHeld, leadHoldCode, dispatchMailboxHold, recipientAllowed, recipientRefusalCode, leadEvidenceEligible, domainReviewHeld, domainHoldCode, OutreachError, testFixtureSend, unsubToken, DAILY_CAP, SENDING_STALE_S, type Deps } from './service.ts'
+import { composeBody, getSettings, isSuppressed, leadHeld, leadHoldCode, dispatchMailboxHold, recipientAllowed, recipientRefusalCode, leadEvidenceEligible, domainReviewHeld, domainHoldCode, OutreachError, crossPlayCooldown, testFixtureSend, unsubToken, DAILY_CAP, SENDING_STALE_S, type Deps } from './service.ts'
 import { norm, replySafetyStale } from './store.ts'
 import { OPTED_OUT_SQL, optedOutParams } from './opt-out-scope.ts'
 
@@ -181,9 +181,14 @@ export async function sendReopen(db: Database.Database, tenantId: string, thread
   const t = qualify(db, tenantId, threadId)
   const orig = db.prepare('SELECT id, subject, test FROM outreach_messages WHERE tenant_id = ? AND lead_id = ?').get(tenantId, t.lead_id) as { id: string; subject: string; test: number } | undefined
   if (!orig) throw new OutreachError('root_missing')
+  const now = d.now ?? Math.floor(Date.now() / 1000)
+  const fixture = testFixtureSend(db, tenantId, { to_email: r.to_email, test: orig.test })
+  if (!fixture) {
+    const cooldown = crossPlayCooldown(db, tenantId, r.to_email, r.lead_id, now)
+    if (cooldown) throw new OutreachError(cooldown)
+  }
   const master = d.master ?? getMasterKey()
   const unsubUrl = `${(d.baseUrl ?? process.env.PUBLIC_BASE_URL ?? 'https://dazl.ai').replace(/\/$/, '')}/api/unsubscribe?t=${unsubToken(orig.id, master)}`
-  const now = d.now ?? Math.floor(Date.now() / 1000)
   let token: string
   let tokenGen: string
   try {
@@ -211,6 +216,10 @@ export async function sendReopen(db: Database.Database, tenantId: string, thread
     const current = getReopen(db, tenantId, threadId)
     if (!current || current.lead_id !== r.lead_id || current.to_email !== r.to_email) throw new OutreachError('draft_changed')
     leadGates(db, tenantId, current)
+    if (!testFixtureSend(db, tenantId, { to_email: current.to_email, test: orig.test })) {
+      const cooldown = crossPlayCooldown(db, tenantId, current.to_email, current.lead_id, now)
+      if (cooldown) throw new OutreachError(cooldown)
+    }
     return db.prepare("UPDATE reopen_messages SET status = 'approved', sent_at = ? WHERE tenant_id = ? AND thread_id = ? AND status = 'draft'").run(now, tenantId, threadId)
   }).immediate()
   if (claimed.changes !== 1) throw new OutreachError(getReopen(db, tenantId, threadId)?.status === 'sent' ? 'already_sent' : 'send_uncertain')
