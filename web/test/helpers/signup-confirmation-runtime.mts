@@ -358,7 +358,7 @@ test('#2259 a sign-up posted straight to the route, as in December, makes no acc
     ['no stamp, taken address', december('script-known@example.test')],
     ['empty stamp (a page rendered without the key)', { ...december('script-new@example.test'), form_stamp: '' }],
     ['altered signature', { ...december('script-new@example.test'), form_stamp: flipped }],
-    ['another server\'s key', { ...december('script-new@example.test'), form_stamp: signUpStamp(now, { DAZL_MASTER_KEY: randomBytes(32).toString('base64') }) }],
+    ['another server\'s key', { ...december('script-new@example.test'), form_stamp: signUpStamp(now, { ...process.env, DAZL_MASTER_KEY: randomBytes(32).toString('base64') }) }],
     ['older than a day', { ...december('script-new@example.test'), form_stamp: signUpStamp(now - SIGNUP_STAMP_TTL_S - 1) }],
     ['issued in the future', { ...december('script-new@example.test'), form_stamp: signUpStamp(now + 120) }],
     ['not a string', { ...december('script-new@example.test'), form_stamp: [page] }],

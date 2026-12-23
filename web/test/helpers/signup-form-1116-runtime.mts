@@ -74,7 +74,7 @@ test('#1116 a cross-site or Origin-less form post is refused and creates nothing
 // #2259: the December script's fields, posted natively without the page's stamp (or with one the page did not issue)
 test('#2259 a native post without the page\'s stamp goes back to the page with ?error=stale and makes or sends nothing', async () => {
   const before = users(), mailed = sentTo.length
-  const { form_stamp: _, ...december } = { ...FIELDS, name: 'Test User', business_name: 'Test Company', email: 'script@fixture-1116.test' }
+  const december = { name: 'Test User', email: 'script@fixture-1116.test', business_name: 'Test Company', password: FIELDS.password }
   for (const fields of [december, { ...december, form_stamp: '' }, { ...december, form_stamp: `${Math.floor(Date.now() / 1000)}.${'A'.repeat(32)}` }]) {
     const res = await signup.POST(formReq(fields))
     assert.equal(res.status, 303); assert.equal(res.headers.get('location'), '/sign-up?error=stale'); noValues(res.headers.get('location')!, fields)
