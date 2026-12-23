@@ -1572,7 +1572,8 @@ async function runJobUntraced(db: Database.Database, job: Job, deps: RunDeps): P
 // the leads; dazl then checks each proof page and stores every lead whose proof names the company as a lead that is SHOWN. What is
 // missing (a date, a person, a website) lowers the lead's confidence and is said on the card; it never hides the lead. A lead whose
 // proof page nobody could confirm goes to review. Nothing here reads the request with rules: the request and the play's offer go to
-// the search model as written. On the first attempt, unread signal wordings may also receive one interpretation beside the original.
+// the search model as written. On the first attempt, unread signal wordings may also receive one interpretation beside the original,
+// only from room the search's budget does not need.
 // On for an ordinary request on the workspace's own Anthropic key. DAZL_DISCOVER_LANE=0 switches it off.
 // A free-trial scan (dazl's own key) uses it only when the trial's per-scan reserve (DAZL_TRIAL_SCAN_RESERVE_USD) is at least
 // DISCOVER_TRIAL_MIN_USD, and then with a smaller search budget so a run fits that reserve. Below that the scan ends as not available.
@@ -1612,6 +1613,16 @@ export function laneSwitchedOn(job: Pick<Job, 'query' | 'csv_domain'>, deps: Pic
 // asked and the built-in finder runs as it always has (it can run on a small budget; the engine cannot be told to).
 const ENGINE_RESERVE_USD = 3        // under the native-search reservation ceiling (US$3.50) and the scan's hard cap (CA$5)
 const ENGINE_MIN_ROOM_USD = 1.5     // the dearest search on the 2026-12-07 benchmark measured US$0.81, before the researchers' own turns
+// The least room each budget of this lane needs (runDiscoverLane): the lead engine, a full run, the trial budget, the smallest budget.
+const DISCOVER_TIER_FLOORS_USD = [ENGINE_MIN_ROOM_USD, DISCOVER_RESERVE_USD, DISCOVER_SMALL_MIN_USD, DISCOVER_TRIAL_MIN_USD]
+// What an optional paid step before the search may use (#2084 review): only the room above the least the search's budget needs, so
+// the step never moves the search to a smaller budget or a budget stop. A search with too little room for any budget gets none.
+// A free trial's guard keeps such a step's worst case until the scan ends, and the trial reserves of US$0.30 and US$0.75 equal two of
+// these floors: a reading made there stopped the US$0.30 trial and gave the US$0.75 trial the smallest budget.
+function roomAboveBudgetUsd(room: number): number {
+  const floors = DISCOVER_TIER_FLOORS_USD.filter(floor => room >= floor)
+  return floors.length ? room - Math.max(...floors) : 0
+}
 const ENGINE_WANT = 5
 const ENGINE_MAX_MS = 10 * 60_000   // searches take about 1 to 9 minutes; one still running after this is stopped
 // What a stop needs after the deadline, kept clear of the scan's own time limit (SCAN_JOB_BUDGET_MS): the stop request, the wait
@@ -2087,6 +2098,14 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
       [JSON.stringify(profile), saveSource, ...attemptFence(job)])
     if (saved.changes !== 1) throw new ScanStopped()
   }
+  // What this run may still spend: the tightest of the job's own budget, the account's limits and the scan's cap. With room for a full
+  // run it gets the full search budget; with less (a free-trial run, or a request that set its own lower limit) it gets the smaller
+  // budget and reserves what there is; with too little for even that, the scan stops and says so.
+  const ctx = scanSpendContext()
+  const spendRoom = async () => {
+    const capRoom = ctx ? (effectiveCapUsd(ctx) ?? 0) - ((await scanSpendRow(ctx.db, ctx.jobId, ctx.tenantId))?.spend_cap_reserved_usd ?? 0) : Infinity
+    return { capRoom, room: Math.min(capRoom, trialReserveUsd ?? Infinity, ...spendGuards.map(g => g.limitUsd - g.reservedUsd)) }
+  }
   let signalGuidance = ''
   const requestText = (job.query ?? '').replace(/\s+/gu, ' ').toLowerCase()
   const signalWords = reviewed?.signals ?? profile?.signals.filter(signal => {
@@ -2094,16 +2113,27 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     return !!text && requestText.includes(text)
   }) ?? []
   if (signalWords.length) {
+    // The reading is sent only when its worst case fits above the room the search's budget needs. That worst case is what the job's
+    // guard and the scan's ledger hold for it until it settles (callCostUsd); a model with no listed price cannot be shown to fit.
+    const spareUsd = roomAboveBudgetUsd((await spendRoom()).room)
+    const model = (() => { try { return profileProvider.configuredModel?.() } catch { return undefined } })()
+    const complete: Provider['complete'] = profileProvider.complete && (async (k, prompt, f, max = 10) => {
+      const worstUsd = (() => { try { return callCostUsd(model, Buffer.byteLength(prompt), max) } catch { return Infinity } })()
+      if (!(worstUsd <= spareUsd)) throw new Error('signal_reading_no_room')
+      return profileProvider.complete!(k, prompt, f, max)
+    })
     try {
       await assertOwned(scanDb, job)
-      const readings = await readModelSignals(signalWords, key, profileProvider.complete, fetchImpl, job.attempts)
+      const readings = await readModelSignals(signalWords, key, complete, fetchImpl, job.attempts)
       await assertOwned(scanDb, job)
       signalGuidance = signalInterpretationGuidance(readings)
       if (signalGuidance) criteria += '\n' + signalGuidance
     } catch (error) {
       if (error instanceof ScanStopped || error instanceof ScanTimedOut) throw error
+      // Not billed (an answer that charged nothing, no completion, or no room above the budget): the search goes on with the wording
+      // as written, which is what its status says of these signals.
       const uncharged = (error instanceof ProviderError && error.charge === 'none') ||
-        (error instanceof Error && error.message === 'signal_reading_unavailable')
+        (error instanceof Error && (error.message === 'signal_reading_unavailable' || error.message === 'signal_reading_no_room'))
       const uncertain = spendAttemptUncertain() || uncertainSpend.has(job) || hasUnsettledCall(db, job) ||
         (error instanceof ProviderError && error.charge === 'uncertain')
       const rejected = spendAttemptRejected()
@@ -2126,12 +2156,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   const engineSearchId = engineCfg ? (await scanDb.get<{ engine_search_id: string | null }>('SELECT engine_search_id FROM scan_jobs WHERE id = ? AND user_id = ?', [job.id, job.user_id]))?.engine_search_id ?? null : null
   // A search an earlier attempt started that this attempt will not poll is asked to stop (once, best effort) rather than left running.
   const stopSavedSearch = async () => { if (engineCfg && engineSearchId) await leadEngineClient(engineCfg, fetchImpl ?? fetch).stop(engineSearchId).catch(() => {}) }
-  // What this run may still spend: the tightest of the job's own budget, the account's limits and the scan's cap. With room for a full
-  // run it gets the full search budget; with less (a free-trial run, or a request that set its own lower limit) it gets the smaller
-  // budget and reserves what there is; with too little for even that, the scan stops and says so.
-  const ctx = scanSpendContext()
-  const capRoom = ctx ? (effectiveCapUsd(ctx) ?? 0) - ((await scanSpendRow(ctx.db, ctx.jobId, ctx.tenantId))?.spend_cap_reserved_usd ?? 0) : Infinity
-  const room = Math.min(capRoom, trialReserveUsd ?? Infinity, ...spendGuards.map(g => g.limitUsd - g.reservedUsd))
+  const { capRoom, room } = await spendRoom()
   if (!(room >= DISCOVER_TRIAL_MIN_USD)) {
     // Claude only (#1435): too little is left for even the smallest search. The scan stops as a budget stop that names the limit and
     // what was left; the older engine never runs in its place. Nothing was reserved or sent here.
