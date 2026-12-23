@@ -15,7 +15,7 @@ import { searchCapByUser } from './search-cap.ts'
 import { applyCarriedExclusions } from './carry-exclusions.ts'
 import { reserveNativeSearch } from './native-search-reserve.ts'
 import { discoverLeads, discoverProfileCarried, type EventKind } from '../discover/agent.ts'
-import { CONDITION_CONTRADICTED, CONDITION_UNCONFIRMED, discoverEmailLabel, LIKELY_EMAIL_LABEL, PAGE_PROVEN_EMAIL_LABEL, COMPANY_INBOX_LABEL, STILL_RESEARCHING, ROLE_NOT_CONFIRMED } from '../discover/card.ts'
+import { CONDITION_CONTRADICTED, CONDITION_UNCONFIRMED, discoverEmailLabel, LIKELY_EMAIL_LABEL, PAGE_PROVEN_EMAIL_LABEL, COMPANY_INBOX_LABEL, STILL_RESEARCHING, ROLE_NOT_CONFIRMED, discoverStateBeforeRouting } from '../discover/card.ts'
 import { isShown, type CheckedLead } from '../discover/check.ts'
 import { enrichLeads, samePerson } from '../discover/enrich.ts'
 import { DATE_UNCERTAIN_NOTE, reasonDateCounts, reasonLimitDays, reasonStaleNote } from '../discover/reason-dates.ts'
@@ -2179,7 +2179,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
       { apiKey: key, signal: undefined, jobId: job.id,
         readyTarget: configuredWantShown(),
         onCompanies: list => saveCompanyList(db, job, list),
-        readYield: () => discoverJobCounts(sqliteDb(db), job.user_id, job.id),
+        readYield: () => discoverJobCounts(sqliteDb(db), job.user_id, job.id, discoverStateBeforeRouting),
         ...(timeLimit ? { timeLeft: () => timeLimit.at - timeLimit.now() } : {}),
         onPlan: async plan=>{ await saveSearchBuyers(process.env.DATABASE_URL?await getDb():sqliteDb(db), job.user_id, sells?.offer ?? null, plan) }, onLeadVerified: websites.publish, onLeadWithdrawn: lead=>withdrawDiscoveryLead(db,job,lead), onDiscoveryProgress: progress=>saveLiveProgress(db,job,progress), onProgress: async()=>{ assertOwned(db,job); if(sharedScanQueue()){const queue=process.env.DATABASE_URL?await getDb():sqliteDb(db);await renewScanLeases(queue,sqliteDb(db),STALE_RUNNING_S)} }, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: hermesSearchEnabled() && (process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === job.user_id && id.trim() !== '*') ? Infinity : searchCapByUser(job.user_id) ?? Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8),
         // A test hands in its own page reader (fetchPage), as every other step of a scan takes it; without one the search reads the web itself.

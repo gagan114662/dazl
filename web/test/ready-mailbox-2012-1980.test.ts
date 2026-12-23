@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { discoverCounts, discoverNotReady, discoverState, PAGE_PROVEN_EMAIL_LABEL } from '../lib/discover/card.ts'
+import { discoverCounts, discoverNotReady, discoverState, discoverStateBeforeRouting, PAGE_PROVEN_EMAIL_LABEL } from '../lib/discover/card.ts'
 import { deliverabilityBlocked } from '../lib/outreach/contact-route.ts'
 import { leadCardSummary } from '../lib/scan/lead-card.ts'
 
@@ -35,6 +35,19 @@ test('#1980 a published work address needs mail routing or exact acceptance', ()
   }
   assert.equal(discoverState({ ...dated, enrichments: [person, published, checked(address, 'accepted')] }), 'ready_email')
   assert.equal(discoverState({ ...dated, enrichments: [person, published, checked(`@${domain}`, 'mx_found')] }), 'ready_email')
+})
+
+// Owner decision 2026-12-23: a running scan's second-round decision counts an address whose routing it has not saved yet.
+test('#1980 before routing is saved only the second-round decision counts the address, and a saved non-positive result never does', () => {
+  const unsaved = { ...dated, enrichments: [person, published] }
+  assert.equal(discoverStateBeforeRouting(unsaved), 'ready_email')
+  assert.equal(discoverState(unsaved), 'no_contact')
+  for (const [label, row] of [
+    ['no mail server', checked(`@${domain}`, 'no_mx')],
+    ['catch-all', checked(address, 'catch_all')],
+    ['rejected', checked(address, 'rejected')],
+  ] as const) assert.equal(discoverStateBeforeRouting({ ...dated, enrichments: [person, published, row] }), 'no_contact', label)
+  assert.equal(discoverStateBeforeRouting({ ...dated, enrichments: [person, published, checked(`@${domain}`, 'mx_found')] }), 'ready_email')
 })
 
 test('#1980 an accepted published alternate for the buyer becomes the displayed Ready mailbox', () => {

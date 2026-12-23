@@ -2,7 +2,7 @@ import { NO_CONFIRMED_WORK_EMAIL, personalMailbox } from '../outreach/work-mailb
 import { isGenericInbox, nameBound, tiedToName } from '../outreach/generic-inbox.ts'
 export { tiedToName }
 import { isPersonName } from '../people/job-title-name.ts'
-import { EMAIL_CANNOT_RECEIVE_MAIL, mailboxReadiness, positiveMailRoute, WORK_EMAIL_UNCONFIRMED } from '../outreach/contact-route.ts'
+import { EMAIL_CANNOT_RECEIVE_MAIL, mailboxReadiness, positiveMailRoute, recordedDeliverability, WORK_EMAIL_UNCONFIRMED } from '../outreach/contact-route.ts'
 import { classifyPurpose } from '../outreach/published-email.ts'
 import { CAUSE_TEXT, uncheckableCause } from '../lead-state.ts'
 import { windowStatus } from '../scan/window.ts'
@@ -354,7 +354,16 @@ const asSaved = (l: DiscoverStateLead): DiscoverStateLead => l.stored_intent !==
 // count as ready. The lead's state is no_contact and it is listed in its own bucket, "Contact found, role unconfirmed"
 // (discoverRoleUnconfirmed below), with the way that person can be reached.
 export function discoverState(lead: DiscoverStateLead): DiscoverState {
-  const s = stateWith(lead)
+  return stateFor(lead, 'positive')
+}
+// Owner decision 2026-12-23: the second search round decides while the scan is still running, and the scan saves mail routing only
+// once it is done (lib/people/published-mail-routing.ts). For that decision alone, an address whose routing has not been saved yet
+// counts as Ready; a saved result that is not positive still does not. Every count a person sees reads discoverState.
+export function discoverStateBeforeRouting(lead: DiscoverStateLead): DiscoverState {
+  return stateFor(lead, 'positive_or_unsaved')
+}
+function stateFor(lead: DiscoverStateLead, routing: RoutingRule): DiscoverState {
+  const s = stateWith(lead, routing)
   return (s === 'ready_email' || s === 'ready_linkedin') && notTheBuyer(lead) ? 'no_contact' : s
 }
 export const ROLE_UNCONFIRMED_LABEL = 'Contact found, role unconfirmed'
@@ -366,12 +375,15 @@ const notTheBuyer = (lead: DiscoverStateLead): boolean => roleNotConfirmed(lead.
 /** The route to a contact who is not a confirmed buyer (role unconfirmed, or an assistant): its own bucket, never a ready lead. */
 export function discoverRoleUnconfirmed(lead: DiscoverStateLead): 'email' | 'linkedin' | null {
   if (!notTheBuyer(lead)) return null
-  const s = stateWith(lead, false)
+  const s = stateWith(lead, 'not_refused')
   return s === 'ready_email' ? 'email' : s === 'ready_linkedin' ? 'linkedin' : null
 }
 /** The words for that bucket on one lead: which of the two it is. */
 export const notBuyerLabel = (lead: DiscoverStateLead): string => gatekeeperTitle(discoverContact(lead)?.person?.title) ? GATEKEEPER_LABEL : ROLE_UNCONFIRMED_LABEL
-function stateWith(lead: DiscoverStateLead, requirePositiveRouting = true): DiscoverState {
+// What ready_email asks of the address's saved mail routing: a positive result, anything but a refusal (the role-unconfirmed
+// bucket), or a positive result or none saved yet (discoverStateBeforeRouting).
+type RoutingRule = 'positive' | 'not_refused' | 'positive_or_unsaved'
+function stateWith(lead: DiscoverStateLead, routing: RoutingRule): DiscoverState {
   const l = asSaved(lead)
   if (l.quarantined_at) return 'rejected'
   if (persistentProofHold(l, new Date())) return 'research'
@@ -382,13 +394,17 @@ function stateWith(lead: DiscoverStateLead, requirePositiveRouting = true): Disc
   if (address && (contact.person || contact.companyInbox) && !personalMailbox(address) && discoverApprove(l).ok && classifyPurpose(address).purpose !== 'non-sales') {
     const proof = l.enrichments?.filter(row => row.value?.trim().toLowerCase() === address && isPageProvenEmail(row)) ?? []
     const verdict = discoveryMailbox(l, address)
-    if (proof.length && !proof.some(row => row.suppressed === 1) && (requirePositiveRouting ? positiveMailRoute(verdict) : verdict !== 'refused')) return 'ready_email'
+    const routed = routing === 'not_refused' ? verdict !== 'refused'
+      : positiveMailRoute(verdict) || (routing === 'positive_or_unsaved' && verdict === 'unconfirmed' && !recordedDeliverability(address, deliverabilityRows(l)))
+    if (proof.length && !proof.some(row => row.suppressed === 1) && routed) return 'ready_email'
   }
   return (contact?.person?.title || roleNotConfirmed(l.enrichments)) && discoverLinkedIn(l) ? 'ready_linkedin' : 'no_contact'
 }
 
+const deliverabilityRows = (lead: { enrichments?: Row[] }) =>
+  (lead.enrichments ?? []).flatMap(row => row.value && row.kind === 'deliverability' ? [{ ...row, value: row.value }] : [])
 function discoveryMailbox(lead: { enrichments?: Row[] }, address: string) {
-  return mailboxReadiness(address, (lead.enrichments ?? []).flatMap(row => row.value && row.kind === 'deliverability' ? [{ ...row, value: row.value }] : []))
+  return mailboxReadiness(address, deliverabilityRows(lead))
 }
 // A person accepted without a printed role (an own-name email on the company's site, or a LinkedIn result that names them and
 // the company as employer): a contact, said plainly to be one whose role is not confirmed.
