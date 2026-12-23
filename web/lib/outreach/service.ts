@@ -102,7 +102,8 @@ export class OutreachError extends Error {
   }
 }
 
-// Tenant-scoped, checked again after every async preparation before a send.
+// Tenant-scoped: whether the lead is held from outreach as ungraded or excluded, as the send gate's lead_ungraded and
+// lead_exclusion rules hold it.
 export function leadHeld(db: Database.Database, tenantId: string, leadId: string): boolean {
   return !!db.prepare('SELECT 1 FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ? AND l.fit = 0 AND l.intent IS NULL').get(leadId, tenantId)
     || leadExclusionCode(db, tenantId, leadId) !== null
@@ -154,7 +155,8 @@ function suppliedCustomerLists(db: Database.Database, tenantId: string): Custome
 }
 
 // A reviewed exclusion carried into a different-offer play (lib/scan/carry-gate.ts): the lead is never drafted, approved
-// or sent. Part of leadHeld, so every approval, send, follow-up and sequence check that holds a lead holds this one too.
+// or sent. Part of leadExclusionCode, the send gate's lead_exclusion rule, so every step that holds an excluded lead
+// holds this one too.
 export function leadCarryExcluded(db: Database.Database, tenantId: string, leadId: string): boolean {
   const r = db.prepare('SELECT l.company, l.company_domain, l.contact, j.icp FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ?').get(leadId, tenantId) as { company: string; company_domain: string | null; contact: string | null; icp: string | null } | undefined
   return !!r && carriedExcluded(r.icp, r)
@@ -243,15 +245,6 @@ export function crossPlayCooldown(db: Database.Database, tenantId: string, toEma
   const since = now - COOLDOWN_S
   if ((lastOtherPlayRecipient(db, tenantId, toEmail, leadId) ?? -Infinity) >= since) return 'recipient_cooldown'
   return lastOtherPlayAccount(db, tenantId, leadId, since) === null ? null : 'account_cooldown'
-}
-
-// A failed read before transport must release the scheduler's claim, not mark delivery uncertain.
-export function recheckPlayCooldown(db: Database.Database, tenantId: string, m: { to_email: string; lead_id: string; test: number }, now: number): PlayCooldown | 'authority_unreadable' | null {
-  try {
-    return testFixtureSend(db, tenantId, m) ? null : crossPlayCooldown(db, tenantId, m.to_email, m.lead_id, now)
-  } catch {
-    return 'authority_unreadable'
-  }
 }
 
 // A fresh approval is needed after the window if another play made contact since the approved words were captured.
@@ -556,10 +549,11 @@ export function domainReviewStatus(db: Database.Database, tenantId: string, lead
   }
   return domainReviewFor({ id: lead.id, contact: lead.contact }, rows).state === 'required' ? 'required' : 'ok'
 }
-export const domainReviewHeld = (db: Database.Database, tenantId: string, leadId: string, recipient: string): boolean => domainReviewStatus(db, tenantId, leadId, recipient) !== 'ok'
-// The error code for a held message: a missing review is something the user can act on, an unreadable state is a retry.
-export const domainHoldCode = (db: Database.Database, tenantId: string, leadId: string, recipient: string): 'domain_unconfirmed' | 'review_unreadable' | 'lead_quarantined' | 'recipient_provenance_missing' => {
+// The domain review's state as the reason a held message gives, or null when it is not held (the send gate's domain_review
+// rule): a missing review is something the user can act on, an unreadable state is a retry.
+export const domainHoldCode = (db: Database.Database, tenantId: string, leadId: string, recipient: string): 'domain_unconfirmed' | 'review_unreadable' | 'lead_quarantined' | 'recipient_provenance_missing' | null => {
   const s = domainReviewStatus(db, tenantId, leadId, recipient)
+  if (s === 'ok') return null
   if (s === 'recipient_provenance_missing') return s
   return s === 'quarantined' ? 'lead_quarantined' : s === 'unreadable' ? 'review_unreadable' : 'domain_unconfirmed'
 }
@@ -571,9 +565,10 @@ export function createDraft(db: Database.Database, tenantId: string, leadId: str
 }
 // Owner decision 2026-12-12: a likely email may be drafted to when a person asks, and is sent only by that person's own click.
 // Whether a message's recipient is a likely address is read from the lead's own record every time (never a flag an edit could
-// lose): the address is stored as the lead's likely email and no page-verified email row carries it. Every automatic sender asks.
-// A record that cannot be read is 'unreadable', never "not likely": the scheduled rounds skip the step and retry next round
-// (no stop, no send), and every other caller refuses as for a likely address (likelyRecipient below fails closed).
+// lose): the address is stored as the lead's likely email and no page-verified email row carries it. The send gate's
+// likely_recipient rule reads it for every step that sends without the person's own click. A record that cannot be read is
+// 'unreadable', never "not likely": the rule answers review_unreadable, which the scheduled rounds skip and retry next round
+// (no stop, no send), and the other steps refuse as for a likely address (likelyRecipient below fails closed the same way).
 export function likelyRecipientState(db: Database.Database, tenantId: string, leadId: string, toEmail: string): 'likely' | 'not' | 'unreadable' {
   const to = norm(toEmail)
   if (!to) return 'not'

@@ -1,11 +1,13 @@
 // The one answer to "may this person get this email now, and if not, why": every outreach step asks mayEmail
-// (draft, approval, send, warm follow-ups, sequence steps, re-opens, copy-out, autopilot) and no email is handed to
-// Gmail or a relay without the fresh yes it returns.
+// (draft, approval, send, warm follow-ups, sequence steps, re-opens, copy-out, autopilot) and no email to a lead is
+// handed to Gmail or a relay without the fresh yes it returns. The owner's own checks that mail their own inbox (the
+// test send in test-send.ts, the launch check in calibration.ts) reach no lead and do not ask.
 //
 // RULES holds every rule once. CHECKPOINTS says, for each step and phase, which rules that step asks and in which
 // order: the answers each step gave before this module existed, kept as they were (the differences between steps are
 // deliberate until someone decides otherwise). A rule no checkpoint names is asked at every checkpoint, after the
-// listed ones, so a rule added to RULES alone is refused by every step.
+// listed ones, so a rule added to RULES alone is refused by every step. Once any checkpoint names a rule, only the
+// checkpoints that name it ask it: naming a new rule at one step removes it from every other step.
 //
 // A step's own checks (its account, its words, its schedule) stay in the step. Where one sits between two rules today,
 // the checkpoint names it ({ own }) and the step passes it in, so the order of reasons is unchanged.
@@ -29,7 +31,7 @@ import { discoverProofHold, emailOnCompanySite } from '../discover/card.ts'
 import { requiredGateHeld } from '../scan/held-state.ts'
 import { isQuarantined } from '../scan/quarantine.ts'
 import {
-  crossPlayCooldown, dispatchMailboxHold, domainReviewStatus, isInboxFixtureAddress, isSuppressed, leadEvidenceEligible,
+  crossPlayCooldown, dispatchMailboxHold, domainHoldCode, isInboxFixtureAddress, isSuppressed, leadEvidenceEligible,
   leadExclusionCode, likelyRecipientState, otherPlayContactHold, readDeliverabilityRows, recipientAllowed, recipientRefusalCode,
   testFixtureSend,
 } from './service.ts'
@@ -97,7 +99,7 @@ export const RULES: Rule[] = [
   { id: 'crawl_review', check: (_db, w) => domainReviewFor({ id: draftOf(w).lead.id, contact: draftOf(w).lead.contact }, draftOf(w).crawled ?? []).state === 'required' ? 'domain_unconfirmed' : null },
   { id: 'saved_deliverability', check: (db, w) => deliverabilityBlocked(w.to, readDeliverabilityRows(db, w.tenantId, w.leadId)) ? 'undeliverable' : null },
   { id: 'recipient_mailbox', check: (db, w) => dispatchMailboxHold(db, w.tenantId, w.leadId, w.to) },
-  { id: 'domain_review', check: (db, w) => domainCode(domainReviewStatus(db, w.tenantId, w.leadId, w.to)) },
+  { id: 'domain_review', check: (db, w) => domainHoldCode(db, w.tenantId, w.leadId, w.to) },
   { id: 'recipient_allowed', check: (db, w) => recipientAllowed(db, w.tenantId, w.to) ? null : recipientRefusalCode(w.tenantId, w.to) },
   { id: 'suppressed', check: (db, w) => isSuppressed(db, w.tenantId, w.to) ? 'suppressed' : null },
   // An unreadable record is never "not likely": review_unreadable, which the steps that refuse a likely email read as one.
@@ -116,14 +118,6 @@ export const RULES: Rule[] = [
   { id: 'followup_consent', check: (db, w) => hasConsent(db, w.tenantId, w.to, 'email', 'followup', w.now) ? null : 'no valid consent' },
   { id: 'sequence_consent', check: (db, w) => db.prepare("SELECT 1 FROM consent_ledger WHERE tenant_id = ? AND contact = ? AND scope = 'sequence' AND evidence_ref = ? AND revoked_at IS NULL AND expires_at > ?").get(w.tenantId, norm(w.to), `sequence:${w.sequenceId}`, w.now ?? Math.floor(Date.now() / 1000)) ? null : 'no valid consent' },
 ]
-
-// The domain review's state as the reason a held email gives: a missing review is the user's to act on, an
-// unreadable state is a retry.
-function domainCode(s: ReturnType<typeof domainReviewStatus>): string | null {
-  if (s === 'ok') return null
-  if (s === 'recipient_provenance_missing') return s
-  return s === 'quarantined' ? 'lead_quarantined' : s === 'unreadable' ? 'review_unreadable' : 'domain_unconfirmed'
-}
 
 // testInbox: the owned test inbox's test message (testFixtureSend) skips this rule here. automatic: asked only of an
 // automatic sender. as: the code this step has always said for the rule's code. unreadable: a rule that cannot be read
@@ -265,7 +259,7 @@ export function assertYes(yes: Yes | undefined, who: Who): void {
   if (!yes || !fresh.has(yes) || !(CHECKPOINTS[yes.at] as Checkpoint).handoff || yes.tenantId !== who.tenantId || yes.leadId !== who.leadId || yes.to !== norm(who.to)) throw new HandoffRefused()
 }
 
-// The only way a step hands an email to Gmail: send runs only with a fresh yes for this recipient.
+// The only way an outreach step hands an email to Gmail: send runs only with a fresh yes for this recipient.
 export function handOff<T>(yes: Yes | undefined, who: Who, send: () => T): T {
   assertYes(yes, who)
   return send()

@@ -2,8 +2,9 @@
 // Intent: a rule added to that list in one place refuses every step, with no edit to any step. Before it, a new hold was
 // added at each step by hand, and the step that was missed kept sending (#2359: a rejected mailbox still got approval and
 // dispatch). The steps covered are drafting, approval, sending (Gmail and an app-password mailbox), copying out and
-// recording a copied email, its copied follow-up, automatic follow-ups, sequence steps, reopening a warm thread, and
-// autopilot's first touches. Each step also has a control run that sends with the rule quiet, so a refusal is the rule's.
+// recording a copied email, its copied follow-up, automatic follow-ups, sequence steps, enrolment in the automatic
+// sequence, reopening a warm thread, autopilot's first touches and its drain of first touches held for later. Each step
+// also has a control run that sends with the rule quiet, so a refusal is the rule's.
 // Real SQLite stores, injected token and transport functions; no provider is contacted and no email leaves.
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
@@ -16,14 +17,14 @@ import { migrateSmtpMailboxes, saveSmtpMailbox } from '../lib/email/smtp-store.t
 import { completeOAuth, GMAIL_READ_SCOPE, startOAuth } from '../lib/gmail/oauth.ts'
 import { createJob, migrateScan } from '../lib/scan/store.ts'
 import { approve, approveBlockReason, copyOutBlockReason, createDraft, markSentManually, OutreachError, saveSettings, sendBlockReason, sendMessage, type Deps } from '../lib/outreach/service.ts'
-import { ATTESTATIONS, CONSENT_VERSION, enable, migrateAutopilot, runAutopilot } from '../lib/outreach/autopilot.ts'
+import { ATTESTATIONS, CONSENT_VERSION, drainFirstTouch, enable, migrateAutopilot, offerHashFor, runAutopilot } from '../lib/outreach/autopilot.ts'
 import { manualFollowup, markFollowupSentManually } from '../lib/outreach/copy-out.ts'
 import { runFollowups, setFollowups } from '../lib/outreach/followups.ts'
 import { migrateLedger } from '../lib/outreach/ledger.ts'
 import { createReopenDraft, migrateReopen, sendReopen } from '../lib/outreach/reopen.ts'
 import { acceptReadConsent, migrateReplies, syncReplies } from '../lib/outreach/replies.ts'
 import { assertYes, handOff, HandoffRefused, mayEmail, RULES, type Rule, type Who } from '../lib/outreach/send-gate.ts'
-import { approveSequence, createSequence, GAPS_S, migrateSequences, runSequences, SequenceError } from '../lib/outreach/sequences.ts'
+import { acceptAutoSequencePolicy, approveSequence, AUTO_SEQUENCE_POLICY, createSequence, enrollColdSequence, GAPS_S, migrateSequences, runSequences, SequenceError } from '../lib/outreach/sequences.ts'
 import { migrateOutreach } from '../lib/outreach/store.ts'
 
 const NOW = 1_800_000_000
@@ -225,6 +226,22 @@ test('a new rule refuses creating and approving a sequence', async t => {
   assert.equal((db.prepare('SELECT status FROM sequences WHERE id = ?').get(seq) as { status: string }).status, 'approved')
 })
 
+test('a new rule refuses enrolling a sent first touch in the automatic sequence; quiet, the other enrols', async t => {
+  const rule = newRule(t), db = stores(); await connectGmail(db)
+  acceptAutoSequencePolicy(db, 'A', AUTO_SEQUENCE_POLICY, NOW)
+  const firstTouch = (to: string) => {
+    const lead = addLead(db, to, 'done'), id = randomBytes(12).toString('hex')
+    db.prepare("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, sent_at, claimed_at, gmail_id, thread_id) VALUES (?, 'A', ?, ?, 'A quick question', 'This is the sent first touch.', 'sent', ?, ?, ?, ?)")
+      .run(id, lead, to, NOW, NOW, 'g-' + id, 't-' + id)
+    return id
+  }
+  const refused = 'buyer@one.example', quiet = 'buyer@two.example'
+  rule.on(refused)
+  assert.equal(enrollColdSequence(db, 'A', firstTouch(refused), { now: NOW }), null)
+  assert.ok(enrollColdSequence(db, 'A', firstTouch(quiet), { now: NOW }))
+  assert.deepEqual(db.prepare('SELECT to_email FROM sequences').pluck().all(), [quiet])
+})
+
 for (const when of ['before the run', 'during the token refresh', 'never'] as const) {
   test(`sequence step 2, new rule refusing ${when}: ${when === 'never' ? 'sends' : 'not sent, the step stays approved'}`, async t => {
     const rule = newRule(t), db = stores(); await connectGmail(db)
@@ -284,18 +301,18 @@ const autopilotRun = (now: number) => {
   const { sent, d } = gmailSend()
   return { sent, d: { ...d, now, flags: { AUTOPILOT_AVAILABLE: '1', AUTOPILOT_ENABLED: '1', AUTOPILOT_WARMUP: '2' } } }
 }
+const toOf = (raw: string) => Buffer.from(raw, 'base64url').toString().match(/^To: (.+)$/m)?.[1]
+const skippedFor = (db: Database.Database, lead: string) => db.prepare("SELECT detail FROM autopilot_audit WHERE action = 'skipped' AND lead_id = ?").pluck().all(lead)
 
 test('a new rule refuses autopilot first touches, both a new one and one held for the next day', async t => {
   const rule = newRule(t), db = stores(); await autopilotOn(db, 1)
   const first = 'first@one.example', next = 'next@two.example', refused = 'refused@three.example'
   const leads = Object.fromEntries([first, next, refused].map(to => [to, addLead(db, to, 'done')]))
-  const skippedFor = (to: string) => db.prepare("SELECT detail FROM autopilot_audit WHERE action = 'skipped' AND lead_id = ?").pluck().all(leads[to])
   rule.on(refused)
   const today = autopilotRun(NOW)
   const r1 = await runAutopilot(db, 'A', 'Seller', today.d)
   assert.equal(r1.sent, 1)
   assert.equal(today.sent.length, 1)
-  const toOf = (raw: string) => Buffer.from(raw, 'base64url').toString().match(/^To: (.+)$/m)?.[1]
   assert.equal(toOf(today.sent[0]), first)
   const heldNext = db.prepare("SELECT m.id FROM outreach_messages m JOIN autopilot_work w ON w.message_id = m.id WHERE m.to_email = ?").pluck().get(next)
   assert.ok(heldNext, 'the cap held the next first touch for tomorrow')
@@ -304,9 +321,30 @@ test('a new rule refuses autopilot first touches, both a new one and one held fo
   const r2 = await runAutopilot(db, 'A', 'Seller', tomorrow.d)
   assert.equal(r2.sent, 0)
   assert.deepEqual(tomorrow.sent, [])
-  assert.deepEqual(skippedFor(next), [REFUSED], 'the held first touch is skipped for the rule')
-  assert.deepEqual(skippedFor(refused), [REFUSED], 'the new first touch is skipped for the rule')
+  assert.deepEqual(skippedFor(db, leads[next]), [REFUSED], 'the held first touch is skipped for the rule')
+  assert.deepEqual(skippedFor(db, leads[refused]), [REFUSED], 'the new first touch is skipped for the rule')
   for (const to of [next, refused]) assert.equal(db.prepare("SELECT count(*) FROM outreach_messages WHERE to_email = ? AND status = 'sent'").pluck().get(to), 0, to)
+})
+
+test('a new rule refuses the drain of first touches held for later: the refused one is skipped, the other sends', async t => {
+  const rule = newRule(t), db = stores(); await autopilotOn(db, 5)
+  // A first touch drafted under the current consent and held at the daily cap until a minute ago.
+  const held = (to: string) => {
+    const lead = addLead(db, to, 'done'), id = randomBytes(12).toString('hex')
+    db.prepare("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, hold_reason, hold_until, hold_policy, offer_hash) VALUES (?, 'A', ?, ?, 's', 'bodybodybodybodybodybody', 'draft', 'daily_cap', ?, ?, ?)")
+      .run(id, lead, to, NOW - 60, CONSENT_VERSION, offerHashFor(db, 'A', lead))
+    return { lead, id }
+  }
+  const quiet = 'held@one.example', refused = 'held@two.example'
+  held(quiet)
+  const r = held(refused)
+  rule.on(refused)
+  const run = autopilotRun(NOW)
+  const out = await drainFirstTouch(db, 'A', run.d)
+  assert.equal(out.sent, 1)
+  assert.deepEqual(run.sent.map(toOf), [quiet])
+  assert.equal(message(db, r.id).status, 'skipped')
+  assert.deepEqual(skippedFor(db, r.lead), [REFUSED])
 })
 
 test('the transport runs only with a fresh yes from a handoff checkpoint for the same recipient', async t => {
