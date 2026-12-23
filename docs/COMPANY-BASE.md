@@ -93,6 +93,54 @@ Readings take about 89 MB a million domains; the annotated file about 514 MB a m
 
 Seven listed values were not one whole address and were refused. A mail server for the domain says nothing about the mailbox itself.
 
+## Reading a listed company's own pages: the accuracy set (#2550)
+
+A fixed set of companies from the base whose own pages were saved once and labelled, so any reader of those pages is scored on the
+same pages: the product's site reader (`crawlSite` in `web/lib/connectors/sitecrawl.ts`, with the strict own-card rule crawlJob applies
+to a person's address) and the fast read of #2550 (branch `spike/fast-company-read`: the home page and up to three team, about or contact
+pages, one small-model call for eight companies).
+
+- **Drawn:** `set-2026-12-23` holds 90 companies: three a cell, six categories by five places in five countries, chosen by a seeded
+  order from each list's companies with their own website. The held-out email quality sample is left out, so it stays unseen.
+- **Saved:** every answer the site reader asked for, robots.txt included, and every page the fast read asks for, once. 66 companies had
+  at least one readable page (366 pages); the other 24 did not answer or showed no readable page.
+- **Labelled:** from plain-text copies of the saved pages only, before any reader ran, by six Claude labellers. A label lists the
+  company's current staff the pages name (title and own address as printed), every address that reaches the company, and other
+  addresses printed there (a web designer, a platform). `check` confirms every labelled name and address is printed on a saved page.
+  After both readers ran, every disagreement was read against the pages. One label changed: a short first name the page also prints
+  for the same person is now an alias.
+- **Where:** on the search host, under `~/.local/share/dazl-company-base/read-accuracy/` (mode 0700). Pages, labels and rows hold names
+  and addresses, so they are never committed, attached to CI or posted. Only counts are published.
+
+```sh
+cd web
+node --experimental-strip-types --no-warnings scripts/read-accuracy.mts save <draw.json> <set-dir>     # fetches; once
+node --experimental-strip-types --no-warnings scripts/read-accuracy.mts sheets <set-dir>               # text copies to label
+node --experimental-strip-types --no-warnings scripts/read-accuracy.mts check <set-dir> <labels.jsonl>
+node --experimental-strip-types --no-warnings scripts/read-accuracy.mts old <set-dir> <rows.jsonl>     # no fetch, no model
+python3 ../ops/fast_read_replay.py <fast_company_read.py> <set-dir> <rows.jsonl>                        # no fetch; model calls
+node --experimental-strip-types --no-warnings scripts/read-accuracy.mts score <set-dir> <labels.jsonl> old=<rows> fast=<rows>
+```
+
+A reader that is neither writes one JSON line a company (`company_id`, `people` [{`name`, `title`, `email`}], `emails`) and is scored by
+`score`. Replays fetch nothing, so they measure what a reader finds, not how fast.
+
+Measured 2026-12-23 on the 66 companies (site reader as of #2559; the fast read made 8 model calls, 53,679 tokens in and 5,525 out, on
+the operator's Claude plan). "Found" is the share of companies whose pages print one that the reader returned at least once; "right /
+returned" is the share of what it returned that the label holds. A title counts only where the label has one. "Not on any page" counts
+returned names and addresses no saved page prints.
+
+| Reader | Right person found | Right people / returned | Right titles | Person email found | Right person emails / returned | Right email found | Right emails / returned | Not on any page |
+|---|---|---|---|---|---|---|---|---|
+| Site reader | 8 of 45 (18%) | 10 of 10 (100%) | 7 of 8 (88%) | 0 of 9 (0%) | 0 of 0 | 42 of 53 (79%) | 46 of 46 (100%) | 0 |
+| Fast read | 33 of 45 (73%) | 57 of 58 (98%) | 40 of 47 (85%) | 3 of 9 (33%) | 5 of 6 (83%) | 37 of 53 (70%) | 40 of 41 (98%) | 0 |
+
+The fast read finds people at four times the site reader's rate, with one wrong person (a firm's name read as a person). It finds a
+company address slightly less often. Of the 12 companies where it found nobody, 8 name their people only on pages it does not open
+(mostly a legal notice page), 3 on its pages but outside its 3,500-character excerpt, and 1 by a first name only. Of the 16 where it
+found no company address, 14 print it only on pages it does not open or behind Cloudflare's address hiding, which it does not decode
+(8 of those 14 sites use it), and 2 show no text. It also reads pages without asking robots.txt; the site reader asks.
+
 ## Licence and attribution
 
 Overture's own page: https://docs.overturemaps.org/attribution/ . Places data is under CDLA Permissive 2.0 (Meta, Microsoft and others),
