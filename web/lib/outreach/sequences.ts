@@ -17,7 +17,7 @@ import { auditAt, getState, pause } from './autopilot.ts'
 import { grantConsent } from './ledger.ts'
 import { recheckSendAuthority } from './send-authority.ts'
 import { clearSignalContext } from './attribution.ts'
-import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewHeld, domainHoldCode, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, dispatchMailboxHold, recipientAllowed, recipientRefusalCode, crossPlayCooldown, recheckPlayCooldown, testFixtureSend, testRecipientApproved, unsubToken, type Deps } from './service.ts'
+import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewHeld, domainHoldCode, domainReviewStatus, leadEvidenceEligible, discoverDraftHold, leadHeld, leadHoldCode, dispatchMailboxHold, recipientAllowed, recipientRefusalCode, crossPlayCooldown, recheckPlayCooldown, testFixtureSend, testRecipientApproved, unsubToken, type Deps } from './service.ts'
 import { getMasterKey } from '../secrets.ts'
 import { OPTED_OUT_SQL, optedOutParams } from './opt-out-scope.ts'
 import { readKey } from '../llm/key-store.ts'
@@ -564,6 +564,8 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
     // honestly before any unsent step goes out. Already-sent mail is never recalled.
     if (contactPurposeRestricted(db,tenantId,s.lead_id,s.to_email) || dispatchMailboxHold(db, tenantId, s.lead_id, s.to_email)) { out.skipped++; continue }
     if (!testFixtureSend(db,tenantId,{to_email:s.to_email,test:s.msg_test}) && currentnessHeld(db,tenantId,s.lead_id)) { out.skipped++; continue }
+    // #1926: a lead that turned research only or went back to review holds its later steps, words kept, until it is Ready again.
+    if (!testFixtureSend(db,tenantId,{to_email:s.to_email,test:s.msg_test}) && discoverDraftHold(db,tenantId,s.lead_id)) { out.skipped++; continue }
     if (!testFixtureSend(db,tenantId,{ to_email: s.to_email, test: s.msg_test }) && !leadEvidenceEligible(db,tenantId,s.lead_id)) { stopSequenceForThread(db,tenantId,s.lead_id,'stopped','evidence_withdrawn',now); out.skipped++; continue }
     if (!testFixtureSend(db,tenantId,{ to_email: s.to_email, test: s.msg_test })) { const st = domainReviewStatus(db,tenantId,s.lead_id,s.to_email); if (st !== 'ok') { if (st === 'required' || st === 'quarantined') stopSequenceForThread(db,tenantId,s.lead_id,'stopped',st === 'quarantined' ? 'lead_quarantined' : 'domain_unconfirmed',now); out.skipped++; continue } }
     // The first email says how the later steps go: in its Gmail thread, or under the Message-ID an app-password mailbox
@@ -662,6 +664,10 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
         out.skipped++; return {}
       }
       if (!testFixtureSend(db,tenantId,{to_email:s.to_email,test:s.msg_test}) && currentnessHeld(db,tenantId,s.lead_id)) {
+        db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ?").run(tenantId,s.id,stepRow.step)
+        out.skipped++; return {}
+      }
+      if (!testFixtureSend(db,tenantId,{to_email:s.to_email,test:s.msg_test}) && discoverDraftHold(db,tenantId,s.lead_id)) {
         db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ?").run(tenantId,s.id,stepRow.step)
         out.skipped++; return {}
       }
