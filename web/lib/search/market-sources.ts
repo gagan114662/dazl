@@ -7,9 +7,11 @@ import { countriesIn } from '../scan/countries.ts'
 import { US_STATES } from '../scan/us-states.ts'
 import { regionName } from '../scan/stored-placeholders.ts'
 import { queryKey } from './recovery.ts'
+import { placeIn } from '../sources/jobboards.ts'
 import { searchLocale } from './search-locale.ts'
 
-export interface MarketTask { country: string; original: string }
+// places: the cities the request names in that country (search-market.ts searchMarketTasks).
+export interface MarketTask { country: string; original: string; places?: readonly string[] }
 // What became of a market's wording: translated (or untranslated: the model said it could not translate faithfully, its searches
 // are still used); no_locale: the country has no search locale, so it was not asked; unavailable: the gateway does not offer the
 // question; failed: the question went unanswered; invalid: the answer broke its contract and was refused whole; spend_limit: the
@@ -33,34 +35,51 @@ export const MAX_LOCAL_QUERY_CHARS = 300
 export const MAX_LOCAL_QUERIES = 3
 
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+// Han, Kana, Hangul and Thai text has no space between a name and the next word ("중국에서"), so a name in those scripts has no
+// letter boundary to match at and is matched wherever it stands.
+const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]/u
 const bounded = (names: Iterable<string>, flags: string) => {
-  const parts = [...new Set(names)].sort((a, b) => b.length - a.length).map(escaped)
-  return parts.length ? new RegExp(`(?<![\\p{L}\\p{N}])(?:${parts.join('|')})(?![\\p{L}\\p{N}])`, flags) : null
+  const parts = [...new Set(names)].sort((a, b) => b.length - a.length)
+  const spaced = parts.filter(name => !UNSPACED.test(name)).map(escaped), unspaced = parts.filter(name => UNSPACED.test(name)).map(escaped)
+  const alternatives = [...(spaced.length ? [`(?<![\\p{L}\\p{N}])(?:${spaced.join('|')})(?![\\p{L}\\p{N}])`] : []), ...(unspaced.length ? [`(?:${unspaced.join('|')})`] : [])]
+  return alternatives.length ? new RegExp(alternatives.join('|'), flags) : null
 }
 const regionIn = (language: string, country: string): string | null => {
   try { return new Intl.DisplayNames([language], { type: 'region', fallback: 'none' }).of(country)?.normalize('NFC') ?? null } catch { return null }
 }
-// The languages the brief's own country reading accepts (search-audience.ts translatedCountry), and the market's own.
+// The languages the brief's own country reading accepts (search-audience.ts translatedCountry), the country's own, and the
+// language the search is written in when it is a market's own-language search (readMarketWording).
 const NAME_LANGUAGES = ['en', 'fr', 'es', 'de']
 const patterns = new Map<string, RegExp | null>()
-function namePattern(country: string): RegExp | null {
-  if (!patterns.has(country)) {
+function namePattern(country: string, language: string | null): RegExp | null {
+  const key = `${country} ${language ?? ''}`
+  if (!patterns.has(key)) {
     const own = searchLocale(country)?.split('-')[0]
-    const names = [...new Set([...NAME_LANGUAGES, ...(own ? [own] : [])])].map(language => regionIn(language, country)).filter((n): n is string => !!n)
-    patterns.set(country, bounded(names, 'iu'))
+    const names = [...new Set([...NAME_LANGUAGES, ...(own ? [own] : []), ...(language ? [language] : [])])].map(code => regionIn(code, country)).filter((n): n is string => !!n)
+    patterns.set(key, bounded(names, 'iu'))
   }
-  return patterns.get(country)!
+  return patterns.get(key)!
 }
 
 // A US state whose name ends in a country's name is that state, not the country.
 const US_STATE_PLACES = bounded(Object.values(US_STATES).filter(name => name.includes(' ')), 'giu')!
+// A search whose only place is the country's bare name: no city the request named (cities), no US state, no other place the
+// place reader finds, and no capitalised word against the name, which makes it part of a longer one ("Mexico City"). Only such
+// a search can have its country renamed without making up a place ("Toronto, Canada" must not become "Toronto, United States").
+const bareCountry = (query: string, name: string, cities: RegExp | null): boolean => {
+  if (cities?.test(query) || query.replace(US_STATE_PLACES, '') !== query) return false
+  if (new RegExp(`\\p{Lu}[\\p{L}.'-]*\\s+${escaped(name)}|${escaped(name)}\\s+\\p{Lu}`, 'u').test(query)) return false
+  const place = placeIn(query)
+  return !place || !!countryName(place.name.split(',')[0])
+}
 
-/** Which of these countries a search names: by a country name in its own words, or as the place it is about.
+/** Which of these countries a search names: by a country name in its own words, as the place it is about, or by a city the
+ * request named in it (places). language: the language the search is written in, when it is not one the names already cover.
  * countriesIn alone reads only the end of each comma segment, so it misses a country named mid-segment, as in "manufacturers <country> (hiring OR careers)". */
-export function namedCountries(query: string, countries: readonly string[]): string[] {
+export function namedCountries(query: string, countries: readonly string[], places?: ReadonlyMap<string, readonly string[]>, language: string | null = null): string[] {
   const text = query.normalize('NFC'), words = text.replace(US_STATE_PLACES, ' ')
   const stated = new Set<string | null>([...countriesIn(text), marketCountry(text)])
-  return countries.filter(country => stated.has(country) || !!namePattern(country)?.test(words))
+  return countries.filter(country => stated.has(country) || !!namePattern(country, language)?.test(words) || !!bounded(places?.get(country) ?? [], 'iu')?.test(text))
 }
 
 /** The countries the request excludes, read the way search-market.ts reads them, less the requested markets. */
@@ -109,7 +128,8 @@ export function readMarketWording(raw: unknown, asked: readonly WordingMarket[],
     if (translated !== null && (typeof translated !== 'string' || !translated.trim() || translated.length > MAX_TRANSLATION_CHARS)) return null
     if (!Array.isArray(queries) || queries.length > MAX_LOCAL_QUERIES || queries.some(q => typeof q !== 'string' || q.length > MAX_LOCAL_QUERY_CHARS)) return null
     const elsewhere = [...asked.map(market => market.country).filter(code => code !== country), ...excluded]
-    const kept = (queries as string[]).map(q => q.trim()).filter(q => q && !namedCountries(q, elsewhere).length)
+    const language = searchLocale(country)?.split('-')[0] ?? null
+    const kept = (queries as string[]).map(q => q.trim()).filter(q => q && !namedCountries(q, elsewhere, undefined, language).length)
     out.set(country, { translated: typeof translated === 'string' ? translated.trim() : null, queries: [...new Set(kept)] })
   }
   return out
@@ -117,37 +137,40 @@ export function readMarketWording(raw: unknown, asked: readonly WordingMarket[],
 
 const englishName = (country: string) => regionName(country) ?? country
 /**
- * The first round of a multi-market search, of at most initial.length searches. Each planned search goes to the market it names,
- * otherwise to the market with the fewest so far. One that names only excluded countries is not sent. A market left with fewer
- * than an equal share takes searches from the fullest market that name that market in English, with its own name in their place:
+ * The first round of a multi-market search, of at most initial.length searches. Each planned search goes to the market it names
+ * by its country or by a city the request named in it. One that names no requested market is still sent, in no market's locale
+ * and counted for none; one that names only excluded countries is not sent. A market left with fewer than an equal share takes
+ * searches from the fullest market that name it only by its bare English name (bareCountry), with its own name in their place:
  * the planner writes one place into every search of a buyer type (wide-area.ts searchPlace), so one buyer type would otherwise
  * search one market only. Each market's own-language searches lead its list, and the markets take turns until the round is full.
  */
 export function planMarketQueries(initial: readonly string[], tasks: readonly MarketTask[], wording: ReadonlyMap<string, LocalWording> | null, outcome: WordingOutcome, excluded: readonly string[]): MarketPlan {
   const countries = tasks.map(task => task.country)
-  const assigned = new Map(countries.map(country => [country, [] as string[]]))
+  const places = new Map(tasks.map(task => [task.country, task.places ?? []]))
+  const assigned = new Map(countries.map(country => [country, [] as string[]])), unplaced: string[] = []
   const seen = new Set<string>()
   const load = (country: string) => assigned.get(country)!.length
   const lightest = (pool: readonly string[]) => pool.reduce((a, b) => load(b) < load(a) ? b : a)
   for (const query of initial) {
     const key = queryKey(query)
     if (!key || seen.has(key)) continue
-    const named = namedCountries(query, countries)
+    const named = namedCountries(query, countries, places)
     if (!named.length && namedCountries(query, excluded).length) continue
     seen.add(key)
-    assigned.get(lightest(named.length ? named : countries))!.push(query)
+    if (named.length) assigned.get(lightest(named))!.push(query)
+    else unplaced.push(query)
   }
   const share = Math.floor(countries.reduce((n, country) => n + load(country), 0) / countries.length)
   const takeFor = (to: string): boolean => {
     for (const donor of [...countries].sort((a, b) => load(b) - load(a))) {
       const name = regionName(donor)
       if (donor === to || load(donor) <= share || !name) continue
-      const from = assigned.get(donor)!, english = bounded([name], 'giu')!
+      const from = assigned.get(donor)!, english = bounded([name], 'giu')!, city = bounded(places.get(donor)!, 'iu')
       for (let i = from.length - 1; i >= 0; i--) {
-        if (namedCountries(from[i], countries).join() !== donor || !from[i].match(english)) continue
+        if (namedCountries(from[i], countries, places).join() !== donor || !from[i].match(english) || !bareCountry(from[i], name, city)) continue
         const moved = from[i].replace(english, englishName(to))
         const key = queryKey(moved)
-        if (seen.has(key) || namedCountries(moved, countries).join() !== to) continue
+        if (seen.has(key) || namedCountries(moved, countries, places).join() !== to) continue
         seen.delete(queryKey(from[i])); seen.add(key)
         from.splice(i, 1); assigned.get(to)!.push(moved)
         return true
@@ -160,11 +183,13 @@ export function planMarketQueries(initial: readonly string[], tasks: readonly Ma
     const local = (wording?.get(task.country)?.queries ?? []).filter(q => { const key = queryKey(q); if (!key || seen.has(key)) return false; seen.add(key); return true })
     return { task, local, queries: [...local, ...assigned.get(task.country)!] }
   })
+  const turns = [...lists.map(list => ({ country: list.task.country as string | null, queries: list.queries })), { country: null, queries: unplaced }]
   const queries: string[] = [], marketOf = new Map<string, string>()
-  for (let i = 0; queries.length < initial.length && lists.some(list => i < list.queries.length); i++) {
-    for (const list of lists) {
+  for (let i = 0; queries.length < initial.length && turns.some(list => i < list.queries.length); i++) {
+    for (const list of turns) {
       if (i >= list.queries.length || queries.length >= initial.length) continue
-      queries.push(list.queries[i]); marketOf.set(list.queries[i], list.task.country)
+      queries.push(list.queries[i])
+      if (list.country) marketOf.set(list.queries[i], list.country)
     }
   }
   const markets: MarketSearch[] = lists.map(({ task, local }) => {
@@ -176,7 +201,7 @@ export function planMarketQueries(initial: readonly string[], tasks: readonly Ma
   const byCountry = new Map(markets.map(market => [market.country, market]))
   return {
     queries, markets,
-    locales: new Map(queries.map(q => [q, searchLocale(marketOf.get(q))])),
+    locales: new Map(queries.map(q => [q, marketOf.has(q) ? searchLocale(marketOf.get(q)) : null])),
     received: data => {
       const touched = new Set<MarketSearch>()
       for (const [query, rows] of Object.entries(data)) {

@@ -77,6 +77,20 @@ test('#2257: the recorded wording answer is read; a search naming another market
   assert.deepEqual(readMarketWording(strayed, excluding, ['CA'])!.get('DE')!.queries, [], 'an excluded country is never searched')
 })
 
+test('#2257: a search in a market\'s own language that names an excluded country or another market there is dropped, in a script without spaces too', () => {
+  const korea = 'Manufacturers in Japan and South Korea excluding China'
+  const markets = marketWordingQuestion(searchMarketTasks(korea)!, ['manufacturers'])!.asked
+  // "Manufacturers hiring" written for each market in its own language, once naming that market, once China, once the other market.
+  const answer = { markets: [
+    { country: 'JP', translated: null, queries: ['日本 製造業 採用', '中国 製造業 採用', '韓国の製造業 採用'] },
+    { country: 'KR', translated: null, queries: ['한국 제조업체 채용', '중국 제조업체 채용', '일본에서 제조업체 채용'] },
+  ] }
+  assert.deepEqual(readMarketWording(answer, markets, excludedCountries(korea, ['JP', 'KR'])), new Map([
+    ['JP', { translated: null, queries: ['日本 製造業 採用'] }],
+    ['KR', { translated: null, queries: ['한국 제조업체 채용'] }],
+  ]))
+})
+
 test('#2257: a wording answer that breaks its contract is refused whole', () => {
   const [mx, br] = recorded.markets
   const broken: Record<string, unknown> = {

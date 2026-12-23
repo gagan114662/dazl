@@ -166,8 +166,10 @@ for (const [name, input] of [
   ['added on review', { query: 'Companies in France and Germany', reviewed: { signals: [], exclude: ['Canada'] } }],
 ] as [string, Input][]) {
   test(`#2257: an excluded country ${name} is never searched and reaches the wording question in the seller's words`, async () => {
-    // A wording answer with no markets in it: refused, so only the planner's searches are sent.
-    const g = gateway({ plan: companies('France and Germany', ['companies in France', 'companies in Germany']), wording: {} })
+    // A wording answer with no markets in it: refused, so only the planner's searches are sent. The planner's first search is for
+    // the excluded country, in the shape its own lanes write a place (expandBuyerQueries). The first round keeps the first planner
+    // event search beside its category searches, so only the exclusion keeps this one out.
+    const g = gateway({ plan: companies('France and Germany', ['companies Canada (hiring OR careers OR vacancies)', 'companies in France', 'companies in Germany']), wording: {} })
     const r = await search(g, input)
     assert.equal(r.stop, 'end_turn', r.note ?? '')
     const prompt = g.wordingPrompts()[0]
@@ -178,6 +180,35 @@ for (const [name, input] of [
     assert.deepEqual(r.markets?.map(m => [m.country, m.wording, m.queries]), [['FR', 'invalid', 4], ['DE', 'invalid', 4]])
   })
 }
+
+// The request names a city in each country, as a seller near one plant would type it. The planner's own searches name those
+// cities; the category searches built from the plan name the first place of its location (wide-area.ts searchPlace).
+const cities = (search: string[]) => ({ ...nearshoring, buyer_types: ['manufacturers'], location: 'Mexico City, Mexico and São Paulo, Brazil', search_queries: search })
+const CITY_REQUEST = 'Manufacturers in Mexico City, Mexico and São Paulo, Brazil'
+
+test('#2257: a request naming a city in each country asks each city in its own country\'s locale and renames no city', async () => {
+  const g = gateway({ plan: cities(['manufacturers opening a new plant in Mexico City', 'manufacturers opening a new plant in São Paulo']), contract: { market_wording: undefined } })
+  const r = await search(g, { query: CITY_REQUEST })
+  assert.equal(r.stop, 'end_turn', r.note ?? '')
+  for (const post of g.posts) for (const query of post.queries) {
+    if (/Mexico City/.test(query)) assert.equal(post.locale, 'es-MX', query)
+    else if (/São Paulo/.test(query)) assert.equal(post.locale, 'pt-BR', query)
+    else assert.equal(post.locale, undefined, `a search naming neither city is asked for no market: ${query}`)
+    assert.ok(!/Brazil City|Mexico Paulo|São Mexico/.test(query), `no city is renamed into the other country: ${query}`)
+  }
+  assert.ok(r.markets!.every(m => m.queries > 0), JSON.stringify(r.markets))
+  assert.equal(r.markets_unsearched, undefined)
+})
+
+test('#2257: a named country whose city the planner never searched gets no search of another city, and the search says so', async () => {
+  const g = gateway({ plan: cities(['manufacturers in Mexico City']), contract: { market_wording: undefined } })
+  const r = await search(g, { query: CITY_REQUEST })
+  assert.equal(r.stop, 'end_turn', r.note ?? '')
+  assert.ok(sent(g).length > 0 && sent(g).every(query => /Mexico City/.test(query) && !BRAZIL.test(query)), JSON.stringify(sent(g)))
+  assert.deepEqual([...new Set(g.posts.map(post => post.locale))], ['es-MX'])
+  assert.deepEqual(r.markets?.map(m => [m.country, m.queries, m.answered]), [['MX', sent(g).length, g.posts.length], ['BR', 0, 0]])
+  assert.equal(r.markets_unsearched, true)
+})
 
 test('#2257: a request in German is dispatched exactly as the same request in English', async () => {
   const plan = companies('Germany and Austria', ['companies in Germany', 'companies in Austria'])
