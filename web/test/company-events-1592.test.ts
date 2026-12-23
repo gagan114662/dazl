@@ -100,7 +100,7 @@ test('#1592 the stored lead carries the event kind as its signal type; hiring an
   assert.equal(kindOf({ event_kind: 'expansion' }), 'expansion')
   assert.equal(kindOf({ event_kind: 'launch' }), 'product_launch')
   assert.equal(kindOf({ event_kind: 'contract' }), 'customer_win')
-  assert.equal(kindOf({ event_kind: 'other' }), undefined, 'no signal type says "some other event": it stays ungraded')
+  assert.equal(kindOf({ event_kind: 'other' }), 'other_event', 'an event of another kind is marked, so it is not taken for the one a search asked for')
   assert.equal(kindOf({}), undefined)
   assert.equal(kindOf({ event_kind: 'expansion', signal: 'Hiring a dental hygienist for its new clinic' }), undefined, 'a hiring lead stays a hiring lead')
   const plain = discoveredLead(checked(parsed()), 1_800_000_000)

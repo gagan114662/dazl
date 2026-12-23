@@ -1,0 +1,1164 @@
+{
+"id": "7c556fb07bf0ef0008c73a34",
+"release": "2026-12-16.0",
+"total": 10389,
+"rows": [
+{
+"id": "8e6daf60-a45a-43e6-8465-d56066eb9b94",
+"name": "chatr Mobile",
+"category": "telecommunications_company",
+"website": "https://www.chatrwireless.com/",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "75 Centennial Pkwy N Unit Z10",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 3,
+"confidence": 1.0,
+"sources": [
+"Microsoft",
+"Overture",
+"meta"
+]
+},
+{
+"id": "24d970c0-4c1e-416d-8c89-a462c9b751d2",
+"name": "The Hamilton Club",
+"category": "private_association",
+"website": "http://www.thehamiltonclub.com/",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "6 Main St E",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 1.0,
+"sources": [
+"Overture",
+"meta"
+]
+},
+{
+"id": "dce6a812-392a-48b5-8fd7-b7cfb3ecf88d",
+"name": "Beverly Golf and Country Club",
+"category": "private_association",
+"website": "http://www.beverlygolfclub.org/",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "1211 2ND Concession Road",
+"city": "Hamilton",
+"region": null,
+"country": "CA",
+"locations": 1,
+"confidence": 1.0,
+"sources": [
+"Overture",
+"meta"
+]
+},
+{
+"id": "6f7d97a2-e8dc-4f00-93d6-e99749e54feb",
+"name": "The Water Truck",
+"category": "bottled_water_company",
+"website": "http://www.thewatertruck.ca",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "1 Emmons",
+"city": "Dundas",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 1.0,
+"sources": [
+"Overture",
+"Uberall"
+]
+},
+{
+"id": "da6c267c-8921-4e76-b741-7d7349b37e3a",
+"name": "Royal Hamilton Yacht Club",
+"category": "private_association",
+"website": "http://www.rhyc.ca/",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "555 Bay St N",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.99,
+"sources": [
+"Overture",
+"meta"
+]
+},
+{
+"id": "a1075730-0b66-4d6b-b0fa-fafe52eca0ff",
+"name": "NetAccess Systems Inc",
+"category": "information_technology_company",
+"website": "http://www.netaccess.ca/",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "21 King St W",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.96,
+"sources": [
+"Overture",
+"meta"
+]
+},
+{
+"id": "9fe43a0c-2656-43ac-a193-471c5a7378ea",
+"name": "Da-Lee",
+"category": "industrial_company",
+"website": "http://WWW.DALEEGROUP.COM/",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "350 Jones Rd",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.96,
+"sources": [
+"Overture",
+"meta"
+]
+},
+{
+"id": "59d67a8e-c529-46e3-bf59-312e0c203564",
+"name": "True Hamiltonian Inc",
+"category": "clothing_company",
+"website": "http://www.truehamiltonian.ca/",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "530 Concession St",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.93,
+"sources": [
+"Overture",
+"meta"
+]
+},
+{
+"id": "28ec43e0-5e5f-4c88-9813-c33e865596a1",
+"name": "CBC Hamilton",
+"category": "corporate_or_business_office",
+"website": "http://www.cbc.ca/hamilton",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "118 James St N",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.93,
+"sources": [
+"Overture",
+"meta"
+]
+},
+{
+"id": "8bdb2e51-4422-4df3-9392-58f8aab4e00f",
+"name": "Soul Water Plus",
+"category": "bottled_water_company",
+"website": "http://www.soulwaterplus.com/",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "1032 Barton St E",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.91,
+"sources": [
+"Overture",
+"meta"
+]
+},
+{
+"id": "6d983efd-dad9-46df-8f38-66c836175214",
+"name": "Kodarin Industries Ltd",
+"category": "industrial_company",
+"website": "http://www.kodarin.com/",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "803 Barton St",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.91,
+"sources": [
+"Overture",
+"meta"
+]
+},
+{
+"id": "55bb9fc8-2861-4b26-a1d8-4d9e566e5ed4",
+"name": "Carpenter Die Casting Co Ltd",
+"category": "industrial_company",
+"website": "http://carpenterdiecasting.ca/",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "540 S Service Rd",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.9,
+"sources": [
+"Overture",
+"meta"
+]
+},
+{
+"id": "05d2ad51-61a4-4d41-9dcc-a2332833077d",
+"name": "Aatel Communications Inc.",
+"category": "telecommunications_company",
+"website": "http://www.aatel.com",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "413 Victoria Ave N",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.89,
+"sources": [
+"Overture",
+"meta"
+]
+},
+{
+"id": "2d0a82d5-e2bf-4d46-8e18-e66a00ac5824",
+"name": "M&L Testing Equipment",
+"category": "corporate_or_business_office",
+"website": "http://mltest.com/",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "31 Dundas St",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.89,
+"sources": [
+"Overture",
+"meta"
+]
+},
+{
+"id": "fdbeacc7-6f9f-497f-978f-7709d5de2980",
+"name": "360 Energy",
+"category": "energy_company",
+"website": "http://www.360energy.net/",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "1480 Sandhill Dr",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.88,
+"sources": [
+"Overture",
+"meta"
+]
+},
+{
+"id": "546bb141-74f6-4a38-a5a8-60ad5cd0fc6e",
+"name": "Bart Chaston Water Haulage",
+"category": "bottled_water_company",
+"website": "http://chastonwater.ca/",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "2062 Rymal Rd E",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.88,
+"sources": [
+"Overture",
+"meta"
+]
+},
+{
+"id": "2feac50c-59ab-40d3-a179-9b05a4d8ecb7",
+"name": "Trillium Support Services",
+"category": "corporate_or_business_office",
+"website": "http://www.trilliumsupport.com/",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "605 James St N",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.86,
+"sources": [
+"Overture",
+"meta"
+]
+},
+{
+"id": "a9b25f7f-b87b-4e79-86b7-43d26e96ec69",
+"name": "ENA Electronics Inc.",
+"category": "industrial_company",
+"website": "http://www.enaelectronics.ca/",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": null,
+"address": "80 Bancroft St",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.85,
+"sources": [
+"Overture",
+"meta"
+]
+},
+{
+"id": "dff1c239-f3c1-41b4-bb78-eaf24ceb336a",
+"name": "OHM industrial designers inc",
+"category": "industrial_company",
+"website": "http://ohm.ca/",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "270 Sherman Avenue North #OF266, 270 Sherman Ave N #210",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.84,
+"sources": [
+"Overture",
+"meta"
+]
+},
+{
+"id": "5b00203e-67b1-451e-acdf-250bbea2fbfb",
+"name": "Geosource Energy",
+"category": "energy_company",
+"website": "http://www.geosourceenergy.com/",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "1425 Cormorant Rd",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.84,
+"sources": [
+"Overture",
+"meta"
+]
+},
+{
+"id": "dfd8332e-da39-4ef2-8bb8-aea8d2f4eaec",
+"name": "InfoTransec Inc.",
+"category": "information_technology_company",
+"website": "http://www.infotransec.com/",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "175 Longwood Rd S",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.84,
+"sources": [
+"Overture",
+"meta"
+]
+},
+{
+"id": "221ff0a6-7622-4aa9-8fdc-f55d03f5e93c",
+"name": "INCOM Manufacturing Group",
+"category": "industrial_company",
+"website": "https://www.incomdirect.com/",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "1259 Sandhill Dr",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.84,
+"sources": [
+"Overture",
+"meta"
+]
+},
+{
+"id": "fb170c7e-b885-40ea-bc7c-ec179a580fa1",
+"name": "AgeRate Inc.",
+"category": "biotechnology_company",
+"website": "http://www.agerate.com/",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "175 Longwood Rd S Suite B21",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.84,
+"sources": [
+"Overture",
+"meta"
+]
+},
+{
+"id": "d5799b0f-6088-44a1-b53d-afc1a1f01020",
+"name": "Dsit Data Spark It",
+"category": "information_technology_company",
+"website": "https://datasparkit.ca/",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "20 Forest Hill Crescent",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.83,
+"sources": [
+"Overture",
+"meta"
+]
+},
+{
+"id": "9ee55e4f-8bc0-4dce-8f92-a201900fc1c3",
+"name": "AML Communications - Upper James St.",
+"category": "telecommunications_company",
+"website": "http://www.rogers.com/web/content/store-locator?store=15957",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "1400 Upper James St",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 7,
+"confidence": 0.8,
+"sources": [
+"AllThePlaces",
+"Foursquare",
+"Microsoft",
+"Overture",
+"meta"
+]
+},
+{
+"id": "e4ac0220-071c-4881-956e-a9f8b30d4d80",
+"name": "Fiser Innovative Solutions Inc.",
+"category": "information_technology_company",
+"website": "http://www.fiser.ca/",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "408 West 5th Street",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.78,
+"sources": [
+"Overture",
+"meta"
+]
+},
+{
+"id": "0011c222-6a90-4fcc-a4e8-4d6c50212927",
+"name": "Wesselectric",
+"category": "corporate_or_business_office",
+"website": "http://www.wesselectric.com",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "6 Darlington Drive",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.77,
+"sources": [
+"Foursquare",
+"Overture"
+]
+},
+{
+"id": "0a0e9155-2403-479f-9ca1-70fb12b40ce5",
+"name": "Rothsay",
+"category": "corporate_or_business_office",
+"website": "http://www.rothsay.ca",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "880 Hwy 5 W",
+"city": "Dundas",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.77,
+"sources": [
+"Foursquare",
+"Overture"
+]
+},
+{
+"id": "19d1d52c-67bf-4aae-8585-20f086a4c982",
+"name": "Norspec Filtration",
+"category": "corporate_or_business_office",
+"website": "http://norspec.com",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "398 Nash Road North Unit #5",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.77,
+"sources": [
+"Foursquare",
+"Overture"
+]
+},
+{
+"id": "248504d0-4d00-4fcd-90e9-4f7ad91fa7f9",
+"name": "Advantage Apackaging",
+"category": "plastics_company",
+"website": "http://advpackaging.com",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "76 Biggar Ave Unit 3",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.77,
+"sources": [
+"Foursquare",
+"Overture"
+]
+},
+{
+"id": "489b9518-1665-48cf-ad11-73ca7cc3d9fb",
+"name": "mcwalter & Associates",
+"category": "corporate_or_business_office",
+"website": "http://www.mcwalter.com",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "22 john street north",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.77,
+"sources": [
+"Foursquare",
+"Overture"
+]
+},
+{
+"id": "548c1a34-85e5-4752-b8bc-ac3ed1f4f157",
+"name": "J.H. French & Company Limited",
+"category": "corporate_or_business_office",
+"website": "http://jhfrench.com",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "293 Mary Street",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.77,
+"sources": [
+"Foursquare",
+"Overture"
+]
+},
+{
+"id": "931f6d1b-d880-467c-b58a-2fbab3e00d9d",
+"name": "Fully Promoted - Stoney Creek, on",
+"category": "information_technology_company",
+"website": "https://fullypromoted.ca/locations/stoney-creek-on",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "903 Barton St",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.77,
+"sources": [
+"Foursquare",
+"Overture"
+]
+},
+{
+"id": "9693db28-fbf3-4593-b6ea-fa91e9130d80",
+"name": "Thos. R. Birnie & Sons Ltd.",
+"category": "corporate_or_business_office",
+"website": "http://www.5stinky.com",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "390 Lake St",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.77,
+"sources": [
+"Foursquare",
+"Overture"
+]
+},
+{
+"id": "b08b4f1f-6395-49d9-a8c3-250d43a4c2eb",
+"name": "Tupperware Canada",
+"category": "plastics_company",
+"website": "http://www.tuppersale.com",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "1374 Sandhill Dr",
+"city": "Ancaster",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.77,
+"sources": [
+"Foursquare",
+"Overture"
+]
+},
+{
+"id": "bda9798d-dfe3-4e14-a8a7-b1e09d08741e",
+"name": "pearson dunn insurance",
+"category": "corporate_or_business_office",
+"website": "http://www.pearsondunn.com",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "435 McNeilly Rd",
+"city": "Stoney Creek",
+"region": "CA-ON",
+"country": "CA",
+"locations": 2,
+"confidence": 0.77,
+"sources": [
+"Foursquare",
+"Overture"
+]
+},
+{
+"id": "72f2c290-9f31-4b81-9a95-0f1b08332fe9",
+"name": "Audcomp",
+"category": "information_technology_company",
+"website": "http://www.audcomp.com",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "611 Tradewind Dr",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 0.71,
+"sources": [
+"Overture",
+"meta"
+]
+},
+{
+"id": "1d4a8118-32b4-4acc-ba53-37348ecf57e2",
+"name": "Desjardins Insurance",
+"category": "insurance_agency",
+"website": "https://www.jenniferbook.ca",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "776 Concession St",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 1.0,
+"sources": [
+"DAC",
+"Overture"
+]
+},
+{
+"id": "482240da-7158-4c6a-9074-5d154235f792",
+"name": "Desjardins Insurance",
+"category": "insurance_agency",
+"website": "https://www.andyburnside.ca",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "244 Dundas St E",
+"city": "Waterdown",
+"region": "CA-ON",
+"country": "CA",
+"locations": 3,
+"confidence": 1.0,
+"sources": [
+"DAC",
+"Microsoft",
+"Overture",
+"meta"
+]
+},
+{
+"id": "670f8f5c-24d8-4b08-a73a-8db737eb0033",
+"name": "Desjardins Insurance",
+"category": "insurance_agency",
+"website": "https://www.calldave.ca",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "5 Cross St",
+"city": "Dundas",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 1.0,
+"sources": [
+"DAC",
+"Overture"
+]
+},
+{
+"id": "7967c0e2-080d-4a1f-a1d0-dec79c52492b",
+"name": "Desjardins Insurance",
+"category": "insurance_agency",
+"website": "https://www.seamuskelly.ca",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "883 Upper Wentworth St",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 1.0,
+"sources": [
+"DAC",
+"Overture"
+]
+},
+{
+"id": "85fc8513-8fa3-45b5-952e-abea557e843a",
+"name": "Desjardins Insurance",
+"category": "insurance_agency",
+"website": "https://www.desjardinsagents.com/agent/on/hamilton/paul-green/602054",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "1059 Upper James St",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 1.0,
+"sources": [
+"DAC",
+"Overture"
+]
+},
+{
+"id": "8a2ab875-3d0c-467d-98e1-7e12f26d2c81",
+"name": "Desjardins Insurance",
+"category": "insurance_agency",
+"website": "https://www.denisetulkinsurance.com",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "1282 Highway 8",
+"city": "Stoney Creek",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 1.0,
+"sources": [
+"DAC",
+"Overture"
+]
+},
+{
+"id": "9e1301a2-ae33-43df-b9af-d2648120ef38",
+"name": "Desjardins Insurance",
+"category": "insurance_agency",
+"website": "https://www.juliaross.ca",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "30 Rymal Rd E",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 1.0,
+"sources": [
+"DAC",
+"Overture"
+]
+},
+{
+"id": "b082bc92-f0db-4f84-8656-69fa9394f4cf",
+"name": "Desjardins Insurance",
+"category": "insurance_agency",
+"website": "https://www.waynenichols.ca",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "403A 55 Head St",
+"city": "Dundas",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 1.0,
+"sources": [
+"DAC",
+"Overture"
+]
+},
+{
+"id": "b7f142e2-0a5f-4e0f-a131-df8acd55eef0",
+"name": "Desjardins Insurance",
+"category": "insurance_agency",
+"website": "http://www.davebalardo.ca",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "45 Goderich Rd",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 1.0,
+"sources": [
+"DAC",
+"Overture"
+]
+},
+{
+"id": "bd7e21ad-2817-46e4-99d1-6d3b50a74c77",
+"name": "Allstate Insurance Company",
+"category": "insurance_agency",
+"website": "https://agents.allstate.ca/",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "2176 Rymal Rd E",
+"city": "Stoney Creek",
+"region": "CA-ON",
+"country": "CA",
+"locations": 6,
+"confidence": 1.0,
+"sources": [
+"DAC",
+"Foursquare",
+"Microsoft",
+"Overture",
+"meta"
+]
+},
+{
+"id": "c905f241-40d9-4c46-b6f1-a5a3002d43d5",
+"name": "Desjardins Insurance",
+"category": "insurance_agency",
+"website": "https://www.jamesclarkson.ca",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "267 Dundurn St S",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 1.0,
+"sources": [
+"DAC",
+"Overture"
+]
+},
+{
+"id": "ca821cfa-d9a0-47df-936c-df3bad689954",
+"name": "Surex Insurance",
+"category": "insurance_agency",
+"website": "https://www.surex.com/",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "67 Summerberry Way",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 1.0,
+"sources": [
+"DAC",
+"Overture"
+]
+},
+{
+"id": "d476fd22-fd90-4eb4-bd1f-e0bff9242866",
+"name": "Desjardins Insurance",
+"category": "insurance_agency",
+"website": "https://www.patgaetano.ca",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "288 Barton St",
+"city": "Stoney Creek",
+"region": "CA-ON",
+"country": "CA",
+"locations": 2,
+"confidence": 1.0,
+"sources": [
+"DAC",
+"Overture",
+"meta"
+]
+},
+{
+"id": "e76cf373-1735-4191-b2b4-334bbd1239f3",
+"name": "Scotia Wealth Management",
+"category": "financial_advising",
+"website": "https://www.scotiawealthmanagement.com",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "1 King Street West",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 1.0,
+"sources": [
+"DAC",
+"Overture"
+]
+},
+{
+"id": "e915995f-f564-4933-86de-c3d14861880e",
+"name": "Desjardins Insurance",
+"category": "insurance_agency",
+"website": "https://www.agentpaul.ca",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "911 Golf Links Rd",
+"city": "Ancaster",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 1.0,
+"sources": [
+"DAC",
+"Overture"
+]
+},
+{
+"id": "ece6a97e-330d-4ee1-9616-2c34b432146c",
+"name": "Co-operators",
+"category": "insurance_agency",
+"website": "http://www.cooperators.ca/en.aspx",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "257 King St W",
+"city": "Dundas",
+"region": "CA-ON",
+"country": "CA",
+"locations": 9,
+"confidence": 1.0,
+"sources": [
+"DAC",
+"Microsoft",
+"Overture",
+"meta"
+]
+},
+{
+"id": "ef16cfc6-73d0-47a6-86e9-014a71861915",
+"name": "Desjardins Insurance",
+"category": "insurance_agency",
+"website": "https://www.stephenjdunn.ca",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "23-73 Wilson St W",
+"city": "Ancaster",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 1.0,
+"sources": [
+"DAC",
+"Overture"
+]
+},
+{
+"id": "96cecdeb-f60b-4ddc-af42-a62d161dacc7",
+"name": "401 Auto Financing | Hamilton",
+"category": "auto_loan_provider",
+"website": "https://www.401auto.ca/",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "1655 Upper James St",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 1.0,
+"sources": [
+"Overture",
+"Uberall"
+]
+},
+{
+"id": "67e84a4c-06e9-4516-b3cf-ea0cddecace2",
+"name": "Talka Credit Union Limited",
+"category": "credit_union",
+"website": "http://www.talka.ca/",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "830 Main St E",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 1.0,
+"sources": [
+"Overture",
+"Uberall",
+"meta"
+]
+},
+{
+"id": "53102395-44ba-4d3b-837a-2c994e2d919b",
+"name": "FirstOntario Credit Union",
+"category": "credit_union",
+"website": "http://www.firstontario.com/",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "970 S Service Rd",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 11,
+"confidence": 1.0,
+"sources": [
+"Microsoft",
+"Overture",
+"meta"
+]
+},
+{
+"id": "f70dc319-b2ef-4860-a6e1-b7d9558b6b30",
+"name": "Liberty Tax",
+"category": "trusts",
+"website": "https://www.libertytaxcanada.ca/70245",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "19 King St E",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 11,
+"confidence": 1.0,
+"sources": [
+"Foursquare",
+"Microsoft",
+"Overture",
+"meta"
+]
+},
+{
+"id": "ad994092-2c43-47dd-aaf4-25db650e4e14",
+"name": "Golden Horseshoe Credit Union",
+"category": "credit_union",
+"website": "http://www.ghcu.ca/",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "1194 Barton St E",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 1,
+"confidence": 1.0,
+"sources": [
+"Overture",
+"meta"
+]
+},
+{
+"id": "d1ea06ef-b9c3-4d91-937e-6e38f69dab44",
+"name": "easyfinancial Services",
+"category": "installment_loans",
+"website": "https://www.easyfinancial.com/hamilton?utm_source=yext&utm_medium=referral&utm_campaign=facebooklistings&y_source=1_MjAzMzA3MzYtNTU5LWxvY2F0aW9uLndlYnNpdGU%3D",
+"own_site": true,
+"listed_email": "info@listed.example",
+"listed_phone": "+1 555 0100",
+"address": "50 Dundurn St S Unit 9",
+"city": "Hamilton",
+"region": "CA-ON",
+"country": "CA",
+"locations": 6,
+"confidence": 1.0,
+"sources": [
+"Microsoft",
+"Overture",
+"meta"
+]
+}
+]
+}
