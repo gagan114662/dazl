@@ -96,17 +96,17 @@ Seven listed values were not one whole address and were refused. A mail server f
 ## Reading a listed company's own pages: the accuracy set (#2550)
 
 A fixed set of companies from the base whose own pages were saved once and labelled, so any reader of those pages is scored on the
-same pages: the product's site reader (`crawlSite` in `web/lib/connectors/sitecrawl.ts`, with the strict own-card rule crawlJob applies
-to a person's address) and the fast read of #2550 (branch `spike/fast-company-read`: the home page and up to three team, about or contact
+same pages: the product's site reader (`crawlSite` in `web/lib/connectors/sitecrawl.ts`, run as crawlJob runs it, with a search's buyer
+roles when given, the strict own-card rule for a person's address and the shared-mailbox rule) and the fast read of #2550 (branch `spike/fast-company-read`: the home page and up to three team, about or contact
 pages, one small-model call for eight companies).
 
 - **Drawn:** `set-2026-12-23` holds 90 companies: three a cell, six categories by five places in five countries, chosen by a seeded
-  order from each list's companies with their own website. The held-out email quality sample is left out, so it stays unseen.
+  order among the companies with their own website in the first 400 of each list (lists are sorted best first). The held-out email quality sample is left out, so it stays unseen.
 - **Saved:** every answer the site reader asked for, robots.txt included, and every page the fast read asks for, once. 66 companies had
   at least one readable page (366 pages); the other 24 did not answer or showed no readable page.
 - **Labelled:** from plain-text copies of the saved pages only, before any reader ran, by six Claude labellers. A label lists the
   company's current staff the pages name (title and own address as printed), every address that reaches the company, and other
-  addresses printed there (a web designer, a platform). `check` confirms every labelled name and address is printed on a saved page.
+  addresses printed there (a web designer, a platform). `check` fails if a labelled name or whole address is not printed on a saved page; it passes on this set.
   After both readers ran, every disagreement was read against the pages. One label changed: a short first name the page also prints
   for the same person is now an alias.
 - **Where:** on the search host, under `~/.local/share/dazl-company-base/read-accuracy/` (mode 0700). Pages, labels and rows hold names
@@ -117,13 +117,16 @@ cd web
 node --experimental-strip-types --no-warnings scripts/read-accuracy.mts save <draw.json> <set-dir>     # fetches; once
 node --experimental-strip-types --no-warnings scripts/read-accuracy.mts sheets <set-dir>               # text copies to label
 node --experimental-strip-types --no-warnings scripts/read-accuracy.mts check <set-dir> <labels.jsonl>
-node --experimental-strip-types --no-warnings scripts/read-accuracy.mts old <set-dir> <rows.jsonl>     # no fetch, no model
+node --experimental-strip-types --no-warnings scripts/read-accuracy.mts old <set-dir> <rows.jsonl> [concurrency] ['role; role']
 python3 ../ops/fast_read_replay.py <fast_company_read.py> <set-dir> <rows.jsonl>                        # no fetch; model calls
 node --experimental-strip-types --no-warnings scripts/read-accuracy.mts score <set-dir> <labels.jsonl> old=<rows> fast=<rows>
 ```
 
 A reader that is neither writes one JSON line a company (`company_id`, `people` [{`name`, `title`, `email`}], `emails`) and is scored by
-`score`. Replays fetch nothing, so they measure what a reader finds, not how fast.
+`score`. Replays fetch nothing and make no model call except the fast read's own, so they measure what a reader finds, not how fast. A
+replay that reports pages asked for but never saved read less than a live run would, so its scores are not comparable. The site
+reader's rows are what it finds on the pages (three people and every company mailbox), before crawlJob keeps one buyer and one company
+route for a lead.
 
 Measured 2026-12-23 on the 66 companies (site reader as of #2559; the fast read made 8 model calls, 53,679 tokens in and 5,525 out, on
 the operator's Claude plan). "Found" is the share of companies whose pages print one that the reader returned at least once; "right /

@@ -13,14 +13,18 @@ import asyncio, gzip, json, os, sys, tempfile, types
 sys.path.insert(0, os.path.expanduser('~/.hermes/hermes-agent'))
 import hermes_bootstrap  # noqa: E402,F401
 
-spike, set_dir, out_path = sys.argv[1:4]
+spike, set_dir, out_path = sys.argv[1], sys.argv[2], os.path.abspath(sys.argv[3])
 batch, parallel = (sys.argv[4:6] + ['8', '8'])[:2]
 saved = []
-for f in sorted(os.listdir(os.path.join(set_dir, 'companies'))):
+for f in sorted(f for f in os.listdir(os.path.join(set_dir, 'companies')) if f.endswith('.json.gz')):
     c = json.loads(gzip.decompress(open(os.path.join(set_dir, 'companies', f), 'rb').read()))
     if any(r and r['status'] == 200 and r['body'] and not u.endswith('/robots.txt') for u, r in c['responses'].items()):
         saved.append(c)
 responses = {u: r for c in saved for u, r in c['responses'].items()}
+# The spike's rows name a company only by its website.
+by_site = {}
+for c in saved: by_site.setdefault(c['website'], []).append(c['company_id'])
+assert all(len(v) == 1 for v in by_site.values()), 'two companies share a website'
 missed = []
 
 class Body:
@@ -55,15 +59,16 @@ async def from_set(_session):
     return [{'id': c['company_id'], 'name': c['name'], 'website': c['website']} for c in saved], {'total': len(saved), 'with_website': len(saved), 'with_email': None}
 mod.companies = from_set
 assert mod.main.__globals__['companies'] is from_set and mod.main.__globals__['aiohttp'] is mod.aiohttp
+# The spike writes rows.json, with names and addresses, in the folder it runs in.
 work = tempfile.mkdtemp(prefix='fast-read-')
 os.chdir(work)
-asyncio.run(mod.main())
-rows = json.load(open('rows.json'))
-os.remove('rows.json'); os.rmdir(work)
-by_site = {}
-for c in saved: by_site.setdefault(c['website'], []).append(c['company_id'])
-assert all(len(v) == 1 for v in by_site.values()), 'two companies share a website'
-with open(out_path, 'w') as fh:
+try:
+    asyncio.run(mod.main())
+    rows = json.load(open('rows.json'))
+finally:
+    if os.path.exists('rows.json'): os.remove('rows.json')
+    os.chdir('/'); os.rmdir(work)
+with os.fdopen(os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as fh:
     for r in rows:
         people = [{'name': p.get('name'), 'title': p.get('title'), 'email': p.get('email')} for p in r['people']]
         emails = [e for e in [r.get('inbox')] + [p['email'] for p in people] if e]

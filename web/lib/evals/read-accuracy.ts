@@ -7,7 +7,7 @@
 // A reader turns the same saved pages into one row a company (people, emails). Scoring compares rows with labels, so any reader, in
 // any language, is scored the same way by writing its rows as JSON lines. Saved pages, labels and rows hold people's names and
 // addresses: they stay on the search host, never in this repository or a shared CI artifact. Only counts are published.
-import { crawlSite, type Get } from '../connectors/sitecrawl.ts'
+import { buyerTitle, crawlSite, type Get } from '../connectors/sitecrawl.ts'
 import { strictOwnContactCards } from '../connectors/strict-own-contacts.ts'
 import { samePerson } from '../discover/enrich.ts'
 import { sharedStaffMailboxes } from '../scan/fetch-page.ts'
@@ -36,10 +36,12 @@ export function replayGet(c: SavedCompany, missed: string[] = []): Get {
   }
 }
 
-/** The product's site reader on saved pages: crawlSite's people and company mailboxes, the mailbox a page prints for several named
- *  people and in its footer, and a person's own address only from the one strict contact card that prints that person, the rules
- *  crawlJob applies before it stores an address beside a name or as the company's route. */
-export async function readOld(c: SavedCompany, missed: string[] = []): Promise<ReadRow & { pages: number; reason: string }> {
+/** The product's site reader on saved pages, as crawlJob runs it for a search whose buyer roles are `who` (the request's "who",
+ *  roles separated by ";"): crawlSite's three people and every company mailbox it finds, the mailbox a page prints for several named
+ *  people and in its footer, and a person's own address only from the one strict contact card that prints that person with a buyer
+ *  title. Without `who` it is the crawl of a search that names no roles, which keeps no person's address. This is what the reader finds
+ *  on the pages, before crawlJob keeps one buyer and one company route for a lead. */
+export async function readOld(c: SavedCompany, missed: string[] = [], who?: string): Promise<ReadRow & { pages: number; reason: string }> {
   const host = siteHost(c.website)
   if (!host) return { company_id: c.company_id, people: [], emails: [], pages: 0, reason: 'no_website' }
   const cards = new Map<string, ReturnType<typeof strictOwnContactCards>>(), shared = new Set<string>()
@@ -49,12 +51,12 @@ export async function readOld(c: SavedCompany, missed: string[] = []): Promise<R
     if (status !== 200 || !cardPage(url) || cards.has(url)) return
     cards.set(url, strictOwnContactCards(html, host))
     for (const m of sharedStaffMailboxes(html)) shared.add(m)
-  })
+  }, who, undefined, who ? { ownAbout: true } : null)
   const all = [...cards.values()].flat(), key = (v: string) => v.normalize('NFC').toLowerCase().replace(/\s+/g, ' ')
   const people = r.found.filter(f => f.kind === 'person').map(f => {
     const cut = f.value.indexOf(', '), name = cut < 0 ? f.value : f.value.slice(0, cut), title = cut < 0 ? null : f.value.slice(cut + 2)
     const exact = (cards.get(f.url) ?? []).filter(k => `${k.name}, ${k.quote}`.replace(/\s+/g, ' ') === f.value)
-    const card = exact.length === 1 ? exact[0] : null, elsewhere = all.filter(k => k !== card)
+    const card = exact.length === 1 && who && buyerTitle(title ?? '', who) ? exact[0] : null, elsewhere = all.filter(k => k !== card)
     // crawlJob keeps no address when it is the shared mailbox, another card names this person with another title, prints the
     // address for someone else, or prints this name with another address.
     const email = card?.email && !shared.has(card.email.toLowerCase()) && !elsewhere.some(k => key(k.name) === key(card.name) && key(k.quote) !== key(card.quote)) && !elsewhere.some(k =>
@@ -74,16 +76,20 @@ const ADDRESS = /[^\s<>"'()@]+@[^\s<>"'()]+/g
 export const samePrinted = (a: string, b: string) => samePerson(a, b) || (fold(a).trim() !== '' && fold(a) === fold(b))
 const sameTitle = (a: string | null, b: string | null) => { const x = fold(a ?? ''), y = fold(b ?? ''); return x === y || (x.trim() !== '' && y.trim() !== '' && (x.includes(y) || y.includes(x))) }
 
-/** What every saved page of a company prints: its visible text with addresses taken out (for names) and its addresses. */
-export function printed(c: SavedCompany): { words: string; addresses: string } {
+// The address form the labelling sheets list for each page.
+const MAILBOX = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi
+/** What every saved page of a company prints: its text with addresses taken out (for names), structured data included since the site
+ *  reader reads people from it, and every whole address in its markup. */
+export function printed(c: SavedCompany): { words: string; addresses: Set<string> } {
   const pages = Object.values(c.responses).filter((r): r is SavedResponse => !!r && r.status < 400 && !!r.body).map(r => revealEmails(r.body))
   // A page cut at the fetch's size limit can end inside a style or script, which then runs to the end.
-  const text = pages.map(p => p.replace(/<(script|style)\b[\s\S]*?(?:<\/\1>|$)/gi, ' ').replace(/<[^>]+>/g, ' ')).join(' ').replace(/&nbsp;|&#160;/g, ' ').replace(/&amp;/g, '&')
-  return { words: fold(text.replace(ADDRESS, ' ')), addresses: pages.join('\n').toLowerCase() }
+  const text = pages.map(p => p.replace(/<script\b(?![^>]*application\/ld\+json)[\s\S]*?(?:<\/script>|$)|<style\b[\s\S]*?(?:<\/style>|$)/gi, ' ').replace(/<[^>]+>/g, ' '))
+    .join(' ').replace(/&nbsp;|&#160;/g, ' ').replace(/&amp;/g, '&')
+  return { words: fold(text.replace(ADDRESS, ' ')), addresses: new Set(pages.flatMap(p => p.match(MAILBOX) ?? []).map(mail)) }
 }
 export type Printed = ReturnType<typeof printed>
 const namePrinted = (p: Printed, name: string) => fold(name).trim() !== '' && p.words.includes(fold(name))
-const addressPrinted = (p: Printed, email: string) => p.addresses.includes(mail(email))
+const addressPrinted = (p: Printed, email: string) => p.addresses.has(mail(email))
 
 /** Labelled names and addresses that no saved page prints. A label holds only what the pages show, so each of these is a labelling error. */
 export function unprinted(l: Label, p: Printed): { names: number; addresses: number } {
@@ -99,15 +105,19 @@ export interface Score {
   not_on_page: number
 }
 
-/** One reader's rows against the labels. A company with no row found nothing. Each returned person is matched to at most one labelled
+/** One reader's rows against the labels, with `pages` the printed pages of every labelled company. A company with no row found
+ *  nothing; a company labelled twice, or a reader's two rows for one company, is refused. Each returned person is matched to at most one labelled
  *  person (by its name or an alias); a title is right when one printed title holds the other; a person email is right only when it is that labelled person's own; an email is right when the pages print it for this
- *  company. `pages` lets a returned name or address that no saved page prints be counted as made up. */
-export function score(labels: readonly Label[], rows: readonly ReadRow[], pages: ReadonlyMap<string, Printed> = new Map()): Score {
+ *  company. A returned name or address that no saved page prints is counted as made up. */
+export function score(labels: readonly Label[], rows: readonly ReadRow[], pages: ReadonlyMap<string, Printed>): Score {
   const by = new Map(rows.map(r => [r.company_id, r]))
+  const twice = [labels.map(l => l.company_id), rows.map(r => r.company_id)].find(ids => new Set(ids).size !== ids.length)
+  if (twice) throw new Error('a company is listed twice')
   const s: Score = { companies: 0, people: { returned: 0, right: 0, titles_labelled: 0, titles_right: 0, pages_name: 0, companies_right: 0 }, person_emails: { returned: 0, right: 0, labelled: 0, pages_print: 0, companies_right: 0 }, emails: { returned: 0, right: 0, others: 0, pages_print: 0, companies_right: 0 }, not_on_page: 0 }
   for (const l of labels) {
     const r = by.get(l.company_id) ?? { company_id: l.company_id, people: [], emails: [] }
     const page = pages.get(l.company_id)
+    if (!page) throw new Error(`no saved pages for ${l.company_id}`)
     s.companies++
     if (l.people.length) s.people.pages_name++
     const own = l.people.filter(p => p.email)
@@ -118,7 +128,7 @@ export function score(labels: readonly Label[], rows: readonly ReadRow[], pages:
     let rightPerson = false, rightPersonEmail = false
     for (const p of r.people) {
       s.people.returned++
-      if (page && !namePrinted(page, p.name)) s.not_on_page++
+      if (!namePrinted(page, p.name)) s.not_on_page++
       const at = free.findIndex(q => [q.name, ...q.aliases ?? []].some(n => samePrinted(p.name, n)))
       const match = at < 0 ? null : free.splice(at, 1)[0]
       if (match) {
@@ -136,7 +146,7 @@ export function score(labels: readonly Label[], rows: readonly ReadRow[], pages:
     for (const e of returned) {
       s.emails.returned++
       if (company.has(e)) { s.emails.right++; rightEmail = true } else if (others.has(e)) s.emails.others++
-      if (page && !addressPrinted(page, e)) s.not_on_page++
+      if (!addressPrinted(page, e)) s.not_on_page++
     }
     if (rightPerson) s.people.companies_right++
     if (rightPersonEmail) s.person_emails.companies_right++

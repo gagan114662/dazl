@@ -43,19 +43,30 @@ const cards = (team: string, contact = '') => company('cards', 'company.example'
 })
 const ROBIN = card('Robin Hale', 'Office Manager', 'robin.hale@company.example')
 
-test('the old path keeps a person\'s address only from that person\'s one card, and none when another card gives the name another title or address', async () => {
-  const own = await readOld(cards(ROBIN))
+const WHO = 'Office Manager; Owner'
+
+test('the old path keeps a person\'s address only from that person\'s one card with a buyer title, and none when another card gives the name another title or address', async () => {
+  const own = await readOld(cards(ROBIN), [], WHO)
   assert.deepEqual(own.people, [{ name: 'Robin Hale', title: 'Office Manager', email: 'robin.hale@company.example' }])
   assert.deepEqual(own.emails, ['office@company.example'])
+  assert.deepEqual((await readOld(cards(ROBIN))).people, [{ name: 'Robin Hale', title: 'Office Manager', email: null }], 'a search naming no roles keeps no address')
+  assert.deepEqual((await readOld(cards(ROBIN), [], 'Founder')).people, [{ name: 'Robin Hale', title: 'Office Manager', email: null }], 'not a buyer title')
   for (const other of [card('Robin Hale', 'Sales Lead', 'robin.hale@company.example'), card('Robin Hale', 'Office Manager', 'r.hale@company.example')])
-    assert.deepEqual((await readOld(cards(ROBIN, other))).people, [{ name: 'Robin Hale', title: 'Office Manager', email: null }], other)
+    assert.deepEqual((await readOld(cards(ROBIN, other), [], WHO)).people, [{ name: 'Robin Hale', title: 'Office Manager', email: null }], other)
+})
+
+test('the old path keeps the search\'s buyer among the three people it reads, as crawlJob does, and the most senior three without roles', async () => {
+  const four = cards(card('Ann Cole', 'Chief Executive Officer', 'ann.cole@company.example') + card('Raj Rao', 'Chief Technology Officer', 'raj.rao@company.example') +
+    card('Kim Nolan', 'Chief Financial Officer', 'kim.nolan@company.example') + ROBIN)
+  assert.deepEqual((await readOld(four)).people.map(p => p.name), ['Ann Cole', 'Raj Rao', 'Kim Nolan'])
+  assert.deepEqual((await readOld(four, [], WHO)).people.map(p => p.name)[0], 'Robin Hale')
 })
 
 test('the old path keeps a mailbox printed for two named people and in the footer as the company\'s, never as either person\'s', async () => {
   const shared = 'robin.hale@company.example'
-  const r = await readOld(cards(card('Robin Hale', 'Office Manager', shared) + card('Jamie Vale', 'Purchasing Director', shared) + `<footer><a href="mailto:${shared}">${shared}</a></footer>`))
+  const r = await readOld(cards(card('Robin Hale', 'Office Manager', shared) + card('Jamie Vale', 'Purchasing Director', shared) + `<footer><a href="mailto:${shared}">${shared}</a></footer>`), [], WHO)
   assert.deepEqual(r.emails, ['office@company.example', shared])
-  assert.deepEqual(r.people, [{ name: 'Robin Hale', title: 'Office Manager', email: null }])
+  assert.deepEqual(r.people.find(p => p.name === 'Robin Hale'), { name: 'Robin Hale', title: 'Office Manager', email: null })
 })
 
 // One company's saved page: two staff (one printed also under a short first name) with one person's own address, the company's desk,
@@ -68,6 +79,8 @@ const labels: Label[] = [
     company_emails: ['ken@a.example', 'hello@a.example'], other_emails: ['studio@webdesigner.example'] },
   { company_id: 'b', people: [], company_emails: ['info@b.example'], other_emails: [] },
 ]
+const B = company('b', 'b.example', { 'https://b.example/': page('https://b.example/', '<p>Write to info@b.example</p>') })
+const PAGES = new Map([['a', printed(A)], ['b', printed(B)]])
 
 test('a reader is scored one returned person to one labelled person, by name or alias, with made-up names and addresses counted', () => {
   const rows: ReadRow[] = [{ company_id: 'a', emails: ['hello@a.example', 'studio@webdesigner.example', 'made.up@a.example'], people: [
@@ -76,7 +89,7 @@ test('a reader is scored one returned person to one labelled person, by name or 
     { name: 'Dana Lee', title: 'Chief Executive Officer', email: null },
     { name: 'Pat Moss', title: 'Owner', email: null },
   ] }]
-  const s = score(labels, rows, new Map([['a', printed(A)]]))
+  const s = score(labels, rows, PAGES)
   assert.deepEqual(s, {
     companies: 2,
     people: { returned: 4, right: 2, titles_labelled: 2, titles_right: 1, pages_name: 1, companies_right: 1 },
@@ -89,20 +102,24 @@ test('a reader is scored one returned person to one labelled person, by name or 
 })
 
 test('a person email is right only when it is that labelled person\'s own, and a title only where the label has one', () => {
-  const s = score(labels, [{ company_id: 'a', emails: [], people: [{ name: 'Kenneth Vale', title: null, email: 'KEN@a.example' }] }])
+  const s = score(labels, [{ company_id: 'a', emails: [], people: [{ name: 'Kenneth Vale', title: null, email: 'KEN@a.example' }] }], PAGES)
   assert.deepEqual(s.person_emails, { returned: 1, right: 1, labelled: 1, pages_print: 1, companies_right: 1 })
   assert.deepEqual(s.emails, { returned: 1, right: 1, others: 0, pages_print: 2, companies_right: 1 })
   assert.deepEqual(s.people, { returned: 1, right: 1, titles_labelled: 1, titles_right: 0, pages_name: 1, companies_right: 1 })
-  const untitled = score([{ ...labels[0], people: [{ name: 'Dana Lee', title: null, email: null }] }], [{ company_id: 'a', emails: [], people: [{ name: 'Dana Lee', title: 'Dentist', email: null }] }])
+  const untitled = score([{ ...labels[0], people: [{ name: 'Dana Lee', title: null, email: null }] }], [{ company_id: 'a', emails: [], people: [{ name: 'Dana Lee', title: 'Dentist', email: null }] }], PAGES)
   assert.deepEqual([untitled.people.titles_labelled, untitled.people.titles_right], [0, 0])
+  assert.throws(() => score(labels, [{ company_id: 'a', emails: [], people: [] }, { company_id: 'a', emails: ['ken@a.example'], people: [] }], PAGES), /twice/)
+  assert.throws(() => score(labels, [], new Map([['a', printed(A)]])), /no saved pages/)
 })
 
-test('a label naming what no saved page prints is caught; an address hidden by Cloudflare counts as printed, a name inside an address does not', () => {
+test('a label naming what no saved page prints is caught; a Cloudflare-hidden address and a structured-data name count as printed, a name or address inside another address does not', () => {
   const hidden = company('h', 'company.example', {
-    'https://company.example/': page('https://company.example/', '<p>Jamie Vale, Purchasing Director</p><a href="/cdn-cgi/l/email-protection#5a353c3c33393f1a3935372a3b3423743f223b372a363f">[email&#160;protected]</a><p>robin.hale@company.example</p>'),
+    'https://company.example/': page('https://company.example/', '<p>Jamie Vale, Purchasing Director</p><a href="/cdn-cgi/l/email-protection#5a353c3c33393f1a3935372a3b3423743f223b372a363f">[email&#160;protected]</a><p>robin.hale@company.example</p>' +
+      '<script type="application/ld+json">{"@type":"Organization","employee":{"@type":"Person","name":"Sam Park","jobTitle":"Owner"}}</script><script>var lead = "Pat Moss"</script>'),
   })
   const label = (people: string[], company_emails: string[]): Label => ({ company_id: 'h', people: people.map(name => ({ name, title: null, email: null })), company_emails, other_emails: [] })
   assert.deepEqual(unprinted(label(['Jamie Vale'], ['office@company.example', 'robin.hale@company.example']), printed(hidden)), { names: 0, addresses: 0 })
-  assert.deepEqual(unprinted(label(['Robin Hale', 'Sam Park'], ['sales@company.example']), printed(hidden)), { names: 2, addresses: 1 })
+  assert.deepEqual(unprinted(label(['Robin Hale', 'Pat Moss'], ['sales@company.example', 'hale@company.example']), printed(hidden)), { names: 2, addresses: 2 })
+  assert.deepEqual(unprinted(label(['Sam Park'], []), printed(hidden)), { names: 0, addresses: 0 })
   assert.deepEqual(unprinted({ ...label([], []), people: [{ name: 'Jamie Vale', aliases: ['Jay Vale'], title: null, email: null }] }, printed(hidden)), { names: 1, addresses: 0 })
 })

@@ -4,17 +4,19 @@
 //   node --experimental-strip-types --no-warnings scripts/read-accuracy.mts save <draw.json> <set-dir> [concurrency]
 //   node --experimental-strip-types --no-warnings scripts/read-accuracy.mts sheets <set-dir>
 //   node --experimental-strip-types --no-warnings scripts/read-accuracy.mts check <set-dir> <labels.jsonl>
-//   node --experimental-strip-types --no-warnings scripts/read-accuracy.mts old <set-dir> <rows.jsonl> [concurrency]
+//   node --experimental-strip-types --no-warnings scripts/read-accuracy.mts old <set-dir> <rows.jsonl> [concurrency] [who]
 //   node --experimental-strip-types --no-warnings scripts/read-accuracy.mts score <set-dir> <labels.jsonl> <reader>=<rows.jsonl> ...
 //
 // save draws companies with their own website from the company base for each place and category of <draw.json> ({ base, seed, per_cell,
 // categories, places: [{ box, country }], exclude: [jsonl files whose company_id lines are left out] }) and saves every answer the product's site
 // reader asks for, and the listed home page with up to three own-site team, about or contact pages, one gzip file a company under
 // <set-dir>/companies. A company already saved is not fetched again. sheets writes one plain-text page a company for labelling,
-// check counts labelled names and addresses that no saved page prints, old writes the product reader's rows, and score prints the table.
+// check counts labelled names and addresses that no saved page prints (and fails on any), old writes the product reader's rows for a
+// search whose buyer roles are [who] (roles separated by ";"), and score prints the table. A replay that reports pages asked for but
+// never saved read less than a live run would, so its scores are not comparable.
 // Everything under <set-dir> holds names and addresses: keep it on the search host, never in this repository or a CI artifact.
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import { crawlSite, rawGet, type Get } from '../lib/connectors/sitecrawl.ts'
@@ -26,7 +28,9 @@ const jsonl = <T>(file: string): T[] => readFileSync(file, 'utf8').split('\n').f
 const companies = (dir: string): SavedCompany[] => existsSync(join(dir, 'companies'))
   ? readdirSync(join(dir, 'companies')).filter(f => f.endsWith('.json.gz')).sort().map(f => JSON.parse(gunzipSync(readFileSync(join(dir, 'companies', f))).toString('utf8')) as SavedCompany)
   : []
-const writePrivate = (file: string, data: string | Buffer) => { writeFileSync(file, data, { mode: 0o600 }); chmodSync(file, 0o600) }
+// Written whole or not at all: save skips a company whose file exists, so a half-written file would stay half.
+const writePrivate = (file: string, data: string | Buffer) => { writeFileSync(`${file}.part`, data, { mode: 0o600 }); chmodSync(`${file}.part`, 0o600); renameSync(`${file}.part`, file) }
+const privateDir = (dir: string) => { mkdirSync(dir, { recursive: true, mode: 0o700 }); chmodSync(dir, 0o700) }
 // The listed home page as the fast read asks for it (https, since the product's fetch reads nothing else).
 const homeUrl = (website: string) => website.includes('://') ? website.replace(/^http:/i, 'https:') : `https://${website}`
 // The fast read's choice of pages (spike/fast-company-read, ops/spikes/fast_company_read.py): own-host links whose path names a team,
@@ -43,13 +47,14 @@ function fastLinks(html: string, finalUrl: string): string[] {
 async function save(drawFile: string, dir: string, concurrency: number) {
   const draw = JSON.parse(readFileSync(drawFile, 'utf8')) as { base?: string; seed: string; per_cell: number; categories: string[]; places: { box: number[]; country: string }[]; exclude?: string[] }
   const base = draw.base ?? 'http://127.0.0.1:48904'
-  const excluded = new Set((draw.exclude ?? []).flatMap(f => jsonl<{ company_id?: string }>(f).map(r => r.company_id)))
-  mkdirSync(join(dir, 'companies'), { recursive: true, mode: 0o700 })
+  const excluded = new Set((draw.exclude ?? []).flatMap(f => jsonl<{ company_id?: string }>(f).map(r => { if (!r.company_id) throw new Error(`${f}: a line with no company_id`); return r.company_id })))
+  privateDir(dir); privateDir(join(dir, 'companies'))
   const picked: { id: string; name: string; website: string; country: string; category: string }[] = []
   // One list a place and category: a list of several kinds puts its first kind first, so one list would draw mostly that kind.
   for (const place of draw.places) for (const category of draw.categories) {
     const head = await (await fetch(`${base}/companies`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ categories: [category], places: [{ ...place, shape: null }] }) })).json() as { id: string; kept: number }
     const rows: { id: string; name: string; website: string | null; own_site: boolean; country: string; category: string }[] = []
+    // The first 400 of a list, which is sorted best first, are plenty to draw three from; a list can hold tens of thousands.
     for (let off = 0; off < Math.min(head.kept, 400); off += 50) rows.push(...(await (await fetch(`${base}/companies/${head.id}?offset=${off}&limit=50`)).json() as { rows: typeof rows }).rows)
     // A seeded order, so the same draw file picks the same companies, and nobody picks them by hand.
     const order = (id: string) => createHash('sha256').update(draw.seed + id).digest('hex')
@@ -90,7 +95,7 @@ const lines = (html: string) => revealEmails(html).replace(/<(script|style|svg|n
   .replace(/&nbsp;|&#160;/g, ' ').replace(/&amp;/g, '&').split('\n').map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean)
 
 function sheets(dir: string) {
-  mkdirSync(join(dir, 'sheets'), { recursive: true, mode: 0o700 })
+  privateDir(join(dir, 'sheets'))
   let n = 0
   for (const c of companies(dir)) {
     const pages = readable(c)
@@ -117,13 +122,17 @@ function check(dir: string, labelFile: string) {
   }
   const labelled = new Set(labels.map(l => l.company_id))
   console.log(JSON.stringify({ labels: labels.length, not_printed: bad, unlabelled: saved.filter(c => !labelled.has(c.company_id)).length }))
+  if (bad.length) process.exitCode = 1
 }
 
-// Companies are read side by side: a replay fetches nothing, but crawlSite still waits its polite gap between one site's pages.
-async function old(dir: string, out: string, concurrency: number) {
+// Companies are read side by side: a replay fetches nothing, but crawlSite still waits a site's robots.txt crawl-delay between its pages.
+async function old(dir: string, out: string, concurrency: number, who?: string) {
   const queue = companies(dir).filter(c => readable(c).length), rows = new Map<string, string>(), missed: string[] = [], order = queue.map(c => c.company_id)
   await Promise.all(Array.from({ length: concurrency }, async () => {
-    for (let c = queue.shift(); c; c = queue.shift()) rows.set(c.company_id, JSON.stringify((({ pages: _p, reason: _r, ...row }) => row)(await readOld(c, missed))))
+    for (let c = queue.shift(); c; c = queue.shift()) {
+      const { company_id, people, emails } = await readOld(c, missed, who)
+      rows.set(company_id, JSON.stringify({ company_id, people, emails }))
+    }
   }))
   writePrivate(out, order.map(id => rows.get(id)).join('\n') + '\n')
   console.log(JSON.stringify({ rows: rows.size, asked_but_not_saved: missed.length }))
@@ -137,9 +146,9 @@ function scoreAll(dir: string, labelFile: string, readers: string[]) {
 if (verb === 'save' && a && b) await save(a, b, Number(rest[0]) || 16)
 else if (verb === 'sheets' && a) sheets(a)
 else if (verb === 'check' && a && b) check(a, b)
-else if (verb === 'old' && a && b) await old(a, b, Number(rest[0]) || 8)
+else if (verb === 'old' && a && b) await old(a, b, Number(rest[0]) || 8, rest[1])
 else if (verb === 'score' && a && b && rest.length && rest.every(r => r.indexOf('=') > 0)) scoreAll(a, b, rest)
 else {
-  console.error('usage: read-accuracy.mts save <draw.json> <set-dir> [concurrency] | sheets <set-dir> | check <set-dir> <labels.jsonl> | old <set-dir> <rows.jsonl> [concurrency] | score <set-dir> <labels.jsonl> <reader>=<rows.jsonl> ...')
+  console.error('usage: read-accuracy.mts save <draw.json> <set-dir> [concurrency] | sheets <set-dir> | check <set-dir> <labels.jsonl> | old <set-dir> <rows.jsonl> [concurrency] [who] | score <set-dir> <labels.jsonl> <reader>=<rows.jsonl> ...')
   process.exit(2)
 }
