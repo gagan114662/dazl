@@ -151,7 +151,7 @@ test('shape 3: an own address the deliverability check rejected, with the person
 })
 
 test('the captured Austin lead with its date proven afterwards: the counts name its LinkedIn channel without adding Home Ready', () => {
-  // The real captured lead (test/fixtures/austin-0e6a919e.ts, prod job 0e6a919e) after the replay's own update:
+  // The captured lead, anonymized (test/fixtures/austin-0e6a919e.ts), after the replay's own update:
   // an exact, dated first-party posting is persisted (page_bound), leaving its published address — a .invalid
   // address on the company's own team page — still not a usable work email on the company domain.
   const target = AUSTIN_LEADS.find(l => l.company_domain && l.name && !l.event_date)!
