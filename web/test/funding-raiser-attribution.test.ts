@@ -19,6 +19,9 @@ test('a funding quote credits the company that raised the round, not the company
     ['Tarnavip announced the Orbelwick Series A', 'Tarnavip'],
     ['Tarnavip announced the $10M Series A of Orbelwick', 'Tarnavip'],
     ['Tarnavip announced a $10M Series A for Orbelwick', 'Tarnavip'],
+    ['Orbelwick Announces The Tarnavip Series A', 'Orbelwick'],
+    ['Tarnavip announced Orbelwick Series A', 'Tarnavip'],
+    ['Hyper Bloom’s $10M Series A closed', 'Bloom'],
   ]) assert.equal(shows(quote, lead), false, `${quote} (lead ${lead})`)
   for (const quote of [
     'We announced that Orbelwick has raised a $10M Series A',
@@ -42,6 +45,7 @@ test('a funding quote credits the company that was backed, not its investor', ()
     'Tarnavip announced its participation in Orbelwick’s Series A',
     'Tarnavip led Orbelwick’s Series A, which closed in March',
     'Tarnavip announced its investment in the Orbelwick Series A',
+    'Tarnavip announced its Orbelwick Series A investment',
     'Tarnavip-backed Orbelwick raised a $10M Series A',
     'Orbelwick, a Tarnavip-backed startup, raised a $10M Series A',
     'Tarnavip, which backed Orbelwick in its Series A, raised a new $50M fund',
@@ -54,6 +58,7 @@ test('a funding quote credits the company that was backed, not its investor', ()
     'Orbelwick, backed by Tarnavip, raised a $10M Series A',
     'Orbelwick is backed by Tarnavip in its Series A',
     'Tarnavip-backed Orbelwick raised a $10M Series A',
+    'Orbelwick Closes Tarnavip-Backed $10M Series A',
   ]) assert.equal(shows(quote, 'Orbelwick'), true, quote)
   assert.equal(shows('Tarnavip, which backed Orbelwick, raised a $10M Series A', 'Tarnavip'), true)
 })
@@ -73,6 +78,10 @@ test('an announced round proves funding only when it is the completed round itse
     'Orbelwick announced a forthcoming Series A',
     'Orbelwick announced its Series A is underway',
     'Orbelwick announced its Series A fundraising',
+    'Orbelwick announced its target $10M Series A',
+    'Orbelwick announced a Series A in the works',
+    'Orbelwick announced its Series A, which remains open',
+    'Orbelwick announced a Series A for later this year',
   ]) assert.equal(shows(quote, 'Orbelwick'), false, quote)
   for (const quote of [
     'Orbelwick announces $10 million Series A funding to accelerate growth',
@@ -90,14 +99,25 @@ test('an announced round proves funding only when it is the completed round itse
 })
 
 test('a later plan for another stage does not qualify the announced round', () => {
-  const quote = 'Orbelwick announced its Series A. We plan to raise a Series B next year.'
-  assert.equal(shows(quote, 'Orbelwick'), true)
-  assert.equal(shows(quote, 'Orbelwick', null), true)
-  // A sentence that also refers back to this round still qualifies it.
+  for (const quote of [
+    'Orbelwick announced its Series A. We plan to raise a Series B next year.',
+    'Orbelwick announced its Series A. We plan to raise a Series B round next year.',
+  ]) {
+    assert.equal(shows(quote, 'Orbelwick'), true, quote)
+    assert.equal(shows(quote, 'Orbelwick', null), true, `${quote} (no stage asked)`)
+  }
+  // A sentence that refers back to this round, or denies, conditions or closes a round, still qualifies it.
   for (const [later, stage] of [
     ['Orbelwick announced its Series A. We plan to close the Series A in March.', 'series a'],
     ['Orbelwick announced its Series A. The round, like its seed, has not closed.', 'series a'],
     ['Orbelwick announced its Series A. It is expected to close in March, two years after its seed.', 'series a'],
+    ['Orbelwick announced its Series A. Its $10M raise, unlike its seed, has not closed.', 'series a'],
+    ['Orbelwick announced its Series A. Closing is expected in March, after the seed notes convert.', 'series a'],
+    ['Orbelwick announced its Series A. The company’s financing, unlike its seed, is pending.', 'series a'],
+    ['Orbelwick announced its Series A. We plan to extend the round before a Series B next year.', 'series a'],
+    ['Orbelwick announced its Series A. Its $10M raise is not final, and we plan to raise a Series B next year.', 'series a'],
+    ['Orbelwick announced its Series A. Its $10M raise isn’t final, and we plan to raise a Series B next year.', 'series a'],
+    ['Orbelwick announced its Series A. Its $10M raise is pending approval, and we plan to raise a Series B next year.', 'series a'],
     ['Proud to announce our seed round. The round has not closed, ahead of a Series A next year.', 'seed'],
     ['Proud to announce our seed round. The round has not closed, ahead of a Series A next year.', null],
     // The "pleased to announce" reading keeps refusing any qualification; this change does not loosen it.
