@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
+import { Resolver } from 'node:dns/promises'
+import { mock } from 'node:test'
 import Database from 'better-sqlite3'
 import { migrateAllSqlite } from '../../lib/db/sqlite-migrations.ts'
 import type { DiscoverResult } from '../../lib/discover/agent.ts'
@@ -10,6 +12,11 @@ import { createQueryJob } from '../../lib/scan/store.ts'
 import { setScanDb } from '../helpers/tenant-route-db.ts'
 
 export async function verifySyntheticReadyBuyer(): Promise<void> {
+  const host = 'syntheticferndental.com'
+  const mx = mock.method(Resolver.prototype, 'resolveMx', async (domain: string) => {
+    assert.equal(domain, host)
+    return [{ exchange: `mx.${host}`, priority: 10 }]
+  })
   const db = new Database(':memory:')
   try {
     migrateAllSqlite(db)
@@ -19,7 +26,6 @@ export async function verifySyntheticReadyBuyer(): Promise<void> {
     saveKey(db, tenant, 'anthropic', 'sk-ant-test', master)
     const company = 'Synthetic Fern Dental'
     const place = 'Austin, TX'
-    const host = 'syntheticferndental.com'
     const origin = 'https://' + host
     const evidence = origin + '/careers'
     const signal = 'Hiring a Dental Receptionist'
@@ -83,6 +89,7 @@ export async function verifySyntheticReadyBuyer(): Promise<void> {
     assert.equal(result.companies[0]?.details?.contact_name, 'Dana Ruiz')
     assert.equal(result.companies[0]?.details?.email, address)
   } finally {
+    mx.mock.restore()
     db.close()
   }
 }

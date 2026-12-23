@@ -10,6 +10,10 @@ The one measure of progress: how many good leads a real request returns. Updated
 
 [Paired results and scope](bench/results/2026-12-17-87006793-codex.md) · #2249, #2240 and #2242. Main showed 6 leads with 1 Ready. The candidate showed 7 with 0 Ready. Both attempted 15 prompts. The last prompt was withheld after one unsettled reservation. The release target remains at least five **Ready** companies on 13 of the 16 original prompts, at least 70% named and 100% dated among shown leads, under US$1 per prompt. The earlier runs below use different measures.
 
+## December 22 Claude-plan run
+
+[Results and scope](bench/results/2026-12-22-277a7278b-claude.md) · #2249. On a claude.ai subscription, each benchmark case now has its own 100 turns, and a search ends at a question allowance. With those changes all 16 prompts finished; main finished 1. The change showed 44 leads with 0 Ready, and main's mostly cut-off cases showed 48 with 1 Ready. No prompt reached five Ready.
+
 ## Historical launch comparisons
 
 | Measure | Bar | November 22 |

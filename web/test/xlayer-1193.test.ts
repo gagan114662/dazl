@@ -155,7 +155,7 @@ test('#1193 monitor -> monitor: a second monitor finding the posting under anoth
   assert.deepEqual(await monitorRun(db, b.id, NOW + 2 * DAY, [{ kind: 'job_board_presence' }]), [])
   assert.deepEqual(await monitorRun(db, b.id, NOW + 9 * DAY, [{ kind: 'hiring_relevant_role' }]), [])
   const rows = await db.all<{ entity_key: string; play_kind: string; signal_kind: string | null }>('SELECT entity_key, play_kind, signal_kind FROM play_alerts WHERE tenant_id = ?', [A])
-  const company = rows.filter(r => r.entity_key !== '~seeded')   // '~seeded' is the once-per-account backfill marker
+  const company = rows.filter(r => !r.entity_key.startsWith('~seeded'))     // '~seeded*' rows are the once-per-account backfill markers, not alerts
   assert.ok(company.length === 2 && company.every(r => r.signal_kind === 'hiring' && r.play_kind === 'monitor'), `the company's two keys hold the one normalised alert: ${JSON.stringify(rows)}`)
 })
 

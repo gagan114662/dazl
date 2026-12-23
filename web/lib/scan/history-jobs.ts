@@ -16,14 +16,6 @@ import { recordedJobCostUsd } from './job-cost.ts'
 // On the Db layer: same-second jobs list by id rather than SQLite's insertion order (lib/scan/store-db.ts).
 export async function historyJobs(db: Db, userId: string) {
   const jobs = await listJobs(db, userId)
-  // retrySearchBody uses offer || seller. Select only matching IDs for this
-  // tenant’s history page, never seller or offer text. An unreadable flag
-  // leaves review available without advertising a retry we cannot confirm.
-  const offerRows = jobs.length ? await db.all<{ id: string }>(
-    `SELECT id FROM scan_jobs WHERE user_id = ? AND id IN (${jobs.map(() => '?').join(',')})
-       AND (offer <> '' OR seller <> '')`, [userId, ...jobs.map(j => j.id)],
-  ).catch(() => []) : []
-  const retryOffers = new Set(offerRows.map(row => row.id))
   // Z2 (#1921): the same read-path settle as the status read - a terminal failed scan in this list whose
   // trial reservation was never settled is settled and released before anything is read from it below, so
   // the card, the trial counter and the allowance agree.
@@ -44,7 +36,9 @@ export async function historyJobs(db: Db, userId: string) {
   } catch { spendCallsRead = false }
   return Promise.all(jobs.map(async j => ({
     ...j,
-    has_retry_offer: retryOffers.has(j.id),
+    // Try again sends the search's saved request (retry-same-search.ts); one saved without an offer gets the offer a new
+    // search with that request gets, so only a search saved without its request has nothing to send.
+    can_retry: !!j.query,
     ...(spendCallsRead ? { settled_usd: spendCalls.get(j.id)?.settledUsd ?? 0, spend_rows: spendCalls.get(j.id)?.spendRows ?? 0, uncertain_usd: (spendCalls.get(j.id)?.reservedSteps ?? 0) > 0 ? spendCalls.get(j.id)!.reservedUsd : null, uncertain_steps: (spendCalls.get(j.id)?.reservedSteps ?? 0) > 0 ? spendCalls.get(j.id)!.reservedSteps : null } : {}),
     // Recorded spend (the job's one cost, job-cost.ts: a positive amount is a paid call), only when it was read (an empty column on a read row = 0; a failed read = omitted): a free scan that stopped at its limit says whether anything was charged (scan-outcome.ts).
     ...(spend.get(j.id) != null ? { spend_usd: spend.get(j.id) } : {}),   // unread or unreadable: left out, never 0

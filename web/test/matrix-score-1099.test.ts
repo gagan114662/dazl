@@ -11,6 +11,7 @@ import { migrateScan, createQueryJob } from '../lib/scan/store.ts'
 import { claimKeyedJob, runJob } from '../lib/scan/runner.ts'
 import { addEnrichment, migrateConnectors } from '../lib/connectors/store.ts'
 import { ownSiteBuyerRows } from './helpers/own-site-buyer.ts'
+import { routedDomain } from './helpers/mailbox-evidence.ts'
 import { measureCase, verdict, matrixTable, DEFINITIONS, CONTACTS_LINE, type CaseResult, type MatrixCase, type MatrixThresholds } from '../scripts/matrix-score.mts'
 import { runCase, runMatrixCases, spentUsd, sellerLineFor } from '../scripts/matrix-run.mts'
 import { parseEnvFile } from '../scripts/matrix-env.mts'
@@ -60,6 +61,28 @@ test('measureCase: the ready count is the product rule (heldReason) and counts a
   // the table's reason words are exactly heldReason's
   for (const why of Object.keys(m.held)) assert.ok(typeof why === 'string' && why.length > 0)
   assert.equal(typeof heldReason, 'function')
+})
+
+test('measureCase uses the search’s reviewed buyer roles for legacy Ready (#2012)', t => {
+  const { db, lead } = seed()
+  t.after(() => db.close())
+  migrateAllSqlite(db)
+  const domain = 'smile.example'
+  const address = `dana.reyes@${domain}`
+  lead('clinic', { company: 'Smile Dental', contact: address, domain, date: DAY, proof: 'page_bound' })
+  db.prepare("UPDATE leads SET confidence = 85, human_confirmed_at = ?, evidence_excerpt = 'Smile Dental opened a second clinic' WHERE id = 'clinic'").run(NOW)
+  const rows = ownSiteBuyerRows(domain, { title: 'Dental Assistant', at: NOW })
+  for (const row of rows) addEnrichment(db, 'A', 'clinic', row)
+  const source = `https://${domain}/team/dana-reyes`
+  addEnrichment(db, 'A', 'clinic', { ...rows[2], kind: 'email', value: address, label: null, source_url: source })
+  addEnrichment(db, 'A', 'clinic', routedDomain(domain, NOW))
+  const measure = () => measureCase(db, 'A', 'j1', { expect }, new Date(NOW * 1000))
+  const roles = db.prepare("UPDATE scan_jobs SET icp = ? WHERE id = 'j1'")
+  roles.run(JSON.stringify({ who: ['Practice owner'] }))
+  assert.equal(measure().ready, 0)
+  roles.run(JSON.stringify({ who: ['Dental Assistant'] }))
+  const selected = measure()
+  assert.equal(selected.ready, 1, JSON.stringify(selected.held))
 })
 
 test('measureCase on an empty or unknown scan: zeros on an empty scan, a clear error on an unknown one', () => {
@@ -261,6 +284,7 @@ test('a budget stop in the current run report keeps the score but cannot pass or
         for (const row of ownSiteBuyerRows('smile.example')) addEnrichment(db, job.user_id, c.id, row)
         addEnrichment(db, job.user_id, c.id, { connector: 'sitecrawl', kind: 'email', value: 'dana@smile.example',
           label: null, source_url: 'https://smile.example/contact', confidence: null, source_date: DAY, retrieved_at: NOW })
+        addEnrichment(db, job.user_id, c.id, routedDomain('smile.example', NOW))
         db.prepare(`INSERT INTO scan_spend_calls (id, user_id, scan_job_id, attempt, kind, reserve_usd, actual_usd, status, created_at)
           VALUES (?, ?, ?, ?, 'llm', 0.49, 0.49, 'settled', ?)`).run(c.id, job.user_id, job.id, job.attempts, NOW)
         const attempt = c.id === 'finished' ? job.attempts + 1 : job.attempts

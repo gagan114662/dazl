@@ -1,4 +1,5 @@
 import { test } from 'node:test'
+import { Resolver } from 'node:dns/promises'
 import { setDb, sqliteDb } from '../../lib/db/client.ts'
 import { migrateAllSqlite } from '../../lib/db/sqlite-migrations.ts'
 import assert from 'node:assert/strict'
@@ -43,6 +44,7 @@ db.prepare('UPDATE leads SET scan_job_id = ? WHERE id = ?').run(jobB, ID(4))
 ins.run(ID(5), job, 'Different Corp', null, 'x', 'https://jobboard.test/b', 'x', null, 'source_review_required', 50, null)    // homepage names someone else
 ins.run(ID(6), job, 'Blocked Co', null, 'x', 'https://jobboard.test/c', 'x', null, 'source_review_required', 50, null)       // robots disallow
 for (const n of [1, 3, 5, 6]) await confirmLeadReview(sqliteDb(db), 'A', ID(n))
+db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = ?").run(job)
 setScanDb(db)
 setDb(sqliteDb(db)) // the domain-review route reads through getDb() (#354): the same store, as in the app
 
@@ -64,7 +66,8 @@ test('route refusals: origin, id shape, other user, unconfirmed, person handle, 
   assert.deepEqual(enr(ID(1)), [])
 })
 
-test('click path: confirmed company row -> own-domain mailbox stored with its page URL -> contact available -> draft gate passes', async () => {
+test('#1980 Find contact records routing without passing the separate website and draft gates', async tctx => {
+  tctx.mock.method(Resolver.prototype, 'resolveMx', async () => [{ exchange: 'aspmx.l.google.com', priority: 1 }])
   assert.equal(publishedContact({ contact: null, enrichments: [] } as never), null)
   const res = await post(ID(1))
   assert.equal(res.status, 200)
@@ -72,6 +75,7 @@ test('click path: confirmed company row -> own-domain mailbox stored with its pa
   assert.deepEqual(enr(ID(1)), [
     { connector: 'sitecrawl', kind: 'domain', value: 'acmeroofing.test|evidence_link_domain_label', source_url: 'https://jobboard.test/a' },
     { connector: 'sitecrawl', kind: 'email', value: 'hello@acmeroofing.test', source_url: 'https://acmeroofing.test/contact' },
+    { connector: 'scan:deliverability', kind: 'deliverability', value: '@acmeroofing.test|mx_found', source_url: 'https://acmeroofing.test/contact' },
   ])
   const e = db.prepare("SELECT connector, kind, value, label, source_url FROM lead_enrichments WHERE lead_id = ? AND kind <> 'domain_check'").all(ID(1)) as never[]
   const pcl = publishedContact({ contact: null, enrichments: e } as never)!
