@@ -62,21 +62,6 @@ export function searchMarketTasks(brief: string): { country: string; original: s
   return markets.map(country => ({ country, original: brief }))
 }
 
-export function marketSearchAllocations(brief: string, searchLimit: number): { country: string; original: string; maxSearches: number }[] | null {
-  const tasks = searchMarketTasks(brief)
-  if (!tasks || !Number.isSafeInteger(searchLimit) || searchLimit < tasks.length) return null
-  if (!tasks.length) return []
-  const each = Math.floor(searchLimit / tasks.length)
-  const remainder = searchLimit % tasks.length
-  return tasks.map((task, index) => ({ ...task, maxSearches: each + (index < remainder ? 1 : 0) }))
-}
-
-export function marketTaskInstructions(brief: string): string | null {
-  const tasks = searchMarketTasks(brief)
-  if (!tasks || tasks.length < 2) return null
-  return `This request names separate search markets. Work on each market separately within the shared search allowance. For each task, keep the original request beside any translation and search in the local language as well as the request's language. Apply every other requirement and exclusion in the original request. Tasks: ${JSON.stringify(tasks)}`
-}
-
 export function resolveSearchMarket(brief: string, profile?: Partial<SearchMarket> | null, account?: Partial<SearchMarket> | null): SearchMarket {
   const { query, excluded, queryCountries, excludedCountries } = readMarkets(brief)
   if (!query && excluded.size) return { country: null, language: null }
