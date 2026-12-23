@@ -8,7 +8,7 @@ import { NextRequest } from 'next/server'
 import { requireUser, setScanDb, setUser } from './tenant-route-db.ts'
 import { setDb, sqliteDb } from '../../lib/db/client.ts'
 import { migrateAllSqlite } from '../../lib/db/sqlite-migrations.ts'
-import type { ImapDial } from '../../lib/email/imap-client.ts'
+import { verifyImapMailbox, type ImapDial } from '../../lib/email/imap-client.ts'
 import { syncMailboxReplies, type MailboxSyncDeps } from '../../lib/email/imap-monitor.ts'
 import { saveSmtpMailbox } from '../../lib/email/smtp-store.ts'
 import { acceptReadConsent } from '../../lib/outreach/replies.ts'
@@ -162,6 +162,17 @@ function assertNoAccess(tenant: string) {
   const wire = wires.get(tenant)!
   assert.deepEqual([wire.lookups, wire.dials], [0, 0], 'ineligible mailbox must not reach DNS or dial')
 }
+
+test('#2122 mailbox verification opens INBOX without changing it', async t => {
+  const raw = store(t)
+  const tenant = 'verify'
+  await installMailbox(raw, tenant, true, true, 'Thanks, could you send more details?')
+  const wire = wires.get(tenant)!
+  await verifyImapMailbox({ host: 'imap.invalid', port: 993, username: tenant, password: randomUUID() }, {
+    lookup: async () => [{ address: '8.8.8.8', family: 4 }], dial: wire.dial,
+  })
+  assert.deepEqual(wire.commands, ['LOGIN', 'EXAMINE INBOX', 'LOGOUT'])
+})
 
 test('#2122 tick discovers IMAP-only workspaces, ingests a reply and records no sending stage', async t => {
   const raw = store(t)

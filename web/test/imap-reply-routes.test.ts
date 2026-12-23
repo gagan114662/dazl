@@ -14,5 +14,5 @@ test('#2122 tick and Check now read replies only from a consented, configured IM
   })
   assert.ifError(result.error)
   assert.equal(result.status, 0, result.stdout + result.stderr)
-  assert.match(result.stdout, /^# pass 6$/m)
+  assert.match(result.stdout, /^# pass 7$/m)
 })
