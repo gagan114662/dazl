@@ -8,6 +8,7 @@ import Database from 'better-sqlite3'
 import { ledger, trialDay, type LedgerRow } from '../lib/billing/trial-budget.ts'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { trialStatus, TRIAL_SCANS_PER_ACCOUNT } from '../lib/scan/trial.ts'
+import { trialCopy } from '../lib/trial-copy.ts'
 
 const NOW = 1_800_000_000, DAY = trialDay(NOW, 'UTC')
 const row = (o: Partial<LedgerRow>): LedgerRow => ({ tenant_id: 'T', kind: 'scan', reserve_usd: 0.75, spent_usd: null, day: DAY, created_at: NOW, settled_at: NOW, settled_attempt: 1, status: 'failed', error: 'source_error', attempts: 1, spend_reserved_usd: 0.4, has_saved_leads: true, ...o })
@@ -47,4 +48,13 @@ test('the free-search counter the person sees agrees: failed searches are not us
   add('d1', 'done', null, true); assert.equal(used(), 2)
   add('u1', 'failed', 'source_error', false); assert.equal(used(), 3, 'a failure still settling holds its place')
   assert.ok(TRIAL_SCANS_PER_ACCOUNT >= 3)
+})
+test('#1727 #1862 the used-up line states the same rule as the count: a failed search that cost something is not a used one', () => {
+  const attempts = (o: Partial<LedgerRow>) => ledger([row(o)], 'T', DAY).attempts
+  assert.deepEqual([attempts({ spend_reserved_usd: 0.4 }), attempts({ status: 'done', error: 'trial_budget_reached', candidates: 0 }), attempts({ error: 'cancelled' })], [0, 0, 1])
+  for (const blocked of ['account_cap', 'attempts_cap']) {
+    const { text } = trialCopy({ funded: false, remaining: 0, cap: TRIAL_SCANS_PER_ACCOUNT, blocked })
+    assert.doesNotMatch(text, /failed attempt that cost something counts/)
+    assert.match(text, /a search that failed, or stopped at its spending limit before finding any company, does not count; one you stopped yourself does/)
+  }
 })

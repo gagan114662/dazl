@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react'
 import Caveat from '@/app/app/caveat'
 import { holdCopy, kindCopy, reasonCopy } from '@/lib/ops/scheduler-copy'
-import { sequenceGmailWaitLabel } from '@/lib/gmail/notice'
+import { followupsWaitOnlyForGmail, sequenceGmailWaitLabel } from '@/lib/gmail/notice'
 import { FOLLOWUP_WAIT_COPY, followupWaitCopy } from '@/lib/outreach/followup-wait-copy'
 
 type Step = { step: number; subject: string; body: string; status: string }
@@ -115,7 +115,7 @@ export default function SequencesClient() {
     {data?.freshness&&(data.freshness.state==='stale'||data.freshness.state==='blocked')&&<div className="text-xs mt-2 border border-[#b45309] rounded p-2" role="alert" data-testid="scheduler-freshness"><p className="font-medium">{data.freshness.state==='blocked'?'Scheduled work is blocked.':'Scheduled work is not keeping up.'}</p><ul className="list-disc pl-5">{data.freshness.reasons.map(r=><li key={r}>{reasonCopy(r)}</li>)}</ul></div>}
     {data?.freshness&&data.freshness.state==='held'&&<p className="text-xs text-[#666] mt-2" role="status" data-testid="scheduler-freshness">Scheduled work is on hold: {data.freshness.holds.map(h=>{const [kind,reason]=h.split(':');return `${kindCopy(kind)} (${holdCopy(reason??'unknown')})`}).join(', ')}.</p>}
     {data?.freshness&&data.freshness.state==='healthy'&&<p className="text-xs text-[#666] mt-2" role="status" data-testid="scheduler-freshness">Scheduler progress: {data.freshness.work.filter(w=>w.last_success_at).map(w=>`${w.kind==='reply_sync'?'replies read':kindCopy(w.kind)} ${ago(w.last_success_at!)}`).join(', ')||'no work yet'}.</p>}
-    {data?.gates?.some(g=>g.id==='gmail'&&!g.ok)&&<p className="text-xs mt-2 text-[#555]">Follow-ups send on their own once Gmail is reconnected. You don&apos;t need to press Send for them.</p>}
+    {followupsWaitOnlyForGmail(data?.gates,data?.scheduler)&&<p className="text-xs mt-2 text-[#555]">Follow-ups send on their own once Gmail is reconnected. You don&apos;t need to press Send for them.</p>}
     {data?.gates&&data.gates.some(g=>!g.ok)&&<ul className="text-xs mt-2 list-disc pl-5" aria-label="Sending prerequisites not met">{data.gates.filter(g=>!g.ok).map(g=><li key={g.id}>{({gmail:'Gmail is not connected or needs reconnecting.',read_consent:'Reply reading is off: dazl connects to Gmail send-only.',sender_identity:'Sender name and mailing address are missing.',uncertain_send:'A send with an unknown outcome is holding all sending on your account until it is reviewed.'} as Record<string,string>)[g.id]??followupWaitCopy(g.why)}</li>)}</ul>}
     <button disabled={busy} className="btn-ghost text-xs mt-3" onClick={()=>void load().catch(()=>setNote('Could not refresh.'))}>Refresh sequence status</button>
     {fixtureEligible&&<details className="mt-4 text-sm"><summary>Test inbox allowlist</summary>

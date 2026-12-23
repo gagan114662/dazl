@@ -65,13 +65,13 @@ const answer = (body: { response_kind: string; prompt: string }): unknown => {
     default: throw new Error('unexpected model question ' + body.response_kind)
   }
 }
-for (const mode of ['test-account', 'customer', 'route-off-on-gateway', 'codex-asked-claude-answered'] as const) {
+for (const mode of ['test-account', 'customer', 'route-off-on-gateway', 'codex-asked-claude-answered', 'both-plans'] as const) {
   bothEngines(`ChatGPT test route: ${mode}`, async ({ db }) => {
     const user = mode === 'customer' ? 'c'.repeat(32) : 'f'.repeat(32)
     const old = process.env.DAZL_CHATGPT_TEST_USERS
     process.env.DAZL_CHATGPT_TEST_USERS = 'f'.repeat(32)
     await db.run("INSERT INTO scan_jobs (id,user_id,business_name,industry,location,status,attempts) VALUES (?,?,?,?,?,'running',1)", [mode, user, 'Seller', 'food', 'Toronto'])
-    const contract = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, structured_outputs: true, schema_max_bytes: 4096, competitive_scope: 'end-buyer-v1', subscription_auth: true, codex_test: mode !== 'route-off-on-gateway' }
+    const contract = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, structured_outputs: true, schema_max_bytes: 4096, competitive_scope: 'end-buyer-v1', subscription_auth: true, codex_test: mode !== 'route-off-on-gateway', plan_handover: mode === 'both-plans' }
     const realFetch = globalThis.fetch
     const transports: (string | undefined)[] = []
     globalThis.fetch = async (input, init) => {
@@ -95,7 +95,10 @@ for (const mode of ['test-account', 'customer', 'route-off-on-gateway', 'codex-a
       assert.equal(result.stop, 'end_turn', result.note ?? '')
       assert.deepEqual(result.leads.map(l => l.company), ['Northstar Offices'])
       assert.ok(transports.length >= 4)
-      if (mode === 'codex-asked-claude-answered') {
+      if (mode === 'both-plans') {
+        assert.ok(transports.every(t => t === 'plans'), 'a gateway that hands over between the plans is asked for both, Claude first')
+        assert.ok(rows.every(r => r.status === 'settled'), 'a Claude answer is priced, so nothing is left uncertain')
+      } else if (mode === 'codex-asked-claude-answered') {
         assert.ok(transports.every(t => t === 'codex'))
         assert.ok(rows.every(r => r.status === 'settled' && (r.actual_usd ?? 0) > 0), 'an answer from any other model is priced, never free')
       } else if (mode === 'test-account') {

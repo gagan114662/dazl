@@ -4,6 +4,7 @@ import { runWithoutAccountSpend } from '../lib/scan/spend-cap.ts'
 
 process.env.DAZL_BUYER_RESEARCH_AGENT = '1'
 process.env.HERMES_GATEWAY_URL = 'http://hermes.fixture.test:8900/api/hermes/analyze'
+process.env.DAZL_GATEWAY_OUTAGE_WAIT_MS = '0' // this test counts every request to the gateway; waiting for a restart has its own (test/gateway-restart-2124.test.ts)
 process.env.HERMES_SEARCH_URL = 'http://search.fixture.test:8001'
 process.env.DAZL_HERMES_GATEWAY_TOKEN = 'fixture-service-token-only'
 process.env.DAZL_SEARCH_PLAN_QUERIES = '3'

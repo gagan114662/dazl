@@ -249,17 +249,33 @@ function linkedPosting(html:string, origin:URL):string|null {
  return form&&detail?detail:null
 }
 
+// A browser resolves relative links against the first <base href> in the
+// document, read against the page's own address. One inside a comment, script
+// or template is not part of the document. A base that does not parse, or is
+// not https, falls back to the page's address, so it never turns links into
+// targets the reader refuses.
+function documentBase(clean:string,page:URL):URL{
+ for(const b of clean.matchAll(/<base(?=[\s/>])([^>]*)>/gi)){
+  const href=/\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(' '+b[1])
+  if(!href)continue
+  const declared=URL.parse(decode(href[1]??href[2]??href[3]),page)
+  return declared?.protocol==='https:'?declared:page
+ }
+ return page
+}
+
 // Same-site navigation plus at most one explicitly linked public posting.
 export function buyerNavigationLinks(html:string,base:string):string[]{
  const origin=new URL(base),out=new Set<string>()
  const clean=visibleHtml(html)
  const posting=linkedPosting(clean,origin)
  if(posting)out.add(posting)
+ const from=documentBase(clean,origin)
  for(const a of clean.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)){
   const href=/\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(' '+a[1])
   if(!href)continue
   try{
-   const u=new URL(decode(href[1]??href[2]??href[3]),origin)
+   const u=new URL(decode(href[1]??href[2]??href[3]),from)
    if(u.protocol!=='https:'||u.username||u.password||u.port&&u.port!=='443'||u.hostname.replace(/^www\./,'')!==origin.hostname.replace(/^www\./,''))continue
    if(!/staff|team|people|leadership|contact|about|news|press|blog|career|jobs|vacanc|events|project|portfolio|case.stud/i.test(u.pathname+' '+a[2])&&!isPeopleNavigationPath(u.pathname))continue
    out.add(u.href);if(out.size>=24)break

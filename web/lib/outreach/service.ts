@@ -18,7 +18,7 @@ import type Database from 'better-sqlite3'
 import { getMasterKey } from '../secrets.ts'
 import { captureError } from '../ops/errors.ts'
 import { buildMime, EMAIL_RE, toBase64Url } from '../gmail/mime.ts'
-import { GmailError, GmailSendError, confirmedSendResult, getAccessTokenBound, gmailSend, isConnectionReplaced, type OAuthDeps } from '../gmail/oauth.ts'
+import { GmailError, GmailSendError, confirmedSendResult, getAccessTokenBound, gmailSend, isConnectionReplaced, markNeedsReconnectBound, type OAuthDeps } from '../gmail/oauth.ts'
 import { norm, replySafetyStale } from './store.ts'
 import { domainReviewFor } from './domain-review.ts'
 import { deliverabilityBlocked, type RouteRow } from './contact-route.ts'
@@ -1359,8 +1359,7 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
     if (e instanceof GmailSendError) {
       // Gmail refused before accepting the message: safe to put back.
       if (e.status === 401 || e.status === 403) {
-        db.prepare("UPDATE gmail_accounts SET status = 'needs_reconnect' WHERE tenant_id = ?").run(tenantId)
-        return release('gmail_reconnect_needed')
+        return release(markNeedsReconnectBound(db, tenantId, tokenGen) ? 'gmail_reconnect_needed' : 'connection_replaced')
       }
       if (e.status === 400 || e.status === 404) return release('gmail_rejected')
       if (e.status === 429) return release('gmail_rate_limited')
