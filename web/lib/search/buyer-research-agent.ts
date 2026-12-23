@@ -492,7 +492,18 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
  const openPeoplePages=async(from:SeenPage,here:URL):Promise<number>=>{
   // Team or staff pages first, then contact, then about, in any of the languages people-pages.ts knows.
   const kind=peoplePageKind
-  const own=[...new Set(from.navigation_links??[])].flatMap(link=>{try{const u=new URL(link,here);const k=kind(u.pathname);return k>=0&&u.hostname.replace(/^www\./,'')===here.hostname.replace(/^www\./,'')&&u.href!==here.href&&webUrl(u.href)&&!pages.get(u.href)?.text&&!unreadable.has(u.href)?[{url:u.href,k}]:[]}catch{return []}})
+  const hints=new Map((from.navigation_hints??[]).map(h=>[h.url,h.kind]))
+  const resources=new Map<string,{url:string;k:number}>()
+  const resourceKey=(url:URL)=>{const u=new URL(url.href);if(!/^#(?:\/|!)/.test(u.hash))u.hash='';return u.href}
+  const readResources=new Set([...pages].flatMap(([url,page])=>{try{return page.text?[resourceKey(new URL(url))]:[]}catch{return []}}))
+  for(const link of new Set([...(from.navigation_links??[]),...hints.keys()])){try{
+   const u=new URL(link,here),pathKind=kind(u.pathname),hint=hints.get(u.href),resource=resourceKey(u)
+   const k=pathKind>=0&&hint!==undefined?Math.min(pathKind,hint):pathKind>=0?pathKind:hint??-1
+   if(k<0||k>2||u.hostname.replace(/^www\./,'')!==here.hostname.replace(/^www\./,'')||resource===resourceKey(here)||!webUrl(u.href)||readResources.has(resource)||unreadable.has(u.href))continue
+   const old=resources.get(resource)
+   if(!old||k<old.k)resources.set(resource,{url:u.href,k})
+  }catch{/* malformed links are not candidates */}}
+  const own=[...resources.values()]
   // A search can land on a service or staff page. Read the site's front
   // page within the same three slots, where the business describes itself.
   if(deps.localCompanies&&here.pathname!=='/'&&ownWebsiteAmong(lead.company,context.location.split(',')[0],[here.href])){
