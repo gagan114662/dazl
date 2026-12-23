@@ -28,7 +28,7 @@ test('nothing is guessed without a printed address to learn from', () => {
 const quote = 'Buyer Offices operates an Oakville office for forty staff.'
 const seed = { company: 'Buyer Offices', domain: null, person: null, title: null, email: null, signal: quote, why: quote, evidence_url: team, proof: 'listed', confidence: 'medium' } as CheckedLead
 const record = { company: 'Buyer Offices', domain: 'buyer.example', person: 'Dana Ruiz', title: 'Office Manager', person_source_url: team, email: null, email_source_url: null, evidence_url: team, evidence_quote: quote, signal: quote, why: quote, competitive_relation: 'end_buyer', status: 'complete' }
-test('new searches keep the sourced buyer without guessing an address from colleagues’ published addresses', async () => {
+test('#2249 new searches keep the sourced buyer without guessing an address from colleagues’ published addresses', async () => {
   const received = await researchBuyer(seed, { location: 'Oakville', offer: 'Office bakery catering', roles: ['Office Manager'] }, {
     search: async () => [], read: async url => url === team ? { url, title: `${seed.company} team`, page_age: null, text: `${seed.company}. ${staff} ${quote}` } : null,
     mx: async () => true, publish: () => {}, ask: async () => ({ action: 'finish', record }),

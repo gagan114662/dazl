@@ -488,10 +488,11 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
   const language=localLanguageName(market?.country)
   const explicitLocation=storedPlace(location)
   const normalized = (text: string) => text.replace(/\s+/gu, ' ').trim().toLowerCase()
+  const words = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
   const original = normalized(query)
   const vacanciesForBrief = vacancyHints(target)
   // Extra segment searches must not dilute a named vacancy or turn an exclusion into a new target.
-  const widenPlan = !vacanciesForBrief.patterns.length && !audienceParts(target).omitted.length
+  const widenPlan = !vacanciesForBrief.patterns.length && !audienceParts(target).omitted.length && !skip.length
   const plannedLimit = widenPlan ? PLANNED_COMPANY_QUERIES : 6
   const separateOffer = !!offer?.trim() && normalized(offer) !== normalized(positiveBrief(query))
   const audienceRule = separateOffer
@@ -530,11 +531,18 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('buyer_intent_unresolved')
     const p = raw as Record<string, unknown>
     const distinct = (phrases: unknown, limit: number) => strings(phrases).filter(q => q.length <= limit && normalized(q) !== original).slice(0, 6)
-    // Wider retrieval must not send the full private brief or the offer to a public search source.
+    // Wider retrieval can publish planner output previously lost to the cap. Screen copied prose before choosing any lane.
     const seenQueries = new Set([queryKey(query), queryKey(target), queryKey(offer ?? '')])
+    const briefWords = words(query).split(' '), offerWords = words(offer ?? '')
+    const privatePhrases = briefWords.slice(6).map((_, i) => briefWords.slice(i, i + 7).join(' '))
+    if (offerWords.split(' ').length >= 3) privatePhrases.push(offerWords)
     const plannedQueries = strings(p.search_queries).filter(q => {
       const key = queryKey(q)
       if (q.length > 500 || seenQueries.has(key)) return false
+      if (widenPlan && !p.fallback_plan) {
+        const haystack = ` ${words(q)} `
+        if (privatePhrases.some(phrase => haystack.includes(` ${phrase} `))) return false
+      }
       seenQueries.add(key)
       return true
     }).slice(0, plannedLimit)
@@ -611,7 +619,6 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
   // These are retrieval hints only; dates still require the normal source check.
   // A category can itself contain a trigger word. Remove the planner's literal
   // category labels only for classification, never from the submitted query.
-  const words = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
   const categoryLabels = plan.buyer_types.map(employerCategory).map(words).filter(Boolean)
     .sort((a, b) => b.length - a.length)
   const eventQueries = plan.search_queries.filter(query => {

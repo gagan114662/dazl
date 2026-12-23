@@ -16,11 +16,16 @@ const url = `https://${domain}/news/company-announcement`
 const quote = `${company} makes software for teams that review commercial risk.`
 const text = quote
 const segment = 'insurtech SaaS teams UK outbound sales'
+const event = 'B2B SaaS teams hiring sales leads UK'
+const offerEcho = 'Outbound prospecting software Toronto hiring'
+const briefEcho = 'companies selling to other businesses with outreach handled by their own teams Toronto'
 
-async function search(brief: string) {
+type Controls = Pick<Parameters<typeof runHermesDiscovery>[0], 'skip' | 'reviewed'>
+
+async function search(brief: string, controls: Controls = {}) {
   const original = globalThis.fetch
   const searches: string[] = [], published: { company: string; proof: string; url: string; email: string | null; date: string | null }[] = []
-  const plan = [brief, offer, 'agencies outbound team US', 'consultancies internal sales UK', 'B2B SaaS prospecting Canada',
+  const plan = [brief, offer, event, offerEcho, briefEcho, 'agencies outbound team US', 'consultancies internal sales UK', 'B2B SaaS prospecting Canada',
     'digital studios pipeline Europe', 'software consultancies sales team Canada', 'SaaS commercial team US', segment,
     'INSURTECH SaaS teams UK outbound sales']
   const reply = (value: unknown) => Response.json({ text: JSON.stringify(value) })
@@ -45,7 +50,7 @@ async function search(brief: string) {
         signal: quote, signal_date: null, email: null, located_in: 'London, United Kingdom', area: 'in_named_place', competitive_relation: 'end_buyer', status: 'complete' } })
     }
     const result = await withEnv({ DAZL_SEARCH_PLAN_QUERIES: '18', DAZL_SEARCH_QUERIES: '18', DAZL_BUYER_QUALIFY: '0' }, () =>
-      runWithoutAccountSpend('test', () => runHermesDiscovery({ query: brief, offer }, {
+      runWithoutAccountSpend('test', () => runHermesDiscovery({ query: brief, offer, ...controls }, {
         apiKey: 'fixture', readPage: async source => source === url ? { url, title: company, text, page_age: null } : null,
         onLeadVerified: lead => { published.push({ company: lead.company, proof: lead.proof, url: lead.evidence_url, email: lead.email ?? null, date: lead.date }) },
       })))
@@ -60,13 +65,20 @@ test('#2249 a distinct planned segment can add a source-backed company to the sa
   assert.deepEqual(published, [{ company, proof: 'confirmed', url, email: null, date: null }])
   assert.equal(result.passes, 1)
   assert.equal(searches.filter(q => q.toLowerCase() === segment.toLowerCase()).length, 1)
-  assert.ok(!searches.includes(query) && !searches.includes(offer))
+  for (const echo of [query, offer, offerEcho, briefEcho]) assert.ok(!searches.includes(echo), echo)
   assert.ok(searches.length <= 18)
 })
 
-test('#2249 an explicit exclusion keeps a broader segment out of the first round', async () => {
-  const { searches, published } = await search(query + '. Skip: insurtech companies')
-  assert.ok(searches.length > 0)
-  assert.ok(!searches.some(q => q.toLowerCase() === segment.toLowerCase()))
-  assert.deepEqual(published, [])
+test('#2249 exclusions in the brief, review or Settings keep the narrower first round', async () => {
+  const exclusion = 'insurtech companies'
+  const scenarios: [string, Controls][] = [
+    [`${query}. Skip: ${exclusion}`, {}],
+    [query, { reviewed: { signals: [], exclude: [exclusion] } }],
+    [query, { skip: [exclusion] }],
+  ]
+  for (const [brief, controls] of scenarios) {
+    const { searches } = await search(brief, controls)
+    assert.ok(searches.includes(event))
+    assert.ok(!searches.some(q => q.toLowerCase() === segment.toLowerCase()), JSON.stringify({ brief, controls }))
+  }
 })
