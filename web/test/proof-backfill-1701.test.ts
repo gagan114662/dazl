@@ -122,6 +122,7 @@ test('#1701 the scheduler tick rejects a saved lead whose proof page has gone si
     migrateScan(raw)
     migrateFeedback(raw)
     raw.exec(AUDIT_DDL)
+    new SqliteQueue(raw)
     raw.exec(`INSERT INTO scan_jobs (id, user_id, status, business_name, industry, location)
       VALUES ('done-a', 'workspace-a', 'running', 'Example', 'Retail', 'CA'), ('done-b', 'workspace-b', 'running', 'Other', 'Retail', 'CA'),
              ('still-running', 'workspace-a', 'running', 'Example', 'Retail', 'CA')`)
@@ -197,21 +198,22 @@ test('#1701 the scheduler tick rejects a saved lead whose proof page has gone si
 
 test('#1701 a PostgreSQL serialization conflict between recheck and Undo leaves the released lead unchanged', async () => {
   const { rejectGoneProof } = await import('../lib/proof-backfill.ts')
-  let isolation: string | undefined
+  const isolations: (string | undefined)[] = []
   const pgConflict: Db = {
     kind: 'pg',
-    all: async <T>() => [{ id: 'released', source_url: 'https://jobs.example/gone', tenant_id: 'workspace' }] as T[],
+    all: async <T>() => [{ id: 'released', source_url: 'https://jobs.example/gone', tenant_id: 'workspace', seq: '1' }] as T[],
     get: async <T>() => undefined as T | undefined,
     run: async () => ({ changes: 0 }),
     async tx(_body, requested) {
-      isolation = requested
+      isolations.push(requested)
+      if (requested !== 'serializable') return undefined as never
       throw Object.assign(new Error('could not serialize access due to concurrent update'), { code: '40001' })
     },
     close: async () => {},
   }
   const readPage: typeof fetchPublicHtml = async () => ({ error: 'blocked', status: 404 })
   assert.equal(await rejectGoneProof(pgConflict, { limit: 1, readPage, atOnce: 1 }), 0)
-  assert.equal(isolation, 'serializable')
+  assert.deepEqual(isolations, ['serializable', undefined], 'the rejection is decided serializable, then the read position is written')
 })
 
 // Live check on production, December 23: 35 saved leads whose proof page answered 404 or 410 were still shown, because each tick
@@ -246,6 +248,13 @@ test('#1701 the tick reads the saved proof pages that have waited longest first:
     raw.exec("UPDATE scan_jobs SET status = 'done' WHERE id = 'later'")
     for (let n = 0; n < 4; n++) await tick()
     assert.deepEqual(seen, ['page-1', 'page-2', 'page-3', 'page-4', 'page-5', 'page-6', 'page-7', 'page-8', 'page-1', 'page-2', 'page-3', 'page-4', 'page-5', 'page-6', 'page-7'])
+
+    // the time limit cuts off the read of the page next in line while later pages answer: that page is still the next tick's first
+    seen.length = 0
+    const stalled: typeof fetchPublicHtml = url => url.endsWith('/page-8') ? (seen.push('page-8'), new Promise(() => {})) : readPage(url)
+    await rejectGoneProof(db, { limit: 3, readPage: stalled, atOnce: 2, budgetMs: 100 })
+    await tick()
+    assert.deepEqual(seen, ['page-8', 'page-1', 'page-2', 'page-8', 'page-1', 'page-2'])
   } finally { raw.close() }
 })
 
@@ -257,6 +266,7 @@ test('#1701 the tick stops reading proof pages at its time limit when sites neve
   try {
     migrateScan(raw)
     raw.exec(AUDIT_DDL)
+    new SqliteQueue(raw)
     raw.exec(`INSERT INTO scan_jobs (id, user_id, status, business_name, industry, location) VALUES ('done-a', 'workspace-a', 'running', 'Example', 'Retail', 'CA')`)
     const insert = raw.prepare(`INSERT INTO leads (id, scan_job_id, name, company, signal, source_url, source_kind, confidence)
       VALUES (?, 'done-a', 'Avery Lane', 'Example Outfitters', 'hiring a store manager for its new location', ?, 'discover', 80)`)

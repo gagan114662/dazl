@@ -99,38 +99,50 @@ export async function recheckDiscoveryProof(db: Db, { tenantId, execute, readPag
 }
 
 // #1701: recheckDiscoveryProof is run by hand, so a proof page that dies after a run kept showing on its saved lead. The scheduler
-// tick reads a few saved leads' proof each run, picked at random across workspaces so no cursor has to be stored (20 a tick: with a
-// tick every 5 minutes that is about 5,800 reads a day). The random pick scans every saved discovery lead row (measured at about
-// 50 ms per 100,000 rows in a SQLite file) and sets no longest wait between two reads of one lead's page; ending both needs a stored,
-// indexed position, which is a schema change.
+// tick reads a few saved leads' proof each run, across workspaces (20 a tick: with a tick every 5 minutes that is about 5,800 reads a
+// day). It reads them in the order they were saved (leads.insert_seq, indexed) from where the last tick stopped, and starts again at
+// the first lead after the last, so the page that has waited longest since its last read goes first and every page is read before
+// any page is read twice; a random pick left many gone pages unread. Where the last tick stopped is one global row in work_queue_meta
+// (READ_POSITION: a lead's insert_seq, no tenant data). It moves past a lead only once every lead before it in the tick has answered,
+// so a page whose read the time limit cut off is the first one the next tick reads.
 // It rejects only a lead whose page is gone; a page that refuses the read (401/403) is left shown, because the scan already read
 // that page and a site that turns away automated reads usually still opens for the person. A lead a person put back with Undo is
 // not rejected again: that release is recorded only in the audit trail (app/api/leads/[lead]/quarantine/route.ts), which is read
 // for a gone page alone, so a tick makes at most a few such reads. An audit write that failed, or an audit retention that purged
 // the record, lets a later tick reject that lead again (Undo still works).
 // The tick holds its lease through this step, the same lease its follow-up sends run under, so slow sites must not hold it for
-// minutes: pages are read READS_AT_ONCE at a time, and READ_BUDGET_MS after the step starts no read or write begins. A lead whose
-// page had not answered by then is left as it is; only a write already under way finishes. fetchPublicHtml takes no abort signal,
-// so a read left behind ends at its own timeout and its answer is dropped.
+// minutes: pages are read READS_AT_ONCE at a time, and READ_BUDGET_MS after the step starts no read or rejection begins. A lead whose
+// page had not answered by then is left as it is; only a rejection already under way finishes, then the read position is written, so
+// a tick that always runs out of time still moves on. fetchPublicHtml takes no abort signal, so a read left behind ends at its own
+// timeout (8 s, under the budget, so the first pages a tick reads answer within it) and its answer is dropped.
 // tally counts each rejection as it commits: when a later lead's write throws, the caller still knows how many leads were rejected.
 const READS_AT_ONCE = 4
 const READ_BUDGET_MS = 20_000
+const READ_POSITION = 'gone-proof:after'
+const SAVED_PROOF = `SELECT l.id, l.source_url, l.insert_seq AS seq, j.user_id AS tenant_id FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
+  WHERE j.status = 'done' AND l.source_kind = 'discover' AND l.quarantined_at IS NULL AND l.evidence_purged_at IS NULL
+    AND l.human_confirmed_at IS NULL`
 export async function rejectGoneProof(db: Db, { limit = 20, fence, readPage = fetchPublicHtml, tally = { rejected: 0 }, atOnce = READS_AT_ONCE, budgetMs = READ_BUDGET_MS }: { limit?: number; fence?: (t: Tx) => TxBody<void>; readPage?: typeof fetchPublicHtml; tally?: { rejected: number }; atOnce?: number; budgetMs?: number } = {}) {
   const stop = new AbortController()
   const timer = setTimeout(() => stop.abort(), budgetMs)
   const timeUp = new Promise<null>(resolve => stop.signal.addEventListener('abort', () => resolve(null), { once: true }))
   try {
-    const picked = await db.all<Pick<Lead, 'id' | 'source_url'> & { tenant_id: string }>(
-      `SELECT l.id, l.source_url, j.user_id AS tenant_id FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
-       WHERE j.status = 'done' AND l.source_kind = 'discover' AND l.quarantined_at IS NULL AND l.evidence_purged_at IS NULL
-         AND l.human_confirmed_at IS NULL ORDER BY RANDOM() LIMIT ?`, [limit],
-    )
+    type Picked = Pick<Lead, 'id' | 'source_url'> & { tenant_id: string; seq: number | string }
+    const after = Number((await db.get<{ v: number | string }>('SELECT v FROM work_queue_meta WHERE k = ?', [READ_POSITION]))?.v ?? 0)
+    const ahead = await db.all<Picked>(`${SAVED_PROOF} AND l.insert_seq > ? ORDER BY l.insert_seq LIMIT ?`, [after, limit])
+    const picked = ahead.length < limit
+      ? ahead.concat(await db.all<Picked>(`${SAVED_PROOF} AND l.insert_seq <= ? ORDER BY l.insert_seq LIMIT ?`, [after, limit - ahead.length]))
+      : ahead
+    const answered: boolean[] = []
     let next = 0
     const reader = async () => {
       while (next < picked.length && !stop.signal.aborted) {
-        const lead = picked[next++]
+        const at = next++
+        const lead = picked[at]
         const page = await Promise.race([readPage(lead.source_url).catch(() => null), timeUp])
-        if (stop.signal.aborted || !proofGone(page)) continue
+        if (stop.signal.aborted) continue
+        answered[at] = true
+        if (!proofGone(page)) continue
         // Awaited before the add: `tally.rejected += await …` reads the count before the await, so two readers would overwrite each other.
         let rejected = 0
         try {
@@ -157,6 +169,15 @@ export async function rejectGoneProof(db: Db, { limit = 20, fence, readPage = fe
     const ends = await Promise.allSettled(Array.from({ length: atOnce }, () => reader().catch(e => { stop.abort(); throw e })))
     const failed = ends.find((end): end is PromiseRejectedResult => end.status === 'rejected')
     if (failed) throw failed.reason
+    let reached = 0
+    while (answered[reached]) reached++
+    if (reached > 0) {
+      const seq = Number(picked[reached - 1].seq)
+      await db.tx(function* (tx) {
+        if (fence) yield* fence(tx)
+        yield* tx.run('INSERT INTO work_queue_meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v', [READ_POSITION, seq])
+      })
+    }
     return tally.rejected
   } finally { clearTimeout(timer) }
 }
