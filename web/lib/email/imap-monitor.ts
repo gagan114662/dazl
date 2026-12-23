@@ -127,11 +127,12 @@ export async function syncImapReplies(db: Database.Database, tenantId: string, d
       saveImapPosition(db, tenantId, box.id, { ...done }, attempt)
     }
     // One message bigger than this reader accepts even in part (the server ignored the size asked for). Nothing of it is
-    // kept: it is noted for a person and passed over. When its header was read, the note uses the message's IMAP arrival
-    // time so a reconnect cannot make old mail hold a newer set. If no header was readable, discovery time is the
-    // conservative fallback. Passing it over still does not count as a read or advance the read's freshness date.
-    const unreadable = (uid: number, arrived?: number | null) => {
-      auditAt(db, tenantId, 'imap_message_unreadable', 'one message in the mailbox was too large to read and was skipped; if you are expecting a reply, check the mailbox', undefined, box.email.trim().toLowerCase(), arrived ?? now)
+    // kept: it is noted for a person and passed over. The note is dated by when dazl found it, never by the provider's
+    // date for the message: that date can predate a send (an import, clock skew) and would let the set's send checks
+    // ignore the unread item. Nor does it count as a read of anything: it gives the cursor no date. The connection is
+    // closed by then.
+    const unreadable = (uid: number) => {
+      auditAt(db, tenantId, 'imap_message_unreadable', 'one message in the mailbox was too large to read and was skipped; if you are expecting a reply, check the mailbox', undefined, box.email.trim().toLowerCase(), now)
       out.reviews++
       skipped++
       past(uid)
@@ -159,7 +160,7 @@ export async function syncImapReplies(db: Database.Database, tenantId: string, d
           let message: ImapMessage | undefined
           try { [message] = await session.fetchBodies([uid], limits.bodyBytes) } catch (e) {
             if (!tooLarge(e) || lost()) throw e
-            unreadable(uid, head.internalDate)
+            unreadable(uid)
             ended = true
             break scanning
           }
