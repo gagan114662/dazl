@@ -144,7 +144,7 @@ try {
   }
   // 3. A workspace that saved its website and nothing about what it sells: the same answer, and nothing is queued.
   {
-    const { context, page, panel } = await home(siteOnly)
+    const { context, page, panel } = await home(siteOnly, { skippedSetup: true })
     const retried = page.waitForResponse(r => new URL(r.url()).pathname === '/api/scan/retry' && r.request().method() === 'POST')
     await panel.getByRole('button', { name: 'Try again', exact: true }).click()
     const status = (await retried).status()
