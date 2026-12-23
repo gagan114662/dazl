@@ -80,6 +80,7 @@ export const RAW_SQLITE_MODULES: Record<string, number> = {
   'lib/outreach/replies.ts': 6,
   'lib/outreach/send-authority.ts': 0,
   'lib/outreach/send-budget.ts': 2,
+  'lib/outreach/send-gate.ts': 0,
   'lib/outreach/sequences.ts': 1,
   'lib/outreach/service.ts': 0,
   'lib/outreach/store.ts': 3,

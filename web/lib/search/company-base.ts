@@ -10,8 +10,8 @@ export interface CompanyList { id: string; release: string; total: number; kept:
 export interface ListedCompany { id: string; name: string; category: string | null; website: string | null; own_site: boolean; listed_email: string | null; listed_phone: string | null; address: string | null; city: string | null; region: string | null; country: string | null; locations: number; sources: string[] }
 export const LIST_ATTRIBUTION = 'Overture Maps Foundation, overturemaps.org'
 export const LIST_PAGE = 50
-/** The most companies the search host sends in one answer (MAX_PAGE in ops/company_base.py, which refuses a larger ask). */
-export const HOST_PAGE = 400
+/** The most companies the search host sends in one page (MAX_PAGE in ops/company_base.py, which refuses a larger ask). */
+const HOST_PAGE = 400
 /** How many of the best companies the search takes for its research. */
 const FOR_RESEARCH = 400
 const MAX_PLACES = 6
@@ -41,12 +41,68 @@ function listed(v: unknown): ListedCompany[] {
   })
 }
 
+/** How long the search host may take to answer, and to send each next part of a whole list. */
+const HOST_WAIT_MS = 8000
+// The abort ends the host's answer; the race ends the wait even for a fetch that does not heed the signal.
+function within<T>(work: Promise<T>, stop: AbortController): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => { stop.abort(); reject(new Error('company_list_unavailable')) }, HOST_WAIT_MS) })
+  return Promise.race([work, late]).finally(() => clearTimeout(timer))
+}
+
 /** One page of a kept list. null: the list is not on the search host any more. Throws when the host cannot be asked. */
 export async function companyPage(id: string, offset: number, limit = LIST_PAGE, fetchImpl: typeof fetch = fetch): Promise<ListedCompany[] | null> {
-  const response = await fetchImpl(`${searchHost()}/companies/${id}?offset=${offset}&limit=${limit}`, { signal: AbortSignal.timeout(8000) })
+  const response = await fetchImpl(`${searchHost()}/companies/${id}?offset=${offset}&limit=${limit}`, { signal: AbortSignal.timeout(HOST_WAIT_MS) })
   if (response.status === 404) return null
   if (!response.ok) throw new Error('company_list_unavailable')
   return listed((await response.json())?.rows)
+}
+
+/**
+ * Every row of a kept list, in its order, in parts as they arrive. null: the list is not on the search host any more. Throws when the
+ * host cannot be asked; the parts then throw when the host breaks off, sends what is not a row, or stops sending for HOST_WAIT_MS.
+ * Stopping early (return) stops the read.
+ */
+export async function companyRows(id: string, fetchImpl: typeof fetch = fetch): Promise<AsyncGenerator<ListedCompany[], void> | null> {
+  const stop = new AbortController()
+  const response = await within(fetchImpl(`${searchHost()}/companies/${id}/rows`, { signal: stop.signal }), stop)
+  if (response.status === 404) {
+    if ((await response.json().catch(() => null))?.error === 'list_not_kept') return null
+    // A search host from before this read (ops/company_base.py, /rows) answers only pages, and reads each from the list's start.
+    const first = await companyPage(id, 0, HOST_PAGE, fetchImpl)
+    return first && paged(id, first, fetchImpl)
+  }
+  if (!response.ok || !response.body) { stop.abort(); throw new Error('company_list_unavailable') }
+  return streamed(response.body, stop)
+}
+
+// One line a company, after one head line; the host ends every line with a newline, so a part's last piece waits for the next part.
+async function* streamed(body: ReadableStream<Uint8Array>, stop: AbortController): AsyncGenerator<ListedCompany[], void> {
+  const reader = body.getReader(), decoder = new TextDecoder()
+  let rest = '', head = true
+  try {
+    for (;;) {
+      const { done, value } = await within(reader.read(), stop)
+      if (done) return
+      // stream: a character split between two parts is decoded once its last byte arrives.
+      const lines = (rest + decoder.decode(value, { stream: true })).split('\n')
+      rest = lines.pop()!
+      if (head && lines.length) { lines.shift(); head = false }
+      const rows = listed(lines.map(line => JSON.parse(line)))
+      if (rows.length) yield rows
+    }
+  } finally {
+    await reader.cancel().catch(() => {})
+  }
+}
+
+async function* paged(id: string, page: ListedCompany[], fetchImpl: typeof fetch): AsyncGenerator<ListedCompany[], void> {
+  let offset = 0
+  while (page.length) {
+    yield page
+    offset += page.length
+    page = await companyPage(id, offset, HOST_PAGE, fetchImpl) ?? []
+  }
 }
 
 export function kindsPrompt(input: { query: string; offer?: string | null; location?: string | null; market?: Partial<SearchMarket>; skip?: string[] }, tree: string): string {
