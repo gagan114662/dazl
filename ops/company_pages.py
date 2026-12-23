@@ -21,16 +21,19 @@ A cache is one SQLite file on the search host, readable by its owner only. It ho
 addresses included, so it never leaves that host.
 """
 import asyncio
+import codecs
 import ipaddress
 import json
 import os
 import re
 import socket
 import sqlite3
+import string
 import threading
 import zlib
+from html import unescape
 from pathlib import Path
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit
 
 import aiohttp
 import yarl
@@ -60,6 +63,8 @@ ABOUT = r'about|[uü]beruns|ueberuns|quisommesnous|chisiamo|qui[eé]nessomos|que
 LINK = re.compile(rf'(?:meet)?(?:our|the|l|notre|nos|nuestro|nuestra|unser|unsere|ons|nossa|nosso)?'
                   rf'(?:(?P<first>{PEOPLE}|{LEGAL})|{CONTACT}|{ABOUT})(?:us|me|page|info|form|members)?')
 PAGE_END = re.compile(r'\.(?:html?|php|aspx?|jsp)$')
+HREF = re.compile(r'''href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+))''', re.I)  # quoted, or bare as minifiers write it
+NOT_PAGE_CHARSETS = ('punycode', 'idna', 'undefined')  # Python codecs no page is written in: punycode's time grows as length squared
 CHARSET = re.compile(rb'<meta[^>]+charset\s*=\s*["\']?([\w.:-]+)', re.I)
 
 
@@ -162,7 +167,8 @@ def decode(raw, declared):
     for charset in (declared, named.group(1).decode('ascii') if named else None):
         if charset:
             try:
-                return raw.decode(charset, errors='replace')
+                if codecs.lookup(charset).name not in NOT_PAGE_CHARSETS:
+                    return raw.decode(charset, errors='replace')
             except LookupError:
                 pass
     return raw.decode('utf-8', errors='replace')
@@ -243,7 +249,7 @@ class Robots:
 
     def __init__(self, text):
         groups, group, rules_started = [], None, True
-        for raw in str(text)[:MAX_ROBOTS].splitlines():
+        for raw in str(text).removeprefix('\ufeff')[:MAX_ROBOTS].splitlines():
             key, colon, value = raw.split('#', 1)[0].partition(':')
             key, value = key.strip().lower(), value.strip()
             if not colon:
@@ -262,23 +268,43 @@ class Robots:
                     except ValueError:
                         pass
                 elif value:
-                    group['rules'].append((key == 'allow', len(value), pattern(value)))
+                    rule = encoded(value)
+                    group['rules'].append((key == 'allow', len(rule), rule))
         mine = [g for g in groups if g['agents'] & set(TOKENS)] or [g for g in groups if '*' in g['agents']]
         self.rules = [r for g in mine for r in g['rules']]
         self.delay = max((g['delay'] for g in mine if g['delay'] is not None), default=0)
 
     def allows(self, path):
-        best = None
+        best, path = None, encoded(path)
         for allow, length, rule in self.rules:
-            if rule.match(path) and (best is None or length > best[1] or (length == best[1] and allow)):
+            if matches(rule, path) and (best is None or length > best[1] or (length == best[1] and allow)):
                 best = (allow, length)
         return best is None or best[0]
 
 
-def pattern(value):
-    anchored = value.endswith('$')
-    body = ''.join('.*' if c == '*' else re.escape(c) for c in (value[:-1] if anchored else value))
-    return re.compile(body + ('$' if anchored else ''))
+def encoded(value):
+    """A rule or a path with what is not ASCII percent-encoded, its hex in capitals, so both are compared in one form."""
+    return re.sub('%[0-9a-fA-F]{2}', lambda found: found[0].upper(), quote(value, safe=string.punctuation, errors='replace'))
+
+
+def matches(rule, path):
+    """Whether path starts as the rule says, "*" being any characters and a last "$" the path's end. Each part is looked for once,
+    left to right: a regular expression backtracks for minutes on a rule of many stars."""
+    anchored = rule.endswith('$')
+    first, *rest = (rule[:-1] if anchored else rule).split('*')
+    if not path.startswith(first):
+        return False
+    if not rest:
+        return not anchored or path == first
+    at = len(first)
+    for part in rest[:-1]:
+        found = path.find(part, at)
+        if found < 0:
+            return False
+        at = found + len(part)
+    if anchored:
+        return path.endswith(rest[-1]) and len(path) - len(rest[-1]) >= at
+    return path.find(rest[-1], at) >= 0
 
 
 def path_of(url):
@@ -287,10 +313,10 @@ def path_of(url):
 
 
 async def robots_of(origin, fetch):
-    """The rules of origin's robots.txt. 4xx is no file, so no rule; a server error or an answer that is not text is no permission
+    """The rules of origin's robots.txt. 4xx but 429 is no file, so no rule; a server error or an answer that is not text is no permission
     (RFC 9309, 2.3.1.4), and a fetch that fails raises its own kind, so https failing is asked again over http."""
     page = await follow(origin + '/robots.txt', fetch)
-    if 400 <= page.status < 500:
+    if 400 <= page.status < 500 and page.status != 429:  # 429 says slow down, not that there is no file
         return Robots('')
     if page.status != 200 or page.type not in TEXT_TYPES:
         raise FetchError('robots_error')
@@ -357,9 +383,10 @@ def team_links(html, url):
     """The site's own team, legal notice, about and contact pages linked from this page, people pages and legal notices first, at
     most SUBPAGES."""
     host, links = urlsplit(url).hostname, []
-    for href in re.findall(r'href=["\']([^"\'#]+)', html):
+    for found in HREF.finditer(html):
+        href = unescape(found[1] or found[2] or found[3] or '').split('#')[0].strip()
         try:
-            link = urljoin(url, href.strip())
+            link = urljoin(url, href)
             parts = urlsplit(link)
         except ValueError:
             continue
