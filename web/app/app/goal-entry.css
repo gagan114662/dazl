@@ -223,6 +223,12 @@
   .app-shell .goal-entry .search-composer #app-search-query,
   .app-shell .goal-entry .welcome-input #welcome-site { font-size: 16px; }
   .app-shell .goal-entry.welcome[data-step="review"] .welcome-top { margin-bottom: 18px; }
+  /* On a phone 60vh of thread pushed the message box's Send below the screen. 470px is the top bar, heading and box
+     around the thread; vh comes first for browsers without dvh, which leaves out the address bar. */
+  .app-shell .goal-entry .talk-log {
+    max-height: max(160px, calc(100vh - 470px));
+    max-height: max(160px, calc(100dvh - 470px));
+  }
 }
 @media (forced-colors: active) {
   .app-shell .goal-entry :is(.welcome-input, .search-composer):focus-within {

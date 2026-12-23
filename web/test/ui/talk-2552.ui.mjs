@@ -245,6 +245,9 @@ await scene('returning account', { sells: SAVED }, async ({ page, log, s, shot, 
   const text = await log.innerText()
   assert.doesNotMatch(text, INTERNAL, 'no record id or internal word in the conversation')
   await page.setViewportSize({ width: 390, height: 844 })
+  await page.evaluate(() => window.scrollTo(0, 0))
+  const send = await page.getByRole('button', { name: 'Send' }).boundingBox()
+  assert.ok(send && send.y + send.height <= 844, `on a phone a long conversation leaves Send on screen (its bottom at ${send && send.y + send.height}px of 844)`)
   await shot('after-conversation-mobile')
   await page.setViewportSize({ width: 1280, height: 900 })
 
