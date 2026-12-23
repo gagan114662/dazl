@@ -91,7 +91,7 @@ import { effectiveCapUsd, noteAccountLimitRefusal, reserveScanSpend, scanSpendCo
 import { captureError } from '../ops/errors.ts'
 import { credentialStore, withModelKeyOwner } from '../ops/model-credential.ts'
 import { reportScanFailure } from './failure-report.ts'
-import { anthropicCountTokens, callCostUsd, guardProvider, PooledGuard, reserveAllUsd, SpendAccountingFailed, SpendGuard, SpendRefused } from '../llm/spend-guard.ts'
+import { anthropicCountTokens, callCostUsd, COUNT_FACTOR, guardProvider, PooledGuard, reserveAllUsd, SpendAccountingFailed, SpendGuard, SpendRefused } from '../llm/spend-guard.ts'
 import { accountLimits, OWNER_POOL_LIMIT_REASON, ownerLimits, ownerSetting, PENDING_STALE_S, sharedPool } from '../llm/spend-pool.ts'
 import { settlePinnedTrialReservation, settleTrialReservation, trialCaps, trialTinyfishPrices, TRIAL_BUDGET_REASON } from '../billing/trial-budget.ts'
 import { HARD_CAP_USD, outsideScanSpend, runWithScanSpend, scanCapConfig } from './spend-cap.ts'
@@ -1615,10 +1615,7 @@ const ENGINE_RESERVE_USD = 3        // under the native-search reservation ceili
 const ENGINE_MIN_ROOM_USD = 1.5     // the dearest search on the 2026-12-07 benchmark measured US$0.81, before the researchers' own turns
 // The least room each budget of this lane needs (runDiscoverLane): the lead engine, a full run, the trial budget, the smallest budget.
 const DISCOVER_TIER_FLOORS_USD = [ENGINE_MIN_ROOM_USD, DISCOVER_RESERVE_USD, DISCOVER_SMALL_MIN_USD, DISCOVER_TRIAL_MIN_USD]
-// What an optional paid step before the search may use (#2084 review): only the room above the least the search's budget needs, so
-// the step never moves the search to a smaller budget or a budget stop. A search with too little room for any budget gets none.
-// A free trial's guard keeps such a step's worst case until the scan ends, and the trial reserves of US$0.30 and US$0.75 equal two of
-// these floors: a reading made there stopped the US$0.30 trial and gave the US$0.75 trial the smallest budget.
+// Optional paid work must leave enough room for the search tier available before that work.
 function roomAboveBudgetUsd(room: number): number {
   const floors = DISCOVER_TIER_FLOORS_USD.filter(floor => room >= floor)
   return floors.length ? room - Math.max(...floors) : 0
@@ -2119,7 +2116,8 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     const spareUsd = roomAboveBudgetUsd(signalRoom)
     const model = signalModel
     const complete: Provider['complete'] = profileProvider.complete && (async (k, prompt, f, max = 10) => {
-      const worstUsd = (() => { try { return callCostUsd(model, Buffer.byteLength(prompt), max) } catch { return Infinity } })()
+      // The counted-token guard applies this margin; estimating one token per UTF-8 byte covers its reservation.
+      const worstUsd = (() => { try { return callCostUsd(model, Math.ceil(Buffer.byteLength(prompt) * COUNT_FACTOR), max) } catch { return Infinity } })()
       if (!(worstUsd <= spareUsd)) throw new Error('signal_reading_no_room')
       return profileProvider.complete!(k, prompt, f, max)
     })

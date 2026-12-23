@@ -73,7 +73,7 @@ test('#2122 the privacy page describes both ways to connect a mailbox, and when 
 test('#2122 the home page does not say every email goes from Gmail', async () => {
   // The visitor's session decides which calls to action the page streams; the copy about mail must hold for each.
   const home = (session: () => Promise<boolean>) => pageModule('app/page.tsx', {
-    'next/link': { default: 'a' }, 'next/image': { default: () => null },
+    'next/link': { default: 'a' }, 'next/image': { default: ({ alt }: { alt: string }) => createElement('img', { alt }) },
     'next/headers': { cookies: async () => ({ get: () => undefined }) },
     'next/server': { connection: async () => undefined },
     '@/lib/site': site, '@/lib/legal/policy': { FREE_BETA_TERMS },
@@ -89,15 +89,16 @@ test('#2122 the home page does not say every email goes from Gmail', async () =>
     const stream = renderToPipeableStream(createElement(Home), { onAllReady() { stream.pipe(sink) }, onError: reject })
   })
   const Banner = component('app/banner.tsx', {})
-  const signedOut = text(await streamed(home(async () => false).default))
-  const signedIn = text(await streamed(home(async () => true).default))
+  const signedOutHtml = await streamed(home(async () => false).default)
+  const signedInHtml = await streamed(home(async () => true).default)
   // Before the session check answers, the streamed shell shows each Suspense fallback.
-  const checking = text(renderToStaticMarkup(createElement(home(() => new Promise<boolean>(() => {})).default)))
+  const checkingHtml = renderToStaticMarkup(createElement(home(() => new Promise<boolean>(() => {})).default))
+  const [signedOut, signedIn, checking] = [signedOutHtml, signedInHtml, checkingHtml].map(text)
   assert.ok(signedOut.includes('Start free') && !signedOut.includes('Open your workspace'), 'signed-out calls to action')
   assert.ok(signedIn.includes('Open your workspace') && !signedIn.includes('Start free'), 'signed-in calls to action')
   assert.ok(checking.includes('Get started') && !checking.includes('Open your workspace') && !checking.includes('Go to app'), 'fallbacks while the session is checked')
-  for (const [view, page] of [['signed out', signedOut], ['signed in', signedIn], ['checking the session', checking]]) {
-    assert.equal((page.match(/own Gmail/g) ?? []).length, 1, view)
+  for (const [view, page, html] of [['signed out', signedOut, signedOutHtml], ['signed in', signedIn, signedInHtml], ['checking the session', checking, checkingHtml]]) {
+    assert.equal((html.match(/own Gmail/g) ?? []).length, 1, view)
     assert.ok(page.includes('dazl uses Google APIs only to sign you in and to send emails you approve from your own Gmail.'), view)
     assert.ok(page.includes('it goes from your own mailbox: Gmail, or another email account that allows app passwords.'), view)
   }
@@ -106,9 +107,9 @@ test('#2122 the home page does not say every email goes from Gmail', async () =>
   const previews = [metadata.title, metadata.description, metadata.openGraph.title, metadata.openGraph.description, metadata.twitter.title, metadata.twitter.description]
   for (const shown of previews) assert.ok(typeof shown === 'string' && shown.length > 0)
   assert.doesNotMatch(previews.join('\n'), /own Gmail/)
-  const banner = text(renderToStaticMarkup(createElement(Banner)))
-  assert.match(banner, /reach them from your own mailbox/)
-  assert.doesNotMatch(banner, /Gmail/)
+  const bannerHtml = renderToStaticMarkup(createElement(Banner))
+  assert.match(text(bannerHtml), /reach them from your own mailbox/)
+  assert.doesNotMatch(bannerHtml, /Gmail/)
 })
 
 test('#1042 #1571 Plays promises no repeat to an account that has none, and Leads offers a weekly one only where it can run', () => {

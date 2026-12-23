@@ -13,8 +13,7 @@ function signalReadingRequest(signals: string[]) {
   return { unread, prompt }
 }
 
-// The interpretation is optional. On a bounded scan it runs only if its exact worst-case reservation leaves the minimum
-// discovery reservation untouched. An unpriced model is not guessed: the original wording goes to discovery without a reading.
+// This preflight reserves the minimum discovery room; the caller checks the selected tier and counted-token margin separately.
 export function modelSignalReadingFits(signals: string[], model: string | undefined, roomUsd: number, discoveryUsd: number): boolean {
   if (!Number.isFinite(roomUsd)) return true
   try {

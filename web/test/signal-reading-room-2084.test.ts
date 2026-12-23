@@ -1,8 +1,4 @@
-// #2084 review at 8cca7996: the optional reading of signal wordings ran before the search's budget was chosen, and a free trial's
-// guard keeps a call's worst case, so a trial at the reserves the docs and the trial settings record lost its search budget:
-// US$0.30 stopped before searching and US$0.75 got the smallest budget. These run the real runner, the trial's guard, the scan's
-// ledger and the model transport, on the subscription search the product runs and on the built-in finder. A search whose reviewed
-// signals need a reading is compared with the same search whose signals the grammar reads: the reading may not change the budget.
+// #2084: an optional signal reading must preserve the search budget available before it.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -87,7 +83,7 @@ async function trialSearch(path: Path, reserveUsd: string, signals: string[], an
 // The reserves the docs (US$0.75) and the trial settings (US$0.30) record are the least room of the trial budget and of the
 // smallest budget: a search with nothing to read gets exactly that budget, so the reading has no room and is not sent.
 for (const path of ['subscription', 'built-in'] as const) {
-  for (const [reserve, budget, maxSearches] of [['0.30', 'smallest', 5], ['0.75', 'small', 10]] as const) {
+  for (const [reserve, budget, maxSearches] of [['0.30', 'smallest', 5], ['0.75', 'small', 10], ['1.50', 'full', undefined]] as const) {
     test(`#2084: a free trial at US$${reserve} on the ${path} search keeps its ${budget} budget and sends no reading`, async () => {
       const plain = await trialSearch(path, reserve, grammarSignals)
       const unread = await trialSearch(path, reserve, recordedSignalWords)
@@ -110,6 +106,11 @@ for (const path of ['subscription', 'built-in'] as const) {
     })
   }
 }
+
+test('#2084: a multilingual reading leaves room for the counted-token guard margin', async () => {
+  const unread = await trialSearch('subscription', '0.7852', recordedSignalWords)
+  assert.deepEqual([unread.outcome, unread.error, unread.budget, unread.readings.length], ['done', null, 'small', 0])
+})
 
 // With room above its budget's least, the reading is sent once and its interpretation reaches the search, and the budget stays.
 for (const path of ['subscription', 'built-in'] as const) {
