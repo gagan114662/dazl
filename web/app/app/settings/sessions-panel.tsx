@@ -5,7 +5,16 @@ import { actionFailure } from '../action-failure'
 
 interface Session { public_id: string; created_at: number; last_seen_at: number | null; device: string; current: boolean }
 const when = (s: number | null) => s ? new Date(s * 1000).toLocaleString() : 'unknown'
-const fetchSessions = (): Promise<Session[] | null> => fetch('/api/auth/sessions').then(r => r.ok ? r.json() : null).then(j => Array.isArray(j?.sessions) ? j.sessions : null).catch(() => null)
+const isSession = (v: unknown): v is Session => !!v && typeof v === 'object'
+  && typeof (v as Session).public_id === 'string' && typeof (v as Session).created_at === 'number'
+  && ((v as Session).last_seen_at === null || typeof (v as Session).last_seen_at === 'number')
+  && typeof (v as Session).device === 'string' && typeof (v as Session).current === 'boolean'
+const fetchSessions = (): Promise<Session[] | null> => fetch('/api/auth/sessions').then(r => r.ok ? r.json() : null)
+  .then((j: unknown) => {
+    if (!j || typeof j !== 'object') return null
+    const sessions = (j as { sessions?: unknown }).sessions
+    return Array.isArray(sessions) && sessions.every(isSession) ? sessions : null
+  }).catch(() => null)
 
 export default function SessionsPanel() {
   const [rows, setRows] = useState<Session[] | null>(null)

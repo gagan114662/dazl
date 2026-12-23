@@ -14,6 +14,26 @@ type DeletionReceipt = {
   retained: Record<string, number> | null
   suppressions: 'retain' | 'erase'
 }
+const isNumberMap = (v: unknown): v is Record<string, number> => record(v) && Object.values(v).every(n => typeof n === 'number' && Number.isFinite(n))
+const isLifecycleStatus = (v: unknown): v is Status => {
+  if (!record(v) || typeof v.tenant !== 'string' || !isNumberMap(v.tables)
+    || !Array.isArray(v.always_retained) || !v.always_retained.every(x => typeof x === 'string')) return false
+  const optionalBoolean = (x: unknown) => x === undefined || typeof x === 'boolean'
+  const optionalString = (x: unknown) => x === undefined || typeof x === 'string'
+  if (!optionalBoolean(v.can_delete) || !optionalBoolean(v.deletion_available)
+    || (v.workspace_kind !== undefined && v.workspace_kind !== 'personal' && v.workspace_kind !== 'team')
+    || !optionalString(v.workspace_name) || (v.deletion_blocked !== undefined && v.deletion_blocked !== null && typeof v.deletion_blocked !== 'string')) return false
+  if (v.deletion === null) return true
+  if (!record(v.deletion) || typeof v.deletion.state !== 'string' || typeof v.deletion.requested_at !== 'number'
+    || typeof v.deletion.requested_by !== 'string' || !record(v.deletion.policy)
+    || (v.deletion.policy.suppressions !== 'retain' && v.deletion.policy.suppressions !== 'erase')
+    || (v.deletion.retained !== null && !isNumberMap(v.deletion.retained))
+    || (v.deletion.completed_at !== null && typeof v.deletion.completed_at !== 'number')) return false
+  return true
+}
+const readLifecycle = (): Promise<Status | null> => fetch('/api/tenant/lifecycle').then(r => r.ok ? r.json() : null)
+  .then((v: unknown) => isLifecycleStatus(v) ? v : null).catch(() => null)
+
 function isDeletionReceipt(v: unknown): v is DeletionReceipt {
   return record(v) && v.ok === true && !v.error
     && (v.state === 'requested' || v.state === 'revoked' || v.state === 'cancelled' || v.state === 'erased' || v.state === 'completed')
@@ -42,13 +62,10 @@ export default function LifecyclePanel() {
     root?.addEventListener('keydown', trap)
     return () => root?.removeEventListener('keydown', trap)
   }, [done])
-  useEffect(() => {
-    void fetch('/api/tenant/lifecycle').then(async r => { if (r.ok) setS(await r.json()) }).catch(() => null)
-  }, [])
+  useEffect(() => { void readLifecycle().then(next => { if (next) setS(next) }) }, [])
   async function refresh() {
-    const r = await fetch('/api/tenant/lifecycle').catch(() => null)
-    const j = r?.ok ? await r.json().catch(() => null) : null
-    if (record(j) && typeof j.tenant === 'string' && record(j.tables)) setS(j as Status)
+    const next = await readLifecycle()
+    if (next) setS(next)
   }
   async function del() {
     if (!s || busy || (!s.deletion && !confirmMatches(name, confirm))) return

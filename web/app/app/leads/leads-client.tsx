@@ -125,9 +125,21 @@ interface CsvRow { domain: string; status: 'pending' | 'skipped' | 'queued' | 'r
 interface CsvBatch { batch_id: string; total: number; note: string | null; counts: Record<string, number>; rows: CsvRow[]; quota_stop?: boolean }
 interface CommenterRow { profile_url: string; name: string; name_source: 'csv' | 'derived'; title: string | null; company: string | null; lead_id: string | null }
 interface CommenterBatch { batch_id: string; context: string; total: number; note: string | null; job_id: string | null; rows: CommenterRow[] }
+const CSV_STATUSES = new Set<CsvRow['status']>(['pending', 'skipped', 'queued', 'running', 'done', 'failed'])
+const nullableString = (v: unknown): v is string | null => v === null || typeof v === 'string'
+const isCsvRow = (v: unknown): v is CsvRow => record(v) && typeof v.domain === 'string'
+  && CSV_STATUSES.has(v.status as CsvRow['status']) && nullableString(v.job_id) && (v.leads === null || count(v.leads))
+  && nullableString(v.error)
 const isCsvBatch = (v: unknown, id: string): v is CsvBatch => record(v) && v.batch_id === id && count(v.total)
-  && record(v.counts) && Object.values(v.counts).every(count) && (v.note === null || typeof v.note === 'string')
-  && Array.isArray(v.rows) && v.rows.every(r => record(r) && typeof r.domain === 'string' && typeof r.status === 'string')
+  && record(v.counts) && Object.values(v.counts).every(count) && nullableString(v.note)
+  && (v.quota_stop === undefined || typeof v.quota_stop === 'boolean') && Array.isArray(v.rows) && v.rows.every(isCsvRow)
+const isCommenterRow = (v: unknown): v is CommenterRow => record(v) && typeof v.profile_url === 'string'
+  && typeof v.name === 'string' && (v.name_source === 'csv' || v.name_source === 'derived') && nullableString(v.title)
+  && nullableString(v.company) && nullableString(v.lead_id)
+const isCommenterBatch = (v: unknown, id?: string): v is CommenterBatch => record(v)
+  && (id === undefined ? typeof v.batch_id === 'string' && v.batch_id.length > 0 : v.batch_id === id)
+  && typeof v.context === 'string' && count(v.total) && nullableString(v.note) && nullableString(v.job_id)
+  && Array.isArray(v.rows) && v.rows.every(isCommenterRow)
 const importReceipt = (v: unknown): v is Record<string, unknown> & { batch_id: string; accepted: number; overflow: number } =>
   record(v) && typeof v.batch_id === 'string' && v.batch_id.length > 0 && count(v.accepted) && count(v.overflow)
 const invalidImportRows = (v: unknown) => Array.isArray(v)
@@ -488,8 +500,8 @@ export default function LeadsClient() {
   }
   async function pollCommenters(batchId: string) {
     const r = await fetch(`/api/scan/commenters/${batchId}`).catch(() => null)
-    const j = r?.ok ? await r.json().catch(() => null) : null
-    if (j?.batch_id === batchId && Array.isArray(j.rows)) setCmtBatch(j)
+    const j: unknown = r?.ok ? await r.json().catch(() => null) : null
+    if (isCommenterBatch(j, batchId)) setCmtBatch(j)
   }
   async function deleteCommenters() {
     if (!cmtBatch || cmtBusy) return
@@ -504,7 +516,9 @@ export default function LeadsClient() {
       } else setCmtDeleteError(actionFailure('the batch was deleted', e))
     } finally { setCmtBusy(false) }
   }
-  useEffect(() => { void fetch('/api/scan/commenters').then(r => r.ok ? r.json() : null).then(j => { if (j?.batch) setCmtBatch(j.batch) }).catch(() => {}) }, [])
+  useEffect(() => { void fetch('/api/scan/commenters').then(r => r.ok ? r.json() : null).then((j: unknown) => {
+    if (record(j) && isCommenterBatch(j.batch)) setCmtBatch(j.batch)
+  }).catch(() => {}) }, [])
 
   async function resumeCsv() {
     if (!csvBatch || csvBusy) return

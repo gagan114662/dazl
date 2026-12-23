@@ -6,12 +6,25 @@ import { actionFailure } from '../action-failure'
 
 interface St { enabled: boolean; paused: boolean; pause_reason: string | null; consent_current: boolean; daily_cap: number }
 interface Info { available: boolean; unavailable_text?: string; state: St; consent: { version: string; text: string[] }; warmup: number; max_daily: number; audit: { action: string; detail: string | null; created_at: number }[] }
+const isNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+const isStringOrNull = (v: unknown): v is string | null => v === null || typeof v === 'string'
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+function isInfo(v: unknown): v is Info {
+  if (!isObject(v) || typeof v.available !== 'boolean' || (v.unavailable_text !== undefined && typeof v.unavailable_text !== 'string')
+    || !isObject(v.state) || !isObject(v.consent) || !Array.isArray(v.audit)) return false
+  const s = v.state, c = v.consent
+  return typeof s.enabled === 'boolean' && typeof s.paused === 'boolean' && isStringOrNull(s.pause_reason)
+    && typeof s.consent_current === 'boolean' && isNumber(s.daily_cap) && typeof c.version === 'string'
+    && Array.isArray(c.text) && c.text.every(t => typeof t === 'string') && isNumber(v.warmup) && isNumber(v.max_daily)
+    && v.audit.every(a => isObject(a) && typeof a.action === 'string' && isStringOrNull(a.detail) && isNumber(a.created_at))
+}
+
 const KEYS = ['business_published', 'relevant_to_role', 'responsible_sender']
 const LABELS = ['The addresses I target are published by the business for business use.', 'My emails are relevant to the recipient\'s role.', 'I am the sender and responsible for these emails.']
 
 async function fetchAutopilot(): Promise<Info | null> {
-  const next = await fetch('/api/outreach/autopilot').then(r => r.ok ? r.json() : null).catch(() => null)
-  return next?.state ? next : null
+  const next: unknown = await fetch('/api/outreach/autopilot').then(r => r.ok ? r.json() : null).catch(() => null)
+  return isInfo(next) ? next : null
 }
 
 export default function AutopilotPanel() {
