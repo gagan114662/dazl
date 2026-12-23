@@ -15,7 +15,9 @@ import { acceptReadConsent } from '../../lib/outreach/replies.ts'
 
 const origin = 'http://localhost'
 const master = randomBytes(32)
-const wires = new Map<string, { dial: ImapDial; lookups: number; dials: number; commands: string[] }>()
+type WireReply = { uid: number; reference: string; excerpt: string; at: Date }
+type Wire = { dial: ImapDial; lookups: number; dials: number; commands: string[]; inbox: WireReply[]; uidNext: boolean }
+const wires = new Map<string, Wire>()
 let networkAttempts = 0
 
 beforeEach(() => {
@@ -56,11 +58,13 @@ export function syncWithWire(db: Database.Database, tenant: string, deps: Mailbo
   })
 }
 
-function replyWire(reference: string, excerpt: string, now: Date, commands: string[]): ImapDial {
-  const headers = `In-Reply-To: ${reference}\r\n\r\n`
-  const raw = `In-Reply-To: ${reference}\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n${excerpt}\r\n`
-  const [, day, month, year, time] = now.toUTCString().split(' ')
-  const date = `INTERNALDATE "${day}-${month}-${year} ${time} +0000"`
+// Answers as an IMAP server does for the INBOX as it is when each command arrives, so a later sync sees later replies.
+function replyWire(tenant: string): ImapDial {
+  const date = (at: Date) => {
+    const [, day, month, year, time] = at.toUTCString().split(' ')
+    return `INTERNALDATE "${day}-${month}-${year} ${time} +0000"`
+  }
+  const raw = (reply: WireReply) => `In-Reply-To: ${reply.reference}\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n${reply.excerpt}\r\n`
   return async () => {
     let receive: (bytes: Buffer) => void
     const send = (text: string) => receive(Buffer.from(text))
@@ -69,17 +73,33 @@ function replyWire(reference: string, excerpt: string, now: Date, commands: stri
       onEnd() {},
       close() {},
       write(line) {
+        const wire = wires.get(tenant)!
         const [tag, ...parts] = line.trimEnd().split(' ')
         const command = parts.join(' ')
-        commands.push(command.startsWith('LOGIN ') ? 'LOGIN' : command)
-        const fetch = (section: string, data: string) =>
-          `* 1 FETCH (UID 4 ${date} RFC822.SIZE ${Buffer.byteLength(raw)} ${section}<0> {${Buffer.byteLength(data)}}\r\n${data})\r\n`
+        wire.commands.push(command.startsWith('LOGIN ') ? 'LOGIN' : command)
+        const uids = wire.inbox.map(reply => reply.uid)
+        const last = uids.length ? Math.max(...uids) : 0
+        const fetch = (seq: number, reply: WireReply, section: string, data: string) =>
+          `* ${seq} FETCH (UID ${reply.uid} ${date(reply.at)} RFC822.SIZE ${Buffer.byteLength(raw(reply))} ${section}<0> {${Buffer.byteLength(data)}}\r\n${data})\r\n`
         let response = ''
-        if (command === 'EXAMINE INBOX') response = '* 1 EXISTS\r\n* OK [UIDVALIDITY 7] Valid\r\n* OK [UIDNEXT 5] Next\r\n'
-        else if (command.startsWith('UID SEARCH ')) response = '* SEARCH 4\r\n'
-        else if (command.startsWith('UID FETCH 4 ')) {
+        if (command === 'EXAMINE INBOX') response = `* ${uids.length} EXISTS\r\n* OK [UIDVALIDITY 7] Valid\r\n${wire.uidNext ? `* OK [UIDNEXT ${last + 1}] Next\r\n` : ''}`
+        else if (command.startsWith('UID SEARCH ')) {
+          const criteria = command.slice('UID SEARCH '.length)
+          const range = /^UID (\d+):\*$/.exec(criteria)
+          // RFC 3501: "*" is the highest UID, so n:* always includes the last message, even when n is above it.
+          const found = criteria === 'UID *' ? uids.filter(u => u === last)
+            : range ? uids.filter(u => u >= Math.min(Number(range[1]), last))
+            : criteria.startsWith('SINCE ') ? uids
+            : null
+          if (!found) return send(`${tag} BAD Unsupported search\r\n`)
+          response = `* SEARCH${found.map(u => ` ${u}`).join('')}\r\n`
+        } else if (command.startsWith('UID FETCH ')) {
+          const set = new Set(command.split(' ')[2].split(',').map(Number))
           const fields = /HEADER\.FIELDS \([^)]+\)/.exec(command)
-          response = fields ? fetch(`BODY[${fields[0]}]`, headers) : fetch('BODY[]', raw)
+          wire.inbox.forEach((reply, i) => {
+            if (!set.has(reply.uid)) return
+            response += fields ? fetch(i + 1, reply, `BODY[${fields[0]}]`, `In-Reply-To: ${reply.reference}\r\n\r\n`) : fetch(i + 1, reply, 'BODY[]', raw(reply))
+          })
         } else if (command === 'LOGOUT') response = '* BYE Logging out\r\n'
         else if (!command.startsWith('LOGIN ')) return send(`${tag} BAD Unsupported command\r\n`)
         send(`${response}${tag} OK Completed\r\n`)
@@ -96,7 +116,7 @@ function store(t: TestContext) {
   return raw
 }
 
-async function installMailbox(raw: Database.Database, tenant: string, consent: boolean, incoming: boolean, excerpt: string) {
+async function installMailbox(raw: Database.Database, tenant: string, consent: boolean, incoming: boolean, excerpt: string, uidNext = true) {
   setUser({ id: tenant, business_name: '' })
   const user = await requireUser()
   assert.ok(user)
@@ -109,6 +129,12 @@ async function installMailbox(raw: Database.Database, tenant: string, consent: b
   }, master)
   if (consent) acceptReadConsent(raw, tenant)
 
+  wires.set(tenant, { dial: replyWire(tenant), lookups: 0, dials: 0, commands: [], inbox: [], uidNext })
+  return sendAndReceiveReply(raw, tenant, 4, excerpt)
+}
+
+function sendAndReceiveReply(raw: Database.Database, tenant: string, uid: number, excerpt: string) {
+  const mailbox = (raw.prepare('SELECT email FROM users WHERE id = ?').get(tenant) as { email: string }).email
   const sent = randomBytes(12).toString('hex')
   const reference = `<dazl.${sent}@${mailbox.split('@')[1]}>`
   const now = new Date()
@@ -116,8 +142,7 @@ async function installMailbox(raw: Database.Database, tenant: string, consent: b
     (id, tenant_id, lead_id, to_email, subject, body, status, smtp_message_id, sent_from, sent_at)
     VALUES (?, ?, ?, '', 'Following up', 'Would you have time to take a look?', 'sent', ?, ?, ?)`)
     .run(sent, tenant, randomBytes(12).toString('hex'), reference, mailbox, Math.floor(now.getTime() / 1000) - 60)
-  const commands: string[] = []
-  wires.set(tenant, { dial: replyWire(reference, excerpt, now, commands), lookups: 0, dials: 0, commands })
+  wires.get(tenant)!.inbox.push({ uid, reference, excerpt, at: now })
   return { tenant, sent, excerpt }
 }
 
@@ -182,6 +207,50 @@ test('#2122 Check now counts and stores a distinct reply through the real IMAP r
   assert.deepEqual([result.ok, result.sync.replies, result.sync.error, result.followups], [true, 1, undefined, null])
   assertReadOnly('manual')
   t.diagnostic(`HTTP ${response.status}; reported replies: ${result.sync.replies}; inbound rows: ${rows.length}; follow-ups: 0`)
+})
+
+const storedPosition = (raw: Database.Database, tenant: string) =>
+  raw.prepare("SELECT imap_uidvalidity AS uidValidity, imap_last_uid AS lastUid FROM mailbox_connections WHERE tenant_id = ? AND provider = 'smtp'").get(tenant)
+
+test('#2122 a later Check now reads on from the stored position, read-only, and stores only the new reply', async t => {
+  const raw = store(t)
+  const tenant = 'incremental'
+  const first = await installMailbox(raw, tenant, true, true, 'Is there a time we could talk this week?')
+  assert.equal((await manualPost()).status, 200)
+  const firstUid = wires.get(tenant)!.inbox[0].uid
+  assert.deepEqual(storedPosition(raw, tenant), { uidValidity: 7, lastUid: firstUid })
+
+  const second = sendAndReceiveReply(raw, tenant, firstUid + 1, 'Could you check back next week?')
+  const commands = wires.get(tenant)!.commands
+  commands.length = 0
+  const response = await manualPost()
+  assert.equal(response.status, 200)
+  const result = await response.json()
+  assert.deepEqual([result.ok, result.sync.replies, result.sync.error], [true, 1, undefined])
+  const bySent = (a: { sent: string }, b: { sent: string }) => a.sent.localeCompare(b.sent)
+  assert.deepEqual((storedReplies(raw) as typeof first[]).sort(bySent), [first, second].sort(bySent), 'the first reply is not stored twice')
+  assert.deepEqual(storedPosition(raw, tenant), { uidValidity: 7, lastUid: firstUid + 1 })
+  // The stored position, not the first-read date window, chose what this session listed.
+  assert.ok(commands.includes(`UID SEARCH UID ${firstUid + 1}:*`), commands.join('\n'))
+  assert.ok(!commands.some(command => command.startsWith('UID SEARCH SINCE ')), commands.join('\n'))
+  assertReadOnly(tenant)
+  t.diagnostic(`second session: ${commands.length} commands; inbound rows: ${storedReplies(raw).length}`)
+})
+
+test('#2122 Check now reads a reply, read-only, from a server whose EXAMINE answer has no UIDNEXT', async t => {
+  const raw = store(t)
+  const tenant = 'no-uidnext'
+  const expected = await installMailbox(raw, tenant, true, true, 'Thanks, could you send more details?', false)
+  const response = await manualPost()
+  assert.equal(response.status, 200)
+  const result = await response.json()
+  assert.deepEqual([result.ok, result.sync.replies, result.sync.error], [true, 1, undefined])
+  assert.deepEqual(storedReplies(raw), [expected])
+  const commands = wires.get(tenant)!.commands
+  // Without UIDNEXT the reader asks for the highest UID instead.
+  assert.ok(commands.includes('UID SEARCH UID *'), commands.join('\n'))
+  assertReadOnly(tenant)
+  assert.deepEqual(storedPosition(raw, tenant), { uidValidity: 7, lastUid: wires.get(tenant)!.inbox[0].uid })
 })
 
 for (const [missing, consent, incoming] of [['consent', false, true], ['incoming server', true, false]] as const) {

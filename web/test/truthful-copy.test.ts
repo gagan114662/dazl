@@ -29,13 +29,14 @@ import * as unfinished from '../lib/scan/unfinished-runs.ts'
 
 const read = (p: string) => readFileSync(new URL('../' + p, import.meta.url), 'utf8')
 const require = createRequire(import.meta.url)
-// Renders a real page component without a browser: its hooks are handed the state it would have after loading.
-function component(path: string, imports: Record<string, unknown>): ComponentType<Record<string, unknown>> {
+// Loads a real page module without a browser: its hooks are handed the state it would have after loading.
+function pageModule(path: string, imports: Record<string, unknown>): { default: ComponentType<Record<string, unknown>>; [name: string]: unknown } {
   const { outputText } = ts.transpileModule(read(path), { fileName: path, compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } })
   const exports = {} as { default: ComponentType<Record<string, unknown>> }
   vm.runInNewContext(outputText, { exports, Intl, URL, require: (id: string) => imports[id] ?? (id.startsWith('@/') || id.startsWith('.') ? new Proxy({ default: () => null }, { get: (t, k) => k in t ? t[k as 'default'] : () => null }) : require(id)) })
-  return exports.default
+  return exports
 }
+const component = (path: string, imports: Record<string, unknown>) => pageModule(path, imports).default
 const text = (html: string) => html.replace(/<[^>]+>/g, '').replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/\s+/g, ' ')
 
 const KEPT = "This search didn't use up a free search."
@@ -70,15 +71,15 @@ test('#2122 the privacy page describes both ways to connect a mailbox, and when 
 })
 
 test('#2122 the home page does not say every email goes from Gmail', async () => {
-  const Home = component('app/page.tsx', {
+  // The visitor's session decides which calls to action the page streams; the copy about mail must hold for each.
+  const home = (session: () => Promise<boolean>) => pageModule('app/page.tsx', {
     'next/link': { default: 'a' }, 'next/image': { default: () => null },
     'next/headers': { cookies: async () => ({ get: () => undefined }) },
     'next/server': { connection: async () => undefined },
     '@/lib/site': site, '@/lib/legal/policy': { FREE_BETA_TERMS },
-    '@/lib/auth-gate': { checkSessionWithin: async () => false },
+    '@/lib/auth-gate': { checkSessionWithin: session },
   })
-  const Banner = component('app/banner.tsx', {})
-  const rendered = await new Promise<string>((resolve, reject) => {
+  const streamed = (Home: ComponentType<Record<string, unknown>>) => new Promise<string>((resolve, reject) => {
     let html = ''
     const sink = new Writable({
       write(chunk, _encoding, done) { html += chunk.toString(); done() },
@@ -87,11 +88,25 @@ test('#2122 the home page does not say every email goes from Gmail', async () =>
     sink.on('error', reject)
     const stream = renderToPipeableStream(createElement(Home), { onAllReady() { stream.pipe(sink) }, onError: reject })
   })
-  const page = text(rendered)
+  const Banner = component('app/banner.tsx', {})
+  const signedOut = text(await streamed(home(async () => false).default))
+  const signedIn = text(await streamed(home(async () => true).default))
+  // Before the session check answers, the streamed shell shows each Suspense fallback.
+  const checking = text(renderToStaticMarkup(createElement(home(() => new Promise<boolean>(() => {})).default)))
+  assert.ok(signedOut.includes('Start free') && !signedOut.includes('Open your workspace'), 'signed-out calls to action')
+  assert.ok(signedIn.includes('Open your workspace') && !signedIn.includes('Start free'), 'signed-in calls to action')
+  assert.ok(checking.includes('Get started') && !checking.includes('Open your workspace') && !checking.includes('Go to app'), 'fallbacks while the session is checked')
+  for (const [view, page] of [['signed out', signedOut], ['signed in', signedIn], ['checking the session', checking]]) {
+    assert.equal((page.match(/own Gmail/g) ?? []).length, 1, view)
+    assert.ok(page.includes('dazl uses Google APIs only to sign you in and to send emails you approve from your own Gmail.'), view)
+    assert.ok(page.includes('it goes from your own mailbox: Gmail, or another email account that allows app passwords.'), view)
+  }
+  // Search results and link previews show the exported metadata, not the page body.
+  const metadata = home(async () => false).metadata as { title: unknown; description: unknown; openGraph: { title: unknown; description: unknown }; twitter: { title: unknown; description: unknown } }
+  const previews = [metadata.title, metadata.description, metadata.openGraph.title, metadata.openGraph.description, metadata.twitter.title, metadata.twitter.description]
+  for (const shown of previews) assert.ok(typeof shown === 'string' && shown.length > 0)
+  assert.doesNotMatch(previews.join('\n'), /own Gmail/)
   const banner = text(renderToStaticMarkup(createElement(Banner)))
-  assert.equal((page.match(/own Gmail/g) ?? []).length, 1)
-  assert.ok(page.includes('dazl uses Google APIs only to sign you in and to send emails you approve from your own Gmail.'))
-  assert.ok(page.includes('it goes from your own mailbox: Gmail, or another email account that allows app passwords.'))
   assert.match(banner, /reach them from your own mailbox/)
   assert.doesNotMatch(banner, /Gmail/)
 })

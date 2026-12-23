@@ -86,7 +86,8 @@ test('#2084 #1862 #1727 #1042: rendered notices belong to the current job and we
   assert.equal(count(renderLeads({ ...base, status: 'failed', outcomeNotes: { ...free, job: other } })), 0, 'free-search notice for another job')
   assert.equal(count(renderLeads({ ...base, status: 'failed', outcomeNotes: { ...free, freeSearchKept: false } })), 0)
   assert.equal(count(renderLeads({ ...base, status: 'failed', outcomeNotes: null })), 0)
-  assert.equal(count(renderLeads({ ...base, outcomeNotes: free })), 0, 'free-search notice after completion')
+  // Only a failed search gave its free search back: every other state the page can hold shows no notice, even with a kept note.
+  for (const status of ['', 'loading', 'pending', 'queued', 'running', 'enriching', 'done']) assert.equal(count(renderLeads({ ...base, status, outcomeNotes: free })), 0, `free-search notice while ${status || 'unset'}`)
   for (const [keyState, expected] of [[{ has_key: true, trial: null }, 1], [{ has_key: false, trial: { remaining: 1 } }, 0], [null, 0]] as const) {
     const html = renderLeads({ ...base, keyState })
     assert.ok(html.includes('Profile used:'))
