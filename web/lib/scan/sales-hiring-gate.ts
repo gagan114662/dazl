@@ -244,7 +244,7 @@ function affirmativeFundingAnnouncement(sentence: string, company: string | null
   const round = ANNOUNCED_ROUND.exec(claim)
   if (round) {
     const ending = claim.slice(round[0].length)
-    if (/^(?:i|we)$/i.test(speaker) && /^(?:its|their)\b/i.test(claim)) return false
+    if (/^(?:i|we)?$/i.test(speaker) && /^(?:its|their)\b/i.test(claim)) return false
     const ownerIsOther = round[1] ? !!leadKey && companyKey(round[1]) !== leadKey : speakerIsOther
     return !ownerIsOther && ROUND_END.test(ending) && !NONASSERTIVE_ANNOUNCEMENT.test(ending) && !FUTURE_ROUND_CREDIT.test(ending)
   }

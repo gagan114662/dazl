@@ -101,9 +101,12 @@ test('funding proof still requires the requested company and round stage', () =>
   assert.equal(shows('Orbelwick is excited to announce its $10M Series B'), false)
   for (const quote of [
     'As Orbelwick’s lead investor, we are pleased to announce its Series A',
+    'As Orbelwick’s lead investor, we are pleased to announce the Series A',
     'On behalf of Orbelwick, we are pleased to announce our Series A',
     'We are pleased to announce its Series A',
     'We are pleased to announce their Series A',
+    'Proud to announce its Series A',
+    'Thrilled to announce their Series A',
   ]) assert.equal(quoteShowsEvent(quote, null, true, 'Tarnavip', 'series a'), false, quote)
   for (const quote of [
     'Tarnavip is pleased to announce that it has backed Orbelwick in its Series A',
