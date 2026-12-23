@@ -365,7 +365,8 @@ export async function historyCampaignsDb(db: Db, tenantId: string, jobIds: strin
     // Otherwise the campaign page holds the pipeline's next action.
     const q = listQual(qualification)
     const posts = publicPosts(dStates, byChecks)
-    const onlyPostRoutes = posts > 0 && dc && dc.ready_email === 0 && dc.ready_linkedin === 0 && q.sourceChecked + q.confirmedByYou === dc.ready
+    // A no-contact lead can still have a LinkedIn profile that the full Campaigns card gives priority to.
+    const onlyPostRoutes = posts > 0 && dc?.no_contact === 0 && q.sourceChecked + q.confirmedByYou === posts
     const exact = needsReview > 0 || (!mailed.has(j.id) && (q.sourceChecked + q.confirmedByYou === 0 || onlyPostRoutes))
     const next = checksPending(j, shown) ?? (exact ? nextAction({ ...base, discovery: { candidates: null, leads: found.length }, contact: { withContact: 0, readyWithContact: 0, draftable: 0 }, outreach: { drafts: 0, approved: 0, sent: 0, draftsReady: 0, draftsSetup: 0, draftsHeld: 0, approvedReady: 0, approvedSetup: 0, approvedHeld: 0 }, sequence: { active: 0, stopped: 0 }, reply: { replied: 0, interested: 0, bounced: 0, optOuts: 0 } }, 0, posts)
       : { label: 'Open its campaign', href: `/app/campaigns/${j.id}` })

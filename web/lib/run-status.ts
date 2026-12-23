@@ -107,7 +107,7 @@ export function currentRun(run: RunStatus, q: CurrentQual, jobId?: string): RunS
   // a run made only of new-engine leads says their one sentence, the same words as the Leads header and the campaign's page
   const label = q.discover && q.discover.found === q.leads ? discoverCountsLine(q.discover) : `${leads} found: ${parts.join(', ')}`
   const posts = q.discover?.ready_request ?? 0
-  if (jobId && posts > 0 && q.needsReview === 0 && !q.discover?.ready_email && !q.discover?.ready_linkedin) {
+  if (jobId && posts > 0 && passed === posts && q.needsReview === 0 && q.unverified === 0 && noContact === 0) {
     return { ...run, tag, label, next: publicPostNext(jobId, posts) }
   }
   // Recommend a new search only if none of its leads has a usable route or a check that can change the result (#352/#683).

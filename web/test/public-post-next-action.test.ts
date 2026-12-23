@@ -25,7 +25,7 @@ async function nextSteps(raw: Database.Database) {
   }
 }
 
-test('PR #2495 F24: a saved public request takes Campaigns and Past scans back to the same leads', async () => {
+test('PR #2495 F24: a saved public request takes Campaigns and Past scans back to the same leads', async t => {
   const db = new Database(':memory:')
   try {
     migrateAllSqlite(db)
@@ -51,5 +51,24 @@ test('PR #2495 F24: a saved public request takes Campaigns and Past scans back t
     assert.equal(held.Campaigns.href, SEARCH_FORM_HREF)
     assert.deepEqual(held['Campaign detail'], { text: 'Change the search', href: SEARCH_FORM_HREF })
     assert.deepEqual(held['Past scans'], held.Campaigns)
+
+    db.prepare("UPDATE leads SET event_date = ? WHERE id = 'posted'").run(date)
+    await t.test('F24 review: a legacy lead still takes priority for a source check', async () => {
+      db.prepare("UPDATE leads SET source_kind = NULL WHERE id = 'undated'").run()
+      const mixed = await nextSteps(db)
+      assert.deepEqual(mixed.Campaigns, { text: 'Check 1 unverified lead against their sources', href: reply.href })
+      assert.equal(mixed['Campaign detail'], null)
+    })
+
+    await t.test('F24 review: history defers to the campaign when it can offer LinkedIn', async () => {
+      db.prepare("UPDATE leads SET source_kind = 'discover', event_date = ? WHERE id = 'undated'").run(date)
+      const source = { connector: 'discover', confidence: null, source_url: 'https://housekeeper.example/team', source_date: date, retrieved_at: 1 }
+      addEnrichment(db, tenant, 'undated', { ...source, kind: 'person', value: 'Sample Contact', label: null })
+      addEnrichment(db, tenant, 'undated', { ...source, kind: 'linkedin', value: 'https://www.linkedin.com/in/sample-contact/', label: 'linked from a public page' })
+      const mixed = await nextSteps(db)
+      assert.deepEqual(mixed.Campaigns, { text: 'Message 1 lead on LinkedIn: open the lead and use "Message on LinkedIn"', href: reply.href })
+      assert.deepEqual(mixed['Past scans'], { text: 'Open its campaign', href: `/app/campaigns/${id}` })
+      assert.equal(mixed['Campaign detail'], null)
+    })
   } finally { db.close() }
 })
