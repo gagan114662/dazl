@@ -90,6 +90,84 @@ Readings take about 89 MB a million domains; the annotated file about 514 MB a m
 
 Seven listed values were not one whole address and were refused. A mail server for the domain says nothing about the mailbox itself.
 
+## Held-out quality measure (#2550 step 5)
+
+`web/scripts/held-out.mts` judges a held-out sample of the base on each company's own website, with the crawl's own site reader (robots,
+the home page, contact and team pages, two seconds between pages of one site), from `web/lib/people/held-out.ts`:
+
+- **Right company:** the home page names the company, by the crawl's own name rule.
+- **Working contact:** a contact the base holds is printed on the site now: an email whose domain has a mail server, or the phone.
+- **Named person:** the base holds a person's own address for it, and the site prints both that address and the person's name.
+
+A site that cannot be read is unknown on all three and records the crawl's reason. A rate is passes over sites read. Only each company's
+own site is opened, and nothing is sent to anybody. The sample, its seed and the judged file stay in
+`~/.local/share/dazl-company-base/held-out` on the search host. Nobody tuning the base sees the seed, and the published table holds counts
+only.
+
+Draw N companies with a website for each top-level category and country (here 8, in five countries):
+
+```sh
+H=~/.local/share/dazl-company-base/held-out; mkdir -p -m 700 $H; [ -f $H/seed ] || (umask 077; openssl rand -hex 8 > $H/seed)
+~/.local/share/dazl-company-base/venv/bin/python -I - ~/.cache/dazl-company-base/places-2026-12-16.0 $H/seed 8 CA,US,GB,DE,AE \
+  $H/sample-2026-12-16.0.jsonl <<'EOF'
+import duckdb, json, sys
+base, seed, n, countries, out = sys.argv[1], open(sys.argv[2]).read().strip(), int(sys.argv[3]), sys.argv[4].split(','), sys.argv[5]
+c = duckdb.connect(); c.execute("set memory_limit='1200MB'; set threads=2")
+rows = c.execute(f"""select id, name, website, country, kinds[1], email, phone from (select *, row_number() over
+  (partition by kinds[1], country order by hash(id || ?)) k from read_parquet('{base}/*.parquet') where website is not null
+  and len(kinds) > 0 and country in (select unnest(?::varchar[]))) where k <= ? order by kinds[1], country, k""", [seed, countries, n]).fetchall()
+listing = {'source': 'overture 2026-12-16.0 listing', 'seen_at': 1797379200}
+with open(out, 'w') as f:
+  for id, name, website, country, segment, email, phone in rows:
+    f.write(json.dumps({'company_id': id, 'name': name, 'website': website, 'country': country, 'segment': segment,
+      'contacts': [dict(listing, email=email)] * bool(email) + [dict(listing, phone=phone)] * bool(phone)}) + '\n')
+EOF
+cd web && node --experimental-strip-types --no-warnings scripts/held-out.mts judge $H/sample-2026-12-16.0.jsonl $H/judged-2026-12-16.0.jsonl 16
+node --experimental-strip-types --no-warnings scripts/held-out.mts rates $H/judged-2026-12-16.0.jsonl
+```
+
+The draw takes about 8 minutes under `~/bin/heavy`. Judging 523 companies, 16 at once, takes about 6 minutes. A stopped run judges only
+what it has no line for.
+
+Measured 2026-12-23 on release 2026-12-16.0: 523 companies, 8 for each of 13 categories in each country, plus three rare categories with
+one each. The rates are passes over the 273 sites read. A second run of the same sample gave the same verdicts for 511 of 523 companies.
+
+| Country | Companies | Site read | Right company | Working contact | Named person |
+|---|---|---|---|---|---|
+| AE | 104 | 56 | 35 (62%) | 30 (54%) | 0 (0%) |
+| CA | 104 | 55 | 42 (76%) | 30 (55%) | 0 (0%) |
+| DE | 104 | 60 | 33 (55%) | 35 (58%) | 0 (0%) |
+| GB | 104 | 50 | 29 (58%) | 28 (56%) | 0 (0%) |
+| US | 107 | 52 | 31 (60%) | 28 (54%) | 0 (0%) |
+| All | 523 | 273 | 170 (62%) | 151 (55%) | 0 (0%) |
+
+| Category | Companies | Site read | Right company | Working contact |
+|---|---|---|---|---|
+| arts_and_entertainment | 40 | 19 | 14 (74%) | 12 (63%) |
+| community_and_government | 40 | 20 | 12 (60%) | 10 (50%) |
+| cultural_and_historic | 40 | 22 | 12 (55%) | 13 (59%) |
+| education | 40 | 19 | 13 (68%) | 10 (53%) |
+| food_and_drink | 40 | 16 | 8 (50%) | 6 (38%) |
+| geographic_entities | 40 | 24 | 11 (46%) | 9 (38%) |
+| health_care | 40 | 19 | 8 (42%) | 11 (58%) |
+| lifestyle_services | 40 | 23 | 14 (61%) | 11 (48%) |
+| lodging | 40 | 26 | 18 (69%) | 17 (65%) |
+| services_and_business | 40 | 22 | 18 (82%) | 16 (73%) |
+| shopping | 40 | 18 | 13 (72%) | 10 (56%) |
+| sports_and_recreation | 40 | 24 | 17 (71%) | 16 (67%) |
+| travel_and_transportation | 40 | 21 | 12 (57%) | 10 (48%) |
+
+The `rates` command also prints each category in each country. Eight companies a cell are too few to compare one cell with another.
+
+- **Named person** is 0% because the base names nobody. A contact file that names people, such as the contact crawler's, is judged the
+  same way.
+- **Right company** is a lower bound. A hand check of 8 fails found 4 were the right company: the name in another word order, one more word,
+  or extra words in the listing name. The other 4 were other pages, such as an encyclopedia article, a parent site or another club.
+- **Sites not read** were 250: robots file unreachable 137, home page unreachable 89, robots refused 12, robots error 8, no usable website 4.
+  A hand check of 30 of them found 6 down or with no domain. Of the other 24, 6 answered only over `http`, 7 redirected, 7 refused
+  automatic readers (403 or 401), and 4 answered with another error or did not answer the crawl in time. The crawl's reader opens only
+  `https` pages and follows at most two redirects, so the site-read rate also measures that reader.
+
 ## Licence and attribution
 
 Overture's own page: https://docs.overturemaps.org/attribution/ . Places data is under CDLA Permissive 2.0 (Meta, Microsoft and others),
