@@ -15,9 +15,9 @@ import { latestLeadsCount } from '../lib/outreach/hold-words.ts'
 import { isUnconfirmedTimingResearch } from '../lib/lead-state.ts'
 import type { PreviewLead } from '../lib/journey.ts'
 import { ownSiteBuyerRows } from './helpers/own-site-buyer.ts'
+import { renderHomePanel } from './helpers/home-panel.ts'
 
 const leadsPage = readFileSync(new URL('../app/app/leads/leads-client.tsx', import.meta.url), 'utf8')
-const homePanel = readFileSync(new URL('../app/app/home-results.tsx', import.meta.url), 'utf8')
 
 // The production search's shape: 6 saved older-engine leads, one source-checked and five carrying these review reasons. Only one of the
 // five can still be made usable by a person's check: the others have no buyer a review can name, are held by the time window, or by a
@@ -86,11 +86,26 @@ test('finding 2: the count beside Latest leads on Home is the companies the read
   assert.equal(latestLeadsCount(15, null), '', 'no number while the ready read loads')
   // without a complete ready read the rows are counted, and named as rows that can repeat a company - never a bare "N new"
   for (const r of ['failed', { judged: 5, capped: true }] as const) {
-    assert.equal(latestLeadsCount(15, r), '(15 found, counting a company once for each search that found it)')
+    assert.equal(latestLeadsCount(15, r), '(15 found; a company found more than once counts each time)')
     assert.doesNotMatch(latestLeadsCount(15, r), /\d+ new/)
   }
-  assert.match(homePanel, /data-testid="new-leads">\{latestLeadsCount\(t\.leads, ready\)\}<\/span>/)
-  assert.doesNotMatch(homePanel, /\(\{t\.leads\} new\)/)
+})
+
+test('finding 2: Home prints that count beside Latest leads for each state of the ready read, never the bare row count', () => {
+  const results = {
+    since: 100, window_days: 30, tiles: { leads: 15, contacted: 0, replied: 0, interested: 0 }, by_signal: [], companies: 13, unnamed_leads: 0,
+    latest_leads: [{ id: 'l', job_id: 'a'.repeat(24), company: 'Co a', created_at: 104 }], latest_replies: [],
+  }
+  const shown = (ready: unknown) => {
+    const html = renderHomePanel(results, ready, [])
+    assert.doesNotMatch(html, /15 new/)
+    return html.match(/<h3>Latest leads <span class="home-count" data-testid="new-leads">([^<]*)<\/span><\/h3>/)?.[1]
+  }
+  assert.equal(shown({ ready: 1, judged: 13, capped: false, scans: [], companies: [] }), '(13 new companies)')
+  assert.equal(shown(null), '', 'no number while the ready read loads')
+  const repeats = '(15 found; a company found more than once counts each time)'
+  assert.equal(shown('failed'), repeats)
+  assert.equal(shown({ ready: 1, judged: 5, capped: true, leads_checked: 6, leads_in_window: 15, scans: [], companies: [] }), repeats)
 })
 
 
