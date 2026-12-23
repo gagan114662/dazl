@@ -5,7 +5,8 @@
 //   3. a small-model pass fills the person, website and published email that shown leads still lack.
 // Nothing is hidden: every lead comes back with its label. What a run may spend is stated by the caller.
 import { combineParseDropCounts, type ParseDropCounts } from './parse-drop-counts.ts'
-import { discoverLeads, type DiscoverInput, type DiscoverUsage, type DiscoveredLead, type SeenPage } from './agent.ts'
+import { discoverLeads, sameDiscoveryAccount, type DiscoverInput, type DiscoverUsage, type DiscoveredLead, type SeenPage } from './agent.ts'
+import { accountHost } from '../scan/company-identity.ts'
 import { atsPostingRef } from '../sources/ats-posting.ts'
 import { companyKey } from '../scan/evidence.ts'
 import { configuredSearchAllowance, createSearchBudget, searchAllowance } from './search-budget.ts'
@@ -156,6 +157,13 @@ async function checkRunLeads(result: { leads: DiscoveredLead[]; seen: SeenPage[]
   return checked
 }
 
+function discardUnboundRepeats(leads: CheckedLead[]): CheckedLead[] {
+  // A reported website can replace a name-only hit, but not at the cost of losing the only confirmed proof.
+  const namedSites = leads.filter(lead => accountHost(lead.domain))
+  return leads.filter(lead => accountHost(lead.domain) || !namedSites.some(site =>
+    site.company.toLowerCase() === lead.company.toLowerCase() && (isShown(site) || !isShown(lead))))
+}
+
 export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget, deps: DiscoveryDeps): Promise<DiscoveryRun> {
   const discover = deps.discover ?? discoverLeads, enrich = deps.enrich === undefined ? enrichLeads : deps.enrich
   // The profile limits each pass, while one durable ceiling applies across all passes and enrichment.
@@ -184,7 +192,7 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
     emailDropped += checked.filter((lead, index) => result.leads[index].email && !lead.email).length
     return checked
   }
-  let leads = await check(first)
+  let leads = discardUnboundRepeats(await check(first))
   const seen = [...first.seen]
   const pages = first.seen.map(p => p.url)
   const model = first.model
@@ -199,14 +207,16 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
   if (wantsSecond && !(first.usage.usd + PEOPLE_PASS_USD <= remaining())) cutShort.add('second_pass_no_room')
   if (wantsSecond && first.usage.usd + PEOPLE_PASS_USD <= remaining()) {
     try {
-      const second = await discover({ ...sized, exclude: [...(input.exclude ?? []), ...first.leads.map(l => l.company)] }, api)
+      const second = await discover({ ...sized,
+        exclude: [...(input.exclude ?? []), ...first.leads.map(l => l.company)],
+        excludeAccounts: [...(input.excludeAccounts ?? []), ...first.leads.map(l => ({ company: l.company, company_domain: l.domain }))],
+      }, api)
       add(second.usage)
       parseCounts = combineParseDropCounts(parseCounts, second.parse_counts)
       pages.push(...second.seen.map(p => p.url))
-      const known = new Set(leads.map(l => l.company.toLowerCase()))
-      const more = await check({ ...second, leads: second.leads.filter(l => !known.has(l.company.toLowerCase())) })
+      const more = await check({ ...second, leads: second.leads.filter(lead => !leads.some(prior => sameDiscoveryAccount(prior, lead))) })
       seen.push(...second.seen)
-      leads = [...leads, ...more]
+      leads = discardUnboundRepeats([...leads, ...more])
       passes = 2
       accountingUncertain ||= judge?.usage.accountingUncertain === true
       // Review of PR #2168 (F2168-2): only a search limit was carried over from the second search, so one that was cut off, paused
@@ -254,11 +264,12 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
       providerRefused ||= e.providerRefused === true
       enriched = e.enriched
       accountingUncertain = e.accountingUncertain === true
-      const byCompany = new Map(e.leads.map(l => [l.company, l]))
+      // The enrichment pass returns one row per input in that order, even when it could not fill anything.
+      const byLead = new Map(todo.map((lead, index) => [lead, e.leads[index]]))
       const sourcePages = [...e.seen, ...seen]
       // Only a new address needs rechecking. The merge keeps an already-proven address and its citation.
       const merged = await Promise.all(leads.map(async lead => {
-        const candidate = byCompany.get(lead.company)
+        const candidate = byLead.get(lead)
         if (!candidate || lead.proof === 'gone') return { lead, dropped: false }
         const updated = { ...lead, ...mergeEnriched(lead, candidate) }
         if (lead.email) return { lead: updated, dropped: false }
