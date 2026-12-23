@@ -29,7 +29,7 @@ import zipfile
 from datetime import date, datetime
 from pathlib import Path
 
-from company_base import folded, home, site_of
+from company_base import folded, home, names_site, site_of
 
 SOURCE = 'sec-form-d'
 LISTING = 'https://www.sec.gov/data-research/sec-markets-data/form-d-data-sets'
@@ -195,7 +195,9 @@ def match(signal, rows):
     by_town = [r for r in same if here and town(r['city'], r['region']) == here]
     if not by_town:
         return [], 'none'
-    if len({r['host'] or r['id'] for r in by_town}) > 1:
+    # Rows are one company when they share a website of its own. A website that does not carry the name, such as a page on a site of
+    # many businesses, says nothing about who the row is, so each such row counts as its own company.
+    if len({r['host'] if r['host'] and names_site(r['name'], r['host']) else r['id'] for r in by_town}) > 1:
         return [], 'ambiguous'  # two companies of that name in one town: either may be the filer
     return by_town, 'town'
 
@@ -215,7 +217,7 @@ def candidates(c, table, found):
     c.executemany('insert into wanted values (?, ?, ?, ?, ?)', wanted)
     got = c.execute(f"""
         with near as (select id, name, phone, city, region, website, country, {SQL_KEY.format('name')} as key,
-                        right(regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g'), 10) as phone10, {SQL_TOWN.format('city')} as town
+                        right(regexp_replace(regexp_replace(coalesce(phone, ''), '(?i)\\s*(?:ext|x|#)\\.?\\s*\\d+\\s*$', ''), '[^0-9]', '', 'g'), 10) as phone10, {SQL_TOWN.format('city')} as town
                       from {table} where country in (select distinct country from wanted))
         select distinct near.id, near.name, near.phone, near.city, near.region, near.website from near join wanted w
           on w.country = near.country and w.key = near.key and ((w.phone is not null and w.phone = near.phone10) or (w.town = near.town and w.region = near.region))
