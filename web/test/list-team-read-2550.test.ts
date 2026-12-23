@@ -5,7 +5,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { SpendRefused } from '../lib/llm/spend-guard.ts'
-import { listedSite, readListTeams } from '../lib/search/list-team-read.ts'
+import { LEASE_RENEW_MS, listedSite, readListTeams } from '../lib/search/list-team-read.ts'
+import { MIN_STALE_RUNNING_S } from '../lib/scan/store.ts'
 import { TEAM_READ_COMPANIES, type TeamCompany } from '../lib/search/team-read.ts'
 
 process.env.HERMES_SEARCH_URL = 'http://search.fixture.test:8001'
@@ -28,11 +29,12 @@ const answer = (batch: TeamCompany[]) => batch.flatMap((c, i) => {
     `person | ${i + 1} | Owen ${owen} | Office manager | owen.${owen.toLowerCase()}@harbour${n}.example`, `inbox | ${i + 1} | office@harbour${n}.example`]
 }).join('\n')
 
-// The search host: it sends the companies' pages one line at a time and keeps what comes back.
-function host(count: number, { holdAfter = Infinity, cut = false }: { holdAfter?: number; cut?: boolean } = {}) {
+// The search host: it sends the companies' pages one line at a time and keeps what comes back. At holdAfter it waits for `until`
+// (the first save by default) and says so through `held`. Its answer ends with an error once the reader's signal aborts, as fetch's does.
+function host(count: number, { holdAfter = Infinity, cut = false, until }: { holdAfter?: number; cut?: boolean; until?: Promise<void> } = {}) {
   const saved: { company_id: string; website: string; people: { name: string; email: string | null }[]; emails: string[] }[] = []
-  let released = () => {}
-  const firstSave = new Promise<void>(resolve => { released = resolve })
+  let released = () => {}, reached = () => {}
+  const firstSave = new Promise<void>(resolve => { released = resolve }), held = new Promise<void>(resolve => { reached = resolve })
   const fetch = async (input: string | URL | Request, init?: RequestInit) => {
     const u = new URL(String(input))
     assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer fixture-service-token-only')
@@ -44,8 +46,10 @@ function host(count: number, { holdAfter = Infinity, cut = false }: { holdAfter?
     }
     const body = new ReadableStream<Uint8Array>({
       async start(stream) {
+        init?.signal?.addEventListener('abort', () => stream.error(init.signal!.reason))
         for (let n = 0; n < count; n++) {
-          if (n === holdAfter) await firstSave
+          if (n === holdAfter) { reached(); await (until ?? firstSave) }
+          if (init?.signal?.aborted) return
           stream.enqueue(new TextEncoder().encode(JSON.stringify(site(n)) + '\n'))
         }
         if (!cut) stream.enqueue(new TextEncoder().encode(JSON.stringify({ done: true, sites: count, statuses: { read: count } }) + '\n'))
@@ -54,7 +58,7 @@ function host(count: number, { holdAfter = Infinity, cut = false }: { holdAfter?
     })
     return new Response(body, { headers: { 'content-type': 'application/x-ndjson' } })
   }
-  return { fetch: fetch as typeof globalThis.fetch, saved }
+  return { fetch: fetch as typeof globalThis.fetch, saved, held }
 }
 
 test('a mail link\'s address is read as printed beside its label, and nothing a script holds is page text', () => {
@@ -136,4 +140,30 @@ test("a listed website on a shared host is not asked about, and no one is saved 
   }) as typeof globalThis.fetch
   const done = await readListTeams("9".repeat(24), async (_prompt, batch) => { asked.push(...batch.map(c => c.id)); return answer(batch) }, { fetch, goOn: () => false, together: 1 })
   assert.deepEqual([asked, saved, done.sites], [["c1"], ["c1"], 1])
+})
+
+// Searches that die mid-run (#2259): a search renews its lease at each question and each step of its research, and one whose lease
+// runs out is taken for a dead one and ended. Once its research is done it waits for this read alone, and the host may send nothing
+// for minutes (a site that asks for a minute between requests), with no question asked meanwhile.
+test('while the host sends nothing, the read renews the search\'s lease, and a renewal that fails stops the read', { timeout: 10_000 }, async t => {
+  assert.ok(LEASE_RENEW_MS * 2 <= MIN_STALE_RUNNING_S * 1000, 'renewed at least twice within the shortest lease')
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  let release = () => {}
+  const until = new Promise<void>(resolve => { release = resolve })
+  const quiet = host(TEAM_READ_COMPANIES + 1, { holdAfter: 1, until })
+  let renewals = 0
+  const reading = readListTeams('1'.repeat(24), async (_prompt, batch) => answer(batch), { fetch: quiet.fetch, goOn: () => false, together: 1, renew: async () => { renewals++ } })
+  await quiet.held
+  for (let i = 1; i <= 3; i++) { t.mock.timers.tick(LEASE_RENEW_MS); assert.equal(renewals, i, `renewed ${i} times in ${i} intervals of no question`) }
+  release()
+  const done = await reading
+  assert.deepEqual([done.stopped, quiet.saved.length], [null, TEAM_READ_COMPANIES + 1])
+  t.mock.timers.tick(LEASE_RENEW_MS * 2)
+  assert.equal(renewals, 3, 'a read that has ended renews nothing')
+
+  const lost = host(TEAM_READ_COMPANIES + 1, { holdAfter: 1, until: new Promise(() => {}) })
+  const ending = readListTeams('2'.repeat(24), async (_prompt, batch) => answer(batch), { fetch: lost.fetch, goOn: () => false, together: 1, renew: async () => { throw new Error('scan_stopped') } })
+  await lost.held
+  t.mock.timers.tick(LEASE_RENEW_MS)
+  assert.deepEqual([(await ending).stopped, lost.saved.length], ['search_stopped', 0])
 })

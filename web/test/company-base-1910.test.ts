@@ -21,6 +21,7 @@ process.env.DAZL_GATEWAY_OUTAGE_WAIT_MS = '0'
 process.env.HERMES_SEARCH_URL = 'http://search.fixture.test:8001'
 process.env.DAZL_HERMES_GATEWAY_TOKEN = 'fixture-service-token-only'
 const { readableSite, runHermesDiscovery } = await import('../lib/search/hermes-search.ts')
+const { LEASE_RENEW_MS } = await import('../lib/search/list-team-read.ts')
 const { fetchPageDetailed } = await import('../lib/scan/fetch-page.ts')
 
 const recorded = JSON.parse(readFileSync(new URL('./fixtures/company-list-1910.json', import.meta.url), 'utf8')) as { id: string; release: string; total: number; rows: Record<string, unknown>[] }
@@ -104,8 +105,10 @@ test('the list stays with its search through later progress, a full progress rec
 
 // ---- the search itself ----
 const contract = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, structured_outputs: true, schema_max_bytes: 4096, competitive_scope: 'end-buyer-v1', subscription_auth: true }
-// request replaces the composed request whole; kinds is the plan's signal_kinds answer (lib/discover/request-reading.ts).
-async function search(town: string, { list = true, rows = recorded.rows, planFails = false, query = 'Property managers', readyAfter = Infinity, request = '', kinds = undefined as unknown, team = false, gatewayTeam = null as boolean | null, teamSites = 6, flatPlan = false } = {}) {
+// request replaces the composed request whole; kinds is the plan's signal_kinds answer (lib/discover/request-reading.ts). teamHold:
+// the search host says it was asked for the list's pages and sends them only once `until` is settled. progress: the search's lease
+// renewal (deps.onProgress, the runner's renew).
+async function search(town: string, { list = true, rows = recorded.rows, planFails = false, query = 'Property managers', readyAfter = Infinity, request = '', kinds = undefined as unknown, team = false, gatewayTeam = null as boolean | null, teamSites = 6, flatPlan = false, teamHold = null as { asked: () => void; until: Promise<void> } | null, progress = undefined as (() => void) | undefined } = {}) {
   let webSearches = 0, pages = 0, saved: CompanyList | null = null, savedBeforeResearch = false
   const teamModels = new Set<string>(), teamSaved: { website: string; people: { name: string; email: string | null }[] }[] = []
   const asked: Record<string, number> = {}, researched = new Set<string>(), opened: string[] = [], research: string[] = []
@@ -121,8 +124,12 @@ async function search(town: string, { list = true, rows = recorded.rows, planFai
       if (u.pathname.endsWith('/pages')) {
         if (!team) return new Response('', { status: 404 })
         const own = rows.filter(r => r.own_site).slice(0, teamSites)
-        return new Response(own.map(r => JSON.stringify({ company_id: r.id, name: r.name, website: r.website, status: 'read', pages: [{ url: r.website, kind: 'team',
-          html: `<h3>Dana Whitlock</h3><p>Owner</p><p><a href="mailto:dana@${new URL(String(r.website)).hostname.replace(/^www\./, '')}">Email Dana</a></p>` }] })).join('\n') + '\n')
+        const lines = own.map(r => JSON.stringify({ company_id: r.id, name: r.name, website: r.website, status: 'read', pages: [{ url: r.website, kind: 'team',
+          html: `<h3>Dana Whitlock</h3><p>Owner</p><p><a href="mailto:dana@${new URL(String(r.website)).hostname.replace(/^www\./, '')}">Email Dana</a></p>` }] })).join('\n') + '\n'
+        if (!teamHold) return new Response(lines)
+        teamHold.asked()
+        const hold = teamHold.until
+        return new Response(new ReadableStream({ async start(stream) { await hold; stream.enqueue(new TextEncoder().encode(lines)); stream.close() } }))
       }
       if (u.pathname.endsWith('/people')) { const got = JSON.parse(String(init?.body)).rows; teamSaved.push(...got); return Response.json({ kept: got.length }) }
       if (init?.method !== 'POST') return new Response('')
@@ -147,7 +154,7 @@ async function search(town: string, { list = true, rows = recorded.rows, planFai
   try {
     const result = await quiet(() => runWithoutAccountSpend('test', () => runHermesDiscovery({ query: request || `${query} in ${town}`, offer: 'Window cleaning', market: { country: 'CA' } }, {
       apiKey: 'unused', maxUsd: Infinity, readyTarget: 5, readYield: async () => ({ ready: researched.size > readyAfter ? 5 : 0 }) as never,
-      onCompanies: l => { saved = l },
+      onCompanies: l => { saved = l }, onProgress: progress,
       readPage: async url => { pages++; opened.push(url); researched.add(new URL(url).hostname); return { url, title: 'Page', text: 'A page about the business and its buildings.', page_age: null } },
     } as Parameters<typeof runHermesDiscovery>[1])))
     return { result, webSearches, pages, asked, researched, opened, research, saved: saved as CompanyList | null, savedBeforeResearch, teamModels, teamSaved }
@@ -178,6 +185,26 @@ test('the listed companies\' team pages are read on the small model, and the sea
   const without = await search('Old Gateway Town, Ontario, Canada', { team: true, gatewayTeam: false })
   assert.equal(without.asked.buyer_team_read ?? 0, 0, 'a gateway that does not offer the team read is not asked it')
   assert.deepEqual(without.teamSaved, [])
+})
+
+// Searches that die mid-run (#2259): the search renews its lease (deps.onProgress) at each step of its research, and once that is
+// done it waits for its team read alone. The read renews the lease itself, so a search whose read waits on a quiet host is not
+// taken for a dead one.
+test('a search waiting for its team read on a quiet host keeps renewing its lease', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  let asked = () => {}, release = () => {}
+  const reading = new Promise<void>(resolve => { asked = resolve }), until = new Promise<void>(resolve => { release = resolve })
+  let renewals = 0
+  const running = search('Quiet Town, Ontario, Canada', { team: true, teamHold: { asked, until }, progress: () => { renewals++ } })
+  await reading
+  for (let i = 0; i < 3; i++) {
+    const before = renewals
+    t.mock.timers.tick(LEASE_RENEW_MS)
+    assert.equal(renewals, before + 1, 'each interval of the read renews the lease once')
+  }
+  release()
+  const got = await running
+  assert.equal(got.teamSaved.length, Math.min(6, recorded.rows.filter(r => r.own_site).length))
 })
 
 // Found on dazl.ai 2026-12-23: 36 of the first 50 listed sites of a search were http:// and the reader refused each one unread, so
