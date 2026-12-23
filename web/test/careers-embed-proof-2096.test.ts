@@ -16,6 +16,9 @@ import { saveKey } from '../lib/llm/key-store.ts'
 import { createQueryJob, listLeads } from '../lib/scan/store.ts'
 import { claimKeyedJob, runJob } from '../lib/scan/runner.ts'
 import type { DiscoverResult, DiscoveredLead } from '../lib/discover/agent.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const CAREERS = 'https://careers.example.test/jobs/sales-development-representative'
 const ROLE = 'Sales Development Representative'

@@ -5,6 +5,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { costing, gatewayEnv, withEnv, world } from './helpers/search-budget-world.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
+
 gatewayEnv()
 const { runHermesDiscovery, QUESTIONS_PER_COMPANY } = await import('../lib/search/hermes-search.ts')
 const { runWithoutAccountSpend } = await import('../lib/scan/spend-cap.ts')

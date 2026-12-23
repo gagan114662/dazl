@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { CheckedLead } from '../lib/discover/check.ts'
 import { researchBuyer } from '../lib/search/buyer-research-agent.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const anchor = Date.now()
 const day = (ago: number) => new Date(anchor - ago * 86_400_000).toISOString().slice(0, 10)

@@ -8,6 +8,9 @@ import { checkLead, isShown } from '../lib/discover/check.ts'
 import { saveKey } from '../lib/llm/key-store.ts'
 import { claimKeyedJob, runJob, streamDiscoveryLeadProgress } from '../lib/scan/runner.ts'
 import { createQueryJob, listLeads } from '../lib/scan/store.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const town = {
   company: 'Town of Oakville',

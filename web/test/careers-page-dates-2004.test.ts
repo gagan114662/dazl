@@ -8,6 +8,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { checkLead, datesThisPosting, structuredDay } from '../lib/discover/check.ts'
 import type { DiscoveredLead } from '../lib/discover/agent.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const NOW = new Date('2026-11-26T12:00:00Z')
 const PAGE = 'https://careers.example.test/jobs/sales-development-representative'

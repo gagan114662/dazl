@@ -8,6 +8,9 @@ import { verifyBuyerEvidence } from '../lib/search/hermes-verify.ts'
 import { isGenericInbox, nameBound, tiedToName } from '../lib/outreach/generic-inbox.ts'
 import type { CheckedLead } from '../lib/discover/check.ts'
 import type { SeenPage } from '../lib/discover/agent.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const COMPANY = 'Nordwind Atelier', SITE = 'nordwind.example', TEAM = `https://${SITE}/team`
 const card = (name: string, title: string, email: string) => `<div><h3>${name}</h3><p>${title}</p><a href="mailto:${email}">E-Mail</a></div>`

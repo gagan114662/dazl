@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { parseLeads } from '../lib/discover/agent.ts'
 import { checkLead, dayOnPage } from '../lib/discover/check.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 test('a partial update date and an unrelated year do not establish an event day', () => {
   assert.equal(dayOnPage('2026-11-24', 'Updated on Nov 24 … © 2026 … 24 items'), false)
