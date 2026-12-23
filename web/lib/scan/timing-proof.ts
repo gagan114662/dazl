@@ -34,7 +34,7 @@ export type TimingProofGap = 'no_lead' | 'not_machine_verified' | 'needs_review'
   | 'no_domain' | 'domain_unconfirmed' | 'not_actionable' | 'no_record' | 'version_mismatch' | 'binding_changed'
 
 const discoveryHiringSignal = (signal: string): boolean =>
-  isHiringTrigger(signal) || /^\s*recruiting\s+(?:an?\s+)?\S/i.test(signal)
+  isHiringTrigger(signal) || /^\s*(?:recruiting|looking\s+for)\s+(?:an?\s+)?\S/i.test(signal)
 
 export function isDiscoveryHiringLead(lead: { signal: string; evidence_url: string }): boolean {
   if (discoveryHiringSignal(lead.signal)) return true
