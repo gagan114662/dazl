@@ -155,8 +155,8 @@ function savedRun(t: TestContext) {
     assert.ok(job)
     return job
   }
-  const run = (job: ReturnType<typeof start>, messages: (model: string, prompt: string) => Response) => runJob(db, job, {
-    master, discover: true, leadEngine: null, enrichImpl: null,
+  const run = (job: ReturnType<typeof start>, messages: (model: string, prompt: string) => Response, enrich = false) => runJob(db, job, {
+    master, discover: true, leadEngine: null, ...(enrich ? {} : { enrichImpl: null }),
     fetchImpl: async (input, init) => {
       if (!init?.body) return new Response(null, { status: 404 })
       assert.equal(String(input), 'https://api.anthropic.com/v1/messages')
@@ -168,18 +168,29 @@ function savedRun(t: TestContext) {
   return { db, start, run }
 }
 
-test('#854 two known-site namesakes are saved when a name-only result came first', async t => {
+for (const stage of ['second search', 'people pass', 'one lookup left'] as const) test(`#854 saves same-name results with their own websites: ${stage}`, async t => {
   const { db, start, run } = savedRun(t)
-  const before = process.env.DAZL_DISCOVER_WANT_SHOWN
-  process.env.DAZL_DISCOVER_WANT_SHOWN = '2'
-  t.after(() => {
-    if (before === undefined) delete process.env.DAZL_DISCOVER_WANT_SHOWN
-    else process.env.DAZL_DISCOVER_WANT_SHOWN = before
-  })
+  const enrich = stage !== 'second search'
+  const cap = stage === 'one lookup left'
+  for (const [name, value] of Object.entries({ DAZL_DISCOVER_WANT_SHOWN: '2', DAZL_DISCOVER_ENRICH_LEADS: cap ? '1' : '2' })) {
+    const before = process.env[name]
+    process.env[name] = value
+    t.after(() => {
+      if (before === undefined) delete process.env[name]
+      else process.env[name] = before
+    })
+  }
   const job = start()
-  const answers = [[{ ...followupBranch, domain: null }, merger], [branch]]
+  const answers = enrich ? [[unboundBranch, merger], []] : [[{ ...followupBranch, domain: null }, merger], [branch]]
+  const lookups: string[] = []
   let turns = 0
-  assert.equal(await run(job, model => {
+  assert.equal(await run(job, (model, prompt) => {
+    if (model === 'claude-haiku-5-5') {
+      const page = [branchPage, mergerPage].find(page => prompt.includes(page.url))
+      assert.ok(page)
+      lookups.push(page.url)
+      return reply(model, page === branchPage ? { ...publishedContact, domain: branch.domain } : {}, [page])
+    }
     const sources = answers[turns++]
     assert.ok(sources, 'unexpected extra search pass')
     return reply(model, { leads: sources.map(source => ({
@@ -187,22 +198,22 @@ test('#854 two known-site namesakes are saved when a name-only result came first
       evidence_url: source.url, evidence_quote: source.quote,
       ...(source === branch ? publishedContact : {}),
     })) }, [followupPage, mergerPage, branchPage].filter(page => sources.some(source => source.url === page.url)))
-  }), 'done')
+  }, enrich), 'done')
   const saved = listLeads(db, 'fixture', job.id) as { id: string; company_domain: string | null; source_url: string;
     event_date: string | null; event_date_proof: string | null; name: string }[]
   saved.sort((a, b) => String(a.company_domain).localeCompare(String(b.company_domain)))
   const contacts = enrichmentsForLeads(db, 'fixture', saved.map(row => row.id))
   const actual = saved.map(row => [row.company_domain, row.source_url, row.event_date, row.event_date_proof, row.name,
     (contacts[row.id] ?? []).filter(entry => entry.kind === 'person').map(entry => entry.source_url)])
-  t.diagnostic(JSON.stringify({ turns, saved: actual }))
-  assert.deepEqual(actual, [
-    [branch.domain, branch.url, branch.date, 'page_bound', 'Taylor Example', [branch.url]],
-    [merger.domain, merger.url, merger.date, 'page_bound', '', []],
-  ])
+  t.diagnostic(JSON.stringify({ turns, lookups, saved: actual }))
+  const east = [branch.domain, branch.url, branch.date, 'page_bound', 'Taylor Example', [branch.url]]
+  const west = [merger.domain, merger.url, merger.date, 'page_bound', '', []]
+  assert.deepEqual(actual, cap ? [west] : [east, west])
+  assert.deepEqual(lookups.sort(), !enrich ? [] : cap ? [merger.url] : [branch.url, merger.url])
   assert.equal(turns, 2, 'the ambiguous hit does not fill the shown target')
 })
 
-test('#883 a watch keeps its whole-name exclusion when the history also has a known website', async t => {
+test('#854 a watch keeps its whole-name exclusion when the history also has a known website', async t => {
   const { db, start, run } = savedRun(t)
   const watchId = 'example-watch'
   const prior = start(watchId)

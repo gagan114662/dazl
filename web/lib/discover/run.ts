@@ -166,17 +166,12 @@ function keepsDateAndImprovesContact(candidate: CheckedLead, prior: CheckedLead)
   return dateProofRank(candidate) >= dateProofRank(prior) && discoveryContactRank(candidate) > discoveryContactRank(prior)
 }
 
-function discardUnboundRepeats(leads: CheckedLead[], forEnrichment = false): CheckedLead[] {
+function discardUnboundRepeats(leads: CheckedLead[], mode: 'exact-proof' | 'known-site' = 'known-site'): CheckedLead[] {
   // The runner's bare company key is shared within each of the shown and review groups.
   const groupKey = (lead: CheckedLead) => `${isShown(lead)}:${companyKey(lead.company) || lead.company.toLowerCase()}`
-  const sitesByGroup = new Map<string, Set<string>>()
-  for (const lead of leads) {
-    const site = accountSite(lead.domain)
-    if (!site || lead.proof === 'gone') continue
-    const key = groupKey(lead), sites = sitesByGroup.get(key) ?? new Set<string>()
-    sites.add(site)
-    sitesByGroup.set(key, sites)
-  }
+  const boundGroups = mode === 'known-site'
+    ? new Set(leads.filter(lead => lead.proof !== 'gone' && accountSite(lead.domain)).map(groupKey))
+    : null
   const out: (CheckedLead | null)[] = [...leads]
   for (const [index, lead] of leads.entries()) {
     if (accountSite(lead.domain) || lead.proof === 'gone') continue
@@ -189,9 +184,7 @@ function discardUnboundRepeats(leads: CheckedLead[], forEnrichment = false): Che
       out[index] = null
       continue
     }
-    const sites = sitesByGroup.get(groupKey(lead))
-    // A citation on a known site can still resolve to that account in the people pass, but cannot take a separate save slot.
-    if (sites && !(forEnrichment && citeSite && sites.has(citeSite))) out[index] = null
+    if (boundGroups?.has(groupKey(lead))) out[index] = null
   }
   return out.filter(row => row !== null)
 }
@@ -278,14 +271,13 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
       else { accountingUncertain = true; discoveryUncertain = true }
     }
   }
-  // People, websites and published emails for the leads that lack them: the shown ones first, then the ones that wait for the person's
-  // review (owner, 2026-11-24). A lead in review with no contact cannot be acted on once the person accepts it, and a free search at
-  // the launch budget returned 10 of 39 leads that way with no people pass at all (staging benchmark, `171d9102`). The pass takes
-  // the first `enrichLeads` of this list, so shown leads never lose their place. A lead whose proof page is gone gets no call.
-  leads = discardUnboundRepeats(leads, true)
+  // The people pass can establish a different website for a name-only lead. Let it try without taking a lookup from a known site.
+  leads = discardUnboundRepeats(leads, 'exact-proof')
   let enriched = 0
   const wants = (l: CheckedLead) => l.proof !== 'gone' && !l.contradicted_conditions?.length && needsEnrichment(l)
-  const todo = [...leads.filter(l => isShown(l) && wants(l)), ...leads.filter(l => !isShown(l) && wants(l))]
+  // Within each site group, keep the shown leads ahead of review, where a contact is still useful once the person accepts the lead.
+  const eligible = [...leads.filter(isShown), ...leads.filter(l => !isShown(l))].filter(wants)
+  const todo = [...eligible.filter(l => accountSite(l.domain)), ...eligible.filter(l => !accountSite(l.domain))]
   // Review of PR #1690: the pass was only checked once against the run's ceiling, before it started, so a run that had spent nearly
   // all of it could still start a full pass and settle past its reservation (now more likely, with leads in review included). The
   // number of leads the pass may take is what the money left can pay for at a lead's worst case.
