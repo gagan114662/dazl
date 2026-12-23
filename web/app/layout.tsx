@@ -6,9 +6,9 @@ import { stagingBannerOn } from '@/lib/staging-banner'
 import { SITE_BASE, SITE_TITLE } from '@/lib/site'
 import ClientErrorReporter from './client-error-reporter'
 
-// The page's first paint, before the stylesheet: the home page's canvas and ink (design-tokens.css --color-dazl-canvas
-// and --color-dazl-ink; test/one-look-tokens-qa46.test.ts holds these two to the tokens).
-const FIRST_PAINT = { backgroundColor: '#fdfcf4', color: '#221d1a' }
+// The page's first paint, before the stylesheet: the canvas and ink (design-tokens.css --color-dazl-canvas
+// and --color-dazl-ink; test/design-tokens-1601.test.ts holds these two to the tokens).
+const FIRST_PAINT = { backgroundColor: '#fffff9', color: '#241e20' }
 
 // #1705: the fallback meta/OG description pitches the same single first step as the landing hero and the
 // app's first screen, with honest proof wording (dazl does not open every source page, #1716). Local because
@@ -30,10 +30,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en" style={FIRST_PAINT}>
       <head>
-        {/* The two self-hosted faces every page paints first with (text, and the serif page heading). font-display: swap
+        {/* The two self-hosted faces every page paints first with (text, and the page heading). font-display: swap
             covers a slow fetch. crossOrigin is required for a font preload to be reused, even from the same origin. */}
         <link rel="preload" href="/fonts/dazl-sans.3100e775.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
-        <link rel="preload" href="/fonts/dazl-serif.62981321.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
+        <link rel="preload" href="/fonts/dazl-display.77fefe8c.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
         {/* Runs before the page's chunks load; see lib/chunk-recovery.ts for the bounded reload policy. */}
         <script dangerouslySetInnerHTML={{ __html: CHUNK_RECOVERY_INLINE }} />
       </head>
