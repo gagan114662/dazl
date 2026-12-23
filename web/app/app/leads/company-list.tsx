@@ -2,8 +2,9 @@
 import { useEffect, useState } from 'react'
 import type { CompanyList, ListedCompany } from '@/lib/search/company-base'
 
-// #1910: the companies that fit this search, from public business listings, a page at a time. Shown apart from the leads: nothing
-// here is ready to contact, and it says so. It appears while the research is still running and stays when that research fails.
+// #1910: the companies that fit this search, from public business listings, a page at a time, and all of them in one file (#2550).
+// Shown apart from the leads: nothing here is ready to contact, and it says so. It appears while the research is still running and
+// stays when that research fails.
 interface Page { list: CompanyList; offset: number; page_size: number; attribution: string; companies: ListedCompany[] | null; state: 'ok' | 'not_kept' | 'unavailable' }
 const POLL_MS = 4000
 const words = (kind: string) => kind.replace(/^b2b_/, '').replaceAll('_', ' ')
@@ -38,7 +39,10 @@ export default function CompanyListPanel({ jobId, running, folded = false }: { j
     <section className={`card mb-6 ${shown ? 'p-5' : 'px-5 py-3'}`} aria-labelledby="company-list-title" data-testid="company-list">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 id="company-list-title" className="text-lg font-bold tracking-tight">{list.more && 'More than '}{number(list.total)} {list.total === 1 ? 'company fits' : 'companies fit'}{list.places.length > 0 && ` in ${list.places.join('; ')}`}</h2>
-        {folded && <button type="button" className="btn-ghost btn-sm" aria-expanded={shown} aria-controls="company-list-body" onClick={() => setOpened(!shown)}>{shown ? 'Hide companies' : 'Show companies'}</button>}
+        <div className="flex flex-wrap items-center gap-2">
+          {companies && list.kept > 0 && <a className="btn-ghost btn-sm" href={`/api/scan/companies/export?job_id=${encodeURIComponent(jobId)}`} download data-testid="company-list-download">Download {number(list.kept)} {list.kept === 1 ? 'company' : 'companies'} (CSV)</a>}
+          {folded && <button type="button" className="btn-ghost btn-sm" aria-expanded={shown} aria-controls="company-list-body" onClick={() => setOpened(!shown)}>{shown ? 'Hide companies' : 'Show companies'}</button>}
+        </div>
       </div>
       <div id="company-list-body" hidden={!shown}>
       <p className="text-sm text-[var(--ink-2)] mt-1">{list.more && 'This is a large area, so dazl lists the ones that are easiest to reach. '}From public business listings: {number(list.with_website)} with a website, {number(list.with_email)} with a listed email. These are not ready leads. dazl has not checked their emails or found a reason to contact them yet{running ? '; it is researching the best ones now' : ''}.</p>
