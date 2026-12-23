@@ -25,7 +25,6 @@ export const MEMORY_SEARCH_EXAMPLES = 8
 // What Settings lists. The search reads the newest of these.
 const SHOWN = 200
 const REPLIES_READ = 1000
-const FORGOTTEN_KEPT = 500
 
 export interface RememberedRejection { id: string; company: string; domain: string | null; level: Level; reason: RejectReason; person: string | null; event_date: string | null; at: number }
 // interested: a positive reply; declined: a no; opted_out: asked not to be contacted; replied: any other answer a person wrote.
@@ -35,8 +34,20 @@ export interface SearchMemory { sells: string; rejected: RememberedRejection[]; 
 export interface MemorySearchInput { excludeAccounts: { company: string; company_domain: string | null }[]; exclude: string[]; examples: { company: string; site: string | null; signal: string }[] }
 
 const REPLY_KIND: Record<string, ReplyKind> = { positive: 'interested', negative: 'declined', opt_out: 'opted_out', other: 'replied', uncertain: 'replied' }
-// One company, whatever lead of it the reply came to: its own website when known, else its name without legal suffixes.
+// One company, whatever lead of it the reply came to: that lead's own website; else the one website its other replied leads
+// under the same name carry; else its name without legal suffixes. One identity per company, so Forget removes it whole.
 const accountKey = (company: string, domain: string | null): string => { const d = normDomain(domain); return d ? `site:${d}` : `name:${companyKey(company)}` }
+function replyKeys(rows: ReplyRow[]): (r: ReplyRow) => string {
+  const sites = new Map<string, Set<string>>()
+  for (const r of rows) {
+    const d = normDomain(r.company_domain), name = companyKey(r.company)
+    if (d && name) sites.set(name, (sites.get(name) ?? new Set<string>()).add(d))
+  }
+  return r => {
+    const known = normDomain(r.company_domain) ? null : sites.get(companyKey(r.company))
+    return known?.size === 1 ? `site:${[...known][0]}` : accountKey(r.company, r.company_domain)
+  }
+}
 
 type Forgotten = { key: string; upto: number }
 const FORGOTTEN_SQL = 'SELECT forgotten_replies FROM tenant_memory WHERE tenant_id = ?'
@@ -63,12 +74,13 @@ const REPLIES_SQL = `SELECT m.classification, m.received_at, l.company, l.compan
 
 async function readReplies(db: Pick<Db, 'all'>, tenantId: string, forgotten: Forgotten[]): Promise<RememberedReply[]> {
   const rows = await orNone(db.all<ReplyRow>(REPLIES_SQL, [tenantId]), [])
+  const keyOf = replyKeys(rows)
   const out = new Map<string, RememberedReply>()
   for (const r of rows) {
-    const key = accountKey(r.company, r.company_domain), at = Number(r.received_at)
+    const key = keyOf(r), at = Number(r.received_at)
     // Rows are newest first, so a company's newest reply a person wrote decides how it replied.
     if (out.has(key) || forgotten.some(f => f.key === key && at <= f.upto)) continue
-    out.set(key, { key, company: r.company, domain: normDomain(r.company_domain), reply: REPLY_KIND[r.classification] ?? 'replied', at, signal: r.signal })
+    out.set(key, { key, company: r.company, domain: key.startsWith('site:') ? key.slice(5) : null, reply: REPLY_KIND[r.classification] ?? 'replied', at, signal: r.signal })
   }
   return [...out.values()].slice(0, SHOWN)
 }
@@ -111,7 +123,9 @@ export async function forgetRejection(db: Db, tenantId: string, id: string): Pro
 // Forgets the company's replies up to its newest one now. False when this workspace remembers no reply under that key.
 export async function forgetReply(db: Db, tenantId: string, key: string): Promise<boolean> {
   return db.tx(function* (t) {
-    const rows = (yield* t.all<ReplyRow>(REPLIES_SQL, [tenantId])).filter(r => accountKey(r.company, r.company_domain) === key)
+    const window = yield* t.all<ReplyRow>(REPLIES_SQL, [tenantId])
+    const keyOf = replyKeys(window)
+    const rows = window.filter(r => keyOf(r) === key)
     if (!rows.length) return false
     // The list is read and written whole, so on Postgres the row is locked first: two forgets at once must not drop one of them.
     yield* t.run('INSERT INTO tenant_memory (tenant_id) VALUES (?) ON CONFLICT (tenant_id) DO NOTHING', [tenantId])
@@ -119,7 +133,10 @@ export async function forgetReply(db: Db, tenantId: string, key: string): Promis
     const forgotten = parseForgotten(raw?.forgotten_replies)
     const newest = rows.find(r => !forgotten.some(f => f.key === key && Number(r.received_at) <= f.upto))
     if (!newest) return false
-    const next = [{ key, upto: Number(newest.received_at) }, ...forgotten.filter(f => f.key !== key)].slice(0, FORGOTTEN_KEPT)
+    // A company with no reply left among those read cannot come back without a newer reply, which is remembered again anyway,
+    // so only its entry is dropped: the list stays as small as the replies read, and no Forget still in force is lost.
+    const shown = new Set(window.map(keyOf))
+    const next = [{ key, upto: Number(newest.received_at) }, ...forgotten.filter(f => f.key !== key && shown.has(f.key))]
     yield* t.run('UPDATE tenant_memory SET forgotten_replies = ? WHERE tenant_id = ?', [JSON.stringify(next), tenantId])
     return true
   })

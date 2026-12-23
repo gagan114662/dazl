@@ -153,3 +153,28 @@ test("#2591 remembered companies are told on top of a watch's own 80 earlier com
   assert.equal(told?.length, 120)
   assert.deepEqual([told?.[0], told?.[39], told?.[40], told?.[119]], ['Clinic 0 (clinic0.example)', 'Clinic 39 (clinic39.example)', 'Practice 0 (practice0.example)', 'Practice 79 (practice79.example)'])
 })
+
+test('#2591 a company is one remembered reply whether or not each of its replied leads carries a website, and Forget removes it whole', async t => {
+  const db = store()
+  t.after(() => db.close())
+  const d = sqliteDb(db)
+  const withSite = earlierSearch(db, 'T', [{ company: 'Northwind Dental', domain: 'northwind-dental.example', signal: 'Northwind Dental will open its second clinic' }])
+  const nameOnly = earlierSearch(db, 'T', [{ company: 'Northwind Dental', domain: null, signal: 'Northwind Dental is hiring a practice manager' }])
+  reply(db, 'T', nameOnly['Northwind Dental'], 'positive', now - 2 * DAY)
+  reply(db, 'T', withSite['Northwind Dental'], 'negative', now - DAY)
+  const before = await readSearchMemory(d, 'T')
+  assert.deepEqual(before.replied.map(r => [r.company, r.domain, r.reply]), [['Northwind Dental', 'northwind-dental.example', 'declined']])
+  assert.equal(await forgetReply(d, 'T', before.replied[0].key), true)
+  assert.deepEqual((await readSearchMemory(d, 'T')).replied, [], 'neither reply is remembered after one Forget')
+})
+
+test('#2591 a Forget stays in force however many replies are forgotten after it', async t => {
+  const db = store()
+  t.after(() => db.close())
+  const d = sqliteDb(db)
+  const companies = Array.from({ length: 501 }, (_, i) => ({ company: `Clinic ${i}`, domain: `clinic${i}.example`, signal: `Clinic ${i} opens a new location` }))
+  const ids = earlierSearch(db, 'T', companies)
+  companies.forEach((c, i) => reply(db, 'T', ids[c.company], 'positive', now - DAY + i))
+  for (const c of companies) assert.equal(await forgetReply(d, 'T', `site:${c.domain}`), true)
+  assert.deepEqual((await readSearchMemory(d, 'T')).replied, [])
+})
