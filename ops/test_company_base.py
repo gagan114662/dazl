@@ -1,10 +1,9 @@
 import asyncio
 import gzip
 import json
-import os
+import re
 import tempfile
 import unittest
-from unittest import mock
 from pathlib import Path
 
 import company_base as base
@@ -188,16 +187,31 @@ class Service(unittest.IsolatedAsyncioTestCase):
                                    ('https://lcg.example/locations/north', 'north@lcg.example')):
                 self.assertEqual(phones('Lakeside Clinic', website, email), ['+15550100200'], website)
 
-    def test_the_service_reads_contacts_from_the_page_cache_the_page_reader_fills(self):
-        # Review of #2589: the service was started with no page cache, so no company ever showed a contact.
+    def test_the_service_as_its_install_steps_put_it_reads_contacts_from_the_page_cache_the_page_reader_fills(self):
+        # Review of #2589: the service was started with no page cache, so no company ever showed a contact. Then its install steps
+        # (docs/COMPANY-BASE.md) put company_base.py alone in the service's folder, and the service, which opens the cache through
+        # company_pages.py and reads its pages through contact_crawler.py, stopped at start: every search would lose its list.
+        import shutil
+        import subprocess
+        import sys
         import company_pages
-        with tempfile.TemporaryDirectory() as folder:
-            path = str(Path(folder) / 'pages.sqlite')
+        ops = Path(__file__).resolve().parent
+        steps = (ops.parent / 'docs' / 'COMPANY-BASE.md').read_text(encoding='utf-8')
+        with tempfile.TemporaryDirectory() as home:
+            service = Path(home) / '.local/share/dazl-company-base'
+            service.mkdir(parents=True)
+            for name in re.findall(r'^install -m 644 ops/(\w+\.py) ~/\.local/share/dazl-company-base/\1$', steps, re.M):
+                shutil.copy(ops / name, service / name)
+            path = str(Path(home) / 'pages.sqlite')
             company_pages.Cache(path).put('clinic.example', {'status': 'read', 'url': 'https://clinic.example/', 'pages': [
                 {'url': 'https://clinic.example/', 'html': '<a href="mailto:desk@clinic.example">Write</a>'}]}, 1798041600)
-            with mock.patch.dict(os.environ, {'DAZL_COMPANY_PAGES': path, 'DAZL_COMPANY_BASE_DIR': folder}):
-                found = base.serving().site({'name': 'Clinic', 'website': 'https://clinic.example/', 'own_site': True})
-        self.assertEqual([e['address'] for e in found['emails']], ['desk@clinic.example'])
+            # As the unit starts it: the service's folder first on the path, and nothing of this checkout.
+            started = subprocess.run([sys.executable, '-I', '-c', 'import json, sys; sys.path.insert(0, sys.argv[1]); import company_base; '
+                                      'print(json.dumps(company_base.serving().site({"name": "Clinic", "website": "https://clinic.example/", "own_site": True})))',
+                                      str(service)], env={'HOME': home, 'DAZL_COMPANY_PAGES': path, 'DAZL_COMPANY_BASE_DIR': home},
+                                     capture_output=True, text=True, timeout=60)
+        self.assertEqual(started.returncode, 0, started.stderr)
+        self.assertEqual([e['address'] for e in json.loads(started.stdout)['emails']], ['desk@clinic.example'])
 
     async def test_a_whole_list_is_one_read_of_its_kept_file_passed_on_as_it_arrives(self):
         # #2550: a page re-reads the list from its start, so a whole list read in pages costs time that grows with its square.
