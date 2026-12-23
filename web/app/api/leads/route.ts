@@ -1,3 +1,4 @@
+import { emailDomainInvalid } from '@/lib/outreach/contact-route'
 import { legacyMailboxStates } from '@/lib/outreach/lead-hold'
 import { companyFirstResults } from '@/lib/scan/company-first-results'
 import { discoverRecipientRefusals } from '@/lib/outreach/service'
@@ -112,7 +113,10 @@ export async function GET(req: NextRequest) {
   const recipientRefusals = discoverRecipientRefusals(scanDb, user.tenantId, leads.filter(lead => lead.source_kind === 'discover'), enr)
   const safeLeads = leads.map(l => { const t = surfaceStoredIntent(l, timingOpts); const tr = timingUnconfirmedReason(l, timingOpts)
     const mailbox = mailboxStates.get(l.id)
-    return {...l, email_cannot_receive_mail: mailbox?.refused ?? false, work_email_ready: mailbox ? !!mailbox.email : undefined, stored_intent:l.intent, intent:t.intent, timing:t.timing, timing_reason:tr, day_verified:eventDayVerified(l), window_missed:tr === 'out_of_window',
+    const alternate = mailbox?.alternate
+    return {...l, email_cannot_receive_mail: mailbox?.refused ?? false, work_email_ready: mailbox ? !!mailbox.email : undefined,
+    legacy_alternate_email: l.quarantined_at == null && alternate && !emailDomainInvalid(alternate) ? alternate : undefined,
+    stored_intent:l.intent, intent:t.intent, timing:t.timing, timing_reason:tr, day_verified:eventDayVerified(l), window_missed:tr === 'out_of_window',
     stored_why:(l as typeof l & {why?:string|null}).why ?? null,
     // #377: the fit / use-case rationale apart from timing status, and the machine timing proof's gap (null = proven).
     fit_rationale:fitRationale((l as typeof l & {why?:string|null}).why, t.timing), timing_proof_gap:proofGap(l.id),

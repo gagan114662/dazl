@@ -7,7 +7,7 @@ import { currentnessHeld, currentnessHeldFromRow, leadEventMissing, leadWindowHe
 import { requiredGateHeld, requiredGatesForRows, SALES_GATE_HELD } from '../scan/held-state.ts'
 import { eventDayVerified, surfaceStoredIntent, TIMING_REQUESTED } from '../scan/scoreboard.ts'
 import { jobWindowDays } from '../scan/window.ts'
-import { heldReason, legacyReadyEmails, publishedAddressRefused, type LegacyEmailLead, type PreviewLead } from '../journey.ts'
+import { heldReason, legacyReadyEmails, publishedMailboxDecision, type LegacyEmailLead, type PreviewLead } from '../journey.ts'
 import { checkedMailboxesForLeads } from '../people/email-pattern.ts'
 import { isUnconfirmedTimingResearch } from '../lead-state.ts'
 import { discoverRecipientRefusal, discoverRecipientRefusals, recipientAllowed, suppressedRecipients } from './service.ts'
@@ -31,7 +31,7 @@ export const timingOptsFor = (job: Parameters<typeof jobWindowDays>[0]): TimingO
 export function legacyMailboxStates(
   db: Database.Database, tenantId: string, leads: readonly LegacyEmailLead[],
   enrichments: Record<string, PreviewLead['enrichments']>,
-): Map<string, { email: string | null; refused: boolean; unreadable?: true }> {
+): Map<string, { email: string | null; refused: boolean; alternate?: string; unreadable?: true }> {
   const legacy = leads.filter(lead => lead.source_kind !== 'discover')
   if (!legacy.length) return new Map()
 
@@ -57,13 +57,14 @@ export function legacyMailboxStates(
   } catch (error) {
     captureError(error, { source: 'route', where: 'legacyMailboxStates' })
     return new Map(prepared.map(({ lead, addresses }) => [lead.id, {
-      email: null, refused: publishedAddressRefused(lead), ...(addresses.length ? { unreadable: true } : {}),
+      email: null, refused: publishedMailboxDecision(lead).refused, ...(addresses.length ? { unreadable: true } : {}),
     }]))
   }
   return new Map(prepared.map(({ lead, addresses }) => {
     const email = addresses.find(address => !blocked.has(address) && !restrictedContactFromRows(lead, address,
       () => contexts.get(lead.id) ?? null, () => lead.enrichments.filter(r => r.connector === 'sitecrawl' && r.kind === 'email'))) ?? null
-    return [lead.id, { email, refused: !email && publishedAddressRefused(lead) }]
+    const { refused, alternate } = publishedMailboxDecision(lead)
+    return [lead.id, { email, refused: !email && refused, ...(alternate ? { alternate } : {}) }]
   }))
 }
 

@@ -27,21 +27,25 @@ export type PreviewLead = CardLead & { id: string; source_kind?: string | null; 
 
 export const NO_PUBLISHED_EMAIL = 'no published email'
 
-export function publishedAddressRefused(lead: Pick<CardLead, 'contact' | 'source_url' | 'evidence_excerpt' | 'enrichments'>): boolean {
+// alternate: a crawled address the mail server accepted, shown in place of a refused one (never a draft recipient). Any other
+// alternate with positive mail routing only keeps the lead from being refused.
+export function publishedMailboxDecision(lead: Pick<CardLead, 'contact' | 'source_url' | 'evidence_excerpt' | 'enrichments'>): { refused: boolean; alternate?: string } {
   const email = publishedEmail(lead)
-  if (!email) return false
+  if (!email) return { refused: false }
   const verdict = (address: string) => mailboxReadiness(address, lead.enrichments ?? [])
-  if (verdict(email) !== 'refused') return false
+  if (verdict(email) !== 'refused') return { refused: false }
   const crawledAddresses = (lead.enrichments ?? []).filter(row => row.connector === 'sitecrawl' && row.kind === 'email')
   const restricted = new Set(crawledAddresses
     .filter(row => classifyPurpose(row.value.trim().toLowerCase(), readContextLabel(row.label, row.source_url)).purpose === 'non-sales')
     .map(row => row.value.trim().toLowerCase()))
-  return !crawledAddresses.some(row => {
-    const alternate = row.value.trim().toLowerCase()
-    return alternate !== email && PUBLISHED_EMAIL_RE.test(alternate) && !restricted.has(alternate)
-      && !!displayedEmailSource(lead, alternate) && positiveMailRoute(verdict(alternate))
-  })
+  const alternates = crawledAddresses.map(row => row.value.trim().toLowerCase()).filter(alternate =>
+    alternate !== email && PUBLISHED_EMAIL_RE.test(alternate) && !restricted.has(alternate) && !!displayedEmailSource(lead, alternate))
+  const alternate = alternates.find(address => verdict(address) === 'accepted')
+  if (alternate) return { refused: false, alternate }
+  return { refused: !alternates.some(address => positiveMailRoute(verdict(address))) }
 }
+
+export const publishedAddressRefused = (lead: Parameters<typeof publishedMailboxDecision>[0]): boolean => publishedMailboxDecision(lead).refused
 
 export type LegacyEmailLead = Pick<PreviewLead, 'id' | 'contact' | 'company_domain' | 'source_url' | 'evidence_excerpt' | 'enrichments' | 'source_kind'> & { icp?: string | null }
 export function legacyPublishedEmails(lead: LegacyEmailLead): { address: string; source: string }[] {
