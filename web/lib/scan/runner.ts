@@ -2106,15 +2106,15 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   const engineCfg = leadEngine === undefined ? leadEngineConfig() : leadEngine
   const engineAllowed = !!engineCfg && spendGuards.length === 0 && trialReserveUsd === null && !onChatgptTest()
   const timeLimit = jobDeadlines.get(job), clockNow = timeLimit?.now ?? Date.now
-  const engineTime = engineAllowed && timeLimit ? timeLimit.at - clockNow() : Infinity
-  // Do not spend the engine's remaining start window on an optional model call.
-  const readingFitsEngineWindow = engineTime < ENGINE_DEADLINE_MARGIN_MS + ENGINE_POLL_MS || engineTime >= ENGINE_DEADLINE_MARGIN_MS + ENGINE_POLL_MS + LLM_TIMEOUT_MS
   let signalGuidance = ''
   const requestText = (job.query ?? '').replace(/\s+/gu, ' ').toLowerCase()
   const signalWords = reviewed?.signals ?? profile?.signals.filter(signal => {
     const text = signal.replace(/\s+/gu, ' ').trim().toLowerCase()
     return !!text && requestText.includes(text)
   }) ?? []
+  const engineTime = signalWords.length && engineAllowed && timeLimit ? timeLimit.at - clockNow() : Infinity
+  // Do not spend the engine's remaining start window on an optional model call.
+  const readingFitsEngineWindow = engineTime < ENGINE_DEADLINE_MARGIN_MS + ENGINE_POLL_MS || engineTime >= ENGINE_DEADLINE_MARGIN_MS + ENGINE_POLL_MS + LLM_TIMEOUT_MS
   const signalRoom = signalWords.length ? (await spendRoom()).room : 0
   const signalModel = signalWords.length ? (() => { try { return profileProvider.configuredModel?.() } catch { return undefined } })() : undefined
   if (signalWords.length && readingFitsEngineWindow && modelSignalReadingFits(signalWords, signalModel, signalRoom, DISCOVER_TRIAL_MIN_USD)) {
