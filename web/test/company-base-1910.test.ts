@@ -1,0 +1,193 @@
+// #1910: the companies that fit a search come from open business data in one go, are on screen before any research, stay there when
+// the research fails, and are what the research works through instead of hunting for companies on the web. The company rows are a
+// recorded answer of ops/company_base.py (release 2026-12-16.0) with its emails and phones replaced. No network.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import Database from 'better-sqlite3'
+import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
+import { sqliteDb } from '../lib/db/client.ts'
+import { runWithoutAccountSpend } from '../lib/scan/spend-cap.ts'
+import { readScanStatus } from '../lib/scan/status-read-service.ts'
+import { readCompanyList } from '../lib/scan/company-list-store.ts'
+import { saveCompanyList, saveLiveProgress } from '../lib/scan/runner.ts'
+import { chosenKinds, companyList, companyPage, findCompanies, kindsPrompt, type CompanyList } from '../lib/search/company-base.ts'
+import { resolvePlace } from '../lib/search/free-buyer-lanes.ts'
+
+process.env.DAZL_BUYER_RESEARCH_AGENT = '1'
+process.env.HERMES_GATEWAY_URL = 'http://hermes.fixture.test:8900/api/hermes/analyze'
+process.env.DAZL_GATEWAY_OUTAGE_WAIT_MS = '0'
+process.env.HERMES_SEARCH_URL = 'http://search.fixture.test:8001'
+process.env.DAZL_HERMES_GATEWAY_TOKEN = 'fixture-service-token-only'
+const { readableSite, runHermesDiscovery } = await import('../lib/search/hermes-search.ts')
+const { fetchPageDetailed } = await import('../lib/scan/fetch-page.ts')
+
+const recorded = JSON.parse(readFileSync(new URL('./fixtures/company-list-1910.json', import.meta.url), 'utf8')) as { id: string; release: string; total: number; rows: Record<string, unknown>[] }
+const TREE = 'food_and_drink(restaurant(pizza_restaurant)),health_care(physical_therapy),services_and_business(caterer,property_management)'
+const place = { boundingbox: ['43.05', '43.47', '-80.25', '-79.62'], address: { country_code: 'ca' }, geojson: { type: 'Polygon', coordinates: [[[-80.2, 43.1], [-79.7, 43.1], [-79.7, 43.4], [-80.2, 43.1]]] } }
+const quiet = async <T>(work: () => Promise<T>): Promise<T> => { const { info, warn, error } = console; console.info = console.warn = console.error = () => {}; try { return await work() } finally { Object.assign(console, { info, warn, error }) } }
+
+test('the model chooses only among the kinds the data has, and a rival kind never cancels a chosen one', () => {
+  const got = chosenKinds({ buyer_categories: ['restaurant', 'invented_kind', 'restaurant', 5], seller_categories: ['caterer', 'restaurant', 'also_invented'], independent_only: true, places: ['Dubai, United Arab Emirates'] }, TREE)
+  assert.deepEqual(got, { buyers: ['restaurant'], rivals: ['caterer'], independent: true, places: ['Dubai, United Arab Emirates'] })
+  assert.deepEqual(chosenKinds('nonsense', TREE).buyers, [])
+})
+
+test('the question holds the brief and the real kinds, and fits the gateway with the longest tree the service sends', () => {
+  const prompt = kindsPrompt({ query: 'q'.repeat(500), offer: 'o'.repeat(300), location: 'Hamilton', market: { country: 'CA' } }, 'x'.repeat(24_000))
+  assert.ok(Buffer.byteLength(prompt) < 32_000)
+})
+
+test('a place anywhere is resolved to its own boundary and country', async () => {
+  const got = await resolvePlace('Boundary Fixture Town, Ontario, Canada', undefined, async () => Response.json([place]))
+  assert.deepEqual(got, { box: [43.05, -80.25, 43.47, -79.62], country: 'CA', shape: place.geojson })
+  assert.equal(await resolvePlace('Nowhere At All', undefined, async () => Response.json([])), null)
+})
+
+async function find(reply: unknown, input: Partial<Parameters<typeof findCompanies>[0]> = {}, where: unknown = place) {
+  let sent: Record<string, unknown> | null = null
+  const got = await quiet(() => findCompanies({ query: 'Property managers', location: 'fixture', market: { country: 'CA' }, ...input }, { ask: async () => reply, fetch: async (url, init) => {
+    const u = new URL(String(url))
+    if (u.hostname.includes('nominatim')) return Response.json([where])
+    if (u.pathname === '/companies/categories') return Response.json({ release: recorded.release, tree: TREE })
+    sent = JSON.parse(String(init!.body)); return Response.json({ ...recorded, kept: recorded.total, with_website: 40, with_email: 20 })
+  } }))
+  return { got, sent: sent as Record<string, unknown> | null }
+}
+
+test('one search asks for its kinds inside the real boundary, without the seller, its rivals or companies already found', async () => {
+  const { got, sent } = await find({ buyer_categories: ['property_management'], seller_categories: ['caterer'], independent_only: false, places: ['Fixture One, Ontario, Canada'] }, { exclude: ['Known Company'], excludeSites: ['https://www.seller.example/about', null] })
+  assert.deepEqual(sent, { categories: ['property_management'], exclude_categories: ['caterer'], independent_only: false, places: [{ box: [43.05, -80.25, 43.47, -79.62], country: 'CA', shape: place.geojson }], first: 400, exclude_names: ['Known Company'], exclude_hosts: ['seller.example'] })
+  assert.equal(got!.list.total, recorded.total)
+  assert.equal(got!.best.length, recorded.rows.length)
+})
+
+test('no list is made for private buyers, an unstated place, or a same-named town in another country', async () => {
+  for (const [reply, where] of [[{ buyer_categories: [], places: ['Fixture Two'] }, place], [{ buyer_categories: ['restaurant'], places: [] }, place], [{ buyer_categories: ['restaurant'], places: ['Fixture Three'] }, { ...place, address: { country_code: 'us' } }]] as const) {
+    const { got, sent } = await find(reply, {}, where)
+    assert.equal(got, null); assert.equal(sent, null)
+  }
+})
+
+test('a listed company carries its email only as listed: no field says it is verified, ready, dated or a person\'s', async () => {
+  const [row] = (await companyPage(recorded.id, 0, 1, async () => Response.json({ rows: [{ ...recorded.rows[0], email: 'x@y.example', person: 'A Person', ready: true, date: '2026-12-01' }] })))!
+  assert.deepEqual(Object.keys(row).filter(k => /mail|person|ready|date|signal/.test(k)), ['listed_email'])
+  assert.ok(row.sources.length, 'the source of the record is kept')
+  assert.equal(await companyPage(recorded.id, 0, 1, async () => new Response('{}', { status: 404 })), null, 'a list no longer kept is said, not shown as empty')
+  const [link] = (await companyPage(recorded.id, 0, 1, async () => Response.json({ rows: [{ id: 'a', name: 'A', website: 'javascript:alert(1)' }, { id: 'b', name: 'B', website: 'https://goo.gl/maps/1', own_site: true }] })))!
+  assert.equal(link.website, null)
+})
+
+const LIST: CompanyList = { id: 'ab'.repeat(12), release: '2026-12-16.0', total: 1389, kept: 1389, with_website: 998, with_email: 473, places: ['Hamilton, Ontario, Canada'], kinds: ['property_management'] }
+const JOB = 'a'.repeat(24)
+const seed = () => {
+  const db = new Database(':memory:'); migrateAllSqlite(db)
+  db.prepare("INSERT INTO scan_jobs(id,user_id,business_name,industry,location,status,attempts,query,claimed_at) VALUES(?,'owner-a','Buyer search','offices','Oakville','running',1,'offices Oakville',CAST(strftime('%s','now') AS INTEGER))").run(JOB)
+  return { db, job: { id: JOB, user_id: 'owner-a', attempts: 1 } }
+}
+
+test('the list stays with its search through later progress, a full progress record and a failed end, for its own account only', async () => {
+  const { db, job } = seed()
+  saveCompanyList(db, job, LIST)
+  assert.equal((await readScanStatus(sqliteDb(db), 'owner-a', JOB))!.live, null, 'a list alone is not progress')
+  const long = { found: 40, checking: 1, confirmed: 0, companies: Array.from({ length: 40 }, (_, i) => ({ name: `${i} `.padEnd(80, 'é"'), state: 'waiting' as const })) }
+  saveLiveProgress(db, job, long)
+  assert.ok((db.prepare('SELECT length(live_progress) FROM scan_jobs').pluck().get() as number) <= 6000)
+  assert.ok((await readScanStatus(sqliteDb(db), 'owner-a', JOB))!.live!.companies.length > 10)
+  saveCompanyList(db, { ...job, attempts: 2 }, { ...LIST, total: 1 }); saveCompanyList(db, { ...job, user_id: 'owner-b' }, { ...LIST, total: 1 })
+  db.prepare("UPDATE scan_jobs SET status='failed', error='research_interrupted' WHERE id=?").run(JOB)
+  assert.deepEqual(await readCompanyList(sqliteDb(db), 'owner-a', JOB), { list: LIST, running: false })
+  assert.equal(await readCompanyList(sqliteDb(db), 'owner-b', JOB), undefined)
+  assert.equal(companyList({ ...LIST, id: '../../etc' }), null)
+})
+
+// ---- the search itself ----
+const contract = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, structured_outputs: true, schema_max_bytes: 4096, competitive_scope: 'end-buyer-v1', subscription_auth: true }
+async function search(town: string, { list = true, rows = recorded.rows, planFails = false, query = 'Property managers', readyAfter = Infinity } = {}) {
+  let webSearches = 0, pages = 0, saved: CompanyList | null = null, savedBeforeResearch = false
+  const asked: Record<string, number> = {}, researched = new Set<string>(), opened: string[] = []
+  const original = globalThis.fetch
+  globalThis.fetch = async (input, init) => {
+    const u = new URL(String(input))
+    if (u.hostname.includes('nominatim')) return Response.json([place])
+    if (u.pathname === '/health') return Response.json({ ...contract, ...(list ? { company_kinds: 'v1' } : {}) })
+    if (u.pathname === '/companies/categories') return list ? Response.json({ release: recorded.release, tree: TREE }) : new Response('404', { status: 404 })
+    if (u.pathname === '/companies') return Response.json({ ...recorded, kept: recorded.total, with_website: rows.length, with_email: 0, rows })
+    if (u.hostname === 'search.fixture.test') {
+      if (init?.method !== 'POST') return new Response('')
+      const { queries } = JSON.parse(String(init.body)); webSearches += queries.length
+      return Response.json(Object.fromEntries(queries.map((q: string) => [q, []])))
+    }
+    const body = JSON.parse(String(init?.body)), kind = body.response_kind as string
+    asked[kind] = (asked[kind] ?? 0) + 1
+    const say = (v: unknown) => Response.json({ text: JSON.stringify(v), model: contract.model, usage: { input_tokens: 1, output_tokens: 1 } })
+    if (kind === 'buyer_company_kinds') return say({ buyer_categories: ['property_management'], seller_categories: [], independent_only: false, places: [town] })
+    if (kind === 'buyer_venues') return say({ venues: [] })
+    if (kind === 'buyer_company_plan') return planFails ? say({ seller_category: '', buyer_types: [], search_queries: [] }) : say({ seller_category: 'window cleaning', buyer_kind: 'organisations', buyer_types: ['property managers', 'office landlords'], buyer_contacts: ['Property manager'], location: town, search_queries: ['one two', 'three four'], request_queries: [], rival_types: [], local_queries: [] })
+    savedBeforeResearch ||= !!saved
+    return say({ action: 'finish', queries: null, url: null, domain: null, record: null })
+  }
+  try {
+    const result = await quiet(() => runWithoutAccountSpend('test', () => runHermesDiscovery({ query: `${query} in ${town}`, offer: 'Window cleaning', market: { country: 'CA' } }, {
+      apiKey: 'unused', maxUsd: Infinity, readyTarget: 5, readYield: async () => ({ ready: researched.size > readyAfter ? 5 : 0 }) as never,
+      onCompanies: l => { saved = l },
+      readPage: async url => { pages++; opened.push(url); researched.add(new URL(url).hostname); return { url, title: 'Page', text: 'A page about the business and its buildings.', page_age: null } },
+    } as Parameters<typeof runHermesDiscovery>[1])))
+    return { result, webSearches, pages, asked, researched, opened, saved: saved as CompanyList | null, savedBeforeResearch }
+  } finally { globalThis.fetch = original }
+}
+
+test('with enough listed companies the web is not searched for companies, and research works through the list', async t => {
+  const before = await search('Before Town, Ontario, Canada', { list: false })
+  const after = await search('After Town, Ontario, Canada')
+  t.diagnostic(`web searches hunting for companies: ${before.webSearches} without the list, ${after.webSearches} with it (its research included); companies researched: ${before.researched.size} and ${after.researched.size}`)
+  assert.ok(before.webSearches > 10, 'without the list the search hunts on the web as before')
+  assert.equal(before.saved, null)
+  assert.equal(after.asked.buyer_candidates ?? 0, 0, 'no page is read to find companies in it')
+  assert.equal(after.saved!.total, recorded.total)
+  assert.ok(after.savedBeforeResearch, 'the list is saved before the first company is researched')
+  assert.ok(after.researched.size >= 30 && after.researched.size <= 45, `one search takes a bounded number of them: ${after.researched.size}`)
+  const own = recorded.rows.filter(r => r.own_site).map(r => new URL(String(r.website)).hostname)
+  assert.ok([...after.researched].slice(0, 3).every(h => own.slice(0, 6).includes(h)), 'best first')
+})
+
+// Found on dazl.ai 2026-12-23: 36 of the first 50 listed sites of a search were http:// and the reader refused each one unread, so
+// those companies were researched without their own website and never graded, and none could become ready.
+test('a website the listings store as http is opened over https, the only kind the page reader opens', async () => {
+  const none = { includeEmailLinks: true, includeNavigationLinks: true, allow: () => true, blocked: () => {} }
+  assert.deepEqual(await fetchPageDetailed('http://builder.example/', async () => null, AbortSignal.timeout(1000), none), { fail: 'refused' }, 'the reader itself takes https only')
+  const rows = recorded.rows.filter(r => r.own_site).slice(0, 6).map(r => ({ ...r, website: String(r.website).replace(/^https:/, 'http:') }))
+  const { opened } = await search('Http Town, Ontario, Canada', { rows })
+  const hosts = rows.map(r => new URL(r.website).hostname)
+  const own = opened.filter(u => hosts.includes(new URL(u).hostname))
+  assert.ok(own.length >= 3, `listed sites opened: ${own.length}`)
+  assert.deepEqual(own.filter(u => !u.startsWith('https://')), [])
+  assert.equal(readableSite('http://builder.example/about?x=1'), 'https://builder.example/about?x=1')
+  assert.equal(readableSite('https://builder.example/'), 'https://builder.example/')
+  assert.equal(readableSite('http://builder.example:8080/'), 'http://builder.example:8080/')
+})
+
+test('the research of the list stops once the search has the ready leads it was asked for', async () => {
+  const got = await search('Enough Town, Ontario, Canada', { readyAfter: 3 })
+  assert.ok(got.researched.size < 20, String(got.researched.size))
+})
+
+test('a short list is researched and the web is searched as well; a request about an event still starts on the web', async () => {
+  const few = await search('Few Town, Ontario, Canada', { rows: recorded.rows.slice(0, 5) })
+  assert.ok(few.webSearches > 10); assert.ok(few.researched.size >= 3)
+  for (const [town, query] of [
+    ['Event Town, Ontario, Canada', 'Property managers that opened in the last 90 days'],
+    ['Funding Town, Ontario, Canada', 'Property managers that just raised funding'],
+    ['Opening Town, Ontario, Canada', 'Property managers opening a new location'],
+  ] as const) {
+    const event = await search(town, { query })
+    assert.ok(event.webSearches > 10, `an event request starts on the web: ${query}`)
+    assert.equal(event.saved!.total, recorded.total)
+  }
+})
+
+test('the list is saved although the plan, and so the whole search, fails', async () => {
+  const got = await search('Failed Town, Ontario, Canada', { planFails: true })
+  assert.equal(got.result.stop, 'error')
+  assert.equal(got.saved!.total, recorded.total)
+})

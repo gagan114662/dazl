@@ -39,6 +39,7 @@ import { GET as jobsGET } from '../../app/api/scan/jobs/route.ts'
 import { GET as latestGET } from '../../app/api/scan/latest/route.ts'
 import { GET as statusGET } from '../../app/api/scan/status/route.ts'
 import { GET as rejectedGET } from '../../app/api/scan/rejected/route.ts'
+import { GET as companiesGET } from '../../app/api/scan/companies/route.ts'
 import { GET as outreachGET } from '../../app/api/outreach/route.ts'
 import { GET as inboxGET } from '../../app/api/outreach/inbox/route.ts'
 import { GET as followupsGET } from '../../app/api/outreach/followups/route.ts'
@@ -84,6 +85,8 @@ async function build() {
     db.prepare("UPDATE outreach_messages SET status='sent', sent_at=? WHERE tenant_id=? AND lead_id=?").run(now, t, lead)
     db.prepare("INSERT INTO outreach_signal_context(message_id,tenant_id,lead_id,scan_job_id,signal_kind,source_kind,captured_at) SELECT id,tenant_id,lead_id,?,?,'query',? FROM outreach_messages WHERE tenant_id=? AND lead_id=?").run(job, m.sig, now, t, lead)
     if (thread) db.prepare("INSERT INTO followup_messages(tenant_id,thread_id,step,status,created_at) VALUES(?,?,0,'sent',?)").run(t, thread, now)
+    // The company list of this tenant's search (#1910): none of it is kept here, so the read asks no other host.
+    db.prepare('UPDATE scan_jobs SET live_progress=? WHERE id=?').run(JSON.stringify({ list: { id: job, release: '2026-12-16.0', total: 9, kept: 0, with_website: 5, with_email: 2, places: [m.q], kinds: ['hotel'] } }), job)
     // A company this tenant rejected and this search then left out (GET /api/scan/rejected names it).
     const verdict = hex()
     db.prepare("INSERT INTO lead_feedback (id,tenant_id,version,verdict,level,reason,company_key,lead_id,job_id,created_at) VALUES (?,?,1,'reject','account','not_useful',?,?,?,?)").run(verdict, t, m.co.toLowerCase(), lead, job, now)
@@ -116,6 +119,7 @@ test('tenant read route inventory: A and B each get their own content, never the
     { name: 'GET /api/scan/latest', call: () => latestGET(), own: { A: [MA.q], B: [MB.q] } },
     { name: 'GET /api/scan/status', call: t => statusGET(get(`/api/scan/status?job_id=${j(t)}&passive=1`)), own: { A: [a.job], B: [b.job] }, id: h => statusGET(get(`/api/scan/status?job_id=${h}&passive=1`)) },
     { name: 'GET /api/scan/rejected', call: t => rejectedGET(get(`/api/scan/rejected?job_id=${j(t)}`)), own: { A: [MA.co, a.lead], B: [MB.co, b.lead] }, id: h => rejectedGET(get(`/api/scan/rejected?job_id=${h}`)) },
+    { name: 'GET /api/scan/companies', call: t => companiesGET(get(`/api/scan/companies?job_id=${j(t)}`)), own: { A: [MA.q], B: [MB.q] }, id: h => companiesGET(get(`/api/scan/companies?job_id=${h}`)) },
     // The one-campaign page: owner-scoped, read-only (covered by the byte-unchanged snapshot below).
     { name: 'GET /api/campaigns/[id]', call: t => campaignGET(get(`/api/campaigns/${j(t)}`), { params: Promise.resolve({ id: j(t) }) }), own: { A: [MA.q, MA.co, MA.subj], B: [MB.q, MB.co, MB.subj] }, id: h => campaignGET(get(`/api/campaigns/${h}`), { params: Promise.resolve({ id: h }) }) },
     { name: 'GET /api/outreach', call: () => outreachGET(), own: { A: [MA.subj], B: [MB.subj] } },
