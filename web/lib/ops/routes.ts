@@ -100,6 +100,7 @@ export const ROUTE_TEMPLATES: readonly string[] = [
   '/api/scan/commenters',
   '/api/scan/commenters/[batch]',
   '/api/scan/companies',
+  '/api/scan/companies/export',
   '/api/scan/csv',
   '/api/scan/csv/[batch]',
   '/api/scan/estimate',
