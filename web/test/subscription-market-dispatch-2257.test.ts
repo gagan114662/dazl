@@ -216,7 +216,7 @@ test('#2257: a request in German is dispatched exactly as the same request in En
   const a = await search(english, { query: 'Companies in Germany and Austria' }), b = await search(german, { query: 'Firmen in Deutschland und Österreich' })
   assert.deepEqual(german.posts, english.posts)
   assert.deepEqual([...new Set(english.posts.map(post => post.locale))].sort(), ['de-AT', 'de-DE'])
-  assert.deepEqual(b.markets?.map(({ original: _, ...m }) => m), a.markets?.map(({ original: _, ...m }) => m))
+  assert.deepEqual(b.markets?.map(m => ({ ...m, original: null })), a.markets?.map(m => ({ ...m, original: null })))
   assert.deepEqual(b.markets?.map(m => [m.country, m.original, m.queries]), [['DE', 'Firmen in Deutschland und Österreich', 4], ['AT', 'Firmen in Deutschland und Österreich', 4]])
 })
 

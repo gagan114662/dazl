@@ -176,7 +176,7 @@ test('#2257: a request in English and the same request in German ask the same ma
   ])
   assert.deepEqual(b.queries, a.queries)
   assert.deepEqual([...b.locales], [...a.locales])
-  assert.deepEqual(b.markets.map(({ original: _, ...m }) => m), a.markets.map(({ original: _, ...m }) => m))
+  assert.deepEqual(b.markets.map(m => ({ ...m, original: null })), a.markets.map(m => ({ ...m, original: null })))
   assert.deepEqual(b.markets.map(m => [m.country, m.locale, m.original, m.queries]), [['DE', 'de-DE', 'Firmen in Deutschland und Österreich', 4], ['AT', 'de-AT', 'Firmen in Deutschland und Österreich', 4]])
 })
 
