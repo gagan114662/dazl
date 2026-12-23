@@ -17,8 +17,8 @@ function retryKey(jobId: string, name: string) {
 }
 
 // A search saved without its own offer is retried with the offer a new search with that request gets (POST /api/scan).
-// offer_conflict says there is none: incomplete with nothing saved means the workspace has no usable offer; any other
-// conflict means the request names, or withdraws, a different offer from the saved one.
+// offer_conflict says there is none: with nothing in saved, Settings has no offer it can use (none, or one cut short);
+// with one, the request names, withdraws or leaves unclear a different offer from it.
 export function retryProblem(status: number, result: unknown) {
   const answer = result && typeof result === 'object' ? result as Record<string, unknown> : {}
   const reason = answer.error
@@ -26,9 +26,9 @@ export function retryProblem(status: number, result: unknown) {
   if (status === 401) return 'Sign in again to continue.'
   if (status === 403) return 'Ask the workspace owner for permission to start searches.'
   if (reason === 'original_request_missing') return 'This search was saved without its request, so it can’t run again. Start a new search from Home.'
-  if (reason === 'offer_conflict') return answer.incomplete === true && !answer.saved
-    ? 'We don’t know what you sell, so this search can’t run again yet. Add what you sell in Settings, then try again.'
-    : 'This search’s request doesn’t match what you sell in Settings. Start a new search from Home to choose which offer it is for.'
+  if (reason === 'offer_conflict') return answer.saved
+    ? 'This search’s request doesn’t match what you sell in Settings. Update Settings or start a new search from Home.'
+    : 'What you sell is missing or unclear in Settings, so this search can’t run again yet. Update it in Settings, then try again.'
   if (reason === 'original_controls_unavailable') return 'We couldn’t recover your original audience and limits. Start a new search to review them.'
   if (reason === 'invalid_revision') return 'Choose a different description between 3 and 600 characters, or start a new search.'
   if (status === 404) return 'This search is no longer available. Open Leads to choose another search.'

@@ -55,10 +55,13 @@ function UnfinishedSearches({ runs, jobs }: { runs: UnfinishedRun[]; jobs: unkno
       </summary>
       {groups.map(kind => {
         const rows = runs.filter(u => action(u) === kind)
+        // A review row with a request shown came from an answer without the Try again flag, so its reason is not known.
         const reason = kind === 'storage' ? rows[0].text : kind === 'limit'
           ? (rows.length === 1 ? 'This search hit its spending limit.' : 'These searches hit their spending limits.')
           : kind === 'review'
-            ? 'This search was saved without its request, so it can’t run again. Review it, then start a new search.'
+            ? rows.some(u => briefs.get(u.id)) ? 'Review the original search before starting another.'
+              : rows.length === 1 ? 'This search was saved without its request, so it can’t run again. Review it, then start a new search.'
+                : 'These searches were saved without their requests, so they can’t run again. Review them, then start a new search.'
             : (rows.length === 1 ? 'A problem interrupted this search.' : 'A problem interrupted these searches.') + ' Retrying uses the original request.'
         return <div key={kind} className="home-group">
           <p id={`search-${kind}`}>{reason}</p>

@@ -44,7 +44,7 @@ test('#2124 history offers Try again for every search that kept its request, its
     if (id === noRequest) { await assert.rejects(retrySearchBody(store, 'A', id), /original_request_missing/); continue }
     const body = await retrySearchBody(store, 'A', id)
     assert.equal(body?.query, 'Example search')
-    assert.equal(body?.offer, id === missing || id === empty ? undefined : id === modern ? 'private offer' : 'private seller', 'a saved offer is sent; a search saved without one gets its offer from POST /api/scan')
+    assert.equal(body?.offer, id === modern ? 'private offer' : undefined, 'a reviewed offer is sent; a search saved without one gets its offer from POST /api/scan')
   }
   assert.doesNotMatch(JSON.stringify(jobs), /private/)
   db.close()

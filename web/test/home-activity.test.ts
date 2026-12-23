@@ -83,15 +83,19 @@ test('Home requires the server\'s Try again flag and never infers it from privat
   assert.doesNotMatch(html, /<button|Try again|private legacy seller|private offer/)
   assert.equal(html.match(/data-testid="unfinished-review"/g)?.length, 3)
   for (const i of [1, 2, 3]) assert.ok(html.includes(`href="/app/leads?job_id=${failure(i).id}"`))
+  assert.match(html, />Review the original search before starting another\.<\/p>/, 'a request is shown, so the reason is not that it is missing')
+  assert.doesNotMatch(html, /without (its|their) request/)
 })
 
 test('#2124 Home keeps eligible searches retryable, an unrecorded cost included, and says why one saved without its request is not', () => {
-  const html = render([failure(1), { ...failure(2), can_retry: false }, { ...failure(3), error: 'accounting_failed' }])
+  const html = render([failure(1), { ...failure(2), query: null, can_retry: false }, { ...failure(3), error: 'accounting_failed' }])
   assert.equal(html.match(/data-testid="unfinished-rerun"/g)?.length, 2)
   assert.equal(html.match(/data-testid="unfinished-review"/g)?.length, 1)
   assert.ok(html.includes(`href="/app/leads?job_id=${failure(2).id}"`))
   assert.match(html, />This search was saved without its request, so it can’t run again\. Review it, then start a new search\.<\/p>/)
   assert.doesNotMatch(html, /Retry is unavailable/)
+  const two = render([{ ...failure(1), query: null, can_retry: false }, { ...failure(2), query: '', can_retry: false }])
+  assert.match(two, />These searches were saved without their requests, so they can’t run again\. Review them, then start a new search\.<\/p>/)
 })
 
 test('An empty workspace, cancellations and old failures stay quiet', () => {

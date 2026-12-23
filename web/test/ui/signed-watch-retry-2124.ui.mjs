@@ -122,7 +122,7 @@ try {
     assert.equal((await retried).status(), 409)
     const alert = panel.getByRole('alert')
     await alert.waitFor()
-    assert.equal(await alert.innerText(), 'We don’t know what you sell, so this search can’t run again yet. Add what you sell in Settings, then try again.')
+    assert.equal(await alert.innerText(), 'What you sell is missing or unclear in Settings, so this search can’t run again yet. Update it in Settings, then try again.')
     assert.equal(new URL(page.url()).pathname, '/app')
     await shoot(page, 'home-no-offer-saved')
     assert.deepEqual(jobs(bare), bare0, 'nothing queued')

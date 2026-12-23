@@ -63,13 +63,13 @@ const jobCount = () => (raw.prepare('SELECT count(*) AS n FROM scan_jobs').get()
 type JobRow = { query: string; icp: string | null; run_budget: string | null; offer: string | null; offer_set_at: number | null; seller: string | null; watch_id: string | null; status: string }
 const job = (id: string) => raw.prepare('SELECT query, icp, run_budget, offer, offer_set_at, seller, watch_id, status FROM scan_jobs WHERE id = ?').get(id) as JobRow
 // A watch run as the scheduler makes it: the watch's request, profile and limits, and no offer of its own.
-async function watchRun(tenant: string): Promise<string> {
-  const { watch } = await createWatch(db, tenant, QUERY, JSON.stringify(ICP), BUDGET.ok ? BUDGET.value : null, now - 8 * 86400)
+async function watchRun(tenant: string, query = QUERY): Promise<string> {
+  const { watch } = await createWatch(db, tenant, query, JSON.stringify(ICP), BUDGET.ok ? BUDGET.value : null, now - 8 * 86400)
   assert.ok(watch)
   assert.equal((await runDueWatches(db, { now: now - 3600 })).ran, 1)
   const { id } = raw.prepare('SELECT id FROM scan_jobs WHERE watch_id = ?').get(watch.id) as { id: string }
   const saved = job(id)
-  assert.deepEqual([saved.offer, saved.seller, saved.query], [null, null, QUERY], 'the scheduler saved this run without an offer')
+  assert.deepEqual([saved.offer, saved.seller, saved.query], [null, null, query], 'the scheduler saved this run without an offer')
   return id
 }
 // An older search, saved before searches kept an offer of their own.
@@ -112,7 +112,13 @@ test('#2124 with nothing saved about what the workspace sells, Try again starts 
   const r = await retry(N, id)
   assert.deepEqual(r, { status: 409, body: { error: 'offer_conflict', stated: null, saved: '', incomplete: true } })
   assert.equal(jobCount(), before, 'nothing queued')
-  assert.equal(button.retryProblem(r.status, r.body), 'We don’t know what you sell, so this search can’t run again yet. Add what you sell in Settings, then try again.')
+  assert.equal(button.retryProblem(r.status, r.body), 'What you sell is missing or unclear in Settings, so this search can’t run again yet. Update it in Settings, then try again.')
+  // a request that names its own offer is refused the same way: nothing in Settings to check it against
+  const named = olderSearch(N, 'Selling CRM setup to clinics in Fixtureville', null), saved = jobCount()
+  const n = await retry(N, named)
+  assert.deepEqual(n, { status: 409, body: { error: 'offer_conflict', stated: 'CRM setup', saved: '', incomplete: true } })
+  assert.equal(jobCount(), saved)
+  assert.equal(button.retryProblem(n.status, n.body), 'What you sell is missing or unclear in Settings, so this search can’t run again yet. Update it in Settings, then try again.')
 })
 
 test('#2124 an older search whose request names another offer than the saved one starts nothing and says why', async () => {
@@ -121,15 +127,28 @@ test('#2124 an older search whose request names another offer than the saved one
   const r = await retry(W, id)
   assert.deepEqual(r, { status: 409, body: { error: 'offer_conflict', stated: 'CRM setup', saved: SELLS } })
   assert.equal(jobCount(), before)
-  assert.equal(button.retryProblem(r.status, r.body), 'This search’s request doesn’t match what you sell in Settings. Start a new search from Home to choose which offer it is for.')
+  assert.equal(button.retryProblem(r.status, r.body), 'This search’s request doesn’t match what you sell in Settings. Update Settings or start a new search from Home.')
 })
 
-test('#2124 an older search saved with only a long profile line runs again with that line\'s offer, without its website', async () => {
-  const offer = 'Bookkeeping and payroll for small clinics, dental offices and physiotherapy practices, with monthly reports'
-  const id = olderSearch(W, 'Clinics in Fixtureville hiring an office manager', `${offer} - https://${'clinic-'.repeat(20)}books.example`)
+test('#2124 an older search that kept only an earlier profile line runs again for what the workspace sells now, not marked as reviewed', async () => {
+  const id = olderSearch(W, 'Clinics in Fixtureville hiring an office manager', `Payroll for dental offices - https://${'clinic-'.repeat(20)}books.example`)
   const r = await retry(W, id)
   assert.equal(r.status, 202, JSON.stringify(r.body))
-  assert.equal(job(r.body.job_id as string).offer, offer)
+  const again = job(r.body.job_id as string)
+  assert.deepEqual([again.offer, again.offer_set_at, again.seller], [null, null, LINE], 'never the old line or its website, and nothing later runs of this request would reuse')
+  assert.deepEqual(await readPlayOffer(db, W, r.body.job_id as string), { offer: SELLS, source: 'recorded', conflict: null })
+  finish(r.body.job_id as string)
+})
+
+test('#2124 a watch run saved without an offer runs again with the offer the person confirmed for its request since', async () => {
+  const query = 'Clinics in Fixtureville hiring a practice manager'
+  const id = await watchRun(W, query)
+  fail(id, 'source_error')
+  const chosen = randomBytes(12).toString('hex')
+  raw.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, query, seller, offer, offer_set_at, status, created_at) VALUES (?, ?, 'x', '(from request)', '-', ?, ?, 'Payroll for small clinics', ?, 'done', ?)").run(chosen, W, query, LINE, now - 60, now - 60)
+  const r = await retry(W, id)
+  assert.equal(r.status, 202, JSON.stringify(r.body))
+  assert.equal(job(r.body.job_id as string).offer, 'Payroll for small clinics')
   finish(r.body.job_id as string)
 })
 
