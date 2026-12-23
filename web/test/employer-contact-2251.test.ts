@@ -299,3 +299,15 @@ for (const firstPass of [false, true]) test(`#2251 formerly worked does not veto
   if (firstPass) assert.equal((await checkEmailSource({ ...candidate, company }, [page])).email, email)
   else assert.equal(verifyContact({ company, domain: candidate.domain, person: null } as never, candidate, new Map([[url, page]])).email, email)
 })
+
+for (const parent of [false, true]) test(`#2251 structured records retain the owner's ${parent ? 'parent-company' : 'agent brokerage'} wording`, async () => {
+  const { checkEmailSource } = await import('../lib/discover/check.ts')
+  const company = parent ? 'Harbor Works' : 'Alex Ellis Realty', employer = parent ? 'Harbor Group' : 'Alder Brokerage'
+  const domain = parent ? 'harbor-works.example' : 'alexellis.example', url = `https://${domain}/team`, email = parent ? 'alex@harbor-group.example' : 'alex@alder.example'
+  const title = parent ? 'Director' : 'Realtor'
+  const candidate = { domain, person: 'Alex Ellis', title, person_source_url: url, email, email_source_url: url, linkedin_url: null }
+  const wording = parent ? `Director with the parent company ${employer}` : `Realtor with ${employer}`
+  const page = { url, title: 'Contact', page_age: null, text: `${company}. Alex Ellis ${wording} ${email}`, structured_contacts: [{ name: 'Alex Ellis', role: title, employer, email }] }
+  assert.equal((await checkEmailSource({ ...candidate, company }, [page])).email, email)
+  assert.equal(verifyContact({ company, domain, person: null } as never, candidate, new Map([[url, page]])).email, email)
+})
