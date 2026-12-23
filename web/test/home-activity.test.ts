@@ -4,7 +4,7 @@ import * as history from '../lib/scan/unfinished-runs.ts'
 import { renderHomePanel } from './helpers/home-panel.ts'
 
 const empty = { since: 100, window_days: 30, tiles: { leads: 0, contacted: 0, replied: 0, interested: 0 }, by_signal: [], companies: 0, unnamed_leads: 0, latest_leads: [], latest_replies: [] }
-const failure = (i: number) => ({ id: String(i).repeat(24), created_at: 100 + i, status: 'failed', query: 'Request ' + i, has_retry_offer: true, error: 'provider_rejected' })
+const failure = (i: number) => ({ id: String(i).repeat(24), created_at: 100 + i, status: 'failed', query: 'Request ' + i, can_retry: true, error: 'provider_rejected' })
 const render = (jobs: unknown[] | 'failed' | null, results: unknown = empty, ready: unknown = { ready: 0, judged: 1 }) => renderHomePanel(results, ready, jobs)
 
 test('Home prioritizes results and folds recent interruptions into one explanation, with one retry per request', () => {
@@ -43,22 +43,28 @@ test('#2124 Spending limits lead to support, missing requests to read-only revie
   assert.equal(html.match(/data-testid="unfinished-review"/g)?.length, 1)
 })
 
-test('Home requires an explicit original offer flag and never infers it from private text', () => {
+test('Home requires the server\'s Try again flag and never infers it from private text', () => {
   const html = render([
-    { ...failure(1), has_retry_offer: false },
-    { ...failure(2), has_retry_offer: undefined, seller: 'private legacy seller', offer: 'private offer' },
-    { ...failure(3), has_retry_offer: 'true' },
+    { ...failure(1), can_retry: false },
+    { ...failure(2), can_retry: undefined, seller: 'private legacy seller', offer: 'private offer' },
+    { ...failure(3), can_retry: 'true' },
   ])
   assert.doesNotMatch(html, /<button|Try again|private legacy seller|private offer/)
   assert.equal(html.match(/data-testid="unfinished-review"/g)?.length, 3)
   for (const i of [1, 2, 3]) assert.ok(html.includes(`href="/app/leads?job_id=${failure(i).id}"`))
+  assert.match(html, />Review the original search before starting another\.<\/p>/, 'a request is shown, so the reason is not that it is missing')
+  assert.doesNotMatch(html, /without (its|their) request/)
 })
 
-test('#2124 Home keeps eligible searches retryable, an unrecorded cost included, alongside a missing offer', () => {
-  const html = render([failure(1), { ...failure(2), has_retry_offer: false }, { ...failure(3), error: 'accounting_failed' }])
+test('#2124 Home keeps eligible searches retryable, an unrecorded cost included, and says why one saved without its request is not', () => {
+  const html = render([failure(1), { ...failure(2), query: null, can_retry: false }, { ...failure(3), error: 'accounting_failed' }])
   assert.equal(html.match(/data-testid="unfinished-rerun"/g)?.length, 2)
   assert.equal(html.match(/data-testid="unfinished-review"/g)?.length, 1)
   assert.ok(html.includes(`href="/app/leads?job_id=${failure(2).id}"`))
+  assert.match(html, />This search was saved without its request, so it can’t run again\. Review it, then start a new search\.<\/p>/)
+  assert.doesNotMatch(html, /Retry is unavailable/)
+  const two = render([{ ...failure(1), query: null, can_retry: false }, { ...failure(2), query: '', can_retry: false }])
+  assert.match(two, />These searches were saved without their requests, so they can’t run again\. Review them, then start a new search\.<\/p>/)
 })
 
 test('An empty workspace, cancellations and old failures stay quiet', () => {
