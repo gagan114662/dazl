@@ -1,4 +1,5 @@
 import asyncio
+import gzip
 import json
 import tempfile
 import unittest
@@ -153,8 +154,74 @@ class Service(unittest.IsolatedAsyncioTestCase):
                                      'a join made for another release of the base is not this company')
                     self.assertFalse(any('members' in r for r in rows))
                 (Path(folder) / 'signals.sqlite').write_bytes(b'not a database' * 100)
-                broken = await (await client.get(f"/companies/{made['id']}?offset=0&limit=5")).json()
-                self.assertEqual([(r['id'], r['signals']) for r in broken['rows']], [('c', []), ('b', []), ('d', [])], 'a store that cannot be read adds nothing')
+                broken = await (await client.post('/companies', json={**question(), 'first': 5})).json()
+                self.assertEqual([(r['id'], r['signals']) for r in broken['rows']], [('b', []), ('d', []), ('c', [])], 'a store that cannot be read adds nothing')
+
+    async def test_a_whole_list_is_one_read_of_its_kept_file_passed_on_as_it_arrives(self):
+        # #2550: a page re-reads the list from its start, so a whole list read in pages costs time that grows with its square.
+        from aiohttp.test_utils import TestClient, TestServer
+        import transport_launcher
+
+        def read(release, spec):
+            return [row(f'{i:05}', f'Hôtel {i}', email=f'desk{i}@hotel{i}.example' if i % 3 else None) for i in range(3000)], False
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / 'categories.json').write_text(json.dumps({'release': '2026-12-16.0', 'tree': TREE}))
+            async with TestServer(base.app(base.Base(folder, read))) as inner:
+                # auto_decompress off: the bytes as the search service sends them, so they can be held against the file on disk.
+                async with TestClient(TestServer(transport_launcher.search_app(companies=str(inner.make_url('')).rstrip('/'))), auto_decompress=False) as client:
+                    made = await (await client.post('/companies', json=question())).json()
+                    whole = await client.get(f"/companies/{made['id']}/rows")
+                    self.assertEqual(whole.status, 200)
+                    self.assertEqual((whole.headers['Content-Type'], whole.headers['Content-Encoding']), ('application/x-ndjson', 'gzip'))
+                    sent = await whole.read()
+                    kept = (Path(folder) / 'lists' / f"{made['id']}.gz").read_bytes()
+                    self.assertEqual(sent, kept)
+                    self.assertEqual(int(whole.headers['Content-Length']), len(kept))
+                    head, *rows = [json.loads(line) for line in gzip.decompress(sent).decode().splitlines()]
+                    self.assertEqual((head['id'], head['kept'], head['with_email']), (made['id'], 3000, 2000))
+                    paged = []
+                    for offset in range(0, 3000, base.MAX_PAGE):
+                        paged += (await (await client.get(f"/companies/{made['id']}?offset={offset}&limit={base.MAX_PAGE}")).json())['rows']
+                    self.assertEqual(rows, paged)
+                    gone = await client.get(f"/companies/{'0' * 24}/rows")
+                    self.assertEqual((gone.status, json.loads(await gone.read())), (404, {'error': 'list_not_kept'}))
+            async with TestClient(TestServer(base.app(base.Base(folder, read)))) as direct:
+                self.assertEqual((await direct.get('/companies/not-a-list/rows')).status, 400)
+
+    async def test_the_search_service_passes_a_whole_list_on_while_it_comes_and_breaks_with_it(self):
+        from aiohttp import ClientPayloadError, web
+        from aiohttp.test_utils import TestClient, TestServer
+        import transport_launcher
+        body = gzip.compress(b''.join(json.dumps({'id': f'{i:05}', 'name': f'Hotel {i}'}).encode() + b'\n' for i in range(2000)))
+        more, cut = asyncio.Event(), {'at': None}
+
+        async def rows(request):
+            out = web.StreamResponse(headers={'Content-Type': 'application/x-ndjson', 'Content-Encoding': 'gzip'})
+            out.content_length = len(body)
+            await out.prepare(request)
+            await out.write(body[:100])
+            await more.wait()
+            if cut['at']:
+                await out.write(body[100:cut['at']])
+                request.transport.close()
+                return out
+            await out.write(body[100:])
+            return out
+        inner_app = web.Application()
+        inner_app.router.add_get('/companies/{id}/rows', rows)
+        async with TestServer(inner_app) as inner:
+            async with TestClient(TestServer(transport_launcher.search_app(companies=str(inner.make_url('')).rstrip('/'))), auto_decompress=False) as client:
+                answer = await client.get(f"/companies/{'a' * 24}/rows")
+                # The first bytes are here while the company base still holds the rest: nothing waits for the whole list.
+                first = await asyncio.wait_for(answer.content.read(100), 5)
+                more.set()
+                self.assertEqual(first + await answer.read(), body)
+                more.clear()
+                cut['at'] = 500
+                broken = await client.get(f"/companies/{'a' * 24}/rows")
+                more.set()
+                with self.assertRaises(ClientPayloadError):
+                    await broken.read()
 
     async def test_without_the_service_the_search_service_says_so(self):
         from aiohttp.test_utils import TestClient, TestServer

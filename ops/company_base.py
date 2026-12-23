@@ -332,18 +332,22 @@ class Base:
     def build(self, raw, first=0):
         data = self.release()
         spec = clean_spec(raw, tree_names(data['tree']))
-        # The list's order follows the signals joined to it (below), so a store written since makes it a new list.
+        # The list carries the signals joined to its companies and is ordered by them (below), so a store written since makes it a new list.
         signals = self.signals.stat().st_mtime_ns if self.signals.exists() else None
         key = hashlib.sha256(json.dumps([VERSION, CONFIDENCE, data['release'], spec, signals], sort_keys=True).encode()).hexdigest()[:24]
         if not (self.lists / f'{key}.gz').exists():
             began = time.monotonic()
             found, more = self.read(data['release'], spec)
             rows = arrange(found, spec)
-            # A company with a dated signal comes first, the newest first: the search researches the top of the list, and such a company
-            # can be shown with a reason to reach out now. Among the rest, and among equal days, the order of arrange stands.
+            # Each company keeps its newest signals, those joined to any listing merged into it. One with a dated signal comes first, the
+            # newest first: the search researches the top of the list, and such a company can be shown with a reason to reach out now.
+            # Among the rest, and among equal days, the order of arrange stands.
             joined = self.joined(data['release'], [i for r in rows for i in r['members']])
-            newest = {r['id']: max((s['date'] for i in r['members'] for s in joined.get(i, [])), default='') for r in rows}
-            rows.sort(key=lambda r: newest[r['id']], reverse=True)
+            for r in rows:
+                got = {(s['source'], s['id']): s for i in r['members'] for s in joined.get(i, [])}
+                r['signals'] = [{k: s[k] for k in ('source', 'id', 'kind', 'date', 'url')}
+                                for s in sorted(got.values(), key=lambda s: s['date'], reverse=True)[:SIGNALS_PER_ROW]]
+            rows.sort(key=lambda r: r['signals'][0]['date'] if r['signals'] else '', reverse=True)
             head = {'id': key, 'release': data['release'], 'total': len(rows), 'listings': len(found), 'kept': min(len(rows), MAX_ROWS), 'more': more,
                     'with_website': sum(r['own_site'] for r in rows), 'with_email': sum(bool(r['email']) for r in rows),
                     'seconds': round(time.monotonic() - began, 1)}
@@ -352,9 +356,7 @@ class Base:
             with gzip.open(part, 'wt', encoding='utf-8', compresslevel=5) as f:
                 f.write(json.dumps(head) + '\n')
                 for r in rows[:MAX_ROWS]:
-                    # The ids of every listing merged into the row, for the signals joined to any of them (signed, below).
-                    members = {'members': r['members']} if len(r['members']) > 1 else {}
-                    f.write(json.dumps({**shown(r), **members}, ensure_ascii=False) + '\n')
+                    f.write(json.dumps({**shown(r), 'signals': r['signals']}, ensure_ascii=False) + '\n')
             part.replace(self.lists / f'{key}.gz')
             self.trim(key)
         return self.page(key, 0, first)
@@ -370,7 +372,7 @@ class Base:
             os.utime(path)  # a list somebody still opens is kept longest
         except FileNotFoundError:
             raise Unusable('list_not_kept') from None
-        return {**head, 'offset': offset, 'rows': self.signed(head['release'], rows)}
+        return {**head, 'offset': offset, 'rows': rows}
 
     def joined(self, release, ids):
         """{listing id: the dated signals joined to it, newest first} (ops/company_signals.py). Signals only add to a list and never decide
@@ -388,14 +390,17 @@ class Base:
             print(f'company_signals_unread kind={type(error).__name__}', file=sys.stderr, flush=True)
             return {}
 
-    def signed(self, release, rows):
-        """Each row with the dated signals joined to its company, newest first, as they are when the page is read."""
-        found = self.joined(release, [i for r in rows for i in r.get('members') or [r['id']]])
-        for r in rows:
-            got = {(s['source'], s['id']): s for i in r.pop('members', None) or [r['id']] for s in found.get(i, [])}
-            r['signals'] = [{k: s[k] for k in ('source', 'id', 'kind', 'date', 'url')}
-                            for s in sorted(got.values(), key=lambda s: s['date'], reverse=True)[:SIGNALS_PER_ROW]]
-        return rows
+    def whole(self, key):
+        """The kept file itself, opened for reading. Still open, it stays readable when trim removes it, so its time is set
+        through the open file."""
+        if not isinstance(key, str) or not ID.fullmatch(key):
+            raise Unusable('invalid_list')
+        try:
+            f = (self.lists / f'{key}.gz').open('rb')
+        except FileNotFoundError:
+            raise Unusable('list_not_kept') from None
+        os.utime(f.fileno())
+        return f
 
     def trim(self, keep, most=STORE_BYTES):
         files = sorted(((p.stat().st_mtime, p.stat().st_size, p) for p in self.lists.glob('*.gz')), reverse=True)
@@ -444,13 +449,16 @@ def app(base=None):
     base = base or Base()
     reading = asyncio.Semaphore(1)  # one read of the copy at a time: it may use 1.5 GB and the service has 2.5 GB
 
+    def refused(error):
+        code = str(error)
+        return web.json_response({'error': code}, status=503 if code == 'categories_not_read' else 404 if code == 'list_not_kept' else 400)
+
     def answer(work):
         async def handler(request):
             try:
                 return web.json_response(await work(request))
             except Unusable as error:
-                code = str(error)
-                return web.json_response({'error': code}, status=503 if code == 'categories_not_read' else 404 if code == 'list_not_kept' else 400)
+                return refused(error)
             except Exception as error:
                 print(f'company_base_failed kind={type(error).__name__}', file=sys.stderr, flush=True)
                 return web.json_response({'error': 'company_base_unavailable'}, status=503)
@@ -478,10 +486,28 @@ def app(base=None):
             raise Unusable('invalid_page') from None
         return await asyncio.to_thread(base.page, request.match_info['id'], offset, limit)
 
+    async def rows(request):
+        # The whole list in one read: the kept file as it is on disk, its head line first, then every row in order. It stays
+        # compressed, so the tunnel carries about a fifth of the bytes. Content-Length is the file's size, so a cut-off answer is
+        # seen as one by the reader. An error once the answer has begun closes the connection instead of ending it cleanly.
+        try:
+            f = await asyncio.to_thread(base.whole, request.match_info['id'])
+        except Unusable as error:
+            return refused(error)
+        with f:
+            out = web.StreamResponse(headers={'Content-Type': 'application/x-ndjson', 'Content-Encoding': 'gzip'})
+            out.content_length = os.fstat(f.fileno()).st_size
+            await out.prepare(request)
+            while chunk := await asyncio.to_thread(f.read, 1 << 16):
+                await out.write(chunk)
+            await out.write_eof()
+        return out
+
     out = web.Application(client_max_size=2_000_000)
     out.router.add_get('/companies/categories', answer(categories))
     out.router.add_post('/companies', answer(build))
     out.router.add_get('/companies/{id}', answer(page))
+    out.router.add_get('/companies/{id}/rows', rows)
     return out
 
 
