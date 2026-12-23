@@ -66,6 +66,9 @@ test('a place is named once in the suggested audience', () => {
   assert.equal(audience(['Porto hotels', 'Restaurants (Porto)', 'Cafes near Porto'], ['Porto, Portugal', 'Porto']), 'Hotels, Restaurants and Cafes, Porto, Portugal')
   assert.equal(audience(['Clinics in Lyon and Nice', 'Clinics'], ['Lyon', 'Nice'], ['Healthcare in Lyon']), 'Clinics in Healthcare, Lyon and Nice')
   assert.equal(audience(['Cliniques à Lyon'], ['Lyon']), 'Cliniques, Lyon')
+  // dazl.ai, 2026-12-23: the place sat in front of "who ...", and was said again on the Where line
+  assert.equal(audience(["Employers in Kingston who want to support staff who cycle", "Residents of apartment buildings in Kingston, Ontario who commute by bicycle"], ["Kingston, Ontario"]), "Employers who want to support staff who cycle and Residents of apartment buildings who commute by bicycle, Kingston, Ontario")
+  assert.equal(audience(["Alumni of Porto who run cafes"], ["Porto"]), "Alumni of Porto who run cafes, Porto")
   // a place that is part of a name, or that the audience does not end with, stays
   assert.equal(audience(['New York Times subscribers', 'Hotels in Rome'], ['New York']), 'New York Times subscribers and Hotels in Rome, New York')
   assert.equal(audience(['Homeowners in Hamilton'], []), 'Homeowners in Hamilton')
