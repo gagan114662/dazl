@@ -145,14 +145,14 @@ function foldPage(url: string, raw: string): FoldedPage {
 }
 
 // Where the name stands on the page, as places in the page text: its words in order, with at most two short words between
-// them (a middle initial, "van", "de").
+// them (a middle initial, "van", "de"). A name written without spaces (Chinese, Japanese, Korean) is one whole word.
 function namePlaces(page: FoldedPage, name: string): number[] {
   return nameSpans(page, name).map(([from]) => from)
 }
 // The same, each as where the name starts and ends in the page text.
 function nameSpans(page: FoldedPage, name: string): [number, number][] {
   const words = letters(name).split(' ').filter(Boolean)
-  if (words.length < 2) return []
+  if (words.length < 2 && !isPersonName(name)) return []
   const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${words.map(escape).join('(?: [\\p{L}\\p{N}]{1,3}){0,2} ')}(?![\\p{L}\\p{N}])`, 'gu')
   return [...page.folded.matchAll(pattern)].map(m => spanOf(page, m))
 }
@@ -256,9 +256,10 @@ export function answerLines(answer: string): Map<string, Reply> {
 // The model's answer for one prompt, checked against the companies' own pages.
 export function readTeamAnswer(answer: string, companies: TeamCompany[]): TeamRead[] {
   const replies = answerLines(answer)
-  // An answer with words in it and not one person or inbox line (a refusal, prose) was not read: its companies get no rows, rather
-  // than rows that say their pages name nobody. An empty answer is the instructions' own answer for pages that name nobody.
-  if (!replies.size && answer.split(/\r?\n/).some(line => line.trim() && !/^\s*```/.test(line))) throw new Error('model_response_invalid')
+  // An answer with words in it and not one person or inbox line for a company it asked about (a refusal, prose, lines numbered for
+  // companies the question did not hold) was not read: its companies get no rows, rather than rows that say their pages name
+  // nobody. An empty answer is the instructions' own answer for pages that name nobody.
+  if (!companies.some((_, index) => replies.has(String(index + 1))) && answer.split(/\r?\n/).some(line => line.trim() && !/^\s*```/.test(line))) throw new Error('model_response_invalid')
   return companies.map((company, index) => checkCompany(company, replies.get(String(index + 1)) ?? { people: [], inboxes: [] }))
 }
 
@@ -303,17 +304,18 @@ function checkCompany(company: TeamCompany, reply: Reply): TeamRead {
     sides.set(page, before <= after)
     return before <= after
   }
-  // Lines of the pages that may be a person's name (two to five words, no digits or address), for an address made of a name the
-  // read did not list. A line taken for a name that is not one only keeps an address from someone; it never gives one.
+  // Lines of the pages that may be a person's name (two to five words or one written without spaces, no digits or address), for
+  // an address made of a name the read did not list. A line taken for a name that is not one only keeps an address from someone;
+  // it never gives one.
   let printed: string[] | null = null
   const printedNames = () => printed ??= [...new Set(pages.flatMap(pg => pg.raw.split(/\r?\n/)).map(l => l.replace(/\s+/g, ' ').trim())
-    .filter(l => l.length <= 60 && !/[\d@]/.test(l) && l.split(' ').length >= 2 && l.split(' ').length <= 5 && isPersonName(l)))]
+    .filter(l => l.length <= 60 && !/[\d@]/.test(l) && l.split(' ').length <= 5 && isPersonName(l)))]
   // Name lines the read did not list, for the entries an address can stand in (inOwnEntry): written as names are, every word
-  // capitalised but a joining word, and not a listed person's title, a job title or the company's own name. A line taken for a
-  // name that is not one only keeps an address from someone.
+  // capitalised but a joining word (or in a script with no capitals), and not a listed person's title, a job title or the
+  // company's own name. A line taken for a name that is not one only keeps an address from someone.
   const notNames = new Set([...people.map(p => p.said), company.name].filter((v): v is string => !!v).map(letters))
   let unlisted: Set<string> | null = null
-  const unlistedNames = () => unlisted ??= new Set(printedNames().filter(l => l.split(' ').every(w => /^(?:\p{Lu}|(?:van|von|de|der|den|du|da|di|del|la|le|zu|af|av)$)/u.test(w))
+  const unlistedNames = () => unlisted ??= new Set(printedNames().filter(l => l.split(' ').every(w => /^(?:\p{Lu}|\p{Lo}|(?:van|von|de|der|den|du|da|di|del|la|le|zu|af|av)$)/u.test(w))
     && !notNames.has(letters(l)) && !looksLikeJobTitle(l) && !names.some(n => letters(l).includes(letters(n)) || letters(n).includes(letters(l)))))
   const inboxes = new Set<string>()
   const printedAnywhere = (email: string) => pages.some(pg => addressPlaces(pg, email).length)
