@@ -21,7 +21,7 @@ function component(path: string, imports: Record<string, unknown>) {
   vm.runInNewContext(outputText, { exports, require: (id: string) => imports[id] ?? require(id) })
   return exports
 }
-const button = component('leads/retry-search.tsx', {})
+const button = component('leads/retry-search.tsx', { '@/lib/scan/waiting-list-copy': await import('../lib/scan/waiting-list-copy.ts') })
 const empty = { since: 100, window_days: 30, tiles: { leads: 0, contacted: 0, replied: 0, interested: 0 }, by_signal: [], companies: 0, unnamed_leads: 0, latest_leads: [], latest_replies: [] }
 const failure = (i: number) => ({ id: String(i).repeat(24), created_at: 100 + i, status: 'failed', query: 'Request ' + i, has_retry_offer: true, error: 'provider_rejected' })
 function render(jobs: unknown[] | 'failed' | null, results: unknown = empty, ready: unknown = { ready: 0, judged: 1 }) {
