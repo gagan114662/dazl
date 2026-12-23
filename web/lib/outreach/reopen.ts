@@ -8,12 +8,11 @@ import type { Db } from '../db/client.ts'
 import { buildMime, toBase64Url } from '../gmail/mime.ts'
 import { GmailError, GmailSendError, confirmedSendResult, connectionGone, getAccessTokenBound, gmailSend, isConnectionReplaced, gmailStatus, markNeedsReconnectBound, type OAuthDeps } from '../gmail/oauth.ts'
 import { getMasterKey } from '../secrets.ts'
-import { contactPurposeRestricted } from './contact-purpose-db.ts'
-import { currentnessHeld } from './currentness.ts'
-import { accountSendCount, anyUncertainSend, tableExists } from './send-budget.ts'
+import { accountSendCount } from './send-budget.ts'
 import { recheckSendAuthority } from './send-authority.ts'
-import { composeBody, getSettings, isSuppressed, leadHeld, leadHoldCode, dispatchMailboxHold, recipientAllowed, recipientRefusalCode, leadEvidenceEligible, domainReviewHeld, domainHoldCode, OutreachError, crossPlayCooldown, testFixtureSend, unsubToken, DAILY_CAP, SENDING_STALE_S, type Deps } from './service.ts'
-import { norm, replySafetyStale } from './store.ts'
+import { composeBody, getSettings, isSuppressed, OutreachError, unsubToken, DAILY_CAP, SENDING_STALE_S, type Deps } from './service.ts'
+import { handOff, HandoffRefused, mayEmail, type Verdict, type Who, type Yes } from './send-gate.ts'
+import { norm } from './store.ts'
 import { OPTED_OUT_SQL, optedOutParams } from './opt-out-scope.ts'
 
 export const WARM_MIN_DAYS = 30
@@ -109,8 +108,7 @@ function qualify(db: Database.Database, tenantId: string, threadId: string): War
 
 export function createReopenDraft(db: Database.Database, tenantId: string, threadId: string, businessName: string): void {
   const t = qualify(db, tenantId, threadId)
-  if (leadHeld(db,tenantId,t.lead_id)) throw new OutreachError(leadHoldCode(db,tenantId,t.lead_id))
-  if (isSuppressed(db, tenantId, t.to_email)) throw new OutreachError('suppressed')
+  refuse(mayEmail(db, 'reopen.draft', { tenantId, leadId: t.lead_id, to: t.to_email }))
   const lead = db.prepare('SELECT company, name, signal, source_url FROM leads WHERE id = ?').get(t.lead_id) as { company: string; name: string; signal: string; source_url: string } | undefined
   if (!lead) throw new OutreachError('lead_missing')
   const excerpt = (db.prepare('SELECT excerpt FROM inbound_messages WHERE tenant_id = ? AND thread_id = ? ORDER BY received_at DESC LIMIT 1').get(tenantId, threadId) as { excerpt: string } | undefined)?.excerpt ?? ''
@@ -144,36 +142,24 @@ export function skipReopen(db: Database.Database, tenantId: string, threadId: st
   }
 }
 
-// The user reviewed the draft in the UI and pressed send. Suppression is re-checked here.
-// Same stop as sendMessage: any autopilot pause (paused_by_user, bounces, uncertain_send, gmail_*) holds every send.
-function accountPaused(db: Database.Database, tenantId: string): boolean {
-  return tableExists(db, 'autopilot_settings') && !!(db.prepare('SELECT paused FROM autopilot_settings WHERE tenant_id = ?').get(tenantId) as { paused: number } | undefined)?.paused
-}
-// The same lead-level gates as the first-email send (sendMessage) and the follow-up sender. A re-open has no
-// test-fixture exemption. Checked before any Gmail work and again after the token await, before the claim.
-function leadGates(db: Database.Database, tenantId: string, r: { lead_id: string; to_email: string }): void {
-  if (contactPurposeRestricted(db, tenantId, r.lead_id, r.to_email)) throw new OutreachError('not_sales_contact')
-  const hold = dispatchMailboxHold(db, tenantId, r.lead_id, r.to_email)
-  if (hold) throw new OutreachError(hold)
-  if (currentnessHeld(db, tenantId, r.lead_id)) throw new OutreachError('lead_currentness_unconfirmed')
-  if (!leadEvidenceEligible(db, tenantId, r.lead_id)) throw new OutreachError('lead_evidence_withdrawn')
-  if (domainReviewHeld(db, tenantId, r.lead_id, r.to_email)) throw new OutreachError(domainHoldCode(db, tenantId, r.lead_id, r.to_email))
-}
+const refuse = (v: Verdict): void => { if (!v.ok) throw new OutreachError(v.code) }
+
+// The user reviewed the draft in the UI and pressed send. The send gate's re-open checkpoints ask the same lead-level
+// rules as the first-email send (sendMessage) and the follow-up sender, before any Gmail work, again after the token
+// await and again with the claim; a re-open has no test-fixture exemption there. Same account-level stops as the
+// first-email, follow-up and sequence sends: while any send's outcome is unknown (uncertain), nothing else goes out for
+// this tenant until the user resolves it, and any autopilot pause (paused_by_user, bounces, uncertain_send, gmail_*)
+// holds every send.
 export async function sendReopen(db: Database.Database, tenantId: string, threadId: string, d: Deps & { now?: number; claimedBy?: { won: boolean } } = {}): Promise<void> {
   const r = getReopen(db, tenantId, threadId)
   if (!r) throw new OutreachError('not_found')
-  if (!recipientAllowed(db,tenantId,r.to_email)) throw new OutreachError(recipientRefusalCode(tenantId, r.to_email))
-  if (leadHeld(db,tenantId,r.lead_id)) throw new OutreachError(leadHoldCode(db,tenantId,r.lead_id))
+  const who: Who = { tenantId, leadId: r.lead_id, to: r.to_email }
+  refuse(mayEmail(db, 'reopen.check', who))
   if (r.status === 'sent') throw new OutreachError('already_sent')
   if (r.status === 'skipped') throw new OutreachError('final')
   // 'approved' is the in-flight claim: a send started and its outcome was never recorded.
   if (r.status === 'approved') throw new OutreachError('send_uncertain')
-  if (isSuppressed(db, tenantId, r.to_email)) throw new OutreachError('suppressed')
-  // Same account-level stop as the first-email, follow-up and sequence sends: while any send's outcome is unknown
-  // (uncertain), nothing else goes out for this tenant until the user resolves it.
-  if (anyUncertainSend(db, tenantId)) throw new OutreachError('already_uncertain')
-  if (accountPaused(db, tenantId)) throw new OutreachError('paused')
-  leadGates(db, tenantId, r)
+  refuse(mayEmail(db, 'reopen.send', who))
   const settings = getSettings(db, tenantId)
   const acct = gmailStatus(db, tenantId)
   if (!settings || !acct) throw new OutreachError('gmail_not_connected')
@@ -182,11 +168,8 @@ export async function sendReopen(db: Database.Database, tenantId: string, thread
   const orig = db.prepare('SELECT id, subject, test FROM outreach_messages WHERE tenant_id = ? AND lead_id = ?').get(tenantId, t.lead_id) as { id: string; subject: string; test: number } | undefined
   if (!orig) throw new OutreachError('root_missing')
   const now = d.now ?? Math.floor(Date.now() / 1000)
-  const fixture = testFixtureSend(db, tenantId, { to_email: r.to_email, test: orig.test })
-  if (!fixture) {
-    const cooldown = crossPlayCooldown(db, tenantId, r.to_email, r.lead_id, now)
-    if (cooldown) throw new OutreachError(cooldown)
-  }
+  const sent: Who = { ...who, test: orig.test, now }
+  refuse(mayEmail(db, 'reopen.cooldown', sent))
   const master = d.master ?? getMasterKey()
   const unsubUrl = `${(d.baseUrl ?? process.env.PUBLIC_BASE_URL ?? 'https://dazl.ai').replace(/\/$/, '')}/api/unsubscribe?t=${unsubToken(orig.id, master)}`
   let token: string
@@ -199,27 +182,24 @@ export async function sendReopen(db: Database.Database, tenantId: string, thread
     if (isConnectionReplaced(e, db, tenantId)) throw new OutreachError('connection_replaced')
     throw new OutreachError(e instanceof GmailError && e.kind === 'reconnect' ? 'gmail_reconnect_needed' : 'gmail_unavailable')
   }
-  if (!recipientAllowed(db,tenantId,r.to_email)) throw new OutreachError(recipientRefusalCode(tenantId, r.to_email))
-  if (leadHeld(db,tenantId,r.lead_id)) throw new OutreachError(leadHoldCode(db,tenantId,r.lead_id))
-  if (isSuppressed(db, tenantId, r.to_email)) throw new OutreachError('suppressed')
-  leadGates(db, tenantId, r)
-  if (accountPaused(db, tenantId)) throw new OutreachError('paused') // a pause during the token await still holds this send
-  // Shared authority recheck (send-authority.ts) after the token await: the sending identity and suppression as they are NOW.
-  { const why = recheckSendAuthority(db, tenantId, { to: r.to_email, sender: acct.email, now, expectRefreshCt: tokenGen }); if (why) throw new OutreachError(why) }
-  // #413: never send a thread-bound re-open on stale safety state; nothing is claimed, the user can retry once fresh.
-  if (orig && !testFixtureSend(db, tenantId, { to_email: r.to_email, test: orig.test }) && replySafetyStale(db, tenantId, r.to_email, now)) throw new OutreachError('reply_sync_stale')
+  // Asked again after the token await (a pause during it still holds this send), with the shared authority recheck
+  // (send-authority.ts): the sending identity and suppression as they are NOW. #413 (reply_sync_stale): never send a
+  // thread-bound re-open on stale safety state; nothing is claimed, the user can retry once fresh.
+  refuse(mayEmail(db, 'reopen.token', sent, {
+    authority: () => recheckSendAuthority(db, tenantId, { to: r.to_email, sender: acct.email, now, expectRefreshCt: tokenGen }),
+  }))
   // At-most-once: claim the draft atomically right before the send. No await sits between the last check and
   // this claim, so a second click, tab or process cannot also pass it. The body is re-read after the claim so the
   // send uses exactly the row it claimed.
-  // The lead gates and the claim are one write transaction (the lock the identity review action takes): a withdraw cannot land between them.
+  // The lead gates and the claim are one write transaction (the lock the identity review action takes): a withdraw cannot
+  // land between them. The claim's yes is the handoff's: nothing is awaited between this transaction and the Gmail call.
+  let yes: Yes | undefined
   const claimed = db.transaction(() => {
-    const current = getReopen(db, tenantId, threadId)
-    if (!current || current.lead_id !== r.lead_id || current.to_email !== r.to_email) throw new OutreachError('draft_changed')
-    leadGates(db, tenantId, current)
-    if (!testFixtureSend(db, tenantId, { to_email: current.to_email, test: orig.test })) {
-      const cooldown = crossPlayCooldown(db, tenantId, current.to_email, current.lead_id, now)
-      if (cooldown) throw new OutreachError(cooldown)
-    }
+    const v = mayEmail(db, 'reopen.claim', sent, {
+      draft: () => { const current = getReopen(db, tenantId, threadId); return !current || current.lead_id !== r.lead_id || current.to_email !== r.to_email ? 'draft_changed' : null },
+    })
+    if (!v.ok) throw new OutreachError(v.code)
+    yes = v.yes
     return db.prepare("UPDATE reopen_messages SET status = 'approved', sent_at = ? WHERE tenant_id = ? AND thread_id = ? AND status = 'draft'").run(now, tenantId, threadId)
   }).immediate()
   if (claimed.changes !== 1) throw new OutreachError(getReopen(db, tenantId, threadId)?.status === 'sent' ? 'already_sent' : 'send_uncertain')
@@ -242,8 +222,12 @@ export async function sendReopen(db: Database.Database, tenantId: string, thread
   inFlight.add(opKey)
   let res: { id: string }
   try {
-    res = confirmedSendResult(await (d.sendFn ?? gmailSend)(token, raw, d.fetchImpl, threadId))
+    res = confirmedSendResult(await handOff(yes, who, () => (d.sendFn ?? gmailSend)(token, raw, d.fetchImpl, threadId)))
   } catch (e) {
+    if (e instanceof HandoffRefused) { // nothing reached Gmail: the claim goes back to a draft
+      db.prepare("UPDATE reopen_messages SET status = 'draft', sent_at = NULL WHERE tenant_id = ? AND thread_id = ? AND status = 'approved' AND sent_at = ?").run(tenantId, threadId, now)
+      throw new OutreachError(e.code)
+    }
     // Only the explicit authentication refusal is proven for re-opens. A 403 still requires review.
     if (!(e instanceof GmailSendError) || e.status !== 401) throw new OutreachError('send_uncertain')
     const reason = db.transaction(() => {
