@@ -79,6 +79,11 @@ test('a person is kept only when the page prints their name, and a title only wh
   // Name, title, name, title: each title is the name's above it.
   const pair: TeamCompany = { ...nordvik, pages: [{ url: nordvik.pages[0]!.url, text: 'Anna Berg\nPartner\nBo Lund\nRevisor' }] }
   assert.deepEqual(kept(ask([['Anna Berg', 'Partner', ''], ['Bo Lund', 'Revisor', '']]), pair).people.map(p => p.title), ['Partner', 'Revisor'])
+  // A home page that names the person and a team page that gives their role: the title is kept, and the team page is the source.
+  const team = 'https://www.nordvik-maskiner.dk/medarbejdere'
+  const homeAndTeam: TeamCompany = { ...nordvik, pages: [{ url: 'https://www.nordvik-maskiner.dk/', kind: 'home', text: 'Velkommen\nHanne Toft byder velkommen' }, { url: team, kind: 'team', text: 'Hanne Toft\nAdministrerende direktør' }] }
+  const titled = kept(ask([['Hanne Toft', 'Administrerende direktør', '']]), homeAndTeam).people[0]!
+  assert.deepEqual([titled.title, titled.source_url], ['Administrerende direktør', team])
   // A past role, or the role of the person someone assists, is not their own.
   const assistant: TeamCompany = { ...nordvik, pages: [{ url: nordvik.pages[0]!.url, text: 'Anna Berg\nAssistant to the Managing Director\nBo Lund\nFormer Partner' }] }
   assert.deepEqual(kept(ask([['Anna Berg', 'Managing Director', ''], ['Bo Lund', 'Partner', '']]), assistant).people.map(p => p.title), [null, null])
