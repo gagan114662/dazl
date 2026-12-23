@@ -525,6 +525,18 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     ? verifiedCompanyNames(lead.company,domain,seen).some(name=>fold(name).replace(/[^a-z0-9]/g,'')===fold(employer).replace(/[^a-z0-9]/g,''))
     : ownPage(url)&&isPeoplePageExact(url??'')
   const schemaPerson=person&&isPersonName(person)&&title&&schemaPeople(candidate.person_source_url).some(record=>samePerson(person,record.name)&&record.role&&containsPhrase(record.role.replace(/&/g,' and '),title.replace(/&/g,' and '))&&!/\b(?:former|retired|emeritus|assistant to)\b/i.test(record.role)&&schemaEmployer(record.employer,candidate.person_source_url))
+  // An own-site page can list a partner's people. For another domain's mailbox,
+  // require the source to bind this person's role to the buyer, not just the page.
+  const outsideEmployerConfirmed=(url:string|null,buyer:string,email:string)=>{
+    const source=url?seen.get(url)?.text:null
+    if(schemaPeople(url).some(record=>samePerson(buyer,record.name)&&record.email?.toLowerCase()===email&&!!record.employer&&schemaEmployer(record.employer,url)))return true
+    if(!source||!title)return false
+    const companies=verifiedCompanyNames(lead.company,domain,seen)
+    return [...aroundName(source,buyer,300)].some(({after})=>{
+      const sentence=after.split(/(?<=[.!?])\s+/u)[0]
+      return companies.some(company=>profileRoleAtEmployer(sentence,title,company,true))
+    })
+  }
   // A page on someone else's website whose own title opens with the company's name (its profile in a directory, an association's
   // member page, a news item about it) is a page about this company: the people it names with a title are the company's, without
   // the company's name having to stand beside each of them again. A host that carries many organisations' own posts is never such a page.
@@ -596,9 +608,8 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     const address = candidate.email.trim().toLowerCase(), [local, addressDomain] = address.split('@')
     const source = seen.get(candidate.email_source_url!)?.text
     if (!local || !addressDomain || !source || !printedForBuyer(source, person, address)) return null
-    // The company's own page may print a person's address on another business domain (a franchise's, a parent's, the person's
-    // own practice). It is theirs only when it stands right beside their name there; a consumer mailbox is never a work email.
-    if (addressDomain !== domain && (CONSUMER_MAIL.test(addressDomain) || !addressBesideName(source, person, address))) return null
+    // A cross-domain address also needs evidence that the person works for this buyer; a consumer mailbox is never a work email.
+    if (addressDomain !== domain && (CONSUMER_MAIL.test(addressDomain) || !addressBesideName(source, person, address) || !outsideEmployerConfirmed(candidate.email_source_url, person, address))) return null
     const mailbox = local.split('+')[0].replace(/[._-]/g, '').replace(/\d+$/, '')
     // A desk word anywhere in the address (harbour.team@, sales.oakville@) makes it a desk, whatever "name" it was given.
     if (local.split(/[._+-]/).some(token => isGenericInbox(token + '@' + addressDomain))) return null
@@ -626,7 +637,7 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     const mailbox = local.split('+')[0].replace(/[._-]/g, '').replace(/\d+$/, '')
     const source = seen.get(contact.email_source_url!)?.text
     const structuredEmail=schemaPeople(contact.email_source_url).some(record=>samePerson(buyer,record.name)&&record.email?.toLowerCase()===email&&schemaEmployer(record.employer,contact.email_source_url))
-    if ((addressDomain === domain || !CONSUMER_MAIL.test(addressDomain ?? '')) && !isGenericInbox(mailbox) && !roleMailbox(mailbox, contact.title) &&
+    if ((addressDomain === domain || (!CONSUMER_MAIL.test(addressDomain ?? '') && outsideEmployerConfirmed(contact.email_source_url, buyer, email))) && !isGenericInbox(mailbox) && !roleMailbox(mailbox, contact.title) &&
       ((source && printedForBuyer(source, buyer, email) && (addressBesideName(source, buyer, email) || (!elsewhere && addressDomain === domain && addressInPersonBlock(source, buyer, email)))) || structuredEmail)) return { ...contact, email }
   }
   return { ...contact, email: null, email_source_url: null }
