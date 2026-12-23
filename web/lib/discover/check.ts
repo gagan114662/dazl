@@ -14,6 +14,7 @@ import { dayStatedForEvent, eventDateBound } from '../scan/event-date-binding.ts
 import { discoveryHiringDateProven, isDiscoveryHiringLead } from '../scan/timing-proof.ts'
 import { atsDate, careersAtsDate, postingExpired } from './ats-dates.ts'
 import { dateRivals, namesOtherMonth, reasonAgeDays, reasonLimitDays, reasonStale } from './reason-dates.ts'
+import type { PostingClaim, PostingProof } from './posting-details.ts'
 
 // confirmed: the page text (as Claude's reader returned it, or as dazl fetched it) names the company.
 // listed: the page came back in the run's search results with the company in its title, but nobody could read its text.
@@ -23,7 +24,7 @@ import { dateRivals, namesOtherMonth, reasonAgeDays, reasonLimitDays, reasonStal
 export type ProofState = 'confirmed' | 'listed' | 'company_not_on_page' | 'unseen' | 'gone'
 // date_source distinguishes a date taken from an opened source from the search index's day for the page itself.
 // date_on_page records whether the exact calendar day was found in the proof page's text.
-export interface CheckedLead extends DiscoveredLead { phones?: string[]; likely_email?: string | null; likely_email_source_url?: string | null; buyer_excluded?: 'competitor'; request_reply?: string; contact_research?: {reason:string; pages_read:number; team_pages_read:number; linkedin_match:boolean; turns?:number}; proof: ProofState; proof_read_by: 'reader' | 'dazl' | null; quote_on_page: boolean; signal_seen: boolean; claim_lacks: string[]; date_on_page: boolean; date_on_page_field?: string | null; page_age: string | null; date: string | null; date_source: 'page' | 'index' | null; date_proof?: 'ats_structured' | null; date_record_url?: string | null; reason_age_days?: number; reason_stale?: true; reason_date?: string; date_certain?: false; signal_by?: 'claude'; proof_check?: 'spend_cap' | 'unavailable'; unconfirmed_conditions?: string[]; contradicted_conditions?: string[]; qualification?: Qualification }
+export interface CheckedLead extends DiscoveredLead { phones?: string[]; likely_email?: string | null; likely_email_source_url?: string | null; buyer_excluded?: 'competitor'; request_reply?: string; contact_research?: {reason:string; pages_read:number; team_pages_read:number; linkedin_match:boolean; turns?:number}; proof: ProofState; proof_read_by: 'reader' | 'dazl' | null; quote_on_page: boolean; signal_seen: boolean; claim_lacks: string[]; date_on_page: boolean; date_on_page_field?: string | null; page_age: string | null; date: string | null; date_source: 'page' | 'index' | null; date_proof?: 'ats_structured' | null; date_record_url?: string | null; reason_age_days?: number; reason_stale?: true; reason_date?: string; date_certain?: false; signal_by?: 'claude'; proof_check?: 'spend_cap' | 'unavailable'; unconfirmed_conditions?: string[]; contradicted_conditions?: string[]; qualification?: Qualification; posting_proven?: PostingProof }
 // Contact depth (2026-12-14): the company qualified against the seller's customer profile before its contact research. quote is
 // the one sentence the verdict rests on, printed on a page read for this company.
 export interface Qualification { verdict: 'MATCH' | 'NO' | 'UNSURE'; score: number; quote: string; url: string; sells: string | null; sells_to: string | null }
@@ -195,6 +196,24 @@ export const quoteOnPage = (quote: string | null, page: string): boolean => quot
 export const wholeStatementOnPage = (quote: string | null, page: string): boolean => {
   const q = fold(quote ?? '')
   return !!q && statements(page).some(statement => fold(statement) === q)
+}
+
+// #1589: a job posting's gap sentence and its tools (lib/discover/posting-details.ts), kept only as the page read now prints them. The
+// gap must be one whole statement of the page: words cut out of a sentence can say what the sentence does not, and a quote stitched
+// with an ellipsis is the model's, not the posting's. A tool must stand alone, case aside ("Go" inside "Gong" is not the tool Go),
+// and is kept in the page's own spelling.
+const literal = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+export function provePosting(claim: PostingClaim | undefined, page: string, url: string): PostingProof | undefined {
+  if (!claim) return undefined
+  const gap = claim.stated_gap
+  const stated_gap = gap && wholeStatementOnPage(gap, page) ? gap : null
+  const flat = page.replace(/\s+/g, ' '), tools = new Map<string, string>()
+  for (const tool of claim.named_tools) {
+    const printed = /[\p{L}\p{N}]/u.test(tool) ? new RegExp(`(?<![\\p{L}\\p{N}])${literal(tool)}(?![\\p{L}\\p{N}])`, 'iu').exec(flat)?.[0] : undefined
+    if (printed && !tools.has(printed.toLowerCase())) tools.set(printed.toLowerCase(), printed)
+  }
+  const named_tools = [...tools.values()]
+  return stated_gap || named_tools.length ? { url, stated_gap, named_tools } : undefined
 }
 
 // The same rule on text that keeps the page's own line breaks, where a full stop or semicolon inside a statement does not end it: the
@@ -379,7 +398,8 @@ function judge(lead: DiscoveredLead, body: string, by: 'reader' | 'dazl', page_a
     }
     if (boundDays.size === 1) day = [...boundDays][0]
   }
-  return { ...lead, ...(day ? { date: day, date_source: 'page' as const } : indexDate(page_age, now)), proof: named ? 'confirmed' : 'company_not_on_page', proof_read_by: by, page_age,
+  const posting = hiring && named ? provePosting(lead.posting, body, lead.evidence_url) : undefined
+  return { ...lead, ...(posting ? { posting_proven: posting } : {}), ...(day ? { date: day, date_source: 'page' as const } : indexDate(page_age, now)), proof: named ? 'confirmed' : 'company_not_on_page', proof_read_by: by, page_age,
     quote_on_page: said.length > 0, signal_seen: named && citedStatements.some(s => statesSignal(lead.signal, lead.company, s) || statesItself(lead.signal, lead.company, s)), claim_lacks: nearest.missing, date_on_page: statedDay !== null && !uncertain, ...(uncertain ? { date_certain: false as const } : {}) }
 }
 
@@ -749,7 +769,10 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
   if (needProfile) { const profile = profileOnPage(raw, c.person!); if (profile) out = { ...out, linkedin_url: profile } }
   return out
 }
-export async function checkLead(lead: DiscoveredLead, seen: SeenPage[] = [], fetchImpl: typeof fetch = fetch, timeoutMs = 12_000, now: Date = new Date(), ask?: AskSignal): Promise<CheckedLead> {
+export async function checkLead(input: DiscoveredLead, seen: SeenPage[] = [], fetchImpl: typeof fetch = fetch, timeoutMs = 12_000, now: Date = new Date(), ask?: AskSignal): Promise<CheckedLead> {
+  // #1589: a posting's gap and tools are proved on the page this check reads, never carried over from an earlier check's read.
+  const lead: DiscoveredLead & Pick<CheckedLead, 'posting_proven'> = { ...input }
+  delete lead.posting_proven
   const checked = await readLead(lead, seen, fetchImpl, timeoutMs, now, ask)
   const dated = discoveryHiringDateProven(checked, reasonLimitDays(), now) ? checked : { ...checked, date: null, date_source: null, date_on_page: false, date_on_page_field: null, date_proof: null, date_record_url: null }
   // GetFoolish/dazl-qa#16: whatever dated the lead, a date older than the limit in force (or in the future) is not a reason to act now.

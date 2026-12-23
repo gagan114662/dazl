@@ -10,6 +10,7 @@ import { eventDayVerified } from '../scan/scoreboard.ts'
 import { hasDiscoveryEventDate } from './timing.ts'
 import { REASON_MAX_AGE_DAYS_DEFAULT, reasonLimitDays, reasonStale, reasonStaleHold } from './reason-dates.ts'
 import { hotSignalKind, hotSignalWithinWindow, HOT_SIGNAL_LABEL } from '../search/hot-signals.ts'
+import { NAMED_TOOL, STATED_GAP } from './posting-details.ts'
 // What a lead from the Claude discovery lane says about itself on its card: how sure dazl is, and plainly what is missing
 // (launch brief, Step 3: a missing date, person or website lowers confidence and is said; it never hides the lead).
 export interface DiscoverCardLead {
@@ -148,6 +149,17 @@ export function discoverRequestReply(lead:{window_held?:boolean|null;source_kind
  const post=row.source_url??lead.source_url??null
  const day=/^\d{4}-\d{2}-\d{2}/.exec(lead.event_date??'')?.[0]
  return {text:row.value!.trim(),post:post&&/^https?:\/\//i.test(post)?post:null,posted:day?'Posted '+day:'Posting date not shown on the post'}
+}
+/** #1589: what the job posting says about the work: the gap the role fills, in the posting's words, and the tools it names. Only rows
+ * the search saved for the page the lead cites now (lib/discover/posting-details.ts); when two reads of that page proved different gap
+ * sentences, the later one is shown, and every tool proved on it is. */
+export function discoverPosting(lead:{source_kind?:string|null;source_url?:string|null;enrichments?:Row[]|null}):{gap:string|null;tools:string[]}|null{
+ if(!isDiscoverLead(lead)||!lead.source_url)return null
+ const rows=(lead.enrichments??[]).filter(e=>e.connector==='discover'&&e.source_url===lead.source_url&&!!e.value?.trim())
+ const gap=rows.filter(e=>e.kind===STATED_GAP).at(-1)?.value?.trim()??null
+ const tools=new Map<string,string>()
+ for(const e of rows)if(e.kind===NAMED_TOOL)tools.set(e.value!.trim().toLowerCase(),e.value!.trim())
+ return gap||tools.size?{gap,tools:[...tools.values()]}:null
 }
 // The label a worked-out address is stored under: the format the company's own pages show, applied to this person's name.
 export const LIKELY_EMAIL_LABEL = 'likely email, worked out from the address format on the company website - not verified'

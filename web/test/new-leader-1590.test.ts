@@ -11,7 +11,7 @@ import { enrichLeads } from '../lib/discover/enrich.ts'
 import { newLeaderPlan, requestAsksForNewLeader, NEW_LEADER_SIGN_RULE, NEW_LEADER_CONTACT_RULE } from '../lib/discover/new-leader-plan.ts'
 import { newLeaderTimingLine, isNewLeaderSignal, NEW_LEADER_NOT_BUDGET } from '../lib/signals/new-leader-timing-line.ts'
 import { hiringTimingLine } from '../lib/signals/hiring-timing-line.ts'
-import { hiringRolePlan, requestAsksForHiring, HIRING_CONTACT_RULE } from '../lib/discover/hiring-role-plan.ts'
+import { hiringRolePlan, requestAsksForHiring, HIRING_CONTACT_RULE, HIRING_POSTING_FIELDS } from '../lib/discover/hiring-role-plan.ts'
 import { companyEventPlan } from '../lib/discover/company-event-plan.ts'
 import { sseEvents, sseResponse } from './helpers/claude-sse.ts'
 import { BASE_DISCOVERY_FINGERPRINT, fingerprint } from './helpers/discovery-prompt-fingerprint.ts'
@@ -24,6 +24,8 @@ const MAIN_CONTACT = { length: 1913, sha256: '291aa8f3aa459667a2be6d4332dbc57ad7
 // get that one rule and its answer field (test/company-events-1592.test.ts). This issue's own claim is unchanged: with that block
 // taken out, only the base instructions remain.
 const withoutCompanyEvent = (text: string) => text.replace(companyEventPlan() + '\n', '').replace('"event_kind":null,', '')
+// #1589's lines and its two answer fields, pinned in that issue's own test (test/role-matched-hiring-1589.test.ts).
+const withoutHiring = (text: string) => text.replace(hiringRolePlan() + '\n', '').replace(HIRING_POSTING_FIELDS + '\n', '').replace(HIRING_CONTACT_RULE + '\n', '').replace('"stated_gap":null,"named_tools":[],', '')
 const usage = { input_tokens: 10, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, server_tool_use: { web_search_requests: 0 } }
 const NOW = new Date('2026-12-19T12:00:00Z')
 
@@ -97,8 +99,8 @@ test('#1590 the added guidance names no trade, place, company or job title of it
 test('#1590 a request that is not about a new person in a role receives the base discovery prompt byte for byte', async () => {
   for (const query of [...ISSUE_SEARCHES, 'Independent publishers opening an office in Lisbon']) {
     const request = await discoveryRequest(query, 'Translation services')
-    // The first fixed search asks for hiring, so it carries #1589's two lines (pinned in that issue's own test); nothing of #1590's.
-    const system = systemOf(request), ownLines = requestAsksForHiring(query) ? system.replace(hiringRolePlan() + '\n', '').replace(HIRING_CONTACT_RULE + '\n', '') : system
+    // The first fixed search asks for hiring, so it carries #1589's lines; nothing of #1590's.
+    const system = systemOf(request), ownLines = requestAsksForHiring(query) ? withoutHiring(system) : system
     assert.equal(requestAsksForHiring(query), query === ISSUE_SEARCHES[0], query)
     assert.deepEqual(fingerprint(withoutCompanyEvent(ownLines)), BASE_DISCOVERY_FINGERPRINT, query)
     assert.equal(request.messages[0].content, userMessage({ query, offer: 'Translation services' }, '2026-12-19', 10))
@@ -119,7 +121,7 @@ test('#1590 with #1589: a request that asks for both gets both sets of lines, ea
   assert.equal(requestAsksForNewLeader(both), true)
   const system = systemOf(await discoveryRequest(both))
   for (const lines of [hiringRolePlan(), HIRING_CONTACT_RULE, NEW_LEADER_SIGN_RULE, NEW_LEADER_CONTACT_RULE]) assert.equal(system.split(lines).length, 2, lines.slice(0, 40))
-  assert.deepEqual(fingerprint(system.replace(hiringRolePlan() + '\n', '').replace(HIRING_CONTACT_RULE + '\n', '').replace(newLeaderPlan() + '\n', '')), BASE_DISCOVERY_FINGERPRINT)
+  assert.deepEqual(fingerprint(withoutHiring(system).replace(newLeaderPlan() + '\n', '')), BASE_DISCOVERY_FINGERPRINT)
   const contact = await contactSystem(true, true)
   assert.deepEqual(fingerprint(contact.replace(HIRING_CONTACT_RULE + '\n', '').replace(NEW_LEADER_CONTACT_RULE + '\n', '')), MAIN_CONTACT)
   // Each request reading stands alone: a new-person request gets no hiring lines, a hiring request no new-person lines.

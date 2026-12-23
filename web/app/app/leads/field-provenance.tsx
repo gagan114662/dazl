@@ -1,4 +1,4 @@
-import { discoverContact, discoverSite, emailOnCompanySite, discoverLikelyEmail, discoverRequestReply } from '../../../lib/discover/card.ts'
+import { discoverContact, discoverSite, emailOnCompanySite, discoverLikelyEmail, discoverPosting, discoverRequestReply } from '../../../lib/discover/card.ts'
 import { peopleSearchable } from '../../../lib/people/searchable-holds.ts'
 import { domainBasisFor, emailsInText, publishedContact, type PublishedEmailLead } from '../../../lib/outreach/published-email.ts'
 
@@ -128,6 +128,13 @@ function EmailProvenance({ email, displayOnly }: { email: NonNullable<ReturnType
 export function RequestReply({lead}:{lead:Parameters<typeof discoverRequestReply>[0]}){
  const reply=discoverRequestReply(lead)
  return reply?<div className="text-xs text-[var(--ink-2)] break-words" data-testid="request-reply"><span className="text-[var(--ink)]">Asked for this in a public post.</span> <span data-testid="request-posted">{reply.posted}.</span> How to reply: {reply.text}{reply.post?<>{' '}<a className="underline text-[var(--ink)]" href={reply.post} target="_blank" rel="noopener noreferrer nofollow">Open the post</a></>:null}</div>:null
+}
+export function PostingDetails({lead}:{lead:Parameters<typeof discoverPosting>[0]}){
+ const posting=discoverPosting(lead)
+ return posting?<dl className="text-xs text-[var(--ink-2)] mt-2 space-y-1 break-words" data-testid="posting-details">
+  {posting.gap&&<div><dt className="inline text-[var(--ink)]">Gap the posting states: </dt><dd className="inline" data-testid="posting-gap">“{posting.gap}”</dd></div>}
+  {posting.tools.length>0&&<div><dt className="inline text-[var(--ink)]">Tools the posting names: </dt><dd className="inline" data-testid="posting-tools">{posting.tools.join(', ')}</dd></div>}
+ </dl>:null
 }
 export function LikelyEmailProvenance({lead}:{lead:EmailLead}){
  const email=discoverLikelyEmail(lead)

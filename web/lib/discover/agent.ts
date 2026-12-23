@@ -12,7 +12,8 @@ import { newLeaderPlan, requestAsksForNewLeader } from './new-leader-plan.ts'
 import { profileMarketLines } from './profile-market.ts'
 import { intentSearchPlan } from './intent-search-plan.ts'
 import { PUBLIC_SECTOR_BUYER_POLICY } from './public-sector-policy.ts'
-import { hiringRolePlan, HIRING_CONTACT_RULE, requestAsksForHiring } from './hiring-role-plan.ts'
+import { hiringRolePlan, HIRING_CONTACT_RULE, HIRING_POSTING_FIELDS, requestAsksForHiring } from './hiring-role-plan.ts'
+import { postingClaim, type PostingClaim } from './posting-details.ts'
 import { companyEventPlan, requestAsksForCompanyEvent } from './company-event-plan.ts'
 import { painPostPlan, requestAsksForPainPosts } from './pain-post-plan.ts'
 import { competitorSearchBrief } from '../linkedin-tasks/competitor-targets.ts'
@@ -63,6 +64,7 @@ export interface DiscoveredLead {
   confidence: 'high' | 'medium' | 'low'
   why: string                       // one line: why this company fits the request; for a company event, why the event creates the need now
   event_kind?: EventKind            // only when the sign is a company event (#1592)
+  posting?: PostingClaim            // only when the sign is a job posting (#1589): a claim until lib/discover/check.ts finds it printed
 }
 export interface DiscoverUsage { input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number; searches: number; requests: number; usd: number }
 // A page Claude's own tools returned during the run: a search result (title, and the page's age when the index knows it) or a page it
@@ -90,7 +92,7 @@ ${painPost ? painPostPlan() + '\n' : ''}- For each candidate, open the page that
 - evidence_quote is the sentence on the proof page that states the event itself, copied word for word, 300 characters at most. A job posting usually has no such sentence: there, evidence_quote is the posting's own title line exactly as the page prints it (the role, with the place when it stands on the same line), never a sentence of your own such as "X is hiring a Y". A line that only describes the company (its services, its address, its opening hours) is not a quote for the event. Write signal as one short line that says what that sentence says, keeping the sentence's own words for what happened and its numbers and names. Leave out of signal any detail the proof page does not state.
 - The proof page must be about this one company: a single job posting, one news item, a press release, the company's own page. A search-results page, a job-board listing or a directory that shows many companies is not proof, even when the company appears in it. When a listing page shows a promising company, open that company's own posting or careers page and use that as the proof; if you cannot reach one, leave the company out.
 - For hiring, prefer a readable employer careers page or the employer's own posting. If a job board requires sign-in, blocks the read, or returns no posting text, use your existing searches and reads to open a source that proves the same opening. Prefer the employer's own page, then another readable page about the same opening. Cite only text actually read. When an Indeed, ZipRecruiter or Talent posting cannot be read, use the employer name, exact role and city from the result in your next search within the existing allowance. Open the exact opening on the employer careers site or their ATS posting. Prefer that posting as evidence. If you keep the aggregator citation and have the employer-side URL and a literal quote from that opening, return alternate_evidence as that URL, quote and its own printed posting date (or null).
-${hiring ? hiringRolePlan() + '\n' : ''}- Prefer signals from the last 90 days unless the request gives its own time window. Skip anything clearly older.
+${hiring ? hiringRolePlan() + '\n' + HIRING_POSTING_FIELDS + '\n' : ''}- Prefer signals from the last 90 days unless the request gives its own time window. Skip anything clearly older.
 ${event ? companyEventPlan() + '\n' : ''}- Every qualifier in the request is a requirement, not a hint: "first" (a first sales hire means no sales team yet), "new", a funding stage, a size, an industry, a place. When the page shows the company does not meet one (it already has a sales team, it is a different industry), it is not a lead: leave it out.
 ${newLeader ? newLeaderPlan() + '\n' : ''}- Then find the person the seller should contact at that company: look at the proof page first, then the company's own team, about or contact page. Give a name and title only when a page prints them. Give the person's own LinkedIn profile address (it contains /in/) only when a page links it or a search result shows it for this name at this company; never build one. If you cannot find a person, leave the person fields null and still return the lead.
 ${hiring ? HIRING_CONTACT_RULE + '\n' : ''}- Give an email address only when a page prints it for this company or this person, and give that page's URL. Never build an address from a name or a pattern.
@@ -102,7 +104,7 @@ ${hiring ? HIRING_CONTACT_RULE + '\n' : ''}- Give an email address only when a p
 confidence: "high" when the proof page clearly shows the dated signal and the company clearly matches the request; "medium" when one of those is partly unclear; "low" when you are unsure but it is still worth a look.
 
 When you are done, reply with ONLY a JSON object inside <json></json> tags, in this shape:
-<json>{"leads":[{"company":"","domain":null,"signal":"","signal_date":null,${event ? '"event_kind":null,' : ''}"evidence_url":"","evidence_quote":null,"alternate_evidence":null,"person":null,"title":null,"person_source_url":null,"linkedin_url":null,"email":null,"email_source_url":null,"confidence":"medium","why":""}],"note":null}</json>
+<json>{"leads":[{"company":"","domain":null,"signal":"","signal_date":null,${event ? '"event_kind":null,' : ''}"evidence_url":"","evidence_quote":null,${hiring ? '"stated_gap":null,"named_tools":[],' : ''}"alternate_evidence":null,"person":null,"title":null,"person_source_url":null,"linkedin_url":null,"email":null,"email_source_url":null,"confidence":"medium","why":""}],"note":null}</json>
 Use "note" for one sentence when you found fewer leads than asked for, saying why.`
 
 const str = (v: unknown, max: number): string => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '')
@@ -161,6 +163,7 @@ export function parseLeads(text: string, max: number): { leads: DiscoveredLead[]
     const alternate = l.alternate_evidence as { url?: unknown; quote?: unknown; date?: unknown } | null | undefined
     const alternateUrl = httpUrl(alternate?.url), alternateQuote = str(alternate?.quote, 300)
     const eventKind = EVENT_KINDS.find(kind => kind === l.event_kind)   // one of the five words, or nothing
+    const posting = postingClaim(l)
     const lead: DiscoveredLead = {
       company, signal, evidence_url, domain, signal_date: day(l.signal_date), evidence_quote: str(l.evidence_quote, 300) || null,
       ...(alternateUrl && alternateQuote ? { alternate_evidence: { url: alternateUrl, quote: alternateQuote, date: day(alternate?.date) } } : {}),
@@ -170,6 +173,7 @@ export function parseLeads(text: string, max: number): { leads: DiscoveredLead[]
       ...publishedEmail(l.email, l.email_source_url),
       confidence: l.confidence === 'high' || l.confidence === 'low' ? l.confidence : 'medium', why: str(l.why, 300),
       ...(eventKind ? { event_kind: eventKind } : {}),
+      ...(posting ? { posting } : {}),
     }
     const site = accountSite(domain)
     // Only the same claim on the same first-party page can fill a missing site without taking another slot.

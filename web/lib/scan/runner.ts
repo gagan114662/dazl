@@ -18,6 +18,7 @@ import { reserveNativeSearch } from './native-search-reserve.ts'
 import { discoverLeads, discoverProfileCarried, type EventKind } from '../discover/agent.ts'
 import { CONDITION_CONTRADICTED, CONDITION_UNCONFIRMED, discoverEmailLabel, LIKELY_EMAIL_LABEL, PAGE_PROVEN_EMAIL_LABEL, COMPANY_INBOX_LABEL, STILL_RESEARCHING, ROLE_NOT_CONFIRMED, discoverStateBeforeRouting } from '../discover/card.ts'
 import { isShown, type CheckedLead } from '../discover/check.ts'
+import { postingRows } from '../discover/posting-details.ts'
 import { enrichLeads, samePerson } from '../discover/enrich.ts'
 import { DATE_UNCERTAIN_NOTE, reasonDateCounts, reasonLimitDays, reasonStaleNote } from '../discover/reason-dates.ts'
 import { discoverJobCounts } from '../discover/state-db.ts'
@@ -1893,6 +1894,7 @@ export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, can
     if(lead.request_reply) add('request_reply',lead.request_reply,lead.evidence_url,REQUEST_REPLY_LABEL)
     if(lead.person) add('person',[lead.person,lead.title].filter(Boolean).join(', '),lead.person_source_url??lead.evidence_url,buyerPersonLabel(lead))
     if(lead.email&&lead.email_source_url) add('email',lead.email,lead.email_source_url,discoverEmailLabel(lead.email,lead.person,lead.title))
+    for(const p of postingRows(lead)) add(p.kind,p.value,p.source_url,p.label)
     if(lead.linkedin_url) add('linkedin',lead.linkedin_url,lead.person_source_url??lead.evidence_url,'linked from a public page')
     // Worked out, not read: its own kind and label, so nothing that reads a verified email ever sees it.
     if(lead.likely_email&&!lead.email) add('likely_email',lead.likely_email,lead.likely_email_source_url??lead.person_source_url??lead.evidence_url,LIKELY_EMAIL_LABEL)
@@ -2466,6 +2468,8 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
       }
       // Contact depth (2026-12-14): how the company qualified against the seller's customer profile, with the sentence it rests on.
       if (l.qualification) yield* addEnrichmentTx(t, job.user_id, row.id, profileMatch(l.qualification, now))
+      for (const p of postingRows(l)) yield* addEnrichmentTx(t, job.user_id, row.id, { connector: 'discover', kind: p.kind, value: p.value, label: p.label, confidence: null,
+        source_url: p.source_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
       if (l.request_reply) yield* addEnrichmentTx(t,job.user_id,row.id,{connector:'discover',kind:'request_reply',value:l.request_reply.slice(0,254),label:REQUEST_REPLY_LABEL,confidence:null,source_url:l.evidence_url,source_date:new Date(now*1000).toISOString().slice(0,10),retrieved_at:now})
       if (l.contact_research) yield* addEnrichmentTx(t,job.user_id,row.id,{connector:'discover',kind:'contact_research',value:publicContactResearchReason(l.contact_research.reason),label:'Contact research result',confidence:null,source_url:l.evidence_url,source_date:new Date(now*1000).toISOString().slice(0,10),retrieved_at:now})
       if (l.person) yield* addEnrichmentTx(t, job.user_id, row.id, { connector: 'discover', kind: 'person', value: [l.person, l.title].filter(Boolean).join(', ').slice(0, 254), label: buyerPersonLabel(l), confidence: null,

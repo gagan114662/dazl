@@ -5,7 +5,7 @@ import type { HomeResults } from '@/lib/outreach/home-results'
 import type { HomeReady } from '@/lib/outreach/home-ready'
 import type { CompanyFirstResultCounts } from '@/lib/scan/company-first-results'
 import { CrmPush, type CrmStanding } from './crm-push'
-import { FieldSource, PublishedEmailProvenance, ResearchPublishedEmail, WebsiteProvenance, LikelyEmailProvenance, RequestReply } from './field-provenance'
+import { FieldSource, PublishedEmailProvenance, ResearchPublishedEmail, WebsiteProvenance, LikelyEmailProvenance, PostingDetails, RequestReply } from './field-provenance'
 import { hasResearchContact, researchResultContacts, resultContacts } from './result-contacts'
 import { CompanyPhones } from './company-phones'
 import { discoverRequestReply } from '@/lib/discover/card'
@@ -1212,6 +1212,7 @@ export default function LeadsClient() {
                   <h3>Why this matched</h3>
                   <p className="mt-3 font-semibold text-[15px] leading-snug break-words">{plainResearchText(c.why) ?? 'The reason for this match still needs checking.'}</p>
                   {timing && <p className="text-xs text-[var(--ink-2)] mt-1" data-testid="card-timing">{timing}</p>}
+                  <PostingDetails lead={l} />
                   <p className="text-xs mt-2 flex flex-wrap gap-2 items-center"><a className="pill pill-plain hover:border-[var(--ink-3)] min-h-11" href={c.sourceUrl} target="_blank" rel="noopener noreferrer nofollow"><Icon name="link" className="w-3 h-3" />Proof: {c.sourceHost}</a><span className="sr-only"> · </span><span className="pill pill-plain"><Icon name="calendar" className="w-3 h-3" />{c.date}</span><WebsiteProvenance lead={l} /></p>
                   <LookalikeReasons fit={l.lookalike_fit} />
                 </section>
@@ -1374,6 +1375,7 @@ export default function LeadsClient() {
       <div className="lead-evidence border-t mt-5 pt-4">
         <h3>Source evidence</h3>
         <p className="my-2">{plainResearchText(l.signal) ?? 'The event details need checking.'}</p>
+        <PostingDetails lead={l} />
         {proof && <a className="btn-ghost mt-3" href={proof} target="_blank" rel="noopener noreferrer nofollow">Open source</a>}
       </div>
     </div>

@@ -1,5 +1,6 @@
 import {checkLead,quoteOnPage,wholeStatementOnPage,isShown,oneSpelling,type CheckedLead} from '../discover/check.ts'
 import {EVENT_KINDS,type SeenPage} from '../discover/agent.ts'
+import {postingClaim} from '../discover/posting-details.ts'
 import {parseEnriched,verifyContact,pickSeenProfile,verifiedCompanyNames,profileRole} from '../discover/enrich.ts'
 import {discoverContact,discoverEmailLabel,PAGE_BESIDE_NAME_EMAIL_LABEL,PAGE_PROVEN_EMAIL_LABEL} from '../discover/card.ts'
 import {addressBesideName,type Enriched} from '../discover/enrich.ts'
@@ -246,9 +247,12 @@ export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answ
  // #1592: the event type describes the quoted sentence, so it is kept only with that sentence (typed, below), never from an earlier claim.
  const claimless={...lead}
  delete claimless.event_kind
+ // #1589: a posting's gap and tools describe the page they were read from: an earlier claim goes with its page, never to another.
+ delete claimless.posting
+ const posting=postingClaim(a)??(url===lead.evidence_url?lead.posting:undefined)
  const kind=EVENT_KINDS.find(k=>k===a.event_kind)
  const typed=(l:CheckedLead):CheckedLead=>kind&&l.proof==='confirmed'&&l.quote_on_page&&l.signal_seen&&l.date?{...l,event_kind:kind}:l
- const candidate={...claimless,...contact,signal,signal_date:day,evidence_url:url,evidence_quote:quote}
+ const candidate={...claimless,...contact,signal,signal_date:day,evidence_url:url,evidence_quote:quote,...(posting?{posting}:{})}
  if(!seen.get(url)?.text)return {...lead,...contact}
  const result=await checkLead(candidate,[...seen.values()],undefined,undefined,now)
  // A verbatim quote longer than one sentence cannot be stated by any single statement, and statements are never pooled
