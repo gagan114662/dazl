@@ -25,11 +25,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 BUCKET = 'overturemaps-us-west-2'
-VERSION = 1  # raised when the same question would give another list: old files are then not reused
+VERSION = 2  # raised when the same question would give another list: old files are then not reused
 # Measured on the release of 2026-12-16 (docs/COMPANY-BASE.md has the samples). Overture's score is only "does this place exist".
 CONFIDENCE = 0.6
 MAX_ROWS = 100_000      # kept of one list, best first; the full count is always reported
-MAX_SOURCE_ROWS = MAX_ROWS  # refuse broader raw matches before Python can materialize an unbounded country-wide result
+MAX_SOURCE_ROWS = MAX_ROWS  # read of one question, the most reachable first, so a whole large country fits the service's memory
 MAX_PAGE = 400
 TREE_BYTES = 24_000     # the category question must fit the gateway's 32,000 byte prompt with the brief
 STORE_BYTES = 2_000_000_000
@@ -280,29 +280,27 @@ def slim(c, source, target, confidence=CONFIDENCE):
 
 def read_places(c, table, spec):
     """The businesses of the asked kinds inside each place's real boundary (its rectangle and country when no boundary is known).
-    A business is matched on its category's whole path, so a parent category covers everything under it."""
-    out = {}
-    for p in spec['places']:
+    A business is matched on its category's whole path, so a parent category covers everything under it.
+    Returns the rows and whether there are more than were read: a broader question gets its best rows, never a refusal."""
+    out, more = {}, False
+    for n, p in enumerate(spec['places']):
         south, west, north, east = p['box']
-        remaining = MAX_SOURCE_ROWS - len(out)
-        if remaining <= 0:
-            raise Unusable('too_many_listings')
+        share = (MAX_SOURCE_ROWS - len(out)) // (len(spec['places']) - n)  # so one large country cannot leave nothing for the next
         got = c.execute(f"""
             with near as (select * from {table} where (country = $country or country is null) and x between $west and $east
               and y between $south and $north and list_has_any(kinds, $categories) and not list_has_any(kinds, $rivals) and not list_has_any(also, $rivals))
             select id, name, category, kinds, website, email, phone, address, city, region, country, confidence, brand, sources
             from near where $shape is null or ST_Contains(ST_GeomFromGeoJSON($shape), ST_Point(x, y))
-            limit {remaining + 1}""",
+            order by website is null, email is null, confidence desc, id limit {share + 1}""",
             {'west': west, 'east': east, 'south': south, 'north': north, 'categories': spec['categories'], 'rivals': spec['exclude_categories'],
              'country': p['country'], 'shape': json.dumps(p['shape']) if p['shape'] else None}).fetchall()
-        if len(got) > remaining:
-            raise Unusable('too_many_listings')
-        for r in got:
+        more = more or len(got) > share
+        for r in got[:share]:
             website, host = site_of(r[4])
             out[r[0]] = {'id': r[0], 'name': r[1].strip()[:200], 'category': r[2], 'kinds': r[3], 'website': website, 'host': host,
                          'email': listed_email(r[5]), 'phone': r[6], 'address': r[7], 'city': r[8], 'region': r[9], 'country': r[10] or p['country'],
                          'confidence': r[11], 'brand': r[12], 'sources': sorted(s for s in r[13] or [] if s)}
-    return list(out.values())
+    return list(out.values()), more
 
 
 class Base:
@@ -333,9 +331,9 @@ class Base:
         key = hashlib.sha256(json.dumps([VERSION, CONFIDENCE, data['release'], spec], sort_keys=True).encode()).hexdigest()[:24]
         if not (self.lists / f'{key}.gz').exists():
             began = time.monotonic()
-            found = self.read(data['release'], spec)
+            found, more = self.read(data['release'], spec)
             rows = arrange(found, spec)
-            head = {'id': key, 'release': data['release'], 'total': len(rows), 'listings': len(found), 'kept': min(len(rows), MAX_ROWS),
+            head = {'id': key, 'release': data['release'], 'total': len(rows), 'listings': len(found), 'kept': min(len(rows), MAX_ROWS), 'more': more,
                     'with_website': sum(r['own_site'] for r in rows), 'with_email': sum(bool(r['email']) for r in rows),
                     'seconds': round(time.monotonic() - began, 1)}
             self.lists.mkdir(parents=True, exist_ok=True)

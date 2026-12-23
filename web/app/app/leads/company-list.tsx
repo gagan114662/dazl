@@ -34,8 +34,8 @@ export default function CompanyListPanel({ jobId, running }: { jobId: string; ru
   const busy = !failed && page.offset !== offset
   return (
     <section className="card p-5 mb-6" aria-labelledby="company-list-title" data-testid="company-list">
-      <h2 id="company-list-title" className="text-lg font-bold tracking-tight">{number(list.total)} {list.total === 1 ? 'company fits' : 'companies fit'}{list.places.length > 0 && ` in ${list.places.join('; ')}`}</h2>
-      <p className="text-sm text-[var(--ink-2)] mt-1">From public business listings: {number(list.with_website)} with a website, {number(list.with_email)} with a listed email. These are not ready leads. dazl has not checked their emails or found a reason to contact them yet{running ? '; it is researching the best ones now' : ''}.</p>
+      <h2 id="company-list-title" className="text-lg font-bold tracking-tight">{list.more && 'More than '}{number(list.total)} {list.total === 1 ? 'company fits' : 'companies fit'}{list.places.length > 0 && ` in ${list.places.join('; ')}`}</h2>
+      <p className="text-sm text-[var(--ink-2)] mt-1">{list.more && 'This is a large area, so dazl lists the ones that are easiest to reach. '}From public business listings: {number(list.with_website)} with a website, {number(list.with_email)} with a listed email. These are not ready leads. dazl has not checked their emails or found a reason to contact them yet{running ? '; it is researching the best ones now' : ''}.</p>
       {list.kinds.length > 0 && <p className="text-xs text-[var(--ink-2)] mt-1 [overflow-wrap:anywhere]">Kinds of business: {list.kinds.map(words).join(', ')}</p>}
       {companies ? (
         <ul className="mt-3 divide-y divide-[var(--line)] border-t border-[var(--line)]" aria-busy={busy}>

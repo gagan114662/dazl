@@ -131,6 +131,8 @@ const LIST_RESEARCH_MS = 5 * 60_000
 // With this many companies that have a website of their own, hunting for more on the web adds nothing. It is also how many of them
 // one search researches: a search of 2026-12-22 used about 11 model requests for each company it researched.
 const LIST_ENOUGH = 40
+// A request about something that happened: by its time words, or by the event it names (requestAsksForCompanyEvent).
+const DATED_REQUEST = /\b(last|past|since|recent|newly|days|weeks|months)\b/i
 // A company of the list as research takes it: a name and its listed website, with nothing about it proven yet.
 const listedLead = (c: ListedCompany): CheckedLead => ({ company: c.name, domain: null, signal: '', signal_date: null, evidence_url: c.website!, evidence_quote: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: '', proof: 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false, page_age: null, date: null, date_source: null })
 const MODEL = 'claude-sonnet-4-6'
@@ -844,7 +846,8 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // search spent 99 web searches on that, 2026-12-22); with fewer, the web search runs as well. A request about something that
     // happened, or about named people, still starts from the web, because the list holds neither; the list then fills what time is left.
     const listed = agentMode ? (await pendingCompanies).filter(c => c.own_site).map(listedLead) : []
-    const listFirst = !hiring.patterns.length && !peopleRoles.length && !requestAsksForCompanyEvent(target, input.reviewed?.signals)
+    const aboutEvent = DATED_REQUEST.test(target) || requestAsksForCompanyEvent(target, input.reviewed?.signals)
+    const listFirst = !hiring.patterns.length && !peopleRoles.length && !aboutEvent
     const fromList = listFirst && listed.length >= LIST_ENOUGH
     const rounds = fromList ? { initial: [], reserve: [] } : agentMode && deps.readYield && readyTarget > 0
       ? sourceRounds(plan.search_queries) : { initial: plan.search_queries, reserve: [] }
@@ -1087,7 +1090,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       const supported = checked.filter(l => !merged.has(l) && l.proof === 'confirmed' && !l.buyer_excluded && isShown(l))
       const reason = recoveryReason(stored, { proposals: sorting.proposed, accepted: acceptedCount,
         confirmed: supported.length, named: supported.filter(l => l.person).length,
-        datedNeeded: !!hiring.patterns.length || DATED_REQUEST.test(target),
+        datedNeeded: !!hiring.patterns.length || aboutEvent,
         dated: supported.filter(l => l.date && !l.reason_stale && (l.date_on_page || l.date_proof === 'ats_structured')).length })
       recovery = { first_queries: rounds.initial.length, first_urls: byUrl.size,
         first_ready: stored?.ready ?? 0, target: readyTarget, reason, second_queries: 0, new_urls: 0, outcome: 'coverage_limit' }

@@ -55,25 +55,23 @@ class Lists(unittest.TestCase):
         self.assertEqual([r['id'] for r in base.arrange(rows, spec)], ['5', '4', '3'])
         self.assertIn('6', [r['id'] for r in base.arrange(rows, {**spec, 'independent_only': False})])
 
-    def test_a_country_wide_result_is_bounded_before_python_materializes_it(self):
-        class Result:
-            def fetchall(self):
-                return [('1', 'One', 'hotel', ['hotel'], None, None, None, None, None, None, 'GB', 0.8, None, []),
-                        ('2', 'Two', 'hotel', ['hotel'], None, None, None, None, None, None, 'GB', 0.8, None, []),
-                        ('3', 'Three', 'hotel', ['hotel'], None, None, None, None, None, None, 'GB', 0.8, None, [])]
-
+    def test_a_whole_large_country_gets_its_most_reachable_businesses_and_says_there_are_more(self):
         class Connection:
             def execute(self, query, params):
                 self.query = query
-                return Result()
+                return self
 
-        connection = Connection()
-        original = base.MAX_SOURCE_ROWS
+            def fetchall(self):
+                return [(str(i), f'Name {i}', 'hotel', ['hotel'], None, None, None, None, None, None, 'GB', 0.8, None, []) for i in range(3)]
+
+        connection, original = Connection(), base.MAX_SOURCE_ROWS
         try:
             base.MAX_SOURCE_ROWS = 2
-            with self.assertRaisesRegex(base.Unusable, 'too_many_listings'):
-                base.read_places(connection, 'places', question())
-            self.assertIn('limit 3', connection.query)
+            rows, more = base.read_places(connection, 'places', question())
+            self.assertEqual(([r['id'] for r in rows], more), (['0', '1'], True))
+            self.assertIn('order by website is null, email is null, confidence desc, id limit 3', connection.query)
+            base.MAX_SOURCE_ROWS = 3
+            self.assertEqual((len(base.read_places(connection, 'places', question())[0]), base.read_places(connection, 'places', question())[1]), (3, False))
         finally:
             base.MAX_SOURCE_ROWS = original
 
@@ -100,7 +98,7 @@ class Service(unittest.IsolatedAsyncioTestCase):
 
         def read(release, spec):
             reads.append(release)
-            return [row(f'{i:04}', f'Hotel {i}') for i in range(1000)]
+            return [row(f'{i:04}', f'Hotel {i}') for i in range(1000)], False
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / 'categories.json').write_text(json.dumps({'release': '2026-12-16.0', 'tree': TREE}))
             async with TestServer(base.app(base.Base(folder, read))) as inner:
@@ -160,7 +158,7 @@ class RealQuery(unittest.TestCase):
             triangle = {'type': 'Polygon', 'coordinates': [[[0, 0], [10, 0], [0, 10], [0, 0]]]}
             for shape, ids in ((None, ['corner', 'in', 'no_country']), (SQUARE, ['corner', 'in', 'no_country']), (triangle, ['in', 'no_country'])):
                 spec = question(exclude_categories=['caterer'], places=[{'box': [0, 0, 10, 10], 'country': 'GB', 'shape': shape}])
-                got = base.read_places(c, f"read_parquet('{folder}/*.parquet')", spec)
+                got, _more = base.read_places(c, f"read_parquet('{folder}/*.parquet')", spec)
                 self.assertEqual(sorted(r['id'] for r in got), ids)
             self.assertEqual(got[0]['sources'], ['meta'])
 

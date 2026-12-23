@@ -6,7 +6,7 @@ import { accountHost } from '../scan/company-identity.ts'
 import type { SearchMarket } from '../scan/search-market.ts'
 import { resolvePlace } from './free-buyer-lanes.ts'
 
-export interface CompanyList { id: string; release: string; total: number; kept: number; with_website: number; with_email: number; places: string[]; kinds: string[] }
+export interface CompanyList { id: string; release: string; total: number; kept: number; with_website: number; with_email: number; more?: boolean; places: string[]; kinds: string[] }
 export interface ListedCompany { id: string; name: string; category: string | null; website: string | null; own_site: boolean; listed_email: string | null; listed_phone: string | null; address: string | null; city: string | null; region: string | null; country: string | null; locations: number; sources: string[] }
 export const LIST_ATTRIBUTION = 'Overture Maps Foundation, overturemaps.org'
 export const LIST_PAGE = 50
@@ -26,7 +26,7 @@ export function companyList(v: unknown): CompanyList | null {
   const l = v as Record<string, unknown>, id = text(l.id, 24), release = text(l.release, 20)
   const [total, kept, with_website, with_email] = [l.total, l.kept, l.with_website, l.with_email].map(count)
   if (!id || !/^[0-9a-f]{24}$/.test(id) || !release || total === null || kept === null || with_website === null || with_email === null) return null
-  return { id, release, total, kept, with_website, with_email, places: texts(l.places, MAX_PLACES, 120), kinds: texts(l.kinds, 12, 80) }
+  return { id, release, total, kept, with_website, with_email, ...(l.more === true ? { more: true } : {}), places: texts(l.places, MAX_PLACES, 120), kinds: texts(l.kinds, 12, 80) }
 }
 
 function listed(v: unknown): ListedCompany[] {
