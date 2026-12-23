@@ -32,9 +32,7 @@ export default function SearchesPanel() {
               <li key={s.id} className="text-sm border-t border-[var(--line)] pt-3" data-testid="searches-row">
                 <p className="flex flex-wrap gap-x-2">
                   <span className="font-medium">{new Date(s.at * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</span>
-                  <span>{startedText(s)}</span>
-                  <span>·</span>
-                  <span data-testid="searches-result">{resultText(s)}</span>
+                  <span className="whitespace-nowrap">{startedText(s)} · <span data-testid="searches-result">{resultText(s)}</span></span>
                 </p>
                 {use && <p className="text-[#555]" data-testid="searches-use">{use}</p>}
                 {cost && <p className="text-[#555]" data-testid="searches-cost">{cost}</p>}

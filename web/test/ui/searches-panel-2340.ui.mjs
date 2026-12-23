@@ -26,7 +26,13 @@ async function shot(page, name) {
     await page.setViewportSize(size)
     await page.waitForTimeout(150)
     await fits(page)
-    if (SHOTS) await page.locator('#plan').screenshot({ path: path.join(SHOTS, `${name}-${label}.png`) })
+    // The app scrolls an inner pane, not the window, and an element shot paints only what is in the window: scroll the pane to
+    // the top and grow the window to the section's foot first, so the shot holds the whole section.
+    const foot = await page.locator('#plan').evaluate(el => { for (const e of document.querySelectorAll('*')) if (e.scrollTop) e.scrollTop = 0; return Math.ceil(el.getBoundingClientRect().bottom) + 24 })
+    if (SHOTS) {
+      await page.setViewportSize({ width: size.width, height: Math.max(size.height, foot) })
+      await page.locator('#plan').screenshot({ path: path.join(SHOTS, `${name}-${label}.png`) })
+    }
   }
   await page.setViewportSize({ width: 1280, height: 900 })
 }
@@ -74,6 +80,7 @@ try {
   await shot(page, 'searches-empty')
 
   seed(srv.dbPath)
+  await page.goto('about:blank')
   await page.goto(`${base}/app/settings#searches`, { waitUntil: 'networkidle' })
   await page.getByTestId('searches-list').waitFor()
   assert.equal(await page.getByTestId('searches-summary').textContent(),
@@ -81,7 +88,7 @@ try {
   assert.equal(await page.getByTestId('searches-reset').textContent(), 'Free searches are per account and do not start again each month. Amounts are what Dazl recorded for each search, not an invoice.')
   const rows = await page.getByTestId('searches-row').evaluateAll(els => els.map(el => ({
     result: el.querySelector('[data-testid=searches-result]')?.textContent,
-    started: el.querySelector('p span:nth-child(2)')?.textContent,
+    started: el.querySelector('p span:nth-child(2)')?.firstChild?.textContent?.replace(/ · $/, ''),
     use: el.querySelector('[data-testid=searches-use]')?.textContent ?? null,
     cost: el.querySelector('[data-testid=searches-cost]')?.textContent ?? null,
     href: el.querySelector('a')?.getAttribute('href'),
