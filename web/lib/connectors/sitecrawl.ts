@@ -2358,6 +2358,9 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
     const localsBySite = new Map<string, Set<string>>()
     const displaySeenBySite = new Map<string, Map<string, { address: string; url: string; ctx: AddressContext[]; literalLocals?: Set<string> }>>()
     const countryWide = countryOnlyWithPostalRegions(where)
+    // A mixed United States and Canada request has no single street scope; a guess tries each requested country,
+    // and countryStreet refuses an address whose region belongs to the other one.
+    const probeScopes = countryWide ? [...new Set(where.map(w => resolveSegment(w, true)))].filter((c): c is 'US' | 'CA' => c === 'US' || c === 'CA') : []
     const displayCountry = publishedDisplayOnly ? publishedDisplayCountry(where) : null
     if (displayCountry) withdrawPublishedDisplay(db, tenantId, leads.map(l => l.id))
     const seenBySite = new Map<string, Map<string, { address: string; url: string; ctx?: AddressContext[] }>>() // email finder: printed addresses + page
@@ -2451,7 +2454,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         }
         const remaining = shared ? Math.max(1, shared.deadline - Date.now()) : crawlBudgetMs
         const r = await crawlSite(cand, boundedGet, deps.gapMs, company, !nativeOnly && (deps.env ?? process.env).SITECRAWL_SOCIAL === '1', deps.signal, onPage, buyerRoles, remaining,
-          companyFirstContacts ? { ownAbout: true, authorizedHints } : null, countryScope !== null)
+          companyFirstContacts ? { ownAbout: true, authorizedHints } : null, countryScope !== null || probeScopes.length > 0)
         // A per-lead hint is optional. If its replay reaches the shared host
         // deadline before the homepage, keep the completed ordinary crawl and
         // its strict checked-page map instead of turning this lead into an
@@ -2857,11 +2860,15 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
           ? siteLocationProof(r.locationPages ?? [], where, l.company, vHome === 'mismatch' || (vHome !== 'scope_unconfirmed' && (vHome !== 'unconfirmed' || !!firstPlaceLabel(r.homeText ?? ''))), guessed)
           : undefined
         let countryProof: LocationProof | undefined
-        if (countryScope && !unread(r) && !homeElsewhere && vHome !== 'mismatch' && basis !== 'evidence_own_domain' &&
+        const streetScopes = needsProbeIdentity ? probeScopes : countryScope ? [countryScope] : []
+        if (streetScopes.length && !unread(r) && !homeElsewhere && vHome !== 'mismatch' && basis !== 'evidence_own_domain' &&
             (needsProbeIdentity || (!homeLocationOk && !locationProof))) {
           const linked = !guessed && ev?.status === 200 && ev.finalUrl === l.source_url &&
             linkedCountryIdentity(ev.body, ev.finalUrl, cand, l.company)
-          countryProof = countryLocationProof(r.locationPages ?? [], countryScope, l.company, l.evidence_excerpt ?? '', linked)
+          for (const scope of streetScopes) {
+            countryProof = countryLocationProof(r.locationPages ?? [], scope, l.company, l.evidence_excerpt ?? '', linked)
+            if (countryProof) break
+          }
           if (countryProof) locationProof = countryProof
         }
         // The posting can supply location only for a site it explicitly names and whose

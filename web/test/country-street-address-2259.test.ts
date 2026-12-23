@@ -102,6 +102,15 @@ test('#2259: a Canada-wide guess can corroborate an address even when the homepa
   assert.deepEqual(await run(canadian, ['Canada'], { homeAddress, quote: quote.replace('M5G 1S5', 'M5G 2C4') }), [])
 })
 
+test('#2259: a United States and Canada search keeps a guess whose street and postcode match in either country', async () => {
+  const where = ['United States', 'Canada']
+  const quote = canadian.quote.replace('103-A', '103')
+  assert.deepEqual(await run(canadian, where, { quote }), kept(canadian, 'name_probe'))
+  assert.deepEqual(await run(american, [...where].reverse()), kept(american, 'name_probe'))
+  assert.deepEqual(await run(canadian, where, { quote: quote.replace('M5G 1S5', 'M5G 2C4') }), [])
+  assert.deepEqual(await run(canadian, where, { quote: canadian.company }), [])
+})
+
 test('#2259: a name-only guess cannot use the same in-country address without an independent tie', async () => {
   assert.deepEqual(await run(canadian, ['Canada'], { quote: canadian.company }), [])
 })
