@@ -71,7 +71,7 @@ export interface DiscoverUsage { input_tokens: number; output_tokens: number; ca
 // refuses its second read of the same page (production 2026-12: a job board answered the reader and refused the next request).
 // read_at: when the reader read the page, in milliseconds since the epoch; a typed time at that moment is the page's render stamp.
 // read_url: the address the reader's redirects ended on, when they moved it.
-export interface SeenPage { url: string; title: string | null; page_age: string | null; text: string | null; lined?: string; navigation_links?: string[]; navigation_hints?: import('../scan/fetch-page.ts').NavigationHint[]; job_links?: import('../scan/fetch-page.ts').JobLink[]; search_title?:string; search_snippet?: string; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[]; structured?: string[]; read_at?: number; read_url?: string }
+export interface SeenPage { url: string; title: string | null; page_age: string | null; text: string | null; lined?: string; navigation_links?: string[]; navigation_hints?: import('../scan/fetch-page.ts').NavigationHint[]; job_links?: import('../scan/fetch-page.ts').JobLink[]; search_title?:string; search_snippet?: string; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[]; shared_mailboxes?: string[]; structured?: string[]; read_at?: number; read_url?: string }
 export interface DiscoverResult { leads: DiscoveredLead[]; usage: DiscoverUsage; stop: string; model: string; note: string | null; seen: SeenPage[]; parse_counts?: ParseDropCounts }
 
 // #1589, #1590, #1592: the hiring, new-person-in-role and company-event rules apply only when the request asks for that signal.

@@ -62,8 +62,8 @@ async function trialSearch(path: Path, reserveUsd: string, signals: string[], an
           .run(JSON.stringify({ summary: 'Confirmed audience', signals, exclude: ['Suppliers'] }), id)
       })
       try {
-        t.outcome = await runJob(scan.db, scan.job, path === 'subscription' ? { ...scan.deps, leadEngine: null } : {
-          ...scan.deps, fetchImpl: api, leadEngine: null, enrichImpl: null,
+        t.outcome = await runJob(scan.db, scan.job, path === 'subscription' ? { ...scan.deps } : {
+          ...scan.deps, fetchImpl: api, enrichImpl: null,
           discoverImpl: async input => {
             t.searches.push(input.maxSearches); t.guidance.push(input.signalGuidance); t.reviewed.push(input.reviewedSignals)
             return { leads: [], seen: [], model: 'fixture', note: null, stop: 'end_turn',
