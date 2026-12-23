@@ -4,14 +4,17 @@ Each page here is the shape a real site sent, with its company's name, address, 
 """
 import asyncio
 import contextlib
+import os
 import socket
 import ssl
+import stat
 import subprocess
 import tempfile
 import threading
 import unittest
 from functools import partial
 from pathlib import Path
+from unittest import mock
 
 import aiohttp
 from aiohttp import web
@@ -281,7 +284,7 @@ class Politeness(unittest.TestCase):
         self.assertEqual([b - a for a, b in zip(times, times[1:])], [pages.GAP, 5, 5, 5])
         self.assertEqual(result, {'status': 'read', 'url': f'{http}/', 'pages': [{'url': f'{http}/', 'html': HOME}, {'url': f'{http}/impressum/', 'html': IMPRESSUM}]})
 
-    def test_a_home_page_that_moves_to_another_owners_website_is_not_read_and_one_that_moves_to_its_own_is(self):
+    def test_a_home_page_that_moves_to_another_owners_website_even_one_of_the_same_name_is_not_read_and_one_that_moves_within_its_own_is(self):
         # 2 of the 3 redirect chains past five hops on one search's 1,000 sites ended on another owner's spam page: every hop is checked.
         root = 'https://beispiel-metall.example'
         landing = 'https://domain-market.example/buy?d=beispiel-metall.example'
@@ -289,11 +292,16 @@ class Politeness(unittest.TestCase):
                                   landing: ok('<p>sales@domain-market.example</p>')})
         self.assertEqual((result['status'], result['pages']), ('moved', []))
         self.assertEqual([u for u, _ in site.asked], [f'{root}/robots.txt', f'{root}/', f'{root}/start/'])
-        other = 'https://www.beispiel-metall.co.example'
-        home = '<p>info@beispiel-metall.co.example, Tel. 0361 555 0100</p>'
-        result, site = self.read({f'{root}/': moved(f'{other}/'), f'{other}/': ok(home)})
-        self.assertEqual(result, {'status': 'read', 'url': f'{other}/', 'pages': [{'url': f'{other}/', 'html': home}]})
-        self.assertEqual([u for u, _ in site.asked], [f'{root}/robots.txt', f'{root}/', f'{other}/robots.txt', f'{other}/'])
+        # A same name under another ending is not the listed company's by that alone (review of #2564): 7 of 1,000 sites moved so.
+        other = 'https://www.beispiel-metall.test'
+        result, site = self.read({f'{root}/': moved(f'{other}/'), f'{other}/': ok('<p>info@beispiel-metall.test</p>')})
+        self.assertEqual((result['status'], result['pages']), ('moved', []))
+        self.assertEqual([u for u, _ in site.asked], [f'{root}/robots.txt', f'{root}/'])
+        own = 'https://en.beispiel-metall.example'
+        home = '<p>info@beispiel-metall.example, Tel. 0361 555 0100</p>'
+        result, site = self.read({f'{root}/': moved(f'{own}/'), f'{own}/': ok(home)})
+        self.assertEqual(result, {'status': 'read', 'url': f'{own}/', 'pages': [{'url': f'{own}/', 'html': home}]})
+        self.assertEqual([u for u, _ in site.asked], [f'{root}/robots.txt', f'{root}/', f'{own}/robots.txt', f'{own}/'])
 
     def test_the_pages_read_after_the_home_page_are_its_own_legal_contact_team_and_about_pages(self):
         self.assertEqual(pages.choose_pages(MENU, 'https://www.clinic.example/'), [
@@ -308,6 +316,43 @@ class Politeness(unittest.TestCase):
         self.assertEqual(robots.delay, 7)
         self.assertFalse(pages.Robots('User-agent: *\nDisallow: /\n').allows('/contact'))
         self.assertTrue(pages.Robots('User-agent: otherbot\nDisallow: /\n').allows('/contact'))
+
+
+class Owners(unittest.TestCase):
+    def test_a_hosts_owner_is_its_registrable_domain_by_the_public_suffix_list_private_suffixes_included(self):
+        # Review of #2564: the company base's grouping rule took any name of three letters or fewer for a domain ending, so en.abc and
+        # en.xyz read as one owner and abc's own en. and www2. hosts as another's; and two sites on one host's suffix are two owners.
+        self.assertEqual([pages.registrable(h) for h in ('en.abc.example', 'www2.abc.example', 'shop.example.co.uk', 'bakery-one.github.io',
+                                                          'www.bakery-two.github.io', 'github.io')],
+                         ['abc.example', 'abc.example', 'example.co.uk', 'bakery-one.github.io', 'bakery-two.github.io', 'github.io'])
+        self.assertEqual([pages.same_owner(a, b) for a, b in (('abc.example', 'en.abc.example'), ('abc.example', 'www2.abc.example'),
+                                                              ('en.abc.example', 'en.xyz.example'), ('bakery-one.github.io', 'bakery-two.github.io'),
+                                                              ('example.co.uk', 'example.com'))],
+                         [True, True, False, False, False])
+
+
+class Pacing(unittest.TestCase):
+    def test_two_sites_of_one_domain_read_at_once_are_asked_one_request_at_a_time_a_gap_apart_and_another_domain_is_not_held(self):
+        # Review of #2564: each read_site keeps its own requests GAP apart, but two branches' hosts under one chain's domain, read
+        # at once, would reach that domain's server together.
+        asked = {}
+
+        async def answer(session, url):
+            loop = asyncio.get_running_loop()
+            asked[url] = [loop.time()]
+            await asyncio.sleep(0.05)
+            asked[url].append(loop.time())
+            return pages.Page(url, 200, 'text/html', HOME, None)
+
+        async def run():
+            with mock.patch.object(pages, 'fetch', answer), mock.patch.object(pages, 'GAP', 0.3):
+                async with pages.Web() as web:
+                    await asyncio.gather(*(web.fetch(u) for u in ('https://north.chain.example/', 'https://south.chain.example/',
+                                                                  'https://other.example/')))
+        asyncio.run(run())
+        (first, second), other = sorted((asked['https://north.chain.example/'], asked['https://south.chain.example/'])), asked['https://other.example/']
+        self.assertGreaterEqual(second[0] - first[1], 0.3 - 0.01)
+        self.assertLess(other[0] - first[0], 0.05)
 
 
 class Keeping(unittest.TestCase):
@@ -332,6 +377,18 @@ class Keeping(unittest.TestCase):
             reader.start()
             reader.join()
         self.assertEqual(got, [[{'url': 'https://www.physio-clinic.example/contact-us/', 'html': CONTACT, 'read_at': 1798050000}], []])
+
+    def test_the_cache_file_is_readable_and_writable_by_its_owner_only(self):
+        # Review of #2564: its pages name a company's people and their addresses, on a host other services share.
+        umask = os.umask(0o022)
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / 'pages.sqlite'
+                pages.Cache(path).put('physio-clinic.example', {'status': 'read', 'url': 'https://www.physio-clinic.example/',
+                                                                'pages': [{'url': 'https://www.physio-clinic.example/', 'html': CONTACT}]}, 1798050000)
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        finally:
+            os.umask(umask)
 
 
 if __name__ == '__main__':

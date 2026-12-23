@@ -113,6 +113,13 @@ LOGO = """<header><h1>De La<br>Mer Studio</h1></header><footer><a href="mailto:h
 DENTAL_TEAM = """<div class="team"><h3>Beispiel Dental Care</h3><p>Practice Owner</p></div>
 <div class="team"><h3>Angela Sample</h3><p>Practice Manager</p></div>"""
 
+# A theme's popup kept in a <template>, which a browser shows only once a script copies it into the page: here it never is.
+POPUP = f"""<template id="tmpl-contact-popup"><div class="popup"><a href="mailto:old-desk@clinic.example">Write to us</a>
+<a href="tel:+19055550100">Call us</a><span class="__cf_email__" data-cfemail="{cloudflare('old-desk@clinic.example')}">[email&#160;protected]</span>
+</div></template><p><a href="mailto:frontdesk@clinic.example">frontdesk@clinic.example</a> <a href="tel:+19055550199">905-555-0199</a></p>"""
+# A law firm's contact page, which gives the managing partner's own mailbox that its team page (LAW_TEAM) does not.
+LAW_CONTACT = """<div class="contact"><p>Sara Example</p><p><a href="mailto:sara.example@lawfirm.example">sara.example@lawfirm.example</a></p></div>"""
+
 
 def people(contacts):
     return sorted((p['name'], p.get('role'), p.get('email')) for p in contacts['people'])
@@ -170,6 +177,26 @@ class Pages(unittest.TestCase):
         self.assertEqual(people(got), [('Dana Field', 'founder', None), ('Kim Brook', 'Practice Owner', None)])
         self.assertEqual([e['address'] for e in got['emails']], ['frontdesk@clinic.example'])
         self.assertEqual([p['dial'] for p in got['phones']], ['+19055550199'])
+
+
+class Owners(unittest.TestCase):
+    def test_markup_a_visitor_is_never_shown_gives_no_address_or_phone(self):
+        # Review of #2564: a link in hidden markup was read as published.
+        got = crawler.read_page(POPUP, 'https://clinic.example/contact/', 'clinic.example')
+        self.assertEqual(([e['address'] for e in got['emails']], [p['dial'] for p in got['phones']]), (['frontdesk@clinic.example'], ['+19055550199']))
+
+    def test_a_company_whose_website_is_a_language_host_under_a_short_name_owns_the_addresses_at_that_name(self):
+        # Review of #2564: a name of three letters or fewer was taken for a domain ending, so en.kmv's own info@kmv was another's.
+        got = crawler.read_page(IMPRESSUM.replace('beispiel-metall.example', 'kmv.example'), 'https://en.kmv.example/impressum/', 'en.kmv.example')
+        self.assertEqual([(e['address'], e['own']) for e in got['emails']], [('info@kmv.example', True)])
+
+    def test_a_persons_role_and_own_mailbox_on_two_pages_are_both_kept_each_with_the_page_that_shows_it(self):
+        # Review of #2564: the second page's record of the same person was dropped, and with it the mailbox only it publishes.
+        got = crawler.read_cached('lawfirm.example', [{'url': 'https://lawfirm.example/our-team/', 'html': LAW_TEAM},
+                                                      {'url': 'https://lawfirm.example/contact/', 'html': LAW_CONTACT}])
+        self.assertEqual([(p['name'], p['role'], p['email'], p['page']) for p in got['people'] if p['name'] == 'Sara Example'],
+                         [('Sara Example', 'Managing Partner', None, 'https://lawfirm.example/our-team/'),
+                          ('Sara Example', None, 'sara.example@lawfirm.example', 'https://lawfirm.example/contact/')])
 
 
 class Cached(unittest.TestCase):
