@@ -149,8 +149,8 @@ test('companies are packed a few to a question, under the gateway\'s prompt limi
   }
   const block = prompts[0]!.prompt.split('=== company 1:')[1]!.split('=== company 2:')[0]!
   // The team page is given first and whole; the home page then gives only what the team page did not.
-  assert.match(block, /--- page https:\/\/www\.nordvik-maskiner\.dk\/medarbejdere\nOm os\nKontakt\nA Aa\nPartner\nB Bb\nPartner\n/)
-  assert.match(block, /--- page https:\/\/www\.nordvik-maskiner\.dk\/forside\nVelkommen/)
+  assert.match(block, /--- page https:\/\/www\.nordvik-maskiner\.example\/medarbejdere\nOm os\nKontakt\nA Aa\nPartner\nB Bb\nPartner\n/)
+  assert.match(block, /--- page https:\/\/www\.nordvik-maskiner\.example\/forside\nVelkommen/)
   // A menu line every page prints is given once, also when it carries an invisible character.
   const menus = teamPrompts([{ ...nordvik, pages: [
     { url: 'https://www.nordvik-maskiner.example/medarbejdere', kind: 'team', text: 'Om\u200b os\nHanne Toft' },
@@ -212,4 +212,29 @@ test('rows reach the caller as each question is answered, and a failure stops th
   const failed: string[] = []
   const prose = await readTeams(companies.slice(0, TEAM_READ_COMPANIES), async () => 'I cannot read these pages.', { together: 1, onError: (error, batch) => { failed.push(`${(error as Error).message} ${batch.length}`); return true } })
   assert.deepEqual([prose.length, failed], [0, [`model_response_invalid ${TEAM_READ_COMPANIES}`]])
+})
+
+// One companys read of one page, for the pairing rules below: what address the person named in the answer keeps.
+
+// One company's read of one page, for the pairing rules below: what address the person named in the answer keeps.
+const paired = (page: string, name: string, email: string) => {
+  const website = 'https://harbourworks.example/'
+  return readTeamAnswer(`person | 1 | ${name} | - | ${email}`, [{ id: 'x', name: 'Harbour Works', website, pages: [{ url: website, text: page }] }])[0]!
+}
+
+test('an address that is the company\'s own name is the company\'s, not the person\'s printed above it', () => {
+  const row = paired('Jane Doe\nOwner\nharbourworks@harbourworks.example', 'Jane Doe', 'harbourworks@harbourworks.example')
+  assert.equal(row.people[0]!.email, null)
+  assert.deepEqual(row.emails, ['harbourworks@harbourworks.example'])
+})
+
+test('an address that carries nothing of the person and stands far from their name is not theirs', () => {
+  const far = 'We repair boats of every size along the coast.\n'.repeat(30)
+  assert.equal(paired(`Jane Doe\nOwner\n${far}kontoret@harbourworks.example`, 'Jane Doe', 'kontoret@harbourworks.example').people[0]!.email, null)
+  assert.equal(paired('Jane Doe\nOwner\nkontoret@harbourworks.example', 'Jane Doe', 'kontoret@harbourworks.example').people[0]!.email, 'kontoret@harbourworks.example')
+})
+
+test('a capital dotted I does not move an address past the name printed after it', () => {
+  const page = `${'İ'.repeat(30)}\nJane Doe\nx1@harbourworks.example\nJohn Roe`
+  assert.equal(paired(page, 'John Roe', 'x1@harbourworks.example').people[0]!.email, null)
 })
