@@ -319,3 +319,55 @@ test('#2251 a comma before an explicit different legal form does not hide the ou
   const page = { url, title: 'Team', page_age: null, text: `Alex Ellis Director at Harbor Works, LLC. ${email}` }
   assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
 })
+
+for (const fetched of [false, true]) test(`#2251 first-pass ${fetched ? 'fetched' : 'seen'} source refuses a published outside-employer mailbox`, async () => {
+  const { checkEmailSource } = await import('../lib/discover/check.ts')
+  const url = 'https://harbor-works.example/team', email = 'alex@westinstitute.example'
+  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url }
+  const page = { url, title: 'Team', page_age: null, text: `Alex Ellis Director at West Institute ${email}` }
+  const result = await checkEmailSource(lead, fetched ? [] : [page], async () => page)
+  assert.equal(result.email, null)
+})
+
+for (const [email, expected] of [['alex@westinstitute.example', null], ['alex@consultant.example', 'alex@consultant.example']] as const) test(`#2251 associates a second affiliation with its mailbox ${email}`, () => {
+  const url = 'https://harbor-works.example/team'
+  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: null } as never
+  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
+  const page = { url, title: 'Team', page_age: null, text: `Alex Ellis Director at Harbor Works and Advisor at West Institute ${email}` }
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, expected)
+})
+
+for (const [title, headings, expected] of [
+  ['Team', '<h2>Our Staff</h2><h3>Speakers</h3>', null],
+  ['Partners', '<h2>Our Staff</h2>', 'alex@other.example'],
+] as const) test(`#2251 uses the specific section under ${title} for contact attribution`, () => {
+  const url = 'https://harbor-works.example/team', email = 'alex@other.example'
+  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: null } as never
+  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
+  const source = seenPage(url, { ...htmlToText(`<title>${title}</title>${headings}<p>Alex Ellis Director ${email}</p>`, true), retrievedAt: 1 })
+  assert.equal(verifyContact(lead, candidate, new Map([[url, source]])).email, expected)
+})
+
+test('#2251 enrichment decodes nonbreaking-space entities in fetched speaker headings', async () => {
+  const { enrichLeads } = await import('../lib/discover/enrich.ts')
+  const { sseEvents, sseResponse } = await import('./helpers/claude-sse.ts')
+  const url = 'https://harbor-works.example/conference', email = 'alex@other.example'
+  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', signal: 'Conference', signal_date: null, evidence_url: url, evidence_quote: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'high', why: '' } as const
+  const fetch: typeof globalThis.fetch = async () => sseResponse(sseEvents({ id: 'msg_fixture', model: 'claude-haiku-5-5', stop_reason: 'end_turn', content: [
+    { type: 'web_fetch_tool_result', tool_use_id: 'srvtoolu_fixture', content: { type: 'web_fetch_result', url, content: { title: 'Conference', source: { type: 'text', data: `<h1>Conference</h1><h2>Speakers&nbsp;</h2><p>Alex Ellis Director ${email}</p>` } } } },
+    { type: 'text', text: JSON.stringify({ domain: lead.domain, person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url }) },
+  ], usage: { input_tokens: 100, output_tokens: 30, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, server_tool_use: { web_search_requests: 1 } } }))
+  const result = await enrichLeads([lead], {}, { apiKey: 'fixture-only', fetch })
+  assert.equal(result.accountingUncertain, false)
+  assert.equal(result.leads[0].email, null)
+})
+
+test('#2251 the first discovery lead check clears an outside-employer address', async () => {
+  const { checkLead } = await import('../lib/discover/check.ts')
+  const url = 'https://harbor-works.example/news', email = 'alex@westinstitute.example'
+  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', signal: 'Harbor Works opens a new office', signal_date: null, evidence_url: url, evidence_quote: 'Harbor Works opens a new office', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null, confidence: 'high', why: '' } as const
+  const page = { url, title: 'Harbor Works', page_age: null, text: `Harbor Works opens a new office. Alex Ellis Director at West Institute ${email}` }
+  const result = await checkLead(lead, [page])
+  assert.equal(result.email, null)
+  assert.equal(result.email_source_url, null)
+})

@@ -13,8 +13,8 @@ import { publishedEmail, type DiscoveredLead, type DiscoverUsage, type SeenPage 
 import { retryingProviderFetch, type ProviderRetryOptions } from '../llm/provider-retry.ts'
 import { isPeoplePageExact } from '../search/people-pages.ts'
 import { NEW_LEADER_CONTACT_RULE } from './new-leader-plan.ts'
-import { externalHeading, markdownSections, ownStaffHeading, sectionEvidence } from '../section-evidence.ts'
-import { htmlHeadings, stripHtml } from '../page-markup.ts'
+import { externalHeading, markdownSections, ownStaffHeading } from '../section-evidence.ts'
+import { htmlToText } from '../scan/fetch-page.ts'
 
 export const ENRICH_MODEL = process.env.DAZL_DISCOVER_ENRICH_MODEL?.trim() || 'claude-haiku-5-5'
 // US$ per million tokens for the default small model, and per web search.
@@ -518,6 +518,59 @@ export function siteNamesCompany(company: string, domain: string, text: string):
   return false
 }
 
+function employerChecks(lead: Pick<DiscoveredLead, 'company'>, domain: string | null, title: string | null, seen: ReadonlyMap<string, SeenPage>) {
+  const ownPage = (url: string | null) => !!domain && !!url && host(url) === domain
+  const schemaPeople=(url:string|null)=>url?seen.get(url)?.structured_contacts??[]:[]
+  const schemaEmployer=(employer:string|null,url:string|null)=>employer
+    ? !(legalName(employer)===legalName(lead.company)&&legalForm(employer)&&legalForm(lead.company)&&legalForm(employer)!==legalForm(lead.company))&&verifiedCompanyNames(lead.company,domain,seen).some(name=>sameLegalName(name,employer))
+    : ownPage(url)&&isPeoplePageExact(url??'')
+  // A company page can publish a partner's mailbox; proximity alone does not override explicit contrary employment evidence.
+  const otherEmployer=(url:string|null,buyer:string,address:string)=>{
+    const page=url?seen.get(url):undefined
+    if(!page)return false
+    const bound=(text:string)=>addressBesideName(text,buyer,address)&&printedForBuyer(text,buyer,address)
+    const sections=page.heading_sections?.filter(section=>bound(section.text))??[]
+    if(sections.some(section=>externalHeading(section.heading)&&!(ownPage(url)&&ownStaffHeading(section.heading))))return true
+    if(!sections.length&&page.title&&externalHeading(page.title)&&page.text&&bound(page.text)&&!(ownPage(url)&&ownStaffHeading(page.title)))return true
+    if(schemaPeople(url).some(record=>samePerson(buyer,record.name)&&record.email?.toLowerCase()===address&&!!record.employer&&!containsPhrase(record.employer,buyer)&&!schemaEmployer(record.employer,url)))return true
+    if(!page.text)return false
+    const role=title?.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')
+    const pattern=role?new RegExp(`\\b${role}\\s+(at|with|for|of)\\s+(?:the\\s+)?([^.;\\n]{2,120})`,'i'):null
+    const stated=/^\s*(?:is\s+(?:an?\s+)?(?!former\b|retired\b|emeritus\b)(?:[\p{L}\d'’-]+\s+){1,8}(at|with|for|of)|works\s+(at|for)|is\s+employed\s+(by))\s+(?:the\s+)?([^.;\n]{2,120})/iu
+    const listed=/^\s*[,–—-]\s*(?!former\b|retired\b|emeritus\b)(?:[\p{L}\d'’-]+\s+){1,8}(at|with|for|of)\s+(?:the\s+)?([^.;\n]{2,120})/iu
+    const addresses=/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g
+    return [...aroundName(page.text,buyer,300)].some(({before,after})=>{
+      const next=[...after.toLowerCase().matchAll(addresses)][0]
+      const previous=[...before.toLowerCase().matchAll(addresses)].at(-1)
+      const leading=previous?.[0]===address&&/^[\s|,;:–—-]*$/u.test(before.slice(previous.index+previous[0].length))
+      if(next?.[0]!==address&&!leading)return false
+      const sentence=(next?after.slice(0,next.index):after).split(/(?<=[.!?])\s+/u)[0]
+      const direct=pattern?.exec(sentence),description=direct?null:stated.exec(sentence),compact=direct||description?null:listed.exec(sentence)
+      const relation=direct?.[1]??description?.[1]??description?.[2]??description?.[3]??compact?.[1]
+      const affiliations=(direct?.[2]??description?.[4]??compact?.[2]??'').split(/\s+(?:and|or)\s+(?=(?:[\p{L}\d'’-]+\s+){1,8}(?:at|with|for|of)\s)/iu)
+      const label=fold(getDomainWithoutSuffix(address.split('@')[1]??'')).replace(/[^a-z0-9]/g,'')
+      return affiliations.some((affiliation, index)=>{
+        const next=index ? /^(?:[\p{L}\d'’-]+\s+){1,8}(at|with|for|of)\s+(?:the\s+)?(.+)$/iu.exec(affiliation) : null
+        if(index&&!next)return false
+        const employer=(next?.[2]??affiliation).split(new RegExp(`,(?!\\s*(?:${FORM})\\b)|\\|`, 'iu'))[0].trim()
+        const words=fold(employer).match(/[a-z0-9]+/g)??[]
+        const corroborated=label.length>=3&&(label===words.join('')||label===words[0])
+        if(index&&!corroborated)return false
+        if((next?.[1]??relation)?.toLowerCase()==='of'&&!corroborated&&!words.some(word=>LEGAL_FORM.includes(word)))return false
+        const first=[...employer][0]
+        return !!first&&first===first.toUpperCase()&&first!==first.toLowerCase()&&!schemaEmployer(employer,url)
+      })
+    })
+  }
+  return { schemaPeople, schemaEmployer, otherEmployer }
+}
+
+export function hasContraryEmployer(lead: Pick<DiscoveredLead, 'company' | 'domain' | 'person' | 'title' | 'email_source_url' | 'person_source_url'>, address: string, seen: ReadonlyMap<string, SeenPage>): boolean {
+  if (!lead.person || address.split('@')[1]?.toLowerCase() === lead.domain?.toLowerCase()) return false
+  const { otherEmployer } = employerChecks(lead, lead.domain, lead.title, seen)
+  return [lead.email_source_url, lead.person_source_url].some(url => otherEmployer(url, lead.person!, address.toLowerCase()))
+}
+
 export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: ReadonlyMap<string, SeenPage>): Enriched {
   const personPage = candidate.person_source_url ? seen.get(candidate.person_source_url)?.text : null
   const proposedDomain = candidate.domain
@@ -538,45 +591,8 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
   const title = candidate.title
   const entries = !personPage ? [] : ownPage(candidate.person_source_url)
     ? [personPage] : personPage.split(/\r?\n[ \t]*\r?\n/)
-  const schemaPeople=(url:string|null)=>url?seen.get(url)?.structured_contacts??[]:[]
-  const schemaEmployer=(employer:string|null,url:string|null)=>employer
-    ? !(legalName(employer)===legalName(lead.company)&&legalForm(employer)&&legalForm(lead.company)&&legalForm(employer)!==legalForm(lead.company))&&verifiedCompanyNames(lead.company,domain,seen).some(name=>sameLegalName(name,employer))
-    : ownPage(url)&&isPeoplePageExact(url??'')
+  const { schemaPeople, schemaEmployer, otherEmployer } = employerChecks(lead, domain, title, seen)
   const schemaPerson=person&&isPersonName(person)&&title&&schemaPeople(candidate.person_source_url).some(record=>samePerson(person,record.name)&&record.role&&containsPhrase(record.role.replace(/&/g,' and '),title.replace(/&/g,' and '))&&!/\b(?:former|retired|emeritus|assistant to)\b/i.test(record.role)&&schemaEmployer(record.employer,candidate.person_source_url))
-  // A company page can publish a partner's mailbox; proximity alone does not override explicit contrary employment evidence.
-  const otherEmployer=(url:string|null,buyer:string,address:string)=>{
-    const page=url?seen.get(url):undefined
-    if(!page)return false
-    const bound=(text:string)=>addressBesideName(text,buyer,address)&&printedForBuyer(text,buyer,address)
-    const ownStaff=ownPage(url)&&page.heading_sections?.some(section=>ownStaffHeading(section.heading)&&bound(section.text))
-    if(page.heading_sections?.some(section=>externalHeading(section.heading)&&bound(section.text))&&!ownStaff)return true
-    if(page.title&&externalHeading(page.title)&&page.text&&bound(page.text)&&!(ownPage(url)&&ownStaffHeading(page.title)))return true
-    if(schemaPeople(url).some(record=>samePerson(buyer,record.name)&&record.email?.toLowerCase()===address&&!!record.employer&&!containsPhrase(record.employer,buyer)&&!schemaEmployer(record.employer,url)))return true
-    if(!page.text)return false
-    const role=title?.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')
-    const pattern=role?new RegExp(`\\b${role}\\s+(at|with|for|of)\\s+(?:the\\s+)?([^.;\\n]{2,120})`,'i'):null
-    const stated=/^\s*(?:is\s+(?:an?\s+)?(?!former\b|retired\b|emeritus\b)(?:[\p{L}\d'’-]+\s+){1,8}(at|with|for|of)|works\s+(at|for)|is\s+employed\s+(by))\s+(?:the\s+)?([^.;\n]{2,120})/iu
-    const listed=/^\s*[,–—-]\s*(?!former\b|retired\b|emeritus\b)(?:[\p{L}\d'’-]+\s+){1,8}(at|with|for|of)\s+(?:the\s+)?([^.;\n]{2,120})/iu
-    const addresses=/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g
-    return [...aroundName(page.text,buyer,300)].some(({before,after})=>{
-      const next=[...after.toLowerCase().matchAll(addresses)][0]
-      const previous=[...before.toLowerCase().matchAll(addresses)].at(-1)
-      const leading=previous?.[0]===address&&/^[\s|,;:–—-]*$/u.test(before.slice(previous.index+previous[0].length))
-      if(next?.[0]!==address&&!leading)return false
-      const sentence=(next?after.slice(0,next.index):after).split(/(?<=[.!?])\s+/u)[0]
-      const direct=pattern?.exec(sentence),description=direct?null:stated.exec(sentence),compact=direct||description?null:listed.exec(sentence)
-      const relation=direct?.[1]??description?.[1]??description?.[2]??description?.[3]??compact?.[1]
-      const employer=(direct?.[2]??description?.[4]??compact?.[2]??'').split(new RegExp(`\\s+(?:and|or)\\s+(?=(?:[\\p{L}\\d'’-]+\\s+){1,8}(?:at|with|for|of)\\s)|,(?!\\s*(?:${FORM})\\b)|\\|`, 'iu'))[0].trim()
-      if(!employer)return false
-      if(relation?.toLowerCase()==='of'){
-        const label=fold(getDomainWithoutSuffix(address.split('@')[1]??'')).replace(/[^a-z0-9]/g,'')
-        const words=fold(employer).match(/[a-z0-9]+/g)??[]
-        if(!(label.length>=3&&(label===words.join('')||label===words[0]))&&!words.some(word=>LEGAL_FORM.includes(word)))return false
-      }
-      const first=[...employer][0]
-      return !!first&&first===first.toUpperCase()&&first!==first.toLowerCase()&&!schemaEmployer(employer,url)
-    })
-  }
   const employerEvidence=new Map<string,boolean>()
   const crossDomainAllowed=(address:string,buyer:string,urls:(string|null)[])=>{
     const addressDomain=address.split('@')[1]??''
@@ -729,7 +745,7 @@ async function enrichOne(client: Anthropic, lead: DiscoveredLead, offer: string 
         const src = b.content.content?.source
         const text = src && src.type === 'text' ? src.data.slice(0, 200_000) : null
         const heading_sections = !text ? [] : /<h[1-6]\b/i.test(text)
-          ? sectionEvidence(text, htmlHeadings(text), value => stripHtml(value).replace(/\s+/g, ' ').trim()) : markdownSections(text)
+          ? htmlToText(text, true).heading_sections : markdownSections(text)
         seen.set(b.content.url, { url: b.content.url, title: b.content.content?.title ?? null, page_age: null, text, heading_sections })
       }
     }

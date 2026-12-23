@@ -4,19 +4,16 @@ export const ownStaffHeading = (heading: string): boolean => /(?:^|[:|–—-])\
 
 export const externalHeading = (heading: string): boolean => /^(?:(?:our|industry|external|guest|featured)\s+)*(?:partners?|clients?|speakers?|collaborators?|advisory\s+board(?:\s+members?)?|board\s+guests?)(?:\s*[:|–—-]|\s*$)/i.test(heading)
 
-// A heading owns text through the next heading at its level or above, including nested subsections.
+// Keep the nearest relevant heading for each non-overlapping section of the page.
 export function sectionEvidence(source: string, headings: Heading[], plain: (value: string) => string): { heading: string; text: string }[] {
-  const ends = new Array<number>(headings.length), stack: number[] = []
-  for (let i = headings.length - 1; i >= 0; i--) {
-    while (stack.length && headings[stack[stack.length - 1]].level > headings[i].level) stack.pop()
-    ends[i] = stack.length ? headings[stack[stack.length - 1]].start : source.length
-    stack.push(i)
-  }
+  const stack: { level: number; label: string }[] = []
   return headings.flatMap((heading, i) => {
+    while (stack.length && stack[stack.length - 1].level >= heading.level) stack.pop()
     const label = plain(heading.label)
-    if (!externalHeading(label) && !ownStaffHeading(label)) return []
-    const text = plain(source.slice(heading.end, ends[i]))
-    return text ? [{ heading: label, text }] : []
+    if (externalHeading(label) || ownStaffHeading(label)) stack.push({ level: heading.level, label })
+    const owner = stack[stack.length - 1]?.label
+    const text = owner && plain(source.slice(heading.end, headings[i + 1]?.start ?? source.length))
+    return owner && text ? [{ heading: owner, text }] : []
   })
 }
 
