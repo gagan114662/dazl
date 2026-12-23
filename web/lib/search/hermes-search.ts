@@ -187,8 +187,10 @@ class ResearchInterrupted extends CompletionRejected {
 }
 const interruptions = new WeakMap<DiscoverUsage, AbortController>()
 // #2326: a research turn the gateway stopped twice skips only its own company; a healthy gateway kept answering the other
-// companies' turns meanwhile. RESEARCH_STALLS companies stalled in a row, with no research answer between them, are an
-// outage and stop the search's research. Keyed by the search's usage record, which every call of one search shares.
+// companies' turns meanwhile. RESEARCH_STALLS companies stalled in a row, with no research turn answered between them, are an
+// outage and stop the search's research. Only research turns count and reset it, never the short fit or qualify questions
+// asked beside them: a gateway that still answers those while every turn times out is still down. Keyed by the search's
+// usage record, which every call of one search shares.
 const researchStalls = new WeakMap<DiscoverUsage, number>()
 const RESEARCH_STALLS = 3
 function boundedSignal(signal: AbortSignal | undefined, ms: number) {
@@ -273,7 +275,7 @@ async function qualifyOffered(signal: AbortSignal | undefined): Promise<QualifyS
   } catch { return 'off:probe_failed' }
 }
 
-async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_qualify'|'buyer_company_kinds'='buyer_verification', stableChars=0, { together, retryAllowed = true, beforeRetry }: { together?: () => Promise<void>; retryAllowed?: boolean; beforeRetry?: () => Promise<void> } = {}): Promise<unknown> {
+async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_qualify'|'buyer_company_kinds'='buyer_verification', stableChars=0, { together, retryAllowed = true, beforeRetry, turn = false }: { together?: () => Promise<void>; retryAllowed?: boolean; beforeRetry?: () => Promise<void>; turn?: boolean } = {}): Promise<unknown> {
   let url: string, hold: Awaited<ReturnType<typeof reserveScanSpend>>
   const shared = roomOf(usage)
   // Gives back what this question set aside in the search's room: its answer is in, or it was never sent.
@@ -398,9 +400,9 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
       }
       if (research && flatPlan && await reapedCodexTurn(response)) {
         const eligible = retryAllowed && attempt === 0
-        const stalls = eligible ? 0 : (researchStalls.get(usage) ?? 0) + 1
+        const stalls = eligible || !turn ? 0 : (researchStalls.get(usage) ?? 0) + 1
         const outage = stalls >= RESEARCH_STALLS
-        if (!eligible) researchStalls.set(usage, stalls)
+        if (stalls) researchStalls.set(usage, stalls)
         if (outage) interrupt(response.status, 'codex_turn_timeout')
         usage.requests++
         addStageUse(usage, responseKind, 0, 0, 0)
@@ -449,7 +451,6 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
       throw Object.assign(new Error(response.status === 404 ? 'discovery_model_unavailable' : 'model_request_failed'), { status: response.status })
     }
     if(!response?.ok)throw new Error('model_request_failed')
-    if (research) researchStalls.delete(usage)
     const data = await response.json()
     if (refused(data)) refusedRuns.add(usage)
     const raw = data.usage
@@ -479,6 +480,7 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
       refusedRuns.add(usage)
       throw new Error('provider_rejected')
     }
+    if (turn) researchStalls.delete(usage)
     return reply
   } catch (error) {
     release()
@@ -890,7 +892,8 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const active=new Set<Promise<void>>();let agentFailure:unknown=null,fitChecks=0
     // One company whose research breaks (a page or an answer that never came) is skipped and the search goes on with the
     // others. The whole search stops only when it was stopped, reached its spending limit, or every company so far broke.
-    let researchBroke=0,researchDone=0
+    // researchUnavailable: companies whose research the gateway could not answer, so the result says some went unchecked.
+    let researchBroke=0,researchDone=0,researchUnavailable=0
     const stopsSearch=(error:unknown)=>!!deps.signal?.aborted||!!progressFailure||uncertainRuns.has(usage)||refusedRuns.has(usage)||spendAttemptUncertain()||
       (error instanceof Error && ['gateway_unbounded', 'gateway_auth_missing', 'chatgpt_test_unavailable', 'subscription_auth_required'].includes(error.message))||
       (error instanceof SpendRefused&&!budgetRefusal(error))
@@ -1017,7 +1020,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       void live.checking(found)
       const task:Promise<void>=researchBuyer(lead,{location:plan.location,offer:input.offer??null,roles:plan.buyer_contacts,customer_kinds:plan.buyer_types,brief:target,...(plan.rival_types.length?{rival_kinds:plan.rival_types}:{})},{
         vacancyPatterns, localCompanies: plan.localCompanies,
-        ask:(prompt,stable)=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn',stable,{beforeRetry}),
+        ask:(prompt,stable)=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn',stable,{beforeRetry,turn:true}),
         fitCheck:process.env.DAZL_BUYER_FIT_CHECK==='0'?undefined:prompt=>{fitChecks++;return analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn',0,{beforeRetry})},
         qualify:qualifyOn?prompt=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_qualify',0,{beforeRetry}):undefined,
         read:readOnce,
@@ -1029,7 +1032,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         note:event=>console.info(JSON.stringify({type:'buyer_research_note',job_id:deps.jobId,candidate,...noteCounts(event)})),
       }).then(lead=>{researchDone++;void live.done(found,lead.proof==='confirmed'&&isShown(lead));if(merged.has(lead))return;checked.push(lead);console.info(JSON.stringify({type:'buyer_research_done',job_id:deps.jobId,candidate,reason:lead.contact_research?.reason??null,saved:lead.proof==='confirmed'&&isShown(lead),contact:!!lead.person&&!!(lead.email||lead.linkedin_url),turns:lead.contact_research?.turns??null,pages_read:lead.contact_research?.pages_read??null,team_pages_read:lead.contact_research?.team_pages_read??null,person:!!lead.person,titled:!!lead.title,proof:lead.proof??null,quote_on_page:lead.quote_on_page??null,signal_seen:lead.signal_seen??null,claim_lacks:Array.isArray(lead.claim_lacks)?lead.claim_lacks.length:null}))}).catch(error=>{
         void live.done(found,false)
-        if(error instanceof CompletionRejected){console.warn(JSON.stringify({type:'buyer_research_unavailable',job_id:deps.jobId,candidate,status:error.status}));return}
+        if(error instanceof CompletionRejected){researchUnavailable++;console.warn(JSON.stringify({type:'buyer_research_unavailable',job_id:deps.jobId,candidate,status:error.status}));return}
         if(stopsSearch(error)){agentFailure??=error;return}
         // Cut off by the search's own budget before anything about it was proven: it was not checked, and the result says so.
         if(outOfBudget(error)){budget.unchecked++;console.info(JSON.stringify({type:'buyer_research_not_checked',job_id:deps.jobId,candidate,reason:'spend_limit'}));return}
@@ -1473,7 +1476,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       }
     }
     const out=all.filter(l=>kept.includes(l))
-    const cut=[...(researchBroke||requestsBroke||incompleteRecovery?['companies_unchecked' as const]:[]),...(atBudget?[atBudget.cut]:[])]
+    const cut=[...(researchBroke||researchUnavailable||requestsBroke||incompleteRecovery?['companies_unchecked' as const]:[]),...(atBudget?[atBudget.cut]:[])]
     return {...result(out,'end_turn',atBudget?.note??(out.length?'Buyer research and source verification completed':'No supported buyers found'),[...byUrl.keys()]),enriched:out.filter(l=>l.proof_read_by!==null).length,...(cut.length?{cut_short:cut}:{}),...(atBudget?{budget_stop:atBudget.budget_stop}:{})}
 
   } catch (error) {

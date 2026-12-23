@@ -23,7 +23,8 @@ export function searchLimits(env: Record<string, string | undefined> = process.e
     confirmed: whole(env.DAZL_SEARCH_CONFIRMED_STOP, 150, 1, 2000),
     accepted: whole(env.DAZL_SEARCH_ACCEPTED_STOP, 400, 1, 5000),
     // #2326: the operator's own test route researches as many companies at once as any other search, so its first confirmed
-    // buyer arrives as soon as a customer's would. The gateway's slots and its busy answers bound the load.
+    // buyer arrives as soon as a customer's would. The gateway's slots bound the load: a question still refused as busy after
+    // its retries skips only its company, and the result says companies went unchecked.
     parallel: whole(env.DAZL_SEARCH_RESEARCH_PARALLEL, 3, 1, 12),
   }
 }
