@@ -134,7 +134,14 @@ const LIST_ENOUGH = 40
 // A request about something that happened: by its time words, or by the event it names (requestAsksForCompanyEvent).
 const DATED_REQUEST = /\b(last|past|since|recent|newly|days|weeks|months)\b/i
 // A company of the list as research takes it: a name and its listed website, with nothing about it proven yet.
-const listedLead = (c: ListedCompany): CheckedLead => ({ company: c.name, domain: null, signal: '', signal_date: null, evidence_url: c.website!, evidence_quote: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: '', proof: 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false, page_age: null, date: null, date_source: null })
+// Business listings store most websites as http://. The page reader opens https:// only, so such a company was never read and never
+// graded. Its site is asked for over https; an address with a port of its own is left as listed.
+export const readableSite = (website: string): string => {
+  const u = new URL(website)
+  if (u.protocol === 'http:' && !u.port) u.protocol = 'https:'
+  return u.href
+}
+const listedLead = (c: ListedCompany): CheckedLead => ({ company: c.name, domain: null, signal: '', signal_date: null, evidence_url: readableSite(c.website!), evidence_quote: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: '', proof: 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false, page_age: null, date: null, date_source: null })
 const MODEL = 'claude-sonnet-4-6'
 const MAX_TOKENS = 4096
 // prod's private search tunnel (127.0.0.1:18902 forwards to the search app, ops/transport_launcher.py :48903). Port 8001 on
