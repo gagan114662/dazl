@@ -2158,8 +2158,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   const stopSavedSearch = async () => { if (engineCfg && engineSearchId) await leadEngineClient(engineCfg, fetchImpl ?? fetch).stop(engineSearchId).catch(() => {}) }
   const { capRoom, room } = await spendRoom()
   if (!(room >= DISCOVER_TRIAL_MIN_USD)) {
-    // Claude only (#1435): too little is left for even the smallest search. The scan stops as a budget stop that names the limit and
-    // what was left; the older engine never runs in its place. Nothing was reserved or sent here.
+    // Too little remains for even the smallest search, so the scan names the limiting budget instead of using the older engine.
     // on a tie the named limit (the run's own, the account's, the free scan's) is reported rather than the recorded cap that mirrors it
     const limits = [...spendGuards.map(g => ({ usd: g.limitUsd - g.reservedUsd, reason: g.label })), ...(trialReserveUsd !== null ? [{ usd: trialReserveUsd, reason: TRIAL_BUDGET_REASON }] : []), { usd: capRoom, reason: 'over_cap' }]
     const tightest = limits.reduce((a, b) => (b.usd < a.usd ? b : a))
