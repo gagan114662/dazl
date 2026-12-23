@@ -51,7 +51,7 @@ export async function searchesThisMonth(db: Db, tenantId: string, nowS = Math.fl
             EXISTS (SELECT 1 FROM monitor_runs m WHERE m.job_id = j.id) AS monitor_run,
             CASE WHEN ${COUNTED_SCAN_SQL} THEN 1 ELSE 0 END AS counted
      FROM scan_jobs j
-     WHERE j.user_id = ? AND j.created_at >= ? AND NOT (coalesce(j.industry, '') = 'test only' AND coalesce(j.location, '') = 'test only')
+     WHERE j.user_id = ? AND j.created_at >= ?
      ORDER BY j.created_at DESC, j.insert_seq DESC LIMIT ?`, [tenantId, since, MONTH_SEARCHES_LIMIT + 1])
   const page = jobs.slice(0, MONTH_SEARCHES_LIMIT)
   const ids = page.map(j => j.id)

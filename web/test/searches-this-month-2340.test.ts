@@ -10,18 +10,17 @@ import { countScansThisMonth } from '../lib/plans.ts'
 import { ledger, trialDay, type LedgerRow } from '../lib/billing/trial-budget.ts'
 import { nextMonthStartSeconds, searchesThisMonth, type MonthSearch } from '../lib/billing/searches-this-month.ts'
 import { costText, monthSummary, resetText, resultText, searchUseText } from '../lib/billing/searches-this-month-copy.ts'
-import { FAILED_NO_CHARGE } from '../lib/scan/cost-line.ts'
 
 const DEC_1 = Date.UTC(2026, 11, 1) / 1000
 const NOW = DEC_1 + 22 * 86400 + 16 * 3600 // 2026-12-23 16:00 UTC
 const CALL = 'INSERT INTO scan_spend_calls (id, user_id, scan_job_id, attempt, kind, reserve_usd, actual_usd, status, reason, created_at, settled_at) VALUES (?, ?, ?, 1, ?, ?, ?, ?, NULL, ?, ?)'
 const RESERVATION = 'INSERT INTO trial_reservations (id, tenant_id, job_id, reserve_usd, day, created_at, settled_at, settled_attempt) VALUES (?, ?, ?, 0.30, ?, ?, ?, ?)'
 
-async function search(db: Db, tenant: string, at: number, end: { status: 'done' | 'failed' | 'running'; error?: string; trial?: boolean; capUsd?: number; watch?: string }): Promise<string> {
+async function search(db: Db, tenant: string, at: number, end: { status: 'done' | 'failed' | 'running'; error?: string; trial?: boolean; capUsd?: number; watch?: string; csvDomain?: string }): Promise<string> {
   const id = await createJob(db, tenant, { business_name: 'Example Co', industry: 'logistics', location: 'Ontario' }, null, at)
   await db.run("UPDATE scan_jobs SET status = 'running', claimed_at = ?, attempts = 1 WHERE id = ?", [at, id])
   if (end.status !== 'running') await db.run('UPDATE scan_jobs SET status = ?, error = ?, finished_at = ?, claimed_at = NULL WHERE id = ?', [end.status, end.error ?? null, at + 600, id])
-  await db.run("UPDATE scan_jobs SET funded_by = ?, spend_cap_usd = ?, watch_id = ? WHERE id = ?", [end.trial ? 'trial' : 'user', end.capUsd ?? 3.3333, end.watch ?? null, id])
+  await db.run("UPDATE scan_jobs SET funded_by = ?, spend_cap_usd = ?, watch_id = ?, csv_domain = ? WHERE id = ?", [end.trial ? 'trial' : 'user', end.capUsd ?? 3.3333, end.watch ?? null, end.csvDomain ?? null, id])
   return id
 }
 
@@ -42,23 +41,30 @@ async function seedMonth(db: Db) {
   const watched = await search(db, 'A', DEC_1 + 2 * 86400, { status: 'failed', error: 'cancelled', watch: 'w-weekly' })
   await db.run(CALL, ['c3', 'A', watched, 'llm.anthropic', 0.15, 0.0412, 'settled', DEC_1 + 2 * 86400 + 5, DEC_1 + 2 * 86400 + 60])
   await db.run('UPDATE scan_jobs SET spend_cap_reserved_usd = 0.0412 WHERE id = ?', [watched])
+  // A domain import, and a scheduled search's run (monitors.ts records it in monitor_runs; the job itself carries no watch_id).
+  const imported = await search(db, 'A', DEC_1 + 10 * 86400, { status: 'done', csvDomain: 'example.com' })
+  const monitored = await search(db, 'A', DEC_1 + 5 * 86400, { status: 'done' })
+  await db.run('INSERT INTO monitors (id, user_id, query, interval_hours, created_at) VALUES (?, ?, ?, 168, ?)', ['m1', 'A', 'companies opening a new office', DEC_1])
+  await db.run('INSERT INTO monitor_runs (id, monitor_id, job_id, ran_at) VALUES (?, ?, ?, ?)', ['mr1', 'm1', monitored, DEC_1 + 5 * 86400])
   // An own-connection search that failed is not counted; one started on the first second of the month is in the month.
   const ownFailed = await search(db, 'A', DEC_1, { status: 'failed', error: 'source_error' })
   // Not this month, and not this workspace: neither appears.
   const november = await search(db, 'A', DEC_1 - 1, { status: 'done' })
   const other = await search(db, 'B', NOW - 100, { status: 'done', trial: true })
-  return { free, failedFree, running, watched, ownFailed, november, other }
+  return { free, failedFree, running, imported, monitored, watched, ownFailed, november, other }
 }
 
 bothEngines('#2340 each search of the month says how it started and what it used, by the rules the counters use', async ({ db }) => {
   const s = await seedMonth(db)
   const m = await searchesThisMonth(db, 'A', NOW, {})
-  assert.deepEqual(m.searches.map(r => r.id), [s.running, s.free, s.failedFree, s.watched, s.ownFailed], 'this month only, newest first, this workspace only')
+  assert.deepEqual(m.searches.map(r => r.id), [s.running, s.free, s.failedFree, s.imported, s.monitored, s.watched, s.ownFailed], 'this month only, newest first, this workspace only')
   const by = new Map(m.searches.map(r => [r.id, r]))
   assert.deepEqual([...by.values()].map(r => [r.started, r.status, r.use, r.paid_by_dazl]), [
     ['you', 'running', 'free_settling', true],
     ['you', 'done', 'free_used', true],
     ['you', 'failed', 'free_given_back', true],
+    ['import', 'done', 'counted', false],
+    ['recurring', 'done', 'counted', false],
     ['recurring', 'failed', 'counted', false],
     ['you', 'failed', 'not_counted', false],
   ])
@@ -76,6 +82,9 @@ bothEngines('#2340 each search of the month says how it started and what it used
   assert.equal(m.allowance, 'free')
   assert.equal(m.resets_at, Date.UTC(2027, 0, 1) / 1000)
   assert.equal(m.more, false)
+
+  const b = await searchesThisMonth(db, 'B', NOW, {})
+  assert.deepEqual(b.searches.map(r => r.id), [s.other], "another workspace reads only its own search, not A's")
 })
 
 test('#2340 the month starts again at 00:00 UTC on the first, across a year end', () => {
@@ -88,18 +97,21 @@ test('#2340 the month starts again at 00:00 UTC on the first, across a year end'
 
 test('#2340 each row names what it used and what was recorded, never as an invoice', () => {
   const row = (o: Partial<MonthSearch>): MonthSearch => ({ id: 'j', at: NOW, started: 'you', status: 'done', error: null, use: 'free_used', paid_by_dazl: true, cost_usd: 0.187266, unsettled_steps: 1, unsettled_usd: 0.084666, limit_usd: 0.3, ...o })
-  assert.equal(costText(row({})), 'Recorded cost $0.1873 of a $0.30 limit, including one paid step counted at the $0.0847 set aside because it never reported a cost. Paid by Dazl, not you.')
-  assert.equal(costText(row({ paid_by_dazl: false, unsettled_steps: 0, unsettled_usd: 0, cost_usd: 0.0412, limit_usd: 3.3333, status: 'failed', error: 'cancelled' })), 'Recorded cost $0.0412 of a $3.3333 limit.')
-  assert.equal(costText(row({ status: 'failed', error: 'provider_rejected' })), FAILED_NO_CHARGE, 'a failed search is never charged to the person (#2124)')
-  assert.equal(costText(row({ status: 'running', cost_usd: null })), 'Can spend up to its $0.30 limit.')
-  assert.equal(costText(row({ cost_usd: null })), 'Its cost could not be read.')
+  assert.equal(costText(row({}), 'free'), 'Recorded cost $0.1873 of a $0.30 limit, including one paid step counted at the $0.0847 set aside because it never reported a cost. Paid by dazl, not you.')
+  assert.equal(costText(row({ unsettled_steps: 0, unsettled_usd: 0, limit_usd: 3.3333 }), 'included'), 'Recorded cost $0.1873 of a $3.3333 limit. Included in your plan.')
+  assert.equal(costText(row({ paid_by_dazl: false, unsettled_steps: 0, unsettled_usd: 0, cost_usd: 0.0412, limit_usd: 3.3333, status: 'failed', error: 'cancelled' }), 'own'), 'Recorded cost $0.0412 of a $3.3333 limit.')
+  // #2124: a failed search is never charged by Dazl; one on the workspace's own connection may still be billed by its provider.
+  assert.equal(costText(row({ status: 'failed', error: 'provider_rejected' }), 'free'), "You weren't charged.")
+  assert.equal(costText(row({ status: 'failed', error: 'source_error', paid_by_dazl: false }), 'own'), "dazl didn't charge you for this search.")
+  assert.equal(costText(row({ status: 'running', cost_usd: null }), 'free'), 'Can spend up to its $0.30 limit.')
+  assert.equal(costText(row({ cost_usd: null }), 'free'), 'Its cost could not be read.')
   assert.deepEqual(['free_used', 'free_given_back', 'free_settling', 'counted', 'not_counted', 'unknown'].map(use => searchUseText(row({ use: use as MonthSearch['use'] }), 'free')),
     ['Used a free search', 'Did not use a free search', 'Holds a free search until it settles', "Counted in this month's searches", "Not counted in this month's searches", null])
   assert.equal(searchUseText(row({}), 'included'), 'Used an included search')
-  assert.deepEqual([row({}), row({ status: 'enriching' }), row({ status: 'failed', error: 'cancelled' }), row({ status: 'failed', error: 'timeout' }), row({ status: 'pending' })].map(resultText),
-    ['Finished', 'Finishing', 'Stopped by you', 'Did not finish', 'Running'])
+  assert.deepEqual([row({}), row({ status: 'enriching' }), row({ status: 'failed', error: 'cancelled' }), row({ status: 'failed', error: 'timeout' }), row({ status: 'running' }), row({ status: 'pending' })].map(resultText),
+    ['Finished', 'Finishing', 'Stopped by you', 'Did not finish', 'Running', 'Waiting to start'])
   const month = [row({}), row({ status: 'failed', error: 'cancelled', paid_by_dazl: false, cost_usd: 0.0412, started: 'recurring' }), row({ status: 'failed', error: 'provider_rejected', cost_usd: 0.0255 })]
-  assert.equal(monthSummary({ searches: month, more: false }), '3 searches this month, 1 started by a recurring search. Recorded cost of finished and stopped searches: $0.2285, of which Dazl paid $0.1873.')
+  assert.equal(monthSummary({ searches: month, more: false }), '3 searches this month, 1 started by a recurring search. Recorded cost of finished and stopped searches: $0.2285, of which dazl paid $0.1873.')
   assert.equal(monthSummary({ searches: [], more: false }), 'No searches yet this month.')
-  for (const s of month) assert.doesNotMatch(`${costText(s)} ${monthSummary({ searches: month, more: false })}`, /invoice|bill/i)
+  for (const s of month) for (const a of ['free', 'own', 'included'] as const) assert.doesNotMatch(`${costText(s, a)} ${monthSummary({ searches: month, more: false })}`, /invoice|bill/i)
 })

@@ -92,7 +92,7 @@ const countedSteps = (j: ScanRecord) => typeof j.uncertain_steps === 'number' &&
 // in what the person is told they paid. A free or included search is dazl's money, so the person was not charged at all. A search
 // on the account's own AI key can still be billed to that key by its provider, which dazl does not control, so only dazl's own
 // charge is ruled out there. The status read carries no funded_by; a given-back free search (trial_attempt_restored) is its trial evidence.
-const failedNoCharge = (j: ScanRecord) => j.trial_attempt_restored ? "You weren't charged, and it didn't use a free search."
+export const failedNoCharge = (j: ScanRecord) => j.trial_attempt_restored ? "You weren't charged, and it didn't use a free search."
   : j.funded_by === 'trial' ? "You weren't charged." : "dazl didn't charge you for this search."
 // #2256: why everything was dropped, in whole plain phrases (lib/leads/drop-reasons-copy.ts), most frequent first. A stored
 // reason key is never shown: an unknown one is counted as "another reason", and results kept back for a check are counted together.

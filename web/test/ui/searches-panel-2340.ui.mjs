@@ -60,6 +60,7 @@ function seed(dbPath) {
   reservation('r2', 'j-failed', at(7200), at(6500))
   job('j-watch', 'smoke-user', at(60), 'running', null, 'trial', 'w-weekly')
   reservation('r3', 'j-watch', at(60), null)
+  job('j-own-failed', 'smoke-user', at(86400 * 3), 'failed', 'source_error', 'user', null)
   job('j-own', 'smoke-user', at(86400 * 2), 'failed', 'cancelled', 'user', null)
   call('c3', 'j-own', 0.15, 0.0412, 'settled', at(86400 * 2))
   db.prepare('UPDATE scan_jobs SET spend_cap_reserved_usd = 0.0412 WHERE id = ?').run('j-own')
@@ -84,8 +85,8 @@ try {
   await page.goto(`${base}/app/settings#searches`, { waitUntil: 'networkidle' })
   await page.getByTestId('searches-list').waitFor()
   assert.equal(await page.getByTestId('searches-summary').textContent(),
-    '4 searches this month, 1 started by a recurring search. Recorded cost of finished and stopped searches: $0.2285, of which Dazl paid $0.1873.')
-  assert.equal(await page.getByTestId('searches-reset').textContent(), 'Free searches are per account and do not start again each month. Amounts are what Dazl recorded for each search, not an invoice.')
+    '5 searches this month, 1 started by a recurring search. Recorded cost of finished and stopped searches: $0.2285, of which dazl paid $0.1873.')
+  assert.equal(await page.getByTestId('searches-reset').textContent(), 'Free searches are per account and do not start again each month. Amounts are what dazl recorded for each search, not an invoice.')
   const rows = await page.getByTestId('searches-row').evaluateAll(els => els.map(el => ({
     result: el.querySelector('[data-testid=searches-result]')?.textContent,
     started: el.querySelector('p span:nth-child(2)')?.firstChild?.textContent?.replace(/ · $/, ''),
@@ -95,9 +96,10 @@ try {
   })))
   assert.deepEqual(rows, [
     { result: 'Running', started: 'Recurring search', use: 'Holds a free search until it settles', cost: 'Can spend up to its $0.30 limit.', href: '/app/leads?job_id=j-watch' },
-    { result: 'Finished', started: 'Started by hand', use: 'Used a free search', cost: 'Recorded cost $0.1873 of a $0.30 limit, including one paid step counted at the $0.0847 set aside because it never reported a cost. Paid by Dazl, not you.', href: '/app/leads?job_id=j-free' },
-    { result: 'Did not finish', started: 'Started by hand', use: 'Did not use a free search', cost: 'No charge, this search failed.', href: '/app/leads?job_id=j-failed' },
+    { result: 'Finished', started: 'Started by hand', use: 'Used a free search', cost: 'Recorded cost $0.1873 of a $0.30 limit, including one paid step counted at the $0.0847 set aside because it never reported a cost. Paid by dazl, not you.', href: '/app/leads?job_id=j-free' },
+    { result: 'Did not finish', started: 'Started by hand', use: 'Did not use a free search', cost: "You weren't charged.", href: '/app/leads?job_id=j-failed' },
     { result: 'Stopped by you', started: 'Started by hand', use: "Counted in this month's searches", cost: 'Recorded cost $0.0412 of a $3.3333 limit.', href: '/app/leads?job_id=j-own' },
+    { result: 'Did not finish', started: 'Started by hand', use: "Not counted in this month's searches", cost: "dazl didn't charge you for this search.", href: '/app/leads?job_id=j-own-failed' },
   ])
   await shot(page, 'searches-month')
   console.log('PASS searches panel (#2340): empty month and a seeded month, desktop and 390px')

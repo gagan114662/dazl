@@ -23,11 +23,11 @@ export default function SearchesPanel() {
     <div className="card p-6 mb-4" data-testid="searches-panel">
       <h3 className="font-semibold mb-2">This month&apos;s searches</h3>
       <p className="text-sm mb-1" data-testid="searches-summary">{monthSummary(m)}</p>
-      <p className="text-[#555] text-sm mb-4" data-testid="searches-reset">{resetText(m)} Amounts are what Dazl recorded for each search, not an invoice.</p>
+      <p className="text-[#555] text-sm mb-4" data-testid="searches-reset">{resetText(m)} Amounts are what dazl recorded for each search, not an invoice.</p>
       {shown.length > 0 && (
         <ul className="flex flex-col gap-3" data-testid="searches-list">
           {shown.map(s => {
-            const use = searchUseText(s, m.allowance), cost = costText(s)
+            const use = searchUseText(s, m.allowance), cost = costText(s, m.allowance)
             return (
               <li key={s.id} className="text-sm border-t border-[var(--line)] pt-3" data-testid="searches-row">
                 <p className="flex flex-wrap gap-x-2">
