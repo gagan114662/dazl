@@ -218,6 +218,12 @@ export function reviewListSplit<L extends { review_reason?: string | null }>(lea
   }
   return { review, research }
 }
+// #1592: the leads of a search that asked for a company event and for which no source proves one, apart from the other research-only leads.
+// event_missing is the server's own reading (lib/discover/requested-event.ts); a rejected lead stays where it was.
+export function splitNoEvent<L extends { event_missing?: boolean | null; quarantined_at?: number | null }>(leads: readonly L[]): { noEvent: L[]; other: L[] } {
+  const apart = (l: L) => l.event_missing === true && !l.quarantined_at
+  return { noEvent: leads.filter(apart), other: leads.filter(l => !apart(l)) }
+}
 
 // The repeating-searches box on Leads: the count beside a search is its LAST run's new leads (lib/watch.ts listWatches), while the Plays
 // page's pill adds up every finished run since the person last checked (lib/play-new-view.ts newLabel). Production (2026-11-24): "8 new

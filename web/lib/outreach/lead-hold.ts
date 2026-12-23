@@ -2,11 +2,12 @@
 // exactly as GET /api/leads computes them for this lead (gate verdict, time-window and currentness holds, timing-adjusted intent,
 // its enrichments), then lib/journey.ts heldReason. Relative imports only, so scripts (web/scripts/matrix-local.mts) can use it.
 import type Database from 'better-sqlite3'
-import { currentnessHeld, currentnessHeldFromRow, leadWindowHeld, qualificationsFor, windowHeld } from './currentness.ts'
+import { requestedEventMissing } from '../discover/requested-event.ts'
+import { currentnessHeld, currentnessHeldFromRow, leadEventMissing, leadWindowHeld, qualificationsFor, windowHeld } from './currentness.ts'
 import { requiredGateHeld, requiredGatesForRows, SALES_GATE_HELD } from '../scan/held-state.ts'
 import { eventDayVerified, surfaceStoredIntent, TIMING_REQUESTED } from '../scan/scoreboard.ts'
 import { jobWindowDays } from '../scan/window.ts'
-import { heldReason, publishedAddressRefused, type PreviewLead } from '../journey.ts'
+import { heldReason, publishedMailboxDecision, type PreviewLead } from '../journey.ts'
 import { checkedMailboxesForLeads } from '../people/email-pattern.ts'
 import { isUnconfirmedTimingResearch } from '../lead-state.ts'
 import { discoverRecipientRefusal, discoverRecipientRefusalsForJob } from './service.ts'
@@ -24,13 +25,13 @@ export const timingOptsFor = (job: Parameters<typeof jobWindowDays>[0]): TimingO
 }
 
 // Candidate checks are mailbox facts only. They do not become published contacts.
-export function legacyMailboxRefusals(
+export function legacyMailboxDecisions(
   db: Database.Database, tenantId: string, leads: readonly { id: string }[],
   enrichments: Record<string, PreviewLead['enrichments']>,
-): Set<string> {
+): Map<string, ReturnType<typeof publishedMailboxDecision>> {
   const legacy = (leads as readonly (PreviewLead & { source_kind?: string | null })[])
     .filter(lead => lead.source_kind !== 'discover')
-  if (!legacy.length) return new Set()
+  if (!legacy.length) return new Map()
 
   const candidates = checkedMailboxesForLeads(db, tenantId, legacy.map(lead => lead.id))
   const checks: Record<string, NonNullable<PreviewLead['enrichments']>> = {}
@@ -39,9 +40,13 @@ export function legacyMailboxRefusals(
     ;(checks[row.lead_id] ??= []).push({ connector: 'mailbox-check', kind: 'deliverability',
       value: `${row.address}|${verdict}`, label: null, source_url: '', retrieved_at: row.checked_at })
   }
-  return new Set(legacy.filter(lead => publishedAddressRefused({
+  return new Map(legacy.map(lead => [lead.id, publishedMailboxDecision({
     ...lead, enrichments: [...(enrichments[lead.id] ?? []), ...(checks[lead.id] ?? [])],
-  })).map(lead => lead.id))
+  })]))
+}
+
+export function legacyMailboxRefusals(...args: Parameters<typeof legacyMailboxDecisions>): Set<string> {
+  return new Set([...legacyMailboxDecisions(...args)].filter(([, decision]) => decision.refused).map(([id]) => id))
 }
 
 // null = ready; otherwise the first failing check's own words.
@@ -49,7 +54,7 @@ export function leadHoldReason(db: Database.Database, tenantId: string, lead: Re
   const surfaced = surfaceStoredIntent(lead as never, timing)
   const recipientRefused = lead.source_kind === 'discover' ? discoverRecipientRefusal(db, tenantId, lead.id) : null
   const row = { ...lead, recipient_refused: recipientRefused, stored_intent: lead.intent ?? null, ...surfaced, enrichments, day_verified: eventDayVerified(lead as never, { now: at }),   // #1176: a proven day counts
-    window_held: leadWindowHeld(db, tenantId, lead.id, at), currentness_held: currentnessHeld(db, tenantId, lead.id, at), gate_held: requiredGateHeld(db, tenantId, lead.id) !== null }
+    window_held: leadWindowHeld(db, tenantId, lead.id, at), event_missing: leadEventMissing(db, tenantId, lead.id), currentness_held: currentnessHeld(db, tenantId, lead.id, at), gate_held: requiredGateHeld(db, tenantId, lead.id) !== null }
   const preview = row as unknown as PreviewLead
   if (lead.source_kind !== 'discover') preview.email_cannot_receive_mail = legacyMailboxRefusals(db, tenantId, [preview], { [lead.id]: preview.enrichments }).has(lead.id)
   return reasonForPreview(preview, surfaced.timing)
@@ -112,7 +117,7 @@ export async function homeHoldBatch(db: Database.Database, tenant: string, ids: 
     return reasonForPreview({
       ...l, ...surfaced, ...(overlay ? { review_reason: SALES_GATE_HELD, confidence: null } : {}),
       recipient_refused: refusals.get(l.id) ?? null, stored_intent: l.intent ?? null,
-      day_verified: eventDayVerified(l, { now: at }), window_held: windowHeld(l, at),
+      day_verified: eventDayVerified(l, { now: at }), window_held: windowHeld(l, at), event_missing: requestedEventMissing(l),
       currentness_held: current, gate_held: gate, email_cannot_receive_mail: mailboxes.has(l.id),
     } as PreviewLead, surfaced.timing)
   }

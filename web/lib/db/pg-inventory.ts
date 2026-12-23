@@ -62,6 +62,7 @@ export const STATE_NOTES: Record<string, { share: 'must share' | 'safe to lose' 
   'lib/scan/tech-fixture.ts:inFlight': { share: 'safe to lose', note: 'test-only staging technology fixture (#769): which workspaces have a fixture crawl running in this process; staging is one instance, and a second instance would at worst let two fixture crawls of one test lead overlap' },
   'lib/scan/held-state.ts:inProcess': { share: 'must share', note: 'last-resort hold when no write succeeded; another instance would not see the hold' },
   'lib/scan/fetch-page.ts:boardMemo': { share: 'safe to lose', note: 'public ATS board reads shared for 2 minutes (#533)' },
+  'lib/discover/requested-event.ts:readRequests': { share: 'safe to lose', note: 'which company event each request text asks for (#1592), read once per text by the targeting compiler; at most 200 texts, then cleared; a lost entry is read again with the same result, and it holds no tenant data beyond the request text' },
   'lib/scan/request-plan.ts:cache': { share: 'safe to lose', note: 'request plans per tenant and request (#1395): a lost entry is read again (one more Haiku call), never a different reading' },
   'lib/sources/github.ts:cache': { share: 'safe to lose', note: 'response cache' },
   'lib/sources/jina.ts:cache': { share: 'safe to lose', note: 'response cache' },

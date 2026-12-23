@@ -1,4 +1,5 @@
-import { legacyMailboxRefusals } from '@/lib/outreach/lead-hold'
+import { emailDomainInvalid } from '@/lib/outreach/contact-route'
+import { legacyMailboxDecisions } from '@/lib/outreach/lead-hold'
 import { companyFirstResults } from '@/lib/scan/company-first-results'
 import { discoverRecipientRefusalsForJob } from '@/lib/outreach/service'
 import { hasCompanyFirstBudget } from '@/lib/company-first/product-discovery'
@@ -25,8 +26,9 @@ import { jobWindowDays } from '@/lib/scan/window'
 import { currentBuyingNeedsForLeads } from '@/lib/scan/need-evidence'
 import { leadLookalikeFit, lookalikeOf } from '@/lib/scan/lookalike-discovery'
 import { classifyEntityMatch, classifyBoardMatch, qualifyEvent, withinEventWindow } from '@/lib/signals/entity-match'
-import { discoverCounts, discoverContactChannel, discoverHeat, discoverHeatRank, discoverHotSignal } from '@/lib/discover/card'
+import { discoverCounts, discoverContactChannel, discoverHeat, discoverHeatRank, discoverHotSignal, stillResearching } from '@/lib/discover/card'
 import { reasonLimitDays } from '@/lib/discover/reason-dates'
+import { requestedEventMissing } from '@/lib/discover/requested-event'
 import { discoverStatesForDb } from '@/lib/discover/state-db'
 
 const FINAL_GAP_REASON: Partial<Record<string, string>> = {
@@ -95,7 +97,7 @@ export async function GET(req: NextRequest) {
     enr[lead.id] = facts.filter(row => row.kind === 'company_phone' ? checked.has(row)
       : row.kind !== 'phone' || lead.quarantined_at == null)
   }
-  const mailboxRefusals = legacyMailboxRefusals(scanDb, user.tenantId, leads, enr)
+  const mailboxes = legacyMailboxDecisions(scanDb, user.tenantId, leads, enr)
   const evts = await db.eventsForLeads(user.tenantId, leads)
   const pri = await db.leadPriorities(user.tenantId, leads)
   const look = await db.lookalikeSignals(user.tenantId, leads.map(l => ({ id: l.id, signal: l.signal, industry: job.industry, location: job.location })))
@@ -109,12 +111,16 @@ export async function GET(req: NextRequest) {
   const la = lookalikeOf(job)
   const recipientRefusals = discoverRecipientRefusalsForJob(scanDb, user.tenantId, job.id, leads.filter(lead => lead.source_kind === 'discover'))
   const safeLeads = leads.map(l => { const t = surfaceStoredIntent(l, timingOpts); const tr = timingUnconfirmedReason(l, timingOpts)
-    return {...l, email_cannot_receive_mail: mailboxRefusals.has(l.id), stored_intent:l.intent, intent:t.intent, timing:t.timing, timing_reason:tr, day_verified:eventDayVerified(l), window_missed:tr === 'out_of_window',
+    const mailbox = mailboxes.get(l.id)
+    const alternate = mailbox?.alternate
+    return {...l, email_cannot_receive_mail: mailbox?.refused ?? false,
+    legacy_alternate_email: l.quarantined_at == null && alternate && !emailDomainInvalid(alternate) ? alternate : undefined,
+    stored_intent:l.intent, intent:t.intent, timing:t.timing, timing_reason:tr, day_verified:eventDayVerified(l), window_missed:tr === 'out_of_window',
     stored_why:(l as typeof l & {why?:string|null}).why ?? null,
     // #377: the fit / use-case rationale apart from timing status, and the machine timing proof's gap (null = proven).
     fit_rationale:fitRationale((l as typeof l & {why?:string|null}).why, t.timing), timing_proof_gap:proofGap(l.id),
     why:savedGradeWhy(l as typeof l & {why?:string|null}, { timing: t.timing, reason: tr }),
-    currentness_held:currentnessHeldFromRow(timingRows.get(l.id), now, () => gateHeld(l.id), () => proofGap(l.id) !== null), window_held:heldByWindow(l.id), gate_held:gateHeld(l.id), recipient_refused:recipientRefusals.get(l.id) ?? null,
+    currentness_held:currentnessHeldFromRow(timingRows.get(l.id), now, () => gateHeld(l.id), () => proofGap(l.id) !== null), window_held:heldByWindow(l.id), event_missing:!stillResearching(enr[l.id]) && requestedEventMissing({ ...l, query: job.query }), gate_held:gateHeld(l.id), recipient_refused:recipientRefusals.get(l.id) ?? null,
     // GetFoolish/dazl-qa#16: the reason-age limit in force, sent with the lead so the page judges age by the server's setting, not a number of its own
     reason_max_age_days:reasonLimitDays(),
     lookalike_fit:la && la !== 'unreadable' && !la.exclusionsOnly ? leadLookalikeFit(la, l as typeof l & {evidence_excerpt?:string|null}, t.timing === 'proof_backed' && !heldByWindow(l.id) && !(l as typeof l & {review_reason?:string|null}).review_reason) : null} })

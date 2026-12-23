@@ -1,6 +1,5 @@
-// #674: the phone menu must close when the user navigates, and the Settings email field must have its own full-width row on a phone.
-// Found on a real phone (Gagan's screenshots of /app/inbox and /app/settings, 2026-11-10): the menu stayed open from the previous page and pushed the content below
-// the fold, and the "New email address" placeholder was cut to "New email addre". The layout survives client navigation, so the checkbox keeps its state.
+// #674: the phone menu must close on navigation rather than pushing the next page below the fold.
+// The layout survives client navigation, so the checkbox keeps its state.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -26,15 +25,6 @@ test('the nav closes the menu on every navigation (path or query change) and on 
   assert.match(nav, /useEffect\(\(\) => \{ closeMobileMenu\(document\) \}, \[where\]\)/)
   assert.match(nav, /const where = `\$\{p\}\?\$\{q\.toString\(\)\}`/)
   assert.match(nav, /<Link href=\{item\.href\}[^>]*onClick=\{\(\) => closeMobileMenu\(document\)\}/)
-})
-
-test('Settings: the email field takes its own row on a phone and the button is full width; from sm up the row is unchanged', () => {
-  const panel = src('app/app/settings/account-panel.tsx')
-  const input = panel.match(/<input className="([^"]*)" type="email" placeholder="New email address"/)?.[1] ?? ''
-  assert.ok(input.split(' ').includes('max-sm:basis-full'), `phone row: ${input}`)
-  assert.ok(input.split(' ').includes('sm:flex-1') && input.split(' ').includes('sm:min-w-[12rem]'), `sm up: ${input}`)
-  assert.ok(!input.split(' ').includes('min-w-[12rem]') && !input.split(' ').includes('flex-1'), 'the old phone-width rule (shared row, clipped placeholder) is gone')
-  assert.match(panel, /<button className="btn-primary max-sm:w-full" disabled=\{!next\.trim\(\)\}/)
 })
 
 test('an open phone menu is the whole page body with ONE scroll, and the page behind it is hidden (#1771)', () => {

@@ -1,4 +1,5 @@
-import { jsonLdBodies, sectionMarkup, stripHtml, visibleHtml } from '../page-markup.ts'
+import { jsonLdBodies, sectionMarkup, stripHtml, visibleHtml, tagEnd } from '../page-markup.ts'
+import { aboutOfficeEntries, type AboutOffice } from './about-offices.ts'
 import { COMPANY_INBOX_LABEL } from '../discover/card.ts'
 import { companyPhoneKey, contactPageOnSite, phonePageOnSite, primaryCompanyLine } from '../discover/company-lines.ts'
 export { contactPageOnSite }
@@ -10,7 +11,7 @@ import { listedProfileLabel, listedProfileUrl, profileFromListedLabel } from '..
 import { looksLikeJobTitle } from '../people/job-title-name.ts'
 import { multilingualSeniority } from '../people/seniority.ts'
 import {contactContext,contextLabel} from '../outreach/contact-context.ts'
-import { GENERAL_DESK } from '../outreach/generic-inbox.ts'
+import { CUSTOMER_DESK, GENERAL_DESK } from '../outreach/generic-inbox.ts'
 import https from 'node:https'
 import zlib from 'node:zlib'
 import { Transform, type Readable } from 'node:stream'
@@ -258,8 +259,14 @@ export function homeHeading(rawHtml: string): string {
   for (const m of html.slice(0, 400_000).matchAll(/<meta\b[^>]*\bproperty\s*=\s*["']og:site_name["'][^>]*\bcontent\s*=\s*["']([^"']{1,200})["']/gi)) { if (parts.length < 8) parts.push(m[1]) }
   return parts.join(' | ').replace(/&amp;/g, '&').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 2000)
 }
+// A listing often adds what the business does after its name ("Hamilton Electricals - Licensed Electrical Contractor"). The name alone is
+// enough when it has two or more words and the page prints it as one of its own name fields (title, h1, og:site_name), never in passing.
+const TAGLINE = /\s+[-|\u2013\u2014\u00b7]\s+[\s\S]*$/
 export function nameOnPage(company: string, homeNorm: string, heading = ''): boolean {
   if (homeNorm.includes(norm(company))) return true
+  const name = company.trim().replace(TAGLINE, ''), short = norm(name)
+  if (name !== company.trim() && name.split(/\s+/).length >= 2 && short.length >= 8 &&
+      heading.split(/\s[-|\u2013\u2014\u00b7:]\s|[|\u2013\u2014\u00b7]/).some(part => norm(part) === short)) return true
   const stem = identityNorm(company)
   if (stem !== norm(company)) {
     for (const seg of heading.split(/\s[|\u2013\u2014\u00b7:-]\s|[|\u2013\u2014\u00b7]/)) {
@@ -454,18 +461,21 @@ export function visibleMarkup(html: string): string {
   const src = visibleHtml(html.slice(0, 2_000_000))
   const out: string[] = []; const stack: Array<{ tag: string; hide: boolean }> = []
   let hiddenDepth = 0, last = 0
-  const tagRe = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>/g
+  const tagRe = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)/g
   for (let m: RegExpExecArray | null; (m = tagRe.exec(src)); ) {
+    const end = tagEnd(src, m.index)
+    if (end === src.length) break
+    const whole = src.slice(m.index, end + 1)
     if (!hiddenDepth) out.push(src.slice(last, m.index))
-    last = m.index + m[0].length
+    last = tagRe.lastIndex = end + 1
     const tag = m[2].toLowerCase()
     if (m[1]) {
       const i = stack.map(e => e.tag).lastIndexOf(tag)
       if (i >= 0) { for (const e of stack.splice(i)) if (e.hide) hiddenDepth-- }
-      if (!hiddenDepth) out.push(m[0])
+      if (!hiddenDepth) out.push(whole)
       continue
     }
-    const attrs = m[3]
+    const attrs = whole.slice(m[0].length, -1)
     const bare = attrs.replace(/(["'])[^"']*\1/g, ' ')
     const val = (n: string) => new RegExp(`\\b${n}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(attrs)
     const ariaM = val('aria-hidden'), styleM = val('style'), classM = val('class')
@@ -476,7 +486,7 @@ export function visibleMarkup(html: string): string {
     const selfClose = VOID_TAG.test(tag) || /\/\s*$/.test(attrs)
     if (!selfClose) { stack.push({ tag, hide }); if (hide) hiddenDepth++ }
     else if (hide) { /* a hidden void element carries no text */ continue }
-    if (!hiddenDepth) out.push(m[0])
+    if (!hiddenDepth) out.push(whole)
   }
   if (!hiddenDepth) out.push(src.slice(last))
   return out.join('')
@@ -880,7 +890,7 @@ export function extractContacts(html: string, pageUrl: string, site: string): Fo
     const m = /^([^@\s]+)@([^@\s]+)$/.exec(e.trim().toLowerCase()); if (!m) continue
     // the role test reads the mailbox's base name: separators and a +tag are part of the address, not of
     // the role word ("info+site" is the info mailbox; "jane+news" is still a personal mailbox)
-    if (!sameSite(m[2], site) || !(ROLE.test(m[1].replace(/\+.*$/, '').replace(/[._-]/g, '')) || GENERAL_DESK.test(m[1]))) continue
+    if (!sameSite(m[2], site) || !(ROLE.test(m[1].replace(/\+.*$/, '').replace(/[._-]/g, '')) || GENERAL_DESK.test(m[1]) || CUSTOMER_DESK.test(m[1].replace(/[._-]/g, '')))) continue
     if (/\.(png|jpe?g|gif|svg|webp)$/i.test(m[2])) continue
     const value = `${m[1]}@${m[2]}`
     if (!out.has('email' + value)) add({ kind: 'email', value, label: contextLabel(contactContext(html, value, pageUrl)), url: pageUrl })
@@ -1440,6 +1450,7 @@ const lastHit = new Map<string, number>()
 
 type LocationPage = { url: string; headed: boolean; statements: string[]; offices: { heading: string; address: string; ownSection: boolean }[]; footerOffices: { heading: string; address: string }[]; hiringMarkets: { heading: string; employer: string }[]; countryAddresses?: CountryAddressBlock[] }
 type LocationProof = { url: string; excerpt: string; posting?: true; fields?: true }
+type LocationPageWithAboutOffices = LocationPage & { aboutOffices?: AboutOffice[] }
 
 function subpageLocationFacts(url: string, body: string, readCountryAddresses = false): LocationPage {
   // Keep prose statements and office entries separate. A page can list several offices or quote a customer.
@@ -1532,7 +1543,7 @@ function linkedCountryIdentity(html: string, url: string, site: string, company:
     if (!('tagName' in node) || node.tagName !== 'a') continue
     const href = node.attrs.find(a => a.name === 'href')?.value
     const target = href && URL.parse(href, url)
-    if (!target || target.protocol !== 'https:' || target.username || target.password || target.port || registrable(target.hostname) !== site) continue
+    if (!target || (target.protocol !== 'https:' && target.protocol !== 'http:') || target.username || target.password || target.port || registrable(target.hostname) !== site) continue
     const children: Node[] = [node]
     const text: string[] = []
     while (children.length) {
@@ -1542,7 +1553,8 @@ function linkedCountryIdentity(html: string, url: string, site: string, company:
     }
     const name = text.join(' ').trim()
     const hostLabel = name.toLowerCase().replace(/^https?:\/\//, '').replace(/^www\.|\/$/g, '')
-    if (norm(name) === companyKey || (companyPage && hostLabel === site)) return true
+    const directoryWebsite = /^(?:visit\s+)?website$/i.test(name) && labelMatches(nameLabel(target.hostname), companyKey)
+    if (norm(name) === companyKey || (companyPage && (hostLabel === site || directoryWebsite))) return true
   }
   return false
 }
@@ -1652,7 +1664,8 @@ function siteLocationProof(pages: LocationPage[], where: string[], company: stri
   if (!where.length) return undefined
   const key = norm(company)
   if (key.length < 3 || company.length > 160) return undefined
-  const requestedPlaces = new Set(geoTerms(where).map(norm))
+  const placeLabels = geoTerms(where)
+  const requestedPlaces = new Set(placeLabels.map(norm))
   const ukScope = guessed && probeCountry(where) === 'GB'
   const agrees = (fragment: string, alreadyBound = false) => (guessed
     ? probeScopeAgreement(fragment, where, company, alreadyBound) : placeAgreement(fragment, where, company)) === 'agrees' &&
@@ -1669,7 +1682,7 @@ function siteLocationProof(pages: LocationPage[], where: string[], company: stri
     // the business is where the business is. On a contact page with headings it counts only under the business's own address
     // heading or its own name: an address under any other heading may be a stockist's, client's or partner's. A page with no
     // heading at all counts only when it prints one address line, since a page listing several may list other businesses. An
-    // about page with headings is not read here: its addresses are not grouped by heading, so nothing ties one to the business.
+    // headed About page needs a separate office directory proof; a lone matching address could belong to another business.
     // The heading or the lone line is what ties the address to the business, so the place check is told it is bound; the address
     // must still agree with the requested place, and an address elsewhere proves nothing, so a namesake stays refused.
     // A country-wide street block needs the separate identity check below; matching the scan's country alone cannot place this lead.
@@ -1710,6 +1723,27 @@ function siteLocationProof(pages: LocationPage[], where: string[], company: stri
       return { url, excerpt: `${heading}: ${address}` }
     }
   }
+  return guessed && !alternateOfficeOnly ? aboutOfficeProof(pages, placeLabels, address => agrees(address, true)) : undefined
+}
+
+function officePlaceKey(label: string): string {
+  const [city, ...regions] = label.split(',')
+  // regionOf treats periods as word breaks, so dotted postal codes need them removed first.
+  return [norm(city), ...regions.map(part => regionOf(part.replace(/\./g, '')) ?? norm(part))].join(',')
+}
+
+function aboutOfficeProof(pages: LocationPageWithAboutOffices[], placeLabels: string[], agrees: (address: string) => boolean): LocationProof | undefined {
+  const requestedPlaces = new Set(placeLabels.map(officePlaceKey))
+  for (const { url, aboutOffices } of pages) {
+    const office = aboutOffices?.find(({ heading, address }) => {
+      const city = heading.split(',')[0].trim()
+      if (isCountryOrRegion(city) || !requestedPlaces.has(officePlaceKey(heading)) || !/^#?\d/.test(address) || streetKeys(address).length !== 1) return false
+      // Match the postal locality, not a city name that happens to be part of the street name.
+      const printed = firstPlaceLabel(address)?.split(',').slice(0, 1) ?? address.split(',').slice(1)
+      return printed.some(part => norm(part) === norm(city)) && agrees(address)
+    })
+    if (office) return { url, excerpt: `${office.heading}: ${office.address}` }
+  }
   return undefined
 }
 
@@ -1722,7 +1756,7 @@ function siteLocationProof(pages: LocationPage[], where: string[], company: stri
 // always finite and positive (crawlBudgetBound): invalid or non-positive inputs become CRAWL_BUDGET_MS, never an unbounded crawl.
 // The return names which bound stopped the crawl (stoppedBy); a budget stop before the homepage reads reason 'time_budget', a caller
 // abort reads reason 'aborted', and both are treated as unread.
-export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(url, 0, TIMEOUT_MS, guardedLookup, opts?.signal, opts?.noRedirect), gapMs = GAP_MS, expectName?: string, social = false, signal?: AbortSignal, onPage?: (html: string, url: string, status: number) => void, buyerRoles?: string, budgetMs: number = CRAWL_BUDGET_MS, buyerDiscovery: { ownAbout: boolean; authorizedHints?: readonly string[] } | null = null, readCountryAddresses = false): Promise<{ found: Found[]; reason: string; pages: number; tech?: TechHit[]; homeObs?: Observability; homeNorm?: string; homeText?: string; homeHeading?: string; locationPages?: LocationPage[]; stoppedBy?: 'pages' | 'time' | 'aborted'; buyerPages?: number; linkedinPeople?: string | null; allowsExactPage?: (page: URL) => boolean; withoutHint?: { url: string; found: Found[]; reason: string } }> {
+export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(url, 0, TIMEOUT_MS, guardedLookup, opts?.signal, opts?.noRedirect), gapMs = GAP_MS, expectName?: string, social = false, signal?: AbortSignal, onPage?: (html: string, url: string, status: number) => void, buyerRoles?: string, budgetMs: number = CRAWL_BUDGET_MS, buyerDiscovery: { ownAbout: boolean; authorizedHints?: readonly string[] } | null = null, readCountryAddresses = false): Promise<{ found: Found[]; reason: string; pages: number; tech?: TechHit[]; homeObs?: Observability; homeNorm?: string; homeText?: string; homeHeading?: string; locationPages?: LocationPageWithAboutOffices[]; stoppedBy?: 'pages' | 'time' | 'aborted'; buyerPages?: number; linkedinPeople?: string | null; allowsExactPage?: (page: URL) => boolean; withoutHint?: { url: string; found: Found[]; reason: string } }> {
   const origin = `https://${site}`
   const stopped = () => signal?.aborted ?? false
   const deadline = Date.now() + crawlBudgetBound(budgetMs)
@@ -1800,7 +1834,7 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
         crawlOrigin = land.origin
       } }
     const found = new Map<string, Found>(); let pages = 1, buyerPages = 0
-    const locationPages: LocationPage[] = [subpageLocationFacts(home.finalUrl, home.body, readCountryAddresses)]
+    const locationPages: LocationPageWithAboutOffices[] = [subpageLocationFacts(home.finalUrl, home.body, readCountryAddresses)]
     onPage?.(home.body, home.finalUrl, home.status)
     for (const f of [...extractContacts(home.body, home.finalUrl, site), ...extractPeople(home.body, home.finalUrl, buyerRoles)]) found.set(f.kind + f.value, f)
     const homePage = new URL(home.finalUrl)
@@ -1868,7 +1902,13 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
       const citedOnly = p === citedAbout && p !== linkedAbout
       if (citedOnly) citedOnlyUrl = r.finalUrl
       onPage?.(r.body, r.finalUrl, r.status)
-      if (!citedOnly && r.finalUrl.length <= 500 && (page.hostname.replace(/^www\./, '') === site.replace(/^www\./, '') || page.origin === crawlOrigin)) locationPages.push(subpageLocationFacts(r.finalUrl, r.body, readCountryAddresses))
+      if (!citedOnly && r.finalUrl.length <= 500 && (page.hostname.replace(/^www\./, '') === site.replace(/^www\./, '') || page.origin === crawlOrigin)) {
+        const facts: LocationPageWithAboutOffices = subpageLocationFacts(r.finalUrl, r.body, readCountryAddresses)
+        if (/^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?about(?:-us)?\/?$/i.test(page.pathname)) {
+          facts.aboutOffices = aboutOfficeEntries(visibleHtml(r.body, { gap: '', quotes: true }))
+        }
+        locationPages.push(facts)
+      }
       if (buyerPage) buyerPages++
       // Require the exact directory name, and preserve extractPeople's role/anti-quote rules.
       const people = extractPeople(r.body, r.finalUrl, buyerRoles)

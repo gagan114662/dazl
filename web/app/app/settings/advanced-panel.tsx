@@ -1,6 +1,8 @@
 'use client'
 import { useEffect, useState } from 'react'
 import { panelError } from './panel-error'
+import { HttpError, postJson, record } from '../request-state'
+import { actionFailure } from '../action-failure'
 import { CHANNELS, connectorBadge, type Channel } from '@/lib/channels'
 import Caveat from '@/app/app/caveat'
 import LinkedinConnect, { type ConnectState } from './linkedin-connect'
@@ -12,7 +14,8 @@ export default function AdvancedPanel() {
   const [st, setSt] = useState<{ available: boolean; version: string; platforms: P[]; linkedin_connect?: ConnectState | null } | null>(null)
   const [session, setSession] = useState<Record<string, string>>({})
   const [ack, setAck] = useState<Record<string, boolean>>({})
-  const [msg, setMsg] = useState('')
+  const [msg, setMsg] = useState<{ platform: string; text: string } | null>(null)
+  const [busy, setBusy] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
 
   async function load() {
@@ -21,17 +24,36 @@ export default function AdvancedPanel() {
     if (settings) setSt(settings)
   }
   useEffect(() => { void Promise.resolve().then(load) }, [])
-  async function post(body: object) {
-    const r = await fetch('/api/settings/advanced', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
-    const j = await r.json(); setMsg(r.ok ? '' : panelError(j.error, 'Something went wrong')); void load(); return r.ok
+  async function post(body: { action: string; platform: string; [key: string]: unknown }) {
+    if (busy) return false
+    setBusy(true); setMsg(null)
+    try {
+      const j = await postJson('/api/settings/advanced', body, (v): v is { ok: boolean } => record(v) && typeof v.ok === 'boolean' && !v.error)
+      if (!j.ok) {
+        setMsg({ platform: body.platform, text: 'The connector did not change. Reload Settings to see whether it is still set up.' })
+        return false
+      }
+      await load()
+      return true
+    } catch (e) {
+      const fallback = actionFailure('the connector changed', e)
+      setMsg({ platform: body.platform, text: panelError(e instanceof HttpError && fallback === e.message ? e.message : undefined, fallback) })
+      return false
+    } finally { setBusy(false) }
   }
   const retry = <p role="alert" className="text-sm text-dazl-alert">Could not check connectors. <button className="underline" onClick={() => void load()}>Try again</button></p>
   if (!st) return loadFailed ? retry : null
   function PasteForm(c: Channel, p: P) {
     return (
-          <form method="post" className="flex flex-col gap-2" autoComplete="off" onSubmit={async e => { e.preventDefault(); if (await post({ action: 'save', platform: p.platform, session: session[p.platform] ?? '' })) setSession({ ...session, [p.platform]: '' }) }}>
+      <form method="post" className="flex flex-col gap-2" autoComplete="off" onSubmit={async e => {
+        e.preventDefault()
+        const submitted = session[p.platform] ?? ''
+        if (await post({ action: 'save', platform: p.platform, session: submitted })) {
+          setSession(current => current[p.platform] === submitted ? { ...current, [p.platform]: '' } : current)
+        }
+      }}>
         <input className="field" type="password" autoComplete="off" placeholder="Paste the sign-in cookie from your spare account" value={session[p.platform] ?? ''} onChange={e => setSession({ ...session, [p.platform]: e.target.value })} />
-        <button className="btn-primary w-fit">Connect {c.name}</button>
+        <button className="btn-primary w-fit" disabled={busy}>Connect {c.name}</button>
       </form>
     )
   }
@@ -45,7 +67,7 @@ export default function AdvancedPanel() {
         ) : !p.consent ? (
           <div className="flex flex-col gap-2">
             <label className="flex gap-2 items-start"><input type="checkbox" checked={!!ack[p.platform]} onChange={e => setAck({ ...ack, [p.platform]: e.target.checked })} /><span>I understand this can violate {c.name}&apos;s terms and get my account banned, and I am using a spare account, not my main one.</span></label>
-            <button disabled={!ack[p.platform]} onClick={() => post({ action: 'consent', platform: p.platform, accept: true, version: st!.version })} className="btn-primary w-fit disabled:opacity-40">Accept and continue</button>
+            <button disabled={busy || !ack[p.platform]} onClick={() => post({ action: 'consent', platform: p.platform, accept: true, version: st!.version })} className="btn-primary w-fit disabled:opacity-40">Accept and continue</button>
           </div>
         ) : p.platform === 'linkedin' && (p.connected ? !!st!.linkedin_connect?.connected : true) ? (
           <LinkedinConnect state={st!.linkedin_connect ?? null} onChange={() => void load()} />
@@ -53,9 +75,9 @@ export default function AdvancedPanel() {
           <div className="flex items-center justify-between gap-3">
             <span>Session ending in {p.last4}, {p.enabled ? 'on' : 'off'}</span>
             <span className="flex gap-4">
-              <button className="underline underline-offset-2" onClick={() => post({ action: 'toggle', platform: p.platform, enabled: !p.enabled })}>{p.enabled ? 'Turn off' : 'Turn on'}</button>
+              <button className="underline underline-offset-2" disabled={busy} onClick={() => post({ action: 'toggle', platform: p.platform, enabled: !p.enabled })}>{p.enabled ? 'Turn off' : 'Turn on'}</button>
               <button className="underline underline-offset-2" onClick={async () => { await fetch(`/api/settings/advanced?platform=${p.platform}`, { method: 'DELETE' }); void load() }}>Remove</button>
-              <button className="underline underline-offset-2" onClick={() => post({ action: 'revoke', platform: p.platform })}>Withdraw consent</button>
+              <button className="underline underline-offset-2" disabled={busy} onClick={() => post({ action: 'revoke', platform: p.platform })}>Withdraw consent</button>
             </span>
           </div>
         ) : (
@@ -88,13 +110,13 @@ export default function AdvancedPanel() {
                   </div>
                   <p className="text-[#555] mb-2">{c.note}</p>
                   {p && Row(c, p)}
+                  {msg?.text && msg.platform === p?.platform && <p role="alert" className="text-dazl-alert mt-2">{msg.text}</p>}
                 </div>
               )
             })}
           </div>
         )
       })}
-      {msg && <p className="text-sm text-[#555] mt-3">{msg}</p>}
     </div>
   )
 }

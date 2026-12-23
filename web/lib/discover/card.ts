@@ -218,15 +218,18 @@ export function profileFitScore(l: QualifiedLead): number | null {
   return best
 }
 const profileFit = (l: QualifiedLead): boolean => (profileFitScore(l) ?? -1) >= PROFILE_FIT_BAR
-type DatedLead = { window_held?: boolean | null; event_date?: string | null; timing_note?: string | null; reason_max_age_days?: number | null } & QualifiedLead
+// event_missing (#1592): the search asked for a company event and no source proves one for this lead (lib/discover/requested-event.ts).
+type DatedLead = { window_held?: boolean | null; event_missing?: boolean | null; event_date?: string | null; timing_note?: string | null; reason_max_age_days?: number | null } & QualifiedLead
 export function discoverWindowCause(l: DatedLead, now: Date = new Date()): 'undated' | 'older' {
-  if (!hasDiscoveryEventDate(l)) return 'undated'
+  if (l.event_missing || !hasDiscoveryEventDate(l)) return 'undated'
   const status = windowStatus(l.event_date, REASON_MAX_AGE_DAYS_DEFAULT, now)
   return status === 'invalid' || status === 'future' ? 'undated' : 'older'
 }
+export const NO_EVENT_FOUND = 'No event found. You asked for companies with a specific event, and no source dazl read proves one with its date. Research only.'
 export function discoverDateHold(l: DatedLead, now: Date = new Date()): string | null {
   // An explicit time window is a requirement, even for an excellent profile match.
   if (l.window_held) {
+    if (l.event_missing) return NO_EVENT_FOUND
     if (discoverWindowCause(l, now) === 'undated') return 'We found no usable event date within your time window. Research only.'
     return `We couldn’t verify that the event dated ${l.event_date} falls within your time window. Research only.`
   }
@@ -253,7 +256,7 @@ function reasonDateHold(l: DatedLead, now: Date): string | null {
 // What holds a discovery lead whatever its contact: rejected, a required check, an unconfirmed proof page, no dated reason (above),
 // not graded a fit, no specific reason.
 // One list, read by Approve (email) and by the LinkedIn route below.
-type ProofLead = Parameters<typeof eventDayVerified>[0] & { timing_note?: string | null; quarantined_at?: number | null; window_held?: boolean | null; gate_held?: boolean | null; review_reason?: string | null; human_confirmed_from?: string | null; event_date?: string | null; fit?: number | null; intent?: number | null; reason_max_age_days?: number | null; why?: string | null; fit_rationale?: string | null; icp_match?: string | null; signal?: string | null; source_url?: string | null }
+type ProofLead = Parameters<typeof eventDayVerified>[0] & { timing_note?: string | null; quarantined_at?: number | null; window_held?: boolean | null; event_missing?: boolean | null; gate_held?: boolean | null; review_reason?: string | null; human_confirmed_from?: string | null; event_date?: string | null; fit?: number | null; intent?: number | null; reason_max_age_days?: number | null; why?: string | null; fit_rationale?: string | null; icp_match?: string | null; signal?: string | null; source_url?: string | null }
 // A missing assessment and a negative assessment both block outreach, but only the latter ruled the company out.
 export function discoverQualificationHold(l: ProofLead): 'ungraded' | 'unfit' | 'no_reason' | null {
   if (l.fit == null) return 'ungraded'
@@ -300,7 +303,7 @@ export function discoverLinkedIn(l: ProofLead & { source_kind?: string | null; n
   return p?.name && p.linkedin && PROFILE.test(p.linkedin.trim()) ? { name: p.name, profile: p.linkedin.trim() } : null
 }
 // A calendar day cannot establish a missing claim. Keep rejection and other hard holds ahead of this explanation.
-const missingSignal = (l: ProofLead) => !l.window_held && l.review_reason === 'quote_unconfirmed' && !l.quarantined_at && !l.gate_held && !l.human_confirmed_from
+const missingSignal = (l: ProofLead) => (!l.window_held || !!l.event_missing) && l.review_reason === 'quote_unconfirmed' && !l.quarantined_at && !l.gate_held && !l.human_confirmed_from
 const missingSignalReason = 'The proof page does not confirm the claimed signal'
 // Whether a person can approve a discovery lead (a draft email for them to review; nothing is sent), and if not, the one thing to do.
 // Same rules as lib/outreach/service.ts discoverDraftChecks. The inbox-purpose and deliverability rules are applied by the caller

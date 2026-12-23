@@ -57,14 +57,18 @@ SCHEMAS = {
         'action': {'type': 'string', 'enum': ['search', 'read', 'mx', 'finish']},
         'queries': {'type': ['array', 'null'], 'items': TEXT},
         'url': NULLABLE_TEXT, 'domain': NULLABLE_TEXT,
-        'record': {**object_schema({key: NULLABLE_TEXT for key in (
+        'record': {**object_schema({**{key: NULLABLE_TEXT for key in (
             'domain', 'person', 'title', 'person_source_url', 'email', 'email_source_url',
             'linkedin_url', 'evidence_url', 'evidence_quote', 'signal', 'signal_date', 'why',
             'canonical_company', 'primary_business_quote', 'primary_business_source_url',
             'competitive_relation', 'status',
             # Where the sources place the organisation, and how that compares with the place the seller typed.
             'located_in', 'area',
-        )}), 'type': ['object', 'null']},
+        )},
+            # The company event the quoted sentence states (#1592, web/lib/discover/agent.ts EVENT_KINDS). A plain list of words, not
+            # one more nullable field: the app reads 'none' as no event.
+            'event_kind': {'type': 'string', 'enum': ['funding', 'expansion', 'launch', 'contract', 'other', 'none']},
+        }), 'type': ['object', 'null']},
     }),
     # Contact depth (2026-12-14): qualify a company before its contact research. MATCH, NO or UNSURE against the seller's
     # customer profile, a 0-100 score and the one sentence it rests on, copied from the page (null when none: never guessed).
@@ -74,6 +78,8 @@ SCHEMAS = {
         'score': {'type': 'integer'},
         'deciding_quote': NULLABLE_TEXT,
     }),
+    # Which kinds of business in the public company data are this seller's buyers, and where (web/lib/search/company-base.ts).
+    'buyer_company_kinds': object_schema({'buyer_categories': TEXTS, 'seller_categories': TEXTS, 'independent_only': {'type': 'boolean'}, 'places': TEXTS}),
     # Which names in a numbered list are one organisation at one premises: groups of the list's numbers.
     'buyer_same_places': object_schema({'groups': {'type': 'array', 'items': {'type': 'array', 'items': {'type': 'integer'}}}}),
     'buyer_verification': object_schema({key: NULLABLE_TEXT for key in (
@@ -776,7 +782,7 @@ def create_app(token, complete=None, codex=None, codex_ready=None, plans=None):
             return web.json_response({'error': 'unauthorized'}, status=401)
         return await handler(request)
     async def health(_request):
-        return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0, 'structured_outputs': True, 'schema_max_bytes': SCHEMA_MAX_BYTES, 'competitive_scope': 'end-buyer-v1', 'qualify': 'v1', 'subscription_auth': subscription_auth, 'prompt_cache': True, 'models': list(MODELS), 'codex_test': codex_test, 'plan_handover': plans_ready, 'claude_code': claude_code, 'plans_spent_until': ledger.snapshot(), 'admission': counts, 'draining': drain.draining})
+        return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0, 'structured_outputs': True, 'schema_max_bytes': SCHEMA_MAX_BYTES, 'competitive_scope': 'end-buyer-v1', 'qualify': 'v1', 'company_kinds': 'v1', 'subscription_auth': subscription_auth, 'prompt_cache': True, 'models': list(MODELS), 'codex_test': codex_test, 'plan_handover': plans_ready, 'claude_code': claude_code, 'plans_spent_until': ledger.snapshot(), 'admission': counts, 'draining': drain.draining})
     async def analyze(request):
         nonlocal admitted
         loop = asyncio.get_running_loop()
