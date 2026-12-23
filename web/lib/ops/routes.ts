@@ -66,6 +66,8 @@ export const ROUTE_TEMPLATES: readonly string[] = [
   '/api/leads/source-review',
   '/api/leads/tech-fixture',
   '/api/leads/verification-fixture',
+  '/api/microsoft/callback',
+  '/api/microsoft/connect',
   '/api/onboarding/policy',
   '/api/monitors',
   '/api/monitors/[id]',
