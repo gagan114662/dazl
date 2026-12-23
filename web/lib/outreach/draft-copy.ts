@@ -19,6 +19,7 @@ import { eventDayVerified, isHiringTrigger } from '../scan/scoreboard.ts'
 import { evidenceStateOf } from './evidence-state.ts'
 import { isDiscoveryHiringLead } from '../scan/timing-proof.ts'
 import { MAX_OFFER } from '../scan/play-offer-text.ts'
+import { registrable } from '../verifier/text.ts'
 
 export interface DraftCopyLead {
   name?: string | null
@@ -32,6 +33,7 @@ export interface DraftCopyLead {
   event_date?: string | null
   event_date_proof?: string | null
   signal_kind?: string | null
+  company_domain?: string | null
 }
 
 export class DraftCopyError extends Error {
@@ -216,6 +218,20 @@ function sharedSubject(line: string, offer: string, company: string): string {
     || /^(?:a|an|the|its|their|our|his|her)$/.test(words[i + 1] ?? '')
   return words.find((w, i) => offered.has(w) && !verb(i)) ?? ''
 }
+// What the company says about itself on its own website, told back to it: "We're looking for an art director" becomes "you're looking for
+// an art director". Without it a lead with a real fact and no date got "I came across X" (#1710, dazl.ai 2026-12-23). Only a whole
+// first-person statement from the company's own site qualifies, and only one that says what is under way (hiring, expanding, opening):
+// a company told what it is reads flattery, not a reason for writing. A line that also says "you" has two readers, and a customer's praise is
+// printed on the same site in the same first person, so neither is used.
+const PRAISE = /\b(?:happy|pleased|thrilled|delighted|impressed|satisfied|grateful|thanks?|recommend\w*|hired|amazing|awesome)\b/i
+const UNDER_WAY_NOW = /\bwe(?:['’]re| are)\s+(?:(?:now|currently|also|still|always|actively)\s+)?(?:looking(?!\s+forward)|seeking|searching|hiring|recruiting|expanding|opening|launching|moving|relocating|growing|adding|building)\b/i
+const YOURS: Record<string, string> = { we: 'you', our: 'your', ours: 'yours', us: 'you', ourselves: 'yourselves' }
+function ownStatement(line: string, lead: DraftCopyLead, company: string): string {
+  const site = registrable(lead.company_domain ?? ''), words = line.split(/\s+/)
+  if (!site || registrable(lead.source_url ?? '') !== site || words.length < 5 || words.length > 35) return ''
+  if (!UNDER_WAY_NOW.test(line) || /\b(?:you|your|yours|i|my|me)\b/i.test(line) || PRAISE.test(line) || /[|•·:!?"“”]/.test(line)) return ''
+  return lowerFirstSafe(line, company).replace(/\b(we|our|ours|us|ourselves)\b/gi, (word, _w, at: number) => word === 'US' ? word : at >= 0 ? YOURS[word.toLowerCase()] : word)
+}
 const NEWS_KINDS = new Set(['news', 'press_mention', 'funding', 'raised_funding', 'expansion', 'launch', 'product_launch', 'contract', 'customer_win'])
 
 // Offer lines that open with a verb read as "we <verb> ..."; a noun phrase forced into that frame reads
@@ -350,7 +366,8 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
   const ongoing = /^(?:is|are|has|have|will)$/.test(verb)
   const named = company && !sentence.includes('?') && (signalDay || source === 'news')
   const said = /^(?:the|this)\b/i.test(seen) ? lowerFirstSafe(seen, company) : seen
-  const opener = verb
+  const own = signalDay || (hiring && role) ? '' : ownStatement(seen, lead, company)
+  const opener = own ? `I saw on your site that ${own}.` : verb
     ? signalDay
       ? ongoing
         ? `I saw ${hiring ? 'from ' : ''}the ${signalDay} ${source} that ${said}.`

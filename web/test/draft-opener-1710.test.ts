@@ -214,3 +214,13 @@ test('#1710 a job title does not override a closed or cancelled listing', () => 
     assert.doesNotMatch(body({ signal: 'Hiring an office manager', signal_kind: null, evidence_excerpt }), /That posting is why|posting for /, evidence_excerpt)
   }
 })
+
+test('an undated fact the company states on its own site opens the email, told back to it', () => {
+  const at = (line: string, over: Record<string, unknown> = {}) => composeDraftCopy({ name: 'Dana Ruiz', company: 'Cedar Studio', signal: line, evidence_excerpt: line, confidence: 85, source_url: 'https://www.cedar.example/careers', company_domain: 'cedar.example', ...over }, 'Fit-out Co', 'office fit-outs').body.split('\n\n')[1]
+  assert.equal(at("We're looking for a hands-on Art Director with strong design instincts."), "I saw on your site that you're looking for a hands-on Art Director with strong design instincts.")
+  assert.equal(at('As Cedar Studio continues to grow, we are expanding our existing creative team.'), 'I saw on your site that as Cedar Studio continues to grow, you are expanding your existing creative team.')
+  const neutral = 'I came across Cedar Studio and thought it was worth writing directly.'
+  for (const line of ['Our design agency helps local restaurants open on time.', 'At Cedar Studio, we treat every project as our own.', "We're looking forward to another busy year.", 'We are so happy with our new office.', 'We help you open on time.', 'Welcome to our studio: the best in town', 'We are not taking new projects this year.', 'Trusted designers since 2017']) assert.equal(at(line), neutral, line)
+  assert.doesNotMatch(at("We're looking for a hands-on Art Director with strong design instincts.", { source_url: 'https://directory.example/cedar' }), /your site/, 'only the company\'s own site')
+  assert.doesNotMatch(at("We're looking for a hands-on Art Director with strong design instincts.", { company_domain: null }), /your site/)
+})
