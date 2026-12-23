@@ -5,7 +5,7 @@
 // It cannot tell a real person's name from a made-up one.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { AUSTIN_ENRICHMENTS, AUSTIN_LEADS } from './fixtures/austin-0e6a919e.ts'
+import { AUSTIN_ENRICHMENTS, AUSTIN_LEADS } from './fixtures/austin-1910.ts'
 
 const onExampleName = (host: string) => /\.example(\.invalid)?$/.test(host)
 // The lead checks treat a job board or a profile page differently from a company's own page, so these keep real hosts.

@@ -7,7 +7,7 @@ import Database from 'better-sqlite3'
 import { migrateAllSqlite } from '../../lib/db/sqlite-migrations.ts'
 import { setScanDb, setUser } from './tenant-route-db.ts'
 import { homeReady } from '../../lib/outreach/home-ready.ts'
-import { seedAustinJob } from '../fixtures/austin-0e6a919e.ts'
+import { seedAustinJob } from '../fixtures/austin-1910.ts'
 
 const NOW = Date.parse('2026-11-26T15:00:00Z') / 1000
 

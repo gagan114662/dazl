@@ -3,7 +3,7 @@ import Database from 'better-sqlite3'
 import { migrateAllSqlite } from '../../lib/db/sqlite-migrations.ts'
 import { verifySyntheticReadyBuyer } from '../fixtures/synthetic-ready-buyer-1910.ts'
 import { homeReady } from '../../lib/outreach/home-ready.ts'
-import { AUSTIN_JOB_ID, AUSTIN_LEADS, seedAustinJob } from '../fixtures/austin-0e6a919e.ts'
+import { AUSTIN_JOB_ID, AUSTIN_LEADS, seedAustinJob } from '../fixtures/austin-1910.ts'
 import { setScanDb, setUser } from './tenant-route-db.ts'
 
 const tenant = 'A'
