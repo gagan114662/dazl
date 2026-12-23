@@ -8,13 +8,13 @@ import { readTeamAnswer, readTeams, teamPrompts, TEAM_READ_COMPANIES, type TeamC
 
 const staffList = [
   'Om os', 'Kontakt', 'Vores medarbejdere',
-  'Hanne Toft', 'Administrerende direktør', '070-111 22 33 hato@nordvik-maskiner.dk',
-  'Peder Rask', 'Salgschef', '070-111 22 34 pera@nordvik-maskiner.dk',
-  'Lise Rask', 'Marketing', '070-111 22 35 marketing@nordvik-maskiner.dk',
-  'Morten Holm', 'Økonomichef', '070-111 22 36 morten.holm@nordvik-maskiner.dk',
-  'Skriv til os: info@nordvik-maskiner.dk',
+  'Hanne Toft', 'Administrerende direktør', '070-111 22 33 hato@nordvik-maskiner.example',
+  'Peder Rask', 'Salgschef', '070-111 22 34 pera@nordvik-maskiner.example',
+  'Lise Rask', 'Marketing', '070-111 22 35 marketing@nordvik-maskiner.example',
+  'Morten Holm', 'Økonomichef', '070-111 22 36 morten.holm@nordvik-maskiner.example',
+  'Skriv til os: info@nordvik-maskiner.example',
 ].join('\n')
-const nordvik: TeamCompany = { id: 'c-nordvik', name: 'Nordvik Maskiner', website: 'https://www.nordvik-maskiner.dk', pages: [{ url: 'https://www.nordvik-maskiner.dk/om-os/medarbejdere', kind: 'team', text: staffList }] }
+const nordvik: TeamCompany = { id: 'c-nordvik', name: 'Nordvik Maskiner', website: 'https://www.nordvik-maskiner.example', pages: [{ url: 'https://www.nordvik-maskiner.example/om-os/medarbejdere', kind: 'team', text: staffList }] }
 // The answer as the instructions ask for it: a line per person and per shared address, with - for what the page does not print.
 const ask = (people: string[][], inboxes: string[] = [], company = 1) => [
   ...people.map(p => ['person', company, ...p.map(f => f || '-')].join(' | ')),
@@ -23,56 +23,56 @@ const ask = (people: string[][], inboxes: string[] = [], company = 1) => [
 const kept = (answer: string, company = nordvik) => readTeamAnswer(answer, [company])[0]!
 
 test('#2406: an initials address belongs to the person whose entry prints it, not to the next name printed right after it', () => {
-  const row = kept(ask([['Hanne Toft', 'Administrerende direktør', 'hato@nordvik-maskiner.dk'], ['Peder Rask', 'Salgschef', 'pera@nordvik-maskiner.dk']]))
+  const row = kept(ask([['Hanne Toft', 'Administrerende direktør', 'hato@nordvik-maskiner.example'], ['Peder Rask', 'Salgschef', 'pera@nordvik-maskiner.example']]))
   assert.deepEqual(row.people.map(p => [p.name, p.title, p.email]), [
-    ['Hanne Toft', 'Administrerende direktør', 'hato@nordvik-maskiner.dk'],
-    ['Peder Rask', 'Salgschef', 'pera@nordvik-maskiner.dk'],
+    ['Hanne Toft', 'Administrerende direktør', 'hato@nordvik-maskiner.example'],
+    ['Peder Rask', 'Salgschef', 'pera@nordvik-maskiner.example'],
   ])
   // The read swapped two colleagues' addresses: each stands in the other's entry, so neither is kept.
-  const swapped = kept(ask([['Hanne Toft', 'Administrerende direktør', 'pera@nordvik-maskiner.dk'], ['Peder Rask', 'Salgschef', 'hato@nordvik-maskiner.dk']]))
+  const swapped = kept(ask([['Hanne Toft', 'Administrerende direktør', 'pera@nordvik-maskiner.example'], ['Peder Rask', 'Salgschef', 'hato@nordvik-maskiner.example']]))
   assert.deepEqual(swapped.people.map(p => p.email), [null, null])
 })
 
 test('#2406: an address that carries a colleague\'s name is not given to another person, and one given to two people is neither\'s', () => {
-  const row = kept(ask([['Peder Rask', 'Salgschef', 'morten.holm@nordvik-maskiner.dk'], ['Morten Holm', 'Økonomichef', 'morten.holm@nordvik-maskiner.dk']]))
+  const row = kept(ask([['Peder Rask', 'Salgschef', 'morten.holm@nordvik-maskiner.example'], ['Morten Holm', 'Økonomichef', 'morten.holm@nordvik-maskiner.example']]))
   assert.deepEqual(row.people.map(p => p.email), [null, null])
-  const own = kept(ask([['Peder Rask', 'Salgschef', ''], ['Morten Holm', 'Økonomichef', 'morten.holm@nordvik-maskiner.dk']]))
-  assert.deepEqual(own.people.map(p => p.email), [null, 'morten.holm@nordvik-maskiner.dk'])
+  const own = kept(ask([['Peder Rask', 'Salgschef', ''], ['Morten Holm', 'Økonomichef', 'morten.holm@nordvik-maskiner.example']]))
+  assert.deepEqual(own.people.map(p => p.email), [null, 'morten.holm@nordvik-maskiner.example'])
 })
 
 test('#2406: an address made of a colleague\'s name is not given to the person listed above it when the read did not list the colleague', () => {
   const page = (text: string): TeamCompany => ({ ...nordvik, pages: [{ url: nordvik.pages[0]!.url, text }] })
   // Partners printed one after the other, and the read gave only the first, with the second partner's address.
-  assert.equal(kept(ask([['Anna Berg', 'Partner', 'bo.lund@nordvik-maskiner.dk']]), page('Anna Berg\nPartner\nBo Lund\nPartner\nbo.lund@nordvik-maskiner.dk')).people[0]!.email, null)
+  assert.equal(kept(ask([['Anna Berg', 'Partner', 'bo.lund@nordvik-maskiner.example']]), page('Anna Berg\nPartner\nBo Lund\nPartner\nbo.lund@nordvik-maskiner.example')).people[0]!.email, null)
   // A family firm: the address carries the surname two people share, and it is made of the other one's name.
-  assert.equal(kept(ask([['Lise Rask', 'Marketing', 'peder.rask@nordvik-maskiner.dk']]), page('Peder Rask\nSalgschef\npeder.rask@nordvik-maskiner.dk\nLise Rask\nMarketing')).people[0]!.email, null)
+  assert.equal(kept(ask([['Lise Rask', 'Marketing', 'peder.rask@nordvik-maskiner.example']]), page('Peder Rask\nSalgschef\npeder.rask@nordvik-maskiner.example\nLise Rask\nMarketing')).people[0]!.email, null)
   // The same when the colleague shares the first name, or the page runs each card together on one line.
-  assert.equal(kept(ask([['Jan Smit', 'Directeur', 'jan.devries@nordvik-maskiner.dk']]), page('Jan Smit\nDirecteur\njan.smit@nordvik-maskiner.dk\nJan de Vries\nVerkoper\njan.devries@nordvik-maskiner.dk')).people[0]!.email, null)
-  assert.equal(kept(ask([['Peder Rask', 'Salgschef', 'lise.rask@nordvik-maskiner.dk']]), page('Peder Rask, Salgschef\nLise Rask, Marketing, lise.rask@nordvik-maskiner.dk')).people[0]!.email, null)
+  assert.equal(kept(ask([['Jan Smit', 'Directeur', 'jan.devries@nordvik-maskiner.example']]), page('Jan Smit\nDirecteur\njan.smit@nordvik-maskiner.example\nJan de Vries\nVerkoper\njan.devries@nordvik-maskiner.example')).people[0]!.email, null)
+  assert.equal(kept(ask([['Peder Rask', 'Salgschef', 'lise.rask@nordvik-maskiner.example']]), page('Peder Rask, Salgschef\nLise Rask, Marketing, lise.rask@nordvik-maskiner.example')).people[0]!.email, null)
   // An unlisted colleague's initials address, printed in their own entry, does not fall to the listed person above, who prints
   // none; nor does a desk printed in the listed person's entry and again in an unlisted colleague's.
-  assert.equal(kept(ask([['Hanne Toft', 'Administrerende direktør', 'pera@nordvik-maskiner.dk']]), page('Hanne Toft\nAdministrerende direktør\n070-111 22 33\nPeder Rask\nSalgschef\n070-111 22 34 pera@nordvik-maskiner.dk')).people[0]!.email, null)
-  assert.equal(kept(ask([['Bram Kuipers', 'Chef', 'oost@nordvik-maskiner.dk']]), page('Bram Kuipers\nChef\noost@nordvik-maskiner.dk\nKoen Smit\nChef\noost@nordvik-maskiner.dk')).people[0]!.email, null)
+  assert.equal(kept(ask([['Hanne Toft', 'Administrerende direktør', 'pera@nordvik-maskiner.example']]), page('Hanne Toft\nAdministrerende direktør\n070-111 22 33\nPeder Rask\nSalgschef\n070-111 22 34 pera@nordvik-maskiner.example')).people[0]!.email, null)
+  assert.equal(kept(ask([['Bram Kuipers', 'Chef', 'oost@nordvik-maskiner.example']]), page('Bram Kuipers\nChef\noost@nordvik-maskiner.example\nKoen Smit\nChef\noost@nordvik-maskiner.example')).people[0]!.email, null)
   // The listed person's own address in the same layouts is still theirs.
-  assert.equal(kept(ask([['Hanne Toft', 'Administrerende direktør', 'hato@nordvik-maskiner.dk']]), page('Hanne Toft\nAdministrerende direktør\n070-111 22 33 hato@nordvik-maskiner.dk\nPeder Rask\nSalgschef\n070-111 22 34 pera@nordvik-maskiner.dk')).people[0]!.email, 'hato@nordvik-maskiner.dk')
+  assert.equal(kept(ask([['Hanne Toft', 'Administrerende direktør', 'hato@nordvik-maskiner.example']]), page('Hanne Toft\nAdministrerende direktør\n070-111 22 33 hato@nordvik-maskiner.example\nPeder Rask\nSalgschef\n070-111 22 34 pera@nordvik-maskiner.example')).people[0]!.email, 'hato@nordvik-maskiner.example')
 })
 
 test('#2004: an address the page does not print whole is never kept, even one shaped like the name', () => {
-  const row = kept(ask([['Morten Holm', 'Økonomichef', 'm.holm@nordvik-maskiner.dk'], ['Hanne Toft', '', 'hanne.toft@nordvik-maskiner.dk']]))
+  const row = kept(ask([['Morten Holm', 'Økonomichef', 'm.holm@nordvik-maskiner.example'], ['Hanne Toft', '', 'hanne.toft@nordvik-maskiner.example']]))
   assert.deepEqual(row.people.map(p => p.email), [null, null])
   // A page that broke one address over spaces prints "anna. berg. lund@": its tail is not an address of its own.
-  const broken: TeamCompany = { ...nordvik, pages: [{ url: nordvik.pages[0]!.url, text: 'Anna Berg Lund\nPartner\nanna. berg. lund@nordvik-maskiner.dk' }] }
-  assert.equal(kept(ask([['Anna Berg Lund', 'Partner', 'lund@nordvik-maskiner.dk']]), broken).people[0]!.email, null)
+  const broken: TeamCompany = { ...nordvik, pages: [{ url: nordvik.pages[0]!.url, text: 'Anna Berg Lund\nPartner\nanna. berg. lund@nordvik-maskiner.example' }] }
+  assert.equal(kept(ask([['Anna Berg Lund', 'Partner', 'lund@nordvik-maskiner.example']]), broken).people[0]!.email, null)
 })
 
 test('a desk named for the person\'s own department, or printed for the whole company, goes to the company\'s addresses, not the person', () => {
-  const row = kept(ask([['Lise Rask', 'Marketing', 'marketing@nordvik-maskiner.dk']], ['info@nordvik-maskiner.dk', 'support@nordvik-maskiner.dk']))
+  const row = kept(ask([['Lise Rask', 'Marketing', 'marketing@nordvik-maskiner.example']], ['info@nordvik-maskiner.example', 'support@nordvik-maskiner.example']))
   assert.equal(row.people[0]!.email, null)
-  assert.deepEqual(row.emails.sort(), ['info@nordvik-maskiner.dk', 'marketing@nordvik-maskiner.dk'], 'an inbox the page does not print is not kept')
+  assert.deepEqual(row.emails.sort(), ['info@nordvik-maskiner.example', 'marketing@nordvik-maskiner.example'], 'an inbox the page does not print is not kept')
 })
 
 test('a person is kept only when the page prints their name, and a title only when it is printed beside them', () => {
-  const row = kept(ask([['Hanne Toft', 'Bestyrelsesformand', ''], ['Jens Nielsen', 'Direktør', 'jens@nordvik-maskiner.dk'], ['Morten', 'Økonomichef', '']]))
+  const row = kept(ask([['Hanne Toft', 'Bestyrelsesformand', ''], ['Jens Nielsen', 'Direktør', 'jens@nordvik-maskiner.example'], ['Morten', 'Økonomichef', '']]))
   assert.deepEqual(row.people.map(p => [p.name, p.title]), [['Hanne Toft', null]])
   // Two colleagues' titles swapped: each is printed in the other's entry, nearer the other's name, so neither is kept.
   assert.deepEqual(kept(ask([['Hanne Toft', 'Salgschef', ''], ['Peder Rask', 'Administrerende direktør', '']])).people.map(p => p.title), [null, null])
@@ -80,8 +80,8 @@ test('a person is kept only when the page prints their name, and a title only wh
   const pair: TeamCompany = { ...nordvik, pages: [{ url: nordvik.pages[0]!.url, text: 'Anna Berg\nPartner\nBo Lund\nRevisor' }] }
   assert.deepEqual(kept(ask([['Anna Berg', 'Partner', ''], ['Bo Lund', 'Revisor', '']]), pair).people.map(p => p.title), ['Partner', 'Revisor'])
   // A home page that names the person and a team page that gives their role: the title is kept, and the team page is the source.
-  const team = 'https://www.nordvik-maskiner.dk/medarbejdere'
-  const homeAndTeam: TeamCompany = { ...nordvik, pages: [{ url: 'https://www.nordvik-maskiner.dk/', kind: 'home', text: 'Velkommen\nHanne Toft byder velkommen' }, { url: team, kind: 'team', text: 'Hanne Toft\nAdministrerende direktør' }] }
+  const team = 'https://www.nordvik-maskiner.example/medarbejdere'
+  const homeAndTeam: TeamCompany = { ...nordvik, pages: [{ url: 'https://www.nordvik-maskiner.example/', kind: 'home', text: 'Velkommen\nHanne Toft byder velkommen' }, { url: team, kind: 'team', text: 'Hanne Toft\nAdministrerende direktør' }] }
   const titled = kept(ask([['Hanne Toft', 'Administrerende direktør', '']]), homeAndTeam).people[0]!
   assert.deepEqual([titled.title, titled.source_url], ['Administrerende direktør', team])
   // A past role, or the role of the person someone assists, is not their own.
@@ -89,57 +89,57 @@ test('a person is kept only when the page prints their name, and a title only wh
   assert.deepEqual(kept(ask([['Anna Berg', 'Managing Director', ''], ['Bo Lund', 'Partner', '']]), assistant).people.map(p => p.title), [null, null])
   assert.equal(row.people[0]!.source_url, nordvik.pages[0]!.url)
   // A name printed in capitals, or with an accent the read dropped, is the same name.
-  const capitals: TeamCompany = { ...nordvik, pages: [{ url: nordvik.pages[0]!.url, text: 'SØREN ÅGÅRD\nTeknisk chef\nsoren.agard@nordvik-maskiner.dk' }] }
-  assert.deepEqual(kept(ask([['Soren Agard', 'Teknisk chef', 'soren.agard@nordvik-maskiner.dk']]), capitals).people.map(p => [p.name, p.title, p.email]), [['Soren Agard', 'Teknisk chef', 'soren.agard@nordvik-maskiner.dk']])
+  const capitals: TeamCompany = { ...nordvik, pages: [{ url: nordvik.pages[0]!.url, text: 'SØREN ÅGÅRD\nTeknisk chef\nsoren.agard@nordvik-maskiner.example' }] }
+  assert.deepEqual(kept(ask([['Soren Agard', 'Teknisk chef', 'soren.agard@nordvik-maskiner.example']]), capitals).people.map(p => [p.name, p.title, p.email]), [['Soren Agard', 'Teknisk chef', 'soren.agard@nordvik-maskiner.example']])
 })
 
 test('#2004: a name the page prints only inside an address or a link is not a person the page names', () => {
-  const page: TeamCompany = { ...nordvik, pages: [{ url: nordvik.pages[0]!.url, text: 'Kontakt\njan.smit@nordvik-maskiner.dk\nhttps://www.nordvik-maskiner.dk/team/bo-lund' }] }
-  assert.deepEqual(kept(ask([['Jan Smit', '', 'jan.smit@nordvik-maskiner.dk'], ['Bo Lund', '', '']]), page).people, [])
+  const page: TeamCompany = { ...nordvik, pages: [{ url: nordvik.pages[0]!.url, text: 'Kontakt\njan.smit@nordvik-maskiner.example\nhttps://www.nordvik-maskiner.example/team/bo-lund' }] }
+  assert.deepEqual(kept(ask([['Jan Smit', '', 'jan.smit@nordvik-maskiner.example'], ['Bo Lund', '', '']]), page).people, [])
 })
 
 test('an invisible character a page carries reaches neither the question nor the name check', () => {
   // A zero-width space the model copied into its answer's punctuation made the answer unreadable; a soft hyphen split a name.
-  const page: TeamCompany = { ...nordvik, pages: [{ url: nordvik.pages[0]!.url, text: '\u200bAnna Mül\u00adler\nPartner\nanna.muller@nordvik-maskiner.dk' }] }
+  const page: TeamCompany = { ...nordvik, pages: [{ url: nordvik.pages[0]!.url, text: '\u200bAnna Mül\u00adler\nPartner\nanna.muller@nordvik-maskiner.example' }] }
   assert.doesNotMatch(teamPrompts([page])[0]!.prompt, /[\u200b\u00ad]/)
-  assert.deepEqual(kept(ask([['Anna Müller', 'Partner', 'anna.muller@nordvik-maskiner.dk']]), page).people.map(p => [p.name, p.title, p.email]), [['Anna Müller', 'Partner', 'anna.muller@nordvik-maskiner.dk']])
+  assert.deepEqual(kept(ask([['Anna Müller', 'Partner', 'anna.muller@nordvik-maskiner.example']]), page).people.map(p => [p.name, p.title, p.email]), [['Anna Müller', 'Partner', 'anna.muller@nordvik-maskiner.example']])
 })
 
 test('a person\'s address on another domain is not kept, even when the page prints it beside them', () => {
-  const page: TeamCompany = { ...nordvik, pages: [{ url: nordvik.pages[0]!.url, text: 'Karen Lund\nRevisor\nkaren.lund@lund-revision.dk' }] }
-  assert.equal(kept(ask([['Karen Lund', 'Revisor', 'karen.lund@lund-revision.dk']]), page).people[0]!.email, null)
+  const page: TeamCompany = { ...nordvik, pages: [{ url: nordvik.pages[0]!.url, text: 'Karen Lund\nRevisor\nkaren.lund@lund-revision.example' }] }
+  assert.equal(kept(ask([['Karen Lund', 'Revisor', 'karen.lund@lund-revision.example']]), page).people[0]!.email, null)
   // Nor on the domain of a page the website led to by a redirect: that page can stand on another owner's site.
-  const moved: TeamCompany = { ...nordvik, pages: [{ url: 'https://www.lund-revision.dk/team', text: 'Karen Lund\nRevisor\nkaren.lund@lund-revision.dk' }] }
-  assert.equal(kept(ask([['Karen Lund', 'Revisor', 'karen.lund@lund-revision.dk']]), moved).people[0]!.email, null)
+  const moved: TeamCompany = { ...nordvik, pages: [{ url: 'https://www.lund-revision.example/team', text: 'Karen Lund\nRevisor\nkaren.lund@lund-revision.example' }] }
+  assert.equal(kept(ask([['Karen Lund', 'Revisor', 'karen.lund@lund-revision.example']]), moved).people[0]!.email, null)
 })
 
 // A list that prints each address above the name, and a regional desk printed for two people and for the office.
-const cuisine: TeamCompany = { id: 'c-cuisine', name: 'Veldhuis Keukentechniek', website: 'veldhuis-keukentechniek.nl', pages: [{ url: 'https://www.veldhuis-keukentechniek.nl/over-ons/wie-is-wie', kind: 'team', text: [
+const cuisine: TeamCompany = { id: 'c-cuisine', name: 'Veldhuis Keukentechniek', website: 'veldhuis-keukentechniek.example', pages: [{ url: 'https://www.veldhuis-keukentechniek.example/over-ons/wie-is-wie', kind: 'team', text: [
   'Wie is wie', 'Verkoop',
-  'r.dijkman@veldhuis-keukentechniek.nl', 'Ruud Dijkman Commercieel directeur',
-  'tbvo@veldhuis-keukentechniek.nl', 'Tessa van Oort Marketing manager',
+  'r.dijkman@veldhuis-keukentechniek.example', 'Ruud Dijkman Commercieel directeur',
+  'tbvo@veldhuis-keukentechniek.example', 'Tessa van Oort Marketing manager',
   'De chefs',
-  'oost@veldhuis-keukentechniek.nl', 'Bram Kuipers Chef & productspecialist',
-  'oost@veldhuis-keukentechniek.nl', 'Koen Smit Chef',
-  'Algemeen contact', '+31 30 123 45 67 oost@veldhuis-keukentechniek.nl',
+  'oost@veldhuis-keukentechniek.example', 'Bram Kuipers Chef & productspecialist',
+  'oost@veldhuis-keukentechniek.example', 'Koen Smit Chef',
+  'Algemeen contact', '+31 30 123 45 67 oost@veldhuis-keukentechniek.example',
 ].join('\n') }] }
 
 test('#2406: on a page that prints addresses above names, the address belongs to the name below it; a desk printed for several people is no one\'s', () => {
   const row = kept(ask([
-    ['Ruud Dijkman', 'Commercieel directeur', 'r.dijkman@veldhuis-keukentechniek.nl'],
-    ['Tessa van Oort', 'Marketing manager', 'tbvo@veldhuis-keukentechniek.nl'],
-    ['Bram Kuipers', 'Chef & productspecialist', 'oost@veldhuis-keukentechniek.nl'],
-  ], ['oost@veldhuis-keukentechniek.nl']), cuisine)
-  assert.deepEqual(row.people.map(p => p.email), ['r.dijkman@veldhuis-keukentechniek.nl', 'tbvo@veldhuis-keukentechniek.nl', null])
-  assert.ok(row.emails.includes('oost@veldhuis-keukentechniek.nl'), 'the desk is still the company\'s address')
+    ['Ruud Dijkman', 'Commercieel directeur', 'r.dijkman@veldhuis-keukentechniek.example'],
+    ['Tessa van Oort', 'Marketing manager', 'tbvo@veldhuis-keukentechniek.example'],
+    ['Bram Kuipers', 'Chef & productspecialist', 'oost@veldhuis-keukentechniek.example'],
+  ], ['oost@veldhuis-keukentechniek.example']), cuisine)
+  assert.deepEqual(row.people.map(p => p.email), ['r.dijkman@veldhuis-keukentechniek.example', 'tbvo@veldhuis-keukentechniek.example', null])
+  assert.ok(row.emails.includes('oost@veldhuis-keukentechniek.example'), 'the desk is still the company\'s address')
   // Tessa van Oort's initials address, given to someone else, is hers and not theirs.
-  assert.equal(kept(ask([['Ruud Dijkman', '', 'r.dijkman@veldhuis-keukentechniek.nl'], ['Tessa van Oort', '', ''], ['Bram Kuipers', '', 'tbvo@veldhuis-keukentechniek.nl']]), cuisine).people[2]!.email, null)
+  assert.equal(kept(ask([['Ruud Dijkman', '', 'r.dijkman@veldhuis-keukentechniek.example'], ['Tessa van Oort', '', ''], ['Bram Kuipers', '', 'tbvo@veldhuis-keukentechniek.example']]), cuisine).people[2]!.email, null)
 })
 
 test('companies are packed a few to a question, under the gateway\'s prompt limit, and a page keeps the lines it repeats', () => {
   const many = Array.from({ length: 10 }, (_, i) => ({ ...nordvik, id: `c${i}`, pages: [
-    { url: `https://www.nordvik-maskiner.dk/forside`, kind: 'home', text: 'Om os\nKontakt\nVelkommen' },
-    { url: `https://www.nordvik-maskiner.dk/medarbejdere`, kind: 'team', text: 'Om os\nKontakt\nA Aa\nPartner\nB Bb\nPartner\n' + 'x'.repeat(40_000) },
+    { url: `https://www.nordvik-maskiner.example/forside`, kind: 'home', text: 'Om os\nKontakt\nVelkommen' },
+    { url: `https://www.nordvik-maskiner.example/medarbejdere`, kind: 'team', text: 'Om os\nKontakt\nA Aa\nPartner\nB Bb\nPartner\n' + 'x'.repeat(40_000) },
   ] }))
   const prompts = teamPrompts(many)
   assert.equal(prompts.flatMap(p => p.companies).length, 10)
@@ -153,8 +153,8 @@ test('companies are packed a few to a question, under the gateway\'s prompt limi
   assert.match(block, /--- page https:\/\/www\.nordvik-maskiner\.dk\/forside\nVelkommen/)
   // A menu line every page prints is given once, also when it carries an invisible character.
   const menus = teamPrompts([{ ...nordvik, pages: [
-    { url: 'https://www.nordvik-maskiner.dk/medarbejdere', kind: 'team', text: 'Om\u200b os\nHanne Toft' },
-    { url: 'https://www.nordvik-maskiner.dk/kontakt', kind: 'contact', text: 'Om\u200b os\nhato@nordvik-maskiner.dk' },
+    { url: 'https://www.nordvik-maskiner.example/medarbejdere', kind: 'team', text: 'Om\u200b os\nHanne Toft' },
+    { url: 'https://www.nordvik-maskiner.example/kontakt', kind: 'contact', text: 'Om\u200b os\nhato@nordvik-maskiner.example' },
   ] }])[0]!.prompt
   assert.equal(menus.split('Om os').length, 2)
   // A long line is cut by whole characters, never through an emoji the page wrote as two; a line with no room left is passed over
@@ -170,24 +170,24 @@ test('a line the read broke costs only that line, whatever list mark or code fen
   // The small model, asked for JSON, broke a bracket or a quote in 2 of 16 answers on real pages, and each lost its whole question.
   const answer = [
     '```',
-    '- person | 1 | Hanne Toft | Administrerende direktør | hato@nordvik-maskiner.dk',
+    '- person | 1 | Hanne Toft | Administrerende direktør | hato@nordvik-maskiner.example',
     'person | 1 | Peder Rask", "Salgschef',
-    '| person | company 1 | Morten Holm | Økonomichef | morten.holm@nordvik-maskiner.dk |',
+    '| person | company 1 | Morten Holm | Økonomichef | morten.holm@nordvik-maskiner.example |',
     'person | 2 | Lise Rask | Marketing | -',
-    'inbox | 1 | info@nordvik-maskiner.dk, +45 70 11 12 20',
+    'inbox | 1 | info@nordvik-maskiner.example, +45 70 11 12 20',
     'person | x | Lise Rask | Marketing | -',
     '```',
   ].join('\n')
   const [first, second] = readTeamAnswer(answer, [nordvik, { ...nordvik, id: 'c-second' }])
   assert.deepEqual(first!.people.map(p => [p.name, p.title, p.email]), [
-    ['Hanne Toft', 'Administrerende direktør', 'hato@nordvik-maskiner.dk'],
-    ['Morten Holm', 'Økonomichef', 'morten.holm@nordvik-maskiner.dk'],
+    ['Hanne Toft', 'Administrerende direktør', 'hato@nordvik-maskiner.example'],
+    ['Morten Holm', 'Økonomichef', 'morten.holm@nordvik-maskiner.example'],
   ], 'the broken line gives no name the page prints, and the lines round it are read')
-  assert.deepEqual(first!.emails.sort(), ['hato@nordvik-maskiner.dk', 'info@nordvik-maskiner.dk', 'morten.holm@nordvik-maskiner.dk'])
+  assert.deepEqual(first!.emails.sort(), ['hato@nordvik-maskiner.example', 'info@nordvik-maskiner.example', 'morten.holm@nordvik-maskiner.example'])
   assert.deepEqual(second!.people.map(p => [p.name, p.title, p.email]), [['Lise Rask', 'Marketing', null]], 'a line is its own company\'s, by number')
   // A bar inside a title stays in the title, and the address is still the last field.
-  const barred: TeamCompany = { ...nordvik, pages: [{ url: nordvik.pages[0]!.url, text: 'Anna Berg\nPartner | Skat\nanna.berg@nordvik-maskiner.dk' }] }
-  assert.deepEqual(kept('person | 1 | Anna Berg | Partner | Skat | anna.berg@nordvik-maskiner.dk', barred).people.map(p => [p.title, p.email]), [['Partner | Skat', 'anna.berg@nordvik-maskiner.dk']])
+  const barred: TeamCompany = { ...nordvik, pages: [{ url: nordvik.pages[0]!.url, text: 'Anna Berg\nPartner | Skat\nanna.berg@nordvik-maskiner.example' }] }
+  assert.deepEqual(kept('person | 1 | Anna Berg | Partner | Skat | anna.berg@nordvik-maskiner.example', barred).people.map(p => [p.title, p.email]), [['Partner | Skat', 'anna.berg@nordvik-maskiner.example']])
 })
 
 test('rows reach the caller as each question is answered, and a failure stops the rest unless the caller goes on', async () => {
@@ -196,11 +196,11 @@ test('rows reach the caller as each question is answered, and a failure stops th
   let asked = 0
   const rows = await readTeams(companies, async (_prompt, batch) => {
     asked++
-    return batch.map((_, i) => ask([['Hanne Toft', '', 'hato@nordvik-maskiner.dk']], [], i + 1)).join('\n')
+    return batch.map((_, i) => ask([['Hanne Toft', '', 'hato@nordvik-maskiner.example']], [], i + 1)).join('\n')
   }, { together: 1, onRead: read => { seen.push(read.map(r => r.company_id)) } })
   assert.equal(asked, 3)
   assert.deepEqual(seen.map(s => s.length), [TEAM_READ_COMPANIES, TEAM_READ_COMPANIES, TEAM_READ_COMPANIES])
-  assert.equal(rows.filter(r => r.people[0]?.email === 'hato@nordvik-maskiner.dk').length, companies.length)
+  assert.equal(rows.filter(r => r.people[0]?.email === 'hato@nordvik-maskiner.example').length, companies.length)
 
   const refused = Object.assign(new Error('scan_spend_cap'), { name: 'SpendRefused' })
   let tried = 0
