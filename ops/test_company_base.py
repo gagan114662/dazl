@@ -147,6 +147,12 @@ class Service(unittest.IsolatedAsyncioTestCase):
                 async with TestClient(TestServer(transport_launcher.search_app(companies=str(inner.make_url('')).rstrip('/')))) as client:
                     made = await (await client.post('/companies', json=question())).json()
                     page = await (await client.get(f"/companies/{made['id']}?offset=0&limit=50")).json()
+                    # The download reads the whole list in one answer (GET /companies/{id}/rows): its rows carry the same contacts.
+                    whole = await client.get(f"/companies/{made['id']}/rows")
+                    self.assertEqual((whole.status, whole.headers['Content-Encoding']), (200, 'gzip'))
+                    head, *rows = [json.loads(line) for line in (await whole.text()).splitlines()]
+        self.assertEqual((head['id'], len(rows)), (made['id'], 6))
+        self.assertEqual(rows, page['rows'])
         site = {r['name']: r['site'] for r in page['rows']}
         self.assertEqual(site['Beispiel Metall'], {
             'emails': [{'address': 'info@beispiel-metall.example', 'page': 'https://www.beispiel-metall.example/impressum/'}],
