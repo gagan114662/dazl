@@ -1,31 +1,39 @@
 # The contact crawler (#2550, design step 2)
 
 The company base (`docs/COMPANY-BASE.md`) lists businesses with a website, but its emails are as listed and unchecked, and it names
-nobody. The crawler reads each company's own website once, ahead of any search, and keeps what the company publishes there: email
-addresses, phone numbers, and named people with a leading role. Each contact carries the page it came from, and the site row
-carries the time it was read. It makes no model call and no paid call. It runs on the search host beside the company base
-(`ops/contact_crawler.py`), which gives it the websites.
+nobody. The crawler (`ops/contact_crawler.py`) keeps what each company publishes on its own website: email addresses, phone numbers,
+and named people with a leading role, each with the page it came from and the time that page was read. It makes no model call and no
+paid call, and it fetches nothing: `ops/company_pages.py` reads the sites and keeps their pages whole in a page cache on the search
+host, and the crawler reads that cache. A search's list rows take their site contacts from the same cache (`docs/COMPANY-BASE.md`).
 
-## How it reads a site
+## How a site is read
 
-The rules are those of the search's own contact crawl (`web/lib/connectors/sitecrawl.ts`):
+`read_site` in `ops/company_pages.py` follows the rules of the search's own contact crawl (`web/lib/connectors/sitecrawl.ts`):
 
-- https only. A listed `http://` website is read over https, or not at all.
+- Over https with the certificate verified, or over http where https fails and http answers; its robots.txt is asked the same way.
+  A website listed as `http://` is asked over http.
 - robots.txt is obeyed for the `dazl-contact-check` and `dazl` groups, else `*`, longest rule first (RFC 9309). A robots.txt that
-  cannot be reached, answers with a server error or is sent as another type than text means the site is not read. A missing one (any 4xx) means no rule.
-- One request every 2 seconds to a site, or the robots.txt `Crawl-delay` when it is longer. Sites of one domain are read one at a time.
-- At most 5 pages: the home page and, of the links on it to the same site, the legal notice, the contact page, the team page and the
-  about page, one of each.
+  cannot be reached, answers with a server error or is sent as another type than text means the site is not read. A missing one (any
+  4xx) means no rule. One asking for more than 60 seconds between requests is taken as asking not to be read.
+- One request at a time to a site, 2 seconds apart, or the robots.txt `Crawl-delay` when it is longer. Sites of one registrable
+  domain read at once (a chain's branches, each on its own host) share that: one request at a time to the domain, 2 seconds apart.
+- The home page (the site's root when the listed page is gone) and, of the links on it to the same site, the legal notice, the
+  contact page, the team page and the about page, one of each, named in English, German, French, Spanish, Italian, Portuguese, Dutch
+  or Arabic.
 - Public internet addresses only. A website whose name points at a private or local address is never asked: the search host runs
   private services.
-- A home page that redirects to another owner's website (a domain for sale, a parked page, a web agency) is recorded as `moved` and
-  nothing on it is kept. A move to the same name under another ending (`example.co.uk` to `example.com`) is the same company.
+- Up to ten redirects. A chain that reaches another owner's website at any hop (a domain for sale, a parked page, a spam page) is
+  recorded as `moved` and nothing on it is kept. Another owner's website is one on another registrable domain by the public suffix
+  list, its private part included (`a.github.io` and `b.github.io` are two owners): a move to the same name under another ending
+  (`example.co.uk` to `example.com`) is not proof of one owner by itself, so it is `moved` too. On one search's list of 1,000 sites,
+  7 moved so.
 
 ## What it keeps
 
 - **Email addresses** as a visitor sees them: `mailto:` links, addresses in the visible text, Cloudflare-protected addresses and the
-  bracketed `name [at] example [dot] com` form. None is guessed or built from a pattern. An address on the company's own domain is
-  marked `own`; another one (a free mailbox, a booking partner) is kept but not marked.
+  bracketed `name [at] example [dot] com` form. None is guessed or built from a pattern, and markup a visitor is never shown (a
+  `<template>`, a script) gives none. An address on the company's own registrable domain is marked `own`; another one (a free
+  mailbox, a booking partner) is kept but not marked.
 - **Phone numbers** from `tel:` links, structured data and lines labelled as a telephone. Fax lines are not read.
 - **Named people** with a leading, ownership or management role (owner, founder, director, manager, `Geschäftsführer`, `gérant` and
   their equivalents): from structured data that names a person with such a job title or as founder; from a legal notice's
@@ -35,37 +43,29 @@ The rules are those of the search's own contact crawl (`web/lib/connectors/sitec
   own firm is not a role, and a card carrying the company's own name is not a person. Arabic and other scripts without capital
   letters are not read for names yet.
 
-## The store
+## The page cache and the contacts file
 
-One SQLite file on the search host, under the company base's folder. It holds people's names and addresses, so it stays on that
-host and its rows never go into this repository.
-
-- `sites`: one row a website, keyed by its host without `www.`: `status`, `checked_at` (Unix seconds), `final_host` (where the home
-  page landed, when another host), `pages` read, and `contacts`, JSON
-  `{"emails": [{address, own, page}], "phones": [{number, dial, page}], "people": [{name, role, email, page}]}`, null when nothing was
-  read.
-- `status` is `read`, or why not: `robots_disallow`, `robots_error`, `robots_delay`, `unreachable`, `timeout`, `tls_error`,
-  `not_public`, `not_https`, `http_error`, `not_html`, `moved`, `redirects` or `failed`.
-- A site's row is written whole once the site is read, so a stopped crawl goes on where it stopped and reads no site twice.
-- The crawl does not start, and stops, when free disk is under the 8 GB the company base needs to copy its next release.
-
-## The proof
+The page cache is one SQLite file on the search host (`Cache` in `ops/company_pages.py`): one row a website, keyed by its host, with
+its `status` (`read`, or why not: `robots_disallow`, `robots_error`, `robots_delay`, `tls_error`, `not_public`, `moved`,
+`redirects`, an HTTP status, and the fetch errors), when it was read, and each page's HTML as sent. It holds what companies publish,
+people's names and addresses included, so it and everything read from it stay on that host and never go into this repository.
 
 ```sh
-python contact_crawler.py proof --countries US,GB,CA,DE,AE --per-country 2000 --db PATH   # sample, crawl, then report
-python contact_crawler.py report --db PATH                                                # the counts again
+python contact_crawler.py contacts --cache PATH --out FILE   # each address at a company's own domain, one JSON line each
+python contact_crawler.py report --cache PATH                # counts only
 ```
 
-`proof` takes companies with a website of their own at random in each country (a host listed under more than three names, such as a
-social network, or in more than one country is left out), reads them, and prints counts only: companies, how many were read, how many
-have an email on their own domain, any email, a named person, a phone, and how many the company base already listed with an email;
-companies an hour; and disk a million sites.
+`contacts` writes, for each address at a company's own domain, `email`, `website`, `person` (whose named mailbox it is, else null),
+`source` (the page that shows it) and `seen_at` (when it was read, Unix seconds): the contacts file `web/scripts/email-quality.mts`
+reads. Another firm's address on a company's page is left out. The file is readable by its owner only. `report` prints how many sites
+were read and how many have an email on their own domain, any email, a named person, a named person's own mailbox and a phone.
 
 ## Measured (23 December 2026)
 
 Two random samples of 10,000 companies with a website of their own, 2,000 in each of the US, the UK, Canada, Germany and the UAE,
-read at 64 sites at once on the search host. The first ran whole on the code before its review fixes. The second ran on the final
-code and was stopped at 5,362 sites when the work moved to reading one search's list fast (below). Shares are of all companies
+read at 64 sites at once on the search host by the crawler's own reader, before its rules moved into `ops/company_pages.py`; it read
+over https only and followed at most five redirects. The first ran whole on the code before its review fixes. The second ran on the
+final code and was stopped at 5,362 sites when the work moved to reading one search's list fast (below). Shares are of all companies
 sampled (first run) or of the sites crawled (second run).
 
 | | First run (10,000) | Second run (5,362) |
@@ -87,7 +87,7 @@ sampled (first run) or of the sites crawled (second run).
   first run, 32 of 39 in the second (a fresh sample after the fixes), about 82%. The rest: a customer's testimonial signed with
   their own firm, link text, a public office named in a legal notice, a two-word company name.
 - The "checked email" here is only the MX lookup; whether an address takes mail is checked elsewhere.
-- Memory: about 300 MB while crawling at 200 sites at once; the proof's sampling query peaks at 1.6 GB.
+- Memory: about 300 MB while crawling at 200 sites at once; the proof's sampling query peaked at 1.6 GB.
 
 **One search's list.** On the 1,000 companies of one search's list (the list the batched-read speed test on #2550 used), at 200 sites
 at once: 958 sites done in 80 seconds and all 1,000 in 393 (the last ones ask for up to 60 seconds between requests in robots.txt).

@@ -1,69 +1,29 @@
-"""dazl's contact crawler (#2550 design step 2): read each company's own website once, ahead of any search, and keep the contacts it
-publishes - email addresses, phone numbers, and named people with a leading role - each with the page it came from and the time it
-was read.
+"""dazl's contact crawler (#2550 design step 2): the contacts each company's own website publishes - email addresses, phone numbers,
+and named people with a leading role - each with the page it came from and the time it was read.
 
-No model, no key, no paid call. It runs on the search host beside the company base (ops/company_base.py), whose copy of Overture
-Maps places gives the websites. Its rules are those of the search's own contact crawl (web/lib/connectors/sitecrawl.ts), so the two
-can be compared: https only; robots.txt obeyed (one that cannot be read, or answers with a server error, means the site is not read;
-a missing one means no rule); one request every 2 s to a site, longer when its robots.txt asks; at most 5 pages a site; public
-internet addresses only. Nothing is guessed or built from a pattern: an address is kept only as the page shows it to a visitor (a
-Cloudflare-protected or bracketed address is shown to every visitor, so it is read too).
+It reads pages and fetches none: ops/company_pages.py reads each site politely (its rules are there) and keeps its pages whole in a
+page cache, and this reads that cache. No model, no key, no paid call. Nothing is guessed or built from a pattern: an address is kept
+only as the page shows it to a visitor (a Cloudflare-protected or bracketed address is shown to every visitor, so it is read too).
 
-A store is one SQLite file on the search host; it holds people's names and addresses, so it never leaves that host. A site's row is
-written whole once the site is read, so a stopped crawl goes on where it stopped and reads no site twice. A crawl does not start, and
-stops, when the disk is under the room the company base's own refresh needs.
+The cache and the contacts file hold people's names and addresses, so they never leave the search host.
 
-  python contact_crawler.py proof --countries US,GB,CA,DE,AE --per-country 2000 --db PATH   the first proof (#2550)
-  python contact_crawler.py report --db PATH                                                its counts as JSON
+  python contact_crawler.py contacts --cache PATH --out FILE   each address at a company's own domain, one JSON line each, as
+                                                               web/scripts/email-quality.mts reads a contacts file
+  python contact_crawler.py report --cache PATH                its counts as JSON, never a name or an address
 """
 import argparse
-import asyncio
-import ipaddress
 import json
-import random
+import os
 import re
-import shutil
-import socket
-import sqlite3
-import sys
 import time
 import unicodedata
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import unquote, urlsplit
 
 import company_base
-from company_base import domain
-
-UA = 'dazl-contact-check/1.0 (+https://dazl.ai/bot)'
-TOKENS = ('dazl-contact-check', 'dazl')  # the robots.txt groups obeyed, as the search's own crawl does
-GAP = 2.0                # seconds between two requests to one site
-MAX_PAGES = 5            # the home page and up to four of its own contact, legal, team and about pages
-MAX_BYTES = 1_000_000    # read of one page; a longer page is read up to here
-MAX_ROBOTS = 500_000     # RFC 9309 asks a crawler to read at least 500 KiB of a robots.txt
-MAX_DELAY = 60           # a robots.txt asking for more seconds than this between requests is taken as asking not to be read
-REDIRECTS = 5
-CONCURRENCY = 64
-FREE_FLOOR = company_base.COPY_FREE_BYTES  # the crawl never takes the room the company base needs to copy its next release
-TEXT_TYPES = ('', 'text/html', 'application/xhtml+xml', 'text/plain')
-
-
-class FetchError(Exception):
-    """A page could not be asked for or answered: kind is one fixed word, stored as the site's status."""
-
-    def __init__(self, kind):
-        super().__init__(kind)
-        self.kind = kind
-
-
-class DiskLow(RuntimeError):
-    pass
-
-
-class Stop(Exception):
-    def __init__(self, status):
-        super().__init__(status)
-        self.status = status
+import company_pages
+from company_pages import registrable, same_owner
 
 
 # ---- what a page shows --------------------------------------------------------------------------------------------------------
@@ -84,7 +44,7 @@ class Reader(HTMLParser):
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         for value in (attrs.get('data-cfemail'), (attrs.get('href') or '').partition('/cdn-cgi/l/email-protection#')[2]):
-            if value:
+            if value and not self.hidden:
                 self.protected.append(value)
         if tag == 'script' and (attrs.get('type') or '').strip().lower() == 'application/ld+json':
             self.script = []
@@ -96,7 +56,9 @@ class Reader(HTMLParser):
             self.gap()
         if tag == 'a':
             href = (attrs.get('href') or '').strip()
-            if href.lower().startswith('mailto:'):
+            if self.hidden:
+                pass
+            elif href.lower().startswith('mailto:'):
                 self.mailto.append(href[7:])
             elif href.lower().startswith('tel:'):
                 self.tel.append(href[4:])
@@ -150,7 +112,7 @@ class Reader(HTMLParser):
 def parse(html):
     reader = Reader()
     try:
-        reader.feed(html[:MAX_BYTES])
+        reader.feed(html[:company_pages.PAGE_BYTES])
         reader.close()
     except (AssertionError, ValueError):  # html.parser gives up on a few broken declarations; what it read so far is kept
         reader.newline()
@@ -286,7 +248,7 @@ def role_line(text, links=(), site=''):
             or SENTENCE.search(text) or person_name(DASH.split(text)[0]) or HEADING.search(text) or titled(text) \
             or re.search(r'(?:[,&]|\s(?:and|und|et|y))$', text.strip()):
         return None
-    label = letters(domain(site).split('.')[0]) if site else ''
+    label = letters(registrable(site).split('.')[0]) if site else ''
     if any(letters(m.group(1)) not in label for m in EMPLOYER.finditer(text)):
         return None
     return text
@@ -326,7 +288,7 @@ def people(reader, site, own):
     cards (a name, then its role on one of the next two lines) and its named mailboxes (a.b@ the company's own domain beside "A B")."""
     found = []
 
-    site_name = letters(domain(site).split('.')[0])
+    site_name = letters(registrable(site).split('.')[0])
 
     def add(name, role, email=None):
         name = person_name(name)
@@ -351,7 +313,7 @@ def people(reader, site, own):
     foreign = False
     for i, line in enumerate(lines):
         # A legal notice names the company's people first; a line with another firm's website starts that firm's credit (a designer's owner).
-        foreign = foreign or any(domain((m.group(1) or m.group(2)).lower().removeprefix('www.')) != domain(site) for m in FOREIGN.finditer(line))
+        foreign = foreign or any(registrable((m.group(1) or m.group(2)).lower().removeprefix('www.')) != registrable(site) for m in FOREIGN.finditer(line))
         label, colon, rest = line.partition(':')
         if colon and not foreign and len(label) <= 40 and len(label.split()) <= 5 and (ROLE.search(label) or REPRESENTS.search(label)) \
                 and not person_name(label):
@@ -424,8 +386,8 @@ def read_page(html, url, site, also=(), named=True):
     for line in reader.lines:
         numbers += [phone(m.group(1)) for m in LABELLED.finditer(line)]
     found = list(dict.fromkeys(a for a in found if a))
-    domains = {domain(h) for h in (site, *also)}
-    own = [a for a in found if domain(a.split('@')[1]) in domains]
+    domains = {registrable(h) for h in (site, *also)}
+    own = [a for a in found if registrable(a.split('@')[1]) in domains]
     phones = []
     for n in numbers:
         if n and not any(same_number(n['dial'], p['dial']) for p in phones):
@@ -442,207 +404,28 @@ def same_number(a, b):
 
 
 def merge(into, more):
+    """Another page's contacts added to a site's. A person already found is found again unless this page gives a role or a mailbox
+    the earlier record lacks: that record is kept too, with its own page."""
     for kind, same in (('emails', lambda a, b: a['address'] == b['address']), ('phones', lambda a, b: same_number(a['dial'], b['dial'])),
-                       ('people', lambda a, b: folded(HONORIFIC.sub('', a['name'])) == folded(HONORIFIC.sub('', b['name'])))):
+                       ('people', lambda a, b: folded(HONORIFIC.sub('', a['name'])) == folded(HONORIFIC.sub('', b['name']))
+                        and not (a['role'] and not b['role']) and not (a['email'] and not b['email']))):
         for c in more[kind]:
             if not any(same(c, have) for have in into[kind]):
                 into[kind].append(c)
     return into
 
 
-# ---- which pages ------------------------------------------------------------------------------------------------------------
+# ---- a site's cached pages --------------------------------------------------------------------------------------------------
 
-KINDS = [re.compile(p, re.I) for p in (
-    r'(?<![a-z])(?:impressum|imprint|legal notice|mentions l[eé]gales|aviso legal|note legali|colofon)',
-    r'(?<![a-z])(?:contact|kontakt|contacto|contato|contatti|get in touch)|تواصل|اتصل',
-    r'(?<![a-z])(?:team|people|staff|leadership|management|equipe|équipe|equipo|ansprechpartner|mitarbeiter|who we are)|فريق',
-    r'(?<![a-z])(?:about|[uü]ber uns|ueber uns|qui sommes nous|chi siamo|quienes somos|quem somos|sobre|over ons)|من نحن')]
-PAGE_EXT = {'html', 'htm', 'php', 'asp', 'aspx', 'jsp'}
-
-
-def choose_pages(html, url, reader=None):
-    """The site's own legal notice, contact, team and about pages linked from this page, one of each kind, in that order."""
-    reader = reader or parse(html)
-    here = urlsplit(url)
-    site = (here.hostname or '').removeprefix('www.')
-    best = {}
-    for href, text in reader.links:
-        if not href or re.match(r'(?i)(?:mailto|tel|javascript|data):', href):
-            continue
-        try:
-            link = urlsplit(urljoin(url, href))
-            host = (link.hostname or '').removeprefix('www.')
-        except ValueError:
-            continue
-        segments = [s for s in link.path.split('/') if s]
-        last = segments[-1] if segments else ''
-        if link.scheme not in ('http', 'https') or host != site or link.query or len(segments) > 3 \
-                or ('.' in last and last.rsplit('.', 1)[1].lower() not in PAGE_EXT):
-            continue
-        target = f'https://{here.netloc}{link.path or "/"}'
-        if target.rstrip('/') == f'https://{here.netloc}{here.path}'.rstrip('/'):
-            continue
-        words = re.sub(r'[-_/.]+', ' ', unquote(link.path) + ' ' + text).lower()
-        for kind, pattern in enumerate(KINDS):
-            if kind not in best and pattern.search(words) and target not in best.values():
-                best[kind] = target
-                break
-    return [best[k] for k in sorted(best)][:MAX_PAGES - 1]
-
-
-# ---- robots.txt (RFC 9309) ----------------------------------------------------------------------------------------------------
-
-class Robots:
-    """The rules of the groups for our tokens, else of "*". The longest matching rule wins and allow wins a tie (RFC 9309, 2.2.2)."""
-
-    def __init__(self, text):
-        groups, group, rules_started = [], None, True
-        for raw in str(text)[:MAX_ROBOTS].splitlines():
-            key, colon, value = raw.split('#', 1)[0].partition(':')
-            key, value = key.strip().lower(), value.strip()
-            if not colon:
-                continue
-            if key == 'user-agent':
-                if rules_started:
-                    group = {'agents': set(), 'rules': [], 'delay': None}
-                    groups.append(group)
-                    rules_started = False
-                group['agents'].add(value.split('/')[0].strip().lower())
-            elif group is not None and key in ('allow', 'disallow', 'crawl-delay'):
-                rules_started = True
-                if key == 'crawl-delay':
-                    try:
-                        group['delay'] = max(group['delay'] or 0, float(value))
-                    except ValueError:
-                        pass
-                elif value:
-                    group['rules'].append((key == 'allow', len(value), pattern(value)))
-        mine = [g for g in groups if g['agents'] & set(TOKENS)] or [g for g in groups if '*' in g['agents']]
-        self.rules = [r for g in mine for r in g['rules']]
-        self.delay = max((g['delay'] for g in mine if g['delay'] is not None), default=0)
-
-    def allows(self, path):
-        best = None
-        for allow, length, rule in self.rules:
-            if rule.match(path) and (best is None or length > best[1] or (length == best[1] and allow)):
-                best = (allow, length)
-        return best is None or best[0]
-
-
-def pattern(value):
-    anchored = value.endswith('$')
-    body = ''.join('.*' if c == '*' else re.escape(c) for c in (value[:-1] if anchored else value))
-    return re.compile(body + ('$' if anchored else ''))
-
-
-def path_of(url):
-    parts = urlsplit(url)
-    return (parts.path or '/') + ('?' + parts.query if parts.query else '')
-
-
-# ---- one site ---------------------------------------------------------------------------------------------------------------
-
-def same_owner(listed, landed):
-    """Whether a home page that moved stayed with its company: the same name under another ending (example.co.uk to example.com).
-    Anything else (a domain market, a parked page, a web agency, a new owner) says nothing about the company listed."""
-    return domain(listed).split('.')[0] == domain(landed).split('.')[0]
-
-
-def html_page(page):
-    return page is not None and 200 <= page.status < 300 and page.type in TEXT_TYPES[:3]
-
-
-async def read_site(host, website, fetch, sleep=asyncio.sleep):
-    """Read one company's website: robots.txt, the home page, then up to four of its own contact pages, one request every GAP seconds.
-    host: the listed website's host without www (the store's key). Returns its status, pages read, where the home page landed when it
-    is another website, and the contacts (None when nothing was read)."""
-    listed_url = urlsplit(website if '://' in website else 'https://' + website)
-    name = (listed_url.hostname or host).lower().rstrip('.')
-    state = {'asked': False, 'gap': GAP, 'pages': 0}
-
-    async def ask(url):
-        if state['asked']:
-            await sleep(state['gap'])
-        state['asked'] = True
-        return await fetch(url)
-
-    async def robots_of(netloc):
-        url = f'https://{netloc}/robots.txt'
-        for _ in range(REDIRECTS + 1):
-            try:
-                page = await ask(url)
-            except FetchError as error:
-                raise Stop(error.kind) from None
-            if page.status in (301, 302, 303, 307, 308) and page.location:
-                url = urljoin(url, page.location)
-                if urlsplit(url).scheme != 'https':
-                    raise Stop('robots_error')
-                continue
-            # A robots.txt sent as another type has an unread body: it is not taken for one without rules.
-            if page.status >= 500 or page.status < 200 or 300 <= page.status < 400 or (page.status < 400 and page.type not in TEXT_TYPES):
-                raise Stop('robots_error')
-            robots = Robots('' if page.status >= 400 else page.body)
-            if robots.delay > MAX_DELAY:
-                raise Stop('robots_delay')
-            state['gap'] = max(state['gap'], robots.delay)
-            return robots
-        raise Stop('robots_error')
-
-    final_host = None
-    try:
-        url, netloc = f'https://{name}/', name
-        robots = await robots_of(netloc)
-        for _ in range(REDIRECTS + 1):
-            target = urlsplit(url)
-            landed = (target.hostname or '').removeprefix('www.')
-            if landed != host.removeprefix('www.'):
-                final_host = landed
-                if not same_owner(host, landed):  # a domain market, a parked page, a new owner: nothing there is the company's
-                    raise Stop('moved')
-            if target.scheme != 'https':
-                raise Stop('not_https')
-            if target.netloc != netloc:
-                netloc = target.netloc
-                robots = await robots_of(netloc)
-            if not robots.allows(path_of(url)):
-                raise Stop('robots_disallow')
-            try:
-                home = await ask(url)
-            except FetchError as error:
-                raise Stop(error.kind) from None
-            if home.status in (301, 302, 303, 307, 308) and home.location:
-                url = urljoin(url, home.location)
-                continue
-            break
-        else:
-            raise Stop('redirects')
-        if not html_page(home):
-            raise Stop('not_html' if 200 <= home.status < 300 else 'http_error')
-        also = (final_host,) if final_host else ()
-        reader = parse(home.body)
-        contacts = read_page(home.body, url, host, also)
-        state['pages'] = 1
-        for link in choose_pages(home.body, url, reader):
-            page, at = None, link
-            for _ in range(REDIRECTS + 1):
-                if urlsplit(at).scheme != 'https' or urlsplit(at).netloc != netloc or not robots.allows(path_of(at)):
-                    page = None
-                    break
-                try:
-                    page = await ask(at)
-                except FetchError:
-                    page = None
-                    break
-                if page.status in (301, 302, 303, 307, 308) and page.location:
-                    at = urljoin(at, page.location)
-                    continue
-                break
-            if html_page(page):
-                merge(contacts, read_page(page.body, at, host, also))
-                state['pages'] += 1
-    except Stop as stop:
-        return {'status': stop.status, 'pages': state['pages'], 'final_host': final_host, 'contacts': None}
-    return {'status': 'read', 'pages': state['pages'], 'final_host': final_host, 'contacts': contacts}
+def read_cached(host, pages, named=True):
+    """What a company's own cached pages ([{url, html}]) publish. host: its listed website's host. A page on another owner's site
+    (a home page that moved to a domain market) says nothing about this company."""
+    found = {'emails': [], 'phones': [], 'people': []}
+    for page in pages:
+        landed = (urlsplit(page['url']).hostname or '').removeprefix('www.')
+        if landed == host or same_owner(host, landed):
+            merge(found, read_page(page['html'], page['url'], host, also=(landed,), named=named))
+    return found
 
 
 def site_contacts(host, pages):
@@ -651,294 +434,66 @@ def site_contacts(host, pages):
     read_at}). None when none of its pages is cached."""
     if not pages:
         return None
-    found = {'emails': [], 'phones': [], 'people': []}
-    for page in pages:
-        landed = (urlsplit(page['url']).hostname or '').removeprefix('www.')
-        if landed == host or same_owner(host, landed):  # a page on another owner's site says nothing about this company
-            merge(found, read_page(page['html'], page['url'], host, also=(landed,), named=False))
+    found = read_cached(host, pages, named=False)
     return {'emails': [{'address': e['address'], 'page': e['page']} for e in found['emails'] if e['own']],
             'phones': [{'number': n['number'], 'page': n['page']} for n in found['phones']],
             'read': time.strftime('%Y-%m-%d', time.gmtime(max(int(page['read_at']) for page in pages)))}
 
 
-# ---- the internet, public addresses only --------------------------------------------------------------------------------------
-
-class NotPublic(OSError):
-    pass
-
-
-class Page:
-    def __init__(self, status, body, type, location):
-        self.status, self.body, self.type, self.location = status, body, type, location
-
-
-class Web:
-    """Pages from the internet. Every connection goes to a public address: this host runs private services on its own addresses."""
-
-    def __init__(self, concurrency=CONCURRENCY):
-        self.concurrency = concurrency
-
-    async def __aenter__(self):
-        import aiohttp
-        from aiohttp.abc import AbstractResolver
-
-        class PublicResolver(AbstractResolver):
-            def __init__(self):
-                self.inner = aiohttp.ThreadedResolver()
-
-            async def resolve(self, host, port=0, family=socket.AF_INET):
-                found = [a for a in await self.inner.resolve(host, port, family) if ipaddress.ip_address(a['host']).is_global]
-                if not found:
-                    raise NotPublic(f'{host} has no public address')
-                return found
-
-            async def close(self):
-                await self.inner.close()
-
-        self.aiohttp = aiohttp
-        self.session = aiohttp.ClientSession(
-            connector=aiohttp.TCPConnector(resolver=PublicResolver(), limit=self.concurrency * 2, ttl_dns_cache=300),
-            timeout=aiohttp.ClientTimeout(total=30, connect=10, sock_read=15),
-            headers={'User-Agent': UA, 'Accept': 'text/html,application/xhtml+xml;q=0.9,text/plain;q=0.8'})
-        return self
-
-    async def __aexit__(self, *exc):
-        await self.session.close()
-
-    async def fetch(self, url):
-        aiohttp = self.aiohttp
-        parts = urlsplit(url)
-        if parts.scheme != 'https':
-            raise FetchError('not_https')
-        try:
-            literal = ipaddress.ip_address(parts.hostname or '')
-        except ValueError:
-            literal = None
-        if literal is not None and not literal.is_global:  # aiohttp connects to a literal address without asking the resolver
-            raise FetchError('not_public')
-        try:
-            async with self.session.get(url, allow_redirects=False) as answer:
-                type = answer.headers.get('content-type', '').split(';')[0].strip().lower()
-                body = b''
-                if 200 <= answer.status < 300 and type in TEXT_TYPES:
-                    chunks, size = [], 0
-                    async for chunk in answer.content.iter_chunked(65536):
-                        chunks.append(chunk)
-                        size += len(chunk)
-                        if size >= MAX_BYTES:
-                            break
-                    body = b''.join(chunks)[:MAX_BYTES]
-                try:
-                    text = body.decode(answer.charset or 'utf-8', errors='replace')
-                except LookupError:
-                    text = body.decode('utf-8', errors='replace')
-                location = answer.headers.get('location')
-                return Page(answer.status, text, type, urljoin(url, location) if location else None)
-        except aiohttp.ClientConnectorError as error:
-            if isinstance(getattr(error, 'os_error', None), NotPublic):
-                raise FetchError('not_public') from None
-            if isinstance(error, (aiohttp.ClientConnectorCertificateError, aiohttp.ClientConnectorSSLError)):
-                raise FetchError('tls_error') from None
-            raise FetchError('unreachable') from None
-        except (aiohttp.ClientSSLError, aiohttp.ServerFingerprintMismatch):
-            raise FetchError('tls_error') from None
-        except (asyncio.TimeoutError, aiohttp.ServerTimeoutError):
-            raise FetchError('timeout') from None
-        except (aiohttp.ClientError, UnicodeError, ValueError):
-            raise FetchError('unreachable') from None
+def published(cache):
+    """Each address at a company's own domain that its pages publish, as web/scripts/email-quality.mts reads a contacts file: email,
+    website (where its home page was read), person (whose named mailbox it is, else None), source (the page that shows it) and
+    seen_at (when that page was read, Unix seconds). Another firm's address on its pages is not the company's, so it is left out."""
+    for host, site in cache.sites():
+        if site['status'] != 'read':
+            continue
+        found = read_cached(host, site['pages'])
+        owners = {p['email']: p['name'] for p in found['people'] if p.get('email')}
+        for e in found['emails']:
+            if e['own']:
+                yield {'email': e['address'], 'website': site['url'], 'person': owners.get(e['address']), 'source': e['page'],
+                       'seen_at': site['read_at']}
 
 
-# ---- the store ----------------------------------------------------------------------------------------------------------------
-
-SCHEMA = """
-create table if not exists sites (host text primary key, status text not null, checked_at integer not null, final_host text,
-  pages integer not null, contacts text) without rowid;
-create table if not exists sample (host text primary key, website text not null, country text not null, listed_email integer not null) without rowid;
-create table if not exists runs (started integer not null, ended integer not null, sites integer not null, concurrency integer not null);
-"""
-
-
-class Store:
-    """sites: one row a website, its contacts as JSON {"emails": [{address, own, page}], "phones": [{number, dial, page}],
-    "people": [{name, role, email, page}]}, all read at checked_at (Unix seconds). sample: the companies a proof reads."""
-
-    def __init__(self, path):
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(self.path)
-        self.db.executescript(SCHEMA)
-
-    def done(self):
-        return {host for (host,) in self.db.execute('select host from sites')}
-
-    def save(self, host, result, checked_at):
-        contacts = None if result['contacts'] is None else json.dumps(result['contacts'], ensure_ascii=False, separators=(',', ':'))
-        with self.db:
-            self.db.execute('insert or replace into sites values (?, ?, ?, ?, ?, ?)',
-                            (host, result['status'], checked_at, result['final_host'], result['pages'], contacts))
-
-    def sample(self, rows):
-        with self.db:
-            self.db.executemany('insert or ignore into sample values (?, ?, ?, ?)', [(h, w, c, int(bool(e))) for h, w, c, e in rows])
-
-    def sampled(self):
-        return self.db.execute('select host, website, country, listed_email from sample order by host').fetchall()
-
-    def run(self, started, ended, sites, concurrency):
-        with self.db:
-            self.db.execute('insert into runs values (?, ?, ?, ?)', (started, ended, sites, concurrency))
-
-
-async def crawl(sites, store, fetch, concurrency=CONCURRENCY, sleep=asyncio.sleep, floor=FREE_FLOOR, log=None):
-    """Read every (host, website) not yet in the store, `concurrency` sites at a time and one site of a domain at a time."""
-    def disk_low():
-        free = shutil.disk_usage(store.path.parent).free
-        return DiskLow(f'{free} bytes free, under the {floor} the company base needs') if free < floor else None
-
-    if error := disk_low():
-        raise error
-    done, todo, busy = store.done(), iter(sites), {}
-    counts, state = {'read': 0, 'skipped': 0}, {'crawled': 0, 'low': None}
-    started = int(time.time())
-
-    async def worker():
-        for host, website in todo:  # one iterator shared by every worker: each takes the next site
-            if state['low']:
-                return
-            if host in done:
-                counts['skipped'] += 1
-                continue
-            done.add(host)
-            key = domain(host)
-            entry = busy.setdefault(key, [asyncio.Lock(), 0])
-            entry[1] += 1
-            try:
-                async with entry[0]:
-                    try:
-                        result = await read_site(host, website, fetch, sleep)
-                    except Exception as error:  # a page that breaks the reader is one failed site, written so it is not retried forever
-                        print(f'contact_crawler_failed kind={type(error).__name__}', file=sys.stderr, flush=True)
-                        result = {'status': 'failed', 'pages': 0, 'final_host': None, 'contacts': None}
-            finally:
-                entry[1] -= 1
-                if not entry[1]:
-                    del busy[key]
-            store.save(host, result, int(time.time()))
-            counts[result['status']] = counts.get(result['status'], 0) + 1
-            state['crawled'] += 1
-            if state['crawled'] % 100 == 0:
-                state['low'] = disk_low()
-                if log:
-                    log(state['crawled'], counts)
-
-    await asyncio.gather(*(worker() for _ in range(concurrency)))
-    store.run(started, int(time.time()), state['crawled'], concurrency)
-    if state['low']:
-        raise state['low']
-    return counts
-
-
-# ---- the proof ----------------------------------------------------------------------------------------------------------------
-
-def report(store):
-    """Counts only, never a name or an address: what share of the sampled companies the crawl reached and with what."""
-    rows = store.db.execute('select s.country, s.listed_email, c.status, c.contacts from sample s left join sites c using (host)').fetchall()
-    if not rows:
-        rows = [(None, 0, status, contacts) for status, contacts in store.db.execute('select status, contacts from sites')]
-
-    def counts(part):
-        out = {'companies': len(part), 'crawled': 0, 'read': 0, 'with_own_email': 0, 'with_any_email': 0, 'with_person': 0,
-               'with_person_email': 0, 'with_phone': 0, 'with_listed_email': 0}
-        for _, listed_email, status, contacts in part:
-            out['with_listed_email'] += bool(listed_email)
-            if status is None:
-                continue
-            out['crawled'] += 1
-            c = json.loads(contacts) if contacts else None
-            if status == 'read':
-                out['read'] += 1
-            if c:
-                out['with_own_email'] += any(e['own'] for e in c['emails'])
-                out['with_any_email'] += bool(c['emails'])
-                out['with_person'] += bool(c['people'])
-                out['with_person_email'] += any(p.get('email') for p in c['people'])
-                out['with_phone'] += bool(c['phones'])
-        return out
-
-    got = counts(rows)
+def report(cache):
+    """Counts only, never a name or an address: of the sites in a page cache, how many were read and what their pages publish."""
+    out = {'sites': 0, 'read': 0, 'with_own_email': 0, 'with_any_email': 0, 'with_person': 0, 'with_person_email': 0, 'with_phone': 0}
     statuses = {}
-    for _, _, status, _ in rows:
-        if status:
-            statuses[status] = statuses.get(status, 0) + 1
-    runs = store.db.execute('select coalesce(sum(sites), 0), coalesce(sum(ended - started), 0), coalesce(max(concurrency), 0) from runs').fetchone()
-    size = store.path.stat().st_size
-    countries = sorted({r[0] for r in rows if r[0]})
-    return {**got, 'statuses': statuses, 'hours': round(runs[1] / 3600, 2), 'concurrency': runs[2],
-            'companies_per_hour': round(runs[0] / (runs[1] / 3600), 1) if runs[1] else None,
-            'bytes': size, 'bytes_per_million': round(size / got['crawled'] * 1_000_000) if got['crawled'] else None,
-            'countries': {c: counts([r for r in rows if r[0] == c]) for c in countries}}
-
-
-def sample_base(countries, per_country, seed, folder=None):
-    """Companies with a website of their own, at random in each country: (host, website, country, has a listed email).
-    A host listed under more than three names (a platform such as a social network) or in more than one country is left out."""
-    import duckdb
-    folder = Path(folder or company_base.home())
-    release = json.loads((folder / 'categories.json').read_text())['release']
-    c = duckdb.connect()
-    temp = folder / 'tmp-crawler'
-    c.execute(f"set memory_limit='1500MB'; set threads=4; set temp_directory='{temp}'")
-    try:
-        rows = c.execute(f"""
-            with listed as (
-              select country, name, website, email,
-                regexp_replace(regexp_extract(lower(trim(website)), '^(?:[a-z][a-z0-9+.-]*://)?([^/:?#\\s]+)', 1), '^www\\.', '') as host
-              from read_parquet('{folder}/places-{release}/*.parquet') where website is not null and country in (select unnest($countries))),
-            hosts as (
-              select host, min(country) as country, count(distinct country) as countries, count(distinct lower(name)) as names,
-                bool_or(email is not null) as listed_email, min(website) as website
-              from listed where host like '%.%' group by host)
-            select host, website, country, listed_email from (
-              select *, row_number() over (partition by country order by hash(host || $seed)) as n from hosts where names <= 3 and countries = 1)
-            where n <= $take""", {'countries': list(countries), 'seed': str(seed), 'take': int(per_country * 1.1) + 10}).fetchall()
-    finally:
-        c.close()
-        shutil.rmtree(temp, ignore_errors=True)
-    out = {country: [] for country in countries}
-    for host, website, country, listed_email in rows:
-        url, site = company_base.site_of(website)
-        if url and site == host and len(out[country]) < per_country:
-            out[country].append((host, url, country, listed_email))
-    return [r for country in countries for r in out[country]]
+    for host, site in cache.sites():
+        out['sites'] += 1
+        statuses[site['status']] = statuses.get(site['status'], 0) + 1
+        if site['status'] != 'read':
+            continue
+        out['read'] += 1
+        c = read_cached(host, site['pages'])
+        out['with_own_email'] += any(e['own'] for e in c['emails'])
+        out['with_any_email'] += bool(c['emails'])
+        out['with_person'] += bool(c['people'])
+        out['with_person_email'] += any(p.get('email') for p in c['people'])
+        out['with_phone'] += bool(c['phones'])
+    size = cache.path.stat().st_size
+    return {**out, 'statuses': statuses, 'bytes': size, 'bytes_per_million': round(size / out['sites'] * 1_000_000) if out['sites'] else None}
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='dazl contact crawler')
+    parser = argparse.ArgumentParser(description="dazl contact crawler: the contacts a page cache of companies' websites publishes")
     sub = parser.add_subparsers(dest='command', required=True)
-    proof = sub.add_parser('proof', help='crawl a random sample of companies in each country and report')
-    proof.add_argument('--countries', required=True)
-    proof.add_argument('--per-country', type=int, required=True)
-    proof.add_argument('--db', required=True)
-    proof.add_argument('--seed', default='2550')
-    proof.add_argument('--concurrency', type=int, default=CONCURRENCY)
-    shown = sub.add_parser('report', help='the counts of a store')
-    shown.add_argument('--db', required=True)
+    contacts = sub.add_parser('contacts', help='each address at a company\'s own domain, one JSON line each, for web/scripts/email-quality.mts')
+    contacts.add_argument('--cache', required=True)
+    contacts.add_argument('--out', required=True)
+    shown = sub.add_parser('report', help='the counts of a page cache')
+    shown.add_argument('--cache', required=True)
     args = parser.parse_args(argv)
-    store = Store(args.db)
-    if args.command == 'proof':
-        if not store.sampled():
-            store.sample(sample_base([c.strip().upper() for c in args.countries.split(',')], args.per_country, args.seed))
-        sites = [(host, website) for host, website, _, _ in store.sampled()]
-        random.Random(args.seed).shuffle(sites)  # countries mixed, so the rate measured is the mix's
-
-        def log(n, counts):
-            print(f'contact_crawler sites={n} ' + ' '.join(f'{k}={v}' for k, v in sorted(counts.items())), file=sys.stderr, flush=True)
-
-        async def go():
-            async with Web(args.concurrency) as web:
-                return await crawl(sites, store, web.fetch, args.concurrency, log=log)
-        asyncio.run(go())
-    print(json.dumps(report(store), indent=1))
+    if not Path(args.cache).is_file():
+        parser.error(f'no page cache at {args.cache}')
+    cache = company_pages.Cache(args.cache)
+    if args.command == 'report':
+        print(json.dumps(report(cache), indent=1))
+        return
+    # The file holds people's names and addresses: readable by this account only.
+    with os.fdopen(os.open(args.out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w', encoding='utf-8') as out:
+        for line in published(cache):
+            out.write(json.dumps(line, ensure_ascii=False) + '\n')
 
 
 if __name__ == '__main__':
