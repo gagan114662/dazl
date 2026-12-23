@@ -103,7 +103,7 @@ test('the list stays with its search through later progress, a full progress rec
 
 // ---- the search itself ----
 const contract = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, structured_outputs: true, schema_max_bytes: 4096, competitive_scope: 'end-buyer-v1', subscription_auth: true }
-async function search(town: string, { list = true, rows = recorded.rows, planFails = false, query = 'Property managers', readyAfter = Infinity, team = false, gatewayTeam = team } = {}) {
+async function search(town: string, { list = true, rows = recorded.rows, planFails = false, query = 'Property managers', readyAfter = Infinity, team = false, gatewayTeam = team, teamSites = 6, flatPlan = false } = {}) {
   let webSearches = 0, pages = 0, saved: CompanyList | null = null, savedBeforeResearch = false
   const teamModels = new Set<string>(), teamSaved: { website: string; people: { name: string; email: string | null }[] }[] = []
   const asked: Record<string, number> = {}, researched = new Set<string>(), opened: string[] = []
@@ -111,14 +111,14 @@ async function search(town: string, { list = true, rows = recorded.rows, planFai
   globalThis.fetch = async (input, init) => {
     const u = new URL(String(input))
     if (u.hostname.includes('nominatim')) return Response.json([place])
-    if (u.pathname === '/health') return Response.json({ ...contract, ...(list ? { company_kinds: 'v1' } : {}), ...(gatewayTeam ? { team_read: 'v1', models: [contract.model, 'claude-haiku-4-5'] } : {}) })
+    if (u.pathname === '/health') return Response.json({ ...contract, ...(flatPlan ? { codex_test: true } : {}), ...(list ? { company_kinds: 'v1' } : {}), ...(gatewayTeam ? { team_read: 'v1', models: [contract.model, 'claude-haiku-4-5'] } : {}) })
     if (u.pathname === '/companies/categories') return list ? Response.json({ release: recorded.release, tree: TREE }) : new Response('404', { status: 404 })
     if (u.pathname === '/companies') return Response.json({ ...recorded, kept: recorded.total, with_website: rows.length, with_email: 0, rows })
     if (u.hostname === 'search.fixture.test') {
       // The search host's own read of the listed websites (ops/list_pages.py): a team page a company, and the checked people kept.
       if (u.pathname.endsWith('/pages')) {
         if (!team) return new Response('', { status: 404 })
-        const own = rows.filter(r => r.own_site).slice(0, 6)
+        const own = rows.filter(r => r.own_site).slice(0, teamSites)
         return new Response(own.map(r => JSON.stringify({ company_id: r.id, name: r.name, website: r.website, status: 'read', pages: [{ url: r.website, kind: 'team',
           html: `<h3>Dana Whitlock</h3><p>Owner</p><p><a href="mailto:dana@${new URL(String(r.website)).hostname.replace(/^www\./, '')}">Email Dana</a></p>` }] })).join('\n') + '\n')
       }
@@ -216,4 +216,20 @@ test('the list is saved although the plan, and so the whole search, fails', asyn
   const got = await search('Failed Town, Ontario, Canada', { planFails: true })
   assert.equal(got.result.stop, 'error')
   assert.equal(got.saved!.total, recorded.total)
+})
+
+// The flat plan's question allowance (search-limits.ts, set only for a benchmark run) is what the research plans for: the team
+// read's questions are not the research's and take no company out of it.
+test('on the flat plan the team read takes nothing from the research\'s question allowance', async () => {
+  const { withChatgptTest } = await import('../lib/llm/chatgpt-test.ts')
+  const sites = recorded.rows.filter(r => r.own_site).length
+  const env = { DAZL_CHATGPT_TEST_USERS: 'private', DAZL_SEARCH_FLAT_PLAN_QUESTIONS: '36' }
+  const before = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]))
+  Object.assign(process.env, env)
+  try {
+    const off = await withChatgptTest('private', () => search('Plain Town, Ontario, Canada', { flatPlan: true }))
+    const on = await withChatgptTest('private', () => search('Read Town, Ontario, Canada', { flatPlan: true, team: true, teamSites: sites }))
+    assert.ok((on.asked.buyer_team_read ?? 0) >= 10, `${on.asked.buyer_team_read} team questions`)
+    assert.equal(on.asked.buyer_research_turn, off.asked.buyer_research_turn)
+  } finally { for (const [k, v] of Object.entries(before)) { if (v === undefined) delete process.env[k]; else process.env[k] = v } }
 })
