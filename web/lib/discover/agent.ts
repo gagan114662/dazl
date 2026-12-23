@@ -68,8 +68,12 @@ export interface DiscoveredLead {
 export interface DiscoverUsage { input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number; searches: number; requests: number; usd: number }
 // A page Claude's own tools returned during the run: a search result (title, and the page's age when the index knows it) or a page it
 // opened (its text). check.ts uses these to tell a proof URL the run really saw from one the model made up.
+// structured: the page's own JSON-LD blocks as the reader got them. The proof check reads a typed date from them when the site
+// refuses its second read of the same page (production 2026-12: a job board answered the reader and refused the next request).
+// read_at: when the reader read the page, in milliseconds since the epoch; a typed time at that moment is the page's render stamp.
+// read_url: the address the reader's redirects ended on, when they moved it.
 // heading_sections and copies are read by the other-employer check only: lib/section-evidence.ts and lib/discover/page-copies.ts.
-export interface SeenPage { url: string; title: string | null; page_age: string | null; text: string | null; lined?: string; navigation_links?: string[]; job_links?: import('../scan/fetch-page.ts').JobLink[]; search_title?:string; search_snippet?: string; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[]; heading_sections?: HeadingSection[]; copies?: SeenPage[] }
+export interface SeenPage { url: string; title: string | null; page_age: string | null; text: string | null; lined?: string; navigation_links?: string[]; navigation_hints?: import('../scan/fetch-page.ts').NavigationHint[]; job_links?: import('../scan/fetch-page.ts').JobLink[]; search_title?:string; search_snippet?: string; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[]; structured?: string[]; read_at?: number; read_url?: string; heading_sections?: HeadingSection[]; copies?: SeenPage[] }
 /** A page as Claude's web_fetch tool returned it: HTML when it carries heading tags, otherwise the tool's Markdown-like text. */
 export function fetchedPage(url: string, title: string | null, page_age: string | null, text: string | null): SeenPage {
   const heading_sections = !text ? [] : /<h[1-6]\b/i.test(text) ? htmlToText(text, true).heading_sections ?? [] : markdownSections(text)
