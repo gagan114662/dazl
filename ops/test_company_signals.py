@@ -2,9 +2,11 @@
 
 The filings are four real rows of SEC's 2026 Q3 Form D data set (one fund, one foreign company, one acquisition, one amendment),
 with each phone number replaced by a 555-01xx number. The base rows are the two real Overture rows named like the acquirer, with
-the same replacement phone.
+the same replacement phone. The daily filing is a real Form D from SEC's index of 22 December 2026, its people and signatures
+taken out and its phone replaced the same way.
 """
 import io
+import json
 import tempfile
 import unittest
 import zipfile
@@ -186,6 +188,157 @@ class Store(unittest.TestCase):
             self.assertEqual(list(got), [OFFICE['id']])
             self.assertEqual([(s['date'], s['joined_by']) for s in got[OFFICE['id']]], [('2026-09-28', 'town'), ('2026-07-08', 'phone')])
             self.assertEqual(store.signals_for('2026-11-12.0', [OFFICE['id']]), {})
+
+
+# Real lines of SEC's daily index for 2026-12-22: an original Form D by a company, one by a fund, an amendment and another form.
+DAILY_INDEX = """Form Type   Company Name                                                  CIK         Date Filed  File Name
+---------------------------------------------------------------------------------------------------------------------------------------------
+10-K             Atmos Energy Kansas Securitization I, LLC                     1967097     20261222    edgar/data/1967097/0001967097-26-000007.txt
+D                1860 LLC                                                      2170568     20261222    edgar/data/2170568/0002170568-26-000001.txt
+D                3i North American Infrastructure Fund II A LP                 2169639     20261222    edgar/data/2169639/0002169639-26-000002.txt
+D/A              2W Capital Fund, LP                                           2101497     20261222    edgar/data/2101497/0002101497-26-000001.txt
+"""
+FILING = """<?xml version="1.0"?>
+<edgarSubmission>
+    <schemaVersion>X0708</schemaVersion>
+    <submissionType>D</submissionType>
+    <testOrLive>LIVE</testOrLive>
+    <primaryIssuer>
+        <cik>0002170568</cik>
+        <entityName>1860 LLC</entityName>
+        <issuerAddress>
+            <street1>495 JACKSON STREET</street1>
+            <street2>#836</street2>
+            <city>OAKLAND</city>
+            <stateOrCountry>CA</stateOrCountry>
+            <stateOrCountryDescription>CALIFORNIA</stateOrCountryDescription>
+            <zipCode>94607</zipCode>
+        </issuerAddress>
+        <issuerPhoneNumber>9095550186</issuerPhoneNumber>
+        <jurisdictionOfInc>CALIFORNIA</jurisdictionOfInc>
+        <entityType>Limited Liability Company</entityType>
+        <yearOfInc><withinFiveYears>true</withinFiveYears><value>2026</value></yearOfInc>
+    </primaryIssuer>
+    <offeringData>
+        <industryGroup><industryGroupType>Residential</industryGroupType></industryGroup>
+        <issuerSize><revenueRange>Decline to Disclose</revenueRange></issuerSize>
+        <federalExemptionsExclusions><item>06c</item></federalExemptionsExclusions>
+        <typeOfFiling>
+            <newOrAmendment><isAmendment>false</isAmendment></newOrAmendment>
+            <dateOfFirstSale><value>2026-12-14</value></dateOfFirstSale>
+        </typeOfFiling>
+        <durationOfOffering><moreThanOneYear>false</moreThanOneYear></durationOfOffering>
+        <typesOfSecuritiesOffered><isEquityType>true</isEquityType></typesOfSecuritiesOffered>
+        <businessCombinationTransaction>
+            <isBusinessCombinationTransaction>false</isBusinessCombinationTransaction>
+            <clarificationOfResponse></clarificationOfResponse>
+        </businessCombinationTransaction>
+        <minimumInvestmentAccepted>50000</minimumInvestmentAccepted>
+        <offeringSalesAmounts>
+            <totalOfferingAmount>1025000</totalOfferingAmount>
+            <totalAmountSold>650000</totalAmountSold>
+            <totalRemaining>375000</totalRemaining>
+        </offeringSalesAmounts>
+    </offeringData>
+</edgarSubmission>
+"""
+DAILY_FOLDER = 'https://www.sec.gov/Archives/edgar/daily-index/2026/QTR4/'
+FILING_DOC = 'https://www.sec.gov/Archives/edgar/data/2170568/000217056826000001/primary_doc.xml'
+FUND_DOC = 'https://www.sec.gov/Archives/edgar/data/2169639/000216963926000002/primary_doc.xml'
+
+
+def folder_listing(*days):
+    """A quarter's folder as SEC's index.json lists it: each day has a form, company and master index."""
+    return json.dumps({'directory': {'item': [{'name': f'{kind}.{day}.idx', 'type': 'file', 'href': f'{kind}.{day}.idx'}
+                                              for day in days for kind in ('company', 'form', 'master')]}}).encode()
+
+
+class Daily(unittest.TestCase):
+    def test_only_original_form_d_filings_are_taken_from_the_days_index(self):
+        self.assertEqual(signals.daily_filings(DAILY_INDEX), [
+            ('2170568', '0002170568-26-000001', '20261222'), ('2169639', '0002169639-26-000002', '20261222')])
+
+    def test_a_filing_read_on_its_own_is_the_same_signal_as_in_a_data_set(self):
+        got = signals.form_d_doc(FILING.encode(), '0002170568-26-000001', '20261222', TODAY)
+        self.assertEqual(got, {
+            'source': 'sec-form-d', 'id': '0002170568-26-000001', 'kind': 'funding', 'date': '2026-12-22', 'first_sale': '2026-12-14',
+            'amount_sold': 650000, 'amount_offered': 1025000, 'industry': 'Residential', 'name': '1860 LLC', 'city': 'OAKLAND',
+            'region': 'US-CA', 'country': 'US', 'phone': '9095550186',
+            'url': 'https://www.sec.gov/Archives/edgar/data/2170568/000217056826000001/0002170568-26-000001-index.htm'})
+        fund = FILING.replace('<industryGroupType>Residential', '<industryGroupType>Pooled Investment Fund')
+        amended = FILING.replace('<isAmendment>false', '<isAmendment>true')
+        not_yet = FILING.replace('<value>2026-12-14</value>', '<yetToOccur>true</yetToOccur>')
+        later = FILING.replace('<value>2026-12-14</value>', '<value>2026-12-23</value>')
+        self.assertIsNone(signals.form_d_doc(fund.encode(), '0002170568-26-000001', '20261222', TODAY))
+        self.assertIsNone(signals.form_d_doc(amended.encode(), '0002170568-26-000001', '20261222', TODAY))
+        self.assertIsNone(signals.form_d_doc(FILING.encode(), '0002170568-26-000001', '20261224', TODAY))
+        self.assertIsNone(signals.form_d_doc(not_yet.encode(), '0002170568-26-000001', '20261222', TODAY)['first_sale'])
+        self.assertIsNone(signals.form_d_doc(later.encode(), '0002170568-26-000001', '20261222', TODAY)['first_sale'])
+        with self.assertRaises(signals.Unreadable):
+            signals.form_d_doc(b'<!DOCTYPE html><html><head><meta charset="utf-8"><title>Too many requests</title></head></html>',
+                               '0002170568-26-000001', '20261222', TODAY)
+
+    def test_the_days_after_the_newest_data_set_are_read_once_each_and_a_failed_day_is_read_again(self):
+        fetched, answers = [], {}
+
+        def fetch(url):
+            fetched.append(url)
+            answer = answers.get(url, LookupError(url))
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        import urllib.error
+        with tempfile.TemporaryDirectory() as folder:
+            store = signals.Store(Path(folder) / 'signals.sqlite')
+            with self.assertRaises(signals.Unreadable):
+                signals.ingest_daily(store, fetch, TODAY)  # no data set read yet: nowhere to start from
+            store.put('sec-form-d', '2026q2', [])
+            store.put('sec-form-d', '2026q3', [])
+            answers.update({DAILY_FOLDER + 'index.json': folder_listing('20261001', '20261222', '20261223'),
+                            DAILY_FOLDER + 'form.20261001.idx': DAILY_INDEX.replace('20261222', '20261001').encode(),
+                            DAILY_FOLDER + 'form.20261222.idx': DAILY_INDEX.encode(),
+                            FILING_DOC: urllib.error.HTTPError(FILING_DOC, 503, 'Service Unavailable', {}, None),
+                            FUND_DOC: FILING.replace('<industryGroupType>Residential', '<industryGroupType>Pooled Investment Fund').encode()})
+            with self.assertRaises(urllib.error.HTTPError):
+                signals.ingest_daily(store, fetch, TODAY)
+            self.assertFalse(store.has('sec-form-d', '20261001'))
+            answers[FILING_DOC] = FILING.encode()
+            self.assertEqual(signals.ingest_daily(store, fetch, TODAY), {'20261001': 1, '20261222': 1})
+            self.assertNotIn(DAILY_FOLDER + 'form.20261223.idx', fetched)  # today's index is not finished until the day ends
+            fetched.clear()
+            self.assertEqual(signals.ingest_daily(store, fetch, TODAY), {})
+            self.assertEqual(fetched, [DAILY_FOLDER + 'index.json'])
+
+    def test_the_days_go_on_into_the_next_quarters_folder_until_its_data_set_is_out(self):
+        new_year = 'https://www.sec.gov/Archives/edgar/daily-index/2027/QTR1/'
+        answers = {DAILY_FOLDER + 'index.json': folder_listing('20261222'), DAILY_FOLDER + 'form.20261222.idx': DAILY_INDEX.encode(),
+                   new_year + 'index.json': folder_listing('20270104', '20270105'),
+                   new_year + 'form.20270104.idx': DAILY_INDEX.replace('20261222', '20270104').encode(), FILING_DOC: FILING.encode(),
+                   FUND_DOC: FILING.replace('<industryGroupType>Residential', '<industryGroupType>Pooled Investment Fund').encode()}
+        with tempfile.TemporaryDirectory() as folder:
+            store = signals.Store(Path(folder) / 'signals.sqlite')
+            store.put('sec-form-d', '2026q3', [])
+            self.assertEqual(signals.ingest_daily(store, answers.__getitem__, date(2027, 1, 5)), {'20261222': 1, '20270104': 1})
+
+    def test_a_filing_sec_no_longer_serves_is_left_out_but_a_day_of_unreadable_filings_is_refused(self):
+        import urllib.error
+        gone = urllib.error.HTTPError(FILING_DOC, 404, 'Not Found', {}, None)
+        fund = FILING.replace('<industryGroupType>Residential', '<industryGroupType>Pooled Investment Fund').encode()
+
+        def run(filing, other):
+            def fetch(url):
+                answer = {DAILY_FOLDER + 'index.json': folder_listing('20261222'), DAILY_FOLDER + 'form.20261222.idx': DAILY_INDEX.encode(),
+                          FILING_DOC: filing, FUND_DOC: other}[url]
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+            with tempfile.TemporaryDirectory() as folder:
+                store = signals.Store(Path(folder) / 'signals.sqlite')
+                store.put('sec-form-d', '2026q3', [])
+                return signals.ingest_daily(store, fetch, TODAY), store.has('sec-form-d', '20261222')
+        self.assertEqual(run(gone, fund), ({'20261222': 0}, True))
+        with self.assertRaises(signals.Unreadable):
+            run(b'<html>moved</html>', b'<html>moved</html>')
 
 
 def duckdb_here():
