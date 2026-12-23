@@ -13,9 +13,8 @@
 // /app/does-not-exist is no /app page: it is answered 404 with the prerendered not-found document, which has no nonce in it,
 // so it must carry the enforced policy alone (no report-only policy) and raise no violation. For every document under /app the
 // rule is the same: a nonce policy only on a document whose scripts carry that nonce.
-// Public pages (static policy from next.config.ts, enforced), every public page under app/: no inline <style> element in the
-// HTML or in the page after it has run, no violation in Chromium; the four known prerendered ones are still served prerendered.
-// Their scripts still run under 'unsafe-inline'; the check prints how many inline scripts each has.
+// Public pages (the same nonce policy, from proxy.ts), every public page under app/: every inline script as served has
+// the nonce or a listed hash, no inline <style> element, no violation in Chromium.
 // Not covered: app/global-error.tsx. It replaces the document only when the root layout itself fails, which a production build
 // cannot be made to do without a hook in production code. It writes no <script> and no <style> (test/csp-1672.test.ts).
 // Fails with exit 1. Missing playwright/chromium or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes that exit 0).
@@ -26,7 +25,7 @@ import { allowsAnyInline, inlineScripts, parseCsp, refusedInlineScripts, scriptS
 const { chromium } = loadPlaywright()
 
 const LEGACY = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
-// Public pages known to be prerendered (production answers them with x-nextjs-prerender: 1).
+// Public pages that must be among those checked.
 const PRERENDERED = ['/', '/terms', '/pricing', '/sign-in']
 // Every page under app/ outside /app and /api; dynamic segments are skipped.
 function publicRoutes(dir = path.join(root, 'app'), route = '') {
@@ -110,17 +109,17 @@ try {
     const csp = r.headers.get('content-security-policy') ?? ''
     const all = parseCsp(csp)
     const before = failures.length
-    if (PRERENDERED.includes(route)) {
-      if (r.status !== 200) fail(route, `HTTP ${r.status}`)
-      if (!(r.headers.get('x-nextjs-prerender') ?? '').includes('1')) fail(route, 'no longer served prerendered (x-nextjs-prerender missing)')
-    }
-    if ((all.get('style-src-elem') ?? []).join(' ') !== "'self'") fail(route, `style-src-elem is not 'self': ${csp || '(no policy)'}`)
+    if (r.status !== 200 && !(r.status === 404 && route.startsWith('/preview'))) fail(route, `HTTP ${r.status}`)
+    const nonce = nonceOf(csp)
+    if (!nonce) fail(route, `no nonce in the policy: ${csp || '(no policy)'}`)
+    if (allowsAnyInline(csp)) fail(route, "'unsafe-inline' is in effect for scripts")
     if ((all.get('object-src') ?? []).join(' ') !== "'none'") fail(route, "object-src is not 'none'")
-    if (nonceOf(csp) || r.headers.get('content-security-policy-report-only')) fail(route, 'a nonce or a report-only policy on a public page')
+    if (r.headers.get('content-security-policy-report-only')) fail(route, 'a report-only policy on a public page')
     if (csp.includes(',')) fail(route, 'more than one policy was sent')
-    const styles = bareStyles(html)
-    if (styles) fail(route, `${styles} inline <style> element(s) in the HTML: refused by style-src-elem`)
-    if (failures.length === before) console.log(`ok   ${route}: HTTP ${r.status}${PRERENDERED.includes(route) ? ', prerendered' : ''}, no inline <style>; ${inlineScripts(html).length} inline scripts still run under 'unsafe-inline'`)
+    for (const s of refusedInlineScripts(html, csp)) fail(route, `inline script with no nonce and no hash in the policy: sha256-${s.sha256} ${JSON.stringify(s.text.slice(0, 100))}`)
+    const styles = bareStyles(html, nonce)
+    if (styles) fail(route, `${styles} inline <style> element(s) without the nonce`)
+    if (failures.length === before) console.log(`ok   ${route}: HTTP ${r.status}, ${inlineScripts(html).length} inline scripts, all by nonce or hash`)
   }
 
   // 2. a real browser: no violation of either policy on any page
@@ -217,4 +216,4 @@ try {
   srv.stop()
 }
 if (failures.length) { console.log(`\n${failures.length} Content-Security-Policy problem(s)`); process.exit(1) }
-console.log(`\nContent-Security-Policy holds on the production build: ${routes.length + dynamicRoutes.length} /app pages and a forced error page raise no violation under the enforced nonce policy, and the not-found document under /app carries the enforced policy alone; ${publics.length} public pages have no inline <style> and raise no violation.`)
+console.log(`\nContent-Security-Policy holds on the production build: ${routes.length + dynamicRoutes.length} /app pages and a forced error page raise no violation under the enforced nonce policy, and the not-found document under /app carries the enforced policy alone; ${publics.length} public pages raise no violation under the nonce policy.`)
