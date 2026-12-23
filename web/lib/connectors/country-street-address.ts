@@ -83,7 +83,8 @@ export function evidenceStreetAgreement(address: StreetAddress, evidence: string
   const place = addressGeography(postal ? localAddress.slice(0, postal.index) : localAddress)
   const words = place.split(/[\s,]+/)
   let evidenceRegion: string | null = null
-  for (let n = Math.min(4, words.length - 1); n > 0; n--) {
+  // Publisher evidence can omit the city, leaving the region as the whole place.
+  for (let n = Math.min(4, words.length); n > 0; n--) {
     evidenceRegion = regionOf(words.slice(-n).join(' '))
     if (evidenceRegion) break
   }
