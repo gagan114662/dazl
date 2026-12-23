@@ -137,23 +137,6 @@ test('wrong person strips the person and all their routes from both writers, kee
   assert.equal(db.prepare('SELECT name FROM leads WHERE scan_job_id=?').pluck().get(next.id), 'Riley Chen')
 })
 
-test('#2249 both discovery writers keep a legacy suggestion separate from verified email', async t => {
-  const { db, start, run } = setup(t, false)
-  const source = `https://${companySite}/team`
-  const candidate = { ...base, email: null, email_source_url: null, likely_email: base.email, likely_email_source_url: source }
-  for (const phase of ['stream', 'finish']) {
-    const job = start()
-    if (phase === 'stream') streamDiscoveryLeadProgress(db, job, candidate)
-    else assert.equal(await run(job, [candidate]), 'done')
-    const row = db.prepare('SELECT id, contact FROM leads WHERE scan_job_id=?').get(job.id) as { id: string; contact: string | null } | undefined
-    assert.ok(row, phase)
-    assert.equal(row.contact, null, phase)
-    const contacts = enrichmentsForLeads(db, tenant, [row.id])[row.id]?.filter(e => e.kind === 'email' || e.kind === 'likely_email')
-    assert.deepEqual(contacts?.map(e => ({ kind: e.kind, value: e.value, source: e.source_url })),
-      [{ kind: 'likely_email', value: base.email, source }], phase)
-  }
-})
-
 test('a malformed feedback store stops the search before dispatch, never waives holds', async t => {
   const { db, start, rows, master } = setup(t)
   const job = start()

@@ -185,7 +185,7 @@ test('only first-party proof of the exact town can shorten research and a refuse
   }
 })
 
-test('#2249 a legacy MX action checks its requested domain without inferring an address', async () => {
+test('a legacy MX action and final inference share only that domain’s answer, never a verified address', async () => {
   const sources = pages('Jordan Carroll, Sales Director jordan.carroll@northwind.example. Dana Ruiz, Office Manager.')
   for (const domain of ['NORTHWIND.EXAMPLE', 'different.example']) {
     let turns = 0
@@ -198,8 +198,8 @@ test('#2249 a legacy MX action checks its requested domain without inferring an 
     })
     assert.equal(lead.person, contact.person)
     assert.equal(lead.email ?? null, null)
-    assert.deepEqual(checked, [domain.toLowerCase()])
-    assert.equal(lead.likely_email ?? null, null)
+    assert.deepEqual(checked, [...new Set([domain.toLowerCase(), contact.domain])])
+    assert.equal(lead.likely_email ?? null, domain.toLowerCase() === contact.domain ? 'dana.ruiz@northwind.example' : null)
   }
 })
 
