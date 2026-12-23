@@ -18,6 +18,7 @@ import FailedSearch from './failed-search'
 import SignalNotes from './signal-notes'
 import RetrySearch from './retry-search'
 import StopSearch from './stop-search'
+import WatchCompetitors, { COMPETITOR_REFUSALS } from './watch-competitors'
 import { interruptedSearch, validProgress } from './search-recovery'
 import LeadFacts from './lead-facts'
 import UsefulLead from './useful-lead'
@@ -402,6 +403,7 @@ export default function LeadsClient() {
   useEffect(() => { if (crmOn && crmLeadIds) loadCrmStates(crmLeadIds.split(',')) }, [crmOn, crmLeadIds, loadCrmStates])
   const [, setWatches] = useState<Watch[]>([])
   const [watchNote, setWatchNote] = useState('')
+  const [linkedinConnected, setLinkedinConnected] = useState<boolean | null>(null)
   const [monitors, setMonitors] = useState<Monitor[]>([])
   const [monError, setMonError] = useState('')
   // #902: monitor reads and mutations report failure. A failed list read keeps the last confirmed list and says so;
@@ -911,7 +913,7 @@ export default function LeadsClient() {
   useEffect(() => { fetch('/api/crm').then(r => r.ok ? r.json() : null).then(j => setCrmOn(!!j?.configured)).catch(() => {}) }, [])
   const loadWatches = async () => {
     const r = await fetch('/api/watch').catch(() => null)
-    if (r?.ok) { const j = await r.json(); setWatches(j.watches ?? []) }
+    if (r?.ok) { const j = await r.json(); setWatches(j.watches ?? []); setLinkedinConnected(j.linkedin_connected === true) }
   }
   useEffect(() => { queueMicrotask(() => { void loadWatches() }) }, [status])
   // Deep link: /app/leads?job_id=... (watch cards link here to show a past watch run).
@@ -955,7 +957,7 @@ export default function LeadsClient() {
     setWatchNote('')
     const r = await fetch('/api/watch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(() => null)
     const j = r ? await r.json().catch(() => null) : null
-    if (!r?.ok) { setWatchNote(j?.error ?? 'Could not update the watch.'); return }
+    if (!r?.ok) { setWatchNote(COMPETITOR_REFUSALS[j?.error] ?? j?.error ?? 'Could not update the watch.'); return }
     if (j?.error) setWatchNote(j.error)
     await loadWatches()
   }
@@ -1561,9 +1563,7 @@ export default function LeadsClient() {
             {icp.icp.window_days ? <li>Only signals from the last {icp.icp.window_days} days</li> : null}
           </ul>
           {/* A repeat runs only on the account's own AI key (lib/watch.ts pauses it with no_api_key otherwise): never offered where it cannot run. */}
-          {keyState?.has_key && <div className="flex items-center gap-3 mt-2">
-            <button className="underline text-[#111] text-xs" onClick={() => void watchReq({ query: query.trim(), icp: icp.icp })}>Watch this weekly</button>
-          </div>}
+          {keyState?.has_key && <WatchCompetitors connected={linkedinConnected} onWatch={extra => void watchReq({ query: query.trim(), icp: icp.icp, ...extra })} />}
           {watchNote && <p className="text-xs text-gray-500 mt-1">{watchNote}</p>}
         </details>
       </>)}

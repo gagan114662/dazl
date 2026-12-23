@@ -12,6 +12,7 @@ import { enqueueTask } from './store.ts'
 import { engagerOk, taskUrlOk, type ReadEngager } from './limits.ts'
 import { hasExtension } from './buyers.ts'
 import { companyFromHeadline } from './competitor-person.ts'
+import { linkedinPostUrl, verifiedCompetitorPost } from './competitor-posts.ts'
 import { competitorTarget, savedCompetitorTargets } from './competitor-targets.ts'
 import { buyerTitle } from '../connectors/sitecrawl.ts'
 import { isPersonName } from '../people/job-title-name.ts'
@@ -19,6 +20,9 @@ import { isPersonName } from '../people/job-title-name.ts'
 export const MAX_POSTS_PER_SCAN = 3      // each read is one of the workspace's 40 LinkedIn pages a day
 export const MAX_PEOPLE_PER_POST = 20
 export const ENGAGER_SOURCE_KIND = 'discover'
+export const COMPETITOR_SIGNAL_KIND = 'competitor_engagement'
+// A question mark in any script that has one; a link's own query string does not make a question.
+const asksQuestion = (comment: string): boolean => /[?\uFF1F\u00BF\u061F]/.test(comment.replace(/https?:\/\/\S+/gi, ''))
 const ref = (jobId: string) => `post:${jobId}`
 
 // The LinkedIn post pages among the URLs a run saw, in the shape the extension may open; one per post, at most MAX_POSTS_PER_SCAN.
@@ -40,13 +44,24 @@ export async function enqueuePostEngagement(db: Db, tenantId: string, jobId: str
   return queued
 }
 
-export async function enqueueCompetitorPostEngagement(db: Db, tenantId: string, jobId: string, posts: { url: string; published_at: string }[], now?: number): Promise<number> {
-  if (!posts.length || !(await hasExtension(db, tenantId))) return 0
+export const MAX_COMPETITOR_POST_READS = 6
+// The LinkedIn posts a run found that a confirmed competitor wrote in the last 30 days (competitor-posts.ts), each queued for the
+// user's own browser to read who commented. A post is read here only through `read`, the scan's own public page reader, to get the
+// page's JSON-LD; nothing is read or queued while the workspace has no connected dazl Connect.
+export async function enqueueCompetitorPosts(db: Db, tenantId: string, jobId: string, urls: Iterable<string | null | undefined>, targets: readonly string[], read: (url: string) => Promise<string[] | null>, now = Math.floor(Date.now() / 1000)): Promise<number> {
+  if (!targets.length || !(await hasExtension(db, tenantId))) return 0
+  const candidates: string[] = []
+  for (const u of urls) {
+    const post = linkedinPostUrl(u)
+    if (post && !candidates.includes(post)) candidates.push(post)
+    if (candidates.length >= MAX_COMPETITOR_POST_READS) break
+  }
+  const posts = await Promise.all(candidates.map(async url => verifiedCompetitorPost(url, await read(url).catch(() => null), targets, now * 1000)))
   let queued = 0
-  for (const post of posts.slice(0, MAX_POSTS_PER_SCAN)) {
-    const published = Date.parse(post.published_at)
-    if (!Number.isFinite(published)) continue
-    if (await enqueueTask(db, tenantId, 'post_engagement', post.url, `competitor_post:${jobId}:${published}`, now)) queued++
+  for (const post of posts) {
+    if (!post || queued >= MAX_POSTS_PER_SCAN) continue
+    const author = new URL(post.competitor).pathname.slice(1, -1)
+    if (await enqueueTask(db, tenantId, 'post_engagement', post.url, `competitor_post:${jobId}:${Date.parse(post.published_at)}:${author}`, now)) queued++
   }
   return queued
 }
@@ -55,7 +70,7 @@ export type EngagerOutcome = { stored: number } | 'not_a_post_task'
 export async function onPostEngagementResult(db: Db, tenantId: string, taskId: string, now = Math.floor(Date.now() / 1000)): Promise<EngagerOutcome> {
   return db.tx(function* (t: Tx): TxBody<EngagerOutcome> {
     const task = yield* t.get<{ kind: string; url: string; requested_by: string | null }>("SELECT kind, url, requested_by FROM li_tasks WHERE id = ? AND tenant_id = ? AND status = 'done'", [taskId, tenantId])
-    const m = task?.kind === 'post_engagement' ? /^(post|competitor_post):([^:]{1,80})(?::(\d{1,16}))?$/.exec(task.requested_by ?? '') : null
+    const m = task?.kind === 'post_engagement' ? /^(post|competitor_post):([^:]{1,80})(?::(\d{1,16})(?::((?:company|in)\/[a-z0-9%_.-]{1,100}))?)?$/.exec(task.requested_by ?? '') : null
     if (!task || !m) return 'not_a_post_task'
     const origin = yield* t.get<{ query: string | null; seller: string | null; offer: string | null; icp: string | null }>('SELECT query, seller, offer, icp FROM scan_jobs WHERE id = ? AND user_id = ?', [m[2], tenantId])
     if (!origin) return 'not_a_post_task'
@@ -70,7 +85,10 @@ export async function onPostEngagementResult(db: Db, tenantId: string, taskId: s
     const targets = new Set(savedCompetitorTargets(profile))
     const competitor = m[1] === 'competitor_post'
     const published = m[3] ? Number(m[3]) : NaN
-    if (competitor && (!targets.size || !Number.isSafeInteger(published) || published > now * 1000 || now * 1000 - published > 30 * 86_400_000)) return { stored: 0 }
+    const author = m[4] ? `https://www.linkedin.com/${m[4]}/` : ''
+    if (competitor && (!targets.has(author) || !Number.isSafeInteger(published) || published > now * 1000 || now * 1000 - published > 30 * 86_400_000)) return { stored: 0 }
+    // The post's own publication day: a label on the lead (published_at), never the day this person commented.
+    const postDay = competitor ? new Date(published).toISOString().slice(0, 10) : null
     const matched = competitor ? people.flatMap(person => {
       const headline = companyFromHeadline(person.title)
       if (!person.comment || !headline || !isPersonName(person.name) || targets.has(competitorTarget(person.profile_url) ?? '')) return []
@@ -86,10 +104,17 @@ export async function onPostEngagementResult(db: Db, tenantId: string, taskId: s
     let stored = 0
     for (const { person: p, company } of matched) {
       const leadId = randomBytes(12).toString('hex')
-      const r = yield* t.run(`INSERT INTO leads (id, scan_job_id, name, company, contact, signal, source_url, score, evidence_excerpt, event_date, date_status, retrieved_at, confidence, dedup_key, fit, intent, why, source_kind, timing_note)
-        VALUES (?, ?, ?, ?, NULL, ?, ?, 55, ?, NULL, 'undated', ?, 55, ?, 3, 3, ?, ?, ?) ON CONFLICT DO NOTHING`,
-        [leadId, jobId, p.name.slice(0, 150), company, p.comment ? 'Commented on this LinkedIn post.' : 'Engaged with this LinkedIn post (a comment or a reaction).', task.url, p.comment ?? p.title.slice(0, 400), now, `li:${p.profile_url}`,
-          competitor ? 'Read in your browser. Company details and fit beyond the displayed title are not yet confirmed.' : 'Read in your own browser by dazl Connect.', ENGAGER_SOURCE_KIND, 'LinkedIn shows who engaged, not when. Open the post to see its date.'])
+      // #1588: a comment that asks a question ranks above another comment on a competitor's post.
+      const asks = competitor && asksQuestion(p.comment ?? '')
+      const rank = asks ? 60 : 55
+      const r = yield* t.run(`INSERT INTO leads (id, scan_job_id, name, company, contact, signal, source_url, score, evidence_excerpt, event_date, date_status, retrieved_at, confidence, dedup_key, fit, intent, why, source_kind, timing_note, published_at, signal_kind)
+        VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL, 'undated', ?, ?, ?, 3, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+        [leadId, jobId, p.name.slice(0, 150), company,
+          competitor ? `Commented on a LinkedIn post by ${author.replace(/^https:\/\/www\./, '').replace(/\/$/, '')}, a competitor you named.` : p.comment ? 'Commented on this LinkedIn post.' : 'Engaged with this LinkedIn post (a comment or a reaction).',
+          task.url, rank, p.comment ?? p.title.slice(0, 400), now, rank, `li:${p.profile_url}`, asks ? 4 : 3,
+          competitor ? `Read in your browser. ${asks ? 'Their comment asks a question. ' : ''}Company details and fit beyond the displayed title are not yet confirmed.` : 'Read in your own browser by dazl Connect.', ENGAGER_SOURCE_KIND,
+          competitor ? `The post was published ${postDay}. LinkedIn shows who commented, not when.` : 'LinkedIn shows who engaged, not when. Open the post to see its date.',
+          postDay, competitor ? COMPETITOR_SIGNAL_KIND : null])
       if (!r.changes) continue
       stored++
       yield* addEnrichmentTx(t, tenantId, leadId, { connector: 'discover', kind: 'person', value: `${p.name}, ${p.title}`.slice(0, 254), label: 'as shown on LinkedIn', confidence: null, source_url: p.profile_url, source_date: day, retrieved_at: now })
