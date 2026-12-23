@@ -22,6 +22,8 @@ test('a funding quote credits the company that raised the round, not the company
     ['Orbelwick Announces The Tarnavip Series A', 'Orbelwick'],
     ['Tarnavip announced Orbelwick Series A', 'Tarnavip'],
     ['Hyper Bloom’s $10M Series A closed', 'Bloom'],
+    ['Tarnavip announced Tuesday Orbelwick raised a $10M Series A', 'Tarnavip'],
+    ['London-based Tarnavip’s $10M Series A closed', 'Orbelwick'],
   ]) assert.equal(shows(quote, lead), false, `${quote} (lead ${lead})`)
   for (const quote of [
     'We announced that Orbelwick has raised a $10M Series A',
@@ -32,8 +34,16 @@ test('a funding quote credits the company that raised the round, not the company
     'Orbelwick announced a new CEO, and has raised a $10M Series A',
     'Tarnavip announced that Orbelwick expanded and raised a $10M Series A',
     'Yesterday Orbelwick’s $10M Series A closed',
+    'On Monday Orbelwick’s $10M Series A closed',
+    'London-based Orbelwick’s $10M Series A closed',
+    'Orbelwick announced Tuesday it raised $10 million in Series A funding',
+    'Orbelwick announced March 3 it raised a $10M Series A',
+    'Orbelwick announced in March it raised a $10M Series A',
+    'Orbelwick announced Thursday its $10M Series A',
   ]) assert.equal(shows(quote, 'Orbelwick'), true, quote)
   assert.equal(shows('Tarnavip announced its investment in Orbelwick and raised a $10M Series A', 'Tarnavip'), true)
+  // A name that starts with a date word is still the lead's own name.
+  assert.equal(shows('March Orbelwick’s $10M Series A closed', 'March Orbelwick'), true)
 })
 
 test('a funding quote credits the company that was backed, not its investor', () => {
@@ -70,6 +80,9 @@ test('an announced round proves funding only when it is the completed round itse
     'Orbelwick announced its upcoming Series A',
     'Orbelwick announced its Series A, pending regulatory approval',
     'Orbelwick announced its Series A. The round has not closed.',
+    'Orbelwick announced its Series A. The round is in progress.',
+    'Orbelwick announced its Series A; the round is still open.',
+    'Orbelwick announced its Series A. The funding round is now open to new investors.',
     'Orbelwick announced its Series A. It is expected to close in March.',
     'Orbelwick announced its Series A, though it has not closed',
     'Orbelwick announced its Series A. We hope to raise it by March.',
@@ -77,6 +90,7 @@ test('an announced round proves funding only when it is the completed round itse
     'Orbelwick announced a potential $10M Series A',
     'Orbelwick announced a forthcoming Series A',
     'Orbelwick announced its Series A is underway',
+    'Orbelwick announced its Series A has begun',
     'Orbelwick announced its Series A fundraising',
     'Orbelwick announced its target $10M Series A',
     'Orbelwick announced a Series A in the works',
@@ -95,6 +109,8 @@ test('an announced round proves funding only when it is the completed round itse
     'Orbelwick announced a new office and a $10M Series A',
     'Orbelwick announced its Series A has closed',
     'Orbelwick announced its $10M Series A was led by Tarnavip',
+    'Orbelwick announced a SGD 10M Series A',
+    'Orbelwick announced its Series A. Its hiring round is open.',
   ]) assert.equal(shows(quote, 'Orbelwick'), true, quote)
 })
 
@@ -115,6 +131,7 @@ test('a later plan for another stage does not qualify the announced round', () =
     ['Orbelwick announced its Series A. Closing is expected in March, after the seed notes convert.', 'series a'],
     ['Orbelwick announced its Series A. The company’s financing, unlike its seed, is pending.', 'series a'],
     ['Orbelwick announced its Series A. We plan to extend the round before a Series B next year.', 'series a'],
+    ['Orbelwick announced its Series A. The company expects to complete its raise by March, after converting its seed notes.', 'series a'],
     ['Orbelwick announced its Series A. Its $10M raise is not final, and we plan to raise a Series B next year.', 'series a'],
     ['Orbelwick announced its Series A. Its $10M raise isn’t final, and we plan to raise a Series B next year.', 'series a'],
     ['Orbelwick announced its Series A. Its $10M raise is pending approval, and we plan to raise a Series B next year.', 'series a'],
@@ -123,4 +140,93 @@ test('a later plan for another stage does not qualify the announced round', () =
     // The "pleased to announce" reading keeps refusing any qualification; this change does not loosen it.
     ['Proud to announce our Series A. We plan to raise a Series B next year.', 'series a'],
   ] as const) assert.equal(shows(later, 'Orbelwick', stage), false, `${later} (${stage})`)
+})
+
+test('a funding quote proves money the lead raised, not a round or an investment of another kind', () => {
+  for (const quote of [
+    'Orbelwick announced its first round of layoffs',
+    'Orbelwick completed its second round of layoffs',
+    'Orbelwick closed its second round of interviews',
+    'Orbelwick won a round of applause',
+    'Orbelwick announced a $2M investment in its new factory',
+    'Orbelwick completed a $2M investment in its new factory',
+    'Orbelwick landed a $3M investment in its new plant',
+    'Orbelwick closed a $2M investment in Tarnavip',
+    'Orbelwick announced a Series A investment in Tarnavip',
+    'Orbelwick raised awareness of its brand',
+    'Orbelwick won an investor award',
+    'Pleased to announce that we closed our first round of layoffs',
+  ]) assert.equal(shows(quote, 'Orbelwick', null), false, quote)
+  for (const quote of [
+    'Orbelwick raised $5 million',
+    'Orbelwick raised a $5M round',
+    'Orbelwick raised its first round of funding',
+    'Orbelwick closed a new round led by Tarnavip',
+    'Orbelwick secured a $3M investment',
+    'Orbelwick received a $5M investment in its Series A from Tarnavip',
+    'Orbelwick completed a capital raise',
+    'Orbelwick received funding from Tarnavip',
+    'Orbelwick got a valuation of $50M',
+    'Orbelwick closed its second round of seed funding',
+    'Orbelwick completed its first round of layoffs and raised $5M',
+  ]) assert.equal(shows(quote, 'Orbelwick', null), true, quote)
+})
+
+test('a funding quote refuses another company described through the lead', () => {
+  for (const [quote, stage] of [
+    ['Orbelwick’s rival raised a $10M Series A', 'series a'],
+    ['Orbelwick’s rival raised a $10M round', null],
+    ['Orbelwick’s rival Tarnavip raised a $10M Series A', 'series a'],
+    ['Orbelwick’s rival announced its $10M Series A', 'series a'],
+    ['Tarnavip announced that Orbelwick’s rival raised a $10M Series A', 'series a'],
+    ['Tarnavip, Orbelwick’s rival, raised a $10M Series A', 'series a'],
+    ['Orbelwick investor Tarnavip raised a $10M Series A', 'series a'],
+    ['Tarnavip, an investor in Orbelwick, raised a $10M Series A', 'series a'],
+    ['Tarnavip, an investor in Orbelwick, raised a $50M fund', null],
+    ['Tarnavip, which invested in Orbelwick, raised a $10M Series A', 'series a'],
+    ['An investor in Orbelwick raised a $50M fund', null],
+  ] as const) assert.equal(shows(quote, 'Orbelwick', stage), false, quote)
+  for (const [quote, stage] of [
+    ['Orbelwick’s founders raised a $10M Series A', 'series a'],
+    ['Orbelwick’s latest round closed', null],
+    ['Orbelwick, a startup backed by Tarnavip, raised a $10M Series A', 'series a'],
+    ['Orbelwick, an investor favourite, raised a $10M Series A', 'series a'],
+    ['Orbelwick, the maker of Orbelwick Pay, raised a $10M Series A', 'series a'],
+  ] as const) assert.equal(shows(quote, 'Orbelwick', stage), true, quote)
+})
+
+// Wording forms taken from published funding, investment, layoff and factory announcements, with every company name made up: the reader
+// credits the company that raised, never an investor, announcer or described company, and refuses news that is not a raise.
+test('published announcement wordings credit only the company that raised a completed round', () => {
+  for (const [quote, raiser, others, stage] of [
+    ['Orbelwick Raises $20 Million Series A to Unlock Hidden Data', 'Orbelwick', ['Tarnavip'], 'series a'],
+    ['Orbelwick Secures $11.75M Series A Funding Led by Tarnavip AG', 'Orbelwick', ['Tarnavip'], 'series a'],
+    ['Orbelwick, the AI-native fund administrator, today announced a $27 million Series A led by Tarnavip Capital', 'Orbelwick', ['Tarnavip'], 'series a'],
+    ['Harbourtown-based health AI company Orbelwick today announced the closing of a $6.2M Series A financing round.', 'Orbelwick', ['Tarnavip'], 'series a'],
+    ['Orbelwick, The Data Mining Company, today announced a $20 million Series A funding round.', 'Orbelwick', ['Tarnavip'], 'series a'],
+    ['Orbelwick lands $25M Series A led by Tarnavip', 'Orbelwick', ['Tarnavip'], 'series a'],
+    ['Orbelwick announced $25M in Series A funding led by Tarnavip, with repeat participation from Zented Partners and Quillmoor.', 'Orbelwick', ['Tarnavip', 'Zented', 'Quillmoor'], 'series a'],
+    ['Orbelwick Announces $29 Million Series A Led by Tarnavip Ventures with Participation from the Zented Fund', 'Orbelwick', ['Tarnavip', 'Zented'], 'series a'],
+    ['HARBOURTOWN, April 24, 2026 (Newswire) - Orbelwick, the AI platform for retail teams, today announced it has closed an $8 million Series A.', 'Orbelwick', ['Tarnavip'], 'series a'],
+    ['Orbelwick bags ₹50 crore in Series A round led by Tarnavip', 'Orbelwick', ['Tarnavip'], 'series a'],
+    ['Orbelwick has raised $12 million in seed funding from Tarnavip and Zented', 'Orbelwick', ['Tarnavip', 'Zented'], 'seed'],
+    ['Orbelwick closed a $40M Series B extension', 'Orbelwick', ['Tarnavip'], 'series b'],
+    ['Orbelwick received a $3M investment from Tarnavip', 'Orbelwick', ['Tarnavip'], null],
+    ['Tarnavip Ventures Leads Orbelwick’s Series A Funding Round', null, ['Tarnavip'], 'series a'],
+    ['Tarnavip Ventures, a leading venture capital firm, today announced that eight of its portfolio companies have collectively raised over $120 million in Series A funding.', null, ['Tarnavip'], 'series a'],
+    ['Tarnavip has taken the lead position in Orbelwick’s Series A funding round, marking a significant investment in the company’s future growth.', null, ['Tarnavip'], 'series a'],
+    ['Tarnavip, an early investor in Orbelwick, closes $100M Fund III', 'Tarnavip', ['Orbelwick'], null],
+    ['Orbelwick rival Tarnavip raises $30M Series B', 'Tarnavip', ['Orbelwick'], null],
+    ['Orbelwick’s parent company closed a $30M Series B', null, ['Orbelwick'], 'series b'],
+    ['Orbelwick is in talks to raise a $40M Series B', null, ['Orbelwick'], 'series b'],
+    ['Orbelwick announces more layoffs at its two factories', null, ['Orbelwick'], null],
+    ['Orbelwick cut as many as 150 jobs after a round of voluntary buyouts', null, ['Orbelwick'], null],
+    ['Orbelwick announced a $55 million investment at its facility', null, ['Orbelwick'], null],
+    ['Orbelwick announced a $4 billion investment in a new battery factory', null, ['Orbelwick'], null],
+    ['Orbelwick plans to cut roughly 550 positions while investing $80 million in its production facility', null, ['Orbelwick'], null],
+    ['Orbelwick raised prices for the second time this year', null, ['Orbelwick'], null],
+  ] as const) {
+    if (raiser) assert.equal(shows(quote, raiser, stage), true, `${quote} (raiser ${raiser})`)
+    for (const other of others) assert.equal(shows(quote, other, stage), false, `${quote} (not ${other})`)
+  }
 })
