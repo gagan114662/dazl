@@ -126,7 +126,7 @@ def form_d_signals(zip_bytes, today):
 
 def signal_of(accession, filed, issuer, offering, today):
     """One original Form D as a signal, from its issuer and offering under the data sets' column names, or None when it is a fund's
-    or its filing date is not a real one."""
+    or its filing date, number, filer or name is missing or not a real one."""
     cik = issuer.get('CIK', '').strip()
     if offering.get('INDUSTRYGROUPTYPE') == FUND or not filed or not FIRST_FILING <= filed <= today or not re.fullmatch(r'\d{10}-\d\d-\d{6}', accession) \
             or not re.fullmatch(r'\d{1,10}', cik):
@@ -162,7 +162,6 @@ def ingest_form_d(store, fetch, today, quarters=4):
             store.put(SOURCE, quarter, found)
             done[quarter] = len(found)
     return done
-
 
 
 # ---- the same source, day by day -------------------------------------------------------------------------------------------------
