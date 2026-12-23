@@ -488,46 +488,57 @@ for(const mode of ['local research','country verifier'] as const)test(`the outag
  }
  const real=globalThis.fetch,realInfo=console.info;const planEvents:Array<Record<string,unknown>>=[];const docs=[{url:'https://fallback.fixture.test/team',title:'Fallback Offices',snippet:'Fallback Offices operates an Oakville office for forty staff.'}];let plans=0
  const offer='Blue Orchard catering pilot', query='Heads of operations at offices planning the Sealed Expansion'
+ const venueListing='https://requests.fixture.test/notices'
  const text=legacy?docs[0].snippet:docs[0].title+'. Dana Ruiz, Office Manager. dana.ruiz@fallback.fixture.test. '+docs[0].snippet
- const publicQueries:string[]=[], unexpectedRequests:string[]=[]
- let researchTurns=0
+ const publicQueries:string[]=[], publicSearchBodies:string[]=[], unexpectedRequests:string[]=[]
+ let researchTurns=0, venueReads=0
  console.info=(...args:unknown[])=>{try{const event=JSON.parse(String(args[0]));if(event.type==='buyer_search_plan')planEvents.push(event)}catch{}}
  globalThis.fetch=async(input,init)=>{
   const u=new URL(input instanceof Request?input.url:String(input))
   const method=init?.method??(input instanceof Request?input.method:'GET')
-  if(u.hostname==='hermes.fixture.test'&&u.pathname==='/health')return Response.json(contract)
-  if(u.href==='http://search.fixture.test:8001/'&&method==='GET')return new Response(null,{status:204})
+  if(u.href==='http://hermes.fixture.test:8900/health'&&method==='GET')return Response.json(contract)
+  if(u.href==='http://search.fixture.test:8001/'&&method==='GET'&&!init?.body)return new Response(null,{status:204})
   if(u.href==='http://search.fixture.test:8001/search'&&method==='POST'){
-   const {queries}=JSON.parse(String(init?.body)) as {queries:string[]}
+   const body=String(init?.body)
+   publicSearchBodies.push(body)
+   const {queries}=JSON.parse(body) as {queries:string[]}
    publicQueries.push(...queries)
    return Response.json(Object.fromEntries(queries.map(q=>[q,docs])))
   }
-  if(u.href===docs[0].url&&method==='GET')return new Response(`<article>${text}</article>`,{headers:{'Content-Type':'text/html'}})
-  if(u.hostname!=='hermes.fixture.test'||u.pathname!=='/api/hermes/analyze'){
+  if(u.href===docs[0].url&&method==='GET'&&!init?.body)return new Response(`<article>${text}</article>`,{headers:{'Content-Type':'text/html'}})
+  if(u.href!=='http://hermes.fixture.test:8900/api/hermes/analyze'||method!=='POST'){
    unexpectedRequests.push(u.href)
    return new Response(null,{status:404})
   }
   const b=JSON.parse(String(init?.body))
-  if(b.response_kind==='buyer_venues')return Response.json({text:JSON.stringify({venues:[{name:'Requests Board',domain:'requests.fixture.test',search_query:`site:requests.fixture.test ${query}`}]})})
+  if(b.response_kind==='buyer_venues')return Response.json({text:JSON.stringify({venues:[{name:'Requests Board',domain:'requests.fixture.test',kind:'procurement',search_query:`site:requests.fixture.test ${query}`,listing_url:venueListing}]})})
   if(b.response_kind==='buyer_company_plan'){plans++;return Response.json({error:'completion_unavailable'},{status:502})}
   if(b.response_kind==='buyer_candidates'){const batch=JSON.parse(b.prompt.split('EVIDENCE: ')[1]);return Response.json({text:JSON.stringify({candidates:batch.map((p:{title:string;url:string})=>({company:p.title,evidence_url:p.url,signal:p.title+' operates an Oakville office for forty staff.',buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer'}))})})}
   if(b.response_kind==='buyer_requests')return Response.json({text:'{"posts":[]}'})
-  assert.equal(b.response_kind,legacy?'buyer_verification':'buyer_research_turn')
+  if(b.response_kind!==(legacy?'buyer_verification':'buyer_research_turn')){
+   unexpectedRequests.push(`completion ${b.response_kind}`)
+   return new Response(null,{status:404})
+  }
   if(++researchTurns===1&&!legacy)return Response.json({text:JSON.stringify({action:'search',queries:[`${docs[0].title} ${offer}`]})})
-  const quote=docs[0].title+' operates an Oakville office for forty staff.'
-  const record={canonical_company:docs[0].title,domain:'fallback.fixture.test',person:'Dana Ruiz',title:'Office Manager',person_source_url:docs[0].url,email:'dana.ruiz@fallback.fixture.test',email_source_url:docs[0].url,evidence_url:docs[0].url,evidence_quote:quote,signal:quote,why:'Workplace breakfasts.',competitive_relation:'end_buyer',status:'complete'}
+  const quote=docs[0].snippet
+  const contact=legacy?{}:{person:'Dana Ruiz',title:'Office Manager',person_source_url:docs[0].url,email:'dana.ruiz@fallback.fixture.test',email_source_url:docs[0].url}
+  const record={canonical_company:docs[0].title,domain:'fallback.fixture.test',...contact,evidence_url:docs[0].url,evidence_quote:quote,signal:quote,why:'Workplace breakfasts.',competitive_relation:'end_buyer',status:legacy?'partial':'complete'}
   return Response.json({text:JSON.stringify(legacy?record:{action:'finish',record})})
  }
  try{
   const saved:string[]=[],locations:string[]=[]
   const geography=legacy?{market:{country:'CA'}}:{location:place}
-  const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query,offer,...geography},{apiKey:'fixture',readPage:async url=>url===docs[0].url?{...docs[0],text,page_age:null}:null,onPlan:p=>{locations.push(p.location)},onLeadVerified:l=>{saved.push(l.company)}}))
+  const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query,offer,...geography},{apiKey:'fixture',readPage:async url=>{
+   if(url===venueListing)venueReads++
+   return url===docs[0].url?{...docs[0],text,page_age:null}:null
+  },onPlan:p=>{locations.push(p.location)},onLeadVerified:l=>{saved.push(l.company)}}))
   t.diagnostic(`Public search received ${publicQueries.length} queries; company planning made ${plans} attempts; ${saved.length} company was published from the fixture page.`)
+  assert.ok(!/Blue Orchard|Sealed Expansion|Heads? of operations/i.test(publicSearchBodies.join('\n')),'public search bodies contain no private fixture text')
+  assert.equal(venueReads,0,'the fallback does not read the planned request board')
   assert.deepEqual(unexpectedRequests,[])
-  assert.ok(publicQueries.some(q=>q.includes('business directory'))&&publicQueries.every(q=>q.includes(place)),JSON.stringify(publicQueries))
-  assert.doesNotMatch(publicQueries.join('\n'),/Blue Orchard|Sealed Expansion|Heads? of operations/i)
+  assert.ok(publicQueries.some(q=>q.includes('business directory'))&&publicQueries.every(q=>q.includes(place)),'all public queries use the independent geography')
   assert.ok(researchTurns>0)
-  assert.ok(publicQueries.every(q=>!q.includes(docs[0].title)),JSON.stringify(publicQueries))
+  assert.ok(publicQueries.every(q=>!q.includes(docs[0].title)),'the fallback does not run company-specific follow-up searches')
   assert.equal(r.stop,'end_turn',r.note??'');assert.deepEqual(saved,[docs[0].title]);assert.equal(plans,2,'one retry, then the failed planning source is skipped');assert.deepEqual(locations,[place],'separate geography survives the planning-source fallback')
   assert.equal(planEvents.length,1)
   assert.doesNotMatch(JSON.stringify(planEvents),/Oakville|Canada|Blue Orchard|Sealed Expansion/i)
@@ -539,19 +550,23 @@ test('the outage fallback does not depend on a location mentioned only in the pr
  const publicQueries:string[]=[], unexpectedRequests:string[]=[]
  globalThis.fetch=async(input,init)=>{
   const url=new URL(input instanceof Request?input.url:String(input))
-  if(url.hostname==='hermes.fixture.test'&&url.pathname==='/health')return Response.json(contract)
-  if(url.hostname==='search.fixture.test'&&url.pathname==='/search'){
+  const method=init?.method??(input instanceof Request?input.method:'GET')
+  if(url.href==='http://hermes.fixture.test:8900/health'&&method==='GET')return Response.json(contract)
+  if(url.href==='http://search.fixture.test:8001/search'&&method==='POST'){
    const {queries}=JSON.parse(String(init?.body)) as {queries:string[]}
    publicQueries.push(...queries)
    return Response.json(Object.fromEntries(queries.map(q=>[q,[]])))
   }
-  if(url.hostname!=='hermes.fixture.test'||url.pathname!=='/api/hermes/analyze'){
+  if(url.href!=='http://hermes.fixture.test:8900/api/hermes/analyze'||method!=='POST'){
    unexpectedRequests.push(url.href)
    return new Response(null,{status:404})
   }
   const body=JSON.parse(String(init?.body))
   if(body.response_kind==='buyer_venues')return Response.json({text:JSON.stringify({venues:[]})})
-  assert.equal(body.response_kind,'buyer_company_plan')
+  if(body.response_kind!=='buyer_company_plan'){
+   unexpectedRequests.push(`completion ${body.response_kind}`)
+   return new Response(null,{status:404})
+  }
   return Response.json({error:'completion_unavailable'},{status:502})
  }
  try{
