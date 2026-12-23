@@ -212,7 +212,7 @@ async function tick(lease: Lease, runId: string, requestId?: string) {
   await lease.keep()
   let firstPartyPurged = 0
   try { firstPartyPurged = await purgeFirstPartyRetention(shared, { fence }) } catch (e) { fenced(e); captureError(e, { source: 'worker', where: 'tick:first-party-retention', requestId }) }
-  // #1701: a saved lead whose proof page has gone since its scan is rejected; a few leads are read each tick (lib/proof-backfill.ts).
+  // #1701: a saved lead whose proof page has gone since its scan is rejected; 20 leads a tick, read 4 at a time for at most 20 seconds (lib/proof-backfill.ts).
   await lease.keep()
   const goneProof = { rejected: 0 }
   try { await rejectGoneProof(shared, { fence, tally: goneProof }) } catch (e) { fenced(e); captureError(e, { source: 'worker', where: 'tick:gone-proof', requestId }) }

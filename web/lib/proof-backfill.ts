@@ -99,25 +99,44 @@ export async function recheckDiscoveryProof(db: Db, { tenantId, execute, readPag
 // not rejected again: that release is recorded only in the audit trail (app/api/leads/[lead]/quarantine/route.ts), which is read
 // for a gone page alone, so a tick makes at most a few such reads. An audit write that failed, or an audit retention that purged
 // the record, lets a later tick reject that lead again (Undo still works).
+// The tick holds its lease through this step, the same lease its follow-up sends run under, so slow sites must not hold it for
+// minutes: pages are read READS_AT_ONCE at a time and the run stops after READ_BUDGET_MS whatever a site does. A lead whose page
+// had not answered by then is left as it is, and a page that answers after it is not acted on.
 // tally counts each rejection as it commits: when a later lead's write throws, the caller still knows how many leads were rejected.
-export async function rejectGoneProof(db: Db, { limit = 20, fence, readPage = fetchPublicHtml, tally = { rejected: 0 } }: { limit?: number; fence?: (t: Tx) => TxBody<void>; readPage?: typeof fetchPublicHtml; tally?: { rejected: number } } = {}) {
+const READS_AT_ONCE = 4
+const READ_BUDGET_MS = 20_000
+export async function rejectGoneProof(db: Db, { limit = 20, fence, readPage = fetchPublicHtml, tally = { rejected: 0 }, atOnce = READS_AT_ONCE, budgetMs = READ_BUDGET_MS }: { limit?: number; fence?: (t: Tx) => TxBody<void>; readPage?: typeof fetchPublicHtml; tally?: { rejected: number }; atOnce?: number; budgetMs?: number } = {}) {
   const picked = await db.all<Pick<Lead, 'id' | 'source_url'> & { tenant_id: string }>(
     `SELECT l.id, l.source_url, j.user_id AS tenant_id FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
      WHERE j.status = 'done' AND l.source_kind = 'discover' AND l.quarantined_at IS NULL AND l.evidence_purged_at IS NULL
        AND l.human_confirmed_at IS NULL ORDER BY RANDOM() LIMIT ?`, [limit],
   )
-  for (const lead of picked) {
-    if (!proofGone(await readPage(lead.source_url).catch(() => null))) continue
-    tally.rejected += await db.tx(function* (tx) {
-      if (fence) yield* fence(tx)
-      if (yield* tx.get("SELECT 1 AS released FROM audit_events WHERE tenant_id = ? AND action = 'pipeline.released' AND resource_type = 'lead' AND resource_id = ? LIMIT 1",
-        [lead.tenant_id, lead.id])) return 0
-      return (yield* tx.run(
-        `UPDATE leads SET quarantined_at = ?, quarantine_reason = ? WHERE id = ? AND source_url = ?
-           AND quarantined_at IS NULL AND evidence_purged_at IS NULL AND human_confirmed_at IS NULL`,
-        [Math.floor(Date.now() / 1000), PROOF_GONE_REASON, lead.id, lead.source_url],
-      )).changes
-    })
+  const stop = new AbortController()
+  const timer = setTimeout(() => stop.abort(), budgetMs)
+  const timeUp = new Promise<null>(resolve => stop.signal.addEventListener('abort', () => resolve(null), { once: true }))
+  let next = 0
+  const reader = async () => {
+    while (next < picked.length && !stop.signal.aborted) {
+      const lead = picked[next++]
+      const page = await Promise.race([readPage(lead.source_url).catch(() => null), timeUp])
+      if (!proofGone(page)) continue
+      // Awaited before the add: `tally.rejected += await …` reads the count before the await, so two readers would overwrite each other.
+      const rejected = await db.tx(function* (tx) {
+        if (fence) yield* fence(tx)
+        if (yield* tx.get("SELECT 1 AS released FROM audit_events WHERE tenant_id = ? AND action = 'pipeline.released' AND resource_type = 'lead' AND resource_id = ? LIMIT 1",
+          [lead.tenant_id, lead.id])) return 0
+        return (yield* tx.run(
+          `UPDATE leads SET quarantined_at = ?, quarantine_reason = ? WHERE id = ? AND source_url = ?
+             AND quarantined_at IS NULL AND evidence_purged_at IS NULL AND human_confirmed_at IS NULL`,
+          [Math.floor(Date.now() / 1000), PROOF_GONE_REASON, lead.id, lead.source_url],
+        )).changes
+      })
+      tally.rejected += rejected
+    }
   }
+  try {
+    // A write that throws (a lost lease above all) stops the other readers before their next lead.
+    await Promise.all(Array.from({ length: atOnce }, () => reader().catch(e => { stop.abort(); throw e })))
+  } finally { clearTimeout(timer) }
   return tally.rejected
 }
