@@ -131,5 +131,12 @@ class ReadList(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(['team' in r for r in json.loads(list_pages.with_reads(body, lambda: store))['rows']], [True, False])
 
 
+class PageKinds(unittest.TestCase):
+    def test_a_team_page_or_legal_notice_in_another_language_is_not_read_last(self):
+        for path, kind in (('/nuestro-equipo/', 'team'), ('/ansprechpartner.html', 'team'), ('/impressum', 'about'), ('/mentions-legales/', 'about'),
+                           ('/%D9%81%D8%B1%D9%8A%D9%82%D9%86%D8%A7', 'team'), ('/kontakt', 'contact'), ('/chi-siamo', 'about'), ('/services', None)):
+            self.assertEqual(list_pages.kind('https://firm.example' + path, False), kind, path)
+
+
 if __name__ == '__main__':
     unittest.main()

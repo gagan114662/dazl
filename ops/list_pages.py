@@ -22,7 +22,7 @@ import sqlite3
 import sys
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
@@ -52,7 +52,13 @@ def kind(url, first):
     """What a page is to the team read, which reads team pages first: the home page, or a team, about or contact page by its path."""
     if first:
         return 'home'
-    path = urlsplit(url).path.lower()
+    path = unquote(urlsplit(url).path).lower()
+    # The fetch opens these pages in other languages too (company_pages.LINK); a legal notice names who runs the company.
+    last = re.sub(r"[-_\s'\u2019]+", '', company_pages.PAGE_END.sub('', path.rstrip('/').rsplit('/', 1)[-1]))
+    if company_pages.LINK.fullmatch(last):
+        for words, name in ((company_pages.PEOPLE, 'team'), (company_pages.LEGAL, 'about'), (company_pages.CONTACT, 'contact'), (company_pages.ABOUT, 'about')):
+            if re.search(words, last):
+                return name
     for word, name in (('team', 'team'), ('staff', 'team'), ('people', 'team'), ('about', 'about'), ('contact', 'contact')):
         if word in path:
             return name
