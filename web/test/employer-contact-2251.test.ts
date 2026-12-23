@@ -235,7 +235,7 @@ for (const item of [
   { label: 'parent company', company: 'Harbor Works', role: 'Director', wording: 'Director with the parent company Harbor Group', email: 'alex@consultant.example' },
 ]) test(`#2251 retains the owner's ${item.label} wording`, async () => {
   const { checkEmailSource } = await import('../lib/discover/check.ts')
-  const domain = 'site' in item ? item.site : 'harbor-works.example'
+  const domain = ('site' in item && item.site) || 'harbor-works.example'
   const url = `https://${domain}/team`
   const lead = { company: item.company, domain, person: null } as never
   const candidate = { domain, person: 'Alex Ellis', title: item.role, person_source_url: url, email: item.email, email_source_url: url, linkedin_url: null }
