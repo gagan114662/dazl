@@ -78,13 +78,14 @@ export async function companyRows(id: string, fetchImpl: typeof fetch = fetch): 
 
 // One line a company, after one head line; the host ends every line with a newline, so a part's last piece waits for the next part.
 async function* streamed(body: ReadableStream<Uint8Array>, stop: AbortController): AsyncGenerator<ListedCompany[], void> {
-  const reader = body.pipeThrough(new TextDecoderStream()).getReader()
+  const reader = body.getReader(), decoder = new TextDecoder()
   let rest = '', head = true
   try {
     for (;;) {
       const { done, value } = await within(reader.read(), stop)
       if (done) return
-      const lines = (rest + value).split('\n')
+      // stream: a character split between two parts is decoded once its last byte arrives.
+      const lines = (rest + decoder.decode(value, { stream: true })).split('\n')
       rest = lines.pop()!
       if (head && lines.length) { lines.shift(); head = false }
       const rows = listed(lines.map(line => JSON.parse(line)))
