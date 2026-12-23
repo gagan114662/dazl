@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { runDiscovery } from '../lib/discover/run.ts'
-import type { DiscoverResult, DiscoveredLead } from '../lib/discover/agent.ts'
+import type { DiscoverInput, DiscoverResult, DiscoveredLead } from '../lib/discover/agent.ts'
 
 const lead = (company: string, o: Partial<DiscoveredLead> = {}): DiscoveredLead => ({ company, domain: null, signal: 'opening a new site', signal_date: '2026-10-14', evidence_url: `https://news.example/${company.toLowerCase().replace(/\W+/g, '-')}`, evidence_quote: `${company} said it is opening a new site`, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: '', ...o })
 const result = (leads: DiscoveredLead[], usd: number, unseen: string[] = []): DiscoverResult => ({ leads, seen: leads.filter(l => !unseen.includes(l.company)).map(l => ({ url: l.evidence_url, title: l.company, page_age: null, text: `On 14 October 2026 ${l.company} said it is opening a new site.` })), usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, searches: 5, requests: 1, usd }, stop: 'end_turn', model: 'm', note: null })
@@ -30,11 +30,14 @@ test('five shown leads on the first pass: no second pass; the people pass gets t
 })
 
 test('fewer than five shown: a second pass for different companies, when a pass of the same size still fits the budget', async () => {
-  const asked: (string[] | undefined)[] = []
-  const discover = async (i: { exclude?: string[] }) => { asked.push(i.exclude); return asked.length === 1 ? result([lead('A Co'), lead('B Co')], 0.4) : result([lead('B Co'), lead('C Co')], 0.4) }
+  const asked: DiscoverInput[] = []
+  const discover = async (input: DiscoverInput) => { asked.push(input); return asked.length === 1 ? result([lead('A Co'), lead('B Co')], 0.4) : result([lead('B Co'), lead('C Co')], 0.4) }
   const fits = await runDiscovery({ query: 'q' }, { maxUsd: 1 }, { apiKey: 'k', fetch: proofJudge, discover, enrich: null })
   assert.deepEqual([fits.passes, fits.usd, fits.leads.map(l => l.company)], [2, 0.8, ['A Co', 'B Co', 'C Co']], 'a company both passes return is kept once')
-  assert.deepEqual(asked, [undefined, ['A Co', 'B Co']])
+  assert.deepEqual(asked.map(input => [input.exclude, input.excludeAccounts]), [
+    [undefined, undefined],
+    [undefined, [{ company: 'A Co', company_domain: null }, { company: 'B Co', company_domain: null }]],
+  ])
   asked.length = 0
   const tight = await runDiscovery({ query: 'q' }, { maxUsd: 0.6 }, { apiKey: 'k', fetch: proofJudge, discover, enrich: null })
   assert.deepEqual([tight.passes, tight.usd], [1, 0.4], 'no room for a second pass: the first stands')
@@ -75,6 +78,34 @@ test('the people pass: shown leads keep their place ahead of leads in review, th
   assert.equal(by('Gone Co').person, null)
   assert.equal(by('Review Co').person, 'Pat Lee')
   assert.equal(by('A Co').person, 'Pat Lee')
+})
+
+test('#854 an unrelated shown lead without a website keeps the first people-pass lookup', async t => {
+  const shown = lead('Example First Credit Union', {
+    signal: 'Opened its newest expansion branch', evidence_url: 'https://www.example-first-east.example/news/branch-opening',
+    evidence_quote: 'Example First Credit Union announces it has officially opened its newest expansion branch in the county.',
+  })
+  const other = lead('Example Community Credit Union', {
+    domain: 'example-community.example', evidence_url: 'https://www.example-community.example/news/merger',
+  })
+  for (const inReview of [true, false]) {
+    const first = result(inReview ? [other, shown] : [shown, other], 0.3, inReview ? [other.company] : [])
+    first.seen[0].text = 'On October 14, 2026: ' + shown.evidence_quote
+    const run = await runDiscovery({ query: 'Find expanding credit unions' }, { maxUsd: 0.5, enrichLeads: 1 }, { apiKey: 'fixture', fetch: never, judge: null,
+      discover: async () => first,
+      enrich: async (leads, { maxLeads }) => ({
+        leads: leads.map((row, i) => row.company === shown.company && i < (maxLeads ?? 0)
+          ? { ...row, person: 'Taylor Example', title: 'President and CEO', person_source_url: shown.evidence_url } : row),
+        usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, searches: 1, requests: 1, usd: 0.01 },
+        seen: [], enriched: 1,
+      }),
+    })
+    const actual = run.leads.map(row => [row.company, row.proof, row.domain, row.person, row.person_source_url])
+    const expectedShown = ['Example First Credit Union', 'confirmed', null, 'Taylor Example', 'https://www.example-first-east.example/news/branch-opening']
+    const expectedOther = ['Example Community Credit Union', inReview ? 'unseen' : 'confirmed', 'example-community.example', null, null]
+    t.diagnostic(JSON.stringify({ inReview, leads: actual }))
+    assert.deepEqual(actual, inReview ? [expectedOther, expectedShown] : [expectedShown, expectedOther])
+  }
 })
 
 // Review of PR #1690: a run that has spent its ceiling starts no people pass, and one with a little left takes only what that pays for.

@@ -3,7 +3,7 @@
 //   1. one Claude loop finds leads; dazl checks each proof page;
 //   2. if fewer than `wantShown` leads are shown and the budget has room, a second loop looks for different companies;
 //   3. a small-model pass fills the person, website and published email that shown leads still lack.
-// Nothing is hidden: every lead comes back with its label. What a run may spend is stated by the caller.
+// What a run may spend is stated by the caller.
 import { combineParseDropCounts, type ParseDropCounts } from './parse-drop-counts.ts'
 import { discoveryContactRank, discoverLeads, sameDiscoveryAccount, sameDiscoveryProof, type DiscoverInput, type DiscoverUsage, type DiscoveredLead, type SeenPage } from './agent.ts'
 import { accountSite } from '../scan/company-identity.ts'
@@ -166,20 +166,27 @@ function keepsDateAndImprovesContact(candidate: CheckedLead, prior: CheckedLead)
   return dateProofRank(candidate) >= dateProofRank(prior) && discoveryContactRank(candidate) > discoveryContactRank(prior)
 }
 
-function discardUnboundRepeats(leads: CheckedLead[]): CheckedLead[] {
+// The runner's bare company key is shared within each of the shown and review groups.
+const discoveryGroupKey = (lead: CheckedLead) => `${isShown(lead)}:${companyKey(lead.company) || lead.company.toLowerCase()}`
+const knownSiteGroups = (leads: CheckedLead[]) => new Set(
+  leads.filter(lead => lead.proof !== 'gone' && accountSite(lead.domain)).map(discoveryGroupKey),
+)
+
+function discardUnboundRepeats(leads: CheckedLead[], mode: 'exact-proof' | 'known-site' = 'known-site'): CheckedLead[] {
+  const boundGroups = mode === 'known-site' ? knownSiteGroups(leads) : null
   const out: (CheckedLead | null)[] = [...leads]
   for (const [index, lead] of leads.entries()) {
-    if (accountSite(lead.domain)) continue
-    // Another lead corroborates the exact first-party citation, not every hit with the same name.
+    if (accountSite(lead.domain) || lead.proof === 'gone') continue
     const citeSite = accountSite(lead.evidence_url)
-    const match = citeSite ? out.findIndex(other => other && accountSite(other.domain) === citeSite &&
+    const match = citeSite ? out.findIndex(other => other && other.proof !== 'gone' && accountSite(other.domain) === citeSite &&
       sameDiscoveryProof(other, lead) && (isShown(other) || !isShown(lead))) : -1
     const bound = out[match]
-    if (!bound) continue
-    if (isShown(lead) === isShown(bound) && keepsDateAndImprovesContact(lead, bound)) {
-      out[match] = { ...lead, domain: bound.domain }
+    if (bound) {
+      if (isShown(lead) === isShown(bound) && keepsDateAndImprovesContact(lead, bound)) out[match] = { ...lead, domain: bound.domain }
+      out[index] = null
+      continue
     }
-    out[index] = null
+    if (boundGroups?.has(discoveryGroupKey(lead))) out[index] = null
   }
   return out.filter(row => row !== null)
 }
@@ -224,7 +231,7 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
     emailDropped += checked.filter((lead, index) => result.leads[index].email && !lead.email).length
     return checked
   }
-  let leads = discardUnboundRepeats(await check(first))
+  let leads = await check(first)
   const seen = [...first.seen]
   const pages = first.seen.map(p => p.url)
   const model = first.model
@@ -235,12 +242,11 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
   const cutShort = new Set<CutShort>()
   let capped = first.stop === 'search_cap'
   // A second pass for different companies, when the first came up short and a pass of the same size still fits the budget.
-  const wantsSecond = !accountingUncertain && leads.filter(isShown).length < want && first.stop !== 'refusal' && first.stop !== 'search_cap'
+  const wantsSecond = !accountingUncertain && first.stop !== 'refusal' && first.stop !== 'search_cap' && discardUnboundRepeats(leads).filter(isShown).length < want
   if (wantsSecond && !(first.usage.usd + PEOPLE_PASS_USD <= remaining())) cutShort.add('second_pass_no_room')
   if (wantsSecond && first.usage.usd + PEOPLE_PASS_USD <= remaining()) {
     try {
       const second = await discover({ ...sized,
-        exclude: [...(input.exclude ?? []), ...first.leads.map(l => l.company)],
         excludeAccounts: [...(input.excludeAccounts ?? []), ...first.leads.map(l => ({ company: l.company, company_domain: l.domain }))],
       }, api)
       add(second.usage)
@@ -248,7 +254,7 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
       pages.push(...second.seen.map(p => p.url))
       const more = await check({ ...second, leads: second.leads.filter(lead => !leads.some(prior => sameDiscoveryAccount(prior, lead))) })
       seen.push(...second.seen)
-      leads = discardUnboundRepeats([...leads, ...more])
+      leads = [...leads, ...more]
       passes = 2
       accountingUncertain ||= judge?.usage.accountingUncertain === true
       // Review of PR #2168 (F2168-2): only a search limit was carried over from the second search, so one that was cut off, paused
@@ -267,13 +273,13 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
       else { accountingUncertain = true; discoveryUncertain = true }
     }
   }
-  // People, websites and published emails for the leads that lack them: the shown ones first, then the ones that wait for the person's
-  // review (owner, 2026-11-24). A lead in review with no contact cannot be acted on once the person accepts it, and a free search at
-  // the launch budget returned 10 of 39 leads that way with no people pass at all (staging benchmark, `171d9102`). The pass takes
-  // the first `enrichLeads` of this list, so shown leads never lose their place. A lead whose proof page is gone gets no call.
+  leads = discardUnboundRepeats(leads, 'exact-proof')
   let enriched = 0
   const wants = (l: CheckedLead) => l.proof !== 'gone' && !l.contradicted_conditions?.length && needsEnrichment(l)
-  const todo = [...leads.filter(l => isShown(l) && wants(l)), ...leads.filter(l => !isShown(l) && wants(l))]
+  const boundGroups = knownSiteGroups(leads)
+  const defer = (lead: CheckedLead) => Number(!accountSite(lead.domain) && boundGroups.has(discoveryGroupKey(lead)))
+  // Shown leads keep their priority (owner, 2026-11-24). Within a tier, only a name-only repeat that would collide at save goes last.
+  const todo = leads.filter(wants).sort((a, b) => Number(isShown(b)) - Number(isShown(a)) || defer(a) - defer(b))
   // Review of PR #1690: the pass was only checked once against the run's ceiling, before it started, so a run that had spent nearly
   // all of it could still start a full pass and settle past its reservation (now more likely, with leads in review included). The
   // number of leads the pass may take is what the money left can pay for at a lead's worst case.
@@ -323,6 +329,7 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
     add({ usd: judge.usage.usd, searches: 0, requests: judge.usage.requests })
     accountingUncertain ||= judge.usage.accountingUncertain === true
   }
+  leads = discardUnboundRepeats(leads)
   if (capped && leads.filter(isShown).length < want) cutShort.add('search_cap_short')
   return { pages, leads, ...(providerRefused ? { providerRefused: true } : {}), ...(conditions.length ? { conditions } : {}), ...(cutShort.size ? { cut_short: CUT_SHORT.filter(c => cutShort.has(c)) } : {}), ...(notLookedUp > 0 && cutShort.size ? { people_not_looked_up: notLookedUp } : {}), ...(parseCounts ? { parse_counts: parseCounts } : {}), usd: usage.usd, searches: usage.searches, requests: usage.requests, passes, enriched, emailDropped, stop: accountingUncertain ? 'accounting_uncertain' : stop, model, ...(discoveryUncertain ? { discoveryUncertain: true } : {}),
     note: accountingUncertain ? 'Some research could not be accounted for. Earlier evidence is kept; the full spending reservation remains held.' : note, accountingUncertain }
