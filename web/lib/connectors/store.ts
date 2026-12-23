@@ -429,7 +429,11 @@ function enrichmentsByLead(rows: readonly LeadEnrichment[]): Record<string, Enri
 
 export function enrichmentsForLeads(db: Database.Database, tenantId: string, leadIds: readonly string[]): Record<string, Enrichment[]> {
   if (!leadIds.length) return {}
-  return enrichmentsByLead(db.prepare(ENRICHMENTS_FOR_LEADS_SQL).all(tenantId, leadKeys(leadIds)) as LeadEnrichment[])
+  // Conditions saved together share a timestamp; sorting ties by generated IDs scrambles the request's order.
+  const rows = db.prepare(`SELECT lead_id, connector, kind, value, label, confidence, source_url, source_date, retrieved_at
+    FROM lead_enrichments WHERE tenant_id = ? AND lead_id IN (${leadIds.map(() => '?').join(',')}) AND kind <> '${INTERNAL_ENRICHMENT_KIND}'`)
+    .all(tenantId, ...leadIds) as LeadEnrichment[]
+  return enrichmentsByLead(rows)
 }
 
 export async function enrichmentsForLeadsDb(db: Db, tenantId: string, leadIds: readonly string[]): Promise<Record<string, Enrichment[]>> {
