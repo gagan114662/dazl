@@ -12,7 +12,7 @@ export function sectionEvidence(source: string, headings: Heading[], plain: (val
     const label = plain(heading.label)
     if (externalHeading(label) || ownStaffHeading(label)) stack.push({ level: heading.level, label })
     const owner = stack[stack.length - 1]?.label
-    const text = owner && plain(source.slice(heading.end, headings[i + 1]?.start ?? source.length))
+    const text = owner && plain(source.slice(label === owner ? heading.end : heading.start, headings[i + 1]?.start ?? source.length))
     return owner && text ? [{ heading: owner, text }] : []
   })
 }

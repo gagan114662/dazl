@@ -252,9 +252,16 @@ export async function checkEmailSource<T extends Pick<DiscoveredLead, 'email' | 
       if (fetched?.text && emailInPageText(email, fetched.text)) page = { url: source!, title: null, page_age: null, ...fetched }
     }
     if (page) {
+      if (!lead.company || !lead.person) return lead
+      const contact = { company: lead.company, domain: lead.domain ?? null, person: lead.person, title: lead.title ?? null, email_source_url: source, person_source_url: lead.person_source_url ?? null }
       const pages = new Map(seen.map(item => [item.url, item]))
       pages.set(source!, page)
-      if (!lead.company || !lead.person || !hasContraryEmployer({ company: lead.company, domain: lead.domain ?? null, person: lead.person, title: lead.title ?? null, email_source_url: source, person_source_url: lead.person_source_url ?? null }, email, pages)) return lead
+      const snapshots = [page, ...seen.filter(item => emailPageKey(item.url) === key || item.url === contact.person_source_url)]
+      if (!snapshots.some(item => {
+        const snapshot = new Map(pages)
+        snapshot.set(emailPageKey(item.url) === key ? source! : item.url, item)
+        return hasContraryEmployer(contact, email, snapshot)
+      })) return lead
     }
   }
   return { ...lead, email: null, email_source_url: null }

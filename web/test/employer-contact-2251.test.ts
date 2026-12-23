@@ -371,3 +371,46 @@ test('#2251 the first discovery lead check clears an outside-employer address', 
   assert.equal(result.email, null)
   assert.equal(result.email_source_url, null)
 })
+
+for (const format of ['markdown', 'html']) test(`#2251 first discovery ${format} fetch keeps speaker section evidence`, async () => {
+  const { discoverLeads } = await import('../lib/discover/agent.ts')
+  const { checkLead } = await import('../lib/discover/check.ts')
+  const { sseEvents, sseResponse } = await import('./helpers/claude-sse.ts')
+  const url = 'https://harbor-works.example/conference', email = 'alex@other.example'
+  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', signal: 'Harbor Works hosts a conference', evidence_url: url, evidence_quote: 'Harbor Works hosts a conference', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url }
+  const data = format === 'html' ? `<h1>Conference</h1><p>Harbor Works hosts a conference</p><h2>Speakers&nbsp;</h2><p>Alex Ellis Director ${email}</p>` : `# Conference\nHarbor Works hosts a conference\n## Speakers\nAlex Ellis Director ${email}`
+  const fetch: typeof globalThis.fetch = async () => sseResponse(sseEvents({ id: 'msg_fixture', model: 'claude-sonnet-5-5', stop_reason: 'end_turn', content: [
+    { type: 'web_fetch_tool_result', tool_use_id: 'srvtoolu_fixture', content: { type: 'web_fetch_result', url, content: { title: 'Conference', source: { type: 'text', data } } } },
+    { type: 'text', text: JSON.stringify({ leads: [lead] }) },
+  ], usage: { input_tokens: 100, output_tokens: 30, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, server_tool_use: { web_search_requests: 1 } } }))
+  const discovered = await discoverLeads({ query: 'Find companies hosting conferences' }, { apiKey: 'fixture-only', fetch })
+  assert.equal(discovered.leads.length, 1)
+  assert.equal((await checkLead(discovered.leads[0], discovered.seen)).email, null)
+})
+
+test('#2251 a richer cited snapshot retains its speaker evidence', async () => {
+  const { checkEmailSource } = await import('../lib/discover/check.ts')
+  const url = 'https://harbor-works.example/conference', email = 'alex@other.example'
+  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url }
+  const page = { url, title: 'Conference', page_age: null, text: `Alex Ellis Director ${email}` }
+  const detailed = { ...page, heading_sections: [{ heading: 'Speakers', text: page.text }] }
+  assert.equal((await checkEmailSource(lead, [page, detailed])).email, null)
+})
+
+for (const format of ['markdown', 'html']) test(`#2251 a ${format} speaker subheading remains bound to its mailbox`, async () => {
+  const { markdownPlain, markdownSections } = await import('../lib/section-evidence.ts')
+  const url = 'https://harbor-works.example/conference', email = 'alex@other.example'
+  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: null } as never
+  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
+  const markdown = `# Conference\n## Speakers\n### Alex Ellis\nDirector ${email}`
+  const page = format === 'html' ? seenPage(url, { ...htmlToText(`<title>Conference</title><h2>Speakers</h2><h3>Alex Ellis</h3><p>Director ${email}</p>`, true), retrievedAt: 1 }) : { url, title: 'Conference', page_age: null, text: markdownPlain(markdown), heading_sections: markdownSections(markdown) }
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
+})
+
+for (const wording of ['is Advisor at West Institute', 'is employed by West Institute', 'works at West Institute']) for (const [email, expected] of [['alex@harborworks.example', 'alex@harborworks.example'], ['alex@westinstitute.example', null]] as const) test(`#2251 a reversed affiliation ${wording} follows its corroborated mailbox ${email}`, () => {
+  const url = 'https://harbor-works.example/team'
+  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: null } as never
+  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: null, person_source_url: url, email, email_source_url: url, linkedin_url: null }
+  const page = { url, title: 'Team', page_age: null, text: `Alex Ellis ${wording} and Director at Harbor Works. ${email}` }
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, expected)
+})

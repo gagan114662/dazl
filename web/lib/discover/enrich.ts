@@ -9,12 +9,11 @@ import { classifyProviderFailure } from '../llm/provider-refusal.ts'
 import { isGenericInbox, nameBound, nameSpellings, tiedToName } from '../outreach/generic-inbox.ts'
 import { isPersonName } from '../people/job-title-name.ts'
 import { configuredSearchAllowance, createSearchBudget, type SearchBudget } from './search-budget.ts'
-import { publishedEmail, type DiscoveredLead, type DiscoverUsage, type SeenPage } from './agent.ts'
+import { fetchedSections, publishedEmail, type DiscoveredLead, type DiscoverUsage, type SeenPage } from './agent.ts'
 import { retryingProviderFetch, type ProviderRetryOptions } from '../llm/provider-retry.ts'
 import { isPeoplePageExact } from '../search/people-pages.ts'
 import { NEW_LEADER_CONTACT_RULE } from './new-leader-plan.ts'
-import { externalHeading, markdownSections, ownStaffHeading } from '../section-evidence.ts'
-import { htmlToText } from '../scan/fetch-page.ts'
+import { externalHeading, ownStaffHeading } from '../section-evidence.ts'
 
 export const ENRICH_MODEL = process.env.DAZL_DISCOVER_ENRICH_MODEL?.trim() || 'claude-haiku-5-5'
 // US$ per million tokens for the default small model, and per web search.
@@ -536,8 +535,8 @@ function employerChecks(lead: Pick<DiscoveredLead, 'company'>, domain: string | 
     if(!page.text)return false
     const role=title?.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')
     const pattern=role?new RegExp(`\\b${role}\\s+(at|with|for|of)\\s+(?:the\\s+)?([^.;\\n]{2,120})`,'i'):null
-    const stated=/^\s*(?:is\s+(?:an?\s+)?(?!former\b|retired\b|emeritus\b)(?:[\p{L}\d'’-]+\s+){1,8}(at|with|for|of)|works\s+(at|for)|is\s+employed\s+(by))\s+(?:the\s+)?([^.;\n]{2,120})/iu
-    const listed=/^\s*[,–—-]\s*(?!former\b|retired\b|emeritus\b)(?:[\p{L}\d'’-]+\s+){1,8}(at|with|for|of)\s+(?:the\s+)?([^.;\n]{2,120})/iu
+    const stated=/^\s*(?:is\s+(?!employed\b)(?:an?\s+)?(?!former\b|retired\b|emeritus\b)(?:[\p{L}\d'’-]+\s+){1,8}?(at|with|for|of)|works\s+(at|for)|is\s+employed\s+(by))\s+(?:the\s+)?([^.;\n]{2,120})/iu
+    const listed=/^\s*[,–—-]\s*(?!former\b|retired\b|emeritus\b)(?:[\p{L}\d'’-]+\s+){1,8}?(at|with|for|of)\s+(?:the\s+)?([^.;\n]{2,120})/iu
     const addresses=/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g
     return [...aroundName(page.text,buyer,300)].some(({before,after})=>{
       const next=[...after.toLowerCase().matchAll(addresses)][0]
@@ -549,14 +548,16 @@ function employerChecks(lead: Pick<DiscoveredLead, 'company'>, domain: string | 
       const relation=direct?.[1]??description?.[1]??description?.[2]??description?.[3]??compact?.[1]
       const affiliations=(direct?.[2]??description?.[4]??compact?.[2]??'').split(/\s+(?:and|or)\s+(?=(?:[\p{L}\d'’-]+\s+){1,8}(?:at|with|for|of)\s)/iu)
       const label=fold(getDomainWithoutSuffix(address.split('@')[1]??'')).replace(/[^a-z0-9]/g,'')
-      return affiliations.some((affiliation, index)=>{
-        const next=index ? /^(?:[\p{L}\d'’-]+\s+){1,8}(at|with|for|of)\s+(?:the\s+)?(.+)$/iu.exec(affiliation) : null
-        if(index&&!next)return false
+      const parsed=affiliations.flatMap((affiliation, index)=>{
+        const next=index ? /^(?:[\p{L}\d'’-]+\s+){1,8}?(at|with|for|of)\s+(?:the\s+)?(.+)$/iu.exec(affiliation) : null
+        if(index&&!next)return []
         const employer=(next?.[2]??affiliation).split(new RegExp(`,(?!\\s*(?:${FORM})\\b)|\\|`, 'iu'))[0].trim()
         const words=fold(employer).match(/[a-z0-9]+/g)??[]
-        const corroborated=label.length>=3&&(label===words.join('')||label===words[0])
-        if(index&&!corroborated)return false
-        if((next?.[1]??relation)?.toLowerCase()==='of'&&!corroborated&&!words.some(word=>LEGAL_FORM.includes(word)))return false
+        return [{ employer, words, relation: next?.[1]??relation, corroborated: label.length>=3&&(label===words.join('')||label===words[0]) }]
+      })
+      const supported=parsed.filter(item=>item.corroborated)
+      return (supported.length?supported:parsed.slice(0,1)).some(({employer, words, relation, corroborated})=>{
+        if(relation?.toLowerCase()==='of'&&!corroborated&&!words.some(word=>LEGAL_FORM.includes(word)))return false
         const first=[...employer][0]
         return !!first&&first===first.toUpperCase()&&first!==first.toLowerCase()&&!schemaEmployer(employer,url)
       })
@@ -744,8 +745,7 @@ async function enrichOne(client: Anthropic, lead: DiscoveredLead, offer: string 
       if (b.type === 'web_fetch_tool_result' && b.content.type === 'web_fetch_result') {
         const src = b.content.content?.source
         const text = src && src.type === 'text' ? src.data.slice(0, 200_000) : null
-        const heading_sections = !text ? [] : /<h[1-6]\b/i.test(text)
-          ? htmlToText(text, true).heading_sections : markdownSections(text)
+        const heading_sections = text ? fetchedSections(text) : []
         seen.set(b.content.url, { url: b.content.url, title: b.content.content?.title ?? null, page_age: null, text, heading_sections })
       }
     }
