@@ -135,7 +135,7 @@ export const NON_REQUEST_HOSTS: Record<string, string> = {
   'www.gdeltproject.org': 'citation link GDELT terms require; the API host is api.gdeltproject.org',
   'blog.gdeltproject.org': 'documentation link in a comment',
   'www.linkedin.com': 'constructed profile/company links; LinkedIn pages are read only in the customer\'s own browser by the dazl Connect extension, never by this server',
-  'docs.overturemaps.org': 'attribution link shown under the company list; the data itself (Overture Maps places, public S3 bucket overturemaps-us-west-2, CDLA Permissive 2.0 / Apache 2.0 / CC0) is read by ops/company_base.py on the search host, which sends it a map area only',
+  'docs.overturemaps.org': 'attribution link shown under the company list; the data itself (Overture Maps places, public S3 bucket overturemaps-us-west-2, CDLA Permissive 2.0 / Apache 2.0 / CC0) is copied whole by ops/company_base.py on the search host, so nothing about a search or an account is ever sent to it',
   'wa.me': 'WhatsApp click-to-chat link the customer opens and sends from their own WhatsApp, one at a time; dazl requests nothing there',
   'www.youtube.com': 'evidence links to videos; data comes from the YouTube Data API (www.googleapis.com)',
   'news.ycombinator.com': 'evidence and directory links; search goes through hn.algolia.com',
