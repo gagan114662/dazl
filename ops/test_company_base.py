@@ -126,8 +126,9 @@ class Service(unittest.IsolatedAsyncioTestCase):
             return {'source': 'sec-form-d', 'id': accession, 'kind': kind, 'date': day, 'first_sale': None, 'amount_sold': None, 'amount_offered': None,
                     'industry': 'Other', 'name': 'Hotel', 'city': None, 'region': None, 'country': 'US', 'phone': '',
                     'url': f'https://www.sec.gov/Archives/edgar/data/{cik}/{accession.replace("-", "")}/{accession}-index.htm'}
-        newer, older = filing('0002170568-26-000001', 2170568, 'funding', '2026-12-22'), filing('0001193125-26-298515', 1860160, 'offering', '2026-08-04')
-        shown = [{k: s[k] for k in ('source', 'id', 'kind', 'date', 'url')} for s in (newer, older)]
+        newer, middle, older = (filing('0002170568-26-000001', 2170568, 'funding', '2026-12-22'), filing('0002154860-26-000001', 2154860, 'offering', '2026-09-28'),
+                                filing('0001193125-26-298515', 1860160, 'offering', '2026-08-04'))
+        shown = {s['id']: {k: s[k] for k in ('source', 'id', 'kind', 'date', 'url')} for s in (newer, middle, older)}
 
         def read(release, spec):
             return [row('a', 'Hotel A', 'https://hotela.example/'), row('b', 'Hotel A', 'https://hotela.example/rooms'), row('c', 'Hotel C'),
@@ -138,15 +139,17 @@ class Service(unittest.IsolatedAsyncioTestCase):
                 bare = await (await client.post('/companies', json={**question(), 'first': 5})).json()
                 self.assertEqual([(r['id'], r['signals']) for r in bare['rows']], [('b', []), ('d', []), ('c', [])], 'with no store of filings the list is as listed')
                 store = company_signals.Store(Path(folder) / 'signals.sqlite')
-                store.put('sec-form-d', '2026q4', [newer, older])
-                store.set_joins('2026-12-16.0', [('a', 'sec-form-d', older['id'], 'phone'), ('c', 'sec-form-d', newer['id'], 'town')])
+                store.put('sec-form-d', '2026q4', [newer, middle, older])
+                store.set_joins('2026-12-16.0', [('a', 'sec-form-d', older['id'], 'phone'), ('b', 'sec-form-d', middle['id'], 'town'),
+                                                 ('c', 'sec-form-d', newer['id'], 'town')])
                 store.set_joins('2025-01-01.0', [('d', 'sec-form-d', newer['id'], 'town'), ('b', 'sec-form-d', newer['id'], 'town')])
                 store.db.close()
                 made = await (await client.post('/companies', json={**question(), 'first': 5})).json()
                 self.assertNotEqual(made['id'], bare['id'], 'a list made before the filings were joined is not reused')
                 page = await (await client.get(f"/companies/{made['id']}?offset=0&limit=5")).json()
                 for rows in (made['rows'], page['rows']):
-                    self.assertEqual([(r['id'], r['signals']) for r in rows], [('c', shown[:1]), ('b', shown[1:]), ('d', [])],
+                    self.assertEqual([(r['id'], r['signals']) for r in rows],
+                                     [('c', [shown[newer['id']]]), ('b', [shown[middle['id']], shown[older['id']]]), ('d', [])],
                                      'a join made for another release of the base is not this company')
                     self.assertFalse(any('members' in r for r in rows))
                 (Path(folder) / 'signals.sqlite').write_bytes(b'not a database' * 100)
