@@ -524,7 +524,11 @@ export function directEmployerConflict(company: string, buyer: string, title: st
     const companyRole = fold(company).replace(fold(buyer), '').match(/[a-z]{4,}/g) ?? []
     const roleWords = fold(role).match(/[a-z]{4,}/g) ?? []
     const agent = containsPhrase(company, buyer) && companyRole.some(word => roleWords.some(part => part.slice(0, 4) === word.slice(0, 4))) && entity(name).core.split(' ').some(word => BUSINESS_KIND.includes(word))
-    return agent || containsPhrase(text, `parent company ${name}`) || containsPhrase(text, `${company} is affiliated with ${name}`) || containsPhrase(text, `${company} is a subsidiary of ${name}`) || containsPhrase(text, `${name} is the parent company of ${company}`)
+    const parentInEntry = [...aroundName(text, buyer, 300)].some(({ after }) => {
+      const end = after.toLowerCase().indexOf(address)
+      return end >= 0 && containsPhrase(after.slice(0, end).split(/(?<=[.!?])\s+/u)[0], `parent company ${name}`)
+    })
+    return agent || parentInEntry || containsPhrase(text, `${company} is affiliated with ${name}`) || containsPhrase(text, `${company} is a subsidiary of ${name}`) || containsPhrase(text, `${name} is the parent company of ${company}`)
   }
   if (page.structured_contacts?.some(record => samePerson(buyer, record.name) && record.email?.toLowerCase() === address && !!record.employer && different(record.employer) && !related(record.employer, record.role))) return true
   if (!bound(text)) return false
@@ -561,7 +565,7 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
   const part = domain || !proposedDomain ? null : [...seen.values()].map(page => ({ h: host(page.url), page })).find(({ h, page }) => !!h && h.endsWith('.' + proposedDomain) && !!page.text && siteNamesCompany(lead.company, h, page.text))?.h ?? null
   if (part) return verifyContact(lead, { ...candidate, domain: part }, seen)
   candidate = { ...candidate, domain }
-  const establishedDomain = domain && [...seen.values()].some(page => host(page.url) === domain && page.text && (siteNamesCompany(lead.company, domain, '') || (!!page.title && fold(page.title).trim() === fold(lead.company).trim()))) ? domain : null
+  const establishedDomain = domain && [...seen.values()].some(page => host(page.url) === domain && page.text && siteNamesCompany(lead.company, domain, '')) ? domain : null
   // Keep an established buyer's identity across enrichment. Initial + surname
   // can match two people, even when the company really publishes the address.
   if (lead.person && candidate.person && !samePerson(lead.person, candidate.person)) {

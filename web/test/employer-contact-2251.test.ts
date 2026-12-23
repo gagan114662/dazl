@@ -311,3 +311,20 @@ for (const parent of [false, true]) test(`#2251 structured records retain the ow
   assert.equal((await checkEmailSource({ ...candidate, company }, [page])).email, email)
   assert.equal(verifyContact({ company, domain, person: null } as never, candidate, new Map([[url, page]])).email, email)
 })
+
+for (const structured of [false, true]) test(`#2251 a supplier parent mention cannot exempt an outside ${structured ? 'structured' : 'prose'} employer`, async () => {
+  const { checkEmailSource } = await import('../lib/discover/check.ts')
+  const company = 'Harbor Works', url = 'https://harbor-works.example/team', email = 'alex@west.example'
+  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
+  const page = { url, title: company, page_age: null, text: `${company} uses a supplier whose parent company West Group provides support. Alex Ellis Director at West Group ${email}`, ...(structured ? { structured_contacts: [{ name: 'Alex Ellis', role: candidate.title, employer: 'West Group', email }] } : {}) }
+  assert.equal((await checkEmailSource({ ...candidate, company }, [page])).email, null)
+  assert.equal(verifyContact({ company, domain: candidate.domain, person: null } as never, candidate, new Map([[url, page]])).email, null)
+})
+
+for (const title of [null, 'Director']) test(`#2251 an outside profile title cannot establish the buyer domain for the ${title ?? 'roleless'} path`, () => {
+  const url = 'https://west.example/team', email = 'alex@west.example'
+  const lead = { company: 'Harbor Works', domain: 'west.example', person: null } as never
+  const candidate = { domain: 'west.example', person: 'Alex Ellis', title, person_source_url: url, email, email_source_url: url, linkedin_url: null }
+  const page = { url, title: 'Harbor Works', page_age: null, text: `West Institute partner Harbor Works. Alex Ellis Director at West Institute ${email}` }
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
+})
