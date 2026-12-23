@@ -135,6 +135,12 @@ is dated by SEC's filing date and carries the date of first sale when the form s
 and the filing's page on sec.gov. Investment funds and amendments are left out. A data set whose columns changed, or that gives no
 signal at all, is refused whole and not marked read. Searches do not read the signals yet; showing them on the list is a later change.
 
+SEC publishes a quarter's data set weeks after the quarter ends, so the filings made since the newest data set are read day by day
+from EDGAR's daily index: each finished day's list of filings, then each original Form D's own document, read into the same signal
+and dated by the filing day the index states. A day counts as finished once it is over in New York. A day is stored whole or not at
+all: an answer that is not a Form D document, or any error other than a missing filing, stops the run, and the next run reads that day
+again. A filing SEC no longer serves is left out. A day whose documents all answer as missing is left unread and tried again.
+
 Measured on 2026-12-23 with the four newest data sets (2025 Q4 to 2026 Q3) and the copy of release 2026-12-16.0, on the busy build box:
 
 | Filings kept | Read (s) | Join (s) | Companies given a signal | By phone | By town | Name shared in one town (left out) | No match | Outside the US | Store |
@@ -144,13 +150,26 @@ Measured on 2026-12-23 with the four newest data sets (2025 Q4 to 2026 Q3) and t
 Twenty joins were drawn at random, ten by phone and ten by town. In all 20, the filing's page on sec.gov names the filer and states
 the stored date, and the company of the base has the filer's name and town. Of the 18 with a website, 15 home pages name the company,
 1 is the practice group the filer belongs to, 1 has no title and 1 refused the request. Only 273 of the signals were under 90 days
-old on that day, because the newest data set ends on 30 September. Fresher filings need SEC's daily index, a later change.
+old on that day, because the newest data set ends on 30 September.
+
+Measured the same day with every finished day since (56 days, 1 October to 22 December) and a join of all signals:
+
+| Filings kept from the days | Read (min) | Join (s) | Companies given a signal | By phone | By town | Name shared in one town (left out) | Store |
+|---|---|---|---|---|---|---|---|
+| 4,152 (3,241 funding, 749 offering, 162 acquisition) | 61 (30 MB) | 285 (690 MB) | 1,218 | 708 | 620 | 38 | 13 MB |
+
+Two filings were missing at SEC and no document was unreadable. Signals under 90 days old went from 273 to 4,425, and companies
+with one from 13 to 192. The first read of twelve weeks of days takes about an hour; after that a run reads each new day in about
+a minute. Twenty joins of the new filings were drawn at random, ten by phone and ten by town. In all 20, the filing's page on
+sec.gov names the filer and states the stored date. The company of the base has the filer's name in all 20 and its town in 18; the
+other 2 share its phone and are listed in a nearby town. Of the 17 with a website, 12 home pages name the company, 1 names only a
+product, 3 have no title and 1 refused the request.
 
 Run it as the user that runs `dazl-company-base`, one heavy job at a time (the join reads every US row of the copy):
 
 ```sh
 install -m 644 ops/company_signals.py ~/.local/share/dazl-company-base/company_signals.py
-~/.local/share/dazl-company-base/venv/bin/python ~/.local/share/dazl-company-base/company_signals.py ingest 4   # newest 4 quarters not read yet
+~/.local/share/dazl-company-base/venv/bin/python ~/.local/share/dazl-company-base/company_signals.py ingest 4   # newest 4 quarters not read yet, then each finished day since
 ~/.local/share/dazl-company-base/venv/bin/python ~/.local/share/dazl-company-base/company_signals.py join       # for the copy in use
 ~/.local/share/dazl-company-base/venv/bin/python ~/.local/share/dazl-company-base/company_signals.py report     # counts only
 ```
