@@ -10,7 +10,7 @@ import { getDb } from '@/lib/db/client'
 import { queuePendingLifecycleDb } from '@/lib/outreach/lifecycle'
 import { cleanText, validateEmail, validatePassword } from '@/lib/validate'
 import { sameOriginForm, sameOriginJson } from '@/lib/same-origin'
-import { signUpFormRedirect, type SignUpFormCode } from '@/lib/signup-form-fallback'
+import { SIGN_UP_FORM_ERRORS, signUpFormRedirect, type SignUpFormCode } from '@/lib/signup-form-fallback'
 import { clientIp, rateLimit, UNAVAILABLE_RETRY_S } from '@/lib/rate-limit'
 import { captureError } from '@/lib/ops/errors'
 import { systemMailAvailable } from '@/lib/system-mail'
@@ -19,6 +19,7 @@ import { deviceLabel } from '@/lib/sessions'
 import { PREVIEW_CLAIM_COOKIE } from '@/lib/auth-google-response'
 import { isClaimToken } from '@/lib/scan/preview-claim'
 import { track } from '@/lib/analytics/track'
+import { SIGNUP_STAMP_FIELD, signUpStampValid } from '@/lib/signup-stamp'
 
 // #357, only while dazl can deliver mail (systemMailAvailable): one answer for every accepted sign-up, whether or not
 // the address already has an account. Nobody is signed in here: the new account is marked email_confirmation_required
@@ -48,13 +49,16 @@ export async function POST(req: NextRequest) {
   const mail = systemMailAvailable()
   try {
     const body = form
-      ? await req.formData().then(fd => ({ email: fd.get('email'), password: fd.get('password'), name: fd.get('name'), business_name: fd.get('business_name') })).catch(() => null)
+      ? await req.formData().then(fd => ({ email: fd.get('email'), password: fd.get('password'), name: fd.get('name'), business_name: fd.get('business_name'), [SIGNUP_STAMP_FIELD]: fd.get(SIGNUP_STAMP_FIELD) })).catch(() => null)
       : await req.json().catch(() => null)
     const email = validateEmail(body?.email)
     if (!email) return fail('email', { error: 'Enter a valid email address' }, 400)
     const pwError = validatePassword(body?.password)
     if (pwError) return fail('password', { error: pwError }, 400)
     if (mail) {
+      // #2259: only a sign-up sent from dazl's own page (lib/signup-stamp.ts) gets an account and an email, new address or
+      // taken. Checked only where dazl mails: without a sender nothing leaves the host, and the route stays main's.
+      if (!signUpStampValid(body?.[SIGNUP_STAMP_FIELD])) return fail('stale', { error: SIGN_UP_FORM_ERRORS.stale, code: 'stale_form' }, 400)
       // Mail to one address is capped, keyed by the address and not by whether it has an account: past the cap every
       // address gets the same answer and nothing is created or sent, so the cap cannot tell accounts apart either.
       const perAddress = await rateLimit(`signup-email:${createHash('sha256').update(email).digest('hex').slice(0, 32)}`, 3, 60 * 60 * 1000)
