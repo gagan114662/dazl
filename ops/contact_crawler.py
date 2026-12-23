@@ -46,7 +46,7 @@ class Reader(HTMLParser):
         for value in (attrs.get('data-cfemail'), (attrs.get('href') or '').partition('/cdn-cgi/l/email-protection#')[2]):
             if value and not self.hidden:
                 self.protected.append(value)
-        if tag == 'script' and (attrs.get('type') or '').strip().lower() == 'application/ld+json':
+        if tag == 'script' and not self.hidden and (attrs.get('type') or '').strip().lower() == 'application/ld+json':
             self.script = []
         if tag in HIDDEN:
             self.hidden += 1
@@ -306,7 +306,7 @@ def people(reader, site, own):
     for block in reader.ld:
         try:
             data = json.loads(block, strict=False)
-        except ValueError:
+        except (ValueError, RecursionError):  # not JSON, or nested past what can be parsed
             continue
         for item in walk(data):
             if 'Person' in str(item.get('@type')) and ROLE.search(str(item.get('jobTitle') or '')):
@@ -384,7 +384,7 @@ def read_page(html, url, site, also=(), named=True):
     for block in reader.ld:
         try:
             data = json.loads(block, strict=False)
-        except ValueError:
+        except (ValueError, RecursionError):  # not JSON, or nested past what can be parsed
             continue
         for item in walk(data):
             numbers += [phone(t) for t in listed(item.get('telephone')) if isinstance(t, (str, int))]

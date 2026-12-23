@@ -419,6 +419,12 @@ class Pacing(unittest.TestCase):
 
 
 class HostileAndHandWritten(unittest.TestCase):
+    def test_a_path_that_spells_a_plain_letter_as_an_escape_is_the_same_path(self):
+        # Review of #2564 (RFC 9309 2.2.2): /%63ontact is /contact, in the path and in the rule; %2F is not a slash.
+        for rule, path in (('/contact', '/%63ontact'), ('/%63ontact', '/contact')):
+            self.assertFalse(pages.Robots(f'User-agent: *\nDisallow: {rule}\n').allows(path), (rule, path))
+        self.assertTrue(pages.Robots('User-agent: *\nDisallow: /a/b\n').allows('/a%2Fb'))
+
     def test_a_robots_txt_saved_with_a_byte_order_mark_is_obeyed(self):
         # Windows editors start a file with one; it hid the first line, so the group it opens was read as no rule at all.
         self.assertFalse(pages.Robots('\ufeffUser-agent: *\nDisallow: /\n').allows('/'))
