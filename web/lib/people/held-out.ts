@@ -40,17 +40,20 @@ const host = (website: string | null): string | null => {
 // Addresses are taken out before a name is looked for: dana.reyes@ folds to the words "dana reyes", which is not the site naming her.
 const ADDRESS = /[^\s<>"'()@]+@[^\s<>"'()]+/g
 const fold = (s: string) => ` ${s.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `
-// Separators a site prints inside a number ((416) 469-5261, 030 123 4567) are dropped, so the number reads as one run of digits.
-const digitRuns = (s: string) => s.replace(/(?<=\d)[\s().\u00a0-]+(?=\d)/g, '')
-// A phone printed on the page: its national number (E.164 without the calling code) in the page's text or a tel: link. A national
-// number keeps its trunk prefix on the page (030 ...), which still contains it.
+// A phone printed on the page: its national number (E.164 without the calling code) in the page's text or a tel: link, digit by digit
+// with the separators a site prints inside a number ((555) 010-0199, 030 123 4567) allowed between digits, optionally after 00, the
+// calling code or a trunk 0 (+49 (0)30 ...). It must not touch another digit, so a match inside a longer number is not this phone,
+// while two numbers printed side by side (a phone beside a fax) still read as two.
+const SEP = '[\\s().\\u00a0-]*'
+const spaced = (digits: string) => [...digits].join(SEP)
 function phonePrinted(phone: string, country: string, text: string, html: string): boolean {
   const e164 = toE164(phone, country), code = callingCode(country)
   if (!e164) return false
   const national = code && e164.slice(1).startsWith(code) ? e164.slice(1 + code.length) : e164.slice(1)
   if (national.length < 7) return false
   const tel = [...html.matchAll(/href\s*=\s*["']tel:([^"']+)["']/gi)].map(m => m[1]).join(' ')
-  return digitRuns(`${text} ${tel}`).includes(national)
+  const prefix = `(?:00${SEP})?${code ? `(?:${spaced(code)}${SEP})?` : ''}(?:0${SEP})?`
+  return new RegExp(`(?<!\\d)${prefix}${spaced(national)}(?!\\d)`).test(`${text} ${tel}`)
 }
 
 /** One company of the sample, judged on its own site. `now` in seconds. */

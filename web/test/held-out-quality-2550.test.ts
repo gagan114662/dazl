@@ -14,11 +14,11 @@ import { judgeCompany, rates, ratesTable, readSiteWith, type HeldOutCompany, typ
 const fixture = (f: string) => gunzipSync(readFileSync(new URL(`./fixtures/qsdc-1122/${f}`, import.meta.url))).toString('utf8')
 const CLINIC: Record<string, string> = { '/robots.txt': readFileSync(new URL('./fixtures/qsdc-1122/robots.txt', import.meta.url), 'utf8'), '/': fixture('home-box.html.gz'), '/contact': fixture('contact-box.html.gz') }
 const TEAM_HOME = '<html><head><title>Northquay Supply</title></head><body><h1>Northquay Supply</h1><p>Industrial fasteners and fittings for contractors across the region since 1998, with next-day delivery from our own warehouse.</p><a href="/team">Our team</a></body></html>'
-const TEAM = '<html><body><h1>Our team</h1><article><h2>Dana Reyes</h2><p>Purchasing Director</p><a href="mailto:dana.reyes@northquay-supply.example">dana.reyes@northquay-supply.example</a></article></body></html>'
+const TEAM = '<html><body><h1>Our team</h1><article><h2>Dana Reyes</h2><p>Purchasing Director</p><a href="mailto:dana.reyes@northquay-supply.example">dana.reyes@northquay-supply.example</a><table><tr><td>Phone</td><td>Fax</td></tr><tr><td>020 7946 0958</td><td>020 7946 0959</td></tr></table></article></body></html>'
 const SITES: Record<string, Record<string, string>> = {
   'qsdc.ca': CLINIC,
   'northquay-supply.example': { '/robots.txt': 'User-agent: *\nAllow: /', '/': TEAM_HOME, '/team': TEAM },
-  'northquay-trade.example': { '/robots.txt': 'User-agent: *\nAllow: /', '/': TEAM_HOME.replace('<a href="/team">Our team</a>', '<p>Orders: <a href="mailto:dana.reyes@northquay-trade.example">dana.reyes@northquay-trade.example</a></p>') },
+  'northquay-trade.example': { '/robots.txt': 'User-agent: *\nAllow: /', '/': TEAM_HOME.replace('<a href="/team">Our team</a>', '<p>Orders: <a href="mailto:dana.reyes@northquay-trade.example">dana.reyes@northquay-trade.example</a></p><p>Order no. 1207946095812, 2020 - 2021</p>') },
 }
 const opened: string[] = []
 const get: Get = async url => {
@@ -52,6 +52,9 @@ test('#2550 a listed email works only when the site prints it; no contact at all
   assert.deepEqual(verdicts(await judgeCompany(company({ contacts: [{ email: 'bookings@qsdc.ca', source: LISTING, seen_at: AT }] }), read, MAIL, () => AT)), ['pass', 'fail', 'fail'], 'an address the site does not print')
   assert.deepEqual(verdicts(await judgeCompany(company({ contacts: [] }), read, MAIL, () => AT)), ['pass', 'fail', 'fail'])
   assert.deepEqual(verdicts(await judgeCompany(company({ contacts: [{ phone: '+1 416-555-0199', source: LISTING, seen_at: AT }] }), read, MAIL, () => AT)), ['pass', 'fail', 'fail'], 'another number is not this one')
+  const gb = { name: 'Northquay Supply', country: 'GB', segment: 'business_to_business', contacts: [{ phone: '+44 20 7946 0958', source: LISTING, seen_at: AT }] }
+  assert.equal((await judgeCompany(company({ ...gb, website: 'https://northquay-supply.example' }), read, MAIL, () => AT)).working_contact, 'pass', 'printed with its trunk prefix, beside the fax number')
+  assert.equal((await judgeCompany(company({ ...gb, website: 'https://northquay-trade.example' }), read, MAIL, () => AT)).working_contact, 'fail', 'its digits only inside a longer number')
 })
 
 test('#2550 a named person counts only when the base holds their own address and the site prints their name', async () => {
