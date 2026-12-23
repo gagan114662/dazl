@@ -2,7 +2,7 @@ import { NO_CONFIRMED_WORK_EMAIL, personalMailbox } from '../outreach/work-mailb
 import { isGenericInbox, nameBound, tiedToName } from '../outreach/generic-inbox.ts'
 export { tiedToName }
 import { isPersonName } from '../people/job-title-name.ts'
-import { EMAIL_CANNOT_RECEIVE_MAIL, mailboxReadiness, positiveMailRoute, recordedDeliverability, WORK_EMAIL_UNCONFIRMED } from '../outreach/contact-route.ts'
+import { EMAIL_CANNOT_RECEIVE_MAIL, mailboxReadiness, positiveMailRoute, WORK_EMAIL_UNCONFIRMED } from '../outreach/contact-route.ts'
 import { classifyPurpose } from '../outreach/published-email.ts'
 import { CAUSE_TEXT, uncheckableCause } from '../lead-state.ts'
 import { windowStatus } from '../scan/window.ts'
@@ -356,9 +356,10 @@ const asSaved = (l: DiscoverStateLead): DiscoverStateLead => l.stored_intent !==
 export function discoverState(lead: DiscoverStateLead): DiscoverState {
   return stateFor(lead, 'positive')
 }
-// Owner decision 2026-12-23: the second search round decides while the scan is still running, and the scan saves mail routing only
-// once it is done (lib/people/published-mail-routing.ts). For that decision alone, an address whose routing has not been saved yet
-// counts as Ready; a saved result that is not positive still does not. Every count a person sees reads discoverState.
+// Owner decision 2026-12-23: a running scan decides whether to ask its second search round and when to stop researching a company
+// list (lib/search/hermes-search.ts, both through readYield), but it saves mail routing only once it is done
+// (lib/people/published-mail-routing.ts). For those running-scan stops alone, an address with no saved routing row counts as Ready;
+// a saved result that is not positive still does not. Every count a person sees reads discoverState.
 export function discoverStateBeforeRouting(lead: DiscoverStateLead): DiscoverState {
   return stateFor(lead, 'positive_or_unsaved')
 }
@@ -381,7 +382,7 @@ export function discoverRoleUnconfirmed(lead: DiscoverStateLead): 'email' | 'lin
 /** The words for that bucket on one lead: which of the two it is. */
 export const notBuyerLabel = (lead: DiscoverStateLead): string => gatekeeperTitle(discoverContact(lead)?.person?.title) ? GATEKEEPER_LABEL : ROLE_UNCONFIRMED_LABEL
 // What ready_email asks of the address's saved mail routing: a positive result, anything but a refusal (the role-unconfirmed
-// bucket), or a positive result or none saved yet (discoverStateBeforeRouting).
+// bucket), or a positive result or no routing row at all for the address or its domain (discoverStateBeforeRouting).
 type RoutingRule = 'positive' | 'not_refused' | 'positive_or_unsaved'
 function stateWith(lead: DiscoverStateLead, routing: RoutingRule): DiscoverState {
   const l = asSaved(lead)
@@ -395,7 +396,7 @@ function stateWith(lead: DiscoverStateLead, routing: RoutingRule): DiscoverState
     const proof = l.enrichments?.filter(row => row.value?.trim().toLowerCase() === address && isPageProvenEmail(row)) ?? []
     const verdict = discoveryMailbox(l, address)
     const routed = routing === 'not_refused' ? verdict !== 'refused'
-      : positiveMailRoute(verdict) || (routing === 'positive_or_unsaved' && verdict === 'unconfirmed' && !recordedDeliverability(address, deliverabilityRows(l)))
+      : positiveMailRoute(verdict) || (routing === 'positive_or_unsaved' && verdict === 'unconfirmed' && !routingSaved(l, address))
     if (proof.length && !proof.some(row => row.suppressed === 1) && routed) return 'ready_email'
   }
   return (contact?.person?.title || roleNotConfirmed(l.enrichments)) && discoverLinkedIn(l) ? 'ready_linkedin' : 'no_contact'
@@ -406,6 +407,11 @@ const deliverabilityRows = (lead: { enrichments?: Row[] }) =>
 function discoveryMailbox(lead: { enrichments?: Row[] }, address: string) {
   return mailboxReadiness(address, deliverabilityRows(lead))
 }
+// Any stored row, even one mailboxReadiness ignores (an acceptance with no check time), means a check ran: never "not saved yet".
+const routingSaved = (lead: { enrichments?: Row[] }, address: string) => deliverabilityRows(lead).some(row => {
+  const key = row.value.trim().toLowerCase().split('|')[0]
+  return key === address || key === `@${address.split('@')[1]}`
+})
 // A person accepted without a printed role (an own-name email on the company's site, or a LinkedIn result that names them and
 // the company as employer): a contact, said plainly to be one whose role is not confirmed.
 export const ROLE_NOT_CONFIRMED = 'contact found, role not confirmed'

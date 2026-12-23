@@ -59,8 +59,9 @@ export async function discoverStatesForDb(db: Db, tenantId: string, jobIds: stri
   if (!jobIds.length) return new Map()
   return discoverStatesOfDb(db, tenantId, await db.all<DiscoverLeadRow>(leadsSql(jobIds.length), [tenantId, ...jobIds]), now, stateOf)
 }
-// One search's counts; null when it has no discovery lead (an older search keeps its own counts). A running scan's own second-round
-// decision passes discoverStateBeforeRouting (lib/discover/card.ts); every count a person sees keeps the default.
+// One search's counts; null when it has no discovery lead (an older search keeps its own counts). A running scan's own stops (its
+// second search round and its company-list research) pass discoverStateBeforeRouting (lib/discover/card.ts); every count a person
+// sees keeps the default.
 export async function discoverJobCounts(db: Db, tenantId: string, jobId: string, stateOf: StateOf = discoverState): Promise<DiscoverCounts | null> {
   const s = (await discoverStatesForDb(db, tenantId, [jobId], new Date(), stateOf)).get(jobId)
   return s ? discoverCounts(s.values()) : null

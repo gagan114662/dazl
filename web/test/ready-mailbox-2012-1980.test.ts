@@ -48,6 +48,12 @@ test('#1980 before routing is saved only the second-round decision counts the ad
     ['rejected', checked(address, 'rejected')],
   ] as const) assert.equal(discoverStateBeforeRouting({ ...dated, enrichments: [person, published, row] }), 'no_contact', label)
   assert.equal(discoverStateBeforeRouting({ ...dated, enrichments: [person, published, checked(`@${domain}`, 'mx_found')] }), 'ready_email')
+  // Unsaved routing lifts only the routing rule: the do-not-contact list, page proof and the buyer's role still decide.
+  for (const [label, rows] of [
+    ['on the do-not-contact list', [person, { ...published, suppressed: 1 }]],
+    ['found on a public page, not a proof page', [person, { ...published, label: 'published on a public page' }]],
+    ['an assistant, not the buyer', [{ ...person, value: `${buyer}, Executive Assistant` }, published]],
+  ] as const) assert.equal(discoverStateBeforeRouting({ ...dated, enrichments: [...rows] }), 'no_contact', label)
 })
 
 test('#1980 an accepted published alternate for the buyer becomes the displayed Ready mailbox', () => {
