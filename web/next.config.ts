@@ -35,6 +35,9 @@ const nextConfig: NextConfig = {
   pageExtensions: [...(process.env.DAZL_ENV === 'staging' ? ['staging.ts'] : []), 'tsx', 'ts', 'jsx', 'js'],
   poweredByHeader: false,
   deploymentId: process.env.NEXT_DEPLOYMENT_ID || buildCommit(),
+  // With a deploymentId Next gives every build the same ID, so two releases' build-ID files (the proxy matcher
+  // manifest) collide in the shared static folder and the deploy refuses to publish them. One ID per commit.
+  generateBuildId: () => process.env.NEXT_DEPLOYMENT_ID || buildCommit() || null,
   // The same ID for the chunk-load recovery guard, which is scoped to the build (lib/chunk-recovery.ts).
   env: { NEXT_PUBLIC_DAZL_BUILD: process.env.NEXT_DEPLOYMENT_ID || buildCommit() || '', NEXT_PUBLIC_DAZL_STAGING: process.env.DAZL_ENV === 'staging' ? '1' : '' },
   cacheComponents: true,
