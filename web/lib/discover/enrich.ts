@@ -235,7 +235,7 @@ function* aroundName(text: string, name: string, radius: number) {
 // when it is the first address after the name (or the last one before it), no further than a card is long, and its local part
 // spells their name. Another address in between means another person's card began; far away is another part of the page.
 // So does another person's name label ("Another Person: ...") standing between the name and the address.
-const PERSON_BLOCK = 1200
+export const PERSON_BLOCK = 1200
 // A line that starts with another person's name and a colon: their entry in a list, not this person's.
 const OTHER_NAME_LABEL = /(?:^|[\n;|])\s*(?:[\p{Lu}][\p{L}'’-]+ +){1,3}[\p{Lu}][\p{L}'’-]+\s*:/u
 function addressInPersonBlock(text: string, name: string, email: string): boolean {
@@ -287,7 +287,7 @@ function namesakeNearer(field: string, buyer: string, local: string): boolean {
 // Pages often run cards together on one line ("Dana Ruiz Owner Diego (Dee) Ruiz Designer"), so every two capitalised words side by
 // side are read as a name, with a nickname in brackets or quotes or an initial allowed between them.
 const NAME_GAP = /^[^\S\n]+(?:(?:[("“'‘](\p{Lu}[\p{L}’'-]*)[)"”'’]|\p{Lu}\.)[^\S\n]+)?$/u
-function otherPersonFits(text: string, buyer: string, email: string): boolean {
+export function otherPersonFits(text: string, buyer: string, email: string): boolean {
   const local = email.split('@')[0].replace(/\d+$/, ''), source = text.normalize('NFC')
   const fits = (name: string) => nameSpellings(name).some(parts => nameBound(local, parts.join(' ')))
   const buyerWords = nameSpellings(buyer), own = new Set(buyerWords.flat())
