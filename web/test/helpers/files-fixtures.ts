@@ -24,7 +24,8 @@ const PKG = 'http://schemas.openxmlformats.org/package/2006/relationships'
 const DOC = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 const MAIN = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 const cell = (ref: string, text: string) => `<c r="${ref}" t="inlineStr"><is><t>${text}</t></is></c>`
-export function domainWorkbook(): Buffer {
+// extra: parts added to the archive as they are, such as the macro part a macro-enabled workbook carries
+export function domainWorkbook(extra: [string, Buffer][] = []): Buffer {
   return zip([
     ['[Content_Types].xml', `${HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">`
       + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>'
@@ -34,7 +35,7 @@ export function domainWorkbook(): Buffer {
     ['xl/workbook.xml', `${HEAD}<workbook xmlns="${MAIN}" xmlns:r="${DOC}"><sheets><sheet name="Accounts" sheetId="1" r:id="rId1"/></sheets></workbook>`],
     ['xl/_rels/workbook.xml.rels', `${HEAD}<Relationships xmlns="${PKG}"><Relationship Id="rId1" Type="${DOC}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`],
     ['xl/worksheets/sheet1.xml', `${HEAD}<worksheet xmlns="${MAIN}"><sheetData><row r="1">${cell('A1', 'Company domain')}</row><row r="2">${cell('A2', 'fieldcrew.example')}</row></sheetData></worksheet>`],
-  ].map(([name, text]) => [name, Buffer.from(text, 'utf8')] as [string, Buffer]), NOW)
+  ].map(([name, text]) => [name, Buffer.from(text, 'utf8')] as [string, Buffer]).concat(extra), NOW)
 }
 
 // A one-page PDF 1.4 with its cross-reference table at the byte offsets it names.

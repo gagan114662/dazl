@@ -6,7 +6,7 @@ interface FileInfo { id: string; name: string; kind: string; size: number; creat
 interface Space { files: FileInfo[]; used_bytes: number; max_bytes: number; max_file_bytes: number }
 
 const ACCEPT = '.csv,.tsv,.xlsx,.docx,.pdf,.txt,.md'
-const size = (n: number) => n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`
+const size = (n: number) => n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : n === 0 ? '0 KB' : `${Math.max(1, Math.round(n / 1024))} KB`
 const day = (s: number) => new Date(s * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
 
 export default function FilesPanel({ canChange }: { canChange: boolean }) {

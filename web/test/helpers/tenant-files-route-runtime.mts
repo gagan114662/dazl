@@ -63,6 +63,9 @@ test('a workspace uploads its spreadsheets and documents, sees them listed, and 
     assert.equal(res.headers.get('content-security-policy'), "sandbox; default-src 'none'")
     assert.equal(res.headers.get('cache-control'), 'private, no-store')
   }
+  // stored bytes that no longer match their checksum are never served
+  db.prepare('UPDATE tenant_files SET content = ? WHERE id = ?').run(Buffer.from('Company domain\r\nother.example\r\n').toString('base64'), ids[2])
+  await assert.rejects(download(ids[2]), /do not match their checksum/)
   assert.deepEqual(fetchCalls, [])
 })
 

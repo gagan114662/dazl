@@ -34,6 +34,12 @@ test('#2591 files: types dazl does not keep are refused, old Office formats and 
   const old = checkUpload('accounts.xls', domainWorkbook())
   assert.equal(old.ok, false)
   assert.match(!old.ok ? old.error : '', /\.xlsx/)
+  // a macro-enabled workbook renamed .xlsx still carries its macro part, in any letter case (Office part names ignore case)
+  for (const part of ['xl/vbaProject.bin', 'xl/VBAProject.bin'])
+    assert.equal(kind('accounts.xlsx', domainWorkbook([[part, Buffer.from('Attribute VB_Name = "Module1"')]])), 'refused 415', part)
+  const odd = checkUpload('accounts.constructor', domainWorkbook())
+  assert.equal(odd.ok, false)
+  assert.doesNotMatch(!odd.ok ? odd.error : '', /function/)
 })
 
 test('#2591 files: a sheet saved as UTF-16 "Unicode text" is refused with how to save it, and an empty file is refused', () => {

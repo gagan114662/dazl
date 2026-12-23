@@ -69,7 +69,8 @@ export function cleanFileName(raw: string): string | null {
   return name.slice(0, MAX_NAME - ext.length) + ext
 }
 
-// Entry names from a zip archive's central directory, or null when it is not a well-formed archive.
+// Entry names from a zip archive's central directory, lowercased because Office part names are case-insensitive (so
+// xl/VBAProject.bin is the macro part too), or null when it is not a well-formed archive.
 function zipEntries(b: Uint8Array): Set<string> | null {
   const buf = Buffer.from(b.buffer, b.byteOffset, b.byteLength)
   if (buf.length < 22 || buf.readUInt32LE(0) !== 0x04034b50) return null
@@ -82,7 +83,7 @@ function zipEntries(b: Uint8Array): Set<string> | null {
     if (at + 46 > end || buf.readUInt32LE(at) !== 0x02014b50) return null
     const nameLength = buf.readUInt16LE(at + 28), extra = buf.readUInt16LE(at + 30), comment = buf.readUInt16LE(at + 32)
     if (at + 46 + nameLength > end) return null
-    names.add(buf.toString('utf8', at + 46, at + 46 + nameLength))
+    names.add(buf.toString('utf8', at + 46, at + 46 + nameLength).toLowerCase())
     at += 46 + nameLength + extra + comment
   }
   return names
@@ -104,12 +105,12 @@ export function checkUpload(rawName: string, bytes: Uint8Array): UploadCheck {
   if (bytes.length > MAX_FILE_BYTES) return { ok: false, status: 413, error: FILE_TOO_BIG }
   const dot = name.lastIndexOf('.')
   const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : ''
-  if (OLD_FORMATS[ext]) return { ok: false, status: 415, error: `Save it as a .${OLD_FORMATS[ext]} file first: dazl does not keep .${ext} files. ${SUPPORTED}` }
+  if (Object.hasOwn(OLD_FORMATS, ext)) return { ok: false, status: 415, error: `Save it as a .${OLD_FORMATS[ext]} file first: dazl does not keep .${ext} files. ${SUPPORTED}` }
   if (!isKind(ext)) return { ok: false, status: 415, error: SUPPORTED }
   const spec: { text?: true; part?: string; magic?: string } = KINDS[ext]
   const matches = spec.text ? isUtf8Text(bytes)
     : spec.magic ? Buffer.from(bytes.subarray(0, spec.magic.length)).toString('latin1') === spec.magic
-      : (entries => !!entries && entries.has('[Content_Types].xml') && entries.has(spec.part!) && !entries.has('xl/vbaProject.bin') && !entries.has('word/vbaProject.bin'))(zipEntries(bytes))
+      : (entries => !!entries && entries.has('[content_types].xml') && entries.has(spec.part!) && !entries.has('xl/vbaproject.bin') && !entries.has('word/vbaproject.bin'))(zipEntries(bytes))
   if (matches) return { ok: true, name, kind: ext }
   if (spec.text) return { ok: false, status: 415, error: `That file is not UTF-8 text. Save it as "CSV UTF-8" or plain UTF-8 text and upload it again.` }
   return { ok: false, status: 415, error: `That file is not a .${ext} file, whatever its name says. ${SUPPORTED}` }
