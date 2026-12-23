@@ -83,15 +83,32 @@ export function unreadNotes(db: Database.Database, tenantId: string, email: stri
 // The sequences page lists this many sets, newest first, ties broken by id (GET /api/outreach/sequences and this one
 // share the order). A confirmation can only name sets in that list, the ones the person could see and stop.
 export const SEQUENCES_LISTED = 200
-// Only the app-password mailbox the workspace sends from now, and only its own passed-over notes, put open sets first. A
-// workspace that sends through Gmail (Gmail wins while it is active, even with an app-password mailbox still saved), or
-// whose old app-password mailbox was disconnected or replaced, keeps the plain newest-first list; the old notes stay on record. Email-done sets stay in the open group: their LinkedIn steps and replies
-// to record are shown only inside that parent, as are drafts. The route and the confirmation validator share this order.
+// Only the app-password mailbox the workspace sends from now, and only its own passed-over notes, put held sets first,
+// then the other open sets, then closed history. That keeps every indefinite hold reviewable even when 200 newer drafts
+// exist. A workspace that sends through Gmail (Gmail wins while it is active, even with an app-password mailbox still
+// saved), or whose old app-password mailbox was disconnected or replaced, keeps the plain newest-first list; the old
+// notes stay on record. The route and confirmation validator share this exact order.
 export function sequencesListOrder(db: Database.Database, tenantId: string): string {
   const box = imapReadingMailbox(db, tenantId)
   const via = sendingMailbox(db, tenantId)
-  const passedOver = box !== null && via?.kind === 'smtp' && norm(via.email) === norm(box.email) && unreadNotes(db, tenantId, box.email).count > 0
-  return passedOver ? "CASE WHEN status IN ('replied','stopped') THEN 1 ELSE 0 END, created_at DESC, id DESC" : 'created_at DESC, id DESC'
+  const notes = box ? unreadNotes(db, tenantId, box.email) : { count: 0, newest: null }
+  if (!box || via?.kind !== 'smtp' || norm(via.email) !== norm(box.email) || notes.count === 0 || notes.newest === null) return 'created_at DESC, id DESC'
+  // SQLite quotes values here before they become part of the shared ORDER BY expression. IDs stay columns.
+  const literal = (value: string) => (db.prepare('SELECT quote(?) AS value').get(value) as { value: string }).value
+  const email = literal(unreadKey(box.email))
+  const checked = literal(`checked ${notes.count} set `)
+  const rootStarted = 'CASE WHEN root.claimed_at IS NOT NULL AND (root.sent_at IS NULL OR root.claimed_at < root.sent_at) THEN root.claimed_at ELSE root.sent_at END'
+  const held = `status IN ('approved','active') AND EXISTS (
+    SELECT 1 FROM outreach_messages root
+    WHERE root.id = sequences.message_id AND root.tenant_id = sequences.tenant_id
+      AND root.smtp_message_id IS NOT NULL AND lower(root.sent_from) = ${email}
+      AND (${rootStarted}) <= ${notes.newest}
+  ) AND NOT EXISTS (
+    SELECT 1 FROM autopilot_audit checked
+    WHERE checked.tenant_id = sequences.tenant_id AND checked.action = 'imap_unread_checked'
+      AND checked.message_id = ${email} AND checked.detail = ${checked} || sequences.id
+  )`
+  return `CASE WHEN ${held} THEN 0 WHEN status IN ('replied','stopped') THEN 2 ELSE 1 END, created_at DESC, id DESC`
 }
 export const listedSequencesSql = (db: Database.Database, tenantId: string) => `SELECT id FROM sequences WHERE tenant_id = ? ORDER BY ${sequencesListOrder(db, tenantId)} LIMIT ${SEQUENCES_LISTED}`
 // Notes only accumulate, so a confirmation of this set at exactly today's count is the one that covers every note.

@@ -46,6 +46,8 @@ export interface ImapSyncDeps extends ImapDeps {
   resolveMxFor?: (domain: string) => Promise<string[]>
   /** read limits (above) and the connection's time and byte limits (imap-client.ts), both overridable */
   limits?: Partial<ImapReadLimits & ImapLimits>
+  /** Unix seconds at the instant an unreadable message is discovered; tests can advance it across awaited IMAP work. */
+  clock?: () => number
 }
 
 // A mailbox read over IMAP belongs to a provider dazl cannot name, so no receiving server's authentication line is
@@ -127,12 +129,13 @@ export async function syncImapReplies(db: Database.Database, tenantId: string, d
       saveImapPosition(db, tenantId, box.id, { ...done }, attempt)
     }
     // One message bigger than this reader accepts even in part (the server ignored the size asked for). Nothing of it is
-    // kept: it is noted for a person and passed over. The note is dated by when dazl found it, never by the provider's
-    // date for the message: that date can predate a send (an import, clock skew) and would let the set's send checks
-    // ignore the unread item. Nor does it count as a read of anything: it gives the cursor no date. The connection is
-    // closed by then.
+    // kept: it is noted for a person and passed over. The note is dated at this callback, after the server work that
+    // discovered it, never by the provider's date for the message: that date can predate a send (an import, clock skew)
+    // and would let the set's send checks ignore the unread item. Nor does it count as a read of anything: it gives the
+    // cursor no date. The connection is closed by then.
     const unreadable = (uid: number) => {
-      auditAt(db, tenantId, 'imap_message_unreadable', 'one message in the mailbox was too large to read and was skipped; if you are expecting a reply, check the mailbox', undefined, box.email.trim().toLowerCase(), now)
+      const discoveredAt = d.clock?.() ?? d.now ?? Math.floor(Date.now() / 1000)
+      auditAt(db, tenantId, 'imap_message_unreadable', 'one message in the mailbox was too large to read and was skipped; if you are expecting a reply, check the mailbox', undefined, box.email.trim().toLowerCase(), discoveredAt)
       out.reviews++
       skipped++
       past(uid)
