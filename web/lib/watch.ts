@@ -143,15 +143,16 @@ const signalAlertKeys = (lead: WatchLead) => {
   const key = watchSignalKey(lead)
   return key ? { domainKey: null, nameKey: key } : alertKeysOf(lead)
 }
-const freshLeads = (leads: WatchLead[], seen: Set<string>, run: RunTime | undefined, previous: RunTime | undefined) => leads.map(l => {
+// A signal listed twice in one run counts once; same-company leads still each count (they carry different signals).
+const freshLeads = (leads: WatchLead[], seen: ReadonlySet<string>, run: RunTime | undefined, previous: RunTime | undefined) => { const runSignals = new Set<string>(); return leads.map(l => {
   const companyKey = seenKey(l.company, l.company_domain), signalKey = watchSignalKey(l)
   const signalFresh = run ? watchSignalFreshness(l, seen, previous == null ? null : Number(previous.created_at), Number(run.created_at)) : null
   const key = signalKey ?? companyKey
-  const fresh = signalFresh ?? (!!companyKey && !seen.has(companyKey))
-  if (key) seen.add(key)
-  if (companyKey) seen.add(companyKey)
+  const repeatInRun = signalKey != null && runSignals.has(signalKey)
+  if (signalKey) runSignals.add(signalKey)
+  const fresh = repeatInRun ? false : signalFresh ?? (!!companyKey && !seen.has(companyKey))
   return { id: l.id, key, companyKey, keys: signalAlertKeys(l), fresh }
-})
+}) }
 export function markWatchLeads(db: Database.Database, watchId: string, jobId: string): number {
   const leads = db.prepare(WATCH_LEADS_SQL).all(jobId) as WatchLead[]
   const seen = new Set((db.prepare(WATCH_SEEN_SQL).all(watchId) as { seen_key: string }[]).map(r => r.seen_key))

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { verifiedCompetitorPost } from '../lib/linkedin-tasks/competitor-posts.ts'
 
-const raw = readFileSync(new URL('./fixtures/linkedin-post-public-20260417.json', import.meta.url), 'utf8')
+const raw = readFileSync(new URL('./fixtures/linkedin-post-synthetic.json', import.meta.url), 'utf8')
 const post = JSON.parse(raw) as { '@id': string; author: { url: string } }
 const target = post.author.url.replace('uk.linkedin.com', 'www.linkedin.com')
 
