@@ -55,7 +55,7 @@ test('a long description is read whole and stored as one short line that a searc
   assert.ok('icp' in short); assert.equal(short.sells, 'I run a translation studio')
 })
 
-test('a place is named once in the suggested audience', () => {
+test('#2491 a place is named once in the suggested audience', () => {
   const audience = (who: string[], where: string[], industries: string[] = []) => {
     const read = welcomeRead({ sells: 'Exterior building care', icp: { ...DRAFT, who, where, industries } })!
     const query = welcomeQuery(read)!
@@ -68,6 +68,9 @@ test('a place is named once in the suggested audience', () => {
   assert.equal(audience(['Cliniques à Lyon'], ['Lyon']), 'Cliniques, Lyon')
   // dazl.ai, 2026-12-23: the place sat in front of "who ...", and was said again on the Where line
   assert.equal(audience(["Employers in Kingston who want to support staff who cycle", "Residents of apartment buildings in Kingston, Ontario who commute by bicycle"], ["Kingston, Ontario"]), "Employers who want to support staff who cycle and Residents of apartment buildings who commute by bicycle, Kingston, Ontario")
+  // a comma before the clause does not bring the repeat back
+  assert.equal(audience(["Employers in Kingston, who support cycling"], ["Kingston"]), "Employers, who support cycling, Kingston")
+  assert.equal(audience(["Residents in Kingston, Ontario, who commute"], ["Kingston, Ontario"]), "Residents, who commute, Kingston, Ontario")
   assert.equal(audience(["Alumni of Porto who run cafes"], ["Porto"]), "Alumni of Porto who run cafes, Porto")
   // a place that is part of a name, or that the audience does not end with, stays
   assert.equal(audience(['New York Times subscribers', 'Hotels in Rome'], ['New York']), 'New York Times subscribers and Hotels in Rome, New York')
