@@ -1091,8 +1091,7 @@ export default function LeadsClient() {
               const timing = l.timing === 'proof_backed' ? timingHeadline({ timing: l.timing }) : c.timing
               // #1037: the person to contact, on the row itself (lib/people/lead-person.ts); null = "No buyer named yet".
               const lp = leadPerson(l.enrichments, icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : '', undefined, identityOf({ id: l.id, contact: l.contact }, l.enrichments ?? []))
-              const alternate = l.legacy_alternate_email
-              const contactLine = alternate ? `Published alternate: ${alternate}` : lp ? c.contact : c.contactNoPerson
+              const contactLine = l.legacy_alternate_email ? `Published alternate: ${l.legacy_alternate_email}` : lp ? c.contact : c.contactNoPerson
               const email = emailsInText(contactLine ?? '')[0]
               const discovered = discoverContact(l)?.email
               const citedContact = !isDiscoverLead(l) && l.contact_context && publishedEmail(l) === email?.toLowerCase()
@@ -1133,8 +1132,8 @@ export default function LeadsClient() {
                   <CompanyPhones lead={l} />
                   <ContactStatusLine status={c.contactStatus} />
                   {/* #384: published where, deliverable or not, and whose route - three separate facts, never one "verified". */}
-                  {alternate && <p className="text-xs text-[var(--ink-2)] mt-1">The mail server accepted this alternate. It is not used for drafts.</p>}
-                  {!alternate && c.route && <ul data-testid="contact-route" className="text-xs text-[var(--ink-2)] mt-1 space-y-0.5">
+                  {l.legacy_alternate_email ? <p className="text-xs text-[var(--ink-2)] mt-1">The mail server accepted this alternate. It is not used for drafts.</p>
+                    : c.route && <ul data-testid="contact-route" className="text-xs text-[var(--ink-2)] mt-1 space-y-0.5">
                     <li data-testid="contact-provenance">{c.route.provenance.text}</li>
                     <li data-testid="contact-deliverability" className={c.route.emailReadiness === 'blocked' ? 'text-[#111] font-medium' : undefined}>{c.route.deliverability.text}</li>
                     <li data-testid="contact-person-route">{c.route.personRoute.text}</li>
