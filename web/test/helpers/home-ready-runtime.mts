@@ -1,3 +1,4 @@
+import { acceptedMailbox } from './mailbox-evidence.ts'
 // #1040 acceptance 1: Home's Ready tile counts exactly the leads the Leads page shows ready. The real GET /api/leads (stubbed
 // session, no network) per scan + the Leads page's split (previewSplit), against homeReady on the same store.
 import { test } from 'node:test'
@@ -36,8 +37,10 @@ function seed() {
     for (const r of ownSiteBuyerRows(o.domain ?? `${id}.example`)) addEnrichment(db, tenant, id, r)
     if (o.email !== false && o.source !== 'discover') {
       const domain = o.domain ?? `${id}.example`
+      const address = `dana.reyes@${domain}`
+      addEnrichment(db, tenant, id, acceptedMailbox(address, NOW))
       addEnrichment(db, tenant, id, {
-        connector: 'sitecrawl', kind: 'email', value: `buyer@${domain}`, label: null,
+        connector: 'sitecrawl', kind: 'email', value: address, label: null,
         source_url: `https://${domain}/contact`, confidence: null, source_date: recent, retrieved_at: NOW,
       })
     }
@@ -269,7 +272,7 @@ test('#1831 Home and header do not count the unconfirmed-timing row in Leads Res
       addEnrichment(db, 'A', key, { connector: 'discover', kind, value, label: kind === 'email' ? PAGE_PROVEN_EMAIL_LABEL : 'published on a public page', source_url: `https://${domain}/team`, confidence: null, source_date: recent, retrieved_at: NOW })
     }
   }
-  // 4fb339bc (#2197): READY needs the fit grade too and an address verified on its source page (the label above)
+  addEnrichment(db, 'A', 'graded', acceptedMailbox('dana.ruiz@graded.example', NOW))
   db.prepare("UPDATE leads SET fit = 4, intent = 4 WHERE id = 'graded'").run()
   done(id)
 
@@ -285,10 +288,7 @@ test('#1831 Home and header do not count the unconfirmed-timing row in Leads Res
   db.close()
 })
 
-// 08e04d2b: a named buyer with a confirmed role and their own LinkedIn profile is READY on LinkedIn (SPEC.md step 3: "verified
-// work email or LinkedIn"), so Home, Leads, the header and the scan now all count it; a refused address with no profile is still
-// no contact. 4fb339bc: READY needs the fit grade and an address verified on its source page (PAGE_PROVEN_EMAIL_LABEL).
-test('#2012 a LinkedIn-only buyer counts ready on LinkedIn the same on Home, Leads, the header and the scan count', async t => {
+test('#2012 a LinkedIn-only buyer stays out of Ready on Home, Leads, the header and the scan count', async t => {
   const { db, job, lead, done } = seed()
   t.after(() => db.close())
   const id = 'e'.repeat(24)
@@ -328,11 +328,11 @@ test('#2012 a LinkedIn-only buyer counts ready on LinkedIn the same on Home, Lea
     leads: Object.fromEntries(payload.leads.map(row => [row.id, row.discover_state])),
     reason: heldReason(payload.leads.find(row => row.id === 'profile-only')!),
   }, {
-    home: 2,
-    header: 2,
-    scan: 2,
+    home: 1,
+    header: 1,
+    scan: 1,
     leads: { 'profile-only': 'ready_linkedin', 'refused-email': 'no_contact', 'verified-email': 'ready_email' },
-    reason: null,
+    reason: 'LinkedIn only',
   })
 
   suppress.run('A', verifiedAddress)
@@ -346,7 +346,7 @@ test('#2012 a LinkedIn-only buyer counts ready on LinkedIn the same on Home, Lea
     header: suppressed.discover_counts.ready,
     scan: (await discoverJobCounts(sqliteDb(db), 'A', id))?.ready,
     lead: suppressed.leads.find(row => row.id === 'verified-email')?.discover_state,
-  }, { home: 1, header: 1, scan: 1, lead: 'no_contact' }, 'the suppressed address leaves only the LinkedIn-ready buyer')
+  }, { home: 0, header: 0, scan: 0, lead: 'no_contact' }, 'the remaining LinkedIn route is not Ready')
 })
 
 test('#2012 Home and the company-first Leads route count the same email-ready leads', async t => {
@@ -363,7 +363,11 @@ test('#2012 Home and the company-first Leads route count the same email-ready le
     const proof = { connector: 'discover', label: 'published on a public page',
       source_url: `https://${domain}/team`, confidence: null, source_date: recent, retrieved_at: NOW }
     addEnrichment(db, 'A', key, { ...proof, kind: 'person', value: 'Lee Rivera, Owner' })
-    if (key === 'confirmed-email') addEnrichment(db, 'A', key, { ...proof, label: PAGE_PROVEN_EMAIL_LABEL, kind: 'email', value: `lee.rivera@${domain}` })
+    if (key === 'confirmed-email') {
+      const address = `lee.rivera@${domain}`
+      addEnrichment(db, 'A', key, { ...proof, label: PAGE_PROVEN_EMAIL_LABEL, kind: 'email', value: address })
+      addEnrichment(db, 'A', key, acceptedMailbox(address, NOW))
+    }
   }
   db.prepare("UPDATE scan_jobs SET status = 'done', enrich_finished_at = ?, run_budget = ? WHERE id = ?")
     .run(NOW - DAY, markCompanyFirstBudget(null), id)
@@ -422,7 +426,7 @@ test('#2012 legacy Home and Leads hold a named buyer without a published email',
   const { recordTimingProof } = await import('../../lib/scan/timing-proof.ts')
   addEnrichment(db, 'A', 'published-mailbox', {
     connector: 'scan:actionable', kind: 'actionability', value: 'Actionable: confirmed',
-    label: 'Dana Reyes, Head of Sales - email: buyer@published.example',
+    label: 'Dana Reyes, Head of Sales - email: dana.reyes@published.example',
     source_url: 'https://published.example/contact', confidence: null, source_date: recent, retrieved_at: NOW,
   })
   assert.deepEqual(recordTimingProof(db, { id, user_id: 'A' }), { proven: 1, held: 1 })
