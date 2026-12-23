@@ -13,6 +13,7 @@ export type ResultContactLead = Omit<PublishedEmailLead, 'enrichments'> & {
   name?: string | null; source_kind?: string | null; review_reason?: string | null
   window_held?: boolean | null; gate_held?: boolean | null; event_date?: string | null
   quarantined_at?: number | null; recipient_refused?: string | null; email_cannot_receive_mail?: boolean
+  legacy_alternate_email?: string
   company_first_published_email?: { address: string; source_url: string; display_only: true } | null
 }
 
@@ -24,27 +25,28 @@ function sourcedAddress(lead: ResultContactLead) {
   // identity checks. Raw crawl evidence may belong to a different employee.
   const found = discoverContact(lead)?.email
   if (discover && !found) return null
+  const alternate = !discover ? lead.legacy_alternate_email : undefined
   const displayed = found ? discoveryDisplayEvidence(lead, found.address) : lead
   const published = publishedContact(displayed)
-  if (published?.purpose === 'non-sales') return null
-  let email = found?.address ?? published?.email
+  if (!alternate && published?.purpose === 'non-sales') return null
+  let email = found?.address ?? alternate ?? published?.email
   let source = found?.source ?? (email && displayedEmailSource(lead, email))
-  if (!source && email && !discover && lead.contact_context) {
+  if (!source && email && !discover && !alternate && lead.contact_context) {
     source = displayedEmailSource({ ...lead, evidence_excerpt: lead.contact_context.excerpt, source_url: lead.contact_context.source_url }, email)
   }
   // The panel can separately show a cited company address. This is evidence only,
   // never a draft recipient, proof of deliverability or a named buyer.
   const display = lead.company_first_published_email
-  if (!source && display?.display_only === true) {
+  if (!source && !alternate && display?.display_only === true) {
     email = display.address
     source = display.source_url
   }
   if (!email || !PUBLISHED_EMAIL_RE.test(email) || !emailSourceUrl(source)) return null
   const address = email.trim().toLowerCase()
-  if (classifyPurpose(address, displayed.contact_context).purpose === 'non-sales' ||
+  if (classifyPurpose(address, alternate ? null : displayed.contact_context).purpose === 'non-sales' ||
       rows.some(r => r.kind === 'email' && r.suppressed && r.value.trim().toLowerCase() === address) ||
-      deliverabilityBlocked(address, rows) || domainReviewFor(displayed, displayed.enrichments).state === 'required') return null
-  if ((discover || display?.display_only) && !emailOnCompanySite(address, source, lead.company_domain)) return null
+      (!alternate && deliverabilityBlocked(address, rows)) || domainReviewFor(displayed, displayed.enrichments).state === 'required') return null
+  if ((discover || (!alternate && display?.display_only)) && !emailOnCompanySite(address, source, lead.company_domain)) return null
   return address
 }
 

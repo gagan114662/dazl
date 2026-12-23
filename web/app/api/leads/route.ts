@@ -1,4 +1,4 @@
-import { legacyMailboxRefusals } from '@/lib/outreach/lead-hold'
+import { legacyMailboxDecisions } from '@/lib/outreach/lead-hold'
 import { companyFirstResults } from '@/lib/scan/company-first-results'
 import { discoverRecipientRefusalsForJob } from '@/lib/outreach/service'
 import { hasCompanyFirstBudget } from '@/lib/company-first/product-discovery'
@@ -95,7 +95,7 @@ export async function GET(req: NextRequest) {
     enr[lead.id] = facts.filter(row => row.kind === 'company_phone' ? checked.has(row)
       : row.kind !== 'phone' || lead.quarantined_at == null)
   }
-  const mailboxRefusals = legacyMailboxRefusals(scanDb, user.tenantId, leads, enr)
+  const mailboxes = legacyMailboxDecisions(scanDb, user.tenantId, leads, enr)
   const evts = await db.eventsForLeads(user.tenantId, leads)
   const pri = await db.leadPriorities(user.tenantId, leads)
   const look = await db.lookalikeSignals(user.tenantId, leads.map(l => ({ id: l.id, signal: l.signal, industry: job.industry, location: job.location })))
@@ -109,7 +109,9 @@ export async function GET(req: NextRequest) {
   const la = lookalikeOf(job)
   const recipientRefusals = discoverRecipientRefusalsForJob(scanDb, user.tenantId, job.id, leads.filter(lead => lead.source_kind === 'discover'))
   const safeLeads = leads.map(l => { const t = surfaceStoredIntent(l, timingOpts); const tr = timingUnconfirmedReason(l, timingOpts)
-    return {...l, email_cannot_receive_mail: mailboxRefusals.has(l.id), stored_intent:l.intent, intent:t.intent, timing:t.timing, timing_reason:tr, day_verified:eventDayVerified(l), window_missed:tr === 'out_of_window',
+    const mailbox = mailboxes.get(l.id)
+    return {...l, email_cannot_receive_mail: mailbox?.refused ?? false, legacy_alternate_email: l.quarantined_at == null ? mailbox?.alternate : undefined,
+    stored_intent:l.intent, intent:t.intent, timing:t.timing, timing_reason:tr, day_verified:eventDayVerified(l), window_missed:tr === 'out_of_window',
     stored_why:(l as typeof l & {why?:string|null}).why ?? null,
     // #377: the fit / use-case rationale apart from timing status, and the machine timing proof's gap (null = proven).
     fit_rationale:fitRationale((l as typeof l & {why?:string|null}).why, t.timing), timing_proof_gap:proofGap(l.id),
