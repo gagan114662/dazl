@@ -72,7 +72,7 @@ const decode=(s:string)=>s.replace(/&(#x[0-9a-f]{1,6}|#\d{1,7}|[a-z]{2,8});/gi,(
  return cp>0&&cp<=0x10ffff&&(cp<0xd800||cp>0xdfff)?String.fromCodePoint(cp):' '
 })
 // An X post number carries the millisecond it was made: its top 42 bits count from X's epoch, 2010-11-04T01:42:54.657Z.
-const X_EPOCH=1288834974657n
+const X_EPOCH=BigInt(1288834974657)
 function xPost(raw:unknown,ref:SocialRef):SocialPost|null {
  const o=obj(raw)
  const body=typeof o?.html==='string'?/<p\b[^>]*>([\s\S]*?)<\/p>/i.exec(o.html)?.[1]:null
@@ -80,7 +80,7 @@ function xPost(raw:unknown,ref:SocialRef):SocialPost|null {
  const text=decode(body.replace(/<br\s*\/?>/gi,'\n').replace(/<[^>]+>/g,'')).trim()
  const handle=/^https:\/\/x\.com\/([A-Za-z0-9_]{1,15})\/status\//.exec(ref.url)![1]
  const name=typeof o?.author_name==='string'?o.author_name.replace(/\s+/g,' ').trim().slice(0,60):''
- return text?{platform:'x',url:ref.url,text,poster:name?`${name} (@${handle})`:`@${handle}`,date:day(Number((BigInt(ref.id)>>22n)+X_EPOCH))}:null
+ return text?{platform:'x',url:ref.url,text,poster:name?`${name} (@${handle})`:`@${handle}`,date:day(Number((BigInt(ref.id)>>BigInt(22))+X_EPOCH))}:null
 }
 export async function readSocialPost(ref:SocialRef,get:SocialGet=fetch,signal?:AbortSignal):Promise<SocialPost|null> {
  const wait=AbortSignal.timeout(8000)
