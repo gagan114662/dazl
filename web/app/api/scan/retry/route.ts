@@ -21,8 +21,9 @@ export async function POST(req: NextRequest) {
     if (reason === 'original_controls_unavailable') return NextResponse.json({error:reason},{status:409})
     if (reason === 'discovery_save_failed') return NextResponse.json({error:SAVE_FAILED_MESSAGE,code:reason},{status:409})
     if (reason === 'invalid_revision') return NextResponse.json({error:reason},{status:400})
-    const text=reason==='still_running'?'This search is still running. Open its results instead.':'The original selling offer is missing. Start a search from Home.'
-    return NextResponse.json({error:text},{status:409})
+    if (reason === 'original_request_missing') return NextResponse.json({error:reason},{status:409})
+    if (reason === 'still_running') return NextResponse.json({error:'This search is still running. Open its results instead.'},{status:409})
+    throw e
   }
   if (!body) return NextResponse.json({error:'Search not found'},{status:404})
   const url=new URL('/api/scan',req.url)

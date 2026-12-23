@@ -59,6 +59,7 @@ test('the ready response attaches details from the winning lead without crossing
     import { homeReady } from './lib/outreach/home-ready.ts'
     import { PAGE_PROVEN_EMAIL_LABEL } from './lib/discover/card.ts'
     import { ownSiteBuyerRows } from './test/helpers/own-site-buyer.ts'
+    import { acceptedMailbox } from './test/helpers/mailbox-evidence.ts'
 
     const db = new Database(':memory:')
     migrateAllSqlite(db)
@@ -78,6 +79,7 @@ test('the ready response attaches details from the winning lead without crossing
     for (const [kind, value] of [['person', name + ', ' + title], ['email', email]]) {
       addEnrichment(db, 'tenant', 'ready', { connector: 'discover', kind, value, label: kind === 'email' ? PAGE_PROVEN_EMAIL_LABEL : null, confidence: null, source_url: 'https://' + domain + '/' + kind, source_date: date, retrieved_at: at })
     }
+    addEnrichment(db, 'tenant', 'ready', acceptedMailbox(email, at))
     db.prepare("UPDATE scan_jobs SET status = 'done'").run()
     const result = await homeReady('tenant', at)
     assert.equal(result.ready, 1)
@@ -96,19 +98,21 @@ test('the ready response attaches details from the winning lead without crossing
     assert.equal(suppressed?.details, undefined, 'a suppressed address keeps the company out of Ready even with a profile')
     db.prepare("UPDATE lead_enrichments SET value = ? WHERE tenant_id = ? AND lead_id = ? AND kind = 'email'")
       .run('sample.buyer@gmail.com', 'tenant', 'ready')
+    addEnrichment(db, 'tenant', 'ready', acceptedMailbox('sample.buyer@gmail.com', at))
     const personal = (await homeReady('tenant', at)).companies.find(row => row.company === company)
     assert.equal(personal?.ready, false)
     assert.equal(personal?.details, undefined, 'a personal mailbox keeps the company out of Ready even if published on the company site')
 
-    const legacy = randomUUID(), site = legacy + '.example', legacyEmail = 'inquiries@' + site
+    const legacy = randomUUID(), site = legacy + '.example', legacyEmail = 'relevant.buyer@' + site
     job.run(legacy, 'tenant', legacy, at - 3)
     lead.run(legacy, legacy, legacy, site, SIGNAL, 'https://' + site + '/signal', date, at - 3)
     db.prepare("UPDATE scan_jobs SET status = 'done', icp = ? WHERE id = ?").run(JSON.stringify({ who: ['Head of Sales'] }), legacy)
     db.prepare("UPDATE leads SET source_kind = NULL, confidence = 80, human_confirmed_at = ?, evidence_excerpt = ?, contact = ? WHERE id = ?")
-      .run(at - 3, SIGNAL, legacyEmail, legacy)
+      .run(at - 3, SIGNAL + '. Contact Relevant Buyer at ' + legacyEmail, legacyEmail, legacy)
     for (const row of [
       ...ownSiteBuyerRows(site, { name: 'First Buyer', title: 'Founder', at }),
       ...ownSiteBuyerRows(site, { name: 'Relevant Buyer', title: 'Head of Sales', at }).filter(row => row.kind === 'person'),
+      acceptedMailbox(legacyEmail, at),
     ]) addEnrichment(db, 'tenant', legacy, row)
     const legacyDetails = async () => (await homeReady('tenant', at)).companies.find(row => row.lead_id === legacy)?.details
     assert.equal((await legacyDetails())?.contact_name, 'Relevant Buyer')
@@ -116,7 +120,7 @@ test('the ready response attaches details from the winning lead without crossing
     db.prepare("INSERT INTO source_reviews VALUES (?, ?, ?, ?, ?, 'ok', 1, 1, 1, ?)").run(
       randomUUID(), 'tenant', legacy, legacy,
       JSON.stringify({ contact_context: { excerpt: 'Send your application to ' + legacyEmail, source_url: 'https://' + site + '/careers' } }), at)
-    assert.equal((await legacyDetails())?.email, null, 'the saved source context restricts the address')
+    assert.equal((await legacyDetails())?.email ?? null, null, 'the saved source context restricts the address')
   `
   const child = spawnSync(process.execPath, [
     '--experimental-strip-types', '--no-warnings', '--import', './test/helpers/net-fence.ts',

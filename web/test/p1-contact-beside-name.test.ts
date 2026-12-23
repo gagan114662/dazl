@@ -1,3 +1,4 @@
+import { acceptedMailbox } from './helpers/mailbox-evidence.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { CheckedLead } from '../lib/discover/check.ts'
@@ -49,7 +50,7 @@ test('a person\'s address at another domain is ready by email when the company\'
   const lead = (page: string, address = 'dana.ruiz@parentgroup.example') => ({ source_kind: 'discover', name: 'Dana Ruiz', company_domain: 'buyeroffices.example', fit: 4, intent: 3, signal: said, why: said,
     event_date: new Date(Date.now() - 10 * 86_400_000).toISOString().slice(0, 10), date_status: 'verified', review_reason: null, enrichments: [
       { connector: 'discover', kind: 'person', value: 'Dana Ruiz, Office Manager', source_url: 'https://buyeroffices.example/team' },
-      { connector: 'discover', kind: 'email', value: address, source_url: page, label: PAGE_PROVEN_EMAIL_LABEL }] })
+      { connector: 'discover', kind: 'email', value: address, source_url: page, label: PAGE_PROVEN_EMAIL_LABEL }, acceptedMailbox(address)] })
   assert.equal(discoverState(lead('https://buyeroffices.example/team', 'dana.ruiz@buyeroffices.example') as never), 'ready_email')
   assert.equal(discoverState(lead('https://buyeroffices.example/team') as never), 'ready_email', 'printed on the company\'s own website')
   assert.equal(discoverState(lead('https://directory.example/buyer-offices') as never), 'no_contact', 'printed only on another site')

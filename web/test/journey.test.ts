@@ -1,20 +1,21 @@
+import { acceptedMailbox } from './helpers/mailbox-evidence.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { heldReason, journey, previewSplit, NO_OWN_BUYER, type JourneyJob, type PreviewLead } from '../lib/journey.ts'
 import { ownSiteBuyerRows } from './helpers/own-site-buyer.ts'
 
 const lead = (o: Partial<PreviewLead> = {}): PreviewLead => ({
-  id: 'l1', company: 'Bright Dental', signal: 'Opened a second office', source_url: 'https://news.example/a', evidence_excerpt: 'Bright Dental opened a second office',
+  id: 'l1', company: 'Bright Dental', signal: 'Opened a second office', source_url: 'https://news.example/a', evidence_excerpt: 'Bright Dental opened a second office. Contact Dana Reyes at dana.reyes@brightdental.example.',
   event_date: '2026-10-01', date_status: 'unverified', day_verified: true, review_reason: null, fit: 4, intent: 4, why: 'fits', icp_match: null,
-  company_domain: 'brightdental.example', contact: 'hello@brightdental.example', quarantined_at: null, confidence: 90, human_confirmed_at: null,
-  currentness_held: false, window_held: false, enrichments: ownSiteBuyerRows('brightdental.example'), ...o,   // #1037: names its buyer on its own site
+  company_domain: 'brightdental.example', contact: 'dana.reyes@brightdental.example', quarantined_at: null, confidence: 90, human_confirmed_at: null,
+  currentness_held: false, window_held: false, enrichments: [...ownSiteBuyerRows('brightdental.example'), acceptedMailbox('dana.reyes@brightdental.example')], ...o,   // #1037: names its buyer on its own site
 })
 const job = (o: Partial<JourneyJob> = {}): JourneyJob => ({ id: 'a'.repeat(24), status: 'done', error: null, query: 'Dental owners in Ohio', csv_domain: null, created_at: 100, candidates: 3, verified: 1, needs_review: 1, dropped: 1, lead_count: 2, test_only: false, ...o })
 const profile = { sells: 'Booking software', website: 'brightsmile.example' }
 
-test('a verified, dated, in-window lead needs a published email to be an opportunity', () => {
+test('a verified, dated, in-window lead needs a positively checked work address to be an opportunity', () => {
   const s = previewSplit([lead(), lead({ id: 'l2', contact: null })])
-  assert.deepEqual(s.opportunities.map(l => [l.id, l.contactReady]), [['l1', true]])
+  assert.deepEqual(s.opportunities.map(l => l.id), ['l1'])
   assert.deepEqual(s.held.map(({ lead, reason }) => [lead.id, reason]), [['l2', 'no published email']])
   assert.deepEqual(s.noContact.map(l => l.id), ['l2'])
   assert.deepEqual(s.research, [])
@@ -100,7 +101,7 @@ test('#1037 a ready lead\'s card names the buyer its own site names, never a bet
     { connector: 'search:people', kind: 'person', value: 'Vic Park, VP Sales', label: 'public search result', source_url: 'https://www.linkedin.com/in/vic-park-example', confidence: null, source_date: day, retrieved_at: at },
     { connector: 'enrich:pdl', kind: 'contact', value: 'Pat Moe - VP Sales', label: 'People Data Labs, record dated ' + day, source_url: 'https://www.linkedin.com/in/pat-moe-example', confidence: null, source_date: day, retrieved_at: at },
   ]
-  const l = lead({ enrichments: [...ownSiteBuyerRows('brightdental.example', { title: 'Sales Manager' }), ...others] })
+  const l = lead({ enrichments: [...ownSiteBuyerRows('brightdental.example', { title: 'Sales Manager' }), acceptedMailbox('dana.reyes@brightdental.example'), ...others] })
   assert.equal(heldReason(l), null)
   const card = opportunityCard(l, 'VP Sales; Sales Manager')
   assert.deepEqual([card.who?.name, card.who?.title, card.who?.link], ['Dana Reyes', 'Sales Manager', 'https://www.linkedin.com/in/dana-reyes-example'])

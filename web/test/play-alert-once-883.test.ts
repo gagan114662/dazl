@@ -88,8 +88,8 @@ async function runJob(db: Db, t: string, watch: string | null, query: string, at
 }
 const outbox = (db: Db, t: string) => db.all<{ subject: string; body: string }>('SELECT subject, body FROM system_mail_outbox WHERE user_id = ? ORDER BY created_at, subject', [t])
 const listed = (body: string) => body.split('\n').filter(x => x.startsWith('- ')).map(x => x.slice(2).split(':')[0])
-// the account's alert record, without the once-only marker row of the backfill (lib/play-alerts.ts SEEDED)
-const alerts = (db: Db, t: string) => db.all<{ entity_key: string; play_kind: string; play_id: string }>("SELECT entity_key, play_kind, play_id FROM play_alerts WHERE tenant_id = ? AND entity_key <> '~seeded' ORDER BY entity_key", [t])
+// the account's alert record, without the once-only marker rows of the backfills (lib/play-alerts.ts SEEDED)
+const alerts = (db: Db, t: string) => db.all<{ entity_key: string; play_kind: string; play_id: string }>("SELECT entity_key, play_kind, play_id FROM play_alerts WHERE tenant_id = ? AND entity_key NOT LIKE '~seeded%' ORDER BY entity_key", [t])
 const newFlags = async (db: Db, job: string) => Object.fromEntries((await db.all<{ company: string; watch_new: number }>('SELECT company, watch_new FROM leads WHERE scan_job_id = ? ORDER BY company', [job])).map(r => [r.company, Number(r.watch_new)]))
 
 bothEngines('#883 a company one play has mailed is not mailed, or counted as new, again by another play of the account (production play run)', async ({ db }) => {

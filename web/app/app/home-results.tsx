@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { useEffect, useState } from 'react'
 import type { HomeResults } from '@/lib/outreach/home-results'
 import type { HomeReady } from '@/lib/outreach/home-ready'
-import { homeWindowHeading, homeWindowScope, latestLeadsCount } from '@/lib/outreach/hold-words'
+import { bySignalLeadsNote, homeWindowHeading, homeWindowScope, latestLeadsCount } from '@/lib/outreach/hold-words'
 import { signalLabel, bySignalFootnote } from '@/lib/outreach/signal-label'
 import RetrySearch from './leads/retry-search'
 import { unfinishedRuns, type UnfinishedRun } from '@/lib/scan/unfinished-runs'
@@ -35,9 +35,9 @@ function UnfinishedSearches({ runs, jobs }: { runs: UnfinishedRun[]; jobs: unkno
     if (!job || typeof job !== 'object' || !('id' in job) || typeof job.id !== 'string' || !('query' in job) || typeof job.query !== 'string') continue
     const query = job.query.trim().replace(/\s+/g, ' ')
     briefs.set(job.id, query.length > 120 ? query.slice(0, 117).trimEnd() + '…' : query)
-    // Only the server knows whether the original offer or legacy seller is present.
+    // Only the server says whether Try again has a saved request to send.
     // An older response without the flag still lets the member review the search.
-    if (job.query && 'has_retry_offer' in job && job.has_retry_offer === true &&
+    if (job.query && 'can_retry' in job && job.can_retry === true &&
         (!('error' in job) || job.error !== 'discovery_save_failed')) retryable.add(job.id)
   }
   // Explain each remedy once. The newest affected group comes first.
@@ -55,10 +55,13 @@ function UnfinishedSearches({ runs, jobs }: { runs: UnfinishedRun[]; jobs: unkno
       </summary>
       {groups.map(kind => {
         const rows = runs.filter(u => action(u) === kind)
+        // A review row with a request shown came from an answer without the Try again flag, so its reason is not known.
         const reason = kind === 'storage' ? rows[0].text : kind === 'limit'
           ? (rows.length === 1 ? 'This search hit its spending limit.' : 'These searches hit their spending limits.')
           : kind === 'review'
-            ? 'Retry is unavailable. Review the original search before starting another.'
+            ? rows.some(u => briefs.get(u.id)) ? 'Review the original search before starting another.'
+              : rows.length === 1 ? 'This search was saved without its request, so it can’t run again. Review it, then start a new search.'
+                : 'These searches were saved without their requests, so they can’t run again. Review them, then start a new search.'
             : (rows.length === 1 ? 'A problem interrupted this search.' : 'A problem interrupted these searches.') + ' Retrying uses the original request.'
         return <div key={kind} className="home-group">
           <p id={`search-${kind}`}>{reason}</p>
@@ -165,7 +168,7 @@ export default function HomeResultsPanel() {
               <td data-label="Replied">{s.replied ?? 'Unknown'}</td><td data-label="Interested">{s.interested ?? 'Unknown'}</td>
             </tr>)}</tbody>
           </table></div>
-          <p className="home-count">{bySignalFootnote(t.leads, r.companies, r.unnamed_leads)}. The lead count includes a company once for each search that found it. Contacted counts sent emails. Replied and Interested count conversations.</p>
+          <p className="home-count">{bySignalFootnote(t.leads, r.companies, r.unnamed_leads)}. {bySignalLeadsNote}</p>
         </div>}
         <div className="home-activity">
           {r.latest_leads.length > 0 && <div className="home-column">
