@@ -8,6 +8,7 @@ import { rateLimit } from '@/lib/rate-limit'
 import { approve, leadEvidenceState, testFixtureSend, OutreachError } from '@/lib/outreach/service'
 import { createSequence, editSequenceStep, approveSequence, sequenceAnalytics, sequenceStatusByLead, sequenceStepsView, testAddresses, acceptAutoSequencePolicy, revokeAutoSequencePolicy, AUTO_SEQUENCE_POLICY, AUTO_SEQUENCE_POLICY_TEXT, autoSequencePolicyAccepted, setTestAddresses, SequenceError, resolveSequenceUncertain, resumeSequences } from '@/lib/outreach/sequences'
 import { addLinkedinStep, createLinkedinSteps, isLinkedinStepKind, linkedinStepsPage, linkedinTouchCount, markLinkedinStep, recordLinkedinReply, removeLinkedinStep } from '@/lib/outreach/linkedin-steps'
+import { markUnreadChecked, sequencesListOrder, SEQUENCES_LISTED } from '@/lib/outreach/mailbox'
 import { isJobId } from '@/lib/outreach/scan-drafts'
 import { captureError } from '@/lib/ops/errors'
 import { sqliteDb } from '@/lib/db/client'
@@ -27,7 +28,7 @@ export async function GET(req?: NextRequest) {
   const touchesFor = req?.nextUrl?.searchParams.get('linkedin_touches_for') ?? null
   if (touchesFor !== null) return isJobId(touchesFor) ? NextResponse.json({ linkedin_touches: await linkedinTouchCount(sqliteDb(db), user.tenantId, touchesFor) }) : NextResponse.json({ error: 'Bad request' }, { status: 400 })
   const li = await linkedinStepsPage(sqliteDb(db), user.tenantId)
-  const rows = db.prepare('SELECT id, message_id, lead_id, to_email, status, stop_reason FROM sequences WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 200').all(user.tenantId) as { id: string; status: string; lead_id: string; message_id: string }[]
+  const rows = db.prepare(`SELECT id, message_id, lead_id, to_email, status, stop_reason FROM sequences WHERE tenant_id = ? ORDER BY ${sequencesListOrder(db, user.tenantId)} LIMIT ${SEQUENCES_LISTED}`).all(user.tenantId) as { id: string; status: string; lead_id: string; message_id: string }[]
   const sequences = rows.map(s => ({ ...s, stop_reason: displayStopReason((s as { stop_reason?: string | null }).stop_reason), evidence_state: leadEvidenceState(db, user.tenantId, s.lead_id), currentness_held: (()=>{const m=db.prepare('SELECT to_email,test FROM outreach_messages WHERE id=? AND tenant_id=?').get(s.message_id,user.tenantId) as {to_email:string;test:number}|undefined;return !(m&&testFixtureSend(db,user.tenantId,m))&&currentnessHeld(db,user.tenantId,s.lead_id)})(), steps: sequenceStepsView(db, user.tenantId, s as { id: string; message_id: string; status: string }) }))
   const campaigns = db.prepare('SELECT DISTINCT j.id,j.query FROM scan_jobs j JOIN leads l ON l.scan_job_id = j.id JOIN outreach_messages m ON m.lead_id = l.id AND m.tenant_id = j.user_id WHERE j.user_id = ? ORDER BY j.created_at DESC LIMIT 50').all(user.tenantId) as { id: string; query: string }[]
   const { scheduler, gates } = schedulerReadiness(db, user.tenantId)
@@ -73,6 +74,11 @@ export async function POST(req: NextRequest) {
       const before = getState(db, user.tenantId)
       resumeSequences(db,user.tenantId)
       if (before.paused || before.pause_reason !== null) await audit(user, req, { action: 'sequence.resumed', resource: 'sequences' })
+      return NextResponse.json({ ok: true })
+    }
+    if (b?.action === 'unread_checked') {
+      if (markUnreadChecked(db, user.tenantId, { mailbox: b.mailbox, count: b.count, ids: b.ids }) === 'stale') return NextResponse.json({ error: 'unread_changed' }, { status: 409 })
+      await audit(user, req, { action: 'sequence.unread_checked', resource: 'sequences' })
       return NextResponse.json({ ok: true })
     }
     // #1039: manual LinkedIn steps. The person does them on LinkedIn; these only record what they say they did.

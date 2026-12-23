@@ -33,7 +33,7 @@ import { recheckSendAuthority } from './send-authority.ts'
 import { countryOfSite, phoneKey, toE164 } from './phone.ts'
 import { revokeAll } from './ledger.ts'
 import { readAccountMarket } from '../settings/search-market-store.ts'
-import { sendingMailbox, smtpCredentials, smtpSenderStillCurrent, type SendingMailbox } from './mailbox.ts'
+import { sendingMailbox, smtpCredentials, smtpFollowupWait, smtpSenderStillCurrent, type SendingMailbox } from './mailbox.ts'
 import { sendSmtpMessage, SmtpDeliveryError } from '../email/smtp-connect.ts'
 
 import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
@@ -983,7 +983,7 @@ export function resolveUncertain(db: Database.Database, tenantId: string, id: st
   if (!m) throw new OutreachError('not_found')
   if (m.status !== 'uncertain') throw new OutreachError('not_uncertain')
   if (as === 'sent') db.prepare("UPDATE outreach_messages SET status = 'sent', sent_at = ?, error = NULL WHERE id = ? AND status = 'uncertain'").run(nowS(d), id)
-  else db.prepare("UPDATE outreach_messages SET status = 'approved', error = NULL WHERE id = ? AND status = 'uncertain'").run(id) // approved_hash is still checked at send
+  else db.prepare("UPDATE outreach_messages SET status = 'approved', smtp_message_id = NULL, error = NULL WHERE id = ? AND status = 'uncertain'").run(id) // approved_hash is still checked at send; a retry names its own Message-ID
 }
 
 export function composeBody(body: string, s: Settings, unsubUrl: string): string {
@@ -1185,7 +1185,8 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
   const hadLaunch = tableExists(db, 'autopilot_launch_policy') && !!db.prepare('SELECT 1 FROM autopilot_launch_policy WHERE tenant_id = ?').get(tenantId)
   const hadSettings = tableExists(db, 'autopilot_settings') && !!db.prepare('SELECT 1 FROM autopilot_settings WHERE tenant_id = ?').get(tenantId)
   const release = (code: string): never => {
-    db.prepare("UPDATE outreach_messages SET status = 'approved', claimed_at = NULL, error = ? WHERE id = ? AND status = 'sending'").run(code, id)
+    // A released message did not leave, so it carries no Message-ID: a retry through another transport starts its own thread.
+    db.prepare("UPDATE outreach_messages SET status = 'approved', claimed_at = NULL, smtp_message_id = NULL, error = ? WHERE id = ? AND status = 'sending'").run(code, id)
     throw new OutreachError(code)
   }
   const m = getMsg(db, tenantId, id)!
@@ -1287,6 +1288,12 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
       const why = smtpSenderStillCurrent(db, tenantId, smtp)
       if (why) release(why)
       if (d.expectSender !== undefined && d.expectSender.toLowerCase() !== smtp.email.toLowerCase()) release('sender_changed')
+      // The first email of an approved set leaves only while this mailbox was read recently, as at approval: the set's
+      // follow-ups go out on the strength of replies being read.
+      if (tableExists(db, 'sequences') && db.prepare("SELECT 1 FROM sequences WHERE tenant_id = ? AND message_id = ? AND status = 'approved'").get(tenantId, id)) {
+        const wait = smtpFollowupWait(db, tenantId, smtp.email, nowS(d))
+        if (wait) release(wait)
+      }
     }
     const master = d.master ?? getMasterKey()
     const unsubUrl = unsubscribeUrl(master)
@@ -1301,6 +1308,9 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
       fromName: settings!.sender_name, fromEmail: smtp.email, to: m.to_email, subject: m.subject,
       body: composeBody(m.body, settings!, unsubUrl), messageId, unsubscribeUrl: unsubUrl, date: new Date(nowS(d) * 1000),
     }), 'utf8')
+    // Recorded before the handoff, so an attempt whose outcome is never learned (an interrupted worker included) still names
+    // the Message-ID its follow-ups would thread under if the person confirms it was delivered.
+    db.prepare("UPDATE outreach_messages SET smtp_message_id = ? WHERE id = ? AND status = 'sending'").run(messageId, id)
     try {
       await sendSmtpMessage(creds, { envelope: { from: smtp.email, to: m.to_email }, raw }, {
         ...d.smtp,
@@ -1315,11 +1325,6 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
     }
     if (m.test) console.log('outreach TEST MODE send', id, m.to_email)
     db.prepare("UPDATE outreach_messages SET status = 'sent', sent_at = ?, smtp_message_id = ?, error = NULL WHERE id = ? AND status = 'sending'").run(nowS(d), messageId, id)
-    // A sequence approved while the workspace still sent through Gmail: its later steps go out only through the Gmail
-    // connection, in the first email's Gmail thread (sequences.ts runSequences), and this email has neither. The set is
-    // stopped here with that reason, so it is not left waiting on steps that could never send.
-    if (tableExists(db, 'sequences') && db.prepare("UPDATE sequences SET status = 'stopped', stop_reason = 'followups_need_google' WHERE tenant_id = ? AND message_id = ? AND status IN ('approved','active')").run(tenantId, id).changes > 0 && tableExists(db, 'autopilot_audit'))
-      db.prepare("INSERT INTO autopilot_audit (id, tenant_id, lead_id, message_id, action, detail, created_at) VALUES (?, ?, ?, ?, 'sequence_stopped', 'followups_need_google', ?)").run(randomBytes(12).toString('hex'), tenantId, m.lead_id, id, nowS(d))
     return 'sent'
   }
 
