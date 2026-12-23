@@ -18,6 +18,10 @@ const TOGETHER = 3
 // it has out, each up to two minutes (hermes-search.ts), and the search then needs a minute to finish in.
 const LONGEST_MS = 15 * 60_000
 const LEAVES_MS = 3 * 60_000
+// A search renews its lease (lib/scan/store.ts STALE_RUNNING_S, never under about three minutes) at each question and each step of
+// its research, and one whose lease runs out is taken for a dead one and ended. Once its research is done it waits for this read
+// alone, and the host can send nothing for minutes (a site that asks for a minute between requests), so the read renews it this often.
+export const LEASE_RENEW_MS = 30_000
 
 export interface ListRead { sites: number; read: number; with_person: number; with_email: number; not_saved: number; stopped: string | null; ms: number }
 
@@ -69,9 +73,10 @@ export interface ReadShare { usd: number; spent: () => number; worst: (prompt: s
 
 /** Reads a list's companies' team pages and sends the checked people back to the search host. Never throws for one company: a
  *  failed question or a row the host did not keep is counted. It stops, saying why, when `ask` throws something `goOn` refuses
- *  (a refused budget or an unknown charge), when a question could take it past its share, when the search is stopped, when the
- *  host's answer ends before its last line, or after LONGEST_MS. */
-export async function readListTeams(listId: string, ask: TeamAsk, o: { goOn: (error: unknown) => boolean; share?: ReadShare; signal?: AbortSignal; within?: number; most?: number; fetch?: typeof fetch; jobId?: string; together?: number }): Promise<ListRead> {
+ *  (a refused budget or an unknown charge), when a question could take it past its share, when the search is stopped or `renew`
+ *  (the search's lease, every LEASE_RENEW_MS while the read runs) fails, when the host's answer ends before its last line, or
+ *  after LONGEST_MS. */
+export async function readListTeams(listId: string, ask: TeamAsk, o: { goOn: (error: unknown) => boolean; share?: ReadShare; signal?: AbortSignal; within?: number; most?: number; fetch?: typeof fetch; jobId?: string; together?: number; renew?: () => Promise<void> }): Promise<ListRead> {
   const began = Date.now(), get = o.fetch ?? fetch
   const done: ListRead = { sites: 0, read: 0, with_person: 0, with_email: 0, not_saved: 0, stopped: null, ms: 0 }
   const stop = new AbortController()
@@ -91,7 +96,7 @@ export async function readListTeams(listId: string, ask: TeamAsk, o: { goOn: (er
   }
   // A question is asked only when its worst cost fits the share beside what is spent and what the questions still out may cost,
   // so questions asked at once cannot together pass it.
-  let out = 0, refused: unknown = null
+  let out = 0, refused: unknown = null, lost = false
   const asking: TeamAsk = async (prompt, batch) => {
     if (!o.share) return ask(prompt, batch)
     const worst = o.share.worst(prompt)
@@ -99,6 +104,7 @@ export async function readListTeams(listId: string, ask: TeamAsk, o: { goOn: (er
     out += worst
     try { return await ask(prompt, batch) } finally { out -= worst }
   }
+  const renewing = o.renew && setInterval(() => { o.renew!().catch(() => { lost = true; stop.abort() }) }, LEASE_RENEW_MS)
   try {
     const answer = await get(`${searchHost()}/companies/${listId}/pages`, { method: 'POST', headers: authorized(), body: JSON.stringify({ most: o.most ?? LIST_READ_MOST }), signal })
     if (!answer.ok || !answer.body) { done.stopped = `host_${answer.status}`; return done }
@@ -125,8 +131,9 @@ export async function readListTeams(listId: string, ask: TeamAsk, o: { goOn: (er
     if (!ended) done.stopped = 'host_stream_cut'
   } catch (thrown) {
     const error = refused ?? thrown
-    done.stopped = refused === null && signal.aborted ? (o.signal?.aborted ? 'search_stopped' : 'took_too_long') : error instanceof Error && /^[a-z_:]{1,60}$/.test(error.message) ? error.message : 'failed'
+    done.stopped = refused === null && signal.aborted ? (o.signal?.aborted || lost ? 'search_stopped' : 'took_too_long') : error instanceof Error && /^[a-z_:]{1,60}$/.test(error.message) ? error.message : 'failed'
   } finally {
+    if (renewing) clearInterval(renewing)
     stop.abort()
     done.ms = Date.now() - began
     console.info(JSON.stringify({ type: 'company_list_team_read', job_id: o.jobId, ...done }))

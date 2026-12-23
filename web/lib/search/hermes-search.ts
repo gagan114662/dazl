@@ -787,7 +787,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
           teamReading = readListTeams(found.list.id, prompt => analyze(prompt, deps.signal, usage, deps.maxUsd ?? 1, 'buyer_team_read').then(String), {
             share: { usd: (deps.maxUsd ?? 1) * TEAM_READ_SHARE, spent: () => stageUse.get(usage)?.buyer_team_read?.usd ?? 0, worst: prompt => modelCostUsd(TEAM_READ_MODEL, prompt + 'x'.repeat(4096), MAX_TOKENS) },
             goOn: error => (error instanceof CompletionRejected && !(error instanceof ResearchInterrupted)) || (error instanceof Error && error.message === 'model_response_invalid'),
-            signal: deps.signal, jobId: deps.jobId, within: deps.timeLeft?.() })
+            signal: deps.signal, jobId: deps.jobId, within: deps.timeLeft?.(), renew: pulse })
         }
         return found?.best ?? []
       })
