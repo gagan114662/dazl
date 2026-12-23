@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
 import { crawlJob, type Get } from '../lib/connectors/sitecrawl.ts'
+import { countryStreet, countryStreetScope } from '../lib/connectors/country-street-address.ts'
 import { migrateConnectors } from '../lib/connectors/store.ts'
 import { createQueryJob, migrateScan } from '../lib/scan/store.ts'
 
@@ -25,9 +26,18 @@ const orca = {
   quote: '1341 W Mockingbird Ln #600W, Dallas, TX, 75247, United States',
   email: 'hello@softwareorca.com',
 }
+const toi = {
+  company: 'Toi Labs',
+  sourceTitle: 'TOI LABS, INC.',
+  site: 'toilabs.com',
+  source: 'https://taggs.hhs.gov/Detail/RecipDetail?arg_EntityId=recxsWnBYPFyQePrVtYUSA%3D%3D',
+  street: '128 King Street Unit 300 San Francisco, CA 94107',
+  quote: '128 KING ST UNIT 300 SAN FRANCISCO, CA 94107-1905',
+  email: 'info@toilabs.com',
+}
 type Fixture = typeof konverge
 
-async function run(fixture: Fixture, where: string[], { linked = false, quote = fixture.quote, heading = 'Address', otherSection = '' } = {}) {
+async function run(fixture: Fixture, where: string[], { linked = false, quote = fixture.quote, heading = 'Address', otherSection = '', headless = false } = {}) {
   const { company, sourceTitle, site, source, street, email } = fixture
   const contact = `https://${site}/contact-us/`
   const href = linked ? `<a href="https://www.${site}/">www.${site}/</a>` : ''
@@ -38,7 +48,11 @@ async function run(fixture: Fixture, where: string[], { linked = false, quote = 
     if (request.hostname === site) {
       if (request.pathname === '/robots.txt') body = 'User-agent: *\nDisallow:'
       if (request.pathname === '/') body = `<h1>${company}</h1><a href="${contact}">Contact us</a>`
-      if (url === contact) body = `<h1>Contact us</h1>${otherSection}<h3>${heading}</h3><p>${street}</p><h3>General inquiries</h3><p><a href="mailto:${email}">${email}</a></p>`
+      if (url === contact) {
+        const address = `<p>${street}</p>`
+        const mailbox = `<p><a href="mailto:${email}">${email}</a></p>`
+        body = headless ? `${otherSection}${address}${mailbox}` : `<h1>Contact us</h1>${otherSection}<h3>${heading}</h3>${address}<h3>General inquiries</h3>${mailbox}`
+      }
     }
     return { status: body === undefined ? 404 : 200, body: body ?? '', finalUrl: url }
   }
@@ -74,6 +88,11 @@ test('#2259: a US-wide guess keeps the inbox when its ZIP address matches the di
   assert.deepEqual(await run(orca, ['United States']), kept(orca, 'name_probe'))
 })
 
+test('#2259: a compact address without a city-region comma still keeps the corroborated inbox', async () => {
+  const compact = { ...toi, street: toi.street.replace(', CA', ' CA') }
+  assert.deepEqual(await run(compact, ['United States']), kept(toi, 'name_probe'))
+})
+
 test('#2259: a name-only guess cannot use the same in-country address without an independent tie', async () => {
   assert.deepEqual(await run(konverge, ['Canada'], { quote: 'Konverge Digital Solutions' }), [])
 })
@@ -82,10 +101,40 @@ test('#2259: a guess does not use a directory address that gives another suite a
   assert.deepEqual(await run(konverge, ['Canada']), [])
 })
 
+test('#2259: a guessed street match cannot borrow another ZIP code or omit it', async () => {
+  for (const quote of [orca.quote.replace('75247', '75248'), orca.quote.replace(', 75247', '')]) {
+    assert.deepEqual(await run(orca, ['United States'], { quote }), [], quote)
+  }
+})
+
+test('#2259: a publisher link does not override the distinct suite printed by the same directory', async () => {
+  assert.deepEqual(await run(konverge, ['Canada'], { linked: true }), [])
+})
+
+test('#2259: a single unheaded contact address counts, while a list without labels does not', async () => {
+  const options = { linked: true, quote: 'Konverge Digital Solutions', headless: true }
+  assert.deepEqual(await run(konverge, ['Canada'], options), kept(konverge, 'evidence_link_domain_label'))
+  // Kinaxis's Canadian headquarters is a different address in the same country.
+  const otherSection = '<p>3199 Palladium Drive, Ottawa, ON K2T 0N9</p>'
+  assert.deepEqual(await run(konverge, ['Canada'], { ...options, otherSection }), [])
+})
+
 test('#2259: a linked Canadian office is not proof of the United States', async () => {
-  assert.deepEqual(await run(konverge, ['United States'], { linked: true }), [])
+  assert.deepEqual(await run(konverge, ['United States'], { linked: true, quote: 'Konverge Digital Solutions' }), [])
 })
 
 test('#2259: an address nested under a client heading is not the site owner’s office', async () => {
-  assert.deepEqual(await run(konverge, ['Canada'], { linked: true, otherSection: '<h2>Clients</h2>' }), [])
+  assert.deepEqual(await run(konverge, ['Canada'], { linked: true, quote: 'Konverge Digital Solutions', otherSection: '<h2>Clients</h2>' }), [])
+})
+
+test('#2259: a state abbreviation needs a compatible ZIP, not the name of a large city', () => {
+  const address = '8500 Whittier Blvd, Pico Rivera, CA 90660'
+  assert.equal(countryStreet(address, 'US')?.postal, '90660')
+  assert.equal(countryStreet(address.replace('90660', '04109'), 'US'), null)
+})
+
+test('#2259: the fallback scope never broadens a city, state, province or mixed request', () => {
+  for (const where of [['Dallas, TX'], ['Texas'], ['Ontario'], ['Toronto, Canada'], ['United States', 'Canada']]) {
+    assert.equal(countryStreetScope(where), null, where.join(', '))
+  }
 })

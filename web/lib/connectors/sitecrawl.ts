@@ -1490,16 +1490,14 @@ function subpageLocationFacts(url: string, body: string, readCountryAddresses = 
   return { url, headed: /<h[1-6]\b/i.test(visibleMarkup), statements, offices, footerOffices, hiringMarkets, ...(readCountryAddresses ? { countryAddresses: countryAddressBlocks(url, body) } : {}) }
 }
 
-const COUNTRY_CONTACT_PATH = /\/(?:contact(?:-us)?|locations?|offices?)(?:\/|$)/i
-const COUNTRY_ADDRESS_HEADING = /^(?:(?:our|office|mailing|street|postal) address|address|head ?office|headquarters|hq|main office|our (?:office|offices|location|locations)|location|visit us|find us|where to find us|contact(?: us| information| details)?)[.!:]?$/i
 
 type CountryAddressBlock = { line: string; heading: string; underForeignHeading: boolean; standalone?: true }
 
 function countryAddressBlocks(url: string, body: string): CountryAddressBlock[] {
   const path = new URL(url).pathname
-  const contactPage = COUNTRY_CONTACT_PATH.test(path)
+  const addressPage = OWN_ADDRESS_PAGE.test(path)
   const aboutPage = /\/(?:about|about-us)(?:\/|$)/i.test(path)
-  if (path !== '/' && !contactPage && !aboutPage) return []
+  if (path !== '/' && !addressPage) return []
   const markup = visibleMarkup(visibleHtml(body, { quotes: true }))
   const headed = /<h[1-6]\b/i.test(markup)
   if (aboutPage && headed) return []
@@ -1515,7 +1513,7 @@ function countryAddressBlocks(url: string, body: string): CountryAddressBlock[] 
       blocks.push({ line, heading: headings.at(-1)?.text ?? '', underForeignHeading: headings.some(h => FOREIGN_FOOTER_SECTION.test(h.text) || FOREIGN_SUBJECT.test(h.text)) })
     }
   }
-  if (!headed && (contactPage || aboutPage)) {
+  if (!headed && addressPage) {
     const lines = [...new Set(blocks.map(b => b.line).filter(line => countryStreet(line, 'US') || countryStreet(line, 'CA')))]
     if (lines.length === 1) return [{ line: lines[0], heading: '', underForeignHeading: false, standalone: true }]
   }
@@ -1553,11 +1551,12 @@ function linkedCountryIdentity(html: string, url: string, site: string, company:
 function countryLocationProof(pages: LocationPage[], scope: NonNullable<ReturnType<typeof countryStreetScope>>, company: string, evidence: string, linked: boolean): LocationProof | undefined {
   const key = norm(company)
   for (const { url, countryAddresses } of pages) {
+    const home = new URL(url).pathname === '/'
     for (const { line, heading, underForeignHeading, standalone } of countryAddresses ?? []) {
       if (underForeignHeading || FOREIGN_SUBJECT.test(line)) continue
       const named = /^([^,:]{3,160})(?:,|:| (?:is )?(?:located|based) at)\s+(\d.*)$/i.exec(line)
       const ownName = !!named && norm(named[1]) === key
-      if (!ownName && !standalone && !COUNTRY_ADDRESS_HEADING.test(heading) && norm(heading) !== key) continue
+      if (!ownName && !standalone && !OWN_ADDRESS_HEADING.test(heading) && (home || norm(heading) !== key)) continue
       const address = countryStreet(ownName ? named[2] : line, scope)
       if (!address) continue
       // The address places the site. It cannot identify a namesake on a country-wide search.
@@ -1674,7 +1673,8 @@ function siteLocationProof(pages: LocationPage[], where: string[], company: stri
     // about page with headings is not read here: its addresses are not grouped by heading, so nothing ties one to the business.
     // The heading or the lone line is what ties the address to the business, so the place check is told it is bound; the address
     // must still agree with the requested place, and an address elsewhere proves nothing, so a namesake stays refused.
-    if (OWN_ADDRESS_PAGE.test(new URL(url).pathname)) {
+    // A country-wide street block needs the separate identity check below; matching the scan's country alone cannot place this lead.
+    if (!countryStreetScope(where) && OWN_ADDRESS_PAGE.test(new URL(url).pathname)) {
       const lines = [...new Set(statements.filter(addressLine))]
       if (!headed && lines.length === 1 && agrees(lines[0], true)) return { url, excerpt: lines[0] }
       const office = offices.find(({ heading, address }) => (OWN_ADDRESS_HEADING.test(heading.trim()) || norm(heading) === key) &&
@@ -1723,7 +1723,7 @@ function siteLocationProof(pages: LocationPage[], where: string[], company: stri
 // always finite and positive (crawlBudgetBound): invalid or non-positive inputs become CRAWL_BUDGET_MS, never an unbounded crawl.
 // The return names which bound stopped the crawl (stoppedBy); a budget stop before the homepage reads reason 'time_budget', a caller
 // abort reads reason 'aborted', and both are treated as unread.
-export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(url, 0, TIMEOUT_MS, guardedLookup, opts?.signal, opts?.noRedirect), gapMs = GAP_MS, expectName?: string, social = false, signal?: AbortSignal, onPage?: (html: string, url: string, status: number) => void, buyerRoles?: string, budgetMs: number = CRAWL_BUDGET_MS, buyerDiscovery: { ownAbout: boolean; authorizedHints?: readonly string[]; countryAddresses?: boolean } | null = null): Promise<{ found: Found[]; reason: string; pages: number; tech?: TechHit[]; homeObs?: Observability; homeNorm?: string; homeText?: string; homeHeading?: string; locationPages?: LocationPage[]; stoppedBy?: 'pages' | 'time' | 'aborted'; buyerPages?: number; linkedinPeople?: string | null; allowsExactPage?: (page: URL) => boolean; withoutHint?: { url: string; found: Found[]; reason: string } }> {
+export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(url, 0, TIMEOUT_MS, guardedLookup, opts?.signal, opts?.noRedirect), gapMs = GAP_MS, expectName?: string, social = false, signal?: AbortSignal, onPage?: (html: string, url: string, status: number) => void, buyerRoles?: string, budgetMs: number = CRAWL_BUDGET_MS, buyerDiscovery: { ownAbout: boolean; authorizedHints?: readonly string[] } | null = null, readCountryAddresses = false): Promise<{ found: Found[]; reason: string; pages: number; tech?: TechHit[]; homeObs?: Observability; homeNorm?: string; homeText?: string; homeHeading?: string; locationPages?: LocationPage[]; stoppedBy?: 'pages' | 'time' | 'aborted'; buyerPages?: number; linkedinPeople?: string | null; allowsExactPage?: (page: URL) => boolean; withoutHint?: { url: string; found: Found[]; reason: string } }> {
   const origin = `https://${site}`
   const stopped = () => signal?.aborted ?? false
   const deadline = Date.now() + crawlBudgetBound(budgetMs)
@@ -1801,7 +1801,7 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
         crawlOrigin = land.origin
       } }
     const found = new Map<string, Found>(); let pages = 1, buyerPages = 0
-    const locationPages: LocationPage[] = [subpageLocationFacts(home.finalUrl, home.body, buyerDiscovery?.countryAddresses)]
+    const locationPages: LocationPage[] = [subpageLocationFacts(home.finalUrl, home.body, readCountryAddresses)]
     onPage?.(home.body, home.finalUrl, home.status)
     for (const f of [...extractContacts(home.body, home.finalUrl, site), ...extractPeople(home.body, home.finalUrl, buyerRoles)]) found.set(f.kind + f.value, f)
     const homePage = new URL(home.finalUrl)
@@ -1869,7 +1869,7 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
       const citedOnly = p === citedAbout && p !== linkedAbout
       if (citedOnly) citedOnlyUrl = r.finalUrl
       onPage?.(r.body, r.finalUrl, r.status)
-      if (!citedOnly && r.finalUrl.length <= 500 && (page.hostname.replace(/^www\./, '') === site.replace(/^www\./, '') || page.origin === crawlOrigin)) locationPages.push(subpageLocationFacts(r.finalUrl, r.body, buyerDiscovery?.countryAddresses))
+      if (!citedOnly && r.finalUrl.length <= 500 && (page.hostname.replace(/^www\./, '') === site.replace(/^www\./, '') || page.origin === crawlOrigin)) locationPages.push(subpageLocationFacts(r.finalUrl, r.body, readCountryAddresses))
       if (buyerPage) buyerPages++
       // Require the exact directory name, and preserve extractPeople's role/anti-quote rules.
       const people = extractPeople(r.body, r.finalUrl, buyerRoles)
@@ -2421,7 +2421,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         }
         const remaining = shared ? Math.max(1, shared.deadline - Date.now()) : crawlBudgetMs
         const r = await crawlSite(cand, boundedGet, deps.gapMs, company, !nativeOnly && (deps.env ?? process.env).SITECRAWL_SOCIAL === '1', deps.signal, onPage, buyerRoles, remaining,
-          { ownAbout: companyFirstContacts, authorizedHints, countryAddresses: countryScope !== null })
+          companyFirstContacts ? { ownAbout: true, authorizedHints } : null, countryScope !== null)
         // A per-lead hint is optional. If its replay reaches the shared host
         // deadline before the homepage, keep the completed ordinary crawl and
         // its strict checked-page map instead of turning this lead into an
