@@ -8,6 +8,19 @@ export function leadContactContext(db:Database.Database,tenant:string,lead:strin
  const r=db.prepare('SELECT r.input_json FROM source_reviews r JOIN leads l ON l.id=r.lead_id JOIN scan_jobs j ON j.id=l.scan_job_id AND j.id=r.job_id WHERE r.tenant_id=? AND r.lead_id=? AND j.user_id=? ORDER BY r.checked_at DESC, r.id DESC LIMIT 1').get(tenant,lead,tenant) as {input_json:string}|undefined
  return readContactContext(r?.input_json ?? '{}')
 }
+export function leadContactContexts(db: Database.Database, tenantId: string, ids: readonly string[]): Map<string, ContactContext | null> {
+  const contexts = new Map<string, ContactContext | null>()
+  if (!ids.length || !tableExists(db, 'source_reviews')) return contexts
+  const keys = JSON.stringify(Object.fromEntries(ids.map(id => [id, true])))
+  const rows = db.prepare(`SELECT r.lead_id, r.input_json FROM source_reviews r
+    JOIN leads l ON l.id = r.lead_id AND l.scan_job_id = r.job_id
+    JOIN scan_jobs j ON j.id = l.scan_job_id AND j.user_id = ?
+    WHERE r.tenant_id = ? AND r.lead_id IN (SELECT key FROM json_each(?))
+    ORDER BY r.checked_at DESC, r.id DESC`).all(tenantId, tenantId, keys) as { lead_id: string; input_json: string }[]
+  for (const row of rows) if (!contexts.has(row.lead_id)) contexts.set(row.lead_id, readContactContext(row.input_json))
+  return contexts
+}
+
 export function contactPurposeRestricted(db:Database.Database,tenant:string,lead:string,email:string):boolean {
  const l=db.prepare('SELECT l.contact,l.source_url,l.evidence_excerpt FROM leads l JOIN scan_jobs j ON j.id=l.scan_job_id WHERE l.id=? AND j.user_id=?').get(lead,tenant) as {contact:string|null;source_url:string;evidence_excerpt:string|null}|undefined
  if(!l)return false

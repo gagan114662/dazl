@@ -1,6 +1,6 @@
 'use client'
-// The Leads list: one line per lead, never wrapping (owner decision 2026-12-12: lists, not cards). Company, person,
-// signal with its date, fit, email status, and at most ONE small pill. A row has no buttons: clicking it (or Enter on
+// The Leads list uses one compact row per lead (owner decision 2026-12-12: lists, not cards). Long hold reasons can wrap in the fixed Status column.
+// A row has no action buttons: clicking it (or Enter on
 // the company) opens the lead beside the list, where its proof and every action live. A row can be ticked (#1038); the
 // bar for ticked rows is leads-bulk-bar.tsx, which runs the same single-lead requests as the panel. Sortable by fit and date; the
 // choice survives reloads via leads-table-sort.ts. On a phone only the company and person columns show.
@@ -193,7 +193,7 @@ export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approve
                     : research ? <span className={quiet} data-testid="research-only-status">Research only</span>
                     : approved[l.id] || drafted?.has(l.id) ? <span className={quiet}>Approved</span>
                     : drafted == null ? <span className={quiet}>couldn&apos;t load</span>
-                    : <LeadHeatBadge lead={l} showHold />}
+                    : <LeadHeatBadge lead={l} />}
                 </td>
               </tr>,
               // What a bulk action did to this lead, on a line of its own: never cut short, and shown at every width.

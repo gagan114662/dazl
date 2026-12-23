@@ -362,7 +362,7 @@ for (const [alreadyNamed, mailbox] of [[false, 'office'], [false, 'dana.ruiz'], 
   assert.equal(discoverApprove(contactLead, new Date(Date.now())).ok, hasPersonalAddress || companyInbox)
 })
 
-test('#1726 exhausted judge budget saves the held lead and its reason', async () => {
+test('#1726 and #1980: a saved work address gets routing evidence without lifting source review', async t => {
   const db = new Database(':memory:')
   try {
     const master = randomBytes(32)
@@ -371,7 +371,10 @@ test('#1726 exhausted judge budget saves the held lead and its reason', async ()
     const id = createQueryJob(db, 'T', { query: 'Local clinics opening a second office' })
     const job = claimKeyedJob(db, id)
     assert.ok(job)
-    const candidate = lead({})
+    const domain = 'northwind-dental.example'
+    const source = `https://${domain}/team`
+    const candidate = lead({ email: `dana.ruiz@${domain}`, email_source_url: source })
+    t.mock.method(Resolver.prototype, 'resolveMx', async () => [{ exchange: 'aspmx.l.google.com', priority: 1 }])
     let providerCalls = 0
     assert.equal(await runJob(db, job, {
       master, discover: true, enrichImpl: null,
@@ -381,7 +384,10 @@ test('#1726 exhausted judge budget saves the held lead and its reason', async ()
       },
       discoverImpl: async () => ({
         leads: [candidate],
-        seen: [{ url: candidate.evidence_url, title: candidate.company, page_age: null, text: candidate.evidence_quote! }],
+        seen: [
+          { url: candidate.evidence_url, title: candidate.company, page_age: null, text: candidate.evidence_quote! },
+          { url: source, title: 'Northwind Dental team', page_age: null, text: `Dana Ruiz, Practice Owner. Email: ${candidate.email}.` },
+        ],
         // the run's budget is 80% of its US$1.50 reserve, US$1.20, since 6e2beccc lifted the old US$1 ceiling: this leaves less
         // than one judgement's reserve
         usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, searches: 1, requests: 1, usd: 1.199 },
@@ -391,6 +397,9 @@ test('#1726 exhausted judge budget saves the held lead and its reason', async ()
     assert.equal(providerCalls, 0)
     const row = db.prepare('SELECT review_reason, timing_note FROM leads WHERE scan_job_id = ?').get(id)
     assert.deepEqual(row, { review_reason: 'source_review_required', timing_note: 'Proof not checked (spend cap).' })
+    assert.deepEqual(db.prepare(`SELECT e.value, e.source_url FROM lead_enrichments e JOIN leads l ON l.id = e.lead_id
+      WHERE e.tenant_id = 'T' AND l.scan_job_id = ? AND e.kind = 'deliverability'`).all(id),
+    [{ value: `@${domain}|mx_found`, source_url: source }])
   } finally {
     db.close()
   }

@@ -247,6 +247,14 @@ export function isSuppressed(db: Database.Database, tenantId: string, email: str
   return !!db.prepare(OPTED_OUT_SQL).get(...optedOutParams(tenantId, norm(email)))
 }
 
+export function suppressedRecipients(db: Database.Database, tenantId: string, addresses: readonly string[]): Set<string> {
+  if (!addresses.length) return new Set()
+  const keys = JSON.stringify(Object.fromEntries(addresses.map(address => [norm(address), true])))
+  const rows = db.prepare(`SELECT email FROM suppressions WHERE ${OPTED_OUT_SCOPE}
+    AND email IN (SELECT key FROM json_each(?))`).all(tenantId, keys) as { email: string }[]
+  return new Set(rows.map(row => row.email))
+}
+
 export function suppress(db: Database.Database, tenantId: string, email: string, reason: 'unsubscribe' | 'manual' | 'bounce'): void {
   db.transaction(() => {
     // Only a duplicate for this workspace and address is expected. Upgrade
@@ -612,13 +620,8 @@ export function discoverRecipientRefusals(
       else if (!recipientAllowedWith(tenantId, email, approvedTestRecipient)) verdicts.set(lead.id, recipientRefusalCode(tenantId, email))
       else allowedAddresses.set(lead.id, email)
     }
-    if (allowedAddresses.size) {
-      const rows = db.prepare(`SELECT email FROM suppressions
-        WHERE ${OPTED_OUT_SCOPE} AND email IN (SELECT key FROM json_each(?))`)
-        .all(tenantId, JSON.stringify(Object.fromEntries([...allowedAddresses.values()].map(address => [address, true])))) as { email: string }[]
-      const suppressed = new Set(rows.map(row => row.email))
-      for (const [id, email] of allowedAddresses) verdicts.set(id, suppressed.has(email) ? 'suppressed' : null)
-    }
+    const suppressed = suppressedRecipients(db, tenantId, [...allowedAddresses.values()])
+    for (const [id, email] of allowedAddresses) verdicts.set(id, suppressed.has(email) ? 'suppressed' : null)
   } catch (e) {
     captureError(e, { source: 'route', where: '/api/leads', tenantId })
     for (const lead of leads) if (!verdicts.has(lead.id)) verdicts.set(lead.id, 'unreadable')

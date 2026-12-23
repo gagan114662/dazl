@@ -1094,7 +1094,7 @@ export default function LeadsClient() {
                 ? { ok: false as const, reason: 'The recipient needs a visible email source before you can approve.' }
                 : c.approve
               return <div data-testid="lead-card">
-                <LeadHeatBadge lead={l} />
+                <LeadHeatBadge lead={l} badgeOnly />
                 {/* Below sm the actions sit under the identity so the company, contact and any warning get the full width. */}
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                   <div className="flex items-start gap-3 min-w-0">

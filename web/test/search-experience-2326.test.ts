@@ -3,7 +3,10 @@ import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
 import { sqliteDb } from '../lib/db/client.ts'
 import { migrateScan } from '../lib/scan/store.ts'
-import { migrateConnectors } from '../lib/connectors/store.ts'
+import { addEnrichment, migrateConnectors } from '../lib/connectors/store.ts'
+import { migrateOutreach } from '../lib/outreach/store.ts'
+import { PAGE_PROVEN_EMAIL_LABEL } from '../lib/discover/card.ts'
+import { routedDomain } from './helpers/mailbox-evidence.ts'
 import { isSearchView, recordSearchView } from '../lib/analytics/search-view.ts'
 import { searchExperience, searchHealth } from '../lib/ops/search-experience.ts'
 import { schedulerHealthResponse } from '../lib/ops/scheduler-runs.ts'
@@ -17,7 +20,7 @@ function fixture() {
   const raw = new Database(':memory:')
   migrateScan(raw)
   migrateConnectors(raw)
-  raw.exec('CREATE TABLE suppressions (email TEXT, tenant_id TEXT)')
+  migrateOutreach(raw)
   const db = sqliteDb(raw)
   const accept = (n: number, accepted: number | null = at) => {
     const id = job(n)
@@ -55,9 +58,12 @@ test('one acceptance across retries, delayed queue and provider, different save,
   await recordSearchView(db, tenant, receipt(id, 'shown'), at + 225)
   await recordSearchView(db, tenant, receipt(id, 'ready'), at + 230)
   assert.equal((await searchExperience(db, now)).milestones.first_ready.n, 0, 'browser cannot declare readiness')
-  raw.prepare(`INSERT INTO lead_enrichments (id, tenant_id, lead_id, connector, kind, value, source_url, source_date, retrieved_at)
-    VALUES ('proof', ?, ?, 'discover', 'request_reply', 'private-reply', 'https://private.example', ?, ?)`)
-    .run(tenant, id, new Date(at * 1000).toISOString().slice(0, 10), at + 290)
+  const host = 'private.example', source = `https://${host}/team/dana-reyes`, checked = at + 290
+  raw.prepare('UPDATE leads SET company_domain = ? WHERE id = ?').run(host, id)
+  const publication = { connector: 'discover', source_url: source, source_date: new Date(checked * 1000).toISOString().slice(0, 10), retrieved_at: checked, confidence: null }
+  addEnrichment(raw, tenant, id, { ...publication, kind: 'person', value: 'Dana Reyes, Head of Sales', label: null })
+  addEnrichment(raw, tenant, id, { ...publication, kind: 'email', value: `dana.reyes@${host}`, label: PAGE_PROVEN_EMAIL_LABEL })
+  addEnrichment(raw, tenant, id, routedDomain(host, checked))
   await recordSearchView(db, tenant, receipt(id, 'ready'), at + 301)
   await recordSearchView(db, tenant, receipt(id, 'ready'), at + 310)
   finish(id)

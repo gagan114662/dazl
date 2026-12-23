@@ -6,7 +6,7 @@ import { discoverStatesFromRows } from '../lib/discover/state-db.ts'
 
 // Owner decision 2026-12-13 (#2198), replacing the no-date READY of 4fb339bc: "Ready needs a date. A buyer stays in research until a
 // dated reason is found, per the spec and our definition of done (dazl = leads with proof)." READY keeps 4fb339bc's other checks (a fit
-// grade, a specific reason, and a page-proven named work email with an exact acceptance under #1980).
+// grade, a specific reason, and a page-proven work email with positive domain routing or exact acceptance under #1980).
 // HOT also requires a machine-proven current event day.
 const tenDaysAgo = new Date(Date.now() - 10 * 86_400_000).toISOString().slice(0,10)
 const buyer = { source_kind:'discover', name:'Dana Ruiz', company_domain:'buyer.example', fit:4, intent:3,
@@ -30,7 +30,7 @@ test('Ready needs a date: undated, index-only, stale or future-dated reasons sta
 })
 test('missing person, missing verified email, generic inbox, competitor, or missing reason is not READY',()=>{
  const bad=[{...buyer,name:'',enrichments:[]},{...buyer,enrichments:buyer.enrichments.slice(0,1)},
- {...buyer,enrichments:[buyer.enrichments[0],{...buyer.enrichments[1],value:'info@buyer.example'}]},
+ {...buyer,enrichments:[buyer.enrichments[0],{...buyer.enrichments[1],value:'info@buyer.example'},acceptedMailbox('info@buyer.example')]},
  {...buyer,review_reason:'competitor'}, {...buyer,why:'',signal:''}]
  for(const row of bad) assert.notEqual(card.discoverState(row),'ready_email')
 })
@@ -59,7 +59,7 @@ test('stored-row counters use the same dated READY verdict, and count an undated
  assert.equal(card.discoverCounts(['ready_linkedin']).ready,0)
 })
 test('an unverified address does not become READY',()=>{
- assert.notEqual(card.discoverState({...buyer,enrichments:[buyer.enrichments[0],{...buyer.enrichments[1],label:'published on a public page'}]}),'ready_email')
+ assert.notEqual(card.discoverState({...buyer,enrichments:[buyer.enrichments[0],{...buyer.enrichments[1],label:'published on a public page'},buyer.enrichments[2]]}),'ready_email')
 })
 test('an unconfirmed-timing review state blocks READY (#2198: Ready needs a date), and so does unverified buyer proof',()=>{
  assert.notEqual(card.discoverState({...buyer,review_reason:'event_timing_unconfirmed'}),'ready_email')

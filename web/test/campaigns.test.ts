@@ -9,7 +9,8 @@ import { listCampaigns, nextAction } from '../lib/outreach/campaigns.ts'
 import { campaignStatus } from '../lib/run-status.ts'
 import { setQuarantine } from '../lib/scan/quarantine.ts'
 import { sqliteDb } from '../lib/db/client.ts'
-import { leadEvidenceState, draftBlockReason, approveBlockReason, sendBlockReason, saveSettings, approve } from '../lib/outreach/service.ts'
+import { leadEvidenceState, draftBlockReason, manualDraftBlockReason, approveBlockReason, sendBlockReason, saveSettings, approve } from '../lib/outreach/service.ts'
+import { PAGE_PROVEN_EMAIL_LABEL, ROLE_NOT_CONFIRMED } from '../lib/discover/card.ts'
 
 function setup() {
   const db = new Database(':memory:')
@@ -245,6 +246,33 @@ test('#1571 and #2012: Campaigns counts a published discovery address only with 
   assert.equal(contacts().withContact, 0, 'publication alone does not count; foreign and legacy discovery evidence also do not count')
   addEnrichment(db, 'A', 'd-mail', acceptedMailbox(address))
   assert.equal(contacts().withContact, 1, 'only the discovery lead with this workspace’s accepted mailbox counts')
+})
+
+test('#1583: Campaigns does not recommend drafts to assistants or people without a confirmed buyer role', t => {
+  const db = setup()
+  t.after(() => db.close())
+  job(db, 'A', 'jd', 'Accounting firms hiring a senior accountant')
+  const domain = 'birchwoodtax.example'
+  const source = `https://${domain}/team`
+  const now = Math.floor(Date.now() / 1000)
+  const day = new Date(now * 1000).toISOString().slice(0, 10)
+  for (const [id, name, title, label, address] of [
+    ['assistant', 'Dana Ruiz', 'Executive Assistant', 'named on a public page', `dana.ruiz@${domain}`],
+    ['unknown-role', 'Priya Nair', '', ROLE_NOT_CONFIRMED, `priya.nair@${domain}`],
+  ]) {
+    const signal = 'Birchwood Tax is hiring a senior accountant for its new office.'
+    lead(db, 'jd', id, { confidence: 85, excerpt: signal })
+    db.prepare("UPDATE leads SET source_kind = 'discover', company = 'Birchwood Tax', name = ?, company_domain = ?, signal = ?, event_date = ?, event_date_proof = 'page_bound', fit = 4, intent = 4 WHERE id = ?").run(name, domain, signal, day, id)
+    const stored = { connector: 'discover', confidence: null, source_url: source, source_date: day, retrieved_at: now }
+    addEnrichment(db, 'A', id, { ...stored, kind: 'person', value: [name, title].filter(Boolean).join(', '), label })
+    addEnrichment(db, 'A', id, { ...stored, kind: 'email', value: address, label: PAGE_PROVEN_EMAIL_LABEL })
+    addEnrichment(db, 'A', id, acceptedMailbox(address, now))
+  }
+  finish(db, 'jd')
+  const campaign = listCampaigns(db, 'A').find(c => c.id === 'jd')!
+  assert.equal(campaign.contact.draftable, 0)
+  assert.doesNotMatch(campaign.next.label, /^Approve /)
+  assert.deepEqual(['assistant', 'unknown-role'].map(id => manualDraftBlockReason(db, 'A', id)), [null, null], 'these recommendations do not control manual outreach')
 })
 
 // A profile alone does not count as a Ready email contact.

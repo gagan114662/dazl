@@ -379,12 +379,12 @@ export function addEnrichment(db: Database.Database, tenantId: string, leadId: s
 }
 
 // A repeated routing verdict must carry its new observation time to supersede the opposite result.
-export function refreshEnrichment(db: Database.Database, tenantId: string, leadId: string, e: Enrichment): void {
-  db.prepare(`${INSERT_ENRICHMENT_SQL}
+export function* refreshEnrichmentTx(tx: Tx, tenantId: string, leadId: string, e: Enrichment): TxBody<void> {
+  yield* tx.run(`${INSERT_ENRICHMENT_SQL}
     ON CONFLICT (lead_id, connector, kind, value) DO UPDATE SET
       source_url = excluded.source_url, source_date = excluded.source_date, retrieved_at = excluded.retrieved_at
-    WHERE lead_enrichments.tenant_id = excluded.tenant_id AND lead_enrichments.retrieved_at < excluded.retrieved_at`)
-    .run(...addEnrichmentParams(tenantId, leadId, e))
+    WHERE lead_enrichments.tenant_id = excluded.tenant_id AND lead_enrichments.retrieved_at < excluded.retrieved_at`,
+  addEnrichmentParams(tenantId, leadId, e))
 }
 
 const ADD_CRAWL_PAGE_SQL = `INSERT INTO crawl_pages (id, tenant_id, scan_job_id, site, url, status, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -416,10 +416,23 @@ export function* addEnrichmentTx(t: Tx, tenantId: string, leadId: string, e: Enr
 // timing state reaches the UI as the leads route's timing_proof_gap instead.
 export const INTERNAL_ENRICHMENT_KIND = 'timing_proof'
 
-export function enrichmentsForLeads(db: Database.Database, tenantId: string, leadIds: string[]): Record<string, Enrichment[]> {
+type LeadEnrichment = Enrichment & { lead_id: string }
+const ENRICHMENTS_FOR_LEADS_SQL = `SELECT lead_id, connector, kind, value, label, confidence, source_url, source_date, retrieved_at
+  FROM lead_enrichments WHERE tenant_id = ? AND lead_id IN (SELECT key FROM json_each(?))
+  AND kind <> '${INTERNAL_ENRICHMENT_KIND}' ORDER BY retrieved_at, id`
+const leadKeys = (ids: readonly string[]) => JSON.stringify(Object.fromEntries(ids.map(id => [id, true])))
+function enrichmentsByLead(rows: readonly LeadEnrichment[]): Record<string, Enrichment[]> {
   const out: Record<string, Enrichment[]> = {}
-  if (leadIds.length === 0) return out
-  const rows = db.prepare(`SELECT lead_id, connector, kind, value, label, confidence, source_url, source_date, retrieved_at FROM lead_enrichments WHERE tenant_id = ? AND lead_id IN (${leadIds.map(() => '?').join(',')}) AND kind <> '${INTERNAL_ENRICHMENT_KIND}' ORDER BY retrieved_at, id`).all(tenantId, ...leadIds) as (Enrichment & { lead_id: string })[]
   for (const { lead_id, ...e } of rows) (out[lead_id] ??= []).push(e)
   return out
+}
+
+export function enrichmentsForLeads(db: Database.Database, tenantId: string, leadIds: readonly string[]): Record<string, Enrichment[]> {
+  if (!leadIds.length) return {}
+  return enrichmentsByLead(db.prepare(ENRICHMENTS_FOR_LEADS_SQL).all(tenantId, leadKeys(leadIds)) as LeadEnrichment[])
+}
+
+export async function enrichmentsForLeadsDb(db: Db, tenantId: string, leadIds: readonly string[]): Promise<Record<string, Enrichment[]>> {
+  if (!leadIds.length) return {}
+  return enrichmentsByLead(await db.all<LeadEnrichment>(ENRICHMENTS_FOR_LEADS_SQL, [tenantId, leadKeys(leadIds)]))
 }

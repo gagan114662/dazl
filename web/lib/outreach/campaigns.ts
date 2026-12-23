@@ -9,7 +9,7 @@ import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
 import { companyFirstResults } from '../scan/company-first-results.ts'
 import { enrichState } from '../scan/enrichment.ts'
 import { reviewIsActionable, uncheckableCause } from '../lead-state.ts'
-import { discoverApprove, discoverCounts, discoverLinkedIn, type DiscoverCounts } from '../discover/card.ts'
+import { discoverApprove, discoverCounts, discoverLinkedIn, discoverRoleUnconfirmed, type DiscoverCounts } from '../discover/card.ts'
 import { DISCOVER_LEAD_COLUMNS, discoverNoTable, discoverStatesFromRows, discoverStatesOfDb, discoverStoredSql, type DiscoverStoredRow } from '../discover/state-db.ts'
 import { buyerUnreachable, buyerUnreachableFrom, buyerReachSql, noTable, type ReachRow } from '../people/buyer-reach.ts'
 import { listQual } from '../run-status.ts'
@@ -221,7 +221,8 @@ export function listCampaigns(db: Database.Database, tenantId: string, limit = 1
     const discoveryDrafts = new Set(every.filter(row => {
       const state = dStates?.get(row.id)
       if (state !== 'ready_email' && state !== 'no_contact' && state !== 'ready_linkedin') return false
-      return discoverApprove({ ...row, enrichments: storedByLead.get(row.id) }).ok && canDraft(row)
+      const lead = { ...row, enrichments: storedByLead.get(row.id) }
+      return !discoverRoleUnconfirmed(lead) && discoverApprove(lead).ok && canDraft(row)
     }).map(row => row.id))
     const undrafted = liveRows.filter(row => !drafted.has(row.id) && canDraft(row)).length +
       [...discoveryDrafts].filter(id => !drafted.has(id)).length

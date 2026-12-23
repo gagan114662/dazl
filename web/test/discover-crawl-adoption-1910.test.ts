@@ -78,23 +78,24 @@ async function adopted(t: TestContext, rows: CrawlRow[], observe?: (rows: readon
   }), 'done')
   assert.ok(savedLeadId, 'the post-finish crawler ran')
   const contacts = enrichmentsForLeads(db, tenant, [savedLeadId])[savedLeadId] ?? []
-  const select = (row: Enrichment) => ({ kind: row.kind, value: row.value, source_url: row.source_url })
-  assert.deepEqual(contacts.filter(row => row.connector === 'sitecrawl' && ['person', 'email'].includes(row.kind)).map(select), rows)
-  return contacts.filter(row => row.connector === 'discover' && ['person', 'email'].includes(row.kind)).map(select)
+  const savedContacts = (connector: string) => new Set(contacts.filter(row => row.connector === connector && ['person', 'email'].includes(row.kind))
+    .map(({ kind, value, source_url }) => ({ kind, value, source_url })))
+  assert.deepEqual(savedContacts('sitecrawl'), new Set(rows))
+  return savedContacts('discover')
 }
 
 test('Discovery adopts a single crawled buyer and their address from the same page', async t => {
-  assert.deepEqual(await adopted(t, [buyer, email]), [buyer, email])
+  assert.deepEqual(await adopted(t, [buyer, email]), new Set([buyer, email]))
 })
 
 test('Discovery keeps the crawled buyer but refuses an address proved on a different page', async t => {
   const elsewhere = { ...email, source_url: `${home}contact` }
-  assert.deepEqual(await adopted(t, [buyer, elsewhere]), [buyer])
+  assert.deepEqual(await adopted(t, [buyer, elsewhere]), new Set([buyer]))
 })
 
 test('Discovery refuses to choose between two crawled buyers', async t => {
   const other = { ...buyer, value: 'Alex Lee, Practice Manager' }
-  assert.deepEqual(await adopted(t, [buyer, other, email]), [])
+  assert.deepEqual(await adopted(t, [buyer, other, email]), new Set())
 })
 
 test('#1910 Discovery reports eligible Apollo evidence only after a completed crawl without a published address', async t => {

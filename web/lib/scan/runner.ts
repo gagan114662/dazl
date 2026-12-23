@@ -2396,7 +2396,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   let routingPending = false
   function* markEnrichment(t: Tx): TxBody<void> {
     crawlPending = !!(needsContactCrawl.length || phoneOnly.length) && sitecrawlEnabled()
-    routingPending = crawlPending || [...byId.values()].some(l => isShown(l) && !!l.email && !!l.email_source_url)
+    routingPending = crawlPending || [...byId.values()].some(l => !!l.email && !!l.email_source_url)
     if (routingPending) {
       yield* beginDiscoveryEnrichmentStep(t, job.id, job.user_id, job.attempts, Math.floor(Date.now() / 1000))
     } else if (verificationStarted !== null && verificationFinished !== null) {

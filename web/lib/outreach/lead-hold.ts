@@ -9,11 +9,10 @@ import { jobWindowDays } from '../scan/window.ts'
 import { heldReason, legacyReadyEmails, publishedAddressRefused, type LegacyEmailLead, type PreviewLead } from '../journey.ts'
 import { checkedMailboxesForLeads } from '../people/email-pattern.ts'
 import { isUnconfirmedTimingResearch } from '../lead-state.ts'
-import { discoverRecipientRefusal, discoverRecipientRefusals, recipientAllowed } from './service.ts'
-import { OPTED_OUT_SCOPE } from './opt-out-scope.ts'
+import { discoverRecipientRefusal, discoverRecipientRefusals, recipientAllowed, suppressedRecipients } from './service.ts'
 import { sqliteDb } from '../db/client.ts'
-import { latestLeadSourceReviews, readContactContext } from '../db/lead-source-reviews.ts'
-import { restrictedContactFromRows } from './contact-purpose-db.ts'
+import { latestLeadSourceReviews } from '../db/lead-source-reviews.ts'
+import { leadContactContexts, restrictedContactFromRows } from './contact-purpose-db.ts'
 import type { ContactContext } from './contact-context.ts'
 import { captureError } from '../ops/errors.ts'
 import { tableExists } from './send-budget.ts'
@@ -47,22 +46,13 @@ export function legacyMailboxStates(
     const addresses = legacyReadyEmails(withEvidence).filter(address => recipientAllowed(db, tenantId, address))
     return { lead: withEvidence, addresses }
   })
-  const addresses = new Set(prepared.flatMap(row => row.addresses))
-  const contexts = new Map<string, ContactContext | null>()
+  const addresses = [...new Set(prepared.flatMap(row => row.addresses))]
+  const directIds = prepared.filter(({ lead, addresses }) => addresses.includes(lead.contact?.trim().toLowerCase() ?? '')).map(({ lead }) => lead.id)
   let blocked: Set<string>
+  let contexts: Map<string, ContactContext | null>
   try {
-    blocked = new Set(addresses.size ? (db.prepare(`SELECT email FROM suppressions WHERE ${OPTED_OUT_SCOPE}
-      AND email IN (SELECT value FROM json_each(?))`).all(tenantId, JSON.stringify([...addresses])) as { email: string }[]).map(row => row.email) : [])
-
-    const directIds = prepared.filter(({ lead, addresses }) => addresses.includes(lead.contact?.trim().toLowerCase() ?? '')).map(({ lead }) => lead.id)
-    if (directIds.length && tableExists(db, 'source_reviews')) {
-      const rows = db.prepare(`SELECT r.lead_id, r.input_json FROM source_reviews r
-        JOIN leads l ON l.id = r.lead_id AND l.scan_job_id = r.job_id
-        JOIN scan_jobs j ON j.id = l.scan_job_id AND j.user_id = ?
-        WHERE r.tenant_id = ? AND r.lead_id IN (SELECT value FROM json_each(?))
-        ORDER BY r.checked_at DESC, r.id DESC`).all(tenantId, tenantId, JSON.stringify(directIds)) as { lead_id: string; input_json: string }[]
-      for (const row of rows) if (!contexts.has(row.lead_id)) contexts.set(row.lead_id, readContactContext(row.input_json))
-    }
+    blocked = suppressedRecipients(db, tenantId, addresses)
+    contexts = leadContactContexts(db, tenantId, directIds)
   } catch (error) {
     captureError(error, { source: 'route', where: 'legacyMailboxStates' })
     return new Map(prepared.map(({ lead, addresses }) => [lead.id, {
