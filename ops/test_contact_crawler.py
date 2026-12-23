@@ -205,9 +205,10 @@ class Reading(unittest.TestCase):
         self.assertEqual(sorted(e['address'] for e in result['contacts']['emails']), ['anfrage@beispiel-metall.example', 'info@beispiel-metall.example'])
         self.assertEqual(people(result['contacts']), [('Bernd Muster', 'Vertreten durch', None)])
 
-    def test_robots_txt_that_cannot_be_read_stops_the_site_and_one_that_is_missing_does_not(self):
+    def test_robots_txt_that_refuses_us_or_cannot_be_read_stops_the_site_and_one_that_is_missing_does_not(self):
         root = 'https://beispiel-metall.example'
-        for answer, status in ((Response(503, 'busy'), 'robots_error'), (crawler.FetchError('unreachable'), 'unreachable')):
+        for answer, status in ((Response(200, 'User-agent: *\nDisallow: /\n', 'text/plain'), 'robots_disallow'),
+                               (Response(503, 'busy'), 'robots_error'), (crawler.FetchError('unreachable'), 'unreachable')):
             result, site = self.read({f'{root}/robots.txt': answer, f'{root}/': Response(200, HOME)})
             self.assertEqual((result['status'], [u for u, _ in site.asked]), (status, [f'{root}/robots.txt']))
         result, _ = self.read({f'{root}/': Response(200, IMPRESSUM)})
