@@ -272,6 +272,27 @@ test('#2084: an optional signal reading cannot consume the engine start window',
   } finally { db.close() }
 })
 
+test('#2084: a timed built-in search keeps its time for discovery instead of an optional reading', async () => {
+  const { db, job, id, master } = setup()
+  const icp = JSON.stringify({ summary: job.query, signals: recordedSignalWords, exclude: [] })
+  db.prepare('UPDATE scan_jobs SET icp=?, icp_inferred=4 WHERE id=?').run(icp, id)
+  let at = 5_000_000, readings = 0, searches = 0
+  let reviewed: string[] | undefined
+  const provider = { ...signalProviders.anthropic, complete: async (...args: Parameters<NonNullable<typeof signalProviders.anthropic.complete>>) => {
+    readings++; at += 90_000
+    return signalProviders.anthropic.complete!(...args)
+  } }
+  try {
+    const result = await runJob(db, { ...job, icp }, { master, discover: true, enrichImpl: null, leadEngine: null,
+      jobBudgetMs: 85_000, clock: () => at, providers: { ...signalProviders, anthropic: provider },
+      discoverImpl: async input => { searches++; reviewed = input.reviewedSignals; return builtIn() } })
+    assert.equal(result, 'done')
+    assert.equal(readings, 0)
+    assert.ok(searches > 0)
+    assert.deepEqual(reviewed, recordedSignalWords)
+  } finally { db.close() }
+})
+
 test('a confirmed search carries reviewed filters outside the positive audience in the engine request', async () => {
   const { db, job, id, master } = setup()
   const profile = { summary: job.query, signals: recordedSignalWords, exclude: ['Other suppliers'] }

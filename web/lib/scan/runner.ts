@@ -35,7 +35,7 @@ import type Database from 'better-sqlite3'
 import { defaultVendor, readDefaultVendor, readKey, readTenantKey } from '../llm/key-store.ts'
 import { operatorKey, trialStatus } from './trial.ts'
 import { proAllowance } from '../billing/pro-allowance.ts'
-import { LLM_TIMEOUT_MS, ProviderError, providers, anthropicModel, type Provider } from '../llm/provider.ts'
+import { ProviderError, providers, anthropicModel, type Provider } from '../llm/provider.ts'
 import { classifyProviderFailure, outcomeOfFailure, refusalKind, refusalScanCode } from '../llm/provider-refusal.ts'
 import { buyerFitWorstCaseUsd } from './price-estimate.ts'
 import { readRequestPlan, cachedRequestPlan, planPrompt, PLAN_MAX_TOKENS } from './request-plan.ts'
@@ -2103,21 +2103,17 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     const capRoom = ctx ? (effectiveCapUsd(ctx) ?? 0) - ((await scanSpendRow(ctx.db, ctx.jobId, ctx.tenantId))?.spend_cap_reserved_usd ?? 0) : Infinity
     return { capRoom, room: Math.min(capRoom, trialReserveUsd ?? Infinity, ...spendGuards.map(g => g.limitUsd - g.reservedUsd)) }
   }
-  const engineCfg = leadEngine === undefined ? leadEngineConfig() : leadEngine
-  const engineAllowed = !!engineCfg && spendGuards.length === 0 && trialReserveUsd === null && !onChatgptTest()
-  const timeLimit = jobDeadlines.get(job), clockNow = timeLimit?.now ?? Date.now
   let signalGuidance = ''
   const requestText = (job.query ?? '').replace(/\s+/gu, ' ').toLowerCase()
   const signalWords = reviewed?.signals ?? profile?.signals.filter(signal => {
     const text = signal.replace(/\s+/gu, ' ').trim().toLowerCase()
     return !!text && requestText.includes(text)
   }) ?? []
-  const engineTime = signalWords.length && engineAllowed && timeLimit ? timeLimit.at - clockNow() : Infinity
-  // Do not spend the engine's remaining start window on an optional model call.
-  const readingFitsEngineWindow = engineTime < ENGINE_DEADLINE_MARGIN_MS + ENGINE_POLL_MS || engineTime >= ENGINE_DEADLINE_MARGIN_MS + ENGINE_POLL_MS + LLM_TIMEOUT_MS
-  const signalRoom = signalWords.length ? (await spendRoom()).room : 0
-  const signalModel = signalWords.length ? (() => { try { return profileProvider.configuredModel?.() } catch { return undefined } })() : undefined
-  if (signalWords.length && readingFitsEngineWindow && modelSignalReadingFits(signalWords, signalModel, signalRoom, DISCOVER_TRIAL_MIN_USD)) {
+  // A bounded scan deadline cannot reserve time for the optional call without shortening discovery.
+  const mayReadSignals = signalWords.length > 0 && !jobDeadlines.has(job) && job.attempts <= 1
+  const signalRoom = mayReadSignals ? (await spendRoom()).room : 0
+  const signalModel = mayReadSignals ? (() => { try { return profileProvider.configuredModel?.() } catch { return undefined } })() : undefined
+  if (mayReadSignals && modelSignalReadingFits(signalWords, signalModel, signalRoom, DISCOVER_TRIAL_MIN_USD)) {
     // The reading must fit above the room needed for the search's current budget tier.
     const spareUsd = roomAboveBudgetUsd(signalRoom)
     const model = signalModel
@@ -2157,6 +2153,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   }
   // The lead engine answers this scan when it is switched on, the scan has no spend guard, and it has the money and the time for one
   // engine search. Such a scan that already started a search (an earlier attempt saved its id) always goes back to that search.
+  const engineCfg = leadEngine === undefined ? leadEngineConfig() : leadEngine
   const engineSearchId = engineCfg ? (await scanDb.get<{ engine_search_id: string | null }>('SELECT engine_search_id FROM scan_jobs WHERE id = ? AND user_id = ?', [job.id, job.user_id]))?.engine_search_id ?? null : null
   // A search an earlier attempt started that this attempt will not poll is asked to stop (once, best effort) rather than left running.
   const stopSavedSearch = async () => { if (engineCfg && engineSearchId) await leadEngineClient(engineCfg, fetchImpl ?? fetch).stop(engineSearchId).catch(() => {}) }
@@ -2177,6 +2174,8 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   // attempt and discards its leads, and the engine never returns those leads to that account again. Such a scan is not sent to the
   // engine at all: the built-in finder answers it exactly as it does with the engine switched off.
   // The operator's ChatGPT test route (lib/llm/chatgpt-test.ts) answers only through the link, never through the engine.
+  const engineAllowed = !!engineCfg && spendGuards.length === 0 && trialReserveUsd === null && !onChatgptTest()
+  const timeLimit = jobDeadlines.get(job), clockNow = timeLimit?.now ?? Date.now
   let engineDeadlineAt = 0, viaEngine = false
   if (engineAllowed) {
     const at = clockNow()
