@@ -1,0 +1,69 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { requireUser } from '@/lib/scan/service'
+import { getDb } from '@/lib/db/client'
+import { tenantReadDenied } from '@/lib/tenant/read-denial'
+import { readCompanyList } from '@/lib/scan/company-list-store'
+import { companyPage, HOST_PAGE, LIST_ATTRIBUTION, type ListedCompany } from '@/lib/search/company-base'
+import { csvHead, csvLines, type CsvColumn } from '@/lib/scan/csv'
+import { audit } from '@/lib/audit-route'
+import { denied } from '@/lib/workspace-access'
+
+// #2550 step 1: every company a search's list keeps, in one file: not the page on screen, and not only the companies research reached.
+// They are public business listings, never leads on that alone, and their emails and phones are as listed, unchecked.
+const COLUMNS: CsvColumn[] = [
+  { key: 'name', label: 'Company' },
+  { key: 'category', label: 'Kind of Business (as listed)' },
+  { key: 'website', label: 'Website' },
+  { key: 'website_is', label: 'Website Is (the company\'s own site, or a page about it on another site)' },
+  { key: 'listed_email', label: 'Listed Email (from public business listings, not checked)' },
+  { key: 'listed_phone', label: 'Listed Phone (from public business listings, not checked)' },
+  { key: 'address', label: 'Address' },
+  { key: 'city', label: 'City' },
+  { key: 'region', label: 'Region' },
+  { key: 'country', label: 'Country' },
+  { key: 'locations', label: 'Locations' },
+  { key: 'sources', label: 'Listed By' },
+  { key: 'id', label: 'Listing ID' },
+  { key: 'data', label: 'Data' },
+]
+
+export async function GET(req: NextRequest) {
+  const user = await requireUser()
+  if (!user) return NextResponse.json({ error: 'Not signed in' }, { status: 401 })
+  const no = denied(user, 'export'); if (no) return no
+  const jobId = req.nextUrl.searchParams.get('job_id') ?? ''
+  const found = /^[a-f0-9]{24}$/.test(jobId) ? await readCompanyList(await getDb(), user.tenantId, jobId) : undefined
+  if (!found) return tenantReadDenied('Not found')
+  const { list } = found
+  if (!list) return NextResponse.json({ error: 'no_company_list' }, { status: 404 })
+  const data = `${LIST_ATTRIBUTION}, release ${list.release}`
+  const lines = (page: ListedCompany[]) => csvLines(page.map(c => ({ ...c, data, sources: c.sources.join(', '),
+    website_is: c.website ? c.own_site ? 'its own site' : 'a page on another site' : '' })), COLUMNS)
+  // The first answer is read before the file begins, so a list the host no longer keeps, or a host that is away, gets its own answer.
+  let first: ListedCompany[] = []
+  if (list.kept > 0) {
+    const page = await companyPage(list.id, 0, HOST_PAGE).catch(() => [])
+    if (page === null) return NextResponse.json({ error: 'list_not_kept' }, { status: 410 })
+    if (!page.length) return NextResponse.json({ error: 'company_list_unavailable' }, { status: 503 })
+    first = page
+  }
+  let offset = first.length
+  const encoder = new TextEncoder()
+  const body = new ReadableStream<Uint8Array>({
+    start(out) { out.enqueue(encoder.encode(csvHead(COLUMNS) + lines(first))) },
+    // A later answer that fails, or a host that holds fewer companies than the list, errors the stream: the download then breaks in the
+    // browser instead of arriving shorter than the list.
+    async pull(out) {
+      if (offset >= list.kept) return out.close()
+      const page = await companyPage(list.id, offset, HOST_PAGE).catch(() => null)
+      if (!page?.length) {
+        console.warn(JSON.stringify({ type: 'company_export_broken', job_id: jobId, offset, kept: list.kept }))
+        throw new Error('company_list_unavailable')
+      }
+      offset += page.length
+      out.enqueue(encoder.encode(lines(page)))
+    },
+  })
+  await audit(user, req, { action: 'export.companies', resource: 'scan_job', id: jobId, summary: { kept: list.kept } })
+  return new Response(body, { headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="dazl-companies-${jobId}.csv"`, 'cache-control': 'no-store' } })
+}
