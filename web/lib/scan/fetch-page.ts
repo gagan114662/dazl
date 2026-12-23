@@ -1,5 +1,5 @@
 import { parse, type DefaultTreeAdapterMap } from 'parse5'
-import { htmlHeadings, jsonLdBodies, stripHtml, visibleHtml } from '../page-markup.ts'
+import { htmlHeadings, jsonLdBodies, stripHtml, visibleHtml, visibleMarkup } from '../page-markup.ts'
 import { sectionEvidence, type HeadingSection } from '../section-evidence.ts'
 import { publicPeople } from '../contacts/public-schema.ts'
 import { isPeopleNavigationPath, peoplePageKind } from '../search/people-pages.ts'
@@ -7,6 +7,7 @@ import { reserveScanSpend, unitCostUsd } from './spend-cap.ts'
 import { scanLookupAll, scanLookupCb } from '../net/scan-dns.ts' // #1463: c-ares, never a libuv pool thread
 import https from 'node:https'
 import { revealEmails } from '../people/email-reveal.ts'
+import { isPersonName } from '../people/job-title-name.ts'
 import { isIP } from 'node:net'
 import { brregRecordRef, renderBrregRecord } from '../sources/brreg-record.ts'
 import { atsPageText, atsPostingRef, atsRecord, atsRecordUrl, isAtsRecordUrl, type BoardIdentity } from '../sources/ats-posting.ts'
@@ -19,7 +20,7 @@ import { withAtsReadSlot } from './ats-read-slots.ts' // #1127: at most ATS_RECO
 // finalUrl: where the redirects ended, set only when a redirect was followed.
 // lined: the same text with a line break where the page starts a new heading, paragraph, list item or table cell. Read for the search only.
 // heading_sections: the stretches of a contact page that sit under an outside or staff heading (lib/section-evidence.ts).
-export interface Page { text: string; lined?: string; title: string; retrievedAt: number; finalUrl?: string; published?: string | null; structured?: string[]; postedAt?: string | null; board?: BoardIdentity; navigation_links?: string[]; navigation_hints?: NavigationHint[]; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[]; heading_sections?: HeadingSection[] }
+export interface Page { text: string; lined?: string; title: string; retrievedAt: number; finalUrl?: string; published?: string | null; structured?: string[]; postedAt?: string | null; board?: BoardIdentity; navigation_links?: string[]; navigation_hints?: NavigationHint[]; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[]; shared_mailboxes?: string[]; heading_sections?: HeadingSection[] }
 
 // True only for addresses on the public internet. Everything private, loopback,
 // link-local, cloud-metadata, CGNAT, multicast or reserved is refused.
@@ -307,7 +308,7 @@ export function buyerNavigation(html:string,base:string):{navigation_links:strin
   try{
    const u=new URL(decode(href[1]??href[2]??href[3]),from)
    if(u.protocol!=='https:'||u.username||u.password||u.port&&u.port!=='443'||u.hostname.replace(/^www\./,'')!==origin.hostname.replace(/^www\./,''))continue
-   const label=(labels.get(a.index??-1)??'').trim().replace(/[^\p{L}\p{N}]+/gu,'-')
+   const label=(labels.get(a.index??-1)??'').replace(/[^\p{L}\p{N}]+/gu,'-').replace(/^-|-$/g,'')
    const hint=isPeopleNavigationPath('/'+label)?peoplePageKind('/'+label):-1
    if(hint>=0&&(hints.has(u.href)||hints.size<24))hints.set(u.href,Math.min(hints.get(u.href)??hint,hint))
    if(!/staff|team|people|leadership|contact|about|news|press|blog|career|jobs|vacanc|events|project|portfolio|case.stud/i.test(u.pathname+' '+a[2])&&!isPeopleNavigationPath(u.pathname))continue
@@ -322,7 +323,7 @@ export function buyerNavigationLinks(html:string,base:string):string[]{
 
 // Tags that start a new statement on the page. <br> and <span> are not here: a sentence often runs on across them.
 const BLOCK_TAG = /<\/?(?:h[1-6]|p|div|section|article|header|footer|nav|main|aside|ul|ol|li|dl|dt|dd|table|tr|td|th|blockquote|figcaption|form|button|option|hr)\b[^<>]*>/gi
-export function htmlToText(html: string, includeEmailLinks = false): { text: string; lined?: string; title: string; published: string | null; structured: string[]; heading_sections?: HeadingSection[] } {
+export function htmlToText(html: string, includeEmailLinks = false): { text: string; lined?: string; title: string; published: string | null; structured: string[]; shared_mailboxes?: string[]; heading_sections?: HeadingSection[] } {
   const body = visibleHtml(html)
   const title = decode(body.match(/<title[^<>]*>([\s\S]*?)<\/title>/i)?.[1] ?? '')
   // Keep each published address at its source. Appending a deduplicated list to the
@@ -347,7 +348,76 @@ export function htmlToText(html: string, includeEmailLinks = false): { text: str
   const text = decode(stripHtml(content)).replace(/\s+/g, ' ').trim()
   const lined = includeEmailLinks ? decode(stripHtml(content.replace(/\s+/g, ' ').replace(BLOCK_TAG, tag => `\u2029${tag}`))).split('\u2029').map(line => line.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n') : null
   const heading_sections = includeEmailLinks ? sectionEvidence(content, htmlHeadings(content), part => decode(stripHtml(part)).replace(/\s+/g, ' ').trim()) : []
-  return { text, ...(lined ? { lined } : {}), ...(heading_sections.length ? { heading_sections } : {}), title: title.replace(/\s+/g, ' ').trim().slice(0, 300), published: publishedDate(html), structured: ldJsonBlocks(html) }
+  return { text, ...(lined ? { lined } : {}), ...(heading_sections.length ? { heading_sections } : {}), title: title.replace(/\s+/g, ' ').trim().slice(0, 300), published: publishedDate(html), structured: ldJsonBlocks(html),
+    ...(includeEmailLinks ? { shared_mailboxes: sharedStaffMailboxes(html) } : {}) }
+}
+
+// Owner ruling (#2251): an address a company's page prints in the sections of two or more named people and in the page's own footer
+// is the company's shared mailbox, not one person's email. A person's section is the widest element around a heading that names
+// them and holds no other person-name heading of the same or a higher rank (an article, a div or list-item card, or a section inside
+// another; a lower-rank subheading under the name stays inside), short of the body and of any element holding the page footer; a
+// title may follow the name after a comma. The page footer is a <footer> outside every
+// article, aside, nav and section, as HTML defines the body's footer, and headings inside a footer name no staff. One person
+// written twice, with or without a middle initial or an honorific, counts once. Only what a visitor sees counts, and a mail link to
+// several recipients at once attributes none of them. The verifier refuses such an address as a person's email (lib/discover/enrich.ts
+// verifyContact); the website read keeps it as the company's contact (lib/connectors/sitecrawl.ts).
+const MAILBOX = /[a-z0-9._%+-]{1,64}@(?:[a-z0-9-]+\.)+[a-z]{2,}/gi
+const ONE_MAILBOX = new RegExp(`^${MAILBOX.source}$`, 'i')
+const SECTIONING = new Set(['article', 'aside', 'nav', 'section', 'footer'])
+type MarkupElement = DefaultTreeAdapterMap['element']
+export function sharedStaffMailboxes(html: string): string[] {
+  if (!/<footer\b/i.test(html)) return []
+  const markup = visibleMarkup(revealEmails(html))
+  const plain = (fragment: string) => decode(stripHtml(fragment)).replace(/\s+/g, ' ').trim()
+  const outer = (el: MarkupElement) => el.sourceCodeLocation ? markup.slice(el.sourceCodeLocation.startOffset, el.sourceCodeLocation.endOffset) : ''
+  const mailboxes = (fragment: string) => {
+    const out = new Set((plain(fragment).match(MAILBOX) ?? []).map(a => a.toLowerCase()))
+    for (const link of fragment.matchAll(/<a\b[^>]*?\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi)) {
+      const href = decode(link[1] ?? link[2] ?? link[3] ?? '').trim()
+      if (!/^mailto:/i.test(href)) continue
+      let recipients: string[]
+      try { recipients = decodeURIComponent(href.slice(7).split('?')[0]).split(/[,;]/).map(r => r.trim()).filter(Boolean) } catch { continue }
+      if (recipients.length === 1 && ONE_MAILBOX.test(recipients[0])) out.add(recipients[0].toLowerCase())
+    }
+    return out
+  }
+  const person = (heading: string) => {
+    const name = plain(heading).split(',')[0].trim()
+    if (!isPersonName(name)) return null
+    const words = name.replace(/^(?:dr|mr|mrs|ms|mx|prof)\.?\s+/i, '').toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '')
+      .split(/[^\p{L}]+/u).filter(w => w.length > 1)
+    return words.length >= 2 ? `${words[0]} ${words.at(-1)}` : words.join(' ')
+  }
+  const parent = new Map<MarkupElement, MarkupElement | null>(), footers: MarkupElement[] = [], named: { heading: MarkupElement; who: string; rank: number }[] = []
+  const stack: { node: MarkupNode; up: MarkupElement | null; sectioned: boolean; inFooter: boolean }[] =
+    [{ node: parse(markup, { sourceCodeLocationInfo: true }) as MarkupNode, up: null, sectioned: false, inFooter: false }]
+  for (let visited = 0; stack.length && ++visited <= 50_000; ) {
+    const { node, up, sectioned, inFooter } = stack.pop()!
+    let here = up, inSection = sectioned, footer = inFooter
+    if ('tagName' in node) {
+      parent.set(node, up); here = node
+      if (node.tagName === 'footer') { if (!sectioned) footers.push(node); footer = true }
+      else if (!inFooter && /^h[1-6]$/.test(node.tagName)) { const who = person(outer(node)); if (who) named.push({ heading: node, who, rank: Number(node.tagName[1]) }) }
+      if (SECTIONING.has(node.tagName)) inSection = true
+    }
+    if ('childNodes' in node) for (let i = node.childNodes.length - 1; i >= 0; i--) stack.push({ node: node.childNodes[i], up: here, sectioned: inSection, inFooter: footer })
+  }
+  if (!footers.length || named.length < 2) return []
+  const ancestors = function* (el: MarkupElement) { for (let p = parent.get(el); p; p = parent.get(p)) yield p }
+  const ranksIn = new Map<MarkupElement, number[]>(), holdsFooter = new Set<MarkupElement>()
+  for (const { heading, rank } of named) for (const p of ancestors(heading)) ranksIn.set(p, [...ranksIn.get(p) ?? [], rank])
+  for (const footer of footers) for (const p of ancestors(footer)) holdsFooter.add(p)
+  const footerMail = new Set(footers.flatMap(footer => [...mailboxes(outer(footer))]))
+  const people = new Map<string, Set<string>>()
+  for (const { heading, who, rank } of named) {
+    let section = heading
+    for (const p of ancestors(heading)) {
+      if (p.tagName === 'body' || p.tagName === 'html' || (ranksIn.get(p) ?? []).filter(r => r <= rank).length !== 1 || holdsFooter.has(p)) break
+      section = p
+    }
+    for (const address of mailboxes(outer(section))) if (footerMail.has(address)) people.set(address, (people.get(address) ?? new Set()).add(who))
+  }
+  return [...people].filter(([, who]) => who.size >= 2).map(([address]) => address)
 }
 
 export type FetchFail = { fail: 'blocked' | 'js_required' | 'not_found' | 'error' | 'refused' }

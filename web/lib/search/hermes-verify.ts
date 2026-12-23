@@ -73,6 +73,26 @@ function printedMailbox(contact:Enriched, seen:ReadonlyMap<string,SeenPage>){
  }
  return possible&&sourceUrl?{email:possible,email_source_url:sourceUrl}:null
 }
+// A short excerpt has room for one role. A role printed beside a name ("Dana Ruiz, President") goes before one in prose or a
+// menu ("your trusted partner"). A name is two capitalised words in a row that the page never writes in lower case (#1941).
+function namedFirst(source:string,role:RegExp):RegExpExecArray[]{
+ const plain=new Set(source.match(/(?<![\p{L}\p{M}'’-])\p{Ll}[\p{L}\p{M}'’-]*/gu))
+ const nameWord=(w:string)=>/^\p{Lu}.*\p{Ll}/u.test(w)&&!plain.has(w.toLowerCase())&&!w.match(role)
+ // Require adjacency to the role, allowing credentials and a separator but
+ // never crossing sentence punctuation or picking up a nearby navigation label.
+ const left=/(?:^|[^\p{L}\p{M}'’-])([\p{Lu}][\p{L}\p{M}'’-]+)\s+([\p{Lu}][\p{L}\p{M}'’-]+)(?:[,\s]+\p{Lu}{2,7}){0,3}[\s,:|–—-]*$/u
+ const right=/^[\s,:|–—-]*(\p{Lu}[\p{L}\p{M}'’-]+)\s+(\p{Lu}[\p{L}\p{M}'’-]+)(?![\p{L}\p{M}'’-])/u
+ const navigation=/^(?:meet|our|team|learn|more|contact|us|about|welcome|services|home|resources)$/i
+ const named=(pair:RegExpExecArray|null)=>pair!==null&&pair.slice(1).every(w=>nameWord(w)&&!navigation.test(w))
+ const beside:RegExpExecArray[]=[],rest:RegExpExecArray[]=[]
+ for(const m of source.matchAll(role)){
+  const after=m.index+m[0].length
+  if(named(left.exec(source.slice(Math.max(0,m.index-40),m.index)))||named(right.exec(source.slice(after,after+40))))beside.push(m)
+  else if(rest.length<40)rest.push(m)
+  if(beside.length>=40)break // the caller tries 40 at most
+ }
+ return [...beside,...rest]
+}
 // Keep the old prefix, then add literal contact/date/role windows from deeper
 // page content. Verification still reads the complete original page, never this collage.
 export function evidenceExcerpt(source:string,maxBytes=4000,priority:readonly RegExp[]=[],focus:'contact'|'event'='contact'):string {
@@ -93,7 +113,7 @@ export function evidenceExcerpt(source:string,maxBytes=4000,priority:readonly Re
  for(const pattern of [...priority, ...patterns]){
   let count=0
   const all=pattern.global?pattern:new RegExp(pattern.source,pattern.flags+'g')
-  for(const match of source.matchAll(all)){
+  for(const match of pattern===role&&focus==='contact'&&maxBytes<=1600?namedFirst(source,all):source.matchAll(all)){
    if(++count>40)break
    const compact=shareWindow&&!priority.includes(pattern)
    let start=Math.max(0,match.index-(compact?150:180)),end=Math.min(source.length,match.index+match[0].length+(compact?175:300))
