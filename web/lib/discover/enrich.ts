@@ -533,11 +533,13 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     if(page.title&&external.test(page.title)&&page.text&&containsPhrase(page.text,buyer))return true
     if(page.heading_sections?.some(section=>external.test(section.heading)&&containsPhrase(section.text,buyer)))return true
     if(schemaPeople(url).some(record=>samePerson(buyer,record.name)&&!!record.employer&&!containsPhrase(record.employer,buyer)&&!schemaEmployer(record.employer,url)))return true
-    if(!page.text||!title)return false
-    const role=title.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')
-    const pattern=new RegExp(`\\b${role}\\s+(?:at|with|for)\\s+(?:the\\s+)?([^.;\\n]{2,120})`,'i')
+    if(!page.text)return false
+    const role=title?.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')
+    const pattern=role?new RegExp(`\\b${role}\\s+(?:at|with|for)\\s+(?:the\\s+)?([^.;\\n]{2,120})`,'i'):null
+    const stated=/^\s*(?:is\s+(?:an?\s+)?(?!former\b|retired\b|emeritus\b)(?:[\p{L}\d'’-]+\s+){1,8}(?:at|with|for)|works\s+(?:at|for)|is\s+employed\s+by)\s+(?:the\s+)?([^.;\n]{2,120})/iu
     return [...aroundName(page.text,buyer,300)].some(({after})=>{
-      const match=pattern.exec(after.split(/(?<=[.!?])\s+/u)[0])
+      const sentence=after.split(/(?<=[.!?])\s+/u)[0]
+      const match=pattern?.exec(sentence)??stated.exec(sentence)
       if(!match)return false
       const employer=match[1].split(/\s+(?:and|or)\s+|[,|]/i)[0].trim()
       return /^\p{Lu}/u.test(employer)&&!schemaEmployer(employer,url)

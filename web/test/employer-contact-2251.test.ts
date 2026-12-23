@@ -17,6 +17,13 @@ test('#2251 a person listed at another employer does not lend their email to the
   assert.equal(result.email, null)
 })
 
+test('#2251 another employer remains contrary evidence when no role was proposed', () => {
+  const lead = { company: 'North University', domain: 'north-university.example', person: null } as never
+  const candidate = { domain: 'north-university.example', person: 'Alex M. Ellis', title: null, person_source_url: url, email: 'aellis@west.example', email_source_url: url, linkedin_url: null }
+  const page = { url, title: 'Our Team', page_age: null, text }
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
+})
+
 // #2251: anonymised public brokerage contact wording.
 test('#2251 a brokerage mailbox printed for the buyer remains available', () => {
   const url = 'https://maple-agent.example/contact/'
