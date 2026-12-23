@@ -18,6 +18,8 @@ export interface SocialDeps {
  publish:(lead:CheckedLead)=>void|Promise<void>
  get?:SocialGet
  signal?:AbortSignal
+ // Called before each platform read and each model question; it throws once the scan is no longer this worker's.
+ progress?:()=>void|Promise<void>
  today?:Date
  note?:(counts:Record<string,number>)=>void
 }
@@ -75,12 +77,16 @@ const decode=(s:string)=>s.replace(/&(#x[0-9a-f]{1,6}|#\d{1,7}|[a-z]{2,8});/gi,(
 const X_EPOCH=BigInt(1288834974657)
 function xPost(raw:unknown,ref:SocialRef):SocialPost|null {
  const o=obj(raw)
+ // The answer names the post it embeds. Only that post's number dates it, and its link carries the poster's current handle,
+ // which differs from the searched link's after a rename.
+ const own=typeof o?.url==='string'?socialPostRef(o.url):null
+ if(own?.platform!=='x'||own.id!==ref.id)return null
  const body=typeof o?.html==='string'?/<p\b[^>]*>([\s\S]*?)<\/p>/i.exec(o.html)?.[1]:null
  if(!body)return null
  const text=decode(body.replace(/<br\s*\/?>/gi,'\n').replace(/<[^>]+>/g,'')).trim()
- const handle=/^https:\/\/x\.com\/([A-Za-z0-9_]{1,15})\/status\//.exec(ref.url)![1]
+ const handle=/^https:\/\/x\.com\/([A-Za-z0-9_]{1,15})\/status\//.exec(own.url)![1]
  const name=typeof o?.author_name==='string'?o.author_name.replace(/\s+/g,' ').trim().slice(0,60):''
- return text?{platform:'x',url:ref.url,text,poster:name?`${name} (@${handle})`:`@${handle}`,date:day(Number((BigInt(ref.id)>>BigInt(22))+X_EPOCH))}:null
+ return text?{platform:'x',url:own.url,text,poster:name?`${name} (@${handle})`:`@${handle}`,date:day(Number((BigInt(own.id)>>BigInt(22))+X_EPOCH))}:null
 }
 export async function readSocialPost(ref:SocialRef,get:SocialGet=fetch,signal?:AbortSignal):Promise<SocialPost|null> {
  const wait=AbortSignal.timeout(8000)
@@ -124,7 +130,7 @@ export async function findSocialPosts(ctx:{offer:string|null;brief:string;locati
  let next=0
  await Promise.all(Array.from({length:Math.min(3,refs.length)},async()=>{
   for(let i=next++;i<refs.length;i=next++){
-   deps.signal?.throwIfAborted()
+   deps.signal?.throwIfAborted();await deps.progress?.()
    const post=await readSocialPost(refs[i],deps.get,deps.signal).catch(error=>{if(deps.signal?.aborted)throw error;return null})
    if(!post){counts.refused++;continue}
    counts.read++
@@ -133,7 +139,7 @@ export async function findSocialPosts(ctx:{offer:string|null;brief:string;locati
  }))
  const leads:CheckedLead[]=[]
  for(let i=0;i<posts.length;i+=POSTS_PER_ASK){
-  deps.signal?.throwIfAborted()
+  deps.signal?.throwIfAborted();await deps.progress?.()
   const batch=posts.slice(i,i+POSTS_PER_ASK)
   counts.asked++
   for(const {post,quote} of accepted(batch,await deps.ask(prompt(ctx,batch)))){

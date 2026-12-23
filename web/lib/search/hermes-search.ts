@@ -796,7 +796,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       if(!socialSignalsEnabled()||plan.genericFallback||interrupted.aborted||budget.stop)return
       try{
         requestLeads.push(...await findSocialPosts({offer:input.offer??null,brief:target,location:plan.location,queries:plan.request_queries,category:plan.seller_category,skip:requestLeads.map(l=>l.evidence_url)},{
-          search:boardSearch(false),ask:askBoards,publish:publishBoard,signal:sourcingSignal,
+          search:boardSearch(false),ask:askBoards,publish:publishBoard,progress:pulse,signal:sourcingSignal,
           note:counts=>console.info(JSON.stringify({type:'buyer_social_posts',job_id:deps.jobId,...counts}))
         }))
       }catch(error){

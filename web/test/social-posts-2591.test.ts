@@ -38,14 +38,14 @@ function platforms(calls: Call[], answers: { reddit?: Response | (() => Response
 const page = (url: string) => ({ url, title: null, page_age: null, text: null })
 const ctx = { offer: 'Hands-on testing of open-source Python libraries before a release', brief: 'Python library maintainers who need testers', location: '', queries: ['need testers for my python library'], category: 'software testing' }
 
-test('without DAZL_SOCIAL_SIGNALS the lane is off', () => {
+test('#2591: without DAZL_SOCIAL_SIGNALS the lane is off', () => {
   assert.ok(social, 'lib/search/social-posts.ts exists')
   assert.equal(social.socialSignalsEnabled({}), false)
   assert.equal(social.socialSignalsEnabled({ DAZL_SOCIAL_SIGNALS: '0' }), false)
   assert.equal(social.socialSignalsEnabled({ DAZL_SOCIAL_SIGNALS: '1' }), true)
 })
 
-test('only a link to one post is read: listings, searches, profiles and comment links are not posts', () => {
+test('#2591: only a link to one post is read: listings, searches, profiles and comment links are not posts', () => {
   assert.ok(social)
   assert.deepEqual(social.socialPostRef(REDDIT_POST), { platform: 'reddit', id: '2gmzqe', url: REDDIT_POST })
   assert.deepEqual(social.socialPostRef('https://old.reddit.com/r/redditdev/comments/2gmzqe/'), { platform: 'reddit', id: '2gmzqe', url: 'https://www.reddit.com/r/redditdev/comments/2gmzqe/' })
@@ -56,7 +56,7 @@ test('only a link to one post is read: listings, searches, profiles and comment 
     assert.equal(social.socialPostRef(notPost), null, notPost)
 })
 
-test('each platform is searched with the request\'s own asking words, or the seller\'s category when the plan has none', () => {
+test('#2591: each platform is searched with the request\'s own asking words, or the seller\'s category when the plan has none', () => {
   assert.ok(social)
   assert.deepEqual(social.socialQueries({ queries: ['need testers for my python library'], category: 'software testing', location: '' }),
     ['site:reddit.com need testers for my python library', 'site:x.com need testers for my python library'])
@@ -65,7 +65,7 @@ test('each platform is searched with the request\'s own asking words, or the sel
   assert.ok(social.socialQueries({ queries: ['a', 'b', 'c', 'd', 'e'], category: '', location: '' }).length <= social.MAX_SOCIAL_QUERIES)
 })
 
-test('a Reddit post is read from Reddit\'s own record: its permalink, its words and the day Reddit says it was posted', async () => {
+test('#2591: a Reddit post is read from Reddit\'s own record: its permalink, its words and the day Reddit says it was posted', async () => {
   assert.ok(social)
   const calls: Call[] = []
   const post = await social.readSocialPost(social.socialPostRef(REDDIT_POST)!, platforms(calls))
@@ -76,7 +76,7 @@ test('a Reddit post is read from Reddit\'s own record: its permalink, its words 
   assert.ok(post?.text.includes(ASKED))
 })
 
-test('an X post is read from X\'s public embed: its words, and the day its post number says it was posted', async () => {
+test('#2591: an X post is read from X\'s public embed: its words, and the day its post number says it was posted', async () => {
   assert.ok(social)
   const calls: Call[] = []
   const post = await social.readSocialPost(social.socialPostRef(X_POST)!, platforms(calls))
@@ -84,6 +84,25 @@ test('an X post is read from X\'s public embed: its words, and the day its post 
   assert.equal(post?.date, '2026-11-04')
   assert.equal(post?.poster, 'GitHub Status (@githubstatus)')
   assert.equal(post?.text, 'We are investigating reports of degraded performance for Git Operations, Issues and Pull Requests https://t.co/lzlUVorGW0')
+})
+
+const embedOnly = (calls: Call[]) => async (input: string | URL | Request, init?: RequestInit) => {
+  calls.push({ url: String(input), method: init?.method ?? 'GET', body: init?.body ?? null, headers: Object.fromEntries(new Headers(init?.headers).entries()) })
+  return new Response(X, { headers: { 'content-type': 'application/json' } })
+}
+
+test('#2591: an X embed answer for another post is never joined to the requested post\'s date', async () => {
+  assert.ok(social)
+  const post = await social.readSocialPost(social.socialPostRef('https://x.com/githubstatus/status/2117917251579838887')!, embedOnly([]))
+  assert.equal(post, null)
+})
+
+test('#2591: a post found under an old handle keeps the link and handle X answers with', async () => {
+  assert.ok(social)
+  const post = await social.readSocialPost(social.socialPostRef('https://x.com/oldhandle/status/2117917251579838888')!, embedOnly([]))
+  assert.equal(post?.url, X_POST)
+  assert.equal(post?.poster, 'GitHub Status (@githubstatus)')
+  assert.equal(post?.date, '2026-11-04')
 })
 
 // The model's judgement is the stand-in here: what is asserted is what the lane does with it.
@@ -101,7 +120,7 @@ async function lane(answer: (prompt: string) => unknown, opts: { today: string; 
 }
 const asking = (role: string, quote = ASKED) => (prompt: string) => ({ posts: prompt.includes('PRAW') ? [{ n: JSON.parse(prompt.split('POSTS: ')[1]).findIndex((p: { text: string }) => p.text.includes('PRAW')) + 1, role, quote }] : [] })
 
-test('a person asking for what the seller offers becomes a lead with the post\'s link, its own words and Reddit\'s date, and a reply through the post', async () => {
+test('#2591: a person asking for what the seller offers becomes a lead with the post\'s link, its own words and Reddit\'s date, and a reply through the post', async () => {
   const r = await lane(asking('person_requesting'), { today: '2014-09-20' })
   assert.equal(r.leads.length, 1)
   const [lead] = r.leads
@@ -116,7 +135,7 @@ test('a person asking for what the seller offers becomes a lead with the post\'s
   assert.deepEqual(r.searched, ['site:reddit.com need testers for my python library', 'site:x.com need testers for my python library'])
 })
 
-test('the lane only reads: one GET per post, with no body, cookie or credentials, to the platforms\' public read addresses', async () => {
+test('#2591: the lane only reads: one GET per post, with no body, cookie or credentials, to the platforms\' public read addresses', async () => {
   const r = await lane(asking('person_requesting'), { today: '2014-09-20' })
   assert.deepEqual(r.calls.map(c => new URL(c.url).hostname).sort(), ['publish.x.com', 'www.reddit.com'])
   for (const c of r.calls) {
@@ -127,38 +146,50 @@ test('the lane only reads: one GET per post, with no body, cookie or credentials
   }
 })
 
-test('a post dated after today is never shown as fresh: the X post from 2026 is dropped when today is 2014', async () => {
+test('#2591: a post dated after today is never shown as fresh: the X post from 2026 is dropped when today is 2014', async () => {
   const r = await lane(() => ({ posts: [{ n: 1, role: 'person_requesting', quote: 'We are investigating reports of degraded performance for Git Operations, Issues and Pull Requests' }] }), { today: '2014-09-20', results: [X_POST] })
   assert.equal(r.leads.length, 0)
   assert.equal(r.asked.length, 0, 'a post that cannot be fresh is not judged at all')
 })
 
-test('a post older than the request window is dropped before any judging', async () => {
+test('#2591: a post older than the request window is dropped before any judging', async () => {
   const r = await lane(asking('person_requesting'), { today: '2026-12-23', results: [REDDIT_POST] })
   assert.equal(r.leads.length, 0)
   assert.equal(r.asked.length, 0)
   assert.equal(r.counts[0]?.stale, 1)
 })
 
-test('a quote the post does not print, and a poster selling the service, are not leads', async () => {
+test('#2591: a quote the post does not print, and a poster selling the service, are not leads', async () => {
   const unprinted = await lane(asking('person_requesting', 'I need a tester for my Python library this week, paid.'), { today: '2014-09-20', results: [REDDIT_POST] })
   assert.equal(unprinted.leads.length, 0)
   const advert = await lane(asking('seller_advertising'), { today: '2014-09-20', results: [REDDIT_POST] })
   assert.equal(advert.leads.length, 0)
 })
 
-test('a platform that refuses the read gives no lead and no guessed date, and the search goes on', async () => {
+test('#2591: a platform that refuses the read gives no lead and no guessed date, and the search goes on', async () => {
   const r = await lane(asking('person_requesting'), { today: '2014-09-20', results: [REDDIT_POST], answers: { reddit: () => new Response('', { status: 403 }) } })
   assert.equal(r.leads.length, 0)
   assert.equal(r.asked.length, 0)
   assert.equal(r.counts[0]?.refused, 1)
 })
 
-test('one search reads a bounded number of posts', async () => {
+test('#2591: one search reads a bounded number of posts', async () => {
   assert.ok(social)
   const many = Array.from({ length: 40 }, (_, i) => `https://www.reddit.com/r/redditdev/comments/${(1_000_000 + i).toString(36)}/post_${i}/`)
   const r = await lane(() => ({ posts: [] }), { today: '2014-09-20', results: many })
   assert.equal(r.calls.length, social.MAX_SOCIAL_READS)
+})
+
+test('#2591: a scan stopped during the lane makes no further reads', async () => {
+  assert.ok(social)
+  const calls: Call[] = []
+  let checks = 0
+  const many = Array.from({ length: 6 }, (_, i) => `https://www.reddit.com/r/redditdev/comments/${(1_000_000 + i).toString(36)}/post_${i}/`)
+  await assert.rejects(social.findSocialPosts(ctx, {
+    search: async () => many.map(page), ask: async () => ({ posts: [] }), publish: () => {},
+    progress: () => { if (++checks > 1) throw new Error('scan stopped') }, get: platforms(calls), today: new Date('2014-09-20'),
+  }), /scan stopped/)
+  assert.equal(calls.length, 1)
 })
 
 // The search itself (lib/search/hermes-search.ts): the switch decides whether Reddit and X are searched and read at all.
@@ -188,7 +219,7 @@ async function search() {
   } finally { mock.timers.reset(); globalThis.fetch = real }
 }
 
-test('a search with the switch unset never searches or reads Reddit or X', async () => {
+test('#2591: a search with the switch unset never searches or reads Reddit or X', async () => {
   delete process.env.DAZL_SOCIAL_SIGNALS
   const { queries, calls, saved } = await search()
   assert.ok(queries.length > 0, 'the public-request search ran')
@@ -197,7 +228,7 @@ test('a search with the switch unset never searches or reads Reddit or X', async
   assert.equal(saved.length, 0)
 })
 
-test('a search with DAZL_SOCIAL_SIGNALS=1 saves the Reddit request with its link and date', async () => {
+test('#2591: a search with DAZL_SOCIAL_SIGNALS=1 saves the Reddit request with its link and date', async () => {
   process.env.DAZL_SOCIAL_SIGNALS = '1'
   try {
     const { r, queries, calls, saved } = await search()
