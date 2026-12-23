@@ -15,7 +15,7 @@ import { dayStatedForEvent, eventDateBound } from '../scan/event-date-binding.ts
 import { discoveryHiringDateProven, isDiscoveryHiringLead } from '../scan/timing-proof.ts'
 import { atsDate, careersAtsDate, postingExpired } from './ats-dates.ts'
 import { dateRivals, namesOtherMonth, reasonAgeDays, reasonLimitDays, reasonStale } from './reason-dates.ts'
-import type { PostingClaim, PostingProof } from './posting-details.ts'
+import { POSTING_VALUE_MAX, type PostingClaim, type PostingProof } from './posting-details.ts'
 
 // confirmed: the page text (as Claude's reader returned it, or as dazl fetched it) names the company.
 // listed: the page came back in the run's search results with the company in its title, but nobody could read its text.
@@ -200,20 +200,18 @@ export const wholeStatementOnPage = (quote: string | null, page: string): boolea
 }
 
 // #1589: a job posting's gap sentence and its tools (lib/discover/posting-details.ts), kept only as the page read now prints them. The
-// gap must be one whole statement of the page: words cut out of a sentence can say what the sentence does not, and a quote stitched
-// with an ellipsis is the model's, not the posting's. A tool must stand alone, case aside ("Go" inside "Gong" is not the tool Go),
-// and is kept in the page's own spelling.
+// gap must be one whole statement of the page, and what is kept is that statement as the page prints it, not the model's copy (which
+// may differ in case or punctuation): words cut out of a sentence can say what the sentence does not, and a quote stitched with an
+// ellipsis is the model's, not the posting's. A tool must stand alone exactly as written, case included: "Go" inside "Gong", or the
+// word "go" in "go live", is not the tool Go.
 const literal = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 export function provePosting(claim: PostingClaim | undefined, page: string, url: string): PostingProof | undefined {
   if (!claim) return undefined
-  const gap = claim.stated_gap
-  const stated_gap = gap && wholeStatementOnPage(gap, page) ? gap : null
-  const flat = page.replace(/\s+/g, ' '), tools = new Map<string, string>()
-  for (const tool of claim.named_tools) {
-    const printed = /[\p{L}\p{N}]/u.test(tool) ? new RegExp(`(?<![\\p{L}\\p{N}])${literal(tool)}(?![\\p{L}\\p{N}])`, 'iu').exec(flat)?.[0] : undefined
-    if (printed && !tools.has(printed.toLowerCase())) tools.set(printed.toLowerCase(), printed)
-  }
-  const named_tools = [...tools.values()]
+  const gap = fold(claim.stated_gap ?? '')
+  const printed = gap ? statements(page).find(statement => fold(statement) === gap)?.replace(/\s+/g, ' ').trim() : undefined
+  const stated_gap = printed && printed.length <= POSTING_VALUE_MAX ? printed : null
+  const flat = page.replace(/\s+/g, ' ')
+  const named_tools = claim.named_tools.filter(tool => /[\p{L}\p{N}]/u.test(tool) && new RegExp(`(?<![\\p{L}\\p{N}])${literal(tool)}(?![\\p{L}\\p{N}])`, 'u').test(flat))
   return stated_gap || named_tools.length ? { url, stated_gap, named_tools } : undefined
 }
 

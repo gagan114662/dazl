@@ -5,6 +5,9 @@
 // canned, so no network is used.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { register } from 'node:module'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import Database from 'better-sqlite3'
 import { randomBytes } from 'node:crypto'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
@@ -19,6 +22,8 @@ import { HIRING_POSTING_FIELDS } from '../lib/discover/hiring-role-plan.ts'
 import { postingRows } from '../lib/discover/posting-details.ts'
 import { verifyBuyerEvidence } from '../lib/search/hermes-verify.ts'
 import { researchBuyer } from '../lib/search/buyer-research-agent.ts'
+
+register('./helpers/tsx-loader.mjs', import.meta.url)
 
 const ISSUE_SEARCH = 'B2B SaaS founders in the US and Canada hiring their first SDR or salesperson'
 const SELLER = 'Outbound sales training for founders'
@@ -37,6 +42,7 @@ const postingPage: SeenPage = { url, title: 'Founding SDR at Ledgerline', page_a
   'About the role',
   GAP,
   'You will report to the Co-founder and CEO.',
+  'Your first campaign will go live in your second week.',
   'What you will use',
   'HubSpot for pipeline, Apollo for prospecting and Gong for call reviews.',
 ].join('\n') }
@@ -44,7 +50,7 @@ const newsPage: SeenPage = { url: news, title: 'Ledgerline raises a seed round',
   text: `On ${printed}, Ledgerline raised a seed round of $3 million. Ledgerline plans to replace spreadsheets with its close software, built on HubSpot data.` }
 // The model's answer for the posting, in the shape the discovery loop asks for (lib/discover/agent.ts).
 const answer = (o: Record<string, unknown> = {}) => ({ company: 'Ledgerline', domain: 'ledgerline.example', signal: 'Hiring a Founding Sales Development Representative (SDR)',
-  signal_date: day, evidence_url: url, evidence_quote: TITLE_LINE, stated_gap: GAP, named_tools: ['hubspot', 'Apollo', 'Gong', 'Go', 'Outreach.io', 'HubSpot'],
+  signal_date: day, evidence_url: url, evidence_quote: TITLE_LINE, stated_gap: GAP, named_tools: ['HubSpot', 'hubspot', 'Apollo', 'Gong', 'Go', 'Outreach.io', 'HubSpot'],
   person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'high',
   why: 'Advertises its first SDR role; a founder-led team needs outbound training for that hire.', ...o })
 const parsed = (o: Record<string, unknown> = {}) => parseLeads(`<json>${JSON.stringify({ leads: [answer(o)], note: null })}</json>`, 10).leads
@@ -55,8 +61,11 @@ const PROVEN = { url, stated_gap: GAP, named_tools: ['HubSpot', 'Apollo', 'Gong'
 test('#1589 the check keeps the gap sentence and each tool only as the proof page prints them', async () => {
   const checked = await checkOne()
   assert.deepEqual([checked.proof, checked.signal_seen, checked.date], ['confirmed', true, day], 'the posting itself is a shown, dated lead')
-  // "Go" stands only inside "Gong", and "Outreach.io" is not on the page; a tool is kept once, in the page's own spelling.
+  // A tool is kept once, exactly as the page prints it: "hubspot" is not how it is written, "Go" stands only inside "Gong" or as the
+  // ordinary word in "go live", and "Outreach.io" is not on the page.
   assert.deepEqual(checked.posting_proven, PROVEN)
+  const unpunctuated = await checkOne({ stated_gap: 'you will be our first sales hire and will build our outbound motion from scratch' })
+  assert.equal(unpunctuated.posting_proven?.stated_gap, GAP, 'the sentence is kept as the page prints it, not as the model copied it')
   for (const stated_gap of [
     'You will be the first salesperson and build outbound from zero.',   // the gap in other words
     'build our outbound motion from scratch',                              // words cut out of the posting's sentence
@@ -102,7 +111,14 @@ test('#1589 the research turn is asked for both fields, and keeps what the posti
     ask: async prompt => { prompts.push(prompt); return { action: 'finish', record } },
   })
   assert.ok(prompts[0].includes(HIRING_POSTING_FIELDS))
+  assert.ok(prompts[0].includes('evidence_url,evidence_quote,stated_gap,named_tools,signal,'), 'the answer shape carries the two fields')
   assert.deepEqual(lead.posting_proven, PROVEN)
+  const plain: string[] = []
+  await researchBuyer(seed, { location: 'US and Canada', offer: SELLER, roles: ['Co-founder'], brief: 'B2B SaaS companies in the US and Canada' }, {
+    search: async () => [], read: async () => null, mx: async () => true, publish: () => {},
+    ask: async prompt => { plain.push(prompt); return { action: 'finish', record: null } },
+  }).catch(() => {})
+  assert.ok(plain.length > 0 && !plain[0].includes('stated_gap') && !plain[0].includes(HIRING_POSTING_FIELDS), 'a request that is not about hiring is not asked')
 })
 
 const running = (db: Database.Database, query: string) => {
@@ -127,11 +143,20 @@ test('#1589 a lead saved as its research finishes keeps the proved details, and 
   const db = new Database(':memory:')
   migrateAllSqlite(db)
   const { id, job } = running(db, ISSUE_SEARCH)
-  streamDiscoveryLeadProgress(db, job, { ...await checkOne(), contact_research: { reason: 'not_publicly_found', pages_read: 1, team_pages_read: 0, linkedin_match: false } })
+  const researched = (c: CheckedLead): CheckedLead => ({ ...c, contact_research: { reason: 'not_publicly_found', pages_read: 1, team_pages_read: 0, linkedin_match: false } })
+  streamDiscoveryLeadProgress(db, job, researched(await checkOne()))
   const { lead, posting } = savedRows(db, id)
   assert.deepEqual(posting, SAVED)
   assert.deepEqual(discoverPosting(lead), { gap: GAP, tools: ['HubSpot', 'Apollo', 'Gong'] })
   assert.equal(discoverPosting({ ...lead, source_url: news }), null, 'a card citing another page shows nothing from this one')
+  const { PostingDetails } = await import('../app/app/leads/field-provenance.tsx')
+  const card = renderToStaticMarkup(createElement(PostingDetails, { lead }))
+  assert.match(card, /data-testid="posting-gap">“You will be our first sales hire and will build our outbound motion from scratch\.”</)
+  assert.match(card, /data-testid="posting-tools">HubSpot, Apollo, Gong</)
+  assert.equal(renderToStaticMarkup(createElement(PostingDetails, { lead: { ...lead, source_url: news } })), '')
+  // A later read of the same page that proves less replaces what the first one kept: the card never mixes two reads.
+  streamDiscoveryLeadProgress(db, job, researched(await checkOne({ stated_gap: null, named_tools: ['Gong'] })))
+  assert.deepEqual(savedRows(db, id).posting, [['named_tool', 'Gong', 'tool named in the job posting', url]])
   db.close()
 })
 

@@ -10,7 +10,8 @@ export const STATED_GAP = 'stated_gap', NAMED_TOOL = 'named_tool'
 export const STATED_GAP_LABEL = 'gap stated in the job posting, word for word'
 export const NAMED_TOOL_LABEL = 'tool named in the job posting'
 // lead_enrichments.value holds 254 characters: a longer sentence could only be stored cut, and a cut quote is not the posting's words.
-const MAX_GAP = 254, MAX_TOOL = 60, MAX_TOOLS = 12
+export const POSTING_VALUE_MAX = 254
+const MAX_TOOL = 60, MAX_TOOLS = 12
 
 const oneLine = (v: unknown, max: number): string | null => {
   if (typeof v !== 'string') return null
@@ -19,13 +20,13 @@ const oneLine = (v: unknown, max: number): string | null => {
 }
 
 export function postingClaim(raw: { stated_gap?: unknown; named_tools?: unknown }): PostingClaim | undefined {
-  const stated_gap = oneLine(raw.stated_gap, MAX_GAP)
-  const tools = new Map<string, string>()
+  const stated_gap = oneLine(raw.stated_gap, POSTING_VALUE_MAX)
+  const tools = new Set<string>()
   for (const t of Array.isArray(raw.named_tools) ? raw.named_tools : []) {
     const tool = oneLine(t, MAX_TOOL)
-    if (tool && !tools.has(tool.toLowerCase())) tools.set(tool.toLowerCase(), tool)
+    if (tool) tools.add(tool)
   }
-  const named_tools = [...tools.values()].slice(0, MAX_TOOLS)
+  const named_tools = [...tools].slice(0, MAX_TOOLS)
   return stated_gap || named_tools.length ? { stated_gap, named_tools } : undefined
 }
 
