@@ -22,6 +22,7 @@ import type { Db, Tx, TxBody } from '../db/client.ts'
 import { companyKey } from './evidence.ts'
 import { QUARANTINE_REASON_MAX } from './quarantine.ts'
 import { readMemory, writeMemory, type Memory } from '../memory.ts'
+import { recordTx } from '../audit.ts'
 
 export const REJECT_REASONS = ['wrong_industry', 'wrong_location', 'competitor', 'existing_relationship', 'not_useful', 'wrong_person', 'wrong_timing'] as const
 export type RejectReason = typeof REJECT_REASONS[number]
@@ -173,13 +174,19 @@ export async function rejectLead(db: Db, tenantId: string, leadId: string, input
 }
 
 // Release = unquarantine + reset every active verdict that lead wrote, in one transaction. The rows stay as history.
-export async function releaseLead(db: Db, tenantId: string, leadId: string, now = Date.now()): Promise<{ status: 'not_found' | 'unchanged' } | { status: 'released'; reset: number }> {
+export async function releaseLead(db: Db, tenantId: string, leadId: string, now = Date.now(), release?: { actorId: string; correlationId?: string | null }): Promise<{ status: 'not_found' | 'unchanged' } | { status: 'released'; reset: number }> {
   return db.tx(function* (t) {
     const lead = yield* t.get<LeadRow>(LEAD_SQL, [leadId, tenantId])
     if (!lead) return { status: 'not_found' as const }
     const r = yield* t.run("UPDATE lead_feedback SET reset_at = ?, reset_reason = 'lead released' WHERE tenant_id = ? AND lead_id = ? AND verdict = 'reject' AND reset_at IS NULL", [Math.floor(now / 1000), tenantId, lead.id])
     if (lead.quarantined_at == null && r.changes === 0) return { status: 'unchanged' as const }
     yield* t.run('UPDATE leads SET quarantined_at = NULL, quarantine_reason = NULL WHERE id = ?', [lead.id])
+    // The scheduler treats this marker as the person's durable Undo. It must commit with the release so a tick can
+    // never re-quarantine the lead between the state change and a later best-effort route audit.
+    if (release) yield* recordTx(t, {
+      tenantId, actorId: release.actorId, action: 'pipeline.released', resourceType: 'lead', resourceId: lead.id,
+      summary: { feedback_reset: r.changes }, correlationId: release.correlationId ?? null,
+    }, Math.floor(now / 1000))
     return { status: 'released' as const, reset: r.changes }
   })
 }

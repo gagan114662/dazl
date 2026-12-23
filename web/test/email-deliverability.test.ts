@@ -5,11 +5,14 @@ import { test } from 'node:test'
 const childFlag = 'DAZL_READY_1980_CHILD'
 
 if (process.env[childFlag]) {
-  test('#1980 the Ready and held lists display only the appropriate mailbox statuses', async t => {
+  test('#1980 Ready counts and Leads display the accepted alternate from the F25 review', async t => {
     const { NextRequest } = await import('next/server')
     const { GET: homeReady } = await import('../app/api/home/ready/route.ts')
     const { GET: leads } = await import('../app/api/leads/route.ts')
     const { heldReason } = await import('../lib/journey.ts')
+    const { resultContacts } = await import('../app/app/leads/result-contacts.ts')
+    const { approveState } = await import('../lib/scan/lead-card.ts')
+    const { publishedEmail } = await import('../lib/outreach/published-email.ts')
     const { holdWords } = await import('../lib/outreach/hold-words.ts')
     const { seedHomeReadyDeliverability } = await import('./helpers/home-ready-deliverability-1833-runtime.mts')
     const db = seedHomeReadyDeliverability(true)
@@ -33,16 +36,23 @@ if (process.env[childFlag]) {
 
     const leadsResponse = await leads(new NextRequest(`http://test/api/leads?job_id=${group.job_id}`))
     assert.equal(leadsResponse.status, 200)
-    const run: { leads: import('../lib/journey.ts').PreviewLead[] } = await leadsResponse.json()
+    const run: { leads: (import('../lib/journey.ts').PreviewLead & import('../app/app/leads/result-contacts.ts').ResultContactLead)[] } = await leadsResponse.json()
     assert.deepEqual(Object.fromEntries(run.leads.map(row => [row.id, row.email_cannot_receive_mail])), {
       candidate: true, nomx: true, rejected: true, alternate: false, ok: false, unknown: false,
     })
     assert.deepEqual(Object.fromEntries(run.leads.map(row => [row.id, heldReason(row)])), {
       candidate: reason, nomx: reason, rejected: reason, alternate: null, ok: null, unknown: null,
     })
+
+    const alternate = run.leads.find(row => row.id === 'alternate')
+    assert.ok(alternate)
+    assert.equal(resultContacts(alternate).email, `dana.buyer@${alternate.company_domain}`)
+    assert.deepEqual(run.leads.filter(row => row.legacy_alternate_email).map(row => row.id), ['alternate'])
+    assert.equal(publishedEmail(alternate), alternate.contact, 'display does not select a new draft recipient')
+    assert.equal(approveState(alternate).ok, false, 'the refused primary still blocks draft approval')
   })
 } else {
-  test('#1980 refused-mailbox status through the real Ready and Leads routes', () => {
+  test('#1980 refused-mailbox status and F25 display through the real Ready and Leads routes', () => {
     const env: NodeJS.ProcessEnv = { ...process.env, [childFlag]: '1' }
     delete env.NODE_TEST_CONTEXT
     const child = spawnSync(process.execPath, [

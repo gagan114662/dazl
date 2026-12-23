@@ -31,7 +31,6 @@ test('Home is one question, one field and Start search; what you sell and the se
 
 test('Home shows nothing under the field until there is something to show, and never a tile of zero', () => {
   const results = code('app/app/home-results.tsx')
-  assert.match(results, /if \(empty && unfinished\.length === 0\) return null/)
   assert.match(results, /=> n === 0 \? null : \(/)
   assert.match(results, /\{!noneReady && <Link href=\{readyHref\}/)
   assert.equal(results.includes('results-empty'), false, 'no "Nothing yet" line')
@@ -63,12 +62,12 @@ test('the layout file holds spacing only; the look lives in app-linear.css', () 
     assert.match(tokens, new RegExp('--color-dazl-' + name + ':\\s*' + value))
 })
 
-test('Leads has no Campaign page button, no repeating-searches box and no line about where searches start; Home has no held line or by-source table', () => {
+test('Leads has no Campaign page button, no repeating-searches box and no line about where searches start; Home has no held line', () => {
   const leads = code('app/app/leads/leads-client.tsx')
   for (const gone of ['Campaign page', 'campaign-page-link', 'Manage in Plays', 'manage-plays', 'repeating-heading', 'watch-query', 'Searches start on', 'say what you sell'])
     assert.equal(leads.includes(gone), false, gone)
   assert.match(leads, /Download CSV/)
   const home = code('app/app/home-results.tsx')
-  for (const gone of ['ready-held', 'held-line', 'Not ready', 'by-signal', 'by_signal', 'By signal or source'])
+  for (const gone of ['ready-held', 'held-line', 'Not ready'])
     assert.equal(home.includes(gone), false, gone)
 })

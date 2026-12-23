@@ -428,12 +428,9 @@ function unprovenSignals(icp: string | null | undefined, conds: Condition[]): Un
 // #2084: how each wording saved as a buying signal was read for this request, for the scan outcome. Nothing is dropped silently:
 //   grammar        the English grammar above read it into a condition;
 //   wording_table  the multilingual table (signal-wordings.ts) read it as hiring / not hiring, then the same grammar compiled it;
-//   search_model   neither read it, and the request the search's model is given holds it word for word: the model reads it, the
-//                  plan checks nothing for it, and no lead counts as proven by it. Signals the person reviewed for this search
-//                  (origin 4) are sent to the model beside the request, so they are read this way too (brief-parts.ts);
-//   unread         neither read it and it is not in the request: nothing looked for it.
-// The person is told to reword a wording only when it is theirs for this search: in the request, or reviewed with it. Signals dazl
-// inferred, or carried over from a saved profile as background, are recorded without a note: rewording them would change nothing.
+//   search_model   neither read it, but the request or separately reviewed signals will give it to the search model as written;
+//                  the plan checks nothing for it, and no lead counts as proven by it;
+//   unread         neither read it and the search model is not given the wording.
 // Pure and deterministic from the job's own stored request and profile, so the outcome can say it for any scan, past or running.
 export type { SignalPath, SignalReading } from './signal-wordings.ts'
 export const MAX_SIGNAL_READINGS = 20
@@ -441,7 +438,7 @@ export const MAX_SIGNAL_READINGS = 20
 const REQUEST_SENT_CHARS = 1000
 export const UNREAD_WORDING = (text: string): string => `“${text}”: dazl didn't search for this wording. Try rewording it.`
 export const SENT_AS_WRITTEN = (text: string): string => `“${text}”: dazl searched for this as you wrote it, but couldn't turn it into something it can check on each lead. Try rewording it.`
-export function signalReadings(query: string | null | undefined, icp: string | null | undefined, origin: number | null = 0): SignalReading[] {
+export function signalReadings(query: string | null | undefined, icp: string | null | undefined, reviewed: readonly string[] = [], showUnreadNote = true): SignalReading[] {
   let list: unknown = []
   try { list = icp ? (JSON.parse(icp) as { signals?: unknown } | null)?.signals ?? [] : [] } catch { list = [] }
   if (!Array.isArray(list)) return []
@@ -451,9 +448,9 @@ export function signalReadings(query: string | null | undefined, icp: string | n
     if (typeof raw !== 'string' || !raw.trim() || out.length >= MAX_SIGNAL_READINGS) continue
     const text = raw.replace(/\s+/g, ' ').trim()
     if (out.some(r => r.text === text)) continue
-    const path: SignalPath = findAtoms(text).length ? 'grammar' : findAtoms(hiringSignalText(text)).length ? 'wording_table' : origin === 4 || request.includes(text.toLowerCase()) ? 'search_model' : 'unread'
+    const path: SignalPath = findAtoms(text).length ? 'grammar' : findAtoms(hiringSignalText(text)).length ? 'wording_table' : reviewed.includes(text) || request.includes(text.toLowerCase()) ? 'search_model' : 'unread'
     if (path === 'search_model' || path === 'unread') {
-      const note = path === 'search_model' ? SENT_AS_WRITTEN(text) : origin === 0 ? UNREAD_WORDING(text) : undefined
+      const note = path === 'search_model' ? SENT_AS_WRITTEN(text) : showUnreadNote ? UNREAD_WORDING(text) : undefined
       out.push({ text, path, negated: null, ...(note ? { note } : {}) }); continue
     }
     const conds = planConditions(compileTargeting(text).root)
