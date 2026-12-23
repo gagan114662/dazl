@@ -3,11 +3,15 @@
 Each page here is the shape a real site sent, with its company's name, address, phone and email replaced by example ones.
 """
 import asyncio
+import os
 import socket
+import stat
 import tempfile
+import threading
 import unittest
 from functools import partial
 from pathlib import Path
+from unittest import mock
 
 import aiohttp
 from aiohttp import web
@@ -242,13 +246,13 @@ class Sites(unittest.TestCase):
         self.assertEqual([path for path in not_named if pages.team_links(f'<a href="{path}">a</a>', site + '/')], [])
 
     def test_a_listed_page_that_moved_with_its_company_and_is_gone_there_is_read_from_the_new_sites_root(self):
-        # The gone page's root is asked on the site that answered it: the listed name can be the company's old domain.
+        # The gone page's root is asked on the site that answered it: the listed host can be an older one of the company's own domain.
         home = (FIRST + REST).decode()
-        result, _ = read({'accounting-firm.co.uk/services/contactus': (301, '', {'Location': 'http://accounting-firm.com/services/contactus'}),
-                          'accounting-firm.co.uk/': (200, '<html><body><p>This site has moved.</p></body></html>', {}),
-                          'accounting-firm.com/': (200, home, {})}, '/services/contactus', host='accounting-firm.co.uk')
-        self.assertEqual((result['status'], result['url'], result['pages'][0]), ('read', 'http://accounting-firm.com/',
-                                                                                 {'url': 'http://accounting-firm.com/', 'html': home}))
+        result, _ = read({'old.accounting-firm.example/services/contactus': (301, '', {'Location': 'http://www.accounting-firm.example/services/contactus'}),
+                          'old.accounting-firm.example/': (200, '<html><body><p>This site has moved.</p></body></html>', {}),
+                          'www.accounting-firm.example/': (200, home, {})}, '/services/contactus', host='old.accounting-firm.example')
+        self.assertEqual((result['status'], result['url'], result['pages'][0]), ('read', 'http://www.accounting-firm.example/',
+                                                                                 {'url': 'http://www.accounting-firm.example/', 'html': home}))
 
     def test_a_site_that_moved_to_another_owners_domain_keeps_no_page_and_says_why(self):
         # 2 of the 3 redirect chains past five on the 1,000 list ended on another owner's spam page; a sold or parked domain lands on a
@@ -260,6 +264,18 @@ class Sites(unittest.TestCase):
         self.assertEqual(result, {'status': 'moved', 'url': 'http://accounting-firm.ca/', 'pages': []})
         self.assertEqual(log, ['accounting-firm.ca/robots.txt', pages.GAP, 'accounting-firm.ca/'])
 
+    def test_a_site_that_moved_to_its_name_under_another_ending_keeps_no_page_and_one_that_moved_within_its_own_domain_is_read(self):
+        # Review of #2564: a same name under another ending is not the listed company's by that alone; 7 of the 1,000 sites moved so.
+        home = (FIRST + REST).decode()
+        log = []
+        result, _ = read({'accounting-firm.co.uk/': (301, '', {'Location': 'http://accounting-firm.com/'}), 'accounting-firm.com/': (200, home, {})},
+                         '/', host='accounting-firm.co.uk', log=log)
+        self.assertEqual(result, {'status': 'moved', 'url': 'http://accounting-firm.co.uk/', 'pages': []})
+        self.assertEqual(log, ['accounting-firm.co.uk/robots.txt', pages.GAP, 'accounting-firm.co.uk/'])
+        result, _ = read({'accounting-firm.example/': (301, '', {'Location': 'http://en.accounting-firm.example/'}),
+                          'en.accounting-firm.example/': (200, home, {})}, '/', host='accounting-firm.example')
+        self.assertEqual(result, {'status': 'read', 'url': 'http://en.accounting-firm.example/',
+                                  'pages': [{'url': 'http://en.accounting-firm.example/', 'html': home}]})
 
     def test_a_site_that_answers_only_over_http_is_read_over_http(self):
         # A hand check of 30 sites that a 523-site run left unread found 6 that answer only over http. A website listed with no scheme
@@ -326,6 +342,15 @@ class Manners(unittest.TestCase):
         # A site that asks for more than a minute between requests is taken as asking not to be read.
         self.assertEqual((result['status'], too_slow), ('robots_delay', [f'localhost:{too_slow_port}/robots.txt']))
 
+    def test_the_longest_matching_rule_wins_for_our_group_and_its_delay_is_read(self):
+        robots = pages.Robots('User-agent: *\nDisallow: /\n\nUser-agent: dazl\nAllow: /\nDisallow: /private\nAllow: /private/contact$\n'
+                              'Disallow: /*.pdf$\nCrawl-delay: 7\n')
+        self.assertEqual([robots.allows(p) for p in ('/', '/kontakt/', '/private/x', '/private/contact', '/private/contact/x', '/a/b.pdf')],
+                         [True, True, False, True, False, False])
+        self.assertEqual(robots.delay, 7)
+        self.assertFalse(pages.Robots('User-agent: *\nDisallow: /\n').allows('/contact'))
+        self.assertTrue(pages.Robots('User-agent: otherbot\nDisallow: /\n').allows('/contact'))
+
 
 class Safety(unittest.TestCase):
     def test_a_website_on_this_computers_own_addresses_is_never_asked(self):
@@ -340,6 +365,56 @@ class Safety(unittest.TestCase):
 
         self.assertEqual((asyncio.run(go()), asked), (['not_public', 'not_public'], []))
 
+    def test_an_own_address_written_in_digits_the_client_reads_as_an_address_is_never_asked(self):
+        # Review of #2564: full-width digits are not an address to ipaddress but are 127.0.0.1 to the client, which then connects
+        # without asking the resolver; a leading zero makes a part octal (012.0.0.1 is 10.0.0.1).
+        asked = []
+
+        async def go():
+            async with serve({'/': (200, (FIRST + REST).decode(), {})}, asked) as server:
+                async with pages.Web() as reader:
+                    return [(await pages.read_site(f'http://{host}:{server.port}/', reader.fetch))['status']
+                            for host in ('１２７.0.0.1', '127。0。0。1', '012.0.0.1', '127.1')]
+
+        self.assertEqual((asyncio.run(go()), asked), (['not_public'] * 4, []))
+
+
+class Owners(unittest.TestCase):
+    def test_a_hosts_owner_is_its_registrable_domain_by_the_public_suffix_list_private_suffixes_included(self):
+        # Review of #2564: the company base's grouping rule took any name of three letters or fewer for a domain ending, so en.abc and
+        # en.xyz read as one owner and abc's own en. and www2. hosts as another's; and two sites on one host's suffix are two owners.
+        self.assertEqual([pages.registrable(h) for h in ('en.abc.example', 'www2.abc.example', 'shop.example.co.uk', 'bakery-one.github.io',
+                                                          'www.bakery-two.github.io', 'github.io')],
+                         ['abc.example', 'abc.example', 'example.co.uk', 'bakery-one.github.io', 'bakery-two.github.io', 'github.io'])
+        self.assertEqual([pages.same_owner(a, b) for a, b in (('abc.example', 'en.abc.example'), ('abc.example', 'www2.abc.example'),
+                                                              ('en.abc.example', 'en.xyz.example'), ('bakery-one.github.io', 'bakery-two.github.io'),
+                                                              ('example.co.uk', 'example.com'))],
+                         [True, True, False, False, False])
+
+
+class Pacing(unittest.TestCase):
+    def test_two_sites_of_one_domain_read_at_once_are_asked_one_request_at_a_time_a_gap_apart_and_another_domain_is_not_held(self):
+        # Review of #2564: each read_site keeps its own requests GAP apart, but two branches' hosts under one chain's domain, read
+        # at once, would reach that domain's server together.
+        asked = {}
+
+        async def answer(session, url):
+            loop = asyncio.get_running_loop()
+            asked[url] = [loop.time()]
+            await asyncio.sleep(0.05)
+            asked[url].append(loop.time())
+            return pages.Page(url, 200, 'text/html', (FIRST + REST).decode(), None)
+
+        async def run():
+            with mock.patch.object(pages, 'fetch', answer), mock.patch.object(pages, 'GAP', 0.3):
+                async with pages.Web() as web:
+                    await asyncio.gather(*(web.fetch(u) for u in ('https://north.chain.example/', 'https://south.chain.example/',
+                                                                  'https://other.example/')))
+        asyncio.run(run())
+        (first, second), other = sorted((asked['https://north.chain.example/'], asked['https://south.chain.example/'])), asked['https://other.example/']
+        self.assertGreaterEqual(second[0] - first[1], 0.3 - 0.01)
+        self.assertLess(other[0] - first[0], 0.05)
+
 
 class Keeping(unittest.TestCase):
     def test_the_cache_gives_back_each_page_as_sent_with_its_links_structured_data_and_protected_address(self):
@@ -350,6 +425,34 @@ class Keeping(unittest.TestCase):
             pages.Cache(Path(folder) / 'pages.sqlite').put('physio-clinic.example', site, 1798050000)
             again = pages.Cache(Path(folder) / 'pages.sqlite').get('physio-clinic.example')
         self.assertEqual(again, {**site, 'read_at': 1798050000})
+
+    def test_the_cache_gives_a_sites_pages_with_the_time_they_were_read_on_any_thread_and_none_for_a_site_it_never_read(self):
+        # What the company base reads a list row's site contacts from (ops/company_base.py Base(pages=...)).
+        site = {'status': 'read', 'url': 'https://www.physio-clinic.example/',
+                'pages': [{'url': 'https://www.physio-clinic.example/contact-us/', 'html': CONTACT}]}
+        with tempfile.TemporaryDirectory() as folder:
+            cache = pages.Cache(Path(folder) / 'pages.sqlite')
+            cache.put('physio-clinic.example', site, 1798050000)
+            got = []  # read on another thread than the one that opened it, as the company base's answering threads do
+            reader = threading.Thread(target=lambda: got.extend(cache.pages(h) for h in ('physio-clinic.example', 'unknown.example')))
+            reader.start()
+            reader.join()
+        self.assertEqual(got, [[{'url': 'https://www.physio-clinic.example/contact-us/', 'html': CONTACT, 'read_at': 1798050000}], []])
+
+    def test_the_cache_file_is_readable_and_writable_by_its_owner_only_and_one_made_before_is_made_so(self):
+        # Review of #2564: its pages name a company's people and their addresses, on a host other services share. A cache made before
+        # this rule was readable by every account there.
+        umask = os.umask(0o022)
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                new, old = Path(folder) / 'pages.sqlite', Path(folder) / 'older.sqlite'
+                old.touch(0o644)
+                for path in (new, old):
+                    pages.Cache(path).put('physio-clinic.example', {'status': 'read', 'url': 'https://www.physio-clinic.example/',
+                                                                    'pages': [{'url': 'https://www.physio-clinic.example/', 'html': CONTACT}]}, 1798050000)
+                self.assertEqual([stat.S_IMODE(path.stat().st_mode) for path in (new, old)], [0o600, 0o600])
+        finally:
+            os.umask(umask)
 
 
 if __name__ == '__main__':
