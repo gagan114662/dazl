@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readModelSignals, signalInterpretationGuidance } from '../lib/scan/signal-model.ts'
+import { modelSignalReadingFits, readModelSignals, signalInterpretationGuidance } from '../lib/scan/signal-model.ts'
 
 const original = ['Eröffnet einen neuen Standort', 'ne recrute plus de SDR']
 // A subscription read these existing issue and preview wordings in one request.
@@ -42,4 +42,12 @@ test('#2084: a reclaimed search does not pay for the same reading again', async 
 test('#2084: already understood wording needs no extra reading', async () => {
   const readings = await readModelSignals(['Wir stellen SDRs ein'], '', undefined)
   assert.deepEqual(readings, [])
+})
+
+
+test('#2084: a signal interpretation never consumes the minimum discovery reservation', () => {
+  assert.equal(modelSignalReadingFits(original, 'claude-haiku-4-5', 0.30, 0.30), false)
+  assert.equal(modelSignalReadingFits(original, 'claude-haiku-4-5', 1, 0.30), true)
+  assert.equal(modelSignalReadingFits(['Wir stellen SDRs ein'], undefined, 0.30, 0.30), true, 'a wording already read needs no paid interpretation')
+  assert.equal(modelSignalReadingFits(original, undefined, 1, 0.30), false, 'unknown pricing is skipped, never guessed')
 })

@@ -5,7 +5,7 @@ import { tableExists } from '../outreach/send-budget.ts'
 import { scanModelProviders } from '../llm/subscription-provider.ts'
 import { onChatgptTest, withChatgptTestIn } from '../llm/chatgpt-test.ts'
 import { reviewedCriteria } from './brief-parts.ts'
-import { readModelSignals, signalInterpretationGuidance } from './signal-model.ts'
+import { modelSignalReadingFits, readModelSignals, signalInterpretationGuidance } from './signal-model.ts'
 import { hermesSearchEnabled, runHermesDiscovery, seenPage } from '../search/hermes-search.ts'
 import { withCompanyList } from './company-list-store.ts'
 import type { CompanyList } from '../search/company-base.ts'
@@ -2112,11 +2112,12 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     const text = signal.replace(/\s+/gu, ' ').trim().toLowerCase()
     return !!text && requestText.includes(text)
   }) ?? []
-  if (signalWords.length) {
-    // The reading is sent only when its worst case fits above the room the search's budget needs. That worst case is what the job's
-    // guard and the scan's ledger hold for it until it settles (callCostUsd); a model with no listed price cannot be shown to fit.
-    const spareUsd = roomAboveBudgetUsd((await spendRoom()).room)
-    const model = (() => { try { return profileProvider.configuredModel?.() } catch { return undefined } })()
+  const signalRoom = signalWords.length ? (await spendRoom()).room : 0
+  const signalModel = signalWords.length ? (() => { try { return profileProvider.configuredModel?.() } catch { return undefined } })() : undefined
+  if (signalWords.length && modelSignalReadingFits(signalWords, signalModel, signalRoom, DISCOVER_TRIAL_MIN_USD)) {
+    // The reading must fit above the room needed for the search's current budget tier.
+    const spareUsd = roomAboveBudgetUsd(signalRoom)
+    const model = signalModel
     const complete: Provider['complete'] = profileProvider.complete && (async (k, prompt, f, max = 10) => {
       const worstUsd = (() => { try { return callCostUsd(model, Buffer.byteLength(prompt), max) } catch { return Infinity } })()
       if (!(worstUsd <= spareUsd)) throw new Error('signal_reading_no_room')
