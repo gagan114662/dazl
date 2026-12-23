@@ -952,9 +952,6 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // others. The whole search stops only when it was stopped, reached its spending limit, or every company so far broke.
     // researchUnavailable: companies whose research the gateway could not answer, so the result says some went unchecked.
     let researchBroke=0,researchDone=0,researchUnavailable=0
-    const stopsSearch=(error:unknown)=>!!deps.signal?.aborted||!!progressFailure||uncertainRuns.has(usage)||refusedRuns.has(usage)||spendAttemptUncertain()||
-      (error instanceof Error && ['gateway_unbounded', 'gateway_auth_missing', 'chatgpt_test_unavailable', 'subscription_auth_required'].includes(error.message))||
-      (error instanceof SpendRefused&&!budgetRefusal(error))
     // One search run asks each distinct question once: company agents share answers instead of repeating each other.
     const asked=new Map<string,Promise<HermesSearchResult[]>>()
     // Reuse the source answer for an identical research question. A failed first turn
