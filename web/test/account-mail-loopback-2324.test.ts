@@ -25,7 +25,7 @@ bothEngines('#2324 real SMTP refusal, restart, one accepted verification and no 
         const end = input.indexOf('\r\n'), line = input.slice(0, end)
         input = input.slice(end + 2)
         if (data) {
-          if (line !== '.') { message += line + '\r\n'; continue }
+          if (line !== '.') { /* the client doubles a leading dot */ message += (line.startsWith('.') ? line.slice(1) : line) + '\r\n'; continue }
           data = false
           attempts++
           if (attempts === 1) { socket.write('451 temporarily unavailable\r\n'); continue }
