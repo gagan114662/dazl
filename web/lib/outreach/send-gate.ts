@@ -147,6 +147,9 @@ export const CHECKPOINTS = {
   'draft.discover': { entries: [r('required_check'), r('review_reason'), r('evidence', notVerified), r('currentness'), r('discover_proof'), r('lead_ungraded'),
     r('discover_inbox_purpose'), r('fixture_address'), r('email_address'), r('undeliverable_address'), r('address_purpose'), r('company_site_address'),
     r('saved_deliverability'), r('recipient_allowed'), r('suppressed'), r('play_cooldown', T)] },
+  // A LinkedIn draft (#2591 row 6): a discovery lead's own proof rules, as draft.discover, without its address rules. The customer
+  // sends it on LinkedIn, so nothing here reads an address (to is empty).
+  'draft.linkedin': { entries: [r('required_check'), r('review_reason'), r('evidence', notVerified), r('currentness'), r('discover_proof'), r('lead_ungraded')] },
   'draft.cited': { entries: [r('required_check'), r('currentness'), r('evidence', notVerified), r('lead_ungraded'), r('fixture_address'), r('email_address'),
     r('undeliverable_address'), r('shared_inbox', { automatic: true }), r('contact_purpose'), r('crawl_review'), r('saved_deliverability'), r('recipient_allowed'),
     r('suppressed'), r('play_cooldown', T)] },
