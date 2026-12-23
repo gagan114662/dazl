@@ -13,7 +13,9 @@ import { campaignDetail } from '../lib/outreach/campaign-detail.ts'
 import { currentnessHeld, currentnessHeldFromRow, currentnessRowsForJob, leadWindowHeld } from '../lib/outreach/currentness.ts'
 import { historyCampaigns, listCampaigns } from '../lib/outreach/campaigns.ts'
 import { withCopyOut } from '../lib/outreach/copy-out.ts'
-import { approve, approveBlockReason, copyOutBlockReason, createDraft, listMessages, markSentManually, OutreachError, saveSettings, sendBlockReason } from '../lib/outreach/service.ts'
+import { approve, approveBlockReason, copyOutBlockReason, createDraft, discoverDraftHold, listMessages, markSentManually, OutreachError, saveSettings, sendBlockReason, sendMessage, type Deps } from '../lib/outreach/service.ts'
+import { completeOAuth, GMAIL_READ_SCOPE, startOAuth } from '../lib/gmail/oauth.ts'
+import { acceptReadConsent } from '../lib/outreach/replies.ts'
 import { reviewAction } from '../lib/scan/review-action.ts'
 import { confirmLeadReview } from '../lib/scan/review-confirm.ts'
 import { leadCardSummary } from '../lib/scan/lead-card.ts'
@@ -176,6 +178,48 @@ test('an approved draft whose lead turns research only is not copied out, record
 
   db.prepare('UPDATE leads SET fit = 4 WHERE id = ?').run('page-dated')
   assert.equal(copyOutBlockReason(db, tenant, id), null)
+})
+
+test('a lead that turns research only while the mailbox token refreshes stops the send at the last recheck, and the Ready lead then sends', async t => {
+  const db = fixture(t)
+  sender(db)
+  acceptReadConsent(db, tenant)
+  const master = randomBytes(32), now = Math.floor(Date.now() / 1000)
+  const env = { GOOGLE_CLIENT_ID: 'client', GOOGLE_CLIENT_SECRET: 'secret', PUBLIC_BASE_URL: 'https://app.test' }
+  const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200 })
+  const state = new URL(startOAuth(db, tenant, { env, now })).searchParams.get('state')!
+  await completeOAuth(db, tenant, 'c', state, { env, master, now, fetchImpl: (async () => json({ refresh_token: 'test-token', scope: `https://www.googleapis.com/auth/gmail.send ${GMAIL_READ_SCOPE}`, id_token: 'x.' + Buffer.from(JSON.stringify({ email: 'pat@workspace.example', email_verified: true })).toString('base64url') + '.y' })) as typeof fetch })
+  const id = createDraft(db, tenant, 'page-dated', 'Workspace', { manual: true })
+  approve(db, tenant, id)
+
+  let duringRefresh: (() => void) | null = () => db.prepare('UPDATE leads SET fit = 1 WHERE id = ?').run('page-dated')
+  const sent: string[] = []
+  const deps = {
+    env, master, now,
+    fetchImpl: (async (u: unknown) => {
+      if (String(u).includes('oauth2')) { duringRefresh?.(); return json({ access_token: 'at' }) }
+      return json({ messages: [] })
+    }) as typeof fetch,
+    sendFn: (async (_t: string, raw: string) => { sent.push(raw); return { id: `gm${sent.length}`, threadId: 'thread-1' } }) as Deps['sendFn'],
+  }
+  assert.equal(sendBlockReason(db, tenant, id), null)
+  await assert.rejects(sendMessage(db, tenant, id, deps), (e: unknown) => e instanceof OutreachError && e.code === 'lead_research_only')
+  assert.equal(sent.length, 0)
+  assert.deepEqual(db.prepare('SELECT status, error, sent_at FROM outreach_messages WHERE id = ?').get(id), { status: 'approved', error: 'lead_research_only', sent_at: null })
+
+  duringRefresh = null
+  db.prepare('UPDATE leads SET fit = 4 WHERE id = ?').run('page-dated')
+  assert.equal(await sendMessage(db, tenant, id, deps), 'sent')
+  assert.equal(sent.length, 1)
+})
+
+test('the hold reads discovery leads only: a lead from another kind of search keeps its own checks', t => {
+  const db = fixture(t)
+  db.prepare("UPDATE leads SET review_reason = 'quote_unconfirmed' WHERE id = ?").run('page-dated')
+  assert.equal(discoverDraftHold(db, tenant, 'page-dated'), 'lead_needs_review')
+  db.prepare("UPDATE leads SET source_kind = 'scan' WHERE id = ?").run('page-dated')
+  assert.equal(discoverDraftHold(db, tenant, 'page-dated'), null)
+  assert.equal(discoverDraftHold(db, 'another-workspace', 'index-dated'), null)
 })
 
 
