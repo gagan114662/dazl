@@ -26,21 +26,35 @@ export function expandBuyerQueries(base:string[],types:string[],location:string,
  ]})
  return [...new Set([...base,...lanes])].slice(0,max)
 }
-export async function osmBuyerListings(location:string,types:string[],signal?:AbortSignal,fetchImpl:typeof fetch=fetch):Promise<HermesSearchResult[]>{
- const headers={'User-Agent':'Dazl/1.0 (+https://dazl.ai)','Accept':'application/json'}
+const headers={'User-Agent':'Dazl/1.0 (+https://dazl.ai)','Accept':'application/json'}
+// Where a named place is, anywhere in the world: OpenStreetMap's first answer, its boundary included, one request a second.
+async function geocode(location:string,signal?:AbortSignal,fetchImpl:typeof fetch=fetch):Promise<unknown>{
  let pending=geoCache.get(location)
  if(!pending){
   pending=geoTail.catch(()=>{}).then(async()=>{
    const pause=Math.max(0,lastGeo+1000-Date.now());if(pause)await new Promise(r=>setTimeout(r,pause))
    signal?.throwIfAborted();lastGeo=Date.now()
-   const response=await fetchImpl('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q='+encodeURIComponent(location),{headers,signal:signal?AbortSignal.any([signal,AbortSignal.timeout(10000)]):AbortSignal.timeout(10000)})
+   const response=await fetchImpl('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&addressdetails=1&polygon_geojson=1&polygon_threshold=0.005&q='+encodeURIComponent(location),{headers,signal:signal?AbortSignal.any([signal,AbortSignal.timeout(10000)]):AbortSignal.timeout(10000)})
    if(!response.ok)throw new Error('osm_geocode_unavailable')
    return response.json()
   })
   geoTail=pending;geoCache.set(location,pending);if(geoCache.size>100)geoCache.delete(geoCache.keys().next().value!)
   pending.catch(()=>{geoCache.delete(location)})
  }
- const places=await pending;const box=Array.isArray(places)&&places[0]?.boundingbox
+ return pending
+}
+export interface Place{box:[number,number,number,number];country:string|null;shape:{type:string;coordinates:unknown}|null}
+/** A place's rectangle (south, west, north, east), country and real boundary, or null when the map does not know it. */
+export async function resolvePlace(location:string,signal?:AbortSignal,fetchImpl:typeof fetch=fetch):Promise<Place|null>{
+ const places=await geocode(location,signal,fetchImpl),found=Array.isArray(places)?places[0]:null
+ const [s,n,w,e]=Array.isArray(found?.boundingbox)?found.boundingbox.map(Number):[]
+ if(![s,n,w,e].every(Number.isFinite)||s>=n||w>=e)return null
+ const country=found.address?.country_code,shape=found.geojson
+ return {box:[s,w,n,e],country:typeof country==='string'&&/^[a-z]{2}$/i.test(country)?country.toUpperCase():null,
+  shape:shape?.type==='Polygon'||shape?.type==='MultiPolygon'?{type:shape.type,coordinates:shape.coordinates}:null}
+}
+export async function osmBuyerListings(location:string,types:string[],signal?:AbortSignal,fetchImpl:typeof fetch=fetch):Promise<HermesSearchResult[]>{
+ const places=await geocode(location,signal,fetchImpl);const box=Array.isArray(places)&&places[0]?.boundingbox
  if(!Array.isArray(box)||box.length!==4)throw new Error('osm_market_unresolved')
  const [s,n,w,e]=box.map(Number)
  if(![s,n,w,e].every(Number.isFinite)||s>=n||w>=e||s< -90||n>90||w< -180||e>180||n-s>2||e-w>2)throw new Error('osm_market_too_broad')

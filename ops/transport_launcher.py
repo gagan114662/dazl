@@ -3,13 +3,13 @@ import asyncio
 import importlib.util
 import os
 import sys
-from aiohttp import web, ClientSession, ClientTimeout
+from aiohttp import web, ClientError, ClientSession, ClientTimeout
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from free_buyer_sources import search_queries, fetch_source, SearchState, valid_locale
 
 
-def search_app(upstream='http://127.0.0.1:48902'):
+def search_app(upstream='http://127.0.0.1:48902', companies='http://127.0.0.1:48904'):
     semaphore = asyncio.Semaphore(3)
     state = SearchState()
     async def search(request):
@@ -31,8 +31,22 @@ def search_app(upstream='http://127.0.0.1:48902'):
             return web.json_response({'error': 'search_sources_unavailable', 'message': 'All search sources are temporarily unavailable. No leads were saved. Try again later.'}, status=503)
         return web.json_response({**outcome['results'], '_sources': outcome['sources']})
 
-    app = web.Application(client_max_size=16384)
+    # The company base (ops/company_base.py) runs beside this service with its own memory limit. Its three answers are passed on
+    # unchanged, so production reaches it through this service's tunnel.
+    async def company_base(request):
+        try:
+            async with ClientSession(timeout=ClientTimeout(total=90)) as client:
+                async with client.request(request.method, companies + request.path_qs, data=await request.read() or None,
+                                          headers={'Content-Type': 'application/json'}) as answer:
+                    return web.Response(status=answer.status, body=await answer.read(), content_type='application/json')
+        except (ClientError, asyncio.TimeoutError):
+            return web.json_response({'error': 'company_base_unavailable'}, status=503)
+
+    app = web.Application(client_max_size=2_000_000)  # a country's boundary is part of the question
     app.router.add_post('/search', search)
+    app.router.add_get('/companies/categories', company_base)
+    app.router.add_get('/companies/{id:[0-9a-f]{24}}', company_base)
+    app.router.add_post('/companies', company_base)
     return app
 
 
