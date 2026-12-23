@@ -8,6 +8,7 @@ import type { CheckedLead } from '../lib/discover/check.ts'
 import type { SeenPage } from '../lib/discover/agent.ts'
 import { discoveredLead } from '../lib/scan/runner.ts'
 import { datedSignQueries, researchBuyer, restPeopleLookup } from '../lib/search/buyer-research-agent.ts'
+import { SpendRefused } from '../lib/llm/spend-guard.ts'
 
 type Rec = { url: string; title: string; company: string; blocks: string[]; text: string }
 const rec = (name: string): Rec => JSON.parse(readFileSync(new URL(`./fixtures/lead-dates-2250/${name}`, import.meta.url), 'utf8')) as Rec
@@ -35,14 +36,14 @@ const home = 'https://www.fieldcrew.example/', team = 'https://www.fieldcrew.exa
 const about = 'Today, Fieldcrew powers payroll , compliance , and workforce management for specialty contractors - replacing spreadsheets, paper time cards, and fragmented systems with a single platform built specifically for construction teams.'
 const announced = "I'm proud to announce Fieldcrew's $10M Series A led by Harbor Point Capital, with continued support from Keystone Ventures and Northgate Labs, and a new partnership with Meridian Properties."
 async function research(t: TestContext, pick: Record<string, unknown> | null, page: Rec = blog,
-  { now = '2026-12-21T12:00:00Z', proof = { url: home, quote: about }, domain = 'fieldcrew.example', kind, brief = 'Construction software companies in Toronto' }: { now?: string; proof?: { url: string; quote: string }; domain?: string | null; kind?: CheckedLead['event_kind']; brief?: string } = {}) {
+  { now = '2026-12-21T12:00:00Z', proof = { url: home, quote: about }, domain = 'fieldcrew.example', kind, brief = 'Construction software companies in Toronto', refuse }: { now?: string; proof?: { url: string; quote: string }; domain?: string | null; kind?: CheckedLead['event_kind']; brief?: string; refuse?: Error } = {}) {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse(now) })
   const seed = { company: 'Fieldcrew', domain: null, person: null, title: null, email: null, signal: about, why: 'Runs payroll for contractors.',
     evidence_url: home, proof: 'listed', confidence: 'medium', ...(kind ? { event_kind: kind } : {}) } as CheckedLead
   const record = { domain, evidence_url: proof.url, evidence_quote: proof.quote, signal: proof.quote, signal_date: null, person: 'Dana Ruiz',
     title: 'Founder & CEO', person_source_url: team, email: domain ? 'dana.ruiz@fieldcrew.example' : null, email_source_url: domain ? team : null, competitive_relation: 'end_buyer',
     why: 'Runs payroll for contractors.', status: 'complete' }
-  const searched: string[][] = [], asked: string[] = [], published: CheckedLead[] = []
+  const searched: string[][] = [], asked: string[] = [], published: CheckedLead[] = [], budget: unknown[] = []
   const lead = await researchBuyer(seed, { location: 'Toronto, ON', offer: 'Payroll outsourcing', roles: ['Founder'], brief }, {
     initialEvidence: [{ url: home, title: 'Fieldcrew', text: about, page_age: null },
       { url: team, title: 'Meet the team | Fieldcrew', text: 'Meet the team. Dana Ruiz Founder & CEO dana.ruiz@fieldcrew.example', page_age: null },
@@ -51,6 +52,7 @@ async function research(t: TestContext, pick: Record<string, unknown> | null, pa
     fitCheck: async prompt => {
       if (!prompt.includes('\nREQUEST: ')) return null
       asked.push(prompt)
+      if (refuse) throw refuse
       return { action: 'finish', queries: null, url: null, domain: null, record: pick }
     },
     search: async queries => {
@@ -60,9 +62,10 @@ async function research(t: TestContext, pick: Record<string, unknown> | null, pa
     read: async url => url === page.url ? seen(page) : null,
     mx: async () => false,
     publish: l => { published.push(l) },
+    outOfBudget: e => { budget.push(e); return e instanceof SpendRefused },
   })
   assert.deepEqual(published, [lead])
-  return { lead, searched, asked }
+  return { lead, searched, asked, budget }
 }
 
 // The check's own read of each page is refused (403), as busy sites do: what the reader read is what the check has.
@@ -147,6 +150,18 @@ test('#2250 a buyer with no website takes a dated sign only from a sentence that
   t.mock.timers.reset()
   const named = await research(t, { signal: placed, evidence_quote: placed, evidence_url: url, signal_date: null }, page, { domain: null })
   assert.deepEqual([named.lead.evidence_url, named.lead.evidence_quote, named.lead.date], [url, placed, '2026-03-25'])
+  t.mock.timers.reset()
+  // The model's two sentences name the place, but the check keeps only the dated one, which does not: the stored proof decides.
+  const where = 'Fieldcrew is based in Toronto.', raised = 'Fieldcrew announced its $10M Series A led by Harbor Point Capital on March 25, 2026.'
+  const split = { ...page, text: `${blog.text} ${where} ${raised}` }
+  const narrowed = await research(t, { signal: `${where} ${raised}`, evidence_quote: `${where} ${raised}`, evidence_url: url, signal_date: '2026-03-25' }, split, { domain: null })
+  assert.deepEqual([narrowed.asked.length, narrowed.lead.evidence_url, narrowed.lead.date], [1, home, null])
+})
+
+test('#2250 a spending-limit refusal of the dated-sign question reaches the search budget, and the lead stays on its proof', async t => {
+  const refusal = new SpendRefused('over_limit')
+  const { lead, asked, budget } = await research(t, null, blog, { refuse: refusal })
+  assert.deepEqual([asked.length, budget, lead.evidence_url, lead.date], [1, [refusal], home, null])
 })
 
 test('#2250 the dated-sign look is not spent on a dated proof, a resting search source, or a sign older than the limit', async t => {

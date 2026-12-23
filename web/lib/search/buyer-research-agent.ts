@@ -522,13 +522,14 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
       const {domain,person,title,person_source_url,email,email_source_url,linkedin_url}=checked
       const dated=await verifyBuyerEvidence({...lead,company:checked.company,event_kind:undefined,unconfirmed_conditions:undefined,contradicted_conditions:undefined},[...pages.values()],{domain,person,title,person_source_url,email,email_source_url,linkedin_url,signal:quote,evidence_quote:quote,evidence_url:url,signal_date:typeof r!.signal_date==='string'?r!.signal_date:null},undefined,{narrowQuote:true})
       const day=!!dated.date&&dated.date_source==='page'&&(dated.date_on_page||(dated.date_proof==='ats_structured'&&!!dated.date_record_url))
-      const sound=dated.company===checked.company&&dated.evidence_url===url&&companyOnPage(checked.company,quote)&&(!!site||namesPlace(quote,context.location))&&dated.proof==='confirmed'&&isShown(dated)&&dated.quote_on_page&&!dated.buyer_excluded&&
+      const stored=dated.evidence_quote??''
+      const sound=dated.company===checked.company&&dated.evidence_url===url&&companyOnPage(checked.company,stored)&&(!!site||namesPlace(stored,context.location))&&dated.proof==='confirmed'&&isShown(dated)&&dated.quote_on_page&&!dated.buyer_excluded&&
        !dated.proof_check&&!dated.unconfirmed_conditions?.length&&!dated.contradicted_conditions?.length&&!dated.reason_stale&&dated.date_certain!==false&&requestedDatedSign(context.brief??'',dated)
       if(day&&sound)checked=withDatedProof(checked,dated)
       deps.note?.({dated_sign:day&&sound})
      }
     }
-   }catch{/* the search, a read or the model was unavailable: the lead stands on its undated proof (a failed search also rests the lookup) */}
+   }catch(e){deps.outOfBudget?.(e)/* the search, a read or the model was unavailable, or the spending limit refused the model (the search's budget hears of it): the lead stands on its undated proof (a failed search also rests the lookup) */}
   }
   return publishChecked(checked,reason)
  }

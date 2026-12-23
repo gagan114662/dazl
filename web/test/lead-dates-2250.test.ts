@@ -38,6 +38,15 @@ test('#2250 a job board that refuses the second read keeps the posting day its r
   const removed = (async () => new Response(null, { status: 404 })) as typeof fetch
   const gone = await checkLead(leadOf(r, quote), [seen(r)], removed, 5_000, now)
   assert.deepEqual([gone.date, gone.date_on_page], [null, false])
+  // Gone on the check's first read and refused on a later one: the site's word that the posting is gone stands for the whole check.
+  let reads = 0
+  const goneThenRefused = (async (...args: Parameters<typeof fetch>) => ++reads === 1 ? new Response(null, { status: 404 }) : refused(...args)) as typeof fetch
+  const stillGone = await checkLead(leadOf(r, quote), [seen(r)], goneThenRefused, 5_000, now)
+  assert.deepEqual([stillGone.date, stillGone.date_on_page], [null, false])
+  // A second read answered with an empty body states nothing: the reader's copy still dates the posting.
+  const empty = (async () => new Response('', { status: 200, headers: { 'content-type': 'text/html' } })) as typeof fetch
+  const blank = await checkLead(leadOf(r, quote), [seen(r)], empty, 5_000, now)
+  assert.deepEqual([blank.date, blank.date_on_page_field], ['2026-11-27', 'JobPosting.datePosted'])
 })
 
 test('#2250 a public post dates a lead by its SocialMediaPosting.datePublished, for a sentence of that post only', async () => {
@@ -58,6 +67,12 @@ test('#2250 a public post dates a lead by its SocialMediaPosting.datePublished, 
   assert.equal(structuredDay(html(both), now, false, null, other), null)
   const below = await checkLead(leadOf(r, other), [seen(r)], refused, 5_000, now)
   assert.deepEqual([below.proof, below.date, below.date_on_page], ['confirmed', null, false])
+  // A company's own blog post that embeds this public post: the embedded post is not the blog's sentence, so its day neither dates that
+  // sentence nor conflicts with the blog post's own day.
+  const blog = rec('funding-blog.json')
+  const announced = "I'm proud to announce Fieldcrew's $10M Series A led by Harbor Point Capital, with continued support from Keystone Ventures and Northgate Labs, and a new partnership with Meridian Properties."
+  const embeds = html({ ...blog, blocks: [...blog.blocks, ...r.blocks] })
+  assert.deepEqual([structuredDay(embeds, now, false, new URL(blog.url), announced)?.day, structuredDay(embeds, now, false, new URL(blog.url), announced)?.field], ['2026-03-25', 'BlogPosting.datePublished'])
 })
 
 // Production 2026-12-22: a job page's lead was shown dated the day dazl read the page. This posting was read that day; the page printed
@@ -85,6 +100,12 @@ test('#2250 the moment a page was read is never the day of its event', async () 
   // A posting time the page states hours before the read is when the role was posted, and dates it.
   const posted = await checkLead(leadOf(r, quote, claim), [seen(r)], refused, 5_000, now)
   assert.deepEqual([posted.date, posted.date_on_page_field], ['2026-12-22', 'JobPosting.datePosted'])
+  // The page's own posting, naming this page, beside a related posting that names its own page and was posted at the moment of the read:
+  // that posting's day says nothing about when this page's posting appeared.
+  const own = { ...JSON.parse(r.blocks[0]) as Record<string, unknown>, url: r.url }
+  const related = { ...own, url: 'https://ca.linkedin.com/jobs/view/facility-coordinator-at-northline-4000000003', title: 'Facility Coordinator', datePosted: now.toISOString() }
+  const listed = html({ ...r, blocks: [JSON.stringify(related), JSON.stringify(own)] })
+  assert.deepEqual([structuredDay(listed, now, true, new URL(r.url))?.day, structuredDay(listed, now, true, new URL(r.url))?.field], ['2026-12-22', 'JobPosting.datePosted'])
 })
 
 // Production 2026-12-22: a manufacturer listed on a suppliers directory's home page was dated by the directory's own publication day.

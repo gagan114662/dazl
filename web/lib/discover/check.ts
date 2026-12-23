@@ -476,17 +476,21 @@ function structuredEvidence(html: string, now: Date, hiringOnly: boolean, pageUr
       if (hiringOnly && postingExpired(o.validThrough, now)) expired.push({ title, url: names, postings: 0 })
       else if (typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw)) {
         const stamp = readStamp(raw, reads)
-        const day = stamp || (types.some(t => POST_BODY.has(t)) && !postHolds(o, quote)) ? null : validDay(Date.parse(`${raw.slice(0, 10)}T00:00:00Z`), now)
+        // A post the quote is not from (a reply, or another post the page embeds) is another statement: it gives no day, and its day is no
+        // conflict with the day of the statement the quote is from.
+        const otherPost = types.some(t => POST_BODY.has(t)) && !postHolds(o, quote)
+        const day = stamp || otherPost ? null : validDay(Date.parse(`${raw.slice(0, 10)}T00:00:00Z`), now)
         // A careers page carries a related-jobs rail of other postings' nodes, and the rail can come first. The node that names THIS page is
         // the page's own posting and outranks any other; with no node naming it, the first node still wins and is checked later.
         const own = day ? namesThisPage(names, pageUrl) : false
         // An article in a related-stories list cannot date this page. Conflicting
         // publication days for the page itself are never broken by document order.
         const relevant = hiringOnly || !pageUrl || !names || own
-        // A page that stamps its render time into its own node has said nothing about when anything happened, in that node or another.
-        if (stamp && (hiringOnly || !pageUrl || !names || namesThisPage(names, pageUrl))) rendered = true
+        // A page that stamps its render time into its own node, or into one that names no page, has said nothing about when anything
+        // happened, in that node or another. A related posting's node that names another page may carry a role really posted today.
+        if (stamp && (!pageUrl || !names || namesThisPage(names, pageUrl))) rendered = true
         const calendar = raw.slice(0, 10)
-        if (!hiringOnly && relevant) articleDays.add(calendar)
+        if (!hiringOnly && relevant && !otherPost) articleDays.add(calendar)
         if (day && day === calendar && relevant && (found === null || (own && !found.names_page))) found = { day, field: `${type}.${field}`, title, url: names, postings: 0, names_page: own }
       }
     }
@@ -630,19 +634,18 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
       fromBoard = true
     }
   }
-  let raw = html
+  let raw = html, removed = false
   const page = async (): Promise<string | null> => {
-    if (raw !== null || !u) return raw
-    let removed = false
+    if (raw !== null || removed || !u) return raw
     try {
       const r = await fetchImpl(u, { redirect: 'follow', signal: AbortSignal.timeout(Math.min(timeoutMs, 8_000)), headers: { 'user-agent': 'Mozilla/5.0 (compatible; dazl/1.0; +https://dazl.ai)', accept: 'text/html,application/xhtml+xml' } })
       const home = r.ok && movedHome(r.url, u)
       if (r.ok && !home) raw = (await r.text()).slice(0, 1_500_000); else removed = home || r.status === 404 || r.status === 410
     } catch { /* nothing more from the page */ }
-    // A site that answered the run's reader can refuse this second request (999, 403): the reader's copy of the same page's
-    // markup is then the page's own statement, read by the same rules. A page the site now says is gone (404, 410, or a redirect
-    // to its home page) states nothing.
-    if (!removed) raw ??= readerMarkup
+    // A site that answered the run's reader can refuse this second request (999, 403) or answer it with an empty body: the reader's
+    // copy of the same page's markup is then the page's own statement, read by the same rules. A page the site now says is gone (404,
+    // 410, or a redirect to its home page) states nothing, and a later read in this check does not ask again.
+    if (!removed && !raw) raw = readerMarkup ?? raw
     return raw
   }
   // A reader's visible "Posted" line does not include JSON-LD deadlines.
