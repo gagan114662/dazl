@@ -5,7 +5,8 @@ import { imapCredentialContext, smtpCredentialContext } from '../email/smtp-stor
 import { decryptSecret, getMasterKey } from '../secrets.ts'
 import { columnExists, tableExists } from './send-budget.ts'
 import { READ_CONSENT_VERSION } from './read-consent.ts'
-import { mailboxesRead, norm } from './store.ts'
+import { mailboxesRead, norm, REPLY_SAFETY_STALE_S } from './store.ts'
+import { auditAt } from './autopilot.ts'
 
 // The mailbox an approved email goes out from (Refs #2122). Read synchronously from the raw store, so the send path can
 // re-read it as its last check before the handoff, after every await.
@@ -43,6 +44,79 @@ export function sendingMailboxIsRead(db: Database.Database, tenantId: string): b
   if (!via) return false
   const read = mailboxesRead(db, tenantId)
   return (via.kind === 'smtp' ? read.imap : read.gmail) === norm(via.email)
+}
+
+// Why a follow-up may not go out from the app-password mailbox that sent the first email, or null when it may
+// (Refs #2122). Follow-ups leave with no click, so they need more than reading switched on: the last complete read of
+// that mailbox has to be inside the window every send uses for stale replies.
+// 'gmail_disconnected' is only ever shown for a set whose first email left through Gmail while the workspace now sends
+// from an app-password mailbox; smtpFollowupWait never returns it.
+export type FollowupWait = 'mailbox_disconnected' | 'sender_changed' | 'mailbox_reading_off' | 'mailbox_read_failed' | 'mailbox_reading_stale' | 'mailbox_message_unread' | 'gmail_disconnected'
+// `rootSentAt` is when the set's first email left: given, a message the reader passed over unread since holds the set
+// until the person says they checked their mailbox (see unreadMessageHold); a set not yet started has nothing to hold.
+export function smtpFollowupWait(db: Database.Database, tenantId: string, sentFrom: string, now: number, rootSentAt?: number | null, setId?: string): FollowupWait | null {
+  const via = sendingMailbox(db, tenantId)
+  if (via?.kind !== 'smtp' || norm(via.email) !== norm(sentFrom)) return via && smtpMailboxRow(db, tenantId) ? 'sender_changed' : 'mailbox_disconnected'
+  const box = imapReadingMailbox(db, tenantId)
+  if (!box || norm(box.email) !== norm(via.email)) return 'mailbox_reading_off'
+  if (!sendingMailboxIsRead(db, tenantId)) return 'mailbox_read_failed'
+  if (box.readAt === null || now - box.readAt > REPLY_SAFETY_STALE_S) return 'mailbox_reading_stale'
+  if (rootSentAt != null && setId !== undefined && unreadMessageHold(db, tenantId, via.email, rootSentAt, setId)) return 'mailbox_message_unread'
+  return null
+}
+
+// A message the reader passed over unread may be a reply, an opt-out or a delivery failure, and the read position has
+// moved on, so no later read rules it out. Every set that started in that mailbox before the pass waits until the person
+// says they checked it: the notes and the confirmations are audit rows keyed by the mailbox address (message_id), so
+// neither the notice's age nor another mailbox connected later changes the answer. A confirmation names the sets the page
+// showed and how many notes it showed, one row per set, and covers exactly those: a note written after (counting avoids
+// comparing timestamps that tie), a set the page did not show, or one that later enters the list stays held. A set that
+// really got a reply, opt-out or failure notice is stopped by the person, which ends it; the confirmation says only that
+// nothing else needs that.
+const unreadKey = (email: string) => norm(email)
+const checkedDetail = (count: number, setId: string) => `checked ${count} set ${setId}`
+export function unreadNotes(db: Database.Database, tenantId: string, email: string): { count: number; newest: number | null } {
+  if (!tableExists(db, 'autopilot_audit')) return { count: 0, newest: null }
+  const skips = db.prepare("SELECT COUNT(*) AS n, MAX(created_at) AS at FROM autopilot_audit WHERE tenant_id = ? AND action = 'imap_message_unreadable' AND message_id = ?").get(tenantId, unreadKey(email)) as { n: number; at: number | null }
+  return { count: Number(skips.n), newest: skips.at }
+}
+// The sequences page lists this many sets, newest first, ties broken by id (GET /api/outreach/sequences and this one
+// share the order). A confirmation can only name sets in that list, the ones the person could see and stop.
+export const SEQUENCES_LISTED = 200
+// Only the app-password mailbox the workspace sends from now, and only its own passed-over notes, put open sets first. A
+// workspace that sends through Gmail (Gmail wins while it is active, even with an app-password mailbox still saved), or
+// whose old app-password mailbox was disconnected or replaced, keeps the plain newest-first list; the old notes stay on record. Email-done sets stay in the open group: their LinkedIn steps and replies
+// to record are shown only inside that parent, as are drafts. The route and the confirmation validator share this order.
+export function sequencesListOrder(db: Database.Database, tenantId: string): string {
+  const box = imapReadingMailbox(db, tenantId)
+  const via = sendingMailbox(db, tenantId)
+  const passedOver = box !== null && via?.kind === 'smtp' && norm(via.email) === norm(box.email) && unreadNotes(db, tenantId, box.email).count > 0
+  return passedOver ? "CASE WHEN status IN ('replied','stopped') THEN 1 ELSE 0 END, created_at DESC, id DESC" : 'created_at DESC, id DESC'
+}
+export const listedSequencesSql = (db: Database.Database, tenantId: string) => `SELECT id FROM sequences WHERE tenant_id = ? ORDER BY ${sequencesListOrder(db, tenantId)} LIMIT ${SEQUENCES_LISTED}`
+// Notes only accumulate, so a confirmation of this set at exactly today's count is the one that covers every note.
+export function unreadMessageHold(db: Database.Database, tenantId: string, email: string, rootSentAt: number, setId: string): boolean {
+  const u = unreadNotes(db, tenantId, email)
+  if (u.newest === null || rootSentAt > u.newest) return false
+  return !db.prepare("SELECT 1 FROM autopilot_audit WHERE tenant_id = ? AND action = 'imap_unread_checked' AND message_id = ? AND detail = ? LIMIT 1").get(tenantId, unreadKey(email), checkedDetail(u.count, setId))
+}
+// 'stale' when the page showed another mailbox, another number of notes or a set outside the list: nothing is recorded.
+export function markUnreadChecked(db: Database.Database, tenantId: string, seen: { mailbox: unknown; count: unknown; ids: unknown }, now = Math.floor(Date.now() / 1000)): 'ok' | 'stale' {
+  const box = imapReadingMailbox(db, tenantId)
+  if (!box || typeof seen.mailbox !== 'string' || norm(seen.mailbox) !== norm(box.email) || !Number.isInteger(seen.count)) return 'stale'
+  if (!Array.isArray(seen.ids) || seen.ids.length > SEQUENCES_LISTED || !seen.ids.every((i: unknown) => typeof i === 'string')) return 'stale'
+  if (unreadNotes(db, tenantId, box.email).count !== seen.count) return 'stale'
+  const listed = new Set((db.prepare(listedSequencesSql(db, tenantId)).all(tenantId) as { id: string }[]).map(r => r.id))
+  if (!seen.ids.every((i: string) => listed.has(i))) return 'stale'
+  for (const id of seen.ids as string[]) auditAt(db, tenantId, 'imap_unread_checked', checkedDetail(seen.count, id), undefined, unreadKey(box.email), now)
+  return 'ok'
+}
+
+// The address a set still waiting on follow-ups sent its first email from, when that email left an app-password mailbox.
+export function smtpSetSender(db: Database.Database, tenantId: string): string | null {
+  const row = db.prepare(`SELECT m.sent_from FROM sequences s JOIN outreach_messages m ON m.id = s.message_id AND m.tenant_id = s.tenant_id
+    WHERE s.tenant_id = ? AND s.status IN ('approved','active') AND m.smtp_message_id IS NOT NULL AND m.sent_from IS NOT NULL LIMIT 1`).get(tenantId) as { sent_from: string } | undefined
+  return row?.sent_from ?? null
 }
 
 // When the oldest email still on record went out from this address (unix seconds), or null: how far back a new read

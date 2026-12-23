@@ -5,7 +5,7 @@ import { readBusinessName } from '@/lib/auth-db'
 import { getDb } from '@/lib/db/client'
 import { createDraft, listMessages, OutreachError } from '@/lib/outreach/service'
 import { withCopyOut } from '@/lib/outreach/copy-out'
-import { RECIPIENT_COOLDOWN_WORDS } from '@/lib/outreach/recipient-cooldown'
+import { ACCOUNT_COOLDOWN_WORDS, RECIPIENT_COOLDOWN_WORDS } from '@/lib/outreach/recipient-cooldown'
 import { draftFailure } from '@/lib/outreach/draft-error'
 import { captureError } from '@/lib/ops/errors'
 import { requestIdOf } from '@/lib/ops/request-log'
@@ -37,6 +37,7 @@ const MSG: Record<string, [number, string]> = {
   lead_existing_customer: [422, 'This company is on the customer list you gave dazl, so it is not emailed.'],
   suppressed: [409, 'This address unsubscribed or is on your suppression list'],
   recipient_cooldown: [409, RECIPIENT_COOLDOWN_WORDS],
+  account_cooldown: [409, ACCOUNT_COOLDOWN_WORDS],
   already_drafted: [409, 'A draft for this lead already exists'],
 }
 
