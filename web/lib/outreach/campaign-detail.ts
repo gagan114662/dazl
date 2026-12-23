@@ -41,7 +41,7 @@ export async function campaignDetail(db: Db, tenantId: string, jobId: string): P
   const job = await db.get<CampaignDetail['job'] & { spend_run_usd?: number | string | null; spend_cap_usd?: number | string | null }>("SELECT id, query, status, error, CASE WHEN funded_by = 'trial' THEN 'trial' END AS funded_by, spend_reserved_usd AS spend_run_usd, spend_cap_reserved_usd AS spend_cap_usd, created_at, candidates, verified, needs_review, dropped, enrich_started_at, enrich_finished_at FROM scan_jobs WHERE id = ? AND user_id = ?", [jobId, tenantId])
   if (!job) return null
   const w = await db.get<{ icp: string | null; run_budget: string | null }>('SELECT icp, run_budget FROM scan_jobs WHERE id = ? AND user_id = ?', [job.id, tenantId])
-  const rows = await db.all<Omit<CampaignDetail['leads'][number], 'window_held' | 'gate_held' | 'buyer_unreachable' | 'discover_state'> & { event_date: string | null; contact: string | null; source_kind: string | null; timing_note: string | null }>(`SELECT id, company, name, contact, evidence_excerpt, confidence, human_confirmed_at, review_reason, human_confirmed_from, quarantined_at, quarantine_reason, event_date, source_kind, timing_note
+  const rows = await db.all<Omit<CampaignDetail['leads'][number], 'window_held' | 'gate_held' | 'buyer_unreachable' | 'discover_state'> & { event_date: string | null; contact: string | null; source_kind: string | null; timing_note: string | null; signal: string | null; signal_kind: string | null; event_date_proof: string | null }>(`SELECT id, company, name, contact, evidence_excerpt, confidence, human_confirmed_at, review_reason, human_confirmed_from, quarantined_at, quarantine_reason, event_date, source_kind, timing_note, signal, signal_kind, event_date_proof
     FROM leads WHERE scan_job_id = ? ORDER BY insert_seq`, [job.id])
   const now = new Date()
   // The draft guard's own verdict (lib/scan/held-state.ts), read for the whole scan on this Db (#1062).
@@ -53,8 +53,8 @@ export async function campaignDetail(db: Db, tenantId: string, jobId: string): P
   const displayed = marked ? rows.filter(l => proof?.visibleIds.has(l.id)) : rows
   // the lead's contact is read for the buyer check only; the page's lead shape does not carry it
   const leads = displayed.map(row => {
-    const { event_date, contact, source_kind, timing_note, ...l } = row; void contact
-    return { ...l, buyer_unreachable: noBuyer.has(l.id), window_held: windowHeld({ event_date, source_kind, timing_note, icp: w?.icp ?? null, query: job.query, run_budget: w?.run_budget ?? null }, now), gate_held: gateHeld.has(l.id), discover_state: dStates?.get(l.id) ?? null,
+    const { event_date, contact, source_kind, timing_note, signal, signal_kind, event_date_proof, ...l } = row; void contact
+    return { ...l, buyer_unreachable: noBuyer.has(l.id), window_held: windowHeld({ event_date, source_kind, timing_note, signal, signal_kind, event_date_proof, icp: w?.icp ?? null, query: job.query, run_budget: w?.run_budget ?? null }, now), gate_held: gateHeld.has(l.id), discover_state: dStates?.get(l.id) ?? null,
       ...(proof && !proof.readyIds.has(l.id) ? { company_first_display_only: true as const } : {}) }
   })
   // Newest first, so the first message per lead is its latest.

@@ -114,6 +114,9 @@ class BoundedCompletion(unittest.TestCase):
         self.assertEqual(SCHEMAS['buyer_venues']['properties']['venues'], SCHEMAS['buyer_plan']['properties']['venues'])
         record = SCHEMAS['buyer_research_turn']['properties']['record']
         self.assertIn('located_in', record['required'])
+        # #1592: the type of the company event, one of the app's words or 'none'.
+        self.assertEqual(record['properties']['event_kind'], {'type': 'string', 'enum': ['funding', 'expansion', 'launch', 'contract', 'other', 'none']})
+        self.assertIn('event_kind', record['required'])
         self.assertIn('area', record['required'])
 
     def test_native_gateway_refuses_api_key_auth_before_client_creation(self):
