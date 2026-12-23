@@ -3,8 +3,9 @@ import { runClaudeWebSearch, ClaudeSearchError, CLAUDE_SEARCH_MODEL, CLAUDE_COMP
 import { skipKinds } from '../search/skip-kinds.ts'
 import { tableExists } from '../outreach/send-budget.ts'
 import { scanModelProviders } from '../llm/subscription-provider.ts'
-import { onChatgptTest, withChatgptTestIn } from '../llm/chatgpt-test.ts'
+import { CODEX_MODEL, onChatgptTest, withChatgptTestIn } from '../llm/chatgpt-test.ts'
 import { reviewedCriteria } from './brief-parts.ts'
+import { modelSignalReadingFits, readModelSignals, signalInterpretationGuidance } from './signal-model.ts'
 import { hermesSearchEnabled, runHermesDiscovery, seenPage } from '../search/hermes-search.ts'
 import { withCompanyList } from './company-list-store.ts'
 import type { CompanyList } from '../search/company-base.ts'
@@ -86,11 +87,11 @@ import { extractionNote } from './extraction-note.ts'
 import { canonicalUrl, limits as tfLimits, migrateTinyfish, pickFetchUrls, isLoginWalled, queryPlan, queryPrompt, windowAfter, tfFetch, tfFetchMany, tfSearch, tinyfishEnabled, sanitizeQueries, toEvidence, focusTerms, withGeography } from '../search/tinyfish.ts'
 import { buyerSourceCitation, companyHostsFromSearch, crawlConcurrency, crawlJob, defaultGet, hostNamesFor, MAX_SITES_PER_SCAN, ownSiteHost, sitecrawlEnabled, TECH_AUDIT } from '../connectors/sitecrawl.ts'
 import { freeCompanySitesDetailed, siteCompanyKey } from '../connectors/free-site-finder.ts'
-import { effectiveCapUsd, noteAccountLimitRefusal, reserveScanSpend, scanSpendContext, scanSpendRow, spendAttemptLimit, spendAttemptRejected, spendAttemptUncertain } from './spend-cap.ts'
+import { effectiveCapUsd, noteAccountLimitRefusal, reserveScanSpend, scanSpendContext, scanSpendRow, servedCostUsd, spendAttemptLimit, spendAttemptRejected, spendAttemptUncertain } from './spend-cap.ts'
 import { captureError } from '../ops/errors.ts'
 import { credentialStore, withModelKeyOwner } from '../ops/model-credential.ts'
 import { reportScanFailure } from './failure-report.ts'
-import { anthropicCountTokens, callCostUsd, guardProvider, PooledGuard, reserveAllUsd, SpendAccountingFailed, SpendGuard, SpendRefused } from '../llm/spend-guard.ts'
+import { anthropicCountTokens, callCostUsd, COUNT_FACTOR, guardProvider, PooledGuard, reserveAllUsd, SpendAccountingFailed, SpendGuard, SpendRefused } from '../llm/spend-guard.ts'
 import { accountLimits, OWNER_POOL_LIMIT_REASON, ownerLimits, ownerSetting, PENDING_STALE_S, sharedPool } from '../llm/spend-pool.ts'
 import { settlePinnedTrialReservation, settleTrialReservation, trialCaps, trialTinyfishPrices, TRIAL_BUDGET_REASON } from '../billing/trial-budget.ts'
 import { HARD_CAP_USD, outsideScanSpend, runWithScanSpend, scanCapConfig } from './spend-cap.ts'
@@ -1571,7 +1572,8 @@ async function runJobUntraced(db: Database.Database, job: Job, deps: RunDeps): P
 // the leads; dazl then checks each proof page and stores every lead whose proof names the company as a lead that is SHOWN. What is
 // missing (a date, a person, a website) lowers the lead's confidence and is said on the card; it never hides the lead. A lead whose
 // proof page nobody could confirm goes to review. Nothing here reads the request with rules: the request and the play's offer go to
-// Claude as written.
+// the search model as written. On the first attempt, unread signal wordings may also receive one interpretation beside the original,
+// only from room the search's budget does not need.
 // On for an ordinary request on the workspace's own Anthropic key. DAZL_DISCOVER_LANE=0 switches it off.
 // A free-trial scan (dazl's own key) uses it only when the trial's per-scan reserve (DAZL_TRIAL_SCAN_RESERVE_USD) is at least
 // DISCOVER_TRIAL_MIN_USD, and then with a smaller search budget so a run fits that reserve. Below that the scan ends as not available.
@@ -1611,6 +1613,13 @@ export function laneSwitchedOn(job: Pick<Job, 'query' | 'csv_domain'>, deps: Pic
 // asked and the built-in finder runs as it always has (it can run on a small budget; the engine cannot be told to).
 const ENGINE_RESERVE_USD = 3        // under the native-search reservation ceiling (US$3.50) and the scan's hard cap (CA$5)
 const ENGINE_MIN_ROOM_USD = 1.5     // the dearest search on the 2026-12-07 benchmark measured US$0.81, before the researchers' own turns
+// The least room each budget of this lane needs (runDiscoverLane): the lead engine, a full run, the trial budget, the smallest budget.
+const DISCOVER_TIER_FLOORS_USD = [ENGINE_MIN_ROOM_USD, DISCOVER_RESERVE_USD, DISCOVER_SMALL_MIN_USD, DISCOVER_TRIAL_MIN_USD]
+// Optional paid work must leave enough room for the search tier available before that work.
+function roomAboveBudgetUsd(room: number): number {
+  const floors = DISCOVER_TIER_FLOORS_USD.filter(floor => room >= floor)
+  return floors.length ? room - Math.max(...floors) : 0
+}
 const ENGINE_WANT = 5
 const ENGINE_MAX_MS = 10 * 60_000   // searches take about 1 to 9 minutes; one still running after this is stopped
 // What a stop needs after the deadline, kept clear of the scan's own time limit (SCAN_JOB_BUDGET_MS): the stop request, the wait
@@ -2043,7 +2052,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     'SELECT offer, seller, icp_inferred FROM scan_jobs WHERE id = ? AND user_id = ?', [job.id, job.user_id])
   let profile = job.icp ? normalizeIcp(safeJson(job.icp)) : null
   const savedSource = sells?.icp_inferred
-  const criteria = reviewedCriteria(savedSource, job.watch_id, profile)
+  let criteria = reviewedCriteria(savedSource, job.watch_id, profile)
   const reviewed = criteria && profile ? { signals: profile.signals, exclude: profile.exclude } : undefined
   let profileCarried = savedSource !== 1 && savedSource !== 2 && discoverProfileCarried(savedSource, job.watch_id)
   let saveSource: number | null | undefined
@@ -2086,21 +2095,79 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
       [JSON.stringify(profile), saveSource, ...attemptFence(job)])
     if (saved.changes !== 1) throw new ScanStopped()
   }
+  // What this run may still spend: the tightest of the job's own budget, the account's limits and the scan's cap. With room for a full
+  // run it gets the full search budget; with less (a free-trial run, or a request that set its own lower limit) it gets the smaller
+  // budget and reserves what there is; with too little for even that, the scan stops and says so.
+  const ctx = scanSpendContext()
+  const spendRoom = async () => {
+    const capRoom = ctx ? (effectiveCapUsd(ctx) ?? 0) - ((await scanSpendRow(ctx.db, ctx.jobId, ctx.tenantId))?.spend_cap_reserved_usd ?? 0) : Infinity
+    return { capRoom, room: Math.min(capRoom, trialReserveUsd ?? Infinity, ...spendGuards.map(g => g.limitUsd - g.reservedUsd)) }
+  }
+  let signalGuidance = ''
+  const requestText = (job.query ?? '').replace(/\s+/gu, ' ').toLowerCase()
+  const signalWords = reviewed?.signals ?? profile?.signals.filter(signal => {
+    const text = signal.replace(/\s+/gu, ' ').trim().toLowerCase()
+    return !!text && requestText.includes(text)
+  }) ?? []
+  // A bounded scan deadline cannot reserve time for the optional call without shortening discovery.
+  const mayReadSignals = signalWords.length > 0 && !jobDeadlines.has(job) && job.attempts <= 1
+  const signalRoom = mayReadSignals ? (await spendRoom()).room : 0
+  const signalModel = mayReadSignals ? (() => { try { return profileProvider.configuredModel?.() } catch { return undefined } })() : undefined
+  if (mayReadSignals && modelSignalReadingFits(signalWords, signalModel, signalRoom, DISCOVER_TRIAL_MIN_USD)) {
+    // The reading must fit above the room needed for the search's current budget tier.
+    const spareUsd = roomAboveBudgetUsd(signalRoom)
+    const model = signalModel
+    const complete: Provider['complete'] = profileProvider.completeDetailed && (async (k, prompt, f, max = 10) => {
+      // The counted-token guard applies this margin; estimating one token per UTF-8 byte covers its reservation.
+      const worstUsd = (() => { try { return callCostUsd(model, Math.ceil(Buffer.byteLength(prompt) * COUNT_FACTOR), max) } catch { return Infinity } })()
+      const engine = leadEngine === undefined ? leadEngineConfig() : leadEngine
+      const couldUseEngine = !!engine && spendGuards.length === 0 && trialReserveUsd === null && !onChatgptTest() && signalRoom >= ENGINE_MIN_ROOM_USD
+      const searchHold = searchReserveUsd(job, signalRoom, couldUseEngine, false)
+      const ownerRoom = ctx?.accountLimits ? await sharedPool(ctx.db, ctx.tenantId, ctx.accountLimits).headroom?.().catch(() => -Infinity) : Infinity
+      if (!(worstUsd <= spareUsd) || !(await optionalCallHasRoom(spendGuards, worstUsd)) ||
+          !(await poolRoomFor(spendGuards, worstUsd + searchHold)) || !(typeof ownerRoom === 'number' && ownerRoom >= worstUsd + searchHold)) throw new Error('signal_reading_no_room')
+      const result = await profileProvider.completeDetailed!(k, prompt, f, max)
+      if (!(onChatgptTest() && result.model === CODEX_MODEL) && servedCostUsd(result.model, result.usage) === null) throw new ProviderError('retry', 'signal_reading_usage_unknown', 'uncertain')
+      if (result.stop === 'refusal') throw new ProviderError('retry', 'signal_reading_refused', 'rejected')
+      return result.text
+    })
+    try {
+      await assertOwned(scanDb, job)
+      const readings = await readModelSignals(signalWords, key, complete, fetchImpl, job.attempts)
+      await assertOwned(scanDb, job)
+      signalGuidance = signalInterpretationGuidance(readings)
+      if (signalGuidance) criteria += '\n' + signalGuidance
+    } catch (error) {
+      if (error instanceof ScanStopped || error instanceof ScanTimedOut) throw error
+      // Not billed (an answer that charged nothing, no completion, or no room above the budget): the search goes on with the wording
+      // as written, which is what its status says of these signals.
+      const uncharged = (error instanceof ProviderError && error.charge === 'none') ||
+        (error instanceof Error && (error.message === 'signal_reading_unavailable' || error.message === 'signal_reading_no_room'))
+      const uncertain = spendAttemptUncertain() || uncertainSpend.has(job) || hasUnsettledCall(db, job) ||
+        (error instanceof ProviderError && error.charge === 'uncertain')
+      const rejected = spendAttemptRejected()
+      if (!uncharged || uncertain || rejected !== null || (error instanceof ProviderError && error.kind === 'auth')) {
+        const code = uncertain ? 'accounting_uncertain'
+          : error instanceof ProviderError && error.kind === 'auth' ? 'key_rejected'
+          : rejected !== null ? rejectionCode(rejected)
+          : error instanceof ProviderError && error.charge === 'rejected' ? rejectionCode(error.status)
+          : error instanceof SpendRefused ? refusalCode(error, ledger) : 'source_error'
+        failureCause.set(job, error)
+        ledger.report({ stop: { code, spend_refusal_reason: error instanceof SpendRefused ? error.reason : null } })
+        finishDiscovery(code)
+        return 'failed'
+      }
+    }
+  }
   // The lead engine answers this scan when it is switched on, the scan has no spend guard, and it has the money and the time for one
   // engine search. Such a scan that already started a search (an earlier attempt saved its id) always goes back to that search.
   const engineCfg = leadEngine === undefined ? leadEngineConfig() : leadEngine
   const engineSearchId = engineCfg ? (await scanDb.get<{ engine_search_id: string | null }>('SELECT engine_search_id FROM scan_jobs WHERE id = ? AND user_id = ?', [job.id, job.user_id]))?.engine_search_id ?? null : null
   // A search an earlier attempt started that this attempt will not poll is asked to stop (once, best effort) rather than left running.
   const stopSavedSearch = async () => { if (engineCfg && engineSearchId) await leadEngineClient(engineCfg, fetchImpl ?? fetch).stop(engineSearchId).catch(() => {}) }
-  // What this run may still spend: the tightest of the job's own budget, the account's limits and the scan's cap. With room for a full
-  // run it gets the full search budget; with less (a free-trial run, or a request that set its own lower limit) it gets the smaller
-  // budget and reserves what there is; with too little for even that, the scan stops and says so.
-  const ctx = scanSpendContext()
-  const capRoom = ctx ? (effectiveCapUsd(ctx) ?? 0) - ((await scanSpendRow(ctx.db, ctx.jobId, ctx.tenantId))?.spend_cap_reserved_usd ?? 0) : Infinity
-  const room = Math.min(capRoom, trialReserveUsd ?? Infinity, ...spendGuards.map(g => g.limitUsd - g.reservedUsd))
+  const { capRoom, room } = await spendRoom()
   if (!(room >= DISCOVER_TRIAL_MIN_USD)) {
-    // Claude only (#1435): too little is left for even the smallest search. The scan stops as a budget stop that names the limit and
-    // what was left; the older engine never runs in its place. Nothing was reserved or sent here.
+    // Too little remains for even the smallest search, so the scan names the limiting budget instead of using the older engine.
     // on a tie the named limit (the run's own, the account's, the free scan's) is reported rather than the recorded cap that mirrors it
     const limits = [...spendGuards.map(g => ({ usd: g.limitUsd - g.reservedUsd, reason: g.label })), ...(trialReserveUsd !== null ? [{ usd: trialReserveUsd, reason: TRIAL_BUDGET_REASON }] : []), { usd: capRoom, reason: 'over_cap' }]
     const tightest = limits.reduce((a, b) => (b.usd < a.usd ? b : a))
@@ -2118,7 +2185,6 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   const engineAllowed = !!engineCfg && spendGuards.length === 0 && trialReserveUsd === null && !onChatgptTest()
   const timeLimit = jobDeadlines.get(job), clockNow = timeLimit?.now ?? Date.now
   let engineDeadlineAt = 0, viaEngine = false
-  // The clock is read only here, so a scan the engine does not answer reads it exactly as often as before.
   if (engineAllowed) {
     const at = clockNow()
     engineDeadlineAt = Math.min(at + ENGINE_MAX_MS, timeLimit ? timeLimit.at - ENGINE_DEADLINE_MARGIN_MS : Infinity)
@@ -2161,7 +2227,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   // usedEngine: the engine answered (or may have started a search). engineRefused: the status with which it refused to start one.
   let usedEngine = viaEngine, usedHermes = false, engineRefused: number | null = null
   // The run may spend what was reserved, less a margin for the people pass; a full run is held to the owner's US$1 a request.
-  const builtInRun = () => runDiscovery({ query: job.query!, ...(criteria && profile?.signals.length ? { reviewedSignals: profile.signals } : {}), ...(market.country || market.language ? { market } : {}), offer: sells?.offer ?? sells?.seller ?? null, ...(profile ? { profile, profileCarried } : {}), ...(knownNames.length ? { exclude: knownNames } : {}), ...(knownSites.length ? { excludeAccounts: knownSites } : {}) },
+  const builtInRun = () => runDiscovery({ query: job.query!, ...(reviewed?.signals.length ? { reviewedSignals: reviewed.signals } : {}), ...(signalGuidance ? { signalGuidance } : {}), ...(market.country || market.language ? { market } : {}), offer: sells?.offer ?? sells?.seller ?? null, ...(profile ? { profile, profileCarried } : {}), ...(knownNames.length ? { exclude: knownNames } : {}), ...(knownSites.length ? { excludeAccounts: knownSites } : {}) },
     { maxUsd: Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8), ...(small ? (room < DISCOVER_SMALL_MIN_USD ? DISCOVER_TINY_BUDGET : DISCOVER_TRIAL_BUDGET) : {}) },
     { apiKey: key, fetch: fetchImpl, providerFetch, discover, enrich })
 

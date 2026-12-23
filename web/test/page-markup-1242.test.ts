@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { stripHtml, visibleHtml } from '../lib/page-markup.ts'
+import { stripHtml, tagEnd, visibleHtml, visibleMarkup } from '../lib/page-markup.ts'
 import { plainText, extractContacts, extractPeople } from '../lib/connectors/sitecrawl.ts'
 import { observability } from '../lib/connectors/techstack.ts'
 import { atsDate } from '../lib/discover/ats-dates.ts'
@@ -127,4 +127,27 @@ test('#1242 the independent verifier handles nested hidden sections and reads on
     '<p>Public &amp; visible <time title="datetime=\'2025-03-02\'">Mar 2</time></p>' +
     '<p>Next <time datetime="2026-03-04T00:00:00Z">Mar 4</time></p>'
   assert.equal(verifiedText(html), 'Public & visible Mar 2\nNext Mar 4 2026-03-04')
+})
+
+// Found on dazl.ai 2026-12-23: a plumbing company's homepage has one quote too many (style="..."">). dazl read its menu and nothing else, so
+// the site was refused as another company's and its contacts were never looked for.
+test('a stray quote in a tag does not swallow the rest of the page', () => {
+  const tidy = (s: string) => s.replace(/\s+/g, ' ').trim()
+  for (const tag of [`<section style="background: url('/a.jpg'); height: 5px"">`, `<section class="a" ">`, `<section class='a''>`, `<section data-x=5" class="b">`, `<section title=it's>`]) {
+    const html = `<nav>Home</nav>${tag}<h1>Cape Metal</h1><p class="x">Call us</p></section><p>info@capemetal.example</p>`
+    assert.equal(tidy(stripHtml(html)), 'Home Cape Metal Call us info@capemetal.example', tag)
+    assert.match(visibleMarkup(html), /Cape Metal[\s\S]*info@capemetal\.example/, tag)
+  }
+})
+test('a quoted value stays inside its tag, whatever it holds', () => {
+  for (const tag of ['<a title="x > secret@hidden.example">', "<a title = 'x > secret@hidden.example'>", '<a title=\n"x > secret@hidden.example" b>', '<a/title="x > secret@hidden.example">', '<a b title="x > secret@hidden.example"/>']) {
+    assert.equal(stripHtml(`${tag}shown</a>`).trim(), 'shown', tag)
+    assert.doesNotMatch(plainText(visibleMarkup(`${tag}shown</a>`)), /secret/, tag)
+  }
+  assert.equal(tagEnd('<a title="never closed>', 0), '<a title="never closed>'.length, 'an unfinished tag shows nothing')
+  assert.match(visibleMarkup('<div style="display:none"">secret</div><p>shown</p>'), /^(?!.*secret).*shown/, 'hidden text stays hidden')
+})
+test('many stray quotes stay fast', () => {
+  const t0 = Date.now(); stripHtml('<p class="a"">x</p>'.repeat(40_000)); visibleMarkup('<p class="a"">x</p>'.repeat(40_000))
+  assert.ok(Date.now() - t0 < 3000)
 })
