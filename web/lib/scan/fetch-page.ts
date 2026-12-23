@@ -1,4 +1,5 @@
-import { htmlHeadings, jsonLdBodies, stripHtml, visibleHtml } from '../page-markup.ts'
+import { isPersonName } from '../people/job-title-name.ts'
+import { htmlContainers, htmlHeadings, jsonLdBodies, stripHtml, visibleHtml, visibleMarkup } from '../page-markup.ts'
 import { sectionEvidence } from '../section-evidence.ts'
 import { publicPeople } from '../contacts/public-schema.ts'
 import { isPeopleNavigationPath } from '../search/people-pages.ts'
@@ -15,7 +16,7 @@ import { withAtsReadSlot } from './ats-read-slots.ts' // #1127: at most ATS_RECO
 // page is a public ATS board's own API record for exactly this posting URL (lib/sources/ats-posting.ts): the board's
 // first-published day for it, the posting's own structured publish date (#460).
 // board: set only for a posting read through its board's API record (#1126); the identity the verifier matches instead of the title
-export interface Page { text: string; title: string; retrievedAt: number; published?: string | null; structured?: string[]; postedAt?: string | null; board?: BoardIdentity; navigation_links?: string[]; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[]; heading_sections?: { heading: string; text: string }[] }
+export interface Page { text: string; title: string; retrievedAt: number; published?: string | null; structured?: string[]; postedAt?: string | null; board?: BoardIdentity; navigation_links?: string[]; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[]; heading_sections?: { heading: string; text: string }[]; shared_company_emails?: { address: string; people: string[] }[] }
 
 // True only for addresses on the public internet. Everything private, loopback,
 // link-local, cloud-metadata, CGNAT, multicast or reserved is refused.
@@ -285,7 +286,7 @@ export function buyerNavigationLinks(html:string,base:string):string[]{
  return [...out]
 }
 
-export function htmlToText(html: string, includeEmailLinks = false): { text: string; title: string; published: string | null; structured: string[]; heading_sections: { heading: string; text: string }[] } {
+export function htmlToText(html: string, includeEmailLinks = false): { text: string; title: string; published: string | null; structured: string[]; heading_sections: { heading: string; text: string }[]; shared_company_emails: { address: string; people: string[] }[] } {
   const body = visibleHtml(html)
   const title = decode(body.match(/<title[^<>]*>([\s\S]*?)<\/title>/i)?.[1] ?? '')
   // Keep each published address at its source. Appending a deduplicated list to the
@@ -308,8 +309,26 @@ export function htmlToText(html: string, includeEmailLinks = false): { text: str
       } catch { return whole }
     }) : body
   const text = decode(stripHtml(content)).replace(/\s+/g, ' ').trim()
-  const heading_sections = sectionEvidence(content, htmlHeadings(content), value => decode(stripHtml(value)).replace(/\s+/g, ' ').trim())
-  return { text, title: title.replace(/\s+/g, ' ').trim().slice(0, 300), published: publishedDate(html), structured: ldJsonBlocks(html), heading_sections }
+  const plain = (value: string) => decode(stripHtml(value)).replace(/\s+/g, ' ').trim()
+  const heading_sections = sectionEvidence(content, htmlHeadings(content), plain)
+  const containerNames = new Set(['article', 'footer'])
+  const containers = htmlContainers(content, containerNames)
+  const sections = containers.filter(section => section.name === 'article').length >= 2 && containers.some(section => section.name === 'footer')
+    ? htmlContainers(visibleMarkup(content), containerNames) : []
+  const emails = (value: string) => new Set((plain(value).toLowerCase().match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g) ?? []))
+  const footer = new Set(sections.filter(section => section.name === 'footer').flatMap(section => [...emails(section.body)]))
+  const people = new Map<string, Set<string>>()
+  for (const section of sections) {
+    if (section.name !== 'article') continue
+    const name = htmlHeadings(section.body).map(heading => plain(heading.label).split(',')[0].trim()).find(isPersonName)
+    if (!name) continue
+    for (const address of emails(section.body)) if (footer.has(address)) {
+      if (!people.has(address)) people.set(address, new Set())
+      people.get(address)!.add(name)
+    }
+  }
+  const shared_company_emails = [...people].filter(([, names]) => names.size >= 2).map(([address, names]) => ({ address, people: [...names] }))
+  return { text, title: title.replace(/\s+/g, ' ').trim().slice(0, 300), published: publishedDate(html), structured: ldJsonBlocks(html), heading_sections, shared_company_emails }
 }
 
 export type FetchFail = { fail: 'blocked' | 'js_required' | 'not_found' | 'error' | 'refused' }

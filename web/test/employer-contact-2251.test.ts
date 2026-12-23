@@ -1,9 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { verifyContact } from '../lib/discover/enrich.ts'
+import Database from 'better-sqlite3'
+import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
+import { streamDiscoveryLeadProgress } from '../lib/scan/runner.ts'
+import { verifyContact, mergeEnriched } from '../lib/discover/enrich.ts'
+import { discoverContact, discoverEmailLabel } from '../lib/discover/card.ts'
+import { leadCardSummary } from '../lib/scan/lead-card.ts'
 import type { SeenPage } from '../lib/discover/agent.ts'
 import { htmlToText } from '../lib/scan/fetch-page.ts'
 import { seenPage } from '../lib/search/hermes-search.ts'
+import { verifyBuyerEvidence } from '../lib/search/hermes-verify.ts'
 import { readThroughPublicReader } from '../lib/search/public-reader.ts'
 
 // #2251: anonymised public team-page wording.
@@ -189,4 +195,176 @@ test('#2251 reads a complete speaker heading after malformed heading markup', ()
   const html = '<h2>Program<h2>Speakers</h2><p>Alex Collins alexcollins@west-lab.example</p><h2>Travel</h2><p>Schedule and directions.</p>'
   const page = htmlToText(html)
   assert.deepEqual(page.heading_sections, [{ heading: 'Speakers', text: 'Alex Collins alexcollins@west-lab.example' }])
+})
+
+for (const title of [null, 'Chief Executive Officer']) {
+  for (const mailDomain of ['westinstitute.example', 'mail.west.example']) {
+    test(`#2251 rejects a corroborated employer domain ${mailDomain} with ${title ?? 'no proposed role'}`, () => {
+      const url = 'https://north-university.example/team'
+      const email = `alex@${mailDomain}`
+      const lead = { company: 'North University', domain: 'north-university.example', person: null } as never
+      const candidate = { domain: 'north-university.example', person: 'Alex Ellis', title, person_source_url: url, email, email_source_url: url, linkedin_url: null }
+      const page = { url, title: 'Our Team', page_age: null, text: `Alex Ellis is Chief Executive Officer of West Institute. ${email}` }
+      assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
+    })
+  }
+}
+
+for (const title of [null, 'Director']) test(`#2251 rejects a leading outside address before ${title ?? 'a roleless'} contact`, () => {
+  const url = 'https://north-university.example/team'
+  const lead = { company: 'North University', domain: 'north-university.example', person: null } as never
+  const candidate = { domain: 'north-university.example', person: 'Alex Ellis', title, person_source_url: url, email: 'alex@west.example', email_source_url: url, linkedin_url: null }
+  const page = { url, title: 'Our Team', page_age: null, text: 'alex@west.example Alex Ellis is Director at West Institute. Pat Hall Manager pat@other.example' }
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
+})
+
+for (const title of [null, 'Chief Executive Officer']) test(`#2251 keeps the buyer legal-name variant with ${title ?? 'no proposed role'}`, () => {
+  const url = 'https://harbourhr.example/contact'
+  const lead = { company: 'Harbour HR', domain: 'harbourhr.example', person: null } as never
+  const candidate = { domain: 'harbourhr.example', person: 'Taylor Reed', title, person_source_url: url, email: 'taylor@taylorreed.example', email_source_url: url, linkedin_url: null }
+  const page = { url, title: 'Harbour HR', page_age: null, text: 'Taylor Reed is Chief Executive Officer of Harbour HR LLC. taylor@taylorreed.example' }
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, 'taylor@taylorreed.example')
+})
+
+for (const title of [null, 'Chief Executive Officer']) test(`#2251 refuses a distinct company with a similar legal name and ${title ?? 'no proposed role'}`, () => {
+  const url = 'https://harbourhr.example/contact'
+  const lead = { company: 'Harbour HR', domain: 'harbourhr.example', person: null } as never
+  const candidate = { domain: 'harbourhr.example', person: 'Taylor Reed', title, person_source_url: url, email: 'taylor@harbourhrgroup.example', email_source_url: url, linkedin_url: null }
+  const page = { url, title: 'Harbour HR', page_age: null, text: 'Taylor Reed is Chief Executive Officer of Harbour HR Group LLC. taylor@harbourhrgroup.example' }
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
+})
+
+test('#2251 refuses a cross-domain contact listed under a partner heading', () => {
+  const url = 'https://north-university.example/conference'
+  const lead = { company: 'North University', domain: 'north-university.example', person: null } as never
+  const candidate = { domain: 'north-university.example', person: 'Alex Collins', title: null, person_source_url: url, email: 'alexcollins@west-lab.example', email_source_url: url, linkedin_url: null }
+  const html = '<title>North University</title><h2>Partners</h2><p>Alex Collins alexcollins@west-lab.example</p>'
+  const page = seenPage(url, { ...htmlToText(html), retrievedAt: 1 })
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
+})
+
+test('a mailbox printed in two staff articles and the footer is a company address, not either person’s', () => {
+  const url = 'https://harbor-works.example/team'
+  const address = 'alex@harbor-works.example'
+  const html = `<title>Our people</title>
+    <article><h3>Alex Ellis</h3><p>Director</p><p>${address}</p></article>
+    <article><h3>Casey Ward</h3><p>Manager</p><p>${address}</p></article>
+    <footer><address>${address}</address></footer>`
+  const page = seenPage(url, { ...htmlToText(html, true), retrievedAt: 1 })
+  for (const [person, title] of [['Alex Ellis', 'Director'], ['Casey Ward', 'Manager']]) {
+    const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: null } as never
+    const candidate = { domain: 'harbor-works.example', person, title, person_source_url: url, email: address, email_source_url: url, linkedin_url: null }
+    const result = verifyContact(lead, candidate, new Map([[url, page]])) as typeof candidate & { email_company_inbox?: boolean }
+    assert.equal(result.email, address)
+    assert.equal(result.email_company_inbox, true)
+    const merged = mergeEnriched(lead, result)
+    const label = discoverEmailLabel(merged.email!, merged.person, merged.title, merged.email_company_inbox)
+    const display = { source_kind: 'discover', company_domain: merged.domain, name: person, signal: 'Harbor Works expanded its workshop.', source_url: url, enrichments: [
+      { connector: 'discover', kind: 'person', value: `${person}, ${title}`, source_url: url },
+      { connector: 'discover', kind: 'email', value: merged.email!, source_url: url, label },
+    ] }
+    assert.equal(discoverContact(display)?.companyInbox, true)
+    assert.match(leadCardSummary(display as never).contactNoPerson ?? '', /company inbox/)
+  }
+})
+
+test('a personal address repeated in one staff article and the footer stays personal', () => {
+  const url = 'https://harbor-works.example/team'
+  const address = 'alex@harbor-works.example'
+  const html = `<article><h3>Alex Ellis</h3><p>Director</p><p>${address}</p></article><footer>${address}</footer>`
+  const page = seenPage(url, { ...htmlToText(html, true), retrievedAt: 1 })
+  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email: address, email_source_url: url, linkedin_url: null }
+  const result = verifyContact({ company: 'Harbor Works', domain: candidate.domain, person: null } as never, candidate, new Map([[url, page]]))
+  assert.equal(result.email, address)
+  assert.notEqual(result.email_company_inbox, true)
+})
+
+
+test('a later shared-mailbox finding changes an already saved personal label to a company address', () => {
+  const url = 'https://harbor-works.example/team', address = 'alex@harbor-works.example'
+  const page = seenPage(url, { ...htmlToText(`<article><h3>Alex Ellis</h3><p>Director</p><p>${address}</p></article><article><h3>Casey Ward</h3><p>Manager</p><p>${address}</p></article><footer>${address}</footer>`, true), retrievedAt: 1 })
+  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email: address, email_source_url: url, linkedin_url: null }
+  const checked = { ...candidate, company: 'Harbor Works', signal: 'Harbor Works expanded its workshop.', why: 'Harbor Works expanded its workshop.', evidence_url: url, evidence_quote: 'Harbor Works expanded its workshop.', confidence: 'medium', proof: 'confirmed', proof_read_by: 'dazl', signal_seen: true, quote_on_page: true, claim_lacks: [], date: null, date_source: null, date_on_page: false }
+  const verified = verifyContact(checked as never, candidate, new Map([[url, page]]))
+  const db = new Database(':memory:')
+  try {
+    migrateAllSqlite(db)
+    db.prepare("INSERT INTO scan_jobs(id,user_id,business_name,industry,location,status,attempts,query) VALUES('job-a','owner-a','Buyer search','offices','Oakville','running',1,'offices Oakville')").run()
+    const job = { id: 'job-a', user_id: 'owner-a', attempts: 1, query: 'offices Oakville', icp: null, csv_domain: null }
+    streamDiscoveryLeadProgress(db, job as never, checked as never)
+    streamDiscoveryLeadProgress(db, job as never, { ...checked, ...verified } as never)
+    const rows = db.prepare("SELECT connector,kind,value,source_url,label FROM lead_enrichments WHERE connector='discover' AND kind IN ('person','email')").all() as { connector: string; kind: string; value: string; source_url: string; label: string }[]
+    const display = { source_kind: 'discover', company_domain: candidate.domain, name: candidate.person, signal: checked.signal, source_url: url, enrichments: rows }
+    assert.equal(discoverContact(display)?.companyInbox, true)
+    assert.match(leadCardSummary(display as never).contactNoPerson ?? '', /company inbox/)
+  } finally { db.close() }
+})
+
+
+test('the buyer research verifier carries a shared company address without attributing it to a person', async () => {
+  const url = 'https://harbor-works.example/team', address = 'alex@harbor-works.example'
+  const page = seenPage(url, { ...htmlToText(`<article><h3>Alex Ellis</h3><p>Director</p><p>${address}</p></article><article><h3>Casey Ward</h3><p>Manager</p><p>${address}</p></article><footer>${address}</footer>`, true), retrievedAt: 1 })
+  const candidate = { domain: 'harbor-works.example', person: 'Casey Ward', title: 'Manager', person_source_url: url, email: address, email_source_url: url, linkedin_url: null }
+  const lead = { ...candidate, company: 'Harbor Works', signal: 'Harbor Works expanded its workshop.', why: 'Harbor Works expanded its workshop.', evidence_url: 'https://harbor-works.example/about', evidence_quote: null, confidence: 'medium', proof: 'confirmed', signal_seen: true }
+  const result = await verifyBuyerEvidence(lead as never, [page], candidate)
+  assert.equal(result.email, address)
+  assert.equal(result.email_company_inbox, true)
+})
+
+test('shared classification requires different people, a footer and the buyer’s own site', () => {
+  const site = 'https://harbor-works.example/team', address = 'alex@harbor-works.example'
+  const first = `<article><h3>Alex Ellis</h3><p>Director</p><p>${address}</p></article>`
+  const other = `<article><h3>Casey Ward</h3><p>Manager</p><p>${address}</p></article>`
+  const same = `<article><h3>Alex J Ellis</h3><p>Director</p><p>${address}</p></article>`
+  for (const [url, html] of [[site, first + other], [site, first + same + `<footer>${address}</footer>`], ['https://directory.example/team', first + other + `<footer>${address}</footer>`]]) {
+    const page = seenPage(url, { ...htmlToText(html, true), retrievedAt: 1 })
+    const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email: address, email_source_url: url, linkedin_url: null }
+    const result = verifyContact({ company: 'Harbor Works', domain: candidate.domain, person: null } as never, candidate, new Map([[url, page]]))
+    assert.notEqual(result.email_company_inbox, true)
+  }
+})
+
+test('enrichment retains a shared classification for the same previously found address', () => {
+  const url = 'https://harbor-works.example/team', address = 'alex@harbor-works.example'
+  const html = `<article><h3>Alex Ellis</h3><p>Director</p><p>${address}</p></article><article><h3>Casey Ward</h3><p>Manager</p><p>${address}</p></article><footer>${address}</footer>`
+  const page = seenPage(url, { ...htmlToText(html, true), retrievedAt: 1 })
+  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email: address, email_source_url: url, linkedin_url: null }
+  const lead = { ...candidate, company: 'Harbor Works' }
+  const verified = verifyContact(lead as never, candidate, new Map([[url, page]]))
+  const merged = mergeEnriched(lead as never, verified)
+  assert.equal(merged.email_company_inbox, true)
+  const differentSource = mergeEnriched({ ...lead, email_source_url: 'https://harbor-works.example/elsewhere' } as never, verified)
+  assert.notEqual(differentSource.email_company_inbox, true)
+})
+
+
+test('a reused candidate cannot carry a company classification to an unproven address', () => {
+  const url = 'https://harbor-works.example/team', address = 'alex@harbor-works.example'
+  const html = `<article><h3>Alex Ellis</h3><p>Director</p><p>${address}</p></article><footer>${address}</footer>`
+  const page = seenPage(url, { ...htmlToText(html, true), retrievedAt: 1 })
+  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email: address, email_source_url: url, linkedin_url: null, email_company_inbox: true }
+  const verified = verifyContact({ company: 'Harbor Works', domain: candidate.domain, person: null } as never, candidate, new Map([[url, page]]))
+  assert.equal(verified.email, address)
+  assert.notEqual(verified.email_company_inbox, true)
+})
+
+
+test('a hidden staff article cannot turn a personal mailbox into a company address', () => {
+  const url = 'https://harbor-works.example/team', address = 'alex@harbor-works.example'
+  const html = `<article><h3>Alex Ellis</h3><p>Director</p><p>${address}</p></article><div hidden><article><h3>Casey Ward</h3><p>Manager</p><p>${address}</p></article></div><footer>${address}</footer>`
+  const page = seenPage(url, { ...htmlToText(html, true), retrievedAt: 1 })
+  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email: address, email_source_url: url, linkedin_url: null }
+  const verified = verifyContact({ company: 'Harbor Works', domain: candidate.domain, person: null } as never, candidate, new Map([[url, page]]))
+  assert.equal(verified.email, address)
+  assert.notEqual(verified.email_company_inbox, true)
+})
+
+test('comma-separated staff headings still identify a shared company mailbox', () => {
+  const url = 'https://harbor-works.example/team', address = 'alex@harbor-works.example'
+  const html = `<article><h3>Alex Ellis, Director</h3><p>${address}</p></article><article><h3>Casey Ward, Manager</h3><p>${address}</p></article><footer>${address}</footer>`
+  const page = seenPage(url, { ...htmlToText(html, true), retrievedAt: 1 })
+  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email: address, email_source_url: url, linkedin_url: null }
+  const result = verifyContact({ company: 'Harbor Works', domain: candidate.domain, person: null } as never, candidate, new Map([[url, page]]))
+  assert.equal(result.email, address)
+  assert.equal(result.email_company_inbox, true)
 })
