@@ -169,7 +169,7 @@ export function markWatchLeads(db: Database.Database, watchId: string, jobId: st
   const held = (t: string, k: ReturnType<typeof alertKeysOf>) => holderOf(k, k.domainKey ? row.get(t, k.domainKey) as PlayAlert | undefined : null, k.nameKey ? row.get(t, k.nameKey) as PlayAlert | undefined : null, jobId)
   for (const l of freshLeads(leads, seen, run, previous)) {
     if (l.fresh && !(tenant && heldElsewhere(held(tenant, l.keys), jobId))) { mark.run(l.id); fresh++ }
-    if (l.key) remember.run(watchId, l.key)
+    remember.run(watchId, l.key)
     if (l.companyKey && l.companyKey !== l.key) remember.run(watchId, l.companyKey)
   }
   return fresh
@@ -186,7 +186,7 @@ export function* watchLeadsStep(t: Tx, watchId: string, jobId: string): TxBody<n
   let fresh = 0
   for (const l of freshLeads(leads, seen, run, previous)) {
     if (l.fresh && !(tenant && heldElsewhere(yield* alertHolderStep(t, tenant, l.keys, jobId), jobId))) { yield* t.run(MARK_NEW_SQL, [l.id]); fresh++ }
-    if (l.key) yield* t.run(REMEMBER_SQL, [watchId, l.key])
+    yield* t.run(REMEMBER_SQL, [watchId, l.key])
     if (l.companyKey && l.companyKey !== l.key) yield* t.run(REMEMBER_SQL, [watchId, l.companyKey])
   }
   return fresh
