@@ -20,7 +20,7 @@ const headingDirectory = (heading: string) => `<h2>${heading}</h2>
   <h3>San Francisco</h3><p>${sanFrancisco}</p>
   <h3>Austin</h3><p>${austin}</p>`
 
-async function crawl(about: string, place = 'San Francisco, CA') {
+async function crawl(about: string, place = 'San Francisco, CA', aboutPath = '/about') {
   const db = new Database(':memory:')
   try {
     migrateScan(db)
@@ -35,8 +35,8 @@ async function crawl(about: string, place = 'San Francisco, CA') {
       const page = new URL(url)
       if (page.hostname !== domain) return null
       const body = page.pathname === '/robots.txt' ? 'User-agent: *\nAllow: /'
-        : page.pathname === '/' ? `<h1>Tandem Harbour Security</h1><p>Identity security for developers, machines, and AI agents.</p><a href="/about">About</a><a href="mailto:${mailbox}">${mailbox}</a>`
-        : page.pathname === '/about' ? `<main><h1>About Tandem Harbour Security</h1>${about}</main>` : null
+        : page.pathname === '/' ? `<h1>Tandem Harbour Security</h1><p>Identity security for developers, machines, and AI agents.</p><a href="${aboutPath}">About</a><a href="mailto:${mailbox}">${mailbox}</a>`
+        : page.pathname === aboutPath ? `<main><h1>About Tandem Harbour Security</h1>${about}</main>` : null
       return { status: body ? 200 : 404, body: body ?? '', finalUrl: url }
     }
     await crawlJob(db, 'tenant', job, { get, gapMs: 0, env: {}, findSites: async () => [domain], redirectOf: async () => null })
@@ -68,6 +68,7 @@ test('#2259 city headings under the company office heading can also place a gues
 for (const [heading, about] of [
   ['Our partners', headingDirectory('Our partners')],
   ['Clients', `<section><header><h2>Clients</h2></header><div>${directory}</div></section>`],
+  ['a client heading with a subtitle', `<section><div><h2>Our clients</h2><p>Teams we serve</p></div><div>${directory}</div></section>`],
 ] as const) {
   test(`#2259 an address under ${heading} does not place a guessed site`, async t => {
     const result = await crawl(about)
@@ -77,6 +78,13 @@ for (const [heading, about] of [
     assert.match(result.refusal ?? '', /location unconfirmed/)
   })
 }
+
+test('#2259 a nested About page for partners cannot place the company', async () => {
+  const result = await crawl(directory, 'San Francisco, CA', '/partners/about')
+  assert.deepEqual(result.contacts, [])
+  assert.equal(result.proof, undefined)
+  assert.match(result.refusal ?? '', /location unconfirmed/)
+})
 
 test('#2259 a city in an office heading and street name does not override the postal city', async () => {
   const result = await crawl(headingDirectory('Our offices').replace(austin, '1950 Austin St, Houston, TX 77002'), 'Austin, TX')

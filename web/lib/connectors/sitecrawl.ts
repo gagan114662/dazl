@@ -1593,7 +1593,7 @@ function siteLocationProof(pages: LocationPage[], where: string[], company: stri
     // the business is where the business is. On a contact page with headings it counts only under the business's own address
     // heading or its own name: an address under any other heading may be a stockist's, client's or partner's. A page with no
     // heading at all counts only when it prints one address line, since a page listing several may list other businesses. An
-    // about page with headings is not read here: its addresses are not grouped by heading, so nothing ties one to the business.
+    // headed About page needs a separate office directory proof; a lone matching address could belong to another business.
     // The heading or the lone line is what ties the address to the business, so the place check is told it is bound; the address
     // must still agree with the requested place, and an address elsewhere proves nothing, so a namesake stays refused.
     if (OWN_ADDRESS_PAGE.test(new URL(url).pathname)) {
@@ -1807,7 +1807,9 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
       onPage?.(r.body, r.finalUrl, r.status)
       if (!citedOnly && r.finalUrl.length <= 500 && (page.hostname.replace(/^www\./, '') === site.replace(/^www\./, '') || page.origin === crawlOrigin)) {
         const facts: LocationPageWithAboutOffices = subpageLocationFacts(r.finalUrl, r.body)
-        if (/\/about(?:-us)?\/?$/i.test(page.pathname)) facts.aboutOffices = aboutOfficeEntries(visibleHtml(r.body, { gap: '', quotes: true }))
+        if (/^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?about(?:-us)?\/?$/i.test(page.pathname)) {
+          facts.aboutOffices = aboutOfficeEntries(visibleHtml(r.body, { gap: '', quotes: true }))
+        }
         locationPages.push(facts)
       }
       if (buyerPage) buyerPages++

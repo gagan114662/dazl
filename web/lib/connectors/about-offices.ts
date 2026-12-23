@@ -48,8 +48,9 @@ function sectionHeading(node: Element): Element {
     return node.childNodes.find((child): child is Element => element(child) && !!headingLevel(child) && !hidden(child)) ?? node
   }
   if (node.tagName === 'div') {
-    const children = childrenWithoutProse(node)
-    if (children.length === 1 && headingLevel(children[0]) && !hidden(children[0])) return children[0]
+    const [first, ...subtitle] = childrenWithoutProse(node)
+    if (first && headingLevel(first) && !hidden(first) &&
+        (!subtitle.length || (otherBusiness.test(inlineText(first)) && subtitle.every(n => n.tagName === 'p' || inline.test(n.tagName))))) return first
   }
   return node
 }
