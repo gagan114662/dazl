@@ -130,26 +130,26 @@ The draw takes about 8 minutes under `~/bin/heavy`. Judging 523 companies, 16 at
 what it has no line for.
 
 Measured 2026-12-23 on release 2026-12-16.0: 523 companies, 8 for each of 13 categories in each country, plus three rare categories with
-one each. The rates are passes over the 273 sites read. A second run of the same sample gave the same verdicts for 511 of 523 companies.
+one each. The rates are passes over the 271 sites read. Repeat runs of the same sample agreed on 511 and 512 of 523 verdicts.
 
 | Country | Companies | Site read | Right company | Working contact | Named person |
 |---|---|---|---|---|---|
-| AE | 104 | 56 | 35 (62%) | 30 (54%) | 0 (0%) |
-| CA | 104 | 55 | 42 (76%) | 30 (55%) | 0 (0%) |
-| DE | 104 | 60 | 33 (55%) | 35 (58%) | 0 (0%) |
-| GB | 104 | 50 | 29 (58%) | 28 (56%) | 0 (0%) |
-| US | 107 | 52 | 31 (60%) | 28 (54%) | 0 (0%) |
-| All | 523 | 273 | 170 (62%) | 151 (55%) | 0 (0%) |
+| AE | 104 | 57 | 36 (63%) | 31 (54%) | 0 (0%) |
+| CA | 104 | 55 | 43 (78%) | 30 (55%) | 0 (0%) |
+| DE | 104 | 61 | 34 (56%) | 35 (57%) | 0 (0%) |
+| GB | 104 | 49 | 29 (59%) | 27 (55%) | 0 (0%) |
+| US | 107 | 49 | 30 (61%) | 27 (55%) | 0 (0%) |
+| All | 523 | 271 | 172 (63%) | 150 (55%) | 0 (0%) |
 
 | Category | Companies | Site read | Right company | Working contact |
 |---|---|---|---|---|
 | arts_and_entertainment | 40 | 19 | 14 (74%) | 12 (63%) |
 | community_and_government | 40 | 20 | 12 (60%) | 10 (50%) |
-| cultural_and_historic | 40 | 22 | 12 (55%) | 13 (59%) |
-| education | 40 | 19 | 13 (68%) | 10 (53%) |
-| food_and_drink | 40 | 16 | 8 (50%) | 6 (38%) |
-| geographic_entities | 40 | 24 | 11 (46%) | 9 (38%) |
-| health_care | 40 | 19 | 8 (42%) | 11 (58%) |
+| cultural_and_historic | 40 | 18 | 10 (56%) | 10 (56%) |
+| education | 40 | 20 | 14 (70%) | 11 (55%) |
+| food_and_drink | 40 | 18 | 10 (56%) | 6 (33%) |
+| geographic_entities | 40 | 24 | 12 (50%) | 10 (42%) |
+| health_care | 40 | 18 | 8 (44%) | 11 (61%) |
 | lifestyle_services | 40 | 23 | 14 (61%) | 11 (48%) |
 | lodging | 40 | 26 | 18 (69%) | 17 (65%) |
 | services_and_business | 40 | 22 | 18 (82%) | 16 (73%) |
@@ -163,7 +163,7 @@ The `rates` command also prints each category in each country. Eight companies a
   same way.
 - **Right company** is a lower bound. A hand check of 8 fails found 4 were the right company: the name in another word order, one more word,
   or extra words in the listing name. The other 4 were other pages, such as an encyclopedia article, a parent site or another club.
-- **Sites not read** were 250: robots file unreachable 137, home page unreachable 89, robots refused 12, robots error 8, no usable website 4.
+- **Sites not read** were 252: robots file unreachable 142, home page unreachable 87, robots refused 11, robots error 8, no usable website 4.
   A hand check of 30 of them found 6 down or with no domain. Of the other 24, 6 answered only over `http`, 7 redirected, 7 refused
   automatic readers (403 or 401), and 4 answered with another error or did not answer the crawl in time. The crawl's reader opens only
   `https` pages and follows at most two redirects, so the site-read rate also measures that reader.
