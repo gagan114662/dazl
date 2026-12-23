@@ -1,0 +1,91 @@
+// #2550: a search's listed companies have their team pages read as the search host sends them, a few companies to a question, and
+// each company's checked people go back to the host as soon as their answer is in, so the search shows them while the rest are
+// read (#2406, #2004: an address counts only when the page prints it). The pages are laid out as small companies' sites are, with
+// invented companies and people.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { listedSite, readListTeams } from '../lib/search/list-team-read.ts'
+import { TEAM_READ_COMPANIES, type TeamCompany } from '../lib/search/team-read.ts'
+
+process.env.HERMES_SEARCH_URL = 'http://search.fixture.test:8001'
+process.env.DAZL_HERMES_GATEWAY_TOKEN = 'fixture-service-token-only'
+
+const SURNAMES = ['Aalto', 'Brandt', 'Calder', 'Dunmore', 'Ekholm', 'Farrow', 'Gaskell', 'Holloway', 'Ivers', 'Jessop', 'Kember', 'Lindqvist']
+const surname = (n: number) => SURNAMES[n % SURNAMES.length]!
+// A team page that links each address from a label, as most small sites do: the address is printed only in the link.
+const team = (n: number) => `<html><head><title>Team</title><script>var staff = ["Not A Person"]</script></head><body><h1>Our team</h1>
+<div class="member"><h3>Ilse ${surname(n)}</h3><p>Managing director</p><p><a href="mailto:ilse.${surname(n).toLowerCase()}@harbour${n}.example">Send Ilse an email</a></p></div>
+<div class="member"><h3>Owen ${surname(n + 6)}</h3><p>Office manager</p></div><footer><a href="mailto:office@harbour${n}.example">office@harbour${n}.example</a></footer></body></html>`
+const site = (n: number) => ({ company_id: `c${n}`, name: `Harbour Works ${n}`, website: `https://www.harbour${n}.example/`, status: 'read',
+  pages: [{ url: `https://www.harbour${n}.example/`, kind: 'home', html: '<html><body><p>Welcome</p><a href="/team/">Team</a></body></html>' },
+    { url: `https://www.harbour${n}.example/team/`, kind: 'team', html: team(n) }] })
+// What the model reads on such a page; the address it gives Owen is not printed anywhere.
+const answer = (batch: TeamCompany[]) => batch.flatMap((c, i) => {
+  const n = c.id.slice(1)
+  const [ilse, owen] = [surname(Number(n)), surname(Number(n) + 6)]
+  return [`person | ${i + 1} | Ilse ${ilse} | Managing director | ilse.${ilse.toLowerCase()}@harbour${n}.example`,
+    `person | ${i + 1} | Owen ${owen} | Office manager | owen.${owen.toLowerCase()}@harbour${n}.example`, `inbox | ${i + 1} | office@harbour${n}.example`]
+}).join('\n')
+
+// The search host: it sends the companies' pages one line at a time and keeps what comes back.
+function host(count: number, { holdAfter = Infinity }: { holdAfter?: number } = {}) {
+  const saved: { company_id: string; website: string; people: { name: string; email: string | null }[]; emails: string[] }[] = []
+  let released = () => {}
+  const firstSave = new Promise<void>(resolve => { released = resolve })
+  const fetch = async (input: string | URL | Request, init?: RequestInit) => {
+    const u = new URL(String(input))
+    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer fixture-service-token-only')
+    if (u.pathname.endsWith('/people')) {
+      const rows = JSON.parse(String(init?.body)).rows
+      saved.push(...rows)
+      released()
+      return Response.json({ kept: rows.length })
+    }
+    const body = new ReadableStream<Uint8Array>({
+      async start(stream) {
+        for (let n = 0; n < count; n++) {
+          if (n === holdAfter) await firstSave
+          stream.enqueue(new TextEncoder().encode(JSON.stringify(site(n)) + '\n'))
+        }
+        stream.enqueue(new TextEncoder().encode(JSON.stringify({ done: true, sites: count, statuses: { read: count } }) + '\n'))
+        stream.close()
+      },
+    })
+    return new Response(body, { headers: { 'content-type': 'application/x-ndjson' } })
+  }
+  return { fetch: fetch as typeof globalThis.fetch, saved }
+}
+
+test('a mail link\'s address is read as printed beside its label, and nothing a script holds is page text', () => {
+  const page = listedSite(site(1))!.pages[1]!
+  assert.match(page.text, /Send Ilse an email ilse\.brandt@harbour1\.example/)
+  assert.doesNotMatch(page.text, /Not A Person/)
+})
+
+test('each answer\'s checked people go back to the search host before the host has sent the rest of the list', { timeout: 10_000 }, async () => {
+  // The host holds the rest of its list until the first read is saved: a read that waited for the whole list would never end.
+  const { fetch, saved } = host(TEAM_READ_COMPANIES + 2, { holdAfter: TEAM_READ_COMPANIES })
+  const asked: number[] = []
+  const done = await readListTeams('a'.repeat(24), async (_prompt, batch) => { asked.push(batch.length); return answer(batch) },
+    { fetch, goOn: () => false, together: 1 })
+  assert.deepEqual(asked, [TEAM_READ_COMPANIES, 2])
+  assert.equal(done.stopped, null)
+  assert.deepEqual({ sites: done.sites, read: done.read, with_person: done.with_person, with_email: done.with_email, not_saved: done.not_saved },
+    { sites: TEAM_READ_COMPANIES + 2, read: TEAM_READ_COMPANIES + 2, with_person: TEAM_READ_COMPANIES + 2, with_email: TEAM_READ_COMPANIES + 2, not_saved: 0 })
+  const first = saved.find(r => r.company_id === 'c1')!
+  assert.equal(first.website, 'https://www.harbour1.example/')
+  assert.deepEqual(first.people.map(p => [p.name, p.email]), [['Ilse Brandt', 'ilse.brandt@harbour1.example'], ['Owen Holloway', null]])
+  assert.deepEqual(first.emails.sort(), ['ilse.brandt@harbour1.example', 'office@harbour1.example'])
+})
+
+test('the read stops at a refused budget and at the search\'s own stop, and says which', async () => {
+  const refused = Object.assign(new Error('scan_spend_cap'), { name: 'SpendRefused' })
+  let tried = 0
+  const capped = await readListTeams('b'.repeat(24), async () => { tried++; throw refused }, { fetch: host(TEAM_READ_COMPANIES * 3).fetch, goOn: e => e !== refused, together: 1 })
+  assert.equal(capped.stopped, 'scan_spend_cap')
+  assert.equal(tried, 1)
+  const stop = new AbortController()
+  const stopped = await readListTeams('c'.repeat(24), async (_prompt, batch) => { stop.abort(); return answer(batch) }, { fetch: host(TEAM_READ_COMPANIES * 3).fetch, goOn: () => true, together: 1, signal: stop.signal })
+  assert.equal(stopped.stopped, 'search_stopped')
+  assert.ok(stopped.read <= TEAM_READ_COMPANIES)
+})

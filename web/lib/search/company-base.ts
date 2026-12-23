@@ -7,14 +7,16 @@ import type { SearchMarket } from '../scan/search-market.ts'
 import { resolvePlace } from './free-buyer-lanes.ts'
 
 export interface CompanyList { id: string; release: string; total: number; kept: number; with_website: number; with_email: number; more?: boolean; places: string[]; kinds: string[] }
-export interface ListedCompany { id: string; name: string; category: string | null; website: string | null; own_site: boolean; listed_email: string | null; listed_phone: string | null; address: string | null; city: string | null; region: string | null; country: string | null; locations: number; sources: string[] }
+export interface ListedCompany { id: string; name: string; category: string | null; website: string | null; own_site: boolean; listed_email: string | null; listed_phone: string | null; address: string | null; city: string | null; region: string | null; country: string | null; locations: number; sources: string[]; team: TeamOnSite | null }
+/** What the company's own website prints, as the team read checked it (list-team-read.ts): its people, and its addresses. */
+export interface TeamOnSite { people: { name: string; title: string | null; email: string | null }[]; emails: string[] }
 export const LIST_ATTRIBUTION = 'Overture Maps Foundation, overturemaps.org'
 export const LIST_PAGE = 50
 /** How many of the best companies the search takes for its research. */
 const FOR_RESEARCH = 400
 const MAX_PLACES = 6
 
-const searchHost = () => (process.env.HERMES_SEARCH_URL || 'http://127.0.0.1:18902').replace(/\/$/, '')
+export const searchHost = () => (process.env.HERMES_SEARCH_URL || 'http://127.0.0.1:18902').replace(/\/$/, '')
 const bounded = (ms: number, signal?: AbortSignal) => signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms)
 const text = (v: unknown, max: number): string | null => typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null
 const count = (v: unknown): number | null => Number.isSafeInteger(v) && (v as number) >= 0 ? v as number : null
@@ -29,13 +31,21 @@ export function companyList(v: unknown): CompanyList | null {
   return { id, release, total, kept, with_website, with_email, ...(l.more === true ? { more: true } : {}), places: texts(l.places, MAX_PLACES, 120), kinds: texts(l.kinds, 12, 80) }
 }
 
+function teamOnSite(v: unknown): TeamOnSite | null {
+  if (!v || typeof v !== 'object') return null
+  const t = v as Record<string, unknown>
+  if (!Array.isArray(t.people) || !Array.isArray(t.emails)) return null
+  const people = t.people.slice(0, 12).flatMap(p => { const name = text(p?.name, 200); return name ? [{ name, title: text(p.title, 200), email: text(p.email, 254) }] : [] })
+  return { people, emails: texts(t.emails, 20, 254) }
+}
+
 function listed(v: unknown): ListedCompany[] {
   return (Array.isArray(v) ? v : []).flatMap(r => {
     const id = text(r?.id, 80), name = text(r?.name, 200)
     if (!id || !name) return []
     let website = text(r.website, 500)
     try { if (!website || !/^https?:$/.test(new URL(website).protocol)) website = null } catch { website = null }
-    return [{ id, name, category: text(r.category, 80), website, own_site: r.own_site === true && !!accountHost(website), listed_email: text(r.listed_email, 254), listed_phone: text(r.listed_phone, 40), address: text(r.address, 200), city: text(r.city, 100), region: text(r.region, 100), country: text(r.country, 2), locations: count(r.locations) ?? 1, sources: texts(r.sources, 12, 60) }]
+    return [{ id, name, category: text(r.category, 80), website, own_site: r.own_site === true && !!accountHost(website), listed_email: text(r.listed_email, 254), listed_phone: text(r.listed_phone, 40), address: text(r.address, 200), city: text(r.city, 100), region: text(r.region, 100), country: text(r.country, 2), locations: count(r.locations) ?? 1, sources: texts(r.sources, 12, 60), team: teamOnSite(r.team) }]
   })
 }
 

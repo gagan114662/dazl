@@ -291,26 +291,45 @@ function checkCompany(company: TeamCompany, reply: Reply): TeamRead {
   return { company_id: company.id, people: kept, emails }
 }
 
-// Every company read, a prompt at a time and `together` prompts at once. Each prompt's rows are handed to `onRead` as soon as
-// its answer is checked, so a caller can show them while the rest are read. A prompt whose ask fails gives its companies no
-// rows; the others go on only when `onError` says so (true), so a refused budget or an unknown charge stops every read.
-export async function readTeams(companies: TeamCompany[], ask: TeamAsk, o: { together?: number; onRead?: (rows: TeamRead[]) => void | Promise<void>; onError?: (error: unknown, companies: TeamCompany[]) => boolean; signal?: AbortSignal } = {}): Promise<TeamRead[]> {
-  const prompts = teamPrompts(companies)
+// Prompts for companies that come in one at a time (as their sites are read): a prompt is made once it can be full, so the
+// companies are packed as tightly as when all of them are known at the start.
+async function* promptsOf(companies: Iterable<TeamCompany> | AsyncIterable<TeamCompany>): AsyncGenerator<{ prompt: string; companies: TeamCompany[] }> {
+  let waiting: TeamCompany[] = []
+  for await (const company of companies) {
+    if (!company.pages.some(page => page.text.trim())) continue
+    waiting.push(company)
+    if (waiting.length < TEAM_READ_COMPANIES) continue
+    const prompts = teamPrompts(waiting)
+    const last = prompts.at(-1)!
+    if (last.companies.length < TEAM_READ_COMPANIES) { prompts.pop(); waiting = last.companies } else waiting = []
+    yield* prompts
+  }
+  yield* teamPrompts(waiting)
+}
+
+// Every company read, a prompt at a time and `together` prompts at once, taking the companies as they come. Each prompt's rows
+// are handed to `onRead` as soon as its answer is checked, so a caller can show them while the rest are read. A prompt whose ask
+// fails gives its companies no rows; the others go on only when `onError` says so (true), so a refused budget or an unknown
+// charge stops every read.
+export async function readTeams(companies: Iterable<TeamCompany> | AsyncIterable<TeamCompany>, ask: TeamAsk, o: { together?: number; onRead?: (rows: TeamRead[]) => void | Promise<void>; onError?: (error: unknown, companies: TeamCompany[]) => boolean; signal?: AbortSignal } = {}): Promise<TeamRead[]> {
+  const prompts = promptsOf(companies)
   const rows: TeamRead[] = []
-  let next = 0
+  let stopped = false
   const worker = async () => {
-    while (next < prompts.length) {
+    while (!stopped) {
       o.signal?.throwIfAborted()
-      const { prompt, companies: batch } = prompts[next++]!
+      const next = await prompts.next()
+      if (next.done || stopped) return
+      const { prompt, companies: batch } = next.value
       let read: TeamRead[]
       try { read = readTeamAnswer(await ask(prompt, batch), batch) } catch (error) {
-        if (o.signal?.aborted || !o.onError?.(error, batch)) { next = prompts.length; throw error }
+        if (o.signal?.aborted || !o.onError?.(error, batch)) { stopped = true; throw error }
         continue
       }
       rows.push(...read)
       await o.onRead?.(read)
     }
   }
-  await Promise.all(Array.from({ length: Math.max(1, Math.min(o.together ?? 8, prompts.length)) }, worker))
+  await Promise.all(Array.from({ length: Math.max(1, o.together ?? 8) }, worker))
   return rows
 }

@@ -103,17 +103,26 @@ test('the list stays with its search through later progress, a full progress rec
 
 // ---- the search itself ----
 const contract = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, structured_outputs: true, schema_max_bytes: 4096, competitive_scope: 'end-buyer-v1', subscription_auth: true }
-async function search(town: string, { list = true, rows = recorded.rows, planFails = false, query = 'Property managers', readyAfter = Infinity } = {}) {
+async function search(town: string, { list = true, rows = recorded.rows, planFails = false, query = 'Property managers', readyAfter = Infinity, team = false, gatewayTeam = team } = {}) {
   let webSearches = 0, pages = 0, saved: CompanyList | null = null, savedBeforeResearch = false
+  const teamModels = new Set<string>(), teamSaved: { website: string; people: { name: string; email: string | null }[] }[] = []
   const asked: Record<string, number> = {}, researched = new Set<string>(), opened: string[] = []
   const original = globalThis.fetch
   globalThis.fetch = async (input, init) => {
     const u = new URL(String(input))
     if (u.hostname.includes('nominatim')) return Response.json([place])
-    if (u.pathname === '/health') return Response.json({ ...contract, ...(list ? { company_kinds: 'v1' } : {}) })
+    if (u.pathname === '/health') return Response.json({ ...contract, ...(list ? { company_kinds: 'v1' } : {}), ...(gatewayTeam ? { team_read: 'v1', models: [contract.model, 'claude-haiku-4-5'] } : {}) })
     if (u.pathname === '/companies/categories') return list ? Response.json({ release: recorded.release, tree: TREE }) : new Response('404', { status: 404 })
     if (u.pathname === '/companies') return Response.json({ ...recorded, kept: recorded.total, with_website: rows.length, with_email: 0, rows })
     if (u.hostname === 'search.fixture.test') {
+      // The search host's own read of the listed websites (ops/list_pages.py): a team page a company, and the checked people kept.
+      if (u.pathname.endsWith('/pages')) {
+        if (!team) return new Response('', { status: 404 })
+        const own = rows.filter(r => r.own_site).slice(0, 6)
+        return new Response(own.map(r => JSON.stringify({ company_id: r.id, name: r.name, website: r.website, status: 'read', pages: [{ url: r.website, kind: 'team',
+          html: `<h3>Dana Whitlock</h3><p>Owner</p><p><a href="mailto:dana@${new URL(String(r.website)).hostname.replace(/^www\./, '')}">Email Dana</a></p>` }] })).join('\n') + '\n')
+      }
+      if (u.pathname.endsWith('/people')) { const got = JSON.parse(String(init?.body)).rows; teamSaved.push(...got); return Response.json({ kept: got.length }) }
       if (init?.method !== 'POST') return new Response('')
       const { queries } = JSON.parse(String(init.body)); webSearches += queries.length
       return Response.json(Object.fromEntries(queries.map((q: string) => [q, []])))
@@ -121,6 +130,11 @@ async function search(town: string, { list = true, rows = recorded.rows, planFai
     const body = JSON.parse(String(init?.body)), kind = body.response_kind as string
     asked[kind] = (asked[kind] ?? 0) + 1
     const say = (v: unknown) => Response.json({ text: JSON.stringify(v), model: contract.model, usage: { input_tokens: 1, output_tokens: 1 } })
+    if (kind === 'buyer_team_read') {
+      teamModels.add(body.model)
+      const lines = String(body.prompt).split('=== company ').slice(1).map(block => `person | ${block.split(':')[0]} | Dana Whitlock | Owner | ${/dana@[\w.-]+/.exec(block)![0]}`)
+      return Response.json({ text: lines.join('\n'), model: body.model, usage: { input_tokens: 1, output_tokens: 1 } })
+    }
     if (kind === 'buyer_company_kinds') return say({ buyer_categories: ['property_management'], seller_categories: [], independent_only: false, places: [town] })
     if (kind === 'buyer_venues') return say({ venues: [] })
     if (kind === 'buyer_company_plan') return planFails ? say({ seller_category: '', buyer_types: [], search_queries: [] }) : say({ seller_category: 'window cleaning', buyer_kind: 'organisations', buyer_types: ['property managers', 'office landlords'], buyer_contacts: ['Property manager'], location: town, search_queries: ['one two', 'three four'], request_queries: [], rival_types: [], local_queries: [] })
@@ -133,7 +147,7 @@ async function search(town: string, { list = true, rows = recorded.rows, planFai
       onCompanies: l => { saved = l },
       readPage: async url => { pages++; opened.push(url); researched.add(new URL(url).hostname); return { url, title: 'Page', text: 'A page about the business and its buildings.', page_age: null } },
     } as Parameters<typeof runHermesDiscovery>[1])))
-    return { result, webSearches, pages, asked, researched, opened, saved: saved as CompanyList | null, savedBeforeResearch }
+    return { result, webSearches, pages, asked, researched, opened, saved: saved as CompanyList | null, savedBeforeResearch, teamModels, teamSaved }
   } finally { globalThis.fetch = original }
 }
 
@@ -149,6 +163,18 @@ test('with enough listed companies the web is not searched for companies, and re
   assert.ok(after.researched.size >= 30 && after.researched.size <= 45, `one search takes a bounded number of them: ${after.researched.size}`)
   const own = recorded.rows.filter(r => r.own_site).map(r => new URL(String(r.website)).hostname)
   assert.ok([...after.researched].slice(0, 3).every(h => own.slice(0, 6).includes(h)), 'best first')
+})
+
+// #2550: the listed companies' team pages are read beside the research, on the small model, through the search's own question
+// (its spend held and settled); the search ends once every company's checked people are back on the search host.
+test('the listed companies\' team pages are read on the small model, and the search ends once their people are saved', async () => {
+  const got = await search('Team Town, Ontario, Canada', { team: true })
+  assert.deepEqual([...got.teamModels], ['claude-haiku-4-5'])
+  assert.equal(got.teamSaved.length, Math.min(6, recorded.rows.filter(r => r.own_site).length))
+  for (const read of got.teamSaved) assert.deepEqual(read.people.map(p => [p.name, p.email]), [['Dana Whitlock', `dana@${new URL(read.website).hostname.replace(/^www\./, '')}`]])
+  const without = await search('Old Gateway Town, Ontario, Canada', { team: true, gatewayTeam: false })
+  assert.equal(without.asked.buyer_team_read ?? 0, 0, 'a gateway that does not offer the team read is not asked it')
+  assert.deepEqual(without.teamSaved, [])
 })
 
 // Found on dazl.ai 2026-12-23: 36 of the first 50 listed sites of a search were http:// and the reader refused each one unread, so
