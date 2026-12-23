@@ -24,7 +24,7 @@ import { revealEmails } from '../lib/people/email-reveal.ts'
 import { printed, readOld, score, scoreTable, siteHost, unprinted, type Label, type ReadRow, type SavedCompany, type SavedResponse } from '../lib/evals/read-accuracy.ts'
 
 const [verb, a, b, ...rest] = process.argv.slice(2)
-const jsonl = <T>(file: string): T[] => readFileSync(file, 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l) as T)
+const jsonl = <T,>(file: string): T[] => readFileSync(file, 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l) as T)
 const companies = (dir: string): SavedCompany[] => existsSync(join(dir, 'companies'))
   ? readdirSync(join(dir, 'companies')).filter(f => f.endsWith('.json.gz')).sort().map(f => JSON.parse(gunzipSync(readFileSync(join(dir, 'companies', f))).toString('utf8')) as SavedCompany)
   : []

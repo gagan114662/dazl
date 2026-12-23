@@ -94,7 +94,7 @@ const addressPrinted = (p: Printed, email: string) => p.addresses.has(mail(email
 /** Labelled names and addresses that no saved page prints. A label holds only what the pages show, so each of these is a labelling error. */
 export function unprinted(l: Label, p: Printed): { names: number; addresses: number } {
   return { names: l.people.flatMap(x => [x.name, ...x.aliases ?? []]).filter(n => !namePrinted(p, n)).length,
-    addresses: [...l.people.map(x => x.email), ...l.company_emails, ...l.other_emails].filter((e): e is string => !!mail(e) && !addressPrinted(p, e)).length }
+    addresses: [...l.people.map(x => x.email), ...l.company_emails, ...l.other_emails].filter((e): e is string => !!mail(e) && !addressPrinted(p, e!)).length }
 }
 
 export interface Score {
