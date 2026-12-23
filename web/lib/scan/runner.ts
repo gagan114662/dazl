@@ -6,7 +6,9 @@ import { scanModelProviders } from '../llm/subscription-provider.ts'
 import { onChatgptTest, withChatgptTestIn } from '../llm/chatgpt-test.ts'
 import { reviewedCriteria } from './brief-parts.ts'
 import { hermesSearchEnabled, runHermesDiscovery, seenPage } from '../search/hermes-search.ts'
-import { saveCompanyList, saveLiveProgress } from './company-list-store.ts'
+import { withCompanyList } from './company-list-store.ts'
+import type { CompanyList } from '../search/company-base.ts'
+import type { LiveProgress } from './live-progress.ts'
 import { readSellerProfile } from '../auth-db.ts'
 import { saveSearchBuyers } from './typed-offer.ts'
 import { searchCapByUser } from './search-cap.ts'
@@ -1691,7 +1693,14 @@ const RULED_OUT=new Set(['competitor_excluded','outside_service_area','buyer_fit
 // company the research ruled out, or one for which nothing readable was found, is dropped and counted, never listed.
 export const reviewableDiscovery=(l:CheckedLead):boolean=>!l.buyer_excluded&&!(l.contact_research&&(RULED_OUT.has(l.contact_research.reason)||l.contact_research.reason==='no_readable_source'))
 // What the running search has found and is checking, for the progress card. Only the attempt that owns the job writes it.
-export { saveLiveProgress }
+function saveProgress(db: Database.Database, job: Pick<Job, 'id' | 'user_id' | 'attempts'>, change: { list?: CompanyList; progress?: LiveProgress }): void {
+  const own = "id = ? AND user_id = ? AND status = 'running' AND attempts = ?", key = [job.id, job.user_id, job.attempts]
+  const row = db.prepare(`SELECT live_progress FROM scan_jobs WHERE ${own}`).get(...key) as { live_progress: string | null } | undefined
+  if (row) db.prepare(`UPDATE scan_jobs SET live_progress = ? WHERE ${own}`).run(withCompanyList(row.live_progress, change), ...key)
+}
+export const saveLiveProgress = (db: Database.Database, job: Pick<Job, 'id' | 'user_id' | 'attempts'>, progress: LiveProgress): void => saveProgress(db, job, { progress })
+// The companies that fit this search (#1910), stored beside its progress and kept when the search ends, however it ends.
+export const saveCompanyList = (db: Database.Database, job: Pick<Job, 'id' | 'user_id' | 'attempts'>, list: CompanyList): void => saveProgress(db, job, { list })
 
 function profileMatch(q: NonNullable<CheckedLead['qualification']>, now: number): Enrichment {
   return { connector: 'discover', kind: 'qualification',

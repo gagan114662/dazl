@@ -85,8 +85,8 @@ async function build() {
     db.prepare("UPDATE outreach_messages SET status='sent', sent_at=? WHERE tenant_id=? AND lead_id=?").run(now, t, lead)
     db.prepare("INSERT INTO outreach_signal_context(message_id,tenant_id,lead_id,scan_job_id,signal_kind,source_kind,captured_at) SELECT id,tenant_id,lead_id,?,?,'query',? FROM outreach_messages WHERE tenant_id=? AND lead_id=?").run(job, m.sig, now, t, lead)
     if (thread) db.prepare("INSERT INTO followup_messages(tenant_id,thread_id,step,status,created_at) VALUES(?,?,0,'sent',?)").run(t, thread, now)
-    // The company list of this tenant's search (#1910): its counts and place come back though the search host is away.
-    db.prepare('UPDATE scan_jobs SET live_progress=? WHERE id=?').run(JSON.stringify({ list: { id: job, release: '2026-12-16.0', total: 9, kept: 9, with_website: 5, with_email: 2, places: [m.q], kinds: ['hotel'] } }), job)
+    // The company list of this tenant's search (#1910): none of it is kept here, so the read asks no other host.
+    db.prepare('UPDATE scan_jobs SET live_progress=? WHERE id=?').run(JSON.stringify({ list: { id: job, release: '2026-12-16.0', total: 9, kept: 0, with_website: 5, with_email: 2, places: [m.q], kinds: ['hotel'] } }), job)
     // A company this tenant rejected and this search then left out (GET /api/scan/rejected names it).
     const verdict = hex()
     db.prepare("INSERT INTO lead_feedback (id,tenant_id,version,verdict,level,reason,company_key,lead_id,job_id,created_at) VALUES (?,?,1,'reject','account','not_useful',?,?,?,?)").run(verdict, t, m.co.toLowerCase(), lead, job, now)

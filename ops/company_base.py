@@ -1,7 +1,7 @@
 """dazl's company base: every business of the kinds a search asks for, in a place, from Overture Maps open data.
 
 One small service on 127.0.0.1, beside the search service (ops/transport_launcher.py passes /companies on to it, so production
-reaches it through the tunnel it already has). `refresh` copies the columns a list needs out of the public Places files (about 5 GB,
+reaches it through the tunnel it already has). `refresh` copies the columns a list needs out of the public Places files (about 4 GB,
 from 13); a search then reads only that copy, because reading the bucket took 32 seconds for Germany and minutes for the whole US.
 Each finished list is kept as one compressed file, so paging a list of thousands never reads the copy again. No key, no model, no
 paid call, and nothing about a customer is stored: a list is public data under the hash of the question.
@@ -9,7 +9,7 @@ paid call, and nothing about a customer is stored: a list is public data under t
 What a row is: a business as public directories list it. Its email, phone and website are as listed and unchecked, and it carries
 no date and no buying signal. Licence and attribution: https://docs.overturemaps.org/attribution/ (see NOTICE_TEXT).
 
-  python company_base.py refresh   copy the newest release and read its own category values (about 15 minutes; at install and monthly)
+  python company_base.py refresh   copy the newest release and read its own category values (about 20 minutes; at install and monthly)
   python company_base.py serve     answer on DAZL_COMPANY_BASE_PORT (default 48904)
 """
 import gzip

@@ -40,6 +40,25 @@ Overture's score says only whether a place exists. Random rows were read in six 
 rows were single practitioners and agents, event tents and entries with no website or address. From 0.6 up most were ordinary
 businesses. The cut keeps 84% of the rows read in Hamilton and 70% in Dubai. Whether the businesses still exist was not checked.
 
+## Measured
+
+2026-12-23, release 2026-12-16.0 (64,085,957 places copied, 4.0 GB, about 20 minutes), on the busy build box. The model's choice of kinds
+was asked once a case on the operator's plan and replayed for the timings; "list ready" is that answer's own time plus the rest. "Fit"
+is 25 random rows judged from their name, category and address only; no website was opened.
+
+| Search | Companies | Own website | Listed email | Read (s) | List ready (s) | Fit of 25 |
+|---|---|---|---|---|---|---|
+| Hamilton, window cleaning | 10,368 | 6,327 | 3,750 | 1.9 | 12.9 | 21 |
+| Toronto, restaurants | 9,209 | 4,684 | 2,643 | 1.4 | 4.7 | 23 |
+| Texas, physio clinics | 2,274 | 1,488 | 833 | 2.0 | 5.4 | 19 |
+| UK, independent hotels | 29,185 | 17,895 | 10,613 | 5.6 | 8.9 | 13 |
+| Dubai, offices | 940 | 634 | 414 | 0.5 | 3.8 | 22 |
+| Germany, manufacturers | 43,479 | 33,718 | 10,210 | 6.6 | 10.4 | 19 |
+| United States, hotels (timing only) | 67,226 | 35,512 | 25,471 | 14.6 | not measured | not read |
+
+The weak spot is the UK: the data files holiday cottages and serviced flats under `hotel`. The research's own fit check is what sorts
+those out; the list does not.
+
 ## Licence and attribution
 
 Overture's own page: https://docs.overturemaps.org/attribution/ . Places data is under CDLA Permissive 2.0 (Meta, Microsoft and others),
@@ -66,4 +85,4 @@ Then move both gateway services to this release, with no search running: `dazl-b
 moved, searches work as before without a list.
 
 Production: only the normal release. Check the tunnel with `curl -s 127.0.0.1:18902/companies/categories | head -c 100`. To switch the
-list off, set `DAZL_COMPANY_BASE=0` and restart.
+list off, set `DAZL_COMPANY_LIST=0` and restart.

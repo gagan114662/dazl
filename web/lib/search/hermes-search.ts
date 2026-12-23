@@ -706,7 +706,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // The companies that fit (#1910, company-base.ts) are looked up beside the plan and saved the moment they are in, so they are on
     // screen before any research and stay there when it fails. Without the list the search goes on exactly as before.
     const onCompanies = deps.onCompanies
-    if (onCompanies && process.env.DAZL_COMPANY_BASE !== '0') pendingCompanies = findCompanies({ query: input.query, offer: input.offer, location: input.location, market: input.market, skip: input.skip, exclude: input.exclude, excludeSites: [input.ownSite, ...(input.excludeAccounts ?? []).map(a => a.company_domain)] },
+    if (onCompanies && process.env.DAZL_COMPANY_LIST !== '0') pendingCompanies = findCompanies({ query: input.query, offer: input.offer, location: input.location, market: input.market, skip: input.skip, exclude: input.exclude, excludeSites: [input.ownSite, ...(input.excludeAccounts ?? []).map(a => a.company_domain)] },
       { ask: prompt => analyze(prompt, deps.signal, usage, deps.maxUsd ?? 1, 'buyer_company_kinds'), signal: deps.signal, jobId: deps.jobId })
       .then(found => { if (found) onCompanies(found.list); return found?.best ?? [] })
       .catch(error => { console.warn(JSON.stringify({ type: 'company_list_failed', job_id: deps.jobId, reason: error instanceof Error && /^[a-z_]{1,60}$/.test(error.message) ? error.message : 'failed' })); return [] })
