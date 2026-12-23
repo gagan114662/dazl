@@ -59,7 +59,10 @@ test('#2084: a completed search renders its actual actionable signal status', as
     const text = await panel.innerText()
     assert.match(text, /Eröffnet einen neuen Standort/)
     assert.match(text, /dazl searched for this as you wrote it/)
-    assert.match(text, /no lead is counted as proven by it/)
+    // The note's words are owned by test/signal-outcome-2084.test.ts; this check owns that the page shows the status's own note whole.
+    const note = fixture.body.outcome?.wordings?.find(w => w.text === 'Eröffnet einen neuen Standort')?.note
+    assert.equal(typeof note, 'string', 'the status response carries a note for the unread wording')
+    assert.ok(text.includes(note), `the notice shows the whole note: ${note}`)
     assert.equal(await panel.getByRole('link').getAttribute('href'), '/app/business')
   } finally {
     await browser.close()
