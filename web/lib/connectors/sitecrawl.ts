@@ -1,4 +1,4 @@
-import { jsonLdBodies, sectionMarkup, stripHtml, visibleHtml } from '../page-markup.ts'
+import { jsonLdBodies, sectionMarkup, stripHtml, visibleHtml, tagEnd } from '../page-markup.ts'
 import { aboutOfficeEntries, type AboutOffice } from './about-offices.ts'
 import { COMPANY_INBOX_LABEL } from '../discover/card.ts'
 import { companyPhoneKey, contactPageOnSite, phonePageOnSite, primaryCompanyLine } from '../discover/company-lines.ts'
@@ -258,8 +258,14 @@ export function homeHeading(rawHtml: string): string {
   for (const m of html.slice(0, 400_000).matchAll(/<meta\b[^>]*\bproperty\s*=\s*["']og:site_name["'][^>]*\bcontent\s*=\s*["']([^"']{1,200})["']/gi)) { if (parts.length < 8) parts.push(m[1]) }
   return parts.join(' | ').replace(/&amp;/g, '&').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 2000)
 }
+// A listing often adds what the business does after its name ("Hamilton Electricals - Licensed Electrical Contractor"). The name alone is
+// enough when it has two or more words and the page prints it as one of its own name fields (title, h1, og:site_name), never in passing.
+const TAGLINE = /\s+[-|\u2013\u2014\u00b7]\s+[\s\S]*$/
 export function nameOnPage(company: string, homeNorm: string, heading = ''): boolean {
   if (homeNorm.includes(norm(company))) return true
+  const name = company.trim().replace(TAGLINE, ''), short = norm(name)
+  if (name !== company.trim() && name.split(/\s+/).length >= 2 && short.length >= 8 &&
+      heading.split(/\s[-|\u2013\u2014\u00b7:]\s|[|\u2013\u2014\u00b7]/).some(part => norm(part) === short)) return true
   const stem = identityNorm(company)
   if (stem !== norm(company)) {
     for (const seg of heading.split(/\s[|\u2013\u2014\u00b7:-]\s|[|\u2013\u2014\u00b7]/)) {
@@ -454,18 +460,21 @@ export function visibleMarkup(html: string): string {
   const src = visibleHtml(html.slice(0, 2_000_000))
   const out: string[] = []; const stack: Array<{ tag: string; hide: boolean }> = []
   let hiddenDepth = 0, last = 0
-  const tagRe = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>/g
+  const tagRe = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)/g
   for (let m: RegExpExecArray | null; (m = tagRe.exec(src)); ) {
+    const end = tagEnd(src, m.index)
+    if (end === src.length) break
+    const whole = src.slice(m.index, end + 1)
     if (!hiddenDepth) out.push(src.slice(last, m.index))
-    last = m.index + m[0].length
+    last = tagRe.lastIndex = end + 1
     const tag = m[2].toLowerCase()
     if (m[1]) {
       const i = stack.map(e => e.tag).lastIndexOf(tag)
       if (i >= 0) { for (const e of stack.splice(i)) if (e.hide) hiddenDepth-- }
-      if (!hiddenDepth) out.push(m[0])
+      if (!hiddenDepth) out.push(whole)
       continue
     }
-    const attrs = m[3]
+    const attrs = whole.slice(m[0].length, -1)
     const bare = attrs.replace(/(["'])[^"']*\1/g, ' ')
     const val = (n: string) => new RegExp(`\\b${n}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(attrs)
     const ariaM = val('aria-hidden'), styleM = val('style'), classM = val('class')
@@ -476,7 +485,7 @@ export function visibleMarkup(html: string): string {
     const selfClose = VOID_TAG.test(tag) || /\/\s*$/.test(attrs)
     if (!selfClose) { stack.push({ tag, hide }); if (hide) hiddenDepth++ }
     else if (hide) { /* a hidden void element carries no text */ continue }
-    if (!hiddenDepth) out.push(m[0])
+    if (!hiddenDepth) out.push(whole)
   }
   if (!hiddenDepth) out.push(src.slice(last))
   return out.join('')

@@ -67,3 +67,13 @@ test('#2145 control: a matching name field a visitor cannot see (commented, scri
   }
   assert.notEqual(await rf('<h1>Summit Partners</h1>'), 'name_mismatch')
 })
+
+test('a tagline after the listed name is not part of the name', () => {
+  const name = 'Harbour Electricals - Licensed Electrical Contractor'
+  assert.equal(sc.nameOnPage(name, 'x', 'Certified Electricians - HARBOUR ELECTRICALS | Hire us'), true)
+  assert.equal(sc.nameOnPage('Harbour Electricals | Panel Upgrades', 'x', 'Harbour Electricals'), true)
+  assert.equal(sc.nameOnPage(name, 'weoncehiredharbourelectricals', 'Northline Marketing'), false, 'named only in passing')
+  assert.equal(sc.nameOnPage(name, 'x', 'Harbour Electricals Supply Depot'), false, 'a longer name is another business')
+  assert.equal(sc.nameOnPage('Harbour - Licensed Electrical Contractor', 'x', 'Harbour'), false, 'one shared word is not a name')
+  assert.equal(sc.nameOnPage('Smith-Jones Roofing', 'x', 'Smith'), false, 'a hyphen inside a name is no tagline')
+})
