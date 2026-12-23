@@ -13,6 +13,7 @@ import { readCompanyList } from '../lib/scan/company-list-store.ts'
 import { saveCompanyList, saveLiveProgress } from '../lib/scan/runner.ts'
 import { chosenKinds, companyList, companyPage, findCompanies, kindsPrompt, type CompanyList } from '../lib/search/company-base.ts'
 import { resolvePlace } from '../lib/search/free-buyer-lanes.ts'
+import { companyEventDayPlan } from '../lib/discover/company-event-plan.ts'
 
 process.env.DAZL_BUYER_RESEARCH_AGENT = '1'
 process.env.HERMES_GATEWAY_URL = 'http://hermes.fixture.test:8900/api/hermes/analyze'
@@ -103,9 +104,10 @@ test('the list stays with its search through later progress, a full progress rec
 
 // ---- the search itself ----
 const contract = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, structured_outputs: true, schema_max_bytes: 4096, competitive_scope: 'end-buyer-v1', subscription_auth: true }
-async function search(town: string, { list = true, rows = recorded.rows, planFails = false, query = 'Property managers', readyAfter = Infinity } = {}) {
+// request replaces the composed request whole; kinds is the plan's signal_kinds answer (lib/discover/request-reading.ts).
+async function search(town: string, { list = true, rows = recorded.rows, planFails = false, query = 'Property managers', readyAfter = Infinity, request = '', kinds = undefined as unknown } = {}) {
   let webSearches = 0, pages = 0, saved: CompanyList | null = null, savedBeforeResearch = false
-  const asked: Record<string, number> = {}, researched = new Set<string>(), opened: string[] = []
+  const asked: Record<string, number> = {}, researched = new Set<string>(), opened: string[] = [], research: string[] = []
   const original = globalThis.fetch
   globalThis.fetch = async (input, init) => {
     const u = new URL(String(input))
@@ -123,17 +125,18 @@ async function search(town: string, { list = true, rows = recorded.rows, planFai
     const say = (v: unknown) => Response.json({ text: JSON.stringify(v), model: contract.model, usage: { input_tokens: 1, output_tokens: 1 } })
     if (kind === 'buyer_company_kinds') return say({ buyer_categories: ['property_management'], seller_categories: [], independent_only: false, places: [town] })
     if (kind === 'buyer_venues') return say({ venues: [] })
-    if (kind === 'buyer_company_plan') return planFails ? say({ seller_category: '', buyer_types: [], search_queries: [] }) : say({ seller_category: 'window cleaning', buyer_kind: 'organisations', buyer_types: ['property managers', 'office landlords'], buyer_contacts: ['Property manager'], location: town, search_queries: ['one two', 'three four'], request_queries: [], rival_types: [], local_queries: [] })
+    if (kind === 'buyer_company_plan') return planFails ? say({ seller_category: '', buyer_types: [], search_queries: [] }) : say({ seller_category: 'window cleaning', buyer_kind: 'organisations', buyer_types: ['property managers', 'office landlords'], buyer_contacts: ['Property manager'], location: town, search_queries: ['one two', 'three four'], request_queries: [], rival_types: [], local_queries: [], ...(kinds === undefined ? {} : { signal_kinds: kinds }) })
     savedBeforeResearch ||= !!saved
+    if (kind === 'buyer_research_turn') research.push(String(body.prompt))
     return say({ action: 'finish', queries: null, url: null, domain: null, record: null })
   }
   try {
-    const result = await quiet(() => runWithoutAccountSpend('test', () => runHermesDiscovery({ query: `${query} in ${town}`, offer: 'Window cleaning', market: { country: 'CA' } }, {
+    const result = await quiet(() => runWithoutAccountSpend('test', () => runHermesDiscovery({ query: request || `${query} in ${town}`, offer: 'Window cleaning', market: { country: 'CA' } }, {
       apiKey: 'unused', maxUsd: Infinity, readyTarget: 5, readYield: async () => ({ ready: researched.size > readyAfter ? 5 : 0 }) as never,
       onCompanies: l => { saved = l },
       readPage: async url => { pages++; opened.push(url); researched.add(new URL(url).hostname); return { url, title: 'Page', text: 'A page about the business and its buildings.', page_age: null } },
     } as Parameters<typeof runHermesDiscovery>[1])))
-    return { result, webSearches, pages, asked, researched, opened, saved: saved as CompanyList | null, savedBeforeResearch }
+    return { result, webSearches, pages, asked, researched, opened, research, saved: saved as CompanyList | null, savedBeforeResearch }
   } finally { globalThis.fetch = original }
 }
 
@@ -183,6 +186,21 @@ test('a short list is researched and the web is searched as well; a request abou
     const event = await search(town, { query })
     assert.ok(event.webSearches > 10, `an event request starts on the web: ${query}`)
     assert.equal(event.saved!.total, recorded.total)
+  }
+})
+
+// #2084, #2257: the planner's real signal_kinds answers to two saved event requests in Japanese and Portuguese
+// (fixtures/request-reading/planner-answers.json). The grammar reads no event in either.
+test('#2084 an event request in another language starts on the web once the planner reads it, and its research gets the event rule', async () => {
+  const answers = (JSON.parse(readFileSync(new URL('./fixtures/request-reading/planner-answers.json', import.meta.url), 'utf8')) as { answers: Record<string, { query: string; signal_kinds: unknown }> }).answers
+  for (const id of ['ja-singapore-restaurants-new-outlets', 'pt-bengaluru-hospitals-new-branch']) {
+    const { query, signal_kinds } = answers[id]
+    const grammar = await search(`Grammar Town ${id}, Ontario, Canada`, { request: query })
+    const model = await search(`Model Town ${id}, Ontario, Canada`, { request: query, kinds: signal_kinds })
+    assert.ok(grammar.webSearches < 10, `without the reading it starts from the list: ${grammar.webSearches} web searches`)
+    assert.ok(model.webSearches > 10, `with it the search starts on the web: ${model.webSearches} web searches`)
+    assert.ok(model.research.some(p => p.includes(companyEventDayPlan())), 'its research turns have the event rule')
+    assert.ok(grammar.research.length > 0 && !grammar.research.some(p => p.includes('REQUEST RULES')), 'without the reading they have none')
   }
 })
 

@@ -37,6 +37,8 @@ SCHEMAS = {
         'location': TEXT, 'search_queries': TEXTS,
         'buyer_kind': {'type': 'string', 'enum': ['organisations', 'individuals', 'both']}, 'request_queries': TEXTS,
         'rival_types': TEXTS, 'local_queries': TEXTS,
+        # Which kinds of buying signal the brief asks for, each as the brief's own words or null (web/lib/discover/request-reading.ts).
+        'signal_kinds': object_schema({'hiring': NULLABLE_TEXT, 'new_leader': NULLABLE_TEXT, 'company_event': NULLABLE_TEXT, 'pain_post': NULLABLE_TEXT}),
     }),
     'buyer_venues': object_schema({
         'venues': {'type': 'array', 'items': object_schema({'name': TEXT, 'domain': TEXT, 'kind': TEXT, 'search_query': TEXT, 'listing_url': NULLABLE_TEXT})},
