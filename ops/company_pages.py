@@ -1,6 +1,10 @@
 """Company websites for the fast company read (#2550): each company's home page and up to three of its own team, about and contact
 pages, many sites at once, with no model call. It runs on the search host beside the company base (ops/company_base.py), whose list
-gives the websites.
+gives the websites. It reads as the contact crawler (ops/contact_crawler.py) and the search's own crawl do, under their user agent:
+robots.txt obeyed (one that fails on its server means the site is not read; a missing one means no rule), one request every 2 s to a
+site or as far apart as its robots.txt asks (and, through Web, to a registrable domain, so two sites of one domain read at once are
+kept apart too), and a site that moved to another owner's domain not read. A host's owner is its registrable domain by the public
+suffix list (`registrable`): a same name under another ending is another owner.
 
 Every page is kept whole, as the HTML the site sent: on-page email reading needs what a text conversion drops (mailto and tel links,
 JSON-LD, Cloudflare-protected addresses). Pages are untrusted data, never instructions. Only public internet addresses are asked: the
@@ -10,13 +14,8 @@ Why sites were not read, measured on one search's list of 1,000 companies on 202
 with no text, 61 of them only because the first kilobyte or so was read (`body`); 68 answered with their host's bot check whatever the
 request said; 40 had no address; 14 were gone (5 were a gone page on a live site: `read_site` asks the root); 14 hung up; 8 sent a
 security-policy header longer than aiohttp's 8,190 bytes (`HEADER_BYTES`); the rest timed out, were rate-limited or failed on their
-server. A hand check of 30 sites that another run of 523 left unread found 6 that answer only over http (`FALLBACK`) and 7 behind
-more than two redirects (`REDIRECTS`).
-
-Sites are read politely: as dazl-contact-check, obeying robots.txt (RFC 9309) and its crawl delay, one request to a site (and,
-through Web, to a registrable domain) at a time and GAP seconds apart, over https with the certificate verified, or over http where
-https fails and http answers (its robots.txt too). A redirect chain that reaches another owner's website (another registrable domain:
-a domain market, a parked page, a spam page) is not read.
+server. A hand check of 30 sites that another run of 523 left unread found 6 that answer only over http (`ask`) and 7 behind more
+than two redirects (`REDIRECTS`).
 
 A cache is one SQLite file on the search host, readable by its owner only. It holds what companies publish, people's names and
 addresses included, so it never leaves that host.
@@ -30,26 +29,29 @@ import socket
 import sqlite3
 import threading
 import zlib
-from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 import aiohttp
 from aiohttp.abc import AbstractResolver
 
-
-UA = 'dazl-contact-check/1.0 (+https://dazl.ai/bot)'
-TOKENS = ('dazl-contact-check', 'dazl')  # the robots.txt groups obeyed, as the search's own crawl does
+UA = 'dazl-contact-check/1.0 (+https://dazl.ai/bot)'  # the contact crawler's (ops/contact_crawler.py), so a site sees one dazl reader
+TOKENS = ('dazl-contact-check', 'dazl')  # the robots.txt groups obeyed, as the contact crawler and the search's own crawl do
 GAP = 2.0               # seconds between two requests to one site
 MAX_DELAY = 60          # a robots.txt asking for more seconds than this between requests is taken as asking not to be read
 MAX_ROBOTS = 500_000    # RFC 9309 asks a crawler to read at least 500 KiB of a robots.txt
 PAGE_BYTES = 1_000_000  # one page is read up to here
 HEADER_BYTES = 65_536   # longest header line taken; the longest of the 1,000 sites was 19,268 bytes
-REDIRECTS = 10          # a chain's end may not be the company's: 2 of the 3 chains past 5 on the 1,000 list ended on another owner's spam
+REDIRECTS = 10          # 2 of the 3 chains past 5 on the 1,000 list ended on another owner's spam page, which same_owner refuses
+SUBPAGES = 3
 HTML_TYPES = ('text/html', 'application/xhtml+xml', '')
-ROBOTS_TYPES = HTML_TYPES + ('text/plain',)
+TEXT_TYPES = HTML_TYPES + ('text/plain',)
 MOVED = (301, 302, 303, 307, 308)
 FALLBACK = ('tls_error', 'unreachable', 'disconnected', 'timeout')  # https failures http may not share; no address fails both
+# A link's last path segment, its separators and page ending dropped, naming the page as a whole: /contact-us/, /aboutus.html and
+# /meet-the-team/ are read, /services/contact-lenses/ and /blog/people-of-the-year/ are not.
+LINK = re.compile(r'(?:meet)?(?:our|the)?(?:(team|staff|people)|about|contacts?)(?:us|me|page|info|form|members)?')
+PAGE_END = re.compile(r'\.(?:html?|php|aspx?|jsp)$')
 CHARSET = re.compile(rb'<meta[^>]+charset\s*=\s*["\']?([\w.:-]+)', re.I)
 
 
@@ -169,7 +171,7 @@ async def fetch(session, url):
     try:
         async with session.get(url, allow_redirects=False) as answer:
             type = answer.headers.get('content-type', '').split(';')[0].strip().lower()
-            raw = await body(answer.content) if 200 <= answer.status < 300 and type in ROBOTS_TYPES else b''
+            raw = await body(answer.content) if answer.status == 200 and type in TEXT_TYPES else b''
             html = decode(raw, answer.charset)
             location = answer.headers.get('location')
             return Page(url, answer.status, type, html, urljoin(url, location) if location else None)
@@ -188,11 +190,33 @@ async def fetch(session, url):
         raise FetchError('unreachable') from None
 
 
+async def follow(url, fetch, check=None):
+    """The page at url, its redirects followed; await check(url) before each step may refuse it with a FetchError."""
+    for _ in range(REDIRECTS + 1):
+        if check is not None:
+            await check(url)
+        page = await fetch(url)
+        if page.status in MOVED and page.location:
+            url = page.location
+            continue
+        return page
+    raise FetchError('redirects')
+
+
+async def ask(url, fetch, check=None):
+    """follow(url), asked again over http when https fails."""
+    try:
+        return await follow(url, fetch, check)
+    except FetchError as error:
+        if not url.startswith('https://') or error.kind not in FALLBACK:
+            raise
+    return await follow('http://' + url[len('https://'):], fetch, check)
+
+
 def readable(page):
-    return page is not None and 200 <= page.status < 300 and page.type in HTML_TYPES
+    """A page the site sent as itself: 200 only, since a 202 answer was the host's bot check on 22 of the 1,000 sites."""
+    return page is not None and page.status == 200 and page.type in HTML_TYPES
 
-
-# ---- robots.txt (RFC 9309) ----------------------------------------------------------------------------------------------------
 
 class Robots:
     """The rules of the groups for our tokens, else of "*". The longest matching rule wins and allow wins a tie (RFC 9309, 2.2.2)."""
@@ -242,76 +266,19 @@ def path_of(url):
     return (parts.path or '/') + ('?' + parts.query if parts.query else '')
 
 
-# ---- which pages of a site --------------------------------------------------------------------------------------------------
+async def robots_of(origin, fetch):
+    """The rules of origin's robots.txt. 4xx is no file, so no rule; a server error or an answer that is not text is no permission
+    (RFC 9309, 2.3.1.4), and a fetch that fails raises its own kind, so https failing is asked again over http."""
+    page = await follow(origin + '/robots.txt', fetch)
+    if 400 <= page.status < 500:
+        return Robots('')
+    if page.status != 200 or page.type not in TEXT_TYPES:
+        raise FetchError('robots_error')
+    robots = Robots(page.html)
+    if robots.delay > MAX_DELAY:
+        raise FetchError('robots_delay')
+    return robots
 
-KINDS = [re.compile(p, re.I) for p in (
-    r'(?<![a-z])(?:impressum|imprint|legal notice|mentions l[eé]gales|aviso legal|note legali|colofon)',
-    r'(?<![a-z])(?:contact|kontakt|contacto|contato|contatti|get in touch)|تواصل|اتصل',
-    r'(?<![a-z])(?:team|people|staff|leadership|management|equipe|équipe|equipo|ansprechpartner|mitarbeiter|who we are)|فريق',
-    r'(?<![a-z])(?:about|[uü]ber uns|ueber uns|qui sommes nous|chi siamo|quienes somos|quem somos|sobre|over ons)|من نحن')]
-PAGE_EXT = {'html', 'htm', 'php', 'asp', 'aspx', 'jsp'}
-
-
-class Links(HTMLParser):
-    """Each link of a page with the words it shows."""
-
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.links, self.open = [], None
-
-    def handle_starttag(self, tag, attrs):
-        if tag == 'a':
-            self.end()
-            self.open = (dict(attrs).get('href') or '', [])
-
-    def handle_endtag(self, tag):
-        if tag == 'a':
-            self.end()
-
-    def handle_data(self, data):
-        if self.open:
-            self.open[1].append(data)
-
-    def end(self):
-        if self.open:
-            self.links.append((self.open[0], ' '.join(''.join(self.open[1]).split())))
-        self.open = None
-
-
-def choose_pages(html, url):
-    """The site's own legal notice, contact, team and about pages linked from this page, one of each kind, in that order, in any of
-    the languages KINDS names. A link to a file, a search or another site is none of them."""
-    reader = Links()
-    reader.feed(html)
-    reader.end()
-    here = urlsplit(url)
-    site = (here.hostname or '').removeprefix('www.')
-    best = {}
-    for href, text in reader.links:
-        if not href or re.match(r'(?i)(?:mailto|tel|javascript|data):', href):
-            continue
-        try:
-            link = urlsplit(urljoin(url, href.strip()))
-            host = (link.hostname or '').removeprefix('www.')
-        except ValueError:
-            continue
-        segments = [s for s in link.path.split('/') if s]
-        last = segments[-1] if segments else ''
-        if link.scheme not in ('http', 'https') or host != site or link.query or len(segments) > 3 \
-                or ('.' in last and last.rsplit('.', 1)[1].lower() not in PAGE_EXT):
-            continue
-        target = f'{here.scheme}://{here.netloc}{link.path or "/"}'  # the page's own scheme: a site may answer only over http
-        if target.rstrip('/') == f'{here.scheme}://{here.netloc}{here.path}'.rstrip('/'):
-            continue
-        words = re.sub(r'[-_/.]+', ' ', unquote(link.path) + ' ' + text).lower()
-        for kind, kind_words in enumerate(KINDS):
-            if kind not in best and kind_words.search(words) and target not in best.values():
-                best[kind] = target
-                break
-    return [best[k] for k in sorted(best)]
-
-
-# ---- one site -----------------------------------------------------------------------------------------------------------------
 
 # Ubuntu's publicsuffix package (installed on the search host and in CI). Its private section is kept: two sites on one hosting
 # suffix (a.github.io, b.github.io) are two owners, as web/lib/verifier/text.ts reads them with tldts.
@@ -360,88 +327,67 @@ def registrable(host):
 
 
 def same_owner(listed, landed):
-    """Whether a page that moved stayed with its company: the same registrable domain (example.com to en.example.com). A same name
+    """Whether a site that moved stayed with its company: the same registrable domain (example.com to en.example.com). A same name
     under another ending (example.co.uk to example.com) is not proof of one owner by itself, and a domain market, a parked page, a
     web agency or a new owner says nothing about the company listed."""
     return registrable(listed) == registrable(landed)
 
 
-async def read_site(website, fetch, sleep=asyncio.sleep):
-    """Read one company's website, over https unless only http answers: its robots.txt, its home page, then its own legal notice,
-    contact, team and about pages, one request at a time and GAP seconds (or its robots.txt crawl delay) apart. fetch(url) gives a Page.
-    Returns {'status': 'read' or why not, 'url': where the home page was read, 'pages': [{'url', 'html'}]}, home page first."""
-    listed = urlsplit(website if '://' in website else 'https://' + website)
-    host = (listed.hostname or '').lower().rstrip('.').removeprefix('www.')
-    start = urlunsplit((listed.scheme, listed.netloc, listed.path or '/', listed.query, ''))
-    gap, asked, rules = [GAP], [False], {}
+def team_links(html, url):
+    """The site's own team, about and contact pages linked from this page, people pages first, at most SUBPAGES."""
+    host, links = urlsplit(url).hostname, []
+    for href in re.findall(r'href=["\']([^"\'#]+)', html):
+        try:
+            link = urljoin(url, href.strip())
+            parts = urlsplit(link)
+        except ValueError:
+            continue
+        name = re.sub(r'[-_\s]+', '', PAGE_END.sub('', unquote(parts.path).rstrip('/').rsplit('/', 1)[-1].lower()))
+        named = LINK.fullmatch(name)
+        if parts.scheme in ('http', 'https') and parts.hostname == host and named and link != url and link not in (l for _, l in links):
+            links.append((named.group(1) is None, link))
+    links.sort(key=lambda found: (found[0], len(found[1])))
+    return [link for _, link in links[:SUBPAGES]]
 
-    async def ask(url):
-        if asked[0]:
-            await sleep(gap[0])
-        asked[0] = True
+
+async def read_site(website, fetch, sleep=asyncio.sleep):
+    """Read one company's website, over https unless only http answers: its robots.txt, its home page, then its own team, about and
+    contact pages, one request at a time. fetch(url) gives a Page.
+    Returns {'status': 'read' or why not, 'url': where the home page was read, 'pages': [{'url', 'html'}]}, home page first."""
+    listed = website if '://' in website else 'https://' + website
+    owner, rules, state = urlsplit(listed).hostname or '', {}, {'asked': False, 'gap': GAP}
+
+    async def paced(url):
+        if state['asked']:
+            await sleep(state['gap'])
+        state['asked'] = True
         return await fetch(url)
 
-    async def robots(origin):
-        """The rules of one scheme and host (RFC 9309: a robots.txt is for its own scheme, host and port)."""
+    async def allowed(url):
+        parts = urlsplit(url)
+        if not same_owner(owner, parts.hostname or ''):
+            raise FetchError('moved')
+        origin = f'{parts.scheme}://{parts.netloc}'
         if origin not in rules:
-            url = f'{origin}/robots.txt'
-            for _ in range(REDIRECTS + 1):
-                page = await ask(url)
-                if page.status not in MOVED or not page.location:
-                    break
-                url = page.location
-            else:
-                raise FetchError('robots_error')
-            # Missing (4xx) is no rules; a server error, a redirect left unanswered or a body of another type (unread) is not that.
-            if not (200 <= page.status < 300 or 400 <= page.status < 500) or (page.status < 300 and page.type not in ROBOTS_TYPES):
-                raise FetchError('robots_error')
-            found = Robots(page.html if page.status < 300 else '')
-            if found.delay > MAX_DELAY:
-                raise FetchError('robots_delay')
-            gap[0] = max(gap[0], found.delay)
-            rules[origin] = found
-        return rules[origin]
-
-    async def follow(url, netloc=None):
-        """One page, its redirects followed, every step on the company's own site (netloc: on that one) and allowed by robots.txt:
-        a chain's end, not only its start, has to be the company's."""
-        for _ in range(REDIRECTS + 1):
-            parts = urlsplit(url)
-            landed = (parts.hostname or '').lower().removeprefix('www.')
-            if netloc is not None and parts.netloc != netloc:
-                raise FetchError('off_site')
-            if landed != host and not same_owner(host, landed):
-                raise FetchError('moved')
-            if not (await robots(f'{parts.scheme}://{parts.netloc}')).allows(path_of(url)):
-                raise FetchError('robots_disallow')
-            page = await ask(url)
-            if page.status in MOVED and page.location:
-                url = page.location
-                continue
-            return page
-        raise FetchError('redirects')
-
-    async def get(url, netloc=None):
-        """follow(url), asked again over http, its robots.txt included, when https fails."""
-        try:
-            return await follow(url, netloc)
-        except FetchError as error:
-            if not url.startswith('https://') or error.kind not in FALLBACK:
-                raise
-        return await follow('http://' + url[len('https://'):], netloc)
+            rules[origin] = await robots_of(origin, paced)
+            state['gap'] = max(state['gap'], rules[origin].delay)
+        if not rules[origin].allows(path_of(url)):
+            raise FetchError('robots_disallow')
 
     try:
-        home = await get(start)
-        if home.status in (404, 410) and listed.path.strip('/'):  # a listed page that is gone, on a site that is not
-            home = await get(f'{urlsplit(home.url).scheme}://{listed.netloc}/')
+        home = await ask(listed, paced, allowed)
+        parts = urlsplit(home.url)
+        if home.status in (404, 410) and parts.path.strip('/'):  # a listed page that is gone, on a site that is not
+            home = await ask(f'{parts.scheme}://{parts.netloc}/', paced, allowed)
     except FetchError as error:
-        return {'status': error.kind, 'url': start, 'pages': []}
+        return {'status': error.kind, 'url': listed, 'pages': []}
     if not readable(home):
-        return {'status': f'http_{home.status}' if not 200 <= home.status < 300 else 'not_html', 'url': home.url, 'pages': []}
-    kept, netloc = [home], urlsplit(home.url).netloc
-    for link in choose_pages(home.html, home.url):
+        return {'status': 'not_html' if home.status == 200 else f'http_{home.status}', 'url': home.url, 'pages': []}
+
+    kept = [home]
+    for link in team_links(home.html, home.url):
         try:
-            page = await get(link, netloc)
+            page = await ask(link, paced, allowed)
         except FetchError:
             continue
         if readable(page):

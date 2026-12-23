@@ -120,7 +120,6 @@ class Service(unittest.IsolatedAsyncioTestCase):
         from aiohttp.test_utils import TestClient, TestServer
         import company_pages
         import transport_launcher
-        from test_company_pages import HOME
         from test_contact_crawler import HOTEL, IMPRESSUM, STRIP
         read_at = 1798041600  # 2026-12-23 00:00 UTC
         companies = [row('0001', 'Beispiel Metall', 'https://www.beispiel-metall.example/'), row('0002', 'Hotel', 'hotel.example'),
@@ -131,7 +130,7 @@ class Service(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as folder:
             cache = company_pages.Cache(Path(folder) / 'pages.sqlite')  # as company_pages.read_site filled it
             cache.put('beispiel-metall.example', {'status': 'read', 'url': 'https://www.beispiel-metall.example/', 'pages': [
-                {'url': 'https://www.beispiel-metall.example/', 'html': HOME},
+                {'url': 'https://www.beispiel-metall.example/', 'html': '<html><body><a href="/impressum/">Impressum</a></body></html>'},
                 {'url': 'https://www.beispiel-metall.example/impressum/', 'html': IMPRESSUM}]}, read_at)
             cache.put('hotel.example', {'status': 'read', 'url': 'https://hotel.example/', 'pages': [
                 {'url': 'https://hotel.example/contact', 'html': HOTEL}]}, read_at - 86400)
