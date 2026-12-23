@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import GmailGate from '../gmail-gate'
 import { GMAIL_EXPLAINER_PATH } from '@/lib/auth-google-explainer'
+import { subscribeFocusRefresh } from '@/lib/focus-refresh'
 import { followupAsk } from '@/lib/outreach/followup-ask'
 import type { FollowupOverview } from '@/lib/outreach/followups'
 // Why nothing will be sent (lib/outreach/followups.ts accountHold/threadHold): the runner's own checks, read-only.
@@ -37,7 +38,7 @@ const STOPPED: Record<string, string> = { replied: 'They replied again - the seq
 const day = (t: number) => new Date(t * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
 
 export default function FollowupsClient() {
-  const [data, setData] = useState<FollowupOverview | null>(null)
+  const [snapshot, setSnapshot] = useState<{ data: FollowupOverview; deadline: number | null } | null>(null)
   const [scheduleExpired, setScheduleExpired] = useState(false)
   const [error, setError] = useState('')
   const overviewRequest = useRef<AbortController | null>(null)
@@ -90,42 +91,35 @@ export default function FollowupsClient() {
     overviewRequest.current?.abort()
     const request = new AbortController()
     overviewRequest.current = request
+    const startedAt = performance.now()
+    setScheduleExpired(true)
     try {
       const response = await fetch('/api/outreach/followups', { signal: request.signal })
       if (request.signal.aborted) return
       if (!response.ok) { setError(response.status === 401 ? 'Sign in first.' : 'Could not load follow-ups'); return }
       const result: FollowupOverview = await response.json()
       if (request.signal.aborted) return
-      setData(result)
-      setScheduleExpired(false)
+      // Count the request's elapsed time against the server's window before showing any promise.
+      const deadline = result.recheck_at == null ? null : startedAt + (result.recheck_at - result.checked_at) * 1000
+      setScheduleExpired(deadline !== null && performance.now() >= deadline)
+      setSnapshot({ data: result, deadline })
       setError('')
     } catch { if (!request.signal.aborted) setError('Could not load follow-ups') }
   }, [])
   useEffect(() => {
     void loadOverview()
-    return () => overviewRequest.current?.abort()
+    const unsubscribe = subscribeFocusRefresh((_, kind) => { if (kind === 'focus') void loadOverview() })
+    return () => { unsubscribe(); overviewRequest.current?.abort() }
   }, [loadOverview])
 
   useEffect(() => {
-    if (!data || data.recheck_at == null) return
-    // Relative to the server snapshot so a fast or slow browser clock cannot move a due date.
-    const delay = Math.min((data.recheck_at - data.checked_at) * 1000, 2_147_483_647)
-    const deadline = performance.now() + delay
-    const recheck = () => {
-      window.clearTimeout(timer)
-      document.removeEventListener('visibilitychange', checkOnReturn)
-      setScheduleExpired(true)
-      void loadOverview()
-    }
-    const checkOnReturn = () => { if (!document.hidden && performance.now() >= deadline) recheck() }
-    const timer = window.setTimeout(recheck, delay)
-    document.addEventListener('visibilitychange', checkOnReturn)
-    return () => {
-      window.clearTimeout(timer)
-      document.removeEventListener('visibilitychange', checkOnReturn)
-    }
-  }, [data, loadOverview])
+    if (snapshot?.deadline == null) return
+    const delay = Math.min(Math.max(0, snapshot.deadline - performance.now()), 2_147_483_647)
+    const timer = window.setTimeout(() => void loadOverview(), delay)
+    return () => window.clearTimeout(timer)
+  }, [snapshot, loadOverview])
 
+  const data = snapshot?.data
   const active = (data?.threads ?? []).filter(t => !t.stopped)
   const stopped = (data?.threads ?? []).filter(t => t.stopped)
   return (
