@@ -157,6 +157,15 @@ async function checkRunLeads(result: { leads: DiscoveredLead[]; seen: SeenPage[]
   return checked
 }
 
+function dateProofRank(lead: CheckedLead): number {
+  if (!lead.date) return 0
+  return lead.proof === 'confirmed' && (lead.date_on_page || (lead.date_proof === 'ats_structured' && lead.date_record_url)) ? 2 : 1
+}
+
+function keepsDateAndImprovesContact(candidate: CheckedLead, prior: CheckedLead): boolean {
+  return dateProofRank(candidate) >= dateProofRank(prior) && discoveryContactRank(candidate) > discoveryContactRank(prior)
+}
+
 function discardUnboundRepeats(leads: CheckedLead[]): CheckedLead[] {
   const out: (CheckedLead | null)[] = [...leads]
   for (const [index, lead] of leads.entries()) {
@@ -167,7 +176,7 @@ function discardUnboundRepeats(leads: CheckedLead[]): CheckedLead[] {
       sameDiscoveryProof(other, lead) && (isShown(other) || !isShown(lead))) : -1
     const bound = out[match]
     if (!bound) continue
-    if (isShown(lead) === isShown(bound) && (!bound.date || lead.date) && discoveryContactRank(lead) > discoveryContactRank(bound)) {
+    if (isShown(lead) === isShown(bound) && keepsDateAndImprovesContact(lead, bound)) {
       out[match] = { ...lead, domain: bound.domain }
     }
     out[index] = null
@@ -182,7 +191,7 @@ function coalesceEnrichedAccounts(leads: CheckedLead[]): CheckedLead[] {
     if (match === -1) { out.push(lead); continue }
     const prior = out[match], shown = isShown(lead), priorShown = isShown(prior)
     // Keep a whole row so selecting a better contact does not splice it onto another citation.
-    if (shown !== priorShown ? shown : (!prior.date || lead.date) && discoveryContactRank(lead) > discoveryContactRank(prior)) out[match] = lead
+    if (shown !== priorShown ? shown : keepsDateAndImprovesContact(lead, prior)) out[match] = lead
   }
   return out
 }

@@ -171,8 +171,9 @@ export function parseLeads(text: string, max: number): { leads: DiscoveredLead[]
     })
     if (repeat !== -1) {
       const prior = out[repeat]
-      const best = discoveryContactRank(lead) > discoveryContactRank(prior) ? lead : prior
-      out[repeat] = { ...best, domain: site ? lead.domain : prior.domain }
+      const [best, other] = discoveryContactRank(lead) > discoveryContactRank(prior) ? [lead, prior] : [prior, lead]
+      const alternate = best.alternate_evidence ?? other.alternate_evidence
+      out[repeat] = { ...best, domain: site ? lead.domain : prior.domain, ...(alternate ? { alternate_evidence: alternate } : {}) }
       parse_counts.duplicate++
       continue
     }
