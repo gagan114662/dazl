@@ -2150,7 +2150,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   // usedEngine: the engine answered (or may have started a search). engineRefused: the status with which it refused to start one.
   let usedEngine = viaEngine, usedHermes = false, engineRefused: number | null = null
   // The run may spend what was reserved, less a margin for the people pass; a full run is held to the owner's US$1 a request.
-  const builtInRun = () => runDiscovery({ query: job.query!, ...(criteria && profile?.signals.length ? { reviewedSignals: profile.signals } : {}), ...(market.country || market.language ? { market } : {}), offer: sells?.offer ?? sells?.seller ?? null, ...(profile ? { profile, profileCarried } : {}), ...(known.length ? { exclude: known } : {}) },
+  const builtInRun = () => runDiscovery({ query: job.query!, ...(criteria && profile?.signals.length ? { reviewedSignals: profile.signals } : {}), ...(market.country || market.language ? { market } : {}), offer: sells?.offer ?? sells?.seller ?? null, ...(profile ? { profile, profileCarried } : {}), ...(known.length ? { exclude: known, excludeAccounts } : {}) },
     { maxUsd: Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8), ...(small ? (room < DISCOVER_SMALL_MIN_USD ? DISCOVER_TINY_BUDGET : DISCOVER_TRIAL_BUDGET) : {}) },
     { apiKey: key, fetch: fetchImpl, providerFetch, discover, enrich })
 
