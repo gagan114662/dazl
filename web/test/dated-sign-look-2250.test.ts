@@ -18,7 +18,9 @@ test('#2250 the dated-sign search asks for the kind of sign the request names fi
   const first = (brief: string) => datedSignQueries('Fieldcrew', 'Toronto, ON', brief, now)[0]
   assert.match(first('Accounting firms in Calgary that are hiring in the past 90 days'), /hiring/)
   assert.match(first('Companies that raised a Series A in the last 60 days'), /funding/)
-  assert.match(first('Companies that recently announced opening a new office or facility in the past 90 days'), /new location/)
+  assert.match(first('Companies that recently announced opening a new office or facility in the past 90 days'), /open office/)
+  assert.match(first('Companies that won a contract in the past 90 days'), /contract/)
+  assert.doesNotMatch(first('Companies that won a contract in the past 90 days'), /launch/)
   for (const brief of ['Austin marketing agencies', 'Companies that raised a Series A in the last 60 days']) {
     const queries = datedSignQueries('Fieldcrew', 'Toronto, ON', brief, now)
     assert.equal(queries.length, 2)
@@ -33,7 +35,7 @@ const home = 'https://www.fieldcrew.example/', team = 'https://www.fieldcrew.exa
 const about = 'Today, Fieldcrew powers payroll , compliance , and workforce management for specialty contractors - replacing spreadsheets, paper time cards, and fragmented systems with a single platform built specifically for construction teams.'
 const announced = "I'm proud to announce Fieldcrew's $10M Series A led by Harbor Point Capital, with continued support from Keystone Ventures and Northgate Labs, and a new partnership with Meridian Properties."
 async function research(t: TestContext, pick: Record<string, unknown> | null, page: Rec = blog,
-  { now = '2026-12-21T12:00:00Z', proof = { url: home, quote: about }, domain = 'fieldcrew.example', kind }: { now?: string; proof?: { url: string; quote: string }; domain?: string | null; kind?: CheckedLead['event_kind'] } = {}) {
+  { now = '2026-12-21T12:00:00Z', proof = { url: home, quote: about }, domain = 'fieldcrew.example', kind, brief = 'Companies that raised a Series A in the last 365 days' }: { now?: string; proof?: { url: string; quote: string }; domain?: string | null; kind?: CheckedLead['event_kind']; brief?: string } = {}) {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse(now) })
   const seed = { company: 'Fieldcrew', domain: null, person: null, title: null, email: null, signal: about, why: 'Runs payroll for contractors.',
     evidence_url: home, proof: 'listed', confidence: 'medium', ...(kind ? { event_kind: kind } : {}) } as CheckedLead
@@ -41,7 +43,7 @@ async function research(t: TestContext, pick: Record<string, unknown> | null, pa
     title: 'Founder & CEO', person_source_url: team, email: domain ? 'dana.ruiz@fieldcrew.example' : null, email_source_url: domain ? team : null, competitive_relation: 'end_buyer',
     why: 'Runs payroll for contractors.', status: 'complete' }
   const searched: string[][] = [], asked: string[] = [], published: CheckedLead[] = []
-  const lead = await researchBuyer(seed, { location: 'Toronto, ON', offer: 'Payroll outsourcing', roles: ['Founder'], brief: 'Companies that raised a Series A in the last 90 days' }, {
+  const lead = await researchBuyer(seed, { location: 'Toronto, ON', offer: 'Payroll outsourcing', roles: ['Founder'], brief }, {
     initialEvidence: [{ url: home, title: 'Fieldcrew', text: about, page_age: null },
       { url: team, title: 'Meet the team | Fieldcrew', text: 'Meet the team. Dana Ruiz Founder & CEO dana.ruiz@fieldcrew.example', page_age: null },
       ...(proof.url === blog.url ? [seen(blog)] : [])],
@@ -81,6 +83,17 @@ test('#2250 an undated buyer takes its own dated sign and keeps its verified con
     ['Dana Ruiz', 'Founder & CEO', 'dana.ruiz@fieldcrew.example', team, 'Runs payroll for contractors.'])
   assert.equal(discoveredLead(lead, Date.now()).date_status, 'verified')
   assert.deepEqual([lead.event_kind, discoveredLead(lead, Date.now()).signal_kind], [undefined, undefined])
+})
+
+test('#2250 a dated replacement must prove the requested event and its requested window', async t => {
+  const wrong = 'On December 15, 2026, Fieldcrew opened a new office in Toronto.'
+  const wrongPage = { ...blog, title: 'Fieldcrew opens a new office', blocks: [], text: `${blog.text} ${wrong}` }
+  const other = await research(t, { signal: wrong, evidence_quote: wrong, evidence_url: wrongPage.url, signal_date: '2026-12-15' }, wrongPage)
+  assert.deepEqual([other.asked.length, other.lead.evidence_url, other.lead.date], [1, home, null], 'a launch cannot replace requested funding')
+  t.mock.timers.reset()
+  const old = await research(t, { signal: announced, evidence_quote: announced, evidence_url: blog.url, signal_date: null }, blog,
+    { brief: 'Companies that raised a Series A in the last 90 days' })
+  assert.deepEqual([old.asked.length, old.lead.evidence_url, old.lead.date], [1, home, null], 'a funding event outside the requested window cannot replace the proof')
 })
 
 test('#2250 with no dated sign, one the page does not print, or one printed without a day, the lead stays on its undated proof', async t => {

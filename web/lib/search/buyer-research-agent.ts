@@ -14,7 +14,8 @@ import {companyOnPage,isShown,quoteOnPage,wholeStatementOnPage,type CheckedLead,
 import type {SeenPage} from '../discover/agent.ts'
 import {evidenceExcerpt,nonSalesMailbox,verifyBuyerEvidence} from './hermes-verify.ts'
 import {requestRules} from '../discover/request-rules.ts'
-import {compileTargeting,planConditions} from '../scan/targeting.ts'
+import {compileTargeting,evaluatePlan,planConditions} from '../scan/targeting.ts'
+import {planProofs} from '../scan/targeting-proof.ts'
 import {beforeSkip} from '../scan/brief-parts.ts'
 import {hotSignalQueries} from './hot-signals.ts'
 import {profileRole,verifiedCompanyNames,pickSeenProfile} from '../discover/enrich.ts'
@@ -260,9 +261,11 @@ function retainDatedClaim(prior:CheckedLead|null, current:CheckedLead, proposedD
 // plan shown to the person reads them), then hiring, a launch or new location, funding and a new decision-maker, two at most. The
 // words are the same for every request; only the organisation and place change.
 export function datedSignQueries(company:string,location:string,brief:string,now=new Date()):string[]{
- const [hiring,funding,newRole,launch]=hotSignalQueries(company,location,now)
- const byKind:Record<string,string>={hiring,funding,event:launch,hire_made:newRole}
- const asked=planConditions(compileTargeting(beforeSkip(brief)).root).filter(c=>!c.negated).map(c=>byKind[c.cond.kind])
+ const [hiring,funding,newRole,launch]=hotSignalQueries(company,location,now),who=JSON.stringify(company),year=now.getUTCFullYear()
+ const byKind:Record<string,string>={hiring,funding,hire_made:newRole}
+ const asked=planConditions(compileTargeting(beforeSkip(brief)).root).filter(c=>!c.negated).map(c=>c.cond.kind==='event'
+  ? `${who} ${location} ${[c.cond.event,c.cond.object].filter(Boolean).join(' ')} announcement ${year}`
+  : byKind[c.cond.kind])
  return [...new Set([...asked,hiring,launch,funding,newRole].filter((q):q is string=>!!q))].slice(0,MAX_QUERIES)
 }
 // What a dated sign replaces in a checked record: the proof and its day. The contact, why and everything else stays as verified.
@@ -273,6 +276,17 @@ export function withDatedProof(current:CheckedLead,dated:CheckedLead):CheckedLea
  const out:Record<string,unknown>={...current}
  for(const k of PROOF_FIELDS){if(dated[k]===undefined)delete out[k];else out[k]=dated[k]}
  return out as unknown as CheckedLead
+}
+// A replacement proof must itself satisfy the request's compiled conditions. This is the same deterministic plan evaluator used by
+// actionable leads: no model-selected hiring, launch or other dated sentence can stand in for the funding/event the person requested.
+function requestedDatedSign(brief:string,dated:CheckedLead):boolean{
+ const query=beforeSkip(brief),plan=compileTargeting(query)
+ if(!plan.root)return true
+ const proof=planProofs(plan,{company:dated.company,company_domain:dated.domain??null,evidence_excerpt:dated.evidence_quote??null,
+  signal:dated.signal??null,source_url:dated.evidence_url,event_date:dated.date??null,
+  event_date_proof:dated.date_proof==='ats_structured'?'ats_structured':dated.date_source==='page'&&dated.date_on_page?'page_bound':null},
+  [],{query,icp:null,salesGatePassed:false,competitors:null,now:Date.now()})
+ return evaluatePlan(plan,proof).truth==='pass'
 }
 export async function researchBuyer(lead:CheckedLead,context:{location:string;offer:string|null;roles:string[];customer_kinds?:string[];brief?:string;rival_kinds?:string[]},deps:ResearchDeps):Promise<CheckedLead>{
  const pages=new Map<string,SeenPage>((deps.initialEvidence??[]).map(p=>[p.url,{...p}]))
@@ -505,10 +519,10 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
      const quote=r&&typeof r.evidence_quote==='string'?r.evidence_quote.trim():'',url=r&&typeof r.evidence_url==='string'?r.evidence_url:''
      if(quote&&passages.some(p=>p.url===url)){
       const {domain,person,title,person_source_url,email,email_source_url,linkedin_url}=checked
-      const dated=await verifyBuyerEvidence({...lead,company:checked.company,event_kind:undefined},[...pages.values()],{domain,person,title,person_source_url,email,email_source_url,linkedin_url,signal:quote,evidence_quote:quote,evidence_url:url,signal_date:typeof r!.signal_date==='string'?r!.signal_date:null},undefined,{narrowQuote:true})
+      const dated=await verifyBuyerEvidence({...lead,company:checked.company,event_kind:undefined,unconfirmed_conditions:undefined,contradicted_conditions:undefined},[...pages.values()],{domain,person,title,person_source_url,email,email_source_url,linkedin_url,signal:quote,evidence_quote:quote,evidence_url:url,signal_date:typeof r!.signal_date==='string'?r!.signal_date:null},undefined,{narrowQuote:true})
       const day=!!dated.date&&dated.date_source==='page'&&(dated.date_on_page||(dated.date_proof==='ats_structured'&&!!dated.date_record_url))
       const sound=dated.company===checked.company&&dated.evidence_url===url&&companyOnPage(checked.company,quote)&&(!!site||namesPlace(quote,context.location))&&dated.proof==='confirmed'&&isShown(dated)&&dated.quote_on_page&&!dated.buyer_excluded&&
-       !dated.proof_check&&!dated.unconfirmed_conditions?.length&&!dated.reason_stale&&dated.date_certain!==false
+       !dated.proof_check&&!dated.unconfirmed_conditions?.length&&!dated.contradicted_conditions?.length&&!dated.reason_stale&&dated.date_certain!==false&&requestedDatedSign(context.brief??'',dated)
       if(day&&sound)checked=withDatedProof(checked,dated)
       deps.note?.({dated_sign:day&&sound})
      }
