@@ -59,6 +59,7 @@ import { migrateFirstParty } from '../signals/first-party.ts'
 import { migrateNeedEvidence } from '../scan/need-evidence.ts'
 import { migratePlanInterest } from '../plan-interest.ts'
 import { migrateSmtpMailboxes } from '../email/smtp-store.ts'
+import { migrateFiles } from '../files/store.ts'
 
 import { sqliteTransaction } from './client.ts'
 import { APOLLO_CREDIT_LEDGER_SCHEMA, APOLLO_CREDIT_TOTAL_SCHEMA } from '../enrich/apollo-credit-ledger.ts'
@@ -75,7 +76,7 @@ export function migrateAllSqlite(db: Database.Database): void {
     migrateTinyfish, migrateThreadReplies, migrateEvents, migrateAdvanced, migrateCompetitors,
     migrateQualify, migrateModelUsage, migrateSourceStats, migrateSourceReview, migratePlayResearch, migrateHiringFeed, migrateEmailGuess, migrateWorkEmail, migratePublishedDisplay,
     migrateTrialBudget, migrateSchedulerRuns, migrateWorkspaceStalls, migratePreviewClaim, migrateTraceStore, migrateWorkers,
-    migrateFirstParty, migrateNeedEvidence, migrateLiTasks, migratePlanInterest, migrateSmtpMailboxes,
+    migrateFirstParty, migrateNeedEvidence, migrateLiTasks, migratePlanInterest, migrateSmtpMailboxes, migrateFiles,
   ]
   for (const m of migrates) m(db)
   // The queue adapter owns its tables and creates them in its constructor.

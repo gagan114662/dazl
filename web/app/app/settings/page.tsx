@@ -20,12 +20,14 @@ import AccountPanel from './account-panel'
 import SearchMarketPanel from './search-market-panel'
 import AuditPanel from './audit-panel'
 import SellsPanel from './sells-panel'
+import FilesPanel from './files-panel'
 import OpenOnHash from './open-on-hash'
 import { Suspense } from 'react'
 import { connection } from 'next/server'
 import { requireUser } from '@/lib/scan/service'
 import { can } from '@/lib/workspaces'
 import { billingAvailable } from '@/lib/beta'
+import { filesEnabled } from '@/lib/files/store'
 
 // cacheComponents: the session read is request-time data, so it sits inside its own Suspense boundary (same pattern as
 // the claimed preview page).
@@ -59,6 +61,7 @@ async function SettingsBody() {
             <div id="team" className="scroll-mt-6"><TeamPanel /></div>
             <div id="devices" className="scroll-mt-6"><SessionsPanel /></div>
             <SearchMarketPanel />
+            {filesEnabled() && <div id="files" className="scroll-mt-6"><FilesPanel canChange={!!user && can(user.role, 'operate')} /></div>}
             <LifecyclePanel />
             {user && can(user.role, 'members') && <AuditPanel />}
           </div>

@@ -40,10 +40,12 @@ import { createPairing, redeemPairing } from '../../lib/advanced/linkedin-connec
 import { enqueueTask } from '../../lib/linkedin-tasks/store.ts'
 import { createHash } from 'node:crypto'
 import { ID_ROUTES } from '../tenant-isolation-manifest.ts'
+import { saveFile } from '../../lib/files/store.ts'
 
 process.env.DB_PATH ??= path.join(mkdtempSync(path.join(tmpdir(), 'dazl-iso-all-')), 'app.db')
 process.env.DAZL_MASTER_KEY = randomBytes(32).toString('base64')
 process.env.DAZL_QUALIFY_ENABLED = '1'
+process.env.DAZL_FILES_ENABLED = '1'
 
 type Handler = (req: NextRequest, ctx: { params: Promise<Record<string, string>> }) => Promise<Response | undefined>
 const load = async (p: string) => await import(`../../app/api/${p}/route.ts`) as Record<string, Handler>
@@ -132,6 +134,9 @@ async function build() {
   const csvBatch = hex()
   db.prepare("INSERT INTO csv_batches (id, user_id, total, note) VALUES (?, 'A', 1, 'ASECRETCONTEXT5z1')").run(csvBatch)
   db.prepare("INSERT INTO csv_rows (id, batch_id, domain) VALUES (?, ?, 'asecret5z1.invalid')").run(hex(), csvBatch)
+  const saved = await saveFile(adb, 'A', { name: 'ASECRETCO5z1 accounts.csv', kind: 'csv', bytes: Buffer.from('Company,Note\r\nASECRETCO5z1,ASECRETCO5z1 is hiring\r\n') })
+  if (!saved.ok) throw new Error(saved.error)
+  const file = saved.file.id
   const thread = hex() // a reply thread (social replies), with a draft
   db.prepare("INSERT INTO reply_threads (id, tenant_id, platform, url, title, quote, query) VALUES (?, 'A', 'reddit', 'https://reddit.invalid/r/x', 'ASECRETTHREAD5z1', 'q', 'q')").run(thread)
   db.prepare("INSERT INTO reply_drafts (thread_id, tenant_id, draft) VALUES (?, 'A', 'ASECRETDRAFT5z1')").run(thread)
@@ -169,7 +174,7 @@ async function build() {
   }
   const task = (await enqueueTask(adb, 'A', 'company_people', 'https://www.linkedin.com/company/asecret5z1/people/', job))!
   db.prepare("UPDATE li_tasks SET status = 'leased', attempts = 1, served_at = ?, lease_until = ? WHERE id = ?").run(now, now + 600, task)
-  return { device, task, db, job, pending, review, confirmed, quarantined, withContact, warmPath, commenterBatch, csvBatch, thread, news, watch, mon, draft, draft3, sequence, seqDraft2, booking, session, invitation, feedback }
+  return { device, task, db, job, pending, review, confirmed, quarantined, withContact, warmPath, commenterBatch, csvBatch, file, thread, news, watch, mon, draft, draft3, sequence, seqDraft2, booking, session, invitation, feedback }
 }
 type F = Awaited<ReturnType<typeof build>>
 
@@ -187,7 +192,7 @@ const m = {
   outreachId: await load('outreach/[id]'), outreach: await load('outreach'), inbox: await load('outreach/inbox'), polish: await load('outreach/polish'),
   reopen: await load('outreach/reopen'), sequences: await load('outreach/sequences'), playNew: await load('plays/[kind]/[id]/new'),
   playRun: await load('plays/[kind]/[id]/run'), playRuns: await load('plays/[kind]/[id]/runs'), reply: await load('replies/[id]'), replies: await load('replies'),
-  cancel: await load('scan/cancel'), commenters: await load('scan/commenters/[batch]'), csv: await load('scan/csv/[batch]'), status: await load('scan/status'), rejected: await load('scan/rejected'), filteredFit: await load('scan/filtered-fit'), companies: await load('scan/companies'), exportCompanies: await load('scan/companies/export'),
+  cancel: await load('scan/cancel'), commenters: await load('scan/commenters/[batch]'), csv: await load('scan/csv/[batch]'), file: await load('files/[id]'), status: await load('scan/status'), rejected: await load('scan/rejected'), filteredFit: await load('scan/filtered-fit'), companies: await load('scan/companies'), exportCompanies: await load('scan/companies/export'),
   newsjack: await load('seo/newsjack'), watch: await load('watch'), crm: await load('crm'), calcom: await load('settings/calcom'),
   tasksComplete: await load('tasks/complete'),
   sessions: await load('auth/sessions'), invitations: await load('workspace/invitations'), members: await load('workspace/members'), preview: await load('preview/issue'),
@@ -238,6 +243,8 @@ const CASES: Case[] = [
   { route: 'DELETE /api/scan/commenters/[batch]', call: f => m.commenters.DELETE(req(`/api/scan/commenters/${f.commenterBatch}`, 'DELETE'), p({ batch: f.commenterBatch })), aOk: [200] },
   { route: 'GET /api/scan/csv/[batch]', call: f => m.csv.GET(req(`/api/scan/csv/${f.csvBatch}`, 'GET'), p({ batch: f.csvBatch })), aOk: [200] },
   { route: 'POST /api/scan/csv/[batch]', call: f => m.csv.POST(req(`/api/scan/csv/${f.csvBatch}`, 'POST', {}), p({ batch: f.csvBatch })), aOk: [402], aHas: 'pro_only' }, // A's batch, found; the fixture workspace is on the free plan
+  { route: 'GET /api/files/[id]', call: f => m.file.GET(req(`/api/files/${f.file}`, 'GET'), p({ id: f.file })), aOk: [200], aHas: 'ASECRETCO5z1 is hiring' },
+  { route: 'DELETE /api/files/[id]', call: f => m.file.DELETE(req(`/api/files/${f.file}`, 'DELETE'), p({ id: f.file })), aOk: [200] },
   // --- id in the query string
   { route: 'GET /api/leads', call: f => m.leads.GET(req(`/api/leads?job_id=${f.job}`, 'GET'), none), aOk: [200], aHas: 'ASECRETCO5z1' },
   { route: 'GET /api/leads/export', call: f => m.exportLeads.GET(req(`/api/leads/export?job_id=${f.job}`, 'GET'), none), aOk: [200] },

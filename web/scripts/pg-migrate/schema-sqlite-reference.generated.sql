@@ -1111,6 +1111,19 @@ CREATE TABLE tenant_connectors (
       PRIMARY KEY (tenant_id, connector)
     );
 
+CREATE TABLE tenant_files (
+      id         TEXT PRIMARY KEY,
+      tenant_id  TEXT NOT NULL,
+      seq        INTEGER NOT NULL,
+      name       TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 160),
+      kind       TEXT NOT NULL CHECK (kind IN ('csv', 'tsv', 'txt', 'md', 'xlsx', 'docx', 'pdf')),
+      size       INTEGER NOT NULL CHECK (size BETWEEN 1 AND 5242880),
+      sha256     TEXT NOT NULL CHECK (length(sha256) = 64),
+      content    TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      UNIQUE (tenant_id, seq)
+    );
+
 CREATE TABLE tenant_llm_keys (
       tenant_id    TEXT NOT NULL,
       vendor       TEXT NOT NULL CHECK (vendor IN ('anthropic','openai')),
@@ -1844,6 +1857,8 @@ CREATE TRIGGER tomb_tenant_connections BEFORE INSERT ON tenant_connections BEGIN
 
 CREATE TRIGGER tomb_tenant_connectors BEFORE INSERT ON tenant_connectors BEGIN SELECT NEW.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id); END;
 
+CREATE TRIGGER tomb_tenant_files BEFORE INSERT ON tenant_files BEGIN SELECT NEW.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id); END;
+
 CREATE TRIGGER tomb_tenant_llm_keys BEFORE INSERT ON tenant_llm_keys BEGIN SELECT NEW.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id); END;
 
 CREATE TRIGGER tomb_tenant_memory BEFORE INSERT ON tenant_memory BEGIN SELECT NEW.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id); END;
@@ -2069,6 +2084,8 @@ CREATE TRIGGER tomb_upd_tenant_competitors BEFORE UPDATE OF tenant_id ON tenant_
 CREATE TRIGGER tomb_upd_tenant_connections BEFORE UPDATE OF tenant_id ON tenant_connections BEGIN SELECT NEW.tenant_id; SELECT OLD.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.tenant_id IS NOT OLD.tenant_id AND ((EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = OLD.tenant_id))); END;
 
 CREATE TRIGGER tomb_upd_tenant_connectors BEFORE UPDATE OF tenant_id ON tenant_connectors BEGIN SELECT NEW.tenant_id; SELECT OLD.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.tenant_id IS NOT OLD.tenant_id AND ((EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = OLD.tenant_id))); END;
+
+CREATE TRIGGER tomb_upd_tenant_files BEFORE UPDATE OF tenant_id ON tenant_files BEGIN SELECT NEW.tenant_id; SELECT OLD.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.tenant_id IS NOT OLD.tenant_id AND ((EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = OLD.tenant_id))); END;
 
 CREATE TRIGGER tomb_upd_tenant_llm_keys BEFORE UPDATE OF tenant_id ON tenant_llm_keys BEGIN SELECT NEW.tenant_id; SELECT OLD.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.tenant_id IS NOT OLD.tenant_id AND ((EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = OLD.tenant_id))); END;
 

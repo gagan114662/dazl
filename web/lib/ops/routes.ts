@@ -24,6 +24,8 @@ export const ROUTE_TEMPLATES: readonly string[] = [
   '/api/csp-report',
   '/api/enrich/held',
   '/api/extension/linkedin',
+  '/api/files',
+  '/api/files/[id]',
   '/api/gmail/callback',
   '/api/gmail/connect',
   '/api/gmail/disconnect',

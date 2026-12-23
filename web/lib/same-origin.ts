@@ -19,3 +19,14 @@ export function sameOriginForm(req: NextRequest): boolean {
   if (!origin) return false
   try { return new URL(origin).host === req.headers.get('host') } catch { return false }
 }
+
+// A file upload (POST /api/files, #2591 row 7): the raw bytes as application/octet-stream with the name in x-file-name.
+// Origin is REQUIRED and must be this host (browsers send it on every POST); the custom header also means a cross-site
+// page cannot send it without a preflight, which this app never answers.
+export function sameOriginUpload(req: NextRequest): boolean {
+  if (!(req.headers.get('content-type') || '').startsWith('application/octet-stream')) return false
+  if (!req.headers.get('x-file-name')) return false
+  const origin = req.headers.get('origin')
+  if (!origin) return false
+  try { return new URL(origin).host === req.headers.get('host') } catch { return false }
+}

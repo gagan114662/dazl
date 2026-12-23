@@ -44,6 +44,7 @@ export const DEGRADED: Record<string, Degraded> = {
   // low risk: the app's own data, or must keep working
   track: 'local',            // #1616 funnel events from the browser: an allowlisted name and counts forwarded to PostHog, free, nothing stored
   'client-errors': 'local', 'csp-report': 'local', unsub: 'local', 'confirm-lead': 'local', 'quarantine-lead': 'local', 'lead-feedback': 'local', 'domain-review': 'local',
+  'files-upload': 'local',   // #2591 row 7: the workspace's own files; its byte and file allowance is enforced in the same transaction as the upload
   'warm-report': 'local', 'warm-import': 'local', replies: 'local', profile: 'local', calcom: 'local', 'calcom-cfg': 'local', 'first-party-cfg': 'local',
   invite: 'local', 'invite-accept': 'local', sessions: 'local',
   'scan-estimate': 'local',   // read-only price estimate: no provider call, queues and counts nothing
