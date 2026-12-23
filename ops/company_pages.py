@@ -33,6 +33,7 @@ from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit
 
 import aiohttp
+import yarl
 from aiohttp.abc import AbstractResolver
 
 UA = 'dazl-contact-check/1.0 (+https://dazl.ai/bot)'  # the contact crawler's (ops/contact_crawler.py), so a site sees one dazl reader
@@ -160,14 +161,26 @@ def decode(raw, declared):
     return raw.decode('utf-8', errors='replace')
 
 
+def refuse_private_address(url):
+    """aiohttp connects to a host that is an address without asking the resolver, so that one is judged here, as the client will
+    read it: full-width digits become ASCII ones. Digits and dots that are not a plain public address (127.1, 012.0.0.1) are
+    refused too, since the system reads them as an address."""
+    try:
+        host = yarl.URL(url).raw_host or ''
+    except ValueError:
+        raise FetchError('unreachable') from None
+    if ':' in host or re.fullmatch(r'[0-9.]+', host):
+        try:
+            public = ipaddress.ip_address(host).is_global
+        except ValueError:
+            public = False
+        if not public:
+            raise FetchError('not_public')
+
+
 async def fetch(session, url):
     """One page, its redirect not followed (read_site follows it, so every step is asked through here)."""
-    try:
-        literal = ipaddress.ip_address(urlsplit(url).hostname or '')
-    except ValueError:
-        literal = None
-    if literal is not None and not literal.is_global:  # aiohttp connects to a literal address without asking the resolver
-        raise FetchError('not_public')
+    refuse_private_address(url)
     try:
         async with session.get(url, allow_redirects=False) as answer:
             type = answer.headers.get('content-type', '').split(';')[0].strip().lower()
