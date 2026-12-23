@@ -80,6 +80,9 @@ jobs:
           set -o pipefail
           node test/ui/nav-more-1834.ui.mjs | tee /tmp/nav-more.out
           ! grep -q '^NOT RUN' /tmp/nav-more.out
+      - name: Settings and import recovery, responsive layout, and billing refusals
+        if: env.FULL_CI == 'true'
+        run: node test/ui/action-request-recovery.ui.mjs
       - name: Every /app page loads (no page/console error, no missing asset)
         if: env.FULL_CI == 'true'
         run: npm run test:smoke

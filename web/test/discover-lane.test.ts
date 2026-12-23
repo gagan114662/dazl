@@ -19,7 +19,7 @@ import { claimKeyedJob, discoverLaneEnabled, runJob, streamDiscoveryLeadProgress
 import { enrichmentsForLeads } from '../lib/connectors/store.ts'
 import { leadHoldReason, timingOptsFor } from '../lib/outreach/lead-hold.ts'
 import { checkLead } from '../lib/discover/check.ts'
-import type { DiscoverResult, DiscoveredLead } from '../lib/discover/agent.ts'
+import type { DiscoverInput, DiscoverResult, DiscoveredLead } from '../lib/discover/agent.ts'
 import { COMPANY_INBOX_LABEL, discoverApprove, discoverContact, discoverEmailLabel } from '../lib/discover/card.ts'
 
 const lead = (o: Partial<DiscoveredLead>): DiscoveredLead => ({ company: 'Northwind Dental', domain: 'northwind-dental.example', signal: 'Opening a second clinic', signal_date: '2026-10-14', evidence_url: 'https://news.example/northwind', evidence_quote: 'Northwind Dental will open its second clinic', person: 'Dana Ruiz', title: 'Practice Owner', person_source_url: 'https://northwind-dental.example/team', linkedin_url: null, email: null, email_source_url: null, confidence: 'high', why: 'expanding', ...o })
@@ -106,14 +106,18 @@ test('a scan through the lane: undated leads stay in research even when their so
     ],
     usage: { input_tokens: 1000, output_tokens: 500, cache_read_tokens: 0, cache_write_tokens: 0, searches: 3, requests: 1, usd: 0.044 }, stop: 'end_turn', model: 'claude-opus-5-5', note: null,
   }
-  const asked: { query: string; offer?: string | null; exclude?: string[] }[] = []
+  const asked: DiscoverInput[] = []
   const blocked = proofJudgeYes   // dazl's own read of the unseen proof fails
   const result = await runJob(db, job!, { master, fetchImpl: blocked, discover: true, discoverImpl: async input => { asked.push(input); return asked.length === 1 ? canned : { ...canned, leads: [], seen: [] } },
     // the second pass fills the website of the lead that had none, and costs a little more
     enrichImpl: async leads => ({ leads: leads.map(l => l.company === 'Harbour Smiles' ? { ...l, domain: 'harboursmiles.example' } : l), usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, searches: 1, requests: 1, usd: 0.011 }, seen: [], enriched: 1 }) })
   assert.equal(result, 'done')
   assert.deepEqual(asked[0], { query: 'Dental clinics in a city opening a new location', offer: 'Clinic fit-out contractor' }, 'the request and the offer go to the loop as written')
-  assert.deepEqual(asked[1]?.exclude, ['Northwind Dental', 'Harbour Smiles', 'Ghost Dental'], 'fewer than five shown: a second pass looks for different companies')
+  assert.deepEqual([asked[1]?.exclude, asked[1]?.excludeAccounts], [undefined, [
+    { company: 'Northwind Dental', company_domain: 'northwind-dental.example' },
+    { company: 'Harbour Smiles', company_domain: null },
+    { company: 'Ghost Dental', company_domain: 'northwind-dental.example' },
+  ]], 'the second pass carries known sites without excluding namesakes')
   assert.equal(asked.length, 2)
   const j = db.prepare('SELECT status, error, candidates, verified, needs_review, query, icp FROM scan_jobs WHERE id = ?').get(id) as { status: string; error: string | null; candidates: number; verified: number; needs_review: number; query: string; icp: string | null }
   assert.deepEqual([j.status, j.error, j.candidates, j.verified, j.needs_review], ['done', null, 3, 2, 1])

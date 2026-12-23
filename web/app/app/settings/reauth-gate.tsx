@@ -1,6 +1,8 @@
 'use client'
 import { useEffect, useRef, useState } from 'react'
 import { watchReauth, type ReauthMethod } from './reauth-prompt'
+import { acknowledged, postJson } from '../request-state'
+import { actionFailure } from '../action-failure'
 
 // Changing keys, connectors, billing or members needs a sign-in within the last hour on this device. When any request
 // on this page answers 403 reauth_required, this asks the person to confirm it is them (password, or Google again).
@@ -9,6 +11,7 @@ export default function ReauthGate() {
   const [asks, setAsks] = useState(0)
   const [password, setPassword] = useState('')
   const [msg, setMsg] = useState('')
+  const [busy, setBusy] = useState(false)
   const box = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const original = window.fetch
@@ -24,13 +27,19 @@ export default function ReauthGate() {
   useEffect(() => { if (method) box.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }, [method, asks])
 
   async function confirm() {
-    const r = await fetch('/api/auth/reauth', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password }) })
-    const j = await r.json().catch(() => ({}))
-    setPassword('')
-    if (r.ok) { setMethod(null); setMsg('Confirmed for the next hour. Try that again.') } else setMsg(j.error || 'Could not confirm')
+    if (busy) return
+    setBusy(true); setMsg('')
+    try {
+      await postJson('/api/auth/reauth', { password }, acknowledged)
+      setPassword('')
+      setMethod(null)
+      setMsg('Confirmed for the next hour. Try that again.')
+    } catch (e) {
+      setMsg(actionFailure('your sign-in was confirmed', e))
+    } finally { setBusy(false) }
   }
 
-  if (!method) return msg ? <p className="text-sm text-[#555] mb-4">{msg}</p> : null
+  if (!method) return msg ? <p role="status" className="text-sm text-[#555] mb-4">{msg}</p> : null
   return (
     <div ref={box} className="card p-6 mb-4 scroll-mt-2" role="alertdialog" aria-label="Confirm it is you">
       <h2 className="font-semibold mb-1">Confirm it is you</h2>
@@ -38,10 +47,10 @@ export default function ReauthGate() {
       {method === 'password' ? (
         <div className="flex flex-wrap gap-2 text-sm">
           <input className="field flex-1 min-w-0" type="password" autoComplete="current-password" placeholder="Your password" value={password} onChange={e => setPassword(e.target.value)} />
-          <button className="btn-primary" disabled={!password} onClick={() => void confirm()}>Confirm</button>
+          <button className="btn-primary" disabled={busy || !password} onClick={() => void confirm()}>Confirm</button>
         </div>
       ) : <a className="btn-primary inline-block" href="/api/auth/google?reauth=1">Continue with Google</a>}
-      {msg && <p className="text-sm text-[#555] mt-2">{msg}</p>}
+      {msg && <p role="alert" className="text-sm text-dazl-alert mt-2">{msg}</p>}
     </div>
   )
 }
