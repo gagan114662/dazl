@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-test('#1910 Home and the scan count a named work email or the buyer\'s own LinkedIn profile as Ready, never a company page or a shared inbox', () => {
+test('#2012 Home and the scan count the checked work mailbox, not manual profiles or unchecked company inboxes', () => {
   const env = { ...process.env }
   delete env.NODE_TEST_CONTEXT
   const run = spawnSync(process.execPath, [

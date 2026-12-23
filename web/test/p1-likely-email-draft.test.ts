@@ -31,7 +31,7 @@ function setup(rows: (typeof person)[]) {
 test('its own category: a likely email is never a verified ready lead, and says so', () => {
   // #2198 (owner decision): Ready needs a dated reason, so a fixture meant to be ready carries a recent page date
   const lead = { source_kind: 'discover', name: 'Dana Ruiz', company_domain: 'northwind-dental.example', fit: 4, intent: 3, signal: 'Opening a second clinic', why: 'Opening a second clinic', event_date: new Date(Date.now() - 10 * 86_400_000).toISOString().slice(0, 10), date_status: 'verified', review_reason: null, enrichments: [person, likely] }
-  assert.equal(LIKELY_READY_LABEL, 'Ready, likely email (not verified)')
+  assert.equal(LIKELY_READY_LABEL, 'Likely email (not verified)')
   assert.equal(discoverLikelyReady(lead as never), true)
   assert.equal(discoverState(lead as never), 'no_contact'); assert.equal(discoverHeat(lead as never), null, 'not counted with verified ready leads')
   assert.equal(discoverLikelyReady({ ...lead, enrichments: [person] } as never), false)

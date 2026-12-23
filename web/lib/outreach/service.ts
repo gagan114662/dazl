@@ -22,6 +22,7 @@ import { domainReviewFor } from './domain-review.ts'
 import { deliverabilityBlocked, type RouteRow } from './contact-route.ts'
 import { pickCrawledEmail, addressCitationUrl, draftEvidenceUrls } from './published-email.ts'
 import { discoverContact, discoverLikelyEmail } from '../discover/card.ts'
+import { personalMailbox } from './work-mailbox.ts'
 import { isQuarantined } from '../scan/quarantine.ts'
 import { isMissingSchema, firstTouchOffer } from '../scan/play-offer-text.ts'
 import { readTenantOffer } from './play-memory.ts'
@@ -49,9 +50,6 @@ export { LIKELY_NEEDS_CLICK }
 export const DAILY_CAP = Math.min(ACCOUNT_SEND_CAP, Number(process.env.OUTREACH_DAILY_CAP || 20))
 export const SENDING_STALE_S = 10 * 60
 
-// Personal mailbox providers: a published address there is not a business contact.
-const CONSUMER = new Set(['gmail.com', 'googlemail.com', 'yahoo.com', 'yahoo.ca', 'hotmail.com', 'outlook.com', 'live.com', 'msn.com', 'icloud.com', 'me.com', 'aol.com', 'proton.me', 'protonmail.com', 'gmx.com'])
-
 // Off by default. Only the env-designated test tenant (OUTREACH_TEST_TENANT_ID) and this exact
 // inbox qualify. This is a code gate only, not evidence of user permission.
 export const TEST_INBOX = 'instinct114114@gmail.com'
@@ -76,12 +74,12 @@ const isDesignatedTestTenant = (tenantId: string): boolean =>
 // #1364: explain a refusal only after the existing recipient gate fails.
 // A personal address is still personal even in the designated workspace.
 export const recipientRefusalCode = (tenantId: string, email: string) =>
-  isDesignatedTestTenant(tenantId) && !CONSUMER.has(norm(email).split('@')[1])
+  isDesignatedTestTenant(tenantId) && !personalMailbox(email)
     ? 'test_tenant_recipient' as const : 'personal_email' as const
 
 const recipientAllowedWith = (tenantId: string, email: string, testApproved: () => boolean): boolean => {
   if (isInboxFixtureAddress(email)) return false
-  if (!isDesignatedTestTenant(tenantId) && !CONSUMER.has(norm(email).split('@')[1])) return true
+  if (!isDesignatedTestTenant(tenantId) && !personalMailbox(email)) return true
   return norm(email) === TEST_INBOX && testApproved()
 }
 export const recipientAllowed = (db: Database.Database, tenantId: string, email: string): boolean =>
@@ -287,6 +285,14 @@ export function isSuppressed(db: Database.Database, tenantId: string, email: str
   return !!db.prepare(OPTED_OUT_SQL).get(...optedOutParams(tenantId, norm(email)))
 }
 
+export function suppressedRecipients(db: Database.Database, tenantId: string, addresses: readonly string[]): Set<string> {
+  if (!addresses.length) return new Set()
+  const keys = JSON.stringify(Object.fromEntries(addresses.map(address => [norm(address), true])))
+  const rows = db.prepare(`SELECT email FROM suppressions WHERE ${OPTED_OUT_SCOPE}
+    AND email IN (SELECT key FROM json_each(?))`).all(tenantId, keys) as { email: string }[]
+  return new Set(rows.map(row => row.email))
+}
+
 export function suppress(db: Database.Database, tenantId: string, email: string, reason: 'unsubscribe' | 'manual' | 'bounce'): void {
   db.transaction(() => {
     // Only a duplicate for this workspace and address is expected. Upgrade
@@ -466,9 +472,7 @@ export function dispatchMailboxHold(db: Database.Database | Db, tenantId: string
       const verdict = row.verification === 'undeliverable' ? 'rejected' : 'accepted'
       rows.push({ connector: 'mailbox-check', kind: 'deliverability', value: `${norm(to)}|${verdict}`, retrieved_at: row.checked_at })
     }
-    // The checks have second precision. A refusal requires a strictly later acceptance to supersede it.
-    const negative = (r: RouteRow) => Number(/\|(rejected|no_mx)$/i.test(r.value))
-    return deliverabilityBlocked(to, rows.sort((a, b) => negative(b) - negative(a))) ? 'undeliverable' : null
+    return deliverabilityBlocked(to, rows) ? 'undeliverable' : null
   }
   // A failed read before dispatch is a visible hold. Nothing reached a provider, so a
   // worker can release its claim without reporting a delivery of unknown outcome.
@@ -601,14 +605,15 @@ export function createDraftWithWords(db: Database.Database, tenantId: string, le
 // The address a discovery lead is drafted to: the named person's own, as the card decides it (lib/discover/card.ts discoverContact).
 // One read, used by the draft check and by the card's recipient verdict, so both judge the same address.
 type DiscoveryRecipientLead = { id: string; name: string | null; company_domain: string | null }
-type DiscoveryContactEvidence = { kind: string; connector: string; value: string; label: string | null; source_url: string }
+type DiscoveryContactEvidence = { kind: string; connector: string; value: string; label: string | null; source_url: string; retrieved_at: number }
+const DISCOVERY_CONTACT_EVIDENCE = "((connector = 'discover' AND kind IN ('person', 'email', 'linkedin')) OR kind = 'deliverability')"
 type RecipientRefusal = ReturnType<typeof recipientRefusalCode> | 'suppressed' | 'unreadable' | null
 
 const discoveryEmailFromEvidence = (lead: Omit<DiscoveryRecipientLead, 'id'>, enrichments: DiscoveryContactEvidence[]) =>
   discoverContact({ ...lead, source_kind: 'discover', enrichments })?.email ?? null
 
 const discoverOwnEmail = (db: Database.Database, tenantId: string, leadId: string, name: string | null, companyDomain: string | null) =>
-  discoveryEmailFromEvidence({ name, company_domain: companyDomain }, db.prepare("SELECT kind, connector, value, label, source_url FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'discover' AND kind IN ('person', 'email', 'linkedin') ORDER BY retrieved_at, id").all(tenantId, leadId) as DiscoveryContactEvidence[])
+  discoveryEmailFromEvidence({ name, company_domain: companyDomain }, db.prepare(`SELECT kind, connector, value, label, source_url, retrieved_at FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND ${DISCOVERY_CONTACT_EVIDENCE} ORDER BY retrieved_at, id`).all(tenantId, leadId) as DiscoveryContactEvidence[])
 
 export function discoverRecipientRefusal(db: Database.Database, tenantId: string, leadId: string): RecipientRefusal {
   try {
@@ -624,46 +629,26 @@ export function discoverRecipientRefusal(db: Database.Database, tenantId: string
   }
 }
 
-// Display-only projection. The caller supplies the visible leads read from this owned job.
-export function discoverRecipientRefusalsForJob(
-  db: Database.Database, tenantId: string, jobId: string | readonly string[], leads: readonly DiscoveryRecipientLead[],
+// The caller has already read these rows from the tenant's owned leads. Dispatch still reads its own evidence.
+export function discoverRecipientRefusals(
+  db: Database.Database, tenantId: string, leads: readonly DiscoveryRecipientLead[],
+  byLead: Readonly<Record<string, DiscoveryContactEvidence[]>>,
 ): Map<string, RecipientRefusal> {
   const verdicts = new Map<string, RecipientRefusal>()
   if (!leads.length) return verdicts
 
-  const keys = (values: Iterable<string>) => JSON.stringify(Object.fromEntries(Array.from(values, value => [value, true])))
   try {
-    const jobs = typeof jobId === 'string' ? '= ?' : 'IN (SELECT key FROM json_each(?))'
-    const jobScope = typeof jobId === 'string' ? jobId : keys(jobId)
-    const evidence = db.prepare(`SELECT lead_id, kind, connector, value, label, source_url
-      FROM lead_enrichments
-      WHERE tenant_id = ? AND connector = 'discover' AND kind IN ('person', 'email', 'linkedin')
-        AND lead_id IN (SELECT l.id FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
-          WHERE j.user_id = ? AND j.id ${jobs} AND l.id IN (SELECT key FROM json_each(?)))
-      ORDER BY retrieved_at, id`).all(tenantId, tenantId, jobScope, keys(leads.map(lead => lead.id))) as (DiscoveryContactEvidence & { lead_id: string })[]
-    const byLead = new Map<string, DiscoveryContactEvidence[]>()
-    for (const row of evidence) {
-      const existing = byLead.get(row.lead_id)
-      if (existing) existing.push(row)
-      else byLead.set(row.lead_id, [row])
-    }
-
     const allowedAddresses = new Map<string, string>()
     let testApproved: boolean | undefined
     const approvedTestRecipient = () => testApproved ??= testRecipientApproved(db, tenantId, TEST_INBOX)
     for (const lead of leads) {
-      const email = norm(discoveryEmailFromEvidence(lead, byLead.get(lead.id) ?? [])?.address ?? '')
+      const email = norm(discoveryEmailFromEvidence(lead, byLead[lead.id] ?? [])?.address ?? '')
       if (!EMAIL_RE.test(email)) verdicts.set(lead.id, null)
       else if (!recipientAllowedWith(tenantId, email, approvedTestRecipient)) verdicts.set(lead.id, recipientRefusalCode(tenantId, email))
       else allowedAddresses.set(lead.id, email)
     }
-    if (allowedAddresses.size) {
-      const rows = db.prepare(`SELECT email FROM suppressions
-        WHERE ${OPTED_OUT_SCOPE} AND email IN (SELECT key FROM json_each(?))`)
-        .all(tenantId, keys(allowedAddresses.values())) as { email: string }[]
-      const suppressed = new Set(rows.map(row => row.email))
-      for (const [id, email] of allowedAddresses) verdicts.set(id, suppressed.has(email) ? 'suppressed' : null)
-    }
+    const suppressed = suppressedRecipients(db, tenantId, [...allowedAddresses.values()])
+    for (const [id, email] of allowedAddresses) verdicts.set(id, suppressed.has(email) ? 'suppressed' : null)
   } catch (e) {
     captureError(e, { source: 'route', where: '/api/leads', tenantId })
     for (const lead of leads) if (!verdicts.has(lead.id)) verdicts.set(lead.id, 'unreadable')

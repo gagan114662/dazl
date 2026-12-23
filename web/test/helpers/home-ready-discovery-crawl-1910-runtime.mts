@@ -1,3 +1,6 @@
+import { Resolver } from 'node:dns/promises'
+import { enrichmentsForLeads } from '../../lib/connectors/store.ts'
+import { leadCardSummary } from '../../lib/scan/lead-card.ts'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import test from 'node:test'
@@ -7,10 +10,10 @@ import type { DiscoverResult } from '../../lib/discover/agent.ts'
 import { saveKey } from '../../lib/llm/key-store.ts'
 import { homeReady } from '../../lib/outreach/home-ready.ts'
 import { claimKeyedJob, runJob } from '../../lib/scan/runner.ts'
-import { createQueryJob } from '../../lib/scan/store.ts'
+import { createQueryJob, listLeads } from '../../lib/scan/store.ts'
 import { setScanDb } from './tenant-route-db.ts'
 
-test('a source-checked hire with a crawled named buyer reaches Home Ready', async t => {
+for (const dns of ['mx_found', 'no_mx', 'unfinished', 'timeout_then_mx'] as const) test(`#1980 a crawled published address keeps its separate DNS result (${dns})`, async t => {
   const db = new Database(':memory:')
   t.after(() => db.close())
   migrateAllSqlite(db)
@@ -20,7 +23,15 @@ test('a source-checked hire with a crawled named buyer reaches Home Ready', asyn
   saveKey(db, tenant, 'anthropic', 'sk-ant-test', master)
   const company = 'Fern Dental'
   const place = 'Austin, TX'
-  const host = 'ferndental.com'
+  const host = 'fern-dental.example'
+  const queries: string[] = []
+  t.mock.method(Resolver.prototype, 'resolveMx', async (domain: string) => {
+    queries.push(domain)
+    if (dns === 'unfinished' || (dns === 'timeout_then_mx' && queries.length === 1)) {
+      throw Object.assign(new Error('queryMx timed out'), { code: 'ETIMEOUT' })
+    }
+    return dns === 'no_mx' ? [{ exchange: '', priority: 0 }] : [{ exchange: `mx.${host}`, priority: 1 }]
+  })
   const origin = 'https://' + host
   const evidence = origin + '/careers'
   const signal = 'Hiring a Dental Receptionist'
@@ -59,14 +70,25 @@ test('a source-checked hire with a crawled named buyer reaches Home Ready', asyn
     },
     crawlGet: async url => ({ status: pages.has(url) ? 200 : 404, body: pages.get(url) ?? '', finalUrl: url }),
   }), 'done')
-  const result = await homeReady(tenant, Math.floor(Date.now() / 1_000))
+  const routed = dns === 'mx_found' || dns === 'timeout_then_mx'
+  assert.deepEqual(queries, dns === 'unfinished' || dns === 'timeout_then_mx' ? [host, host] : [host])
+  const at = Math.floor(Date.now() / 1_000)
+  const result = await homeReady(tenant, at)
   assert.equal(result.judged, 1)
-  assert.equal(result.ready, 1, JSON.stringify({ companies: result.companies,
-    crawl: db.prepare('SELECT url FROM crawl_pages WHERE scan_job_id = ?').all(jobId),
-    contacts: db.prepare('SELECT kind, connector, value FROM lead_enrichments').all(),
-  }))
-  assert.deepEqual(result.scans, [{ job_id: jobId, ready: 1 }])
-  assert.equal(result.companies[0]?.details?.day_verified, true)
-  assert.equal(result.companies[0]?.details?.contact_name, 'Dana Ruiz')
-  assert.equal(result.companies[0]?.details?.email, address)
+  const [lead] = listLeads(db, tenant, jobId, 50, false) as (Parameters<typeof leadCardSummary>[0] & { id: string })[]
+  assert.ok(lead)
+  const enrichments = enrichmentsForLeads(db, tenant, [lead.id])[lead.id] ?? []
+  assert.deepEqual(enrichments.filter(row => row.kind === 'deliverability').map(row => row.value),
+    dns === 'unfinished' ? [] : [`@${host}|${routed ? 'mx_found' : 'no_mx'}`])
+  const route = leadCardSummary({ ...lead, enrichments }).route
+  assert.equal(route?.email, address)
+  assert.equal(result.ready, routed ? 1 : 0)
+  if (routed) {
+    assert.match(route?.deliverability.text ?? '', /mail server found, mailbox not checked/i)
+    assert.deepEqual(result.scans, [{ job_id: jobId, ready: 1 }])
+    assert.equal(result.companies[0]?.details?.email, address)
+    assert.equal(result.companies[0]?.details?.email_routing_only, true)
+  } else {
+    assert.equal(result.companies[0]?.reason, dns === 'no_mx' ? "email can't receive mail" : 'work email not confirmed')
+  }
 })

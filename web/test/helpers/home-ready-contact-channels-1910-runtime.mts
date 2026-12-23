@@ -1,3 +1,4 @@
+import { acceptedMailbox } from './mailbox-evidence.ts'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
 import { addEnrichment } from '../../lib/connectors/store.ts'
@@ -5,7 +6,7 @@ import { sqliteDb } from '../../lib/db/client.ts'
 import { migrateAllSqlite } from '../../lib/db/sqlite-migrations.ts'
 import { discoverJobCounts } from '../../lib/discover/state-db.ts'
 import { homeReady } from '../../lib/outreach/home-ready.ts'
-import { PAGE_PROVEN_EMAIL_LABEL } from '../../lib/discover/card.ts'
+import { COMPANY_INBOX_LABEL, PAGE_PROVEN_EMAIL_LABEL } from '../../lib/discover/card.ts'
 import { setScanDb } from './tenant-route-db.ts'
 
 const now = Math.floor(Date.now() / 1000)
@@ -34,36 +35,36 @@ try {
     const domain = `${id}.example`
     insert.run(id, job, company, domain, `https://${domain}/news`, dated ? day : null, dated ? 'page_bound' : null, now)
     const add = (kind: string, value: string) => addEnrichment(db, tenant, id, {
-      kind, value, connector: 'discover', label: kind === 'email' && id === 'work-email' ? PAGE_PROVEN_EMAIL_LABEL : null, confidence: null,
+      kind, value, connector: 'discover', label: kind === 'email' ? id === 'company' ? COMPANY_INBOX_LABEL : PAGE_PROVEN_EMAIL_LABEL : null, confidence: null,
       source_url: `https://${domain}/team`, source_date: day, retrieved_at: now,
     })
     add('person', 'Lee Rivera, Owner')
     add('linkedin', linkedin)
-    if (id === 'work-email') add('email', `lee.rivera@${domain}`)
+    if (id === 'work-email') {
+      const address = `lee.rivera@${domain}`
+      add('email', address)
+      addEnrichment(db, tenant, id, acceptedMailbox(address, now))
+    }
     if (id === 'company') add('email', `info@${domain}`)
   }
   db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = ?").run(job)
 
-  // Policy since this file was written: 4fb339bc (#2197) READY needs a verified work email (PAGE_PROVEN_EMAIL_LABEL), a grade
-  // and a reason; 08e04d2b a named buyer with a confirmed role and their own LinkedIn profile is READY on LinkedIn
-  // (SPEC.md step 3: "verified work email or LinkedIn"); #2198 (owner decision) READY needs a dated reason, so the undated
-  // LinkedIn lead is held for its date. A company page or a shared inbox is still no contact.
   assert.deepEqual(await discoverJobCounts(sqliteDb(db), tenant, job), {
-    found: 4, ready: 2, ready_email: 1, ready_linkedin: 1, ready_request: 0,
+    found: 4, ready: 1, ready_email: 1, ready_linkedin: 1, ready_request: 0,
     no_contact: 1, review: 0, research: 1, rejected: 0,
   })
   const home = await homeReady(tenant, now)
   assert.equal(home.judged, 4)
-  assert.equal(home.ready, 2)
-  assert.deepEqual(home.scans, [{ job_id: job, ready: 2 }])
+  assert.equal(home.ready, 1)
+  assert.deepEqual(home.scans, [{ job_id: job, ready: 1 }])
   const ready = home.companies.filter(company => company.ready)
-  assert.deepEqual(ready.map(company => company.lead_id).sort(), ['personal', 'work-email'])
+  assert.deepEqual(ready.map(company => company.lead_id).sort(), ['work-email'])
   const byEmail = ready.find(company => company.lead_id === 'work-email')!
   assert.equal(byEmail.details?.contact_name, 'Lee Rivera')
   assert.equal(byEmail.details?.email, 'lee.rivera@work-email.example')
-  assert.equal(ready.find(company => company.lead_id === 'personal')?.details?.email ?? null, null, 'personal: ready on LinkedIn, never an email recipient')
-  assert.equal(home.companies.find(company => company.lead_id === 'company')?.reason, 'no contact found yet')
-  // #1592: this search asks for an event (opening another site), so a lead that proves none with its date is named for that.
+  assert.equal(home.companies.find(company => company.lead_id === 'personal')?.reason, 'LinkedIn only')
+  assert.equal(home.companies.find(company => company.lead_id === 'company')?.reason, 'work email not confirmed')
+  // #1592: This search requires a dated opening, not just a company that fits.
   assert.equal(home.companies.find(company => company.lead_id === 'undated')?.reason, 'no event found')
 } finally {
   db.close()

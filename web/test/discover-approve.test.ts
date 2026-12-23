@@ -1,3 +1,4 @@
+import { acceptedMailbox } from './helpers/mailbox-evidence.ts'
 // Launch blockers from the staging check (#1571): a discovery lead's person shows on its row and card, and a person can approve it
 // (a draft email to review; nothing is sent) when a public page prints an email for it. Autopilot keeps every older check.
 import test from 'node:test'
@@ -61,7 +62,7 @@ test('the card shows the person and the email, and Approve is on when a public p
   // #2198: a signal more than a year old is not a dated reason to write now: it holds Approve and is not READY
   assert.match(why([person, email], { event_date: '2022-05-11' }), /more than a year old/)
   assert.equal(discoverHeat(lead([person, email], { event_date: '2022-05-11', event_date_proof: 'page_bound' }) as never), null, 'stale: not READY')
-  assert.equal(discoverHeat(lead([person, email], { event_date: new Date().toISOString().slice(0, 10), event_date_proof: 'page_bound' }) as never), 'HOT', 'a verified current date: HOT')
+  assert.equal(discoverHeat(lead([person, email, acceptedMailbox(email.value)], { event_date: new Date().toISOString().slice(0, 10), event_date_proof: 'page_bound' }) as never), 'HOT', 'a verified current date: HOT')
   assert.equal(why([person, email], { event_date: new Date(Date.now() - 300 * 86_400_000).toISOString().slice(0, 10) }), 'ok', 'a signal within the last year')
   // the cutoff is whole calendar days: at midday, a signal dated exactly 365 days ago is not stale and one dated 366 days ago is
   const noon = new Date('2026-11-23T12:00:00Z')
@@ -159,10 +160,11 @@ test('#1250: a shared inbox is never a discovery lead\'s contact; the person\'s 
   assert.deepEqual(both.approve, { ok: true })
 })
 
-test('#1250 at the server and in the counts: a shared inbox is not drafted to and not counted; the person\'s own address is', async () => {
+test('#1250 and #1583: a routed shared inbox is not a contact or draft recipient; the published personal work address can be drafted before routing', async t => {
   const { listCampaigns } = await import('../lib/outreach/campaigns.ts')
   process.env.DAZL_MASTER_KEY = randomBytes(32).toString('base64')
   const db = new Database(':memory:')
+  t.after(() => db.close())
   migrateAllSqlite(db)
   db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status, query, seller) VALUES ('j1', 'T', 'b', 'i', 'l', 'running', 'Dental clinics opening a new location', 'Clinic fit-out contractor')").run()
   const mk = (id: string) => db.prepare("INSERT INTO leads (id, scan_job_id, name, company, signal, source_url, score, evidence_excerpt, event_date, date_status, confidence, fit, intent, why, source_kind, company_domain) VALUES (?, 'j1', 'Dana Ruiz', 'Northwind Dental', 'Opening a second clinic', ?, 85, 'Northwind Dental will open its second clinic', '2026-10-14', 'verified', 85, 4, 4, 'expanding', 'discover', 'northwind-dental.example')").run(id, `https://news.example/${id}`)
@@ -171,14 +173,19 @@ test('#1250 at the server and in the counts: a shared inbox is not drafted to an
   db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = 'j1'").run()
   const now = Math.floor(Date.now() / 1000)
   const add = (lead: string, value: string, at: number) => addEnrichment(db, 'T', lead, { ...email, value, confidence: null, source_date: '2026-11-22', retrieved_at: at })
-  add(shared, 'info@northwind-dental.example', now)
-  add(own, 'reception@northwind-dental.example', now)      // stored first
-  add(own, 'dana@northwind-dental.example', now + 1)
+  const sharedAddress = 'info@northwind-dental.example'
+  add(shared, sharedAddress, now)
+  addEnrichment(db, 'T', shared, acceptedMailbox(sharedAddress, now))
+  add(own, 'reception@northwind-dental.example', now)
+  add(own, email.value, now + 1)
+  const contacts = () => listCampaigns(db, 'T').find(c => c.id === 'j1')!.contact
+  assert.equal(contacts().draftable, 1, 'the unchecked named address is the only one Campaigns offers to Approve')
   const code = (fn: () => unknown) => { try { fn(); return 'created' } catch (e) { if (e instanceof OutreachError) return e.code; throw e } }
   assert.equal(code(() => createDraft(db, 'T', shared, 'Fit-out Co', { manual: true })), 'no_email_contact', 'a shared inbox is nothing to draft to')
   assert.equal(code(() => createDraft(db, 'T', own, 'Fit-out Co', { manual: true })), 'created')
-  assert.equal((db.prepare("SELECT to_email FROM outreach_messages WHERE tenant_id = 'T' AND lead_id = ?").get(own) as { to_email: string }).to_email, 'dana@northwind-dental.example', 'the person\'s own address, not the shared inbox stored before it')
-  assert.equal(listCampaigns(db, 'T').find(c => c.id === 'j1')!.contact.withContact, 1, 'Campaigns counts the lead with a real address only')
+  assert.equal((db.prepare("SELECT to_email FROM outreach_messages WHERE tenant_id = 'T' AND lead_id = ?").get(own) as { to_email: string }).to_email, email.value, 'the person\'s own address, not the shared inbox stored before it')
+  addEnrichment(db, 'T', own, acceptedMailbox(email.value, now + 2))
+  assert.equal(contacts().withContact, 1, 'an accepted shared inbox is not a named contact')
 })
 
 // Review of #1596: after a shared inbox is skipped, the next stored address may be another employee's. The contact is the named
@@ -226,12 +233,9 @@ test('a lead with a named person and their LinkedIn profile can be reached manua
   assert.equal(li([person]), null)
   // with the person's own address too, email stays the route and the card does not offer both as the first step
   assert.equal(leadCardSummary(lead([person, linkedin, email]) as never).approve.ok, true)
-  // 08e04d2b: Home counts a confirmed-role buyer's own LinkedIn profile as a ready contact (lib/journey.ts previewSplit: "ready by
-  // email or on LinkedIn"); a name alone is still no contact.
   const split = previewSplit([lead([person, linkedin]) as never, lead([person]) as never])
-  // #1238: a lead with a name alone has no action, so Home does not list it among the ready leads at all
-  assert.deepEqual(split.opportunities.map(o => o.contactReady), [true], 'the profile is a ready LinkedIn contact (08e04d2b)')
-  assert.equal(split.noContact.length, 1, 'the lead with a name alone has no contact')
+  assert.equal(split.opportunities.length, 0, '#2012: the LinkedIn action does not add Ready')
+  assert.deepEqual(split.held.map(l => l.reason), ['LinkedIn only', 'no contact found yet'])
 })
 
 // #1250 rule 1 (and #1183): the contact gate needs a NAMED person. A job title stored as the name ("Managing Partner") or a bare first
@@ -252,15 +256,14 @@ test('#1250: a job title stored as a name, or a bare first name, is not a named 
   }
   // the lead's own name column is held to the same rule when no person row is stored
   assert.equal(discoverState(lead([linkedin, partnerMail], { name: 'Managing Partner' }) as never), 'no_contact')
-  // real people keep their route: a role-like surname, an accented name, a name written without spaces. 08e04d2b: a named buyer
-  // with a confirmed role and their own LinkedIn profile is READY on LinkedIn (it was no_contact when only email counted)
+  // These names keep their manual route without granting email readiness.
   assert.equal(discoverState(lead([{ ...person, value: 'Joy Manager, Owner' }, linkedin], { name: 'Joy Manager' }) as never), 'ready_linkedin')
   assert.ok(discoverContact(lead([{ ...person, value: 'Joy Manager, Owner' }, linkedin], { name: 'Joy Manager' }) as never)?.person?.linkedin)
   assert.equal(discoverState(lead([{ ...person, value: 'Zoë D\'Mello-Núñez, Owner' }, linkedin], { name: 'Zoë D\'Mello-Núñez' }) as never), 'ready_linkedin')
   assert.ok(discoverContact(lead([{ ...person, value: 'Zoë D\'Mello-Núñez, Owner' }, linkedin], { name: 'Zoë D\'Mello-Núñez' }) as never)?.person?.linkedin)
   assert.equal(discoverState(lead([{ ...person, value: '山田太郎, Owner' }, linkedin], { name: '山田太郎' }) as never), 'ready_linkedin')
   assert.ok(discoverContact(lead([{ ...person, value: '山田太郎, Owner' }, linkedin], { name: '山田太郎' }) as never)?.person?.linkedin)
-  assert.equal(discoverState(lead([person, linkedin, email]) as never), 'ready_email')
+  assert.equal(discoverState(lead([person, linkedin, email, acceptedMailbox(email.value)]) as never), 'ready_email')
   // and the server refuses the draft whatever the page shows
   const db = new Database(':memory:'); migrateAllSqlite(db)
   db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status, query, seller) VALUES ('j', 'T', 'b', 'i', 'l', 'running', 'Dental clinics opening a new location', 'Clinic fit-out contractor')").run()

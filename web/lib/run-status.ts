@@ -1,4 +1,5 @@
 import { scanOutcome, type ScanOutcome, type ScanOutcomeKind, type ScanRecord } from './scan/scan-outcome.ts'
+import { NO_CONFIRMED_WORK_EMAIL } from './outreach/work-mailbox.ts'
 import { evidenceStateOf } from './outreach/evidence-state.ts'
 import { reviewIsActionable, uncheckableCause } from './lead-state.ts'
 import { discoverCounts, discoverCountsLine, discoverReady, type DiscoverCounts, type DiscoverState } from './discover/card.ts'
@@ -45,8 +46,7 @@ export const runStatusOf = (j: ScanRecord) => runStatus(scanOutcome(j), j.lead_c
 // state first, then a review reason - split into review a check can resolve and research it cannot (#683, the same verdict as
 // Home: lib/lead-state.ts reviewIsActionable) - else unverified.
 // A lead from the new engine carries its ONE state (discover_state: lib/discover/card.ts discoverState) and is counted from it alone:
-// ready (by email or on LinkedIn) in sourceChecked, review in needsReview, research in research, and noContact for proof with nobody to
-// reach yet. discover = those leads' own counts; a run made only of them is labelled with their one sentence (discoverCountsLine).
+// A checked work mailbox goes in sourceChecked; manual actions have their own counts. Discovery-only runs use discoverCountsLine.
 export interface CurrentQual { leads: number; sourceChecked: number; confirmedByYou: number; needsReview: number; research?: number; unverified: number; rejected: number; noContact?: number; discover?: DiscoverCounts }
 type QualRow = { evidence_excerpt: string | null; confidence: number | null; human_confirmed_at: number | null; review_reason: string | null; quarantined_at: number | null; window_held?: boolean; gate_held?: boolean; buyer_unreachable?: boolean; human_confirmed_from?: string | null; discover_state?: DiscoverState | null }
 export function currentQual(rows: QualRow[]): CurrentQual & { research: number } {
@@ -97,13 +97,14 @@ export function currentRun(run: RunStatus, q: CurrentQual, jobId?: string): RunS
   if (research > 0) parts.push(`${research} research only`)
   if (q.unverified > 0) parts.push(`${q.unverified} unverified`)
   const noContact = q.noContact ?? 0
-  if (noContact > 0) parts.push(`${noContact} with no contact yet`)
+  if (noContact > 0) parts.push(`${noContact} with ${NO_CONFIRMED_WORK_EMAIL}`)
   parts.push(`${q.rejected} rejected`)
   // An older run that did not record its check counts keeps saying so; the label still counts its leads as they are now.
   // An unverified lead is still actionable by checking its source (#683 round 3, haiku), so it must outrank "Research
   // only" here the same way it already does in the label/next-action guard above - "Research only" implies nothing
   // left can be changed, which isn't true while an unverified lead sits there.
-  const tag = passed > 0 ? (run.kind === 'unrecorded' ? run.tag : 'Leads found') : q.needsReview > 0 ? 'Needs your review' : noContact > 0 ? 'No contact yet' : q.unverified > 0 ? 'Not verified yet' : research > 0 ? 'Research only' : 'Not verified yet'
+  const manual = (q.discover?.ready_linkedin ?? 0) + (q.discover?.ready_request ?? 0)
+  const tag = passed > 0 || manual > 0 ? (run.kind === 'unrecorded' ? run.tag : 'Leads found') : q.needsReview > 0 ? 'Needs your review' : noContact > 0 ? 'No confirmed work email' : q.unverified > 0 ? 'Not verified yet' : research > 0 ? 'Research only' : 'Not verified yet'
   // a run made only of new-engine leads says their one sentence, the same words as the Leads header and the campaign's page
   const label = q.discover && q.discover.found === q.leads ? discoverCountsLine(q.discover) : `${leads} found: ${parts.join(', ')}`
   const dc = q.discover, posts = dc?.ready_request ?? 0

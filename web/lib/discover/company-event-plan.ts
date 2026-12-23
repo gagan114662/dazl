@@ -15,7 +15,7 @@ const EVENT_KIND_RULE = `set event_kind to "funding", "expansion", "launch" or "
 const EVENT_DAY_RULE = `signal_date is then the day the event itself happened or was announced: when a page published now reports an event from another time, give the event's own day if the page prints it and null if it does not, never the page's publication day. In why, say in one plain line why this event creates a need now for what the seller sells. For the person, prefer the person who owns what the event created. A company that only shares the name (another place, another industry, another owner) is a different company: its event is not proof, so leave it out.`
 
 export function companyEventPlan(): string {
-  return `- When the sign is a company event (a funding round, an expansion or new location, a product or market launch, a contract won), ${EVENT_KIND_RULE}${EVENT_DAY_RULE}`
+  return `- When the sign is a company event (a funding round, an expansion or new location, a product or market launch, a contract won), ${EVENT_KIND_RULE}${EVENT_DAY_RULE} When the event is funding and the quoted sentence states the amount, include the amount exactly as printed in the signal; never infer or calculate an amount.`
 }
 
 // The same rule for a prompt that defines event_kind itself (lib/search/buyer-research-agent.ts).
