@@ -299,6 +299,8 @@ test('a message the reader passed over unread keeps follow-ups waiting after the
   assert.equal(sequenceStatusByLead(w.db, 'A', { now: NOW + 3 * DAY + 60 }).get(w.lead)?.waiting, 'mailbox_message_unread')
   assert.equal(w.sent.length, 1)
   assert.equal(stepStates(w.db)[1], 'approved')
+  // The hold is scoped by when the message arrived, not when this delayed read found it.
+  assert.equal((w.db.prepare("SELECT created_at FROM autopilot_audit WHERE action = 'imap_message_unreadable'").get() as { created_at: number }).created_at, NOW + 60)
   // a week on, the Inbox notice is gone but the message is still unread: the set stays held
   assert.equal((await w.tick(NOW + 3 * DAY + 8 * DAY)).sent, 0)
   assert.equal(sequenceStatusByLead(w.db, 'A', { now: NOW + 11 * DAY }).get(w.lead)?.waiting, 'mailbox_message_unread')
