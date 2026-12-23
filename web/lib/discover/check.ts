@@ -255,6 +255,14 @@ function publicUrl(raw: string): URL | null {
     return u
   } catch { return null }
 }
+// publicUrl only reads the address; a public-looking name can still resolve to an internal one or redirect there. So the check requests
+// a page the model proposed only through the guarded transport (lib/net/public-fetch.ts): it looks the host up, refuses any non-public
+// answer, connects to the address it checked and checks each redirect hop again. An injected fetch (a test's, or the alternate recheck's
+// in run.ts) takes only the request's place; the lookup and the hop checks still run.
+const PAGE_HEADERS = { 'user-agent': 'Mozilla/5.0 (compatible; dazl/1.0; +https://dazl.ai)', accept: 'text/html,application/xhtml+xml', 'accept-encoding': 'identity' }
+const readProposedPage = (u: URL, fetchImpl: typeof fetch, timeoutMs: number) => fetchPublicHtml(u.href, {
+  fetchImpl: fetchImpl === fetch ? undefined : fetchImpl, headers: PAGE_HEADERS, accept: null, timeoutMs, maxBytes: 1_500_000,
+})
 
 // A citation from the model is a candidate. Only the text of that exact page can prove it.
 export async function checkEmailSource<T extends Pick<DiscoveredLead, 'email' | 'email_source_url'> & Partial<Pick<DiscoveredLead, 'company' | 'person' | 'title'>>>(
@@ -659,11 +667,10 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
   let raw = html, removed = false
   const page = async (): Promise<string | null> => {
     if (raw !== null || removed || !u) return raw
-    try {
-      const r = await fetchImpl(u, { redirect: 'follow', signal: AbortSignal.timeout(Math.min(timeoutMs, 8_000)), headers: { 'user-agent': 'Mozilla/5.0 (compatible; dazl/1.0; +https://dazl.ai)', accept: 'text/html,application/xhtml+xml' } })
-      const home = r.ok && movedHome(r.url, u)
-      if (r.ok && !home) raw = (await r.text()).slice(0, 1_500_000); else removed = home || r.status === 404 || r.status === 410
-    } catch { /* nothing more from the page */ }
+    const r = await readProposedPage(u, fetchImpl, Math.min(timeoutMs, 8_000))
+    if ('error' in r) removed = r.status === 404 || r.status === 410
+    else if (movedHome(r.finalUrl, u)) removed = true
+    else raw = r.html
     // A site that answered the run's reader can refuse this second request (999, 403) or answer it with an empty body: the reader's
     // copy of the same page's markup is then the page's own statement, read by the same rules. A page the site now says is gone (404,
     // 410, or a redirect to its home page) states nothing, and a later read in this check does not ask again.
@@ -800,14 +807,14 @@ async function readLead(lead: DiscoveredLead, seen: SeenPage[], fetchImpl: typeo
   let denied = false
   if (u) {
     try {
-      const r = await fetchImpl(u, { redirect: 'follow', signal: AbortSignal.timeout(timeoutMs), headers: { 'user-agent': 'Mozilla/5.0 (compatible; dazl/1.0; +https://dazl.ai)', accept: 'text/html,application/xhtml+xml' } })
-      if (r.ok) {
-        const html = (await r.text()).slice(0, 1_500_000), body = text(html)
+      const r = await readProposedPage(u, fetchImpl, timeoutMs)
+      if (!('error' in r)) {
+        const html = r.html, body = text(html)
         const { title, text: visible, lined, structured } = htmlToText(html, true)
-        const emailPage = { url: r.url || u.href, title, page_age: null, text: visible, lined, structured_contacts: publicPeople(structured) }
+        const emailPage = { url: r.finalUrl, title, page_age: null, text: visible, lined, structured_contacts: publicPeople(structured) }
         lead = await checkEmailSource(lead, [...seen, emailPage])
         // A read that landed on the site's home page gives the page's own markup nothing to state (movedHome).
-        return fromPage(await settle(judge(lead, body, 'dazl', hit?.page_age ?? null, now, title), body, ask), movedHome(r.url, u) ? '' : html, u, fetchImpl, timeoutMs, now)
+        return fromPage(await settle(judge(lead, body, 'dazl', hit?.page_age ?? null, now, title), body, ask), movedHome(r.finalUrl, u) ? '' : html, u, fetchImpl, timeoutMs, now)
       }
       denied = r.status === 401 || r.status === 403
       // dazl asked and the address is gone: a search result's title does not bring it back
