@@ -273,7 +273,7 @@ test('active discovery persists the requested window for display and keeps an ed
     const job = claimKeyedJob(db, id)
     assert.ok(job)
     assert.equal(await runJob(db, job, {
-      master, discover: true, enrichImpl: null, leadEngine: null,
+      master, discover: true, enrichImpl: null,
       discoverImpl: async () => ({
         leads: [], seen: [], stop: 'end_turn', model: 'claude-opus-5-5', note: null,
         usage: { input_tokens: 100, output_tokens: 10, cache_read_tokens: 0, cache_write_tokens: 0, searches: 1, requests: 1, usd: 0.01 },

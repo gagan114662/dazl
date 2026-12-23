@@ -32,22 +32,21 @@ const budgetOf = (reserveUsd: number) => Math.round(Math.min(100, reserveUsd * 0
 test('what is set aside and what may be spent: the whole per-search cap and 80% of it for a search the account pays for (31.25 / 25, 12.5 / 10), 1.5 / 1.2 at most for a free trial, as before', () => {
   const user = { funded_by: 'user' }, trial = { funded_by: 'trial' }
   // a search the account pays for itself is set aside whatever its per-search cap is set to: US$31.25 gives the owner's US$25, US$12.50 gives US$10
-  assert.equal(searchReserveUsd(user, 31.25, false, true), 31.25); assert.equal(budgetOf(31.25), 25)
-  assert.equal(searchReserveUsd(user, 12.5, false, true), 12.5); assert.equal(budgetOf(12.5), 10)
+  assert.equal(searchReserveUsd(user, 31.25, true), 31.25); assert.equal(budgetOf(31.25), 25)
+  assert.equal(searchReserveUsd(user, 12.5, true), 12.5); assert.equal(budgetOf(12.5), 10)
   // and never more than the ledger's own ceiling
-  assert.equal(searchReserveUsd(user, 500, false, true), 125); assert.equal(budgetOf(125), 100)
+  assert.equal(searchReserveUsd(user, 500, true), 125); assert.equal(budgetOf(125), 100)
   // with less room it is set aside the room it has: the ledger at its default (US$3.33), a request that set its own limit of US$2
-  assert.equal(searchReserveUsd(user, 3.3333, false, true), 3.33); assert.equal(searchReserveUsd(user, 2, false, true), 2)
+  assert.equal(searchReserveUsd(user, 3.3333, true), 3.33); assert.equal(searchReserveUsd(user, 2, true), 2)
   // a free trial: US$1.50 at most, whatever its reserve is set to; with a smaller reserve, that reserve. The numbers it had before.
-  assert.equal(searchReserveUsd(trial, 12.5, false, true), 1.5); assert.equal(budgetOf(1.5), 1.2)
-  assert.equal(searchReserveUsd(trial, 5, false, true), 1.5)
-  assert.equal(searchReserveUsd(trial, 0.75, false, true), 0.75); assert.equal(budgetOf(0.75), 0.6)
-  assert.equal(searchReserveUsd(trial, 0.3, false, true), 0.3)
+  assert.equal(searchReserveUsd(trial, 12.5, true), 1.5); assert.equal(budgetOf(1.5), 1.2)
+  assert.equal(searchReserveUsd(trial, 5, true), 1.5)
+  assert.equal(searchReserveUsd(trial, 0.75, true), 0.75); assert.equal(budgetOf(0.75), 0.6)
+  assert.equal(searchReserveUsd(trial, 0.3, true), 0.3)
   // only funded_by 'user' is the account paying: anything else keeps the US$1.50
-  assert.equal(searchReserveUsd({}, 12.5, false, true), 1.5); assert.equal(searchReserveUsd({ funded_by: 'other' }, 12.5, false, true), 1.5)
-  // the built-in finder reserves its whole run at once and keeps US$1.50 for either kind; the lead engine keeps its US$3
-  assert.equal(searchReserveUsd(user, 12.5, false, false), 1.5); assert.equal(searchReserveUsd(trial, 12.5, false, false), 1.5)
-  assert.equal(searchReserveUsd(user, 12.5, true, true), 3); assert.equal(searchReserveUsd(user, 12.5, true, false), 3)
+  assert.equal(searchReserveUsd({}, 12.5, true), 1.5); assert.equal(searchReserveUsd({ funded_by: 'other' }, 12.5, true), 1.5)
+  // the built-in finder reserves its whole run at once and keeps US$1.50 for either kind
+  assert.equal(searchReserveUsd(user, 12.5, false), 1.5); assert.equal(searchReserveUsd(trial, 12.5, false), 1.5)
 })
 
 // The search ended because the next question no longer fitted: it had spent no more than its budget, and less than one question short of it.
