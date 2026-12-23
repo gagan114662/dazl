@@ -209,8 +209,9 @@ const FUTURE_ROUND_CREDIT = /\b(?:next\s+(?:week|month|quarter|year)|later|soon|
 const ANNOUNCEMENT_TIME = /^(?:today|yesterday|(?:earlier\s+)?this\s+(?:morning|afternoon|evening|week|month|quarter|year))\b\s*,?\s*/i
 const ANNOUNCEMENT_PRONOUN = /^(?:i|we|it|they)$/i
 const RAISING_SUBJECT_END = /(?:['’](?:ve|s)|\s+(?:has|have|had|was|were|is|are|been|recently|just|already|now|also|still|successfully|officially|today|finally))+$/i
-const ROUND_CONTEXT = /\b(?:funding|financing|funds|money|capital|investments?|deal|terms|round|series\s+[a-e]|seed|rais(?:e[sd]?|ing)|clos(?:e[sd]?|ing)|finali[sz]\w+|pending|approval|commitments?)\b/i
-const ROUND_COMPLETION = /\b(?:clos(?:e[sd]?|ing)|finali[sz]\w+|(?:funding|financing|investment|round)\s+(?:is\s+)?(?:expected|due|scheduled|planned))\b/i
+const ROUND_COMPLETION = /\b(?:clos(?:e[sd]?|ing)|final(?:i[sz]\w*)?|complet(?:e[sd]?|ing|ion)|pending|approval|awaiting|contingent|until|expected|(?:funding|financing|investment|round)\s+(?:is\s+)?(?:due|scheduled|planned))\b/i
+const PLANNED_RAISE = /\b(?:plans?|planned|planning|intends?|intended|intending|hopes?|hoped|hoping|expects?|expected|expecting|aims?|aimed|aiming)\s+to\s+(?:raise|close|secure|complete|finali[sz]e)\b/i
+const UNRAISED = /\b(?:not|never|(?:didn|hasn|haven|hadn|wasn|weren)['’]?t)\s+(?:[a-z]+\s+){0,2}(?:raised|secured)(?=\s*(?:$|[,.!?]|(?:it|(?:our|its|the)\s+(?:round|funding|financing))\b))/i
 export function stageOk(clause: string, stage: Stage): boolean {
   if (!stage) return true
   const series = /\bseries\s+([a-z])\b|\b(?:growth|bridge)\s+(?:round|equity)\b/i.exec(clause)
@@ -220,10 +221,10 @@ export function stageOk(clause: string, stage: Stage): boolean {
 }
 function qualifiesAnnouncedRound(sentence: string): boolean {
   const text = sentence.replace(ANNOUNCEMENT_INTRO, '$1 ').trim()
-  if (!ROUND_CONTEXT.test(text)) return false
+  if (PLANNED_RAISE.test(text) || UNRAISED.test(text)) return true
+  if (!ROUND_COMPLETION.test(text)) return false
   const claim = text.replace(/^(?:(?:the|final)\s+)*closing\b/i, '')
-  return FUNDING_NEG.test(claim) || ANNOUNCEMENT_DENIAL.test(claim) || FUNDING_HYPO.test(claim) || CONDITIONAL_ROUND.test(claim)
-    || (ROUND_COMPLETION.test(text) && FUTURE_ROUND_CREDIT.test(claim))
+  return FUNDING_NEG.test(claim) || ANNOUNCEMENT_DENIAL.test(claim) || FUNDING_HYPO.test(claim) || CONDITIONAL_ROUND.test(claim) || FUTURE_ROUND_CREDIT.test(claim)
 }
 function affirmativeFundingAnnouncement(sentence: string, company: string | null | undefined, stage: Stage): boolean {
   const intro = ANNOUNCEMENT_INTRO.exec(sentence)
@@ -242,7 +243,10 @@ function affirmativeFundingAnnouncement(sentence: string, company: string | null
   }
   const statement = claim.replace(/^that\s+/i, '')
   const verb = RAISE_VERB.exec(statement); if (!verb) return false
-  const subject = statement.slice(0, verb.index).trim().replace(RAISING_SUBJECT_END, '')
+  const beforeVerb = statement.slice(0, verb.index).trim()
+  // Active backing and funding describe the investor, not the company that raised the round.
+  if (/^(?:backed|funded)$/i.test(verb[0]) && (!/\b(?:am|is|are|was|were|be|been|being)\b/i.test(beforeVerb) || !/^\s+by\b/i.test(statement.slice(verb.index + verb[0].length)))) return false
+  const subject = beforeVerb.replace(RAISING_SUBJECT_END, '')
   if (!subject || NONASSERTIVE_ANNOUNCEMENT.test(subject)) return false
   // A subject that contains the lead's name can still be a different entity.
   return !leadKey || companyKey(subject) === leadKey || (!speakerIsOther && (ANNOUNCEMENT_PRONOUN.test(subject) || /^(?:the|our)\s+(?:company|startup)$/i.test(subject)))
