@@ -8,6 +8,7 @@ import { FeedbackError, isRejectReason, rejectLead, releaseLead } from '@/lib/sc
 import { audit } from '@/lib/audit-route'
 import { denied } from '@/lib/workspace-access'
 import type { Action } from '@/lib/workspaces'
+import { requestIdOf } from '@/lib/ops/request-log'
 
 // Quarantine a lead (wrong company, wrong contact details): kept with all its evidence, but never drafted, sent,
 // picked by autopilot or exported. DELETE releases it. Reversible; nothing is deleted.
@@ -59,9 +60,10 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ l
   const { lead } = await params
   const g = await guard(req, lead, 'operate')
   if (g.res) return g.res
-  const r = await releaseLead(await getDb(), g.user!.tenantId, lead)
+  const r = await releaseLead(await getDb(), g.user!.tenantId, lead, Date.now(), {
+    actorId: g.user!.actorId, correlationId: requestIdOf(req) ?? null,
+  })
   if (r.status === 'not_found') return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  // releasing a lead that is not quarantined changes nothing, so it records nothing
-  if (r.status === 'released') await audit(g.user!, req, { action: 'pipeline.released', resource: 'lead', id: lead, summary: { feedback_reset: r.reset } })
+  // A release and its pipeline.released marker committed in one transaction above. An unchanged row records nothing.
   return NextResponse.json({ quarantined: false, feedback_reset: r.status === 'released' ? r.reset : 0 })
 }

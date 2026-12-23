@@ -7,6 +7,7 @@ import { createElement, type ComponentType } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
 import * as counts from '../lib/outreach/hold-words.ts'
+import * as signals from '../lib/outreach/signal-label.ts'
 import * as history from '../lib/scan/unfinished-runs.ts'
 
 // Render the real panel and retry button without a browser, requests, or a running app.
@@ -21,9 +22,9 @@ function component(path: string, imports: Record<string, unknown>) {
   return exports
 }
 const button = component('leads/retry-search.tsx', {})
-const empty = { since: 100, window_days: 30, tiles: { leads: 0, contacted: 0, replied: 0, interested: 0 }, latest_leads: [], latest_replies: [] }
+const empty = { since: 100, window_days: 30, tiles: { leads: 0, contacted: 0, replied: 0, interested: 0 }, by_signal: [], companies: 0, unnamed_leads: 0, latest_leads: [], latest_replies: [] }
 const failure = (i: number) => ({ id: String(i).repeat(24), created_at: 100 + i, status: 'failed', query: 'Request ' + i, has_retry_offer: true, error: 'provider_rejected' })
-function render(jobs: unknown[], results: unknown = empty, ready: unknown = { ready: 0, judged: 1 }) {
+function render(jobs: unknown[] | 'failed' | null, results: unknown = empty, ready: unknown = { ready: 0, judged: 1 }) {
   const state = [results, ready, jobs]
   const panel = component('home-results.tsx', {
     react: { useState: () => [state.shift()], useEffect: () => {} },
@@ -31,6 +32,7 @@ function render(jobs: unknown[], results: unknown = empty, ready: unknown = { re
     './home-results.css': {},
     './leads/retry-search': button,
     '@/lib/outreach/hold-words': counts,
+    '@/lib/outreach/signal-label': signals,
     '@/lib/scan/unfinished-runs': history,
   })
   return renderToStaticMarkup(createElement(panel.default))
@@ -56,18 +58,20 @@ test('Home prioritizes results and folds recent interruptions into one explanati
   })
 })
 
-test('Spending limits lead to support, uncertain charges and missing requests to read-only review', () => {
+// #2124: a search that stopped with a lost step's cost was not charged to the person, so it gets Try again like any other failure.
+test('#2124 Spending limits lead to support, missing requests to read-only review, and an uncertain cost to Try again', () => {
   const html = render([
     { ...failure(1), error: 'spend_refused', stop_refusal_reason: 'scan_spend_cap' },
     { ...failure(2), error: 'accounting_uncertain', query: '<script>test</script>' },
     { ...failure(3), query: null },
   ])
-  assert.doesNotMatch(html, /<button|Try again|accounting_uncertain|<script>|tile-/)
-  assert.match(html, /&lt;script&gt;test&lt;\/script&gt;/)
+  assert.doesNotMatch(html, /accounting_uncertain|<script>|tile-/)
+  assert.match(html, /&lt;script&gt;test&lt;\/script&gt;.*data-testid="unfinished-rerun">Try again<\/button>/)
+  assert.equal(html.match(/<button\b/g)?.length, 1)
   assert.equal(html.match(/spending limit\./g)?.length, 1)
   assert.equal(html.match(/href="mailto:support@dazl.ai\?/g)?.length, 1)
-  for (const i of [2, 3]) assert.ok(html.includes(`href="/app/leads?job_id=${failure(i).id}"`))
-  assert.equal(html.match(/data-testid="unfinished-review"/g)?.length, 2)
+  assert.ok(html.includes(`href="/app/leads?job_id=${failure(3).id}"`))
+  assert.equal(html.match(/data-testid="unfinished-review"/g)?.length, 1)
 })
 
 test('Home requires an explicit original offer flag and never infers it from private text', () => {
@@ -81,15 +85,23 @@ test('Home requires an explicit original offer flag and never infers it from pri
   for (const i of [1, 2, 3]) assert.ok(html.includes(`href="/app/leads?job_id=${failure(i).id}"`))
 })
 
-test('Home keeps eligible searches retryable alongside a missing offer and an unresolved charge', () => {
+test('#2124 Home keeps eligible searches retryable, an unrecorded cost included, alongside a missing offer', () => {
   const html = render([failure(1), { ...failure(2), has_retry_offer: false }, { ...failure(3), error: 'accounting_failed' }])
-  assert.equal(html.match(/data-testid="unfinished-rerun"/g)?.length, 1)
-  assert.equal(html.match(/data-testid="unfinished-review"/g)?.length, 2)
-  for (const i of [2, 3]) assert.ok(html.includes(`href="/app/leads?job_id=${failure(i).id}"`))
+  assert.equal(html.match(/data-testid="unfinished-rerun"/g)?.length, 2)
+  assert.equal(html.match(/data-testid="unfinished-review"/g)?.length, 1)
+  assert.ok(html.includes(`href="/app/leads?job_id=${failure(2).id}"`))
 })
 
 test('An empty workspace, cancellations and old failures stay quiet', () => {
   assert.equal(render([{ ...failure(1), error: 'cancelled' }, { ...failure(2), created_at: 99 }]), '')
+  assert.equal(render(null), '')
+})
+
+test('An empty Home reports an unread search history instead of treating it as empty', () => {
+  const html = render('failed')
+  assert.match(html, /data-testid="history-unread"/)
+  assert.match(html, /Recent search history could not be loaded\. Refresh to retry\./)
+  assert.doesNotMatch(html, /data-testid="home-results"/)
 })
 
 test('latest leads show readiness only for the exact checked lead and search, and reply status stays distinct', () => {

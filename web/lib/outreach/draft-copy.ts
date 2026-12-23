@@ -17,11 +17,14 @@
 import { parse } from 'tldts'
 import { eventDayVerified, isHiringTrigger } from '../scan/scoreboard.ts'
 import { evidenceStateOf } from './evidence-state.ts'
+import { isDiscoveryHiringLead } from '../scan/timing-proof.ts'
+import { MAX_OFFER } from '../scan/play-offer-text.ts'
 
 export interface DraftCopyLead {
   name?: string | null
   company?: string | null
   signal?: string | null
+  source_url?: string | null
   evidence_excerpt?: string | null
   confidence?: number | null
   human_confirmed_at?: number | null
@@ -173,6 +176,17 @@ function postedRole(line: string, company: string): string {
   const notTitle = /[.!?]\s|[.!?]$|[$£€]|\b(?:19|20)\d{2}\b|\b(?:is|are|was|were|has|have|we|you|our|your|join|looking|seeking|posted|apply|employer|salary|hourly|per (?:hour|week|year)|ago|log ?in|sign ?in)\b/i
   return role && role.split(/\s+/).length <= 20 && !same(role) && !notTitle.test(role) ? role : ''
 }
+// The current search saves a posting as its bare title, with no event kind and no word like "hiring". The page it was read from
+// says what it is: a job page whose own address names that title, or a posting on a job board that numbers its postings.
+const NOT_A_ROLE = /\b(?:roles|jobs|openings|positions|vacancies|careers|benefits|culture|teams?)$/i
+function isPostingPage(lead: DraftCopyLead, role: string): boolean {
+  if (lead.signal_kind || role.split(/\s+/).length < 2 || NOT_A_ROLE.test(role) || !lead.source_url || !isDiscoveryHiringLead({ signal: '', evidence_url: lead.source_url })) return false
+  const { hostname, pathname } = new URL(lead.source_url)
+  const slug = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '')
+  let path = pathname
+  try { path = decodeURIComponent(pathname) } catch { /* the address as written */ }
+  return `-${slug(path)}-`.includes(`-${slug(role)}-`) || (/(?:^|\.)(?:greenhouse\.io|lever\.co|ashbyhq\.com)$/i.test(hostname) && /\/(?:\d{5,}|[0-9a-f]{8}-[0-9a-f-]{27})(?:\/|$)/i.test(pathname))
+}
 // Words that deny, stop or dispute an event, and bad news about the company. One of either anywhere in the cited line and the
 // line is not used at all: no opener and no reason for writing. A good line that happens to hold one loses its opener too;
 // that is the safe side.
@@ -224,11 +238,51 @@ export function visibleSellerName(businessName: string): string {
   return /^dazl$/i.test(name) ? '' : name
 }
 
+// What a customer types under "What you sell" is also a note to dazl. Only the part that says what is sold goes to a prospect:
+// not who should be left out ("Not buyers: ..."), not a remark about the profile, not the seller's own name as a label, and not a
+// line that was cut off in the middle ("..., and drafts the").
+const PROFILE_NOTE = /^(?:(?:not|non|exclude\w*|avoid|skip|target\w*|ideal|best|our)[\s-]+)?(?:buyers?|customers?|clients?|audiences?|leads?|prospects?|exclusions?|targets?)\s*:|^no website\b/i
+const CUT_OFF = /\s+(?:the|an?|and|or|of|for|to|with|from|your|our|their|its)$/i
+function offerForProspect(name: string, offer: string): string {
+  const after = offer.slice(0, name.length).toLowerCase() === name.toLowerCase() ? offer.slice(name.length) : ''
+  const verb = /^\s+(\p{Ll}+s)\s/u.exec(after)?.[1]
+  const own = /^\s*(?::|,\s+(?:an?|the)\s)/i.test(after) || (verb && baseVerb(verb)) ? after.replace(/^[\s:,]+/, '') : offer
+  const said = own.split(/(?<=[.!?])\s+(?=\p{Lu})/u).filter((s, i) => i === 0 || !PROFILE_NOTE.test(s)).join(' ')
+  return said.replace(/\s+[-–—]\s+(?:we|i)(?:\s+(?:are|am)|['’](?:re|m))\s.*$/i, '')
+}
+// A saved offer as long as the limit was cut there, often inside a word: keep it up to its last whole part.
+function unclipped(o: string): string {
+  if (o.length < MAX_OFFER - 1 || /[.!?)]$/.test(o)) return o
+  const at = Math.max(o.lastIndexOf(','), o.lastIndexOf('. '))
+  return at > o.length * 0.4 ? o.slice(0, at) : o.replace(/\s+\S*$/, '')
+}
+function wholeEnd(o: string): string {
+  if (!CUT_OFF.test(o)) return o
+  const comma = o.lastIndexOf(',')
+  if (comma > o.length * 0.4) return o.slice(0, comma)
+  while (CUT_OFF.test(o)) o = o.replace(CUT_OFF, '')
+  return o
+}
+// "Web design agency" is what the seller is, not something it offers.
+const BUSINESS = /\b(?:agency|company|firm|studio|supplier|contractor|consultancy|bakery|brokerage|manufacturer|distributor|wholesaler|retailer|provider|clinic|start-?up|shop|store)$/i
+function businessKind(o: string): string {
+  const bare = o.replace(/^an?\s+/i, '')
+  const head = bare.split(/[,;:(]|\s(?:in|for|that|which|who|with|based|serving|from|near|across|of|to|speciali[sz]ing|offering|providing|helping)\s/i)[0].trim()
+  if (!BUSINESS.test(head) || head.split(/\s+/).length > 6 || /\b(?:an?|the|your|our|their|my)\b/i.test(head)) return ''
+  const first = head.split(/\s+/)[0]
+  if (first !== head && baseVerb(first.toLowerCase()) && !/^(?:design|build|supply|support|craft)$/i.test(first)) return ''
+  const an = /^[A-Z]{2,}\b/.test(first) ? /^[AEFHILMNORSX]/.test(first) : /^[aeiou]/i.test(first) && !/^(?:uni|use|eu|one\b)/i.test(first)
+  return `we're ${an ? 'an' : 'a'} ${lowerFirst(bare)}`
+}
+
 // The stored offer is a profile line, not a sentence. Frame it without adding claims:
 // "we ..." stays a we-sentence; a verb-led line becomes "we <verb> ..."; anything else is something the
 // seller offers ("we offer <line>").
-function offerSentence(name: string, offer: string): string {
-  const o = cutProse(offer, 35).replace(/\.+$/, '')
+function offerSentence(name: string, offer: string, businessName: string): string {
+  const o = wholeEnd(cutProse(offerForProspect(businessName, offer.length > MAX_OFFER ? offer : unclipped(offer)), 35).replace(/\.+$/, ''))
+  if (/^I(?:\s|['’])/.test(o)) return `${o}.`
+  const kind = businessKind(o)
+  if (kind) return name ? `At ${name}, ${kind}.` : `${kind[0].toUpperCase()}${kind.slice(1)}.`
   if (!name) {
     if (/^we\b/i.test(o)) return `${o}.`
     if (/^(a|an|the)\b/i.test(o)) return `We offer ${lowerFirst(o)}.`
@@ -282,7 +336,7 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
   const signalDay = raw && lead.event_date && eventDayVerified(lead)
     ? new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(new Date(lead.event_date))
     : null
-  const hiring = isHiringTrigger(lead.signal ?? '', lead.signal_kind ?? null)
+  const hiring = isHiringTrigger(lead.signal ?? '', lead.signal_kind ?? null) || isPostingPage(lead, postedRole(whole, company))
   // In a job title the same words describe the job ("Fraud Analyst"), and "no longer hiring" is no posting at all.
   const title = hiring ? postedRole(whole, company) : ''
   const outsideTitle = title ? raw.replace(title, ' ') : raw
@@ -314,7 +368,7 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
     : about ? ` What that ${source} says about ${about} is why I'm writing to you.` : ` That ${source} is why I'm writing to you.`
   return {
     subject: `Quick question for ${company || contactName || 'you'}`.slice(0, 150),
-    body: `Hi ${who},\n\n${opener}\n\n${offerSentence(seller, offer)}${tie}\n\nOpen to a quick chat?\n\nThanks,${seller ? `\n${seller}` : ''}`,
+    body: `Hi ${who},\n\n${opener}\n\n${offerSentence(seller, offer, name)}${tie}\n\nOpen to a quick chat?\n\nThanks,${seller ? `\n${seller}` : ''}`,
   }
 }
 

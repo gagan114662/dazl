@@ -2,14 +2,14 @@
 // followups.ts accountHold/threadHold, the runner's own checks in its own order). Configuration (scheduled_at) and the
 // real schedule (next_due_at) are both shown; a held thread says why. Read-only: no automation or consent changes,
 // no provider calls, no sends. Synthetic fixtures; SQLite and Postgres; tenant-scoped.
-import test from 'node:test'
+import test, { mock } from 'node:test'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
 import { migrateConnectors } from '../lib/connectors/store.ts'
-import { sqliteDb, type Db } from '../lib/db/client.ts'
+import { sqliteDb, type Db, type Param } from '../lib/db/client.ts'
 import { followupOverview, GAPS_DAYS, runFollowups } from '../lib/outreach/followups.ts'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
-import { migrateReplies } from '../lib/outreach/replies.ts'
+import { migrateReplies, READ_CONSENT_VERSION } from '../lib/outreach/replies.ts'
 import { CONSENT_VERSION, migrateAutopilot } from '../lib/outreach/autopilot.ts'
 import { migrateOutreach } from '../lib/outreach/store.ts'
 import { bothEngines } from './helpers/engines.ts'
@@ -37,7 +37,8 @@ const FLAGS = { AUTOPILOT_AVAILABLE: '1', AUTOPILOT_ENABLED: '1' }
 // set, nothing uncertain, a thread with an interested reply and a valid follow-up consent for its address.
 async function ready(db: Db, t: string, n = 1) {
   await db.run("INSERT INTO autopilot_settings (tenant_id, enabled, paused, consent_version, followups_enabled) VALUES (?, 1, 0, ?, 1)", [t, CONSENT_VERSION])
-  await db.run("INSERT INTO gmail_accounts (tenant_id, email, refresh_ct, status) VALUES (?, ?, 'ct', 'active')", [t, `me@${t}.example`])
+  await db.run("INSERT INTO gmail_accounts (tenant_id, email, refresh_ct, status, read_granted) VALUES (?, ?, 'ct', 'active', 1)", [t, `me@${t}.example`])
+  await db.run('INSERT INTO mail_read_consent (tenant_id, version) VALUES (?, ?)', [t, READ_CONSENT_VERSION])
   await db.run("INSERT INTO outreach_settings (tenant_id, sender_name, postal_address) VALUES (?, 'Pat', '1 King St W, Toronto ON')", [t])
   await db.run("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status) VALUES (?, ?, 'b', 'i', 'l', 'running')", [`job-${t}`, t])
   for (let i = 1; i <= n; i++) {
@@ -71,6 +72,95 @@ bothEngines('a ready thread is promised its date; each account-wide hold removes
   assert.equal((await followupOverview(db, 'ta', { flags: {}, now: NOW })).threads[0].next_due_at, null, 'autopilot not available on this server')
   assert.equal((await followupOverview(db, 'ta', { flags: {}, now: NOW })).hold, 'not_available')
   assert.equal((await view(db, 'ta')).threads[0].next_due_at, due, 'every hold undone: the date is back')
+})
+
+bothEngines('#1804 a due warm follow-up loses its promised date when Gmail reconnects without reply access', async ({ db }) => {
+  await ready(db, 'ta')
+  const sender = 'me@ta.example'
+  await db.run("INSERT INTO users (id, email, password_hash, salt) VALUES ('ta', ?, 'x', 'y')", [sender])
+  const repliedAt = NOW - 4 * DAY
+  const scheduledAt = repliedAt + GAPS_DAYS[0] * DAY
+  await db.run("UPDATE followup_threads SET last_activity_at = ?, last_lead_reply_at = ? WHERE thread_id = 'th-ta-1'", [repliedAt, repliedAt])
+  await db.run(`INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, thread_id, sent_from, sent_at)
+    VALUES ('original', 'ta', 'lead-ta-1', 'sam1@buyer.example', 'A quick introduction', 'Thanks for your interest', 'sent', 'th-ta-1', ?, ?)`, [sender, repliedAt - DAY])
+  await db.run("UPDATE gmail_accounts SET read_granted = 0 WHERE tenant_id = 'ta'")
+
+  const state = async () => {
+    const o = await view(db, 'ta')
+    const t = o.threads[0]
+    return [o.account, o.hold, t.hold, t.scheduled_at, t.next_due_at]
+  }
+  assert.deepEqual(await state(), [sender, 'reply_reading_unavailable', 'reply_reading_unavailable', scheduledAt, null])
+
+  await db.run(`INSERT INTO scheduler_progress (tenant_id, kind, last_attempt_at, last_success_at, last_outcome, consecutive_failures)
+    VALUES ('ta', 'reply_sync', ?, ?, 'success', 0)`, [NOW, NOW])
+  await db.run(`INSERT INTO mailbox_connections (id, tenant_id, provider, imap_host, imap_port, imap_username, imap_password_encrypted, imap_state, imap_read_at, created_at, updated_at)
+    VALUES ('mailbox', 'ta', 'smtp', 'imap.example', 993, 'other@ta.example', 'ct', 'ok', ?, '2026-12-22', '2026-12-22')`, [NOW])
+  assert.deepEqual(await state(), [sender, null, 'reply_reading_unavailable', scheduledAt, null], 'reading another inbox does not cover this thread')
+
+  await db.run("UPDATE mailbox_connections SET imap_username = ? WHERE tenant_id = 'ta'", [sender])
+  assert.deepEqual(await state(), [sender, null, null, scheduledAt, scheduledAt], 'reading the original inbox separately does not cause a false hold')
+})
+
+bothEngines('#1804 the follow-ups overview reports reconnect only for the affected mailbox', async ({ db }) => {
+  await ready(db, 'ta')
+  await db.run("UPDATE gmail_accounts SET status = 'needs_reconnect' WHERE tenant_id = 'ta'")
+  const mailbox = async (tenant: string) => {
+    const o = await view(db, tenant)
+    return { connected: o.account !== null, gmailNeedsReconnect: o.gmailNeedsReconnect }
+  }
+  assert.deepEqual(await mailbox('ta'), { connected: false, gmailNeedsReconnect: true })
+  assert.deepEqual(await mailbox('tb'), { connected: false, gmailNeedsReconnect: false })
+
+  await db.run("UPDATE gmail_accounts SET status = 'active' WHERE tenant_id = 'ta'")
+  assert.deepEqual(await mailbox('ta'), { connected: true, gmailNeedsReconnect: false })
+})
+
+bothEngines('a due Gmail follow-up waits for reply sync instead of showing next one due now', async ({ db }) => {
+  const tenant = 'gmail-reader'
+  await ready(db, tenant, 3)
+  const repliedAt = NOW - 4 * DAY
+  await db.run('UPDATE followup_threads SET last_activity_at = ?, last_lead_reply_at = ? WHERE tenant_id = ? AND thread_id IN (?, ?)',
+    [repliedAt, repliedAt, tenant, `th-${tenant}-1`, `th-${tenant}-3`])
+  for (const [i, reply] of [[1, repliedAt], [2, NOW - DAY], [3, repliedAt]] as const) {
+    await db.run(`INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, thread_id, sent_from, sent_at)
+      SELECT ?, t.tenant_id, t.lead_id, t.to_email, 'Quick introduction', 'Would more details help?', 'sent', t.thread_id, g.email, ?
+      FROM followup_threads t JOIN gmail_accounts g ON g.tenant_id = t.tenant_id
+      WHERE t.tenant_id = ? AND t.thread_id = ?`, [`original-${i}`, reply - DAY, tenant, `th-${tenant}-${i}`])
+  }
+  await db.run(`INSERT INTO scheduler_progress (tenant_id, kind, last_attempt_at, last_success_at, last_outcome, consecutive_failures)
+    VALUES (?, 'reply_sync', ?, ?, 'failure', 2)`, [tenant, NOW - 60, NOW - 7201])
+  const scheduledAt = NOW - DAY
+  const recipients = await db.all<{ to_email: string }>('SELECT to_email FROM followup_threads WHERE tenant_id = ? ORDER BY thread_id', [tenant])
+  const addresses = new Set(recipients.map(r => r.to_email))
+  const historyReads: Param[][] = []
+  const observeHistory = (sql: string, args?: Param[]) => {
+    if (args?.some(a => typeof a === 'string' && addresses.has(a)) && /\bFROM outreach_messages\b/.test(sql)) historyReads.push(args)
+  }
+  const observed: Db = {
+    ...db,
+    get(sql, args) { observeHistory(sql, args); return db.get(sql, args) },
+    all(sql, args) { observeHistory(sql, args); return db.all(sql, args) },
+  }
+  const at = async (now: number) => {
+    const o = await followupOverview(observed, tenant, { flags: FLAGS, now })
+    return o.threads.map(t => [t.thread_id, t.scheduled_at, t.next_due_at, t.hold])
+  }
+  const future = [`th-${tenant}-2`, NOW + 2 * DAY, NOW + 2 * DAY, null]
+  const eligible = [future, ...[1, 3].map(i => [`th-${tenant}-${i}`, scheduledAt, scheduledAt, null])]
+  assert.deepEqual(await at(NOW - 1), eligible, 'exactly two hours since success is still fresh, even after a later failed attempt')
+  const clock = mock.method(Date, 'now', () => NOW * 1000 - 100)
+  try {
+    const o = await followupOverview(observed, tenant, { flags: FLAGS })
+    const due = o.threads.find(t => t.thread_id === `th-${tenant}-1`)
+    assert.deepEqual([o.checked_at, o.recheck_at, due?.next_due_at], [NOW - 0.1, NOW, scheduledAt],
+      'the last fresh second keeps only 100 ms of display validity without holding the due row early')
+  } finally { clock.mock.restore() }
+  assert.deepEqual(await at(NOW), [future, ...[1, 3].map(i => [`th-${tenant}-${i}`, scheduledAt, null, 'reply_sync_stale'])],
+    'one second past two hours holds both due rows without changing the later row')
+  assert.deepEqual(historyReads, [[tenant, recipients[0].to_email, recipients[2].to_email]], 'one scoped history read covers both due recipients')
+  await db.run("UPDATE scheduler_progress SET last_attempt_at = ?, last_success_at = ?, last_outcome = 'success', consecutive_failures = 0 WHERE tenant_id = ? AND kind = 'reply_sync'", [NOW, NOW, tenant])
+  assert.deepEqual(await at(NOW), eligible, 'a successful sync restores the schedule')
 })
 
 bothEngines('thread holds: owned by a sequence, suppressed, or no valid follow-up consent', async ({ db }) => {

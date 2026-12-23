@@ -181,7 +181,7 @@ test('an interrupted follow-up keeps only the verified company, once', async () 
 })
 
 for (const metered of [true, false]) {
-  test(`model health checks and requests have deadlines, a timeout ${metered ? 'keeps the uncertain charge' : 'interrupts the flat plan'}`, async () => {
+  test(`model health checks and requests have deadlines, a timeout ${metered ? 'keeps the uncertain cost in the ledger and can be tried again (#2124)' : 'interrupts the flat plan'}`, async () => {
     const { scan, result, signals, w } = await run({}, { stall: true, metered })
     assert.ok(signals.length && signals.every(Boolean), 'all health probes and model requests are bounded')
     assert.equal(result, 'failed')
@@ -189,7 +189,7 @@ for (const metered of [true, false]) {
     assert.equal(scan.report().discover?.shown, metered ? 0 : 2)
     assert.equal(w.calls.filter(c => c.kind === 'buyer_research_turn').length, 3)
     assert.equal(scan.calls().filter(c => c.actual_usd === null).length, metered ? 1 : 0)
-    if (metered) await assert.rejects(retrySearchBody(scan.db, scan.job.user_id, scan.id), /uncertain_cost/)
+    if (metered) assert.equal((await retrySearchBody(scan.db, scan.job.user_id, scan.id))?.query, 'bakery Oakville')
   })
 }
 

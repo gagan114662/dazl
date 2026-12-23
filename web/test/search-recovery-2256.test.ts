@@ -17,7 +17,7 @@ bothEngines('#2256 progress reads accept the status service responses before and
   }
 })
 
-test('#2256 saved leads from interrupted research stay available, even when another run is blocked', () => {
+test('#2256 #2124 saved leads from interrupted research stay available, and a lost step\'s cost never blocks the repeat', () => {
   // The research worker returns the checked companies before reporting the interruption.
   const job = { status: 'failed', error: 'research_interrupted', lead_count: 2,
     run_report: [{ stop: { code: 'research_interrupted' }, discover: { stop: 'error', shown: 2, cut_short: ['companies_unchecked'] } }] }
@@ -25,7 +25,8 @@ test('#2256 saved leads from interrupted research stay available, even when anot
   assert.equal(interruptedSearch('failed', 'timeout', true), 'interrupted')
   assert.equal(interruptedSearch('failed', 'research_interrupted', false), null, 'no claim about saved results')
   for (const cause of ['accounting_uncertain', 'accounting_failed']) {
-    for (const saved of [true, false]) assert.equal(interruptedSearch('failed', cause, saved), 'blocked')
+    assert.equal(interruptedSearch('failed', cause, true), 'interrupted', cause)
+    assert.equal(interruptedSearch('failed', cause, false), null, `${cause}: the failed-search panel with Try again`)
   }
   assert.equal(interruptedSearch('failed', 'cancelled', false), 'stopped')
   for (const status of ['loading', 'pending', 'running', 'enriching', 'done']) {

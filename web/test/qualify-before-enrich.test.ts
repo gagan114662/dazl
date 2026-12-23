@@ -4,6 +4,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import type { CheckedLead } from '../lib/discover/check.ts'
+import { htmlToText } from '../lib/scan/fetch-page.ts'
+import { seenPage } from '../lib/search/hermes-search.ts'
 import { QUALIFY_BAR, promptLedger, qualifyCompany, researchBuyer } from '../lib/search/buyer-research-agent.ts'
 
 const url = 'https://capetents.example/about'
@@ -185,4 +187,46 @@ test('a verified website can support the original profile answer once, without a
       assert.deepEqual(checked.qualification,{verdict:'MATCH',score:92,quote:said,url:source,sells:null,sells_to:null})
     }else assert.equal(checked.qualification,undefined,mode)
   }
+})
+
+// Found on dazl.ai 2026-12-23: the model graded six local companies 82 to 95 and five answers were thrown away, because a company's own
+// front page is mostly headings and the flat text ran each one into the next sentence.
+const front = `<html><head><title>Harbour Kitchen</title></head><body><h1>Dinner every night</h1><div>Harbour Kitchen runs two busy
+  restaurants in Cape Town.</div><h2>Harbour Kitchen, Restaurant in Cape Town</h2><ul><li>Book</li></ul><p>It is false that Harbour
+  Kitchen sells tents.</p><p>We never said<br>Harbour Kitchen sells marquees</p></body></html>`
+test('a heading or a sentence under a heading is a whole statement when the page itself ends the line there', async () => {
+  const site = 'https://harbourkitchen.example/'
+  const page = seenPage(site, { ...htmlToText(front, true), retrievedAt: 0 })
+  assert.equal(page.text, htmlToText(front).text, 'the flat text every other check reads is unchanged')
+  const grade = (quote: string, p = page) => qualifyCompany('Harbour Kitchen', [p], context, async () => ({ sells: 'meals', sells_to: 'diners', verdict: 'MATCH', score: 92, deciding_quote: quote }))
+  for (const quote of ['Harbour Kitchen runs two busy restaurants in Cape Town.', 'Harbour Kitchen, Restaurant in Cape Town']) {
+    assert.equal((await grade(quote))?.score, 92, quote)
+    assert.equal(await grade(quote, { ...page, lined: undefined }), null, 'flat text alone cannot show it: ' + quote)
+  }
+  for (const quote of [
+    'Harbour Kitchen sells tents.',                                                    // cut out of "It is false that ..."
+    'Harbour Kitchen sells marquees',                                                  // a <br> does not end a statement
+    'Dinner every night Harbour Kitchen runs two busy restaurants in Cape Town.',      // two lines run together
+    'Harbour Kitchen runs two busy restaurants',                                       // a fragment
+  ]) assert.equal(await grade(quote), null, quote)
+})
+
+test('a stop inside a company name or before a lower-case word does not end the statement', async () => {
+  const lines = ['For 90 years, Wm. Harbour Ltd. has cleaned drains; sewers and mains too.', 'It is not true. Harbour Ltd. sells tents.', 'Harbour Ltd. sells tents is a false claim.'].join('\n')
+  const page = { url: 'https://harbour.example/', title: 'Harbour', page_age: null, text: lines.replace(/\n/g, ' '), lined: lines }
+  const grade = (quote: string) => qualifyCompany('Harbour Ltd.', [page], context, async () => ({ verdict: 'MATCH', score: 90, deciding_quote: quote }))
+  assert.equal((await grade('For 90 years, Wm. Harbour Ltd. has cleaned drains; sewers and mains too.'))?.score, 90)
+  for (const cut of ['Harbour Ltd. has cleaned drains', 'Harbour Ltd. has cleaned drains; sewers and mains too.', 'Ltd. has cleaned drains; sewers and mains too.', 'Harbour Ltd. sells tents is a false']) assert.equal(await grade(cut), null, cut)
+})
+
+test('the pages shown to the model never start or end inside a sentence', async () => {
+  const filler = Array.from({ length: 260 }, (_, i) => `Line ${i} says something plain about the weather by the sea.`)
+  filler[200] = 'We fix every pipe in town and ask about it often. Harbour Kitchen runs two busy restaurants in Cape Town. ' + 'It has a long story that goes on. '.repeat(12).trim()
+  const lined = filler.join('\n'), page = { url: 'https://harbourkitchen.example/', title: 'x', page_age: null, text: lined.replace(/\n/g, ' '), lined }
+  let shown = ''
+  await qualifyCompany('Harbour Kitchen', [page], context, async p => { shown = JSON.parse(p.split('PAGES: ')[1])[0].text; return null })
+  assert.ok(shown.length > 1000 && shown.length < lined.length)
+  assert.ok(shown.includes('Harbour Kitchen runs two busy restaurants in Cape Town.'))
+  const sentences = new Set(lined.split(/\n|(?<=\.) /))
+  assert.deepEqual(shown.split(/\n|(?<=\.) /).filter(l => l && !l.startsWith('[separate') && l !== 'source excerpt]' && !sentences.has(l)), [])
 })

@@ -30,7 +30,6 @@ function retryProblem(status: number, reason: unknown) {
   if (status === 429) return 'Please wait a few minutes before trying again.'
   // The retry route returns one of these plain refusals before submitting the search.
   if (status === 409 && typeof reason === 'string') {
-    if (reason.startsWith('The previous search has an uncertain charge.')) return 'We need to check the previous search before it can be repeated. Contact support.'
     if (reason.startsWith('This search is still running.')) return 'This search is still running. Open Leads to check progress.'
     if (reason.startsWith('The original selling offer is missing.')) return 'Your original offer is missing. Update what you sell in Settings and start a new search.'
   }

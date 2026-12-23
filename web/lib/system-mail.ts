@@ -4,6 +4,7 @@
 // tests read it), and dropped after OUTBOX_RETAIN_S.
 import { randomBytes } from 'node:crypto'
 import type { Db, Tx, TxBody } from './db/client.ts'
+import { SUPPORT_EMAIL } from './site.ts'
 
 // SQLite: migrateAuth (lib/auth-db.ts); PG: 0023_email_ownership.sql.
 export const OUTBOX_DDL = `
@@ -18,8 +19,30 @@ export const OUTBOX_DDL = `
   CREATE INDEX IF NOT EXISTS system_mail_outbox_created ON system_mail_outbox (created_at);
 `
 export const OUTBOX_RETAIN_S = 24 * 60 * 60
-export type SystemMail = { userId: string; to: string; subject: string; text: string }
-export type Transport = (m: { from: string; to: string; subject: string; text: string }) => Promise<void>
+// `account` marks mail about the recipient's own account (links and notices): it goes from the account sender with
+// a Reply-To, and carries an HTML part beside the text. Play alerts leave it unset and keep SYSTEM_MAIL_FROM.
+export type SystemMail = { userId: string; to: string; subject: string; text: string; html?: string; account?: boolean }
+export type Transport = (m: { from: string; to: string; subject: string; text: string; html?: string; replyTo?: string }) => Promise<void>
+
+// ACCOUNT_MAIL_FROM when set; otherwise SYSTEM_MAIL_FROM with its local part replaced by `account`, so the display name
+// and the domain that already passes SPF and DKIM stay the same. A value with no readable address is kept as is.
+export function accountMailFrom(env: Record<string, string | undefined> = process.env): string | undefined {
+  const own = env.ACCOUNT_MAIL_FROM?.trim()
+  if (own) return own
+  const configured = env.SYSTEM_MAIL_FROM?.trim()
+  if (!configured) return undefined
+  const system = systemMailSender(configured)
+  const named = /^(.*)<\s*[^<>@\s]+@([^<>@\s]+)\s*>$/.exec(system)
+  if (named) return `${named[1]}<account@${named[2]}>`
+  const bare = /^[^<>@\s]+@([^<>@\s]+)$/.exec(system)
+  return bare ? `account@${bare[1]}` : system
+}
+
+function envelope(m: SystemMail, systemFrom: string, env: Record<string, string | undefined>): Parameters<Transport>[0] {
+  const base = { to: m.to, subject: m.subject, text: m.text }
+  if (!m.account) return { from: systemFrom, ...base }
+  return { from: accountMailFrom(env) ?? systemFrom, ...base, ...(m.html ? { html: m.html } : {}), replyTo: SUPPORT_EMAIL }
+}
 
 let override: Transport | null = null
 // Tests replace the SMTP transport; the app never calls this.
@@ -37,6 +60,13 @@ async function smtp(url: string, accountLink = false): Promise<Transport> {
 
 export const systemMailAvailable = (env: Record<string, string | undefined> = process.env): boolean => !!(env.SYSTEM_MAIL_SMTP_URL && env.SYSTEM_MAIL_FROM)
 
+// Keep the configured mailbox address while giving account mail a human sender name. A configured
+// display name is preserved; only a bare address gets the product name added.
+export function systemMailSender(from: string): string {
+  const value = from.trim()
+  return /^[^@\s<>]+@[^@\s<>]+$/.test(value) ? `dazl <${value}>` : value
+}
+
 // A configured account-link delivery never falls back to the local outbox, even if the mail
 // configuration disappears during a retry. Transport exceptions may contain the recipient or the link.
 // Do not log or persist them. If the server may have accepted DATA, never resend automatically.
@@ -44,7 +74,7 @@ export async function deliverAccountMail(m: SystemMail): Promise<'accepted' | 'r
   const { SYSTEM_MAIL_SMTP_URL: url, SYSTEM_MAIL_FROM: from } = process.env
   if (!url || !from) return 'retry'
   try {
-    await (override ?? await smtp(url, true))({ from, to: m.to, subject: m.subject, text: m.text })
+    await (override ?? await smtp(url, true))(envelope({ ...m, account: true }, systemMailSender(from), process.env))
     return 'accepted'
   } catch (error) {
     const { command, code, responseCode, timeoutType } = (error ?? {}) as { command?: string; code?: string; responseCode?: number; timeoutType?: string }
@@ -61,7 +91,14 @@ export async function deliverAccountMail(m: SystemMail): Promise<'accepted' | 'r
 export async function sendSystemMail(db: Db, m: SystemMail, env: Record<string, string | undefined> = process.env): Promise<'sent' | 'outbox'> {
   const url = env.SYSTEM_MAIL_SMTP_URL, from = env.SYSTEM_MAIL_FROM
   if (url && from) {
-    await (override ?? await smtp(url))({ from, to: m.to, subject: m.subject, text: m.text })
+    try { await (override ?? await smtp(url))(envelope(m, systemMailSender(from), env)) } catch (error) {
+      // A provider error can quote the message, which holds a bearer link. Account mail drops its text and cause
+      // here; the failure still propagates to the caller as before.
+      if (!m.account) throw error
+      const { code, responseCode } = (error ?? {}) as { code?: unknown; responseCode?: unknown }
+      throw Object.assign(new Error('Account mail handoff failed'), {
+        ...(typeof code === 'string' ? { code } : {}), ...(typeof responseCode === 'number' ? { responseCode } : {}) })
+    }
     return 'sent'
   }
   await db.run('INSERT INTO system_mail_outbox (id, user_id, to_email, subject, body, created_at) VALUES (?, ?, ?, ?, ?, ?)',

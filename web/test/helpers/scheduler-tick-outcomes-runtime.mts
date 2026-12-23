@@ -8,7 +8,7 @@
 //   U  an approved sequence and an uncertain send                                -> sequences fail (uncertain_send), then held (paused)
 //   N  an approved sequence whose step 1 has not gone out                         -> sequences succeed with nothing due (control)
 //   W  (from tick 4) follow-ups on, two interested threads due, cap 1             -> follow-ups progress, then a cap wait
-// Then three more negatives: two ticks at once, a worker that throws (its table gone), the kill switch.
+// Then four more negatives: two ticks at once, a worker that throws (its table gone), the kill switch, the beta switch off.
 // The operator switches are set in this process only.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -33,6 +33,9 @@ process.env.DAZL_ENV = 'staging'
 process.env.DAZL_MASTER_KEY = randomBytes(32).toString('base64')
 process.env.AUTOPILOT_TICK_SECRET = 'test-tick-secret'
 process.env.SEQUENCES_ENABLED = '1'
+// The beta switch is on from the start, so F's refusal is the operator's AUTOPILOT_ENABLED switch, a failure. Without the
+// beta switch the account is treated as off, a hold (test/beta-rules.test.ts).
+process.env.AUTOPILOT_AVAILABLE = '1'
 delete process.env.AUTOPILOT_ENABLED; delete process.env.AUTOPILOT_KILL
 
 const db = new Database(':memory:')
@@ -161,7 +164,7 @@ test('the matrix on the real route: progress, holds, failures, blocking, recover
 
   // --- tick 4: operator switch on; F's consent is no longer current (a hold while still blocked); R gets a mailbox; P resumes; S's cap is raised;
   // W arrives with follow-ups on, two interested threads due and a cap of 1
-  process.env.AUTOPILOT_AVAILABLE = '1'; process.env.AUTOPILOT_ENABLED = '1'
+  process.env.AUTOPILOT_ENABLED = '1'
   mailbox(W); identity(W); enable(db, W, { version: CONSENT_VERSION, attestations: [...ATTESTATIONS], daily_cap: 1 }); setFollowups(db, W, true)
   interestedThread(W, 'one@north.example', 4 * DAY); interestedThread(W, 'two@north.example', 4 * DAY)
   db.prepare("UPDATE autopilot_settings SET consent_version = '2000-01-01' WHERE tenant_id = ?").run(F)
@@ -266,4 +269,30 @@ test('kill switch on: refusals for every tenant with work, a hold stays a hold; 
   assert.equal(r2.tenant_failures, 0)
   for (const [t, k] of [[F, 'followups'], [W, 'followups'], [P, 'sequences'], [N, 'sequences']]) { const x = p(t, k)!; assert.equal(x.last_outcome, 'success', `${t}/${k}`); assert.equal(x.consecutive_failures, 0) }
   assert.equal((await schedulerHealth(db)).tenants.blocked, 0)
+})
+
+// #2037 (live on dazl.ai): with the beta switch off, an account whose stored setting still said autopilot is on was refused
+// as not_available on every tick, recorded as a failure and shown "Scheduled work is blocked. Follow-ups have failed several
+// times in a row." Without the beta switch the account is treated as off: its follow-ups and first touches are holds, the
+// blocked count reads as held, and a follow-up that is due is not sent.
+test('#2037 beta switch off: a stored autopilot setting is a hold on the real route, not a failure; nothing is drafted or sent', async () => {
+  db.prepare('UPDATE autopilot_settings SET daily_cap = 10 WHERE tenant_id = ?').run(W)
+  interestedThread(W, 'three@north.example', 4 * DAY)
+  db.prepare("UPDATE scheduler_progress SET last_outcome = 'failure', last_hold = NULL, last_error = 'not_available', consecutive_failures = ? WHERE tenant_id = ? AND kind = 'followups'").run(BLOCKED_AFTER_FAILURES, W)
+  assert.equal((await tenantFreshness(db, W)).state, 'blocked', 'the state the live account was in')
+  const messages = () => db.prepare('SELECT count(*) FROM outreach_messages WHERE tenant_id = ?').pluck().get(W) as number
+  const drafted = messages(), sent = followupsSent(W)
+  delete process.env.AUTOPILOT_AVAILABLE
+  try {
+    await call()
+    const f = p(W, 'followups')!, ft = p(W, 'first_touch')!
+    assert.equal(f.last_outcome, 'hold'); assert.equal(f.last_hold, 'autopilot_off')
+    assert.equal(ft.last_outcome, 'hold'); assert.equal(ft.last_hold, 'off')
+    assert.equal((await tenantFreshness(db, W)).state, 'held')
+    assert.equal(messages(), drafted, 'nothing drafted')
+    assert.equal(followupsSent(W), sent, 'the due follow-up is not sent')
+  } finally { process.env.AUTOPILOT_AVAILABLE = '1' }
+  // the same account with the beta switch on sends that due follow-up: the hold above is the switch, not the fixture
+  await call()
+  assert.equal(followupsSent(W), sent + 1)
 })

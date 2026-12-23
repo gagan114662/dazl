@@ -18,6 +18,8 @@ export function gatewayEnv(): void {
   // The fit-and-area question before each company's research is tested on its own (test/p1-fit-precheck.test.ts).
   process.env.DAZL_BUYER_FIT_CHECK = '0'
   process.env.HERMES_COMPLETION_BACKOFF_MS = '1'
+  // Waiting out a restarted gateway is tested on its own (test/gateway-restart-2124.test.ts); the other tests expect an outage to end the step at once.
+  process.env.DAZL_GATEWAY_OUTAGE_WAIT_MS = '0'
 }
 
 // kind: the step (plan, venues, candidates, research turn, same-place question). company: the company a research turn is about.

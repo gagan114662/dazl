@@ -89,3 +89,20 @@ test('the crawl\'s company route is the site\'s own contact inbox, never press, 
   assert.equal(row('info@othersite.example'), null, 'another site\'s address')
   assert.equal(row('info@capemetal.example', 'https://directory.example/cape-metal'), null, 'printed on another site')
 })
+
+// Found on dazl.ai 2026-12-23: five well-matched trades companies print service@, dispatch@ or generalinfo@ on their own site and were
+// saved with no email, because only info@, sales@, office@ and the like were read as an inbox.
+test('the desk a business prints for its customers is its company inbox; private desks and people are not', () => {
+  const read = (local: string, page = site, domain = 'capemetal.example') => companyRouteRow(extractContacts(`<p>Call or write: ${local}@${domain}</p>`, page, 'capemetal.example'), 'capemetal.example', 1, '2026-12-23')?.value ?? null
+  for (const desk of ['service', 'dispatch', 'generalinfo', 'general.info', 'estimates', 'quotes', 'ventas', 'vertrieb', 'devis', 'segreteria']) {
+    const email = `${desk}@capemetal.example`
+    assert.equal(read(desk), email, desk)
+    assert.ok(isGenericInbox(email), desk + ' is a desk, never a person')
+    const c = discoverContact(lead([person, inbox(email)]) as never)
+    assert.equal(c?.companyInbox, true, desk)
+    assert.equal(discoverState(lead([person, inbox(email)]) as never), 'ready_email', desk)
+  }
+  for (const other of ['careers', 'billing', 'support', 'privacy', 'legal', 'accounts', 'service.careers', 'selfservice', 'jason', 'storey', 'shopland', 'noreply']) assert.equal(read(other), null, other)
+  assert.equal(read('service', 'https://directory.example/contact'), null, 'printed on another site')
+  assert.equal(read('service', site, 'otherbiz.example'), null, 'at another business')
+})

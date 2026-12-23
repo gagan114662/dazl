@@ -48,7 +48,6 @@ export async function retrySearchBody(d: DbLike, tenant: string, id: string, rev
   }
   if (!row) return null
   if (!['done', 'failed'].includes(row.status)) throw new Error('still_running')
-  if (['accounting_uncertain', 'accounting_failed'].includes(row.error ?? '')) throw new Error('uncertain_cost')
   if (row.error === 'discovery_save_failed') throw new Error('discovery_save_failed')
   const offer = row.offer || row.seller
   if (!row.query || !offer) throw new Error('original_offer_missing')

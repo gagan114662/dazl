@@ -27,8 +27,8 @@ test('each reason has its own state and wording; only real account usage reads a
   // #1704: one noun, "free searches", on every page
   assert.deepEqual(row({ funded: true, remaining: 2 }), ['available', '2 free searches left.'])
   assert.deepEqual(row({ funded: true, remaining: 1 }), ['available', '1 free search left.'])
-  assert.deepEqual(row({ blocked: 'account_cap' }), ['exhausted', `You have used all 3 free search attempts (a failed attempt that cost something counts; one that stopped after an interruption, or at its spending limit before finding any company, does not). ${noOtherWay()}`])
-  assert.deepEqual(row({ blocked: 'attempts_cap' }), ['exhausted', `You have used all 3 free search attempts (a failed attempt that cost something counts; one that stopped after an interruption, or at its spending limit before finding any company, does not). ${noOtherWay()}`], 'attempts, not finished searches')
+  assert.deepEqual(row({ blocked: 'account_cap' }), ['exhausted', `You have used all 3 free search attempts (a search that failed, or stopped at its spending limit before finding any company, does not count; one you stopped yourself does). ${noOtherWay()}`])
+  assert.deepEqual(row({ blocked: 'attempts_cap' }), ['exhausted', `You have used all 3 free search attempts (a search that failed, or stopped at its spending limit before finding any company, does not count; one you stopped yourself does). ${noOtherWay()}`], 'attempts, not finished searches')
   assert.deepEqual(row({ blocked: 'account_total_cap', remaining: 1 }), ['exhausted', `Your free searches' spending allowance is used up (website reads on the free trial count toward it). You have used 2 of 3 free search attempts. ${noOtherWay()}`])
   assert.deepEqual(row({ blocked: 'ip_throttle', remaining: 3 }), ['throttled', 'Too many free searches from your network today. Try again tomorrow. You have used 0 of 3 free search attempts.'])
   assert.deepEqual(row({ blocked: 'global_daily_cap', remaining: 2 }), ['throttled', "Today's free searches are fully booked. Try again tomorrow (it resets at midnight UTC). You have used 1 of 3 free search attempts."])

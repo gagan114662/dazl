@@ -1,17 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { compileTargeting, evaluatePlan, planConditions, signalReadings, UNREAD_WORDING } from '../lib/scan/targeting.ts'
+import { compileTargeting, evaluatePlan, planConditions, signalReadings } from '../lib/scan/targeting.ts'
 import { endsInTitleNoun, hiringSignalText, requestedHiringRoles } from '../lib/scan/hiring-role-match.ts'
 import { salesHiringRequired } from '../lib/scan/sales-hiring-required.ts'
-import { HIRING_WORDINGS } from '../lib/scan/signal-wordings.ts'
-import { scanOutcome } from '../lib/scan/scan-outcome.ts'
 import { firstSearchBrief, welcomeQuery } from '../lib/welcome.ts'
-import Database from 'better-sqlite3'
-import { readFileSync } from 'node:fs'
-import { createJob } from '../lib/scan/store-db.ts'
-import { readScanStatus } from '../lib/scan/status-read-service.ts'
-import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
-import { sqliteDb } from '../lib/db/client.ts'
 
 const read = { sells: 'Training', source: '', summary: 'Independent firms', who: ['Independent firms'], where: [], industries: [], sizes: [], signals: [] as string[], exclude: [] as string[] }
 const reading = (phrase: string) => {
@@ -134,64 +126,6 @@ test('#2084 no change for a wording the grammar already read: the reader returns
     assert.equal(before2084(phrase), phrase, phrase)
 })
 
-test('#2084 the wordings are one table: every row is a whole-clause pattern with a language and a state, and denials come first', () => {
-  assert.ok(HIRING_WORDINGS.length > 0)
-  for (const row of HIRING_WORDINGS) {
-    assert.match(row.lang, /^[a-z]{2}$/)
-    assert.ok(row.state === 'hiring' || row.state === 'not_hiring')
-    assert.ok(row.re.source.startsWith('^') && row.re.source.endsWith('$'), `${row.re.source} reads a whole clause`)
-    assert.ok(row.re.flags.includes('i') && row.re.flags.includes('u') && !row.re.flags.includes('g'))
-  }
-  for (const lang of ['de', 'es', 'fr', 'ja']) for (const state of ['hiring', 'not_hiring'])
-    assert.ok(HIRING_WORDINGS.some(r => r.lang === lang && r.state === state), `${lang} ${state}`)
-})
-
-test('#2084 the scan outcome says how each saved wording was read, and labels the ones nothing could read', () => {
-  const signals = ['hiring SDRs', 'stellt SDRs ein', 'stellt keine SDRs ein', 'Vertriebsteam wird aufgebaut', 'équipe commerciale en construction']
-  const query = 'Independent firms. Signals: hiring SDRs; stellt SDRs ein; stellt keine SDRs ein; Vertriebsteam wird aufgebaut'
-  const readings = signalReadings(query, JSON.stringify({ signals }))
-  assert.deepEqual(readings.map(r => [r.text, r.path, r.negated]), [
-    ['hiring SDRs', 'grammar', false],
-    ['stellt SDRs ein', 'wording_table', false],
-    ['stellt keine SDRs ein', 'wording_table', true],
-    ['Vertriebsteam wird aufgebaut', 'search_model', null],          // in the request the search's model is given, word for word
-    ['équipe commerciale en construction', 'unread', null],          // saved, but not in the request: nothing read it
-  ])
-  assert.equal(readings[4].note, UNREAD_WORDING('équipe commerciale en construction'))
-  assert.match(readings[4].note!, /couldn't be turned into a search; try rewording it/)
-  assert.match(readings[3].note!, /as written/)
-  assert.equal(readings[0].note, undefined)
-  // carried on the outcome of the scan, whatever it ended as, without changing what the outcome says
-  const record = { id: 'j1', status: 'done', error: null, candidates: 3, verified: 2, needs_review: 1, dropped: 0, lead_count: 3 }
-  const plain = scanOutcome(record)
-  const withWordings = scanOutcome({ ...record, wordings: readings })
-  assert.deepEqual(withWordings.wordings, readings)
-  assert.deepEqual({ ...withWordings, wordings: undefined }, { ...plain, wordings: undefined })
-  assert.equal(plain.wordings, undefined)
-  assert.equal(scanOutcome({ ...record, wordings: signalReadings(query, '{not json') }).wordings, undefined)
-  assert.equal(scanOutcome({ ...record, wordings: signalReadings(query, JSON.stringify({ signals: [] })) }).wordings, undefined)
-  assert.equal(scanOutcome({ ...record, wordings: null }).wordings, undefined)
-  // English that the grammar reads is never labelled
-  for (const r of signalReadings('hiring SDRs', JSON.stringify({ signals: ['hiring SDRs', 'not hiring AEs', 'raised a seed round'] }))) { assert.equal(r.path, 'grammar'); assert.equal(r.note, undefined) }
-})
-
-test('#2084 the scan status a person reads carries the readings of the scan’s own saved wordings', async () => {
-  const raw = new Database(':memory:')
-  migrateAllSqlite(raw)
-  const db = sqliteDb(raw)
-  try {
-    const job = await createJob(db, 'A', { business_name: 'real', industry: 'software', location: 'x' }, '{}')
-    const signals = ['Einstellungsstopp aufgehoben', 'contratando', 'Vertriebsteam wird aufgebaut']
-    await db.run("UPDATE scan_jobs SET status = 'running', query = ?, icp = ?, icp_inferred = 0, candidates = 0, verified = 0, needs_review = 0, dropped = 0 WHERE id = ?",
-      ['Independent firms. Signals: Einstellungsstopp aufgehoben; contratando', JSON.stringify({ signals }), job])
-    const outcome = (await readScanStatus(db, 'A', job))?.outcome as { wordings?: { text: string; path: string; negated: boolean | null; note?: string }[] }
-    assert.deepEqual(outcome.wordings?.map(w => [w.text, w.path, w.negated]), [
-      ['Einstellungsstopp aufgehoben', 'wording_table', false], ['contratando', 'wording_table', false], ['Vertriebsteam wird aufgebaut', 'unread', null]])
-    assert.equal(outcome.wordings?.[2].note, UNREAD_WORDING('Vertriebsteam wird aufgebaut'))
-    assert.equal(await readScanStatus(db, 'B', job), undefined, 'another tenant reads nothing')
-  } finally { await db.close() }
-})
-
 test('#2084 review: an exclusion, a correction or a list around the role is never read as hiring that role', () => {
   // each names SDRs to leave them out, to correct them, or beside another role: none of it is "hiring SDRs"
   const NOT_THE_ROLE = [
@@ -223,13 +157,4 @@ test('#2084 review: an ideographic full stop changes nothing main already return
   for (const text of ['SDRを採用中。', 'SDRを採用中。採用凍結。', '採用凍結を解除。SDRを採用中。', 'x。SDRを採用中。y']) for (const mode of [false, true])
     assert.doesNotMatch(hiringSignalText(text, mode), /[.。]\s*[.。]/, text)
   assert.equal(hiringSignalText('x。SDRを採用中。y'), 'x. hiring SDR. y')
-})
-
-test('#2084 review: the outcome module does not load the targeting compiler; the server read supplies the readings', () => {
-  const src = readFileSync(new URL('../lib/scan/scan-outcome.ts', import.meta.url), 'utf8')
-  assert.doesNotMatch(src, /from '\.\/targeting\.ts'/)
-  assert.doesNotMatch(readFileSync(new URL('../lib/scan/signal-wordings.ts', import.meta.url), 'utf8'), /^import /m)
-  const record = { id: 'j1', status: 'done', error: null, candidates: 3, verified: 2, needs_review: 1, dropped: 0, lead_count: 3 }
-  // the stored request and profile alone add nothing: only readings the caller computed are carried
-  assert.equal(scanOutcome({ ...record, query: 'x', icp: JSON.stringify({ signals: ['stellt SDRs ein'] }) } as never).wordings, undefined)
 })

@@ -2,7 +2,7 @@
 // Run:  cd web && npm run build && node test/ui/review-actions.ui.mjs   (SHOTS=<dir> also saves screenshots)
 // Real production build, throwaway database, server under test/helpers/net-fence.ts, EVERY /api/* call stubbed in the
 // browser: nothing is confirmed, drafted or sent for real. Off-host requests are aborted. It proves:
-//   1. each review card has two labelled actions - Open source (its own source link) and a confirm button - and a hint
+//   1. each review card has Open source, Reject and a confirm button, with a hint
 //      saying exactly what confirming unlocks for that lead;
 //   2. a quote problem: "I checked the source - use it" (confirmed by you, never source-checked, can be drafted);
 //      a date problem: "I checked the date - use it" (dazl has not verified the date); held by the time window:
@@ -62,6 +62,7 @@ const RESEARCH_ONLY = [
 ]
 let current = LEADS
 const writes = []
+const quarantineBodies = []
 const b = await chromium.launch(); const ctx = await b.newContext({ viewport: { width: 1280, height: 1200 } })
 await ctx.addCookies([{ name: 'dazl_session', value: token, url: base }])
 await ctx.route('**/*', async route => {
@@ -69,11 +70,18 @@ await ctx.route('**/*', async route => {
   if (u.origin !== base) return route.abort()
   if (!u.pathname.startsWith('/api/')) return route.continue()
   const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
+  if (m === 'POST' && u.pathname === '/api/track') {
+    const data = req.postDataJSON()
+    assert.ok(['view', 'shown', 'ready', 'left'].includes(data.phase))
+    assert.deepEqual(data, { event: 'search_view', job_id: JOB, phase: data.phase })
+    return json({ ok: true })
+  }
   if (m !== 'GET') writes.push(`${m} ${u.pathname}`)
   if (u.pathname === '/api/scan/status') return json({ status: 'done', lead_count: 0, icp: ICP, icp_source: 'user', attempts: 1, max_attempts: 3, query: 'Dental practice owners in Ohio' })
   if (u.pathname === '/api/leads') return json({ job_id: JOB, status: 'done', hidden_count: 0, leads: current })
   if (u.pathname === '/api/scan/jobs') return json({ jobs: [] })
   if (/^\/api\/leads\/[a-f0-9]{24}\/confirm$/.test(u.pathname)) return json({ confirmed: true })
+  if (/^\/api\/leads\/[a-f0-9]{24}\/quarantine$/.test(u.pathname) && m === 'POST') { quarantineBodies.push(req.postDataJSON()); return json({ quarantined: true }) }
   return json({}, 404)
 })
 const page = await ctx.newPage()
@@ -84,7 +92,7 @@ try {
   const actions = page.getByTestId('review-actions'); await actions.first().waitFor({ timeout: 15000 })
   assert.equal(await actions.count(), 5)
   const rows = await actions.evaluateAll(els => els.map(e => [[...e.querySelectorAll('a,button')].map(x => x.textContent), e.querySelector('a').getAttribute('href'), e.querySelector('[data-testid=review-hint]')?.textContent ?? null]))
-  assert.deepEqual(rows.map(r => r[0]), [['Open source', 'I checked the source - use it'], ['Open source', 'I checked the date - use it'], ['Open source', 'Keep as research'], ['Open source', 'Keep as research'], ['Open source', 'Keep as research']])
+  assert.deepEqual(rows.map(r => r[0]), [['Open source', 'Reject', 'I checked the source - use it'], ['Open source', 'Reject', 'I checked the date - use it'], ['Open source', 'Reject', 'Keep as research'], ['Open source', 'Reject', 'Keep as research'], ['Open source', 'Reject', 'Keep as research']])
   assert.deepEqual(rows.map(r => r[1]), ['https://news.example/quote', 'https://news.example/stale', 'https://news.example/window', 'https://news.example/undated', 'https://news.example/future'])
   assert.match(rows[0][2], /Confirm only after checking the source yourself/)
   assert.match(rows[1][2], /Dazl could not verify the date or current need/)
@@ -96,15 +104,18 @@ try {
   assert.ok(rows.every(r => !/Widen the window to draft it/.test(r[2])), 'the old false promise is gone everywhere')
   await page.getByText('Needs your review').scrollIntoViewIfNeeded()
   await shot('review')
-  await actions.nth(1).getByRole('button', { name: 'I checked the date - use it' }).click()
-  await page.waitForTimeout(500)
+  await Promise.all([
+    page.waitForResponse(response => response.url().endsWith(`/api/leads/${'2'.repeat(24)}/confirm`) && response.request().method() === 'POST'),
+    actions.nth(1).getByRole('button', { name: 'I checked the date - use it' }).click(),
+  ])
   assert.deepEqual(writes, [`POST /api/leads/${'2'.repeat(24)}/confirm`], 'only the existing confirm request')
   // The same source problem with no attributable buyer must never offer confirmation.
   current = [{ ...LEADS[0], contact: null, company_domain: null, enrichments: [] }]
   await page.reload({ waitUntil: 'networkidle' })
   await page.getByTestId('research-heading').waitFor({ timeout: 15000 })
   assert.equal(await actions.count(), 1)
-  assert.equal(await actions.getByRole('button').count(), 0)
+  assert.equal(await actions.getByRole('button', { name: 'Reject', exact: true }).count(), 1)
+  assert.equal(await actions.getByRole('button').count(), 1)
   assert.equal(await actions.getByRole('link').getAttribute('href'), LEADS[0].source_url)
   // #352: with nothing a source check can settle, the section is research, not a review task: it never asks the user to check sources or confirm, and each row says what dazl already tried.
   current = RESEARCH_ONLY
@@ -113,12 +124,23 @@ try {
   assert.equal(await page.getByText('Needs your review', { exact: true }).count(), 0, 'no review heading when nothing is reviewable')
   const intro = await page.getByTestId('research-intro').textContent()
   assert.doesNotMatch(intro, /check them yourself|confirm it/i); assert.match(intro, /checking their sources does not make them ready/)
-  const research = await page.getByTestId('review-actions').evaluateAll(els => els.map(e => [e.querySelector('button').textContent, e.querySelector('[data-testid=review-hint]')?.textContent ?? null]))
-  assert.deepEqual(research.map(r => r[0]), ['Keep as research', 'Keep as research', 'Keep as research'])
+  const research = await page.getByTestId('review-actions').evaluateAll(els => els.map(e => [[...e.querySelectorAll('button')].map(button => button.textContent), e.querySelector('[data-testid=review-hint]')?.textContent ?? null]))
+  assert.deepEqual(research.map(r => r[0]), [['Reject', 'Keep as research'], ['Reject', 'Keep as research'], ['Reject', 'Keep as research']])
   assert.match(research[2][1], /evidence names a different place, which checking the source cannot change, so it stays out of drafting\./); assert.doesNotMatch(research[2][1], /can be drafted/)
   assert.deepEqual(await page.getByTestId('review-recovery').allTextContents(), ['dazl already searched other press for a source about the company itself; none verified.', 'dazl already searched other press for a dated source; none verified.'])
   await page.getByTestId('research-heading').scrollIntoViewIfNeeded()
   await shot('research-only')
+  const doubtful = page.getByTestId('review-row').filter({ hasText: 'Querio' })
+  await doubtful.getByRole('button', { name: 'Reject', exact: true }).click()
+  const reject = doubtful.getByTestId('reject-reason')
+  assert.equal(await reject.getByRole('button', { name: 'Wrong location', exact: true }).count(), 0)
+  assert.match(await reject.textContent(), /does not keep this name out of later searches/)
+  await reject.getByLabel('Reason (optional)').fill('Wrong location')
+  await Promise.all([
+    page.waitForResponse(response => response.url().endsWith(`/api/leads/${'8'.repeat(24)}/quarantine`) && response.request().method() === 'POST'),
+    reject.getByRole('button', { name: 'Confirm reject' }).click(),
+  ])
+  assert.deepEqual(quarantineBodies, [{ reason: 'Rejected: Wrong location' }])
   console.log('review actions UI check passed: labelled Open source + confirm per reason, exact unlock hints, only the confirm write; research-only section with recovery records')
 } finally {
   await b.close(); srv.kill(); rmSync(tmp, { recursive: true, force: true })

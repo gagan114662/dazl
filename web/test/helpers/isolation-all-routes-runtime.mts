@@ -111,6 +111,8 @@ async function build() {
   const seqLead2 = lead({ human_confirmed_at: 1, contact: 'seq2@asecret5z1.invalid' })
   const sentLead = lead({ human_confirmed_at: 1 }), sentLead4 = lead({ human_confirmed_at: 1 })
   const draftLead = lead({ human_confirmed_at: 1 }), draftLead3 = lead({ human_confirmed_at: 1 })
+  // The company list of A's search (#1910): its place and counts are A's only.
+  db.prepare('UPDATE scan_jobs SET live_progress = ? WHERE id = ?').run(JSON.stringify({ list: { id: 'c'.repeat(24), release: '2026-12-16.0', total: 9, kept: 9, with_website: 5, with_email: 2, places: ['ASECRETPLACE5z1'], kinds: ['hotel'] } }), job)
   // A company A rejected and A's search then left out: GET /api/scan/rejected names it to A only.
   const leftOutVerdict = hex()
   db.prepare("INSERT INTO lead_feedback (id,tenant_id,version,verdict,level,reason,company_key,lead_id,job_id,created_at) VALUES (?,'A',9001,'reject','account','not_useful','asecretleftout5z1',?,?,?)").run(leftOutVerdict, sentLead4, job, now)
@@ -184,7 +186,7 @@ const m = {
   outreachId: await load('outreach/[id]'), outreach: await load('outreach'), inbox: await load('outreach/inbox'), polish: await load('outreach/polish'),
   reopen: await load('outreach/reopen'), sequences: await load('outreach/sequences'), playNew: await load('plays/[kind]/[id]/new'),
   playRun: await load('plays/[kind]/[id]/run'), playRuns: await load('plays/[kind]/[id]/runs'), reply: await load('replies/[id]'), replies: await load('replies'),
-  cancel: await load('scan/cancel'), commenters: await load('scan/commenters/[batch]'), csv: await load('scan/csv/[batch]'), status: await load('scan/status'), rejected: await load('scan/rejected'),
+  cancel: await load('scan/cancel'), commenters: await load('scan/commenters/[batch]'), csv: await load('scan/csv/[batch]'), status: await load('scan/status'), rejected: await load('scan/rejected'), companies: await load('scan/companies'),
   newsjack: await load('seo/newsjack'), watch: await load('watch'), crm: await load('crm'), calcom: await load('settings/calcom'),
   tasksComplete: await load('tasks/complete'),
   sessions: await load('auth/sessions'), invitations: await load('workspace/invitations'), members: await load('workspace/members'), preview: await load('preview/issue'),
@@ -244,6 +246,7 @@ const CASES: Case[] = [
   { route: 'GET /api/leads/hiring-feed', call: f => m.hiringFeed.GET(req(`/api/leads/hiring-feed?job_id=${f.job}`, 'GET'), none), aOk: [200], aHas: 'asecret5z1' },
   { route: 'GET /api/leads/play-research', call: f => m.playResearch.GET(req(`/api/leads/play-research?job_id=${f.job}`, 'GET'), none), aOk: [200] },
   { route: 'GET /api/scan/status', call: f => m.status.GET(req(`/api/scan/status?job_id=${f.job}&passive=1`, 'GET'), none), aOk: [200] },
+  { route: 'GET /api/scan/companies', call: f => m.companies.GET(req(`/api/scan/companies?job_id=${f.job}`, 'GET'), none), aOk: [200], aHas: 'ASECRETPLACE5z1' },
   { route: 'GET /api/scan/rejected', call: f => m.rejected.GET(req(`/api/scan/rejected?job_id=${f.job}`, 'GET'), none), aOk: [200], aHas: 'ASECRETLEFTOUT5z1' },
   { route: 'GET /api/outreach/inbox', call: () => m.inbox.GET(req('/api/outreach/inbox?thread_id=tA5z1', 'GET'), none), aOk: [200], aHas: 'ASECRETINBOX5z1' },
   // --- id in the JSON body

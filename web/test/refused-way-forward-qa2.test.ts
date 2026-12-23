@@ -155,10 +155,8 @@ test('qa#2 review 3: with billing on the Pro-only notes and the monthly limit po
   assert.equal(copy.proNote(), 'Pro is not on sale during the beta.')
   assert.equal(copy.proNote(true), 'Upgrade in Settings.')
   const leads = src('app/app/leads/leads-client.tsx')
-  assert.doesNotMatch(leads, /Choose a plan in Settings|'[^']*Upgrade in Settings/)
-  assert.equal(leads.match(/proNote\(billing\)/g)?.length, 4, 'bulk import, commenter import and the sources note (its words and its link)')
-  assert.match(leads, /setBilling\(j\.billing_available === true\)/)
-  // the switch reaches the browser from the server, and every page that words a refusal reads it
+  // Leads import refusals and the sources note exercise the rendered billing states in action-request-recovery.ui.mjs.
+  // The other refusal surfaces still read the flag from the server.
   assert.match(src('app/api/usage/route.ts'), /billing_available: billingAvailable\(\),/)
   assert.match(src('app/app/settings/plan-panel.tsx'), /trialSummary\(u\.trial, billingAvailable\)/)
   assert.match(src('app/app/plays/plays-client.tsx'), /trialSummary\(trial, billing\)/)
