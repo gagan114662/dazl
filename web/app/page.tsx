@@ -34,21 +34,21 @@ export const metadata: Metadata = {
 const STEPS = [
   { n: '1', title: 'Tell us about your business', desc: 'Enter your website or a short introduction. dazl works out who might need what you sell and suggests a search you can edit.' },
   { n: '2', title: 'Get leads with their proof', desc: 'dazl saves your first search as a Play you can run again whenever you want fresh leads. Open the source to see what changed.' },
-  { n: '3', title: 'Approve and send', desc: 'Edit the draft or skip the lead. You approve every email before it sends. Email goes from your own Gmail.' },
+  { n: '3', title: 'Approve and send', desc: 'Edit the draft or skip the lead. You approve every email before it sends. Email goes from your own mailbox.' },
 ]
 // The one plan shown at launch (#1428): what the free beta gives, in plain words. No paid plan and no price is shown.
 const FREE_BETA = [
   'Search for companies by location and what’s changing in their business.',
   'Proof for each lead: the page it came from, the line that shows the need, and its date when the page gives one.',
   'The person to contact, when dazl finds one: their name, title and own LinkedIn profile, plus their own work email when it is published. When no personal email is published, their LinkedIn profile is the way to reach them, and you send that message yourself. Shared inboxes such as info@ or sales@ never count.',
-  'Email drafts for leads you can reach. You approve every one, and it goes from your own Gmail.',
+  'Email drafts for leads you can reach. You approve every one, and it goes from your own mailbox: Gmail, or another email account that allows app passwords.',
   'Made for any business, anywhere. What it finds depends on the public evidence available for your market.',
   'Optional: the dazl Connect Chrome extension, which reads LinkedIn in your own browser with your own account.',
 ]
 const PROOF = [
   ['Quoted and linked', 'Each ready lead shows the exact line from its source page, with the link.'],
   ['Company and date checked', 'dazl checks that the proof page names the company and reads its date. Anything missing, such as a date or a person, is said on the lead. A lead whose proof could not be confirmed is set aside for you to check, with the reason.'],
-  ['You approve every email', 'Every message is reviewed and sent by you, from your own Gmail. Autopilot is not available during the beta.'],
+  ['You approve every email', 'Every message is reviewed and sent by you, from your own mailbox. Autopilot is not available during the beta.'],
 ]
 
 const signedIn = cache(async (): Promise<boolean> => {

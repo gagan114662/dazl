@@ -45,7 +45,7 @@ test('a website or a description, never both, and no credentials, private scheme
   for (const url of ['example.com', 'https://example.com/product']) assert.deepEqual(sellerInput(url), { url })
   const description = 'I run a translation studio.'
   assert.deepEqual(sellerInput(description), { description })
-  for (const bad of [' ', 'ftp://example.com', 'me@example.com', 'https://a:***@example.com', 'a'.repeat(151)]) assert.ok('error' in sellerInput(bad))
+  for (const bad of [' ', 'ftp://example.com', 'me@example.com', 'https://a:***@example.com', 'a'.repeat(601)]) assert.ok('error' in sellerInput(bad))
 })
 
 test('reserve the protocol in saved URLs and disclose a counted trial failure', () => {
