@@ -169,6 +169,10 @@ for (const [mod, name, methods] of [
   }
 }
 
+// A fenced scan without a DNS fixture has no completed mail-routing lookup.
+const { Resolver } = await import('node:dns/promises')
+Resolver.prototype.resolveMx = async () => { throw Object.assign(new Error('test DNS lookup did not finish'), { code: 'ETIMEOUT' }) }
+
 // KNOWN LIMITS (review must read these; this fence is a strong default, not a
 // proof that no test can ever egress or bill):
 // - DNS: hostname checks happen before resolution; dns.lookup itself still

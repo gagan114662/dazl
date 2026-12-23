@@ -12,6 +12,7 @@ import { researchBuyer } from '../lib/search/buyer-research-agent.ts'
 import { currentnessHeld, windowHeld } from '../lib/outreach/currentness.ts'
 import { discoverStatesFromRows, discoverStatesForDb, type DiscoverLeadRow, type DiscoverStoredRow } from '../lib/discover/state-db.ts'
 import { sqliteDb } from '../lib/db/client.ts'
+import { routedDomain } from './helpers/mailbox-evidence.ts'
 
 const ago = (days: number) => new Date(Date.now() - days * 86_400_000)
 const iso = (d: Date) => d.toISOString().slice(0, 10)
@@ -100,10 +101,14 @@ test('a company shown before its research gets the type when the research ends, 
 })
 
 const stored: DiscoverStoredRow[] = [
-  { kind: 'person', value: 'Dana Ruiz, Founder', label: 'named on a public page', source_url: about },
-  { kind: 'email', value: 'dana@harbourledger.example', label: 'email verified on source page', source_url: about },
-  { kind: 'qualification', value: `MATCH 92/100: ${aboutQuote}`, label: 'Qualified against your customer profile', source_url: about },
-].map(r => ({ lead_id: 'L', connector: 'discover', ...r }))
+  ...[
+    { kind: 'person', value: 'Dana Ruiz, Founder', label: 'named on a public page', source_url: about },
+    { kind: 'email', value: 'dana@harbourledger.example', label: 'email verified on source page', source_url: about },
+    { kind: 'qualification', value: `MATCH 92/100: ${aboutQuote}`, label: 'Qualified against your customer profile', source_url: about },
+  ].map(r => ({ lead_id: 'L', connector: 'discover', ...r })),
+  // Hold routing constant so a missing event is the reason a buyer stays out of Ready.
+  { lead_id: 'L', ...routedDomain('harbourledger.example') },
+]
 const base = { id: 'L', scan_job_id: 'J', name: 'Dana Ruiz', company_domain: 'harbourledger.example', review_reason: null, human_confirmed_from: null, timing_note: null, fit: 4, intent: 3, quarantined_at: null,
   source_kind: 'discover', why: 'A new round pays for new payroll tools.', signal: aboutQuote, source_url: about, event_date: null, event_date_proof: null, signal_kind: null, icp: null, run_budget: null }
 const event = { event_date: iso(day), event_date_proof: 'page_bound', signal: eventQuote, source_url: news }

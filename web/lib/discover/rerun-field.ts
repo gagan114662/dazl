@@ -10,8 +10,8 @@
 // search that owns its leads: before it fetches anything it withdraws the lead's stored contact rows, and it records pages,
 // phones and identity notes as it goes. So it does not run on the account's store at all. It runs on a scratch store that
 // holds a copy of this one lead and its search and nothing else, and is thrown away. Only when the website was read and the
-// field was found is one thing written to the account's store: the row (or rows) of the field that was asked for, in one
-// transaction that first checks the lead is still shown and the field still empty. A website that is down, slow or silent
+// field was found are its rows written to the account's store, in a transaction that first checks the lead is still shown
+// and the field still empty. A published address also gets its DNS routing evidence. A website that is down, slow or silent
 // writes nothing.
 //
 // One lookup of a lead at a time: a named lease (lib/shared/lease.ts) is taken for the lead before anything is read and given
@@ -23,6 +23,7 @@ import { migrateAllSqlite } from '../db/sqlite-migrations.ts'
 import { crawlJob, sitecrawlEnabled, type Get } from '../connectors/sitecrawl.ts'
 import { addEnrichment, enrichmentsForLeads, type Enrichment } from '../connectors/store.ts'
 import { carryCrawledContact, savedLeadContactRules, type Job } from '../scan/runner.ts'
+import { recordPublishedMailRouting } from '../people/published-mail-routing.ts'
 import { tryLease } from '../shared/lease.ts'
 import { currentReviewedDomain } from '../signals/domain-basis.ts'
 import { discoverContact, discoverSite } from './card.ts'
@@ -143,10 +144,11 @@ export async function rerunLeadField(db: Database.Database, tenantId: string, le
       const still = !rerunRefusal(now) && discoverSite(current.company_domain) === site && (discoverContact(now)?.person?.name ?? null) === named &&
         (!usedReview || hasCurrentReview()) && missingFieldOffers(now).some(o => o.field === field && o.missing)
       if (still) for (const e of fresh) addEnrichment(db, tenantId, leadId, e)
-      return withRows(db, tenantId, current)
+      return { lead: withRows(db, tenantId, current), savedEmail: still && field === 'email' && fresh.length > 0 }
     })
     if (!done) return { status: 'not_found' }
-    return answer(fieldValue(done, field) ? 'found' : 'nothing_new', done)
+    if (done.savedEmail) await recordPublishedMailRouting(db, { tenantId, jobId: row.scan_job_id, leadIds: [leadId] }, { signal: deps.signal })
+    return answer(fieldValue(done.lead, field) ? 'found' : 'nothing_new', done.lead)
   } finally {
     scratch?.close()
     await claim.release().catch(() => { /* an unreleased claim expires on its own */ })

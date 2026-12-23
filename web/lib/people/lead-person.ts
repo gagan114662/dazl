@@ -21,6 +21,14 @@
 import { contactsFromEnrichments, peopleSourceText, roleContradicted, type ContactEnrichment } from './rank.ts'
 import type { SiteIdentity } from './currency.ts'
 import { isPersonName } from './job-title-name.ts'
+import { shownIcp } from '../scan/carry-exclusions.ts'
+
+export function buyerRolesOf(raw: string | null | undefined): string {
+  try {
+    const profile = shownIcp(raw ?? null) as { who?: unknown } | null
+    return Array.isArray(profile?.who) ? profile.who.filter(role => typeof role === 'string').join('; ') : ''
+  } catch { return '' }
+}
 
 export const NO_BUYER = 'No buyer named yet'
 const DISCOVER_VIA = 'named on a public page'
