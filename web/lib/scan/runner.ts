@@ -2136,7 +2136,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   // What this run may still spend: the tightest of the job's own budget, the account's limits and the scan's cap. With room for a full
   // run it gets the full search budget; with less (a free-trial run, or a request that set its own lower limit) it gets the smaller
   // budget and reserves what there is; with too little for even that, the scan stops and says so.
-  const { ctx, capRoom, room } = await remainingDiscoveryRoom()
+  const { capRoom, room } = await remainingDiscoveryRoom()
   if (!(room >= DISCOVER_TRIAL_MIN_USD)) {
     // Claude only (#1435): too little is left for even the smallest search. The scan stops as a budget stop that names the limit and
     // what was left; the older engine never runs in its place. Nothing was reserved or sent here.
