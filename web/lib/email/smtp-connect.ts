@@ -1,6 +1,7 @@
 import { isIP } from 'node:net'
 import nodemailer from 'nodemailer'
 import { defaultLookup, resolvePublic, type Lookup } from '../net/public-fetch.ts'
+import { SignInRefused, type MailboxAuth } from './mailbox-auth.ts'
 
 const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 
@@ -24,9 +25,9 @@ export async function smtpEndpoint(rawHost: string, port: number, lookup: Lookup
   }
 }
 
-type SmtpMailbox = { host: string; port: number; username: string; password: string }
+type SmtpMailbox = { host: string; port: number; username: string } & MailboxAuth
 export type SmtpOptions = Awaited<ReturnType<typeof smtpEndpoint>> & {
-  auth: { user: string; pass: string }
+  auth: { user: string; pass: string } | { type: 'OAuth2'; user: string; accessToken: string }
   connectionTimeout: number
   greetingTimeout: number
   socketTimeout: number
@@ -34,10 +35,12 @@ export type SmtpOptions = Awaited<ReturnType<typeof smtpEndpoint>> & {
 type VerificationTransport = { verify(): Promise<boolean>; close(): void }
 
 async function smtpOptions(input: SmtpMailbox, lookup?: Lookup): Promise<SmtpOptions> {
-  if (!input.username.trim() || !input.password) throw new Error('Enter your SMTP username and app password')
+  if (!input.username.trim() || ('password' in input && !input.password)) throw new Error('Enter your SMTP username and app password')
+  const endpoint = await smtpEndpoint(input.host, input.port, lookup)
   return {
-    ...await smtpEndpoint(input.host, input.port, lookup),
-    auth: { user: input.username, pass: input.password },
+    ...endpoint,
+    // nodemailer signs in with SASL XOAUTH2 when given an access token and nothing to renew it with
+    auth: 'password' in input ? { user: input.username, pass: input.password } : { type: 'OAuth2', user: input.username, accessToken: await input.accessToken() },
     connectionTimeout: 8_000,
     greetingTimeout: 8_000,
     socketTimeout: 12_000,
@@ -99,9 +102,10 @@ export async function sendSmtpMessage(input: SmtpMailbox, message: SmtpMessage, 
   let options: SmtpOptions
   try {
     options = await smtpOptions(input, deps.lookup)
-  } catch {
-    // The saved host no longer resolves to public addresses: no connection was opened.
-    throw new SmtpDeliveryError('unreachable')
+  } catch (error) {
+    // No connection was opened: the saved host no longer resolves to public addresses, Microsoft could not be reached
+    // for a token, or Microsoft refused the stored sign-in (a sign-in failure, as a refused app password is).
+    throw new SmtpDeliveryError(error instanceof SignInRefused ? 'sign_in' : 'unreachable')
   }
   deps.assertAuthorized()
   let transport: SendingTransport | undefined

@@ -48,6 +48,18 @@ export const smtpCredentialContext = (workspaceId: string, id: string) => `smtp-
 const context = smtpCredentialContext
 // The incoming-server copy of the app password is sealed under its own context: it never decrypts as the SMTP one.
 export const imapCredentialContext = (workspaceId: string, id: string) => `imap-mailbox:${workspaceId}:${id}`
+// A mailbox connected with Microsoft sign-in (Refs #2402) keeps one secret, Microsoft's refresh token, sealed under its own
+// context: it never opens as an app password, and an app password never opens as it.
+export const microsoftCredentialContext = (workspaceId: string, id: string) => `microsoft-mailbox:${workspaceId}:${id}`
+
+// The workspace's own mailbox is one row: provider 'smtp' (an app password) or 'outlook' (Microsoft sign-in, Refs #2402).
+// Both send over SMTP and are read over IMAP by the same code; only the sign-in differs. Saving one removes the other in
+// the same transaction, so a workspace never has two. This and IMAP_SIGN_IN name their columns unqualified: they fit a
+// query where only the mailbox table has a provider or an IMAP secret column (the read-consent join included).
+export const OWN_MAILBOX = "provider IN ('smtp', 'outlook')"
+// A Microsoft mailbox signs in to its incoming server with the refresh token kept for sending, so it has no IMAP secret of
+// its own: its incoming server alone says reading is set up.
+export const IMAP_SIGN_IN = "(imap_password_encrypted IS NOT NULL OR provider = 'outlook')"
 
 export async function saveSmtpMailbox(db: Db, workspaceId: string, mailbox: Mailbox, master?: Buffer): Promise<string> {
   const id = randomUUID()
@@ -59,25 +71,52 @@ export async function saveSmtpMailbox(db: Db, workspaceId: string, mailbox: Mail
   // A save is a new connection (a new id): the incoming-mail settings are replaced with it and the last state is cleared.
   // The read position stays when it is still the same mailbox (address and incoming server), so mail that arrived while
   // the sign-in was broken is read next; another mailbox starts its own.
-  const same = 'lower(mailbox_connections.imap_username) = lower(excluded.imap_username) AND lower(mailbox_connections.imap_host) = lower(excluded.imap_host)'
-  const keep = (column: string) => `${column} = CASE WHEN ${same} THEN mailbox_connections.${column} ELSE NULL END`
-  await db.run(`
-    INSERT INTO mailbox_connections (id, tenant_id, provider, smtp_host, smtp_port, smtp_username,
-      smtp_password_encrypted, imap_host, imap_port, imap_username, imap_password_encrypted, created_at, updated_at)
-    VALUES (?, ?, 'smtp', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT (tenant_id, provider) DO UPDATE SET id = excluded.id, smtp_host = excluded.smtp_host,
-      smtp_port = excluded.smtp_port, smtp_username = excluded.smtp_username,
-      smtp_password_encrypted = excluded.smtp_password_encrypted, imap_host = excluded.imap_host,
-      imap_port = excluded.imap_port, imap_username = excluded.imap_username,
-      imap_password_encrypted = excluded.imap_password_encrypted, ${keep('imap_uidvalidity')}, ${keep('imap_last_uid')}, ${keep('imap_read_at')},
-      imap_state = NULL, imap_state_at = NULL, updated_at = excluded.updated_at
-  `, [id, workspaceId, mailbox.host, mailbox.port, mailbox.username, ciphertext,
+  await upsertOwnMailbox(db, workspaceId, 'smtp', [id, workspaceId, mailbox.host, mailbox.port, mailbox.username, ciphertext,
     imap?.host ?? null, imap?.port ?? null, imap ? mailbox.username : null, imapCiphertext, now, now])
   return id
 }
 
 const STATUS_FIELDS = 'id, smtp_host AS host, smtp_port AS port, smtp_username AS username'
-const SMTP_ROW = "FROM mailbox_connections WHERE tenant_id = ? AND provider = 'smtp'"
+const SMTP_ROW = `FROM mailbox_connections WHERE tenant_id = ? AND ${OWN_MAILBOX}`
+
+// One transaction: the other kind of own mailbox goes, and this one replaces any of its own kind.
+function upsertOwnMailbox(db: Db, workspaceId: string, provider: 'smtp' | 'outlook', values: (string | number | null)[]) {
+  const same = 'lower(mailbox_connections.imap_username) = lower(excluded.imap_username) AND lower(mailbox_connections.imap_host) = lower(excluded.imap_host)'
+  const keep = (column: string) => `${column} = CASE WHEN ${same} THEN mailbox_connections.${column} ELSE NULL END`
+  return db.tx(function* (t) {
+    yield* t.run(`DELETE FROM mailbox_connections WHERE tenant_id = ? AND ${OWN_MAILBOX} AND provider <> ?`, [workspaceId, provider])
+    yield* t.run(`
+      INSERT INTO mailbox_connections (id, tenant_id, provider, smtp_host, smtp_port, smtp_username,
+        smtp_password_encrypted, imap_host, imap_port, imap_username, imap_password_encrypted, created_at, updated_at)
+      VALUES (?, ?, '${provider}', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (tenant_id, provider) DO UPDATE SET id = excluded.id, smtp_host = excluded.smtp_host,
+        smtp_port = excluded.smtp_port, smtp_username = excluded.smtp_username,
+        smtp_password_encrypted = excluded.smtp_password_encrypted, imap_host = excluded.imap_host,
+        imap_port = excluded.imap_port, imap_username = excluded.imap_username,
+        imap_password_encrypted = excluded.imap_password_encrypted, ${keep('imap_uidvalidity')}, ${keep('imap_last_uid')}, ${keep('imap_read_at')},
+        imap_state = NULL, imap_state_at = NULL, updated_at = excluded.updated_at
+    `, values)
+  })
+}
+
+// A mailbox the person signed in to with Microsoft (Refs #2402), after dazl signed in to its outgoing server (and, when
+// `imap` is given, its incoming server) with the token that sign-in returned. Microsoft's refresh token is the only
+// secret kept. As with an app password, the read position stays when it is the same address and incoming server.
+export async function saveMicrosoftMailbox(db: Db, workspaceId: string, mailbox: { email: string; smtp: { host: string; port: number }; imap: { host: string; port: number } | null; refreshToken: string }, master?: Buffer): Promise<string> {
+  const id = randomUUID()
+  const now = new Date().toISOString()
+  const sealed = encryptSecret(mailbox.refreshToken, microsoftCredentialContext(workspaceId, id), master)
+  await upsertOwnMailbox(db, workspaceId, 'outlook', [id, workspaceId, mailbox.smtp.host, mailbox.smtp.port, mailbox.email, sealed,
+    mailbox.imap?.host ?? null, mailbox.imap?.port ?? null, mailbox.imap ? mailbox.email : null, null, now, now])
+  return id
+}
+
+// How the workspace's own mailbox signs in, or null when none is connected. Never the secret itself.
+export async function ownMailboxSignIn(db: Db, workspaceId: string): Promise<'app_password' | 'microsoft' | null> {
+  if (!(await tableExists(db, 'mailbox_connections'))) return null
+  const row = await db.get<{ provider: string }>(`SELECT provider ${SMTP_ROW}`, [workspaceId])
+  return row ? row.provider === 'outlook' ? 'microsoft' : 'app_password' : null
+}
 
 export async function smtpMailboxStatus(db: Db, workspaceId: string): Promise<MailboxStatus | null> {
   return await db.get<MailboxStatus>(`SELECT ${STATUS_FIELDS} ${SMTP_ROW}`, [workspaceId]) ?? null
@@ -123,7 +162,7 @@ export async function savedIncoming(db: Db, workspaceId: string, username: strin
 export async function imapReadingAddress(db: Db, workspaceId: string): Promise<string | null> {
   if (!(await tableExists(db, 'mailbox_connections'))) return null
   const row = await db.get<{ email: string | null }>(
-    `SELECT imap_username AS email ${SMTP_ROW} AND imap_host IS NOT NULL AND imap_password_encrypted IS NOT NULL`, [workspaceId])
+    `SELECT imap_username AS email ${SMTP_ROW} AND imap_host IS NOT NULL AND ${IMAP_SIGN_IN}`, [workspaceId])
   return row?.email ?? null
 }
 
@@ -132,12 +171,12 @@ export async function imapReadingAddress(db: Db, workspaceId: string): Promise<s
 export async function removeImapSettings(db: Db, workspaceId: string, id: string): Promise<boolean> {
   return (await db.run(`UPDATE mailbox_connections SET imap_host = NULL, imap_port = NULL, imap_username = NULL, imap_password_encrypted = NULL,
     imap_uidvalidity = NULL, imap_last_uid = NULL, imap_state = NULL, imap_state_at = NULL, imap_read_at = NULL, updated_at = ?
-    WHERE tenant_id = ? AND provider = 'smtp' AND id = ? AND imap_host IS NOT NULL`, [new Date().toISOString(), workspaceId, id])).changes === 1
+    WHERE tenant_id = ? AND ${OWN_MAILBOX} AND id = ? AND imap_host IS NOT NULL`, [new Date().toISOString(), workspaceId, id])).changes === 1
 }
 
 export async function loadSmtpMailbox(db: Db, workspaceId: string, id: string, master?: Buffer): Promise<Mailbox | null> {
   const row = await db.get<MailboxStatus & { ciphertext: string }>(
-    `SELECT ${STATUS_FIELDS}, smtp_password_encrypted AS ciphertext ${SMTP_ROW} AND id = ?`, [workspaceId, id],
+    `SELECT ${STATUS_FIELDS}, smtp_password_encrypted AS ciphertext FROM mailbox_connections WHERE tenant_id = ? AND provider = 'smtp' AND id = ?`, [workspaceId, id],
   )
   if (!row) return null
   return { host: row.host, port: row.port, username: row.username, password: decryptSecret(row.ciphertext, context(workspaceId, id), master) }

@@ -10,8 +10,11 @@ export function imapUnreadableLine(count: number): string | null {
     ? 'One message in your mailbox this week was too large for dazl to read, so it was skipped. Open your mailbox to check it: it may be a reply.'
     : `${count} messages in your mailbox this week were too large for dazl to read, so they were skipped. Open your mailbox to check them: one may be a reply.`
 }
-export function imapProblemLine(state: string | null | undefined): string | null {
+// signIn: how the mailbox was connected. A Microsoft mailbox (Refs #2402) is connected again by signing in again.
+export function imapProblemLine(state: string | null | undefined, signIn: 'app_password' | 'microsoft' | null = 'app_password'): string | null {
   if (!state || state === 'ok') return null
-  if (state === 'sign_in') return 'dazl could not read replies from your mailbox: it refused the app password on the last try. Follow-ups and automatic emails are on hold until replies can be read. Connect the mailbox again in Settings with a new app password.'
+  if (state === 'sign_in') return signIn === 'microsoft'
+    ? 'dazl could not read replies from your mailbox: Microsoft refused its sign-in on the last try. Follow-ups and automatic emails are on hold until replies can be read. In Settings, use Sign in with Microsoft again.'
+    : 'dazl could not read replies from your mailbox: it refused the app password on the last try. Follow-ups and automatic emails are on hold until replies can be read. Connect the mailbox again in Settings with a new app password.'
   return 'dazl could not read replies from your mailbox on its last try and will try again. Follow-ups and automatic emails are on hold until replies can be read. If this stays, check the incoming mail server in Settings and connect the mailbox again.'
 }
