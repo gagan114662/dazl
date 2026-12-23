@@ -10,6 +10,8 @@ export interface CompanyList { id: string; release: string; total: number; kept:
 export interface ListedCompany { id: string; name: string; category: string | null; website: string | null; own_site: boolean; listed_email: string | null; listed_phone: string | null; address: string | null; city: string | null; region: string | null; country: string | null; locations: number; sources: string[] }
 export const LIST_ATTRIBUTION = 'Overture Maps Foundation, overturemaps.org'
 export const LIST_PAGE = 50
+/** The most companies the search host sends in one answer (MAX_PAGE in ops/company_base.py, which refuses a larger ask). */
+export const HOST_PAGE = 400
 /** How many of the best companies the search takes for its research. */
 const FOR_RESEARCH = 400
 const MAX_PLACES = 6
