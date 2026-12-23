@@ -87,7 +87,7 @@ const OPT_OUT = words([
   // English
   'unsubscribe', 'remove me', 'stop (?:emailing|email|contacting|sending|messaging|reaching out)', 'do not (?:contact|email|reach out)', "don'?t (?:contact|email|reach out)", 'take me off', 'opt[- ]?out', 'cease',
   'never (?:contact|email|message) (?:me|us)', 'leave me alone', "(?:do not|don'?t) send (?:me |us )?(?:any )?(?:more )?(?:e-?mails?|messages?)",
-  'no more (?:e-?mails?|messages?)', 'take (?:me|us) out of', 'remove (?:my|our) (?:address|e-?mail)',
+  'no more (?:e-?mails?|messages?)', "(?:do not|don'?t) follow[- ]?up(?!\\s+(?:until|till|before|by|on|with))", "(?:do not|don'?t) send (?:me |us )?anything (?:else|more|further|again)", 'take (?:me|us) out of', 'remove (?:my|our) (?:address|e-?mail)',
   // Spanish, French, German, Portuguese, Italian, Dutch
   'dar(?:me)? de baja', 'darse de baja', 'no me (?:escriban?|contacte[ns]?|env[ií]e[ns]?)', 'el[ií]min(?:a|e|en)(?:me)? de (?:su|la|vuestra) lista', 'quitar(?:me)? de (?:su|la) lista',
   'd[ée]sinscri(?:re|vez|vez-moi|ption)', 'd[ée]sabonn(?:er|ez|ement)', 'retirez[- ]moi', "ne m'(?:[ée]crivez|contactez|envoyez) plus", 'ne plus me (?:contacter|[ée]crire)',
@@ -108,7 +108,7 @@ const NEGATIVE = words([
 // Might be an opt-out or a no, might not: a person reads it. "We're all set" and "I'm good" decline and also accept a
 // meeting ("all set for Tuesday at 2", #2562), so they hold the thread and suppress nothing.
 const AMBIGUOUS = words(['stop', 'stopp', 'remove', 'unsub\\p{L}*', 'spam', 'abuse', 'gdpr', 'dsgvo', 'rgpd', 'lgpd', 'baja', 'block(?:ed)?', 'blacklist', 'report(?:ed)? (?:you|this)', 'how did you get my',
-  "(?:we'?re|i'?m) (?:all )?(?:good|set)"])
+  "(?:we'?re|we are|i'?m|i am) (?:all )?(?:good|set)"])
 // Any negation or hedge anywhere in a reply that also says something positive ("Not really interested", "Please
 // dont call me", "Maybe interested later", "Why would I be interested?"): the positive wording cannot be trusted, so a
 // person reads it.
@@ -133,6 +133,7 @@ export function classifyReply(text: string, h: ReplyHeaders = {}, status: 'ok' |
 }
 function bodyClass(text: string, status: 'ok' | 'empty' | 'malformed'): ReplyClass {
   if (status !== 'ok' || !text.trim()) return 'uncertain'
+  text = text.replace(/\u2019/g, "'") // phones type a curly apostrophe
   if (OPT_OUT.test(text)) return 'opt_out'
   if (NEGATIVE.test(text)) return 'negative'
   if (AMBIGUOUS.test(text)) return 'uncertain'
