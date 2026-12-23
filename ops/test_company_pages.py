@@ -455,6 +455,20 @@ class HostileAndHandWritten(unittest.TestCase):
             self.assertEqual(pages.team_links(tag, site + '/'), [site + path], tag)
 
 
+    def test_a_listed_website_that_is_no_address_says_so_instead_of_ending_the_run(self):
+        # The list's websites are as their sources wrote them; one unclosed bracket raised out of read_site.
+        result, _ = read({}, '', scheme='', host='[accounting-firm.example')
+        self.assertEqual(result, {'status': 'no_address', 'url': 'https://[accounting-firm.example', 'pages': []})
+
+    def test_a_site_that_says_too_many_requests_is_not_asked_for_another_page(self):
+        log = []
+        home = (FIRST + REST).decode()
+        result, port = read({'/': (200, home, {}), '/our-team/': (429, 'Too many requests', {}), '/contact-us/': (200, CONTACT, {})},
+                            '/', log=log)
+        self.assertEqual((result['status'], len(result['pages'])), ('read', 1))
+        self.assertNotIn(f'localhost:{port}/contact-us/', log)
+
+
 class Keeping(unittest.TestCase):
     def test_the_cache_gives_back_each_page_as_sent_with_its_links_structured_data_and_protected_address(self):
         # On-page email reading needs what a text conversion drops: mailto and tel links, JSON-LD and Cloudflare-protected addresses.
