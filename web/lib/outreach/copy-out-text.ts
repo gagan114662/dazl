@@ -1,7 +1,7 @@
 // Copy-out (Refs #2198), client-safe: what the Outreach page puts on the clipboard and in the "Open in my email app" link
 // when no mailbox is connected and the person sends an approved email themselves. Plain text only; nothing here reads
 // the store or sends anything.
-import { RECIPIENT_COOLDOWN_WORDS, RECIPIENT_CONTACTED_SINCE_WORDS } from './recipient-cooldown.ts'
+import { ACCOUNT_COOLDOWN_WORDS, ACCOUNT_CONTACTED_SINCE_WORDS, RECIPIENT_COOLDOWN_WORDS, RECIPIENT_CONTACTED_SINCE_WORDS } from './recipient-cooldown.ts'
 
 export interface CopyOutEmail { to: string; subject: string; body: string }
 
@@ -50,7 +50,9 @@ export const COPY_OUT_WORDS: Record<string, string> = {
   changed_since_approval: 'The email changed after approval. Approve it again, then copy the new words.',
   suppressed: 'This address unsubscribed, so it will not be emailed.',
   recipient_cooldown: RECIPIENT_COOLDOWN_WORDS,
+  account_cooldown: ACCOUNT_COOLDOWN_WORDS,
   recipient_contacted_since_approval: RECIPIENT_CONTACTED_SINCE_WORDS,
+  account_contacted_since_approval: ACCOUNT_CONTACTED_SINCE_WORDS,
   copy_out_sequence: 'This email starts a 3-step sequence, which sends its later steps from a connected mailbox. Connect your mailbox to send it.',
   sender_identity_missing: 'Add your name and mailing address in the form at the top of this page first. They go at the end of the email.',
   converted: 'This person is already a customer, so no sales email goes to them.',

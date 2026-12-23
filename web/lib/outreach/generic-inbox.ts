@@ -7,9 +7,13 @@ const DESK_LOCAL = /^(?:founders?|cofounders?|owners?|management|leadership|dire
 // Translations of "general", "office", "contact" and "reception" are shared desks too.
 // Match the complete mailbox only, never a person's name containing one of these words.
 export const GENERAL_DESK = /^(?:geral|biuro|accueil|contato|oficina|receptie|kontakt|contacto)$/i
+// The desk a business prints for its customers to ask for work, a price or a visit (service@, dispatch@, quotes@). A shared desk like
+// info@, and the only address many trades and local services publish. Whole mailbox only. Support, billing, careers and the like are
+// other desks and stay refused by their own rule.
+export const CUSTOMER_DESK = /^(?:services?|dispatch|generalinfo|generalinquir(?:y|ies)|generalenquir(?:y|ies)|estimates?|estimating|quotes?|quotations?|orders?|customerservice|shop|store|showroom|workshop|projects?|scheduling|servicio|servicos?|servizio|atendimento|ventas|vendas|vendite|vertrieb|verkauf|verkoop|commercial|devis|presupuestos?|orcamentos?|preventivi|angebote?|offerte|segreteria|recepcion|recepcao|buero|zentrale)$/
 export function isGenericInbox(email: string | null | undefined): boolean {
   const local = (email ?? '').trim().toLowerCase().split('@')[0].split('+')[0].replace(/[._-]/g, '')
-  return !!local && (GENERIC_LOCAL.test(local) || DESK_LOCAL.test(local) || GENERAL_DESK.test(local))
+  return !!local && (GENERIC_LOCAL.test(local) || DESK_LOCAL.test(local) || GENERAL_DESK.test(local) || CUSTOMER_DESK.test(local))
 }
 
 // A name as an address can spell it. Letters an address cannot carry are written without their mark (Müller: muller) or the way the

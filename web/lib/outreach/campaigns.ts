@@ -11,7 +11,8 @@ import { reviewIsActionable, uncheckableCause } from '../lead-state.ts'
 import { discoverCounts, discoverLinkedIn, type DiscoverCounts } from '../discover/card.ts'
 import { DISCOVER_LEAD_COLUMNS, discoverNoTable, discoverStatesFromRows, discoverStatesOfDb, discoverStoredSql, type DiscoverStoredRow } from '../discover/state-db.ts'
 import { buyerUnreachable, buyerUnreachableFrom, buyerReachSql, noTable, type ReachRow } from '../people/buyer-reach.ts'
-import { listQual } from '../run-status.ts'
+import { listQual, publicPostNext } from '../run-status.ts'
+import type { DiscoverState } from '../discover/card.ts'
 import { approveBlockReason, manualDraftBlockReason, sendBlockReason } from './service.ts'
 import { readAccountZone } from '../account-zone.ts'
 
@@ -235,7 +236,7 @@ export function listCampaigns(db: Database.Database, tenantId: string, limit = 1
       sequence: { active: seq("'approved','active'"), stopped: seq("'replied','done','stopped'") },
       reply: { replied: an.replied, interested, bounced: an.bounced, optOuts: an.optOuts },
     }
-    return { ...c, next: checksPending(j, shown) ?? nextAction(c, undrafted) }
+    return { ...c, next: checksPending(j, shown) ?? nextAction(c, undrafted, publicPosts(dStates, byChecks)) }
   })
 }
 
@@ -244,9 +245,12 @@ const SETUP = new Set(['sender_identity_missing', 'gmail_not_connected'])
 
 const plural = (k: number, one: string, many: string) => `${k} ${k === 1 ? one : many}`
 
+const publicPosts = (states: ReadonlyMap<string, DiscoverState> | undefined, hidden: (id: string) => boolean): number =>
+  states ? [...states].filter(([id, state]) => state === 'ready_request' && !hidden(id)).length : 0
+
 // The one thing to do next for a campaign, in pipeline order. It never runs ahead of a gate: review comes before
 // drafting, approval before sending; the link goes to the page where that existing step and its checks live.
-export function nextAction(c: Omit<Campaign, 'next'>, undrafted: number): Campaign['next'] {
+export function nextAction(c: Omit<Campaign, 'next'>, undrafted: number, posts = 0): Campaign['next'] {
   const leadsHref = `/app/leads?job_id=${c.id}`
   if (c.status === 'pending' || c.status === 'running') return { label: 'Search still running', href: leadsHref }
   if (c.status === 'failed') return { label: c.error === 'cancelled' ? 'Search cancelled. Run it again if you still want it' : 'Search failed. Open it to see why', href: leadsHref }
@@ -269,6 +273,10 @@ export function nextAction(c: Omit<Campaign, 'next'>, undrafted: number): Campai
   if (heldReviewable > 0) return { label: `Review the source of ${plural(heldReviewable, 'lead', 'leads')} to confirm timing`, href: leadsHref }
   const heldEmails = c.outreach.draftsHeld + c.outreach.approvedHeld
   if (heldEmails > 0) return { label: `${plural(heldEmails, 'email is', 'emails are')} held: open Outreach to see why`, href: '/app/outreach' }
+  if (posts > 0 && c.qualification.unverified === 0) {
+    const { text: label, href } = publicPostNext(c.id, posts)
+    return { label, href }
+  }
   if (c.qualification.unverified > 0) return { label: `Check ${plural(c.qualification.unverified, 'unverified lead', 'unverified leads')} against their sources`, href: leadsHref }
   // New-engine leads whose proof is fine but nobody can be reached yet: they are not research, so the step is to open them.
   const noContact = c.qualification.noContact ?? 0
@@ -353,11 +361,15 @@ export async function historyCampaignsDb(db: Db, tenantId: string, jobIds: strin
     const qualification = { sourceChecked, confirmedByYou, needsReview, research, unverified, held: 0, heldResearch, heldResearchSourceChecked, rejected: all.length - allLive.length + (dc?.rejected ?? 0), heldByChecks, ...(dc ? { noContact: dc.no_contact, discover: dc } : {}) }
     const base = { id: j.id, query: j.query, status: j.status, error: j.error, created_at: j.created_at, discovery: { leads: found.length }, qualification }
     // The full card's next action exactly, wherever it needs no outreach read: a review a check can resolve comes first in nextAction; and a run
-    // where nothing passed (after listQual) and no email was ever written has no drafts, approvals, replies, draftable or timing-reviewable
-    // leads, so nextAction over zero outreach is the card's own step. Otherwise the campaign page holds the pipeline's next action.
+    // where nothing but public-post replies passed (after listQual) and no email was ever written has no email step to look up.
+    // Otherwise the campaign page holds the pipeline's next action.
     const q = listQual(qualification)
-    const exact = needsReview > 0 || (q.sourceChecked + q.confirmedByYou === 0 && !mailed.has(j.id))
-    const next = checksPending(j, shown) ?? (exact ? nextAction({ ...base, discovery: { candidates: null, leads: found.length }, contact: { withContact: 0, readyWithContact: 0, draftable: 0 }, outreach: { drafts: 0, approved: 0, sent: 0, draftsReady: 0, draftsSetup: 0, draftsHeld: 0, approvedReady: 0, approvedSetup: 0, approvedHeld: 0 }, sequence: { active: 0, stopped: 0 }, reply: { replied: 0, interested: 0, bounced: 0, optOuts: 0 } }, 0)
+    const posts = publicPosts(dStates, byChecks)
+    // A no-contact lead can still have a LinkedIn profile that the full Campaigns card gives priority to.
+    const passed = q.sourceChecked + q.confirmedByYou
+    const onlyPostRoutes = dc && posts > 0 && dc.no_contact === 0 && dc.ready_email === 0 && dc.ready_linkedin === 0 && passed === dc.ready
+    const exact = needsReview > 0 || (!mailed.has(j.id) && (posts > 0 ? onlyPostRoutes : passed === 0))
+    const next = checksPending(j, shown) ?? (exact ? nextAction({ ...base, discovery: { candidates: null, leads: found.length }, contact: { withContact: 0, readyWithContact: 0, draftable: 0 }, outreach: { drafts: 0, approved: 0, sent: 0, draftsReady: 0, draftsSetup: 0, draftsHeld: 0, approvedReady: 0, approvedSetup: 0, approvedHeld: 0 }, sequence: { active: 0, stopped: 0 }, reply: { replied: 0, interested: 0, bounced: 0, optOuts: 0 } }, 0, posts)
       : { label: 'Open its campaign', href: `/app/campaigns/${j.id}` })
     return { ...base, next }
   })

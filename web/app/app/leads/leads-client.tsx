@@ -24,6 +24,8 @@ import UsefulLead from './useful-lead'
 import { plainResearchText } from './plain-research-text'
 import { sourceQuoteDisplay } from './source-quote-display'
 import TrialRefusalNotice, { takeGoogleLinkResult } from '../trial-refusal-notice'
+import { acknowledged, count, HttpError, record, requestJson, UnexpectedResponse } from '../request-state'
+import { actionFailure } from '../action-failure'
 import { planInterestState, type PlanInterestState } from '@/lib/plan-interest-copy'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import Link from 'next/link'
@@ -123,6 +125,25 @@ interface CsvRow { domain: string; status: 'pending' | 'skipped' | 'queued' | 'r
 interface CsvBatch { batch_id: string; total: number; note: string | null; counts: Record<string, number>; rows: CsvRow[]; quota_stop?: boolean }
 interface CommenterRow { profile_url: string; name: string; name_source: 'csv' | 'derived'; title: string | null; company: string | null; lead_id: string | null }
 interface CommenterBatch { batch_id: string; context: string; total: number; note: string | null; job_id: string | null; rows: CommenterRow[] }
+const CSV_STATUSES = new Set<CsvRow['status']>(['pending', 'skipped', 'queued', 'running', 'done', 'failed'])
+const nullableString = (v: unknown): v is string | null => v === null || typeof v === 'string'
+const isCsvRow = (v: unknown): v is CsvRow => record(v) && typeof v.domain === 'string'
+  && CSV_STATUSES.has(v.status as CsvRow['status']) && nullableString(v.job_id) && (v.leads === null || count(v.leads))
+  && nullableString(v.error)
+const isCsvBatch = (v: unknown, id: string): v is CsvBatch => record(v) && v.batch_id === id && count(v.total)
+  && record(v.counts) && Object.values(v.counts).every(count) && nullableString(v.note)
+  && (v.quota_stop === undefined || typeof v.quota_stop === 'boolean') && Array.isArray(v.rows) && v.rows.every(isCsvRow)
+const isCommenterRow = (v: unknown): v is CommenterRow => record(v) && typeof v.profile_url === 'string'
+  && typeof v.name === 'string' && (v.name_source === 'csv' || v.name_source === 'derived') && nullableString(v.title)
+  && nullableString(v.company) && nullableString(v.lead_id)
+const isCommenterBatch = (v: unknown, id?: string): v is CommenterBatch => record(v)
+  && (id === undefined ? typeof v.batch_id === 'string' && v.batch_id.length > 0 : v.batch_id === id)
+  && typeof v.context === 'string' && count(v.total) && nullableString(v.note) && nullableString(v.job_id)
+  && Array.isArray(v.rows) && v.rows.every(isCommenterRow)
+const importReceipt = (v: unknown): v is Record<string, unknown> & { batch_id: string; accepted: number; overflow: number } =>
+  record(v) && typeof v.batch_id === 'string' && v.batch_id.length > 0 && count(v.accepted) && count(v.overflow)
+const invalidImportRows = (v: unknown) => Array.isArray(v)
+  ? v.filter((r): r is { line: string; reason: string } => record(r) && typeof r.line === 'string' && typeof r.reason === 'string') : []
 
 // #1037: the one person a lead names (lib/people/lead-person.ts), on a ready card and on a held row alike: name, title and a
 // LinkedIn or source link with its basis, or plainly "No buyer named yet" (children: what the row offers next to that text).
@@ -412,70 +433,111 @@ export default function LeadsClient() {
   const removeMonitor = (id: string) => mutateMonitor(id, { method: 'DELETE' }, 'delete')
   const [csvBatch, setCsvBatch] = useState<CsvBatch | null>(null)
   const [csvNote, setCsvNote] = useState('')
-  const [csvInvalid, setCsvInvalid] = useState<{ line: string; reason: string }[]>([])
+  const [csvResumeError, setCsvResumeError] = useState('')
+  const [csvInvalid, setCsvInvalid] = useState<ReturnType<typeof invalidImportRows>>([])
   const [csvBusy, setCsvBusy] = useState(false)
+  const csvInput = useRef<HTMLInputElement>(null)
+  const [csvRetry, setCsvRetry] = useState<File | null>(null)
   async function importCsv(file: File) {
-    setCsvNote(''); setCsvInvalid([]); setCsvBusy(true)
-    const text = await file.text().catch(() => '')
-    const r = await fetch('/api/scan/csv', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ csv: text }) })
-    const j = await r.json().catch(() => ({}))
-    setCsvBusy(false)
-    if (!r.ok) {
-      setCsvNote(j.error === 'pro_only' ? `Bulk import is a Pro feature. ${proNote(billing)}` : j.error === 'no_api_key' ? 'Bulk import is not available right now. Try again later.' : j.error === 'No valid domains found' ? 'No valid domains found - one domain per line, like acme.com.' : j.error || 'Could not import the file')
-      if (Array.isArray(j.invalid)) setCsvInvalid(j.invalid)
-      return
-    }
-    setCsvInvalid(j.invalid ?? [])
-    setCsvNote(`${j.accepted} domain${j.accepted === 1 ? '' : 's'} imported${j.overflow ? `, first ${j.max_domains} only` : ''}. Each runs as one scan and counts toward your monthly scans.${j.message ? ` ${j.message}.` : ''}`)
-    void pollCsv(j.batch_id)
+    if (csvBusy) return
+    setCsvNote(''); setCsvResumeError(''); setCsvInvalid([]); setCsvBusy(true)
+    try {
+      const text = await file.text().catch(() => null)
+      if (text === null) { setCsvRetry(file); setCsvNote('Could not read the file. Try again or choose another file.'); return }
+      const r = await fetch('/api/scan/csv', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ csv: text }) })
+      const j: unknown = await r.json().catch(() => null)
+      if (!r.ok) {
+        const e = new HttpError(r.status, j)
+        const note = e.message === 'pro_only' ? `Bulk import is a Pro feature. ${proNote(billing)}` : e.message === 'no_api_key' ? 'Bulk import is not available right now. Try again later.' : e.message === 'No valid domains found' ? 'No valid domains found - enter one company domain per line.' : actionFailure('the file was imported', e)
+        setCsvRetry(file)
+        setCsvNote(note)
+        if (record(j)) setCsvInvalid(invalidImportRows(j.invalid))
+        return
+      }
+      if (!importReceipt(j) || (j.overflow && !count(j.max_domains))) throw new UnexpectedResponse()
+      setCsvRetry(null)
+      if (csvInput.current) csvInput.current.value = ''
+      setCsvInvalid(invalidImportRows(j.invalid))
+      setCsvNote(`${j.accepted} domain${j.accepted === 1 ? '' : 's'} imported${j.overflow ? `, first ${j.max_domains} only` : ''}. Each runs as one scan and counts toward your monthly scans.${typeof j.message === 'string' && j.message ? ` ${j.message}.` : ''}`)
+      void pollCsv(j.batch_id)
+    } catch (e) {
+      setCsvRetry(file)
+      setCsvNote(actionFailure('the file was imported', e))
+    } finally { setCsvBusy(false) }
   }
   async function pollCsv(batchId: string) {
     const r = await fetch(`/api/scan/csv/${batchId}`).catch(() => null)
-    if (r?.ok) setCsvBatch(await r.json())
+    const j: unknown = r?.ok ? await r.json().catch(() => null) : null
+    if (isCsvBatch(j, batchId)) setCsvBatch(j)
   }
   const [cmtBatch, setCmtBatch] = useState<CommenterBatch | null>(null)
   const [cmtNote, setCmtNote] = useState('')
-  const [cmtInvalid, setCmtInvalid] = useState<{ line: string; reason: string }[]>([])
+  const [cmtDeleteError, setCmtDeleteError] = useState('')
+  const [cmtInvalid, setCmtInvalid] = useState<ReturnType<typeof invalidImportRows>>([])
   const [cmtBusy, setCmtBusy] = useState(false)
   const [cmtText, setCmtText] = useState('')
   const [cmtContext, setCmtContext] = useState('')
   async function importCommenters() {
-    setCmtNote(''); setCmtInvalid([]); setCmtBusy(true)
-    const r = await fetch('/api/scan/commenters', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ csv: cmtText, context: cmtContext }) })
-    const j = await r.json().catch(() => ({}))
-    setCmtBusy(false)
-    if (!r.ok) {
-      setCmtNote(j.error === 'pro_only' ? `Commenter import is a Pro feature. ${proNote(billing)}` : j.error || 'Could not import')
-      if (Array.isArray(j.invalid)) setCmtInvalid(j.invalid)
-      return
-    }
-    setCmtInvalid(j.invalid ?? [])
-    setCmtNote(`${j.accepted} ${j.accepted === 1 ? 'person' : 'people'} imported${j.overflow ? `, first ${j.max_profiles} only` : ''}. They are in the table below; company enrichment runs in the background.${j.mode === 'urls' ? ' Names guessed from the link are marked derived.' : ''}`)
-    setCmtText('')
-    void pollCommenters(j.batch_id)
+    if (cmtBusy) return
+    setCmtNote(''); setCmtDeleteError(''); setCmtInvalid([]); setCmtBusy(true)
+    try {
+      const r = await fetch('/api/scan/commenters', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ csv: cmtText, context: cmtContext }) })
+      const j: unknown = await r.json().catch(() => null)
+      if (!r.ok) {
+        const e = new HttpError(r.status, j)
+        setCmtNote(e.message === 'pro_only' ? `Commenter import is a Pro feature. ${proNote(billing)}` : actionFailure('the commenters were imported', e))
+        if (record(j)) setCmtInvalid(invalidImportRows(j.invalid))
+        return
+      }
+      if (!importReceipt(j) || (j.overflow && !count(j.max_profiles))) throw new UnexpectedResponse()
+      setCmtInvalid(invalidImportRows(j.invalid))
+      setCmtNote(`${j.accepted} ${j.accepted === 1 ? 'person' : 'people'} imported${j.overflow ? `, first ${j.max_profiles} only` : ''}. They are in the table below; company enrichment runs in the background.${j.mode === 'urls' ? ' Names guessed from the link are marked derived.' : ''}`)
+      setCmtText(current => current === cmtText ? '' : current)
+      void pollCommenters(j.batch_id)
+    } catch (e) {
+      setCmtNote(actionFailure('the commenters were imported', e))
+    } finally { setCmtBusy(false) }
   }
   async function pollCommenters(batchId: string) {
     const r = await fetch(`/api/scan/commenters/${batchId}`).catch(() => null)
-    if (r?.ok) setCmtBatch(await r.json())
+    const j: unknown = r?.ok ? await r.json().catch(() => null) : null
+    if (isCommenterBatch(j, batchId)) setCmtBatch(j)
   }
   async function deleteCommenters() {
-    if (!cmtBatch) return
-    setCmtBusy(true)
-    const r = await fetch(`/api/scan/commenters/${cmtBatch.batch_id}`, { method: 'DELETE', headers: { 'content-type': 'application/json' } })
-    setCmtBusy(false)
-    if (r.ok) { setCmtBatch(null); setCmtNote('Batch deleted - its leads and enrichments are gone.') }
-    else setCmtNote('Could not delete the batch')
+    if (!cmtBatch || cmtBusy) return
+    setCmtBusy(true); setCmtDeleteError('')
+    try {
+      await requestJson(`/api/scan/commenters/${cmtBatch.batch_id}`, acknowledged, { method: 'DELETE', headers: { 'content-type': 'application/json' } })
+      setCmtBatch(null); setCmtNote('Batch deleted - its leads and enrichments are gone.')
+    } catch (e) {
+      if (e instanceof HttpError && e.status === 404 && e.message === 'Not found') {
+        setCmtBatch(current => current?.batch_id === cmtBatch.batch_id ? null : current)
+        setCmtNote('That batch is no longer available in this workspace.')
+      } else setCmtDeleteError(actionFailure('the batch was deleted', e))
+    } finally { setCmtBusy(false) }
   }
-  useEffect(() => { void fetch('/api/scan/commenters').then(r => r.ok ? r.json() : null).then(j => { if (j?.batch) setCmtBatch(j.batch) }).catch(() => {}) }, [])
+  useEffect(() => { void fetch('/api/scan/commenters').then(r => r.ok ? r.json() : null).then((j: unknown) => {
+    if (record(j) && isCommenterBatch(j.batch)) setCmtBatch(j.batch)
+  }).catch(() => {}) }, [])
 
   async function resumeCsv() {
-    if (!csvBatch) return
-    setCsvBusy(true)
-    const r = await fetch(`/api/scan/csv/${csvBatch.batch_id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
-    const j = await r.json().catch(() => ({}))
-    setCsvBusy(false)
-    if (!r.ok) { setCsvNote(j.error === 'quota_exceeded' ? 'Monthly scans are used up.' : j.error === 'batch_budget_unknown' ? (j.message || 'This batch cannot be resumed. Re-import the file to run the remaining domains.') : j.error || 'Could not resume'); return }
-    setCsvBatch(j)
+    if (!csvBatch || csvBusy) return
+    setCsvBusy(true); setCsvResumeError('')
+    try {
+      const r = await fetch(`/api/scan/csv/${csvBatch.batch_id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+      const body: unknown = await r.json().catch(() => null)
+      if (!r.ok) {
+        const j = record(body) ? { error: body.error, message: typeof body.message === 'string' ? body.message : '' } : {}
+        setCsvResumeError(j.error === 'quota_exceeded' ? 'Monthly scans are used up.' : j.error === 'batch_budget_unknown' ? (j.message || 'This batch cannot be resumed. Re-import the file to run the remaining domains.')
+          : j.error === 'pro_only' ? `Bulk import is a Pro feature. ${proNote(billing)}` : j.error === 'no_api_key' ? 'Bulk import is not available right now. Try again later.'
+            : actionFailure('the import resumed', new HttpError(r.status, body)))
+        return
+      }
+      if (!isCsvBatch(body, csvBatch.batch_id)) throw new UnexpectedResponse()
+      setCsvBatch(body)
+    } catch (e) {
+      setCsvResumeError(actionFailure('the import resumed', e))
+    } finally { setCsvBusy(false) }
   }
   // The cards open on what is left to decide; an approved card moves to Approved (it became a draft) and a rejected one to
   // Rejected (it leaves the list), each with a one-line result above the list.
@@ -1376,8 +1438,10 @@ export default function LeadsClient() {
                 <summary className="cursor-pointer text-gray-400">Bulk import company domains (Pro)</summary>
                 <div className="card p-4 mt-2">
                   <p className="text-gray-500 text-xs mb-2">A CSV or text file with one company domain per line, up to 50. Each domain runs as its own scan - contacts and signals land in the table below. Blank rows are skipped; bad rows are flagged.</p>
-                  <input type="file" accept=".csv,.txt,text/csv,text/plain" disabled={csvBusy} onChange={e => { const f = e.target.files?.[0]; if (f) void importCsv(f); e.target.value = '' }} className="text-xs text-gray-300 file:mr-3 file:font-mono file:uppercase file:text-xs file:border file:border-black file:px-2 file:py-1 file:bg-transparent file:text-white hover:file:bg-black" />
-                  {csvNote && <p className="text-xs text-gray-400 mt-2">{csvNote}</p>}
+                  {/* Browsers omit change when the same file is picked again. Keep the retry file separately. */}
+                  <input ref={csvInput} type="file" accept=".csv,.txt,text/csv,text/plain" disabled={csvBusy} onClick={e => { e.currentTarget.value = '' }} onChange={e => { const f = e.target.files?.[0]; if (f) void importCsv(f) }} className="text-xs text-gray-300 file:mr-3 file:font-mono file:uppercase file:text-xs file:border file:border-black file:px-2 file:py-1 file:bg-transparent file:text-white hover:file:bg-black" />
+                  {csvNote && <p role="status" className="text-xs text-[var(--ink-2)] mt-2">{csvNote}</p>}
+                  {csvRetry && <button className="underline mt-2" disabled={csvBusy} onClick={() => void importCsv(csvRetry)}>Retry import</button>}
                   {csvInvalid.length > 0 && (
                     <div className="mt-2">
                       <p className="text-xs text-yellow-500">Skipped {csvInvalid.length} invalid row{csvInvalid.length === 1 ? '' : 's'}:</p>
@@ -1391,6 +1455,7 @@ export default function LeadsClient() {
                         <span>{csvBatch.total} domains: {(['done','running','queued','failed','pending'] as const).filter(k => csvBatch.counts[k]).map(k => `${csvBatch.counts[k]} ${k === 'pending' ? 'waiting' : k}`).join(', ')}</span>
                         {(csvBatch.counts.pending ?? 0) > 0 && !csvActive && <button onClick={() => void resumeCsv()} disabled={csvBusy} className="font-mono text-xs uppercase border border-black px-2 py-1 hover:bg-black hover:text-white">Resume</button>}
                       </div>
+                      {csvResumeError && <p role="alert" className="text-xs text-dazl-alert mb-1">{csvResumeError}</p>}
                       {csvBatch.note && <p className="text-xs text-yellow-500 mb-1">{csvBatch.note}</p>}
                       <div className="divide-y divide-white/5 border-t border-white/5">
                         {csvBatch.rows.map(r => (
@@ -1419,7 +1484,7 @@ export default function LeadsClient() {
                     <span className="text-gray-500 text-xs" data-testid="import-cost">Paid enrichment: if an Apollo or People Data Labs key is enabled in Settings, Import uses it automatically - 1 credit per company, up to 50 companies, plus a people search per company that your provider may also bill. With no key enabled, only free sources are used.</span>
                     <label className="text-xs text-gray-400 underline cursor-pointer">or upload a file<input type="file" accept=".csv,.txt,text/csv,text/plain" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) void f.text().then(t => setCmtText(t)); e.target.value = '' }} /></label>
                   </div>
-                  {cmtNote && <p className="text-xs text-gray-400 mt-2">{cmtNote}</p>}
+                  {cmtNote && <p role="status" className="text-xs text-[var(--ink-2)] mt-2">{cmtNote}</p>}
                   {cmtInvalid.length > 0 && (
                     <div className="mt-2">
                       <p className="text-xs text-yellow-500">Skipped {cmtInvalid.length} invalid row{cmtInvalid.length === 1 ? '' : 's'}:</p>
@@ -1433,6 +1498,7 @@ export default function LeadsClient() {
                         <span>{cmtBatch.total} imported: {cmtBatch.context}</span>
                         <button onClick={() => void deleteCommenters()} disabled={cmtBusy} className="font-mono text-xs uppercase border border-red-900 text-red-400 px-2 py-1 hover:bg-red-900 hover:text-white">Delete batch</button>
                       </div>
+                      {cmtDeleteError && <p role="alert" className="text-xs text-dazl-alert mb-1">{cmtDeleteError}</p>}
                       <div className="divide-y divide-white/5 border-t border-white/5">
                         {cmtBatch.rows.map(r => (
                           <div key={r.profile_url} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5 text-xs">
@@ -1650,10 +1716,11 @@ export default function LeadsClient() {
             const pending = currentRuns === null && o.kind !== 'running' && o.kind !== 'enriching'
             const run = h.run, pill = pending ? 'Checking...' : run.tag
             const tone: Tone = pending ? 'grey' : runTone(run)
+            const scanHref = `/app/leads?job_id=${j.id}`
             return (
               <div key={j.id} className="card p-4 sm:p-5 flex flex-col" data-testid="past-scan" data-outcome={o.kind} data-current={pending ? 'pending' : h.current ? 'yes' : 'recorded'}>
                 <div className="flex items-start justify-between gap-3 mb-2">
-                  <a href={`/app/leads?job_id=${j.id}`} className="block min-w-0">
+                  <a href={scanHref} className="block min-w-0">
                     <div className="font-semibold leading-snug line-clamp-2" data-testid="past-scan-title">
                       {j.test_only && <span className="text-[var(--ink-3)]">test only · </span>}
                       {j.query ?? (j.csv_domain ? `CSV import: ${j.csv_domain}` : j.business_name)}
@@ -1669,8 +1736,12 @@ export default function LeadsClient() {
                 {/* dazl-qa#14: a past scan that was cut short says so on its card, in plain sight, with the cause */}
                 {!pending && <PartialMark cause={run.partial} className="mb-3 -mt-1" />}
                 <div className="mt-auto flex flex-wrap gap-2">
-                  <a className="btn-ghost btn-sm" href={`/app/leads?job_id=${j.id}`}>{interrupted && j.lead_count > 0 ? 'Review saved leads' : 'Open'}</a>
-                  {!pending && h.next && (h.next.rerun ? <RetrySearch jobId={j.id} label={h.next.text} className="btn-ghost btn-sm" wrap="" testid="next-step" /> : h.next.href ? <GoLink className="btn-ghost btn-sm" href={h.next.href} testid="next-step">{h.next.text}</GoLink> : <span className="text-xs text-[var(--ink-2)] self-center" data-testid="next-step">{h.next.text}</span>)}
+                  <a className="btn-ghost btn-sm" href={scanHref}>{interrupted && j.lead_count > 0 ? 'Review saved leads' : 'Open'}</a>
+                  {/* Leads reads job_id on mount, so opening a saved scan from this page needs a document navigation. */}
+                  {!pending && h.next && (h.next.rerun ? <RetrySearch jobId={j.id} label={h.next.text} className="btn-ghost btn-sm" wrap="" testid="next-step" />
+                    : h.next.href === scanHref ? <a className="btn-ghost btn-sm" href={scanHref} data-testid="next-step">{h.next.text}</a>
+                    : h.next.href ? <GoLink className="btn-ghost btn-sm" href={h.next.href} testid="next-step">{h.next.text}</GoLink>
+                    : <span className="text-xs text-[var(--ink-2)] self-center" data-testid="next-step">{h.next.text}</span>)}
                 </div>
               </div>
             )
