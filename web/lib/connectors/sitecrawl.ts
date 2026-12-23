@@ -43,7 +43,7 @@ import { atsGtmBoard } from '../signals/ats-gtm.ts'
 import { roleContradicted, roleEndedByDate, titleMatches } from '../people/rank.ts'
 import { findJobBankEmployerSite } from '../discover/jobbank-employer-site.ts'
 import { placeAgreement, cityScoped, geoTerms, ownProbePlace, US_STATES, wholeUs } from '../scan/place-agreement.ts'
-import { isCountryOrRegion, resolveSegment, regionOf, trimCanadianPostalTail } from '../scan/countries.ts'
+import { countryOnlyWithPostalRegions, isCountryOrRegion, resolveSegment, regionOf, trimCanadianPostalTail } from '../scan/countries.ts'
 import { candidateDomainSuffixes, countryDomainHints } from './country-domain-hints.ts'
 import { addressAgreement, streetKeys, firstPlaceLabel, leadPlaceLabel, recordContactRejection } from '../scan/contact-agreement.ts'
 
@@ -2173,7 +2173,7 @@ export function crawlEligibleHolds(): string[] {
   return [...new Set(['outside_window_undated', ...SEARCHABLE_HOLDS])].filter(r => !EVENT_OVER_HOLDS.has(r))
 }
 
-export async function crawlJob(db: Database.Database, tenantId: string, jobId: string, deps: { citedUrls?: string[]; textSites?: { company: string; website: string; leadId?: string }[]; allowContact?: (leadId: string, site: string, value: { name?: string; email?: string | null } | 'site' | 'people') => boolean; buyerCitedUrls?: readonly string[]; atsLookup?: boolean; atsFetch?: typeof fetch; redirectOf?: (host: string) => Promise<string | null>; get?: Get; gapMs?: number; env?: Record<string, string | undefined>; now?: number; leads?: { id: string; company: string; source_url: string; review_reason?: string | null; signal?: string | null; evidence_excerpt?: string | null }[]; skipEvidenceFetch?: boolean; signal?: AbortSignal; concurrency?: number; nativeOnly?: boolean; companyFirstContacts?: boolean; onlySite?: string; phoneOnlyIds?: ReadonlySet<string>; onBuyerRead?: (event: { site: string; pages: number; stored: number }) => void; onContactReadComplete?: (leadId: string) => void; findSites?: ((company: string, where: string[], leadId: string) => Promise<string[]>) & { recordSite?: (site: string, company: string) => boolean } } = {}): Promise<void> {
+export async function crawlJob(db: Database.Database, tenantId: string, jobId: string, deps: { citedUrls?: string[]; textSites?: { company: string; website: string; leadId?: string }[]; allowContact?: (leadId: string, site: string, value: { name?: string; email?: string | null } | 'site' | 'people') => boolean; buyerCitedUrls?: readonly string[]; atsLookup?: boolean; atsFetch?: typeof fetch; redirectOf?: (host: string) => Promise<string | null>; get?: Get; gapMs?: number; env?: Record<string, string | undefined>; now?: number; leads?: { id: string; company: string; source_url: string; review_reason?: string | null; signal?: string | null; evidence_excerpt?: string | null }[]; skipEvidenceFetch?: boolean; signal?: AbortSignal; concurrency?: number; nativeOnly?: boolean; companyFirstContacts?: boolean; onlySite?: string; hasOnlySiteReview?: (leadId: string) => boolean; phoneOnlyIds?: ReadonlySet<string>; onBuyerRead?: (event: { site: string; pages: number; stored: number }) => void; onContactReadComplete?: (leadId: string) => void; findSites?: ((company: string, where: string[], leadId: string) => Promise<string[]>) & { recordSite?: (site: string, company: string) => boolean } } = {}): Promise<void> {
   try {
     if (!sitecrawlEnabled(deps.env)) return
     // Caller-supplied jobs and lead subsets are not an ownership boundary. Fail closed before any network or write.
@@ -2229,7 +2229,6 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         }
       }
     } catch { /* no ICP: evidence places only */ }
-    const countryWide = where.length > 0 && where.every(place => resolveSegment(place, true) !== null)
     // The display-only importer is optional. A missing policy must not erase ordinary crawl geography.
     let publishedDisplayOnly = false
     if (!companyFirstContacts && nativeOnly && !deps.leads) publishedDisplayOnly = qaClaudeOnlyJob(ownedJob.run_budget)
@@ -2248,6 +2247,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
     // Email finder part 1 (off by default): personal local parts published on each confirmed site, never shown or sent.
     const localsBySite = new Map<string, Set<string>>()
     const displaySeenBySite = new Map<string, Map<string, { address: string; url: string; ctx: AddressContext[]; literalLocals?: Set<string> }>>()
+    const countryWide = countryOnlyWithPostalRegions(where)
     const displayCountry = publishedDisplayOnly ? publishedDisplayCountry(where) : null
     if (displayCountry) withdrawPublishedDisplay(db, tenantId, leads.map(l => l.id))
     const seenBySite = new Map<string, Map<string, { address: string; url: string; ctx?: AddressContext[] }>>() // email finder: printed addresses + page
@@ -2799,8 +2799,14 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
           }
         }
         // A national place match can place a business but cannot tell two namesakes apart.
-        // Unlike a source-backed candidate, a name probe needs a current review of this lead and domain.
         if (companyFirstContacts && guessed && countryWide && (r.reason === 'ok' || r.reason === 'none_published') && currentReviewedDomain(db, tenantId, l.id) !== cand) {
+          // A targeted read can carry fresh first-party evidence even when its candidate is classified as a name probe.
+          const source = deps.onlySite === cand && ev?.status === 200 && ev.finalUrl === l.source_url ? ev : null
+          const proof = source ? URL.parse(source.finalUrl) : null
+          if (source && proof?.protocol === 'https:' && !proof.username && !proof.password && !proof.port &&
+              proof.hostname.replace(/^www\./, '') === cand && ownSiteHost(proof.href) === cand &&
+              nameOnPage(l.company, norm(source.text ?? plainText(source.body)), homeHeading(source.body))) break
+          if (deps.onlySite === cand && deps.hasOnlySiteReview?.(l.id)) break
           const reason = 'contact rejected: no evidence ties the guessed website to the lead company'
           audit(db, { tenantId, connector: 'sitecrawl', jobId, lookup: cand, status: reason, results: 0 })
           recordContactRejection(db, tenantId, l.id, { connector: 'sitecrawl', reason, sourceUrl: `https://${cand}/` })
