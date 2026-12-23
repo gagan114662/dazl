@@ -292,7 +292,7 @@ class AuthenticatedGateway(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(contract.get('tool_calls'), False)
             self.assertEqual(contract.get('retries'), 0)
             self.assertIs(contract.get('subscription_auth'), False)
-            # The app asks a team read only of a gateway that offers it, on a model the gateway serves.
+            # The gateway says it answers team reads, and names the small model among those it serves.
             self.assertEqual(contract.get('team_read'), 'v1')
             self.assertIn('claude-haiku-4-5', contract.get('models'))
             result = await client.post('/api/hermes/analyze', headers=headers, json={'prompt': 'fixture', 'model': gateway.MODEL, 'max_tokens': 1024})
@@ -868,6 +868,11 @@ class ClaudeCodeRoute(unittest.TestCase):
         command = seen[0][0]
         self.assertEqual(command[command.index('--model') + 1], 'claude-haiku-4-5')
         self.assertNotIn('--json-schema', command)
+        # Any other kind runs on the gateway's own model, whatever it names.
+        run, seen = self.run_with(self.stream(self.INIT, self.RESULT))
+        gateway.claude_code_complete({'prompt': 'x', 'model': 'claude-haiku-4-5', 'response_kind': 'buyer_company_kinds'}, run=run, environ=self.ENV)
+        command = seen[0][0]
+        self.assertEqual(command[command.index('--model') + 1], gateway.CLAUDE_CODE_MODEL)
 
     def test_the_model_asked_is_the_one_the_gateway_says_it_serves(self):
         # dazl stops a search whose answer comes from a model it has no price for.

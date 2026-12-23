@@ -79,12 +79,13 @@ def serve(routes, asked=None):
     return TestServer(app, host='127.0.0.1')
 
 
-def read(routes, path):
-    """read_site through a session with the module's own limits that may reach this computer, which Web's resolver refuses."""
+def read(routes, path, scheme='http://'):
+    """read_site of the website {scheme}localhost:{port}{path}, through a session with the module's own limits that may reach this
+    computer, which Web's resolver refuses."""
     async def go():
         async with serve(routes) as server:
             async with pages.client(aiohttp.ThreadedResolver()) as session:
-                return await pages.read_site(f'http://localhost:{server.port}{path}', partial(pages.fetch, session)), server.port
+                return await pages.read_site(f'{scheme}localhost:{server.port}{path}', partial(pages.fetch, session)), server.port
 
     return asyncio.run(go())
 
@@ -124,6 +125,29 @@ class Sites(unittest.TestCase):
                  'content="text/html; charset=UTF-8"><meta name="robots" content="noindex,nofollow"></head><body></body></html>')
         result, port = read({'/': (403, check, {})}, '/')
         self.assertEqual(result, {'status': 'http_403', 'url': f'http://localhost:{port}/', 'pages': []})
+
+
+    def test_a_site_that_answers_only_over_http_is_read_over_http(self):
+        # A hand check of 30 sites that a 523-site run left unread found 6 that answer only over http. A website listed with no scheme
+        # is asked over https first; this server speaks only plain http, so that handshake fails.
+        home = (FIRST + REST).decode()
+        result, port = read({'/': (200, home, {})}, '/', scheme='')
+        root = f'http://localhost:{port}/'
+        self.assertEqual(result, {'status': 'read', 'url': root, 'pages': [{'url': root, 'html': home}]})
+
+    def test_a_page_ten_redirects_away_is_read_and_one_eleven_away_is_not(self):
+        # The same hand check found 7 live sites behind more than two redirects. Up to ten are followed.
+        page = '<html><body><p>Bookkeeping and payroll for small businesses.</p></body></html>'
+
+        def chain(hops):
+            moves = {f'/hop/{n}': (302, '', {'Location': f'/hop/{n + 1}'}) for n in range(hops)}
+            return {**moves, f'/hop/{hops}': (200, page, {})}
+
+        ten, port = read(chain(10), '/hop/0')
+        eleven, port_eleven = read(chain(11), '/hop/0')
+        end = f'http://localhost:{port}/hop/10'
+        self.assertEqual(ten, {'status': 'read', 'url': end, 'pages': [{'url': end, 'html': page}]})
+        self.assertEqual(eleven, {'status': 'redirects', 'url': f'http://localhost:{port_eleven}/hop/0', 'pages': []})
 
 
 class Safety(unittest.TestCase):

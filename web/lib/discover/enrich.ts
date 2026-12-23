@@ -285,7 +285,7 @@ function namesakeNearer(field: string, buyer: string, local: string): boolean {
 // Pages often run cards together on one line ("Dana Ruiz Owner Diego (Dee) Ruiz Designer"), so every two capitalised words side by
 // side are read as a name, with a nickname in brackets or quotes or an initial allowed between them.
 const NAME_GAP = /^[^\S\n]+(?:(?:[("“'‘](\p{Lu}[\p{L}’'-]*)[)"”'’]|\p{Lu}\.)[^\S\n]+)?$/u
-function otherPersonFits(text: string, buyer: string, email: string): boolean {
+export function otherPersonFits(text: string, buyer: string, email: string): boolean {
   const local = email.split('@')[0].replace(/\d+$/, ''), source = text.normalize('NFC')
   const fits = (name: string) => nameSpellings(name).some(parts => nameBound(local, parts.join(' ')))
   const buyerWords = nameSpellings(buyer), own = new Set(buyerWords.flat())
@@ -516,7 +516,20 @@ export function directEmployerConflict(company: string, buyer: string, title: st
     const a = entity(company), b = entity(employer)
     return a.core !== b.core || (!!a.form && !!b.form && a.form !== b.form)
   }
-  if (page.structured_contacts?.some(record => samePerson(buyer, record.name) && record.email?.toLowerCase() === address && !!record.employer && different(record.employer))) return true
+  const pageHost = (host(page.url) ?? '').replace(/[^a-z0-9]/g, '')
+  const personKey = fold(buyer).replace(/[^a-z0-9]/g, '')
+  const ownPage = (!!page.title && fold(page.title).trim() === fold(company).trim()) || siteNamesCompany(company, host(page.url) ?? '', '') || (containsPhrase(company, buyer) && !!personKey && pageHost.includes(personKey) && containsPhrase(text, company))
+  // Only a relationship the buyer's own page states relates an outside employer. Without one, a named agent's
+  // brokerage mailbox is omitted: a missing address is safer than a wrong recipient.
+  const related = (name: string) => {
+    if (!bound(text) || !ownPage) return false
+    const parentInEntry = [...aroundName(text, buyer, 300)].some(({ after }) => {
+      const end = after.toLowerCase().indexOf(address)
+      return end >= 0 && containsPhrase(after.slice(0, end).split(/(?<=[.!?])\s+/u)[0], `parent company ${name}`)
+    })
+    return parentInEntry || containsPhrase(text, `${company} is affiliated with ${name}`) || containsPhrase(text, `${company} is a subsidiary of ${name}`) || containsPhrase(text, `${name} is the parent company of ${company}`)
+  }
+  if (page.structured_contacts?.some(record => samePerson(buyer, record.name) && record.email?.toLowerCase() === address && !!record.employer && different(record.employer) && !related(record.employer))) return true
   if (!bound(text)) return false
   const role = title?.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const pattern = role ? new RegExp(`\\b${role}\\s+(?:at|with|for)\\s+(?:the\\s+)?([^.;\\n]{2,120})`, 'i') : null
@@ -526,19 +539,18 @@ export function directEmployerConflict(company: string, buyer: string, title: st
     if (!next || next[0].toLowerCase() !== address) return false
     const sentence = after.slice(0, next.index).split(/(?<=[.!?])\s+/u)[0]
     const match = pattern?.exec(sentence) ?? stated.exec(sentence)
-    if (!match || /\b(?:former|formerly|retired|emeritus)\b[^.;]{0,40}$/i.test(sentence.slice(0, match.index))) return false
+    if (!match) return false
+    const rolePhrase = match[0].slice(0, -match[1].length)
+    if (/\b(?:former|formerly|previously|past|retired|emeritus)\b/i.test(sentence.slice(0, match.index) + rolePhrase)) return false
     const employer = match[1].split('|')[0].trim()
     const first = [...employer][0]
     const name = entity(employer), buyerName = entity(company)
     const ownTradeName = containsPhrase(text, `${company} trading as ${employer}`) || (!name.form && buyerName.core.startsWith(`${name.core} `))
-    const siteName = (host(page.url) ?? '').replace(/[^a-z0-9]/g, '')
-    const personName = fold(buyer).replace(/[^a-z0-9]/g, '')
-    const ownAgent = containsPhrase(company, buyer) && ((!!page.title && containsPhrase(page.title, company)) || (!!personName && siteName.includes(personName)))
-    const roleScope = !name.form && (/\bfor\s+(?:the\s+)?/i.test(match[0]) && !/^\s*(?:works|is employed)\b/i.test(match[0]) || /\b(?:office|branch|department|region)\s*$/i.test(name.core))
+    const roleScope = !name.form && (/\bfor\s+(?:the\s+)?$/i.test(rolePhrase) && !/^\s*(?:works|is employed)\b/i.test(rolePhrase) || /\b(?:office|branch|department|region)\s*$/i.test(name.core))
     const label = email.split('@')[1]?.split('.')[0] ?? ''
     const distinctive = companyWords(employer)[0]
     const employerEvidence = !!name.form || (name.core !== buyerName.core && containsPhrase(employer, company)) || (!!distinctive && distinctive.length >= 4 && label.toLowerCase().startsWith(distinctive))
-    return !ownTradeName && !ownAgent && !roleScope && employerEvidence && employer.split(/\b(?:and|or)\b/i).length === 1 && !!first && first === first.toUpperCase() && first !== first.toLowerCase() && different(employer)
+    return !ownTradeName && !related(employer) && !roleScope && employerEvidence && employer.split(/\b(?:and|or)\b/i).length === 1 && !!first && first === first.toUpperCase() && first !== first.toLowerCase() && different(employer)
   })
 }
 
@@ -552,10 +564,19 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
   const part = domain || !proposedDomain ? null : [...seen.values()].map(page => ({ h: host(page.url), page })).find(({ h, page }) => !!h && h.endsWith('.' + proposedDomain) && !!page.text && siteNamesCompany(lead.company, h, page.text))?.h ?? null
   if (part) return verifyContact(lead, { ...candidate, domain: part }, seen)
   candidate = { ...candidate, domain }
-  const establishedDomain = domain && [...seen.values()].some(page => host(page.url) === domain && page.text && siteNamesCompany(lead.company, domain, page.text)) ? domain : null
+  const establishedDomain = domain && [...seen.values()].some(page => host(page.url) === domain && page.text && siteNamesCompany(lead.company, domain, '')) ? domain : null
   // Keep an established buyer's identity across enrichment. Initial + surname
   // can match two people, even when the company really publishes the address.
   if (lead.person && candidate.person && !samePerson(lead.person, candidate.person)) {
+    candidate = { ...candidate, email: null, email_source_url: null }
+  }
+  // Owner ruling (#2251): a page of the address's own site that prints it for two or more named people and in its footer makes it the
+  // company's shared mailbox (lib/scan/fetch-page.ts sharedStaffMailboxes), so it is no one person's email, whichever page is cited.
+  // The person stays; the website read keeps the address as the company's contact.
+  const mailbox = candidate.email?.trim().toLowerCase()
+  const mailboxSite = mailbox?.split('@')[1]
+  if (mailbox && mailboxSite && [...seen.values()].some(page => page.shared_mailboxes?.includes(mailbox) &&
+    (host(page.url) === mailboxSite || !!host(page.url)?.endsWith('.' + mailboxSite)))) {
     candidate = { ...candidate, email: null, email_source_url: null }
   }
   const ownPage = (url: string | null) => !!domain && !!url && host(url) === domain
@@ -639,8 +660,12 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     const address = candidate.email.trim().toLowerCase(), [local, addressDomain] = address.split('@')
     const source = seen.get(candidate.email_source_url!)?.text
     if (!local || !addressDomain || !source || !printedForBuyer(source, person, address)) return null
-    // Only an established buyer domain exempts an address from the cross-domain guard.
-    if (addressDomain !== establishedDomain && (CONSUMER_MAIL.test(addressDomain) || !addressBesideName(source, person, address) || directEmployerConflict(lead.company, person, title, address, seen.get(candidate.email_source_url!)!) || (candidate.person_source_url && seen.has(candidate.person_source_url) && directEmployerConflict(lead.company, person, title, address, seen.get(candidate.person_source_url)!)))) return null
+    // The company's own page may print a person's address on another business domain (a franchise's, a parent's, the person's
+    // own practice). It is theirs only when it stands right beside their name there; a consumer mailbox is never a work email.
+    if (addressDomain !== domain && (CONSUMER_MAIL.test(addressDomain) || !addressBesideName(source, person, address))) return null
+    // A model-proposed domain is not proof of the buyer's own site: only an established one outweighs a page that ties the
+    // address to another employer.
+    if (addressDomain !== establishedDomain && (directEmployerConflict(lead.company, person, title, address, seen.get(candidate.email_source_url!)!) || (candidate.person_source_url && seen.has(candidate.person_source_url) && directEmployerConflict(lead.company, person, title, address, seen.get(candidate.person_source_url)!)))) return null
     const mailbox = local.split('+')[0].replace(/[._-]/g, '').replace(/\d+$/, '')
     // A desk word anywhere in the address (harbour.team@, sales.oakville@) makes it a desk, whatever "name" it was given.
     if (local.split(/[._+-]/).some(token => isGenericInbox(token + '@' + addressDomain))) return null
@@ -668,7 +693,8 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     const mailbox = local.split('+')[0].replace(/[._-]/g, '').replace(/\d+$/, '')
     const source = seen.get(contact.email_source_url!)?.text
     const structuredEmail=schemaPeople(contact.email_source_url).some(record=>samePerson(buyer,record.name)&&record.email?.toLowerCase()===email&&schemaEmployer(record.employer,contact.email_source_url))
-    if ((addressDomain === establishedDomain || (!CONSUMER_MAIL.test(addressDomain ?? '') && !(contact.email_source_url && seen.has(contact.email_source_url) && directEmployerConflict(lead.company, buyer, title, email, seen.get(contact.email_source_url)!)) && !(candidate.person_source_url && seen.has(candidate.person_source_url) && directEmployerConflict(lead.company, buyer, title, email, seen.get(candidate.person_source_url)!)))) && !isGenericInbox(mailbox) && !roleMailbox(mailbox, contact.title) &&
+    const outsideEmployer = addressDomain !== establishedDomain && ((!!contact.email_source_url && seen.has(contact.email_source_url) && directEmployerConflict(lead.company, buyer, title, email, seen.get(contact.email_source_url)!)) || (!!candidate.person_source_url && seen.has(candidate.person_source_url) && directEmployerConflict(lead.company, buyer, title, email, seen.get(candidate.person_source_url)!)))
+    if ((addressDomain === domain || !CONSUMER_MAIL.test(addressDomain ?? '')) && !outsideEmployer && !isGenericInbox(mailbox) && !roleMailbox(mailbox, contact.title) &&
       ((source && printedForBuyer(source, buyer, email) && (addressBesideName(source, buyer, email) || (!elsewhere && addressDomain === domain && addressInPersonBlock(source, buyer, email)))) || structuredEmail)) return { ...contact, email }
   }
   return { ...contact, email: null, email_source_url: null }
