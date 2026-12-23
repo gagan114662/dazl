@@ -95,6 +95,13 @@ test('#2259: a compact address without a city-region comma still keeps the corro
   assert.deepEqual(await run(compact, ['United States']), kept(compactOffice, 'name_probe'))
 })
 
+test('#2259: a Canada-wide guess can corroborate an address even when the homepage already places the company', async () => {
+  const homeAddress = `${canadian.company}, Toronto, ON, Canada`
+  const quote = canadian.quote.replace('103-A', '103')
+  assert.deepEqual(await run(canadian, ['Canada'], { homeAddress, quote }), kept(canadian, 'name_probe'))
+  assert.deepEqual(await run(canadian, ['Canada'], { homeAddress, quote: quote.replace('M5G 1S5', 'M5G 2C4') }), [])
+})
+
 test('#2259: a name-only guess cannot use the same in-country address without an independent tie', async () => {
   assert.deepEqual(await run(canadian, ['Canada'], { quote: canadian.company }), [])
 })

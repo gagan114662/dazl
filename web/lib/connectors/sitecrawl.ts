@@ -2819,16 +2819,20 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         const jobBoardRecordDomain = where.length === 0 && places.length === 0 && basisOf.get(cand) === 'evidence_link_domain_label' && !!r.homeText && !!atsPostingRef(l.source_url)
         const basis = basisOf.get(cand)
         const guessed = basis === 'name_probe'
+        const needsProbeIdentity = companyFirstContacts && guessed && countryWide && (r.reason === 'ok' || r.reason === 'none_published')
         const vHome = r.homeText ? (guessed ? probeScopeAgreement(r.homeText, where, l.company) : placeAgreement(r.homeText, where, l.company)) : 'unconfirmed'
         const homeLocationOk = guessed ? probeLocationAgrees(r.homeText, where, l, { homeNorm: r.homeNorm, places }) : placeConsistent(r.homeNorm, places)
         const homeElsewhere = !!r.homeText && ownAddressElsewhere(r.homeText, where)
         locationProof = !unread(r) && basis !== 'evidence_own_domain' && (!homeLocationOk || vHome === 'mismatch' || homeElsewhere)
           ? siteLocationProof(r.locationPages ?? [], where, l.company, vHome === 'mismatch' || (vHome !== 'scope_unconfirmed' && (vHome !== 'unconfirmed' || !!firstPlaceLabel(r.homeText ?? ''))), guessed)
           : undefined
-        if (countryScope && !unread(r) && !homeLocationOk && !locationProof && !homeElsewhere && vHome !== 'mismatch' && basis !== 'evidence_own_domain') {
+        let countryProof: LocationProof | undefined
+        if (countryScope && !unread(r) && !homeElsewhere && vHome !== 'mismatch' && basis !== 'evidence_own_domain' &&
+            (needsProbeIdentity || (!homeLocationOk && !locationProof))) {
           const linked = !guessed && ev?.status === 200 && ev.finalUrl === l.source_url &&
             linkedCountryIdentity(ev.body, ev.finalUrl, cand, l.company)
-          locationProof = countryLocationProof(r.locationPages ?? [], countryScope, l.company, l.evidence_excerpt ?? '', linked)
+          countryProof = countryLocationProof(r.locationPages ?? [], countryScope, l.company, l.evidence_excerpt ?? '', linked)
+          if (countryProof) locationProof = countryProof
         }
         // The posting can supply location only for a site it explicitly names and whose
         // homepage passes the identity check without contradicting that location.
@@ -2883,8 +2887,8 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
             continue
           }
         }
-        // A national place match can place a business but cannot tell two namesakes apart.
-        if (companyFirstContacts && guessed && countryWide && (r.reason === 'ok' || r.reason === 'none_published') && currentReviewedDomain(db, tenantId, l.id) !== cand) {
+        // For a guess, countryProof requires a matching street and postcode; a national place match alone cannot identify the business.
+        if (needsProbeIdentity && !countryProof && currentReviewedDomain(db, tenantId, l.id) !== cand) {
           // A targeted read can carry fresh first-party evidence even when its candidate is classified as a name probe.
           const source = deps.onlySite === cand && ev?.status === 200 && ev.finalUrl === l.source_url ? ev : null
           const proof = source ? URL.parse(source.finalUrl) : null
