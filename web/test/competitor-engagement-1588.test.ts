@@ -40,7 +40,7 @@ bothEngines('#1588 only a confirmed competitor’s post from the last 30 days is
   const pages: Record<string, string[]> = { [read.url]: publishedAt(read.blocks, (TEN_AM - 2 * DAY) * 1000), [OTHER_POST]: publishedAt([other], (TEN_AM - 2 * DAY) * 1000) }
   const reader = async (url: string) => { reads.push(url); return pages[url] ?? null }
   assert.equal(await enqueueCompetitorPosts(db, 'A', 'j1', [read.url, OTHER_POST], [COMPETITOR], reader, TEN_AM), 0)
-  assert.deepEqual(reads, [], 'no page is read while the workspace has no connected extension')
+  assert.equal(reads.length, 0, 'no page is read while the workspace has no connected extension')
   await pairLinkedIn(db, 'A', 'u1', 'America/Toronto', TEN_AM)
   // Review of #1588: six other posts found before the competitor's do not use up its read.
   const others = [OTHER_POST, ...[2, 3, 4, 5, 6].map(n => `https://www.linkedin.com/posts/another-page_topic-activity-740000000000000000${n}-AbCd`)]
@@ -49,7 +49,7 @@ bothEngines('#1588 only a confirmed competitor’s post from the last 30 days is
   assert.deepEqual((await db.all<{ url: string }>("SELECT url FROM li_tasks WHERE tenant_id = 'A'")).map(t => t.url), [read.url], 'another author’s post is not queued')
   reads.length = 0
   assert.equal(await enqueueCompetitorPosts(db, 'A', 'j1', [read.url], [COMPETITOR], reader, TEN_AM + 8 * DAY), 0, 'the next weekly run does not read the same post again')
-  assert.deepEqual(reads, [])
+  assert.equal(reads.length, 0)
   pages[read.url] = publishedAt(read.blocks, (TEN_AM - 31 * DAY) * 1000)
   assert.equal(await enqueueCompetitorPosts(db, 'B', 'j1', [read.url], [COMPETITOR], reader, TEN_AM), 0, 'an unpaired workspace')
   await pairLinkedIn(db, 'B', 'u2', 'America/Toronto', TEN_AM)
