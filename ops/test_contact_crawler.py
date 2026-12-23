@@ -9,6 +9,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import company_pages
@@ -185,6 +186,19 @@ class Owners(unittest.TestCase):
         got = crawler.read_page(POPUP, 'https://clinic.example/contact/', 'clinic.example')
         self.assertEqual(([e['address'] for e in got['emails']], [p['dial'] for p in got['phones']]), (['frontdesk@clinic.example'], ['+19055550199']))
 
+    def test_structured_data_nested_past_what_can_be_parsed_costs_that_block_only(self):
+        # Review of #2564: the parser's RecursionError ended the whole run on one hostile or broken page.
+        page = '<script type="application/ld+json">' + '[' * 100_000 + ']' * 100_000 + '</script><p>info@clinic.example</p>'
+        got = crawler.read_page(page, 'https://clinic.example/', 'clinic.example')
+        self.assertEqual([e['address'] for e in got['emails']], ['info@clinic.example'])
+
+    def test_structured_data_inside_markup_a_visitor_is_never_shown_gives_nothing(self):
+        # Review of #2564: a script of structured data inside a template was read as published.
+        page = ('<template><script type="application/ld+json">{"email":"old@clinic.example","telephone":"+1 905-555-0100"}</script>'
+                '</template><p>info@clinic.example</p>')
+        got = crawler.read_page(page, 'https://clinic.example/', 'clinic.example')
+        self.assertEqual(([e['address'] for e in got['emails']], got['phones']), (['info@clinic.example'], []))
+
     def test_a_company_whose_website_is_a_language_host_under_a_short_name_owns_the_addresses_at_that_name(self):
         # Review of #2564: a name of three letters or fewer was taken for a domain ending, so en.kmv's own info@kmv was another's.
         got = crawler.read_page(IMPRESSUM.replace('beispiel-metall.example', 'kmv.example'), 'https://en.kmv.example/impressum/', 'en.kmv.example')
@@ -253,6 +267,13 @@ class Cached(unittest.TestCase):
         out.chmod(0o644)
         crawler.main(['contacts', '--cache', str(self.path), '--out', str(out)])
         self.assertEqual(out.stat().st_mode & 0o777, 0o600)
+
+    def test_a_cache_is_read_one_site_at_a_time_never_all_its_pages_at_once(self):
+        # Review of #2564: every site's pages were opened before the first was looked at, so memory grew with the whole cache.
+        opened = []
+        with mock.patch.object(company_pages, 'site', lambda row: opened.append(row)):
+            next(iter(company_pages.Cache(self.path).sites()))
+        self.assertEqual(len(opened), 1)
 
     def test_the_report_counts_the_sites_read_with_an_own_email_a_named_person_and_a_phone(self):
         got = crawler.report(company_pages.Cache(self.path))
