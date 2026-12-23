@@ -249,8 +249,8 @@ function retainDatedClaim(prior:CheckedLead|null, current:CheckedLead, proposedD
  if(current.date || current.signal_date || proposedDate || current.date_on_page || current.date_proof)return current
  const claim=[current.signal,current.evidence_quote,current.why].join(' ')
  if(dateMentions(claim).length || eventYears(claim).length)return current
- const {person,title,person_source_url,email,email_source_url,email_company_inbox,linkedin_url}=current
- return {...prior,person,title,person_source_url,email,email_source_url,email_company_inbox,linkedin_url}
+ const {person,title,person_source_url,email,email_source_url,linkedin_url}=current
+ return {...prior,person,title,person_source_url,email,email_source_url,linkedin_url}
 }
 export async function researchBuyer(lead:CheckedLead,context:{location:string;offer:string|null;roles:string[];customer_kinds?:string[];brief?:string;rival_kinds?:string[]},deps:ResearchDeps):Promise<CheckedLead>{
  const pages=new Map<string,SeenPage>((deps.initialEvidence??[]).map(p=>[p.url,{...p}]))
@@ -333,7 +333,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   const keepMailbox=(verified:CheckedLead)=>{
    if(canRecoverMailbox()&&verified.company===checked.company&&verified.person===checked.person&&verified.title===checked.title&&
       verified.domain===checked.domain&&verified.email&&verified.email_source_url&&!verified.buyer_excluded){
-    checked={...checked,email:verified.email,email_source_url:verified.email_source_url,email_company_inbox:verified.email_company_inbox}
+    checked={...checked,email:verified.email,email_source_url:verified.email_source_url}
     reason='verified_work_email'
    }
   }
@@ -436,7 +436,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   // The company was shown early on a proof sentence that passed the check. Research that ends only without a proof sentence of
   // its own (not ruled out as a competitor, out of area or not a fit) keeps that proof and gains the contact it verified.
   if(early&&(reason==='buyer_evidence_not_verified'||reason==='no_readable_source')&&!checked.buyer_excluded&&checked.company===early.company&&(standsOnEarly||!(checked.proof==='confirmed'&&isShown(checked)))){
-   const contact={domain:checked.domain??early.domain,person:checked.person,title:checked.title,person_source_url:checked.person_source_url,email:checked.email,email_source_url:checked.email_source_url,email_company_inbox:checked.email_company_inbox,linkedin_url:checked.linkedin_url}
+   const contact={domain:checked.domain??early.domain,person:checked.person,title:checked.title,person_source_url:checked.person_source_url,email:checked.email,email_source_url:checked.email_source_url,linkedin_url:checked.linkedin_url}
    if(!standsOnEarly)checked={...early,...contact}
    reason=checked.person?(checked.email?(checked.title?'verified_work_email':'own_name_email_role_unconfirmed'):checked.linkedin_url?'linkedin_only_no_verified_work_email':'no_verified_email_or_linkedin'):'no_verified_buying_role_person'
   }
@@ -726,7 +726,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
    // need repairing: the proof stays the one already shown, and the turns go to the contact instead. (The last bakery run spent
    // 124 turns on 15 such companies.) A record that rules the company out is handled below as before.
    if(early&&!(checked.proof==='confirmed'&&isShown(checked))&&!checked.buyer_excluded&&checked.company===early.company&&record.competitive_relation==='end_buyer'&&record.area!=='elsewhere'){
-    checked={...early,domain:checked.domain??early.domain,person:checked.person,title:checked.title,person_source_url:checked.person_source_url,email:checked.email,email_source_url:checked.email_source_url,email_company_inbox:checked.email_company_inbox,linkedin_url:checked.linkedin_url}
+    checked={...early,domain:checked.domain??early.domain,person:checked.person,title:checked.title,person_source_url:checked.person_source_url,email:checked.email,email_source_url:checked.email_source_url,linkedin_url:checked.linkedin_url}
    }
    // The proof page was someone else's (a venue directory, a listing), so the company's own team and contact pages were never
    // opened. Once the checks have established its website and no person is verified, open that website's front page and the

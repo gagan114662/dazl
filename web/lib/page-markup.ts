@@ -70,23 +70,6 @@ function* tags(html: string, options: Options): Generator<Tag> {
   if (outer) yield { ...outer, end: html.length, hidden: true }
 }
 
-// Keeping only outermost containers prevents counting nested markup twice.
-export function htmlContainers(html: string, names: ReadonlySet<string>): { name: string; body: string }[] {
-  const out: { name: string; body: string }[] = []
-  let open: { name: string; content: number; depth: number } | null = null
-  for (const tag of tags(html, {})) {
-    if (tag.hidden || !names.has(tag.name)) continue
-    if (!tag.closing) {
-      if (!open) open = { name: tag.name, content: tag.end, depth: 1 }
-      else if (tag.name === open.name) open.depth++
-    } else if (open && tag.name === open.name && --open.depth === 0) {
-      out.push({ name: open.name, body: html.slice(open.content, tag.start) })
-      open = null
-    }
-  }
-  return out
-}
-
 export function htmlHeadings(html: string): import('./section-evidence.ts').Heading[] {
   const headings: import('./section-evidence.ts').Heading[] = []
   let open: { level: number; start: number; content: number } | null = null
@@ -111,41 +94,6 @@ export function visibleHtml(html: string, options: Options & { gap?: string } = 
     cursor = tag.end
   }
   return cursor ? out.join('') + html.slice(cursor) : html
-}
-
-// #2145: only what a visitor can see. Drops comments, script/style/noscript/template/svg blocks and any element that is hidden (hidden attribute,
-// aria-hidden="true", display:none / visibility:hidden inline, hidden/d-none classes) with everything inside it. One linear pass over the tags.
-const VOID_TAG = /^(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/
-export function visibleMarkup(html: string): string {
-  const src = visibleHtml(html.slice(0, 2_000_000))
-  const out: string[] = []; const stack: Array<{ tag: string; hide: boolean }> = []
-  let hiddenDepth = 0, last = 0
-  const tagRe = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>/g
-  for (let m: RegExpExecArray | null; (m = tagRe.exec(src)); ) {
-    if (!hiddenDepth) out.push(src.slice(last, m.index))
-    last = m.index + m[0].length
-    const tag = m[2].toLowerCase()
-    if (m[1]) {
-      const i = stack.map(e => e.tag).lastIndexOf(tag)
-      if (i >= 0) { for (const e of stack.splice(i)) if (e.hide) hiddenDepth-- }
-      if (!hiddenDepth) out.push(m[0])
-      continue
-    }
-    const attrs = m[3]
-    const bare = attrs.replace(/(["'])[^"']*\1/g, ' ')
-    const val = (n: string) => new RegExp(`\\b${n}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(attrs)
-    const ariaM = val('aria-hidden'), styleM = val('style'), classM = val('class')
-    const style = styleM ? (styleM[1] ?? styleM[2] ?? styleM[3] ?? '') : ''
-    const cls = classM ? (classM[1] ?? classM[2] ?? classM[3] ?? '') : ''
-    const hide = /(?:^|\s)hidden(?:\s|=|\/|$)/i.test(bare) || (!!ariaM && (ariaM[1] ?? ariaM[2] ?? ariaM[3] ?? '').trim().toLowerCase() === 'true') ||
-      /display\s*:\s*none|visibility\s*:\s*hidden/i.test(style) || /(?:^|\s)(?:hidden|d-none|invisible|sr-only|visually-hidden)(?:\s|$)/i.test(cls)
-    const selfClose = VOID_TAG.test(tag) || /\/\s*$/.test(attrs)
-    if (!selfClose) { stack.push({ tag, hide }); if (hide) hiddenDepth++ }
-    else if (hide) { /* a hidden void element carries no text */ continue }
-    if (!hiddenDepth) out.push(m[0])
-  }
-  if (!hiddenDepth) out.push(src.slice(last))
-  return out.join('')
 }
 
 // The team reader removes entire former-staff sections. Its section search must not

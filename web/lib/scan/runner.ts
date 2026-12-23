@@ -1865,7 +1865,6 @@ export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, can
     const add=(kind:string,value:string,source:string,label:string)=>{
       const existing=db.prepare("SELECT 1 FROM lead_enrichments WHERE tenant_id=? AND lead_id=? AND connector='discover' AND kind=? AND value=? AND source_url=?").get(job.user_id,row.id,kind,value.slice(0,254),source)
       if (!existing) addEnrichment(db,job.user_id,row.id,{connector:'discover',kind,value:value.slice(0,254),label,confidence:null,source_url:source,source_date:new Date(now*1000).toISOString().slice(0,10),retrieved_at:now})
-      else if (kind === 'email' && label === COMPANY_INBOX_LABEL) db.prepare("UPDATE lead_enrichments SET label=? WHERE tenant_id=? AND lead_id=? AND connector='discover' AND kind='email' AND value=? AND source_url=?").run(label,job.user_id,row.id,value.slice(0,254),source)
     }
     // Shown before its research: the lead says so until the research result replaces these words.
     if(lead.contact_research) db.prepare("DELETE FROM lead_enrichments WHERE tenant_id=? AND lead_id=? AND connector='discover' AND kind='contact_research' AND value=?").run(job.user_id,row.id,STILL_RESEARCHING)
@@ -1873,7 +1872,7 @@ export function streamDiscoveryLeadProgress(db: Database.Database, job: Job, can
     if(lead.contact_research) add('contact_research',publicContactResearchReason(lead.contact_research.reason),lead.evidence_url,'Contact research result')
     if(lead.request_reply) add('request_reply',lead.request_reply,lead.evidence_url,REQUEST_REPLY_LABEL)
     if(lead.person) add('person',[lead.person,lead.title].filter(Boolean).join(', '),lead.person_source_url??lead.evidence_url,buyerPersonLabel(lead))
-    if(lead.email&&lead.email_source_url) add('email',lead.email,lead.email_source_url,discoverEmailLabel(lead.email,lead.person,lead.title,lead.email_company_inbox))
+    if(lead.email&&lead.email_source_url) add('email',lead.email,lead.email_source_url,discoverEmailLabel(lead.email,lead.person,lead.title))
     if(lead.linkedin_url) add('linkedin',lead.linkedin_url,lead.person_source_url??lead.evidence_url,'linked from a public page')
     // Worked out, not read: its own kind and label, so nothing that reads a verified email ever sees it.
     if(lead.likely_email&&!lead.email) add('likely_email',lead.likely_email,lead.likely_email_source_url??lead.person_source_url??lead.evidence_url,LIKELY_EMAIL_LABEL)

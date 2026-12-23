@@ -35,7 +35,7 @@ ${newLeader ? NEW_LEADER_CONTACT_RULE + '\n' : ''}
 Reply with ONLY a JSON object inside <json></json> tags:
 <json>{"domain":null,"person":null,"title":null,"person_source_url":null,"linkedin_url":null,"email":null,"email_source_url":null}</json>`
 
-export interface Enriched { domain: string | null; person: string | null; title: string | null; person_source_url: string | null; linkedin_url: string | null; email: string | null; email_source_url: string | null; email_company_inbox?: boolean }
+export interface Enriched { domain: string | null; person: string | null; title: string | null; person_source_url: string | null; linkedin_url: string | null; email: string | null; email_source_url: string | null }
 const str = (v: unknown, max: number): string => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '')
 const httpUrl = (v: unknown): string | null => { const s = str(v, 500); try { const u = new URL(s); return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : null } catch { return null } }
 const host = (v: unknown): string | null => {
@@ -108,7 +108,8 @@ const legalForm = (value:string):string => {
  const words=fold(value).match(/[a-z0-9]+/g)??[]
  const suffix:string[]=[]
  while(words.length&&LEGAL_FORM.includes(words.at(-1)!))suffix.unshift(words.pop()!)
- return suffix.map(word=>({limited:'ltd',corporation:'corp',company:'co'} as Record<string,string>)[word]??word).join(' ')
+ const aliases=new Map([['limited','ltd'],['corporation','corp'],['company','co']])
+ return suffix.map(word=>aliases.get(word)??word).join(' ')
 }
 const sameLegalName = (a:string,b:string):boolean => {
  const left=legalForm(a),right=legalForm(b)
@@ -193,8 +194,7 @@ export function mergeEnriched(l: DiscoveredLead, e: Enriched): DiscoveredLead {
   // the first pass's person is never replaced; a profile found for that SAME person fills an empty one (#1037)
   const person = l.person ? (!l.linkedin_url && e.linkedin_url && samePerson(l.person, e.person) ? { linkedin_url: e.linkedin_url } : {})
     : { person: e.person, title: e.title, person_source_url: e.person_source_url, linkedin_url: e.linkedin_url }   // never a profile that came with no person
-  const sameEmail = !!l.email && l.email.toLowerCase() === e.email?.toLowerCase() && l.email_source_url === e.email_source_url
-  return { ...l, domain: l.domain ?? e.domain, ...person, ...(l.email ? (sameEmail && e.email_company_inbox ? { email_company_inbox: true } : {}) : { email: e.email, email_source_url: e.email_source_url, email_company_inbox: e.email_company_inbox }) }
+  return { ...l, domain: l.domain ?? e.domain, ...person, ...(l.email ? {} : { email: e.email, email_source_url: e.email_source_url }) }
 }
 
 const usdOf = (u: Omit<DiscoverUsage, 'usd'>) => Math.round(((u.input_tokens * PRICE.input + u.output_tokens * PRICE.output + u.cache_read_tokens * PRICE.cacheRead + u.cache_write_tokens * PRICE.cacheWrite) / 1e6 + u.searches * PRICE.search) * 10000) / 10000
@@ -527,7 +527,7 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
   // the part that was read and names the company is the established website.
   const part = domain || !proposedDomain ? null : [...seen.values()].map(page => ({ h: host(page.url), page })).find(({ h, page }) => !!h && h.endsWith('.' + proposedDomain) && !!page.text && siteNamesCompany(lead.company, h, page.text))?.h ?? null
   if (part) return verifyContact(lead, { ...candidate, domain: part }, seen)
-  candidate = { ...candidate, domain, email_company_inbox: false }
+  candidate = { ...candidate, domain }
   // Keep an established buyer's identity across enrichment. Initial + surname
   // can match two people, even when the company really publishes the address.
   if (lead.person && candidate.person && !samePerson(lead.person, candidate.person)) {
@@ -653,14 +653,8 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
   // The address must be printed on the company's own page and not be a shared or role inbox. A cross-domain business
   // address also needs the person beside it and is refused when its entry identifies an outside employer. A name-bearing
   // mailbox needs the surname or a full name on the site; otherwise the printed address must be adjacent to the name.
-  const sharedCompanyEmail = (() => {
-    const address = candidate.email?.toLowerCase()
-    if (!address || !domain || address.split('@')[1] !== domain || !ownPage(candidate.email_source_url) || !person) return false
-    const evidence = seen.get(candidate.email_source_url!)?.shared_company_emails?.find(item => item.address === address)
-    return !!evidence && evidence.people.some(name => samePerson(name, person)) && evidence.people.some(name => !samePerson(name, person))
-  })()
   const ownNameEmail = (() => {
-    if (sharedCompanyEmail || verifiedPerson || profilePerson || !person || !isPersonName(person) || !candidate.email || !ownPage(candidate.email_source_url)) return null
+    if (verifiedPerson || profilePerson || !person || !isPersonName(person) || !candidate.email || !ownPage(candidate.email_source_url)) return null
     const address = candidate.email.trim().toLowerCase(), [local, addressDomain] = address.split('@')
     const source = seen.get(candidate.email_source_url!)?.text
     if (!local || !addressDomain || !source || !printedForBuyer(source, person, address)) return null
@@ -684,7 +678,6 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     : { ...candidate, person: null, title: null, person_source_url: null, linkedin_url: null }
   const buyer = lead.person ?? contact.person
   const email = contact.email?.toLowerCase()
-  if (sharedCompanyEmail && email) return { ...contact, email, email_company_inbox: true }
   // Owner decision 2026-11-23: a named person's address at the company's own domain counts wherever it is printed. On a page that
   // is not the company's own it must stand right beside their name and carry it.
   const elsewhere = !!email && !!domain && !ownPage(contact.email_source_url) && email.split('@')[1] === domain
@@ -753,7 +746,7 @@ async function enrichOne(client: Anthropic, lead: DiscoveredLead, offer: string 
   const honorific = /^(?:dr|prof)\.?\s/i.test(buyerName ?? '') || /\b(?:doctor|professor)\b/i.test(title ?? '') || (parts.length >= 2 && !otherHolder)
   const mailbox = verified.email?.split('@')[0].replace(/\d+$/, '') ?? ''
   const matchesBuyer = nameBound(mailbox, buyer) || (honorific && nameBound(mailbox.replace(HONORIFIC_MAILBOX, ''), buyer))
-  const kept = verified.email && !verified.email_company_inbox && !matchesBuyer
+  const kept = verified.email && !matchesBuyer
     ? { ...verified, email: null, email_source_url: null }
     : verified
   if (kept.linkedin_url) return kept

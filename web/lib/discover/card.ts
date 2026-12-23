@@ -68,7 +68,7 @@ export function discoverSources(l: { source_url?: string | null; name?: string |
 // The person and the published email a discovery lead carries, with the pages they came from. These are the rows the run stored
 // (connector 'discover'); nothing is matched, ranked or inferred here. The person was chosen by the run for this seller's offer.
 // email: the person's or company's own published address. A shared inbox (info@, sales@ ...) is never one (#1250); sharedInbox says one was published.
-// companyInbox: the email is the company's own published inbox, used only when no named person's own address is
+// companyInbox: the email is the company's own published inbox (info@, hello@ ...), used only when no named person's own address is
 // published (product call 2026-12-14, contact depth). The card says so; it is never shown as the person's own address.
 export interface DiscoverContact { person: { name: string; title: string | null; linkedin: string | null; source: string | null } | null; email: { address: string; source: string } | null; sharedInbox: boolean; otherAddress: boolean; companyInbox?: boolean }
 export const PAGE_PROVEN_EMAIL_LABEL = 'email verified on source page'
@@ -78,12 +78,11 @@ export const PAGE_PROVEN_EMAIL_LABEL = 'email verified on source page'
 export const PAGE_BESIDE_NAME_EMAIL_LABEL = 'email printed beside their name on source page'
 // Product call (Quest for the owner, 2026-12-14, contact depth): for a small local business the inbox it publishes on its own website
 // (info@, hello@, contact@ ...) is a valid way to reach it when no named person's own address is published. Stored under this label
-// only from the company's own site read, either as the crawl's company route or a shared staff-and-footer address; never guessed.
+// only from the company's own site read (lib/scan/runner.ts copies the crawl's company route), never guessed, never press or support.
 export const COMPANY_INBOX_LABEL = 'company inbox printed on its own website'
 const doctorBound = (local: string, name: string, title?: string | null) => (/^dr\.?\s/i.test(name) || /\b(?:dentist|doctor|dds|dmd|[a-z]*odontist)\b/i.test(title ?? '')) && nameBound(local.replace(/^dr[._-]?/, ''), name)
-/** Store a verified address as a company inbox, a name-carrying address, or one printed beside the name. */
-export function discoverEmailLabel(email: string, person: string | null | undefined, title?: string | null, companyInbox = false): string {
-  if (companyInbox) return COMPANY_INBOX_LABEL
+/** The label a verified discovery email is stored under: name-carrying, or printed beside the name. */
+export function discoverEmailLabel(email: string, person: string | null | undefined, title?: string | null): string {
   const local = email.trim().toLowerCase().split('@')[0]
   if (!person || nameBound(local, person) || doctorBound(local, person, title)) return PAGE_PROVEN_EMAIL_LABEL
   return tiedToName(local, person) ? PAGE_BESIDE_NAME_EMAIL_LABEL : PAGE_PROVEN_EMAIL_LABEL
@@ -129,7 +128,7 @@ export function discoverContact(l: { source_kind?: string | null; name?: string 
     const doctor = /^dr\.?\s/i.test(person.name) || /\b(?:dentist|doctor|dds|dmd|[a-z]*odontist)\b/i.test(person.title ?? '')
     return nameBound(local, person.name) || (doctor && nameBound(local.replace(/^dr[._-]?/, ''), person.name))
   }
-  const named = mails.filter(row => own(row) && !inboxes.some(inbox => inbox.value!.trim().toLowerCase() === row.value!.trim().toLowerCase()))
+  const named = mails.filter(own)
   const e = named.find(row => emailOnCompanySite(row.value!, row.source_url, l.company_domain))
     ?? named[0]
   const sharedInbox = mails.some(r => isGenericInbox(r.value)), otherAddress = mails.some(r => !isGenericInbox(r.value) && !own(r))

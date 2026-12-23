@@ -137,7 +137,7 @@ export const hermesSearchEnabled = (env: Record<string, string | undefined> = pr
 /** A page as the scan's page reader returns it (lib/scan/fetch-page.ts), as the steps of a search read it. */
 export const seenPage=(url:string,page:Page):SeenPage=>{
   const jobs=page.navigation_links && page.structured ? buyerJobLinks(page.structured,url) : []
-  return {url,title:page.title,page_age:null,text:page.text,navigation_links:page.navigation_links,structured_contacts:page.structured_contacts,heading_sections:page.heading_sections,shared_company_emails:page.shared_company_emails,...(jobs.length?{job_links:jobs}:{})}
+  return {url,title:page.title,page_age:null,text:page.text,navigation_links:page.navigation_links,structured_contacts:page.structured_contacts,heading_sections:page.heading_sections,...(jobs.length?{job_links:jobs}:{})}
 }
 
 function endpoint(): string {
@@ -921,11 +921,11 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         if (shown && hasContact(l) && !prior.contact && sameSite && (prior.lead.domain || l.domain)) {
           // Keep the first event, its URL, date, confidence and proof together.
           // The second page is a source for the contact alone.
-          const { person, title, person_source_url, email, email_source_url, email_company_inbox, linkedin_url,
+          const { person, title, person_source_url, email, email_source_url, linkedin_url,
             likely_email, likely_email_source_url, contact_research } = l
           prior.contact = true
           prior.lead = { ...prior.lead, domain: prior.lead.domain ?? l.domain, person, title, person_source_url,
-            email, email_source_url, email_company_inbox, linkedin_url, likely_email, likely_email_source_url, contact_research }
+            email, email_source_url, linkedin_url, likely_email, likely_email_source_url, contact_research }
           await deps.onLeadVerified?.(prior.lead)
         }
         return

@@ -57,7 +57,6 @@ export interface DiscoveredLead {
   linkedin_url: string | null
   email: string | null              // only an address a public page prints for this company or person; never built from a pattern
   email_source_url: string | null   // the page that prints it
-  email_company_inbox?: boolean     // established from repeated staff and footer publication
   confidence: 'high' | 'medium' | 'low'
   why: string                       // one line: why this company fits the request; for a company event, why the event creates the need now
   event_kind?: EventKind            // only when the sign is a company event (#1592)
@@ -65,7 +64,7 @@ export interface DiscoveredLead {
 export interface DiscoverUsage { input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number; searches: number; requests: number; usd: number }
 // A page Claude's own tools returned during the run: a search result (title, and the page's age when the index knows it) or a page it
 // opened (its text). check.ts uses these to tell a proof URL the run really saw from one the model made up.
-export interface SeenPage { url: string; title: string | null; page_age: string | null; text: string | null; navigation_links?: string[]; job_links?: import('../scan/fetch-page.ts').JobLink[]; search_title?:string; search_snippet?: string; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[]; heading_sections?: { heading: string; text: string }[]; shared_company_emails?: { address: string; people: string[] }[] }
+export interface SeenPage { url: string; title: string | null; page_age: string | null; text: string | null; navigation_links?: string[]; job_links?: import('../scan/fetch-page.ts').JobLink[]; search_title?:string; search_snippet?: string; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[]; heading_sections?: { heading: string; text: string }[] }
 export interface DiscoverResult { leads: DiscoveredLead[]; usage: DiscoverUsage; stop: string; model: string; note: string | null; seen: SeenPage[]; parse_counts?: ParseDropCounts }
 
 // #1589, #1590, #1592: the hiring, new-person-in-role and company-event rules apply only when the request asks for that signal.
