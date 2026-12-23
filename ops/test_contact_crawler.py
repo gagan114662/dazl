@@ -107,6 +107,8 @@ America et XYZ</p><p>Du travail très bien fait.</p></div>"""
 # ... an event agency's legal notice, its owner's title and name on one line under the agency's name ...
 AGENCY = """<h1>Impressum</h1><p>Angaben gemäß § 5 TMG</p><p>Eventagentur Beispielfeier</p><p>Inhaberin Erika Muster</p>
 <p>Musterstr. 20</p>"""
+# ... a studio whose logo heading breaks its name after two name particles ...
+LOGO = """<header><h1>De La<br>Mer Studio</h1></header><footer><a href="mailto:hello@delamer.example">hello@delamer.example</a></footer>"""
 # ... and a dental practice's team page that opens with a card for the practice itself.
 DENTAL_TEAM = """<div class="team"><h3>Beispiel Dental Care</h3><p>Practice Owner</p></div>
 <div class="team"><h3>Angela Sample</h3><p>Practice Manager</p></div>"""
@@ -158,6 +160,10 @@ class Pages(unittest.TestCase):
                          [('Erika Muster', 'Inhaberin', None)])
         self.assertEqual(people(crawler.read_page(DENTAL_TEAM, 'https://beispieldentalcare.example/about/our-team/', 'beispieldentalcare.example')),
                          [('Angela Sample', 'Practice Manager', None)])
+
+    def test_a_line_of_name_particles_alone_is_no_person_and_the_pages_own_email_is_still_read(self):
+        got = crawler.read_page(LOGO, 'https://delamer.example/', 'delamer.example')
+        self.assertEqual(([(e['address'], e['own']) for e in got['emails']], people(got)), ([('hello@delamer.example', True)], []))
 
     def test_structured_data_gives_phone_email_and_leaders_but_not_its_author_or_staff_without_a_leading_role(self):
         got = crawler.read_page(CLINIC_HOME, 'https://www.clinic.example/', 'clinic.example')
@@ -230,7 +236,8 @@ class Reading(unittest.TestCase):
     def test_robots_txt_that_refuses_us_or_cannot_be_read_stops_the_site_and_one_that_is_missing_does_not(self):
         root = 'https://beispiel-metall.example'
         for answer, status in ((Response(200, 'User-agent: *\nDisallow: /\n', 'text/plain'), 'robots_disallow'),
-                               (Response(503, 'busy'), 'robots_error'), (crawler.FetchError('unreachable'), 'unreachable')):
+                               (Response(503, 'busy'), 'robots_error'), (crawler.FetchError('unreachable'), 'unreachable'),
+                               (Response(200, '', 'application/octet-stream'), 'robots_error')):
             result, site = self.read({f'{root}/robots.txt': answer, f'{root}/': Response(200, HOME)})
             self.assertEqual((result['status'], [u for u, _ in site.asked]), (status, [f'{root}/robots.txt']))
         result, _ = self.read({f'{root}/': Response(200, IMPRESSUM)})
