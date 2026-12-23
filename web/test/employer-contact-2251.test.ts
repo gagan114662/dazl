@@ -1,15 +1,77 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { verifyContact } from '../lib/discover/enrich.ts'
+import { htmlToText } from '../lib/scan/fetch-page.ts'
+import { seenPage } from '../lib/search/hermes-search.ts'
 
-// #2251: public team-page wording, https://enigma.rutgers.edu/our-team/.
-const url = 'https://enigma.rutgers.edu/our-team/'
-const text = 'Robert M. Hazen is a Senior Staff Scientist at the Carnegie Institution of Sciences’ Geophysical Laboratory and the Clarence Robinson Professor of Earth Sciences at George Mason University. Email: rhazen@ciw.edu'
+// #2251: anonymised public team-page wording.
+const url = 'https://north-university.example/our-team/'
+const text = 'Alex M. Ellis is a Senior Staff Scientist at the West Institute’s Laboratory and the Professor of Earth Sciences at East University. Email: aellis@west.example'
 
 test('#2251 a person listed at another employer does not lend their email to the site owner', () => {
-  const lead = { company: 'Rutgers University', domain: 'enigma.rutgers.edu', person: null } as never
-  const candidate = { domain: 'enigma.rutgers.edu', person: 'Robert M. Hazen', title: 'Senior Staff Scientist', person_source_url: url, email: 'rhazen@ciw.edu', email_source_url: url, linkedin_url: null }
+  const lead = { company: 'North University', domain: 'north-university.example', person: null } as never
+  const candidate = { domain: 'north-university.example', person: 'Alex M. Ellis', title: 'Senior Staff Scientist', person_source_url: url, email: 'aellis@west.example', email_source_url: url, linkedin_url: null }
   const page = { url, title: 'Our Team', page_age: null, text }
   const result = verifyContact(lead, candidate, new Map([[url, page]]))
   assert.equal(result.email, null)
+})
+
+// #2251: anonymised public brokerage contact wording.
+test('#2251 a brokerage mailbox printed for the buyer remains available', () => {
+  const url = 'https://maple-agent.example/contact/'
+  const text = 'For inquiries contact: Morgan Stone Realtor morgan@brokerage.example'
+  const lead = { company: 'Maple Agent Realty', domain: 'maple-agent.example', person: null } as never
+  const candidate = { domain: 'maple-agent.example', person: 'Morgan Stone', title: 'Realtor', person_source_url: url, email: 'morgan@brokerage.example', email_source_url: url, linkedin_url: null }
+  const result = verifyContact(lead, candidate, new Map([[url, { url, title: 'Contact Morgan Stone', page_age: null, text }]]))
+  assert.equal(result.email, 'morgan@brokerage.example')
+})
+
+// #2251: anonymised public office listing.
+test('#2251 a matching .ca and .com business mailbox remains available', () => {
+  const url = 'https://realty.example.ca/offices/priority/2795'
+  const text = 'Jordan Clarke Sales Representative Realty Priority One Ltd. jordanclarke@realty.example.com Site'
+  const lead = { company: 'Realty Priority One Ltd.', domain: 'realty.example.ca', person: null } as never
+  const candidate = { domain: 'realty.example.ca', person: 'Jordan Clarke', title: 'Sales Representative', person_source_url: url, email: 'jordanclarke@realty.example.com', email_source_url: url, linkedin_url: null }
+  const result = verifyContact(lead, candidate, new Map([[url, { url, title: 'Realty Priority One Ltd.', page_age: null, text }]]))
+  assert.equal(result.email, 'jordanclarke@realty.example.com')
+})
+
+// #2251: anonymised public contact wording.
+test('#2251 a shorter business mailbox domain remains available', () => {
+  const url = 'https://wealth.example.com/advisor'
+  const text = 'Contact information Sam J. Turner Portfolio Manager & Investment Advisor sam.turner@northern.example'
+  const lead = { company: 'Northern Wealth Management', domain: 'wealth.example.com', person: null } as never
+  const candidate = { domain: 'wealth.example.com', person: 'Sam J. Turner', title: 'Portfolio Manager & Investment Advisor', person_source_url: url, email: 'sam.turner@northern.example', email_source_url: url, linkedin_url: null }
+  const result = verifyContact(lead, candidate, new Map([[url, { url, title: 'Sam J. Turner | Portfolio Manager & Investment Advisor', page_age: null, text }]]))
+  assert.equal(result.email, 'sam.turner@northern.example')
+})
+
+// #2251: anonymised public external advisory board wording.
+test('#2251 an external advisory-board member does not supply the buyer email', () => {
+  const url = 'https://south-university.example/about/advisory.html'
+  const text = 'Industry Advisory Board Members Name Company Title Email Taylor Grant Cedar Group Director, Quality Assurance taylor.grant@cedar.example Riley Morgan West Energy Senior Manager, Application Support & Sourcing Strategy riley.h.morgan@westenergy.example'
+  const lead = { company: 'South University', domain: 'south-university.example', person: null } as never
+  const candidate = { domain: 'south-university.example', person: 'Riley Morgan', title: 'Senior Manager, Application Support & Sourcing Strategy', person_source_url: url, email: 'riley.h.morgan@westenergy.example', email_source_url: url, linkedin_url: null }
+  const result = verifyContact(lead, candidate, new Map([[url, { url, title: 'Industry Advisory Board : Department of Computer Science : South University', page_age: null, text }]]))
+  assert.equal(result.email, null)
+})
+
+// #2251: anonymised public speaker-directory heading and row.
+test('#2251 an external speaker section does not supply the buyer email', () => {
+  const url = 'https://stat.north-university.example/conference'
+  const lead = { company: 'North University', domain: 'stat.north-university.example', person: null } as never
+  const candidate = { domain: 'stat.north-university.example', person: 'Alex Collins', title: null, person_source_url: url, email: 'alexcollins@west-lab.example', email_source_url: url, linkedin_url: null }
+  const html = '<title>CASE Speakers</title><h2>SPEAKERS</h2><p>Full Name Email Institution Department Alex Collins alexcollins@west-lab.example West Lab AI &amp; Earth and Environmental Sciences</p>'
+  const page = seenPage(url, { ...htmlToText(html), retrievedAt: 1 })
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
+})
+
+// #2251: anonymised public contact wording.
+test('#2251 a provider mailbox printed for the buyer remains available', () => {
+  const url = 'https://fast-racing.example/contact'
+  const text = 'CONTACT | Robin James Racing top of page CONTACT SEND Thanks for submitting! robin.rj@provider.example'
+  const lead = { company: 'Robin James Racing', domain: 'fast-racing.example', person: null } as never
+  const candidate = { domain: 'fast-racing.example', person: 'Robin James', title: null, person_source_url: url, email: 'robin.rj@provider.example', email_source_url: url, linkedin_url: null }
+  const result = verifyContact(lead, candidate, new Map([[url, { url, title: 'CONTACT | Robin James Racing', page_age: null, text }]]))
+  assert.equal(result.email, 'robin.rj@provider.example')
 })
