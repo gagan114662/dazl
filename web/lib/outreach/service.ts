@@ -702,19 +702,19 @@ export function discoverRecipientRefusals(
   return verdicts
 }
 
-// The proof rules a discovery lead passes before a person gets any draft for it, by email or for LinkedIn (#2591): the card's Ready rule.
-function discoverProofChecks(db: Database.Database, tenantId: string, lead: Lead & { company_domain: string | null; source_kind: string | null }, leadId: string) {
-  if (requiredGateHeld(db, tenantId, leadId)) throw new OutreachError('sales_hiring_check_failed')
-  const state = db.prepare('SELECT review_reason, company_domain FROM leads WHERE id = ?').get(leadId) as { review_reason: string | null; company_domain: string | null } | undefined
-  if (state?.review_reason || evidenceStateOf(lead) === 'unverified') throw new OutreachError('lead_not_verified')
-  // Ready needs a date (#2198): the same date rule the card reads, said as the timing hold it is.
-  if (currentnessHeld(db, tenantId, leadId)) throw new OutreachError('lead_currentness_unconfirmed')
-  // The rest of the card's proof rule (4fb339bc: a fit grade and a specific reason), read here too so draftable agrees with Ready.
-  // The saved fit grade is part of that rule: without it every undated profile-fit lead read Ready and then refused its draft (#1710).
-  const qualification = qualificationsFor(db, tenantId, [leadId]).get(leadId) ?? null
-  if (discoverProofHold({ ...lead, review_reason: state?.review_reason, qualification })) throw new OutreachError('lead_not_verified')
-  if (lead.fit === 0 && lead.intent === null) throw new OutreachError('lead_ungraded')
-  return { state, qualification }
+// #2591 row 6: the LinkedIn note and message for a discovery lead whose named buyer's own profile the search found. The lead passes
+// the same checks as an email draft a person asks for, less the address ones: it is reached on LinkedIn, by the customer. Read only:
+// no draft row, no sequence, no request to LinkedIn. no_linkedin_profile: not a discovery lead, or no named person with a profile.
+export function linkedinDraft(db: Database.Database, tenantId: string, leadId: string, businessName: string): LinkedinDraft {
+  const lead = ownedDraftLead(db, tenantId, leadId)
+  if (lead.source_kind !== 'discover') throw new OutreachError('no_linkedin_profile')
+  const { state, qualification } = discoverProofChecks(db, tenantId, lead, leadId)
+  const enrichments = db.prepare(`SELECT kind, connector, value, label, source_url, retrieved_at FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND ${DISCOVERY_CONTACT_EVIDENCE} ORDER BY retrieved_at, id`).all(tenantId, leadId) as DiscoveryContactEvidence[]
+  const reach = discoverLinkedIn({ ...lead, review_reason: state?.review_reason ?? null, qualification, enrichments })
+  if (!reach) throw new OutreachError('no_linkedin_profile')
+  // Addressed to the person whose profile it is.
+  const copy = composeLeadCopy(db, tenantId, { ...lead, name: reach.name }, businessName)
+  return { name: reach.name, profile: reach.profile, ...linkedinDraftText(reach.name, copy.body) }
 }
 
 function discoverDraftChecks(db: Database.Database, tenantId: string, lead: Lead & { company_domain: string | null; source_kind: string | null }, leadId: string, likely = false) {
@@ -745,6 +745,21 @@ function discoverDraftChecks(db: Database.Database, tenantId: string, lead: Lead
   if (isSuppressed(db, tenantId, to)) throw new OutreachError('suppressed')
   if (!test) requirePlayCooldownClear(db, tenantId, to, leadId)
   return { lead, to, addressUrl: row!.source_url, test }
+}
+
+// The proof rules a discovery lead passes before a person gets any draft for it, by email or for LinkedIn (#2591): the card's Ready rule.
+function discoverProofChecks(db: Database.Database, tenantId: string, lead: Lead & { company_domain: string | null; source_kind: string | null }, leadId: string) {
+  if (requiredGateHeld(db, tenantId, leadId)) throw new OutreachError('sales_hiring_check_failed')
+  const state = db.prepare('SELECT review_reason, company_domain FROM leads WHERE id = ?').get(leadId) as { review_reason: string | null; company_domain: string | null } | undefined
+  if (state?.review_reason || evidenceStateOf(lead) === 'unverified') throw new OutreachError('lead_not_verified')
+  // Ready needs a date (#2198): the same date rule the card reads, said as the timing hold it is.
+  if (currentnessHeld(db, tenantId, leadId)) throw new OutreachError('lead_currentness_unconfirmed')
+  // The rest of the card's proof rule (4fb339bc: a fit grade and a specific reason), read here too so draftable agrees with Ready.
+  // The saved fit grade is part of that rule: without it every undated profile-fit lead read Ready and then refused its draft (#1710).
+  const qualification = qualificationsFor(db, tenantId, [leadId]).get(leadId) ?? null
+  if (discoverProofHold({ ...lead, review_reason: state?.review_reason, qualification })) throw new OutreachError('lead_not_verified')
+  if (lead.fit === 0 && lead.intent === null) throw new OutreachError('lead_ungraded')
+  return { state, qualification }
 }
 
 // The workspace's own lead, unless the workspace excluded it, supplied it as a customer or rejected it. Any draft starts here.
@@ -858,6 +873,22 @@ function fitSentence(db: Database.Database, tenantId: string, leadId: string, co
   return best ? { fit_quote: best.value.replace(/^MATCH \d{1,3}\/100:\s*/, ''), fit_url: best.source_url } : { fit_quote: null, fit_url: null }
 }
 
+function createDraftInner(db: Database.Database, tenantId: string, leadId: string, businessName: string, manual = false, likely = false): string {
+  const { lead, to, test } = draftChecks(db, tenantId, leadId, manual, likely)
+  const t = composeLeadCopy(db, tenantId, lead, businessName)
+  const id = id24()
+  try {
+    db.prepare('INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, test) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, tenantId, lead.id, to, t.subject, t.body, test)
+  } catch (e) {
+    // Only the (tenant_id, lead_id) uniqueness means "already drafted". Any other failure (SQLITE_BUSY under a second
+    // writer, a CHECK or other constraint) is not a duplicate and must not be reported as one.
+    const code = (e as { code?: string }).code
+    if (code === 'SQLITE_CONSTRAINT_UNIQUE' && /outreach_messages\.lead_id/.test(String((e as Error).message))) throw new OutreachError('already_drafted')
+    throw e
+  }
+  return id
+}
+
 // The words of a first message to a lead that passed its checks, by email or for LinkedIn (#2591): one composer, one offer rule.
 function composeLeadCopy(db: Database.Database, tenantId: string, lead: Lead & { company_domain: string | null; source_kind: string | null }, businessName: string): { subject: string; body: string } {
   // What this lead's play sells (lib/scan/play-offer-text.ts draftOffer): the offer reviewed for the play, else the one
@@ -884,37 +915,6 @@ function composeLeadCopy(db: Database.Database, tenantId: string, lead: Lead & {
     if (error instanceof DraftCopyError) throw new OutreachError(error.code)
     throw error
   }
-}
-
-// #2591 row 6: the LinkedIn note and message for a discovery lead whose named buyer's own profile the search found. The lead passes
-// the same checks as an email draft a person asks for, less the address ones: it is reached on LinkedIn, by the customer. Read only:
-// no draft row, no sequence, no request to LinkedIn. no_linkedin_profile: not a discovery lead, or no named person with a profile.
-export function linkedinDraft(db: Database.Database, tenantId: string, leadId: string, businessName: string): LinkedinDraft {
-  const lead = ownedDraftLead(db, tenantId, leadId)
-  if (lead.source_kind !== 'discover') throw new OutreachError('no_linkedin_profile')
-  const { state, qualification } = discoverProofChecks(db, tenantId, lead, leadId)
-  const enrichments = db.prepare(`SELECT kind, connector, value, label, source_url, retrieved_at FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND ${DISCOVERY_CONTACT_EVIDENCE} ORDER BY retrieved_at, id`).all(tenantId, leadId) as DiscoveryContactEvidence[]
-  const reach = discoverLinkedIn({ ...lead, review_reason: state?.review_reason ?? null, qualification, enrichments })
-  if (!reach) throw new OutreachError('no_linkedin_profile')
-  // Addressed to the person whose profile it is.
-  const copy = composeLeadCopy(db, tenantId, { ...lead, name: reach.name }, businessName)
-  return { name: reach.name, profile: reach.profile, ...linkedinDraftText(reach.name, copy.body) }
-}
-
-function createDraftInner(db: Database.Database, tenantId: string, leadId: string, businessName: string, manual = false, likely = false): string {
-  const { lead, to, test } = draftChecks(db, tenantId, leadId, manual, likely)
-  const t = composeLeadCopy(db, tenantId, lead, businessName)
-  const id = id24()
-  try {
-    db.prepare('INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, test) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, tenantId, lead.id, to, t.subject, t.body, test)
-  } catch (e) {
-    // Only the (tenant_id, lead_id) uniqueness means "already drafted". Any other failure (SQLITE_BUSY under a second
-    // writer, a CHECK or other constraint) is not a duplicate and must not be reported as one.
-    const code = (e as { code?: string }).code
-    if (code === 'SQLITE_CONSTRAINT_UNIQUE' && /outreach_messages\.lead_id/.test(String((e as Error).message))) throw new OutreachError('already_drafted')
-    throw e
-  }
-  return id
 }
 
 interface Msg { id: string; tenant_id: string; lead_id: string; to_email: string; subject: string; body: string; status: string; approved_hash: string | null; attempts: number; claimed_at: number | null; sent_at: number | null; error: string | null; created_at: number; test: number; words_rev: number; sent_manually_at: number | null }

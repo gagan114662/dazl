@@ -1196,12 +1196,12 @@ export default function LeadsClient() {
                   {!l.quarantined_at && <div className="flex flex-wrap gap-2 min-w-0 pl-[52px] sm:pl-0 sm:shrink-0" data-testid="card-actions">
                     {c.approve.ok && <button onClick={() => approveLead(l.id)} disabled={!approval.ok || !!approving[l.id] || !!approved[l.id]} title={approval.ok ? 'Creates a draft for you to review in Outreach. Nothing is sent.' : approval.reason} className="btn-primary btn-sm"><Icon name="check" className="w-3.5 h-3.5" />{approving[l.id] ? 'Writing…' : 'Write a message'}</button>}
                     {c.linkedin && (!approval.ok || !discoverHeat(l)) && <a data-testid="reach-linkedin" className="btn-primary btn-sm" href={c.linkedin.profile} target="_blank" rel="noopener noreferrer nofollow" title={`Opens ${c.linkedin.name}'s LinkedIn profile in a new tab. You send the message yourself; dazl sends nothing.`}><Icon name="link" className="w-3.5 h-3.5" />Message on LinkedIn</a>}
-                    {linkedinDrafts && c.linkedin && (!approval.ok || !discoverHeat(l)) && <button type="button" data-testid="draft-linkedin" className="btn-ghost btn-sm" aria-expanded={linkedinDraftOpen === l.id} onClick={() => setLinkedinDraftOpen(linkedinDraftOpen === l.id ? null : l.id)} title="Writes a connection note and a message for you to copy. dazl sends nothing on LinkedIn.">Draft for LinkedIn</button>}
+                    {c.linkedin && linkedinDrafts && (!approval.ok || !discoverHeat(l)) && <button type="button" data-testid="draft-linkedin" className="btn-ghost btn-sm" aria-expanded={linkedinDraftOpen === l.id} onClick={() => setLinkedinDraftOpen(linkedinDraftOpen === l.id ? null : l.id)} title="Writes a connection note and a message for you to copy. dazl sends nothing on LinkedIn.">Draft for LinkedIn</button>}
                     <button disabled={!!contactPending[l.id]} onClick={() => setRejecting(rejecting?.id === l.id ? null : { id: l.id, why: '' })} aria-expanded={rejecting?.id === l.id} className="btn-ghost btn-sm"><Icon name="x" className="w-3.5 h-3.5" />Reject</button>
                   </div>}
                 </div>
                 {rejectForm(l)}
-                {linkedinDrafts && c.linkedin && linkedinDraftOpen === l.id && <LinkedinDraft leadId={l.id} onClose={() => setLinkedinDraftOpen(null)} />}
+                {c.linkedin && linkedinDrafts && linkedinDraftOpen === l.id && <LinkedinDraft leadId={l.id} onClose={() => setLinkedinDraftOpen(null)} />}
                 <div className="lead-contact-notes">
                   {/* How far the contact is established (app/app/leads/contact-status.tsx). */}
                   <CompanyPhones lead={l} />
