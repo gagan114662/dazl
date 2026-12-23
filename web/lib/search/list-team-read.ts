@@ -37,16 +37,23 @@ export function listedSite(line: unknown): TeamCompany & { status: string } | nu
 
 // The lines of an NDJSON answer as they arrive. A line is parsed only once it is whole: text after the last line break was cut off.
 async function* lines(body: ReadableStream<Uint8Array>): AsyncGenerator<unknown> {
-  const decoder = new TextDecoder()
+  const decoder = new TextDecoder(), reader = body.getReader()
   let held = ''
-  for await (const chunk of body) {
-    held += decoder.decode(chunk, { stream: true })
-    let end: number
-    while ((end = held.indexOf('\n')) >= 0) {
-      const line = held.slice(0, end).trim()
-      held = held.slice(end + 1)
-      if (line) yield JSON.parse(line)
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) return
+      held += decoder.decode(value, { stream: true })
+      let end: number
+      while ((end = held.indexOf('\n')) >= 0) {
+        const line = held.slice(0, end).trim()
+        held = held.slice(end + 1)
+        if (line) yield JSON.parse(line)
+      }
     }
+  } finally {
+    // A reader that stops early (the list's last line, a refusal) lets the host's stream go instead of holding it open.
+    await reader.cancel().catch(() => {})
   }
 }
 
