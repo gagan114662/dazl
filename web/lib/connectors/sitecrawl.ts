@@ -1534,7 +1534,7 @@ function linkedCountryIdentity(html: string, url: string, site: string, company:
     if (!('tagName' in node) || node.tagName !== 'a') continue
     const href = node.attrs.find(a => a.name === 'href')?.value
     const target = href && URL.parse(href, url)
-    if (!target || target.protocol !== 'https:' || target.username || target.password || target.port || registrable(target.hostname) !== site) continue
+    if (!target || (target.protocol !== 'https:' && target.protocol !== 'http:') || target.username || target.password || target.port || registrable(target.hostname) !== site) continue
     const children: Node[] = [node]
     const text: string[] = []
     while (children.length) {

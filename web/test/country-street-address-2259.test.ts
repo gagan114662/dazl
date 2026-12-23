@@ -38,11 +38,12 @@ const compactOffice = {
 type Fixture = typeof canadian
 
 async function run(fixture: Fixture, where: string[], { linked = false, quote = fixture.quote, heading = 'Address', otherSection = '',
-  headless = false, linkText, homeAddress = '', omitContactAddress = false, publisherMarkup = '' }: { linked?: boolean; quote?: string; heading?: string;
-    otherSection?: string; headless?: boolean; linkText?: string; homeAddress?: string; omitContactAddress?: boolean; publisherMarkup?: string } = {}) {
+  headless = false, linkText, homeAddress = '', omitContactAddress = false, publisherMarkup = '', scheme = 'https' }: { linked?: boolean; quote?: string;
+    heading?: string; otherSection?: string; headless?: boolean; linkText?: string; homeAddress?: string; omitContactAddress?: boolean;
+    publisherMarkup?: string; scheme?: 'http' | 'https' } = {}) {
   const { company, sourceTitle, site, source, street, email } = fixture
   const contact = `https://${site}/contact-us/`
-  const href = linked ? `<a href="https://www.${site}/">${linkText ?? `www.${site}/`}</a>` : ''
+  const href = linked ? `<a href="${scheme}://www.${site}/">${linkText ?? `www.${site}/`}</a>` : ''
   const get: Get = async url => {
     const request = new URL(url)
     let body: string | undefined
@@ -91,6 +92,10 @@ for (const linkText of ['Website', 'Visit website']) {
     assert.deepEqual(await run(canadian, ['Canada'], { linked: true, quote: canadian.company, linkText }), kept(canadian, 'evidence_link_domain_label'))
   })
 }
+
+test('#2259: a directory link to the company site over plain http keeps the published inbox', async () => {
+  assert.deepEqual(await run(canadian, ['Canada'], { linked: true, quote: canadian.company, scheme: 'http' }), kept(canadian, 'evidence_link_domain_label'))
+})
 
 test('#2259: Website does not verify a structured directory candidate whose domain label differs from the company', async () => {
   const fixture = { ...canadian, site: 'cbds-toronto.example', email: 'info@cbds-toronto.example' }
@@ -145,6 +150,13 @@ test('#2259: a homepage company heading alone does not attribute a street to the
   assert.deepEqual(await run(canadian, ['Canada'], {
     linked: true, quote: canadian.company, homeAddress: canadian.street, omitContactAddress: true,
   }), [])
+})
+
+test('#2259: an own-name street address printed only on the homepage keeps the published inbox', async () => {
+  const [route, domain] = kept(canadian, 'evidence_link_domain_label')
+  assert.deepEqual(await run(canadian, ['Canada'], {
+    linked: true, quote: canadian.company, homeAddress: `${canadian.company}, ${canadian.street}`, omitContactAddress: true,
+  }), [route, domain, { kind: 'domain_check', value: `${canadian.site}|identity_checked`, source_url: `https://${canadian.site}/` }])
 })
 
 test('#2259: a labeled office may place a multi-office site unless its homepage contradicts the country', async () => {
