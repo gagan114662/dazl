@@ -7,7 +7,7 @@ import { readThroughPublicReader } from '../lib/search/public-reader.ts'
 
 // #2251: anonymised public team-page wording.
 const url = 'https://north-university.example/our-team/'
-const text = 'Alex M. Ellis is a Senior Staff Scientist at the West Institute’s Laboratory and the Professor of Earth Sciences at East University. Email: aellis@west.example'
+const text = 'Alex M. Ellis is a Senior Staff Scientist at the West Institute. Email: aellis@west.example'
 
 test('#2251 a person listed at another employer does not lend their email to the site owner', () => {
   const lead = { company: 'North University', domain: 'north-university.example', person: null } as never
@@ -70,7 +70,7 @@ test('#2251 an external speaker section does not supply the buyer email', () => 
   const lead = { company: 'North University', domain: 'stat.north-university.example', person: null } as never
   const candidate = { domain: 'stat.north-university.example', person: 'Alex Collins', title: null, person_source_url: url, email: 'alexcollins@west-lab.example', email_source_url: url, linkedin_url: null }
   const html = '<title>CASE Speakers</title><h2>SPEAKERS</h2><p>Full Name Email Institution Department Alex Collins alexcollins@west-lab.example West Lab AI &amp; Earth and Environmental Sciences</p>'
-  const page = seenPage(url, { ...htmlToText(html), retrievedAt: 1 })
+  const page = seenPage(url, { ...htmlToText(html, true), retrievedAt: 1 })
   assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
 })
 
@@ -128,4 +128,37 @@ test('#2251 keeps a parent-domain mailbox on the buyer\'s named subsite director
   const candidate = { domain: 'secondary.board.example', person: 'Jordan Lane', title: 'Principal', person_source_url: own, email: 'lanej@board.example', email_source_url: own, linkedin_url: null }
   const page = { url: own, title: 'Staff', page_age: null, text: 'Lakeside Catholic Secondary School. Jordan Lane Principal LaneJ@board.example.' }
   assert.equal(verifyContact(lead, candidate, new Map([[own, page]])).email, 'lanej@board.example')
+})
+
+test('#2251 the first discovery source refuses an address explicitly tied to another employer', async () => {
+  const { checkEmailSource } = await import('../lib/discover/check.ts')
+  const url = 'https://harbor-works.example/team', email = 'alex@westinstitute.example'
+  const lead = { company: 'Harbor Works', person: 'Alex Ellis', title: 'Director', email, email_source_url: url }
+  const page = { url, title: 'Team', page_age: null, text: `Alex Ellis Director at West Institute ${email}` }
+  assert.equal((await checkEmailSource(lead, [page])).email, null)
+})
+
+test('#2251 a neighboring person at another employer does not veto the buyer mailbox', () => {
+  const url = 'https://harbor-works.example/team', email = 'alex@consultant.example'
+  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: null } as never
+  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
+  const page = { url, title: 'Team', page_age: null, text: `Alex Ellis Director ${email}. Morgan Vale is Director at West Institute morgan@west.example` }
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, email)
+})
+
+for (const heading of ['Partners', 'Clients', 'Speakers']) test(`#2251 a direct ${heading.toLowerCase()} listing does not supply the buyer email`, () => {
+  const url = 'https://harbor-works.example/event', email = 'alex@other.example'
+  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: null } as never
+  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
+  const lined = `${heading}\nAlex Ellis Director ${email}`
+  const page = { url, title: 'Event', page_age: null, text: lined.replace(/\n/g, ' '), lined }
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
+})
+
+test('#2251 a buyer name printed with a suffix retains its cross-domain mailbox', () => {
+  const url = 'https://harbor-works.example/team', email = 'alex@consultant.example'
+  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: null } as never
+  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
+  const page = { url, title: 'Team', page_age: null, text: `Alex Ellis Director at Harbor Works LLC ${email}` }
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, email)
 })

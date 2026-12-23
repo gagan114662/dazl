@@ -49,7 +49,7 @@ try {
   assert.deepEqual(results.companies.map(company => [company.lead_id, company.ready, company.heat ?? null]),
     [['source-dated', true, 'HOT'], ['index-dated', false, null]])
   assert.deepEqual(results.held.map(({ count, reason }) => ({ count, reason })), [
-    { count: 1, reason: 'the event date is unconfirmed' },
+    { count: 1, reason: 'no event found' }, // #1592: this search asks for an event, and a search index's day proves none
   ])
 } finally {
   db.close()

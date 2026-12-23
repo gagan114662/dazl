@@ -15,7 +15,8 @@ import { withAtsReadSlot } from './ats-read-slots.ts' // #1127: at most ATS_RECO
 // page is a public ATS board's own API record for exactly this posting URL (lib/sources/ats-posting.ts): the board's
 // first-published day for it, the posting's own structured publish date (#460).
 // board: set only for a posting read through its board's API record (#1126); the identity the verifier matches instead of the title
-export interface Page { text: string; title: string; retrievedAt: number; published?: string | null; structured?: string[]; postedAt?: string | null; board?: BoardIdentity; navigation_links?: string[]; navigation_hints?: NavigationHint[]; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[]; heading_sections?: { heading: string; text: string }[] }
+// lined: the same text with a line break where the page starts a new heading, paragraph, list item or table cell. Read for the search only.
+export interface Page { text: string; lined?: string; title: string; retrievedAt: number; published?: string | null; structured?: string[]; postedAt?: string | null; board?: BoardIdentity; navigation_links?: string[]; navigation_hints?: NavigationHint[]; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[] }
 
 // True only for addresses on the public internet. Everything private, loopback,
 // link-local, cloud-metadata, CGNAT, multicast or reserved is refused.
@@ -316,7 +317,9 @@ export function buyerNavigationLinks(html:string,base:string):string[]{
  return buyerNavigation(html,base).navigation_links
 }
 
-export function htmlToText(html: string, includeEmailLinks = false): { text: string; title: string; published: string | null; structured: string[]; heading_sections: { heading: string; text: string }[] } {
+// Tags that start a new statement on the page. <br> and <span> are not here: a sentence often runs on across them.
+const BLOCK_TAG = /<\/?(?:h[1-6]|p|div|section|article|header|footer|nav|main|aside|ul|ol|li|dl|dt|dd|table|tr|td|th|blockquote|figcaption|form|button|option|hr)\b[^<>]*>/gi
+export function htmlToText(html: string, includeEmailLinks = false): { text: string; lined?: string; title: string; published: string | null; structured: string[] } {
   const body = visibleHtml(html)
   const title = decode(body.match(/<title[^<>]*>([\s\S]*?)<\/title>/i)?.[1] ?? '')
   // Keep each published address at its source. Appending a deduplicated list to the
@@ -339,18 +342,8 @@ export function htmlToText(html: string, includeEmailLinks = false): { text: str
       } catch { return whole }
     }) : body
   const text = decode(stripHtml(content)).replace(/\s+/g, ' ').trim()
-  const headings = [...content.matchAll(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1\s*>/gi)]
-  const ends = new Array<number>(headings.length), stack: number[] = []
-  for (let i = headings.length - 1; i >= 0; i--) {
-    while (stack.length && Number(headings[stack[stack.length - 1]][1]) > Number(headings[i][1])) stack.pop()
-    ends[i] = stack.length ? headings[stack[stack.length - 1]].index! : content.length
-    stack.push(i)
-  }
-  const heading_sections = headings.map((h, i) => {
-    const section = content.slice(h.index! + h[0].length, ends[i])
-    return { heading: decode(stripHtml(h[2])).replace(/\s+/g, ' ').trim(), text: decode(stripHtml(section)).replace(/\s+/g, ' ').trim() }
-  }).filter(section => section.heading && section.text)
-  return { text, title: title.replace(/\s+/g, ' ').trim().slice(0, 300), published: publishedDate(html), structured: ldJsonBlocks(html), heading_sections }
+  const lined = includeEmailLinks ? decode(stripHtml(content.replace(/\s+/g, ' ').replace(BLOCK_TAG, tag => `\u2029${tag}`))).split('\u2029').map(line => line.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n') : null
+  return { text, ...(lined ? { lined } : {}), title: title.replace(/\s+/g, ' ').trim().slice(0, 300), published: publishedDate(html), structured: ldJsonBlocks(html) }
 }
 
 export type FetchFail = { fail: 'blocked' | 'js_required' | 'not_found' | 'error' | 'refused' }
