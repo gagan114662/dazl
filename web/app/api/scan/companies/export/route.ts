@@ -64,6 +64,6 @@ export async function GET(req: NextRequest) {
       out.enqueue(encoder.encode(lines(page)))
     },
   })
-  await audit(user, req, { action: 'export.companies', resource: 'scan_job', id: jobId, summary: { rows: list.kept } })
+  await audit(user, req, { action: 'export.companies', resource: 'scan_job', id: jobId, summary: { kept: list.kept } })
   return new Response(body, { headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="dazl-companies-${jobId}.csv"`, 'cache-control': 'no-store' } })
 }
