@@ -15,7 +15,7 @@ const LABEL: Record<string, string> = {
   'credential.saved': 'Saved a credential', 'credential.removed': 'Removed a credential', 'credential.rotated': 'Rotated a signing secret',
   'billing.checkout_started': 'Started checkout', 'billing.portal_opened': 'Opened the billing portal', 'billing.plan_changed': 'Plan changed',
   'billing.plan_held': 'Plan held for reconciliation', 'billing.payment_failed': 'Payment failed',
-  'crm.pushed': 'Pushed a lead to the CRM', 'crm.resolved': 'Recorded a CRM result', 'export.leads': 'Exported leads', 'export.audit': 'Exported the audit trail',
+  'crm.pushed': 'Pushed a lead to the CRM', 'crm.resolved': 'Recorded a CRM result', 'export.leads': 'Exported leads', 'export.companies': 'Exported a company list', 'export.audit': 'Exported the audit trail',
   'pipeline.quarantined': 'Quarantined a lead', 'pipeline.released': 'Released a lead', 'pipeline.confirmed': 'Confirmed a lead', 'pipeline.unconfirmed': 'Withdrew a confirmation',
   'outreach.send': 'Sent a message', 'outreach.approve': 'Approved a message', 'outreach.skip': 'Skipped a message', 'outreach.mark_sent': 'Marked a message sent', 'outreach.retry': 'Retried a message',
   'settings.changed': 'Changed settings', 'consent.accepted': 'Accepted a channel notice', 'consent.revoked': 'Revoked a channel notice',

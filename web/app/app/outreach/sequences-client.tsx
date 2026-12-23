@@ -41,6 +41,8 @@ const COPY: Record<string,string> = {
   domain_unconfirmed:'The website behind this sequence is not confirmed as the right company. Confirm it on the Leads page. That check is not need or consent. If the lead shows no check there, skip this draft and create a new one from the lead.',
   linkedin_step_unavailable:'This LinkedIn step is no longer open. Refresh the page.',
   lead_evidence_withdrawn:'The lead confirmation behind this sequence was withdrawn. Re-confirm the lead on the Leads page - dazl has not verified it.',
+  lead_research_only:'This lead is research only now, so this sequence cannot be approved. Its words are kept. Review the lead to see why.',
+  lead_needs_review:'This lead needs your review again. Check its source on Leads first; until then this sequence cannot be approved.',
 }
 export default function SequencesClient() {
   const [data,setData]=useState<Data|null>(null)

@@ -654,7 +654,7 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
         case 'own:claims': release(); stopSequenceForThread(db, tenantId, s.lead_id, 'stopped', 'claims_changed', now); skip('claims_changed'); return {}
         case 'own:words': releaseAny(); return { stop: 'changed_since_approval' }
         case 'own:switches': case 'suppressed': releaseAny(); return {}
-        case 'lead_exclusion': case 'lead_ungraded': case 'recipient_allowed': case 'contact_purpose': case 'recipient_mailbox': case 'currentness': case 'evidence': case 'domain_review': case 'own:policy': {
+        case 'lead_exclusion': case 'lead_ungraded': case 'recipient_allowed': case 'contact_purpose': case 'recipient_mailbox': case 'currentness': case 'discover_hold': case 'evidence': case 'domain_review': case 'own:policy': {
           releaseAny()
           const why = v.rule === 'own:policy' ? v.code : sequenceStop(v)
           if (why) stopSequenceForThread(db, tenantId, s.lead_id, 'stopped', why, now)

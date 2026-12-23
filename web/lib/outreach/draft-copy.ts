@@ -34,6 +34,9 @@ export interface DraftCopyLead {
   event_date_proof?: string | null
   signal_kind?: string | null
   company_domain?: string | null
+  // The qualify step's deciding sentence and the page it was read on (lib/outreach/service.ts fitSentence).
+  fit_quote?: string | null
+  fit_url?: string | null
 }
 
 export class DraftCopyError extends Error {
@@ -164,7 +167,8 @@ const initials = (company: string): string[] => {
 const PASSIVE_HEADLINE = /^(?:(?:named|awarded|selected|shortlisted|crowned|ranked|recogni[sz]ed|nominated)\b|(?:\p{L}+ed|hit|built|bought|sold|chosen|set) (?:by|as|among|for|of|over|at)\b|(?:sold|set|chosen) to\b|\p{L}+ed to (?!(?:an?|the|its|their)\b)\p{Ll})/u
 // plain leaves out "The", brackets, asides with commas and "today": a line found only through them must end its sentence (`plain` in
 // composeDraftCopy).
-function statementVerb(line: string, company: string, plain = false): string {
+// describing also takes what the company is or does ("X is a ...", "X offers ..."), which is never told back as news.
+function statementVerb(line: string, company: string, plain = false, describing = false): string {
   const words = line.split(/\s+/).filter(Boolean)
   const name = company.split(/\s+/).map(nameWord).filter(Boolean)
   while (name.length > 1 && LEGAL_SUFFIX.has(name.at(-1)!)) name.pop()
@@ -172,7 +176,15 @@ function statementVerb(line: string, company: string, plain = false): string {
   let at = -1, end = -1
   // "The Cedar Studio Board will ..." names it too.
   const before = /-based$/i.test(words[0] ?? '') ? 3 : !plain && nameWord(words[0] ?? '') === 'the' && name[0] !== 'the' ? 1 : 0
-  for (let i = 0; i <= before && name.length && at < 0; i++) if (name.every((w, k) => nameWord(words[i + k] ?? '') === w)) { at = i; end = i + name.length }
+  // "&" in a name ("Cedar & Pine") is no word of it, in the line as in the company name; in a line about a company without one,
+  // "Cedar & Pine" may be two companies.
+  const amp = company.split(/\s+/).includes('&')
+  const fullName = (i: number): number => {
+    let j = i
+    for (const w of name) { while (amp && words[j] === '&') j++; if (nameWord(words[j] ?? '') !== w) return -1; j++ }
+    return j
+  }
+  for (let i = 0; i <= before && name.length && at < 0; i++) { const e = fullName(i); if (e >= 0) { at = i; end = e } }
   if (at < 0 && name.length && nameWord(words[0] ?? '') === name[0]) { at = 0; end = 1; while (end < name.length && nameWord(words[end] ?? '') === name[end]) end++ }
   if (at < 0 && /^(?:the|this) (?:company|firm|business|team|group|practice|agency|studio|clinic)\b/i.test(line)) { at = 0; end = 2 }
   if (at < 0) return ''
@@ -193,12 +205,13 @@ function statementVerb(line: string, company: string, plain = false): string {
   if (PASSIVE_HEADLINE.test(rest)) return ''
   // "X, a design firm, opened ...", "X, a charity for children, youth and families, is opening ...". Further name words after the name
   // ("X Hospitality opened ...") may be another company.
-  let said = (plain ? PLAIN_PREDICATE : PREDICATE).exec(rest)
+  const predicate = describing ? DESCRIBING : plain ? PLAIN_PREDICATE : PREDICATE
+  let said = predicate.exec(rest)
   if (!said && /,$/.test(words[end - 1])) {
     if (plain) said = PLAIN_PREDICATE.exec(/^[^,]{1,80}, (.+)$/.exec(rest)?.[1] ?? '')
-    else for (const m of rest.slice(0, 160).matchAll(/, /g)) if ((said = PREDICATE.exec(rest.slice(m.index + 2)))) break
+    else for (const m of rest.slice(0, 160).matchAll(/, /g)) if ((said = predicate.exec(rest.slice(m.index + 2)))) break
   }
-  return said && !describesCompany(said[1], said.input.slice(said[0].length)) ? said[1] : ''
+  return said && (describing || !describesCompany(said[1], said.input.slice(said[0].length))) ? said[1] : ''
 }
 // A news page often runs its headline into its first sentence with no stop between them: "Cedar Studio Opens Leeds Office Cedar Studio
 // today opened ...", "Studio Opens in Leeds … CS is opening ...", "Council Meets at Town Hall Today, Cedar Studio hosted ...". The
@@ -290,6 +303,9 @@ const SUBJECT_WORD = /^\p{L}{4,}(?:ing|[^s]s|ment|tion|sion|ance|ence|ity)$/u
 const NO_SUBJECT = new Set(('services solutions products tools systems teams companies businesses clients customers users people things firms agencies signals leads sources links offers '
   + 'something anything everything nothing during including following leading growing existing opening openings posting postings listing hiring being having making using working running '
   + 'building providing offering helping getting finding management equipment department development position location information organization organisation corporation').split(' '))
+// A verb in the present tense after the name is what the company does ("X offers ..."); a plural noun there is not one ("X services include ...",
+// "X prices start at ...").
+const DESCRIBING = new RegExp(`^(?:\\p{Ll}+ly )?(${FINITE}|(?!(?:services|solutions|products|tools|systems|teams|companies|businesses|clients|customers|users|things|firms|agencies|locations|offices|branches|stores|shops)\\b)\\p{Ll}{2,}(?<!s)s)\\b(?!\\s+(?:are|were|start|include|vary|range|begin)\\b)`, 'u')
 function sharedSubject(line: string, offer: string, company: string): string {
   const core = offer.replace(/^we\s+/i, '').split(/[.;:]|\s(?:for|to|that|which|who|so|in|with|from|by|at|on)\s/i)[0] ?? ''
   const own = new Set(company.split(/\s+/).map(nameWord))
@@ -308,14 +324,46 @@ function sharedSubject(line: string, offer: string, company: string): string {
 const PRAISE = /\b(?:happy|pleased|thrilled|delighted|impressed|satisfied|grateful|thanks?|recommend\w*|hired|amazing|awesome)\b/i
 const UNDER_WAY_NOW = /\bwe(?:['’]re| are)\s+(?:(?:now|currently|also|still|always|actively)\s+)?(?:looking(?!\s+forward)|seeking|searching|hiring|recruiting|expanding|opening|launching|moving|relocating|growing|adding|building)\b/i
 const YOURS: Record<string, string> = { we: 'you', our: 'your', ours: 'yours', us: 'you', ourselves: 'yourselves' }
-function ownStatement(line: string, lead: DraftCopyLead, company: string): string {
+function ownStatement(line: string, url: string | null | undefined, lead: DraftCopyLead, company: string, describing = false): string {
   const site = registrable(lead.company_domain ?? ''), words = line.split(/\s+/)
-  if (!site || registrable(lead.source_url ?? '') !== site || words.length < 5 || words.length > 35) return ''
-  if (!UNDER_WAY_NOW.test(line) || /\b(?:you|your|yours|i|my|me)\b/i.test(line) || PRAISE.test(line) || /[|•·:!?"“”]/.test(line)) return ''
+  if (!site || registrable(url ?? '') !== site || words.length < 5 || words.length > 35) return ''
+  if (!(describing || UNDER_WAY_NOW.test(line)) || /\b(?:you|your|yours|i|my|me)\b/i.test(line) || PRAISE.test(line) || /[|•·:!?"“”]/.test(line)) return ''
   // "We're Hiring — Full-time, Internship & Freelance" is a heading in title case, not a sentence to tell back ("you're Hiring — ...").
   const long = words.slice(1).map(w => w.replace(/^[^\p{L}]+/u, '')).filter(w => /^\p{L}{4,}/u.test(w))
   if (long.length >= 2 && long.filter(w => /^\p{Lu}/u.test(w)).length * 2 > long.length) return ''
   return lowerFirstSafe(line, company).replace(/\b(we|our|ours|us|ourselves)\b/gi, (word, _w, at: number) => word === 'US' ? word : at >= 0 ? YOURS[word.toLowerCase()] : word)
+}
+// What the company's own site says it is or does, told back as that: "I saw on your site that X has served the town for 70 years". A
+// search for a kind of company, not an event, saves such a line for every lead, and without it every draft of dazl.ai's first
+// new-customer search on 2026-12-23 opened "I came across X", which says nothing about the company (#1710, #2259). Said about a company
+// by another page it would read as news ("I saw that X is a ..."), so it is told back only from the company's own site, as one whole
+// sentence with its subject. A boast is flattery, a line about what the company wants, believes or feels is not what it does, and selling
+// up, retiring or owing money is not told back to a company.
+const BOAST = /\b(?:best|leading|premier|top|finest|greatest|largest|number one|award[- ]winning|world[- ]class|unmatched|unrivall?ed|unparalleled|unbeatable|exceptional|outstanding|unforgettable|renowned|superior|the \p{Ll}+iest|(?:the|our|its) only|one of the (?:\p{Ll}+est|most|best|top|leading|first)|most (?:trusted|experienced|respected|popular|reliable|recommended))\b|#1\b/iu
+const FEELING = '(?:proud|committed|dedicated|passionate|excited|eager|honou?red|delighted|thrilled|pleased|happy|glad|determined)'
+const SO = '(?:(?:so|very|truly|really|always|\\p{Ll}+ly)\\s+)*'
+const WISH = new RegExp(`^we(?:['’](?:re|ve|d)| are| have| had)?\\s+${SO}(?:striv(?:e|ed|ing)|strove|aim(?:ed|ing)?|believ(?:e|ed|ing)|lov(?:e|ed|ing)|pride|hop(?:e|ed|ing)`
+  + `|want(?:ed|ing)?|wish(?:ed|ing)?|promis(?:e|ed|ing)|guarantee(?:d|ing)?|ensur(?:e|ed|ing)|valu(?:e|ed|ing)|car(?:e|ed|ing)|understand(?:ing)?|understood|know|knew`
+  + `|think(?:ing)?|thought|feel(?:ing)?|felt|look(?:ed|ing)? forward)\\b`
+  + `|(?:\\b(?:is|are|was|were|feels?|remains?)|['’]re)\\s+${SO}${FEELING}\\b|\\btak(?:e|es|ing) (?:great )?pride\\b`, 'iu')
+const WISHES = /^(?:strives|aims|believes|loves|prides|hopes|wants|wishes|promises|guarantees|ensures|values|cares|understands|knows|thinks|feels|looks)$/
+const SELLING_UP = /\b(?:for sale|being sold|(?:is|are|was|were|been|be) sold|sell(?:s|ing)? (?:the|our|its|their|this) (?:business|company|firm|practice|shop|store)|retir(?:e|es|ed|ing|ement)|debts?|struggl\w*|arrears|owe[sd]?|owing|hardship)\b/i
+// A customer's words are printed on the same site in the same first person ("We used X for our kitchen", "We moved in last spring"), so a
+// "we" line that names the company or tells what was done once may be theirs; one about what will be done is a promise.
+const ONCE = /^we(?:['’](?:ll|d)| will| would| shall| can| could| may| might)\b|^we\s+(?:\p{Ll}+ly\s+)?(?:\p{Ll}{2,}ed|had|used|got|went|came|took|made|did|paid|found|chose|bought|saw|met|knew|left|gave|told|won|ran|began|brought|built|sold|spent)\b/iu
+function siteDescription(line: string, url: string | null | undefined, lead: DraftCopyLead, company: string): string {
+  const one = line.replace(/\.$/, '')
+  const ends = [...one.matchAll(/[.!?](?=\s)/g)].filter(m => !NOT_SENTENCE_END.test(one.slice(0, m.index! + 1)))
+  // "…" joins pieces of a page (lib/discover/check.ts quoteStatements), which are not one sentence.
+  if (!/\.$/.test(line) || ends.length || /[;…]|\.{3}/.test(one) || [BOAST, WISH, SELLING_UP, ADVERSE, DISPUTED].some(re => re.test(one))) return ''
+  if (/^we\b/i.test(one)) {
+    const key = company.split(/\s+/).map(nameWord).find(w => w && !/^(?:the|a|an)$/.test(w))
+    return ONCE.test(one) || one.split(/\s+/).some(w => /^\p{Lu}/u.test(w) && nameWord(w) === key) ? '' : ownStatement(one, url, lead, company, true)
+  }
+  const site = registrable(lead.company_domain ?? ''), words = one.split(/\s+/)
+  if (!site || registrable(url ?? '') !== site || words.length < 5 || words.length > 35 || PRAISE.test(one) || /[|•·:!?"“”]/.test(one)) return ''
+  const verb = statementVerb(one, company, false, true)
+  return !verb || WISHES.test(verb) ? '' : /^(?:the|this)\b/i.test(one) ? lowerFirstSafe(one, company) : one
 }
 const NEWS_KINDS = new Set(['news', 'press_mention', 'funding', 'raised_funding', 'expansion', 'launch', 'product_launch', 'contract', 'customer_win'])
 
@@ -466,8 +514,13 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
   const ongoing = /^(?:is|are|has|have|will)$/.test(verb)
   const named = company && !sentence.includes('?') && (signalDay || source === 'news')
   const said = (/^(?:the|this)\b/i.test(tell) ? lowerFirstSafe(tell, company) : tell).replace(new RegExp(`\\btoday (?=${verb}\\b)`, 'u'), '')
-  const own = signalDay || (hiring && role) || (!closed && OPEN_END_WORD.test(seen)) ? '' : ownStatement(seen, lead, company)
-  const opener = own ? `I saw on your site that ${own}.` : verb
+  const own = signalDay || (hiring && role) || (!closed && OPEN_END_WORD.test(seen)) ? '' : ownStatement(seen, lead.source_url, lead, company)
+  // Only when nothing else would be said: an event, a posting or a named page keeps its own opener, and bad news or an unchecked proof
+  // gives none. The saved line comes first; the qualify step's sentence was read for this company too, as one whole sentence.
+  const otherwise = own || verb || (hiring && seen) || (raw && !barred && !hiring && named)
+  const described = otherwise || barred || !excerpt ? ''
+    : siteDescription(closed ? `${tell}.` : '', lead.source_url, lead, company) || siteDescription(clean(lead.fit_quote ?? '', 450, true), lead.fit_url, lead, company)
+  const opener = own ? `I saw on your site that ${own}.` : described ? `I saw on your site that ${described}.` : verb
     ? signalDay
       ? ongoing
         ? `I saw ${hiring ? 'from ' : ''}the ${signalDay} ${source} that ${said}.`

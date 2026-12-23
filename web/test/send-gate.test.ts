@@ -16,7 +16,7 @@ import { sqliteDb } from '../lib/db/client.ts'
 import { migrateSmtpMailboxes, saveSmtpMailbox } from '../lib/email/smtp-store.ts'
 import { completeOAuth, GMAIL_READ_SCOPE, startOAuth } from '../lib/gmail/oauth.ts'
 import { createJob, migrateScan } from '../lib/scan/store.ts'
-import { approve, approveBlockReason, copyOutBlockReason, createDraft, markSentManually, OutreachError, saveSettings, sendBlockReason, sendMessage, type Deps } from '../lib/outreach/service.ts'
+import { approve, approveBlockReason, copyOutBlockReason, createDraft, markSentManually, OutreachError, saveSettings, sendBlockReason, sendMessage, suppress, type Deps } from '../lib/outreach/service.ts'
 import { ATTESTATIONS, CONSENT_VERSION, drainFirstTouch, enable, migrateAutopilot, offerHashFor, runAutopilot } from '../lib/outreach/autopilot.ts'
 import { manualFollowup, markFollowupSentManually } from '../lib/outreach/copy-out.ts'
 import { runFollowups, setFollowups } from '../lib/outreach/followups.ts'
@@ -377,4 +377,12 @@ test('the transport runs only with a fresh yes from a handoff checkpoint for the
   assert.throws(() => handOff(early.yes, who, transport), HandoffRefused, 'a yes from a step that is not the handoff')
   assert.throws(() => assertYes(undefined, who), HandoffRefused, 'no yes at all')
   assert.equal(calls, 1)
+})
+
+// The re-open claim is that send's handoff: an opt-out saved by another process after the earlier check is read there too.
+test('the re-open claim, which is its handoff, refuses a suppressed address', () => {
+  const db = stores(), to = 'buyer@co.example', lead = addLead(db, to)
+  suppress(db, 'A', to, 'unsubscribe')
+  const v = mayEmail(db, 'reopen.claim', { tenantId: 'A', leadId: lead, to }, { draft: () => null })
+  assert.equal(!v.ok && v.code, 'suppressed')
 })

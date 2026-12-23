@@ -25,30 +25,52 @@ const defaultMxLookup: MxLookup = async domain => {
   return new Resolver({ timeout: 2000, tries: 1 }).resolveMx(domain)
 }
 
-type PublishedMx = { verdict: 'mx_found' | 'no_mx' | null; note: string; checked_at: number }
+// What one DNS mail-server question about a domain can answer, as a code (#2550: the lead base keeps it for every address, with its time).
+//   mx               - the domain lists a mail server
+//   null_mx          - RFC 7505: its one record has an empty exchange, which means the domain takes no mail
+//   no_mx            - the domain exists and lists no mail server
+//   no_domain        - the domain is not registered
+//   not_mail_domain  - a name that can never take mail (an IP address, a reserved name); it is never looked up
+//   lookup_failed    - the question did not finish: nothing is known, and it is asked again later
+// The verdict is the word a recorded deliverability check uses (contact-route.ts): mx_found or no_mx; null when nothing can be recorded.
+export type MxReason = 'mx' | 'null_mx' | 'no_mx' | 'no_domain' | 'not_mail_domain' | 'lookup_failed'
+export interface DomainMx { verdict: 'mx_found' | 'no_mx' | null; reason: MxReason; checked_at: number }
+const NOTE: Record<MxReason, string> = {
+  mx: MX_FOUND, null_mx: 'The domain says it does not accept email.', no_mx: 'The domain publishes no mail server record.',
+  no_domain: 'The domain of this address was not found.', not_mail_domain: 'This address is not on a domain that can receive email.',
+  lookup_failed: 'The mail server lookup did not finish. Try again later.',
+}
 
-export async function lookupPublishedMx(address: string, lookup: MxLookup = defaultMxLookup,
-  at: number = Math.floor(Date.now() / 1000), retryTimeoutWhile?: () => Promise<boolean>): Promise<PublishedMx> {
-  const result = (verdict: PublishedMx['verdict'], note: string): PublishedMx => ({ verdict, note, checked_at: at })
-  const domain = (address.trim().split('@')[1] ?? '').toLowerCase().replace(/\.$/, '')
-  if (!domain || emailDomainInvalid(address)) return result(null, 'This address is not on a domain that can receive email.')
+/** The DNS mail-server reading of one domain. `at` in seconds. A timeout is asked once more only while `retryTimeoutWhile` says so. */
+export async function checkDomainMx(domain: string, lookup: MxLookup = defaultMxLookup, at: number = Math.floor(Date.now() / 1000),
+  retryTimeoutWhile?: () => Promise<boolean>): Promise<DomainMx> {
+  const read = (reason: MxReason): DomainMx => ({ verdict: reason === 'mx' ? 'mx_found' : reason === 'lookup_failed' ? null : 'no_mx', reason, checked_at: at })
+  const name = domain.trim().toLowerCase().replace(/\.$/, '')
+  if (!name || emailDomainInvalid(`mailbox@${name}`)) return read('not_mail_domain')
   let records: Awaited<ReturnType<MxLookup>>
   for (let attempt = 0; ; attempt++) {
-    try { records = await lookup(domain); break }
+    try { records = await lookup(name); break }
     catch (e) {
       const code = e && typeof e === 'object' && 'code' in e ? String((e as { code: unknown }).code) : ''
-      if (code === 'ENOTFOUND') return result('no_mx', 'The domain of this address was not found.')
-      if (code === 'ENODATA') return result('no_mx', 'The domain publishes no mail server record.')
       if (code === 'ETIMEOUT' && attempt === 0 && await retryTimeoutWhile?.()) continue
-      return result(null, 'The mail server lookup did not finish. Try again later.')
+      return read(code === 'ENOTFOUND' ? 'no_domain' : code === 'ENODATA' ? 'no_mx' : 'lookup_failed')
     }
   }
-  if (!Array.isArray(records)) return result(null, 'The mail server lookup did not finish. Try again later.')
-  if (records.length === 0) return result('no_mx', 'The domain publishes no mail server record.')
-  // RFC 7505: a single record with an empty exchange means the domain takes no mail.
+  if (!Array.isArray(records)) return read('lookup_failed')
+  if (records.length === 0) return read('no_mx')
   const servers = records.filter(r => typeof r?.exchange === 'string' && r.exchange.replace(/\.$/, '').trim() !== '')
-  if (servers.length === 0) return result('no_mx', 'The domain says it does not accept email.')
-  return result('mx_found', MX_FOUND)
+  return read(servers.length === 0 ? 'null_mx' : 'mx')
+}
+
+type PublishedMx = { verdict: 'mx_found' | 'no_mx' | null; note: string; checked_at: number }
+
+// An address that can never take mail records no verdict (published-mail-routing.ts keeps nothing for it), unlike a domain reading.
+export async function lookupPublishedMx(address: string, lookup: MxLookup = defaultMxLookup,
+  at: number = Math.floor(Date.now() / 1000), retryTimeoutWhile?: () => Promise<boolean>): Promise<PublishedMx> {
+  const domain = address.trim().split('@')[1] ?? ''
+  const d = emailDomainInvalid(address) ? null : await checkDomainMx(domain, lookup, at, retryTimeoutWhile)
+  const reason = d?.reason ?? 'not_mail_domain'
+  return { verdict: reason === 'not_mail_domain' ? null : d!.verdict, note: NOTE[reason], checked_at: at }
 }
 
 /** The DNS mail-server check for one published address. Looks up the address's own domain, once. `at` in seconds. */

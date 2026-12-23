@@ -135,7 +135,7 @@ test('GET /api/campaigns (list and history): leads held by a company-first scan\
 test('GET /api/leads: an enrichment attempt that starts mid-request never lists every candidate as held', async () => {
   let armed = false
   const db: Database.Database = new Database(':memory:', { verbose: (sql: unknown) => {
-    if (armed && /^SELECT run_budget(, enrich_finished_at)? FROM scan_jobs WHERE id = '[^']+' AND user_id = '[^']+'$/.test(String(sql))) {
+    if (armed && /^SELECT run_budget(, enrich_finished_at)?(, offer, seller)? FROM scan_jobs WHERE id = '[^']+' AND user_id = '[^']+'$/.test(String(sql))) {
       armed = false
       queueMicrotask(() => { const a = (db.prepare('SELECT attempts FROM scan_jobs WHERE id = ?').get(job) as { attempts: number }).attempts; beginEnrichment(db, job, a) })
     }

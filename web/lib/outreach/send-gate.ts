@@ -31,7 +31,7 @@ import { discoverProofHold, emailOnCompanySite } from '../discover/card.ts'
 import { requiredGateHeld } from '../scan/held-state.ts'
 import { isQuarantined } from '../scan/quarantine.ts'
 import {
-  crossPlayCooldown, dispatchMailboxHold, domainHoldCode, isInboxFixtureAddress, isSuppressed, leadEvidenceEligible,
+  crossPlayCooldown, discoverDraftHold, dispatchMailboxHold, domainHoldCode, isInboxFixtureAddress, isSuppressed, leadEvidenceEligible,
   leadExclusionCode, likelyRecipientState, otherPlayContactHold, readDeliverabilityRows, recipientAllowed, recipientRefusalCode,
   testFixtureSend,
 } from './service.ts'
@@ -84,6 +84,8 @@ export const RULES: Rule[] = [
   { id: 'review_reason', check: (_db, w) => draftOf(w).reviewReason ? 'lead_not_verified' : null },
   { id: 'evidence', check: (db, w) => leadEvidenceEligible(db, w.tenantId, w.leadId) ? null : 'lead_evidence_withdrawn' },
   { id: 'currentness', check: (db, w) => currentnessHeld(db, w.tenantId, w.leadId) ? 'lead_currentness_unconfirmed' : null },
+  // #1926: a discovery lead that turned research only or went back to review holds its saved draft and later steps.
+  { id: 'discover_hold', check: (db, w) => discoverDraftHold(db, w.tenantId, w.leadId) },
   // The card's proof rule, with the saved fit grade: without it every undated profile-fit lead read Ready and then refused
   // its draft (#1710).
   { id: 'discover_proof', check: (db, w) => discoverProofHold({ ...draftOf(w).lead, review_reason: draftOf(w).reviewReason, qualification: qualificationsFor(db, w.tenantId, [w.leadId]).get(w.leadId) ?? null }) ? 'lead_not_verified' : null },
@@ -149,18 +151,18 @@ export const CHECKPOINTS = {
     r('undeliverable_address'), r('shared_inbox', { automatic: true }), r('contact_purpose'), r('crawl_review'), r('saved_deliverability'), r('recipient_allowed'),
     r('suppressed'), r('play_cooldown', T)] },
   // approve: its checks, the read before the write lock (a website hold is left to the lock, so it is said first), the lock
-  'approve': { entries: [r('lead_exclusion'), own('account'), r('suppressed'), r('recipient_mailbox'), r('contact_purpose'), r('currentness', T), r('evidence', T)] },
+  'approve': { entries: [r('lead_exclusion'), own('account'), r('suppressed'), r('recipient_mailbox'), r('contact_purpose'), r('currentness', T), r('evidence', T), r('discover_hold', T)] },
   'approve.cooldown': { entries: [r('domain_review', T), r('play_cooldown', T)] },
-  'approve.lock': { entries: [r('lead_exclusion'), r('recipient_mailbox'), r('currentness', T), r('domain_review', T), r('play_cooldown', T)] },
+  'approve.lock': { entries: [r('lead_exclusion'), r('recipient_mailbox'), r('currentness', T), r('discover_hold', T), r('domain_review', T), r('play_cooldown', T)] },
   // sendMessage: before the claim, the cooldown said after the setup reasons, the claim transaction, the handoff. An
   // opted-out address goes on to the claim, where it is claimed and refused for good.
   'send': { entries: [r('likely_recipient', { automatic: true, ...needsClick }), r('fixture_address'), r('recipient_mailbox'), r('contact_purpose'), r('recipient_allowed'),
-    r('lead_exclusion'), r('lead_ungraded'), r('currentness', T), r('evidence', T), r('domain_review', T), r('uncertain_send'), r('paused'), r('reply_sync_stale', T)] },
+    r('lead_exclusion'), r('lead_ungraded'), r('currentness', T), r('evidence', T), r('discover_hold', T), r('domain_review', T), r('uncertain_send'), r('paused'), r('reply_sync_stale', T)] },
   'send.cooldown': { entries: [r('suppressed'), r('contacted_since_approval', T)] },
   'send.claim': { entries: [r('recipient_mailbox'), r('domain_review', T), r('converted', T), r('suppressed'), r('contacted_since_approval', T)] },
   'send.claimed': { entries: [r('suppressed')] },
   'send.handoff': { handoff: true, entries: [own('sender'), r('reply_sync_stale', T), r('converted', T), r('contact_purpose'), r('recipient_mailbox'), r('recipient_allowed'),
-    r('lead_exclusion'), r('lead_ungraded'), r('currentness', T), r('evidence', T), r('domain_review', T), r('suppressed'), own('authority'), own('words'), own('stop_store'),
+    r('lead_exclusion'), r('lead_ungraded'), r('currentness', T), r('evidence', T), r('discover_hold', T), r('domain_review', T), r('suppressed'), own('authority'), own('words'), own('stop_store'),
     r('paused'), own('caller'), r('contacted_since_approval', T)] },
   // copy-out of an approved email (after the send checks above), and "I sent it", which never asks the cooldown
   'copy_out': { entries: [r('suppressed'), own('words'), r('converted', T), own('limit'), r('contacted_since_approval', T)] },
@@ -185,11 +187,11 @@ export const CHECKPOINTS = {
   'sequence.approve': { entries: [r('contact_purpose'), r('recipient_mailbox'), r('suppressed'), r('currentness', T), r('evidence', T), r('domain_review', T)] },
   'sequence.start': { entries: [r('contact_purpose'), r('recipient_mailbox'), r('likely_recipient'), r('currentness', T), r('evidence', { ...T, as: withdrawn })] },
   'sequence.lead': { entries: [r('likely_recipient'), r('lead_exclusion'), r('lead_ungraded'), r('recipient_allowed'), r('contact_purpose'), r('recipient_mailbox'),
-    r('currentness', T), r('evidence', { ...T, as: withdrawn }), r('domain_review', T)] },
+    r('currentness', T), r('discover_hold', T), r('evidence', { ...T, as: withdrawn }), r('domain_review', T)] },
   'sequence.ready': { entries: [r('suppressed'), own('mailbox_wait'), r('reply_sync_stale', T), r('sequence_consent')] },
   'sequence.claim': { entries: [r('converted', T), r('play_cooldown', T)] },
   'sequence.handoff': { handoff: true, entries: [own('mailbox_wait'), r('converted', T), r('reply_sync_stale', T), r('lead_exclusion'), r('lead_ungraded'), r('recipient_allowed'),
-    r('contact_purpose'), r('recipient_mailbox'), r('currentness', T), r('evidence', { ...T, as: withdrawn }), r('domain_review', T), own('claims'), own('words'),
+    r('contact_purpose'), r('recipient_mailbox'), r('currentness', T), r('discover_hold', T), r('evidence', { ...T, as: withdrawn }), r('domain_review', T), own('claims'), own('words'),
     own('switches'), r('suppressed'), own('policy'), own('authority'), r('play_cooldown', handoffCooldown)] },
   // re-opens: the draft, the send's first checks, after its status, its cooldown, after the token, and the claim, which is
   // also its handoff (the claim and the Gmail call share one synchronous run)
@@ -199,7 +201,7 @@ export const CHECKPOINTS = {
   'reopen.cooldown': { entries: [r('play_cooldown', T)] },
   'reopen.token': { entries: [r('recipient_allowed'), r('lead_exclusion'), r('lead_ungraded'), r('suppressed'), r('contact_purpose'), r('recipient_mailbox'), r('currentness'),
     r('evidence'), r('domain_review'), r('paused'), own('authority'), r('reply_sync_stale', T)] },
-  'reopen.claim': { handoff: true, entries: [own('draft'), r('contact_purpose'), r('recipient_mailbox'), r('currentness'), r('evidence'), r('domain_review'), r('play_cooldown', T)] },
+  'reopen.claim': { handoff: true, entries: [own('draft'), r('suppressed'), r('contact_purpose'), r('recipient_mailbox'), r('currentness'), r('evidence'), r('domain_review'), r('play_cooldown', T)] },
   // autopilot: before it reserves a send slot, and its drain of approved drafts (approve and sendMessage then ask theirs)
   'autopilot.queue': { entries: [r('suppressed')] },
   'autopilot.drain': { entries: [r('suppressed')] },
