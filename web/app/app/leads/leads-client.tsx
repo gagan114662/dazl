@@ -1213,13 +1213,13 @@ export default function LeadsClient() {
                   <p className="mt-3 font-semibold text-[15px] leading-snug break-words">{plainResearchText(c.why) ?? 'The reason for this match still needs checking.'}</p>
                   {timing && <p className="text-xs text-[var(--ink-2)] mt-1" data-testid="card-timing">{timing}</p>}
                   <p className="text-xs mt-2 flex flex-wrap gap-2 items-center"><a className="pill pill-plain hover:border-[var(--ink-3)] min-h-11" href={c.sourceUrl} target="_blank" rel="noopener noreferrer nofollow"><Icon name="link" className="w-3 h-3" />Proof: {c.sourceHost}</a><span className="sr-only"> · </span><span className="pill pill-plain"><Icon name="calendar" className="w-3 h-3" />{c.date}</span><WebsiteProvenance lead={l} /></p>
-                  <LookalikeReasons fit={l.lookalike_fit} />
                   {/* #2350: a private file of this lead's sourced statements (app/api/leads/[lead]/brief); a rejected lead has none */}
                   {!l.quarantined_at && <p className="text-xs mt-2 flex flex-wrap gap-2 items-center" data-testid="account-brief">
                     <span className="text-[var(--ink-2)]">Account brief, each statement with its source:</span>
                     <a className="pill pill-plain hover:border-[var(--ink-3)] min-h-11" href={`/api/leads/${l.id}/brief`}>Download Word</a>
                     <a className="pill pill-plain hover:border-[var(--ink-3)] min-h-11" href={`/api/leads/${l.id}/brief?format=csv`}>Download CSV</a>
                   </p>}
+                  <LookalikeReasons fit={l.lookalike_fit} />
                 </section>
                 <div className="lead-next">
                   {l.quarantined_at
