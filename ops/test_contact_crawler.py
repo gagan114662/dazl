@@ -69,8 +69,8 @@ HOTEL = f"""<html><body><p><a href="/contact">RESERVATIONS &amp; ENQUIRIES</a></
 CLINIC_HOME = """<html><head>
 <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Person","name":"Pixel Agency","url":"https://clinic.example/author/web/"},
 {"@type":"Dentist","name":"Spring Clinic","telephone":"+1 905-555-0199","email":"mailto:frontdesk@clinic.example",
- "founder":{"@type":"Person","name":"Dana Founder"},
- "employee":[{"@type":"Person","name":"Lee Hygiene","jobTitle":"Hygienist"},{"@type":"Person","name":"Kim Owner","jobTitle":"Practice Owner"}]}]}</script>
+ "founder":{"@type":"Person","name":"Dana Field"},
+ "employee":[{"@type":"Person","name":"Lee Hygiene","jobTitle":"Hygienist"},{"@type":"Person","name":"Kim Brook","jobTitle":"Practice Owner"}]}]}</script>
 </head><body><nav>
 <a href="/site/home">Home</a><a href="/site/clinic-services">Services</a><a href="/site/meet-our-team">Meet Our Team</a>
 <a href="/site/contact-us">Contact</a><a href="https://www.clinic.example/site/about-us">About Us</a>
@@ -79,6 +79,23 @@ CLINIC_HOME = """<html><head>
 <a href="/blog/2024/05/how-to-keep-your-team-smiling-all-year">Team tips</a><a href="/files/contact-form.pdf">Contact form</a>
 <a href="mailto:frontdesk@clinic.example">Email us</a><a href="/site/book?when=today">Book</a>
 </nav><footer>Spring Clinic | 12 Main Street</footer></body></html>"""
+
+
+# What the first 200 real sites read on 2026-12-23 showed (structures kept, names and addresses replaced):
+# a contact strip whose phone link and email link touch with no space between their texts (an Alberta contractor's header) ...
+STRIP = """<div style="display:flex"><a href="tel:4035550022"><svg aria-hidden="true"><path d="M6.6"></path></svg>(403) 555-0022</a><a
+href="mailto:office@erosion.example"><svg aria-hidden="true"><path d="M3 5h18"></path></svg>office@erosion.example</a></div>
+<div><h4>Email</h4><a href="mailto:contact@limo.example">contact@limo.example</a><a href="mailto:corporate@limo-group.example">corporate@limo-group.example</a></div>
+<form><label>Your email</label><p class="hint">e.g. name@example.com</p></form>"""
+# ... a German wholesaler's menu, where a two-word item is followed by a "Partner" item ...
+MENU = """<ul class="awb-menu__main-ul"><li id="menu-item-1320" class="menu-item"><a href="https://www.wein.example/bewerbung.html"><span
+class="menu-text">Offene Stellen</span></a></li><li id="menu-item-1133" class="menu-item"><a href="https://www.wein.example/partner.html"><span
+class="menu-text">Partner</span></a></li></ul>"""
+# ... a clinic whose mailbox is named after its practice, printed beside the practice's name ...
+PRACTICE = """<header><h1>Inner Strength Physical Therapy</h1></header><footer><p>Inner Strength Physical Therapy | 100 Main Street</p>
+<p><a href="mailto:innerstrength@pt.example">innerstrength@pt.example</a></p></footer>"""
+# ... and an Irish law firm's staff list, one person a line with the role after a dash.
+STAFF = """<div class="staff"><p>Aidan Kelly</p><p>Brenda McExample – Secretarial Manager</p><p>Partner since 2009</p></div>"""
 
 
 def people(contacts):
@@ -109,9 +126,20 @@ class Pages(unittest.TestCase):
                          [('bookings@partner-agency.example', False), ('stay@hotel.example', True)])
         self.assertEqual([(p['number'], p['dial']) for p in got['phones']], [('01803 555 225', '01803555225')])
 
+    def test_texts_that_touch_are_read_as_two_addresses_and_a_placeholder_is_not_an_address(self):
+        got = crawler.read_page(STRIP, 'https://www.erosion.example/', 'erosion.example')
+        self.assertEqual(sorted((e['address'], e['own']) for e in got['emails']),
+                         [('contact@limo.example', False), ('corporate@limo-group.example', False), ('office@erosion.example', True)])
+        self.assertEqual([p['dial'] for p in got['phones']], ['4035550022'])
+
+    def test_a_menu_a_practice_name_and_another_persons_line_are_not_taken_for_people(self):
+        self.assertEqual(people(crawler.read_page(MENU, 'https://www.wein.example/', 'wein.example')), [])
+        self.assertEqual(people(crawler.read_page(PRACTICE, 'https://pt.example/', 'pt.example')), [])
+        self.assertEqual(people(crawler.read_page(STAFF, 'https://law.example/staff', 'law.example')), [('Brenda McExample', 'Secretarial Manager', None)])
+
     def test_structured_data_gives_phone_email_and_leaders_but_not_its_author_or_staff_without_a_leading_role(self):
         got = crawler.read_page(CLINIC_HOME, 'https://www.clinic.example/', 'clinic.example')
-        self.assertEqual(people(got), [('Dana Founder', 'founder', None), ('Kim Owner', 'Practice Owner', None)])
+        self.assertEqual(people(got), [('Dana Field', 'founder', None), ('Kim Brook', 'Practice Owner', None)])
         self.assertEqual([e['address'] for e in got['emails']], ['frontdesk@clinic.example'])
         self.assertEqual([p['dial'] for p in got['phones']], ['+19055550199'])
 
@@ -193,13 +221,18 @@ class Reading(unittest.TestCase):
         self.assertEqual(site.asked[1][1] - site.asked[0][1], 5)
         self.assertEqual(result['status'], 'read')
 
-    def test_a_home_page_that_moves_to_another_website_is_recorded_and_its_addresses_are_not_counted_as_the_companys(self):
+    def test_a_home_page_that_moves_to_another_owners_website_gives_no_contacts_and_one_that_moves_to_its_own_does(self):
         root = 'https://beispiel-metall.example'
-        result, site = self.read({f'{root}/': Response(301, location='https://domain-market.example/buy?d=beispiel-metall.example'),
-                                  'https://domain-market.example/robots.txt': Response(200, '', 'text/plain'),
-                                  'https://domain-market.example/buy?d=beispiel-metall.example': Response(200, '<p>sales@domain-market.example</p>')})
-        self.assertEqual((result['status'], result['final_host']), ('read', 'domain-market.example'))
-        self.assertEqual([(e['address'], e['own']) for e in result['contacts']['emails']], [('sales@domain-market.example', False)])
+        landing = 'https://domain-market.example/buy?d=beispiel-metall.example'
+        result, site = self.read({f'{root}/': Response(301, location=landing), 'https://domain-market.example/robots.txt': Response(200, '', 'text/plain'),
+                                  landing: Response(200, '<p>sales@domain-market.example</p><a href="/contact">Contact</a>')})
+        self.assertEqual((result['status'], result['final_host'], result['contacts']), ('moved', 'domain-market.example', None))
+        self.assertEqual([u for u, _ in site.asked], [f'{root}/robots.txt', f'{root}/', 'https://domain-market.example/robots.txt', landing])
+        result, _ = self.read({f'{root}/': Response(301, location='https://www.beispiel-metall.co.example/'),
+                               'https://www.beispiel-metall.co.example/': Response(200, '<p>info@beispiel-metall.co.example, Tel. 0361 555 0100</p>')})
+        self.assertEqual((result['status'], result['final_host']), ('read', 'beispiel-metall.co.example'))
+        self.assertEqual([(e['address'], e['own']) for e in result['contacts']['emails']], [('info@beispiel-metall.co.example', True)])
+        self.assertEqual([p['dial'] for p in result['contacts']['phones']], ['03615550100'])
 
 
 class Safety(unittest.TestCase):
