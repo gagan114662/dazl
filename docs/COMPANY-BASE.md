@@ -17,6 +17,9 @@ unchecked. Ready keeps its own rules (`web/lib/scan`). The research then works t
    about an event or named people still starts on the web. At most 40 listed companies are researched, fewer once the search has its
    ready leads.
 6. `GET /api/scan/companies` gives one page of 50. The page never holds more than that.
+7. `GET /api/scan/companies/export` downloads every company the list keeps as one CSV file (#2550), with the email and phone as listed
+   and unchecked. It reads the search host 400 companies at a time; an answer that fails part-way breaks the download instead of
+   leaving it shorter than the list.
 
 ## Where it runs, and why
 
