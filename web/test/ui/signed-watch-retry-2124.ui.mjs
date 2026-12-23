@@ -98,10 +98,10 @@ try {
     await shoot(page, 'home-watch-search')
     const retried = page.waitForResponse(r => new URL(r.url()).pathname === '/api/scan/retry' && r.request().method() === 'POST')
     await panel.getByRole('button', { name: 'Try again', exact: true }).click()
-    const answer = await retried
-    assert.equal(answer.status(), 202, await answer.text())
-    const { job_id } = await answer.json()
-    await page.waitForURL(u => u.pathname === '/app/leads' && u.searchParams.get('job_id') === job_id)
+    assert.equal((await retried).status(), 202)
+    // The button opens the new search at once, which discards the answer's body in the browser: its id is read from the page it opens.
+    await page.waitForURL(u => u.pathname === '/app/leads' && /^[a-f0-9]{24}$/.test(u.searchParams.get('job_id') ?? ''))
+    const job_id = new URL(page.url()).searchParams.get('job_id')
     await page.waitForLoadState('networkidle')
     await shoot(page, 'leads-after-try-again')
     const all = jobs(owner), again = all.find(j => j.id === job_id)
