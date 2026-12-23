@@ -94,8 +94,9 @@ uses no key, no model and no paid call. A signal keeps the date its source state
 date the source does not clearly state is left out, never guessed.
 
 A signal joins a company only when both carry the same name (legal form, punctuation and a leading "the" aside) and the same
-phone number, or the same town when only one company there has that name. A name alone
-never joins: many companies share one, and a signal on the wrong company would give it a false date.
+phone number, or the same town when only one company there has that name. Rows there count as one company only when they share
+a website that carries that name; pages on a site of many businesses count as separate companies. A name alone never joins: many
+companies share one, and a signal on the wrong company would give it a false date.
 
 The first source is SEC's quarterly Form D data sets (US companies). Each original Form D a company files is one signal: `funding`
 when money was raised, `offering` when nothing is sold yet, or `acquisition` when the shares were issued to buy another company. It
@@ -107,7 +108,7 @@ Measured on 2026-12-23 with the four newest data sets (2025 Q4 to 2026 Q3) and t
 
 | Filings kept | Read (s) | Join (s) | Companies given a signal | By phone | By town | Name shared in one town (left out) | No match | Outside the US | Store |
 |---|---|---|---|---|---|---|---|---|---|
-| 17,796 (13,946 funding, 3,194 offering, 656 acquisition) | 5.8 | 259 (620 MB) | 1,100 | 604 | 528 | 32 | 15,575 | 1,057 | 10 MB |
+| 17,796 (13,946 funding, 3,194 offering, 656 acquisition) | 5.8 | 192 (650 MB) | 1,098 | 604 | 527 | 33 | 15,575 | 1,057 | 10 MB |
 
 Twenty joins were drawn at random, ten by phone and ten by town. In all 20, the filing's page on sec.gov names the filer and states
 the stored date, and the company of the base has the filer's name and town. Of the 18 with a website, 15 home pages name the company,
