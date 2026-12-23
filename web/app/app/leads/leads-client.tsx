@@ -1101,9 +1101,12 @@ export default function LeadsClient() {
                 : displayedEmailSource(l, email.toLowerCase()) || (citedContact && displayedEmailSource(citedContact, email.toLowerCase())))
               const visibleLine = email && !emailSource ? contactLine?.slice(0, contactLine.indexOf(email)).replace(/ - $/, '').trim() : contactLine
               const recipient = isDiscoverLead(l) ? discovered?.address : publishedEmail(l)
-              const approval = c.approve.ok && (!emailSource || email.toLowerCase() !== recipient?.toLowerCase())
-                ? { ok: false as const, reason: 'The recipient needs a visible email source before you can approve.' }
-                : c.approve
+              const approval = l.legacy_alternate_email
+                ? { ok: false as const, reason: c.approve.ok ? 'The original draft address cannot receive mail.'
+                  : c.approve.reason.replace(/^This address /, 'The original draft address ') }
+                : c.approve.ok && (!emailSource || email.toLowerCase() !== recipient?.toLowerCase())
+                  ? { ok: false as const, reason: 'The recipient needs a visible email source before you can approve.' }
+                  : c.approve
               return <div data-testid="lead-card">
                 <LeadHeatBadge lead={l} />
                 {/* Below sm the actions sit under the identity so the company, contact and any warning get the full width. */}
