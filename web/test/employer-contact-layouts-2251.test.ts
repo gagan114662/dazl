@@ -140,9 +140,11 @@ for (const order of ['sectioned first', 'flattened first']) test(`#2251 the firs
   assert.equal((await checkEmailSource(lead, order === 'sectioned first' ? readings : readings.reverse())).email, null)
 })
 
-test('#2251 the reading that kept the speakers heading is still checked after four later readings of the page', async () => {
+const laterReadings = { flattened: (email: string, n: number) => ({ ...flat(email), text: `${flat(email).text} Updated ${n}.` }),
+  'under a staff heading': (email: string, n: number) => readHtml(harbor, `<title>Harbor Works Summit</title><h2>Our team</h2><h3>Session ${n}</h3><p>Harbor Works. Alex Ellis, Director. ${email}</p>`) }
+for (const kind of Object.keys(laterReadings) as (keyof typeof laterReadings)[]) test(`#2251 the reading that kept the speakers heading is still checked after four later readings of the page ${kind}`, async () => {
   const email = 'alex@other.example'
-  const later = [1, 2, 3, 4].map(n => ({ ...flat(email), text: `${flat(email).text} Updated ${n}.` }))
+  const later = [1, 2, 3, 4].map(n => laterReadings[kind](email, n))
   assert.equal((await verifyBuyerEvidence(summitLead, [readHtml(harbor, summitHtml(email)), ...later], answer(email))).email, null)
 })
 

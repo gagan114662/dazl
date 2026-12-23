@@ -1,4 +1,5 @@
 import type { SeenPage } from './agent.ts'
+import { externalHeading } from '../section-evidence.ts'
 
 // One search can read the same address more than once: Claude's own reader, dazl's reader, the rendering reader, a re-read later
 // in the research. The readings can disagree: one keeps the heading a contact is listed under, another flattens it away, or a
@@ -21,9 +22,10 @@ export function withEarlierCopy(next: SeenPage, earlier: SeenPage | undefined): 
   for (const page of [earlier, ...(earlier.copies ?? []), ...(next.copies ?? [])].map(single))
     if (page.text && !sameReading(page, next) && !kept.some(other => sameReading(other, page))) kept.push(page)
   const page = single(next)
-  // Over the bound, readings that kept the page's headings or structured contacts stay first: they hold what a flattened reading loses.
-  const structured = (reading: SeenPage) => !!(reading.heading_sections?.length || reading.structured_contacts?.length)
-  return kept.length ? { ...page, copies: [...kept.filter(structured), ...kept.filter(reading => !structured(reading))].slice(0, MAX_COPIES) } : page
+  // Over the bound, the readings that can tie the address to another organisation stay first (a structured contact, or an outside
+  // heading such as partners or speakers), then other headed readings, then flat ones; the sort is stable, so newer stays first.
+  const rank = (reading: SeenPage) => reading.structured_contacts?.length || reading.heading_sections?.some(section => section.headings.some(externalHeading)) ? 0 : reading.heading_sections?.length ? 1 : 2
+  return kept.length ? { ...page, copies: kept.sort((a, b) => rank(a) - rank(b)).slice(0, MAX_COPIES) } : page
 }
 
 /** Every reading of a page: the page itself, then its earlier copies. */
