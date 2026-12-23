@@ -17,8 +17,8 @@ const seen = (r: Rec, markup = true, read_at?: number): SeenPage => ({ url: r.ur
 const html = (r: Rec): string => r.blocks.map(b => `<script type="application/ld+json">${b}</script>`).join('\n') + `\n<p>${r.text}</p>`
 // What the job board answered to the check's own request in production: status 999, which a Response cannot carry.
 const refused = (async () => ({ ok: false, status: 999, url: '', headers: new Headers(), body: null, text: async () => '' })) as unknown as typeof fetch
-const leadOf = (r: Rec, quote: string): DiscoveredLead => ({
-  company: r.company, domain: null, signal: quote, signal_date: null, evidence_url: r.url, evidence_quote: quote, person: null, title: null,
+const leadOf = (r: Rec, quote: string, signal = quote): DiscoveredLead => ({
+  company: r.company, domain: null, signal, signal_date: null, evidence_url: r.url, evidence_quote: quote, person: null, title: null,
   person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: 'recorded page',
 })
 
@@ -61,11 +61,13 @@ test('#2250 a public post dates a lead by its SocialMediaPosting.datePublished, 
 })
 
 // Production 2026-12-22: a job page's lead was shown dated the day dazl read the page. This posting was read that day; the page printed
-// "10 hours ago" at 23:16 UTC, and the markup's datePosted is that time. The check runs at the production read's moment.
+// "10 hours ago" at 23:16 UTC, and the markup's datePosted is that time. The check runs at the production read's moment. Only a claim
+// that names hiring takes a job's posting day, so the lead's claim is the hiring the page's own title states.
 test('#2250 the moment a page was read is never the day of its event', async () => {
   const r = rec('job-posted-same-day.json')
   const now = new Date('2026-12-22T22:18:23Z')
   const quote = 'The Facility Manager III ensures that client facilities are operated and maintained cost-effectively, safely, efficiently as per the operating parameters of the Statement of Work and management contract.'
+  const claim = 'Northline is hiring a Facility Manager III'
   const stamped = (datePosted: string): Rec => ({ ...r, blocks: r.blocks.map(b => JSON.stringify({ ...JSON.parse(b), datePosted })) })
   // The page states a read itself: the check's moment, minutes before it, the bare day of the read, midnight of that day in the page's
   // own zone, the reader's moment when the check runs half an hour later on the reader's copy, a bare day that is still the read's
@@ -76,12 +78,12 @@ test('#2250 the moment a page was read is never the day of its event', async () 
     ['2026-12-22', new Date('2026-12-23T02:00:00Z')], ['2026-12-22T17:18:23', now], ['2026-12-22T22:18:23.000Z[UTC]', now],
     ['2026-12-22T22:18:23 +0000', now], ['2026-12-22T22:18:23 UTC', now]]
   for (const [at, checkedAt, readAt] of reads) {
-    const checked = await checkLead(leadOf(r, quote), [seen(stamped(at), true, readAt)], refused, 5_000, checkedAt)
+    const checked = await checkLead(leadOf(r, quote, claim), [seen(stamped(at), true, readAt)], refused, 5_000, checkedAt)
     assert.deepEqual([checked.proof, checked.date, checked.date_on_page], ['confirmed', null, false], at)
     assert.deepEqual([discoveredLead(checked, checkedAt.getTime()).event_date, discoveredLead(checked, checkedAt.getTime()).date_status], [null, 'undated'], at)
   }
   // A posting time the page states hours before the read is when the role was posted, and dates it.
-  const posted = await checkLead(leadOf(r, quote), [seen(r)], refused, 5_000, now)
+  const posted = await checkLead(leadOf(r, quote, claim), [seen(r)], refused, 5_000, now)
   assert.deepEqual([posted.date, posted.date_on_page_field], ['2026-12-22', 'JobPosting.datePosted'])
 })
 
