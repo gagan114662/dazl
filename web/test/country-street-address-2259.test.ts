@@ -38,15 +38,15 @@ const compactOffice = {
 type Fixture = typeof canadian
 
 async function run(fixture: Fixture, where: string[], { linked = false, quote = fixture.quote, heading = 'Address', otherSection = '',
-  headless = false, linkText, homeAddress = '', omitContactAddress = false }: { linked?: boolean; quote?: string; heading?: string;
-    otherSection?: string; headless?: boolean; linkText?: string; homeAddress?: string; omitContactAddress?: boolean } = {}) {
+  headless = false, linkText, homeAddress = '', omitContactAddress = false, publisherMarkup = '' }: { linked?: boolean; quote?: string; heading?: string;
+    otherSection?: string; headless?: boolean; linkText?: string; homeAddress?: string; omitContactAddress?: boolean; publisherMarkup?: string } = {}) {
   const { company, sourceTitle, site, source, street, email } = fixture
   const contact = `https://${site}/contact-us/`
   const href = linked ? `<a href="https://www.${site}/">${linkText ?? `www.${site}/`}</a>` : ''
   const get: Get = async url => {
     const request = new URL(url)
     let body: string | undefined
-    if (url === source) body = `<title>${sourceTitle}</title>${href}<p>${quote}</p>`
+    if (url === source) body = `<title>${sourceTitle}</title>${href}<p>${quote}</p>${publisherMarkup}`
     if (request.hostname === site) {
       if (request.pathname === '/robots.txt') body = 'User-agent: *\nDisallow:'
       if (request.pathname === '/') body = `<h1>${company}</h1>${homeAddress ? `<p>${homeAddress}</p>` : ''}<a href="${contact}">Contact us</a>`
@@ -91,6 +91,13 @@ for (const linkText of ['Website', 'Visit website']) {
     assert.deepEqual(await run(canadian, ['Canada'], { linked: true, quote: canadian.company, linkText }), kept(canadian, 'evidence_link_domain_label'))
   })
 }
+
+test('#2259: Website does not verify a structured directory candidate whose domain label differs from the company', async () => {
+  const fixture = { ...canadian, site: 'cbds-toronto.example', email: 'info@cbds-toronto.example' }
+  const record = JSON.stringify({ '@context': 'https://schema.org', '@type': 'LocalBusiness', name: fixture.company, url: `https://${fixture.site}/` })
+  const publisherMarkup = `<script type="application/ld+json">${record}</script>`
+  assert.deepEqual(await run(fixture, ['Canada'], { linked: true, quote: fixture.company, linkText: 'Website', publisherMarkup }), [])
+})
 
 test('#2259: a US-wide guess keeps the inbox when its ZIP address matches the directory evidence', async () => {
   assert.deepEqual(await run(american, ['United States']), kept(american, 'name_probe'))
