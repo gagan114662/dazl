@@ -7,6 +7,7 @@ import Database from 'better-sqlite3'
 import { migrateConnectors } from '../lib/connectors/store.ts'
 import { sqliteDb, type Db } from '../lib/db/client.ts'
 import type { fetchPublicHtml } from '../lib/net/public-fetch.ts'
+import { SqliteQueue } from '../lib/queue/sqlite.ts'
 import { migrateScan } from '../lib/scan/store.ts'
 
 test('#1701 a workspace recheck rejects dead proof, sends refused pages to review, only counts unnamed leads, and repeats safely', async () => {
@@ -211,6 +212,41 @@ test('#1701 a PostgreSQL serialization conflict between recheck and Undo leaves 
   const readPage: typeof fetchPublicHtml = async () => ({ error: 'blocked', status: 404 })
   assert.equal(await rejectGoneProof(pgConflict, { limit: 1, readPage, atOnce: 1 }), 0)
   assert.equal(isolation, 'serializable')
+})
+
+// Live check on production, December 23: 35 saved leads whose proof page answered 404 or 410 were still shown, because each tick
+// picked the pages it read at random, so many pages were never reached.
+test('#1701 the tick reads the saved proof pages that have waited longest first: every page is read before any page is read twice', async () => {
+  const { rejectGoneProof } = await import('../lib/proof-backfill.ts')
+  const { AUDIT_DDL } = await import('../lib/audit.ts')
+  const raw = new Database(':memory:')
+  try {
+    migrateScan(raw)
+    raw.exec(AUDIT_DDL)
+    new SqliteQueue(raw)
+    raw.exec(`INSERT INTO scan_jobs (id, user_id, status, business_name, industry, location)
+      VALUES ('done-a', 'workspace-a', 'running', 'Example', 'Retail', 'CA'), ('done-b', 'workspace-b', 'running', 'Other', 'Retail', 'CA'),
+             ('later', 'workspace-a', 'running', 'Example', 'Retail', 'CA')`)
+    const insert = raw.prepare(`INSERT INTO leads (id, scan_job_id, name, company, signal, source_url, source_kind, confidence)
+      VALUES (?, ?, 'Avery Lane', 'Example Outfitters', 'hiring a store manager for its new location', ?, 'discover', 80)`)
+    const save = (id: string, job: string) => insert.run(id, job, `https://jobs.example/${id}`)
+    for (const [n, id] of ['page-1', 'page-2', 'page-3', 'page-4', 'page-5', 'page-6', 'page-7'].entries()) save(id, n % 2 ? 'done-b' : 'done-a')
+    raw.exec("UPDATE scan_jobs SET status = 'done' WHERE id IN ('done-a', 'done-b')")
+    const seen: string[] = []
+    const readPage: typeof fetchPublicHtml = async url => {
+      seen.push(new URL(url).pathname.slice(1))
+      return { html: '<p>Example Outfitters is hiring a store manager for its new location.</p>', finalUrl: url, status: 200 }
+    }
+    const db = sqliteDb(raw)
+    const tick = () => rejectGoneProof(db, { limit: 3, readPage, atOnce: 1 })
+
+    await tick()
+    // a scan that finishes after the round began: its lead's page is read in this round, before any page is read a second time
+    save('page-8', 'later')
+    raw.exec("UPDATE scan_jobs SET status = 'done' WHERE id = 'later'")
+    for (let n = 0; n < 4; n++) await tick()
+    assert.deepEqual(seen, ['page-1', 'page-2', 'page-3', 'page-4', 'page-5', 'page-6', 'page-7', 'page-8', 'page-1', 'page-2', 'page-3', 'page-4', 'page-5', 'page-6', 'page-7'])
+  } finally { raw.close() }
 })
 
 // Ziggy's review of the tick step: twenty slow sites read one after another could hold the tick's lease, which also sends follow-ups, for minutes.
