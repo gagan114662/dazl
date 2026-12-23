@@ -1,6 +1,6 @@
 // Fixed customer-facing copy only. Neither a proxy error nor a future server
 // error can supply the message, navigation target or draft identity.
-import { RECIPIENT_COOLDOWN_WORDS } from './recipient-cooldown.ts'
+import { ACCOUNT_COOLDOWN_WORDS, RECIPIENT_COOLDOWN_WORDS } from './recipient-cooldown.ts'
 export type DraftFeedback = { id: string | null; text: string; business?: boolean }
 // #1711: a request refused before anything was read or changed. Both carry no message code of their own, so they used to be
 // reported as an unknown outcome ("we couldn't confirm the send"). accessCode names them; every action uses these words.
@@ -35,6 +35,7 @@ const refusal: Record<string, string> = {
   lead_existing_customer: 'This company is on the customer list you gave dazl.',
   suppressed: 'This contact has opted out or is on your do-not-contact list.',
   recipient_cooldown: RECIPIENT_COOLDOWN_WORDS,
+  account_cooldown: ACCOUNT_COOLDOWN_WORDS,
   already_drafted: 'A message already exists for this lead. Check Drafts before continuing.',
 }
 const unconfirmed = 'We couldn’t confirm whether the draft was saved. Check Drafts before trying again.'

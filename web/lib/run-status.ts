@@ -74,10 +74,15 @@ export function currentQual(rows: QualRow[]): CurrentQual & { research: number }
   return q
 }
 
+export const publicPostNext = (jobId: string, posts: number) => ({
+  text: `Reply on the public ${posts === 1 ? 'post' : 'posts'}`,
+  href: `/app/leads?job_id=${jobId}`,
+})
+
 // A run that found leads, restated from their current state: its label counts what is left now (never the scan-time
 // "source-checked" count), and once the user has rejected every lead it is a run where none passed, with its own next
 // step. A run without leads, or one still running or failed, is left as recorded.
-export function currentRun(run: RunStatus, q: CurrentQual): RunStatus {
+export function currentRun(run: RunStatus, q: CurrentQual, jobId?: string): RunStatus {
   if (run.group !== 'results' || q.leads === 0) return run
   const leads = `${q.leads} lead${q.leads === 1 ? '' : 's'}`
   if (q.rejected >= q.leads) return {
@@ -101,10 +106,13 @@ export function currentRun(run: RunStatus, q: CurrentQual): RunStatus {
   const tag = passed > 0 ? (run.kind === 'unrecorded' ? run.tag : 'Leads found') : q.needsReview > 0 ? 'Needs your review' : noContact > 0 ? 'No contact yet' : q.unverified > 0 ? 'Not verified yet' : research > 0 ? 'Research only' : 'Not verified yet'
   // a run made only of new-engine leads says their one sentence, the same words as the Leads header and the campaign's page
   const label = q.discover && q.discover.found === q.leads ? discoverCountsLine(q.discover) : `${leads} found: ${parts.join(', ')}`
-  // Nothing passed and nothing a check can release: the scan-time "Review them" would hand the user failed research (#352/#683). Offer a
-  // step that can change the result instead - but only when every lead is accounted for as research; an unverified lead
-  // alongside it is still actionable by checking its source (#683 round 2), which "search again" would wrongly tell it to do instead.
-  if (passed === 0 && q.needsReview === 0 && q.unverified === 0 && noContact === 0 && research > 0) return {
+  const dc = q.discover, posts = dc?.ready_request ?? 0
+  // Compare passed with the discovery total to exclude older-engine leads without assuming which routes count as Ready.
+  if (jobId && dc && posts > 0 && passed === dc.ready && dc.ready_email === 0 && dc.ready_linkedin === 0 && q.needsReview === 0 && q.unverified === 0 && noContact === 0) {
+    return { ...run, tag, label, next: publicPostNext(jobId, posts) }
+  }
+  // Recommend a new search only if none of its leads has a usable route or a check that can change the result (#352/#683).
+  if (posts === 0 && passed === 0 && q.needsReview === 0 && q.unverified === 0 && noContact === 0 && research > 0) return {
     ...run, tag, label,
     detail: `Checking ${research === 1 ? 'this lead' : 'these leads'} cannot make ${research === 1 ? 'it' : 'them'} ready (no usable date in your time window, someone else's customer, a different place, a closed opening, or a required check that could not run). Search again with a different signal or source.`,
     next: { text: 'Change the search', href: SEARCH_FORM_HREF },

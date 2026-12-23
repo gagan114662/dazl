@@ -729,8 +729,8 @@ async function readLead(lead: DiscoveredLead, seen: SeenPage[], fetchImpl: typeo
       const r = await fetchImpl(u, { redirect: 'follow', signal: AbortSignal.timeout(timeoutMs), headers: { 'user-agent': 'Mozilla/5.0 (compatible; dazl/1.0; +https://dazl.ai)', accept: 'text/html,application/xhtml+xml' } })
       if (r.ok) {
         const html = (await r.text()).slice(0, 1_500_000), body = text(html)
-        const { title, text: visible } = htmlToText(html, true)
-        const emailPage = { url: r.url || u.href, title, page_age: null, text: visible }
+        const { title, text: visible, lined } = htmlToText(html, true)
+        const emailPage = { url: r.url || u.href, title, page_age: null, text: visible, lined }
         lead = await checkEmailSource(lead, [...seen, emailPage])
         return fromPage(await settle(judge(lead, body, 'dazl', hit?.page_age ?? null, now, title), body, ask), html, u, fetchImpl, timeoutMs, now)
       }
