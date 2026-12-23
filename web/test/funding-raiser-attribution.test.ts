@@ -25,6 +25,7 @@ test('a funding quote credits the company that raised the round, not the company
     ['Tarnavip announced Tuesday Orbelwick raised a $10M Series A', 'Tarnavip'],
     ['London-based Tarnavip’s $10M Series A closed', 'Orbelwick'],
     ['Tarnavip announced the Orbelwick $10M Series A', 'Tarnavip'],
+    ['Tarnavip announced the ZQ Series A', 'Tarnavip'],
   ]) assert.equal(shows(quote, lead), false, `${quote} (lead ${lead})`)
   for (const quote of [
     'We announced that Orbelwick has raised a $10M Series A',
@@ -48,6 +49,7 @@ test('a funding quote credits the company that raised the round, not the company
     'Orbelwick in Harbourtown closed a $10M Series A',
     'Orbelwick founder Ama Quelle said the company raised a $10M Series A',
     'Orbelwick co-founder Ama Quelle said the startup raised a $10M Series A',
+    'Orbelwick chief Ama Quelle said the company raised a $10M Series A',
   ]) assert.equal(shows(quote, 'Orbelwick'), true, quote)
   assert.equal(shows('Tarnavip announced its investment in Orbelwick and raised a $10M Series A', 'Tarnavip'), true)
   // A name that starts with a date word is still the lead's own name.
@@ -127,6 +129,7 @@ test('an announced round proves funding only when it is the completed round itse
     'Orbelwick announced an INR 80 crore Series A',
     'Orbelwick announced a Rs 50 crore Series A',
     'Orbelwick’s $10M Series A was announced',
+    'Orbelwick’s $10M Series A was announced on Tuesday',
   ]) assert.equal(shows(quote, 'Orbelwick'), true, quote)
 })
 
@@ -183,8 +186,11 @@ test('a funding quote proves money the lead raised, not a round or an investment
     'Orbelwick announced its investment in early-stage startups',
     'Orbelwick announced its investment in the startup',
     'Orbelwick raised an amount of attention from the press',
+    'Orbelwick announced a landmark $2B investment in its new factory',
+    'Orbelwick secured approval for a $500M investment in its new plant',
   ]) assert.equal(shows(quote, 'Orbelwick', null), false, quote)
   assert.equal(shows('Orbelwick completed a $10M Series A investment in Tarnavip', 'Orbelwick'), false)
+  assert.equal(shows('Orbelwick Securities announced a $40M investment in its new headquarters', 'Orbelwick Securities', null), false)
   for (const quote of [
     'Orbelwick raised $5 million',
     'Orbelwick raised a $5M round',
@@ -221,6 +227,7 @@ test('a funding quote proves money the lead raised, not a round or an investment
     'Orbelwick announced a $5M Strategic investment',
     'Orbelwick landed a $3M investment in its new plant',
     'Orbelwick secured a $5M strategic investment in its growth',
+    'Orbelwick secured an additional $5M investment in its expansion',
     'Orbelwick raised $5M a week after launch',
     'Orbelwick’s latest funding round was announced',
   ]) assert.equal(shows(quote, 'Orbelwick', null), true, quote)
@@ -262,6 +269,10 @@ test('a funding quote refuses another company described through the lead', () =>
     ['The startup is funded by Orbelwick', null],
     ['Backed by Tarnavip, Quillmoor raised $5M in seed funding', null],
     ['The Orbelwick-backed startup raised $5M in seed funding', null],
+    ['Orbelwick’s SaaS rival Tarnavip raised a $10M Series A', 'series a'],
+    ['Orbelwick’s head office raised $5M in seed funding', null],
+    ['Orbelwick’s board member Tarnavip raised a $10M Series A', 'series a'],
+    ['Orbelwick’s former CEO raised $5M for his new startup', null],
   ] as const) assert.equal(shows(quote, 'Orbelwick', stage), false, quote)
   for (const [quote, stage] of [
     ['Orbelwick’s founders raised a $10M Series A', 'series a'],
@@ -278,12 +289,29 @@ test('a funding quote refuses another company described through the lead', () =>
     ['Orbelwick’s board approved the $5M seed round it raised', null],
     ['Orbelwick, which Tarnavip backed, raised $5M', null],
     ['Orbelwick’s latest funding round has closed', null],
+    ['Orbelwick’s seed round of $5M has closed', null],
+    ['Orbelwick’s funding round was led by Tarnavip and closed at $10M', null],
+    ['Orbelwick’s latest seed round closed', null],
+    ['Orbelwick’s seed round officially closed', null],
+    ['Orbelwick’s chief financial officer said the company raised $5M in seed funding', null],
+    ['Orbelwick’s CFO Ama Quelle said the company raised $5M in seed funding', null],
+    ['Orbelwick’s head of finance said the company raised $5M in seed funding', null],
+    ['Orbelwick’s president said the company raised $5M in seed funding', null],
+    ['Orbelwick’s spokesperson said the company raised $5M in seed funding', null],
     ['The startup, a portfolio company of Tarnavip, raised $5M in seed funding', null],
     ['Backed by Tarnavip, Orbelwick raised $5M', null],
   ] as const) assert.equal(shows(quote, 'Orbelwick', stage), true, quote)
   for (const quote of ['Tarnavip, an Orbelwick investor, raised $5M', 'Tarnavip (an Orbelwick competitor) raised $5M', 'Orbelwick-owned Tarnavip raised $5M'])
     assert.equal(shows(quote, 'Tarnavip', null), true, `${quote} (lead Tarnavip)`)
   assert.equal(shows('Tarnavip, which Orbelwick backed, raised $5M', 'Tarnavip', null), true)
+  // A lead whose name shares a word with the backer is still the lead; a backer that names the lead is not.
+  for (const [quote, lead] of [
+    ['Orbelwick Health, backed by Tarnavip Health, raised $5M in seed funding', 'Orbelwick Health'],
+    ['Orbelwick AI, a Tarnavip AI-backed startup, raised $5M', 'Orbelwick AI'],
+    ['Orbelwick AI is backed by Tarnavip and raised $5M in seed funding to bring AI to hospitals', 'Orbelwick AI'],
+  ]) assert.equal(shows(quote, lead, null), true, `${quote} (lead ${lead})`)
+  assert.equal(shows('The startup, backed by Orbelwick, raised $5M in seed funding', 'Orbelwick Labs', null), false)
+  assert.equal(shows('The Orbelwick AI-backed startup raised $5M in seed funding', 'Orbelwick AI', null), false)
 })
 
 // The subject reading is shared with the hiring and other-event readers, so a company described through the lead is refused there too.

@@ -208,8 +208,8 @@ const MONEY_TERMS = /\b(?:rounds?|(?:pre-?)?seed|series\s+[a-z]|funding|financin
 // "in exchange for a stake", "in January", "in Orbelwick from Tarnavip") keeps the investment; a thing ("its new factory") or another
 // company ("Tarnavip") is where the company put its money.
 // "secured a $5M investment in its platform": a received investment in the company's own work is money it raised; "announced" or
-// "completed" one in its new plant is money it spends.
-const RECEIVED = /\b(?:secur|receiv|land|attract|bagg?|got|gets|won|wins)\w*\s+(?:[^\s,;]+\s+){0,3}$/i
+// "completed" one in its new plant is money it spends, and so is one it "secured approval for".
+const RECEIVED = /\b(?:secur(?:ed|es)|receiv(?:ed|es)|land(?:ed|s)|attract(?:ed|s)|bagg?(?:ed|s)|got|gets|won|wins)\s+(?:(?!(?:for|of|to|from|on|in|with|at|by|about)\s)[^\s,;]+\s+){0,3}$/i
 function investsOut(object: string, company: string | null | undefined, received = false): boolean {
   const name = /^(?:(?:the|an?)\s+)?(\p{Lu}[\p{L}\d&.'’-]*(?:\s+\p{Lu}[\p{L}\d&.'’-]*)*)/u.exec(object)?.[1]
   // "in a Tarnavip round" is another company's round; "in the Tarnavip-led round" names who led the lead's round.
@@ -329,6 +329,9 @@ function namesLead(text: string, company: string | null | undefined): boolean | 
     else return false
   }
 }
+// "backed by Tarnavip Health" for the lead "Orbelwick Health": one shared word is not the lead; a run of capitalised words has to name it.
+const namesLeadIn = (text: string, company: string | null | undefined) =>
+  (text.match(/\p{Lu}[\p{L}\d&.'’]*(?:\s+\p{Lu}[\p{L}\d&.'’]*)*/gu) ?? []).some(run => namesLead(run, company) === true)
 // A round described as not (yet) done.
 const UNFINISHED = /^(?:potential|possible|prospective|proposed|planned|intended|anticipated|expected|forthcoming|upcoming|future|next|pending|failed|aborted|abandoned|stalled|delayed|postponed|cancell?ed|rumou?red|would-be|hoped-for|target(?:ed)?|goal|tentative|mooted)$/i
 // The words before the round, read from the last item of a list ("a new office and a $10M Series A"). A name in front of the round is its
@@ -336,12 +339,15 @@ const UNFINISHED = /^(?:potential|possible|prospective|proposed|planned|intended
 // the round. In a title-case headline every word is capitalised, so there only a name after "The" is read, and "The New Series A" fails closed.
 // With an amount, only the words in front of it can name an owner ("the Orbelwick $10M Series A"); a capitalised word after it describes
 // the round ("a $5M SAFE round", "a $5M Strategic investment"). A code just before the amount is its currency ("an INR 80 crore Series A").
-const ownerWords = (object: string) => { const w = object.split(/\s+/), a = w.findIndex(x => /^\p{Sc}?\d|^\p{Sc}$/u.test(x)); return a >= 0 ? w.slice(0, a) : w }
+const ownerWords = (object: string) => {
+  const w = object.split(/\s+/), a = w.findIndex(x => /^\p{Sc}?\d|^\p{Sc}$/u.test(x))
+  return a >= 0 ? w.slice(0, a).filter((x, k) => !(/^\p{Lu}{2,3}$/u.test(x) && k === a - 1)) : w
+}
 function roundObject(words: string, company?: string | null, headline = false): boolean {
   const last = words.split(/\s+and\s+|\s*,\s*/).pop() ?? ''
   const object = last.replace(/^\s*(?:the\s+)?(?:[\w-]+\s+){0,2}?(?:close|completion)\s+of\b/i, '').trim()
   const owner = headline ? /^[Tt]he\s+((?:\p{Lu}[\p{L}\d&.'’-]*\s*)+)/u.exec(object)?.[1]
-    : ownerWords(object).filter((x, k, w) => /^\p{Lu}[\p{L}&.]*$/u.test(x) && !AMOUNT_WORD.test(x) && !(/^\p{Lu}{2,3}$/u.test(x) && k === w.length - 1)).join(' ')
+    : ownerWords(object).filter(x => /^\p{Lu}[\p{L}&.]*$/u.test(x) && !AMOUNT_WORD.test(x)).join(' ')
   if (owner && namesLead(owner, company) === false) return false
   const w = object.split(/\s+/).filter(Boolean)
   return w.length <= 6 && !w.some(x => UNFINISHED.test(x)) && w.every((x, k) => AMOUNT_WORD.test(x) || /['’]s$/.test(x) || (/^(?:in|of)$/i.test(x) ? k > 0 && AMOUNT_WORD.test(w[k - 1]) : !NOT_IN_ROUND.test(x) && !RAISE_VERB.test(x)))
@@ -378,7 +384,7 @@ function fundingClauseProof(clause: string, company: string | null | undefined, 
   // "Tarnavip (an Orbelwick competitor) raised": an aside in brackets is read as the appositive it is.
   // "The Orbelwick-backed startup raised": an investor compound in front of the verb that names the lead makes it the backer.
   const verb = clause.search(RAISE_VERB)
-  if ([...clause.matchAll(INVESTOR_COMPOUND)].some(m => m.index < verb && wordsOf(m[0]).some(w => ownWords(company).has(w)))) return null
+  if ([...clause.matchAll(INVESTOR_COMPOUND)].some(m => m.index < verb && namesLeadIn(m[0].replace(/-\p{L}+$/u, ''), company))) return null
   const c = clause.replace(INVESTOR_COMPOUND, ' ').replace(/\s*\(((?:an?|the)\s[^()]*)\)/gi, ', $1,')
   if (!mentionsFunding(c) || !raisesMoney(c, company) || FUNDING_NEG.test(c) || FUNDING_HYPO.test(c) || FIRST_CLOSE.test(c) || !stageOk(c, stage)) return null
   let ownRound = false
@@ -397,9 +403,11 @@ function sharesSpeaker(own: string): boolean {
 // "Orbelwick’s rival raised", "Orbelwick investor Tarnavip raised", "an investor in Orbelwick raised": the subject is another company described
 // through the lead. The lead's own people and its own round ("Orbelwick’s founders", "Orbelwick’s latest round") are still the lead.
 const ROUND_WORD = /^(?:rounds?|seed|series|funding|financing|raise|fundraise|investments?|capital|extension|[a-z])$/
-const LEAD_PEOPLE = /^(?:board|founders?|cofounders?|ceo|cto|executives?|management|leadership|staff|employees|team)$/
-// "Orbelwick’s latest funding round has now closed": the words between the round and its verb.
-const TRAILING_AUX = /^(?:has|have|had|is|are|was|were|been|now|officially|finally|successfully|fully|also|just|already|recently)$/
+const LEAD_PEOPLE = /^(?:board|founders?|cofounders?|ceo|cto|cfo|chief|officers?|executives?|head|president|spokesperson|management|leadership|staff|employees|team)$/
+// The possessed phrase ends at "of", an auxiliary or a reporting verb ("Orbelwick’s seed round of $5M", "Orbelwick’s round was led by"),
+// or at a verb taking an object ("Orbelwick’s board approved the round"); an adverb before the verb is dropped ("round officially closed").
+const PHRASE_END = /^(?:of|is|are|was|were|has|have|had|been|will|said|says|told|tells)$/
+const TRAILING_ADVERB = /^(?:now|officially|finally|successfully|fully|also|just|already|recently)$/
 function describedThroughLead(subject: string, company: string | null | undefined): boolean {
   const own = ownWords(company), parts = subject.split(/([,;]|\b(?:and|while|which|who|as|that)\b)/i)
   // Appositives and verb phrases are left to subjectIsOther's walk; the nearest other segment is the subject.
@@ -409,14 +417,16 @@ function describedThroughLead(subject: string, company: string | null | undefine
   return tokens.some((t, k) => {
     if (!own.has(words[k])) return false
     if (/['’]s$/.test(t)) {
-      const held = wordsOf(tokens.slice(k + 1).join(' ')).filter(w => !/^\d/.test(w) && !own.has(w))
-      while (held.length > 1 && TRAILING_AUX.test(held[held.length - 1])) held.pop()
-      // The possessed noun is the second of two lowercase words after the possessive ("chief executive", "management team", "seed
-      // investor"), unless that word is a verb ("board approved", "rival said"), or else the first word ("CEO Jane Doe", "board").
-      // Its people are the lead ("Orbelwick’s board"); anything else is another company ("Orbelwick’s chief competitor").
-      const next = tokens.slice(k + 1, k + 3), two = next.length === 2 && next.every(x => /^[a-z]/.test(x)) && !/^(?:[a-z]+ed|said|says|told|tells)$/.test(next[1])
-      const noun = wordsOf(next.slice(0, two ? 2 : 1).join(' ')).pop() ?? ''
-      return held.length > 0 && !(held.some(w => ROUND_WORD.test(w) && w.length > 1) && ROUND_WORD.test(held[held.length - 1])) && !LEAD_PEOPLE.test(noun)
+      const rest = tokens.slice(k + 1), end = rest.findIndex((x, j) => PHRASE_END.test(x) || (/^[a-z]+ed$/.test(x) && /^(?:(?:the|an?|its|their|our|it)$|\p{Sc}|\d)/u.test(rest[j + 1] ?? '')))
+      const phrase = end >= 0 ? rest.slice(0, end) : rest
+      const held = wordsOf(phrase.join(' ')).filter(w => !/^\d/.test(w) && !own.has(w))
+      while (held.length > 1 && TRAILING_ADVERB.test(held[held.length - 1])) held.pop()
+      // The possessed noun is the phrase's last common noun or title ("board member Ama Quelle", "chief financial officer", "former CEO",
+      // "SaaS rival Tarnavip"). Its current people are the lead ("Orbelwick’s board"); anything else is another company ("Orbelwick’s chief
+      // competitor", "Orbelwick’s board member Tarnavip"), and so is a former officer ("Orbelwick’s former CEO raised $5M for his new startup").
+      const noun = wordsOf(phrase.filter(x => /^(?:[a-z][\p{L}-]*|\p{Lu}{2,4})$/u.test(x)).join(' ')).pop() ?? ''
+      return held.length > 0 && !(held.some(w => ROUND_WORD.test(w) && w.length > 1) && ROUND_WORD.test(held[held.length - 1]))
+        && !(LEAD_PEOPLE.test(noun) && !held.some(w => /^(?:former|ex)$/.test(w)))
     }
     // "Orbelwick investor Tarnavip": a lowercase noun between the lead and another name. "Orbelwick on Tuesday", "Orbelwick in Harbourtown"
     // and "Orbelwick founder Ama Quelle" are the lead with a date, a place or its own people.
@@ -435,14 +445,14 @@ function verbProof(c: string, company: string | null | undefined, ownRound: bool
     // "Orbelwick announced that it has raised": a reported clause whose subject names no company is about the speaker.
     const subject: string = speaker !== null && (sharesSpeaker(own) || (!subjectIsOther(own, company) && !wordsOf(own).some(w => ownWords(company).has(w)))) ? speaker : own
     if (REPORTING_VERB.test(v[0])) {
-      // "Orbelwick’s $5M seed round was announced": the passive puts the announced round in front of the verb.
+      // "Orbelwick’s $5M seed round was announced (on Tuesday)": the passive puts the announced round in front of the verb.
       const passive = /^(.*?)\s+(?:was|were|(?:has|have|had)\s+been)\s+$/i.exec(own)
-      if (passive && /^\s*(?:$|[,.;:!?])/.test(after) && reportsRound(` ${passive[1]}`, company, false)) return ownRound || !(subjectIsOther(subject, company) || describedThroughLead(subject, company)) ? 'announced' : null
+      if (passive && /^\s*(?:$|[,.;:!?])/.test(after.slice(REPORT_TIME.exec(after)?.[0].length ?? 0)) && reportsRound(` ${passive[1]}`, company, false)) return ownRound || !(subjectIsOther(subject, company) || describedThroughLead(subject, company)) ? 'announced' : null
       if (reportsRound(after, company, /^\p{Lu}/u.test(v[0]))) return ownRound || !(subjectIsOther(subject, company) || describedThroughLead(subject, company)) ? 'announced' : null
       speaker = subject; from = v.index + v[0].length + (REPORT_TIME.exec(after)?.[0].length ?? 0); continue
     }
     // "The startup, backed by Orbelwick, raised", "The startup is funded by Orbelwick": the lead is the backer.
-    if (BACKING_VERB.test(v[0]) && /^\s+by\b/i.test(after) && wordsOf(after.split(/[,;]/)[0]).some(w => ownWords(company).has(w))) return null
+    if (BACKING_VERB.test(v[0]) && /^\s+by\b/i.test(after) && namesLeadIn(after.split(/[,;]/)[0], company)) return null
     // "Backed by Tarnavip, Quillmoor raised ...": a passive opening names the backer; the subject comes after it.
     if (BACKING_VERB.test(v[0]) && /^\s+by\b/i.test(after) && !wordsOf(own).length) continue
     if (BACKING_VERB.test(v[0]) && !BACKED_SUBJECT.test(own) && !/^\s+by\b/i.test(after)) {
