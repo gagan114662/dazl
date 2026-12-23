@@ -1,3 +1,4 @@
+import { classifyReply as classify2565 } from '../lib/outreach/replies.ts'
 // #368: what a reply says, and what dazl does with it (lib/outreach/reply-text.ts, lib/outreach/replies.ts).
 // Synthetic messages only; Gmail is a stub (no network, no model). Safe MIME and HTML extraction of the NEW text,
 // conservative localized opt-out and "not interested" wording, and uncertain replies blocked for review. Quoted history
@@ -466,4 +467,10 @@ test('HOLD-4 sync, two tenants with prior consent: non-Latin text behind an Out 
   // tenant B, same contact as z1: untouched
   assert.equal(hasConsent(db, 'B', 'li@buyer.example', 'email', 'followup', NOW), true)
   assert.equal(stopped(db, 'B', b1.thread), null)
+})
+
+test('#2562: a stop request after "all set" still suppresses, and a typed apostrophe changes nothing', () => {
+  for (const t of ["We're all set, please don't follow up", "We\u2019re good, please don\u2019t send anything else", "Please do not follow up."]) assert.equal(classify2565(t), 'opt_out', t)
+  for (const t of ["We\u2019re all set, thanks. Happy to chat if that changes", "I\u2019m good, thanks. Call me if that changes", "We are all set, happy to chat if that changes"]) assert.equal(classify2565(t), 'uncertain', t)
+  for (const t of ["We're all set for Tuesday at 2.", "Don't hesitate to call me.", "Don't follow up until January, we are busy."]) assert.ok(!['opt_out', 'negative'].includes(classify2565(t)), t)
 })
