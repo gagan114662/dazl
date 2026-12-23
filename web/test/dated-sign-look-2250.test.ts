@@ -89,8 +89,9 @@ test.beforeEach(t => {
 
 test('#2250 an undated buyer takes its own dated sign and keeps its verified contact', async t => {
   // The request names no particular sign, so the company's dated funding announcement is one. The discovery loop labelled the undated
-  // proof an expansion; the funding sentence that replaces it is not stored as one.
-  const { lead, searched, asked } = await research(t, { signal: announced, evidence_quote: announced, evidence_url: blog.url, signal_date: null }, blog, { kind: 'expansion' })
+  // proof an expansion and gave it a second page for the same claim; neither passes to the funding sentence that replaces it.
+  const seed = { ...shown('expansion'), alternate_evidence: { url: 'https://www.fieldcrew.example/about', quote: about, date: null } }
+  const { lead, searched, asked } = await research(t, { signal: announced, evidence_quote: announced, evidence_url: blog.url, signal_date: null }, blog, { kind: 'expansion', seed })
   assert.equal(searched.length, 1)
   assert.equal(asked.length, 1)
   assert.ok(asked[0].includes(announced), 'the model is shown the sentence that names the company')
@@ -98,7 +99,7 @@ test('#2250 an undated buyer takes its own dated sign and keeps its verified con
   assert.deepEqual([lead.person, lead.title, lead.email, lead.email_source_url, lead.why],
     ['Dana Ruiz', 'Founder & CEO', 'dana.ruiz@fieldcrew.example', team, 'Runs payroll for contractors.'])
   assert.equal(discoveredLead(lead, Date.now()).date_status, 'verified')
-  assert.deepEqual([lead.event_kind, discoveredLead(lead, Date.now()).signal_kind], [undefined, undefined])
+  assert.deepEqual([lead.event_kind, discoveredLead(lead, Date.now()).signal_kind, lead.alternate_evidence], [undefined, undefined, undefined])
 })
 
 test('#2250 a company from the business list, shown on what its own site says it does, takes the dated sign it published', async t => {
@@ -127,6 +128,11 @@ test('#2250 a dated replacement must prove the requested event and its requested
   t.mock.timers.reset()
   const recent = await research(t, pick, page, { brief: funding(365) })
   assert.deepEqual([recent.lead.evidence_url, recent.lead.evidence_quote, recent.lead.date], [blog.url, raised, '2026-03-25'])
+  t.mock.timers.reset()
+  // The person said to skip companies that raised money: the company's own funding post never becomes its proof.
+  const skip = researchBrief('Construction software companies in Toronto', { signals: [], exclude: ['companies that recently raised funding'] })
+  const skipped = await research(t, pick, page, { brief: skip })
+  assert.deepEqual([skipped.asked.length, skipped.lead.evidence_url, skipped.lead.date], [1, home, null])
 })
 
 test('#2250 with no dated sign, one the page does not print, or one printed without a day, the lead stays on its undated proof', async t => {
