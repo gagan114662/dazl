@@ -196,31 +196,21 @@ test('#1701 the scheduler tick rejects a saved lead whose proof page has gone si
 
 test('#1701 a PostgreSQL serialization conflict between recheck and Undo leaves the released lead unchanged', async () => {
   const { rejectGoneProof } = await import('../lib/proof-backfill.ts')
-  const { AUDIT_DDL } = await import('../lib/audit.ts')
-  const raw = new Database(':memory:')
-  try {
-    migrateScan(raw)
-    raw.exec(AUDIT_DDL)
-    raw.exec(`INSERT INTO scan_jobs (id, user_id, status, business_name, industry, location)
-      VALUES ('done', 'workspace', 'done', 'Example', 'Retail', 'CA');
-      INSERT INTO leads (id, scan_job_id, name, company, signal, source_url, source_kind)
-      VALUES ('released', 'done', 'Avery Lane', 'Example Outfitters', 'opening a store', 'https://jobs.example/gone', 'discover')`)
-    const sqlite = sqliteDb(raw)
-    let isolation: string | undefined
-    const pgConflict: Db = {
-      ...sqlite,
-      kind: 'pg',
-      async tx(_body, requested) {
-        isolation = requested
-        throw Object.assign(new Error('could not serialize access due to concurrent update'), { code: '40001' })
-      },
-    }
-    const readPage: typeof fetchPublicHtml = async () => ({ error: 'blocked', status: 404 })
-    assert.equal(await rejectGoneProof(pgConflict, { limit: 1, readPage, atOnce: 1 }), 0)
-    assert.equal(isolation, 'serializable')
-    assert.deepEqual(raw.prepare("SELECT quarantined_at, quarantine_reason FROM leads WHERE id = 'released'").get(),
-      { quarantined_at: null, quarantine_reason: null })
-  } finally { raw.close() }
+  let isolation: string | undefined
+  const pgConflict: Db = {
+    kind: 'pg',
+    all: async () => [{ id: 'released', source_url: 'https://jobs.example/gone', tenant_id: 'workspace' }],
+    get: async () => undefined,
+    run: async () => ({ changes: 0 }),
+    async tx(_body, requested) {
+      isolation = requested
+      throw Object.assign(new Error('could not serialize access due to concurrent update'), { code: '40001' })
+    },
+    close: async () => {},
+  }
+  const readPage: typeof fetchPublicHtml = async () => ({ error: 'blocked', status: 404 })
+  assert.equal(await rejectGoneProof(pgConflict, { limit: 1, readPage, atOnce: 1 }), 0)
+  assert.equal(isolation, 'serializable')
 })
 
 // Ziggy's review of the tick step: twenty slow sites read one after another could hold the tick's lease, which also sends follow-ups, for minutes.

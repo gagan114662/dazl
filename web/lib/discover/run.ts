@@ -253,7 +253,8 @@ export async function runDiscovery(input: DiscoverInput, budget: DiscoveryBudget
       parseCounts = combineParseDropCounts(parseCounts, second.parse_counts)
       pages.push(...second.seen.map(p => p.url))
       const more = await check({ ...second, leads: second.leads.filter(lead =>
-        !leads.some(prior => sameDiscoveryAccount(prior, lead) || sameDiscoveryProof(prior, lead))) })
+        !leads.some(prior => sameDiscoveryAccount(prior, lead) ||
+          (sameDiscoveryProof(prior, lead) && accountSite(prior.domain) === null && accountSite(lead.domain) === null))) })
       seen.push(...second.seen)
       leads = [...leads, ...more]
       passes = 2
