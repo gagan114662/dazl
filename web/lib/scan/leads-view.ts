@@ -157,7 +157,8 @@ export function timingHeadline(t?: { timing: 'proof_backed' | 'unconfirmed'; rea
 }
 
 export function reviewTimingCopy(reason: string, note?: string | null): string {
-  return [reason.trim(), note?.trim()].filter((part): part is string => Boolean(part))
+  // A saved note can start with the check's own code ("reason_stale: the reason is dated ..."). The code is for records, never for the page (#2256).
+  return [reason.trim(), note?.trim().replace(/^[a-z]+(?:_[a-z]+)+:\s*/, '')].filter((part): part is string => Boolean(part))
     .map(part => /[.!?]$/.test(part) ? part : `${part}.`).join(' ')
 }
 
