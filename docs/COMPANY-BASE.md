@@ -107,7 +107,7 @@ Measured on 2026-12-23 with the four newest data sets (2025 Q4 to 2026 Q3) and t
 
 | Filings kept | Read (s) | Join (s) | Companies given a signal | By phone | By town | Name shared in one town (left out) | No match | Outside the US | Store |
 |---|---|---|---|---|---|---|---|---|---|
-| 17,796 (656 acquisitions) | 6.4 | 343 (650 MB) | 1,100 | 604 | 528 | 32 | 15,575 | 1,057 | 10 MB |
+| 17,796 (13,946 funding, 3,194 offering, 656 acquisition) | 5.8 | 259 (620 MB) | 1,100 | 604 | 528 | 32 | 15,575 | 1,057 | 10 MB |
 
 Twenty joins were drawn at random, ten by phone and ten by town. In all 20, the filing's page on sec.gov names the filer and states
 the stored date, and the company of the base has the filer's name and town. Of the 18 with a website, 15 home pages name the company,
