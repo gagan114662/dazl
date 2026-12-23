@@ -18,7 +18,7 @@ import { salesHiringRequired, salesGateOr } from './sales-hiring-required.ts'
 import { eventMatchIndex, type Condition } from './targeting.ts'
 const stageOf = (s: string | undefined): Stage => !s ? null : s === 'pre-seed' || s === 'seed' ? 'seed' : s as Stage
 export { salesHiringRequired, salesGateOr }
-import { norm, boardNamesCompany, companyKey, type Candidate } from './evidence.ts'
+import { norm, boardNamesCompany, companyKey, hasPhrase, type Candidate } from './evidence.ts'
 import type { Get } from '../connectors/sitecrawl.ts'
 import { domainRelationship } from '../signals/domain-basis.ts'
 import { needsEventBeyondHiring, showsEventBeyondHiring, mentionsFunding, signalsNotRequired, notRequiredLine } from '../search/page-class.ts'
@@ -199,6 +199,12 @@ export function requestedStage(query: string | null | undefined, _icp?: string |
 const RAISE_VERB = /\b(?:rais(?:ed|es)|clos(?:ed|es)|secur(?:ed|es)|announc(?:ed|es)|land(?:ed|s)|complet(?:ed|es)|bagg?(?:ed|s)|receiv(?:ed|es)|won|gets|got|backed|funded|seed-funded|unveil(?:ed|s))\b/i
 const FUNDING_NEG = /\b(?:not|no|never|didn'?t|hasn'?t|haven'?t|wasn'?t|without|failed\s+to|unable\s+to|yet\s+to|den(?:y|ies|ied)|reject\w*|refut\w+|cancel\w*|withdr\w+|collaps\w+|fell\s+through|ruled?\s+out|untrue|false)\b/i
 const FUNDING_HYPO = /\b(?:(?:plans?|planned|planning|intends?|intending|intentions?|aims?|aiming|proposes?|proposed|considering|exploring|mulling|weighing|preparing|prepares?|prepared)\s+(?:for\s+|to\s+|of\s+|on\s+)?(?:(?:a|an|its|the|new|first|another|additional)\s+)*(?:\S+\s+){0,4}?(?:raise|raising|close|closing|secure|securing|round|seed|series|funding|financing|fundrais\w+|investment)|(?:to|will|shall|would|set\s+to|about\s+to|poised\s+to|slated\s+to|due\s+to|preparing\s+to|expected\s+to|likely\s+to|ready\s+to|going\s+to)\s+(?:raise|close|secure|announce|complete|finali[sz]e|land)|raising|closing|securing|finali[sz]\w+|negotiat\w+|pursuing|targeting|nearing|ongoing|in\s+the\s+process|open\s+round|if|unless|would|could|may|might|plans?\s+to|planning\s+to|hopes?\s+to|aims?\s+to|intends?\s+to|looking\s+to|seeking\s+to|in\s+talks|expects?\s+to|expected\s+to|reportedly|rumou?r\w*|allegedly)\b/i
+const ANNOUNCEMENT_INTRO = /^(?:(.+?)(?:\s+(?:am|is|are)|['’](?:m|s|re))\s+)?(?:pleased|proud|excited|delighted|thrilled|happy)\s+to\s+announce\s+/i
+const ANNOUNCED_ROUND = /^(?:([\p{L}\d][\p{L}\d& -]*?)['’]s\s+|(?:our|my|its|their|the|an?)\s+)?(?:\p{Sc}\s*\d+(?:,\d{3})*(?:\.\d+)?(?:\s*(?:[kmb]|thousand|million|billion))?\s+)?(?:(?:pre-?seed|seed|series\s+[a-e])(?:\s+(?:funding|financing))?(?:\s+round)?|(?:funding|financing)\s+round)\b/iu
+const ROUND_END = /^(?:\s+(?:(?:has(?:\s+been)?|was)\s+)?(?:closed|completed)\b)?(?:,?\s+(?:co-led|led|backed)\s+by\s+[^,()"”]+)?(?:,?\s+with\s+participation\s+from\s+[^,()"”]+)?\s*["”]?$/i
+const NONASSERTIVE_ANNOUNCEMENT = /\b(?:when|once|until|whether|will|shall)\b/i
+const CONDITIONAL_ROUND = /\b(?:pending|contingent\s+(?:on|upon)|subject\s+to|open(?:s|ing)?\s+to\s+investors|opening\s+for\s+investment|upcoming|fundraising\s+target)\b/i
+const FUTURE_ROUND_CREDIT = /\b(?:next\s+(?:week|month|quarter|year)|later|soon|expected|closes)\b/i
 export function stageOk(clause: string, stage: Stage): boolean {
   if (!stage) return true
   const series = /\bseries\s+([a-z])\b|\b(?:growth|bridge)\s+(?:round|equity)\b/i.exec(clause)
@@ -206,13 +212,44 @@ export function stageOk(clause: string, stage: Stage): boolean {
   const letter = stage.slice(7)
   return new RegExp(`\\bseries\\s+${letter}\\b`, 'i').test(clause) && !/\bseed\b/i.test(clause)
 }
+function affirmativeFundingAnnouncement(sentence: string, surroundingText: () => string, company: string | null | undefined, stage: Stage): boolean {
+  const intro = ANNOUNCEMENT_INTRO.exec(sentence)
+  if (!intro || FUNDING_NEG.test(sentence) || !stageOk(sentence, stage)) return false
+  const speaker = intro[1] ?? ''
+  const claim = sentence.slice(intro[0].length)
+  if (!mentionsFunding(claim) || FUNDING_HYPO.test(`${speaker} ${claim}`) || NONASSERTIVE_ANNOUNCEMENT.test(speaker) || CONDITIONAL_ROUND.test(claim)) return false
+  const leadKey = companyKey(company ?? '')
+  const speakerIsOther = !!(leadKey && speaker && !/^(?:i|we|it|they)$/i.test(speaker.trim()) && companyKey(speaker) !== leadKey)
+  const round = ANNOUNCED_ROUND.exec(claim)
+  if (round) {
+    // A round name alone does not override qualifications in the investor credit or elsewhere in the quote.
+    const ending = claim.slice(round[0].length)
+    const ownerIsOther = round[1] ? !!leadKey && companyKey(round[1]) !== leadKey : speakerIsOther
+    if (ownerIsOther || !ROUND_END.test(ending) || NONASSERTIVE_ANNOUNCEMENT.test(ending) || FUTURE_ROUND_CREDIT.test(ending)) return false
+    const context = surroundingText()
+    return !FUNDING_NEG.test(context) && !FUNDING_HYPO.test(context) && !CONDITIONAL_ROUND.test(context)
+  }
+  const statement = claim.replace(/^that\s+/i, '')
+  const verb = RAISE_VERB.exec(statement); if (!verb) return false
+  const subject = statement.slice(0, verb.index)
+  if (NONASSERTIVE_ANNOUNCEMENT.test(subject)) return false
+  // An unnamed subject inherits the speaker unless the statement names the lead itself.
+  if (speakerIsOther && !hasPhrase(companyKey(subject), leadKey)) return false
+  return !subjectIsOther(subject.replace(/^i\b/i, 'we'), company)
+}
 export const quoteShowsEvent = (excerpt: string | null, signal: string | null, fundingAsked = false, company?: string | null, stage: Stage = null): boolean => { void signal
-  return clauses(excerpt ?? '').some(c => {
+  const text = excerpt ?? ''
+  const direct = clauses(text).some(c => {
     if (!fundingAsked) { const i = c.search(/\b(?:open|launch|expan|announc)/i); return showsEventBeyondHiring(c) && !subjectIsOther(c.slice(0, Math.max(0, i)), company) }
     if (!mentionsFunding(c) || FUNDING_NEG.test(c) || FUNDING_HYPO.test(c)) return false
     const v = RAISE_VERB.exec(c); if (!v) return false
     return stageOk(c, stage) && !subjectIsOther(c.slice(0, v.index), company)
-  }) }
+  })
+  if (direct || !fundingAsked) return direct
+  // Keep the entire announcement, including qualifications after “though” or “yet” and decimal amounts in the round.
+  const sentences = text.split(/[;!?\n]+|(?<!\d)\.|\.(?!\d)/)
+  return sentences.some((s, i) => affirmativeFundingAnnouncement(s.trim(), () => sentences.filter((_, n) => n !== i).join(' '), company, stage))
+}
 export const requestAsksFunding = (query: string | null | undefined, _icp?: string | null): boolean => { void _icp; return mentionsFunding(query ?? '') } // #1201: the user's words only (see requestedStage)
 // Affirmative hiring proof, not keyword co-occurrence. A CLAUSE (split on sentence ends and but / however / while / although / yet) must say the lead's OWN
 // company is hiring, now, for a sales / GTM role:
