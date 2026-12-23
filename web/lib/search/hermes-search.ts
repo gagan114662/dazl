@@ -149,7 +149,7 @@ export const hermesSearchEnabled = (env: Record<string, string | undefined> = pr
 /** A page as the scan's page reader returns it (lib/scan/fetch-page.ts), as the steps of a search read it. */
 export const seenPage=(url:string,page:Page):SeenPage=>{
   const jobs=page.navigation_links && page.structured ? buyerJobLinks(page.structured,url) : []
-  return {url,title:page.title,page_age:null,text:page.text,navigation_links:page.navigation_links,structured_contacts:page.structured_contacts,...(jobs.length?{job_links:jobs}:{})}
+  return {url,title:page.title,page_age:null,text:page.text,navigation_links:page.navigation_links,structured_contacts:page.structured_contacts,...(jobs.length?{job_links:jobs}:{}),...(page.structured?.length?{structured:page.structured,read_at:page.retrievedAt*1000,...(page.finalUrl?{read_url:page.finalUrl}:{})}:{})}
 }
 
 function endpoint(): string {
@@ -775,7 +775,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // Only these fixed numeric and boolean fields belong in operational telemetry.
     const noteCounts = (event: Record<string, unknown>) => {
       const out: Record<string, number | boolean> = {}
-      for (const k of ['direct', 'results', 'pages', 'read', 'snippet', 'text_bytes', 'proposed', 'accepted', 'role_from_profile', 'role_from_page', 'site_searched', 'kept_on_first_look']) {
+      for (const k of ['direct', 'results', 'pages', 'read', 'snippet', 'text_bytes', 'proposed', 'accepted', 'role_from_profile', 'role_from_page', 'site_searched', 'kept_on_first_look', 'dated_sign']) {
         const value = event[k]
         if (typeof value === 'boolean' || (typeof value === 'number' && Number.isSafeInteger(value))) out[k] = value
       }
