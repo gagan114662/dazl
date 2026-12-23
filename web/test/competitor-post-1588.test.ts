@@ -29,4 +29,8 @@ test('#1588 a company page’s post whose author has no link is its page’s whe
   })
   assert.equal(verifiedCompetitorPost(read.url, read.blocks, [`https://www.linkedin.com/in/${author}/`], day), null, 'a company author is never a person target')
   assert.equal(verifiedCompetitorPost(read.url, read.blocks, ['https://www.linkedin.com/company/another-page/'], day), null)
+  // Review of #1588: an address that names the target but is not the post the page describes proves nothing.
+  assert.equal(verifiedCompetitorPost(`https://www.linkedin.com/posts/${author}_another-topic-activity-7400000000000000002-AbCd`, read.blocks, [`https://www.linkedin.com/company/${author}/`], day), null, 'the page is another post')
+  const byPerson = read.blocks.map(b => { const v = JSON.parse(b) as { author: object }; return JSON.stringify({ ...v, author: { ...v.author, '@type': 'Person' } }) })
+  assert.equal(verifiedCompetitorPost(read.url, byPerson, [`https://www.linkedin.com/company/${author}/`], day), null, 'a person author is never a company target')
 })

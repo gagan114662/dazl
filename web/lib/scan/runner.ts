@@ -2567,13 +2567,14 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   }
   // LinkedIn posts the run turned up: when this workspace has connected dazl Connect, the user's own browser reads who engaged with
   // them, and those people arrive later as leads of this request (lib/linkedin-tasks/engagers.ts). Never fails the scan.
-  // A play with confirmed competitors reads only the posts they wrote (#1588): each found post page is read with the search's own
-  // reader settings for its JSON-LD, which must name the competitor as author.
+  // A play with confirmed competitors reads only the posts they wrote (#1588): each found post page is read as the search's own
+  // reader reads a page (public, no session, no rendering, 8 s, redirects kept on the same site) for its JSON-LD, which must name
+  // the competitor as author.
   const seenUrls = [...checked.map(l => l.evidence_url), ...run.pages]
   if (!competitorTargets.length) {
     try { await enqueuePostEngagement(sqliteDb(db), job.user_id, job.id, seenUrls) } catch { /* the scan's own leads stand */ }
   } else {
-    const readPost = fetchPage ?? ((url: string) => fetchPageDetailed(url, async () => null, AbortSignal.timeout(8000)))
+    const readPost = fetchPage ?? ((url: string) => fetchPageDetailed(url, async () => null, AbortSignal.timeout(8000), { allow: next => next.hostname === new URL(url).hostname, blocked: () => {} }))
     try { await enqueueCompetitorPosts(sqliteDb(db), job.user_id, job.id, seenUrls, competitorTargets, async url => { const page = await readPost(url); return page && 'text' in page ? page.structured ?? [] : null }) } catch { /* the scan's own leads stand */ }
   }
   // ...and the company People page of a lead whose person has no LinkedIn profile yet (lib/linkedin-tasks/lane-people.ts)

@@ -16,11 +16,20 @@ function onWww(raw: unknown): string | null {
 
 export const linkedinPostUrl = (raw: unknown): string | null => taskUrlOk('post_engagement', onWww(raw))
 
-// A post's own address starts with its author's public name: /posts/<name>_<words>-activity-<id>. LinkedIn's markup for a post
-// by a company page can leave the author's link out (a production read, 2026-12), so the address stands in for that link, and
-// only for an author of the target's own kind: a company page for /company/, a person for /in/.
+// A post's own address starts with its author's public name: /posts/<name>_<words>-activity-<id>. That this name is the author's
+// page or profile name is an assumption the anonymised production read (2026-12) cannot prove; when it is wrong, posts are refused.
+const addressName = (postUrl: string): string | undefined => /^\/posts\/([A-Za-z0-9%.-]{1,100})_/.exec(new URL(postUrl).pathname)?.[1]?.toLowerCase()
+
+// Whether a post's address names one of the confirmed targets, of either kind.
+export function addressNamesTarget(postUrl: string, targets: readonly string[]): boolean {
+  const name = addressName(postUrl)
+  return !!name && targets.some(target => competitorTarget(target)?.endsWith(`/${name}/`))
+}
+
+// LinkedIn's markup for a post by a company page can leave the author's link out (a production read, 2026-12), so the address
+// stands in for that link, and only for an author of the target's own kind: a company page for /company/, a person for /in/.
 function addressAuthor(postUrl: string, type: unknown, targets: ReadonlySet<string>): string | null {
-  const name = /^\/posts\/([A-Za-z0-9%.-]{1,100})_/.exec(new URL(postUrl).pathname)?.[1]?.toLowerCase()
+  const name = addressName(postUrl)
   const kind = type === 'Organization' ? 'company' : type === 'Person' ? 'in' : null
   const target = name && kind ? `https://www.linkedin.com/${kind}/${name}/` : null
   return target && targets.has(target) ? target : null
