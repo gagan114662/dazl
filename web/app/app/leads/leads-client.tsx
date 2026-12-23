@@ -401,6 +401,7 @@ export default function LeadsClient() {
   const crmLeadIds = leadRows.map(l => l.id).join(',')
   useEffect(() => { if (crmOn && crmLeadIds) loadCrmStates(crmLeadIds.split(',')) }, [crmOn, crmLeadIds, loadCrmStates])
   const [, setWatches] = useState<Watch[]>([])
+  const [savedPlayDaily, setSavedPlayDaily] = useState(false)
   const [watchNote, setWatchNote] = useState('')
   const [monitors, setMonitors] = useState<Monitor[]>([])
   const [monError, setMonError] = useState('')
@@ -911,7 +912,7 @@ export default function LeadsClient() {
   useEffect(() => { fetch('/api/crm').then(r => r.ok ? r.json() : null).then(j => setCrmOn(!!j?.configured)).catch(() => {}) }, [])
   const loadWatches = async () => {
     const r = await fetch('/api/watch').catch(() => null)
-    if (r?.ok) { const j = await r.json(); setWatches(j.watches ?? []) }
+    if (r?.ok) { const j = await r.json(); setWatches(j.watches ?? []); setSavedPlayDaily(j.saved_play_interval_s === 86400) }
   }
   useEffect(() => { queueMicrotask(() => { void loadWatches() }) }, [status])
   // Deep link: /app/leads?job_id=... (watch cards link here to show a past watch run).
@@ -1568,7 +1569,7 @@ export default function LeadsClient() {
           </ul>
           {/* A repeat runs only on the account's own AI key (lib/watch.ts pauses it with no_api_key otherwise): never offered where it cannot run. */}
           {keyState?.has_key && <div className="flex items-center gap-3 mt-2">
-            <button className="underline text-[#111] text-xs" onClick={() => void watchReq({ query: query.trim(), icp: icp.icp })}>Watch this weekly</button>
+            <button className="underline text-[#111] text-xs" onClick={() => void watchReq({ query: query.trim(), icp: icp.icp })}>{savedPlayDaily ? 'Repeat this daily' : 'Watch this weekly'}</button>
           </div>}
           {watchNote && <p className="text-xs text-gray-500 mt-1">{watchNote}</p>}
         </details>
