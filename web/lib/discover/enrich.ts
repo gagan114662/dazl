@@ -542,7 +542,8 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
       const match=pattern?.exec(sentence)??stated.exec(sentence)
       if(!match)return false
       const employer=match[1].split(/\s+(?:and|or)\s+|[,|]/i)[0].trim()
-      return /^\p{Lu}/u.test(employer)&&!schemaEmployer(employer,url)
+      const first=[...employer][0]
+      return !!first&&first===first.toUpperCase()&&first!==first.toLowerCase()&&!schemaEmployer(employer,url)
     })
   }
   // A page on someone else's website whose own title opens with the company's name (its profile in a directory, an association's
