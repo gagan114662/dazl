@@ -5,9 +5,9 @@ Rule: `docs/DECISIONS.md` 2026-10-26 "guessed email addresses (US only, verified
 
 ## Parts
 
-1. **Pattern inference (built).** From personal addresses a company publishes on its own confirmed site, learn
-   its format (`first.last`, `flast`, ...). A format needs 2+ supporting people and must be strictly ahead of the
-   runner-up. Candidates for the people listed on that site go to `email_candidates` with `status = 'unverified'`.
+1. **Pattern inference (removed).** Learning a company's address format and building addresses from names is gone:
+   no format is learned, `rankPattern`/`inferPattern` and the likely-email builder were deleted, and no address is built
+   from a name. Only addresses a company prints are stored (part 4).
 2. **US company-site storage filter (built, not recipient-country proof).** Candidates are recorded only when the confirmed homepage states a US street address
    (`City, ST 12345` with a real state code), the scan geography names no other country, and the homepage shows
    no Canadian postal address. Unknown country = not US: nothing is written. The address that qualified the lead
@@ -29,7 +29,7 @@ Rule: `docs/DECISIONS.md` 2026-10-26 "guessed email addresses (US only, verified
    - monthly cap: at most the free allowance (100) per verifier per UTC month across every tenant of the database, counted in
      the operator ledger `email_verify_usage` (no tenant data, kept when a tenant is deleted) in the same transaction;
    - only candidates with US provenance (`country_basis`) are checked.
-   - `candidateLabel` gives the only labels a guessed address may carry ("guessed", "guessed, verified", ...);
+   - `candidateLabel` gives the only labels a guessed address (a row left at rest) may carry ("guessed", "guessed, verified", ...);
      "verified" also needs `checked_at`, `verifier` and `country_basis`. Never "published".
 
 4. **Free-first tiers (built).** Before any paid check, use what the confirmed site already prints:
@@ -37,15 +37,10 @@ Rule: `docs/DECISIONS.md` 2026-10-26 "guessed email addresses (US only, verified
      the site's crawled pages. Stored as printed but lower-cased (its own domain kept, never rebuilt onto another); the domain must be the confirmed site or a subdomain of it, compared case-insensitively, `tier = 'published'`, with
      `source_url` = that page. Labelled "published" only with that page; otherwise "guessed". Never mailbox-checked.
     Attribution needs the page to identify the person unambiguously: when two named people could both own a printed
-    address (e.g. `asmith@` for Anna and Alex Smith), it is attributed to neither, supports no pattern, and no guess
-    reuses it. Two people whose guesses collide under the pattern get no guess. A printed address is not proof of
-    who owns it, nor that its mailbox exists.
-   - **pattern confidence**: `rankPattern` grades the learned format: `high` (2+ supporters, no rival format; score
-     90/95), `medium` (2+ supporters but a rival format also seen; score 70 x share), `low` (one supporting address;
-     score 35); a tie is no pattern. `email_patterns` stores `confidence`, `score`, `runner_up` and `evidence` (the
-     supporting addresses with the page each was printed on).
-   - **guessed** rows carry the pattern's `confidence`. Only `tier = 'guessed'` with `confidence = 'high'` is eligible for
-     the optional, capped (default 0) mailbox check. Medium and low stay "guessed". Same US-only gate for both tiers.
+    address (e.g. `asmith@` for Anna and Alex Smith), it is attributed to neither and is not stored under either. A printed
+    address is not proof of who owns it, nor that its mailbox exists.
+   - **guessed rows** (from earlier releases) carry no pattern confidence any more. Only `tier = 'guessed'` rows left at rest
+     are read by the mailbox verifier (part 3).
    No extra fetches: addresses come from pages the crawl already reads (`crawlSite` hands each page's HTML and URL).
 
 5. **Find work email on a lead (#1036, built).** `web/lib/people/work-email.ts`, route `POST /api/leads/[lead]/work-email`,
