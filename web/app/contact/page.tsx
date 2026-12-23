@@ -2,6 +2,7 @@ import type { Metadata } from 'next'
 import Link from 'next/link'
 import { SITE_BASE, SUPPORT_EMAIL, publicMeta } from '@/lib/site'
 import { OWNER_PLACEHOLDERS } from '@/lib/legal/policy'
+import RequestTime from '../request-time'
 export const metadata: Metadata = { ...publicMeta('/contact', 'Contact - dazl', 'How to reach the people behind dazl.'), alternates: { canonical: `${SITE_BASE}/contact` } }
 
 // #1650: support@ for product questions, the policy's address for data requests.
@@ -15,6 +16,7 @@ export default function Contact() {
       <p className="mb-2">Requests about your data or your privacy: email <a className="text-dazl-ink underline underline-offset-2" href={`mailto:${email}`}>{email}</a>.</p>
       <p className="mb-2">dazl is a product of {OWNER_PLACEHOLDERS.legalName}.</p>
       <p className="mt-6"><Link className="text-dazl-ink underline underline-offset-2" href="/">Back to dazl</Link> · <a className="text-dazl-ink underline underline-offset-2" href="/terms">Terms</a> · <a className="text-dazl-ink underline underline-offset-2" href="/privacy">Privacy</a></p>
+      <RequestTime />
     </main>
   )
 }

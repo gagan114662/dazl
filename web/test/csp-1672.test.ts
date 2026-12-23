@@ -42,26 +42,17 @@ function child(loader: string, file: string) {
 // "# pass" from the TAP reporter (Node 22, CI), "ℹ pass" from the spec one (newer Node)
 const passed = (out: string, n: number) => { assert.match(out, new RegExp(`^(?:#|ℹ) pass ${n}\\b`, 'm')); assert.match(out, /^(?:#|ℹ) fail 0\b/m) }
 
-test('#1672 a public page: the static policy refuses inline <style> elements and plugins, and keeps the other limits', async () => {
-  for (const path of ['/', '/terms', '/pricing', '/sign-in', '/application']) {
-    const headers = await configHeaders(path)
-    const csp = headers.get('content-security-policy')
+test('#1672 a public page: next.config sends it no policy (the proxy sends the nonce one); a path that is no page keeps the static policy', async () => {
+  for (const path of ['/', '/terms', '/privacy', '/contact', '/pricing', '/sign-in', '/sign-up', '/reset', '/verify', '/preview/claim', '/preview/abc']) {
+    assert.equal((await configHeaders(path)).get('content-security-policy'), null, `${path}: only the proxy's policy, never two`)
+  }
+  for (const path of ['/application', '/does-not-exist', '/terms/more']) {
+    const csp = (await configHeaders(path)).get('content-security-policy')
     assert.ok(csp, `${path}: a policy`)
-    assert.ok(!csp.includes(','), `${path}: exactly one policy`)
     const all = parseCsp(csp)
-    assert.deepEqual(all.get('default-src'), ["'self'"], path)
-    assert.deepEqual(all.get('style-src-elem'), ["'self'"], `${path}: only the app's stylesheets`)
-    assert.deepEqual(all.get('style-src-attr'), ["'unsafe-inline'"], `${path}: style attributes (the app sets them) still apply`)
+    assert.deepEqual(all.get('style-src-elem'), ["'self'"], path)
     assert.deepEqual(all.get('object-src'), ["'none'"], path)
     assert.deepEqual(all.get('frame-ancestors'), ["'none'"], path)
-    assert.deepEqual(all.get('base-uri'), ["'self'"], path)
-    assert.deepEqual(all.get('form-action'), ["'self'"], path)
-    assert.deepEqual(all.get('connect-src'), ["'self'"], path)
-    const scripts = scriptSources(csp) ?? []
-    assert.ok(!scripts.includes("'unsafe-eval'"), `${path}: no eval`)
-    assert.ok(!scripts.some(s => s.startsWith("'nonce-")), `${path}: no nonce: a prerendered page has no request to take one from`)
-    assert.ok(!scripts.some(s => /^https?:|^\*/.test(s)), `${path}: no other origin`)
-    assert.equal(headers.get('content-security-policy-report-only'), null, path)
   }
 })
 
@@ -76,16 +67,16 @@ test('#1672 an /app page: the static fallback policy and other security headers 
 })
 
 test('#1672 an /app page: the enforced policy the real proxy sends (nonce, shell hashes, forwarded to the render)', () => {
-  passed(child('./test/helpers/tenant-route-loader.mjs', './test/helpers/csp-proxy-runtime.mts'), 6)
+  passed(child('./test/helpers/tenant-route-loader.mjs', './test/helpers/csp-proxy-runtime.mts'), 7)
 })
 
 test('#1672 the report endpoint through the real route file: never cross-origin, size capped, rate limited, logs three reduced facts', () => {
   passed(child('./test/helpers/health-route-loader.mjs', './test/helpers/csp-report-runtime.mts'), 1)
 })
 
-test('#1672 the /app nonce policy and the public one agree on everything but scripts, styles and where reports go', async () => {
+test('#1672 the nonce policy and the static fallback agree on everything but scripts, styles and where reports go', async () => {
   const app = parseCsp(appContentSecurityPolicy('AAAAAAAAAAAAAAAAAAAAAA=='))
-  const pub = parseCsp((await configHeaders('/')).get('content-security-policy'))
+  const pub = parseCsp((await configHeaders('/does-not-exist')).get('content-security-policy'))
   const rest = (m: Map<string, string[]>) => [...m].filter(([k]) => !/^(script|style)-src|^report-uri$/.test(k)).sort(([a], [b]) => a.localeCompare(b))
   assert.deepEqual(rest(app), rest(pub))
 })

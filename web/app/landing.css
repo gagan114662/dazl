@@ -1,9 +1,9 @@
 .app-ui.front-landing {
-  --ink: #211d1a;
-  --ink-2: #544f48;
-  --line: #dedad2;
-  --rust: #b83610;
-  background: #fcfbf7;
+  --ink: var(--color-dazl-ink);
+  --ink-2: var(--color-dazl-muted);
+  --line: var(--color-dazl-line);
+  --rust: var(--color-dazl-accent);
+  background: var(--color-dazl-canvas);
   -webkit-font-smoothing: antialiased;
 }
 .front-wrap { width: min(1320px, 89%); margin-inline: auto; }
@@ -11,17 +11,17 @@
 .front-stage a, .front-stage button, .front-intro, .front-intro a, .front-examples summary { display: flex; align-items: center; }
 .front-nav { min-height: 86px; gap: 48px; position: relative; z-index: 3; }
 .front-brand { font-size: 41px; font-weight: 780; line-height: 1; letter-spacing: -.09em; }
-.front-brand span { margin-left: 5px; font-size: .59em; color: #e44313; align-self: flex-start; line-height: 1.1; }
+.front-brand span { margin-left: 5px; font-size: .59em; color: var(--color-dazl-accent); align-self: flex-start; line-height: 1.1; }
 .front-account { margin-left: auto; gap: 25px; }
 .front-nav a, .front-intro a, .front-stage button, .front-stage a { min-height: 44px; font-weight: 540; }
 .front-nav a { font-size: 15px; letter-spacing: -.025em; }
 .front-landing .front-nav summary { min-height: 44px; min-width: 44px; padding: 8px; border: 0; box-shadow: none; font-size: 0; }
 .front-nav summary::before { content:''; width: 23px; height: 9px; border-block: 2px solid; }
-.front-landing .front-start { display:inline-flex; min-height: 46px; gap: 16px; padding: 0 18px; font-size: 15px; font-weight: 550; background: var(--ink); color: white; border-radius: 9px; }
+.front-landing .front-start { display:inline-flex; min-height: 46px; gap: 16px; padding: 0 18px; font-size: 15px; font-weight: 550; background: var(--color-dazl-action); color: white; border-radius: 9px; }
 .front-start::after, .front-examples summary::after, .front-intro a::after { content: ''; width: 15px; height: 15px; background: currentColor; clip-path: polygon(0 44%,75% 44%,43% 12%,52% 3%,100% 50%,52% 97%,43% 88%,75% 56%,0 56%); }
 .front-landing .front-start:hover { background: var(--rust); }
 .front-nav a:not(.front-start):hover, .front-links a:hover, .front-intro a:hover { color: var(--rust); text-decoration: underline; text-underline-offset: 4px; }
-.front-hero h1 { margin: clamp(32px, 4vw, 66px) 0 clamp(20px, 2.4vw, 38px); font-family: var(--font-dazl-display); font-size: min(8.1vw, 120px); line-height: .96; font-weight: 510; letter-spacing: -.05em; text-wrap: balance; }
+.front-hero h1 { margin: clamp(32px, 4vw, 66px) 0 clamp(20px, 2.4vw, 38px); font-family: var(--font-dazl-display); font-size: min(8.1vw, 120px); line-height: .96; font-weight: var(--font-weight-dazl-display); letter-spacing: var(--tracking-dazl-display); text-wrap: balance; }
 .front-hero h1 span { color: var(--rust); display: inline-block; transform: skewX(-10deg); transform-origin: 50% 70%; }
 .front-stage { position: relative; overflow: hidden; display: flex; align-items: center; justify-content: flex-end; background-color: #3a3731; min-height: clamp(440px, 39vw, 590px); padding: 38px min(6vw, 90px); border-radius: 14px; isolation: isolate; }
 .front-shot { object-fit: cover; object-position: 45% 36%; z-index: -1; }
@@ -54,7 +54,7 @@
   .front-stage button, .front-start { transition: background-color .17s, transform .15s; }
 }
 .front-split { display: grid; grid-template-columns: 41% 53%; gap: 6%; padding-block: clamp(44px, 7vw, 100px); border-top: 1px solid var(--line); }
-.front-split h2 { font-family: var(--font-dazl-display); font-size: clamp(32px, 4vw, 62px); font-weight: 500; line-height: 1.04; letter-spacing: -.052em; text-wrap: balance; }
+.front-split h2 { font-family: var(--font-dazl-display); font-size: clamp(32px, 4vw, 62px); font-weight: var(--font-weight-dazl-display); line-height: 1.04; letter-spacing: var(--tracking-dazl-display); text-wrap: balance; }
 .front-split h3 { font-size: 19px; font-weight: 590; letter-spacing: -.028em; }
 .front-split p, .front-notes li { font-size: 16px; line-height: 1.6; margin-top: 8px; color: var(--ink-2); text-wrap: pretty; }
 .front-split > div:first-child p { max-width: 38ch; margin-top: 18px; }
