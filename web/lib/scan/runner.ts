@@ -24,8 +24,6 @@ import { enrichLeads, samePerson } from '../discover/enrich.ts'
 import { DATE_UNCERTAIN_NOTE, reasonDateCounts, reasonLimitDays, reasonStaleNote } from '../discover/reason-dates.ts'
 import { discoverJobCounts } from '../discover/state-db.ts'
 import { configuredWantShown, runDiscovery, type DiscoveryRun } from '../discover/run.ts'
-import { ENGINE_REQUEST_TIMEOUT_MS, leadEngineClient, leadEngineConfig, type LeadEngineConfig } from '../lead-engine/client.ts'
-import { ENGINE_POLL_MS, ENGINE_STOP_GRACE_MS, engineCustomer, engineRequest, LeadEngineFailure, runLeadEngine } from '../lead-engine/run.ts'
 import { enqueuePostEngagement } from '../linkedin-tasks/engagers.ts'
 import { competitorSearchBrief, savedCompetitorTargets } from '../linkedin-tasks/competitor-targets.ts'
 import { enqueueLanePeople, type LaneLead } from '../linkedin-tasks/lane-people.ts'
@@ -1486,10 +1484,6 @@ export interface RunDeps {
   onApolloEvidence?: (rows: Awaited<ReturnType<typeof collectApolloScanEvidence>>) => void
   discoverImpl?: typeof discoverLeads   // the loop itself, replaceable in tests
   enrichImpl?: typeof enrichLeads | null   // its second pass for people and websites; null switches it off
-  // The lead engine (lib/lead-engine, GetFoolish/dazl-qa#24). Default: LEAD_ENGINE_URL and LEAD_ENGINE_TOKEN from the environment, and
-  // without both the engine is not used. null forces it off; a test passes its own address, with fetchImpl as the engine.
-  leadEngine?: LeadEngineConfig | null
-  leadEngineSleep?: (ms: number) => Promise<void>   // the wait between its polls, replaceable in tests
   // newsHttp: the free news search's own HTTP (lib/search/news.ts), separate from the per-scan sources' sourceHttp.
   // trace: records this run's model calls and verifier page fetches (lib/evals/capture.ts, DAZL_TRACE_CAPTURE); absent = no recording.
   trace?: import('../evals/trace.ts').TraceRecorder
@@ -1595,8 +1589,8 @@ const DISCOVER_MAX_USD = HARD_CAP_USD * 0.8   // the most any setting can give o
 const DISCOVER_TRIAL_BUDGET = { maxSearches: 10, maxFetches: 8, enrichLeads: 6 } as const   // measured at US$0.34 to US$0.46 a run
 const DISCOVER_TINY_BUDGET = { maxSearches: 5, maxFetches: 4, enrichLeads: 2 } as const     // measured at US$0.08 to US$0.20 a run; fits a US$0.30 trial scan
 // What is set aside for one search of this lane (US$): the most its kind may have, or the room it has when that is less.
-export function searchReserveUsd(job: Pick<Job, 'funded_by'>, room: number, viaEngine: boolean, byQuestion: boolean = hermesSearchEnabled()): number {
-  const most = viaEngine ? ENGINE_RESERVE_USD : byQuestion && job.funded_by === 'user' ? DISCOVER_SELF_PAID_RESERVE_USD : DISCOVER_RESERVE_USD
+export function searchReserveUsd(job: Pick<Job, 'funded_by'>, room: number, byQuestion: boolean = hermesSearchEnabled()): number {
+  const most = byQuestion && job.funded_by === 'user' ? DISCOVER_SELF_PAID_RESERVE_USD : DISCOVER_RESERVE_USD
   return Math.min(most, Math.floor(room * 100) / 100)
 }
 export function discoverLaneEnabled(job: Pick<Job, 'query' | 'csv_domain' | 'watch_id' | 'funded_by'>, vendor: string | null, env: Record<string, string | undefined> = process.env, trialReserveUsd: number | null = null): boolean {
@@ -1610,26 +1604,13 @@ export function laneSwitchedOn(job: Pick<Job, 'query' | 'csv_domain'>, deps: Pic
   if (job.csv_domain || !job.query || job.query.trim().length < 3) return false
   return deps.discover === true || (deps.discover !== false && env.DAZL_DISCOVER_LANE !== '0')
 }
-// The lead engine in place of the built-in finder (GetFoolish/dazl-qa#24), when both its settings are present. One engine search a scan.
-// Its API takes no spending ceiling, so the search is bounded from here: a small goal (ENGINE_WANT organisations), a reservation of
-// ENGINE_RESERVE_USD made before the start, a stop once the cost the engine reports reaches 80% of what was reserved, and a stop at
-// the deadline. With less than ENGINE_MIN_ROOM_USD left to spend, or too little of the scan's own time limit left, the engine is not
-// asked and the built-in finder runs as it always has (it can run on a small budget; the engine cannot be told to).
-const ENGINE_RESERVE_USD = 3        // under the native-search reservation ceiling (US$3.50) and the scan's hard cap (CA$5)
-const ENGINE_MIN_ROOM_USD = 1.5     // the dearest search on the 2026-12-07 benchmark measured US$0.81, before the researchers' own turns
-// The least room each budget of this lane needs (runDiscoverLane): the lead engine, a full run, the trial budget, the smallest budget.
-const DISCOVER_TIER_FLOORS_USD = [ENGINE_MIN_ROOM_USD, DISCOVER_RESERVE_USD, DISCOVER_SMALL_MIN_USD, DISCOVER_TRIAL_MIN_USD]
+// The least room each budget of this lane needs (runDiscoverLane): a full run, the trial budget, the smallest budget.
+const DISCOVER_TIER_FLOORS_USD = [DISCOVER_RESERVE_USD, DISCOVER_SMALL_MIN_USD, DISCOVER_TRIAL_MIN_USD]
 // Optional paid work must leave enough room for the search tier available before that work.
 function roomAboveBudgetUsd(room: number): number {
   const floors = DISCOVER_TIER_FLOORS_USD.filter(floor => room >= floor)
   return floors.length ? room - Math.max(...floors) : 0
 }
-const ENGINE_WANT = 5
-const ENGINE_MAX_MS = 10 * 60_000   // searches take about 1 to 9 minutes; one still running after this is stopped
-// What a stop needs after the deadline, kept clear of the scan's own time limit (SCAN_JOB_BUDGET_MS): the stop request, the wait
-// for the search to end, and the last read. The claim itself is renewed before every poll (assertOwned), so the stale-scan window
-// (lib/scan/store.ts, about 3 minutes) only has to outlive one wait plus one request.
-const ENGINE_DEADLINE_MARGIN_MS = ENGINE_STOP_GRACE_MS + 2 * ENGINE_REQUEST_TIMEOUT_MS + ENGINE_POLL_MS
 const DISCOVER_SCORE = { high: 85, medium: 65, low: 45 } as const
 // #1592: the kind of company event the discovery loop named, as the lead's stored signal type (lib/scan/score.ts SIGNALS), so the lead
 // is counted and labelled under it wherever a signal type is. "other" keeps an explicit marker, so a new unclassified event cannot
@@ -2029,7 +2010,7 @@ function interruptedCompanies(db: Database.Database, job: Job, offer: string | n
   return rows.map(row => row.company)
 }
 
-async function runDiscoverLane(db: Database.Database, job: Job, key: string, spendGuards: SpendGuard[], ledger: SourceRunLedger, profileProvider: Provider, { fetchImpl, fetchPage, crawlGet, freeSiteFetch, onApolloEvidence, leadEngine, leadEngineSleep }: Pick<RunDeps, 'fetchImpl' | 'fetchPage' | 'crawlGet' | 'freeSiteFetch' | 'onApolloEvidence' | 'leadEngine' | 'leadEngineSleep'>, discover: typeof discoverLeads = discoverLeads, enrich: typeof enrichLeads | null = enrichLeads, trialReserveUsd: number | null = null): Promise<'done' | 'failed'> {
+async function runDiscoverLane(db: Database.Database, job: Job, key: string, spendGuards: SpendGuard[], ledger: SourceRunLedger, profileProvider: Provider, { fetchImpl, fetchPage, crawlGet, freeSiteFetch, onApolloEvidence }: Pick<RunDeps, 'fetchImpl' | 'fetchPage' | 'crawlGet' | 'freeSiteFetch' | 'onApolloEvidence'>, discover: typeof discoverLeads = discoverLeads, enrich: typeof enrichLeads | null = enrichLeads, trialReserveUsd: number | null = null): Promise<'done' | 'failed'> {
   const scanDb = sqliteDb(db)
   // Once discovery is over, a storage error must not requeue provider work.
   // Preserve a known stop when only its report failed, especially an unknown
@@ -2130,9 +2111,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     const complete: Provider['complete'] = profileProvider.completeDetailed && (async (k, prompt, f, max = 10) => {
       // The counted-token guard applies this margin; estimating one token per UTF-8 byte covers its reservation.
       const worstUsd = (() => { try { return callCostUsd(model, Math.ceil(Buffer.byteLength(prompt) * COUNT_FACTOR), max) } catch { return Infinity } })()
-      const engine = leadEngine === undefined ? leadEngineConfig() : leadEngine
-      const couldUseEngine = !!engine && spendGuards.length === 0 && trialReserveUsd === null && !onChatgptTest() && signalRoom >= ENGINE_MIN_ROOM_USD
-      const searchHold = searchReserveUsd(job, signalRoom, couldUseEngine, false)
+      const searchHold = searchReserveUsd(job, signalRoom, false)
       const ownerRoom = ctx?.accountLimits ? await sharedPool(ctx.db, ctx.tenantId, ctx.accountLimits).headroom?.().catch(() => -Infinity) : Infinity
       if (!(worstUsd <= spareUsd) || !(await optionalCallHasRoom(spendGuards, worstUsd)) ||
           !(await poolRoomFor(spendGuards, worstUsd + searchHold)) || !(typeof ownerRoom === 'number' && ownerRoom >= worstUsd + searchHold)) throw new Error('signal_reading_no_room')
@@ -2169,39 +2148,20 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
       }
     }
   }
-  // The lead engine answers this scan when it is switched on, the scan has no spend guard, and it has the money and the time for one
-  // engine search. Such a scan that already started a search (an earlier attempt saved its id) always goes back to that search.
-  const engineCfg = leadEngine === undefined ? leadEngineConfig() : leadEngine
-  const engineSearchId = engineCfg ? (await scanDb.get<{ engine_search_id: string | null }>('SELECT engine_search_id FROM scan_jobs WHERE id = ? AND user_id = ?', [job.id, job.user_id]))?.engine_search_id ?? null : null
-  // A search an earlier attempt started that this attempt will not poll is asked to stop (once, best effort) rather than left running.
-  const stopSavedSearch = async () => { if (engineCfg && engineSearchId) await leadEngineClient(engineCfg, fetchImpl ?? fetch).stop(engineSearchId).catch(() => {}) }
   const { capRoom, room } = await spendRoom()
   if (!(room >= DISCOVER_TRIAL_MIN_USD)) {
-    // Too little remains for even the smallest search, so the scan names the limiting budget instead of using the older engine.
+    // Too little remains for even the smallest search, so the scan names the limiting budget instead of starting a search it cannot pay for.
     // on a tie the named limit (the run's own, the account's, the free scan's) is reported rather than the recorded cap that mirrors it
     const limits = [...spendGuards.map(g => ({ usd: g.limitUsd - g.reservedUsd, reason: g.label })), ...(trialReserveUsd !== null ? [{ usd: trialReserveUsd, reason: TRIAL_BUDGET_REASON }] : []), { usd: capRoom, reason: 'over_cap' }]
     const tightest = limits.reduce((a, b) => (b.usd < a.usd ? b : a))
     ledger.record('search:claude_discover', 'skipped_hold')
     ledger.report({ stop: { code: 'budget_stopped', spend_refusal_reason: tightest.reason, room: { left_usd: Math.max(0, Math.floor((Number.isFinite(room) ? room : 0) * 100) / 100), needed_usd: DISCOVER_TRIAL_MIN_USD } } })
-    await stopSavedSearch()
     finishDiscovery('budget_stopped')
     return 'failed'
   }
-  // The engine cannot measure what its researchers cost, so every engine search ends with an uncertain cost. On a scan with a spend
-  // guard (a free trial, its own max_usd, an account the operator named, a company-first request) an uncertain cost closes the
-  // attempt and discards its leads, and the engine never returns those leads to that account again. Such a scan is not sent to the
-  // engine at all: the built-in finder answers it exactly as it does with the engine switched off.
-  // The operator's ChatGPT test route (lib/llm/chatgpt-test.ts) answers only through the link, never through the engine.
-  const engineAllowed = !!engineCfg && spendGuards.length === 0 && trialReserveUsd === null && !onChatgptTest()
-  const timeLimit = jobDeadlines.get(job), clockNow = timeLimit?.now ?? Date.now
-  let engineDeadlineAt = 0, viaEngine = false
-  if (engineAllowed) {
-    const at = clockNow()
-    engineDeadlineAt = Math.min(at + ENGINE_MAX_MS, timeLimit ? timeLimit.at - ENGINE_DEADLINE_MARGIN_MS : Infinity)
-    viaEngine = engineSearchId !== null || (room >= ENGINE_MIN_ROOM_USD && engineDeadlineAt - at >= ENGINE_POLL_MS)
-  } else await stopSavedSearch()
-  const small = !viaEngine && room < DISCOVER_RESERVE_USD
-  const reserveUsd = searchReserveUsd(job, room, viaEngine)
+  const timeLimit = jobDeadlines.get(job)
+  const small = room < DISCOVER_RESERVE_USD
+  const reserveUsd = searchReserveUsd(job, room)
   const source = 'search:claude_discover'
   ledger.record(source, 'started')
   assertOwned(db, job)
@@ -2223,19 +2183,14 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     return (fetchImpl ?? fetch)(input, init).then(res => { if (res.ok) providerAccepted++; return res }, e => { providerUnanswered++; throw e })
   }
   const market = resolveSearchMarket(job.query!, profile, await readAccountMarket(process.env.DATABASE_URL ? await getDb() : sqliteDb(db), job.user_id))
-  // A reservation that is refused ends this attempt before the engine branch: a search an earlier attempt saved is stopped first.
-  const loop = viaEngine ? undefined : { db, job: job.id, tenant: job.user_id, attempt: job.attempts }
+  const loop = { db, job: job.id, tenant: job.user_id, attempt: job.attempts }
   const reserve = async () => spendGuards.length
     ? await reserveNativeSearch(spendGuards, reserveUsd, () => assertOwned(db, job), loop)
     : await reserveScanSpend('llm.anthropic.web_search', () => reserveUsd)
-  // Hermes completions reserve individually at their bounded transport, so a Hermes run takes no hold here. The lead engine is a
-  // paid web search with no per-call gate of its own: whenever it is asked, the hold is taken first, Hermes or not.
-  const hold = hermesSearchEnabled() && !viaEngine ? null : await reserve().catch(async (e: unknown) => { if (viaEngine) await stopSavedSearch(); throw e })
+  // Hermes completions reserve individually at their bounded transport, so a Hermes run takes no hold here.
+  const hold = hermesSearchEnabled() ? null : await reserve()
   let run: DiscoveryRun
-  // Why this attempt no longer holds the scan, when the engine's polling found that out (see `owned` below).
-  let lost: unknown = null
-  // usedEngine: the engine answered (or may have started a search). engineRefused: the status with which it refused to start one.
-  let usedEngine = viaEngine, usedHermes = false, engineRefused: number | null = null
+  let usedHermes = false
   // The run may spend what was reserved, less a margin for the people pass; a full run is held to the owner's US$1 a request.
   const builtInRun = () => runDiscovery({ query: job.query!, ...(reviewed?.signals.length ? { reviewedSignals: reviewed.signals } : {}), ...(signalGuidance ? { signalGuidance } : {}), ...(competitorTargets.length ? { competitorTargets } : {}), ...(market.country || market.language ? { market } : {}), offer: sells?.offer ?? sells?.seller ?? null, ...(profile ? { profile, profileCarried } : {}), ...(knownNames.length ? { exclude: knownNames } : {}), ...(knownSites.length ? { excludeAccounts: knownSites } : {}) },
     { maxUsd: Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8), ...(small ? (room < DISCOVER_SMALL_MIN_USD ? DISCOVER_TINY_BUDGET : DISCOVER_TRIAL_BUDGET) : {}) },
@@ -2302,46 +2257,15 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   }
 
   try {
-    if (viaEngine && engineCfg) {
-      // The claim is renewed before every poll. A scan that was ended (or ran out of its own time) has its search stopped; one that
-      // another attempt holds, or will pick up, keeps its search: that attempt polls the id saved below.
-      const owned = () => {
-        try { assertOwned(db, job); return 'yes' as const } catch (e) {
-          lost = e
-          const row = db.prepare('SELECT status, attempts FROM scan_jobs WHERE id = ? AND user_id = ?').get(job.id, job.user_id) as { status: string; attempts: number } | undefined
-          return row && (row.status === 'pending' || (row.status === 'running' && row.attempts !== job.attempts)) ? 'taken_over' as const : 'stopped' as const
-        }
-      }
-      try { run = await runLeadEngine(leadEngineClient(engineCfg, fetchImpl ?? fetch), {
-        customer: engineCustomer(job.user_id), request: engineRequest(job.query!, sells?.offer ?? sells?.seller ?? null) + criteria, want: ENGINE_WANT,
-        maxUsd: reserveUsd * 0.8, deadlineAt: engineDeadlineAt, searchId: engineSearchId, idempotencyKey: job.id, owned, now: clockNow, ...(leadEngineSleep ? { sleep: leadEngineSleep } : {}),
-        // Saved on the scan before the first poll, under the same fence as every other write of this attempt.
-        onStarted: async id => {
-          if ((await scanDb.run(`UPDATE scan_jobs SET engine_search_id = ? WHERE ${OWNED_ATTEMPT}`, [id, ...attemptFence(job)])).changes !== 1) throw new ScanStopped()
-        },
-      }) } catch (e) {
-        // The engine refused to start a search (it is full: 429; or another 4xx): no search exists and nothing was spent. The
-        // built-in finder answers the scan on the reservation already made, as if the engine had not been asked.
-        if (!(e instanceof LeadEngineFailure) || e.mayHaveSpent || e.abandoned) throw e
-        usedEngine = false
-        engineRefused = e.status ?? null
-        run = hermesSearchEnabled() ? await hermesRun() : await builtInRun()
-      }
-    } else run = hermesSearchEnabled() ? await hermesRun() : await builtInRun()
+    run = hermesSearchEnabled() ? await hermesRun() : await builtInRun()
   } catch (e) {
-    // The engine: only its own refusal of the start (a 4xx) means no search exists and nothing was spent. Anything else keeps the hold.
-    if (usedEngine) providerDispatchStarted = !(e instanceof LeadEngineFailure) || e.mayHaveSpent
-    // This attempt no longer holds the scan: the hold is kept (the search may have cost money) and the scan ends the way every
-    // other phase ends it - a stopped or re-claimed scan is left to whoever holds it, one past its time limit fails as scan_timeout.
-    const gone = e instanceof LeadEngineFailure && e.abandoned ? lost : e
-    if (usedEngine && (gone instanceof ScanStopped || gone instanceof ScanTimedOut)) { try { await hold?.uncertain() } catch { /* the hold stays reserved either way */ } throw gone }
     // GetFoolish/dazl-qa#48: the provider REFUSED the request before running anything (lib/llm/provider-refusal.ts: its own error
     // envelope, a documented refusal status and type - 400 "credit balance is too low", 402, 404, 413), and no other request of
     // this search was accepted or left unanswered. Nothing ran, so nothing is held: the reservation settles at $0 on the scan, the
     // account's windows and the free allowance, exactly as a proven 429 already does. A refusal after an accepted request, a 5xx, a
     // timeout or a dropped connection is not this: the hold below is kept.
     const answer = classifyProviderFailure(e)
-    const refused = !usedEngine && providerDispatchStarted && answer.ran === 'no' && answer.status !== null && providerAccepted === 0 && providerUnanswered === 0
+    const refused = providerDispatchStarted && answer.ran === 'no' && answer.status !== null && providerAccepted === 0 && providerUnanswered === 0
     // An SDK preflight can throw before it invokes fetch. Give back the hold only with that evidence.
     if (refused && hold) {
       // the same two holds `reserve` above makes: a guarded scan's (the scan row, the guards and the account's windows) or the plain one
@@ -2380,12 +2304,10 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     const status = (e as { status?: number })?.status
     // #2124: a request that reached the provider and then failed with no usable answer may have been billed: the hold above is
     // kept, and the scan says so (accounting_uncertain) rather than blaming a source. Nothing sent: source_error, settled at $0.
-    // The engine's own answers are not the person's Claude key or Claude's rate limit, and are never reported in those words: a
-    // failed engine search may have cost money (accounting_uncertain, the hold kept above).
     // What the person can do about it (their key, our service, or the request itself) goes into the report's stop block: it decides the words.
     const kind = refused ? refusalKind(outcomeOfFailure(e).class, job.funded_by === 'trial') : null
     if (kind) ledger.report({ stop: { code: refusalScanCode(answer.status!), spend_refusal_reason: null, provider_refusal: kind } })
-    finishDiscovery(usedEngine ? (providerDispatchStarted ? 'accounting_uncertain' : 'source_error') : refused ? refusalScanCode(answer.status!) : status === 401 || status === 403 ? 'key_rejected' : status === 429 ? 'provider_rate_limited' : providerDispatchStarted ? 'accounting_uncertain' : 'source_error')
+    finishDiscovery(refused ? refusalScanCode(answer.status!) : status === 401 || status === 403 ? 'key_rejected' : status === 429 ? 'provider_rate_limited' : providerDispatchStarted ? 'accounting_uncertain' : 'source_error')
     return 'failed'
   }
   await hold?.settle(run.accountingUncertain ? null : run.usd)
@@ -2423,12 +2345,12 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     dropped: { ...policyDrops, ...(gone.length ? { page_not_found: gone.length } : {}), ...(ruledOut.length ? { ruled_out_by_research: ruledOut.length } : {}) },   // the Leads page's words for it: "page no longer exists"
   }
   // #1579: the lane's own account goes into the saved run report, so a search that returns nothing says why (which budget it ran
-  // with, how it stopped, and the engine's one-sentence note) instead of only "0 candidates".
+  // with, how it stopped, and the run's one-sentence note) instead of only "0 candidates".
   // The run report's funnel counts them by that reason (lib/scan/run-report.ts), which the status API reads (lib/scan/progress.ts).
   const contradicted = unconfirmed.filter(l => l.contradicted_conditions?.length).map(l => discoveredLead(l, now))
   for (const l of contradicted) decisions.push({ key: `${dedupKey(l)}|${l.source_url}`, company: l.company, url: l.source_url, outcome: 'review', reason: CONDITION_CONTRADICTED })
   if (decisions.length) ledger.report({ audit: decisions })
-  ledger.report({ discover: { fit_filter_recorded: true, fit_filter_complete: false, stop: run.stop, note: run.note, budget: small ? (room < DISCOVER_SMALL_MIN_USD ? 'smallest' : 'small') : 'full', ...(usedEngine ? { via: 'lead_engine' as const } : {}), ...(engineRefused !== null ? { engine_refused: engineRefused } : {}), searches: run.searches, source_urls: new Set(run.pages.map(url => canonicalUrl(url) ?? url)).size, requests: run.requests, passes: run.passes, returned: run.leads.length, shown: shown.length, ...(run.cut_short?.length ? { cut_short: run.cut_short } : {}), ...(run.people_not_looked_up ? { people_not_looked_up: run.people_not_looked_up } : {}), ...(run.conditions?.length ? { conditions: run.conditions } : {}), ...(run.parse_counts ? { parse_counts: run.parse_counts } : {}), contact_research:checked.map(l=>({company:l.company,...(l.contact_research??{reason:'research_not_completed',pages_read:0,team_pages_read:0,linkedin_match:false})})), usd: run.accountingUncertain ? null : run.usd, ...(run.emailDropped ? { email_dropped: 'not_on_source', emails_dropped: run.emailDropped } : {}), reason_dates: reasonDateCounts(live, reasonLimitDays()), ...(run.qualify ? { qualify: run.qualify } : {}), ...(run.recovery ? { recovery: run.recovery } : {}), ...(run.sorting ? { sorting: run.sorting } : {}) } })
+  ledger.report({ discover: { fit_filter_recorded: true, fit_filter_complete: false, stop: run.stop, note: run.note, budget: small ? (room < DISCOVER_SMALL_MIN_USD ? 'smallest' : 'small') : 'full', searches: run.searches, source_urls: new Set(run.pages.map(url => canonicalUrl(url) ?? url)).size, requests: run.requests, passes: run.passes, returned: run.leads.length, shown: shown.length, ...(run.cut_short?.length ? { cut_short: run.cut_short } : {}), ...(run.people_not_looked_up ? { people_not_looked_up: run.people_not_looked_up } : {}), ...(run.conditions?.length ? { conditions: run.conditions } : {}), ...(run.parse_counts ? { parse_counts: run.parse_counts } : {}), contact_research:checked.map(l=>({company:l.company,...(l.contact_research??{reason:'research_not_completed',pages_read:0,team_pages_read:0,linkedin_match:false})})), usd: run.accountingUncertain ? null : run.usd, ...(run.emailDropped ? { email_dropped: 'not_on_source', emails_dropped: run.emailDropped } : {}), reason_dates: reasonDateCounts(live, reasonLimitDays()), ...(run.qualify ? { qualify: run.qualify } : {}), ...(run.recovery ? { recovery: run.recovery } : {}), ...(run.sorting ? { sorting: run.sorting } : {}) } })
   // The search ended at its own spending limit with companies already checked (lib/search/hermes-search.ts): that is where it ends, not
   // a failure. The job finishes done with those leads, and the report's stop block names the limit that ended it, as it does for a
   // search a limit stopped before it had anything to keep.
@@ -2485,8 +2407,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
         const boundary = preview.lastIndexOf(', ')
         const value = missingWords.length <= 254 ? missingWords : `${boundary > 0 ? preview.slice(0, boundary) : preview}…`
         yield* addEnrichmentTx(t, job.user_id, row.id, { connector: 'discover', kind: 'claim_lacks',
-          // An engine lead's claim_lacks are the request's conditions its reviewer could not confirm, not words absent from a quote.
-          value, label: usedEngine ? 'Conditions in the request that were not confirmed' : 'Words missing from the cited evidence', confidence: null,
+          value, label: 'Words missing from the cited evidence', confidence: null,
           source_url: l.evidence_url, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
       }
       // Contact depth (2026-12-14): how the company qualified against the seller's customer profile, with the sentence it rests on.
