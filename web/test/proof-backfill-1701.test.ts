@@ -199,8 +199,8 @@ test('#1701 a PostgreSQL serialization conflict between recheck and Undo leaves 
   let isolation: string | undefined
   const pgConflict: Db = {
     kind: 'pg',
-    all: async () => [{ id: 'released', source_url: 'https://jobs.example/gone', tenant_id: 'workspace' }],
-    get: async () => undefined,
+    all: async <T>() => [{ id: 'released', source_url: 'https://jobs.example/gone', tenant_id: 'workspace' }] as T[],
+    get: async <T>() => undefined as T | undefined,
     run: async () => ({ changes: 0 }),
     async tx(_body, requested) {
       isolation = requested
