@@ -9,6 +9,9 @@ import Database from 'better-sqlite3'
 import { pgDb, sqliteDb, type Db } from '../lib/db/client.ts'
 import { createQueryJob } from '../lib/scan/store-db.ts'
 import { effectiveOffer, offerOfSeller, readPlayOffer, sameOffer, setPlayOffer, statedOffer } from '../lib/scan/play-offer.ts'
+import { draftOffer } from '../lib/scan/play-offer-text.ts'
+import { readSellerLine, writeSellerProfile } from '../lib/auth-db.ts'
+import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { createDraft } from '../lib/outreach/service.ts'
 import { migrateScan } from '../lib/scan/store.ts'
 import { migrateOutreach } from '../lib/outreach/store.ts'
@@ -33,6 +36,7 @@ test('the offer a request states, and the offer part of a recorded seller line',
   assert.equal(offerOfSeller(DENTAL), DENTAL)
   assert.equal(offerOfSeller('Pipeline - and more - work'), 'Pipeline - and more - work', 'a dash inside the offer is kept')
   assert.equal(offerOfSeller(null), null)
+  for (const site of ['https://seller.example', 'http://seller.example/', 'seller.example', 'www.seller.example/about-us']) assert.equal(offerOfSeller(site), null, `a website alone is no offer: ${site}`)
   assert.ok(sameOffer('CRM setup and outbound consulting', '  crm Setup  and outbound CONSULTING '), 'case and spacing only')
   assert.ok(!sameOffer('CRM setup and outbound consulting', 'outbound consulting and CRM setup'), 'word order is a difference')
   assert.ok(!sameOffer('SEO but not PPC', 'PPC but not SEO'), 'where a negation applies is a difference')
@@ -52,6 +56,24 @@ test('effective offer: reviewed > recorded > profile; a stated offer that differ
   assert.deepEqual(effectiveOffer({ offer: null, seller: CRM, query: LONDON_Q }, DENTAL), { offer: CRM, source: 'recorded', conflict: null }, 'stated and recorded agree')
   assert.deepEqual(effectiveOffer({ offer: null, seller: null, query: LONDON_Q }, ''), { offer: CRM, source: 'request', conflict: null })
   assert.deepEqual(effectiveOffer({ offer: null, seller: null, query: DENTAL_Q }, ''), { offer: null, source: 'none', conflict: null })
+})
+
+// A business profile that saved a website and nothing about what it sells: the line auth-db builds for it is the website
+// alone, and a search, a retry or a draft reading that line gets no offer from it.
+test('a profile line that holds only a website gives no offer', async () => {
+  const raw = new Database(':memory:')
+  try {
+    migrateAllSqlite(raw)
+    raw.prepare("INSERT INTO users (id, email, name, business_name, password_hash, salt) VALUES ('s', 's@example.test', 'n', 'Acme', 'x', 'y')").run()
+    await writeSellerProfile(sqliteDb(raw), 's', '', 'https://seller.example')
+    const line = await readSellerLine(sqliteDb(raw), 's')
+    assert.equal(line, 'https://seller.example')
+    assert.equal(offerOfSeller(line), null)
+    assert.deepEqual(effectiveOffer({ offer: null, seller: line, query: DENTAL_Q }, '', { newPlay: true }), { offer: null, source: 'none', conflict: null }, 'a new search with nothing else saved has no offer')
+    assert.deepEqual(effectiveOffer({ offer: null, seller: line, query: DENTAL_Q }, 'Tenant-wide positioning text'), { offer: 'Tenant-wide positioning text', source: 'profile', conflict: null }, 'what Memory says is sold still counts')
+    assert.deepEqual(effectiveOffer({ offer: null, seller: line, query: LONDON_Q }, ''), { offer: CRM, source: 'request', conflict: null }, 'the website is not compared with the offer a request states')
+    assert.deepEqual(draftOffer({ offer: null, seller: line, query: DENTAL_Q }, null), { offer: null, refuse: null }, 'a draft has nothing to state')
+  } finally { raw.close() }
 })
 
 const tenant = async (db: Db, id: string, sells: string) =>
@@ -124,6 +146,21 @@ test('drafts follow their play: dental stays dental, London says CRM consulting,
     assert.match(body(raw, createDraft(raw, 'A', 'lead-legacy', 'Acme', { manual: true })), new RegExp(CRM, 'i'))
     // the dental draft already written is never rewritten
     assert.match(body(raw, d), new RegExp(DENTAL, 'i'))
+  } finally { raw.close() }
+})
+
+test('a play recorded beside a profile line that is only a website drafts no offer: the draft asks for what is sold', () => {
+  const raw = draftDb()
+  try {
+    raw.prepare('INSERT INTO users VALUES(?,?,?)').run('S', '', 'https://seller.example')
+    raw.prepare("INSERT INTO scan_jobs(id,user_id,business_name,industry,location,status,query,seller) VALUES('site-only','S','Request','test','test','running',?,'https://seller.example')").run(DENTAL_Q)
+    raw.prepare("INSERT INTO leads(id,scan_job_id,company,contact,signal,source_url,evidence_excerpt,confidence,human_confirmed_at,human_confirmed_from,event_date) VALUES('lead-site-only','site-only','Buyer','sales@buyer.invalid','Buyer is hiring an SDR','https://buyer.invalid/careers','Buyer is hiring an SDR',70,1800000000,'test_review',?)").run(new Date(Date.now() - 10 * 86_400_000).toISOString().slice(0, 10))
+    assert.throws(() => createDraft(raw, 'S', 'lead-site-only', 'Acme', { manual: true }), /seller_offer_required/)
+    assert.equal((raw.prepare("SELECT count(*) n FROM outreach_messages WHERE lead_id = 'lead-site-only'").get() as { n: number }).n, 0, 'nothing drafted')
+    saveMemory(raw, 'S', { positioning: 'Tenant-wide positioning text' })
+    const d = createDraft(raw, 'S', 'lead-site-only', 'Acme', { manual: true })
+    assert.match(body(raw, d), /Tenant-wide positioning text/i)
+    assert.doesNotMatch(body(raw, d), /seller\.example/)
   } finally { raw.close() }
 })
 

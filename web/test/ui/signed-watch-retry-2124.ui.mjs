@@ -2,7 +2,8 @@
 // real routes and a persisted SQLite workspace (no API stubs). The run is made by the real scheduler (lib/watch.ts),
 // which saves no offer unless one was confirmed for the watch's exact request. Proves:
 //   1. Home offers Try again for it, and the click starts the same request again and opens its new search;
-//   2. a workspace with nothing saved about what it sells sees why it cannot run, and nothing is queued.
+//   2. a workspace with nothing saved about what it sells sees why it cannot run, and nothing is queued;
+//   3. so does a workspace that saved only its website: a website is not what it sells.
 // SCAN_MAX_CONCURRENT=0 and the network fence keep the runner from starting: nothing is searched, sent or spent.
 // Run: cd web && npm run build && node --experimental-strip-types test/ui/signed-watch-retry-2124.ui.mjs (SHOTS=<dir> saves screenshots)
 import { createRequire } from 'node:module'
@@ -24,19 +25,20 @@ const Database = require('better-sqlite3')
 assert.ok(existsSync(join(dir, '.next/BUILD_ID')), 'build the actual app before this test')
 const root = mkdtempSync(join(tmpdir(), 'dazl-signed-watch-retry-')), file = join(root, 'app.db')
 const db = new Database(file)
-const owner = 'fixture-owner', bare = 'fixture-no-offer'
+const owner = 'fixture-owner', bare = 'fixture-no-offer', siteOnly = 'fixture-site-only'
 const sells = 'Bookkeeping for small clinics', site = 'https://fixture.example'
 const query = 'Clinics in Fixtureville opening a second site in the past 90 days'
 const icp = { summary: 'Clinics in Fixtureville opening a second site', who: ['Practice Manager'], industries: ['Clinics'], sizes: [], where: ['Fixtureville'], signals: ['opening a second site'], exclude: ['franchise chains'] }
-const sessions = { [owner]: randomBytes(32).toString('hex'), [bare]: randomBytes(32).toString('hex') }
+const tenants = [owner, bare, siteOnly]
+const sessions = Object.fromEntries(tenants.map(id => [id, randomBytes(32).toString('hex')]))
 const port = pickUiPort(), base = 'http://127.0.0.1:' + port
 const shots = process.env.SHOTS
 let server, browser
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 try {
   migrateAllSqlite(db)
-  for (const id of [owner, bare]) {
-    db.prepare("INSERT INTO users(id,email,business_name,sells,website,password_hash,salt,email_verified_at) VALUES (?,?,'Fixture Co',?,?,'x','y',1)").run(id, id + '@example.test', id === owner ? sells : '', id === owner ? site : '')
+  for (const id of tenants) {
+    db.prepare("INSERT INTO users(id,email,business_name,sells,website,password_hash,salt,email_verified_at) VALUES (?,?,'Fixture Co',?,?,'x','y',1)").run(id, id + '@example.test', id === owner ? sells : '', id === bare ? '' : site)
     db.prepare("INSERT INTO organizations(id,name,kind,created_by,created_at) VALUES (?,?,'personal',?,1)").run(id, id, id)
     db.prepare("INSERT INTO memberships(tenant_id,member_id,role,created_at) VALUES (?,?,'owner',1)").run(id, id)
     db.prepare('INSERT INTO sessions(id,user_id,active_tenant_id,expires_at) VALUES (?,?,?,unixepoch()+3600)').run(createHash('sha256').update(sessions[id]).digest('hex'), id, id)
@@ -45,12 +47,12 @@ try {
   }
   // Each workspace's weekly watch, run once by the scheduler an hour ago, then failed the way #2124's search failed.
   const now = Math.floor(Date.now() / 1000), store = sqliteDb(db), runs = {}
-  for (const id of [owner, bare]) {
+  for (const id of tenants) {
     const { watch } = await createWatch(store, id, query, JSON.stringify(icp), '{"max_usd":0.5}', now - 8 * 86400)
     runs[id] = watch.id
   }
-  assert.equal((await runDueWatches(store, { now: now - 3600 })).ran, 2)
-  for (const id of [owner, bare]) {
+  assert.equal((await runDueWatches(store, { now: now - 3600 })).ran, tenants.length)
+  for (const id of tenants) {
     const run = db.prepare('SELECT id, offer, seller FROM scan_jobs WHERE watch_id = ?').get(runs[id])
     assert.deepEqual([run.offer, run.seller], [null, null], 'the scheduler saved the run without an offer')
     db.prepare("UPDATE scan_jobs SET status='running' WHERE id=?").run(run.id)
@@ -59,7 +61,7 @@ try {
   }
   const jobs = tenant => db.prepare('SELECT id, query, icp, run_budget, offer, offer_set_at, seller, watch_id, status FROM scan_jobs WHERE user_id = ? ORDER BY created_at, id').all(tenant)
   const spending = () => ['scan_spend_calls', 'tenant_spend_pools', 'scan_model_calls'].map(t => db.prepare('SELECT count(*) n FROM ' + t).get().n)
-  const spent0 = spending(), bare0 = jobs(bare)
+  const spent0 = spending(), bare0 = jobs(bare), siteOnly0 = jobs(siteOnly)
 
   server = spawn(process.execPath, [require.resolve('next/dist/bin/next'), 'start', '-H', '127.0.0.1', '-p', String(port)], {
     cwd: dir, env: { PATH: process.env.PATH, HOME: root, DB_PATH: file, SCAN_MAX_CONCURRENT: '0', SITECRAWL_ENABLED: '0', NEWS_SEARCH_ENABLED: '0',
@@ -127,6 +129,23 @@ try {
     await shoot(page, 'home-no-offer-saved')
     assert.deepEqual(jobs(bare), bare0, 'nothing queued')
     console.log('Home Try again without a saved offer said why and started nothing')
+    await context.close()
+  }
+  // 3. A workspace that saved its website and nothing about what it sells: the same answer, and nothing is queued.
+  {
+    const { context, page, panel } = await home(siteOnly)
+    const retried = page.waitForResponse(r => new URL(r.url()).pathname === '/api/scan/retry' && r.request().method() === 'POST')
+    await panel.getByRole('button', { name: 'Try again', exact: true }).click()
+    const status = (await retried).status()
+    // Whatever the click did (an answer on Home, or a new search on Leads) is on the screenshot before it is checked.
+    await Promise.race([panel.getByRole('alert').waitFor(), page.waitForURL(u => u.pathname === '/app/leads')]).catch(() => {})
+    await page.waitForLoadState('networkidle')
+    await shoot(page, 'home-website-only-saved')
+    assert.equal(status, 409, 'a website alone is not an offer to search for')
+    assert.equal(await panel.getByRole('alert').innerText(), 'What you sell is missing or unclear in Settings, so this search can’t run again yet. Update it in Settings, then try again.')
+    assert.equal(new URL(page.url()).pathname, '/app')
+    assert.deepEqual(jobs(siteOnly), siteOnly0, 'nothing queued')
+    console.log('Home Try again with only a website saved said why and started nothing')
     await context.close()
   }
   assert.deepEqual(spending(), spent0, 'no provider or spend rows')

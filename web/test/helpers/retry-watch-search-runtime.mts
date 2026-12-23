@@ -21,6 +21,7 @@ import { normalizeScanBudget } from '../../lib/scan/run-budget.ts'
 import { createWatch, runDueWatches } from '../../lib/watch.ts'
 import { historyJobs } from '../../lib/scan/history-jobs.ts'
 import { readPlayOffer } from '../../lib/scan/play-offer.ts'
+import { readSellerLine } from '../../lib/auth-db.ts'
 import { POST as RETRY } from '../../app/api/scan/retry/route.ts'
 
 process.env.DAZL_MASTER_KEY = randomBytes(32).toString('base64')
@@ -39,14 +40,17 @@ const QUERY = 'Clinics in Fixtureville opening a second site in the past 90 days
 const ICP = normalizeIcp({ summary: 'Clinics in Fixtureville opening a second site', who: ['Practice Manager'], industries: ['Clinics'], sizes: [], where: ['Fixtureville'], signals: ['opening a second site'], exclude: ['franchise chains'] })!
 const BUDGET = normalizeScanBudget({ max_usd: 0.5, credit_enrichment: false }, true)
 assert.ok(BUDGET.ok)
-const W = 'w'.repeat(32), N = 'n'.repeat(32)
+const W = 'w'.repeat(32), N = 'n'.repeat(32), S = 's'.repeat(32)
 const raw = new Database(':memory:'); migrateAllSqlite(raw); setScanDb(raw)
 const db = sqliteDb(raw)
-for (const [t, sells, line] of [[W, SELLS, LINE], [N, '', '']]) {
-  raw.prepare("INSERT INTO users (id, email, name, business_name, password_hash, salt, sells, website) VALUES (?, ?, 'n', 'Fixture Co', 'x', 'y', ?, ?)").run(t, `${t.slice(0, 4)}@example.test`, sells, line ? 'https://fixture.example' : '')
+// S saved its website and nothing about what it sells.
+for (const [t, sells, website] of [[W, SELLS, 'https://fixture.example'], [N, '', ''], [S, '', 'https://fixture.example']]) {
+  raw.prepare("INSERT INTO users (id, email, name, business_name, password_hash, salt, sells, website) VALUES (?, ?, 'n', 'Fixture Co', 'x', 'y', ?, ?)").run(t, `${t.slice(0, 4)}@example.test`, sells, website)
   saveKey(raw, t, 'anthropic', 'sk-ant-api03-FIXTUREFIXTUREFIXTUREFIXTURE', Buffer.from(process.env.DAZL_MASTER_KEY!, 'base64'))
-  setSellerLine(t, line)
+  // the line the real business profile store builds for this workspace
+  setSellerLine(t, await readSellerLine(db, t))
 }
+assert.deepEqual([await readSellerLine(db, W), await readSellerLine(db, S)], [LINE, 'https://fixture.example'])
 const now = Math.floor(Date.now() / 1000)
 let ip = 0
 const retry = async (tenant: string, job_id: string, key = `retry:${job_id}:${randomBytes(8).toString('hex')}`) => {
@@ -119,6 +123,23 @@ test('#2124 with nothing saved about what the workspace sells, Try again starts 
   assert.deepEqual(n, { status: 409, body: { error: 'offer_conflict', stated: 'CRM setup', saved: '', incomplete: true } })
   assert.equal(jobCount(), saved)
   assert.equal(button.retryProblem(n.status, n.body), 'What you sell is missing or unclear in Settings, so this search can’t run again yet. Update it in Settings, then try again.')
+})
+
+test('#2124 a workspace that saved only its website: Try again starts nothing and says to add what it sells', async () => {
+  const SAYS = 'What you sell is missing or unclear in Settings, so this search can’t run again yet. Update it in Settings, then try again.'
+  const id = await watchRun(S)
+  fail(id, 'accounting_uncertain')
+  const before = jobCount()
+  const r = await retry(S, id)
+  assert.deepEqual(r, { status: 409, body: { error: 'offer_conflict', stated: null, saved: '', incomplete: true } }, 'the website is not what it sells')
+  assert.equal(jobCount(), before, 'nothing queued')
+  assert.equal(button.retryProblem(r.status, r.body), SAYS)
+  // an older search recorded beside that line is not retried for the website either
+  const older = olderSearch(S, 'Clinics in Fixtureville hiring an office manager', 'https://fixture.example'), saved = jobCount()
+  const o = await retry(S, older)
+  assert.deepEqual(o, { status: 409, body: { error: 'offer_conflict', stated: null, saved: '', incomplete: true } })
+  assert.equal(jobCount(), saved)
+  assert.equal(button.retryProblem(o.status, o.body), SAYS)
 })
 
 test('#2124 an older search whose request names another offer than the saved one starts nothing and says why', async () => {

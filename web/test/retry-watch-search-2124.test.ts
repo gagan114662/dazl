@@ -12,5 +12,5 @@ test('#2124 Try again on a search saved without its offer (real POST /api/scan/r
   { cwd: fileURLToPath(new URL('../', import.meta.url)), env, encoding: 'utf8', timeout: 60000 })
   assert.equal(r.error, undefined)
   assert.equal(r.status, 0, r.stdout + r.stderr)
-  assert.match(r.stdout, /# pass 6\b/); assert.match(r.stdout, /# fail 0/)
+  assert.match(r.stdout, /# pass 7\b/); assert.match(r.stdout, /# fail 0/)
 })
