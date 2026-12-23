@@ -8,6 +8,7 @@ import socket
 import ssl
 import subprocess
 import tempfile
+import threading
 import unittest
 from functools import partial
 from pathlib import Path
@@ -310,7 +311,10 @@ class Keeping(unittest.TestCase):
             cache = pages.Cache(Path(folder) / 'pages.sqlite')
             cache.put('physio-clinic.example', site, 1798050000)
             cache.put('closed.example', {'status': 'robots_disallow', 'url': 'https://closed.example/', 'pages': []}, 1798050000)
-            got = [cache.pages(host) for host in ('physio-clinic.example', 'closed.example', 'unknown.example')]
+            got = []  # read on another thread than the one that opened it, as the company base's answering threads do
+            reader = threading.Thread(target=lambda: got.extend(cache.pages(h) for h in ('physio-clinic.example', 'closed.example', 'unknown.example')))
+            reader.start()
+            reader.join()
         self.assertEqual(got, [[{'url': 'https://www.physio-clinic.example/contact-us/', 'html': CONTACT, 'read_at': 1798050000}], [], []])
 
 

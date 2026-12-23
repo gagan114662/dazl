@@ -25,6 +25,7 @@ import json
 import re
 import socket
 import sqlite3
+import threading
 import zlib
 from html.parser import HTMLParser
 from pathlib import Path
@@ -372,21 +373,38 @@ async def read_site(website, fetch, sleep=asyncio.sleep):
 
 
 class Cache:
-    """One row a website: its status, when it was read, and its pages' HTML as sent, compressed."""
+    """One row a website: its status, when it was read, and its pages' HTML as sent, compressed. The company base reads it on each of
+    its answering threads, so one connection is shared under a lock."""
 
     def __init__(self, path):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(path)
+        self.path = Path(path)
+        self.db, self.lock = sqlite3.connect(path, check_same_thread=False), threading.Lock()
         self.db.execute('create table if not exists sites (host text primary key, status text not null, read_at integer not null, '
                         'url text not null, pages blob not null) without rowid')
 
     def put(self, host, result, read_at):
         pages = zlib.compress(json.dumps(result['pages'], ensure_ascii=False).encode())
-        with self.db:
+        with self.lock, self.db:
             self.db.execute('insert or replace into sites values (?, ?, ?, ?, ?)', (host, result['status'], read_at, result['url'], pages))
 
     def get(self, host):
-        row = self.db.execute('select status, read_at, url, pages from sites where host = ?', (host,)).fetchone()
-        if row is None:
-            return None
-        return {'status': row[0], 'read_at': row[1], 'url': row[2], 'pages': json.loads(zlib.decompress(row[3]))}
+        with self.lock:
+            row = self.db.execute('select status, read_at, url, pages from sites where host = ?', (host,)).fetchone()
+        return None if row is None else site(row)
+
+    def pages(self, host):
+        """The pages of a site that was read, each with the time it was read (what ops/company_base.py Base(pages=...) reads)."""
+        found = self.get(host)
+        return [{**page, 'read_at': found['read_at']} for page in found['pages']] if found and found['status'] == 'read' else []
+
+    def sites(self):
+        """(host, its row as get gives it) for every site, in host order."""
+        with self.lock:
+            rows = self.db.execute('select host, status, read_at, url, pages from sites order by host').fetchall()
+        return [(row[0], site(row[1:])) for row in rows]
+
+
+def site(row):
+    status, read_at, url, pages = row
+    return {'status': status, 'read_at': read_at, 'url': url, 'pages': json.loads(zlib.decompress(pages))}
