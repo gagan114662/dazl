@@ -17,7 +17,7 @@ import { auditAt, getState, pause } from './autopilot.ts'
 import { grantConsent } from './ledger.ts'
 import { recheckSendAuthority } from './send-authority.ts'
 import { clearSignalContext } from './attribution.ts'
-import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewHeld, domainHoldCode, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, dispatchMailboxHold, recipientAllowed, recipientRefusalCode, crossPlayCooldown, testFixtureSend, testRecipientApproved, unsubToken, type Deps } from './service.ts'
+import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewHeld, domainHoldCode, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, dispatchMailboxHold, recipientAllowed, recipientRefusalCode, crossPlayCooldown, recheckPlayCooldown, testFixtureSend, testRecipientApproved, unsubToken, type Deps } from './service.ts'
 import { getMasterKey } from '../secrets.ts'
 import { OPTED_OUT_SQL, optedOutParams } from './opt-out-scope.ts'
 import { readKey } from '../llm/key-store.ts'
@@ -652,7 +652,9 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
       }))
       // Shared authority recheck (send-authority.ts): the sending identity and the ledger consent as they are NOW, immediately
       // before the handoff and after every await on this path. Suppression and pause were re-read above; this adds the rest.
-      const why = recheckSendAuthority(db, tenantId, { to: s.to_email, sender: acct.email, now: d.now ?? Math.floor(Date.now() / 1000), consentScope: 'sequence', consentEvidenceRef: `sequence:${s.id}`, expectRefreshCt: tokenGen })
+      const handoffNow = d.now ?? Math.floor(Date.now() / 1000)
+      const why = recheckSendAuthority(db, tenantId, { to: s.to_email, sender: acct.email, now: handoffNow, consentScope: 'sequence', consentEvidenceRef: `sequence:${s.id}`, expectRefreshCt: tokenGen })
+        ?? recheckPlayCooldown(db, tenantId, { to_email: s.to_email, lead_id: s.lead_id, test: s.msg_test }, handoffNow)
       if (why) {
         db.prepare("UPDATE sequence_steps SET status = 'approved', claimed_at = NULL WHERE tenant_id = ? AND sequence_id = ? AND step = ? AND status = 'sending'").run(tenantId,s.id,stepRow.step)
         skip(why); continue
