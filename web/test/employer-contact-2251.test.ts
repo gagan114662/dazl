@@ -243,3 +243,59 @@ for (const item of [
   assert.equal((await checkEmailSource({ ...candidate, company: item.company }, [page])).email, item.email)
   assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, item.email)
 })
+
+for (const title of [null, 'Director']) test(`#2251 a buyer mention does not verify an outside domain in the ${title ?? 'roleless'} path`, () => {
+  const url = 'https://west.example/team', email = 'alex@west.example'
+  const lead = { company: 'Harbor Works', domain: 'west.example', person: null } as never
+  const candidate = { domain: 'west.example', person: 'Alex Ellis', title, person_source_url: url, email, email_source_url: url, linkedin_url: null }
+  const page = { url, title: 'West Institute', page_age: null, text: `West Institute partners with Harbor Works. Alex Ellis Director at West Institute ${email}` }
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
+})
+
+test('#2251 the first direct HTML read carries structured employer evidence', async () => {
+  const { checkLead } = await import('../lib/discover/check.ts')
+  const url = 'https://harbor-works.example/team', email = 'alex@west.example'
+  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', signal: 'Harbor Works hosts an event', signal_date: null, evidence_url: url, evidence_quote: 'Harbor Works hosts an event', person: 'Alex Ellis', title: 'Director', person_source_url: url, linkedin_url: null, email, email_source_url: url, confidence: 'high', why: '' } as const
+  const html = `<title>Team</title><p>Harbor Works hosts an event</p><p>Alex Ellis Director ${email}</p><script type="application/ld+json">{"@type":"Person","name":"Alex Ellis","email":"${email}","jobTitle":"Director","worksFor":{"@type":"Organization","name":"West Institute"}}</script>`
+  const fetch: typeof globalThis.fetch = async () => new Response(html, { status: 200 })
+  assert.equal((await checkLead(lead, [], fetch)).email, null)
+})
+
+for (const relation of ['brokerage', 'parent']) test(`#2251 same-page structured evidence retains an explicitly related ${relation} address`, async () => {
+  const { checkEmailSource } = await import('../lib/discover/check.ts')
+  const company = relation === 'brokerage' ? 'Alex Ellis Realty' : 'Harbor Works'
+  const employer = relation === 'brokerage' ? 'Alder Brokerage' : 'Harbor Group'
+  const domain = relation === 'brokerage' ? 'alexellis.example' : 'harbor-works.example'
+  const url = `https://${domain}/team`, email = 'alex@outside.example'
+  const candidate = { domain, person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
+  const page = { url, title: relation === 'brokerage' ? 'Contact' : company, page_age: null, text: `${company} is affiliated with ${employer}. Alex Ellis Director ${email}`, structured_contacts: [{ name: 'Alex Ellis', role: 'Director', employer, email }] }
+  assert.equal((await checkEmailSource({ ...candidate, company }, [page])).email, email)
+  assert.equal(verifyContact({ company, domain, person: null } as never, candidate, new Map([[url, page]])).email, email)
+})
+
+test('#2251 a named agent website does not exempt an unrelated outside job', async () => {
+  const { checkEmailSource } = await import('../lib/discover/check.ts')
+  const url = 'https://alexellis.example/team', email = 'alex@west.example', company = 'Alex Ellis Realty'
+  const candidate = { domain: 'alexellis.example', person: 'Alex Ellis', title: 'Senior Staff Scientist', person_source_url: url, email, email_source_url: url, linkedin_url: null }
+  const page = { url, title: 'Contact', page_age: null, text: `${company}. Alex Ellis Senior Staff Scientist at West Institute ${email}` }
+  assert.equal((await checkEmailSource({ ...candidate, company }, [page])).email, null)
+  assert.equal(verifyContact({ company, domain: candidate.domain, person: null } as never, candidate, new Map([[url, page]])).email, null)
+})
+
+test('#2251 for inside an employer name is not a role-scope connector', async () => {
+  const { checkEmailSource } = await import('../lib/discover/check.ts')
+  const url = 'https://harbor-works.example/team', email = 'alex@west.example', company = 'Harbor Works'
+  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
+  const page = { url, title: 'Team', page_age: null, text: `Alex Ellis Director at West Institute for Applied Science ${email}` }
+  assert.equal((await checkEmailSource({ ...candidate, company }, [page])).email, null)
+  assert.equal(verifyContact({ company, domain: candidate.domain, person: null } as never, candidate, new Map([[url, page]])).email, null)
+})
+
+for (const firstPass of [false, true]) test(`#2251 formerly worked does not veto a buyer mailbox in the ${firstPass ? 'first' : 'people'} path`, async () => {
+  const { checkEmailSource } = await import('../lib/discover/check.ts')
+  const url = 'https://harbor-works.example/team', email = 'alex@west.example', company = 'Harbor Works'
+  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: null, person_source_url: url, email, email_source_url: url, linkedin_url: null }
+  const page = { url, title: 'Team', page_age: null, text: `Harbor Works. Alex Ellis formerly worked at West Institute ${email}` }
+  if (firstPass) assert.equal((await checkEmailSource({ ...candidate, company }, [page])).email, email)
+  else assert.equal(verifyContact({ company, domain: candidate.domain, person: null } as never, candidate, new Map([[url, page]])).email, email)
+})

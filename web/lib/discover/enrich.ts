@@ -516,7 +516,12 @@ export function directEmployerConflict(company: string, buyer: string, title: st
     const a = entity(company), b = entity(employer)
     return a.core !== b.core || (!!a.form && !!b.form && a.form !== b.form)
   }
-  if (page.structured_contacts?.some(record => samePerson(buyer, record.name) && record.email?.toLowerCase() === address && !!record.employer && different(record.employer))) return true
+  const pageHost = (host(page.url) ?? '').replace(/[^a-z0-9]/g, '')
+  const personKey = fold(buyer).replace(/[^a-z0-9]/g, '')
+  const ownPage = (!!page.title && fold(page.title).trim() === fold(company).trim()) || siteNamesCompany(company, host(page.url) ?? '', '') || (containsPhrase(company, buyer) && !!personKey && pageHost.includes(personKey) && containsPhrase(text, company))
+  const related = (name: string) => bound(text) && ownPage && (
+    containsPhrase(text, `${company} is affiliated with ${name}`) || containsPhrase(text, `${company} is a subsidiary of ${name}`) || containsPhrase(text, `${name} is the parent company of ${company}`))
+  if (page.structured_contacts?.some(record => samePerson(buyer, record.name) && record.email?.toLowerCase() === address && !!record.employer && different(record.employer) && !related(record.employer))) return true
   if (!bound(text)) return false
   const role = title?.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const pattern = role ? new RegExp(`\\b${role}\\s+(?:at|with|for)\\s+(?:the\\s+)?([^.;\\n]{2,120})`, 'i') : null
@@ -526,19 +531,22 @@ export function directEmployerConflict(company: string, buyer: string, title: st
     if (!next || next[0].toLowerCase() !== address) return false
     const sentence = after.slice(0, next.index).split(/(?<=[.!?])\s+/u)[0]
     const match = pattern?.exec(sentence) ?? stated.exec(sentence)
-    if (!match || /\b(?:former|formerly|retired|emeritus)\b[^.;]{0,40}$/i.test(sentence.slice(0, match.index))) return false
+    if (!match) return false
+    const rolePhrase = match[0].slice(0, -match[1].length)
+    if (/\b(?:former|formerly|previously|past|retired|emeritus)\b/i.test(sentence.slice(0, match.index) + rolePhrase)) return false
     const employer = match[1].split('|')[0].trim()
     const first = [...employer][0]
     const name = entity(employer), buyerName = entity(company)
     const ownTradeName = containsPhrase(text, `${company} trading as ${employer}`) || (!name.form && buyerName.core.startsWith(`${name.core} `))
-    const siteName = (host(page.url) ?? '').replace(/[^a-z0-9]/g, '')
-    const personName = fold(buyer).replace(/[^a-z0-9]/g, '')
-    const ownAgent = containsPhrase(company, buyer) && ((!!page.title && containsPhrase(page.title, company)) || (!!personName && siteName.includes(personName)))
-    const roleScope = !name.form && (/\bfor\s+(?:the\s+)?/i.test(match[0]) && !/^\s*(?:works|is employed)\b/i.test(match[0]) || /\b(?:office|branch|department|region)\s*$/i.test(name.core))
+    const companyRole = fold(company).replace(fold(buyer), '').match(/[a-z]{4,}/g) ?? []
+    const roleWords = fold(title).match(/[a-z]{4,}/g) ?? []
+    const employerWords = name.core.split(' ')
+    const ownAgent = containsPhrase(company, buyer) && ownPage && companyRole.some(word => roleWords.some(role => role.slice(0, 4) === word.slice(0, 4))) && employerWords.some(word => BUSINESS_KIND.includes(word))
+    const roleScope = !name.form && (/\bfor\s+(?:the\s+)?$/i.test(rolePhrase) && !/^\s*(?:works|is employed)\b/i.test(rolePhrase) || /\b(?:office|branch|department|region)\s*$/i.test(name.core))
     const label = email.split('@')[1]?.split('.')[0] ?? ''
     const distinctive = companyWords(employer)[0]
     const employerEvidence = !!name.form || (name.core !== buyerName.core && containsPhrase(employer, company)) || (!!distinctive && distinctive.length >= 4 && label.toLowerCase().startsWith(distinctive))
-    return !ownTradeName && !ownAgent && !roleScope && employerEvidence && employer.split(/\b(?:and|or)\b/i).length === 1 && !!first && first === first.toUpperCase() && first !== first.toLowerCase() && different(employer)
+    return !ownTradeName && !ownAgent && !related(employer) && !roleScope && employerEvidence && employer.split(/\b(?:and|or)\b/i).length === 1 && !!first && first === first.toUpperCase() && first !== first.toLowerCase() && different(employer)
   })
 }
 
@@ -552,7 +560,7 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
   const part = domain || !proposedDomain ? null : [...seen.values()].map(page => ({ h: host(page.url), page })).find(({ h, page }) => !!h && h.endsWith('.' + proposedDomain) && !!page.text && siteNamesCompany(lead.company, h, page.text))?.h ?? null
   if (part) return verifyContact(lead, { ...candidate, domain: part }, seen)
   candidate = { ...candidate, domain }
-  const establishedDomain = domain && [...seen.values()].some(page => host(page.url) === domain && page.text && siteNamesCompany(lead.company, domain, page.text)) ? domain : null
+  const establishedDomain = domain && [...seen.values()].some(page => host(page.url) === domain && page.text && (siteNamesCompany(lead.company, domain, '') || (!!page.title && fold(page.title).trim() === fold(lead.company).trim()))) ? domain : null
   // Keep an established buyer's identity across enrichment. Initial + surname
   // can match two people, even when the company really publishes the address.
   if (lead.person && candidate.person && !samePerson(lead.person, candidate.person)) {
