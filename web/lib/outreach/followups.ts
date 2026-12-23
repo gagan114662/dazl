@@ -17,7 +17,7 @@ import { llmFollowupText } from './draft-llm.ts'
 import { getMasterKey } from '../secrets.ts'
 import { displayStopReason } from './lifecycle.ts'
 import { OPTED_OUT_SQL, optedOutParams } from './opt-out-scope.ts'
-import { freshOwnReplyAddress } from './reply-reading.ts'
+import { freshOwnReplyAddress, hasReadConsentDb } from './reply-reading.ts'
 import { unreadSend } from './sent-from.ts'
 
 // Follow-ups only for people who replied with interest (a ledger row) and only fill silence.
@@ -190,7 +190,7 @@ export async function runFollowups(db: Database.Database, tenantId: string, busi
 // makes at send time (lead review, website, currentness, contact purpose, evidence) are not repeated here: a date shown
 // can still be skipped then, never the reverse.
 export type FollowupHold = 'not_available' | 'autopilot_off' | 'autopilot_paused' | 'consent_outdated' | 'followups_off' | 'uncertain_send' | 'gmail_or_identity' | 'reply_reading_unavailable'
-export type ThreadHold = 'authority_unreadable' | 'undeliverable' | 'sequence' | 'suppressed' | 'no_consent' | 'replied_again' | 'daily_cap' | 'reply_reading_unavailable'
+export type ThreadHold = 'authority_unreadable' | 'undeliverable' | 'sequence' | 'suppressed' | 'no_consent' | 'replied_again' | 'daily_cap' | 'reply_reading_unavailable' | 'reply_sync_stale'
 export interface FollowupThreadView {
   thread_id: string
   company: string
@@ -273,9 +273,11 @@ export async function followupOverview(db: Db, tenantId: string, opts: { flags?:
   let hold = await accountHold(db, tenantId, opts.flags ?? process.env, now, acct?.status === 'active')
   const sendOnly = !hold && acct?.read_granted === false
   const freshSince = now - REPLY_SAFETY_STALE_S
+  const recentReplySync = () => exists(db, `SELECT 1 FROM scheduler_progress
+    WHERE tenant_id = ? AND kind = 'reply_sync' AND last_success_at >= ?`, [tenantId, freshSince])
   const imap = sendOnly ? await freshOwnReplyAddress(db, tenantId, freshSince) : null
-  if (sendOnly && (!imap || !(await exists(db, `SELECT 1 FROM scheduler_progress
-    WHERE tenant_id = ? AND kind = 'reply_sync' AND last_success_at >= ?`, [tenantId, freshSince])))) hold = 'reply_reading_unavailable'
+  if (sendOnly && (!imap || !(await recentReplySync()))) hold = 'reply_reading_unavailable'
+  const replySyncStale = !hold && acct?.read_granted === true && await hasReadConsentDb(db, tenantId) && !(await recentReplySync())
   const capFull = hold ? false : await capReached(db, tenantId, now)
   const rows = await db.all<{ thread_id: string; lead_id: string; to_email: string; last_activity_at: number; last_lead_reply_at: number | null; last_followup_at: number | null; followups_sent: number; stopped: string | null; company: string; name: string }>(
     `SELECT t.thread_id, t.lead_id, t.to_email, t.last_activity_at, t.last_lead_reply_at, t.last_followup_at, t.followups_sent, t.stopped,
@@ -289,9 +291,13 @@ export async function followupOverview(db: Db, tenantId: string, opts: { flags?:
     const scheduled = r.stopped || Number(r.followups_sent) >= MAX_FOLLOWUPS || r.last_lead_reply_at === null
       ? null
       : Number(r.last_activity_at) + (GAPS_DAYS[Number(r.followups_sent)] ?? GAPS_DAYS[GAPS_DAYS.length - 1]) * 86400
-    // A date is promised only when the runner would actually send: no account-wide hold and none on this thread. The
-    // cap holds a thread that is due now; a later date stays, since the rolling window may have room by then.
-    const h = scheduled === null ? null : hold ?? await threadHold(db, tenantId, r, now, imap) ?? (capFull && scheduled <= now ? 'daily_cap' : null)
+    let h = scheduled === null ? null : hold ?? await threadHold(db, tenantId, r, now, imap)
+    if (!h && scheduled !== null && scheduled <= now) {
+      if (capFull) h = 'daily_cap'
+      // Like replySafetyStale, only a recipient with send history could have an unseen reply or opt-out.
+      else if (replySyncStale && await exists(db, `SELECT 1 FROM outreach_messages WHERE tenant_id = ? AND to_email = ?
+        AND status IN ('sent','sending','uncertain') LIMIT 1`, [tenantId, norm(r.to_email)])) h = 'reply_sync_stale'
+    }
     threads.push({ thread_id: r.thread_id, company: r.company, name: r.name, to_email: r.to_email, last_lead_reply_at: r.last_lead_reply_at,
       followups_sent: Number(r.followups_sent), stopped: displayStopReason(r.stopped), scheduled_at: scheduled, next_due_at: h ? null : scheduled, hold: h })
   }

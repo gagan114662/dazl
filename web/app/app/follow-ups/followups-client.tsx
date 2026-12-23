@@ -17,6 +17,7 @@ const HOLD: Record<string, string> = {
   uncertain_send: 'an earlier send has an unknown result - check your Gmail Sent folder first',
   gmail_or_identity: 'Gmail or your sender details need attention',
   reply_reading_unavailable: 'reply reading is unavailable',
+  reply_sync_stale: 'replies haven’t synced in the last two hours',
   sequence: 'this lead is in a sequence, which sends instead',
   authority_unreadable: 'the safety check is temporarily unavailable',
   undeliverable: 'this address can’t receive email',
