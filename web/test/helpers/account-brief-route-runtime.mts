@@ -26,11 +26,11 @@ function store() {
   const db = new Database(':memory:'); migrateAllSqlite(db); setScanDb(db); setUser({ id: 'A', business_name: 'Fixture' })
   const job = createJob(db, 'A', { business_name: 'Fixture', industry: 'construction software', location: 'Anywhere' })
   db.prepare("UPDATE scan_jobs SET status = 'running', attempts = 1 WHERE id = ?").run(job)
-  const put = (quarantined: number | null) => {
+  const put = (quarantined: number | null, review: string | null = null) => {
     const id = hex()
     db.prepare(`INSERT INTO leads (id, scan_job_id, company, company_domain, source_kind, signal, source_url, evidence_excerpt, event_date,
-      event_date_proof, score, why, timing_note, quarantined_at) VALUES (?, ?, ?, 'fieldcrew.example', 'discover', ?, ?, ?, '2026-03-25', 'page_bound', 80, ?, ?, ?)`)
-      .run(id, job, post.company, SIGNAL, post.url, QUOTE, INTERNAL[0], INTERNAL[1], quarantined)
+      event_date_proof, score, why, timing_note, quarantined_at, review_reason) VALUES (?, ?, ?, 'fieldcrew.example', 'discover', ?, ?, ?, '2026-03-25', 'page_bound', 80, ?, ?, ?, ?)`)
+      .run(id, job, post.company, SIGNAL, post.url, QUOTE, INTERNAL[0], INTERNAL[1], quarantined, review)
     const fact = db.prepare(`INSERT INTO lead_enrichments (id, lead_id, tenant_id, connector, kind, value, label, confidence, source_url, source_date, retrieved_at)
       VALUES (?, ?, 'A', ?, ?, ?, ?, NULL, ?, '2026-12-20', 1798000000)`)
     fact.run(hex(), id, 'discover', 'person', 'Dana Ruiz, Founder & CEO', 'named on a public page', post.url)
@@ -38,7 +38,7 @@ function store() {
     fact.run(hex(), id, 'discover', 'research', INTERNAL[2], null, post.url)
     return id
   }
-  return { db, saved: put(null), rejected: put(1798000000) }
+  return { db, saved: put(null), rejected: put(1798000000), inReview: put(null, 'quote_unconfirmed') }
 }
 
 function parseCsv(csv: string): string[][] {
@@ -80,4 +80,16 @@ test('a rejected lead gets no brief, in either format', async () => {
     assert.equal(res.status, 409)
     assert.match((await res.json() as { error: string }).error, /rejected/)
   }
+})
+
+test('a lead waiting for review gives neither its signal, its quote nor its date until someone checks its source', async () => {
+  const { inReview } = store()
+  const word = await get(inReview)
+  assert.equal(word.status, 200)
+  const document = unzip(Buffer.from(await word.arrayBuffer())).get('word/document.xml')!.toString('utf8')
+  const csv = await (await get(inReview, '?format=csv')).text()
+  for (const held of [SIGNAL, 'Harbor Point Capital', '2026-03-25']) assert.equal(document.includes(held) || csv.includes(held), false, held)
+  assert.match(document, /Event date: not confirmed on the source page\./)
+  assert.match(document, /This lead is waiting for your review/)
+  assert.ok(csv.includes('Website: fieldcrew.example'), 'its sourced company facts still come through')
 })

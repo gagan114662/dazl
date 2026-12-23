@@ -16,7 +16,7 @@ export const BRIEF_SECTIONS: { key: BriefSection; title: string }[] = [
 export interface BriefStatement { section: BriefSection; text: string; source: string; date: string | null }
 export interface AccountBrief {
   company: string
-  // the event day, only when it is proved on the source (eventDayVerified); null says the date is not confirmed
+  // the event day, only when it is proved on the source (eventDayVerified) and the lead's proof is confirmed; null says it is not
   eventDate: string | null
   statements: BriefStatement[]
   // statements dazl holds that have no checkable page
@@ -57,11 +57,11 @@ export function accountBrief(lead: BriefLead, facts: BriefFact[], opts: { gateHe
   const contact = isDiscoverLead(lead) ? discoverContact({ ...lead, enrichments: facts }) : null
   const recipient = contact?.email?.address ?? null
 
-  const dayVerified = eventDayVerified(lead, { now: opts.now })
-  const eventDate = dayVerified ? lead.event_date ?? null : null
   // A lead in review (or one a required gate held) keeps its proof unconfirmed until the user checks it; human_confirmed_at
-  // is that check. Its signal and quote stay out of the brief, counted, so the file never asserts what nobody confirmed.
+  // is that check. Its signal and quote stay out of the brief, counted, so the file never asserts what nobody confirmed;
+  // the event date is that signal's date, so it stays out with them.
   const confirmed = (!lead.review_reason && !opts.gateHeld) || lead.human_confirmed_at != null
+  const eventDate = confirmed && eventDayVerified(lead, { now: opts.now }) ? lead.event_date ?? null : null
   const signal = plainResearchText(lead.signal, recipient)
   const excerpt = lead.evidence_excerpt?.trim() ? `“${sourceQuoteDisplay(lead.evidence_excerpt.trim(), recipient)}”` : null
   if (confirmed) {

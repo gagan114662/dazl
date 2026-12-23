@@ -48,10 +48,14 @@ test('#2350: a lead whose proof nobody has confirmed gives no signal or quote un
   const inReview = accountBrief({ ...lead, review_reason: 'quote_unconfirmed' }, [person], { now: NOW })
   assert.deepEqual(inReview.statements.map(s => s.section), ['company', 'contact'])
   assert.equal(inReview.leftOutUnconfirmed, 2)
+  // the date is the held signal's own date, proved on the page or not, so it is left out with it
+  assert.equal(inReview.eventDate, null)
+  assert.match(unzip(briefDocx(inReview, NOW)).get('word/document.xml')!.toString('utf8'), /Event date: not confirmed on the source page\./)
   const gateHeld = accountBrief(lead, [person], { now: NOW, gateHeld: true })
   assert.equal(gateHeld.leftOutUnconfirmed, 2)
   const checked = accountBrief({ ...lead, review_reason: 'quote_unconfirmed', human_confirmed_at: 1_798_000_000 }, [person], { now: NOW })
   assert.deepEqual(checked.statements.map(s => s.section), ['why', 'why', 'company', 'contact'])
+  assert.equal(checked.eventDate, '2026-03-25')
   assert.equal(checked.leftOutUnconfirmed, 0)
 })
 
@@ -99,5 +103,5 @@ test('#2350: the brief route, on a real store', () => {
   const env = { ...process.env }; delete env.NODE_TEST_CONTEXT
   const result = spawnSync(process.execPath, ['--experimental-strip-types', '--import', './test/helpers/net-fence.ts', '--loader', './test/helpers/tenant-route-loader.mjs', '--test', '--test-reporter=tap', './test/helpers/account-brief-route-runtime.mts'],
     { cwd: fileURLToPath(new URL('../', import.meta.url)), env, encoding: 'utf8', timeout: 90000 })
-  assert.equal(result.error, undefined); assert.equal(result.status, 0, result.stdout + result.stderr); assert.match(result.stdout, /# pass 2/)
+  assert.equal(result.error, undefined); assert.equal(result.status, 0, result.stdout + result.stderr); assert.match(result.stdout, /# pass 3/)
 })
