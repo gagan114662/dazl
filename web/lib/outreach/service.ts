@@ -1,17 +1,15 @@
 import { isPublicSectorBody } from '../non-buyer.ts'
-import {contactPurposeRestricted} from './contact-purpose-db.ts'
 import { carriedExcluded } from '../scan/carry-gate.ts'
 import { customerKeysOf, suppliedCustomer, type CustomerKeys } from '../scan/lookalike-discovery.ts'
 import { evidenceStateOf, type EvidenceState } from './evidence-state.ts'
 import {currentnessHeld, qualificationsFor} from './currentness.ts'
-import {requiredGateHeld} from '../scan/held-state.ts'
 import { messageProvenance } from './provenance.ts'
 import { snapshotSignalContext, clearSignalContext } from './attribution.ts'
-import { accountSendCount, ACCOUNT_SEND_CAP, anyUncertainSend, manualSendCap, sendDayStart, tableExists } from './send-budget.ts'
+import { accountSendCount, ACCOUNT_SEND_CAP, manualSendCap, sendDayStart, tableExists } from './send-budget.ts'
 import { readAccountZone } from '../account-zone.ts'
 import { checkedMailboxesForLeads } from '../people/email-pattern.ts'
 import { asDb, type Db } from '../db/client.ts'
-import { conversionBlockedNow, displayStopReason } from './lifecycle.ts'
+import { displayStopReason } from './lifecycle.ts'
 import { composeDraftCopy, DraftCopyError, visibleSellerName } from './draft-copy.ts'
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import type Database from 'better-sqlite3'
@@ -19,15 +17,13 @@ import { getMasterKey } from '../secrets.ts'
 import { captureError } from '../ops/errors.ts'
 import { buildMime, EMAIL_RE, toBase64Url } from '../gmail/mime.ts'
 import { GmailError, GmailSendError, confirmedSendResult, getAccessTokenBound, gmailSend, isConnectionReplaced, markNeedsReconnectBound, type OAuthDeps } from '../gmail/oauth.ts'
-import { norm, replySafetyStale } from './store.ts'
+import { norm } from './store.ts'
 import { domainReviewFor } from './domain-review.ts'
 import { deliverabilityBlocked, type RouteRow } from './contact-route.ts'
-import { classifyPurpose, pickCrawledEmail, addressCitationUrl, draftEvidenceUrls } from './published-email.ts'
-import { discoverContact, discoverLikelyEmail, emailOnCompanySite, discoverProofHold, discoverPublicBodyHeld, profileFitScore } from '../discover/card.ts'
+import { pickCrawledEmail, addressCitationUrl, draftEvidenceUrls } from './published-email.ts'
+import { discoverContact, discoverLikelyEmail, discoverPublicBodyHeld, profileFitScore } from '../discover/card.ts'
 import { discoverLeadSql, discoverNoTable, discoverStatesFromRows, discoverStoredLeadSql, type DiscoverLeadRow, type DiscoverStoredRow } from '../discover/state-db.ts'
 import { personalMailbox } from './work-mailbox.ts'
-import { isGenericInbox } from './generic-inbox.ts'
-import { undeliverableAddress } from './undeliverable-address.ts'
 import { isQuarantined } from '../scan/quarantine.ts'
 import { isMissingSchema, firstTouchOffer } from '../scan/play-offer-text.ts'
 import { readTenantOffer } from './play-memory.ts'
@@ -50,6 +46,8 @@ import { onCompanySite, isFounderRoute, siteIdentity } from '../scan/site-contac
 import { RECIPIENT_COOLDOWN_DAYS } from './recipient-cooldown.ts'
 export { RECIPIENT_COOLDOWN_DAYS }
 import { OPTED_OUT_SQL, optedOutParams, OPTED_OUT_SCOPE, PHONE_OPTED_OUT_SQL } from './opt-out-scope.ts'
+import { assertYes, handOff, HandoffRefused, LIKELY_NEEDS_CLICK, mayEmail, type Verdict, type Who, type Yes } from './send-gate.ts'
+export { LIKELY_NEEDS_CLICK }
 
 export const DAILY_CAP = Math.min(ACCOUNT_SEND_CAP, Number(process.env.OUTREACH_DAILY_CAP || 20))
 export const SENDING_STALE_S = 10 * 60
@@ -104,7 +102,8 @@ export class OutreachError extends Error {
   }
 }
 
-// Tenant-scoped, checked again after every async preparation before a send.
+// Tenant-scoped: whether the lead is held from outreach as ungraded or excluded, as the send gate's lead_ungraded and
+// lead_exclusion rules hold it.
 export function leadHeld(db: Database.Database, tenantId: string, leadId: string): boolean {
   return !!db.prepare('SELECT 1 FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ? AND l.fit = 0 AND l.intent IS NULL').get(leadId, tenantId)
     || leadExclusionCode(db, tenantId, leadId) !== null
@@ -117,7 +116,7 @@ export function leadHoldCode(db: Database.Database, tenantId: string, leadId: st
 
 // The exclusion that keeps this lead out of outreach, if any. Read at every draft, approval and send.
 type LeadExclusion = 'lead_excluded' | 'lead_existing_customer'
-function leadExclusionCode(db: Database.Database, tenantId: string, leadId: string): LeadExclusion | null {
+export function leadExclusionCode(db: Database.Database, tenantId: string, leadId: string): LeadExclusion | null {
   return leadCarryExcluded(db, tenantId, leadId) ? 'lead_excluded' : leadSuppliedCustomer(db, tenantId, leadId) ? 'lead_existing_customer' : null
 }
 
@@ -156,7 +155,8 @@ function suppliedCustomerLists(db: Database.Database, tenantId: string): Custome
 }
 
 // A reviewed exclusion carried into a different-offer play (lib/scan/carry-gate.ts): the lead is never drafted, approved
-// or sent. Part of leadHeld, so every approval, send, follow-up and sequence check that holds a lead holds this one too.
+// or sent. Part of leadExclusionCode, the send gate's lead_exclusion rule, so every step that holds an excluded lead
+// holds this one too.
 export function leadCarryExcluded(db: Database.Database, tenantId: string, leadId: string): boolean {
   const r = db.prepare('SELECT l.company, l.company_domain, l.contact, j.icp FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ?').get(leadId, tenantId) as { company: string; company_domain: string | null; contact: string | null; icp: string | null } | undefined
   return !!r && carriedExcluded(r.icp, r)
@@ -265,22 +265,8 @@ export function crossPlayCooldown(db: Database.Database, tenantId: string, toEma
   return lastOtherPlayAccount(db, tenantId, leadId, since) === null ? null : 'account_cooldown'
 }
 
-// A failed read before transport must release the scheduler's claim, not mark delivery uncertain.
-export function recheckPlayCooldown(db: Database.Database, tenantId: string, m: { to_email: string; lead_id: string; test: number }, now: number): PlayCooldown | 'authority_unreadable' | null {
-  try {
-    return testFixtureSend(db, tenantId, m) ? null : crossPlayCooldown(db, tenantId, m.to_email, m.lead_id, now)
-  } catch {
-    return 'authority_unreadable'
-  }
-}
-
-function requirePlayCooldownClear(db: Database.Database, tenantId: string, toEmail: string, leadId: string): void {
-  const hold = crossPlayCooldown(db, tenantId, toEmail, leadId)
-  if (hold) throw new OutreachError(hold)
-}
-
 // A fresh approval is needed after the window if another play made contact since the approved words were captured.
-function otherPlayContactHold(db: Database.Database, tenantId: string, m: { id: string; lead_id: string; to_email: string }, now: number): string | null {
+export function otherPlayContactHold(db: Database.Database, tenantId: string, m: { id: string; lead_id: string; to_email: string }, now: number): string | null {
   const since = now - COOLDOWN_S
   const recipient = lastOtherPlayRecipient(db, tenantId, m.to_email, m.lead_id) ?? -Infinity
   if (recipient >= since) return 'recipient_cooldown'
@@ -489,7 +475,7 @@ export function draftTemplate(lead: Lead, businessName: string, positioning = ''
 type CrawledRows = NonNullable<Parameters<typeof domainReviewFor>[1]>
 // Recorded deliverability checks for a lead (contact-route.ts format). A missing table reads as no checks.
 const DELIVERY_SQL = "SELECT connector, kind, value, retrieved_at FROM lead_enrichments WHERE lead_id = ? AND tenant_id = ? AND kind = 'deliverability'"
-function readDeliverabilityRows(db: Database.Database, tenantId: string, leadId: string): RouteRow[] {
+export function readDeliverabilityRows(db: Database.Database, tenantId: string, leadId: string): RouteRow[] {
   try { return db.prepare(DELIVERY_SQL).all(leadId, tenantId) as RouteRow[] }
   catch (e) { if (e instanceof Error && e.message === 'no such table: lead_enrichments') return []; throw e }
 }
@@ -519,11 +505,6 @@ export function dispatchMailboxHold(db: Database.Database | Db, tenantId: string
   ]).then(([rows, checks]) => refused(rows, checks)).catch(unreadable)
   try { return refused(readDeliverabilityRows(db, tenantId, leadId), checkedMailboxesForLeads(db, tenantId, [leadId])) }
   catch (error) { return unreadable(error) }
-}
-
-function checkRecipientMailbox(db: Database.Database, tenantId: string, message: { lead_id: string; to_email: string }) {
-  const hold = dispatchMailboxHold(db, tenantId, message.lead_id, message.to_email)
-  if (hold) throw new OutreachError(hold)
 }
 
 // The crawled address and domain evidence plus the user's domain review for one lead. Shared by the draft entry and the
@@ -592,10 +573,11 @@ export function domainReviewStatus(db: Database.Database, tenantId: string, lead
   }
   return domainReviewFor({ id: lead.id, contact: lead.contact }, rows).state === 'required' ? 'required' : 'ok'
 }
-export const domainReviewHeld = (db: Database.Database, tenantId: string, leadId: string, recipient: string): boolean => domainReviewStatus(db, tenantId, leadId, recipient) !== 'ok'
-// The error code for a held message: a missing review is something the user can act on, an unreadable state is a retry.
-export const domainHoldCode = (db: Database.Database, tenantId: string, leadId: string, recipient: string): 'domain_unconfirmed' | 'review_unreadable' | 'lead_quarantined' | 'recipient_provenance_missing' => {
+// The domain review's state as the reason a held message gives, or null when it is not held (the send gate's domain_review
+// rule): a missing review is something the user can act on, an unreadable state is a retry.
+export const domainHoldCode = (db: Database.Database, tenantId: string, leadId: string, recipient: string): 'domain_unconfirmed' | 'review_unreadable' | 'lead_quarantined' | 'recipient_provenance_missing' | null => {
   const s = domainReviewStatus(db, tenantId, leadId, recipient)
+  if (s === 'ok') return null
   if (s === 'recipient_provenance_missing') return s
   return s === 'quarantined' ? 'lead_quarantined' : s === 'unreadable' ? 'review_unreadable' : 'domain_unconfirmed'
 }
@@ -607,9 +589,10 @@ export function createDraft(db: Database.Database, tenantId: string, leadId: str
 }
 // Owner decision 2026-12-12: a likely email may be drafted to when a person asks, and is sent only by that person's own click.
 // Whether a message's recipient is a likely address is read from the lead's own record every time (never a flag an edit could
-// lose): the address is stored as the lead's likely email and no page-verified email row carries it. Every automatic sender asks.
-// A record that cannot be read is 'unreadable', never "not likely": the scheduled rounds skip the step and retry next round
-// (no stop, no send), and every other caller refuses as for a likely address (likelyRecipient below fails closed).
+// lose): the address is stored as the lead's likely email and no page-verified email row carries it. The send gate's
+// likely_recipient rule reads it for every step that sends without the person's own click. A record that cannot be read is
+// 'unreadable', never "not likely": the rule answers review_unreadable, which the scheduled rounds skip and retry next round
+// (no stop, no send), and the other steps refuse as for a likely address (likelyRecipient below fails closed the same way).
 export function likelyRecipientState(db: Database.Database, tenantId: string, leadId: string, toEmail: string): 'likely' | 'not' | 'unreadable' {
   const to = norm(toEmail)
   if (!to) return 'not'
@@ -625,7 +608,6 @@ export function likelyRecipientState(db: Database.Database, tenantId: string, le
 export function likelyRecipient(db: Database.Database, tenantId: string, leadId: string, toEmail: string): boolean {
   return likelyRecipientState(db, tenantId, leadId, toEmail) !== 'not'
 }
-export const LIKELY_NEEDS_CLICK = 'likely_recipient_needs_click'
 // The same, also returning the exact words it inserted, read inside the creating transaction (#929): autopilot binds
 // these as its own authority, never a later re-read that another process's edit could have reached first.
 export function createDraftWithWords(db: Database.Database, tenantId: string, leadId: string, businessName: string): { id: string; words: { subject: string; body: string; words_rev: number } } {
@@ -636,14 +618,7 @@ export function createDraftWithWords(db: Database.Database, tenantId: string, le
   }).immediate()
 }
 
-// Every check createDraft makes before it writes, in the same order. Throws OutreachError on the first refusal.
-// A lead from the Claude discovery lane, when a PERSON asks for the draft (the Approve button; never autopilot or calibration, which keep
-// the older engine's path). Every safety rule still applies: a failed required check, an unconfirmed proof page, an ungraded lead, a
-// press / support / privacy inbox, an undeliverable, personal or suppressed address. What differs is where the facts come from: the
-// address is the one a public page prints (the run's own record, with that page), timing is the lead's own dated signal (an undated
-// lead is not drafted to), and the address must belong to the company's own website (lib/discover/card.ts emailOnCompanySite), else
-// the person confirms the website first. Nothing is sent by a draft; the person reviews it in Outreach.
-// The recipient rules for a discovery lead's published address, for the lead card: the SAME two refusals discoverDraftChecks makes
+// The recipient rules for a discovery lead's published address, for the lead card: the SAME two refusals a discovery draft makes
 // (a personal mailbox, the do-not-contact list), so Approve is never on for an address the server would refuse. null: not refused,
 // or the lead has no published address. 'unreadable': the address or the list could not be read (review of #1578). That is never
 // "not refused": the card keeps Approve off and says so, and the failure is recorded for the operator instead of being dropped.
@@ -701,69 +676,31 @@ export function discoverRecipientRefusals(
   return verdicts
 }
 
-function discoverDraftChecks(db: Database.Database, tenantId: string, lead: Lead & { company_domain: string | null; source_kind: string | null }, leadId: string, likely = false) {
-  if (requiredGateHeld(db, tenantId, leadId)) throw new OutreachError('sales_hiring_check_failed')
-  const state = db.prepare('SELECT review_reason, company_domain FROM leads WHERE id = ?').get(leadId) as { review_reason: string | null; company_domain: string | null } | undefined
-  if (state?.review_reason || evidenceStateOf(lead) === 'unverified') throw new OutreachError('lead_not_verified')
-  // Ready needs a date (#2198): the same date rule the card reads, said as the timing hold it is.
-  if (currentnessHeld(db, tenantId, leadId)) throw new OutreachError('lead_currentness_unconfirmed')
-  // The rest of the card's proof rule (4fb339bc: a fit grade and a specific reason), read here too so draftable agrees with Ready.
-  // The saved fit grade is part of that rule: without it every undated profile-fit lead read Ready and then refused its draft (#1710).
-  if (discoverProofHold({ ...lead, review_reason: state?.review_reason, qualification: qualificationsFor(db, tenantId, [leadId]).get(leadId) ?? null })) throw new OutreachError('lead_not_verified')
-  if (lead.fit === 0 && lead.intent === null) throw new OutreachError('lead_ungraded')
-  // #1250: a shared inbox (info@, sales@, reception@ ...) is not a contact and is never drafted to; the first address that is not one is used
-  // and the address must be the named person's own, as the card decides it (lib/discover/card.ts discoverContact): one rule, read here too
-  const mine = discoverOwnEmail(db, tenantId, leadId, lead.name, state?.company_domain ?? null)
+// A step's refusal, thrown as the error the step has always thrown.
+const refuse = (v: Verdict): void => { if (!v.ok) throw new OutreachError(v.code) }
+
+type DraftAddress = { to: string; addressUrl: string; crawled: CrawledRows; own: boolean }
+// The address a discovery lead's draft goes to: the named person's own, as the card decides it (lib/discover/card.ts
+// discoverContact), with the page that prints it. own: the lead has such an address.
+function discoverDraftAddress(db: Database.Database, tenantId: string, lead: Lead & { company_domain: string | null }, likely: boolean): DraftAddress {
+  const mine = discoverOwnEmail(db, tenantId, lead.id, lead.name, lead.company_domain)
   let row = mine ? { value: mine.address, source_url: mine.source } : undefined
   // Asked for by a person, and only when no verified address exists: the lead's likely email, by the card's own rule (a named
-  // person, the company's own domain, the person's name in the address, never a shared inbox). Every recipient check below still applies.
+  // person, the company's own domain, the person's name in the address, never a shared inbox). Every recipient rule still applies.
   if (!row && likely) {
-    const enrichments = db.prepare("SELECT kind, connector, value, label, source_url FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'discover' AND kind IN ('person', 'email', 'linkedin', 'likely_email') ORDER BY retrieved_at, id").all(tenantId, leadId) as DiscoveryContactEvidence[]
-    const guess = discoverLikelyEmail({ name: lead.name, company_domain: state?.company_domain ?? null, source_kind: 'discover', enrichments } as never)
+    const enrichments = db.prepare("SELECT kind, connector, value, label, source_url FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'discover' AND kind IN ('person', 'email', 'linkedin', 'likely_email') ORDER BY retrieved_at, id").all(tenantId, lead.id) as DiscoveryContactEvidence[]
+    const guess = discoverLikelyEmail({ name: lead.name, company_domain: lead.company_domain, source_kind: 'discover', enrichments } as never)
     const from = guess ? enrichments.find(e => e.kind === 'likely_email' && norm(e.value ?? '') === norm(guess.address)) : undefined
     if (guess && from?.source_url) row = { value: guess.address, source_url: from.source_url }
   }
-  // a press, support or privacy inbox keeps its own refusal, as before
-  if (!mine && (db.prepare("SELECT value FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'discover' AND kind = 'email'").all(tenantId, leadId) as { value: string }[]).some(r => classifyPurpose(norm(r.value)).purpose === 'non-sales')) throw new OutreachError('not_sales_contact')
-  const to = norm(row?.value ?? '')
-  if (isInboxFixtureAddress(to)) throw new OutreachError('fixture_recipient')
-  if (!EMAIL_RE.test(to)) throw new OutreachError('no_email_contact')
-  if (undeliverableAddress(to).blocked) throw new OutreachError('undeliverable_address')
-  if (classifyPurpose(to).purpose === 'non-sales') throw new OutreachError('not_sales_contact')
-  if (!emailOnCompanySite(to, row!.source_url, state?.company_domain ?? null)) throw new OutreachError('domain_unconfirmed')
-  if (deliverabilityBlocked(to, readDeliverabilityRows(db, tenantId, lead.id))) throw new OutreachError('undeliverable')
-  const test = testRecipientApproved(db, tenantId, to) ? 1 : 0
-  if (!recipientAllowed(db, tenantId, to)) throw new OutreachError(recipientRefusalCode(tenantId, to))
-  if (isSuppressed(db, tenantId, to)) throw new OutreachError('suppressed')
-  if (!test) requirePlayCooldownClear(db, tenantId, to, leadId)
-  return { lead, to, addressUrl: row!.source_url, test }
+  return { to: norm(row?.value ?? ''), addressUrl: row?.source_url ?? '', crawled: [], own: !!mine }
 }
 
-function draftChecks(db: Database.Database, tenantId: string, leadId: string, manual = false, likely = false) {
-  const lead = db.prepare(
-    `SELECT l.id, l.company, l.name, l.contact, l.signal, l.source_url, l.evidence_excerpt, l.confidence, l.fit, l.intent, l.human_confirmed_at, l.review_reason, l.event_date, l.event_date_proof, l.signal_kind, l.company_domain, l.source_kind
-     FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ?`,
-  ).get(leadId, tenantId) as (Lead & { company_domain: string | null; source_kind: string | null }) | undefined
-  if (!lead) throw new OutreachError('not_found')
-  // A test-only inbox fixture contact (#369) is never drafted to, whatever else holds the lead.
-  if (isInboxFixtureAddress(lead.contact ?? '')) throw new OutreachError('fixture_recipient')
-  const excluded = leadExclusionCode(db, tenantId, leadId)
-  if (excluded) throw new OutreachError(excluded)
-  if (isQuarantined(db, leadId)) throw new OutreachError('lead_quarantined')
-  if (manual && (db.prepare('SELECT source_kind FROM leads WHERE id = ?').get(leadId) as { source_kind: string | null } | undefined)?.source_kind === 'discover') return discoverDraftChecks(db, tenantId, lead, leadId, likely)
-  if (requiredGateHeld(db,tenantId,leadId)) throw new OutreachError('sales_hiring_check_failed')   // confirming the lead or its domain never clears a failed required check
-  if (currentnessHeld(db,tenantId,leadId)) throw new OutreachError('lead_currentness_unconfirmed')
-  // Verified by dazl (quote confirmed on the cited page) OR confirmed by the user
-  // themselves from the needs-review list. A human confirmation is the user's own
-  // checked decision, labelled as such in the UI; it never rewrites the machine verdict.
-  if (evidenceStateOf(lead) === 'unverified') throw new OutreachError('lead_not_verified')
-// Held lead: ICP grading failed, so it sits at fit 0 with intent unset. That hold is not a
-  // grade, and the lead must not be emailed until a rescan grades it successfully. A real
-  // grade of 0 (intent set) and never-scored leads (fit unset) are not affected.
-  if (lead.fit === 0 && lead.intent === null) throw new OutreachError('lead_ungraded')
-  // The address must be published: on the cited page (lead.contact) or on the company's own contact page (sitecrawl, with its source URL).
+// The address any other lead's draft goes to: published on the cited page (lead.contact) or on the company's own contact page
+// (sitecrawl, with its source URL).
+function citedDraftAddress(db: Database.Database, tenantId: string, lead: Lead): DraftAddress {
   let published = lead.contact ?? ''
-  let crawled: NonNullable<Parameters<typeof domainReviewFor>[1]> = []
+  let crawled: CrawledRows = []
   // The page that actually shows the address: the cited page for a direct contact, the company's own
   // contact page (its stored source URL) for a sitecrawl address. Never the signal/news URL for a crawled address.
   let addressUrl = lead.source_url
@@ -779,30 +716,35 @@ function draftChecks(db: Database.Database, tenantId: string, leadId: string, ma
     // never the signal/news URL). The recipient and the identity rules are unchanged.
     addressUrl = addressCitationUrl({ contact: lead.contact, source_url: lead.source_url, enrichments: crawled }) ?? lead.source_url
   } catch { /* enrichment table not present */ }
-  const to = norm(published)
-  if (isInboxFixtureAddress(to)) throw new OutreachError('fixture_recipient')
-  if (!EMAIL_RE.test(to)) throw new OutreachError('no_email_contact')
-  if (undeliverableAddress(to).blocked) throw new OutreachError('undeliverable_address')
-  // Beta rule (owner, 2026-11-23): no automatic function ever drafts to a shared inbox (info@, sales@, hello@, reception@, founders@ ...;
-  // lib/outreach/generic-inbox.ts). Every draft a person did not ask for by hand comes through here with manual false: autopilot,
-  // calibration, the scheduler. A shared inbox reaches a desk, not a person, so for them it is the same as no contact.
-  if (!manual && isGenericInbox(to)) throw new OutreachError('no_email_contact')
-  // Published is not the same as sales-contactable: press, support, privacy,
-  // careers and similar inboxes exist for another purpose. Never aim a sales
-  // draft at them - the UI applies this same classification before offering a draft.
-  if (contactPurposeRestricted(db,tenantId,leadId,to)) throw new OutreachError('not_sales_contact')
-  // A crawled address whose website rests only on a name match or a link needs the user's identity review first (see domain-review.ts).
-  // This is the single draft entry for the API and for autopilot, so neither can skip it. An address printed on the cited page is unaffected.
-  if (domainReviewFor({ id: lead.id, contact: lead.contact }, crawled).state === 'required') throw new OutreachError('domain_unconfirmed')
-  // #384: an address on a domain that cannot receive mail, or with a recorded failed mailbox check, is never drafted to.
-  // Same rule as the lead card's Approve (contact-route.ts deliverabilityBlocked). Not checked / catch-all do not block.
-  if (deliverabilityBlocked(to, readDeliverabilityRows(db, tenantId, lead.id))) throw new OutreachError('undeliverable')
-  const test = testRecipientApproved(db, tenantId, to) ? 1 : 0
-  if (!recipientAllowed(db,tenantId,to)) throw new OutreachError(recipientRefusalCode(tenantId, to))
-  if (isSuppressed(db, tenantId, to)) throw new OutreachError('suppressed')
-  // #855: the owned test inbox is not subject to cross-play cooldowns.
-  if (!test) requirePlayCooldownClear(db, tenantId, to, leadId)
-  return { lead, to, addressUrl, test }
+  return { to: norm(published), addressUrl, crawled, own: false }
+}
+
+// Every check createDraft makes before it writes, through the send gate (send-gate.ts: draft, then draft.discover or
+// draft.cited). Throws OutreachError on the first refusal. A lead from the Claude discovery lane, when a PERSON asks for the
+// draft (the Approve button; never autopilot or calibration, which keep the older engine's path), is drafted to the address a
+// public page prints, with that lead's own proof rules. The address is picked when the first rule that needs it is asked,
+// after the lead's own holds, so its reads happen where they always did.
+function draftChecks(db: Database.Database, tenantId: string, leadId: string, manual = false, likely = false) {
+  const lead = db.prepare(
+    `SELECT l.id, l.company, l.name, l.contact, l.signal, l.source_url, l.evidence_excerpt, l.confidence, l.fit, l.intent, l.human_confirmed_at, l.review_reason, l.event_date, l.event_date_proof, l.signal_kind, l.company_domain, l.source_kind
+     FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ?`,
+  ).get(leadId, tenantId) as (Lead & { company_domain: string | null; source_kind: string | null }) | undefined
+  if (!lead) throw new OutreachError('not_found')
+  let discover: boolean | undefined, address: DraftAddress | undefined, test: number | undefined
+  const isDiscover = () => discover ??= manual && (db.prepare('SELECT source_kind FROM leads WHERE id = ?').get(leadId) as { source_kind: string | null } | undefined)?.source_kind === 'discover'
+  const pick = () => address ??= isDiscover() ? discoverDraftAddress(db, tenantId, lead, likely) : citedDraftAddress(db, tenantId, lead)
+  const who: Who = {
+    tenantId, leadId, automatic: !manual,
+    get to() { return pick().to },
+    get test() { return test ??= testRecipientApproved(db, tenantId, pick().to) ? 1 : 0 },
+    draft: {
+      lead, reviewReason: lead.review_reason, companyDomain: lead.company_domain,
+      get crawled() { return pick().crawled }, get addressUrl() { return pick().addressUrl }, get ownAddress() { return pick().own },
+    },
+  }
+  refuse(mayEmail(db, 'draft', who))
+  refuse(mayEmail(db, isDiscover() ? 'draft.discover' : 'draft.cited', who))
+  return { lead, to: who.to, test: Number(who.test) }
 }
 
 // Read-only: why createDraft would refuse this lead right now (its error code), or null if it would accept it. Runs the
@@ -887,6 +829,8 @@ function createDraftInner(db: Database.Database, tenantId: string, leadId: strin
 interface Msg { id: string; tenant_id: string; lead_id: string; to_email: string; subject: string; body: string; status: string; approved_hash: string | null; attempts: number; claimed_at: number | null; sent_at: number | null; error: string | null; created_at: number; test: number; words_rev: number; sent_manually_at: number | null }
 const getMsg = (db: Database.Database, tenantId: string, id: string) =>
   db.prepare('SELECT * FROM outreach_messages WHERE id = ? AND tenant_id = ?').get(id, tenantId) as Msg | undefined
+// The send gate's question about a saved message: its recipient, its lead, its test flag and its state.
+const messageWho = (tenantId: string, m: Msg, o: Partial<Who> = {}): Who => ({ tenantId, leadId: m.lead_id, to: m.to_email, test: m.test, message: m, ...o })
 
 // The editor saw a particular set of words and approval state. Hold the
 // write lock from that check through the edit (including sequence steps) or
@@ -1009,18 +953,10 @@ function approveChecks(db: Database.Database, tenantId: string, id: string, sequ
   if (!m) throw new OutreachError('not_found')
   if (m.status !== 'draft') throw new OutreachError('not_a_draft')
   if (hasDraftPlaceholder(m.subject, m.body)) throw new OutreachError('placeholder')
-  const excluded = leadExclusionCode(db, tenantId, m.lead_id)
-  if (excluded) throw new OutreachError(excluded)
-  if (!skipAccount && !getSettings(db, tenantId)) throw new OutreachError('sender_identity_missing')
-  if (!skipAccount && !copyOut && !mailboxReady(sendingMailbox(db, tenantId))) throw new OutreachError('gmail_not_connected')
-  if (isSuppressed(db, tenantId, m.to_email)) throw new OutreachError('suppressed')
-  checkRecipientMailbox(db, tenantId, m)
-  if (contactPurposeRestricted(db,tenantId,m.lead_id,m.to_email)) throw new OutreachError('not_sales_contact')
-
-  if (!testFixtureSend(db,tenantId,m) && currentnessHeld(db,tenantId,m.lead_id)) throw new OutreachError('lead_currentness_unconfirmed')
-  if (!testFixtureSend(db, tenantId, m) && !leadEvidenceEligible(db, tenantId, m.lead_id)) throw new OutreachError('lead_evidence_withdrawn')
-  const held = testFixtureSend(db, tenantId, m) ? null : discoverDraftHold(db, tenantId, m.lead_id)
-  if (held) throw new OutreachError(held)
+  refuse(mayEmail(db, 'approve', messageWho(tenantId, m), {
+    account: () => !skipAccount && !getSettings(db, tenantId) ? 'sender_identity_missing'
+      : !skipAccount && !copyOut && !mailboxReady(sendingMailbox(db, tenantId)) ? 'gmail_not_connected' : null,
+  }))
   return m
 }
 
@@ -1030,9 +966,9 @@ function approveChecks(db: Database.Database, tenantId: string, id: string, sequ
 export function approveBlockReason(db: Database.Database, tenantId: string, id: string, o: { skipAccount?: boolean; copyOut?: boolean } = {}): string | null {
   try {
     const m = approveChecks(db, tenantId, id, false, !!o.skipAccount, !!o.copyOut)
-    if (!testFixtureSend(db, tenantId, m) && domainReviewHeld(db, tenantId, m.lead_id, m.to_email)) return domainHoldCode(db, tenantId, m.lead_id, m.to_email)
     // #855, last: every other hold on the draft, its lead or the account is said before the cooldown.
-    return testFixtureSend(db, tenantId, m) ? null : crossPlayCooldown(db, tenantId, m.to_email, m.lead_id)
+    const v = mayEmail(db, 'approve.cooldown', messageWho(tenantId, m))
+    return v.ok ? null : v.code
   } catch (e) { if (e instanceof OutreachError) return e.code; throw e }
 }
 
@@ -1040,17 +976,11 @@ export function approve(db: Database.Database, tenantId: string, id: string, seq
   const m = approveChecks(db, tenantId, id, sequenceSet, false, !!o.copyOut)
   // #855: another play may have contacted this recipient or company after this draft was made. Read here, and again under the write
   // lock below after every other hold (a website review hold is left to that read, so it is said first).
-  if (!testFixtureSend(db, tenantId, m) && !domainReviewHeld(db, tenantId, m.lead_id, m.to_email)) requirePlayCooldownClear(db, tenantId, m.to_email, m.lead_id)
+  const early = mayEmail(db, 'approve.cooldown', messageWho(tenantId, m))
+  if (!early.ok && early.rule !== 'domain_review') throw new OutreachError(early.code)
   db.transaction(() => {
-    const excluded = leadExclusionCode(db, tenantId, m.lead_id)
-    if (excluded) throw new OutreachError(excluded)
-    checkRecipientMailbox(db, tenantId, m)
-    if (!testFixtureSend(db,tenantId,m) && currentnessHeld(db,tenantId,m.lead_id)) throw new OutreachError('lead_currentness_unconfirmed')
-    const held = testFixtureSend(db, tenantId, m) ? null : discoverDraftHold(db, tenantId, m.lead_id)
-    if (held) throw new OutreachError(held)
     // Read under the write lock, the same lock the identity review action takes, so a withdraw cannot slip in between this check and the update.
-    if (!testFixtureSend(db, tenantId, m) && domainReviewHeld(db, tenantId, m.lead_id, m.to_email)) throw new OutreachError(domainHoldCode(db, tenantId, m.lead_id, m.to_email))
-    if (!testFixtureSend(db, tenantId, m)) requirePlayCooldownClear(db, tenantId, m.to_email, m.lead_id) // #855, under the write lock
+    refuse(mayEmail(db, 'approve.lock', messageWho(tenantId, m)))
     snapshotSignalContext(db, tenantId, id)
     db.prepare("UPDATE outreach_messages SET status = 'approved', approved_hash = ? WHERE id = ? AND tenant_id = ? AND status = 'draft'").run(hash(m.to_email, m.subject, m.body), id, tenantId)
   }).immediate()
@@ -1105,33 +1035,20 @@ export async function sendMessage(db: Database.Database, tenantId: string, id: s
   if (pre.status === 'sent') return 'sent' // idempotent retry
   if (d.reviewedWords !== undefined && d.reviewedWords !== pre.words_rev) throw new OutreachError('draft_changed')
   // An automatic sender (autopilot, its drain: the only callers that pass an authority) never sends to a likely email.
-  if (d.authorize && likelyRecipient(db, tenantId, pre.lead_id, pre.to_email)) throw new OutreachError(LIKELY_NEEDS_CLICK)
-  sendPreChecks(db, tenantId, pre)
+  sendPreChecks(db, tenantId, pre, !!d.authorize)
   // #855, after every other refusal a send can give. An address that opted out or bounced goes on to the claim, where it
   // is refused for good as before; the other account checks the send makes after its claim are read here first.
-  const held = contactHoldForSend(db, tenantId, pre, nowS(d))
-  if (held && !isSuppressed(db, tenantId, pre.to_email)) throw new OutreachError(sendAccountReason(db, tenantId, pre, nowS(d)) ?? held)
+  const held = mayEmail(db, 'send.cooldown', messageWho(tenantId, pre, { now: nowS(d) }))
+  if (!held.ok && held.rule !== 'suppressed') throw new OutreachError(sendAccountReason(db, tenantId, pre, nowS(d)) ?? held.code)
   return sendClaimed(db, tenantId, id, pre, d)
 }
 
 type StoredMsg = NonNullable<ReturnType<typeof getMsg>>
-// Every check sendMessage makes before it claims the message, in the same order. Throws OutreachError on the first refusal.
-function sendPreChecks(db: Database.Database, tenantId: string, pre: StoredMsg): void {
-  if (isInboxFixtureAddress(pre.to_email)) throw new OutreachError('fixture_recipient')
-  checkRecipientMailbox(db, tenantId, pre)
-  if (contactPurposeRestricted(db,tenantId,pre.lead_id,pre.to_email)) throw new OutreachError('not_sales_contact')
-
-  if (!recipientAllowed(db,tenantId,pre.to_email)) throw new OutreachError(recipientRefusalCode(tenantId, pre.to_email))
-  if (leadHeld(db, tenantId, pre.lead_id)) throw new OutreachError(leadHoldCode(db, tenantId, pre.lead_id))
-  if (!testFixtureSend(db,tenantId,pre) && currentnessHeld(db,tenantId,pre.lead_id)) throw new OutreachError('lead_currentness_unconfirmed')
-  if (!testFixtureSend(db, tenantId, pre) && !leadEvidenceEligible(db, tenantId, pre.lead_id)) throw new OutreachError('lead_evidence_withdrawn')
-  const held = testFixtureSend(db, tenantId, pre) ? null : discoverDraftHold(db, tenantId, pre.lead_id)
-  if (held) throw new OutreachError(held)
-  if (!testFixtureSend(db, tenantId, pre) && domainReviewHeld(db, tenantId, pre.lead_id, pre.to_email)) throw new OutreachError(domainHoldCode(db, tenantId, pre.lead_id, pre.to_email))
-  if (anyUncertainSend(db, tenantId)) throw new OutreachError('already_uncertain')
-  if (tableExists(db, 'autopilot_settings') && (db.prepare('SELECT paused FROM autopilot_settings WHERE tenant_id = ?').get(tenantId) as { paused: number } | undefined)?.paused) throw new OutreachError('paused')
-  // #413: never send on stale safety state - an opt-out that reply_sync has not ingested yet is invisible here.
-  if (!testFixtureSend(db, tenantId, pre) && replySafetyStale(db, tenantId, pre.to_email)) throw new OutreachError('reply_sync_stale')
+// Every check sendMessage makes before it claims the message: the send gate's send checkpoint (reply_sync_stale there is #413:
+// never send on stale safety state, an opt-out reply sync has not read yet), then the message's own state. Throws
+// OutreachError on the first refusal. automatic: an automatic sender, which is also refused a likely email.
+function sendPreChecks(db: Database.Database, tenantId: string, pre: StoredMsg, automatic = false): void {
+  refuse(mayEmail(db, 'send', messageWho(tenantId, pre, { automatic })))
   if (pre.status !== 'approved') throw new OutreachError(pre.status === 'sending' || pre.status === 'uncertain' ? `already_${pre.status}` : 'not_approved')
 }
 
@@ -1143,8 +1060,9 @@ export function sendBlockReason(db: Database.Database, tenantId: string, id: str
   const m = getMsg(db, tenantId, id)
   if (!m) return 'not_found'
   try { sendPreChecks(db, tenantId, m) } catch (e) { if (e instanceof OutreachError) return e.code; throw e }
-  if (isSuppressed(db, tenantId, m.to_email)) return 'suppressed'
-  return sendAccountReason(db, tenantId, m, now, o) ?? contactHoldForSend(db, tenantId, m, now)
+  const held = mayEmail(db, 'send.cooldown', messageWho(tenantId, m, { now }))
+  if (!held.ok && held.rule === 'suppressed') return 'suppressed'
+  return sendAccountReason(db, tenantId, m, now, o) ?? (held.ok ? null : held.code)
 }
 // The checks a send makes after its claim, read without claiming: the exact words still approved, sender details, a
 // mailbox, the day's limit. skipAccount skips only the sender and mailbox checks; the shared daily cap is never skipped.
@@ -1154,14 +1072,6 @@ function sendAccountReason(db: Database.Database, tenantId: string, m: StoredMsg
   if (!o.skipAccount && !sendingMailbox(db, tenantId)) return 'gmail_not_connected'
   if (sentToday(db, tenantId, now, o.zone) + 1 > manualSendCap(db, tenantId, now)) return 'daily_cap'
   return null
-}
-// #855: another play contacted this recipient or company; this email is not sent or offered for copy-out inside the cooldown, nor
-// afterwards on an approval older than that contact. Asked LAST, after every other refusal, so an opt-out, a lead hold
-// or a setup problem is always the reason given. Only a message still waiting is asked. Recording a send the person
-// already made ("I sent it", by email or WhatsApp) never asks: the contact happened, and an unrecorded one would stay
-// approved and go again.
-function contactHoldForSend(db: Database.Database, tenantId: string, m: StoredMsg, now: number) {
-  return (m.status === 'approved' || m.status === 'sending') && !testFixtureSend(db, tenantId, m) ? otherPlayContactHold(db, tenantId, m, now) : null
 }
 
 // ---------- copy-out: the person sends an approved email themselves (Refs #2198) ----------
@@ -1174,13 +1084,14 @@ function contactHoldForSend(db: Database.Database, tenantId: string, m: StoredMs
 // sequence is not copied out: its later steps send from a mailbox on a timer.
 function copyOutChecks(db: Database.Database, tenantId: string, m: StoredMsg, now: number, zone?: string | null, recording = false): string | null {
   try { sendPreChecks(db, tenantId, m) } catch (e) { if (e instanceof OutreachError) return e.code; throw e }
-  if (isSuppressed(db, tenantId, m.to_email)) return 'suppressed'
-  if (m.approved_hash !== hash(m.to_email, m.subject, m.body)) return 'changed_since_approval'
-  if (tableExists(db, 'sequences') && db.prepare("SELECT 1 FROM sequences WHERE tenant_id = ? AND message_id = ? AND status NOT IN ('stopped','done')").get(tenantId, m.id)) return 'copy_out_sequence'
-  if (!getSettings(db, tenantId)) return 'sender_identity_missing'
-  if (!testFixtureSend(db, tenantId, m) && conversionBlockedNow(db, tenantId, m.to_email)) return 'converted'
-  if (sentToday(db, tenantId, now, zone) + 1 > manualSendCap(db, tenantId, now)) return 'daily_cap'
-  return recording ? null : contactHoldForSend(db, tenantId, m, now) // #855, last
+  // #855, last, and only for an email still to be sent: a send that already happened is recorded, whatever another play did.
+  const v = mayEmail(db, recording ? 'copy_out.record' : 'copy_out', messageWho(tenantId, m, { now }), {
+    words: () => m.approved_hash !== hash(m.to_email, m.subject, m.body) ? 'changed_since_approval'
+      : tableExists(db, 'sequences') && db.prepare("SELECT 1 FROM sequences WHERE tenant_id = ? AND message_id = ? AND status NOT IN ('stopped','done')").get(tenantId, m.id) ? 'copy_out_sequence'
+        : !getSettings(db, tenantId) ? 'sender_identity_missing' : null,
+    limit: () => sentToday(db, tenantId, now, zone) + 1 > manualSendCap(db, tenantId, now) ? 'daily_cap' : null,
+  })
+  return v.ok ? null : v.code
 }
 
 // Read-only: why this message may not be copied out and recorded as sent by the person right now (its code), or null.
@@ -1250,15 +1161,14 @@ export async function markSentManually(db: Database.Database, tenantId: string, 
 
 async function sendClaimed(db: Database.Database, tenantId: string, id: string, pre: StoredMsg, d: Deps): Promise<'sent' | 'uncertain'> {
   // The identity check and the claim are one write transaction (the same lock the review action takes), so a withdraw cannot land between them.
+  // The send gate's claim checkpoint, inside the claim's own transaction: #417, a converted recipient fails closed AT THE CLAIM,
+  // atomically with it (an activated conversion, or a pending one whose address is already verified: a lost activation drain
+  // must never allow a send); #855, the cooldown read again with the claim, so two plays' emails to one recipient or company
+  // cannot both be claimed. An address that opted out or bounced is claimed and then refused for good just below, as before:
+  // that reason is never replaced.
   const claim = db.transaction(() => {
-    checkRecipientMailbox(db, tenantId, pre)
-    if (!testFixtureSend(db, tenantId, pre) && domainReviewHeld(db, tenantId, pre.lead_id, pre.to_email)) throw new OutreachError(domainHoldCode(db, tenantId, pre.lead_id, pre.to_email))
-    // #417: a converted recipient fails closed AT THE CLAIM, atomically with it: an activated conversion, or a
-    // pending one whose address is already verified (a lost activation drain must never allow a send).
-    if (!testFixtureSend(db, tenantId, pre) && conversionBlockedNow(db, tenantId, pre.to_email)) throw new OutreachError('converted')
-    // #855: read again with the claim, so two plays' emails to one recipient or company cannot both be claimed. An address that
-    // opted out or bounced is claimed and then refused for good just below, as before: that reason is never replaced.
-    if (!isSuppressed(db, tenantId, pre.to_email)) { const held = contactHoldForSend(db, tenantId, pre, nowS(d)); if (held) throw new OutreachError(held) }
+    const v = mayEmail(db, 'send.claim', messageWho(tenantId, pre, { now: nowS(d) }))
+    if (!v.ok && v.rule !== 'suppressed') throw new OutreachError(v.code)
     // A second tab can edit and reapprove between the initial read and
     // the lock. Claim only the revision which passed the checks.
     const changed = db.prepare("UPDATE outreach_messages SET status = 'sending', attempts = attempts + 1, claimed_at = ?, error = NULL WHERE id = ? AND tenant_id = ? AND status = 'approved' AND words_rev = ?").run(nowS(d), id, tenantId, pre.words_rev)
@@ -1276,10 +1186,12 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
     throw new OutreachError(code)
   }
   const m = getMsg(db, tenantId, id)!
-  if (isSuppressed(db, tenantId, m.to_email)) {
+  const claimed = mayEmail(db, 'send.claimed', messageWho(tenantId, m))
+  if (!claimed.ok && claimed.rule === 'suppressed') {
     db.prepare("UPDATE outreach_messages SET status = 'skipped', error = 'suppressed', approved_hash = NULL, claimed_at = NULL WHERE id = ?").run(id)
     throw new OutreachError('suppressed')
   }
+  if (!claimed.ok) release(claimed.code)
   if (m.approved_hash !== hash(m.to_email, m.subject, m.body)) release('changed_since_approval')
   if (tableExists(db, 'sequences')) {
     const seq = db.prepare("SELECT id,status FROM sequences WHERE tenant_id = ? AND message_id = ?").get(tenantId,id) as { id: string; status: string } | undefined
@@ -1310,55 +1222,46 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
   const zone = d.authorize ? null : await readAccountZone(asDb(db), tenantId)
   if (d.authorize ? accountSendCount(db, tenantId, nowS(d)) > DAILY_CAP : sentToday(db, tenantId, nowS(d), zone) > manualSendCap(db, tenantId, nowS(d))) release('daily_cap')
 
-  // The last checks before the message is handed over, run synchronously after every await of the path (the token refresh
-  // for Gmail; the relay's DNS lookup for SMTP). A recheck that cannot run (a read fails) is a refusal, not an unknown
-  // outcome: nothing has left yet, the message goes back to approved with that reason and the caller decides (fail closed).
+  // The last checks before the message is handed over: the send gate's handoff checkpoint, run synchronously after every
+  // await of the path (the token refresh for Gmail; the relay's DNS lookup for SMTP), whose fresh yes alone lets the message
+  // reach the transport. A recheck that cannot run (a read fails) is a refusal, not an unknown outcome: nothing has left yet,
+  // the message goes back to approved with that reason and the caller decides (fail closed). #413: safety ingest can fall
+  // behind during the await (reply_sync_stale). #417: a conversion proven during the refresh stops the send terminally -
+  // never released back to approved, where it could linger past an activation that skips only draft/approved rows.
   // senderCheck re-proves the sending identity for the transport in use; authority adds that transport's connection
   // generation to the shared recheck (send-authority.ts).
-  const handoffRecheck = (senderCheck: () => void, authority: { sender: string; expectRefreshCt?: string; smtpConnectionId?: string }): void => {
+  // now is read at the handoff itself, after the await
+  const handoffWho = messageWho(tenantId, m, { excludeMessageId: m.id })
+  const handoffRecheck = (senderCheck: () => string | null, authority: { sender: string; expectRefreshCt?: string; smtpConnectionId?: string }): Yes => {
+    let final = m
     try {
-      senderCheck()
-      // #413: safety ingest can also fall behind during the await - release and hold, never send.
-      if (!testFixtureSend(db, tenantId, m) && replySafetyStale(db, tenantId, m.to_email, nowS(d), m.id)) release('reply_sync_stale')
-      // #417: a conversion proven during the refresh stops the send terminally - never released back to approved,
-      // where it could linger past an activation that skips only draft/approved rows.
-      if (!testFixtureSend(db,tenantId,m) && conversionBlockedNow(db, tenantId, m.to_email)) {
+      const v = mayEmail(db, 'send.handoff', { ...handoffWho, now: nowS(d), get message() { return final } }, {
+        sender: senderCheck,
+        authority: () => recheckSendAuthority(db, tenantId, { to: m.to_email, now: nowS(d), ...authority }), // the shared recheck (send-authority.ts); the first-touch set stays
+        words: () => {
+          final = getMsg(db, tenantId, id)!
+          if (final.approved_hash !== hash(final.to_email, final.subject, final.body) || final.body !== m.body || final.subject !== m.subject || final.to_email !== m.to_email) return 'changed_since_approval'
+          const set = tableExists(db, 'sequences') ? db.prepare('SELECT status FROM sequences WHERE tenant_id = ? AND message_id = ?').get(tenantId, id) as { status: string } | undefined : undefined
+          return set && set.status !== 'approved' ? 'approve_sequence_set' : null
+        },
+        stop_store: () => hadSettings && !tableExists(db, 'autopilot_settings') ? 'stop_check_unavailable' : null,
+        // The caller's own final check is separate from the service's reads: when it cannot answer the refusal keeps the
+        // service's name for an unreadable caller authority.
+        caller: () => {
+          if (!d.authorize) return null
+          try { return d.authorize() } catch (e) { captureError(e, { source: 'worker', where: 'outreach:send:recheck', tenantId }); return 'authority_unreadable' }
+        },
+      })
+      if (v.ok) return v.yes
+      if (v.rule === 'converted') {
         db.prepare("UPDATE outreach_messages SET status = 'skipped', error = 'converted', claimed_at = NULL WHERE id = ? AND status = 'sending'").run(id)
         throw new OutreachError('converted')
       }
-      if (contactPurposeRestricted(db,tenantId,m.lead_id,m.to_email)) release('not_sales_contact')
-      const mailboxHold = dispatchMailboxHold(db, tenantId, m.lead_id, m.to_email)
-      if (mailboxHold) release(mailboxHold)
-      if (!recipientAllowed(db,tenantId,m.to_email)) release(recipientRefusalCode(tenantId, m.to_email))
-      if (leadHeld(db,tenantId,m.lead_id)) release(leadHoldCode(db,tenantId,m.lead_id))
-      if (!testFixtureSend(db,tenantId,m) && currentnessHeld(db,tenantId,m.lead_id)) release('lead_currentness_unconfirmed')
-      if (!testFixtureSend(db,tenantId,m) && !leadEvidenceEligible(db,tenantId,m.lead_id)) release('lead_evidence_withdrawn')
-      { const held = testFixtureSend(db, tenantId, m) ? null : discoverDraftHold(db, tenantId, m.lead_id); if (held) release(held) }
-      if (!testFixtureSend(db,tenantId,m) && domainReviewHeld(db,tenantId,m.lead_id,m.to_email)) release(domainHoldCode(db,tenantId,m.lead_id,m.to_email))
-      if (isSuppressed(db,tenantId,m.to_email)) release('suppressed')
-      { const why = recheckSendAuthority(db, tenantId, { to: m.to_email, now: nowS(d), ...authority }); if (why) release(why) } // the shared recheck (send-authority.ts); the first-touch set above stays
-      const final = getMsg(db,tenantId,id)!
-      if (final.approved_hash !== hash(final.to_email,final.subject,final.body) || final.body !== m.body || final.subject !== m.subject || final.to_email !== m.to_email) release('changed_since_approval')
-      if (tableExists(db,'sequences')) {
-        const set = db.prepare('SELECT status FROM sequences WHERE tenant_id = ? AND message_id = ?').get(tenantId,id) as {status:string} | undefined
-        if (set && set.status !== 'approved') release('approve_sequence_set')
-      }
-      if (hadSettings && !tableExists(db,'autopilot_settings')) release('stop_check_unavailable')
-      if (tableExists(db,'autopilot_settings') && (db.prepare('SELECT paused FROM autopilot_settings WHERE tenant_id = ?').get(tenantId) as {paused:number}|undefined)?.paused) release('paused')
-      if (d.authorize) {
-        // The caller's own final check is separate from the service's reads above: when it cannot answer the refusal
-        // keeps the service's name for an unreadable caller authority.
-        let why: string | null
-        try { why = d.authorize() } catch (e) { captureError(e, { source: 'worker', where: 'outreach:send:recheck', tenantId }); release('authority_unreadable') }
-        if (why!) release(why!)
-      }
-      // An off-app send can be recorded while this claim is waiting on the provider.
-      const cooldown = contactHoldForSend(db, tenantId, final, nowS(d))
-      if (cooldown) release(cooldown)
+      return release(v.code)
     } catch (e) {
       if (e instanceof OutreachError) throw e
       captureError(e, { source: 'worker', where: 'outreach:send:recheck', tenantId })
-      release(hadLaunch ? 'stop_check_unavailable' : 'authority_unreadable')
+      return release(hadLaunch ? 'stop_check_unavailable' : 'authority_unreadable')
     }
   }
   // The message may have gone out (a network error, a timeout, a 5xx, a dropped relay connection). Never retried blindly:
@@ -1374,16 +1277,16 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
     // #2122: the tenant's own mailbox over SMTP (app password). From and the envelope sender are that mailbox's address;
     // the Message-ID is dazl's own, recorded on the row so a later message can thread under it (In-Reply-To, References).
     const smtp = via!
-    const senderCheck = () => {
+    const senderCheck = (): string | null => {
       const why = smtpSenderStillCurrent(db, tenantId, smtp)
-      if (why) release(why)
-      if (d.expectSender !== undefined && d.expectSender.toLowerCase() !== smtp.email.toLowerCase()) release('sender_changed')
+      if (why) return why
+      if (d.expectSender !== undefined && d.expectSender.toLowerCase() !== smtp.email.toLowerCase()) return 'sender_changed'
       // The first email of an approved set leaves only while this mailbox was read recently, as at approval: the set's
       // follow-ups go out on the strength of replies being read.
       if (tableExists(db, 'sequences') && db.prepare("SELECT 1 FROM sequences WHERE tenant_id = ? AND message_id = ? AND status = 'approved'").get(tenantId, id)) {
-        const wait = smtpFollowupWait(db, tenantId, smtp.email, nowS(d))
-        if (wait) release(wait)
+        return smtpFollowupWait(db, tenantId, smtp.email, nowS(d))
       }
+      return null
     }
     const master = d.master ?? getMasterKey()
     const unsubUrl = unsubscribeUrl(master)
@@ -1404,10 +1307,12 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
     try {
       await sendSmtpMessage(creds, { envelope: { from: smtp.email, to: m.to_email }, raw }, {
         ...d.smtp,
-        assertAuthorized: () => handoffRecheck(senderCheck, { sender: smtp.email, smtpConnectionId: smtp.connectionId }),
+        // sendSmtpMessage opens the connection synchronously after this returns, so the yes is still fresh there
+        assertAuthorized: () => assertYes(handoffRecheck(senderCheck, { sender: smtp.email, smtpConnectionId: smtp.connectionId }), handoffWho),
       })
     } catch (e) {
       if (e instanceof OutreachError) throw e // a refusal at the handoff: already released (or stopped), nothing left
+      if (e instanceof HandoffRefused) return release(e.code) // no connection was opened
       if (e instanceof SmtpDeliveryError && e.outcome === 'sign_in') return release('smtp_sign_in_failed')
       if (e instanceof SmtpDeliveryError && e.outcome === 'not_sent') return release('smtp_rejected')
       if (e instanceof SmtpDeliveryError && e.outcome === 'unreachable') return release('smtp_unavailable')
@@ -1434,16 +1339,17 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
   }))
   // A refresh can outlive the connection that started it. Keep the final checks outside the transport's
   // error handler so a known refusal never becomes an uncertain send.
-  handoffRecheck(() => {
+  const yes = handoffRecheck(() => {
     const sender = db.prepare('SELECT email FROM gmail_accounts WHERE tenant_id = ?').get(tenantId) as { email: string } | undefined
-    if (!sender || sender.email.toLowerCase() !== acct.email.toLowerCase() || (d.expectSender !== undefined && d.expectSender.toLowerCase() !== sender.email.toLowerCase())) release('sender_changed')
+    return !sender || sender.email.toLowerCase() !== acct.email.toLowerCase() || (d.expectSender !== undefined && d.expectSender.toLowerCase() !== sender.email.toLowerCase()) ? 'sender_changed' : null
   }, { sender: acct.email, expectRefreshCt: tokenGen })
   try {
-    const out = confirmedSendResult(await (d.sendFn ?? gmailSend)(token, raw, d.fetchImpl))
+    const out = confirmedSendResult(await handOff(yes, handoffWho, () => (d.sendFn ?? gmailSend)(token, raw, d.fetchImpl)))
     if (m.test) console.log('outreach TEST MODE send', id, m.to_email)
     db.prepare("UPDATE outreach_messages SET status = 'sent', sent_at = ?, gmail_id = ?, thread_id = ?, error = NULL WHERE id = ? AND status = 'sending'").run(nowS(d), out.id, (out as { threadId?: string }).threadId ?? null, id)
     return 'sent'
   } catch (e) {
+    if (e instanceof HandoffRefused) return release(e.code) // nothing reached Gmail
     if (e instanceof GmailSendError) {
       // Gmail refused before accepting the message: safe to put back.
       if (e.status === 401 || e.status === 403) {

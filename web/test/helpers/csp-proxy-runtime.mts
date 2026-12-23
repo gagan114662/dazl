@@ -124,3 +124,16 @@ test('#1672 proxy: an API call gets no page policy from the proxy', async () => 
   assert.equal(policy(r), ''); assert.equal(r.headers.get('content-security-policy'), null)
   assert.equal(r.headers.get('x-middleware-request-content-security-policy'), null)
 })
+
+test('#1672 proxy: a public page gets the enforced nonce policy too, with no unsafe-inline for scripts, signed in or not', async () => {
+  const { db, token } = await store(); setDb(db)
+  for (const path of ['/', '/pricing', '/terms', '/privacy', '/contact', '/sign-in', '/sign-up', '/reset', '/verify', '/preview/claim', '/preview/x1']) {
+    for (const r of [await proxy(req(path, token)), await proxy(new NextRequest(`https://dazl.test${path}`))]) {
+      assert.equal(r.headers.get('x-middleware-next'), '1', `${path}: served`)
+      const csp = policy(r)
+      assert.ok(getScriptNonceFromHeader(csp), `${path}: a nonce`)
+      assert.equal(allowsAnyInline(csp), false, `${path}: no unsafe-inline for scripts`)
+      assert.equal(r.headers.get('x-middleware-request-content-security-policy'), csp, `${path}: and the render gets the same nonce`)
+    }
+  }
+})

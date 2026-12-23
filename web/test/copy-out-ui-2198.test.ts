@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { copyOutText, copyOutWords, COPY_OUT_WORDS, followupHeldWords, mailtoHref, MAILTO_MAX } from '../lib/outreach/copy-out-text.ts'
+import { CHECKPOINTS, RULES, type Checkpoint } from '../lib/outreach/send-gate.ts'
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8')
 const email = { to: 'jordan.lee+sales@acme.example', subject: 'Roofing crew & schedule? 100% sure #1', body: 'Hi Jordan,\n\nLine two, with = and & and ? and #.\nCafé, naïve, 日本.\n\nThanks,' }
@@ -42,6 +43,13 @@ test('every reason an email can be held reads as plain words, never a code', () 
   const followups = read('../lib/outreach/copy-out.ts')
   const codes = new Set<string>()
   for (const src of [block, pre, followups]) for (const m of src.matchAll(/(?:return|OutreachError\()\s*'([a-z_]+)'/g)) codes.add(m[1])
+  // The send gate's rules at the checkpoints copy-out asks, each code as that checkpoint gives it (a rule asked only of an
+  // automatic sender never holds the person's own copy), and the codes of the steps' own checks passed to the gate.
+  for (const at of ['send', 'copy_out', 'copy_out.record', 'copy_out.followup', 'copy_out.followup_due'] as const)
+    for (const e of (CHECKPOINTS[at] as Checkpoint).entries) if ('rule' in e && !e.automatic)
+      for (const m of String(RULES.find(r => r.id === e.rule)!.check).matchAll(/[?:] '([a-z_]+)'/g)) codes.add(e.as?.[m[1]] ?? m[1])
+  const hold = followups.slice(followups.indexOf('function followupHold'), followups.indexOf('const followupWho'))
+  for (const src of [block, pre, hold]) for (const m of src.matchAll(/[?:] '([a-z_]+)'/g)) if (!(m[1] in CHECKPOINTS)) codes.add(m[1])
   for (const c of ['domain_unconfirmed', 'review_unreadable', 'lead_quarantined', 'recipient_provenance_missing', 'lead_ungraded', 'lead_excluded', 'not_approved', 'already_sending']) codes.add(c) // codes built from a hold function or a template
   for (const c of codes) {
     if (['recorded', 'already_sent'].includes(c)) continue // results, not refusals
