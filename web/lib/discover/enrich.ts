@@ -505,7 +505,7 @@ export function siteNamesCompany(company: string, domain: string, text: string):
 // Several affiliations printed for one person: "Director at Harbor Works and Advisor at West Institute". An "and" or "or" starts
 // another affiliation only when a role and "at", "with" or "for" follow it; "Smith and Jones" stays one employer's name.
 const CO_AFFILIATION = /\s+(?:and|or)\s+(?=(?:[\p{L}\d'’-]+\s+){1,8}?(?:at|with|for)\s)/u
-const ROLE_AT = /^(?:[\p{L}\d'’-]+\s+){1,8}?(?:at|with|for)\s+(?:the\s+)?(.+)$/su
+const ROLE_AT = /^(?:[\p{L}\d'’-]+\s+){1,8}?(?:at|with|for)\s+(?:the\s+)?([\s\S]+)$/u
 // A past role: "former Advisor at", "retired from" a few words before the employer.
 const former = (before: string) => /\b(?:former|formerly|retired|emeritus)\b[^.;]{0,40}$/i.test(before)
 // The affiliation joined in front of a proposed role: "Advisor at West Institute and " before "Director at Harbor Works".
