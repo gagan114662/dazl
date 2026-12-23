@@ -399,35 +399,40 @@ const schemaRoot = (type: string): string => {
 // after production 2026-12-22: a page read date is never an event date). The reads are the check's own and, when the check reads the
 // run's copy, the reader's: a stated time within a quarter hour of either, on either side, is that stamp. A bare day (or a midnight
 // time) is one when it is a read's own calendar day: in the zone it states, or with none stated, in any zone from UTC-12 to UTC+14 -
-// so a page posted that same day, or a bare day posted late the evening before, loses its date and keeps its lead. A time further off
-// is left to the day rules: a news page read within the hour of publishing keeps its day, and a page that labels its local time as UTC
-// can read hours ahead.
+// so a page posted that same day, or a bare day posted late the evening before, loses its date and keeps its lead. A time with no zone
+// (a site's wall clock), or one Date.parse cannot read ("... UTC", "...Z[UTC]"), cannot be placed against a read and is taken as its
+// bare day. A zoned time further off is left to the day rules: a news page read within the hour of publishing keeps its day, and a page
+// that labels its local time as UTC can read hours ahead.
 const READ_STAMP_MS = 15 * 60_000
 const dayAt = (t: number, offsetMinutes: number): string => new Date(t + offsetMinutes * 60_000).toISOString().slice(0, 10)
 function readStamp(raw: string, reads: number[]): boolean {
-  const v = raw.trim()
-  const bare = /^(\d{4}-\d{2}-\d{2})(?:T00:00(?::00(?:\.0+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/.exec(v)
-  if (bare) {
-    const [, day, zone] = bare
-    const offset = !zone ? null : zone === 'Z' ? 0 : (zone[0] === '-' ? -1 : 1) * (Number(zone.slice(1, 3)) * 60 + Number(zone.slice(-2)))
-    return reads.some(t => offset === null ? day >= dayAt(t, -720) && day <= dayAt(t, 840) : day === dayAt(t, offset))
+  const v = raw.trim(), day = v.slice(0, 10)
+  const zone = /^\d{4}-\d{2}-\d{2}T00:00(?::00(?:\.0+)?)?(Z|[+-]\d{2}:?\d{2})$/i.exec(v)?.[1]
+  if (zone) {
+    const offset = /^z$/i.test(zone) ? 0 : (zone[0] === '-' ? -1 : 1) * (Number(zone.slice(1, 3)) * 60 + Number(zone.slice(-2)))
+    return reads.some(t => day === dayAt(t, offset))
   }
   const t = Date.parse(v)
-  return Number.isFinite(t) && reads.some(read => Math.abs(t - read) <= READ_STAMP_MS)
+  if (!/(?:Z|[+-]\d{2}:?\d{2})$/i.test(v) || !Number.isFinite(t)) {
+    return reads.some(read => day >= dayAt(read, -720) && day <= dayAt(read, 840))
+  }
+  return reads.some(read => Math.abs(t - read) <= READ_STAMP_MS)
 }
 // A site's home page (no path, or only a language and an index or home file, and no query beyond tracking and language) is the site's
 // front door: the day its markup states is when the site or that page was made, never an event of a company it lists or describes
 // (production 2026-12-22: a directory's home page dated a listed manufacturer by the directory's own publication day). Only common
 // language codes count as a language segment: a two-letter path such as /hr or /ai is an ordinary page.
-const LANGUAGE_SEGMENT = /^(?:ar|cs|da|de|el|en|es|fi|fr|he|hu|it|ja|ko|nb|nl|no|pl|pt|ro|ru|sv|tr|uk|zh)(?:[-_][a-z]{2})?$/i
+const LANGUAGE_SEGMENT = /^(?:ar|bg|ca|cs|da|de|el|en|es|et|fa|fi|fr|he|hi|hu|id|it|ja|ko|lt|lv|ms|nb|nl|no|pl|pt|ro|ru|sk|sl|sr|sv|th|tr|uk|vi|zh)(?:[-_](?:[a-z]{2}|[a-z]{4}|\d{3}))?$/i
 const FRONT_FILE = /^(?:index|default|home)(?:\.[a-z]{3,4})?$/i
-const FRONT_PARAM = /^(?:utm_[a-z]+|gclid|fbclid|msclkid|ref|source|lang|hl|locale)$/i
+const FRONT_PARAM = /^(?:utm_[a-z0-9_]+|gclid|fbclid|msclkid|dclid|yclid|mc_cid|mc_eid|igshid|_hsenc|_hsmi|_ga|_gl|srsltid|amp|ref|source|lang|hl|locale)$/i
 function siteHome(u: URL | null): boolean {
   if (!u) return false
   const seg = u.pathname.split('/').filter(Boolean)
   if (seg.length && LANGUAGE_SEGMENT.test(seg[0])) seg.shift()
   return (seg.length === 0 || (seg.length === 1 && FRONT_FILE.test(seg[0]))) && [...u.searchParams.keys()].every(k => FRONT_PARAM.test(k))
 }
+// A cited page that now redirects to its site's home page has been taken down, and the home page states nothing about the lead.
+const movedHome = (landed: string | null | undefined, u: URL | null): boolean => !!landed && !!u && siteHome(URL.parse(landed)) && !siteHome(u)
 // A public post, a forum thread or a live blog prints its replies or updates under it, and the one node states the first post's day:
 // that day dates only a sentence the node's own text holds.
 const POST_BODY = new Set(['SocialMediaPosting', 'DiscussionForumPosting', 'LiveBlogPosting'])
@@ -471,7 +476,7 @@ function structuredEvidence(html: string, now: Date, hiringOnly: boolean, pageUr
       if (hiringOnly && postingExpired(o.validThrough, now)) expired.push({ title, url: names, postings: 0 })
       else if (typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw)) {
         const stamp = readStamp(raw, reads)
-        const day = stamp || (POST_BODY.has(type) && !postHolds(o, quote)) ? null : validDay(Date.parse(`${raw.slice(0, 10)}T00:00:00Z`), now)
+        const day = stamp || (types.some(t => POST_BODY.has(t)) && !postHolds(o, quote)) ? null : validDay(Date.parse(`${raw.slice(0, 10)}T00:00:00Z`), now)
         // A careers page carries a related-jobs rail of other postings' nodes, and the rail can come first. The node that names THIS page is
         // the page's own posting and outranks any other; with no node naming it, the first node still wins and is checked later.
         const own = day ? namesThisPage(names, pageUrl) : false
@@ -629,9 +634,14 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
   const page = async (): Promise<string | null> => {
     if (raw !== null || !u) return raw
     let removed = false
-    try { const r = await fetchImpl(u, { redirect: 'follow', signal: AbortSignal.timeout(Math.min(timeoutMs, 8_000)), headers: { 'user-agent': 'Mozilla/5.0 (compatible; dazl/1.0; +https://dazl.ai)', accept: 'text/html,application/xhtml+xml' } }); if (r.ok) raw = (await r.text()).slice(0, 1_500_000); else removed = r.status === 404 || r.status === 410 } catch { /* nothing more from the page */ }
+    try {
+      const r = await fetchImpl(u, { redirect: 'follow', signal: AbortSignal.timeout(Math.min(timeoutMs, 8_000)), headers: { 'user-agent': 'Mozilla/5.0 (compatible; dazl/1.0; +https://dazl.ai)', accept: 'text/html,application/xhtml+xml' } })
+      const home = r.ok && movedHome(r.url, u)
+      if (r.ok && !home) raw = (await r.text()).slice(0, 1_500_000); else removed = home || r.status === 404 || r.status === 410
+    } catch { /* nothing more from the page */ }
     // A site that answered the run's reader can refuse this second request (999, 403): the reader's copy of the same page's
-    // markup is then the page's own statement, read by the same rules. A page the site now says is gone (404, 410) states nothing.
+    // markup is then the page's own statement, read by the same rules. A page the site now says is gone (404, 410, or a redirect
+    // to its home page) states nothing.
     if (!removed) raw ??= readerMarkup
     return raw
   }
@@ -727,7 +737,7 @@ export async function checkLead(lead: DiscoveredLead, seen: SeenPage[] = [], fet
 // The reader's JSON-LD for a page, with the title and text it read, as markup fromPage reads like its own fetch of that page.
 const escapeHtml = (t: string): string => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 function readerMarkup(page: SeenPage): string | null {
-  if (!page.structured?.length) return null
+  if (!page.structured?.length || movedHome(page.read_url, URL.parse(page.url))) return null
   return page.structured.map(block => `<script type="application/ld+json">${block}</script>`).join('\n') +
     `\n<title>${escapeHtml(page.title ?? '')}</title>\n<p>${escapeHtml(page.text ?? '')}</p>`
 }
@@ -769,7 +779,8 @@ async function readLead(lead: DiscoveredLead, seen: SeenPage[], fetchImpl: typeo
         const { title, text: visible } = htmlToText(html, true)
         const emailPage = { url: r.url || u.href, title, page_age: null, text: visible }
         lead = await checkEmailSource(lead, [...seen, emailPage])
-        return fromPage(await settle(judge(lead, body, 'dazl', hit?.page_age ?? null, now, title), body, ask), html, u, fetchImpl, timeoutMs, now)
+        // A read that landed on the site's home page gives the page's own markup nothing to state (movedHome).
+        return fromPage(await settle(judge(lead, body, 'dazl', hit?.page_age ?? null, now, title), body, ask), movedHome(r.url, u) ? '' : html, u, fetchImpl, timeoutMs, now)
       }
       denied = r.status === 401 || r.status === 403
       // dazl asked and the address is gone: a search result's title does not bring it back

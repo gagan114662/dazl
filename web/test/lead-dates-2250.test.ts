@@ -53,6 +53,9 @@ test('#2250 a public post dates a lead by its SocialMediaPosting.datePublished, 
   // The page prints another account's post under this one, a different event on a different day: the post's day is not its day.
   const other = 'This marks Brightwave\'s third acquisition, following its purchase of Northgate Tech and Tidewell AI in March.'
   assert.equal(structuredDay(html(r), now, false, null, other), null)
+  // The same post typed as an Article as well is still a post.
+  const both: Rec = { ...r, blocks: r.blocks.map(b => JSON.stringify({ ...JSON.parse(b), '@type': ['Article', 'SocialMediaPosting'] })) }
+  assert.equal(structuredDay(html(both), now, false, null, other), null)
   const below = await checkLead(leadOf(r, other), [seen(r)], refused, 5_000, now)
   assert.deepEqual([below.proof, below.date, below.date_on_page], ['confirmed', null, false])
 })
@@ -65,11 +68,13 @@ test('#2250 the moment a page was read is never the day of its event', async () 
   const quote = 'The Facility Manager III ensures that client facilities are operated and maintained cost-effectively, safely, efficiently as per the operating parameters of the Statement of Work and management contract.'
   const stamped = (datePosted: string): Rec => ({ ...r, blocks: r.blocks.map(b => JSON.stringify({ ...JSON.parse(b), datePosted })) })
   // The page states a read itself: the check's moment, minutes before it, the bare day of the read, midnight of that day in the page's
-  // own zone, the reader's moment when the check runs half an hour later on the reader's copy, or a bare day that is still the read's
-  // day in the Americas after UTC has turned.
+  // own zone, the reader's moment when the check runs half an hour later on the reader's copy, a bare day that is still the read's
+  // day in the Americas after UTC has turned, the read's moment on a wall clock with no zone (Toronto's), or in a form Date.parse
+  // cannot read.
   const reads: [string, Date, number?][] = [['2026-12-22T22:18:23.000Z', now], ['2026-12-22T22:05:00.000Z', now], ['2026-12-22', now],
     ['2026-12-22T00:00:00-05:00', now], ['2026-12-22T22:18:23.000Z', new Date('2026-12-22T22:50:00Z'), now.getTime()],
-    ['2026-12-22', new Date('2026-12-23T02:00:00Z')]]
+    ['2026-12-22', new Date('2026-12-23T02:00:00Z')], ['2026-12-22T17:18:23', now], ['2026-12-22T22:18:23.000Z[UTC]', now],
+    ['2026-12-22T22:18:23 +0000', now], ['2026-12-22T22:18:23 UTC', now]]
   for (const [at, checkedAt, readAt] of reads) {
     const checked = await checkLead(leadOf(r, quote), [seen(stamped(at), true, readAt)], refused, 5_000, checkedAt)
     assert.deepEqual([checked.proof, checked.date, checked.date_on_page], ['confirmed', null, false], at)
@@ -94,9 +99,24 @@ test('#2250 a directory home page\'s publish date never dates a company it lists
     assert.deepEqual([checked.proof, checked.date, checked.date_on_page], ['confirmed', null, false])
     assert.equal(discoveredLead(checked, now.getTime()).event_date, null)
   }
-  // The same front door under a language path, a home file or a language parameter, its markup naming that address as the page.
-  for (const front of ['https://suppliers-directory.example/en/', 'https://suppliers-directory.example/home', 'https://suppliers-directory.example/?lang=en']) {
-    const there: Rec = { ...r, url: front, blocks: r.blocks.map(b => b.split('https://suppliers-directory.example/#webpage').join(`${front}#webpage`)) }
-    assert.equal(structuredDay(html(there), now, false, new URL(front)), null, front)
+  // The same front door under a language path, a home file or a language or tracking parameter, its markup naming that address as
+  // the page; a two-letter path that is not a language is an ordinary page.
+  const at = (address: string): Rec => ({ ...r, url: address, blocks: r.blocks.map(b => b.split('https://suppliers-directory.example/#webpage').join(`${address}#webpage`)) })
+  for (const front of ['/en/', '/home', '/?lang=en', '/vi/', '/zh-Hant/', '/?mc_cid=abc', '/?_ga=2.1', '/?amp'].map(path => `https://suppliers-directory.example${path}`)) {
+    assert.equal(structuredDay(html(at(front)), now, false, new URL(front)), null, front)
   }
+  const section = 'https://suppliers-directory.example/hr/'
+  assert.equal(structuredDay(html(at(section)), now, false, new URL(section))?.day, '2026-01-19')
+  // A member's page that now redirects to the home page has been taken down: the home page's day does not date the member, read
+  // by the check, by the reader, or by the check after the reader. Here the home page's Article names no page, so it would.
+  const unnamed: Rec = { ...r, blocks: r.blocks.map(b => { const j = JSON.parse(b); for (const n of j['@graph'] ?? []) if (n['@type'] === 'Article') delete n.mainEntityOfPage; return JSON.stringify(j) }) }
+  const member = 'https://suppliers-directory.example/members/korvent'
+  const toHome = (async () => ({ ok: true, status: 200, redirected: true, url: r.url, headers: new Headers({ 'content-type': 'text/html' }), body: null, text: async () => html(unnamed) })) as unknown as typeof fetch
+  const asRead: SeenPage = { ...seen(unnamed), url: member, read_url: r.url }
+  for (const [pages, fetchImpl] of [[[], toHome], [[asRead], refused], [[{ ...asRead, read_url: undefined }], toHome]] as [SeenPage[], typeof fetch][]) {
+    const checked = await checkLead({ ...leadOf(r, quote), evidence_url: member }, pages, fetchImpl, 5_000, now)
+    assert.deepEqual([checked.proof, checked.date, checked.date_on_page], ['confirmed', null, false])
+  }
+  const kept = await checkLead({ ...leadOf(r, quote), evidence_url: member }, [{ ...asRead, read_url: undefined }], refused, 5_000, now)
+  assert.equal(kept.date, '2026-01-19', 'the same markup read at the member\'s own address')
 })
