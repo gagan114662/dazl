@@ -25,8 +25,7 @@ TLS = {}
 
 
 def setUpModule():
-    # Sites are read over https only, with their certificates verified: the test servers use a certificate made for this run, and a
-    # test's session trusts it (TRUSTED) the way the real one trusts the system's certificate authorities.
+    # A certificate made for this run, which no certificate authority vouches for: a site's certificate is verified.
     folder = TLS['folder'] = tempfile.TemporaryDirectory()
     cert, key = Path(folder.name) / 'cert.pem', Path(folder.name) / 'key.pem'
     subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=localhost',
@@ -34,7 +33,6 @@ def setUpModule():
                    check=True, capture_output=True)
     TLS['server'] = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
     TLS['server'].load_cert_chain(cert, key)
-    TLS['trusted'] = ssl.create_default_context(cafile=str(cert))
 
 
 def tearDownModule():
@@ -86,7 +84,7 @@ class WholePages(unittest.TestCase):
         self.assertEqual(asyncio.run(go()), FIRST + REST)
 
 
-def serve(routes, asked=None):
+def serve(routes, asked=None, tls=False):
     """A real HTTP server on this computer for the routes {path: (status, html, headers)}; html given as bytes is sent with no charset."""
     async def handler(request):
         if asked is not None:
@@ -101,7 +99,7 @@ def serve(routes, asked=None):
         app = web.Application()
         app.router.add_route('GET', '/{tail:.*}', handler)
         server = TestServer(app, host='127.0.0.1')
-        await server.start_server(ssl=TLS['server'])  # TestServer takes its TLS context here, not when made
+        await server.start_server(ssl=TLS['server'] if tls else None)  # TestServer takes its TLS context here, not when made
         try:
             yield server
         finally:
@@ -114,12 +112,13 @@ async def no_wait(seconds):
     pass
 
 
-def read(routes, path, trust=None):
-    """read_site through a session with the module's own limits that may reach this computer, which Web's resolver refuses."""
+def read(routes, path, scheme='http://', tls=False):
+    """read_site of the website {scheme}localhost:{port}{path}, through a session with the module's own limits that may reach this
+    computer, which Web's resolver refuses. The two seconds between requests to a site are not waited for here (Politeness)."""
     async def go():
-        async with serve(routes) as server:
-            async with pages.client(aiohttp.ThreadedResolver(), ssl=trust or TLS['trusted']) as session:
-                return await pages.read_site(f'https://localhost:{server.port}{path}', partial(pages.fetch, session), no_wait), server.port
+        async with serve(routes, tls=tls) as server:
+            async with pages.client(aiohttp.ThreadedResolver()) as session:
+                return await pages.read_site(f'{scheme}localhost:{server.port}{path}', partial(pages.fetch, session), no_wait), server.port
 
     return asyncio.run(go())
 
@@ -132,14 +131,14 @@ class Sites(unittest.TestCase):
         home = (FIRST + REST).decode()
         result, port = read({'/': (200, home, {'Content-Security-Policy': policy})}, '/')
         self.assertEqual(result['status'], 'read')
-        self.assertEqual(result['pages'][0], {'url': f'https://localhost:{port}/', 'html': home})
+        self.assertEqual(result['pages'][0], {'url': f'http://localhost:{port}/', 'html': home})
 
     def test_a_listed_page_that_is_gone_is_read_from_the_sites_root_with_its_team_and_contact_pages_as_sent(self):
         # 5 of the 1,000 listed websites were a page that no longer exists, such as /services/contactus; the site's root answered on all 5.
         home = (FIRST + REST).decode()
         team = '<html><body><h1>Our Team</h1><p>Our accountants and bookkeepers.</p></body></html>'
         result, port = read({'/': (200, home, {}), '/our-team/': (200, team, {}), '/contact-us/': (200, CONTACT, {})}, '/services/contactus')
-        root = f'https://localhost:{port}'
+        root = f'http://localhost:{port}'
         self.assertEqual(result['status'], 'read')
         self.assertEqual(result['pages'], [{'url': f'{root}/', 'html': home}, {'url': f'{root}/contact-us/', 'html': CONTACT},
                                            {'url': f'{root}/our-team/', 'html': team}])
@@ -158,7 +157,30 @@ class Sites(unittest.TestCase):
         check = ('<!DOCTYPE html><html lang="en-US"><head><title>Just a moment...</title><meta http-equiv="Content-Type" '
                  'content="text/html; charset=UTF-8"><meta name="robots" content="noindex,nofollow"></head><body></body></html>')
         result, port = read({'/': (403, check, {})}, '/')
-        self.assertEqual(result, {'status': 'http_403', 'url': f'https://localhost:{port}/', 'pages': []})
+        self.assertEqual(result, {'status': 'http_403', 'url': f'http://localhost:{port}/', 'pages': []})
+
+
+    def test_a_site_that_answers_only_over_http_is_read_over_http(self):
+        # A hand check of 30 sites that a 523-site run left unread found 6 that answer only over http. A website listed with no scheme
+        # is asked over https first; this server speaks only plain http, so that handshake fails.
+        home = (FIRST + REST).decode()
+        result, port = read({'/': (200, home, {})}, '/', scheme='')
+        root = f'http://localhost:{port}/'
+        self.assertEqual(result, {'status': 'read', 'url': root, 'pages': [{'url': root, 'html': home}]})
+
+    def test_a_page_ten_redirects_away_is_read_and_one_eleven_away_is_not(self):
+        # The same hand check found 7 live sites behind more than two redirects. Up to ten are followed.
+        page = '<html><body><p>Bookkeeping and payroll for small businesses.</p></body></html>'
+
+        def chain(hops):
+            moves = {f'/hop/{n}': (302, '', {'Location': f'/hop/{n + 1}'}) for n in range(hops)}
+            return {**moves, f'/hop/{hops}': (200, page, {})}
+
+        ten, port = read(chain(10), '/hop/0')
+        eleven, port_eleven = read(chain(11), '/hop/0')
+        end = f'http://localhost:{port}/hop/10'
+        self.assertEqual(ten, {'status': 'read', 'url': end, 'pages': [{'url': end, 'html': page}]})
+        self.assertEqual(eleven, {'status': 'redirects', 'url': f'http://localhost:{port_eleven}/hop/0', 'pages': []})
 
 
 class Safety(unittest.TestCase):
@@ -174,21 +196,11 @@ class Safety(unittest.TestCase):
 
         self.assertEqual((asyncio.run(go()), asked), (['not_public', 'not_public'], []))
 
-    def test_a_page_is_asked_over_https_only_and_a_certificate_this_computer_does_not_trust_is_refused(self):
-        # A page asked over plain http could be anyone's on the way; a certificate nobody vouches for is no better.
-        asked = []
-
-        async def go():
-            async with serve({'/': (200, (FIRST + REST).decode(), {})}, asked) as server:
-                async with pages.client(aiohttp.ThreadedResolver(), ssl=TLS['trusted']) as session:
-                    try:
-                        await pages.fetch(session, f'http://localhost:{server.port}/')
-                    except pages.FetchError as error:
-                        return error.kind
-
-        self.assertEqual((asyncio.run(go()), asked), ('not_https', []))
-        result, _ = read({'/': (200, (FIRST + REST).decode(), {})}, '/', trust=ssl.create_default_context())
-        self.assertEqual((result['status'], result['pages']), ('tls_error', []))
+    def test_a_certificate_no_authority_vouches_for_is_not_read_as_the_companys_https_page(self):
+        # The server speaks only https, with a certificate made for this run: refused, and http on its port does not answer either.
+        result, _ = read({'/': (200, (FIRST + REST).decode(), {})}, '/', scheme='https://', tls=True)
+        self.assertEqual(result['pages'], [])
+        self.assertIn(result['status'], pages.FALLBACK)
 
 
 class Site:
@@ -240,7 +252,7 @@ class Politeness(unittest.TestCase):
         root = 'https://www.beispiel-metall.example'
         result, site = self.read({f'{root}/robots.txt': ok('User-agent: *\nDisallow: /private/\n', 'text/plain'), f'{root}/': ok(HOME),
                                   f'{root}/impressum/': ok(IMPRESSUM), f'{root}/kontakt/': moved(f'{root}/kontakt/neu/'),
-                                  f'{root}/kontakt/neu/': ok(WRITE)}, website='http://www.beispiel-metall.example/')
+                                  f'{root}/kontakt/neu/': ok(WRITE)}, website='https://www.beispiel-metall.example/')
         self.assertEqual([url for url, _ in site.asked], [f'{root}/robots.txt', f'{root}/', f'{root}/impressum/', f'{root}/kontakt/', f'{root}/kontakt/neu/'])
         times = [t for _, t in site.asked]
         self.assertEqual([b - a for a, b in zip(times, times[1:])], [pages.GAP] * 4)
@@ -251,27 +263,32 @@ class Politeness(unittest.TestCase):
         root = 'https://beispiel-metall.example'
         for answer, status in ((ok('User-agent: *\nDisallow: /\n', 'text/plain'), 'robots_disallow'),
                                (ok('User-agent: dazl\nCrawl-delay: 61\n', 'text/plain'), 'robots_delay'),
-                               ((503, '', 'text/html', None), 'robots_error'), (pages.FetchError('unreachable'), 'unreachable'),
+                               ((503, '', 'text/html', None), 'robots_error'), (pages.FetchError('no_address'), 'no_address'),
                                (ok('', 'application/octet-stream'), 'robots_error')):
             result, site = self.read({f'{root}/robots.txt': answer, f'{root}/': ok(HOME)})
             self.assertEqual((result['status'], result['pages'], [u for u, _ in site.asked]), (status, [], [f'{root}/robots.txt']))
         result, _ = self.read({f'{root}/': ok(IMPRESSUM)})
         self.assertEqual((result['status'], result['pages']), ('read', [{'url': f'{root}/', 'html': IMPRESSUM}]))
 
-    def test_a_redirect_to_plain_http_is_not_followed_and_a_robots_delay_is_kept(self):
-        root = 'https://beispiel-metall.example'
-        result, site = self.read({f'{root}/robots.txt': ok('User-agent: *\nCrawl-delay: 5\n', 'text/plain'), f'{root}/': ok(HOME),
-                                  f'{root}/impressum/': moved('http://beispiel-metall.example/impressum/', 302)})
-        self.assertNotIn('http://beispiel-metall.example/impressum/', [u for u, _ in site.asked])
-        self.assertEqual(site.asked[1][1] - site.asked[0][1], 5)
-        self.assertEqual(result['status'], 'read')
+    def test_a_site_that_answers_only_over_http_has_its_robots_txt_asked_over_http_and_obeyed(self):
+        # 142 of the 252 sites a held-out run of 523 left unread had their robots.txt asked over https only; most were listed as http.
+        https, http = 'https://beispiel-metall.example', 'http://beispiel-metall.example'
+        result, site = self.read({f'{https}/robots.txt': pages.FetchError('tls_error'),
+                                  f'{http}/robots.txt': ok('User-agent: *\nDisallow: /private/\nCrawl-delay: 5\n', 'text/plain'),
+                                  f'{http}/': ok(HOME), f'{http}/impressum/': ok(IMPRESSUM)}, website='beispiel-metall.example')
+        self.assertEqual([url for url, _ in site.asked], [f'{https}/robots.txt', f'{http}/robots.txt', f'{http}/', f'{http}/impressum/', f'{http}/kontakt/'])
+        times = [t for _, t in site.asked]
+        self.assertEqual([b - a for a, b in zip(times, times[1:])], [pages.GAP, 5, 5, 5])
+        self.assertEqual(result, {'status': 'read', 'url': f'{http}/', 'pages': [{'url': f'{http}/', 'html': HOME}, {'url': f'{http}/impressum/', 'html': IMPRESSUM}]})
 
     def test_a_home_page_that_moves_to_another_owners_website_is_not_read_and_one_that_moves_to_its_own_is(self):
+        # 2 of the 3 redirect chains past five hops on one search's 1,000 sites ended on another owner's spam page: every hop is checked.
         root = 'https://beispiel-metall.example'
         landing = 'https://domain-market.example/buy?d=beispiel-metall.example'
-        result, site = self.read({f'{root}/': moved(landing), landing: ok('<p>sales@domain-market.example</p>')})
+        result, site = self.read({f'{root}/': moved(f'{root}/start/'), f'{root}/start/': moved(landing, 302),
+                                  landing: ok('<p>sales@domain-market.example</p>')})
         self.assertEqual((result['status'], result['pages']), ('moved', []))
-        self.assertEqual([u for u, _ in site.asked], [f'{root}/robots.txt', f'{root}/'])
+        self.assertEqual([u for u, _ in site.asked], [f'{root}/robots.txt', f'{root}/', f'{root}/start/'])
         other = 'https://www.beispiel-metall.co.example'
         home = '<p>info@beispiel-metall.co.example, Tel. 0361 555 0100</p>'
         result, site = self.read({f'{root}/': moved(f'{other}/'), f'{other}/': ok(home)})
