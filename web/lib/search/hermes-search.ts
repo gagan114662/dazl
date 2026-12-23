@@ -142,7 +142,8 @@ const LIST_RESEARCH_MS = 5 * 60_000
 // With this many companies that have a website of their own, hunting for more on the web adds nothing. It is also how many of them
 // one search researches: a search of 2026-12-22 used about 11 model requests for each company it researched.
 const LIST_ENOUGH = 40
-// A request about something that happened: by its time words, or by the event it names (requestAsksForCompanyEvent).
+// A request about something that happened: by its time words, or by the event it names (the plan's reading of the request,
+// request-reading.ts, or the grammar's when the plan has none).
 const DATED_REQUEST = /\b(last|past|since|recent|newly|days|weeks|months)\b/i
 // A company of the list as research takes it: a name and its listed website, with nothing about it proven yet.
 // Business listings store most websites as http://. The page reader opens https:// only, so such a company was never read and never
@@ -152,7 +153,7 @@ export const readableSite = (website: string): string => {
   if (u.protocol === 'http:' && !u.port) u.protocol = 'https:'
   return u.href
 }
-const listedLead = (c: ListedCompany): CheckedLead => ({ company: c.name, domain: null, signal: '', signal_date: null, evidence_url: readableSite(c.website!), evidence_quote: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: '', proof: 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false, page_age: null, date: null, date_source: null })
+export const listedLead = (c: ListedCompany): CheckedLead => ({ company: c.name, domain: null, listed_site: accountHost(c.website) ?? undefined, signal: '', signal_date: null, evidence_url: readableSite(c.website!), evidence_quote: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: '', proof: 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false, page_age: null, date: null, date_source: null })
 const MODEL = 'claude-sonnet-4-6'
 const MAX_TOKENS = 4096
 // prod's private search tunnel (127.0.0.1:18902 forwards to the search app, ops/transport_launcher.py :48903). Port 8001 on
@@ -166,7 +167,7 @@ export const hermesSearchEnabled = (env: Record<string, string | undefined> = pr
 /** A page as the scan's page reader returns it (lib/scan/fetch-page.ts), as the steps of a search read it. */
 export const seenPage=(url:string,page:Page):SeenPage=>{
   const jobs=page.navigation_links && page.structured ? buyerJobLinks(page.structured,url) : []
-  return {url,title:page.title,page_age:null,text:page.text,...(page.lined?{lined:page.lined}:{}),navigation_links:page.navigation_links,navigation_hints:page.navigation_hints,structured_contacts:page.structured_contacts,...(jobs.length?{job_links:jobs}:{}),...(page.structured?.length?{structured:page.structured,read_at:page.retrievedAt*1000,...(page.finalUrl?{read_url:page.finalUrl}:{})}:{})}
+  return {url,title:page.title,page_age:null,text:page.text,...(page.lined?{lined:page.lined}:{}),navigation_links:page.navigation_links,navigation_hints:page.navigation_hints,structured_contacts:page.structured_contacts,shared_mailboxes:page.shared_mailboxes,...(jobs.length?{job_links:jobs}:{}),...(page.structured?.length?{structured:page.structured,read_at:page.retrievedAt*1000,...(page.finalUrl?{read_url:page.finalUrl}:{})}:{})}
 }
 
 function endpoint(): string {
@@ -793,7 +794,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // Only these fixed numeric and boolean fields belong in operational telemetry.
     const noteCounts = (event: Record<string, unknown>) => {
       const out: Record<string, number | boolean> = {}
-      for (const k of ['direct', 'results', 'pages', 'read', 'snippet', 'text_bytes', 'proposed', 'accepted', 'role_from_profile', 'role_from_page', 'site_searched', 'kept_on_first_look']) {
+      for (const k of ['direct', 'results', 'pages', 'read', 'snippet', 'text_bytes', 'proposed', 'accepted', 'role_from_profile', 'role_from_page', 'site_searched', 'kept_on_first_look', 'dated_sign']) {
         const value = event[k]
         if (typeof value === 'boolean' || (typeof value === 'number' && Number.isSafeInteger(value))) out[k] = value
       }

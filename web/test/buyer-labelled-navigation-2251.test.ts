@@ -23,6 +23,14 @@ test('#2251 visible labels supply same-site hints, not attributes or generic tex
  assert.ok(!nav.navigation_hints.some(h=>h.url.endsWith('/p/44')||h.url.endsWith('/p/45')))
 })
 
+test('#2251 a team, contact or about label with an arrow, caret or symbol gives the same hint as the plain label',()=>{
+ const plain='<a href="/p/1">Our team</a><a href="/p/2">About</a><a href="/p/3">Contact us</a><a href="/p/4">Meet the team</a><a href="/p/5">Read more</a>'
+ const marked='<a href="/p/1">Our team →</a><a href="/p/2">About ▾</a><a href="/p/3">Contact us ›</a><a href="/p/4">» Meet the team</a><a href="/p/5">Read more →</a>'
+ const expected=[{url:'https://example-atelier.example/p/1',kind:0},{url:'https://example-atelier.example/p/2',kind:2},{url:'https://example-atelier.example/p/3',kind:1},{url:'https://example-atelier.example/p/4',kind:0}]
+ assert.deepEqual(buyerNavigation(plain,home).navigation_hints,expected)
+ assert.deepEqual(buyerNavigation(marked,home).navigation_hints,expected)
+})
+
 test('#2251 hidden ancestor and hidden child text do not create visible-label hints',()=>{
  const markup='<nav hidden><a href="/p/243">Team</a></nav><a href="/p/244"><span hidden>Team</span></a><a href="/p/245"><span>Team</span></a>'
  const nav=buyerNavigation(markup,home)
