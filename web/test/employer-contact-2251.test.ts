@@ -414,3 +414,60 @@ for (const wording of ['is Advisor at West Institute', 'is employed by West Inst
   const page = { url, title: 'Team', page_age: null, text: `Alex Ellis ${wording} and Director at Harbor Works. ${email}` }
   assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, expected)
 })
+
+test('#2251 a proposed outside domain cannot bypass first-pass employer refusal', async () => {
+  const { checkEmailSource } = await import('../lib/discover/check.ts')
+  const url = 'https://harbor-works.example/team', email = 'alex@westinstitute.example'
+  const lead = { company: 'Harbor Works', domain: 'westinstitute.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url }
+  const page = { url, title: 'Harbor Works Team', page_age: null, text: `Harbor Works Team. Alex Ellis Director at West Institute ${email}` }
+  assert.equal((await checkEmailSource(lead, [page])).email, null)
+})
+
+for (const [email, expected] of [['alex@westinstitute.example', null], ['alex@harborworks.example', 'alex@harborworks.example']] as const) test(`#2251 a proposed later title preserves both affiliations for ${email}`, () => {
+  const url = 'https://harbor-works.example/team'
+  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: null } as never
+  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
+  const page = { url, title: 'Team', page_age: null, text: `Alex Ellis, Advisor at West Institute and Director at Harbor Works. ${email}` }
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, expected)
+})
+
+for (const format of ['markdown', 'html']) test(`#2251 a ${format} nested contact heading retains its speaker without crossing to another person`, async () => {
+  const { markdownPlain, markdownSections } = await import('../lib/section-evidence.ts')
+  const url = 'https://harbor-works.example/conference', email = 'alex@other.example'
+  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: null } as never
+  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
+  const markdown = `# Conference\n## Speakers\n### Alex Ellis\n#### Contact\nDirector ${email}\n### Morgan Vale\n#### Contact\nDirector morgan@elsewhere.example`
+  const page = format === 'html' ? seenPage(url, { ...htmlToText(`<title>Conference</title><h2>Speakers</h2><h3>Alex Ellis</h3><h4>Contact</h4><p>Director ${email}</p><h3>Morgan Vale</h3><h4>Contact</h4><p>Director morgan@elsewhere.example</p>`, true), retrievedAt: 1 }) : { url, title: 'Conference', page_age: null, text: markdownPlain(markdown), heading_sections: markdownSections(markdown) }
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
+  const other = { ...candidate, email: 'morgan@elsewhere.example' }
+  assert.equal(verifyContact(lead, other, new Map([[url, page]])).email, null)
+})
+
+test('#2251 Markdown speaker evidence preserves underscores in the published mailbox', async () => {
+  const { markdownPlain, markdownSections } = await import('../lib/section-evidence.ts')
+  const url = 'https://harbor-works.example/conference', email = 'alex_ellis@other.example'
+  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: null } as never
+  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
+  const markdown = `# Conference\n## Speakers\n**Alex Ellis** Director ${email}`
+  const page = { url, title: 'Conference', page_age: null, text: markdown, heading_sections: markdownSections(markdown) }
+  assert.equal(markdownPlain(markdown).includes(email), true)
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
+})
+
+test('#2251 a proposed outside domain cannot bypass people-pass employer refusal', () => {
+  const url = 'https://harbor-works.example/team', email = 'alexellis@westinstitute.example'
+  const lead = { company: 'Harbor Works', domain: 'westinstitute.example', person: null } as never
+  const candidate = { domain: 'westinstitute.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
+  const page = { url, title: 'Harbor Works Team', page_age: null, text: `Harbor Works Team. Alex Ellis Director at West Institute ${email}` }
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
+})
+
+test('#2251 a nested staff contact stays available after an unrelated speaker section', async () => {
+  const { markdownSections } = await import('../lib/section-evidence.ts')
+  const url = 'https://harbor-works.example/team', email = 'alex_ellis@other.example'
+  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: null } as never
+  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
+  const text = `# Harbor Works\n## Speakers\n### Morgan Vale\n#### Contact\nDirector morgan@elsewhere.example\n## Our Staff\n### Alex Ellis\n#### Contact\nDirector ${email}`
+  const page = { url, title: 'Team', page_age: null, text, heading_sections: markdownSections(text) }
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, email)
+})

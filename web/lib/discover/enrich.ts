@@ -537,6 +537,7 @@ function employerChecks(lead: Pick<DiscoveredLead, 'company'>, domain: string | 
     const pattern=role?new RegExp(`\\b${role}\\s+(at|with|for|of)\\s+(?:the\\s+)?([^.;\\n]{2,120})`,'i'):null
     const stated=/^\s*(?:is\s+(?!employed\b)(?:an?\s+)?(?!former\b|retired\b|emeritus\b)(?:[\p{L}\d'’-]+\s+){1,8}?(at|with|for|of)|works\s+(at|for)|is\s+employed\s+(by))\s+(?:the\s+)?([^.;\n]{2,120})/iu
     const listed=/^\s*[,–—-]\s*(?!former\b|retired\b|emeritus\b)(?:[\p{L}\d'’-]+\s+){1,8}?(at|with|for|of)\s+(?:the\s+)?([^.;\n]{2,120})/iu
+    const bare=/^\s*(?!former\b|retired\b|emeritus\b)(?:[\p{L}\d'’-]+\s+){1,8}?(at|with|for|of)\s+(?:the\s+)?([^.;\n]{2,120})/iu
     const addresses=/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g
     return [...aroundName(page.text,buyer,300)].some(({before,after})=>{
       const next=[...after.toLowerCase().matchAll(addresses)][0]
@@ -544,9 +545,10 @@ function employerChecks(lead: Pick<DiscoveredLead, 'company'>, domain: string | 
       const leading=previous?.[0]===address&&/^[\s|,;:–—-]*$/u.test(before.slice(previous.index+previous[0].length))
       if(next?.[0]!==address&&!leading)return false
       const sentence=(next?after.slice(0,next.index):after).split(/(?<=[.!?])\s+/u)[0]
-      const direct=pattern?.exec(sentence),description=direct?null:stated.exec(sentence),compact=direct||description?null:listed.exec(sentence)
-      const relation=direct?.[1]??description?.[1]??description?.[2]??description?.[3]??compact?.[1]
-      const affiliations=(direct?.[2]??description?.[4]??compact?.[2]??'').split(/\s+(?:and|or)\s+(?=(?:[\p{L}\d'’-]+\s+){1,8}(?:at|with|for|of)\s)/iu)
+      const description=stated.exec(sentence),compact=description?null:listed.exec(sentence),opening=description||compact?null:bare.exec(sentence)
+      const direct=description||compact||opening?null:pattern?.exec(sentence)
+      const relation=description?.[1]??description?.[2]??description?.[3]??compact?.[1]??opening?.[1]??direct?.[1]
+      const affiliations=(description?.[4]??compact?.[2]??opening?.[2]??direct?.[2]??'').split(/\s+(?:and|or)\s+(?=(?:[\p{L}\d'’-]+\s+){1,8}(?:at|with|for|of)\s)/iu)
       const label=fold(getDomainWithoutSuffix(address.split('@')[1]??'')).replace(/[^a-z0-9]/g,'')
       const parsed=affiliations.flatMap((affiliation, index)=>{
         const next=index ? /^(?:[\p{L}\d'’-]+\s+){1,8}?(at|with|for|of)\s+(?:the\s+)?(.+)$/iu.exec(affiliation) : null
@@ -566,9 +568,14 @@ function employerChecks(lead: Pick<DiscoveredLead, 'company'>, domain: string | 
   return { schemaPeople, schemaEmployer, otherEmployer }
 }
 
+function establishedBuyerDomain(company: string, domain: string | null, seen: ReadonlyMap<string, SeenPage>): string | null {
+  return domain && [...seen.values()].some(page => host(page.url) === domain && page.text && (siteNamesCompany(company, domain, page.text) || verifiedCompanyNames(company, domain, seen, false).length > 1)) ? domain : null
+}
+
 export function hasContraryEmployer(lead: Pick<DiscoveredLead, 'company' | 'domain' | 'person' | 'title' | 'email_source_url' | 'person_source_url'>, address: string, seen: ReadonlyMap<string, SeenPage>): boolean {
-  if (!lead.person || address.split('@')[1]?.toLowerCase() === lead.domain?.toLowerCase()) return false
-  const { otherEmployer } = employerChecks(lead, lead.domain, lead.title, seen)
+  const domain = establishedBuyerDomain(lead.company, lead.domain, seen)
+  if (!lead.person || address.split('@')[1]?.toLowerCase() === domain?.toLowerCase()) return false
+  const { otherEmployer } = employerChecks(lead, domain, lead.title, seen)
   return [lead.email_source_url, lead.person_source_url].some(url => otherEmployer(url, lead.person!, address.toLowerCase()))
 }
 
@@ -592,12 +599,13 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
   const title = candidate.title
   const entries = !personPage ? [] : ownPage(candidate.person_source_url)
     ? [personPage] : personPage.split(/\r?\n[ \t]*\r?\n/)
-  const { schemaPeople, schemaEmployer, otherEmployer } = employerChecks(lead, domain, title, seen)
+  const establishedDomain = establishedBuyerDomain(lead.company, domain, seen)
+  const { schemaPeople, schemaEmployer, otherEmployer } = employerChecks(lead, establishedDomain, title, seen)
   const schemaPerson=person&&isPersonName(person)&&title&&schemaPeople(candidate.person_source_url).some(record=>samePerson(person,record.name)&&record.role&&containsPhrase(record.role.replace(/&/g,' and '),title.replace(/&/g,' and '))&&!/\b(?:former|retired|emeritus|assistant to)\b/i.test(record.role)&&schemaEmployer(record.employer,candidate.person_source_url))
   const employerEvidence=new Map<string,boolean>()
   const crossDomainAllowed=(address:string,buyer:string,urls:(string|null)[])=>{
     const addressDomain=address.split('@')[1]??''
-    if(addressDomain===domain)return true
+    if(addressDomain===establishedDomain)return true
     if(CONSUMER_MAIL.test(addressDomain))return false
     return !urls.some(url=>{
       if(!url)return false

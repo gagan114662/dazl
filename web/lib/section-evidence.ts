@@ -6,18 +6,21 @@ export const externalHeading = (heading: string): boolean => /^(?:(?:our|industr
 
 // Keep the nearest relevant heading for each non-overlapping section of the page.
 export function sectionEvidence(source: string, headings: Heading[], plain: (value: string) => string): { heading: string; text: string }[] {
-  const stack: { level: number; label: string }[] = []
+  const stack: { level: number; label: string; relevant: boolean }[] = []
   return headings.flatMap((heading, i) => {
     while (stack.length && stack[stack.length - 1].level >= heading.level) stack.pop()
-    const label = plain(heading.label)
-    if (externalHeading(label) || ownStaffHeading(label)) stack.push({ level: heading.level, label })
-    const owner = stack[stack.length - 1]?.label
-    const text = owner && plain(source.slice(label === owner ? heading.end : heading.start, headings[i + 1]?.start ?? source.length))
-    return owner && text ? [{ heading: owner, text }] : []
+    const label = plain(heading.label), relevant = externalHeading(label) || ownStaffHeading(label)
+    stack.push({ level: heading.level, label, relevant })
+    const owner = stack.findLastIndex(item => item.relevant)
+    if (owner < 0) return []
+    const context = stack.slice(owner + 1).map(item => item.label).join(' ')
+    const body = plain(source.slice(heading.end, headings[i + 1]?.start ?? source.length))
+    const text = [context, body].filter(Boolean).join(' ')
+    return text ? [{ heading: stack[owner].label, text }] : []
   })
 }
 
-export const markdownPlain = (value: string): string => value.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/^#{1,6}\s*/gm, '').replace(/[*_`]{1,3}/g, '').replace(/[^\S\n]+/g, ' ').replace(/ ?\n[ \n]*/g, '\n').trim()
+export const markdownPlain = (value: string): string => value.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/^#{1,6}\s*/gm, '').split(/([a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})/gi).map((part, i) => i % 2 ? part : part.replace(/[*_`]{1,3}/g, '')).join('').replace(/[^\S\n]+/g, ' ').replace(/ ?\n[ \n]*/g, '\n').trim()
 
 export function markdownSections(value: string): { heading: string; text: string }[] {
   const headings = [...value.matchAll(/^(#{1,6})[ \t]+([^\n]+)$/gm)].map(heading => ({ level: heading[1].length, start: heading.index, end: heading.index + heading[0].length, label: heading[2] }))
