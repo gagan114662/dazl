@@ -192,7 +192,7 @@ test('#1701 the scheduler tick rejects a saved lead whose proof page has gone si
 })
 
 // Ziggy's review of the tick step: twenty slow sites read one after another could hold the tick's lease, which also sends follow-ups, for minutes.
-test('#1701 the tick stops reading proof pages at its time limit when sites never answer, and acts on no page that answers after it', async () => {
+test('#1701 the tick stops reading proof pages at its time limit when sites never answer, and acts on no page that answers after it', { timeout: 10_000 }, async () => {
   const { rejectGoneProof, PROOF_GONE_REASON } = await import('../lib/proof-backfill.ts')
   const { AUDIT_DDL } = await import('../lib/audit.ts')
   const raw = new Database(':memory:')
