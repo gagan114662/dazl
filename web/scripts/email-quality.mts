@@ -5,7 +5,7 @@
 // Each input line is JSON with email, source and seen_at (seconds), and optionally website and person; other fields are kept as they are.
 // <domains.jsonl> keeps every finished mail-server reading, one per line, appended as it is taken: a run that stops and is started again
 // asks again only what it did not finish, and a reading older than 30 days is retaken. An output name ending in .gz is written compressed
-// (measured on 10,000 base listings: about 514 MB a million addresses plain, 68 MB compressed). The counts go to standard output and carry no
+// (measured on 10,000 base listings: about 514 MB a million addresses plain, 66 MB compressed). The counts go to standard output and carry no
 // address. The files hold addresses: keep them on the search host, never in this repository or a shared CI artifact.
 import { createReadStream, createWriteStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { createInterface } from 'node:readline'
