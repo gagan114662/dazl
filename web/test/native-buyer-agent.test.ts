@@ -487,7 +487,9 @@ for(const mode of ['local research','country verifier'] as const)test(`the outag
   })
  }
  const real=globalThis.fetch,realInfo=console.info;const planEvents:Array<Record<string,unknown>>=[];const docs=[{url:'https://fallback.fixture.test/team',title:'Fallback Offices',snippet:'Fallback Offices operates an Oakville office for forty staff.'}];let plans=0
- const offer='Blue Orchard catering pilot', query='Heads of operations at offices planning the Sealed Expansion'
+ const offer='Blue Orchard catering pilot', query='Heads of operations at offices planning the Sealed Meridian rollout'
+ const privateWords=[...`${offer} ${query}`.matchAll(/[a-z]{4,}/gi)].map(([word])=>word)
+ const privateText=new RegExp(`\\b(?:${privateWords.join('|')})\\b`,'i')
  const venueListing='https://requests.fixture.test/notices'
  const text=legacy?docs[0].snippet:docs[0].title+'. Dana Ruiz, Office Manager. dana.ruiz@fallback.fixture.test. '+docs[0].snippet
  const publicQueries:string[]=[], publicSearchBodies:string[]=[], unexpectedRequests:string[]=[]
@@ -503,7 +505,7 @@ for(const mode of ['local research','country verifier'] as const)test(`the outag
    publicSearchBodies.push(body)
    const {queries}=JSON.parse(body) as {queries:string[]}
    publicQueries.push(...queries)
-   return Response.json(Object.fromEntries(queries.map(q=>[q,docs])))
+   return Response.json(Object.fromEntries(queries.map(q=>[q,q===`${place} business directory`?docs:[]])))
   }
   if(u.href===docs[0].url&&method==='GET'&&!init?.body)return new Response(`<article>${text}</article>`,{headers:{'Content-Type':'text/html'}})
   if(u.href!=='http://hermes.fixture.test:8900/api/hermes/analyze'||method!=='POST'){
@@ -533,7 +535,7 @@ for(const mode of ['local research','country verifier'] as const)test(`the outag
    return url===docs[0].url?{...docs[0],text,page_age:null}:null
   },onPlan:p=>{locations.push(p.location)},onLeadVerified:l=>{saved.push(l.company)}}))
   t.diagnostic(`Public search received ${publicQueries.length} queries; company planning made ${plans} attempts; ${saved.length} company was published from the fixture page.`)
-  assert.ok(!/Blue Orchard|Sealed Expansion|Heads? of operations/i.test(publicSearchBodies.join('\n')),'public search bodies contain no private fixture text')
+  assert.equal(publicSearchBodies.join('\n').match(privateText)?.[0],undefined,'public search bodies contain no private fixture words')
   assert.equal(venueReads,0,'the fallback does not read the planned request board')
   assert.deepEqual(unexpectedRequests,[])
   assert.ok(publicQueries.some(q=>q.includes('business directory'))&&publicQueries.every(q=>q.includes(place)),'all public queries use the independent geography')
@@ -541,7 +543,7 @@ for(const mode of ['local research','country verifier'] as const)test(`the outag
   assert.ok(publicQueries.every(q=>!q.includes(docs[0].title)),'the fallback does not run company-specific follow-up searches')
   assert.equal(r.stop,'end_turn',r.note??'');assert.deepEqual(saved,[docs[0].title]);assert.equal(plans,2,'one retry, then the failed planning source is skipped');assert.deepEqual(locations,[place],'separate geography survives the planning-source fallback')
   assert.equal(planEvents.length,1)
-  assert.doesNotMatch(JSON.stringify(planEvents),/Oakville|Canada|Blue Orchard|Sealed Expansion/i)
+  assert.doesNotMatch(JSON.stringify(planEvents),/Oakville|Canada|Blue Orchard|Sealed Meridian/i)
  }finally{globalThis.fetch=real;console.info=realInfo}
 })
 
