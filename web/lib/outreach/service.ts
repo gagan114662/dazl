@@ -23,7 +23,7 @@ import { norm, replySafetyStale } from './store.ts'
 import { domainReviewFor } from './domain-review.ts'
 import { deliverabilityBlocked, type RouteRow } from './contact-route.ts'
 import { classifyPurpose, pickCrawledEmail, addressCitationUrl, draftEvidenceUrls } from './published-email.ts'
-import { discoverContact, discoverLikelyEmail, emailOnCompanySite, discoverProofHold, discoverPublicBodyHeld } from '../discover/card.ts'
+import { discoverContact, discoverLikelyEmail, emailOnCompanySite, discoverProofHold, discoverPublicBodyHeld, profileFitScore } from '../discover/card.ts'
 import { discoverLeadSql, discoverNoTable, discoverStatesFromRows, discoverStoredLeadSql, type DiscoverLeadRow, type DiscoverStoredRow } from '../discover/state-db.ts'
 import { personalMailbox } from './work-mailbox.ts'
 import { isGenericInbox } from './generic-inbox.ts'
@@ -41,6 +41,7 @@ import { sendSmtpMessage, SmtpDeliveryError } from '../email/smtp-connect.ts'
 import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
 import { domainConfirmed, domainRelationship } from '../signals/domain-basis.ts'
 import { accountHost } from '../scan/company-identity.ts'
+import { registrable } from '../verifier/text.ts'
 import { COMPANY_FIRST_ROLE_LABEL } from '../people/company-first-published-display.ts'
 import { isNamedOwnMailbox } from '../connectors/strict-own-contacts.ts'
 import { contextLabel } from './contact-context.ts'
@@ -820,6 +821,24 @@ export function playOfferRow(db: Database.Database, tenantId: string, leadId: st
   } catch (e) { if (isMissingSchema(e)) return null; throw e }
 }
 
+// The qualify step's deciding sentence (lib/search/buyer-research-agent.ts checkedQualification: one whole sentence printed on a page
+// it read for this company), stored as "MATCH 95/100: <sentence>" beside that page. The draft opens with it when the lead's saved line
+// says nothing it can tell back (composeDraftCopy), which takes it only from the company's own site, so the best grade is chosen
+// among those: a better grade read on a directory would otherwise hide the own-site sentence.
+function fitSentence(db: Database.Database, tenantId: string, leadId: string, companyDomain: string | null | undefined): { fit_quote: string | null; fit_url: string | null } {
+  const site = registrable(companyDomain ?? '')
+  let best: { value: string; source_url: string; score: number } | null = null
+  try {
+    const rows = !site ? [] : db.prepare(`SELECT value, source_url FROM lead_enrichments
+      WHERE tenant_id = ? AND lead_id = ? AND connector = 'discover' AND kind = 'qualification'`).all(tenantId, leadId) as { value: string; source_url: string }[]
+    for (const r of rows) {
+      const score = registrable(r.source_url ?? '') === site ? profileFitScore({ qualification: r.value }) : null
+      if (score !== null && (!best || score > best.score)) best = { ...r, score }
+    }
+  } catch (e) { if (!isMissingSchema(e)) throw e }
+  return best ? { fit_quote: best.value.replace(/^MATCH \d{1,3}\/100:\s*/, ''), fit_url: best.source_url } : { fit_quote: null, fit_url: null }
+}
+
 function createDraftInner(db: Database.Database, tenantId: string, leadId: string, businessName: string, manual = false, likely = false): string {
   const { lead, to, test } = draftChecks(db, tenantId, leadId, manual, likely)
   // What this lead's play sells (lib/scan/play-offer-text.ts draftOffer): the offer reviewed for the play, else the one
@@ -842,7 +861,7 @@ function createDraftInner(db: Database.Database, tenantId: string, leadId: strin
   if (publicBody) throw new OutreachError('public_sector_non_buyer')
   let t: ReturnType<typeof composeDraftCopy>
   try {
-    t = composeDraftCopy(lead, businessName, r.pitch ?? '')
+    t = composeDraftCopy({ ...lead, ...fitSentence(db, tenantId, lead.id, lead.company_domain) }, businessName, r.pitch ?? '')
   } catch (error) {
     if (error instanceof DraftCopyError) throw new OutreachError(error.code)
     throw error
