@@ -1,7 +1,7 @@
-"""Company websites for the fast company read (#2550): each company's home page and up to three of its own team, about and contact
-pages, many sites at once, with no model call. It runs on the search host beside the company base (ops/company_base.py), whose list
-gives the websites. It reads as the contact crawler (ops/contact_crawler.py) and the search's own crawl do, under their user agent:
-robots.txt obeyed (one that fails on its server means the site is not read; a missing one means no rule), one request every 2 s to a
+"""Company websites for the fast company read (#2550): each company's home page and up to three of its own team, legal notice, about
+and contact pages, many sites at once, with no model call. It runs on the search host beside the company base (ops/company_base.py),
+whose list gives the websites. It reads as the contact crawler (ops/contact_crawler.py) and the search's own crawl do, under their user
+agent: robots.txt obeyed (one that fails on its server means the site is not read; a missing one means no rule), one request every 2 s to a
 site or as far apart as its robots.txt asks, and a site that moved to another owner's domain not read.
 
 Every page is kept whole, as the HTML the site sent: on-page email reading needs what a text conversion drops (mailto and tel links,
@@ -46,9 +46,16 @@ HTML_TYPES = ('text/html', 'application/xhtml+xml', '')
 TEXT_TYPES = HTML_TYPES + ('text/plain',)
 MOVED = (301, 302, 303, 307, 308)
 FALLBACK = ('tls_error', 'unreachable', 'disconnected', 'timeout')  # https failures http may not share; no address fails both
-# A link's last path segment, its separators and page ending dropped, naming the page as a whole: /contact-us/, /aboutus.html and
-# /meet-the-team/ are read, /services/contact-lenses/ and /blog/people-of-the-year/ are not.
-LINK = re.compile(r'(?:meet)?(?:our|the)?(?:(team|staff|people)|about|contacts?)(?:us|me|page|info|form|members)?')
+# A link's last path segment, its separators and page ending dropped, naming the page as a whole, in the contact crawler's languages
+# (English, German, French, Spanish, Italian, Portuguese, Dutch, Arabic): /contact-us/, /aboutus.html, /meet-the-team/, /impressum/,
+# /mentions-legales/ and /nuestro-equipo/ are read, /services/contact-lenses/, /blog/people-of-the-year/ and /kontaktlinsen/ are not.
+# People pages and legal notices go first: a legal notice names who runs the company and how to reach them.
+PEOPLE = r'team|staff|people|leadership|management|[eé]quip[eo]|ansprechpartner|mitarbeiter|whoweare|فريق(?:نا|العمل)?'
+LEGAL = r'impressum|imprint|legalnotice|mentionsl[eé]gales|avisolegal|notelegali|colofon'
+CONTACT = r'contacts?|contactez(?:nous)?|kontakt|contactos?|contatos?|contatti|getintouch|تواصل(?:معنا)?|اتصل(?:بنا)?'
+ABOUT = r'about|[uü]beruns|ueberuns|quisommesnous|chisiamo|qui[eé]nessomos|quemsomos|sobre(?:nosotros|n[oó]s)?|overons|مننحن'
+LINK = re.compile(rf'(?:meet)?(?:our|the|l|notre|nos|nuestro|nuestra|unser|unsere|ons|nossa|nosso)?'
+                  rf'(?:(?P<first>{PEOPLE}|{LEGAL})|{CONTACT}|{ABOUT})(?:us|me|page|info|form|members)?')
 PAGE_END = re.compile(r'\.(?:html?|php|aspx?|jsp)$')
 CHARSET = re.compile(rb'<meta[^>]+charset\s*=\s*["\']?([\w.:-]+)', re.I)
 
@@ -264,7 +271,8 @@ def same_owner(listed, landed):
 
 
 def team_links(html, url):
-    """The site's own team, about and contact pages linked from this page, people pages first, at most SUBPAGES."""
+    """The site's own team, legal notice, about and contact pages linked from this page, people pages and legal notices first, at
+    most SUBPAGES."""
     host, links = urlsplit(url).hostname, []
     for href in re.findall(r'href=["\']([^"\'#]+)', html):
         try:
@@ -272,17 +280,17 @@ def team_links(html, url):
             parts = urlsplit(link)
         except ValueError:
             continue
-        name = re.sub(r'[-_\s]+', '', PAGE_END.sub('', unquote(parts.path).rstrip('/').rsplit('/', 1)[-1].lower()))
+        name = re.sub(r"[-_\s'\u2019]+", '', PAGE_END.sub('', unquote(parts.path).rstrip('/').rsplit('/', 1)[-1].lower()))
         named = LINK.fullmatch(name)
         if parts.scheme in ('http', 'https') and parts.hostname == host and named and link != url and link not in (l for _, l in links):
-            links.append((named.group(1) is None, link))
+            links.append((named.group('first') is None, link))
     links.sort(key=lambda found: (found[0], len(found[1])))
     return [link for _, link in links[:SUBPAGES]]
 
 
 async def read_site(website, fetch, sleep=asyncio.sleep):
-    """Read one company's website, over https unless only http answers: its robots.txt, its home page, then its own team, about and
-    contact pages, one request at a time. fetch(url) gives a Page.
+    """Read one company's website, over https unless only http answers: its robots.txt, its home page, then its own team, legal notice,
+    about and contact pages, one request at a time. fetch(url) gives a Page.
     Returns {'status': 'read' or why not, 'url': where the home page was read, 'pages': [{'url', 'html'}]}, home page first."""
     listed = website if '://' in website else 'https://' + website
     owner, rules, state = urlsplit(listed).hostname or '', {}, {'asked': False, 'gap': GAP}
