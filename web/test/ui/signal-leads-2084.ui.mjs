@@ -58,7 +58,7 @@ test('#2084: a completed search renders its actual actionable signal status', as
     const panel = notice.locator('..')
     const text = await panel.innerText()
     assert.match(text, /Eröffnet einen neuen Standort/)
-    assert.match(text, /the search model receives this wording as written if the search runs/)
+    assert.match(text, /dazl searched for this as you wrote it/)
     assert.match(text, /no lead is counted as proven by it/)
     assert.equal(await panel.getByRole('link').getAttribute('href'), '/app/business')
   } finally {

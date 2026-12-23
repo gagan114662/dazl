@@ -15,7 +15,7 @@ import { signalReadings } from '../lib/scan/targeting.ts'
 import { scanOutcome } from '../lib/scan/scan-outcome.ts'
 
 const wording = 'Eröffnet einen neuen Standort'
-const reviewedNote = `“${wording}”: the search model receives this wording as written if the search runs. It could not be turned into a condition dazl checks, so no lead is counted as proven by it; reword it to have it checked`
+const reviewedNote = `“${wording}”: dazl searched for this as you wrote it, but couldn't turn it into something it can check on each lead. Try rewording it.`
 
 test('#2084: a saved reviewed signal is attributed to the model without claiming that a pending search ran', async () => {
   const raw = new Database(':memory:')
@@ -54,7 +54,7 @@ test('#2084: a saved reviewed signal is attributed to the model without claiming
     await db.run('UPDATE scan_jobs SET icp_inferred = 0, query = ? WHERE id = ?', ['Independent firms', id])
     assert.deepEqual((await readScanStatus(db, 'A', id))?.outcome.wordings?.[1], {
       text: wording, path: 'unread', negated: null,
-      note: `“${wording}”: this wording couldn't be turned into a search; try rewording it`,
+      note: `“${wording}”: dazl didn't search for this wording. Try rewording it.`,
     })
   } finally {
     await db.close()
@@ -94,7 +94,7 @@ test('#2084: an outcome carries the saved signal paths without changing the rest
     ['Vertriebsteam wird aufgebaut', 'search_model', null],
     ['équipe commerciale en construction', 'unread', null],
   ])
-  assert.equal(readings[3].note, '“Vertriebsteam wird aufgebaut”: the search model receives this wording as written if the search runs. It could not be turned into a condition dazl checks, so no lead is counted as proven by it; reword it to have it checked')
+  assert.equal(readings[3].note, '“Vertriebsteam wird aufgebaut”: dazl searched for this as you wrote it, but couldn\'t turn it into something it can check on each lead. Try rewording it.')
   assert.equal(readings[4].note, '“équipe commerciale en construction”: this wording couldn\'t be turned into a search; try rewording it')
   for (const r of readings.slice(0, 3)) assert.equal(r.note, undefined)
   const record = { id: 'j1', status: 'done', error: null, candidates: 3, verified: 2, needs_review: 1, dropped: 0, lead_count: 3 }

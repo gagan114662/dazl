@@ -10,7 +10,7 @@ test('#2084: a separately reviewed signal records the search-model path', () => 
     text: wording,
     path: 'search_model',
     negated: null,
-    note: `“${wording}”: the search model receives this wording as written if the search runs. It could not be turned into a condition dazl checks, so no lead is counted as proven by it; reword it to have it checked`,
+    note: `“${wording}”: dazl searched for this as you wrote it, but couldn't turn it into something it can check on each lead. Try rewording it.`,
   })
   assert.equal(signalReadings('Independent firms', icp)[0].path, 'unread')
 })

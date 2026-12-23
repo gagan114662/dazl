@@ -436,8 +436,8 @@ export type { SignalPath, SignalReading } from './signal-wordings.ts'
 export const MAX_SIGNAL_READINGS = 20
 // the request as the search's model receives it is cut at this length (lib/discover/agent.ts userMessage)
 const REQUEST_SENT_CHARS = 1000
-export const UNREAD_WORDING = (text: string): string => `“${text}”: this wording couldn't be turned into a search; try rewording it`
-const SENT_AS_WRITTEN = (text: string): string => `“${text}”: the search model receives this wording as written if the search runs. It could not be turned into a condition dazl checks, so no lead is counted as proven by it; reword it to have it checked`
+export const UNREAD_WORDING = (text: string): string => `“${text}”: dazl didn't search for this wording. Try rewording it.`
+export const SENT_AS_WRITTEN = (text: string): string => `“${text}”: dazl searched for this as you wrote it, but couldn't turn it into something it can check on each lead. Try rewording it.`
 export function signalReadings(query: string | null | undefined, icp: string | null | undefined, reviewed: readonly string[] = [], showUnreadNote = true): SignalReading[] {
   let list: unknown = []
   try { list = icp ? (JSON.parse(icp) as { signals?: unknown } | null)?.signals ?? [] : [] } catch { list = [] }

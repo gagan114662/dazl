@@ -73,7 +73,7 @@ test('#2084 #1862 #1727 #1042: rendered notices belong to the current job and we
   assert.equal(signalCount(signalHtml), 1)
   const signalSection = signalHtml.match(/<section[^>]*data-testid="signal-notes"[\s\S]*?<\/section>/)?.[0] ?? ''
   assert.ok(signalSection.includes(wording))
-  assert.ok(signalSection.includes('the search model receives this wording as written if the search runs'))
+  assert.ok(signalSection.includes('dazl searched for this as you wrote it'))
   assert.ok(signalSection.includes('href="/app/business"'))
   assert.equal(signalCount(renderLeads({ ...base, outcomeNotes: { ...notes, job: other } })), 0, 'signal for another job')
   for (const status of ['', 'loading', 'pending', 'queued', 'running', 'enriching', 'failed']) assert.equal(signalCount(renderLeads({ ...base, status })), 0, `signal while ${status || 'unset'}`)
