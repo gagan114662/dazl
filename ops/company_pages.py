@@ -402,9 +402,10 @@ class Cache:
         return None if row is None else site(row)
 
     def pages(self, host):
-        """The pages of a site that was read, each with the time it was read (what ops/company_base.py Base(pages=...) reads)."""
+        """The pages of a site, each with the time it was read (what ops/company_base.py Base(pages=...) reads). A site read_site
+        could not read keeps no pages."""
         found = self.get(host)
-        return [{**page, 'read_at': found['read_at']} for page in found['pages']] if found and found['status'] == 'read' else []
+        return [{**page, 'read_at': found['read_at']} for page in found['pages']] if found else []
 
     def sites(self):
         """(host, its row as get gives it) for every site, in host order."""

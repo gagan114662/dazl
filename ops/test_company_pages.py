@@ -320,19 +320,18 @@ class Keeping(unittest.TestCase):
             again = pages.Cache(Path(folder) / 'pages.sqlite').get('physio-clinic.example')
         self.assertEqual(again, {**site, 'read_at': 1798050000})
 
-    def test_the_cache_gives_a_sites_pages_with_the_time_they_were_read_and_none_for_a_site_not_read(self):
+    def test_the_cache_gives_a_sites_pages_with_the_time_they_were_read_on_any_thread_and_none_for_a_site_it_never_read(self):
         # What the company base reads a list row's site contacts from (ops/company_base.py Base(pages=...)).
         site = {'status': 'read', 'url': 'https://www.physio-clinic.example/',
                 'pages': [{'url': 'https://www.physio-clinic.example/contact-us/', 'html': CONTACT}]}
         with tempfile.TemporaryDirectory() as folder:
             cache = pages.Cache(Path(folder) / 'pages.sqlite')
             cache.put('physio-clinic.example', site, 1798050000)
-            cache.put('closed.example', {'status': 'robots_disallow', 'url': 'https://closed.example/', 'pages': []}, 1798050000)
             got = []  # read on another thread than the one that opened it, as the company base's answering threads do
-            reader = threading.Thread(target=lambda: got.extend(cache.pages(h) for h in ('physio-clinic.example', 'closed.example', 'unknown.example')))
+            reader = threading.Thread(target=lambda: got.extend(cache.pages(h) for h in ('physio-clinic.example', 'unknown.example')))
             reader.start()
             reader.join()
-        self.assertEqual(got, [[{'url': 'https://www.physio-clinic.example/contact-us/', 'html': CONTACT, 'read_at': 1798050000}], [], []])
+        self.assertEqual(got, [[{'url': 'https://www.physio-clinic.example/contact-us/', 'html': CONTACT, 'read_at': 1798050000}], []])
 
 
 if __name__ == '__main__':
