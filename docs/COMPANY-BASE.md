@@ -72,6 +72,10 @@ run at low priority. Every listing is read and every company kept; a page deep i
 | United States, food and drink | 1,861,476 | 1,290,752 | 88.0 | 1,618 MB | 972 MB | 109.6 MB |
 | Germany, services and business | 1,531,547 | 1,289,462 | 101.9 | 1,625 MB | 645 MB | 116.1 MB |
 
+Far past that, on the same box and limit (2026-12-23): 9,633,530 listings (US food, shops, services and business) made 6,612,593
+companies in 983 s, peak memory 1.9 GB and 11 GB of working disk. Every kind in the whole US (about 16 million listings) ran out of
+the 16 GB of working disk after 565 s and stopped with no list and no memory kill: memory stays bounded, disk and time do not.
+
 A search waits 90 s for its list. A list that takes longer is still made and kept, so the same question asked again gets it at once,
 but the first search goes on without it, and other searches' lists wait while it is made (one is made at a time).
 
