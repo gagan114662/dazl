@@ -36,12 +36,12 @@ export function companyList(v: unknown): CompanyList | null {
 }
 
 const registrable = (host: string) => getDomain(host, { allowPrivateDomains: true }) ?? host
-// The same company: one registrable domain, or one name under another ending where its home page moved (same_owner in
-// ops/contact_crawler.py). A page on any other site says nothing about this company, so nothing from it is shown.
-const sameName = (a: string, b: string) => registrable(a).split('.')[0] === registrable(b).split('.')[0]
-const pageOf = (v: unknown, site: string): { page: string; host: string } | null => {
+// The same company: one registrable domain, its private part included (same_owner in ops/company_pages.py, which reads a site over
+// http only where https fails). A page on any other site, one of the same name under another ending included, says nothing about
+// this company, so nothing from it is shown.
+const pageOf = (v: unknown, site: string): string | null => {
   const page = text(v, 500)
-  try { const url = new URL(page!); return url.protocol === 'https:' && sameName(url.hostname, site) ? { page: page!, host: url.hostname } : null } catch { return null }
+  try { const url = new URL(page!); return /^https?:$/.test(url.protocol) && registrable(url.hostname) === registrable(site) ? page! : null } catch { return null }
 }
 
 function siteContacts(v: unknown, site: string | null): SiteContacts | null {
@@ -50,11 +50,11 @@ function siteContacts(v: unknown, site: string | null): SiteContacts | null {
   if (!read || !/^\d{4}-\d{2}-\d{2}$/.test(read)) return null
   const items = (x: unknown) => (Array.isArray(x) ? x : []).filter(i => i && typeof i === 'object') as Record<string, unknown>[]
   const emails = items(s.emails).flatMap(e => {
-    const on = pageOf(e.page, site), address = text(e.address, 254)?.toLowerCase(), at = address?.split('@')[1]
-    if (!on || !address || !at || !/^[\w.+'-]+@[\w-]+(\.[\w-]+)+$/.test(address)) return []
-    return [registrable(site), registrable(on.host)].includes(registrable(at)) ? [{ address, page: on.page }] : []
+    const page = pageOf(e.page, site), address = text(e.address, 254)?.toLowerCase(), at = address?.split('@')[1]
+    if (!page || !address || !at || !/^[\w.+'-]+@[\w-]+(\.[\w-]+)+$/.test(address)) return []
+    return registrable(at) === registrable(site) ? [{ address, page }] : []
   })
-  const phones = items(s.phones).flatMap(p => { const on = pageOf(p.page, site), number = text(p.number, 40); return on && number ? [{ number, page: on.page }] : [] })
+  const phones = items(s.phones).flatMap(p => { const page = pageOf(p.page, site), number = text(p.number, 40); return page && number ? [{ number, page }] : [] })
   return { emails: emails.slice(0, 20), phones: phones.slice(0, 20), read }
 }
 
