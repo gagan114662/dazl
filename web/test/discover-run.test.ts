@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { runDiscovery } from '../lib/discover/run.ts'
-import type { DiscoverResult, DiscoveredLead } from '../lib/discover/agent.ts'
+import type { DiscoverInput, DiscoverResult, DiscoveredLead } from '../lib/discover/agent.ts'
 
 const lead = (company: string, o: Partial<DiscoveredLead> = {}): DiscoveredLead => ({ company, domain: null, signal: 'opening a new site', signal_date: '2026-10-14', evidence_url: `https://news.example/${company.toLowerCase().replace(/\W+/g, '-')}`, evidence_quote: `${company} said it is opening a new site`, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: '', ...o })
 const result = (leads: DiscoveredLead[], usd: number, unseen: string[] = []): DiscoverResult => ({ leads, seen: leads.filter(l => !unseen.includes(l.company)).map(l => ({ url: l.evidence_url, title: l.company, page_age: null, text: `On 14 October 2026 ${l.company} said it is opening a new site.` })), usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, searches: 5, requests: 1, usd }, stop: 'end_turn', model: 'm', note: null })
@@ -30,11 +30,14 @@ test('five shown leads on the first pass: no second pass; the people pass gets t
 })
 
 test('fewer than five shown: a second pass for different companies, when a pass of the same size still fits the budget', async () => {
-  const asked: (string[] | undefined)[] = []
-  const discover = async (i: { exclude?: string[] }) => { asked.push(i.exclude); return asked.length === 1 ? result([lead('A Co'), lead('B Co')], 0.4) : result([lead('B Co'), lead('C Co')], 0.4) }
+  const asked: DiscoverInput[] = []
+  const discover = async (input: DiscoverInput) => { asked.push(input); return asked.length === 1 ? result([lead('A Co'), lead('B Co')], 0.4) : result([lead('B Co'), lead('C Co')], 0.4) }
   const fits = await runDiscovery({ query: 'q' }, { maxUsd: 1 }, { apiKey: 'k', fetch: proofJudge, discover, enrich: null })
   assert.deepEqual([fits.passes, fits.usd, fits.leads.map(l => l.company)], [2, 0.8, ['A Co', 'B Co', 'C Co']], 'a company both passes return is kept once')
-  assert.deepEqual(asked, [undefined, ['A Co', 'B Co']])
+  assert.deepEqual(asked.map(input => [input.exclude, input.excludeAccounts]), [
+    [undefined, undefined],
+    [undefined, [{ company: 'A Co', company_domain: null }, { company: 'B Co', company_domain: null }]],
+  ])
   asked.length = 0
   const tight = await runDiscovery({ query: 'q' }, { maxUsd: 0.6 }, { apiKey: 'k', fetch: proofJudge, discover, enrich: null })
   assert.deepEqual([tight.passes, tight.usd], [1, 0.4], 'no room for a second pass: the first stands')

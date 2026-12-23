@@ -192,10 +192,9 @@ export function usd(u: Omit<DiscoverUsage, 'usd'>): number {
 export function userMessage(input: DiscoverInput, today: string, max: number): string {
   const profile = profileLines(input.profile, input.profileCarried === true, input.market)
   const accounts = (input.excludeAccounts ?? []).map(row => ({ name: str(row.company, 80), site: accountSite(row.company_domain) })).filter(row => row.name)
-  const scopedNames = new Set(accounts.map(row => row.name.toLowerCase()))
   const excluded = [...new Set([
+    ...(input.exclude ?? []).map(name => str(name, 80)).filter(Boolean),
     ...accounts.map(row => row.site ? `${row.name} (${row.site})` : `${row.name} (website unknown; exclude only a repeat without its own website)`),
-    ...(input.exclude ?? []).map(name => str(name, 80)).filter(name => name && !scopedNames.has(name.toLowerCase())),
   ])].slice(0, 80)
   const marketHint = [
     input.market?.country ? `Search market country ${input.market.country}. The request's specific places take precedence.` : '',
@@ -206,7 +205,7 @@ export function userMessage(input: DiscoverInput, today: string, max: number): s
     ...profile, marketHint,
     input.reviewedSignals?.length ? 'REVIEWED SIGNALS TO LOOK FOR: ' + JSON.stringify(input.reviewedSignals) : '',
     input.profile?.carry_exclude?.length ? `Mandatory exclusions (apply even when the profile above is background): ${input.profile.carry_exclude.map(c => str(c, 200)).filter(Boolean).join('; ')}` : '',
-    excluded.length ? `Already found, do not return these companies again: ${excluded.join('; ')}. Where a website is given, exclude only that organisation, not a namesake with a different own website.` : '',
+    excluded.length ? `Already found, do not return these companies again: ${excluded.join('; ')}. A bare name excludes every result with that name. A website entry alone excludes only that organisation, not a namesake with a different own website.` : '',
     `Return up to ${max} leads.`].filter(Boolean).join('\n')
 }
 
