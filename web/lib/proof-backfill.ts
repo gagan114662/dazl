@@ -102,9 +102,11 @@ export async function recheckDiscoveryProof(db: Db, { tenantId, execute, readPag
 // tick reads a few saved leads' proof each run, across workspaces (20 a tick: with a tick every 5 minutes that is about 5,800 reads a
 // day). It reads them in the order they were saved (leads.insert_seq, indexed) from where the last tick stopped, and starts again at
 // the first lead after the last, so the page that has waited longest since its last read goes first and every page is read before
-// any page is read twice; a random pick left many gone pages unread. Where the last tick stopped is one global row in work_queue_meta
-// (READ_POSITION: a lead's insert_seq, no tenant data). It moves past a lead only once every lead before it in the tick has answered,
-// so a page whose read the time limit cut off is the first one the next tick reads.
+// any page is read twice; a random pick left many gone pages unread. A lead that becomes readable behind the position (its scan
+// finished after the position passed it, or a person put it back) waits for the next round, so no page waits more than two rounds.
+// Where the last tick stopped is one global row in work_queue_meta (READ_POSITION: a lead's insert_seq, no tenant data). It moves
+// past a lead only once every lead before it in the tick has answered, so a page whose read the time limit cut off is the first one
+// the next tick reads. A write that throws leaves the position where it was, and the next tick reads the same leads again.
 // It rejects only a lead whose page is gone; a page that refuses the read (401/403) is left shown, because the scan already read
 // that page and a site that turns away automated reads usually still opens for the person. A lead a person put back with Undo is
 // not rejected again: that release is recorded only in the audit trail (app/api/leads/[lead]/quarantine/route.ts), which is read
@@ -158,8 +160,10 @@ export async function rejectGoneProof(db: Db, { limit = 20, fence, readPage = fe
           }, 'serializable')
         } catch (error) {
           // PostgreSQL aborts this serializable decision when Undo commits after the marker read. Do not retry the
-          // rejection: the next tick will see the durable release marker, while this tick leaves the lead as the person chose.
+          // rejection: the lead stays unread, so the read position does not move past it and a later read sees the durable
+          // release marker, while this tick leaves the lead as the person chose.
           if (db.kind !== 'pg' || !serializationConflict(error)) throw error
+          answered[at] = false
         }
         tally.rejected += rejected
       }

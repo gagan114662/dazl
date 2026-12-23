@@ -213,7 +213,7 @@ test('#1701 a PostgreSQL serialization conflict between recheck and Undo leaves 
   }
   const readPage: typeof fetchPublicHtml = async () => ({ error: 'blocked', status: 404 })
   assert.equal(await rejectGoneProof(pgConflict, { limit: 1, readPage, atOnce: 1 }), 0)
-  assert.deepEqual(isolations, ['serializable', undefined], 'the rejection is decided serializable, then the read position is written')
+  assert.deepEqual(isolations, ['serializable'], 'the rejection is decided serializable; the lead stays unread, so the read position is not moved past it')
 })
 
 // Live check on production, December 23: 35 saved leads whose proof page answered 404 or 410 were still shown, because each tick
@@ -249,12 +249,24 @@ test('#1701 the tick reads the saved proof pages that have waited longest first:
     for (let n = 0; n < 4; n++) await tick()
     assert.deepEqual(seen, ['page-1', 'page-2', 'page-3', 'page-4', 'page-5', 'page-6', 'page-7', 'page-8', 'page-1', 'page-2', 'page-3', 'page-4', 'page-5', 'page-6', 'page-7'])
 
-    // the time limit cuts off the read of the page next in line while later pages answer: that page is still the next tick's first
+    // the time limit cuts off one read while the pages before and after it answer: the tick moves past the page before it, and the
+    // page it cut off is the next tick's first
     seen.length = 0
-    const stalled: typeof fetchPublicHtml = url => url.endsWith('/page-8') ? (seen.push('page-8'), new Promise(() => {})) : readPage(url)
+    const stalled: typeof fetchPublicHtml = url => url.endsWith('/page-1') ? (seen.push('page-1'), new Promise(() => {})) : readPage(url)
     await rejectGoneProof(db, { limit: 3, readPage: stalled, atOnce: 2, budgetMs: 100 })
     await tick()
-    assert.deepEqual(seen, ['page-8', 'page-1', 'page-2', 'page-8', 'page-1', 'page-2'])
+    assert.deepEqual(seen, ['page-8', 'page-1', 'page-2', 'page-1', 'page-2', 'page-3'])
+
+    // a tick that loses its lease before it records where it stopped: the next tick reads the same pages again
+    seen.length = 0
+    await assert.rejects(rejectGoneProof(db, { limit: 3, readPage, atOnce: 1, fence: function* () { throw new Error('lease lost') } }), /lease lost/)
+    await tick()
+    assert.deepEqual(seen, ['page-4', 'page-5', 'page-6', 'page-4', 'page-5', 'page-6'])
+
+    // a tick whose limit is above the number of saved pages reads each page once, starting just after where the last tick stopped
+    seen.length = 0
+    await rejectGoneProof(db, { limit: 100, readPage, atOnce: 1 })
+    assert.deepEqual(seen, ['page-7', 'page-8', 'page-1', 'page-2', 'page-3', 'page-4', 'page-5', 'page-6'])
   } finally { raw.close() }
 })
 
