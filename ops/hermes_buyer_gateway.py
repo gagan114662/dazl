@@ -437,7 +437,8 @@ def codex_complete(payload, *, run=None, environ=None):
         print('codex_failed exit=%d reason=%s' % (done.returncode, 'limit' if limited else 'unavailable'), file=sys.stderr, flush=True)
         raise CodexFailed(429 if limited else 502)
     text = _research_message(done.stdout) if research else (done.stdout or '').strip()
-    if kind is not None:
+    # A kind with a schema answers one JSON object; a team read answers in lines (web/lib/search/team-read.ts).
+    if SCHEMAS.get(kind) is not None:
         try:
             if not isinstance(json.loads(text), dict):
                 raise ValueError

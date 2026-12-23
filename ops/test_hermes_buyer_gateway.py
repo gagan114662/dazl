@@ -458,6 +458,14 @@ class CodexTestRoute(unittest.TestCase):
         self.assertEqual(result['usage'], {'input_tokens': 0, 'output_tokens': 0})
         self.assertEqual(result['response'], '{"ok": true}')
 
+    def test_a_team_read_answer_in_lines_passes_where_a_kind_with_a_schema_must_be_json(self):
+        lines = 'person | 1 | Fixture Person | Partner | -\ninbox | 1 | info@fixture.example'
+        result, seen = self.run_codex({'prompt': 'Fixture pages', 'response_kind': 'buyer_team_read'}, stdout=lines)
+        self.assertNotIn('--output-schema', seen['command'])
+        self.assertEqual(result['response'], lines)
+        with self.assertRaises(gateway.CodexFailed):
+            self.run_codex({'prompt': 'Fixture pages', 'response_kind': 'buyer_company_kinds'}, stdout=lines)
+
     def test_private_prompts_are_absent_from_command_and_error_logs(self):
         import contextlib, io
         brief = '--model private text\n' + '長文' * 4000

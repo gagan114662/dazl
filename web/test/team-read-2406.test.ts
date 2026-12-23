@@ -15,8 +15,12 @@ const staffList = [
   'Skriv til os: info@nordvik-maskiner.dk',
 ].join('\n')
 const nordvik: TeamCompany = { id: 'c-nordvik', name: 'Nordvik Maskiner', website: 'https://www.nordvik-maskiner.dk', pages: [{ url: 'https://www.nordvik-maskiner.dk/om-os/medarbejdere', kind: 'team', text: staffList }] }
-const ask = (people: unknown[], inboxes: string[] = []) => ({ companies: [{ id: '1', people, inboxes }] })
-const kept = (answer: unknown, company = nordvik) => readTeamAnswer(answer, [company])[0]!
+// The answer as the instructions ask for it: a line per person and per shared address, with - for what the page does not print.
+const ask = (people: string[][], inboxes: string[] = [], company = 1) => [
+  ...people.map(p => ['person', company, ...p.map(f => f || '-')].join(' | ')),
+  ...inboxes.map(a => `inbox | ${company} | ${a}`),
+].join('\n')
+const kept = (answer: string, company = nordvik) => readTeamAnswer(answer, [company])[0]!
 
 test('#2406: an initials address belongs to the person whose entry prints it, not to the next name printed right after it', () => {
   const row = kept(ask([['Hanne Toft', 'Administrerende direktør', 'hato@nordvik-maskiner.dk'], ['Peder Rask', 'Salgschef', 'pera@nordvik-maskiner.dk']]))
@@ -114,16 +118,39 @@ test('companies are packed a few to a question, under the gateway\'s prompt limi
   assert.equal(forged.split('=== company').length, 2)
 })
 
-test('rows reach the caller as each question is answered, an unreadable answer is asked once more, and a failure stops the rest unless the caller goes on', async () => {
+test('a line the read broke costs only that line, whatever list mark or code fence the answer carries', () => {
+  // The small model, asked for JSON, broke a bracket or a quote in 2 of 16 answers on real pages, and each lost its whole question.
+  const answer = [
+    '```',
+    '- person | 1 | Hanne Toft | Administrerende direktør | hato@nordvik-maskiner.dk',
+    'person | 1 | Peder Rask", "Salgschef',
+    '| person | company 1 | Morten Holm | Økonomichef | morten.holm@nordvik-maskiner.dk |',
+    'person | 2 | Lise Rask | Marketing | -',
+    'inbox | 1 | info@nordvik-maskiner.dk, +45 70 11 12 20',
+    'person | x | Lise Rask | Marketing | -',
+    '```',
+  ].join('\n')
+  const [first, second] = readTeamAnswer(answer, [nordvik, { ...nordvik, id: 'c-second' }])
+  assert.deepEqual(first!.people.map(p => [p.name, p.title, p.email]), [
+    ['Hanne Toft', 'Administrerende direktør', 'hato@nordvik-maskiner.dk'],
+    ['Morten Holm', 'Økonomichef', 'morten.holm@nordvik-maskiner.dk'],
+  ], 'the broken line gives no name the page prints, and the lines round it are read')
+  assert.deepEqual(first!.emails.sort(), ['hato@nordvik-maskiner.dk', 'info@nordvik-maskiner.dk', 'morten.holm@nordvik-maskiner.dk'])
+  assert.deepEqual(second!.people.map(p => [p.name, p.title, p.email]), [['Lise Rask', 'Marketing', null]], 'a line is its own company\'s, by number')
+  // A bar inside a title stays in the title, and the address is still the last field.
+  const barred: TeamCompany = { ...nordvik, pages: [{ url: nordvik.pages[0]!.url, text: 'Anna Berg\nPartner | Skat\nanna.berg@nordvik-maskiner.dk' }] }
+  assert.deepEqual(kept('person | 1 | Anna Berg | Partner | Skat | anna.berg@nordvik-maskiner.dk', barred).people.map(p => [p.title, p.email]), [['Partner | Skat', 'anna.berg@nordvik-maskiner.dk']])
+})
+
+test('rows reach the caller as each question is answered, and a failure stops the rest unless the caller goes on', async () => {
   const companies = Array.from({ length: TEAM_READ_COMPANIES * 3 }, (_, i) => ({ ...nordvik, id: `c${i}` }))
   const seen: string[][] = []
   let asked = 0
   const rows = await readTeams(companies, async (_prompt, batch) => {
     asked++
-    if (asked === 1) throw new SyntaxError('Unexpected end of JSON input')
-    return { companies: batch.map((_, i) => ({ id: String(i + 1), people: [['Hanne Toft', '', 'hato@nordvik-maskiner.dk']], inboxes: [] })) }
-  }, { together: 1, unreadable: error => error instanceof SyntaxError, onRead: read => { seen.push(read.map(r => r.company_id)) } })
-  assert.equal(asked, 4, 'three questions, the first asked twice')
+    return batch.map((_, i) => ask([['Hanne Toft', '', 'hato@nordvik-maskiner.dk']], [], i + 1)).join('\n')
+  }, { together: 1, onRead: read => { seen.push(read.map(r => r.company_id)) } })
+  assert.equal(asked, 3)
   assert.deepEqual(seen.map(s => s.length), [TEAM_READ_COMPANIES, TEAM_READ_COMPANIES, TEAM_READ_COMPANIES])
   assert.equal(rows.filter(r => r.people[0]?.email === 'hato@nordvik-maskiner.dk').length, companies.length)
 
@@ -131,6 +158,6 @@ test('rows reach the caller as each question is answered, an unreadable answer i
   let tried = 0
   await assert.rejects(readTeams(companies, async () => { tried++; throw refused }, { together: 1, onError: error => error !== refused }), /scan_spend_cap/)
   assert.equal(tried, 1, 'nothing more is asked after a refusal the caller does not go on from')
-  const goOn = await readTeams(companies, async (_prompt, batch) => { tried++; if (batch[0]!.id === 'c0') throw new Error('completion_unavailable'); return { companies: [] } }, { together: 1, onError: () => true })
+  const goOn = await readTeams(companies, async (_prompt, batch) => { tried++; if (batch[0]!.id === 'c0') throw new Error('completion_unavailable'); return '' }, { together: 1, onError: () => true })
   assert.equal(goOn.length, companies.length - TEAM_READ_COMPANIES)
 })

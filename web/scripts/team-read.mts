@@ -40,8 +40,8 @@ export function loadCompanies(lines: string): TeamCompany[] {
   }).filter(company => company.id)
 }
 
-interface Use { input_tokens: number; output_tokens: number; seconds: number }
-async function ask(python: string, agent: string, prompt: string, uses: Use[]): Promise<unknown> {
+interface Use { input_tokens: number; output_tokens: number; seconds: number; cut_short: boolean }
+async function ask(python: string, agent: string, prompt: string, uses: Use[]): Promise<string> {
   const started = Date.now()
   let stdout: string
   try {
@@ -56,10 +56,10 @@ async function ask(python: string, agent: string, prompt: string, uses: Use[]): 
   const reply = object(JSON.parse(stdout))
   const usage = object(reply.usage)
   if (reply.model !== TEAM_READ_MODEL && !String(reply.model ?? '').startsWith(TEAM_READ_MODEL)) throw new Error('model_not_served')
-  uses.push({ input_tokens: Number(usage.input_tokens ?? 0) + Number(usage.cache_read_input_tokens ?? 0) + Number(usage.cache_creation_input_tokens ?? 0), output_tokens: Number(usage.output_tokens ?? 0), seconds: (Date.now() - started) / 1000 })
-  if (reply.stop_reason === 'max_tokens') throw new Error('answer_cut_short')
-  // The search reads the answer the same way (hermes-search.ts jsonReply): a code fence around it is taken off.
-  return JSON.parse(String(reply.response ?? '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''))
+  uses.push({ input_tokens: Number(usage.input_tokens ?? 0) + Number(usage.cache_read_input_tokens ?? 0) + Number(usage.cache_creation_input_tokens ?? 0), output_tokens: Number(usage.output_tokens ?? 0), seconds: (Date.now() - started) / 1000, cut_short: reply.stop_reason === 'max_tokens' })
+  // The search passes an answer cut short on as it is: its whole lines are read, and a cut last line fails the on-page checks.
+  if (typeof reply.response !== 'string') throw new Error('answer_not_text')
+  return reply.response
 }
 
 async function main() {
@@ -79,7 +79,6 @@ async function main() {
   }, {
     together: Math.max(1, Number(values.together) || 8),
     onRead: () => { first ??= (Date.now() - started) / 1000 },
-    unreadable: error => error instanceof SyntaxError,
     onError: (error, batch) => {
       const reason = (error as Error)?.message ?? 'failed'
       failed.push(...batch.map(c => c.id))
@@ -99,7 +98,7 @@ async function main() {
     with_person: all.filter(r => r.people.length).length, with_person_email: all.filter(r => r.people.some(p => p.email)).length,
     with_any_email: all.filter(r => r.emails.length).length, input_tokens: input, output_tokens: output,
     list_price_usd: Math.round((input * price.in + output * price.out) / 1e4) / 100, first_rows_s: first, total_s: (Date.now() - started) / 1000,
-    call_s_avg: uses.length ? Math.round(uses.reduce((n, u) => n + u.seconds, 0) / uses.length * 10) / 10 : null,
+    cut_short: uses.filter(u => u.cut_short).length, call_s_avg: uses.length ? Math.round(uses.reduce((n, u) => n + u.seconds, 0) / uses.length * 10) / 10 : null,
   }) + '\n')
 }
 
