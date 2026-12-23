@@ -31,8 +31,9 @@ const added = (a: Record<string, number> = {}, b: Record<string, number> = {}): 
 }
 
 /**
- * One search made of two rounds: the leads, pages, requests, searches and spend of both, and the second round's ending. The second
- * round looked again at every company the first did not confirm, so what it left unchecked (cut_short) is what the search left.
+ * One search made of two rounds: the leads, pages, requests, searches, spend and sorting counts of both, and every other field,
+ * the ending included, from the second round. The second round looked again at every company the first did not confirm, so what
+ * it left unchecked (cut_short) is what the search left.
  */
 export function joinedRuns<T extends DiscoveryRun>(first: DiscoveryRun, second: T): T {
   const sorting = first.sorting && second.sorting

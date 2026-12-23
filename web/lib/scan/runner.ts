@@ -2251,8 +2251,9 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
       { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, location:job.location, exclude: known, ...(excludeAccounts.length || found.length ? { excludeAccounts: [...excludeAccounts, ...found.map(l => ({ company: l.company, company_domain: l.domain ?? null }))] } : {}), market, skip: sellerSkipKinds(db, job.user_id), criteria, reviewed, ownSite },
       { apiKey: key, signal: undefined, jobId: job.id,
         readyTarget: configuredWantShown(),
-        // A later round's list leaves out the companies already found, so it never replaces the list an earlier round saved.
-        ...(listed ? {} : { onCompanies: (list: CompanyList) => { listed = true; saveCompanyList(db, job, list) } }),
+        // Every round looks the company list up, since its companies are among those the round researches. A later round's list
+        // leaves out the companies already found, so only the first list is saved and shown.
+        onCompanies: (list: CompanyList) => { if (!listed) saveCompanyList(db, job, list); listed = true },
         readYield: () => discoverJobCounts(sqliteDb(db), job.user_id, job.id),
         ...(timeLimit ? { timeLeft: () => timeLimit.at - timeLimit.now() } : {}),
         onPlan: async plan=>{ await saveSearchBuyers(process.env.DATABASE_URL?await getDb():sqliteDb(db), job.user_id, sells?.offer ?? null, plan) }, onLeadVerified: websites.publish, onLeadWithdrawn: lead=>withdrawDiscoveryLead(db,job,lead), onDiscoveryProgress: progress=>saveLiveProgress(db,job,progress), onProgress: renew, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: maxUsd - spent,
@@ -2268,16 +2269,8 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
       if (recoverable(result) && pause > 0 && maxUsd - result.usd > 0 && (!timeLimit || timeLimit.at - timeLimit.now() > pause)) {
         await pauseWhileOwned(pause, renew)
         console.info(JSON.stringify({ type: 'buyer_research_resumed', job_id: job.id, kept: result.leads.length }))
-        const first = result
-        const second = await round(first.leads, first.usd).catch((error: unknown) => {
-          // A second round that cannot start or breaks on its own leaves the search as the first round ended it. A stop, a lost
-          // claim, an unsaved cost, a charge with no known cost and a refusal still end the search the way they end any other.
-          if (error instanceof ScanStopped || error instanceof ScanTimedOut || error instanceof SpendAccountingFailed || spendAttemptUncertain() || spendAttemptRejected() !== null ||
-            (error instanceof Error && ['accounting_uncertain', 'provider_rejected'].includes(error.message))) throw error
-          console.warn(JSON.stringify({ type: 'buyer_research_resume_failed', job_id: job.id, error: error instanceof Error ? error.message.slice(0, 60) : 'unknown' }))
-          return null
-        })
-        if (second) result = joinedRuns(first, second)
+        // A second round that throws ends the search the way a first round that throws does.
+        result = joinedRuns(result, await round(result.leads, result.usd))
       }
       // No final website pass follows a recoverable research interruption.
       // Finish the bounded reads already in flight for companies we are keeping.

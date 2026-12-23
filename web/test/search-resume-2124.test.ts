@@ -9,16 +9,34 @@ import { GATEWAY, CONTRACT, gatewayEnv, scanOf, withEnv, world, type Scan, type 
 gatewayEnv()
 const { runJob } = await import('../lib/scan/runner.ts')
 const { cancelJob } = await import('../lib/scan/store.ts')
+const { readCompanyList } = await import('../lib/scan/company-list-store.ts')
+const { sqliteDb } = await import('../lib/db/client.ts')
 const unavailable = () => Response.json({ error: 'completion_unavailable' }, { status: 502 })
 const PAUSE_MS = 60
 
+// The company list (lib/search/company-base.ts) the way the search service answers it: kinds of business, a place, then the list.
+// Its companies have no website of their own, so the research works through the web's companies as before. Each later answer
+// lists one company fewer, as a later round's list leaves out the companies already found.
+const TREE = 'services_and_business(property_management)'
+const PLACE = { boundingbox: ['43.36', '43.55', '-79.82', '-79.63'], address: { country_code: 'ca' }, geojson: { type: 'Polygon', coordinates: [[[-79.8, 43.4], [-79.65, 43.4], [-79.65, 43.5], [-79.8, 43.4]]] } }
+const kinds = () => Response.json({ text: JSON.stringify({ buyer_categories: ['property_management'], seller_categories: [], independent_only: false, places: ['Oakville, Ontario, Canada'] }),
+  model: 'claude-sonnet-4-6', usage: { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } })
+
 async function run(opts: Partial<WorldOptions>, onScan?: (scan: Scan) => void) {
   const previous = globalThis.fetch
-  const w = world({ companies: 6, ...opts })
+  const w = world({ companies: 6, ...opts, onModel: call => call.kind === 'buyer_company_kinds' ? kinds() : opts.onModel?.(call) })
   // When each model request arrived, by its place among them (ModelCall.n).
   const at: number[] = []
+  let lists = 0
   globalThis.fetch = async (input, init) => {
-    if (new URL(String(input)).pathname === '/health') return Response.json({ ...CONTRACT, codex_test: true })
+    const u = new URL(String(input))
+    if (u.pathname === '/health') return Response.json({ ...CONTRACT, codex_test: true, company_kinds: 'v1' })
+    if (u.hostname === 'nominatim.openstreetmap.org') return Response.json([PLACE])
+    if (u.pathname === '/companies/categories') return Response.json({ release: '2026-12-16.0', tree: TREE })
+    if (u.pathname === '/companies') {
+      const total = 3 - ++lists
+      return Response.json({ id: '0123456789abcdef01234567', release: '2026-12-16.0', total, kept: total, with_website: 0, with_email: 0, rows: [] })
+    }
     if (String(input) !== GATEWAY) return w.fetch(input, init)
     at.push(Date.now())
     const response = await w.fetch(input, init)
@@ -33,7 +51,7 @@ async function run(opts: Partial<WorldOptions>, onScan?: (scan: Scan) => void) {
       const scan = await scanOf(w)
       onScan?.(scan)
       const result = await runJob(scan.db, scan.job, scan.deps)
-      return { result, scan, w, at }
+      return { result, scan, w, at, lists }
     })
   } finally { globalThis.fetch = previous }
 }
@@ -41,7 +59,7 @@ const researched = (w: ReturnType<typeof world>) => w.calls.filter(c => c.kind =
 
 for (const [stopsAt, confirmedBefore] of [['Buyer 0 Offices', 0], ['Buyer 2 Offices', 2]] as const) {
   test(`#2124 research that stops after ${confirmedBefore} confirmed companies is taken up again and the search finishes with every company`, async () => {
-    const { result, scan, w, at } = await run({ onModel: call => { if (call.company === stopsAt && call.turn === 1) return unavailable() } })
+    const { result, scan, w, at, lists } = await run({ onModel: call => { if (call.company === stopsAt && call.turn === 1) return unavailable() } })
     assert.equal(result, 'done')
     assert.equal(scan.row().error, null)
     assert.notEqual(scan.report().stop?.code, 'research_interrupted')
@@ -54,6 +72,9 @@ for (const [stopsAt, confirmedBefore] of [['Buyer 0 Offices', 0], ['Buyer 2 Offi
     // The second round starts only after the pause.
     const failed = w.calls.find(c => c.company === stopsAt)!.n
     assert.ok(at[failed] - at[failed - 1] >= PAUSE_MS, `next request ${at[failed] - at[failed - 1]} ms after the outage`)
+    // The second round works through the company list as the first did; the list on screen stays the first round's.
+    assert.equal(lists, 2)
+    assert.equal((await readCompanyList(sqliteDb(scan.db), scan.job.user_id, scan.id))?.list?.total, 2)
     // Both rounds' requests are in the ledger, each settled once, and in the report, less the one the service did not answer.
     assert.equal(scan.calls().length, w.calls.length)
     assert.equal(scan.report().discover?.requests, w.calls.length - 1)
