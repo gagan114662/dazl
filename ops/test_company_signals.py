@@ -161,6 +161,13 @@ class Join(unittest.TestCase):
         namesake = {**in_town, 'id': 'other', 'host': 'firefly-aerospace.example'}
         self.assertEqual(signals.match(self.filing, [in_town, namesake]), ([], 'ambiguous'))
 
+    def test_two_pages_on_a_website_many_businesses_share_are_two_companies(self):
+        in_town = {**OFFICE, 'phone': None, 'city': 'Leander'}
+        pages = [{**in_town, 'id': 'page_a', 'host': 'facebook.com'}, {**in_town, 'id': 'page_b', 'host': 'facebook.com'}]
+        self.assertEqual(signals.match(self.filing, pages), ([], 'ambiguous'))
+        listed_twice = [in_town, {**in_town, 'id': 'second_listing'}]
+        self.assertEqual(signals.match(self.filing, listed_twice), (listed_twice, 'town'))  # one website of its own: one company
+
     def test_legal_forms_and_punctuation_do_not_make_two_names(self):
         self.assertEqual(signals.core('EQUIDEFI LTD.'), signals.core('Equidefi'))
         self.assertEqual(signals.core('The Harbour Hotel, L.L.C.'), 'harbour hotel')
@@ -359,11 +366,12 @@ class BaseCopy(unittest.TestCase):
           ('elsewhere', 'Firefly Aerospace', null, 'Bertram', 'US-TX', 'US', null),
           ('in_town', 'FIREFLY AEROSPACE LLC', null, 'leander', 'US-TX', 'US', null),
           ('other_name', 'Leander Dental', '+15125550170', 'Leander', 'US-TX', 'US', null),
-          ('abroad', 'Firefly Aerospace', '+15125550170', 'Leander', 'GB-ENG', 'GB', null)
+          ('abroad', 'Firefly Aerospace', '+15125550170', 'Leander', 'GB-ENG', 'GB', null),
+          ('extension', 'Firefly Aerospace', '+1 512-555-0170 ext. 12', 'Austin', 'US-TX', 'US', null)
           ) t(id, name, phone, city, region, country, website)""")
         filing = {s['id']: s for s in signals.form_d_signals(data_set(), TODAY)}[ACQUISITION]
         got = signals.candidates(c, 'places', [filing])
-        self.assertEqual(sorted(r['id'] for r in got), ['in_town', 'office'])
+        self.assertEqual(sorted(r['id'] for r in got), ['extension', 'in_town', 'office'])
         self.assertEqual(next(r for r in got if r['id'] == 'office')['host'], 'fireflyspace.com')
 
 
