@@ -186,7 +186,7 @@ const m = {
   outreachId: await load('outreach/[id]'), outreach: await load('outreach'), inbox: await load('outreach/inbox'), polish: await load('outreach/polish'),
   reopen: await load('outreach/reopen'), sequences: await load('outreach/sequences'), playNew: await load('plays/[kind]/[id]/new'),
   playRun: await load('plays/[kind]/[id]/run'), playRuns: await load('plays/[kind]/[id]/runs'), reply: await load('replies/[id]'), replies: await load('replies'),
-  cancel: await load('scan/cancel'), commenters: await load('scan/commenters/[batch]'), csv: await load('scan/csv/[batch]'), status: await load('scan/status'), rejected: await load('scan/rejected'), companies: await load('scan/companies'),
+  cancel: await load('scan/cancel'), commenters: await load('scan/commenters/[batch]'), csv: await load('scan/csv/[batch]'), status: await load('scan/status'), rejected: await load('scan/rejected'), companies: await load('scan/companies'), exportCompanies: await load('scan/companies/export'),
   newsjack: await load('seo/newsjack'), watch: await load('watch'), crm: await load('crm'), calcom: await load('settings/calcom'),
   tasksComplete: await load('tasks/complete'),
   sessions: await load('auth/sessions'), invitations: await load('workspace/invitations'), members: await load('workspace/members'), preview: await load('preview/issue'),
@@ -247,6 +247,8 @@ const CASES: Case[] = [
   { route: 'GET /api/leads/play-research', call: f => m.playResearch.GET(req(`/api/leads/play-research?job_id=${f.job}`, 'GET'), none), aOk: [200] },
   { route: 'GET /api/scan/status', call: f => m.status.GET(req(`/api/scan/status?job_id=${f.job}&passive=1`, 'GET'), none), aOk: [200] },
   { route: 'GET /api/scan/companies', call: f => m.companies.GET(req(`/api/scan/companies?job_id=${f.job}`, 'GET'), none), aOk: [200], aHas: 'ASECRETPLACE5z1' },
+  // The companies themselves are on the search host, which the stub refuses: A's own call gets past the ownership check to ask it.
+  { route: 'GET /api/scan/companies/export', call: f => m.exportCompanies.GET(req(`/api/scan/companies/export?job_id=${f.job}`, 'GET'), none), aOk: [503], aHas: 'company_list_unavailable' },
   { route: 'GET /api/scan/rejected', call: f => m.rejected.GET(req(`/api/scan/rejected?job_id=${f.job}`, 'GET'), none), aOk: [200], aHas: 'ASECRETLEFTOUT5z1' },
   { route: 'GET /api/outreach/inbox', call: () => m.inbox.GET(req('/api/outreach/inbox?thread_id=tA5z1', 'GET'), none), aOk: [200], aHas: 'ASECRETINBOX5z1' },
   // --- id in the JSON body
