@@ -547,7 +547,10 @@ for(const mode of ['local research','country verifier'] as const)test(`the outag
  }finally{globalThis.fetch=real;console.info=realInfo}
 })
 
-test('the outage fallback does not depend on a location mentioned only in the private brief',async t=>{
+for (const scenario of [
+ {name:'the outage fallback does not depend on a location mentioned only in the private brief',input:{query:'Find buyers in Toronto, Canada for the Copper Lantern pilot'},failure:'buyer_completion_unavailable'},
+ {name:'the outage fallback rejects conflicting explicit and market countries before public search',input:{query:'Find office buyers',offer:'Workplace catering',location:'Paris, France',market:{country:'CA'}},failure:'buyer_market_mismatch'},
+] as const) test(scenario.name,async t=>{
  const real=globalThis.fetch
  const publicQueries:string[]=[], unexpectedRequests:string[]=[]
  globalThis.fetch=async(input,init)=>{
@@ -572,12 +575,12 @@ test('the outage fallback does not depend on a location mentioned only in the pr
   return Response.json({error:'completion_unavailable'},{status:502})
  }
  try{
-  const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'Find buyers in Toronto, Canada for the Copper Lantern pilot'},{apiKey:'fixture'}))
+  const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery(scenario.input,{apiKey:'fixture'}))
   t.diagnostic(`Public search received ${publicQueries.length} queries; the search returned ${r.stop}.`)
   assert.deepEqual(publicQueries,[])
   assert.deepEqual(unexpectedRequests,[])
   assert.equal(r.stop,'error')
-  assert.equal(r.failure?.message,'buyer_completion_unavailable')
+  assert.equal(r.failure?.message,scenario.failure)
  }finally{globalThis.fetch=real}
 })
 

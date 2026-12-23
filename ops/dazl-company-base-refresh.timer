@@ -1,0 +1,9 @@
+[Unit]
+Description=Monthly copy of the newest Overture Maps places release
+
+[Timer]
+OnCalendar=*-*-25 07:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
