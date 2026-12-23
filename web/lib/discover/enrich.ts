@@ -511,6 +511,9 @@ const past = (before: string) => /\b(?:former|formerly|previously|past|retired|e
 // The affiliations joined in front of a role: "Advisor at West Institute and " before "Director at Harbor Works", or before a
 // past "former Director at Harbor Works". The capture may hold several; they are split as the ones after a role are.
 const EARLIER_AFFILIATION = /(?:^|[\s,;(–—-])(?:[\p{L}\d'’-]+\s+){1,8}?(?:at|with|for)\s+(?:the\s+)?([^.;\n]+?)\s+(?:and|or)\s+(?:the\s+)?(?:(?:former|formerly|previously|past|retired|emeritus)\s+)?$/iu
+// The employer of a past role, however the sentence joins it: "previously at X", "Professor Emeritus at X". "the past five years" is
+// no past role. The name is read in a lookahead, so a second past role inside the same stretch is found too.
+const PAST_EMPLOYER = /(?<!\bthe\s)\b(?:former|formerly|previously|past|retired|emeritus)\b[\p{L}\d'’\s-]{0,60}?\b(?:at|with|for)\s+(?:the\s+)?(?=([^.;,\n|]{2,80}))/giu
 // Each "Role at Employer" printed in one run of affiliations, with its role: "Advisor at West Institute and Director at Harbor Works".
 const affiliationsFrom = (role: string, employers: string) => {
   const [first, ...more] = employers.split(CO_AFFILIATION)
@@ -572,9 +575,19 @@ function readingConflict(company: string, buyer: string, title: string | null, a
     // A proposed role printed only as past is no affiliation: the person's current ones are read as when no role is proposed,
     // from the sentence's first role, or from the past one when the sentence does not open with a role.
     const direct = proposed.find(found => !isPast(found)) ?? null, match = direct ?? stated.exec(sentence) ?? proposed[0]
+    const buyerName = entity(company)
+    const label = address.split('@')[1]?.split('.')[0] ?? ''
+    const mailboxSpells = (employer: string) => { const distinctive = companyWords(employer)[0]; return !!distinctive && distinctive.length >= 4 && label.startsWith(distinctive) }
+    const ownTradeName = (employer: string) => { const name = entity(employer); return containsPhrase(text, `${company} trading as ${employer}`) || (!name.form && buyerName.core.startsWith(`${name.core} `)) }
+    // A mailbox on a past employer's name is that employer's address, unless it is on the buyer's name too.
+    const buyerWord = companyWords(company)[0]
+    if (!(buyerWord && label.startsWith(buyerWord)) && [...sentence.matchAll(PAST_EMPLOYER)].some(([, found]) => {
+      const employer = found.trim(), first = [...employer][0]
+      return !!first && first !== first.toLowerCase() && mailboxSpells(employer) && different(employer) && !related(employer) && !ownTradeName(employer)
+    })) return true
     if (!match) return false
     // Every affiliation printed for the person, each with its role, the ones before the matched role included. A past one is
-    // left out, as #2511 leaves out a single past role.
+    // left out here: a past employer refuses only a mailbox on its own name, above.
     const earlier = EARLIER_AFFILIATION.exec(sentence.slice(0, match.index))
     const [own, ...later] = affiliationsFrom(match[0].slice(0, -match[1].length), match[1])
     const current = ({ role }: { role: string }) => !past(role)
@@ -583,10 +596,6 @@ function readingConflict(company: string, buyer: string, title: string | null, a
       ...(isPast(match) ? [] : [own]),
       ...later.filter(current),
     ]
-    const buyerName = entity(company)
-    const label = address.split('@')[1]?.split('.')[0] ?? ''
-    const mailboxSpells = (employer: string) => { const distinctive = companyWords(employer)[0]; return !!distinctive && distinctive.length >= 4 && label.startsWith(distinctive) }
-    const ownTradeName = (employer: string) => { const name = entity(employer); return containsPhrase(text, `${company} trading as ${employer}`) || (!name.form && buyerName.core.startsWith(`${name.core} `)) }
     const conflict = ({ role, employer }: { role: string; employer: string }) => {
       const first = [...employer][0], name = entity(employer)
       const roleScope = !name.form && (/\bfor\s+(?:the\s+)?$/i.test(role) && !/^\s*(?:works|is employed)\b/i.test(role) || /\b(?:office|branch|department|region)\s*$/i.test(name.core))

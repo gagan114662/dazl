@@ -117,7 +117,7 @@ for (const [wording, email, title, expected] of [
   ['Alex Ellis, former Director at West Agency LLC', 'alex@consultant.example', 'Director', 'alex@consultant.example'],
   ['Alex Ellis Advisor at West Institute LLC and former Director at Harbor Works', 'alex@westinstitute.example', 'Director', null],
   ['Alex Ellis Advisor at West Institute LLC and former Director at Harbor Works', 'alex@consultant.example', 'Director', null],
-  ['Alex Ellis, former Advisor at West Institute LLC and Director at Harbor Works', 'alex@westinstitute.example', 'Director', 'alex@westinstitute.example'],
+  ['Alex Ellis, former Advisor at West Institute LLC and Director at Harbor Works', 'alex@westinstitute.example', 'Director', null],
 ] as const) test(`#2251 "${wording}" ${expected ? 'keeps' : 'refuses'} ${email} for the proposed ${title.toLowerCase()} role`, () => {
   const { url, seen } = teamPage(`${wording} ${email}`)
   assert.equal(verifyContact(harborLead, { ...harborCandidate(email, url), title }, seen).email, expected)
@@ -128,7 +128,7 @@ for (const [wording, email, title, expected] of [
 for (const [wording, email, title, expected] of [
   ['Alex Ellis former Director at Harbor Works and Director at West Institute LLC', 'alex@westinstitute.example', 'Director', null],
   ['Alex Ellis, former Director at Harbor Works and Director at West Institute LLC', 'alex@westinstitute.example', 'Director', null],
-  ['Alex Ellis former Director at West Agency LLC and Director at Harbor Works', 'alex@westagency.example', 'Director', 'alex@westagency.example'],
+  ['Alex Ellis former Director at West Agency LLC and Director at Harbor Works', 'alex@westagency.example', 'Director', null],
   ['Alex Ellis former Director at Harbor Works and Advisor at West Institute LLC', 'alex@westinstitute.example', 'Director', null],
   ['Alex Ellis, former Director at Harbor Works and Advisor at West Institute LLC', 'alex@westinstitute.example', 'Director', null],
   ['Alex Ellis former Director at Harbor Works and Advisor at West Institute LLC', 'alex@westinstitute.example', null, null],
@@ -139,7 +139,7 @@ for (const [wording, email, title, expected] of [
   ['Alex Ellis Advisor at West LLC and Trustee at East LLC and Director at Harbor Works', 'alex@consultant.example', 'Director', 'alex@consultant.example'],
   ['Alex Ellis Advisor at West LLC and Trustee at East LLC and Director at Harbor Works', 'alex@harborworks.example', 'Director', 'alex@harborworks.example'],
   ['Alex Ellis, former Advisor at West LLC and Trustee at East LLC and Director at Harbor Works', 'alex@east.example', 'Director', null],
-  ['Alex Ellis, former Advisor at West LLC and Trustee at East LLC and Director at Harbor Works', 'alex@west.example', 'Director', 'alex@west.example'],
+  ['Alex Ellis, former Advisor at West LLC and Trustee at East LLC and Director at Harbor Works', 'alex@west.example', 'Director', null],
 ] as const) test(`#2251 "${wording}" ${expected ? 'keeps' : 'refuses'} ${email} ${title ? `for the proposed ${title.toLowerCase()} role` : 'with no role proposed'}`, () => {
   const { url, seen } = teamPage(`${wording} ${email}`)
   assert.equal(verifyContact(harborLead, { ...harborCandidate(email, url), title }, seen).email, expected)
@@ -236,4 +236,21 @@ test('#2251 the pages enrichment hands on keep an earlier lead\'s reading of the
   assert.equal(readings.length, 0)
   const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', email, email_source_url: harbor }
   assert.equal((await checkEmailSource(lead, result.seen)).email, null)
+})
+
+// A mailbox on a past employer's name is that employer's address, however the past role is worded. A past role alone does not
+// veto a mailbox that is not on its name, or one that is also on the buyer's name.
+for (const [wording, email, title, expected] of [
+  ['Alex Ellis former Director at West Institute', 'alex@westinstitute.example', 'Director', null],
+  ['Alex Ellis, formerly at West LLC', 'alex@west.example', 'Director', null],
+  ['Alex Ellis was previously Director at West Agency LLC', 'alex@westagency.example', null, null],
+  ['Alex Ellis, Director at Harbor Works and former Advisor at West LLC', 'alex@west.example', 'Director', null],
+  ['Alex Ellis is Director at Harbor Works and was previously at West LLC', 'alex@west.example', 'Director', null],
+  ['Alex Ellis, Professor Emeritus at West University', 'alex@west.example', null, null],
+  ['Alex Ellis former Director at West Institute', 'alex@consultant.example', 'Director', 'alex@consultant.example'],
+  ['Alex Ellis, former Director at Harbor Group and now Director at Harbor Works', 'alex@harbor.example', 'Director', 'alex@harbor.example'],
+  ['Alex Ellis Director for the past five years at Harbor Works', 'alex@harbor.example', 'Director', 'alex@harbor.example'],
+] as const) test(`#2251 past role: "${wording}" ${expected ? 'keeps' : 'refuses'} ${email} ${title ? 'with a proposed role' : 'with no role proposed'}`, () => {
+  const { url, seen } = teamPage(`${wording} ${email}`)
+  assert.equal(verifyContact(harborLead, { ...harborCandidate(email, url), title }, seen).email, expected)
 })
