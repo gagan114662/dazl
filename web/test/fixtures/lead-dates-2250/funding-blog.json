@@ -1,0 +1,12 @@
+{
+ "kind": "company blog post",
+ "read": "2026-12-22",
+ "anonymised": "names, ids and links replaced",
+ "url": "https://www.fieldcrew.example/blog/from-the-desk-of-the-ceo-fieldcrew-raises-a-10m-series-a",
+ "title": "Fieldcrew Raises $10M Series A to Transform Construction Payroll",
+ "company": "Fieldcrew",
+ "blocks": [
+  "{\"@context\":\"https://schema.org\",\"@type\":\"BlogPosting\",\"headline\":\"From the Desk of the CEO: Fieldcrew Raises a $10M Series A\",\"description\":\"Fieldcrew raises $10M in Series A funding led by Harbor Point Capital to transform construction payroll and compliance for modern contractors.\",\"datePublished\":\"2026-03-25T00:00:00.000Z\",\"dateModified\":\"2026-12-16T15:16:51.447Z\",\"author\":{\"@type\":\"Person\",\"name\":\"Dana Ruiz\",\"jobTitle\":\"Founder & CEO\"},\"publisher\":{\"@type\":\"Organization\",\"name\":\"Fieldcrew\",\"url\":\"https://www.fieldcrew.example/\"},\"mainEntityOfPage\":\"https://www.fieldcrew.example/blog/from-the-desk-of-the-ceo-fieldcrew-raises-a-10m-series-a\"}"
+ ],
+ "text": "Job Costing & Back Office From the Desk of the CEO: Fieldcrew Raises a $10M Series A Dana Ruiz Founder & CEO Mar 25, 2026 Today is a big day. I'm proud to announce Fieldcrew's $10M Series A led by Harbor Point Capital, with continued support from Keystone Ventures and Northgate Labs, and a new partnership with Meridian Properties. This funding allows us to scale what we’ve been building for the last 3.5 years: a modern back office platform for specialty contractors. I grew up watching my dad handle the manual, repetitive chaos of the construction back office. Fast forward 20+ years, not much has changed for a $2T industry. That’s the problem we set out to solve. Today, Fieldcrew powers payroll , compliance , and workforce management for specialty contractors - replacing spreadsheets, paper time cards, and fragmented systems with a single platform built specifically for construction teams."
+}
