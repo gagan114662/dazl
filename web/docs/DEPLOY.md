@@ -16,7 +16,11 @@ Required (`/api/ready` answers 503 until every one is set and well-formed, so `o
 - `STRIPE_WEBHOOK_SECRET` - whsec_ for https://dazl.ai/api/billing/webhook (or https://dazl.ai/api/stripe, the same handler)
 
 The v2 deploy merges the live environment with the run file (`PROD_RUN_ENV`, default
-`/home/ubuntu/dazl-pr16-run.env`). Signed-in searches use `/app#new-search` even when a separate home page
+`/srv/dazl-prod/dazl-pr16-run.env`) and writes the result to the new release's `.release.env`, the only env file
+`ops/prod/run-release.sh` loads. Restarting a `dazl-prod@<port>` instance reloads that release's `.release.env`, not
+the run file, so an edit to the run file reaches the app only with the next deploy.
+
+Signed-in searches use `/app#new-search` even when a separate home page
 sets `HOME_SEARCH_FORM=on`. See [search entry points](../lib/search-entry.ts).
 
 Account deletion (#359): `DAZL_TOMBSTONE_LEDGER` - an append-only file outside the database and backup directories (for example /var/lib/dazl-ledger/tombstones.jsonl, owned by the app user, which appends to it, and made append-only by root with `chattr +a`: `ops/backup/install-prod.sh` sets the flag, #1089); keep a copy off-host with the backups (set the same path as `DAZL_TOMBSTONE_LEDGER` in `/etc/dazl-backup/env` and create the file empty at provisioning: `ops/backup/offhost-copy.sh` then ships an encrypted copy after every backup and `dazl-backup-check` alerts when it lags). Unset = the settings page refuses account deletion (503); export still works. docs/TENANT-LIFECYCLE.md.
@@ -38,24 +42,27 @@ instead, and the box only downloads, verifies and unpacks it.
 
 ### Install the release installer (the one step that needs root)
 
-Only two files are installed by hand: the installer and the runner. Every other script travels with the release it
-deploys: the installer fetches `main`, refuses a commit that is not on it, unpacks that commit's `ops/` folder under
-`/usr/local/lib/dazl-release/<sha>/`, and runs that release's own scripts, first on staging and then on production.
-The workflow and `ops/prod/README.md` describe the same steps.
+Install the production installer and runner and the fixed staging receiver and its helpers from the same commit.
+The installer refuses an app commit that is not on `main` and unpacks its `ops/` folder under `/usr/local/lib/dazl-release/<sha>/`.
+An app from before release-carried scripts uses the verified current bundle, but still needs a staging pass on its own build.
+A live app put there by different scripts is redeployed when its receipt is complete; unknown build or script provenance is refused.
+The staging hold covers promotion and stays in place for 40 minutes after cutover, including SSH cleanup and post-switch checks.
 
 Run once as root from the top of a reviewed checkout protected from changes by other users, taking every file below from that one commit (the same commit gives the `<sha>` the block ends with, and the one any rollback copies back from). Compare any existing
 scripts and unit with the reviewed files before replacing them, and keep a copy of every file the block below replaces or deletes, and note the ones that did not exist (for the
-rollback of this install, below). Keep the run environment separate. Then, with `<sha>` the commit to start from:
+rollback of this install, below). Keep the run environment separate. Wait for any staging deploy to finish before replacing the
+staging scripts. Install them before the production installer so the timer can recover a same-commit alternate release slot.
+Use the matching fixture-988 package for release checks. Then, with `<sha>` the commit to start from:
 
 ```bash
 (
   set -eu
-  install -d -o root -g root -m 755 /usr/local/lib/dazl-prod /etc/dazl-prod/ports
+  install -d -o root -g root -m 755 /usr/local/lib/dazl-staging /usr/local/lib/dazl-prod /etc/dazl-prod/ports
+  install -o root -g root -m 755 ops/staging/deploy.sh ops/staging/pull-prebuilt.sh ops/staging/recovery_point.py \
+    ops/staging/contain.py ops/carry-static.sh ops/health-smoke.mjs /usr/local/lib/dazl-staging/
   install -o root -g root -m 755 ops/release/installer.sh /usr/local/lib/dazl-prod/deploy-prod.sh
   install -o root -g root -m 755 ops/prod/run-release.sh /usr/local/lib/dazl-prod/run-release.sh
   install -o root -g root -m 644 'ops/prod/dazl-prod@.service' /etc/systemd/system/
-  install -o root -g root -m 755 ops/staging/deploy.sh ops/staging/pull-prebuilt.sh ops/staging/recovery_point.py \
-    ops/staging/contain.py ops/carry-static.sh ops/health-smoke.mjs /usr/local/lib/dazl-staging/
   for old in pull-release.sh check-pages.py check-hydration.mjs check-bridge.py; do rm -f "/usr/local/lib/dazl-prod/$old"; done
   systemctl daemon-reload
   /usr/local/lib/dazl-prod/deploy-prod.sh --prepare <sha>
@@ -66,7 +73,8 @@ rollback of this install, below). Keep the run environment separate. Then, with 
 `--prepare` unpacks the commit's scripts without releasing anything, so `--rollback` and `--status` have a release to
 use. The first real run of a release's production scripts is its production deploy; staging only checks that they parse.
 
-**Rollback of this install:** put the saved copies back: `deploy-prod.sh`, `run-release.sh` and the unit in
+**Rollback of this install:** before restoring a staging driver that predates alternate slots, use the matching installed driver
+until staging is serving from a plain commit-named release directory. Put the saved copies back: `deploy-prod.sh`, `run-release.sh` and the unit in
 `/usr/local/lib/dazl-prod/` and `/etc/systemd/system/`, and `deploy.sh`, `pull-prebuilt.sh` and `recovery_point.py` in
 `/usr/local/lib/dazl-staging/` (remove `contain.py`, `carry-static.sh` and `health-smoke.mjs` there only if they were not there
 before). Also put back the helpers the block deletes from `/usr/local/lib/dazl-prod/` (`pull-release.sh`, `check-pages.py`,
@@ -122,13 +130,18 @@ To undo, remove the `import` line and the folder; the deploy then stops at its f
 
 The tools assume Caddy already routes dazl.ai to a running release. Verify the live port and current commit with
 `/usr/local/lib/dazl-prod/deploy-prod.sh --status`. The app user needs write access to the database and its
-directory for WAL files, read access to `/home/ubuntu/dazl-pr16-run.env` and a working Chromium for the form
+directory for WAL files, read access to `/srv/dazl-prod/dazl-pr16-run.env` and a working Chromium for the form
 checks. The run file contains plain `KEY=value` lines. Keep `DATABASE_URL` unset until the approved PostgreSQL cutover.
 
 Verify the merged environment against the [launch readiness checks](../lib/ops/launch-checks.ts) before deployment.
 Set a nonempty `SYSTEM_MAIL_FROM` and a valid `SYSTEM_MAIL_SMTP_URL` with a hostname and the `smtp://` or
 `smtps://` scheme. Use the provider's submission port. Port 25 is rejected. The default is 465 for SMTPS or
-`secure=true` and 587 otherwise. Keep credentials out of logs. Require the spare release to pass `/api/ready`.
+`secure=true` and 587 otherwise. Keep credentials out of logs.
+Account mail (sign-up confirmation, password reset, sign-in and email-change notices) is sent from `ACCOUNT_MAIL_FROM` when
+it is set. Otherwise it uses `SYSTEM_MAIL_FROM` with the local part replaced by `account`, so
+`dazl <leads@notify.dazl.ai>` becomes `dazl <account@notify.dazl.ai>`. It carries `Reply-To: support@dazl.ai` and a text and an
+HTML part. Play alerts and the inbound mail relay keep `SYSTEM_MAIL_FROM`. The SMTP provider must accept the account
+address as a sender: the sending domain must be verified for any local part, or the address verified on its own. Require the spare release to pass `/api/ready`.
 
 Require a successful [release gate](#release-gate-before-every-production-deploy) **and** a successful
 `main-green` commit status on the exact 40-character SHA. If either is missing or failed, stop.

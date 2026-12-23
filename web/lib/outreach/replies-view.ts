@@ -11,14 +11,17 @@ export interface RepliesViewInput {
   read_granted: boolean
   consent: { accepted: boolean }
   mailbox_reads?: boolean   // the workspace's own mailbox is saved with its incoming server (Refs #2122)
+  own_mailbox?: boolean     // the workspace's own mailbox is connected with an app password, with or without that server
 }
 
-export type ReplyReadingState = 'disconnected' | 'needs_reconnect' | 'read_scope_missing' | 'consent_needed' | 'on' | 'own_mailbox'
+export type ReplyReadingState = 'disconnected' | 'needs_reconnect' | 'read_scope_missing' | 'consent_needed' | 'on' | 'own_mailbox' | 'own_mailbox_send_only'
 
 export function replyReadingState(i: RepliesViewInput): ReplyReadingState {
   const status: GmailStatus = i.gmail_status ?? (i.gmail_connected ? 'active' : 'none')
   // Gmail is not read, and the workspace's own mailbox is (or will be, with the consent): that is what the panel is about.
   if (i.mailbox_reads && !(status === 'active' && i.read_granted)) return 'own_mailbox'
+  // Gmail is not what sends, and the own mailbox has no incoming server: nothing here is about Gmail.
+  if (i.own_mailbox && status !== 'active') return 'own_mailbox_send_only'
   if (status === 'none') return 'disconnected'
   if (status !== 'active') return 'needs_reconnect'
   if (!i.read_granted) return 'read_scope_missing'

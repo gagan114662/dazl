@@ -194,7 +194,7 @@ function checkFlow(r: { out: Out[]; rows: Record<string, unknown> }, engine: str
   assert.equal(o('signup pat').status, 200)
   assert.deepEqual(rows.pendingAfterSignup, [{ kind: 'signup', activated_at: null }], `${engine}: the unverified sign-up queued a pending conversion`)
   assert.deepEqual(rows.patWorkAfterSignup, { status: 'draft' }, `${engine}: an unverified typed email cancels nothing`)
-  assert.deepEqual(o('verify pat').body, { ok: true })
+  assert.deepEqual(o('verify pat').body, { ok: true, email: 'pat@example.test' })
   assert.equal(o('verify replay').status, 410)
   assert.deepEqual([o('signup rob').status, o('reset request rob').status, o('reset rob').status], [200, 200, 200])
   assert.equal(o('signin dee wrong password').status, 401)
@@ -250,7 +250,7 @@ test('a failing conversion step is captured and never blocks sign-in, sign-up or
   const su = await withJar(new Map(), () => signup.POST(post('/api/auth/signup', { email: 'fay@example.test', password: 'a strong password 8', name: 'F', business_name: 'F Co' })))
   assert.equal(su.status, 200)
   const tv = link('fay@example.test', 'verify')
-  assert.deepEqual(await (await verify.POST(post('/api/auth/verify', { token: tv }))).json(), { ok: true })
+  assert.deepEqual(await (await verify.POST(post('/api/auth/verify', { token: tv }))).json(), { ok: true, email: 'fay@example.test' })
   assert.deepEqual(lifecycleErrors().map(e => e.where), ['/api/auth/signin:lifecycle', '/api/auth/signup:lifecycle', '/api/auth/verify:lifecycle'])
 })
 

@@ -14,7 +14,7 @@ import { SEARCH_FORM_HREF } from './search-entry.ts'
 // - running: still searching or finishing.
 export type RunGroup = 'running' | 'technical' | 'extraction' | 'no_match' | 'results'
 // partial: the scan's own cause when its result is partial (lib/scan/scan-outcome.ts); kept through currentRun, which may replace the detail.
-export interface RunStatus { group: RunGroup; tag: string; kind: ScanOutcomeKind; label: string; detail: string | null; next: { text: string; href: string; rerun?: true } | null; partial?: string | null; spend_limit?: true; save_failed?: true; ended_early?: ScanOutcome['ended_early'] }
+export interface RunStatus { group: RunGroup; tag: string; kind: ScanOutcomeKind; label: string; detail: string | null; next: { text: string; href: string; rerun?: true } | null; partial?: string | null; spend_limit?: true; save_failed?: true; ended_early?: ScanOutcome['ended_early']; free_search_kept?: true }
 
 const GROUP: Record<ScanOutcomeKind, RunGroup> = {
   running: 'running', enriching: 'running',
@@ -34,7 +34,7 @@ const TAG: Record<ScanOutcomeKind, string> = {
 // leads = the run's saved lead count when known: an older run that did not record its check counts but did save leads
 // has results (its counts are what is missing), so it keeps the pipeline's next action.
 export function runStatus(o: ScanOutcome, leads?: number | null): RunStatus {
-  const partial = { ...(o.save_failed ? { save_failed: true as const } : {}), ...(o.partial ? { partial: o.partial } : {}), ...(o.spend_limit ? { spend_limit: true as const } : {}), ...(o.ended_early ? { ended_early: o.ended_early } : {}) }
+  const partial = { ...(o.save_failed ? { save_failed: true as const } : {}), ...(o.partial ? { partial: o.partial } : {}), ...(o.spend_limit ? { spend_limit: true as const } : {}), ...(o.ended_early ? { ended_early: o.ended_early } : {}), ...(o.free_search_kept ? { free_search_kept: true as const } : {}) }
   if (o.kind === 'unrecorded' && (leads ?? 0) > 0) return { group: 'results', tag: 'Leads found (counts not recorded)', kind: o.kind, label: o.label, detail: o.detail ?? null, next: o.next, ...partial }
   return { group: GROUP[o.kind], tag: TAG[o.kind], kind: o.kind, label: o.label, detail: o.detail ?? null, next: o.next, ...partial }
 }
@@ -74,10 +74,15 @@ export function currentQual(rows: QualRow[]): CurrentQual & { research: number }
   return q
 }
 
+export const publicPostNext = (jobId: string, posts: number) => ({
+  text: `Reply on the public ${posts === 1 ? 'post' : 'posts'}`,
+  href: `/app/leads?job_id=${jobId}`,
+})
+
 // A run that found leads, restated from their current state: its label counts what is left now (never the scan-time
 // "source-checked" count), and once the user has rejected every lead it is a run where none passed, with its own next
 // step. A run without leads, or one still running or failed, is left as recorded.
-export function currentRun(run: RunStatus, q: CurrentQual): RunStatus {
+export function currentRun(run: RunStatus, q: CurrentQual, jobId?: string): RunStatus {
   if (run.group !== 'results' || q.leads === 0) return run
   const leads = `${q.leads} lead${q.leads === 1 ? '' : 's'}`
   if (q.rejected >= q.leads) return {
@@ -101,10 +106,13 @@ export function currentRun(run: RunStatus, q: CurrentQual): RunStatus {
   const tag = passed > 0 ? (run.kind === 'unrecorded' ? run.tag : 'Leads found') : q.needsReview > 0 ? 'Needs your review' : noContact > 0 ? 'No contact yet' : q.unverified > 0 ? 'Not verified yet' : research > 0 ? 'Research only' : 'Not verified yet'
   // a run made only of new-engine leads says their one sentence, the same words as the Leads header and the campaign's page
   const label = q.discover && q.discover.found === q.leads ? discoverCountsLine(q.discover) : `${leads} found: ${parts.join(', ')}`
-  // Nothing passed and nothing a check can release: the scan-time "Review them" would hand the user failed research (#352/#683). Offer a
-  // step that can change the result instead - but only when every lead is accounted for as research; an unverified lead
-  // alongside it is still actionable by checking its source (#683 round 2), which "search again" would wrongly tell it to do instead.
-  if (passed === 0 && q.needsReview === 0 && q.unverified === 0 && noContact === 0 && research > 0) return {
+  const dc = q.discover, posts = dc?.ready_request ?? 0
+  // Compare passed with the discovery total to exclude older-engine leads without assuming which routes count as Ready.
+  if (jobId && dc && posts > 0 && passed === dc.ready && dc.ready_email === 0 && dc.ready_linkedin === 0 && q.needsReview === 0 && q.unverified === 0 && noContact === 0) {
+    return { ...run, tag, label, next: publicPostNext(jobId, posts) }
+  }
+  // Recommend a new search only if none of its leads has a usable route or a check that can change the result (#352/#683).
+  if (posts === 0 && passed === 0 && q.needsReview === 0 && q.unverified === 0 && noContact === 0 && research > 0) return {
     ...run, tag, label,
     detail: `Checking ${research === 1 ? 'this lead' : 'these leads'} cannot make ${research === 1 ? 'it' : 'them'} ready (no usable date in your time window, someone else's customer, a different place, a closed opening, or a required check that could not run). Search again with a different signal or source.`,
     next: { text: 'Change the search', href: SEARCH_FORM_HREF },

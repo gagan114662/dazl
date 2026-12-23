@@ -2,14 +2,52 @@
 import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { DeleteControls, retainedSentence, confirmMatches, type LifecycleStatus } from './lifecycle-delete-controls'
+import { acknowledged, HttpError, postJson, record, UnexpectedResponse } from '../request-state'
+import { actionFailure } from '../action-failure'
+import type { DeletionState } from '@/lib/tenant/lifecycle'
 
 type Status = LifecycleStatus
+type DeletionReceipt = {
+  ok: true
+  state: DeletionState
+  workspace_kind: 'team' | 'personal'
+  retained: Record<string, number> | null
+  suppressions: 'retain' | 'erase'
+}
+const isNumberMap = (v: unknown): v is Record<string, number> => record(v) && Object.values(v).every(n => typeof n === 'number' && Number.isFinite(n))
+const isLifecycleStatus = (v: unknown): v is Status => {
+  if (!record(v) || typeof v.tenant !== 'string' || !isNumberMap(v.tables)
+    || !Array.isArray(v.always_retained) || !v.always_retained.every(x => typeof x === 'string')) return false
+  const optionalBoolean = (x: unknown) => x === undefined || typeof x === 'boolean'
+  const optionalString = (x: unknown) => x === undefined || typeof x === 'string'
+  if (!optionalBoolean(v.can_delete) || !optionalBoolean(v.deletion_available)
+    || (v.workspace_kind !== undefined && v.workspace_kind !== 'personal' && v.workspace_kind !== 'team')
+    || !optionalString(v.workspace_name) || (v.deletion_blocked !== undefined && v.deletion_blocked !== null && typeof v.deletion_blocked !== 'string')) return false
+  if (v.deletion === null) return true
+  if (!record(v.deletion) || typeof v.deletion.state !== 'string' || typeof v.deletion.requested_at !== 'number'
+    || typeof v.deletion.requested_by !== 'string' || !record(v.deletion.policy)
+    || (v.deletion.policy.suppressions !== 'retain' && v.deletion.policy.suppressions !== 'erase')
+    || (v.deletion.retained !== null && !isNumberMap(v.deletion.retained))
+    || (v.deletion.completed_at !== null && typeof v.deletion.completed_at !== 'number')) return false
+  return true
+}
+const readLifecycle = (): Promise<Status | null> => fetch('/api/tenant/lifecycle').then(r => r.ok ? r.json() : null)
+  .then((v: unknown) => isLifecycleStatus(v) ? v : null).catch(() => null)
+
+function isDeletionReceipt(v: unknown): v is DeletionReceipt {
+  return record(v) && v.ok === true && !v.error
+    && (v.state === 'requested' || v.state === 'revoked' || v.state === 'cancelled' || v.state === 'erased' || v.state === 'completed')
+    && (v.workspace_kind === 'team' || v.workspace_kind === 'personal')
+    && (v.suppressions === 'retain' || v.suppressions === 'erase')
+    && (v.retained === null || (record(v.retained) && Object.values(v.retained).every(n => typeof n === 'number')))
+}
 
 export default function LifecyclePanel() {
   const router = useRouter()
   const doneRef = useRef<HTMLDivElement>(null)
   const [s, setS] = useState<Status | null>(null)
   const [msg, setMsg] = useState('')
+  const [busy, setBusy] = useState(false)
   const [confirm, setConfirm] = useState('')
   const [sup, setSup] = useState<'retain' | 'erase'>('retain')
   const name = s?.workspace_name
@@ -24,20 +62,44 @@ export default function LifecyclePanel() {
     root?.addEventListener('keydown', trap)
     return () => root?.removeEventListener('keydown', trap)
   }, [done])
-  useEffect(() => {
-    void fetch('/api/tenant/lifecycle').then(async r => { if (r.ok) setS(await r.json()) }).catch(() => null)
-  }, [])
-  async function refresh() { const r = await fetch('/api/tenant/lifecycle'); if (r.ok) setS(await r.json()) }
-  async function del() {
-    if (!s?.deletion && !confirmMatches(name, confirm)) return // a new deletion needs the typed confirmation; resuming one already confirmed does not
-    const r = await fetch('/api/tenant/lifecycle/delete', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm_tenant: s?.tenant ?? '', suppressions: sup }) })
-    const j = await r.json().catch(() => ({}))
-    if (r.ok && j.state === 'completed') { setMsg(''); setDone({ team: j.workspace_kind === 'team', retained: j.retained ?? null, suppressions: j.suppressions }); return }
-    if (r.ok) { setMsg(`Deletion is at "${j.state}" - press again to resume it.`) }
-    else setMsg(j.error === 'reauth_required' ? 'Confirm it is you first (top of this page).' : `${j.error || 'A step failed'}${j.state ? ` (at "${j.state}"; press again to resume)` : ''}`)
-    await refresh()
+  useEffect(() => { void readLifecycle().then(next => { if (next) setS(next) }) }, [])
+  async function refresh() {
+    const next = await readLifecycle()
+    if (next) setS(next)
   }
-  async function signOut() { await fetch('/api/auth/signout', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => null); router.push('/') }
+  async function del() {
+    if (!s || busy || (!s.deletion && !confirmMatches(name, confirm))) return
+    setBusy(true); setMsg('')
+    try {
+      const r = await fetch('/api/tenant/lifecycle/delete', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm_tenant: s.tenant, suppressions: sup }) })
+      const j: unknown = await r.json().catch(() => null)
+      const step = record(j) && typeof j.state === 'string' ? j.state : null
+      if (!r.ok) {
+        const e = new HttpError(r.status, j)
+        setMsg(e.message === 'reauth_required' ? 'Confirm it is you first (top of this page).'
+          : `${actionFailure('deletion went through', e)}${step ? ` (at "${step}"; press again to resume)` : ''}`)
+      } else if (isDeletionReceipt(j)) {
+        if (j.state === 'completed') {
+          setDone({ team: j.workspace_kind === 'team', retained: j.retained, suppressions: j.suppressions })
+          return
+        }
+        setMsg(`Deletion is at "${j.state}" - press again to resume it.`)
+      } else throw new UnexpectedResponse()
+      if (step) await refresh()
+    } catch (e) {
+      setMsg(actionFailure('deletion went through', e))
+    } finally { setBusy(false) }
+  }
+  async function signOut() {
+    if (busy) return
+    setBusy(true); setMsg('')
+    try {
+      await postJson('/api/auth/signout', {}, acknowledged)
+      router.push('/')
+    } catch (e) {
+      setMsg(actionFailure('you were signed out', e))
+    } finally { setBusy(false) }
+  }
   async function continueToWorkspace() {
     // Authentication refuses the first request naming the erased workspace and clears that session choice.
     // Make that request a harmless read before navigating to Settings.
@@ -60,9 +122,9 @@ export default function LifecyclePanel() {
             {retained && <p className="text-xs text-[#666] mt-1">Kept after deletion: {retained}.{done.suppressions === 'retain' ? ` The opt-out list was kept, and stays suppressed if this ${noun} is ever restored.` : ' The opt-out list was erased with everything else.'}</p>}
             <div className="mt-3 text-sm">
               {done.team ? <button className="btn-primary" onClick={() => void continueToWorkspace()}>Continue to your workspace</button>
-                : <button className="btn-primary" onClick={() => void signOut()}>Sign out</button>}
+                : <button className="btn-primary" disabled={busy} onClick={() => void signOut()}>Sign out</button>}
             </div>
-            {msg && <p role="status" className="text-sm mt-2">{msg}</p>}
+            {msg && <p role="alert" className="text-sm text-dazl-alert mt-2">{msg}</p>}
           </div>
         </div>
       </div>
@@ -81,8 +143,8 @@ export default function LifecyclePanel() {
           const blob = await r.blob(); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'dazl-export.json'; a.click(); URL.revokeObjectURL(a.href)
         }) }}>Download my data</button>
       </div>
-      <DeleteControls s={s} sup={sup} setSup={setSup} confirm={confirm} setConfirm={setConfirm} name={name} onDelete={() => void del()} />
-      {msg && <p className="text-sm text-[#555] mt-2">{msg}</p>}
+      <DeleteControls s={s} sup={sup} setSup={setSup} confirm={confirm} setConfirm={setConfirm} name={name} busy={busy} onDelete={() => void del()} />
+      {msg && <p role="status" className="text-sm text-[#555] mt-2">{msg}</p>}
     </div>
   )
 }

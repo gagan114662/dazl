@@ -1,8 +1,19 @@
 // Fixed customer-facing copy only. Neither a proxy error nor a future server
 // error can supply the message, navigation target or draft identity.
-import { RECIPIENT_COOLDOWN_WORDS } from './recipient-cooldown.ts'
+import { ACCOUNT_COOLDOWN_WORDS, RECIPIENT_COOLDOWN_WORDS } from './recipient-cooldown.ts'
 export type DraftFeedback = { id: string | null; text: string; business?: boolean }
+// #1711: a request refused before anything was read or changed. Both carry no message code of their own, so they used to be
+// reported as an unknown outcome ("we couldn't confirm the send"). accessCode names them; every action uses these words.
+export const accessCode = (status: number, error: unknown): string =>
+  status === 401 ? 'signed_out' : typeof error === 'string' ? error : ''
+export const ACCESS_WORDS: Record<'signed_out' | 'forbidden', string> = {
+  signed_out: 'You are signed out, so nothing was changed or sent. Sign in again in another tab, then try again here.',
+  forbidden: 'Your role in this workspace does not allow this, so nothing was changed or sent. Ask a workspace owner for access.',
+}
 const refusal: Record<string, string> = {
+  forbidden: ACCESS_WORDS.forbidden,
+  public_sector_non_buyer: 'This is a public-sector organization, which is not a buyer for what you sell, so no draft was created.',
+  lead_quarantined: 'You rejected this lead. Restore it on Leads before creating a draft.',
   seller_context_required: 'Add your company name in Business, then try creating the draft again.',
   seller_offer_required: 'Fill in What you sell in Business, then try creating the draft again.',
   offer_conflict: 'Check what this search is selling on its campaign page before drafting.',
@@ -24,6 +35,7 @@ const refusal: Record<string, string> = {
   lead_existing_customer: 'This company is on the customer list you gave dazl.',
   suppressed: 'This contact has opted out or is on your do-not-contact list.',
   recipient_cooldown: RECIPIENT_COOLDOWN_WORDS,
+  account_cooldown: ACCOUNT_COOLDOWN_WORDS,
   already_drafted: 'A message already exists for this lead. Check Drafts before continuing.',
 }
 const unconfirmed = 'We couldn’t confirm whether the draft was saved. Check Drafts before trying again.'
@@ -36,7 +48,7 @@ export async function requestDraft(lead: string, likely: boolean, request: typeo
     })
     const j = await r.json().catch(() => null)
     if (r.ok) return draftId(j?.id) ? { id: j.id, text: 'Draft created. Review it before approving.' } : { id: null, text: unconfirmed }
-    const code = typeof j?.code === 'string' ? j.code : ''
+    const code = typeof j?.code === 'string' ? j.code : r.status === 403 && j?.error === 'forbidden' ? 'forbidden' : ''
     if (r.status === 409 && code === 'already_drafted') {
       // #1711: ask for this lead's email by name; the plain list is only the newest 200.
       const list = await request(`/api/outreach?lead_id=${encodeURIComponent(lead)}`, { signal: AbortSignal.timeout(15000) })

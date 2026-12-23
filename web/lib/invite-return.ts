@@ -27,6 +27,15 @@ export function fromHome(): boolean {
   try { return sessionStorage.getItem(FROM_KEY) === 'home' } catch { return false }
 }
 
+// The address just signed up with, for the sign-in form this tab opens next. This tab only, read once, never in the address.
+const EMAIL_KEY = 'dazl_sign_in_email'
+export function keepSignInEmail(email: string): void {
+  try { sessionStorage.setItem(EMAIL_KEY, email) } catch { /* storage blocked: it is typed again */ }
+}
+export function takeSignInEmail(): string {
+  try { const email = sessionStorage.getItem(EMAIL_KEY) ?? ''; sessionStorage.removeItem(EMAIL_KEY); return email } catch { return '' }
+}
+
 // `resume` is the sign-in/sign-up API's answer: 'preview' when the browser still carries a Google-path claim intent
 // cookie, or a fixed billing page when reviewing Pro. A preview claim or invitation still has priority.
 // `landing` is the same answer's redirect: honoured only when it is one of the two fixed landings (the app, or the home

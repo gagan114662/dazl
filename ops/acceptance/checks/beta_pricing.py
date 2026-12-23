@@ -7,8 +7,10 @@ COPY = """dazl ✳ Open Dazl ↗ Plans and pricing Free during beta. No credit c
 LEGACY_TERMS = "dazl is free during the beta. We don't charge you anything. We'll give at least 30 days' notice by email before any paid plan starts, and nothing will be charged without you choosing a plan."
 BETA_TERMS = "The beta plan stays free unless you choose to subscribe. We’ll give at least 30 days' notice by email before ending free beta access. Your account will never switch to a paid plan automatically."
 FREE_FAQ = "Payments are not available. There is nothing to buy on this page. Check your plan in the app for your remaining allowance."
-PRO_OFFER = ("Pro · US$49 per month Pro lets you import post commenters and removes the monthly search count limit. Dazl covers free searches. Pro includes no extra searches. Bulk domain imports and searches beyond the free allowance require an eligible provider account previously connected to this workspace. Your provider bills that usage separately. You cannot add a new key. "
-             "Usage budgets still apply. Renews monthly until canceled. Your free plan stays free unless you subscribe. Review Pro in Dazl ")
+PRO_OFFER = ("Pro · US$49 per month Import people who comment on posts. Dazl still pays for your free searches. Pro doesn’t add more. "
+             "To search without a monthly count limit or import domains in bulk, you need an eligible AI provider already connected to your workspace. "
+             "Your provider bills you separately. Spending limits still apply. You can’t add a new key. "
+             "Renews monthly until canceled. You can stay on Free. Review Pro in Dazl → ")
 PRO_LINK = "Review the optional Pro plan"
 PRO_FAQ = "No. Pro does not increase your free search allowance. " + PRO_LINK
 ALLOWANCE = re.compile(r"Free searches are currently unavailable\.|With Google: up to \d+ free search(?:es)?\.(?: With email: \d+ free search(?:es)?\.)?|Checking search limits…")
@@ -110,7 +112,7 @@ class Pricing(HTMLParser):
 # executing scripts or treating arbitrary hidden text as visible content.
 BOUNDARY = re.compile(r'<!--\$\?--><template id="B:([0-9a-f]+)"></template>(Checking search limits…)?<!--/\$-->')
 SEGMENT = re.compile(
-    r'<div hidden id="S:([0-9a-f]+)">((?:(?!</?div\b|<script\b).)*)</div>'
+    r'<div hidden id="S:([0-9a-f]+)">((?:(?!<div hidden\b|<script\b).)*?)</div>'
     r'<script>(?:\$RB=\[\];(?:(?!</script>).)*;)?\$RC\("B:\1","S:\1"\)</script>', re.S,
 )
 
@@ -162,7 +164,7 @@ def approved(html, production):
     # A missing production configuration renders free-only pricing. That must
     # fail this release even if the build and free beta are healthy.
     return (page.links == LINKS[:3] + ["/app/billing", "/app/billing"] + LINKS[3:]
-            and page.billing_labels == ["Review Pro in Dazl", PRO_LINK]
+            and page.billing_labels == ["Review Pro in Dazl →", PRO_LINK]
             and normalized == COPY.format(allowance="{allowance}", terms=BETA_TERMS, offer=PRO_OFFER, faq=PRO_FAQ))
 
 

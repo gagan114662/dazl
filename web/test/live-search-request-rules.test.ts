@@ -33,10 +33,11 @@ test('a new-leader request gives the research turn the appointment rule', async 
   assert.ok((await firstPrompt('companies that just appointed a new head of operations')).includes(NEW_LEADER_SIGN_RULE))
 })
 
-test('a funding request gives the research turn the event day rule, without event_kind', async () => {
+test('a funding request gives the research turn the event day rule, and event_kind is defined once', async () => {
   const prompt = await firstPrompt('companies that raised a funding round this quarter')
   assert.ok(prompt.includes(companyEventDayPlan()))
-  assert.ok(!prompt.includes('event_kind'))
+  assert.equal(prompt.split('event_kind is the kind of company event').length, 2)
+  assert.ok(prompt.includes('signal_date,event_kind,why'), 'the record shape carries the field')
 })
 
 test('a plain local request adds nothing', async () => {

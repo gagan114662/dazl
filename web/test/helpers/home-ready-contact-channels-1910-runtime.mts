@@ -63,7 +63,8 @@ try {
   assert.equal(byEmail.details?.email, 'lee.rivera@work-email.example')
   assert.equal(ready.find(company => company.lead_id === 'personal')?.details?.email ?? null, null, 'personal: ready on LinkedIn, never an email recipient')
   assert.equal(home.companies.find(company => company.lead_id === 'company')?.reason, 'no contact found yet')
-  assert.equal(home.companies.find(company => company.lead_id === 'undated')?.reason, 'the signal has no date, so its timing is unknown')
+  // #1592: this search asks for an event (opening another site), so a lead that proves none with its date is named for that.
+  assert.equal(home.companies.find(company => company.lead_id === 'undated')?.reason, 'no event found')
 } finally {
   db.close()
 }

@@ -193,12 +193,12 @@ test('rate limit (a closed kind): refused through an outage; after recovery only
 // A step far longer than the TTL, with no checkpoint inside it: the heartbeat keeps the lease, so another instance
 // polling all along never gets in; it gets in right after the release.
 bothEngines('lease: the heartbeat holds the lease through one step three times longer than the TTL', async ({ db }) => {
-  const o = { ttlMs: 300, stepBudgetMs: 100, renewEveryMs: 50 }
+  const o = { ttlMs: 1200, stepBudgetMs: 400, renewEveryMs: 100 }
   const a = (await tryLease(db, 'tick', o))!
   await a.keep()
   let stolen = 0
-  const until = Date.now() + 1000
-  while (Date.now() < until) { // the "step": 1 s of work with no keep() call, while another instance polls
+  const until = Date.now() + 3700
+  while (Date.now() < until) { // the "step": 3.7 s of work with no keep() call, while another instance polls
     if (await tryLease(db, 'tick', { ...o, heartbeat: false })) stolen++
     await new Promise(r => setTimeout(r, 20))
   }

@@ -5,7 +5,7 @@ import { readBusinessName } from '@/lib/auth-db'
 import { getDb } from '@/lib/db/client'
 import { createDraft, listMessages, OutreachError } from '@/lib/outreach/service'
 import { withCopyOut } from '@/lib/outreach/copy-out'
-import { RECIPIENT_COOLDOWN_WORDS } from '@/lib/outreach/recipient-cooldown'
+import { ACCOUNT_COOLDOWN_WORDS, RECIPIENT_COOLDOWN_WORDS } from '@/lib/outreach/recipient-cooldown'
 import { draftFailure } from '@/lib/outreach/draft-error'
 import { captureError } from '@/lib/ops/errors'
 import { requestIdOf } from '@/lib/ops/request-log'
@@ -22,6 +22,8 @@ const MSG: Record<string, [number, string]> = {
   sales_hiring_check_failed: [409, 'The required sales-hiring check failed for this lead, so it cannot be drafted or sent. Confirming the lead or its website does not clear it; run the scan again.'],
   lead_currentness_unconfirmed: [409, 'This is quote-backed research with unknown event timing. Review the source on Leads before using it for drafting; that is not a freshness or consent verdict.'],
   not_found: [404, 'Lead not found'],
+  public_sector_non_buyer: [422, 'This is a public-sector organization, which is not a buyer for what you sell, so it cannot be drafted.'],
+  lead_quarantined: [409, 'You rejected this lead. Restore it on Leads before creating a draft.'],
   lead_not_verified: [422, 'Only leads verified by dazl can be emailed'],
   no_email_contact: [422, 'This lead has no email address dazl can draft to: none is published, or only a shared inbox such as info@ or sales@.'],
   not_sales_contact: [422, 'The only published address is a recruitment, press, support, privacy or other restricted-purpose inbox - not a sales contact'],
@@ -35,6 +37,7 @@ const MSG: Record<string, [number, string]> = {
   lead_existing_customer: [422, 'This company is on the customer list you gave dazl, so it is not emailed.'],
   suppressed: [409, 'This address unsubscribed or is on your suppression list'],
   recipient_cooldown: [409, RECIPIENT_COOLDOWN_WORDS],
+  account_cooldown: [409, ACCOUNT_COOLDOWN_WORDS],
   already_drafted: [409, 'A draft for this lead already exists'],
 }
 

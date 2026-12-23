@@ -20,7 +20,7 @@ function SignalPreview({ value }: { value: string }) {
     <button className="btn-ghost btn-sm" type="button" onClick={() => setRows(previewSignals(value))}>Check signal wording</button>
     <div role="status" className="break-words">
       {rows && <>
-        <p className="mt-2">These are the conditions Dazl recognized. Check for missing locations, dates and exclusions before saving. This check does not save or run a search.</p>
+        <p className="mt-2">Review the result for each signal below. Check for missing locations, dates and exclusions before saving. This check does not save or run a search.</p>
         <ul className="mt-1 space-y-1">{rows.map(row => <li key={row.line}>
           {row.line > 0 && <strong>Line {row.line} · </strong>}{row.message}
         </li>)}</ul>
@@ -156,7 +156,7 @@ export default function BusinessClient() {
   return (
     <div className="p-4 sm:p-8 max-w-2xl">
       <h1 className="text-2xl font-semibold mb-1">Your business</h1>
-      <p className="text-sm text-[#555] mb-5">What dazl knows about your business. Every search and draft starts from it; change anything that is wrong. {hasSite ? 'Items from your website link to the page they came from.' : 'dazl has not read your website yet, so nothing here links back to a page on it.'}</p>
+      <p className="text-sm text-[#555] mb-5">What dazl knows about your business. Every search and draft starts from it; change anything that is wrong. {hasSite ? 'Items from your website link to the page they came from.' : 'Nothing here links to a page on your website.'}</p>
       {data.failed.length > 0 && <p className="text-sm mb-4" role="alert" data-testid="load-failed">Could not load your {data.failed.join(', ')}. Those sections may be incomplete; refresh to retry.</p>}
       {sections.map(s => <Section key={s.id} s={s} data={data} onSaved={() => void load()} open={openId === s.id} setOpen={v => setOpenId(v ? s.id : null)} />)}
     </div>)

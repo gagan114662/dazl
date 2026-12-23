@@ -10,24 +10,28 @@ import { hasResearchContact, researchResultContacts, resultContacts } from './re
 import { CompanyPhones } from './company-phones'
 import { discoverRequestReply } from '@/lib/discover/card'
 import { windowNotice } from '@/lib/scan/window-notice'
+import { saveSearchDraft } from '@/lib/search-draft'
+import { SEARCH_FORM_HREF } from '@/lib/search-entry'
 import { proNote } from '@/lib/trial-copy'
 import { zeroResultReason } from '@/lib/zero-result-reason'
 import FailedSearch from './failed-search'
+import SignalNotes from './signal-notes'
 import RetrySearch from './retry-search'
 import StopSearch from './stop-search'
 import { interruptedSearch, validProgress } from './search-recovery'
-import { SUPPORT_EMAIL } from '@/lib/site'
 import LeadFacts from './lead-facts'
 import UsefulLead from './useful-lead'
 import { plainResearchText } from './plain-research-text'
 import { sourceQuoteDisplay } from './source-quote-display'
 import TrialRefusalNotice, { takeGoogleLinkResult } from '../trial-refusal-notice'
+import { acknowledged, count, HttpError, record, requestJson, UnexpectedResponse } from '../request-state'
+import { actionFailure } from '../action-failure'
 import { planInterestState, type PlanInterestState } from '@/lib/plan-interest-copy'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import { providerIssueText, type ProviderIssue } from '@/lib/scan/provider-issue-text'
 import type { CostPerVerificationPass } from '@/lib/scan/cost-per-verification-pass'
-import { emptyLeadsMessage, heldCandidateNextStep, heldCandidateReasonText, scanPollMs, statusFailLimit, readyRepeats, reviewListSplit, reviewTimingCopy, scanCountTags, scoreLabel, quoteNote, timingHeadline, visibleReadyLeads, type CurrentScanSplit } from '@/lib/scan/leads-view'
+import { emptyLeadsMessage, heldCandidateNextStep, heldCandidateReasonText, scanPollMs, statusFailLimit, readyRepeats, reviewListSplit, splitNoEvent, reviewTimingCopy, scanCountTags, scoreLabel, quoteNote, timingHeadline, visibleReadyLeads, type CurrentScanSplit } from '@/lib/scan/leads-view'
 import { eventTypeLabel } from '@/lib/events/labels'
 import { findContactOffered } from '@/lib/scan/find-contact-eligible'
 import { contactsFromEnrichments, onlyNameOnly, peopleSourceText, type RankedPerson } from '@/lib/people/rank'
@@ -41,16 +45,18 @@ import { undatedProofProspects } from '@/lib/scan/proof-undated'
 import { OpportunityCardView } from './opportunity-card'
 import { discoverDateHold, discoverHeatRank, discoverLikelyReady, discoverRoleUnconfirmed } from '@/lib/discover/card'
 import { LeadHeatBadge } from './lead-heat-badge'
-import { plainRun, SAVE_FAILED_LABEL, SAVE_FAILED_DETAIL } from '@/lib/plain-problem'
+import { FREE_SEARCH_NOT_USED, plainRun, SAVE_FAILED_LABEL, SAVE_FAILED_DETAIL } from '@/lib/plain-problem'
 import { approveState, cardCounts, leadCardSummary } from '@/lib/scan/lead-card'
 import LeadsTable from './leads-table'
 import { rejectOne, pushOne, type BulkResult } from './leads-bulk.ts'
+import { presetsFor, rejectReason, feedbackCode } from './reject-reasons.ts'
 import { readyRoutes, readyRoutesLine } from './ready-routes.ts'
 import { SearchLine } from './search-line'
 import { useSearchView } from './search-view'
 import { requestDraft, type DraftFeedback } from '@/lib/outreach/draft-feedback'
 import { LookalikeExclusions, LookalikeReasons, type LookalikeFit } from './lookalike-fit'
 import RejectedLeftOut from './rejected-left-out'
+import CompanyListPanel from './company-list'
 import { reviewAction, sourceReadStatus } from '@/lib/scan/review-action'
 import { isUnconfirmedTimingResearch, uncheckableCause } from '@/lib/lead-state'
 import { recoveryNote } from '@/lib/lead-state'
@@ -99,23 +105,12 @@ import { statedOffer } from '@/lib/scan/play-offer-text'
 import { runNewLabel } from '@/lib/run-new-label'
 import { trackClient } from '@/lib/analytics/track-client'
 
-// Reject on the card is the existing reversible quarantine, with its own reason so the card can say "Rejected".
-// Reject asks for an optional reason (a preset or a few words); it is stored as "Rejected" or "Rejected: <reason>".
-// A preset is also a structured reason (#385, lib/scan/feedback.ts): later runs do not bring that account, person or
-// event back, and Undo resets it. Free text alone only quarantines: nothing is learned from it. Wrong person needs a
-// person on the lead, wrong timing a dated event, so they are offered only then.
 const NO_GUESSES: unknown[] = [] // a stable empty list: the work-email panel resyncs its guesses when this identity changes
-const REJECT_PRESETS: { label: string; code: string; needs?: 'person' | 'date' }[] = [
-  { label: 'Wrong industry', code: 'wrong_industry' }, { label: 'Wrong location', code: 'wrong_location' },
-  { label: 'Wrong person', code: 'wrong_person', needs: 'person' }, { label: 'Wrong timing', code: 'wrong_timing', needs: 'date' },
-  { label: 'Competitor', code: 'competitor' }, { label: 'Already a customer', code: 'existing_relationship' }, { label: 'Not useful', code: 'not_useful' },
-]
-const presetsFor = (l: { name: string; contact: string | null; event_date: string | null }) =>
-  REJECT_PRESETS.filter(p => p.needs === 'person' ? !!(l.name.trim() || l.contact) : p.needs === 'date' ? /^\d{4}-\d{2}-\d{2}$/.test(l.event_date ?? '') : true)
-const rejectReason = (why: string) => { const t = why.replace(/\s+/g, ' ').trim().slice(0, 120); return t ? `Rejected: ${t}` : 'Rejected' }
 const isRejection = (r: string | null | undefined) => !!r && /^Rejected(:|$)/.test(r)
 
-interface Lead { lookalike_fit?: LookalikeFit | null; useful_feedback_id?: string | null; signal_kind?: string | null; company_first_published_email?: { address: string; source_url: string; display_only: true } | null; timing?: 'proof_backed' | 'unconfirmed'; timing_reason?: string | null; day_verified?: boolean; window_missed?: boolean; timing_note?: string | null; evidence_copy_id?: string | null; evidence_purged_at?: number | null; evidence_origin?: string | null; own_fetch_failure?: string | null; discovered_via?: string | null; discovered_via_link?: string | null; quarantined_at?: number | null; quarantine_reason?: string | null; source_kind?: string | null; contact_context?: {excerpt:string;source_url:string}|null; currentness_held?: boolean; window_held?: boolean; gate_held?: boolean; stored_intent?: number | null; stored_why?: string | null; fit_rationale?: string | null; timing_proof_gap?: string | null; source_check?: {fetch_status:string;quote_match:boolean;company_named:boolean;contact_match:boolean;checked_at:number} | null; sequence?: { status: string; step: number; next_due_at: number | null; stop_reason: string | null } | null; id: string; name: string; company: string; contact: string | null; signal: string; source_url: string; score: number; evidence_excerpt: string | null; event_date: string | null; date_status: string | null; confidence: number | null; review_reason: string | null; company_domain: string | null; human_confirmed_at: number | null; human_confirmed_from: string | null; fit: number | null; intent: number | null; action: number | null; why: string | null; signals: string | null; icp_match: string | null; watch_new?: number; seen_before?: number; stage?: string | null; enrichments?: { connector: string; kind: string; value: string; label: string | null; confidence: number | null; source_url: string; source_date: string; retrieved_at?: number; entity_status?: 'heuristic' | 'unconfirmed' | null }[]; events?: { id: string; event_type: string; summary: string; source_url: string; source_published_at: string | null; last_seen_at: number; fresh: boolean; entity_status?: 'heuristic' | 'unconfirmed' | null }[]; priority?: { graded: boolean; fit: number | null; intent: number | null; action: number | null; evidence_score: number; reasons: string[]; uncounted: string[] } | null; lookalike?: { state: 'insufficient' | 'scored'; cohort_size: number; matches: number; matched_on: string[] } | null }
+interface Lead {
+  legacy_alternate_email?: string
+  lookalike_fit?: LookalikeFit | null; useful_feedback_id?: string | null; signal_kind?: string | null; company_first_published_email?: { address: string; source_url: string; display_only: true } | null; timing?: 'proof_backed' | 'unconfirmed'; timing_reason?: string | null; day_verified?: boolean; window_missed?: boolean; timing_note?: string | null; evidence_copy_id?: string | null; evidence_purged_at?: number | null; evidence_origin?: string | null; own_fetch_failure?: string | null; discovered_via?: string | null; discovered_via_link?: string | null; quarantined_at?: number | null; quarantine_reason?: string | null; source_kind?: string | null; contact_context?: {excerpt:string;source_url:string}|null; currentness_held?: boolean; window_held?: boolean; event_missing?: boolean; gate_held?: boolean; stored_intent?: number | null; stored_why?: string | null; fit_rationale?: string | null; timing_proof_gap?: string | null; source_check?: {fetch_status:string;quote_match:boolean;company_named:boolean;contact_match:boolean;checked_at:number} | null; sequence?: { status: string; step: number; next_due_at: number | null; stop_reason: string | null } | null; id: string; name: string; company: string; contact: string | null; signal: string; source_url: string; score: number; evidence_excerpt: string | null; event_date: string | null; date_status: string | null; confidence: number | null; review_reason: string | null; company_domain: string | null; human_confirmed_at: number | null; human_confirmed_from: string | null; fit: number | null; intent: number | null; action: number | null; why: string | null; signals: string | null; icp_match: string | null; watch_new?: number; seen_before?: number; stage?: string | null; enrichments?: { connector: string; kind: string; value: string; label: string | null; confidence: number | null; source_url: string; source_date: string; retrieved_at?: number; entity_status?: 'heuristic' | 'unconfirmed' | null }[]; events?: { id: string; event_type: string; summary: string; source_url: string; source_published_at: string | null; last_seen_at: number; fresh: boolean; entity_status?: 'heuristic' | 'unconfirmed' | null }[]; priority?: { graded: boolean; fit: number | null; intent: number | null; action: number | null; evidence_score: number; reasons: string[]; uncounted: string[] } | null; lookalike?: { state: 'insufficient' | 'scored'; cohort_size: number; matches: number; matched_on: string[] } | null }
 // Reject a malformed page as a whole. Dropping a bad row could make a real result look empty.
 function validLeadRow(row: Lead): boolean {
   return typeof row?.id === 'string' && !!row.id && typeof row.company === 'string' &&
@@ -132,6 +127,25 @@ interface CsvRow { domain: string; status: 'pending' | 'skipped' | 'queued' | 'r
 interface CsvBatch { batch_id: string; total: number; note: string | null; counts: Record<string, number>; rows: CsvRow[]; quota_stop?: boolean }
 interface CommenterRow { profile_url: string; name: string; name_source: 'csv' | 'derived'; title: string | null; company: string | null; lead_id: string | null }
 interface CommenterBatch { batch_id: string; context: string; total: number; note: string | null; job_id: string | null; rows: CommenterRow[] }
+const CSV_STATUSES = new Set<CsvRow['status']>(['pending', 'skipped', 'queued', 'running', 'done', 'failed'])
+const nullableString = (v: unknown): v is string | null => v === null || typeof v === 'string'
+const isCsvRow = (v: unknown): v is CsvRow => record(v) && typeof v.domain === 'string'
+  && CSV_STATUSES.has(v.status as CsvRow['status']) && nullableString(v.job_id) && (v.leads === null || count(v.leads))
+  && nullableString(v.error)
+const isCsvBatch = (v: unknown, id: string): v is CsvBatch => record(v) && v.batch_id === id && count(v.total)
+  && record(v.counts) && Object.values(v.counts).every(count) && nullableString(v.note)
+  && (v.quota_stop === undefined || typeof v.quota_stop === 'boolean') && Array.isArray(v.rows) && v.rows.every(isCsvRow)
+const isCommenterRow = (v: unknown): v is CommenterRow => record(v) && typeof v.profile_url === 'string'
+  && typeof v.name === 'string' && (v.name_source === 'csv' || v.name_source === 'derived') && nullableString(v.title)
+  && nullableString(v.company) && nullableString(v.lead_id)
+const isCommenterBatch = (v: unknown, id?: string): v is CommenterBatch => record(v)
+  && (id === undefined ? typeof v.batch_id === 'string' && v.batch_id.length > 0 : v.batch_id === id)
+  && typeof v.context === 'string' && count(v.total) && nullableString(v.note) && nullableString(v.job_id)
+  && Array.isArray(v.rows) && v.rows.every(isCommenterRow)
+const importReceipt = (v: unknown): v is Record<string, unknown> & { batch_id: string; accepted: number; overflow: number } =>
+  record(v) && typeof v.batch_id === 'string' && v.batch_id.length > 0 && count(v.accepted) && count(v.overflow)
+const invalidImportRows = (v: unknown) => Array.isArray(v)
+  ? v.filter((r): r is { line: string; reason: string } => record(r) && typeof r.line === 'string' && typeof r.reason === 'string') : []
 
 // #1037: the one person a lead names (lib/people/lead-person.ts), on a ready card and on a held row alike: name, title and a
 // LinkedIn or source link with its basis, or plainly "No buyer named yet" (children: what the row offers next to that text).
@@ -361,6 +375,8 @@ export default function LeadsClient() {
   // Provider failures during THIS scan (rejected/rate-limited key etc.). null = audit store unreadable: not recorded, never read as 'no issues'.
   const [providerIssues, setProviderIssues] = useState<ProviderIssue[] | null>(null)
   const [providerIssuesUnknown, setProviderIssuesUnknown] = useState(false) // API said null: record unreadable - not an all-clear
+  // #1862 #1727 #2084: what the open search's outcome says beside its result: a failed free search given back, signals to reword
+  const [outcomeNotes, setOutcomeNotes] = useState<{ job: string; freeSearchKept: boolean; wordings: ScanOutcome['wordings'] | null } | null>(null)
   const [clarification, setClarification] = useState<{ job: string; query: string } | null>(null)
   const [stopReason, setJobError] = useState('')
 
@@ -419,70 +435,111 @@ export default function LeadsClient() {
   const removeMonitor = (id: string) => mutateMonitor(id, { method: 'DELETE' }, 'delete')
   const [csvBatch, setCsvBatch] = useState<CsvBatch | null>(null)
   const [csvNote, setCsvNote] = useState('')
-  const [csvInvalid, setCsvInvalid] = useState<{ line: string; reason: string }[]>([])
+  const [csvResumeError, setCsvResumeError] = useState('')
+  const [csvInvalid, setCsvInvalid] = useState<ReturnType<typeof invalidImportRows>>([])
   const [csvBusy, setCsvBusy] = useState(false)
+  const csvInput = useRef<HTMLInputElement>(null)
+  const [csvRetry, setCsvRetry] = useState<File | null>(null)
   async function importCsv(file: File) {
-    setCsvNote(''); setCsvInvalid([]); setCsvBusy(true)
-    const text = await file.text().catch(() => '')
-    const r = await fetch('/api/scan/csv', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ csv: text }) })
-    const j = await r.json().catch(() => ({}))
-    setCsvBusy(false)
-    if (!r.ok) {
-      setCsvNote(j.error === 'pro_only' ? `Bulk import is a Pro feature. ${proNote(billing)}` : j.error === 'no_api_key' ? 'Bulk import is not available right now. Try again later.' : j.error === 'No valid domains found' ? 'No valid domains found - one domain per line, like acme.com.' : j.error || 'Could not import the file')
-      if (Array.isArray(j.invalid)) setCsvInvalid(j.invalid)
-      return
-    }
-    setCsvInvalid(j.invalid ?? [])
-    setCsvNote(`${j.accepted} domain${j.accepted === 1 ? '' : 's'} imported${j.overflow ? `, first ${j.max_domains} only` : ''}. Each runs as one scan and counts toward your monthly scans.${j.message ? ` ${j.message}.` : ''}`)
-    void pollCsv(j.batch_id)
+    if (csvBusy) return
+    setCsvNote(''); setCsvResumeError(''); setCsvInvalid([]); setCsvBusy(true)
+    try {
+      const text = await file.text().catch(() => null)
+      if (text === null) { setCsvRetry(file); setCsvNote('Could not read the file. Try again or choose another file.'); return }
+      const r = await fetch('/api/scan/csv', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ csv: text }) })
+      const j: unknown = await r.json().catch(() => null)
+      if (!r.ok) {
+        const e = new HttpError(r.status, j)
+        const note = e.message === 'pro_only' ? `Bulk import is a Pro feature. ${proNote(billing)}` : e.message === 'no_api_key' ? 'Bulk import is not available right now. Try again later.' : e.message === 'No valid domains found' ? 'No valid domains found - enter one company domain per line.' : actionFailure('the file was imported', e)
+        setCsvRetry(file)
+        setCsvNote(note)
+        if (record(j)) setCsvInvalid(invalidImportRows(j.invalid))
+        return
+      }
+      if (!importReceipt(j) || (j.overflow && !count(j.max_domains))) throw new UnexpectedResponse()
+      setCsvRetry(null)
+      if (csvInput.current) csvInput.current.value = ''
+      setCsvInvalid(invalidImportRows(j.invalid))
+      setCsvNote(`${j.accepted} domain${j.accepted === 1 ? '' : 's'} imported${j.overflow ? `, first ${j.max_domains} only` : ''}. Each runs as one scan and counts toward your monthly scans.${typeof j.message === 'string' && j.message ? ` ${j.message}.` : ''}`)
+      void pollCsv(j.batch_id)
+    } catch (e) {
+      setCsvRetry(file)
+      setCsvNote(actionFailure('the file was imported', e))
+    } finally { setCsvBusy(false) }
   }
   async function pollCsv(batchId: string) {
     const r = await fetch(`/api/scan/csv/${batchId}`).catch(() => null)
-    if (r?.ok) setCsvBatch(await r.json())
+    const j: unknown = r?.ok ? await r.json().catch(() => null) : null
+    if (isCsvBatch(j, batchId)) setCsvBatch(j)
   }
   const [cmtBatch, setCmtBatch] = useState<CommenterBatch | null>(null)
   const [cmtNote, setCmtNote] = useState('')
-  const [cmtInvalid, setCmtInvalid] = useState<{ line: string; reason: string }[]>([])
+  const [cmtDeleteError, setCmtDeleteError] = useState('')
+  const [cmtInvalid, setCmtInvalid] = useState<ReturnType<typeof invalidImportRows>>([])
   const [cmtBusy, setCmtBusy] = useState(false)
   const [cmtText, setCmtText] = useState('')
   const [cmtContext, setCmtContext] = useState('')
   async function importCommenters() {
-    setCmtNote(''); setCmtInvalid([]); setCmtBusy(true)
-    const r = await fetch('/api/scan/commenters', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ csv: cmtText, context: cmtContext }) })
-    const j = await r.json().catch(() => ({}))
-    setCmtBusy(false)
-    if (!r.ok) {
-      setCmtNote(j.error === 'pro_only' ? `Commenter import is a Pro feature. ${proNote(billing)}` : j.error || 'Could not import')
-      if (Array.isArray(j.invalid)) setCmtInvalid(j.invalid)
-      return
-    }
-    setCmtInvalid(j.invalid ?? [])
-    setCmtNote(`${j.accepted} ${j.accepted === 1 ? 'person' : 'people'} imported${j.overflow ? `, first ${j.max_profiles} only` : ''}. They are in the table below; company enrichment runs in the background.${j.mode === 'urls' ? ' Names guessed from the link are marked derived.' : ''}`)
-    setCmtText('')
-    void pollCommenters(j.batch_id)
+    if (cmtBusy) return
+    setCmtNote(''); setCmtDeleteError(''); setCmtInvalid([]); setCmtBusy(true)
+    try {
+      const r = await fetch('/api/scan/commenters', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ csv: cmtText, context: cmtContext }) })
+      const j: unknown = await r.json().catch(() => null)
+      if (!r.ok) {
+        const e = new HttpError(r.status, j)
+        setCmtNote(e.message === 'pro_only' ? `Commenter import is a Pro feature. ${proNote(billing)}` : actionFailure('the commenters were imported', e))
+        if (record(j)) setCmtInvalid(invalidImportRows(j.invalid))
+        return
+      }
+      if (!importReceipt(j) || (j.overflow && !count(j.max_profiles))) throw new UnexpectedResponse()
+      setCmtInvalid(invalidImportRows(j.invalid))
+      setCmtNote(`${j.accepted} ${j.accepted === 1 ? 'person' : 'people'} imported${j.overflow ? `, first ${j.max_profiles} only` : ''}. They are in the table below; company enrichment runs in the background.${j.mode === 'urls' ? ' Names guessed from the link are marked derived.' : ''}`)
+      setCmtText(current => current === cmtText ? '' : current)
+      void pollCommenters(j.batch_id)
+    } catch (e) {
+      setCmtNote(actionFailure('the commenters were imported', e))
+    } finally { setCmtBusy(false) }
   }
   async function pollCommenters(batchId: string) {
     const r = await fetch(`/api/scan/commenters/${batchId}`).catch(() => null)
-    if (r?.ok) setCmtBatch(await r.json())
+    const j: unknown = r?.ok ? await r.json().catch(() => null) : null
+    if (isCommenterBatch(j, batchId)) setCmtBatch(j)
   }
   async function deleteCommenters() {
-    if (!cmtBatch) return
-    setCmtBusy(true)
-    const r = await fetch(`/api/scan/commenters/${cmtBatch.batch_id}`, { method: 'DELETE', headers: { 'content-type': 'application/json' } })
-    setCmtBusy(false)
-    if (r.ok) { setCmtBatch(null); setCmtNote('Batch deleted - its leads and enrichments are gone.') }
-    else setCmtNote('Could not delete the batch')
+    if (!cmtBatch || cmtBusy) return
+    setCmtBusy(true); setCmtDeleteError('')
+    try {
+      await requestJson(`/api/scan/commenters/${cmtBatch.batch_id}`, acknowledged, { method: 'DELETE', headers: { 'content-type': 'application/json' } })
+      setCmtBatch(null); setCmtNote('Batch deleted - its leads and enrichments are gone.')
+    } catch (e) {
+      if (e instanceof HttpError && e.status === 404 && e.message === 'Not found') {
+        setCmtBatch(current => current?.batch_id === cmtBatch.batch_id ? null : current)
+        setCmtNote('That batch is no longer available in this workspace.')
+      } else setCmtDeleteError(actionFailure('the batch was deleted', e))
+    } finally { setCmtBusy(false) }
   }
-  useEffect(() => { void fetch('/api/scan/commenters').then(r => r.ok ? r.json() : null).then(j => { if (j?.batch) setCmtBatch(j.batch) }).catch(() => {}) }, [])
+  useEffect(() => { void fetch('/api/scan/commenters').then(r => r.ok ? r.json() : null).then((j: unknown) => {
+    if (record(j) && isCommenterBatch(j.batch)) setCmtBatch(j.batch)
+  }).catch(() => {}) }, [])
 
   async function resumeCsv() {
-    if (!csvBatch) return
-    setCsvBusy(true)
-    const r = await fetch(`/api/scan/csv/${csvBatch.batch_id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
-    const j = await r.json().catch(() => ({}))
-    setCsvBusy(false)
-    if (!r.ok) { setCsvNote(j.error === 'quota_exceeded' ? 'Monthly scans are used up.' : j.error === 'batch_budget_unknown' ? (j.message || 'This batch cannot be resumed. Re-import the file to run the remaining domains.') : j.error || 'Could not resume'); return }
-    setCsvBatch(j)
+    if (!csvBatch || csvBusy) return
+    setCsvBusy(true); setCsvResumeError('')
+    try {
+      const r = await fetch(`/api/scan/csv/${csvBatch.batch_id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+      const body: unknown = await r.json().catch(() => null)
+      if (!r.ok) {
+        const j = record(body) ? { error: body.error, message: typeof body.message === 'string' ? body.message : '' } : {}
+        setCsvResumeError(j.error === 'quota_exceeded' ? 'Monthly scans are used up.' : j.error === 'batch_budget_unknown' ? (j.message || 'This batch cannot be resumed. Re-import the file to run the remaining domains.')
+          : j.error === 'pro_only' ? `Bulk import is a Pro feature. ${proNote(billing)}` : j.error === 'no_api_key' ? 'Bulk import is not available right now. Try again later.'
+            : actionFailure('the import resumed', new HttpError(r.status, body)))
+        return
+      }
+      if (!isCsvBatch(body, csvBatch.batch_id)) throw new UnexpectedResponse()
+      setCsvBatch(body)
+    } catch (e) {
+      setCsvResumeError(actionFailure('the import resumed', e))
+    } finally { setCsvBusy(false) }
   }
   // The cards open on what is left to decide; an approved card moves to Approved (it became a draft) and a rejected one to
   // Rejected (it leaves the list), each with a one-line result above the list.
@@ -583,7 +640,8 @@ export default function LeadsClient() {
   async function confirmReject() {
     if (!rejecting || contactPending[rejecting.id]) return
     const { id, why } = rejecting
-    if (await quarantine(id, false, rejectReason(why), REJECT_PRESETS.find(p => p.label === why.trim())?.code)) {
+    const lead = leads.find(l => l.id === id)
+    if (await quarantine(id, false, rejectReason(why), lead && peopleSearchable(lead.review_reason) ? feedbackCode(why) : undefined)) {
       setRejecting(active => active?.id === id ? null : active)
       setCardResult({ kind: 'rejected', id, company: leads.find(l => l.id === id)?.company ?? 'This lead', reason: why.trim() || undefined })
     }
@@ -665,11 +723,11 @@ export default function LeadsClient() {
     try { return await run() } finally { contactRequests.current.delete(leadId) }
   }
   const bulkActions = {
-    reject: (leadId: string) => bulkStep(leadId, async () => {
-      const reason = rejectReason('')
-      const r = await rejectOne(leadId, reason)
+    reject: (leadId: string, why = '') => bulkStep(leadId, async () => {
+      const reason = rejectReason(why)
+      const r = await rejectOne(leadId, reason, fetch, feedbackCode(why))
       if (r.ok) applyLeadDecision(leadId, { quarantined_at: Math.floor(Date.now() / 1000), quarantine_reason: reason })
-      return r
+      return { ...r, kind: 'reject' as const }
     }),
     ...(crmOn ? { push: (leadId: string) => bulkStep(leadId, () => pushOne(leadId)).finally(() => loadCrmStates([leadId])) } : {}),
   }
@@ -720,6 +778,8 @@ export default function LeadsClient() {
       const notice = report?.attempt === s.attempts ? report?.market_notice : null
       setMarketNotice(typeof notice === 'string' ? { job: jobId, text: notice } : null)
       if (!stop) setZeroResultStatus((s.status === 'done' || (s.status === 'failed' && s.error === 'no_candidates')) && s.lead_count === 0 ? { jobId, scan: s } : null)
+      const said = s.outcome as ScanOutcome | null | undefined
+      setOutcomeNotes({ job: jobId, freeSearchKept: s.status === 'failed' && said?.free_search_kept === true, wordings: s.status === 'done' ? said?.wordings ?? null : null })
       setClarification(jobId && s.status === 'failed' && s.error === 'buyer_intent_unresolved' && typeof s.query === 'string'
         ? { job: jobId, query: s.query } : null)
       setStatus(s.status); setLive(s.status === 'running' && s.live && typeof s.live === 'object' ? s.live as LiveProgress : null); setEnrichInterrupted(s.enrichment?.state === 'interrupted'); setEmptyReason(typeof s.empty_reason === 'string' ? s.empty_reason : null); setCapacityNote(typeof s.capacity_note === 'string' ? { job: jobId!, text: s.capacity_note } : null); setStopRefusalReason(typeof s.stop_refusal_reason === 'string' ? s.stop_refusal_reason : null); setJobError(s.error ?? ''); setFailedRefusal(s.status === 'failed' ? (s.outcome as ScanOutcome | null)?.refusal ?? null : null); setSpendLimit(s.status === 'failed' && (s.outcome as ScanOutcome | null)?.spend_limit === true); setDoneNotice(doneNotice(s)); setLeadsSoFar(s.lead_count ?? 0); setProgress(Array.isArray(s.progress) ? s.progress : null); setStartedAt(typeof s.running_since === 'number' ? s.running_since : null); setLastProgressAt(typeof s.last_progress_at === 'number' ? s.last_progress_at : null); setCreatedAt(s.created_at ?? null); setAttempt(s.attempts ? [s.attempts, s.max_attempts ?? 3] : null); setNow(Math.floor(Date.now() / 1000))
@@ -868,6 +928,10 @@ export default function LeadsClient() {
       queueMicrotask(() => {
         setJobId(id); setStatus('loading')
         if (params.has('lead')) setShowSeen(true)
+        // #1711: a link followed inside the app (a row on the ready list) renders this page before the router writes the
+        // new address, so openLead's first read saw the old one. Here, after mount, the address is the link's.
+        const lead = params.get('lead')
+        if (lead) setOpenLead(lead)
         if (previous && previous !== id && /^[a-f0-9]{24}$/.test(previous)) setRetryOf(previous)
       })
     }
@@ -1036,7 +1100,7 @@ export default function LeadsClient() {
   // these rows out of every approval count, draft path and ready signal.
   const researchContacts = unconfirmedTiming.filter(hasResearchContact)
   const researchIds = new Set(researchContacts.map(l => l.id))
-  const remainingResearch = researchLeads.filter(l => !researchIds.has(l.id))
+  const { noEvent, other: remainingResearch } = splitNoEvent(researchLeads.filter(l => !researchIds.has(l.id)))
   const visibleLeads = [...decisionLeads, ...researchContacts]
   const chosen = selectedTab?.job === jobId ? selectedTab.tab : null
   // A saved search may have office numbers but no ready buyer. Start
@@ -1046,8 +1110,8 @@ export default function LeadsClient() {
       const contact = resultContacts(l)
       return contact.email || contact.lines.length
     })))
-  const leadTab: LeadTab = researchContacts.length && (researchIds.has(openLead ?? '') ||
-    startInResearch || chosen === 'research') ? 'research'
+  const leadTab: LeadTab = chosen === 'research' || (researchContacts.length > 0 && (researchIds.has(openLead ?? '') ||
+    startInResearch)) ? 'research'
     : chosen === 'approved' || chosen === 'rejected' ? chosen : 'review'
   const repeats = readyRepeats(readyCandidates)
   const savedLink = leads.length > 0 || (currentView && hiddenCount > 0)
@@ -1090,7 +1154,7 @@ export default function LeadsClient() {
               const timing = l.timing === 'proof_backed' ? timingHeadline({ timing: l.timing }) : c.timing
               // #1037: the person to contact, on the row itself (lib/people/lead-person.ts); null = "No buyer named yet".
               const lp = leadPerson(l.enrichments, icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : '', undefined, identityOf({ id: l.id, contact: l.contact }, l.enrichments ?? []))
-              const contactLine = lp ? c.contact : c.contactNoPerson
+              const contactLine = l.legacy_alternate_email ? `Published alternate: ${l.legacy_alternate_email}` : lp ? c.contact : c.contactNoPerson
               const email = emailsInText(contactLine ?? '')[0]
               const discovered = discoverContact(l)?.email
               const citedContact = !isDiscoverLead(l) && l.contact_context && publishedEmail(l) === email?.toLowerCase()
@@ -1101,8 +1165,11 @@ export default function LeadsClient() {
               const visibleLine = email && !emailSource ? contactLine?.slice(0, contactLine.indexOf(email)).replace(/ - $/, '').trim() : contactLine
               const recipient = isDiscoverLead(l) ? discovered?.address : publishedEmail(l)
               const approval = c.approve.ok && (!emailSource || email.toLowerCase() !== recipient?.toLowerCase())
-                ? { ok: false as const, reason: 'The recipient needs a visible email source before you can approve.' }
-                : c.approve
+                ? { ok: false as const, reason: l.legacy_alternate_email ? 'The original draft address cannot receive mail.'
+                  : 'The recipient needs a visible email source before you can approve.' }
+                : !c.approve.ok && l.legacy_alternate_email
+                  ? { ...c.approve, reason: c.approve.reason.replace(/^This address /, 'The original draft address ') }
+                  : c.approve
               return <div data-testid="lead-card">
                 <LeadHeatBadge lead={l} />
                 {/* Below sm the actions sit under the identity so the company, contact and any warning get the full width. */}
@@ -1125,25 +1192,14 @@ export default function LeadsClient() {
                     <button disabled={!!contactPending[l.id]} onClick={() => setRejecting(rejecting?.id === l.id ? null : { id: l.id, why: '' })} aria-expanded={rejecting?.id === l.id} className="btn-ghost btn-sm"><Icon name="x" className="w-3.5 h-3.5" />Reject</button>
                   </div>}
                 </div>
-                {rejecting?.id === l.id && !l.quarantined_at && <div className="mt-2 border-l-2 border-black pl-3 text-xs" data-testid="reject-reason">
-                  <fieldset disabled={!!contactPending[l.id]} className="min-w-0">
-                  <p className="mb-1.5 font-semibold">Why reject? <span className="font-normal text-[var(--ink-3)]">(optional)</span><InfoTip>It leaves this list; nothing is drafted, sent or exported, and Undo brings it back.</InfoTip></p>
-                  <div className="flex flex-wrap gap-1.5 mb-1.5">{presetsFor(l).map(({ label: r }) => <button key={r} type="button" aria-pressed={rejecting.why === r} onClick={() => setRejecting({ id: l.id, why: rejecting.why === r ? '' : r })} className={`border rounded-full px-2 py-0.5 ${rejecting.why === r ? 'border-black bg-black/5' : 'border-black/20'}`}>{r}</button>)}</div>
-                  {/* Escape in the reason box cancels the reject step only; it does not also close the lead panel around it. */}
-                  <form className="flex gap-2 items-center" onSubmit={e => { e.preventDefault(); void confirmReject() }}>
-                    <input className="field flex-1 text-xs" aria-label="Reason (optional)" placeholder="Reason (optional)" maxLength={120} value={rejecting.why} autoFocus onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setRejecting(null) } }} onChange={e => setRejecting({ id: l.id, why: e.target.value })} />
-                    <button className="btn-primary text-xs px-3 py-1.5">Confirm reject</button>
-                    <button type="button" className="underline" onClick={() => setRejecting(null)}>Cancel</button>
-                  </form>
-                  </fieldset>
-                  {contactMsg[l.id] && <p className="mt-2" role="status">{contactMsg[l.id]}</p>}
-                </div>}
+                {rejectForm(l)}
                 <div className="lead-contact-notes">
                   {/* How far the contact is established (app/app/leads/contact-status.tsx). */}
                   <CompanyPhones lead={l} />
                   <ContactStatusLine status={c.contactStatus} />
                   {/* #384: published where, deliverable or not, and whose route - three separate facts, never one "verified". */}
-                  {c.route && <ul data-testid="contact-route" className="text-xs text-[var(--ink-2)] mt-1 space-y-0.5">
+                  {l.legacy_alternate_email ? <p className="text-xs text-[var(--ink-2)] mt-1">The mail server accepted this alternate. It is not used for drafts.</p>
+                    : c.route && <ul data-testid="contact-route" className="text-xs text-[var(--ink-2)] mt-1 space-y-0.5">
                     <li data-testid="contact-provenance">{c.route.provenance.text}</li>
                     <li data-testid="contact-deliverability" className={c.route.emailReadiness === 'blocked' ? 'text-[#111] font-medium' : undefined}>{c.route.deliverability.text}</li>
                     <li data-testid="contact-person-route">{c.route.personRoute.text}</li>
@@ -1249,7 +1305,7 @@ export default function LeadsClient() {
                 ))}
               </div>
             )}
-            {l.evidence_excerpt && <blockquote className="text-gray-500 text-xs border-l border-white/10 pl-3 my-1">{l.human_confirmed_at ? quoteNote(l.source_check?.quote_match).prefix : ''}&ldquo;{sourceQuoteDisplay(l.evidence_excerpt, discoverContact(l)?.email?.address ?? publishedEmail(l))}&rdquo;</blockquote>}
+            {l.evidence_excerpt && <blockquote className="text-gray-500 text-xs border-l border-white/10 pl-3 my-1">{l.human_confirmed_at ? quoteNote(l.source_check?.quote_match).prefix : ''}&ldquo;{sourceQuoteDisplay(l.evidence_excerpt, l.legacy_alternate_email ?? discoverContact(l)?.email?.address ?? publishedEmail(l))}&rdquo;</blockquote>}
             {l.window_held && !isDiscoverLead(l) && <p className="text-xs border-l-2 border-black pl-3 my-2">Outside the time window you asked for, or its date is unknown - research only. It cannot be drafted or sent, even after you review the source. Run a scan with a wider window to include it.</p>}
             {l.gate_held && !isDiscoverLead(l) && <p className="text-xs border-l-2 border-black pl-3 my-2" data-testid="gate-held">A required check (the sales-hiring proof) has not passed. Research only: checking the source cannot change that; only a new scan where the check passes can.</p>}
             {l.currentness_held && !l.window_held && !l.gate_held && !isDiscoverLead(l) && (l.timing === 'proof_backed'
@@ -1282,6 +1338,24 @@ export default function LeadsClient() {
     </div>
   )
 
+  const rejectForm = (l: (typeof leads)[number]) => {
+    const searchable = peopleSearchable(l.review_reason)
+    return rejecting?.id === l.id && !l.quarantined_at ? <div className="mt-2 border-l-2 border-black pl-3 text-xs" data-testid="reject-reason">
+                  <fieldset disabled={!!contactPending[l.id]} className="min-w-0">
+                  <p className="mb-1.5 font-semibold">Why reject? <span className="font-normal text-[var(--ink-3)]">(optional)</span><InfoTip>Nothing is drafted, sent or exported. Undo restores the lead.</InfoTip></p>
+                  {!searchable && <p className="mb-1.5">This rejection does not keep this name out of later searches.</p>}
+                  {searchable && <div className="flex flex-wrap gap-1.5 mb-1.5">{presetsFor(l).map(({ label: r }) => <button key={r} type="button" aria-pressed={rejecting.why === r} onClick={() => setRejecting({ id: l.id, why: rejecting.why === r ? '' : r })} className={`border rounded-full px-2 py-0.5 ${rejecting.why === r ? 'border-black bg-black/5' : 'border-black/20'}`}>{r}</button>)}</div>}
+                  {/* Escape in the reason box cancels the reject step only; it does not also close the lead panel around it. */}
+                  <form className="flex gap-2 items-center" onSubmit={e => { e.preventDefault(); void confirmReject() }}>
+                    <input className="field flex-1 text-xs" aria-label="Reason (optional)" placeholder="Reason (optional)" maxLength={120} value={rejecting.why} autoFocus onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setRejecting(null) } }} onChange={e => setRejecting({ id: l.id, why: e.target.value })} />
+                    <button className="btn-primary text-xs px-3 py-1.5">Confirm reject</button>
+                    <button type="button" className="underline" onClick={() => setRejecting(null)}>Cancel</button>
+                  </form>
+                  </fieldset>
+                  {contactMsg[l.id] && <p className="mt-2" role="status">{contactMsg[l.id]}</p>}
+                </div> : null
+  }
+
   const researchDetails = (l: (typeof leads)[number]) => {
     const channels = researchResultContacts(l)
     const proof = emailSourceUrl(l.source_url)
@@ -1292,6 +1366,8 @@ export default function LeadsClient() {
       <p className="my-4 text-[var(--ink-2)]">{discoverDateHold(l)} This lead stays out of outreach.</p>
       {channels.email && <ResearchPublishedEmail lead={l} />}
       {channels.lines.length > 0 && <CompanyPhones lead={l} />}
+      <button type="button" className="btn-ghost btn-sm" disabled={!!contactPending[l.id]} aria-expanded={rejecting?.id === l.id} onClick={() => setRejecting(rejecting?.id === l.id ? null : { id: l.id, why: '' })}>Reject</button>
+      {rejectForm(l)}
       <div className="lead-evidence border-t mt-5 pt-4">
         <h3>Source evidence</h3>
         <p className="my-2">{plainResearchText(l.signal) ?? 'The event details need checking.'}</p>
@@ -1368,8 +1444,10 @@ export default function LeadsClient() {
                 <summary className="cursor-pointer text-gray-400">Bulk import company domains (Pro)</summary>
                 <div className="card p-4 mt-2">
                   <p className="text-gray-500 text-xs mb-2">A CSV or text file with one company domain per line, up to 50. Each domain runs as its own scan - contacts and signals land in the table below. Blank rows are skipped; bad rows are flagged.</p>
-                  <input type="file" accept=".csv,.txt,text/csv,text/plain" disabled={csvBusy} onChange={e => { const f = e.target.files?.[0]; if (f) void importCsv(f); e.target.value = '' }} className="text-xs text-gray-300 file:mr-3 file:font-mono file:uppercase file:text-xs file:border file:border-black file:px-2 file:py-1 file:bg-transparent file:text-white hover:file:bg-black" />
-                  {csvNote && <p className="text-xs text-gray-400 mt-2">{csvNote}</p>}
+                  {/* Browsers omit change when the same file is picked again. Keep the retry file separately. */}
+                  <input ref={csvInput} type="file" accept=".csv,.txt,text/csv,text/plain" disabled={csvBusy} onClick={e => { e.currentTarget.value = '' }} onChange={e => { const f = e.target.files?.[0]; if (f) void importCsv(f) }} className="text-xs text-gray-300 file:mr-3 file:font-mono file:uppercase file:text-xs file:border file:border-black file:px-2 file:py-1 file:bg-transparent file:text-white hover:file:bg-black" />
+                  {csvNote && <p role="status" className="text-xs text-[var(--ink-2)] mt-2">{csvNote}</p>}
+                  {csvRetry && <button className="underline mt-2" disabled={csvBusy} onClick={() => void importCsv(csvRetry)}>Retry import</button>}
                   {csvInvalid.length > 0 && (
                     <div className="mt-2">
                       <p className="text-xs text-yellow-500">Skipped {csvInvalid.length} invalid row{csvInvalid.length === 1 ? '' : 's'}:</p>
@@ -1383,6 +1461,7 @@ export default function LeadsClient() {
                         <span>{csvBatch.total} domains: {(['done','running','queued','failed','pending'] as const).filter(k => csvBatch.counts[k]).map(k => `${csvBatch.counts[k]} ${k === 'pending' ? 'waiting' : k}`).join(', ')}</span>
                         {(csvBatch.counts.pending ?? 0) > 0 && !csvActive && <button onClick={() => void resumeCsv()} disabled={csvBusy} className="font-mono text-xs uppercase border border-black px-2 py-1 hover:bg-black hover:text-white">Resume</button>}
                       </div>
+                      {csvResumeError && <p role="alert" className="text-xs text-dazl-alert mb-1">{csvResumeError}</p>}
                       {csvBatch.note && <p className="text-xs text-yellow-500 mb-1">{csvBatch.note}</p>}
                       <div className="divide-y divide-white/5 border-t border-white/5">
                         {csvBatch.rows.map(r => (
@@ -1411,7 +1490,7 @@ export default function LeadsClient() {
                     <span className="text-gray-500 text-xs" data-testid="import-cost">Paid enrichment: if an Apollo or People Data Labs key is enabled in Settings, Import uses it automatically - 1 credit per company, up to 50 companies, plus a people search per company that your provider may also bill. With no key enabled, only free sources are used.</span>
                     <label className="text-xs text-gray-400 underline cursor-pointer">or upload a file<input type="file" accept=".csv,.txt,text/csv,text/plain" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) void f.text().then(t => setCmtText(t)); e.target.value = '' }} /></label>
                   </div>
-                  {cmtNote && <p className="text-xs text-gray-400 mt-2">{cmtNote}</p>}
+                  {cmtNote && <p role="status" className="text-xs text-[var(--ink-2)] mt-2">{cmtNote}</p>}
                   {cmtInvalid.length > 0 && (
                     <div className="mt-2">
                       <p className="text-xs text-yellow-500">Skipped {cmtInvalid.length} invalid row{cmtInvalid.length === 1 ? '' : 's'}:</p>
@@ -1425,6 +1504,7 @@ export default function LeadsClient() {
                         <span>{cmtBatch.total} imported: {cmtBatch.context}</span>
                         <button onClick={() => void deleteCommenters()} disabled={cmtBusy} className="font-mono text-xs uppercase border border-red-900 text-red-400 px-2 py-1 hover:bg-red-900 hover:text-white">Delete batch</button>
                       </div>
+                      {cmtDeleteError && <p role="alert" className="text-xs text-dazl-alert mb-1">{cmtDeleteError}</p>}
                       <div className="divide-y divide-white/5 border-t border-white/5">
                         {cmtBatch.rows.map(r => (
                           <div key={r.profile_url} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5 text-xs">
@@ -1449,12 +1529,18 @@ export default function LeadsClient() {
       {icp && (<>
         {/* Owner direction (#204): when the user's own constraint excluded results, say so and offer to widen it explicitly - never relax it quietly. */}
         {(() => {
-          const wn = windowNotice(leads, icp.icp.window_days)
+          const wn = windowNotice(leads, icp.icp.window_days, new Date(), icp.query)
           if (!wn) return null
+          const widen = wn.widen
           return (
-            <p className="text-xs text-[#555] mb-2">
-              {wn.text}
-            </p>
+            <div className="text-xs text-[#555] mb-2" data-testid="window-notice">
+              <p>{wn.text}</p>
+              {/* GetFoolish/dazl-qa#6: a search starts only from the one search form, so widening opens it with the request filled in. */}
+              {widen && <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+                <a className="btn-ghost btn-sm" href={SEARCH_FORM_HREF} data-testid="widen-window" onClick={() => { try { saveSearchDraft(sessionStorage, widen.request) } catch { /* storage disabled: the form opens empty */ } }}>{widen.label}</a>
+                <span>{widen.note}</span>
+              </p>}
+            </div>
           )
         })()}
         <details className="text-sm text-gray-400 mb-4">
@@ -1471,9 +1557,10 @@ export default function LeadsClient() {
             {icp.icp.exclude.length > 0 && <li>Skipping: {icp.icp.exclude.join('; ')}</li>}
             {icp.icp.window_days ? <li>Only signals from the last {icp.icp.window_days} days</li> : null}
           </ul>
-          <div className="flex items-center gap-3 mt-2">
+          {/* A repeat runs only on the account's own AI key (lib/watch.ts pauses it with no_api_key otherwise): never offered where it cannot run. */}
+          {keyState?.has_key && <div className="flex items-center gap-3 mt-2">
             <button className="underline text-[#111] text-xs" onClick={() => void watchReq({ query: query.trim(), icp: icp.icp })}>Watch this weekly</button>
-          </div>
+          </div>}
           {watchNote && <p className="text-xs text-gray-500 mt-1">{watchNote}</p>}
         </details>
       </>)}
@@ -1551,21 +1638,22 @@ export default function LeadsClient() {
         <section className="card p-4 mb-4 text-sm space-y-2" role="status" data-testid="search-interrupted">
           <h2 className="font-semibold">{recovery === 'storage' ? SAVE_FAILED_LABEL : recovery === 'stopped' ? 'Search stopped' : 'This search ended early'}{saved && ' · Leads saved'}</h2>
           {recovery === 'storage' ? <p>{SAVE_FAILED_DETAIL}</p> : saved && <p>{recovery === 'research' ? 'We couldn’t finish checking every company. ' : 'Some details may be missing. '}You can review saved leads without running the search again.</p>}
-          {recovery === 'blocked' && <p>We need to check the previous run before this search can be repeated. <a className="underline" href={`mailto:${SUPPORT_EMAIL}`}>Contact support</a></p>}
           <div className="flex items-center gap-2 flex-wrap">
             {savedLink}
-            {recovery !== 'blocked' && recovery !== 'storage' && !awaitingResults && !otherActiveJobId && <RetrySearch key={jobId} jobId={jobId} label="Run search again" previousResults={saved} className="btn-ghost btn-sm" wrap="" />}
+            {recovery !== 'storage' && !awaitingResults && !otherActiveJobId && <RetrySearch key={jobId} jobId={jobId} label="Run search again" previousResults={saved} className="btn-ghost btn-sm" wrap="" />}
           </div>
         </section>
       )}
       {jobId && (!recovery || spendLimit) && status === 'failed' && <FailedSearch key={jobId} jobId={jobId} spendLimit={spendLimit}
         clarify={stopReason === 'buyer_intent_unresolved' && clarification?.job === jobId ? clarification.query : undefined} />}
+      {jobId && status === 'failed' && outcomeNotes?.job === jobId && outcomeNotes.freeSearchKept && <p className="text-sm mb-4" role="status" data-testid="free-search-not-used">{FREE_SEARCH_NOT_USED}</p>}
 
       {/* A retry reads this tenant's original brief on the server and goes through ordinary admission and spending gates. */}
       {jobId && status === 'failed' && failedRefusal === 'own_key' && <p className="text-sm mb-4"><a className="underline" href="/app/settings" data-testid="scan-refused-key">Open Settings</a></p>}
       {jobId && marketNotice?.job === jobId && <p className="card p-3 mb-4 text-sm" role="status">{marketNotice.text}</p>}
       {jobId && capacityNote?.job === jobId && <p className="card p-3 mb-4 text-sm" role="status" data-testid="capacity-note">{capacityNote.text}</p>}
       {jobId && status === 'done' && !awaitingResults && doneNote && (!zeroResultScan || visibleLeads.length > 0) && <ScanDoneNotice notice={doneNote} />}
+      {jobId && status === 'done' && outcomeNotes?.job === jobId && <SignalNotes wordings={outcomeNotes.wordings} />}
       {jobId && statusError && (
         <p role="status" className="text-[var(--ink-2)] text-sm mb-4" data-testid="scan-status-error">{statusError === 'not_found'
           ? <>That scan was not found in this account. <Link className="underline text-[#111]" href="/app/leads">View your past scans</Link>.</>
@@ -1599,6 +1687,7 @@ export default function LeadsClient() {
       {currentView && status === 'done' && (roleUnconfirmed > 0 || likelyReady > 0) && <p className="text-xs text-[var(--ink-2)] -mt-2 mb-3" data-testid="lead-other-contacts">Not counted above: {roleUnconfirmed > 0 && <span data-testid="lead-role-unconfirmed-total">{roleUnconfirmed} with a contact who is not a confirmed buyer</span>}{roleUnconfirmed > 0 && likelyReady > 0 && ' · '}{likelyReady > 0 && <span data-testid="lead-likely-total">{likelyReady} with a likely email (not verified)</span>}</p>}
       {currentView && status === 'done' && <LookalikeExclusions reasons={quality?.drop_reasons} />}
       {currentView && status === 'done' && jobId && (quality?.drop_reasons?.previously_rejected ?? 0) > 0 && <RejectedLeftOut key={jobId} jobId={jobId} />}
+      {jobId && <CompanyListPanel key={'companies-' + jobId} jobId={jobId} running={status === 'pending' || status === 'running'} />}
       {process.env.NEXT_PUBLIC_DAZL_STAGING === '1' && <VerificationFixture />}
       {!jobId && pastJobs && pastJobs.length > 0 && (
         <section className="mb-6" aria-labelledby="your-plays">
@@ -1627,16 +1716,17 @@ export default function LeadsClient() {
             const interrupted = interruptedSearch(j.status, j.error, j.lead_count > 0)
             const plain = plainRun(h0.run)
             const h = interrupted && !h0.run.spend_limit
-              ? { ...h0, run: { ...h0.run, tag: j.lead_count > 0 ? 'Partial results' : 'Stopped', label: interrupted === 'storage' ? SAVE_FAILED_LABEL : interrupted === 'stopped' ? 'Search stopped' : 'This search ended early', detail: null }, next: null }
+              ? { ...h0, run: { ...h0.run, tag: j.lead_count > 0 ? 'Partial results' : 'Stopped', label: interrupted === 'storage' ? SAVE_FAILED_LABEL : interrupted === 'stopped' ? 'Search stopped' : 'This search ended early', detail: h0.run.free_search_kept ? FREE_SEARCH_NOT_USED : null }, next: null }
               : h0.run.group === 'technical' ? { ...h0, run: plain, next: plain.next } : h0
             // until the current counts arrive, no verdict at all: never the scan-time "N need your review" for a moment
             const pending = currentRuns === null && o.kind !== 'running' && o.kind !== 'enriching'
             const run = h.run, pill = pending ? 'Checking...' : run.tag
             const tone: Tone = pending ? 'grey' : runTone(run)
+            const scanHref = `/app/leads?job_id=${j.id}`
             return (
               <div key={j.id} className="card p-4 sm:p-5 flex flex-col" data-testid="past-scan" data-outcome={o.kind} data-current={pending ? 'pending' : h.current ? 'yes' : 'recorded'}>
                 <div className="flex items-start justify-between gap-3 mb-2">
-                  <a href={`/app/leads?job_id=${j.id}`} className="block min-w-0">
+                  <a href={scanHref} className="block min-w-0">
                     <div className="font-semibold leading-snug line-clamp-2" data-testid="past-scan-title">
                       {j.test_only && <span className="text-[var(--ink-3)]">test only · </span>}
                       {j.query ?? (j.csv_domain ? `CSV import: ${j.csv_domain}` : j.business_name)}
@@ -1652,8 +1742,12 @@ export default function LeadsClient() {
                 {/* dazl-qa#14: a past scan that was cut short says so on its card, in plain sight, with the cause */}
                 {!pending && <PartialMark cause={run.partial} className="mb-3 -mt-1" />}
                 <div className="mt-auto flex flex-wrap gap-2">
-                  <a className="btn-ghost btn-sm" href={`/app/leads?job_id=${j.id}`}>{interrupted && j.lead_count > 0 ? 'Review saved leads' : 'Open'}</a>
-                  {!pending && h.next && (h.next.rerun ? <RetrySearch jobId={j.id} label={h.next.text} className="btn-ghost btn-sm" wrap="" testid="next-step" /> : h.next.href ? <GoLink className="btn-ghost btn-sm" href={h.next.href} testid="next-step">{h.next.text}</GoLink> : <span className="text-xs text-[var(--ink-2)] self-center" data-testid="next-step">{h.next.text}</span>)}
+                  <a className="btn-ghost btn-sm" href={scanHref}>{interrupted && j.lead_count > 0 ? 'Review saved leads' : 'Open'}</a>
+                  {/* Leads reads job_id on mount, so opening a saved scan from this page needs a document navigation. */}
+                  {!pending && h.next && (h.next.rerun ? <RetrySearch jobId={j.id} label={h.next.text} className="btn-ghost btn-sm" wrap="" testid="next-step" />
+                    : h.next.href === scanHref ? <a className="btn-ghost btn-sm" href={scanHref} data-testid="next-step">{h.next.text}</a>
+                    : h.next.href ? <GoLink className="btn-ghost btn-sm" href={h.next.href} testid="next-step">{h.next.text}</GoLink>
+                    : <span className="text-xs text-[var(--ink-2)] self-center" data-testid="next-step">{h.next.text}</span>)}
                 </div>
               </div>
             )
@@ -1709,9 +1803,9 @@ export default function LeadsClient() {
         </details>:null
       })()}
       {jobId && savedLink && <div id="saved-leads" tabIndex={-1} className="scroll-mt-20" />}
-      {jobId && visibleLeads.length > 0 && (() => {
+      {jobId && (visibleLeads.length > 0 || chosen === 'research') && (() => {
         const n = cardCounts(decisionLeads, draftedLeads, approved)
-        const tabs: LeadTab[] = researchContacts.length ? ['review', 'research', 'approved', 'rejected'] : ['review', 'approved', 'rejected']
+        const tabs: LeadTab[] = researchContacts.length || chosen === 'research' ? ['review', 'research', 'approved', 'rejected'] : ['review', 'approved', 'rejected']
         return <div className="flex flex-wrap items-center gap-2 mb-2">
           <div className="decision-tabs" role="tablist" aria-label="Filter leads" data-testid="lead-tabs">
             {tabs.map(t => {
@@ -1738,12 +1832,14 @@ export default function LeadsClient() {
         Published contacts with unconfirmed timing. Open a company to review its sources. These leads stay out of outreach.
       </p>}
       <div className={visibleLeads.length ? 'card overflow-hidden divide-y divide-[var(--line)]' : ''}>
-        {visibleLeads.length === 0 ? (
+        {visibleLeads.length === 0 && leadTab !== 'research' ? (
           // Loading, failed and status-error states have their own truthful copy above.
           // #1579: with no scan open, nothing is said until the past scans have been read ("No leads yet" beside a list of them was false).
           status === 'loading' || status === 'failed' || statusError || awaitingResults ? null
             : !jobId && !pastJobs ? null
-            : renderZeroResultReason(zeroResultScan, jobId) ?? <p className="p-10 text-center text-gray-500 text-sm">{unconfirmedTiming.length > 0
+            : renderZeroResultReason(zeroResultScan, jobId) ?? <p className="p-10 text-center text-gray-500 text-sm">{noEvent.length > 0
+              ? 'No lead here has the event you asked for with a proven date. The companies dazl found are listed under No event found.'
+              : unconfirmedTiming.length > 0
               ? 'Leads with unconfirmed timing are listed under Research only.'
               : status === 'done' && currentView?.marked && currentView.counts?.reviewable === 0
               ? 'No leads passed the checks for review.'
@@ -1773,11 +1869,14 @@ export default function LeadsClient() {
       )}
       {/* The count line's own split (lib/scan/leads-view.ts reviewListSplit): a lead a check can still make usable is listed under "Needs your review",
           every other lead with a reason under "Research only" (#352: that copy never asks the user to check or confirm). A heading shows only with its rows. */}
-      {([['review', reviewSplit.review], ['research', remainingResearch]] as const).map(([part, rows]) => rows.length > 0 && (
-        <div key={part} data-testid={`${part}-list`}>
+      {([['review', reviewSplit.review, false], ['research', noEvent, true], ['research', remainingResearch, false]] as const).map(([part, rows, eventMissing]) => rows.length > 0 && (
+        <div key={eventMissing ? 'no-event' : part} data-testid={`${eventMissing ? 'no-event' : part}-list`}>
           {part === 'review' ? <>
           <h2 className="text-sm font-semibold mt-8 mb-2">Needs your review</h2>
           <p className="text-gray-500 text-xs mb-3">dazl couldn’t verify these leads and won’t email them. Open the source before confirming a lead. It will appear in your list as confirmed by you. The source remains unverified by dazl.</p>
+          </> : eventMissing ? <>
+          <h2 className="text-sm font-semibold mt-8 mb-2" data-testid="no-event-heading">No event found ({rows.length})</h2>
+          <p className="text-gray-500 text-xs mb-3" data-testid="no-event-intro">You asked for companies with a specific event. dazl found these companies, but no source it read proves that event with a date. They are kept apart from your results and won’t receive emails.</p>
           </> : <>
           <h2 className="text-sm font-semibold mt-8 mb-2" data-testid="research-heading">Research only</h2>
           <p className="text-gray-500 text-xs mb-3" data-testid="research-intro">dazl couldn’t verify a recent event for these companies. They won’t receive emails, and checking their sources does not make them ready. Each lead shows the reason and any other searches dazl tried. Try a different event or source in a new search.</p>
@@ -1819,9 +1918,13 @@ export default function LeadsClient() {
                   return <div className="mt-3" data-testid="review-actions">
                   <div className="flex flex-wrap gap-2">
                     <a className="btn-ghost text-xs px-3 py-1.5" href={l.source_url} target="_blank" rel="noopener noreferrer nofollow">Open source</a>
+                    {!l.quarantined_at && <button type="button" onClick={() => setRejecting(rejecting?.id === l.id ? null : { id: l.id, why: '' })} disabled={!!contactPending[l.id]} aria-expanded={rejecting?.id === l.id} className="btn-ghost text-xs px-3 py-1.5">Reject</button>}
+                    {l.quarantined_at && <button type="button" onClick={() => void quarantine(l.id, true)} disabled={!!contactPending[l.id]} className="btn-ghost text-xs px-3 py-1.5">Undo rejection</button>}
                     {showAction && <button onClick={() => confirmReview(l.id)} disabled={!!contactPending[l.id]} className="btn-primary min-h-11 text-xs px-3 py-1.5">{a.label}</button>}
                   </div>
-                  {contactMsg[l.id] && <p role="status" className="text-xs mt-2">{contactMsg[l.id]}</p>}
+                  {l.quarantined_at && <p className="text-xs mt-2">{l.quarantine_reason || 'Rejected'}</p>}
+                  {rejectForm(l)}
+                  {rejecting?.id !== l.id && contactMsg[l.id] && <p role="status" className="text-xs mt-2">{contactMsg[l.id]}</p>}
                   {showAction && <p className="text-xs text-[#555] mt-1" data-testid="review-hint">{a.hint}</p>}
                 </div> })()}
               </div>

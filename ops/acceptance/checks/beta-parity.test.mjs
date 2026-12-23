@@ -99,7 +99,8 @@ test('rejects hidden-only terms, changed target, billing links and paid offers',
 
 const newTerms = "The beta plan stays free unless you choose to subscribe. We’ll give at least 30 days' notice by email before ending free beta access. Your account will never switch to a paid plan automatically."
 const freeAnswer = 'Payments are not available. There is nothing to buy on this page. Check your plan in the app for your remaining allowance.'
-const offer = '<section><h2>Pro · US$<!-- -->49<!-- --> per month</h2><p>Pro lets you import post commenters and removes the monthly search count limit. Dazl covers free searches. Pro includes no extra searches. Bulk domain imports and searches beyond the free allowance require an eligible provider account previously connected to this workspace. Your provider bills that usage separately. You cannot add a new key. Usage budgets still apply.</p><p>Renews monthly until canceled. Your free plan stays free unless you subscribe.</p><a href="/app/billing">Review Pro in Dazl</a></section>'
+// The live production Pro section (dazl.ai/pricing at bebf1092), classes dropped: web/lib/billing/pro-offer-copy.ts proOfferLines with no included searches.
+const offer = '<section><h2>Pro · US$<!-- -->49<!-- --> per month</h2><div><p>Import people who comment on posts.</p><p>Dazl still pays for your free searches. Pro doesn’t add more.</p><p>To search without a monthly count limit or import domains in bulk, you need an eligible AI provider already connected to your workspace.</p><p>Your provider bills you separately. Spending limits still apply. You can’t add a new key.</p><p>Renews monthly until canceled. You can stay on Free.</p></div><a href="/app/billing">Review Pro in Dazl <span aria-hidden="true">→</span></a></section>'
 const proAnswer = 'No. Pro does not increase your free search allowance. <a href="/app/billing">Review the optional Pro plan</a>'
 const beta = page.replace(/dazl is free during the beta\..*?choosing a plan\./, newTerms)
 const compare = (production, staging = beta) => verifyParity(base, sha, async url =>
@@ -131,19 +132,27 @@ test('#2252 require the exact Pro price, terms and app destinations, even in str
     for (const invalid of [
       response.replace('49', '99'), response.replace('per month', 'per week'),
       response.replace('30 days', '7 days'), response.replace('never switch', 'switch'),
-      response.replace('unless you subscribe', 'until tomorrow'),
-      response.replace('Renews monthly until canceled.', ''), response.replace('Usage budgets still apply.', ''),
-      response.replace('an eligible provider account previously connected to this workspace', 'your own AI key already on file'),
-      response.replace('previously connected to this workspace', 'available after upgrading'),
-      response.replace('Your provider bills that usage separately.', ''),
-      response.replace('Pro includes no extra searches.', ''), response.replace('You cannot add a new key.', ''),
+      response.replace('You can stay on Free.', ''),
+      response.replace('Renews monthly until canceled.', ''), response.replace('Spending limits still apply.', ''),
+      response.replace('an eligible AI provider already connected to your workspace', 'your own AI key already on file'),
+      response.replace('already connected to your workspace', 'available after upgrading'),
+      response.replace('Your provider bills you separately.', ''),
+      response.replace('Pro doesn’t add more.', ''), response.replace('You can’t add a new key.', ''),
       response.replace('No. Pro does not increase your free search allowance.', ''),
       response.replace(offer, ''), response.replace(proAnswer, freeAnswer),
       response.replace('/app/billing', 'https://other.example'), response.replace('/app/billing">Review the optional', '/pay">Review the optional'),
-      response.replace('Review Pro in Dazl</a>', '</a>Review Pro in Dazl'),
+      response.replace('Review Pro in Dazl <span aria-hidden="true">→</span></a>', '</a>Review Pro in Dazl'),
       response.replace('<section>', '<section inert>'), response.replace('<section>', '<section><button>Buy</button>'),
     ]) await assert.rejects(compare(invalid), /unexpected public pricing at https:\/\/dazl/)
   }
+})
+
+// Intent: a production acceptance run failed with no reason in its log; the failure now names the checker's own.
+test('#2253 a refused page names the checker reason in the failure', async () => {
+  await assert.rejects(compare(render(false), render(false)),
+    /unexpected public pricing at https:\/\/dazl\.ai: pricing text or destinations changed$/m)
+  await assert.rejects(compare(stream(true).replace('$RC("B:1","S:1")', '')),
+    /unexpected public pricing at https:\/\/dazl\.ai: unexpected pricing markup$/m)
 })
 
 test('#2253 a missing or mismatched offer boundary cannot be filled by hidden terms elsewhere', async () => {

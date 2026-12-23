@@ -12,7 +12,7 @@ from html.parser import HTMLParser
 from urllib.parse import urlsplit, parse_qs
 # The Bing feed is no longer asked: from these servers it answers with unrelated foreign-language pages, which is worse than no answer.
 # More than one engine must be able to answer: when only one does, every query lands on it and it starts refusing too.
-SOURCES = ('searxng', 'searxng-google-cse', 'searxng-yandex', 'duckduckgo', 'searxng-duckduckgo', 'searxng-seznam')
+SOURCES = ('searxng', 'searxng-google-cse', 'searxng-yandex', 'duckduckgo', 'searxng-duckduckgo', 'searxng-seznam', 'searxng-yahoo')
 # How many answers each source gave that had nothing to do with the question (see related): read by the operator, never by a search.
 unrelated = {}
 # A search locale is a language and a country, as `pl-PL`: the caller sends the place's own language, so the engines answer
@@ -343,8 +343,9 @@ class ResultLinks(HTMLParser):
 
 
 async def fetch_source(client, source, query, upstream, locale=None):
-    # Yahoo is no longer asked: from these servers it answers with unrelated pages (as the Bing feed did).
-    engines={'searxng':('brave',),'searxng-google-cse':('google cse',),'searxng-yandex':('yandex',),'searxng-duckduckgo':('duckduckgo',),'searxng-seznam':('seznam',)}.get(source)
+    # Yahoo was dropped when it answered with unrelated pages. Asked again from the production server on 2026-12-22 it answered
+    # 9 of 10 buyer queries with related pages; if it goes back to unrelated ones, related() drops them and useless() rests it.
+    engines={'searxng':('brave',),'searxng-google-cse':('google cse',),'searxng-yandex':('yandex',),'searxng-duckduckgo':('duckduckgo',),'searxng-seznam':('seznam',),'searxng-yahoo':('yahoo',)}.get(source)
     locale=locale if valid_locale(locale) else None
     # SearXNG passes the locale on to each engine as its language and country (Brave's country, DuckDuckGo's region).
     if engines: url=upstream+'/search';params={'q':query,'format':'json','engines':','.join(engines),'language':locale or 'en'}

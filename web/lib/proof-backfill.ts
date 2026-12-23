@@ -1,4 +1,4 @@
-import type { Db } from './db/client.ts'
+import type { Db, Tx, TxBody } from './db/client.ts'
 import { discoverContact } from './discover/card.ts'
 import { pageIsGone } from './discover/check.ts'
 import { fetchPublicHtml } from './net/public-fetch.ts'
@@ -21,12 +21,27 @@ const LEAD = `SELECT l.id, l.source_url, l.name, l.review_reason, l.human_confir
       AND e.value <> '' ORDER BY e.retrieved_at, e.id LIMIT 1) AS person_value
   ${ELIGIBLE} AND l.id = ?`
 
+// A read that failed for any other reason (timeout, 429, 5xx, DNS) says nothing about the page: its lead is left as it is.
+function proofGone(page: Awaited<ReturnType<typeof fetchPublicHtml>> | null): boolean {
+  const text = page && 'html' in page ? htmlToText(page.html).text.replace(/\s+/g, ' ').trim() : null
+  return page?.status === 404 || page?.status === 410 || (text !== null && text.length < SHORT_PAGE && pageIsGone(text))
+}
+
 function reviewOutcome(lead: Lead, blocked: boolean): Exclude<Outcome, 'quarantined' | 'confirmed_gone'> | null {
   if (lead.review_reason !== null) return null
   if (blocked && lead.human_confirmed_at === null) return 'blocked'
   const enrichments = lead.person_value ? [{ kind: 'person', connector: 'discover', value: lead.person_value }] : []
   const person = discoverContact({ source_kind: 'discover', name: lead.name, enrichments })?.person
   return person ? null : 'unnamed'
+}
+
+function serializationConflict(error: unknown): boolean {
+  let cause: unknown = error
+  for (let depth = 0; depth < 4 && cause; depth++) {
+    if (typeof cause === 'object' && (cause as { code?: unknown }).code === '40001') return true
+    cause = typeof cause === 'object' && 'cause' in cause ? (cause as { cause?: unknown }).cause : null
+  }
+  return false
 }
 
 // #1701: one pass over a workspace's stored discovery leads. Only the original public proof URL is read. A page that is gone
@@ -42,11 +57,8 @@ export async function recheckDiscoveryProof(db: Db, { tenantId, execute, readPag
       after = saved.id
       const page = await readPage(saved.source_url).catch(() => null)
       counts.checked++
-      const status = page?.status
-      const text = page && 'html' in page ? htmlToText(page.html).text.replace(/\s+/g, ' ').trim() : null
-      // a read that failed for any other reason (timeout, 429, 5xx, DNS) says nothing about the page: the lead is left as it is
-      const gone = status === 404 || status === 410 || (text !== null && text.length < SHORT_PAGE && pageIsGone(text))
-      const blocked = status === 401 || status === 403
+      const gone = proofGone(page)
+      const blocked = page?.status === 401 || page?.status === 403
       if (!execute) {
         const lead = await db.get<Lead>(LEAD, [tenantId, saved.id])
         if (lead?.source_url === saved.source_url) {
@@ -84,4 +96,67 @@ export async function recheckDiscoveryProof(db: Db, { tenantId, execute, readPag
     }
     if (batch.length < BATCH_SIZE) return counts
   }
+}
+
+// #1701: recheckDiscoveryProof is run by hand, so a proof page that dies after a run kept showing on its saved lead. The scheduler
+// tick reads a few saved leads' proof each run, picked at random across workspaces so no cursor has to be stored (20 a tick: with a
+// tick every 5 minutes that is about 5,800 reads a day). The random pick scans every saved discovery lead row (measured at about
+// 50 ms per 100,000 rows in a SQLite file) and sets no longest wait between two reads of one lead's page; ending both needs a stored,
+// indexed position, which is a schema change.
+// It rejects only a lead whose page is gone; a page that refuses the read (401/403) is left shown, because the scan already read
+// that page and a site that turns away automated reads usually still opens for the person. A lead a person put back with Undo is
+// not rejected again: that release is recorded only in the audit trail (app/api/leads/[lead]/quarantine/route.ts), which is read
+// for a gone page alone, so a tick makes at most a few such reads. An audit write that failed, or an audit retention that purged
+// the record, lets a later tick reject that lead again (Undo still works).
+// The tick holds its lease through this step, the same lease its follow-up sends run under, so slow sites must not hold it for
+// minutes: pages are read READS_AT_ONCE at a time, and READ_BUDGET_MS after the step starts no read or write begins. A lead whose
+// page had not answered by then is left as it is; only a write already under way finishes. fetchPublicHtml takes no abort signal,
+// so a read left behind ends at its own timeout and its answer is dropped.
+// tally counts each rejection as it commits: when a later lead's write throws, the caller still knows how many leads were rejected.
+const READS_AT_ONCE = 4
+const READ_BUDGET_MS = 20_000
+export async function rejectGoneProof(db: Db, { limit = 20, fence, readPage = fetchPublicHtml, tally = { rejected: 0 }, atOnce = READS_AT_ONCE, budgetMs = READ_BUDGET_MS }: { limit?: number; fence?: (t: Tx) => TxBody<void>; readPage?: typeof fetchPublicHtml; tally?: { rejected: number }; atOnce?: number; budgetMs?: number } = {}) {
+  const stop = new AbortController()
+  const timer = setTimeout(() => stop.abort(), budgetMs)
+  const timeUp = new Promise<null>(resolve => stop.signal.addEventListener('abort', () => resolve(null), { once: true }))
+  try {
+    const picked = await db.all<Pick<Lead, 'id' | 'source_url'> & { tenant_id: string }>(
+      `SELECT l.id, l.source_url, j.user_id AS tenant_id FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
+       WHERE j.status = 'done' AND l.source_kind = 'discover' AND l.quarantined_at IS NULL AND l.evidence_purged_at IS NULL
+         AND l.human_confirmed_at IS NULL ORDER BY RANDOM() LIMIT ?`, [limit],
+    )
+    let next = 0
+    const reader = async () => {
+      while (next < picked.length && !stop.signal.aborted) {
+        const lead = picked[next++]
+        const page = await Promise.race([readPage(lead.source_url).catch(() => null), timeUp])
+        if (stop.signal.aborted || !proofGone(page)) continue
+        // Awaited before the add: `tally.rejected += await …` reads the count before the await, so two readers would overwrite each other.
+        let rejected = 0
+        try {
+          rejected = await db.tx(function* (tx) {
+            if (fence) yield* fence(tx)
+            if (yield* tx.get("SELECT 1 AS released FROM audit_events WHERE tenant_id = ? AND action = 'pipeline.released' AND resource_type = 'lead' AND resource_id = ? LIMIT 1",
+              [lead.tenant_id, lead.id])) return 0
+            return (yield* tx.run(
+              `UPDATE leads SET quarantined_at = ?, quarantine_reason = ? WHERE id = ? AND source_url = ?
+                 AND quarantined_at IS NULL AND evidence_purged_at IS NULL AND human_confirmed_at IS NULL`,
+              [Math.floor(Date.now() / 1000), PROOF_GONE_REASON, lead.id, lead.source_url],
+            )).changes
+          }, 'serializable')
+        } catch (error) {
+          // PostgreSQL aborts this serializable decision when Undo commits after the marker read. Do not retry the
+          // rejection: the next tick will see the durable release marker, while this tick leaves the lead as the person chose.
+          if (db.kind !== 'pg' || !serializationConflict(error)) throw error
+        }
+        tally.rejected += rejected
+      }
+    }
+    // A write that throws (a lost lease above all) stops the other readers before their next lead. allSettled, not all: the
+    // step returns or throws only once every reader is done, so no write commits after the caller has read the tally.
+    const ends = await Promise.allSettled(Array.from({ length: atOnce }, () => reader().catch(e => { stop.abort(); throw e })))
+    const failed = ends.find((end): end is PromiseRejectedResult => end.status === 'rejected')
+    if (failed) throw failed.reason
+    return tally.rejected
+  } finally { clearTimeout(timer) }
 }

@@ -28,6 +28,7 @@ export const SIGNALS = [
   'compliance_driver',     // regulation forcing action (SOC2, GDPR, ...)
   'seasonal_driver',       // time-bound seasonal need
   'customer_win',          // announced a notable customer
+  'other_event',           // a proven dated company event outside the named taxonomy; keeps new leads distinct from legacy untyped rows
   'pricing_change',        // new pricing/packaging
   'integration_launch',    // launched an integration with another tool
   'job_board_presence',    // active on public job boards

@@ -68,7 +68,18 @@ const file = new URL('template.yaml', import.meta.url), template = readFileSync(
 const sizes = []
 const next = template.replace(/^( +)# code: (\S+)\n\1ZipFile: \|\n(?:\1 {2}.*\n|\n)*/gm, (_all, pad, name) => {
   if (!/^[a-z]+\.js$/.test(name)) fail(`unexpected file name ${name}`)
-  const squeezed = readFileSync(new URL(name, import.meta.url), 'utf8').split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('//')).map(l => squeeze(l, name))
+  let source = readFileSync(new URL(name, import.meta.url), 'utf8')
+  if (name === 'index.js') {
+    // CloudFormation's generated index.js has no repository files beside it. Embed only the synchronous verdict, not the CLI.
+    const imported = "const { isMap, isReady } = require('../health-smoke.mjs')"
+    const judge = readFileSync(new URL('../health-smoke.mjs', import.meta.url), 'utf8')
+    const object = judge.match(/^export (const isMap = [^\n]+)$/m)
+    const ready = judge.match(/^export const isReady = \(code, b\) => ([^\n]+)$/m)
+    const call = 'isReady(code, b)'
+    if (!object || !ready || !source.split('\n').includes(imported) || !source.includes(call)) fail('cannot inline the shared readiness predicate')
+    source = source.replace(imported, () => object[1]).replace(call, () => `(${ready[1]})`)
+  }
+  const squeezed = source.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('//')).map(l => squeeze(l, name))
   // a line break after an opening brace, or before a closing brace or a `.method(` that continues a chain, is not needed
   const lines = squeezed.join('\n').replace(/\{\n/g, '{').replace(/\n(?=[}.])/g, '').split('\n')
   const size = lines.join('\n').length + 1

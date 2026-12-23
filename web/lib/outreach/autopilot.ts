@@ -44,7 +44,9 @@ export const MIN_CONFIDENCE = 80
 // The ONE place that decides whether autopilot may be offered, turned on or run. Beta rule (owner, 2026-11-23): autopilot is not
 // available during the beta, so it is off unless the operator sets AUTOPILOT_AVAILABLE=1 (lib/beta.ts) as well as the older
 // AUTOPILOT_ENABLED=1, and AUTOPILOT_KILL is not set. While it is off an account whose stored setting says "enabled" is treated as
-// off: the settings route refuses to enable or resume, and runAutopilot, drainFirstTouch and runFollowups stop before reading a lead.
+// off: the settings route refuses to enable or resume, and runAutopilot, drainFirstTouch and runFollowups stop before reading a lead
+// with the account's own "off" reason, which the scheduler records as a hold (#2037). With the beta switch on, the operator's other
+// switches (AUTOPILOT_ENABLED unset, the kill switch) stop them with not_available, a failure (docs/SCHEDULER.md).
 export const autopilotAvailable = (env: Record<string, string | undefined> = process.env) => env.AUTOPILOT_ENABLED === '1' && env.AUTOPILOT_KILL !== '1' && autopilotInBeta(env)
 
 export function migrateAutopilot(db: Database.Database): void {
@@ -278,6 +280,17 @@ function holdSendFailure(db: Database.Database, tenantId: string, msgId: string,
   // Claim conflict: another tick owns this send right now. The loser writes nothing (setHold's status filter excludes
   // a claimed row), consumes no attempt and never touches the winner's claim; it simply looks again later.
   if (code === 'already_sending') { setHold(db, tenantId, msgId, leadId, 'send_failed', now + TRANSIENT_RETRY_S); return 'held' }
+  // Another play's contact is a reason to review this draft, not to discard it or later send on an old approval.
+  if (code === 'account_cooldown' || code === 'recipient_cooldown' || code === 'account_contacted_since_approval' || code === 'recipient_contacted_since_approval') {
+    db.transaction(() => {
+      const changed = db.prepare("UPDATE outreach_messages SET status = 'draft', approved_hash = NULL, hold_reason = NULL, hold_until = NULL, hold_policy = NULL, error = NULL WHERE tenant_id = ? AND id = ? AND status IN ('draft','approved')").run(tenantId, msgId)
+      if (changed.changes) {
+        clearSignalContext(db, tenantId, msgId)
+        auditAt(db, tenantId, 'released', code, leadId, msgId, now)
+      }
+    }).immediate()
+    return 'held'
+  }
   // Legitimate cap still in force: wait for the window to roll. Never counts toward retry exhaustion.
   if (code === 'daily_cap') { setHold(db, tenantId, msgId, leadId, 'daily_cap', accountCapDueAt(db, tenantId, now)); return 'held' }
   // #739: a same-address reconnect replaced the connection between token mint and handoff. Proven not sent and the new
@@ -431,7 +444,7 @@ export async function runAutopilot(db: Database.Database, tenantId: string, busi
   const audit = (db2: Database.Database, t: string, a: string, dt?: string, l?: string, m?: string) => auditAt(db2, t, a, dt, l, m, now)
   const st = getState(db, tenantId)
   const stop = (why: string): RunResult => { out.stopped = why; return out }
-  if (!autopilotAvailable(env)) return stop('not_available') // operator flag or kill switch
+  if (!autopilotAvailable(env)) return autopilotInBeta(env) ? stop('not_available') : stop('off')
   if (!st.enabled) return stop('off')
   if (st.paused) return stop('paused')
   if (!st.consent_current) return stop('consent_required')
@@ -828,7 +841,7 @@ export async function drainFirstTouch(db: Database.Database, tenantId: string, d
   const now = d.now ?? Math.floor(Date.now() / 1000)
   const audit = (db2: Database.Database, t: string, a: string, dt?: string, l?: string, m?: string) => auditAt(db2, t, a, dt, l, m, now)
   const stop = (why: string): DrainResult => { out.stopped = why; return out }
-  if (!autopilotAvailable(env)) return stop('not_available')
+  if (!autopilotAvailable(env)) return autopilotInBeta(env) ? stop('not_available') : stop('off')
   const st = getState(db, tenantId)
   if (!st.enabled) return stop('off')
   if (st.paused) return stop('paused')
