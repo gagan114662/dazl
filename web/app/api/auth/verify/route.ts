@@ -29,5 +29,6 @@ export async function POST(req: NextRequest) {
       await activateLifecycleForDb(db, owner.email)
     } catch (e) { captureError(e, { source: 'route', where: '/api/auth/verify:lifecycle', method: 'POST', requestId: requestIdOf(req) }) }
   }
-  return ok ? NextResponse.json({ ok: true }) : NextResponse.json({ error: 'invalid_link' }, { status: 410 })
+  // The address goes back only to whoever opened its mailbox's own live link, so the sign-in form can show it.
+  return ok ? NextResponse.json({ ok: true, ...(owner ? { email: owner.email } : {}) }, { headers: { 'Cache-Control': 'no-store' } }) : NextResponse.json({ error: 'invalid_link' }, { status: 410 })
 }

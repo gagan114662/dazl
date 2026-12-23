@@ -69,6 +69,7 @@ function UnfinishedSearches({ runs, jobs }: { runs: UnfinishedRun[]; jobs: unkno
                 <div id={`brief-${u.id}`}>
                   {brief && <div className="home-brief">{brief}</div>}
                   {Number.isFinite(at.getTime()) && <time dateTime={at.toISOString()}>{at.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</time>}
+                  {u.note && <div data-testid="free-search-not-used">{u.note}</div>}
                 </div>
                 {kind === 'retry' && <RetrySearch jobId={u.id} label="Try again" className="home-action" wrap="home-retry" testid="unfinished-rerun" />}
                 {kind === 'limit' && <a className="home-action" href={u.href} data-testid="unfinished-raise-limit">Contact us to raise it</a>}

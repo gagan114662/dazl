@@ -83,6 +83,11 @@ export async function smtpMailboxStatus(db: Db, workspaceId: string): Promise<Ma
   return await db.get<MailboxStatus>(`SELECT ${STATUS_FIELDS} ${SMTP_ROW}`, [workspaceId]) ?? null
 }
 
+// Whether the workspace sends from its own mailbox over SMTP, read or not. False when the store has no mailbox table yet.
+export async function ownMailboxConnected(db: Db, workspaceId: string): Promise<boolean> {
+  return (await tableExists(db, 'mailbox_connections')) && !!(await smtpMailboxStatus(db, workspaceId))
+}
+
 // What Settings shows about reading replies from this mailbox: the incoming server, how the last attempt went and when
 // mail was last read in full. Null when the connection only sends. Never the sign-in.
 export type ImapMailboxStatus = { host: string; port: number; state: string | null; state_at: number | null; read_at: number | null }
