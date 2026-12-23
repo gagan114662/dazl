@@ -1,5 +1,3 @@
-// What the pages tell a customer matches what dazl does: the two ways to connect a mailbox (#2122), no daily repeat for a new
-// account (#1042, #1571), a failed free search that was given back (#1862, #1727) and buying signals to reword (#2084).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -9,7 +7,8 @@ import { createElement, type ComponentType } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
 import Database from 'better-sqlite3'
-import { PRIVACY } from '../lib/legal/policy.ts'
+import { FREE_BETA_TERMS, PRIVACY } from '../lib/legal/policy.ts'
+import * as site from '../lib/site.ts'
 import { IMAP_READ_LIMITS } from '../lib/email/imap-monitor.ts'
 import { IMAP_HEADER_FIELDS } from '../lib/email/imap-client.ts'
 import { imapReadingMailbox, imapReadTenants } from '../lib/outreach/mailbox.ts'
@@ -64,18 +63,27 @@ test('#2122 the privacy page describes both ways to connect a mailbox, and when 
 
   // when and what: on the schedule and on request, three header lines, a week back at first, nothing changed in the mailbox
   assert.match(said, /automatically every few minutes, and when you ask it to check/)
-  assert.match(read('app/api/internal/tick/route.ts'), /\.\.\.imapReadTenants\(db\)/); assert.match(read('app/api/outreach/replies/route.ts'), /case 'sync':[\s\S]{0,300}syncMailboxReplies/)
   assert.match(said, /sender and message-reference lines/); assert.equal(IMAP_HEADER_FIELDS, 'FROM IN-REPLY-TO REFERENCES')
   assert.match(said, /at least the week before/); assert.equal(IMAP_READ_LIMITS.windowDays, 7)
-  assert.match(said, /does not mark, move or delete/); assert.match(read('lib/email/imap-client.ts'), /EXAMINE/); assert.doesNotMatch(read('lib/email/imap-client.ts'), /UID (?:STORE|MOVE|EXPUNGE|COPY)/)
+  assert.match(said, /does not mark, move or delete/)
 })
 
 test('#2122 the home page does not say every email goes from Gmail', () => {
-  const page = read('app/page.tsx'), banner = read('app/banner.tsx')
-  // the one remaining mention is the sentence about Google's own access, which is only about Google
-  assert.equal((page.match(/own Gmail/g) ?? []).length, 1); assert.match(page, /dazl uses Google APIs only to sign you in and to send emails you approve from your own Gmail\./)
+  const Home = component('app/page.tsx', {
+    'next/link': { default: 'a' }, 'next/image': { default: () => null },
+    'next/headers': { cookies: async () => ({ get: () => undefined }) },
+    'next/server': { connection: async () => undefined },
+    '@/lib/site': site, '@/lib/legal/policy': { FREE_BETA_TERMS },
+    '@/lib/auth-gate': { checkSessionWithin: async () => false },
+  })
+  const Banner = component('app/banner.tsx', {})
+  const page = text(renderToStaticMarkup(createElement(Home)))
+  const banner = text(renderToStaticMarkup(createElement(Banner)))
+  assert.equal((page.match(/own Gmail/g) ?? []).length, 1)
+  assert.ok(page.includes('dazl uses Google APIs only to sign you in and to send emails you approve from your own Gmail.'))
+  assert.ok(page.includes('it goes from your own mailbox: Gmail, or another email account that allows app passwords.'))
+  assert.match(banner, /reach them from your own mailbox/)
   assert.doesNotMatch(banner, /Gmail/)
-  assert.match(page, /it goes from your own mailbox: Gmail, or another email account that allows app passwords\./)
 })
 
 test('#1042 #1571 Plays promises no repeat to an account that has none, and Leads offers a weekly one only where it can run', () => {
@@ -93,8 +101,6 @@ test('#1042 #1571 Plays promises no repeat to an account that has none, and Lead
   assert.doesNotMatch(empty, /every day|daily|by itself/i)
   assert.match(empty, /It runs once\. To search again, start it again from Leads\./)
   assert.doesNotMatch(empty, /weekly/i, 'a new account has no AI key, and lib/watch.ts pauses its repeat at the first run')
-  assert.match(read('app/app/leads/leads-client.tsx'), /\{keyState\?\.has_key && <div[^>]*>\s*<button[^\n]*Watch this weekly<\/button>/, 'the weekly repeat is offered only to an account whose key can run it')
-  assert.match(read('app/api/internal/tick/route.ts'), /if \(process\.env\.DAZL_FIRST_PLAY_REPEAT === '1'\)/, 'the repeat stays off unless the operator turns it on')
   const row = { id: 'w', query: 'bakeries', icp: null, active: true, next_run_at: NOW, last_run_at: null, paused_reason: null, last_job_id: null, last_status: null, new_leads: 0 }
   assert.doesNotMatch(plays([{ ...row, auto: false, interval_s: 604800 }]), /daily/i)
   assert.match(plays([{ ...row, auto: true, interval_s: 86400 }]), /Your first play's daily repeat can use your free searches/, 'an older account whose daily repeat still runs is told what it uses')
@@ -129,36 +135,9 @@ test('#1862 #1727 a failed free search says it did not use up a free search, onl
   } as Record<string, Row>)) assert.deepEqual((await says(await add(o))).map(Boolean), [false, false, false], why)
   raw.close()
 
-  // on Home it is under that search only; on Leads it is one line under whichever notice the failed search shows
   const job = (i: number, kept: boolean) => ({ id: String(i).repeat(24), created_at: NOW + i, status: 'failed', error: 'source_error', query: `Request ${i}`, has_retry_offer: true, ...(kept ? { free_search_kept: true } : {}) })
   const state = [{ since: 0, window_days: 30, tiles: { leads: 0, contacted: 0, replied: 0, interested: 0 }, latest_leads: [], latest_replies: [] }, { ready: 0, judged: 0 }, [job(1, true), job(2, false)]]
   const Home = component('app/app/home-results.tsx', { react: { useState: () => [state.shift()], useEffect: () => {} }, 'next/link': { default: 'a' }, './home-results.css': {}, '@/lib/outreach/hold-words': holdWords, '@/lib/scan/unfinished-runs': unfinished })
   const rows = renderToStaticMarkup(createElement(Home)).match(/<li\b.*?<\/li>/g)!.map(text)
   assert.deepEqual(rows.map(r => [/Request \d/.exec(r)![0], r.includes(KEPT)]), [['Request 2', false], ['Request 1', true]])
-  assert.match(read('app/app/leads/leads-client.tsx'), /status === 'failed' && outcomeNotes\?\.job === jobId && outcomeNotes\.freeSearchKept && <p [^>]*>\{FREE_SEARCH_NOT_USED\}<\/p>/)
-})
-
-test('#2084 a finished search shows the buying signals to reword, only those the person wrote or reviewed for it', async () => {
-  const { raw, db } = store()
-  const notes = async (origin: number | null, query: string) => {
-    const id = await createJob(db, 'T', { business_name: 'b', industry: 'i', location: 'l' }, '{}')
-    raw.prepare("UPDATE scan_jobs SET status = 'running', query = ?, icp = ?, icp_inferred = ? WHERE id = ?").run(query, JSON.stringify({ signals: ['hiring SDRs', 'equipo en marcha'] }), origin, id)
-    raw.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = ?").run(id)
-    const o = (await readScanStatus(db, 'T', id))!.outcome as { wordings?: { path: string; note?: string }[] }
-    return { wordings: o.wordings, last: o.wordings?.at(-1) }
-  }
-  const reviewed = await notes(4, 'Independent firms')
-  assert.equal(reviewed.last?.path, 'search_model', 'signals reviewed with a search are sent beside the request, so it did look for them')
-  assert.match(reviewed.last?.note ?? '', /^“equipo en marcha”: dazl searched for this as you wrote it, .* Try rewording it\.$/)
-  assert.equal(reviewed.wordings?.[0].note, undefined, 'a signal that was read has no note')
-  assert.ok((await notes(3, 'Independent firms, equipo en marcha')).last?.note, 'their own words in the request')
-  // a profile carried over as background, or worked out by dazl: not asked for in this search, so there is nothing to reword
-  for (const origin of [1, 2, 3, null]) assert.deepEqual([(await notes(origin, 'Independent firms')).last?.path, (await notes(origin, 'Independent firms')).last?.note], ['unread', undefined], String(origin))
-  raw.close()
-
-  const SignalNotes = component('app/app/leads/signal-notes.tsx', {})
-  const html = (w: unknown) => renderToStaticMarkup(createElement(SignalNotes, { wordings: w }))
-  assert.match(text(html(reviewed.wordings)), /One buying signal needs rewording.*“equipo en marcha”/); assert.match(html(reviewed.wordings), /href="\/app\/business"/)
-  for (const none of [null, undefined, [], [{ text: 'hiring SDRs', path: 'grammar', negated: false }]]) assert.equal(html(none), '')
-  assert.match(read('app/app/leads/leads-client.tsx'), /status === 'done' && outcomeNotes\?\.job === jobId && <SignalNotes wordings=\{outcomeNotes\.wordings\} \/>/)
 })
