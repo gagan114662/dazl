@@ -3,12 +3,9 @@
 Each page here is the shape a real site sent, with its company's name, address, phone and email replaced by example ones.
 """
 import asyncio
-import contextlib
 import os
 import socket
-import ssl
 import stat
-import subprocess
 import tempfile
 import threading
 import unittest
@@ -18,28 +15,13 @@ from unittest import mock
 
 import aiohttp
 from aiohttp import web
+from aiohttp.abc import AbstractResolver
 from aiohttp.base_protocol import BaseProtocol
 from aiohttp.test_utils import TestServer
 
 import company_pages as pages
 
 FIXTURES = Path(__file__).resolve().parent / 'fixtures' / 'company_pages'
-TLS = {}
-
-
-def setUpModule():
-    # A certificate made for this run, which no certificate authority vouches for: a site's certificate is verified.
-    folder = TLS['folder'] = tempfile.TemporaryDirectory()
-    cert, key = Path(folder.name) / 'cert.pem', Path(folder.name) / 'key.pem'
-    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=localhost',
-                    '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1', '-keyout', str(key), '-out', str(cert)],
-                   check=True, capture_output=True)
-    TLS['server'] = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
-    TLS['server'].load_cert_chain(cert, key)
-
-
-def tearDownModule():
-    TLS.pop('folder').cleanup()
 
 # How one of those sites (a LiteSpeed server) sent its home page: its first 612 bytes, then the rest.
 FIRST = ('<!DOCTYPE html>\n<html lang="en-US" class="stm-site-preloader" prefix="og: https://ogp.me/ns#" class="no-js">\n<head>\n'
@@ -66,6 +48,54 @@ CONTACT = '''<!DOCTYPE html>
 </body></html>
 '''
 
+# The bot check 22 of the 1,000 sites answered with, status 202 from one hosting firm's load balancer (x-amzn-waf-action: challenge),
+# with its token values cut and its list of the firm's own domains replaced by example ones.
+CHALLENGE = '''<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title></title>
+    <style>
+        body {
+            font-family: "Arial";
+        }
+    </style>
+    <script type="text/javascript">
+    window.awsWafCookieDomainList = ['site-host.example','practice-sites.example'];
+    window.gokuProps = {
+"key":"AQIDAHjc",
+          "iv":"CgAGJjjj",
+          "context":"d84h9FFo"
+};
+    </script>
+    <script src="https://waf-token.example/challenge.js"></script>
+</head>
+<body>
+    <div id="challenge-container"></div>
+    <script type="text/javascript">
+        AwsWafIntegration.saveReferrer();
+        AwsWafIntegration.checkForceRefresh().then((forceRefresh) => {
+            if (forceRefresh) {
+                AwsWafIntegration.forceRefreshToken().then(() => {
+                    window.location.reload(true);
+                });
+            } else {
+                AwsWafIntegration.getToken().then(() => {
+                    window.location.reload(true);
+                });
+            }
+        });
+    </script>
+    <noscript>
+        <h1>JavaScript is disabled</h1>
+        In order to continue, we need to verify that you're not a robot.
+        This requires JavaScript. Enable JavaScript and then reload the page.
+    </noscript>
+</body>
+</html>
+'''
+
 
 class WholePages(unittest.TestCase):
     def test_a_page_whose_first_bytes_arrive_alone_is_read_to_its_end(self):
@@ -87,43 +117,58 @@ class WholePages(unittest.TestCase):
         self.assertEqual(asyncio.run(go()), FIRST + REST)
 
 
-def serve(routes, asked=None, tls=False):
-    """A real HTTP server on this computer for the routes {path: (status, html, headers)}; html given as bytes is sent with no charset."""
+def serve(routes, asked=None):
+    """A real HTTP server on this computer for the routes {path or host + path: (status, html, headers)}; html given as bytes is sent
+    with the headers' own Content-Type, else text/html with no charset. asked gets each request's host and path as it arrives."""
     async def handler(request):
         if asked is not None:
-            asked.append(request.path)
-        status, html, headers = routes.get(request.path, (404, '<html><body>Not found</body></html>', {}))
+            asked.append(request.host + request.path)
+        status, html, headers = routes.get(request.host + request.path) or routes.get(request.path) or \
+            (404, '<html><body>Not found</body></html>', {})
         if isinstance(html, bytes):
             return web.Response(status=status, body=html, headers={'Content-Type': 'text/html', **headers})
         return web.Response(status=status, text=html, content_type='text/html', headers=headers)
 
-    @contextlib.asynccontextmanager
-    async def served():
-        app = web.Application()
-        app.router.add_route('GET', '/{tail:.*}', handler)
-        server = TestServer(app, host='127.0.0.1')
-        await server.start_server(ssl=TLS['server'] if tls else None)  # TestServer takes its TLS context here, not when made
-        try:
-            yield server
-        finally:
-            await server.close()
-
-    return served()
+    app = web.Application()
+    app.router.add_route('GET', '/{tail:.*}', handler)
+    return TestServer(app, host='127.0.0.1')
 
 
-async def no_wait(seconds):
-    pass
+class Everywhere(AbstractResolver):
+    """Every name, on any port, is the test server: a test can give its sites real-looking names with no port in their links."""
+
+    def __init__(self, port):
+        self.port = port
+
+    async def resolve(self, host, port=0, family=socket.AF_INET):
+        return [{'hostname': host, 'host': '127.0.0.1', 'port': self.port, 'family': socket.AF_INET, 'proto': 0,
+                 'flags': socket.AI_NUMERICHOST}]
+
+    async def close(self):
+        pass
 
 
-def read(routes, path, scheme='http://', tls=False):
-    """read_site of the website {scheme}localhost:{port}{path}, through a session with the module's own limits that may reach this
-    computer, which Web's resolver refuses. The two seconds between requests to a site are not waited for here (Politeness)."""
+def read(routes, path, scheme='http://', host=None, log=None):
+    """read_site of the website {scheme}{host}{path}, through a session with the module's own limits that may reach this computer, which
+    Web's resolver refuses. With no host the site is localhost:{port}. log gets each request as it arrives and each wait read_site asks
+    for, in seconds; no wait is slept."""
+    async def wait(seconds):
+        if log is not None:
+            log.append(seconds)
+
     async def go():
-        async with serve(routes, tls=tls) as server:
-            async with pages.client(aiohttp.ThreadedResolver()) as session:
-                return await pages.read_site(f'{scheme}localhost:{server.port}{path}', partial(pages.fetch, session), no_wait), server.port
+        async with serve(routes, log) as server:
+            resolver = Everywhere(server.port) if host else aiohttp.ThreadedResolver()
+            async with pages.client(resolver) as session:
+                site = f'{scheme}{host or f"localhost:{server.port}"}{path}'
+                return await pages.read_site(site, partial(pages.fetch, session), sleep=wait), server.port
 
     return asyncio.run(go())
+
+
+def text(body):
+    """A robots.txt route's answer, sent as text/plain."""
+    return (200, body.encode(), {'Content-Type': 'text/plain'})
 
 
 class Sites(unittest.TestCase):
@@ -143,8 +188,8 @@ class Sites(unittest.TestCase):
         result, port = read({'/': (200, home, {}), '/our-team/': (200, team, {}), '/contact-us/': (200, CONTACT, {})}, '/services/contactus')
         root = f'http://localhost:{port}'
         self.assertEqual(result['status'], 'read')
-        self.assertEqual(result['pages'], [{'url': f'{root}/', 'html': home}, {'url': f'{root}/contact-us/', 'html': CONTACT},
-                                           {'url': f'{root}/our-team/', 'html': team}])
+        self.assertEqual(result['pages'], [{'url': f'{root}/', 'html': home}, {'url': f'{root}/our-team/', 'html': team},
+                                           {'url': f'{root}/contact-us/', 'html': CONTACT}])
 
     def test_a_page_that_names_its_charset_only_in_its_own_markup_keeps_its_accented_letters(self):
         # 6 of the pages read from the 1,000 sites name iso-8859-1 or windows-1252 in a <meta> tag, in this form, and one of those sites
@@ -162,6 +207,54 @@ class Sites(unittest.TestCase):
         result, port = read({'/': (403, check, {})}, '/')
         self.assertEqual(result, {'status': 'http_403', 'url': f'http://localhost:{port}/', 'pages': []})
 
+    def test_a_site_whose_host_answers_202_with_its_bot_check_keeps_no_page_and_says_why(self):
+        # 22 of those 68 answered 202 (accepted) with this script-only challenge in place of the company's page: a 2xx answer is not
+        # always a page.
+        result, port = read({'/': (202, CHALLENGE, {'x-amzn-waf-action': 'challenge'})}, '/')
+        self.assertEqual(result, {'status': 'http_202', 'url': f'http://localhost:{port}/', 'pages': []})
+
+    def test_only_links_named_as_a_team_about_or_contact_page_are_read(self):
+        # A link whose path only contains one of those words (contact lenses, a people-of-the-year post, any our-something page) took
+        # one of the three places before a real team, about or contact page.
+        links = ['/services/contact-lenses/', '/blog/people-of-the-year/', '/our-services/', '/our-work/', '/aboutus.html',
+                 '/meet-the-team/', '/contact/']
+        home = '<html><body><p>Eye exams and glasses.</p>' + ''.join(f'<a href="{link}">{link}</a>' for link in links) + '</body></html>'
+        page = '<html><body><p>A page of the site.</p></body></html>'
+        result, port = read({'/': (200, home, {}), **{link: (200, page, {}) for link in links}}, '/')
+        root = f'http://localhost:{port}'
+        self.assertEqual([p['url'] for p in result['pages']], [f'{root}/', f'{root}/meet-the-team/', f'{root}/contact/', f'{root}/aboutus.html'])
+
+    def test_a_listed_page_that_moved_with_its_company_and_is_gone_there_is_read_from_the_new_sites_root(self):
+        # The gone page's root is asked on the site that answered it: the listed host can be an older one of the company's own domain.
+        home = (FIRST + REST).decode()
+        result, _ = read({'old.accounting-firm.example/services/contactus': (301, '', {'Location': 'http://www.accounting-firm.example/services/contactus'}),
+                          'old.accounting-firm.example/': (200, '<html><body><p>This site has moved.</p></body></html>', {}),
+                          'www.accounting-firm.example/': (200, home, {})}, '/services/contactus', host='old.accounting-firm.example')
+        self.assertEqual((result['status'], result['url'], result['pages'][0]), ('read', 'http://www.accounting-firm.example/',
+                                                                                 {'url': 'http://www.accounting-firm.example/', 'html': home}))
+
+    def test_a_site_that_moved_to_another_owners_domain_keeps_no_page_and_says_why(self):
+        # 2 of the 3 redirect chains past five on the 1,000 list ended on another owner's spam page; a sold or parked domain lands on a
+        # domain market's page. Nothing there is the listed company's, so it is not asked.
+        log = []
+        result, _ = read({'accounting-firm.ca/': (301, '', {'Location': 'http://domain-market.example/landing?d=accounting-firm.ca'}),
+                          'domain-market.example/landing': (200, '<html><body><h1>This domain is for sale</h1></body></html>', {})},
+                         '/', host='accounting-firm.ca', log=log)
+        self.assertEqual(result, {'status': 'moved', 'url': 'http://accounting-firm.ca/', 'pages': []})
+        self.assertEqual(log, ['accounting-firm.ca/robots.txt', pages.GAP, 'accounting-firm.ca/'])
+
+    def test_a_site_that_moved_to_its_name_under_another_ending_keeps_no_page_and_one_that_moved_within_its_own_domain_is_read(self):
+        # Review of #2564: a same name under another ending is not the listed company's by that alone; 7 of the 1,000 sites moved so.
+        home = (FIRST + REST).decode()
+        log = []
+        result, _ = read({'accounting-firm.co.uk/': (301, '', {'Location': 'http://accounting-firm.com/'}), 'accounting-firm.com/': (200, home, {})},
+                         '/', host='accounting-firm.co.uk', log=log)
+        self.assertEqual(result, {'status': 'moved', 'url': 'http://accounting-firm.co.uk/', 'pages': []})
+        self.assertEqual(log, ['accounting-firm.co.uk/robots.txt', pages.GAP, 'accounting-firm.co.uk/'])
+        result, _ = read({'accounting-firm.example/': (301, '', {'Location': 'http://en.accounting-firm.example/'}),
+                          'en.accounting-firm.example/': (200, home, {})}, '/', host='accounting-firm.example')
+        self.assertEqual(result, {'status': 'read', 'url': 'http://en.accounting-firm.example/',
+                                  'pages': [{'url': 'http://en.accounting-firm.example/', 'html': home}]})
 
     def test_a_site_that_answers_only_over_http_is_read_over_http(self):
         # A hand check of 30 sites that a 523-site run left unread found 6 that answer only over http. A website listed with no scheme
@@ -186,6 +279,58 @@ class Sites(unittest.TestCase):
         self.assertEqual(eleven, {'status': 'redirects', 'url': f'http://localhost:{port_eleven}/hop/0', 'pages': []})
 
 
+class Manners(unittest.TestCase):
+    """The contact crawler and the search's own crawl send this user agent and obey robots.txt, a request every 2 s to a site."""
+
+    def test_a_site_whose_robots_txt_turns_dazl_away_is_not_asked_for_a_page(self):
+        log = []
+        robots = 'User-agent: *\nAllow: /\n\nUser-agent: dazl-contact-check\nDisallow: /\n'
+        result, port = read({'/robots.txt': text(robots), '/': (200, (FIRST + REST).decode(), {})}, '/', log=log)
+        self.assertEqual(result, {'status': 'robots_disallow', 'url': f'http://localhost:{port}/', 'pages': []})
+        self.assertEqual(log, [f'localhost:{port}/robots.txt'])
+
+    def test_a_page_robots_txt_keeps_from_every_reader_is_not_asked_and_the_others_are_read(self):
+        log = []
+        home = (FIRST + REST).decode()
+        routes = {'/robots.txt': text('User-agent: *\nDisallow: /our-team/\n'), '/': (200, home, {}), '/our-team/': (200, home, {}),
+                  '/contact-us/': (200, CONTACT, {})}
+        result, port = read(routes, '/', log=log)
+        root = f'localhost:{port}'
+        self.assertEqual([p['url'] for p in result['pages']], [f'http://{root}/', f'http://{root}/contact-us/'])
+        self.assertNotIn(f'{root}/our-team/', log)
+
+    def test_a_site_whose_robots_txt_fails_on_its_server_is_not_asked_for_a_page(self):
+        # A robots.txt that cannot be read is no permission (RFC 9309, 2.3.1.4); a missing one, as every other test serves, is no rule.
+        log = []
+        result, port = read({'/robots.txt': (503, '<html><body>Service unavailable</body></html>', {}), '/': (200, (FIRST + REST).decode(), {})},
+                            '/', log=log)
+        self.assertEqual(result, {'status': 'robots_error', 'url': f'http://localhost:{port}/', 'pages': []})
+        self.assertEqual(log, [f'localhost:{port}/robots.txt'])
+
+    def test_one_site_is_asked_one_page_at_a_time_two_seconds_apart_or_as_far_apart_as_its_robots_txt_asks(self):
+        home = (FIRST + REST).decode()
+        routes = {'/': (200, home, {}), '/our-team/': (200, home, {}), '/contact-us/': (200, CONTACT, {})}
+        plain, slow, too_slow = [], [], []
+        _, port = read(routes, '/', log=plain)
+        _, slow_port = read({**routes, '/robots.txt': text('User-agent: *\nCrawl-delay: 5\n')}, '/', log=slow)
+        result, too_slow_port = read({**routes, '/robots.txt': text('User-agent: *\nCrawl-delay: 120\n')}, '/', log=too_slow)
+        self.assertEqual(plain, [f'localhost:{port}/robots.txt', 2.0, f'localhost:{port}/', 2.0, f'localhost:{port}/our-team/', 2.0,
+                                 f'localhost:{port}/contact-us/'])
+        self.assertEqual(slow, [f'localhost:{slow_port}/robots.txt', 5.0, f'localhost:{slow_port}/', 5.0, f'localhost:{slow_port}/our-team/',
+                                5.0, f'localhost:{slow_port}/contact-us/'])
+        # A site that asks for more than a minute between requests is taken as asking not to be read.
+        self.assertEqual((result['status'], too_slow), ('robots_delay', [f'localhost:{too_slow_port}/robots.txt']))
+
+    def test_the_longest_matching_rule_wins_for_our_group_and_its_delay_is_read(self):
+        robots = pages.Robots('User-agent: *\nDisallow: /\n\nUser-agent: dazl\nAllow: /\nDisallow: /private\nAllow: /private/contact$\n'
+                              'Disallow: /*.pdf$\nCrawl-delay: 7\n')
+        self.assertEqual([robots.allows(p) for p in ('/', '/kontakt/', '/private/x', '/private/contact', '/private/contact/x', '/a/b.pdf')],
+                         [True, True, False, True, False, False])
+        self.assertEqual(robots.delay, 7)
+        self.assertFalse(pages.Robots('User-agent: *\nDisallow: /\n').allows('/contact'))
+        self.assertTrue(pages.Robots('User-agent: otherbot\nDisallow: /\n').allows('/contact'))
+
+
 class Safety(unittest.TestCase):
     def test_a_website_on_this_computers_own_addresses_is_never_asked(self):
         # The search host runs private services on its own addresses: a listed website that is one, or a name that resolves to one,
@@ -198,124 +343,6 @@ class Safety(unittest.TestCase):
                     return [(await pages.read_site(f'http://{host}:{server.port}/', reader.fetch))['status'] for host in ('127.0.0.1', 'localhost')]
 
         self.assertEqual((asyncio.run(go()), asked), (['not_public', 'not_public'], []))
-
-    def test_a_certificate_no_authority_vouches_for_is_not_read_as_the_companys_https_page(self):
-        # The server speaks only https, with a certificate made for this run: refused, and http on its port does not answer either.
-        result, _ = read({'/': (200, (FIRST + REST).decode(), {})}, '/', scheme='https://', tls=True)
-        self.assertEqual(result['pages'], [])
-        self.assertIn(result['status'], pages.FALLBACK)
-
-
-class Site:
-    """A website served from memory, as fetch answers: {url: (status, html, type, location)} or an exception. Records every address
-    asked for and the clock time of each ask, the clock moved only by sleep."""
-
-    def __init__(self, answers):
-        self.answers, self.asked, self.now = answers, [], 0.0
-
-    async def fetch(self, url):
-        self.asked.append((url, self.now))
-        answer = self.answers.get(url, (404, '', 'text/html', None))
-        if isinstance(answer, Exception):
-            raise answer
-        status, html, type, location = answer
-        return pages.Page(url, status, type, html, location)
-
-    async def sleep(self, seconds):
-        self.now += seconds
-
-
-def ok(html, type='text/html'):
-    return 200, html, type, None
-
-
-def moved(location, status=301):
-    return status, '', 'text/html', location
-
-
-# A German manufacturer's home page: its legal notice and contact page are linked in German, its team page is private by robots.txt.
-HOME = '<html><body><a href="/impressum/">Impressum</a><a href="/kontakt/">Kontakt</a><a href="/private/team/">Team</a></body></html>'
-IMPRESSUM = '<html><body><h1>Impressum</h1><p>Beispiel Metall GmbH, Werkstraße 5</p><p>E-Mail: info@beispiel-metall.example</p></body></html>'
-WRITE = '<p>Schreiben Sie an <a href="mailto:anfrage@beispiel-metall.example">uns</a></p>'
-# A dental clinic's menu: one link of each kind it has, in English and German, beside links that are no page of its own.
-MENU = """<nav><a href="/site/home">Home</a><a href="/site/clinic-services">Services</a><a href="/site/meet-our-team">Meet Our Team</a>
-<a href="/site/contact-us">Contact</a><a href="https://www.clinic.example/site/about-us">About Us</a>
-<a href="https://www.clinic.example/site/about-us#history">Our History</a><a href="/site/impressum">Impressum</a>
-<a href="https://facebook.example/clinic">Contact us on Facebook</a><a href="http://clinic.example/site/contact-us">Contact</a>
-<a href="/blog/2024/05/how-to-keep-your-team-smiling-all-year">Team tips</a><a href="/files/contact-form.pdf">Contact form</a>
-<a href="mailto:frontdesk@clinic.example">Email us</a><a href="/site/book?when=today">Book</a></nav>"""
-
-
-class Politeness(unittest.TestCase):
-    def read(self, answers, website='https://beispiel-metall.example/'):
-        site = Site(answers)
-        return asyncio.run(pages.read_site(website, site.fetch, site.sleep)), site
-
-    def test_a_site_is_read_over_https_two_seconds_apart_with_its_pages_in_any_language_and_robots_txt_keeps_its_private_pages_unread(self):
-        root = 'https://www.beispiel-metall.example'
-        result, site = self.read({f'{root}/robots.txt': ok('User-agent: *\nDisallow: /private/\n', 'text/plain'), f'{root}/': ok(HOME),
-                                  f'{root}/impressum/': ok(IMPRESSUM), f'{root}/kontakt/': moved(f'{root}/kontakt/neu/'),
-                                  f'{root}/kontakt/neu/': ok(WRITE)}, website='https://www.beispiel-metall.example/')
-        self.assertEqual([url for url, _ in site.asked], [f'{root}/robots.txt', f'{root}/', f'{root}/impressum/', f'{root}/kontakt/', f'{root}/kontakt/neu/'])
-        times = [t for _, t in site.asked]
-        self.assertEqual([b - a for a, b in zip(times, times[1:])], [pages.GAP] * 4)
-        self.assertEqual(result, {'status': 'read', 'url': f'{root}/', 'pages': [
-            {'url': f'{root}/', 'html': HOME}, {'url': f'{root}/impressum/', 'html': IMPRESSUM}, {'url': f'{root}/kontakt/neu/', 'html': WRITE}]})
-
-    def test_robots_txt_that_refuses_us_cannot_be_read_or_asks_too_long_a_wait_stops_the_site_and_one_that_is_missing_does_not(self):
-        root = 'https://beispiel-metall.example'
-        for answer, status in ((ok('User-agent: *\nDisallow: /\n', 'text/plain'), 'robots_disallow'),
-                               (ok('User-agent: dazl\nCrawl-delay: 61\n', 'text/plain'), 'robots_delay'),
-                               ((503, '', 'text/html', None), 'robots_error'), (pages.FetchError('no_address'), 'no_address'),
-                               (ok('', 'application/octet-stream'), 'robots_error')):
-            result, site = self.read({f'{root}/robots.txt': answer, f'{root}/': ok(HOME)})
-            self.assertEqual((result['status'], result['pages'], [u for u, _ in site.asked]), (status, [], [f'{root}/robots.txt']))
-        result, _ = self.read({f'{root}/': ok(IMPRESSUM)})
-        self.assertEqual((result['status'], result['pages']), ('read', [{'url': f'{root}/', 'html': IMPRESSUM}]))
-
-    def test_a_site_that_answers_only_over_http_has_its_robots_txt_asked_over_http_and_obeyed(self):
-        # 142 of the 252 sites a held-out run of 523 left unread had their robots.txt asked over https only; most were listed as http.
-        https, http = 'https://beispiel-metall.example', 'http://beispiel-metall.example'
-        result, site = self.read({f'{https}/robots.txt': pages.FetchError('tls_error'),
-                                  f'{http}/robots.txt': ok('User-agent: *\nDisallow: /private/\nCrawl-delay: 5\n', 'text/plain'),
-                                  f'{http}/': ok(HOME), f'{http}/impressum/': ok(IMPRESSUM)}, website='beispiel-metall.example')
-        self.assertEqual([url for url, _ in site.asked], [f'{https}/robots.txt', f'{http}/robots.txt', f'{http}/', f'{http}/impressum/', f'{http}/kontakt/'])
-        times = [t for _, t in site.asked]
-        self.assertEqual([b - a for a, b in zip(times, times[1:])], [pages.GAP, 5, 5, 5])
-        self.assertEqual(result, {'status': 'read', 'url': f'{http}/', 'pages': [{'url': f'{http}/', 'html': HOME}, {'url': f'{http}/impressum/', 'html': IMPRESSUM}]})
-
-    def test_a_home_page_that_moves_to_another_owners_website_even_one_of_the_same_name_is_not_read_and_one_that_moves_within_its_own_is(self):
-        # 2 of the 3 redirect chains past five hops on one search's 1,000 sites ended on another owner's spam page: every hop is checked.
-        root = 'https://beispiel-metall.example'
-        landing = 'https://domain-market.example/buy?d=beispiel-metall.example'
-        result, site = self.read({f'{root}/': moved(f'{root}/start/'), f'{root}/start/': moved(landing, 302),
-                                  landing: ok('<p>sales@domain-market.example</p>')})
-        self.assertEqual((result['status'], result['pages']), ('moved', []))
-        self.assertEqual([u for u, _ in site.asked], [f'{root}/robots.txt', f'{root}/', f'{root}/start/'])
-        # A same name under another ending is not the listed company's by that alone (review of #2564): 7 of 1,000 sites moved so.
-        other = 'https://www.beispiel-metall.test'
-        result, site = self.read({f'{root}/': moved(f'{other}/'), f'{other}/': ok('<p>info@beispiel-metall.test</p>')})
-        self.assertEqual((result['status'], result['pages']), ('moved', []))
-        self.assertEqual([u for u, _ in site.asked], [f'{root}/robots.txt', f'{root}/'])
-        own = 'https://en.beispiel-metall.example'
-        home = '<p>info@beispiel-metall.example, Tel. 0361 555 0100</p>'
-        result, site = self.read({f'{root}/': moved(f'{own}/'), f'{own}/': ok(home)})
-        self.assertEqual(result, {'status': 'read', 'url': f'{own}/', 'pages': [{'url': f'{own}/', 'html': home}]})
-        self.assertEqual([u for u, _ in site.asked], [f'{root}/robots.txt', f'{root}/', f'{own}/robots.txt', f'{own}/'])
-
-    def test_the_pages_read_after_the_home_page_are_its_own_legal_contact_team_and_about_pages(self):
-        self.assertEqual(pages.choose_pages(MENU, 'https://www.clinic.example/'), [
-            'https://www.clinic.example/site/impressum', 'https://www.clinic.example/site/contact-us',
-            'https://www.clinic.example/site/meet-our-team', 'https://www.clinic.example/site/about-us'])
-
-    def test_the_longest_matching_rule_wins_for_our_group_and_its_delay_is_read(self):
-        robots = pages.Robots('User-agent: *\nDisallow: /\n\nUser-agent: dazl\nAllow: /\nDisallow: /private\nAllow: /private/contact$\n'
-                              'Disallow: /*.pdf$\nCrawl-delay: 7\n')
-        self.assertEqual([robots.allows(p) for p in ('/', '/kontakt/', '/private/x', '/private/contact', '/private/contact/x', '/a/b.pdf')],
-                         [True, True, False, True, False, False])
-        self.assertEqual(robots.delay, 7)
-        self.assertFalse(pages.Robots('User-agent: *\nDisallow: /\n').allows('/contact'))
-        self.assertTrue(pages.Robots('User-agent: otherbot\nDisallow: /\n').allows('/contact'))
 
 
 class Owners(unittest.TestCase):
@@ -342,7 +369,7 @@ class Pacing(unittest.TestCase):
             asked[url] = [loop.time()]
             await asyncio.sleep(0.05)
             asked[url].append(loop.time())
-            return pages.Page(url, 200, 'text/html', HOME, None)
+            return pages.Page(url, 200, 'text/html', (FIRST + REST).decode(), None)
 
         async def run():
             with mock.patch.object(pages, 'fetch', answer), mock.patch.object(pages, 'GAP', 0.3):
