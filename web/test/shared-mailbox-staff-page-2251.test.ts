@@ -116,17 +116,62 @@ test('owner ruling: reading the website again for a saved lead keeps a shared ma
   }
 })
 
+test('owner ruling: a role mailbox printed once on a staff page outside the contact paths is still not the company route', async t => {
+  const office = `office@${domain}`, info = `info@${domain}`
+  const cases: [string, Record<string, string>, string[][]][] = [
+    // One named person and the footer print it: not shared, so the contact, about and team page rule still decides, and refuses.
+    ['a role mailbox beside one person and in the footer', {
+      '/': `<title>Harbor Works</title><p>${quote}</p><a href="/meet-the-team">Meet the team</a><footer><p>Harbor Works</p></footer>`,
+      '/meet-the-team': `<title>Harbor Works team</title><p>${intro}</p><article><h3>Alex Ellis</h3><p>Director</p>${mail(office)}</article><footer>${mail(office)}</footer>`,
+    }, []],
+    // The site's own role mailbox on its contact page still comes ahead of a shared staff mailbox.
+    ['a contact page role mailbox and a shared staff page', {
+      '/': `<title>Harbor Works</title><p>${quote}</p><a href="/contact">Contact</a><a href="/meet-the-team">Meet the team</a>${footer}`,
+      '/contact': `<title>Contact Harbor Works</title><p>Write to us at ${mail(info)}.</p>`,
+      '/meet-the-team': sharedPage,
+    }, [[info, `${origin}/contact`]]],
+  ]
+  for (const [what, pages, expected] of cases) {
+    const db = new Database(':memory:')
+    t.after(() => db.close())
+    migrateAllSqlite(db)
+    const job = createJob(db, 'owner', { business_name: 'Seller', industry: 'services', location: 'Lakeside' })
+    db.prepare("UPDATE scan_jobs SET status='running', icp=? WHERE id=?").run(JSON.stringify({ who: ['Director'], where: ['Lakeside'] }), job)
+    db.prepare("INSERT INTO leads (id,scan_job_id,company,company_domain,source_kind,name,signal,source_url,evidence_excerpt,confidence,score) VALUES ('lead',?,'Harbor Works',?,'discover','Alex Ellis',?,?,?,90,80)")
+      .run(job, domain, quote, `${origin}/news`, quote)
+    const reads: string[] = []
+    const get: Get = async raw => {
+      reads.push(raw)
+      const u = new URL(raw)
+      const body = u.origin !== origin ? '' : u.pathname === '/robots.txt' ? 'User-agent: *\nAllow: /' : pages[u.pathname === '/news' ? '/' : u.pathname] ?? ''
+      return { status: body ? 200 : 404, body, finalUrl: raw }
+    }
+    await crawlJob(db, 'owner', job, { get, env: {}, gapMs: 0, companyFirstContacts: true })
+    carryCrawledContact(db, 'owner', 'lead', 'Alex Ellis', () => false)
+    assert.ok(reads.includes(`${origin}/meet-the-team`), `${what}: the website read opened the staff page`)
+    const rows = enrichmentsForLeads(db, 'owner', ['lead']).lead ?? []
+    assert.deepEqual(rows.filter(row => row.kind === 'company_route').map(row => [row.value, row.source_url]), expected, what)
+    assert.deepEqual(discoverEmails(rows), expected.map(([value, url]) => [value, COMPANY_INBOX_LABEL, url]), what)
+  }
+})
+
 test('owner ruling: only a shared mailbox is kept from any page of the site, and only from the site itself', () => {
   const route = (row: { value: string; url: string; shared?: boolean }) => companyRouteRow([{ kind: 'email', ...row }], domain, 1, '2026-12-23')?.source_url ?? null
   const team = `${origin}/meet-the-team`
   assert.equal(route({ value: shared, url: team, shared: true }), team, 'a shared mailbox from a staff page on any path')
+  // Any path of the site's own host, a client story included: the address is at the company's own domain and the page's own staff
+  // sections and footer print it.
+  assert.equal(route({ value: shared, url: `${origin}/customers/client`, shared: true }), `${origin}/customers/client`, 'a shared mailbox on any path of the site')
   assert.equal(route({ value: `office@${domain}`, url: team }), null, 'a role mailbox printed on that page alone still needs a contact, about or team page')
   assert.equal(route({ value: `office@${domain}`, url: `${origin}/contact` }), `${origin}/contact`, 'a role mailbox on the contact page is kept as before')
   for (const [what, url, value] of [
     ['another site', 'https://elsewhere.example/meet-the-team', shared],
+    ['a subdomain page', `https://app.${domain}/meet-the-team`, shared],
     ['a page served over http', `http://${domain}/meet-the-team`, shared],
     ['a page with a query', `${team}?page=2`, shared],
+    ['a page with a fragment', `${team}#staff`, shared],
     ['a page with a port', `https://${domain}:8443/meet-the-team`, shared],
+    ['a page with a sign-in', `https://user:secret@${domain}/meet-the-team`, shared],
     ['an address at another domain', team, 'alexellis@elsewhere.example'],
   ]) assert.equal(route({ value, url, shared: true }), null, what)
 })
