@@ -1650,10 +1650,11 @@ export default function LeadsClient() {
             const pending = currentRuns === null && o.kind !== 'running' && o.kind !== 'enriching'
             const run = h.run, pill = pending ? 'Checking...' : run.tag
             const tone: Tone = pending ? 'grey' : runTone(run)
+            const scanHref = `/app/leads?job_id=${j.id}`
             return (
               <div key={j.id} className="card p-4 sm:p-5 flex flex-col" data-testid="past-scan" data-outcome={o.kind} data-current={pending ? 'pending' : h.current ? 'yes' : 'recorded'}>
                 <div className="flex items-start justify-between gap-3 mb-2">
-                  <a href={`/app/leads?job_id=${j.id}`} className="block min-w-0">
+                  <a href={scanHref} className="block min-w-0">
                     <div className="font-semibold leading-snug line-clamp-2" data-testid="past-scan-title">
                       {j.test_only && <span className="text-[var(--ink-3)]">test only · </span>}
                       {j.query ?? (j.csv_domain ? `CSV import: ${j.csv_domain}` : j.business_name)}
@@ -1669,8 +1670,12 @@ export default function LeadsClient() {
                 {/* dazl-qa#14: a past scan that was cut short says so on its card, in plain sight, with the cause */}
                 {!pending && <PartialMark cause={run.partial} className="mb-3 -mt-1" />}
                 <div className="mt-auto flex flex-wrap gap-2">
-                  <a className="btn-ghost btn-sm" href={`/app/leads?job_id=${j.id}`}>{interrupted && j.lead_count > 0 ? 'Review saved leads' : 'Open'}</a>
-                  {!pending && h.next && (h.next.rerun ? <RetrySearch jobId={j.id} label={h.next.text} className="btn-ghost btn-sm" wrap="" testid="next-step" /> : h.next.href ? <GoLink className="btn-ghost btn-sm" href={h.next.href} testid="next-step">{h.next.text}</GoLink> : <span className="text-xs text-[var(--ink-2)] self-center" data-testid="next-step">{h.next.text}</span>)}
+                  <a className="btn-ghost btn-sm" href={scanHref}>{interrupted && j.lead_count > 0 ? 'Review saved leads' : 'Open'}</a>
+                  {/* Leads reads job_id on mount, so opening a saved scan from this page needs a document navigation. */}
+                  {!pending && h.next && (h.next.rerun ? <RetrySearch jobId={j.id} label={h.next.text} className="btn-ghost btn-sm" wrap="" testid="next-step" />
+                    : h.next.href === scanHref ? <a className="btn-ghost btn-sm" href={scanHref} data-testid="next-step">{h.next.text}</a>
+                    : h.next.href ? <GoLink className="btn-ghost btn-sm" href={h.next.href} testid="next-step">{h.next.text}</GoLink>
+                    : <span className="text-xs text-[var(--ink-2)] self-center" data-testid="next-step">{h.next.text}</span>)}
                 </div>
               </div>
             )
