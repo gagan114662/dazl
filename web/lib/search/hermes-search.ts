@@ -33,6 +33,7 @@ import {localLanguageName,searchLocale} from './search-locale.ts'
 import { accountHost } from '../scan/company-identity.ts'
 import { organisationName,candidateRejection,sameOrganisation,sameWebsite,namesNear,phonesIn} from './buyer-candidate-filter.ts'
 import {findRequestPosts,cleanVenues,type Venue} from './request-posts.ts'
+import {findSocialPosts,socialSignalsEnabled} from './social-posts.ts'
 import {readThroughPublicReader} from './public-reader.ts'
 import {Resolver} from 'node:dns/promises'
 import type {SeenPage} from '../discover/agent.ts'
@@ -766,6 +767,9 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       return out
     }
     const venuesReady=plan.venues.then(venues=>{console.info(JSON.stringify({type:'buyer_venues',job_id:deps.jobId,venues:venues.length}));return venues})
+    const boardSearch=(followup:boolean)=>async(queries:string[]):Promise<SeenPage[]>=>{const hits=await freeQueries(queries,usage,sourcingSignal,pulse,undefined,locale,sourceCooldown,followup);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))}
+    const askBoards=async(prompt:string):Promise<unknown>=>{if(budget.stop)throw budget.stop;return analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_requests').catch(error=>{outOfBudget(error);throw error})}
+    const publishBoard=async(lead:CheckedLead):Promise<void>=>{await pulse();await deps.onLeadVerified?.(lead)}
     const requestLane=async():Promise<void>=>{
       const venues=await venuesReady
       if(plan.genericFallback||interrupted.aborted||budget.stop||(plan.buyer_kind==='organisations'&&!venues.length))return
@@ -773,11 +777,10 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         // Public tenders are secondary to company research. Private and mixed searches still need the full board search.
         const procurementLimit=plan.buyer_kind==='organisations'?limits.queries:undefined
         requestLeads.push(...await findRequestPosts({offer:input.offer??null,brief:target,location:plan.location,queries:plan.request_queries,venues,procurementLimit},{
-          search:async queries=>{const hits=await freeQueries(queries,usage,sourcingSignal,pulse,undefined,locale,sourceCooldown,procurementLimit!==undefined);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},
+          search:boardSearch(procurementLimit!==undefined),
           // A board that answers a server with a browser challenge is read through the keyless public reader instead.
           read:async url=>{await pulse();if(interrupted.aborted||budget.stop)return null;return await read(url).catch(()=>null)??await readThroughPublicReader(url)},
-          ask:async prompt=>{if(budget.stop)throw budget.stop;return analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_requests').catch(error=>{outOfBudget(error);throw error})},
-          publish:async lead=>{await pulse();await deps.onLeadVerified?.(lead)},progress:pulse,signal:sourcingSignal,
+          ask:askBoards,publish:publishBoard,progress:pulse,signal:sourcingSignal,
           note:event=>console.info(JSON.stringify({type:'buyer_request_board',job_id:deps.jobId,...noteCounts(event)}))
         }))
       }catch(error){
@@ -787,6 +790,20 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       }
       console.info(JSON.stringify({type:'buyer_request_posts',job_id:deps.jobId,queries:plan.request_queries.length,leads:requestLeads.length}))
     }
+    // #2591 row 5, off unless DAZL_SOCIAL_SIGNALS=1: Reddit and X posts asking for this offer, after the boards so a post the boards
+    // already saved is not saved twice. It never ends a search: a platform that refuses is counted and the search goes on.
+    const socialLane=async():Promise<void>=>{
+      if(!socialSignalsEnabled()||plan.genericFallback||interrupted.aborted||budget.stop)return
+      try{
+        requestLeads.push(...await findSocialPosts({offer:input.offer??null,brief:target,location:plan.location,queries:plan.request_queries,category:plan.seller_category,skip:requestLeads.map(l=>l.evidence_url)},{
+          search:boardSearch(false),ask:askBoards,publish:publishBoard,signal:sourcingSignal,
+          note:counts=>console.info(JSON.stringify({type:'buyer_social_posts',job_id:deps.jobId,...counts}))
+        }))
+      }catch(error){
+        if(deps.signal?.aborted||progressFailure)throw error
+        console.warn(JSON.stringify({type:'buyer_social_posts_unavailable',job_id:deps.jobId}))
+      }
+    }
     // Private buyers have no organisation to research: the requests are the result.
     // When no such request turns up and the plan also named kinds of organisation, those are looked for instead of ending empty.
     // A plan that also names kinds of organisation is searched both ways at once: the company search does not wait for the requests.
@@ -794,6 +811,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     if(plan.buyer_kind==='individuals'&&plan.buyer_types.length&&plan.search_queries.length)plan.buyer_kind='both'
     if(plan.buyer_kind==='individuals'){
       await requestLane()
+      await socialLane()
       // The budget ran out while the request pages were being read: the requests already found are the result; with none, it is the budget stop.
       const stopped=budget.stop
       if(stopped&&!requestLeads.length)throw stopped
@@ -877,7 +895,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       sourceFinished=true;wake?.();wake=null
     })
     // The boards are searched once the company search has answered: the free search sources drop a caller that asks for both at once.
-    const requestsRunning=requestsRead?Promise.resolve():sourcing.then(requestLane).catch(error=>{requestFailure=error})
+    const requestsRunning=requestsRead?Promise.resolve():sourcing.then(requestLane).then(socialLane).catch(error=>{requestFailure=error})
     const cache=new Map<string,Promise<SeenPage|null>>()
     const readOnce=(url:string)=>{if(!cache.has(url))cache.set(url,Promise.resolve().then(async()=>{await pulse();const page=await read(url);await pulse();return page}).catch(()=>null));return cache.get(url)!}
     const checked:CheckedLead[]=[]
