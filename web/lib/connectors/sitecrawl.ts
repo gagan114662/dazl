@@ -2875,7 +2875,10 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
           const card = exact[0]
           const observedElsewhere = [...strictPages.values()].flatMap(p => p.cards).filter(c => c !== card)
           if (observedElsewhere.some(c => cardKey(c.name) === cardKey(card.name) && cardKey(c.quote) !== cardKey(card.quote))) continue
-          const email = card.email && !observedElsewhere.some(c =>
+          // Owner ruling (#2251): a mailbox this read's pages print for two or more named people and in their footer is the company's,
+          // never this buyer's own address; it can be the company route below.
+          const sharedMailbox = [...strictPages.values()].some(p => !!card.email && p.shared.includes(card.email.toLowerCase()))
+          const email = card.email && !sharedMailbox && !observedElsewhere.some(c =>
             (c.email?.toLowerCase() === card.email?.toLowerCase() && cardKey(c.name) !== cardKey(card.name)) ||
             (cardKey(c.name) === cardKey(card.name) && !!c.email && c.email.toLowerCase() !== card.email?.toLowerCase())) ? card.email : null
           strictBuyers.push({ person: f.value, quote: card.quote, name: card.name, email, source: f.url, at: page.at })

@@ -22,7 +22,8 @@ const quote = 'Harbor Works opened a second workshop in Lakeside this year and i
 const mail = (address: string) => `<a href="mailto:${address}">${address}</a>`
 const staff = (name: string, role: string, address = shared) => `<article><h3>${name}</h3><p>${role}</p>${mail(address)}</article>`
 const footer = (address = shared) => `<footer><p>Harbor Works</p>${mail(address)}</footer>`
-const sharedPage = `<title>Harbor Works team</title><p>${quote}</p>${staff('Alex Ellis', 'Director')}${staff('Casey Ward', 'Manager')}${footer()}`
+const intro = 'Harbor Works builds and repairs small boats in Lakeside. Our people answer every customer and help at each step of a repair.'
+const sharedPage = `<title>Harbor Works team</title><p>${intro}</p>${staff('Alex Ellis', 'Director')}${staff('Casey Ward', 'Manager')}${footer()}`
 const page = (html: string) => seenPage(team, { ...htmlToText(html, true), retrievedAt: 1 })
 const lead = { company: 'Harbor Works', domain, person: null } as never
 const proposed = (person: string, title: string) =>
@@ -50,6 +51,8 @@ test('owner ruling: a staff mailbox the page does not share between people stays
     ['one staff section and the footer', staff('Alex Ellis', 'Director') + footer()],
     ['two staff sections and no footer', staff('Alex Ellis', 'Director') + staff('Casey Ward', 'Manager')],
     ['the same person in two sections', staff('Alex Ellis', 'Director') + staff('Alex J. Ellis', 'Director') + footer()],
+    ['the same person with and without an honorific', staff('Dr. Alex Ellis', 'Director') + staff('Alex Ellis', 'Director') + footer()],
+    ['a footer that prints a different address', staff('Alex Ellis', 'Director') + staff('Casey Ward', 'Manager') + footer(`office@${domain}`)],
     ['a hidden second staff section', staff('Alex Ellis', 'Director') + `<div hidden>${staff('Casey Ward', 'Manager')}</div>` + footer()],
     ['a second section that links a group of recipients', staff('Alex Ellis', 'Director') +
       `<article><h3>Casey Ward</h3><p>Manager</p><a href="mailto:${shared},casey@${domain}">Email us both</a></article>` + footer()],
@@ -117,6 +120,10 @@ test('owner ruling: reading the website again for a saved lead restores the shar
   await crawlJob(db, 'owner', job, { get: site(), env: {}, gapMs: 0, companyFirstContacts: true })
   carryCrawledContact(db, 'owner', 'lead', 'Alex Ellis', () => false)
   const rows = enrichmentsForLeads(db, 'owner', ['lead']).lead ?? []
+  const read = rows.filter(row => row.connector === 'sitecrawl')
+  assert.deepEqual(read.filter(row => row.kind === 'person').map(row => [row.value, row.source_url]), [['Alex Ellis, Director', team]])
+  assert.deepEqual(read.filter(row => row.kind === 'email').map(row => row.value), [], 'the read does not store the shared mailbox as the buyer’s own address')
+  assert.deepEqual(read.filter(row => row.kind === 'company_route').map(row => [row.value, row.source_url]), [[shared, team]])
   assert.deepEqual(discoverEmails(rows), [[shared, COMPANY_INBOX_LABEL, team]], 'the read withdrew the old copy and stored it again from the page')
   const card = discoverContact({ source_kind: 'discover', name: 'Alex Ellis', company_domain: domain, enrichments: rows })
   assert.equal(card?.person?.name, 'Alex Ellis')

@@ -314,9 +314,9 @@ export function htmlToText(html: string, includeEmailLinks = false): { text: str
 
 // Owner ruling (#2251): an address a company's page prints in the sections of two or more named people and in the page's own footer
 // is the company's shared mailbox, not one person's email. A section is an <article> whose first heading is a person's name (a title
-// may follow a comma); one person written twice, with or without a middle initial, counts once. Only what a visitor sees counts, and
-// a mail link to several recipients at once attributes none of them. The verifier refuses such an address as a person's email
-// (lib/discover/enrich.ts verifyContact); the website read keeps it as the company's contact (lib/connectors/sitecrawl.ts).
+// may follow a comma); one person written twice, with or without a middle initial or an honorific, counts once. Only what a visitor
+// sees counts, and a mail link to several recipients at once attributes none of them. The verifier refuses such an address as a
+// person's email (lib/discover/enrich.ts verifyContact); the website read keeps it as the company's contact (lib/connectors/sitecrawl.ts).
 const MAILBOX = /[a-z0-9._%+-]{1,64}@(?:[a-z0-9-]+\.)+[a-z]{2,}/gi
 const ONE_MAILBOX = new RegExp(`^${MAILBOX.source}$`, 'i')
 const SECTIONS = new Set(['article', 'footer']), HEADINGS = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6'])
@@ -340,7 +340,8 @@ export function sharedStaffMailboxes(html: string): string[] {
     const heading = htmlContainers(article, HEADINGS)[0]
     const name = heading ? plain(heading.body).split(',')[0].trim() : ''
     if (!isPersonName(name)) return null
-    const words = name.toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '').split(/[^\p{L}]+/u).filter(w => w.length > 1)
+    const words = name.replace(/^(?:dr|mr|mrs|ms|mx|prof)\.?\s+/i, '').toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '')
+      .split(/[^\p{L}]+/u).filter(w => w.length > 1)
     return words.length >= 2 ? `${words[0]} ${words.at(-1)}` : words.join(' ')
   }
   const footer = new Set(sections.filter(s => s.name === 'footer').flatMap(s => [...mailboxes(s.body)]))
