@@ -438,7 +438,7 @@ export const MAX_SIGNAL_READINGS = 20
 const REQUEST_SENT_CHARS = 1000
 export const UNREAD_WORDING = (text: string): string => `“${text}”: this wording couldn't be turned into a search; try rewording it`
 const SENT_AS_WRITTEN = (text: string): string => `“${text}”: the search model receives this wording as written if the search runs. It could not be turned into a condition dazl checks, so no lead is counted as proven by it; reword it to have it checked`
-export function signalReadings(query: string | null | undefined, icp: string | null | undefined, reviewed: readonly string[] = []): SignalReading[] {
+export function signalReadings(query: string | null | undefined, icp: string | null | undefined, reviewed: readonly string[] = [], showUnreadNote = true): SignalReading[] {
   let list: unknown = []
   try { list = icp ? (JSON.parse(icp) as { signals?: unknown } | null)?.signals ?? [] : [] } catch { list = [] }
   if (!Array.isArray(list)) return []
@@ -449,7 +449,10 @@ export function signalReadings(query: string | null | undefined, icp: string | n
     const text = raw.replace(/\s+/g, ' ').trim()
     if (out.some(r => r.text === text)) continue
     const path: SignalPath = findAtoms(text).length ? 'grammar' : findAtoms(hiringSignalText(text)).length ? 'wording_table' : reviewed.includes(text) || request.includes(text.toLowerCase()) ? 'search_model' : 'unread'
-    if (path === 'search_model' || path === 'unread') { out.push({ text, path, negated: null, note: (path === 'unread' ? UNREAD_WORDING : SENT_AS_WRITTEN)(text) }); continue }
+    if (path === 'search_model' || path === 'unread') {
+      const note = path === 'search_model' ? SENT_AS_WRITTEN(text) : showUnreadNote ? UNREAD_WORDING(text) : undefined
+      out.push({ text, path, negated: null, ...(note ? { note } : {}) }); continue
+    }
     const conds = planConditions(compileTargeting(text).root)
     out.push({ text, path, negated: conds.length > 0 && conds.every(c => c.negated) })
   }
