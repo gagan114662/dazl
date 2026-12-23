@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3'
+import type { DiscoverState } from '../discover/card.ts'
 import { sequenceAnalytics } from './sequences.ts'
 import { evidenceStateOf } from './evidence-state.ts'
 import { currentnessHeld, leadWindowHeld, windowHeld } from './currentness.ts'
@@ -8,7 +9,7 @@ import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
 import { companyFirstResults } from '../scan/company-first-results.ts'
 import { enrichState } from '../scan/enrichment.ts'
 import { reviewIsActionable, uncheckableCause } from '../lead-state.ts'
-import { discoverCounts, discoverLinkedIn, type DiscoverCounts, type DiscoverState } from '../discover/card.ts'
+import { discoverCounts, discoverLinkedIn, type DiscoverCounts } from '../discover/card.ts'
 import { DISCOVER_LEAD_COLUMNS, discoverNoTable, discoverStatesFromRows, discoverStatesOfDb, discoverStoredSql, type DiscoverStoredRow } from '../discover/state-db.ts'
 import { buyerUnreachable, buyerUnreachableFrom, buyerReachSql, noTable, type ReachRow } from '../people/buyer-reach.ts'
 import { listQual, publicPostNext } from '../run-status.ts'
@@ -272,11 +273,11 @@ export function nextAction(c: Omit<Campaign, 'next'>, undrafted: number, posts =
   if (heldReviewable > 0) return { label: `Review the source of ${plural(heldReviewable, 'lead', 'leads')} to confirm timing`, href: leadsHref }
   const heldEmails = c.outreach.draftsHeld + c.outreach.approvedHeld
   if (heldEmails > 0) return { label: `${plural(heldEmails, 'email is', 'emails are')} held: open Outreach to see why`, href: '/app/outreach' }
-  if (c.qualification.unverified > 0) return { label: `Check ${plural(c.qualification.unverified, 'unverified lead', 'unverified leads')} against their sources`, href: leadsHref }
-  if (posts > 0) {
+  if (posts > 0 && c.qualification.unverified === 0) {
     const { text: label, href } = publicPostNext(c.id, posts)
     return { label, href }
   }
+  if (c.qualification.unverified > 0) return { label: `Check ${plural(c.qualification.unverified, 'unverified lead', 'unverified leads')} against their sources`, href: leadsHref }
   // New-engine leads whose proof is fine but nobody can be reached yet: they are not research, so the step is to open them.
   const noContact = c.qualification.noContact ?? 0
   if (noContact > 0) return { label: `${plural(noContact, 'lead has', 'leads have')} proof but no contact yet. Open the search to see ${noContact === 1 ? 'it' : 'them'}`, href: leadsHref }
