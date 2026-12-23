@@ -520,7 +520,8 @@ export function directEmployerConflict(company: string, buyer: string, title: st
     const match = pattern?.exec(sentence) ?? stated.exec(sentence)
     if (!match) return false
     const employer = match[1].split(/[,|]/)[0].trim()
-    return !/\b(?:and|or)\b/i.test(employer) && /^\p{Lu}/u.test(employer) && different(employer)
+    const first = [...employer][0]
+    return employer.split(/\b(?:and|or)\b/i).length === 1 && !!first && first === first.toUpperCase() && first !== first.toLowerCase() && different(employer)
   })
 }
 
