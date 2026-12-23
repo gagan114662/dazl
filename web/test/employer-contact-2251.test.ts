@@ -95,6 +95,16 @@ test('#2251 a rendered external speaker section does not supply the buyer email'
   }
 })
 
+// #2251: anonymised public contact-page wording; the ISP domain remains subject to the existing refusal.
+test('#2251 an ISP mailbox remains refused when printed for the buyer', () => {
+  const url = 'https://rivertech.example/contactus'
+  const text = 'Chris Vale Co-owner chris.vale@shaw.ca Send'
+  const lead = { company: 'River Technology', domain: 'rivertech.example', person: null } as never
+  const candidate = { domain: 'rivertech.example', person: 'Chris Vale', title: 'Co-owner', person_source_url: url, email: 'chris.vale@shaw.ca', email_source_url: url, linkedin_url: null }
+  const result = verifyContact(lead, candidate, new Map([[url, { url, title: 'Contact us', page_age: null, text }]]))
+  assert.equal(result.email, null)
+})
+
 // #2251: anonymised public contact wording.
 test('#2251 a provider mailbox printed for the buyer remains available', () => {
   const url = 'https://fast-racing.example/contact'
