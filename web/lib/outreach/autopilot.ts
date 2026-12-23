@@ -7,7 +7,8 @@ import { draftClaimContextFor } from './service.ts'
 import { clearSignalContext } from './attribution.ts'
 import { publishedContact } from './published-email.ts'
 import { gmailStatus } from '../gmail/oauth.ts'
-import { createDraftWithWords, approve, getSettings, isSuppressed, OutreachError, playOfferRow, sendMessage, suppress, type Deps } from './service.ts'
+import { createDraftWithWords, approve, getSettings, OutreachError, playOfferRow, sendMessage, suppress, type Deps } from './service.ts'
+import { mayEmail, type Verdict } from './send-gate.ts'
 import { readTenantOffer } from './play-memory.ts'
 import { columnExists, tableExists } from './send-budget.ts'
 import { draftOffer } from '../scan/play-offer-text.ts'
@@ -570,9 +571,9 @@ export async function runAutopilot(db: Database.Database, tenantId: string, busi
     // Warm-up drafts are the user's to approve: never sent by autopilot later, whatever happens to the caps. A
     // calibrated launch replaces the hand-approval warmup; without one the warmup still does.
     if (!gate.calibrated && sentTotal(db, tenantId) < WARMUP_SENDS(env)) { out.held++; hold(id, leadId, 'warmup', null, 0, expected); audit(db, tenantId, 'held_warmup', 'needs your approval', leadId, id); return }
-    let suppressed: boolean
-    try { suppressed = isSuppressed(db, tenantId, to) } catch (e) { if (started.calibrated || started.accepted) { captureError(e, { source: 'worker', where: 'autopilot:suppression', tenantId }); launchEnded('stop_check_unavailable', leadId, id); return 'stop' } throw e }
-    if (suppressed) { out.skipped++; drop(id); audit(db, tenantId, 'skipped', 'suppressed', leadId, id); return }
+    let queued: Verdict
+    try { queued = mayEmail(db, 'autopilot.queue', { tenantId, leadId, to, automatic: true }) } catch (e) { if (started.calibrated || started.accepted) { captureError(e, { source: 'worker', where: 'autopilot:suppression', tenantId }); launchEnded('stop_check_unavailable', leadId, id); return 'stop' } throw e }
+    if (!queued.ok) { out.skipped++; drop(id); audit(db, tenantId, 'skipped', queued.code, leadId, id); return }
     const domain = to.split('@')[1]
     // The daily cap and the one-email-per-company-per-7-days rule are checked and this send reserved in one write
     // transaction (BEGIN IMMEDIATE), before any await: two passes at once (a tick and a finishing scan, or two processes)
@@ -916,11 +917,13 @@ export async function drainFirstTouch(db: Database.Database, tenantId: string, d
     const domain = m.to_email.split('@')[1]
     if (autoSent24h(db, tenantId, now) >= Math.min(st.daily_cap, gate.calibrated ? gate.cap : Number.MAX_SAFE_INTEGER)) { setHold(db, tenantId, m.id, m.lead_id, 'daily_cap', dailyCapDueAt(db, tenantId, now)); out.held++; continue }
     if (domainSentRecently(db, tenantId, domain, now)) { setHold(db, tenantId, m.id, m.lead_id, 'held_domain_cap', domainCapDueAt(db, tenantId, domain, now)); out.held++; continue }
-    if (isSuppressed(db, tenantId, m.to_email)) {
+    const drained = mayEmail(db, 'autopilot.drain', { tenantId, leadId: m.lead_id, to: m.to_email, automatic: true })
+    if (!drained.ok && drained.rule === 'suppressed') {
       db.prepare("UPDATE outreach_messages SET status = 'skipped', error = 'suppressed', hold_reason = NULL, hold_until = NULL WHERE id = ? AND tenant_id = ? AND status IN ('draft','approved')").run(m.id, tenantId)
       audit(db, tenantId, 'skipped', 'suppressed', m.lead_id, m.id); out.skipped++; continue
     }
     try {
+      if (!drained.ok) throw new OutreachError(drained.code) // classified below, like a refusal from the send path
       if (m.status === 'draft') approve(db, tenantId, m.id) // a released retry is already approved; approve() is draft-only
       const r = await sendMessage(db, tenantId, m.id, { ...d, expectSender: gmailSender(db, tenantId) ?? '', authorize: drainAuthorize(m.lead_id, m.id, domain) })
       if (r === 'sent') {
