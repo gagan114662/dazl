@@ -297,3 +297,56 @@ test('#1710 a name that begins with the letters of a denial word does not drop a
     assert.equal(opener({ evidence_excerpt: line }), neutral, line)
   }
 })
+
+// Ziggy's #1710 status of 2026-12-22: "some openers only say 'I saw the December 10, 2026 update about X' without saying what
+// happened". Over the same 2,287 leads, 49 dated drafts said only that; in 21 of them the page's own sentence about the company was
+// there, behind a press-release dateline, a headline run into it, "today", a short form of the name or a "The". The lines below are
+// written in those drafts' shapes; no company, place or address in them comes from a lead.
+test('#1710 a dated line says what happened when a dateline, a headline or a short form of the name comes first', () => {
+  const opened = 'I saw that on October 30, 2025, Cedar Studio opened a second office.'
+  for (const evidence_excerpt of [
+    'Leeds, England | October 30, 2025 Cedar Studio opened a second office.',
+    'October 30th, 2025 (Leeds) - Today, Cedar Studio opened a second office.',
+    'Thursday, October 30, 2025 Cedar Studio opened a second office.',
+    'Cedar Studio...today opened a second office.',
+    'Studio Opens in Leeds Today, Cedar Studio opened a second office.',
+    'Cedar Studio Opens Second Office Cedar Studio opened a second office.',
+  ]) assert.equal(opener({ evidence_excerpt }), opened, evidence_excerpt)
+  assert.equal(opener({ evidence_excerpt: 'LEEDS, UK, October 30 2025 – Cedar Studio today announced the opening of a second office.' }),
+    'I saw that on October 30, 2025, Cedar Studio announced the opening of a second office.')
+  assert.equal(opener({ company: 'Cedar Tree House', evidence_excerpt: 'Cedar Tree House Opens in Leeds … CTH is opening a second office in Leeds.' }),
+    'I saw the October 30, 2025 news that Cedar Tree House is opening a second office in Leeds.')
+  assert.equal(opener({ evidence_excerpt: 'Cedar Studio (CS) opened a second office.' }), 'I saw that on October 30, 2025, Cedar Studio (CS) opened a second office.')
+  assert.equal(opener({ company: 'Cedar', evidence_excerpt: 'Cedar Design Works (Cedar) opened a second office.' }), 'I saw that on October 30, 2025, Cedar Design Works (Cedar) opened a second office.')
+  assert.equal(opener({ company: 'Cedar Arts Board', evidence_excerpt: 'The Cedar Arts Board will open a second gallery.' }), 'I saw the October 30, 2025 news that the Cedar Arts Board will open a second gallery.')
+  assert.equal(opener({ evidence_excerpt: 'Cedar Studio, a studio for print, film and web, is opening a second office.' }),
+    'I saw the October 30, 2025 news that Cedar Studio, a studio for print, film and web, is opening a second office.')
+  assert.equal(undated('Cedar Studio opened a second office. Oct 30, 2025'), 'I saw Cedar Studio opened a second office.')
+})
+
+test('#1710 control: a headline is skipped only up to the company, never past someone else who did it', () => {
+  const update = 'I saw the October 30, 2025 news about Cedar Studio.'
+  for (const evidence_excerpt of [
+    'Leeds Council and Cedar Studio opened a joint office.',
+    'Mayor Ann Lee said Cedar Studio opened a second office.',
+    'New Office Opens in Leeds … CS is opening a second office in Leeds.',
+  ]) assert.equal(opener({ evidence_excerpt }), update, evidence_excerpt)
+  // the words of the whole line, headline included, still decide whether it may be used at all
+  assert.equal(opener({ evidence_excerpt: 'Cedar Studio Denies Closing Leeds Office Cedar Studio opened a second office.' }), neutral)
+  assert.doesNotMatch(opener({ company: 'City of Leeds · request on tenders.example', evidence_excerpt: 'The City of Leeds (the City) is seeking cleaning suppliers.' }), /City\)/)
+})
+
+test('#1710 a line cut short where it was saved is told back only up to its last whole clause', () => {
+  assert.equal(opener({ evidence_excerpt: 'Cedar Studio opened a second office in Leeds, at 14 Station Ro' }), 'I saw that on October 30, 2025, Cedar Studio opened a second office in Leeds.')
+  assert.equal(opener({ evidence_excerpt: 'Cedar Studio is opening a second office in Leeds, marking a new chapter in its long history of connecting people, ideas and resources to strengthen' }),
+    'I saw the October 30, 2025 news that Cedar Studio is opening a second office in Leeds.')
+  assert.equal(opener({ evidence_excerpt: 'Cedar Studio opened a second office in the heart of' }), 'I saw the October 30, 2025 news about Cedar Studio.')
+  // control: a line that ends its sentence, or ends on the last item of a list, is whole
+  assert.equal(opener({ evidence_excerpt: 'Cedar Studio opened a second office in Leeds, at 14 Station Road.' }), 'I saw that on October 30, 2025, Cedar Studio opened a second office in Leeds, at 14 Station Road.')
+  assert.equal(opener({ evidence_excerpt: 'Cedar Studio opened offices in Leeds, York and Hull' }), 'I saw that on October 30, 2025, Cedar Studio opened offices in Leeds, York and Hull.')
+})
+
+test("#1710 a title-case heading on the company's own site is not told back as a sentence", () => {
+  const at = (line: string) => composeDraftCopy({ name: 'Dana Ruiz', company: 'Cedar Studio', signal: line, evidence_excerpt: line, confidence: 85, source_url: 'https://www.cedar.example/careers', company_domain: 'cedar.example' }, 'Fit-out Co', 'office fit-outs').body.split('\n\n')[1]
+  for (const line of ["We're Hiring — Full-time, Internship & Freelance", "We're Hiring Designers For Our New Leeds Studio"]) assert.equal(at(line), 'I saw your job posting.', line)
+})
