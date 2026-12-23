@@ -1094,14 +1094,17 @@ export default function LeadsClient() {
   const roleUnconfirmed = leads.filter(l => !l.quarantined_at && discoverRoleUnconfirmed(l) !== null).length   // a contact, but nothing confirms they buy
   const likelyReady = leads.filter(l => !l.quarantined_at && discoverLikelyReady(l)).length   // counted apart: never added to the verified number
   const zeroResultScan = zeroResultStatus?.jobId === jobId && zeroResultStatus?.scan.status === status ? zeroResultStatus.scan : null
-  const reviewSplit = reviewListSplit(leads)
-  const researchLeads = [...reviewSplit.research, ...unconfirmedTiming]
+  // A rejected lead leaves whichever list it was in and is found, with Undo, under Rejected: also one that was only research (#2256).
+  const kept = (l: Lead) => !l.quarantined_at
+  const rejectedHeld = leads.filter(l => !kept(l) && (!!l.review_reason || unconfirmedIds.has(l.id)))
+  const reviewSplit = reviewListSplit(leads.filter(kept))
+  const researchLeads = [...reviewSplit.research, ...unconfirmedTiming.filter(kept)]
   // A published office contact is useful even without a dated event. Keep
   // these rows out of every approval count, draft path and ready signal.
-  const researchContacts = unconfirmedTiming.filter(hasResearchContact)
+  const researchContacts = unconfirmedTiming.filter(l => kept(l) && hasResearchContact(l))
   const researchIds = new Set(researchContacts.map(l => l.id))
   const { noEvent, other: remainingResearch } = splitNoEvent(researchLeads.filter(l => !researchIds.has(l.id)))
-  const visibleLeads = [...decisionLeads, ...researchContacts]
+  const visibleLeads = [...decisionLeads, ...researchContacts, ...rejectedHeld]
   const chosen = selectedTab?.job === jobId ? selectedTab.tab : null
   // A saved search may have office numbers but no ready buyer. Start
   // on those results without ever changing the user's own tab selection.
@@ -1687,7 +1690,7 @@ export default function LeadsClient() {
       {currentView && status === 'done' && (roleUnconfirmed > 0 || likelyReady > 0) && <p className="text-xs text-[var(--ink-2)] -mt-2 mb-3" data-testid="lead-other-contacts">Not counted above: {roleUnconfirmed > 0 && <span data-testid="lead-role-unconfirmed-total">{roleUnconfirmed} with a contact who is not a confirmed buyer</span>}{roleUnconfirmed > 0 && likelyReady > 0 && ' · '}{likelyReady > 0 && <span data-testid="lead-likely-total">{likelyReady} with a likely email (not verified)</span>}</p>}
       {currentView && status === 'done' && <LookalikeExclusions reasons={quality?.drop_reasons} />}
       {currentView && status === 'done' && jobId && (quality?.drop_reasons?.previously_rejected ?? 0) > 0 && <RejectedLeftOut key={jobId} jobId={jobId} />}
-      {jobId && <CompanyListPanel key={'companies-' + jobId} jobId={jobId} running={status === 'pending' || status === 'running'} />}
+      {jobId && <CompanyListPanel key={'companies-' + jobId} jobId={jobId} running={status === 'pending' || status === 'running'} folded={leads.length > 0} />}
       {process.env.NEXT_PUBLIC_DAZL_STAGING === '1' && <VerificationFixture />}
       {!jobId && pastJobs && pastJobs.length > 0 && (
         <section className="mb-6" aria-labelledby="your-plays">
@@ -1804,7 +1807,7 @@ export default function LeadsClient() {
       })()}
       {jobId && savedLink && <div id="saved-leads" tabIndex={-1} className="scroll-mt-20" />}
       {jobId && (visibleLeads.length > 0 || chosen === 'research') && (() => {
-        const n = cardCounts(decisionLeads, draftedLeads, approved)
+        const n = cardCounts([...decisionLeads, ...rejectedHeld], draftedLeads, approved)
         const tabs: LeadTab[] = researchContacts.length || chosen === 'research' ? ['review', 'research', 'approved', 'rejected'] : ['review', 'approved', 'rejected']
         return <div className="flex flex-wrap items-center gap-2 mb-2">
           <div className="decision-tabs" role="tablist" aria-label="Filter leads" data-testid="lead-tabs">

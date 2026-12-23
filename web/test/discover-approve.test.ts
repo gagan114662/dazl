@@ -12,7 +12,7 @@ import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { addEnrichment } from '../lib/connectors/store.ts'
 import { leadPerson } from '../lib/people/lead-person.ts'
 import { leadCardSummary } from '../lib/scan/lead-card.ts'
-import { discoverHeat, signalStale } from '../lib/discover/card.ts'
+import { COMPANY_INBOX_LABEL, discoverHeat, signalStale } from '../lib/discover/card.ts'
 import { contactSearchNote } from '../lib/outreach/published-email.ts'
 import { createDraft, discoverRecipientRefusal, OutreachError } from '../lib/outreach/service.ts'
 import { setErrorSinks, type ErrorRecord } from '../lib/ops/errors.ts'
@@ -275,4 +275,26 @@ test('#1250: a job title stored as a name, or a bare first name, is not a named 
   try { createDraft(db, 'T', id, 'Fit-out Co', { manual: true }) } catch (e) { if (!(e instanceof OutreachError)) throw e; code = e.code }
   assert.notEqual(code, 'created', 'no draft to an address that is nobody\'s own')
   assert.equal((db.prepare("SELECT COUNT(*) AS n FROM outreach_messages WHERE lead_id = ?").get(id) as { n: number }).n, 0)
+})
+
+// Seen on dazl.ai 2026-12-23 (#1710): leads shown "Ready - profile fit" refused "Write a message" with "Check the evidence for this lead before drafting."
+test('an undated lead that is Ready as a profile fit can be drafted, and one under the bar still cannot', () => {
+  process.env.DAZL_MASTER_KEY = randomBytes(32).toString('base64')
+  const db = new Database(':memory:')
+  migrateAllSqlite(db)
+  db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status, query, seller) VALUES ('j1', 'T', 'b', 'i', 'l', 'running', 'Dental clinics', 'Clinic fit-out contractor')").run()
+  const now = Math.floor(Date.now() / 1000)
+  const attempt = (grade: string | null, name: string | null, to: string) => {
+    const id = randomBytes(12).toString('hex')
+    db.prepare("INSERT INTO leads (id, scan_job_id, name, company, signal, source_url, score, evidence_excerpt, event_date, date_status, confidence, fit, intent, why, source_kind, company_domain) VALUES (?, 'j1', ?, 'Northwind Dental', 'Runs three dental clinics', ?, 85, 'Northwind Dental runs three dental clinics', NULL, 'unverified', 85, 3, 2, 'runs three clinics that need fitting out', 'discover', 'northwind-dental.example')").run(id, name ?? '', `https://northwind-dental.example/${id}`)
+    if (name) addEnrichment(db, 'T', id, { ...person, confidence: null, source_date: '2026-12-23', retrieved_at: now })
+    addEnrichment(db, 'T', id, { ...email, value: to, label: name ? email.label : COMPANY_INBOX_LABEL, confidence: null, source_date: '2026-12-23', retrieved_at: now })
+    if (grade) addEnrichment(db, 'T', id, { connector: 'discover', kind: 'qualification', value: grade, label: 'Qualified against your customer profile', source_url: 'https://northwind-dental.example/', confidence: null, source_date: '2026-12-23', retrieved_at: now })
+    try { createDraft(db, 'T', id, 'Fit-out Co', { manual: true }); return 'created' } catch (e) { if (e instanceof OutreachError) return e.code; throw e }
+  }
+  assert.equal(attempt('MATCH 84/100: three clinics', 'Dana Ruiz', 'dana@northwind-dental.example'), 'created')
+  assert.equal(attempt('MATCH 84/100: three clinics', null, 'info@northwind-dental.example'), 'created', 'a company inbox with no named person is Ready too')
+  assert.equal(attempt('MATCH 84/100: three clinics', null, 'service@northwind-dental.example'), 'created')
+  assert.notEqual(attempt('MATCH 79/100: three clinics', 'Dana Ruiz', 'dana@northwind-dental.example'), 'created')
+  assert.notEqual(attempt(null, 'Dana Ruiz', 'dana@northwind-dental.example'), 'created')
 })
