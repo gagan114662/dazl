@@ -1,4 +1,5 @@
 import { jsonLdBodies, sectionMarkup, stripHtml, visibleHtml } from '../page-markup.ts'
+import { aboutOfficeEntries, type AboutOffice } from './about-offices.ts'
 import { COMPANY_INBOX_LABEL } from '../discover/card.ts'
 import { companyPhoneKey, contactPageOnSite, phonePageOnSite, primaryCompanyLine } from '../discover/company-lines.ts'
 export { contactPageOnSite }
@@ -1439,6 +1440,7 @@ const lastHit = new Map<string, number>()
 
 type LocationPage = { url: string; headed: boolean; statements: string[]; offices: { heading: string; address: string; ownSection: boolean }[]; footerOffices: { heading: string; address: string }[]; hiringMarkets: { heading: string; employer: string }[] }
 type LocationProof = { url: string; excerpt: string; posting?: true; fields?: true }
+type LocationPageWithAboutOffices = LocationPage & { aboutOffices?: AboutOffice[] }
 
 function subpageLocationFacts(url: string, body: string): LocationPage {
   // Keep prose statements and office entries separate. A page can list several offices or quote a customer.
@@ -1631,6 +1633,20 @@ function siteLocationProof(pages: LocationPage[], where: string[], company: stri
       return { url, excerpt: `${heading}: ${address}` }
     }
   }
+  return guessed && !alternateOfficeOnly ? aboutOfficeProof(pages, requestedPlaces, address => agrees(address, true)) : undefined
+}
+
+function aboutOfficeProof(pages: LocationPageWithAboutOffices[], requestedPlaces: ReadonlySet<string>, agrees: (address: string) => boolean): LocationProof | undefined {
+  for (const { url, aboutOffices } of pages) {
+    const office = aboutOffices?.find(({ heading, address }) => {
+      const city = heading.split(',')[0].trim()
+      if (isCountryOrRegion(city) || !requestedPlaces.has(norm(heading)) || !/^#?\d/.test(address) || streetKeys(address).length !== 1) return false
+      // Match the postal locality, not a city name that happens to be part of the street name.
+      const printed = firstPlaceLabel(address)?.split(',').slice(0, 1) ?? address.split(',').slice(1)
+      return printed.some(part => norm(part) === norm(city)) && agrees(address)
+    })
+    if (office) return { url, excerpt: `${office.heading}: ${office.address}` }
+  }
   return undefined
 }
 
@@ -1643,7 +1659,7 @@ function siteLocationProof(pages: LocationPage[], where: string[], company: stri
 // always finite and positive (crawlBudgetBound): invalid or non-positive inputs become CRAWL_BUDGET_MS, never an unbounded crawl.
 // The return names which bound stopped the crawl (stoppedBy); a budget stop before the homepage reads reason 'time_budget', a caller
 // abort reads reason 'aborted', and both are treated as unread.
-export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(url, 0, TIMEOUT_MS, guardedLookup, opts?.signal, opts?.noRedirect), gapMs = GAP_MS, expectName?: string, social = false, signal?: AbortSignal, onPage?: (html: string, url: string, status: number) => void, buyerRoles?: string, budgetMs: number = CRAWL_BUDGET_MS, buyerDiscovery: { ownAbout: boolean; authorizedHints?: readonly string[] } | null = null): Promise<{ found: Found[]; reason: string; pages: number; tech?: TechHit[]; homeObs?: Observability; homeNorm?: string; homeText?: string; homeHeading?: string; locationPages?: LocationPage[]; stoppedBy?: 'pages' | 'time' | 'aborted'; buyerPages?: number; linkedinPeople?: string | null; allowsExactPage?: (page: URL) => boolean; withoutHint?: { url: string; found: Found[]; reason: string } }> {
+export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(url, 0, TIMEOUT_MS, guardedLookup, opts?.signal, opts?.noRedirect), gapMs = GAP_MS, expectName?: string, social = false, signal?: AbortSignal, onPage?: (html: string, url: string, status: number) => void, buyerRoles?: string, budgetMs: number = CRAWL_BUDGET_MS, buyerDiscovery: { ownAbout: boolean; authorizedHints?: readonly string[] } | null = null): Promise<{ found: Found[]; reason: string; pages: number; tech?: TechHit[]; homeObs?: Observability; homeNorm?: string; homeText?: string; homeHeading?: string; locationPages?: LocationPageWithAboutOffices[]; stoppedBy?: 'pages' | 'time' | 'aborted'; buyerPages?: number; linkedinPeople?: string | null; allowsExactPage?: (page: URL) => boolean; withoutHint?: { url: string; found: Found[]; reason: string } }> {
   const origin = `https://${site}`
   const stopped = () => signal?.aborted ?? false
   const deadline = Date.now() + crawlBudgetBound(budgetMs)
@@ -1721,7 +1737,7 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
         crawlOrigin = land.origin
       } }
     const found = new Map<string, Found>(); let pages = 1, buyerPages = 0
-    const locationPages: LocationPage[] = [subpageLocationFacts(home.finalUrl, home.body)]
+    const locationPages: LocationPageWithAboutOffices[] = [subpageLocationFacts(home.finalUrl, home.body)]
     onPage?.(home.body, home.finalUrl, home.status)
     for (const f of [...extractContacts(home.body, home.finalUrl, site), ...extractPeople(home.body, home.finalUrl, buyerRoles)]) found.set(f.kind + f.value, f)
     const homePage = new URL(home.finalUrl)
@@ -1789,7 +1805,11 @@ export async function crawlSite(site: string, get: Get = (url, opts) => rawGet(u
       const citedOnly = p === citedAbout && p !== linkedAbout
       if (citedOnly) citedOnlyUrl = r.finalUrl
       onPage?.(r.body, r.finalUrl, r.status)
-      if (!citedOnly && r.finalUrl.length <= 500 && (page.hostname.replace(/^www\./, '') === site.replace(/^www\./, '') || page.origin === crawlOrigin)) locationPages.push(subpageLocationFacts(r.finalUrl, r.body))
+      if (!citedOnly && r.finalUrl.length <= 500 && (page.hostname.replace(/^www\./, '') === site.replace(/^www\./, '') || page.origin === crawlOrigin)) {
+        const facts: LocationPageWithAboutOffices = subpageLocationFacts(r.finalUrl, r.body)
+        if (/\/about(?:-us)?\/?$/i.test(page.pathname)) facts.aboutOffices = aboutOfficeEntries(visibleHtml(r.body, { gap: '', quotes: true }))
+        locationPages.push(facts)
+      }
       if (buyerPage) buyerPages++
       // Require the exact directory name, and preserve extractPeople's role/anti-quote rules.
       const people = extractPeople(r.body, r.finalUrl, buyerRoles)

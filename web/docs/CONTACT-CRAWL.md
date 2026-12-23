@@ -3,7 +3,7 @@
 After a scan finishes, dazl looks for business contacts published on each verified lead's own website.
 
 Rules (hard):
-- The company site is only taken from evidence we already hold: the cited page is on the company's domain, or links to a domain named like the company, or links to one with the company name as link text. Nothing is guessed. The homepage must name the company or the site is dropped.
+- The crawl starts with evidence for the company and may also try a site guessed from its name. The homepage must name the company. For a guessed site whose homepage lacks a local match, an office listed under the company's own office section on its About page can establish the place if the office heading and postal address both match. An address under a partner or client heading is not office proof.
 - robots.txt is checked for every host, before any page (parsed with `robots-parser`). Unreachable or 5xx robots = no crawl. We obey the groups for `dazl-contact-check` and `dazl`, and Crawl-delay (cap 10 s). https only, same site only, one request per 2 s per host, at most 5 pages per site, 8 sites per scan.
 - Only role mailboxes (info@, sales@, hello@, contact@ ...) on the company's own domain. Named personal mailboxes and addresses at other domains are ignored. No pattern-built addresses. No login, no cookies.
 - If the company-first crawl has no main line it can show, it may use a visibly labelled main line from the lead's exact, checked first-party evidence page, even if the homepage does not link there. The final `/robots.txt` supplying the crawl's rules must be on that page's exact origin and allow the path. The crawl keeps the evidence page as the citation and does not use structured data for this fallback.
