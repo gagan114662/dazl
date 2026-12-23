@@ -1,4 +1,5 @@
-// POST /api/talk at the route (test/talk-route-2552.test.ts, #2552): who may send a message, what is refused before any
+// POST /api/talk at the route (test/talk-route-2552.test.ts, #2552): that it answers 404 while DAZL_TALK_ENABLED is
+// off (#2591 row 4: off by default until its check passes), who may send a message, what is refused before any
 // model call, that the offer the model reads is the account's saved one and never the page's, and how each refusal is
 // answered. The account's own key and a stub provider; nothing is billed or sent. Route modules load through the resolver
 // hook, so this runs in its own process.
@@ -13,7 +14,7 @@ import { saveKey } from '../../lib/llm/key-store.ts'
 
 const master = randomBytes(32)
 process.env.DAZL_MASTER_KEY = master.toString('base64')
-for (const k of ['HERMES_GATEWAY_URL', 'DAZL_MODEL_ACCESS', 'DAZL_RUN_MAX_USD_USERS', 'DAZL_OWNER_DAY_MAX_USD', 'DAZL_OWNER_MONTH_MAX_USD', 'DAZL_OWNER_MONTH_MAX_USD_USERS', 'DAZL_ANTHROPIC_MODEL']) delete process.env[k]
+for (const k of ['DAZL_TALK_ENABLED', 'HERMES_GATEWAY_URL', 'DAZL_MODEL_ACCESS', 'DAZL_RUN_MAX_USD_USERS', 'DAZL_OWNER_DAY_MAX_USD', 'DAZL_OWNER_MONTH_MAX_USD', 'DAZL_OWNER_MONTH_MAX_USD_USERS', 'DAZL_ANTHROPIC_MODEL']) delete process.env[k]
 const talk = await import('../../app/api/talk/route.ts')
 
 const T = 't'.repeat(32), N = 'n'.repeat(32)
@@ -33,6 +34,16 @@ saveKey(raw, T, 'anthropic', 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', ma
 const post = (body: unknown, headers: Record<string, string> = {}) => new NextRequest('https://dazl.test/api/talk', { method: 'POST', body: typeof body === 'string' ? body : JSON.stringify(body), headers: { 'content-type': 'application/json', host: 'dazl.test', origin: 'https://dazl.test', ...headers } })
 const said = async (r: Response) => [r.status, await r.json()]
 const MESSAGE = { message: 'Find restaurants in Ottawa opening a second location', search: null, leads: [], focus: null, draft: false }
+
+test('with the flag off, a signed-in member is answered 404 and no model is called', async () => {
+  setUser({ id: T, business_name: 'Cold Line Service' })
+  for (const off of [undefined, '0', 'true']) {
+    if (off === undefined) delete process.env.DAZL_TALK_ENABLED; else process.env.DAZL_TALK_ENABLED = off
+    assert.deepEqual(await said(await talk.POST(post(MESSAGE))), [404, { error: 'Not found' }], `DAZL_TALK_ENABLED=${off}`)
+  }
+  assert.equal(prompts.length, 0)
+  process.env.DAZL_TALK_ENABLED = '1'
+})
 
 test('who may send a message, and what is refused before any model call', async () => {
   setUser(null)

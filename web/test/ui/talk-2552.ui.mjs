@@ -1,5 +1,6 @@
 // #2552 (owner: "users just talk to Dazl. Conversation is the product."): signed-in Home as one conversation, in a real
-// browser on the production build. NOT part of `npm test`.
+// browser on the production build. NOT part of `npm test`. The conversation is #2591 row 4 (chat and voice), off by
+// default until its check passes: one server runs with DAZL_TALK_ENABLED=1, a second one without it.
 // Run:  cd web && npm run build && node test/ui/talk-2552.ui.mjs   (SHOTS=<dir> saves desktop and mobile screenshots)
 // Throwaway database, server under test/helpers/net-fence.ts, EVERY /api/* call answered from a stub in the browser: no
 // model call, no search, no draft written, nothing sent. It proves, by what the page shows and what it posts:
@@ -16,6 +17,9 @@
 //      its button; the draft shows the footer the send adds; a long company name never blocks the conversation;
 //   5. no reply carries a record id or an internal word; the thread comes back after a reload, and never for another
 //      workspace or person.
+//   0. with the flag off, Home is the search box it was and no message goes to POST /api/talk;
+//   7. (#2591 row 4, voice) spoken words land in the box in the person's own language and go only when Send is pressed; a
+//      blocked microphone says so; a browser without speech recognition shows no microphone;
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -36,9 +40,15 @@ const tmp = mkdtempSync(path.join(tmpdir(), 'dazl-talk-')); const DB = path.join
 db.exec(`CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT, business_name TEXT, sells TEXT, website TEXT, password_hash TEXT NOT NULL, salt TEXT NOT NULL, created_at INTEGER DEFAULT (unixepoch()), email_verified_at INTEGER); CREATE TABLE sessions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, created_at INTEGER DEFAULT (unixepoch()), expires_at INTEGER NOT NULL);`)
 db.prepare("INSERT INTO users (id,email,password_hash,salt,email_verified_at) VALUES ('u1','owner@example.test','x','y',1)").run()
 const token = randomBytes(32).toString('hex'); db.prepare('INSERT INTO sessions (id,user_id,expires_at) VALUES (?,?,?)').run(createHash('sha256').update(token).digest('hex'), 'u1', Math.floor(Date.now() / 1000) + 3600); db.close()
-const port = pickUiPort(); const base = `http://127.0.0.1:${port}`
-const srv = spawn(process.execPath, [require.resolve('next/dist/bin/next'), 'start', '-p', String(port), '-H', '127.0.0.1'], { cwd: dir, env: { PATH: process.env.PATH, DB_PATH: DB, SITECRAWL_ENABLED: '0', NEWS_SEARCH_ENABLED: '0', NODE_OPTIONS: `--experimental-strip-types --import ${path.join(dir, 'test/helpers/net-fence.ts')}` }, stdio: 'ignore' })
-for (let i = 0; i < 150; i++) { try { await fetch(base + '/sign-in'); break } catch { await new Promise(r => setTimeout(r, 200)) } }
+async function serve(flag, taken) {
+  let port = pickUiPort(); while (port === taken) port = pickUiPort()
+  const at = `http://127.0.0.1:${port}`
+  const srv = spawn(process.execPath, [require.resolve('next/dist/bin/next'), 'start', '-p', String(port), '-H', '127.0.0.1'], { cwd: dir, env: { PATH: process.env.PATH, DB_PATH: DB, SITECRAWL_ENABLED: '0', NEWS_SEARCH_ENABLED: '0', ...flag, NODE_OPTIONS: `--experimental-strip-types --import ${path.join(dir, 'test/helpers/net-fence.ts')}` }, stdio: 'ignore' })
+  for (let i = 0; i < 150; i++) { try { await fetch(at + '/sign-in'); break } catch { await new Promise(r => setTimeout(r, 200)) } }
+  return { srv, at }
+}
+const on = await serve({ DAZL_TALK_ENABLED: '1' }); const base = on.at
+const off = await serve({}, Number(new URL(base).port))
 
 // The longest company name POST /api/talk takes (lib/talk/limits.ts); the stub below refuses a longer one, as the route does.
 const COMPANY_MAX = Number(readFileSync(path.join(dir, 'lib/talk/limits.ts'), 'utf8').match(/TALK_COMPANY_MAX = (\d+)/)[1])
@@ -65,13 +75,14 @@ const DRAFT = { id: 'm1', lead_id: L2, to_email: 'hello@glebenoodles.example', s
 const shots = process.env.SHOTS
 const b = await chromium.launch(process.env.DAZL_UI_CHROMIUM ? { executablePath: process.env.DAZL_UI_CHROMIUM } : {})
 const failures = []
-async function scene(name, { sells, tenant = 't1', actor = 'u1', width = 1280, height = 900 }, run) {
+async function scene(name, { sells, tenant = 't1', actor = 'u1', width = 1280, height = 900, at = base, init }, run) {
   const ctx = await b.newContext({ viewport: { width, height } })
-  await ctx.addCookies([{ name: 'dazl_session', value: token, url: base }])
+  if (init) await ctx.addInitScript(...init)
+  await ctx.addCookies([{ name: 'dazl_session', value: token, url: at }])
   const s = { sells, tenant, actor, talk: [], scans: [], jobs: [], drafts: [], reviews: [], status: {}, message: { ...DRAFT }, mailbox: true }
   await ctx.route('**/*', async route => {
     const req = route.request(); const u = new URL(req.url()); const p = u.pathname; const m = req.method()
-    if (u.origin !== base) return route.abort()
+    if (u.origin !== at) return route.abort()
     if (!p.startsWith('/api/')) return route.continue()
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
     const body = m === 'POST' ? JSON.parse(req.postData() || 'null') : null
@@ -125,6 +136,18 @@ async function scene(name, { sells, tenant = 't1', actor = 'u1', width = 1280, h
 }
 
 const INTERNAL = /\b[0-9a-f]{24}\b|\b[a-z]+_[a-z_]+\b|\bICP\b|\bscan\b|\bjob\b/
+
+// 0. #2591 row 4, off by default: without the flag Home is the search box it was, and a search starts from its button.
+await scene('flag off', { sells: SAVED, at: off.at }, async ({ page, s }) => {
+  await page.goto(off.at + '/app', { waitUntil: 'networkidle' })
+  await page.getByTestId('app-search-start').waitFor()
+  assert.equal(await page.getByTestId('talk-log').count(), 0, 'no conversation without the flag')
+  await page.locator('#app-search-query').fill(OTTAWA)
+  await page.getByRole('button', { name: 'Start search' }).click()
+  await page.waitForURL(u => u.pathname === '/app/leads')
+  assert.deepEqual(s.scans, [{ offer: SAVED, query: OTTAWA }])
+  assert.equal(s.talk.length, 0, 'no message went to POST /api/talk')
+})
 
 // 1. A new account: Home is the conversation, not a redirect to the setup page.
 await scene('new account', { sells: '' }, async ({ page, log, s, shot, say }) => {
@@ -236,6 +259,60 @@ await scene('returning account', { sells: SAVED }, async ({ page, log, s, shot, 
   assert.equal(await log.count(), 0, 'nor another person in the same workspace')
 })
 
-await b.close(); srv.kill(); rmSync(tmp, { recursive: true, force: true })
+// 7. #2591 row 4, voice. The browser's recognizer needs a microphone and its maker's speech service, so a stand-in takes
+// its place under both names Chromium answers to: each start() hears the next queued utterance (or error) after `ms`, as
+// the real one answers after a pause.
+function recognizer(queue) {
+  window.__voice = { queue, langs: [] }
+  window.SpeechRecognition = window.webkitSpeechRecognition = class {
+    start() {
+      window.__voice.langs.push(this.lang)
+      const next = window.__voice.queue.shift()
+      setTimeout(() => { if (next.error) this.onerror?.({ error: next.error }); else this.onresult?.({ results: [[{ transcript: next.words }]] }); this.onend?.() }, next.ms)
+    }
+    stop() {}
+    abort() {}
+  }
+}
+const SPOKEN = 'Restaurants in Ottawa opening a second location'
+await scene('voice', { sells: SAVED, init: [recognizer, [{ words: SPOKEN, ms: 1500 }, { error: 'not-allowed', ms: 50 }]] }, async ({ page, s, shot }) => {
+  s.answer = () => ({ do: 'search', query: OTTAWA, sells: null })
+  await page.goto(base + '/app', { waitUntil: 'networkidle' })
+  await page.getByText(`Selling · ${SAVED}`).waitFor()
+  const box = page.locator('#app-search-query')
+  // The page's clock is held from here, so "nothing is sent until Send" is checked over minutes, not one instant.
+  await page.clock.install()
+  await page.getByRole('button', { name: 'Speak your message' }).click()
+  await page.getByTestId('voice-status').getByText('Listening.', { exact: false }).waitFor()
+  await page.getByRole('button', { name: 'Stop listening' }).waitFor()
+  await shot('after-voice-listening-desktop')
+  await page.clock.runFor(1500)
+  for (let t = Date.now(); await box.inputValue() !== SPOKEN;) { if (Date.now() - t > 15000) throw new Error('the spoken words never reached the box'); await page.waitForTimeout(50) }
+  const [lang, browser] = await page.evaluate(() => [window.__voice.langs[0], navigator.language])
+  assert.equal(lang, browser, 'it listens in the browser\'s own language')
+  await page.clock.runFor(120000)
+  assert.equal(s.talk.length, 0, 'two minutes after speaking, nothing has been sent')
+  assert.equal(await box.inputValue(), SPOKEN, 'the words still wait in the box')
+  await page.clock.resume()
+  await page.getByRole('button', { name: 'Speak your message' }).waitFor()
+  await shot('after-voice-heard-desktop')
+  await page.getByRole('button', { name: 'Send' }).click()
+  for (let t = Date.now(); !s.talk.length;) { if (Date.now() - t > 15000) throw new Error('Send did not send'); await page.waitForTimeout(100) }
+  assert.equal(s.talk[0].message, SPOKEN, 'Send sends the spoken words as they stood in the box')
+  await page.getByText(`I am looking for: ${OTTAWA}.`).waitFor()
+  await box.fill('only Ontario')
+  await page.getByRole('button', { name: 'Speak your message' }).click()
+  await page.getByTestId('voice-status').getByText('The microphone is blocked for this site. Allow it in your browser, or type your message.').waitFor()
+  assert.equal(await box.inputValue(), 'only Ontario', 'a blocked microphone leaves the typed words alone')
+  assert.equal(s.talk.length, 1)
+})
+await scene('no voice', { sells: SAVED, init: [() => { for (const k of ['SpeechRecognition', 'webkitSpeechRecognition']) Object.defineProperty(window, k, { value: undefined, configurable: true }) }] }, async ({ page }) => {
+  await page.goto(base + '/app', { waitUntil: 'networkidle' })
+  await page.getByText(`Selling · ${SAVED}`).waitFor()
+  assert.equal(await page.getByRole('button', { name: 'Send' }).count(), 1)
+  assert.equal(await page.getByRole('button', { name: 'Speak your message' }).count(), 0, 'no microphone where the browser cannot listen')
+})
+
+await b.close(); on.srv.kill(); off.srv.kill(); rmSync(tmp, { recursive: true, force: true })
 if (failures.length) { console.error(failures.join('\n\n')); process.exit(1) }
 console.log('talk UI check passed')
