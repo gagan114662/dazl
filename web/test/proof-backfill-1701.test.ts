@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import Database from 'better-sqlite3'
 import { migrateConnectors } from '../lib/connectors/store.ts'
-import { sqliteDb } from '../lib/db/client.ts'
+import { sqliteDb, type Db } from '../lib/db/client.ts'
 import type { fetchPublicHtml } from '../lib/net/public-fetch.ts'
 import { migrateScan } from '../lib/scan/store.ts'
 
@@ -189,6 +189,37 @@ test('#1701 the scheduler tick rejects a saved lead whose proof page has gone si
     assert.equal(await rejectGoneProof(db, { limit: 100, readPage }), 0)
     assert.equal(seen.includes('dead'), true, 'the released lead was read again and its page is still gone')
     assert.deepEqual(rejected(), ['other-dead', 'soft-dead'], 'a lead a person put back stays put back')
+  } finally { raw.close() }
+})
+
+
+
+test('#1701 a PostgreSQL serialization conflict between recheck and Undo leaves the released lead unchanged', async () => {
+  const { rejectGoneProof } = await import('../lib/proof-backfill.ts')
+  const { AUDIT_DDL } = await import('../lib/audit.ts')
+  const raw = new Database(':memory:')
+  try {
+    migrateScan(raw)
+    raw.exec(AUDIT_DDL)
+    raw.exec(`INSERT INTO scan_jobs (id, user_id, status, business_name, industry, location)
+      VALUES ('done', 'workspace', 'done', 'Example', 'Retail', 'CA');
+      INSERT INTO leads (id, scan_job_id, name, company, signal, source_url, source_kind)
+      VALUES ('released', 'done', 'Avery Lane', 'Example Outfitters', 'opening a store', 'https://jobs.example/gone', 'discover')`)
+    const sqlite = sqliteDb(raw)
+    let isolation: string | undefined
+    const pgConflict: Db = {
+      ...sqlite,
+      kind: 'pg',
+      async tx(_body, requested) {
+        isolation = requested
+        throw Object.assign(new Error('could not serialize access due to concurrent update'), { code: '40001' })
+      },
+    }
+    const readPage: typeof fetchPublicHtml = async () => ({ error: 'blocked', status: 404 })
+    assert.equal(await rejectGoneProof(pgConflict, { limit: 1, readPage, atOnce: 1 }), 0)
+    assert.equal(isolation, 'serializable')
+    assert.deepEqual(raw.prepare("SELECT quarantined_at, quarantine_reason FROM leads WHERE id = 'released'").get(),
+      { quarantined_at: null, quarantine_reason: null })
   } finally { raw.close() }
 })
 
