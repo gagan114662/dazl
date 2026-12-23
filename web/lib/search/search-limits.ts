@@ -1,5 +1,3 @@
-import { onChatgptTest } from '../llm/chatgpt-test.ts'
-
 // How wide one search goes. Every limit is a number an operator can raise without a code change; none of them is about a
 // kind of business or a place. Defaults aim at a hundred or more companies when the market has them.
 const whole = (value: string | undefined, fallback: number, min: number, max: number): number => {
@@ -17,10 +15,6 @@ export interface SearchLimits {
   parallel: number
 }
 export function searchLimits(env: Record<string, string | undefined> = process.env): SearchLimits {
-  const parallel = whole(env.DAZL_SEARCH_RESEARCH_PARALLEL, 3, 1, 12)
-  // An operator using the subscription shares a single interactive account.
-  // Leave capacity for the planner and qualification calls. A lower configured
-  // limit still wins, and a provider refusal still stops the run.
   return {
     planQueries: whole(env.DAZL_SEARCH_PLAN_QUERIES, 40, 1, 200),
     queries: whole(env.DAZL_SEARCH_QUERIES, 90, 1, 400),
@@ -28,6 +22,8 @@ export function searchLimits(env: Record<string, string | undefined> = process.e
     pageChars: whole(env.DAZL_SEARCH_PAGE_CHARS, 4000, 400, 20000),
     confirmed: whole(env.DAZL_SEARCH_CONFIRMED_STOP, 150, 1, 2000),
     accepted: whole(env.DAZL_SEARCH_ACCEPTED_STOP, 400, 1, 5000),
-    parallel: onChatgptTest() ? Math.min(parallel, 2) : parallel,
+    // #2326: the operator's own test route researches as many companies at once as any other search, so its first confirmed
+    // buyer arrives as soon as a customer's would. The gateway's slots and its busy answers bound the load.
+    parallel: whole(env.DAZL_SEARCH_RESEARCH_PARALLEL, 3, 1, 12),
   }
 }

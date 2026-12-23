@@ -186,6 +186,11 @@ class ResearchInterrupted extends CompletionRejected {
   }
 }
 const interruptions = new WeakMap<DiscoverUsage, AbortController>()
+// #2326: a research turn the gateway stopped twice skips only its own company; a healthy gateway kept answering the other
+// companies' turns meanwhile. RESEARCH_STALLS companies stalled in a row, with no research answer between them, are an
+// outage and stop the search's research. Keyed by the search's usage record, which every call of one search shares.
+const researchStalls = new WeakMap<DiscoverUsage, number>()
+const RESEARCH_STALLS = 3
 function boundedSignal(signal: AbortSignal | undefined, ms: number) {
   const timeout = AbortSignal.timeout(ms)
   return signal ? AbortSignal.any([signal, timeout]) : timeout
@@ -393,7 +398,10 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
       }
       if (research && flatPlan && await reapedCodexTurn(response)) {
         const eligible = retryAllowed && attempt === 0
-        if (!eligible) interrupt(response.status, 'codex_turn_timeout')
+        const stalls = eligible ? 0 : (researchStalls.get(usage) ?? 0) + 1
+        const outage = stalls >= RESEARCH_STALLS
+        if (!eligible) researchStalls.set(usage, stalls)
+        if (outage) interrupt(response.status, 'codex_turn_timeout')
         usage.requests++
         addStageUse(usage, responseKind, 0, 0, 0)
         dispatched = false
@@ -403,7 +411,8 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
           settled = true
           release()
           checkAttempt(usage)
-          if (!eligible) throw new ResearchInterrupted(response.status, 'codex_turn_timeout')
+          if (outage) throw new ResearchInterrupted(response.status, 'codex_turn_timeout')
+          if (!eligible) throw new CompletionRejected(response.status, 'codex_turn_timeout')
           signal?.throwIfAborted()
           await beforeRetry?.()
           if (requestSignal.aborted && !signal?.aborted) interrupt(null, 'gateway_timeout')
@@ -440,6 +449,7 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
       throw Object.assign(new Error(response.status === 404 ? 'discovery_model_unavailable' : 'model_request_failed'), { status: response.status })
     }
     if(!response?.ok)throw new Error('model_request_failed')
+    if (research) researchStalls.delete(usage)
     const data = await response.json()
     if (refused(data)) refusedRuns.add(usage)
     const raw = data.usage
