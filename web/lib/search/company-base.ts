@@ -2,12 +2,16 @@
 // place are worked out here; the data is read by ops/company_base.py on the search host. A company of this list is one that fits
 // what was asked. It is never a lead on that alone: the data has no date and no buying signal, and its email is as listed in a
 // public directory, unchecked. The search's own research takes its candidates from the top of the list (hermes-search.ts).
+import { getDomain } from 'tldts'
 import { accountHost } from '../scan/company-identity.ts'
 import type { SearchMarket } from '../scan/search-market.ts'
 import { resolvePlace } from './free-buyer-lanes.ts'
 
 export interface CompanyList { id: string; release: string; total: number; kept: number; with_website: number; with_email: number; more?: boolean; places: string[]; kinds: string[] }
-export interface ListedCompany { id: string; name: string; category: string | null; website: string | null; own_site: boolean; listed_email: string | null; listed_phone: string | null; address: string | null; city: string | null; region: string | null; country: string | null; locations: number; sources: string[] }
+export interface ListedCompany { id: string; name: string; category: string | null; website: string | null; own_site: boolean; listed_email: string | null; listed_phone: string | null; address: string | null; city: string | null; region: string | null; country: string | null; locations: number; sources: string[]; site: SiteContacts | null }
+/** #2550: what the company's own website publishes, as read from its cached pages by ops/company_base.py; each with the page it is
+ * on. An email is one at the company's own domain, never one guessed from a name. null: none of its pages has been read. */
+export interface SiteContacts { emails: { address: string; page: string }[]; phones: { number: string; page: string }[]; read: string }
 export const LIST_ATTRIBUTION = 'Overture Maps Foundation, overturemaps.org'
 export const LIST_PAGE = 50
 /** The most companies the search host sends in one answer (MAX_PAGE in ops/company_base.py, which refuses a larger ask). */
@@ -31,13 +35,37 @@ export function companyList(v: unknown): CompanyList | null {
   return { id, release, total, kept, with_website, with_email, ...(l.more === true ? { more: true } : {}), places: texts(l.places, MAX_PLACES, 120), kinds: texts(l.kinds, 12, 80) }
 }
 
+const registrable = (host: string) => getDomain(host, { allowPrivateDomains: true }) ?? host
+// The same company: one registrable domain, or one name under another ending where its home page moved (same_owner in
+// ops/contact_crawler.py). A page on any other site says nothing about this company, so nothing from it is shown.
+const sameName = (a: string, b: string) => registrable(a).split('.')[0] === registrable(b).split('.')[0]
+const pageOf = (v: unknown, site: string): { page: string; host: string } | null => {
+  const page = text(v, 500)
+  try { const url = new URL(page!); return url.protocol === 'https:' && sameName(url.hostname, site) ? { page: page!, host: url.hostname } : null } catch { return null }
+}
+
+function siteContacts(v: unknown, site: string | null): SiteContacts | null {
+  if (!site || !v || typeof v !== 'object') return null
+  const s = v as Record<string, unknown>, read = text(s.read, 10)
+  if (!read || !/^\d{4}-\d{2}-\d{2}$/.test(read)) return null
+  const items = (x: unknown) => (Array.isArray(x) ? x : []).filter(i => i && typeof i === 'object') as Record<string, unknown>[]
+  const emails = items(s.emails).flatMap(e => {
+    const on = pageOf(e.page, site), address = text(e.address, 254)?.toLowerCase(), at = address?.split('@')[1]
+    if (!on || !address || !at || !/^[\w.+'-]+@[\w-]+(\.[\w-]+)+$/.test(address)) return []
+    return [registrable(site), registrable(on.host)].includes(registrable(at)) ? [{ address, page: on.page }] : []
+  })
+  const phones = items(s.phones).flatMap(p => { const on = pageOf(p.page, site), number = text(p.number, 40); return on && number ? [{ number, page: on.page }] : [] })
+  return { emails: emails.slice(0, 20), phones: phones.slice(0, 20), read }
+}
+
 function listed(v: unknown): ListedCompany[] {
   return (Array.isArray(v) ? v : []).flatMap(r => {
     const id = text(r?.id, 80), name = text(r?.name, 200)
     if (!id || !name) return []
     let website = text(r.website, 500)
     try { if (!website || !/^https?:$/.test(new URL(website).protocol)) website = null } catch { website = null }
-    return [{ id, name, category: text(r.category, 80), website, own_site: r.own_site === true && !!accountHost(website), listed_email: text(r.listed_email, 254), listed_phone: text(r.listed_phone, 40), address: text(r.address, 200), city: text(r.city, 100), region: text(r.region, 100), country: text(r.country, 2), locations: count(r.locations) ?? 1, sources: texts(r.sources, 12, 60) }]
+    const own_site = r.own_site === true && !!accountHost(website)
+    return [{ id, name, category: text(r.category, 80), website, own_site, listed_email: text(r.listed_email, 254), listed_phone: text(r.listed_phone, 40), address: text(r.address, 200), city: text(r.city, 100), region: text(r.region, 100), country: text(r.country, 2), locations: count(r.locations) ?? 1, sources: texts(r.sources, 12, 60), site: siteContacts(r.site, own_site ? accountHost(website) : null) }]
   })
 }
 
