@@ -384,7 +384,7 @@ function fundingClauseProof(clause: string, company: string | null | undefined, 
   // "Tarnavip (an Orbelwick competitor) raised": an aside in brackets is read as the appositive it is.
   // "The Orbelwick-backed startup raised": an investor compound in front of the verb that names the lead makes it the backer.
   const verb = clause.search(RAISE_VERB)
-  if ([...clause.matchAll(INVESTOR_COMPOUND)].some(m => m.index < verb && namesLeadIn(m[0].replace(/-\p{L}+$/u, ''), company))) return null
+  if ([...clause.matchAll(INVESTOR_COMPOUND)].some(m => m.index < verb && namesLeadIn(m[0], company))) return null
   const c = clause.replace(INVESTOR_COMPOUND, ' ').replace(/\s*\(((?:an?|the)\s[^()]*)\)/gi, ', $1,')
   if (!mentionsFunding(c) || !raisesMoney(c, company) || FUNDING_NEG.test(c) || FUNDING_HYPO.test(c) || FIRST_CLOSE.test(c) || !stageOk(c, stage)) return null
   let ownRound = false
