@@ -232,8 +232,10 @@ function qualifiesAnnouncedRound(sentence: string): boolean {
 function affirmativeFundingAnnouncement(sentence: string, company: string | null | undefined, stage: Stage): boolean {
   const intro = ANNOUNCEMENT_INTRO.exec(sentence)
   if (!intro || FUNDING_NEG.test(sentence) || ANNOUNCEMENT_DENIAL.test(sentence) || !stageOk(sentence, stage)) return false
-  const prefix = intro[1] ?? ''
-  const speaker = prefix.replace(ANNOUNCEMENT_TIME, '').trim()
+  const prefix = (intro[1] ?? '').trim()
+  const unprefaced = prefix.replace(ANNOUNCEMENT_TIME, '').trim()
+  // Only an explicit first-person subject can replace the full prefix; an investor aside cannot erase a named speaker.
+  const speaker = /,\s*(i|we)$/i.exec(unprefaced)?.[1] ?? unprefaced
   const claim = sentence.slice(intro[0].length)
   if (!mentionsFunding(claim) || FUNDING_HYPO.test(`${prefix} ${claim}`) || NONASSERTIVE_ANNOUNCEMENT.test(prefix) || CONDITIONAL_ROUND.test(claim)) return false
   const leadKey = companyKey(company ?? '')
