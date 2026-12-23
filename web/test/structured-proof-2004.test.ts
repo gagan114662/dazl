@@ -218,31 +218,19 @@ test('#2250 a clipped quote cannot hide an explicit year when a new article desc
   assert.equal(checked.date_on_page, false)
 })
 
-test('#2250/#2004 a job page does not turn Article.datePublished filler into a non-hiring event day', async () => {
-  const r = rec('yoast-nl-marketing.json')
-  const quote = 'Yoast helps small businesses optimize their websites.'
-  const nodes = [
-    {
-      '@context': 'https://schema.org',
-      '@type': 'JobPosting',
-      title: 'Facilities Coordinator',
-      datePosted: '2026-11-26',
-      hiringOrganization: { '@type': 'Organization', name: r.company },
-      url: r.url,
-    },
-    {
-      '@context': 'https://schema.org',
-      '@type': 'Article',
-      headline: 'Facilities Coordinator',
-      datePublished: '2026-11-26',
-      url: r.url,
-    },
-  ]
-  const page = html({ ...r, blocks: [JSON.stringify(nodes)], text: quote })
-  const checked = await checkLead(leadOf(r, quote, quote), [], fetchOf(page), 5_000, NOW)
+test('#2250/#2004 a job page cannot use its posted or found day for company boilerplate', async () => {
+  // Public production-shaped page recorded 2026-12-22 after the live BGIS failure:
+  // the job and both dates are real; the company-description sentence is job-ad filler, not a dated buyer event.
+  const r = rec('bgis-ca-notify-job.json')
+  const quote = 'Found by Notify 12/15/2026, 4:55 PM BGIS is a global leader in integrated facility management services.'
+  const lead = {
+    ...leadOf(r, 'BGIS is a global leader in integrated facility management services', quote),
+    signal_date: '2026-12-15',
+  }
+  const checked = await checkLead(lead, [], fetchOf(html(r)), 5_000, NOW)
   assert.equal(checked.proof, 'confirmed')
   assert.equal(checked.signal_seen, true)
-  assert.equal(checked.date, null, 'the job page publication day is not the buyer event')
+  assert.equal(checked.date, null, 'a job-page day dates the vacancy, not company boilerplate')
   assert.equal(checked.date_on_page, false)
   assert.equal(discoveredLead(checked, NOW.getTime()).event_date_proof, null)
 })
