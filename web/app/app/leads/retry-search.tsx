@@ -17,11 +17,20 @@ function retryKey(jobId: string, name: string) {
   return key
 }
 
-function retryProblem(status: number, reason: unknown) {
+// A search saved without its own offer is retried with the offer a new search with that request gets (POST /api/scan).
+// offer_conflict says there is none: with nothing in saved, Settings has no offer it can use (none, or one cut short);
+// with one, the request names, withdraws or leaves unclear a different offer from it.
+export function retryProblem(status: number, result: unknown) {
+  const answer = result && typeof result === 'object' ? result as Record<string, unknown> : {}
+  const reason = answer.error
   if (status >= 500 || status === 408) return unconfirmed
   if (status === 401) return 'Sign in again to continue.'
   if (reason === 'waiting_list') return WAITING_LIST_COPY
   if (status === 403) return 'Ask the workspace owner for permission to start searches.'
+  if (reason === 'original_request_missing') return 'This search was saved without its request, so it can’t run again. Start a new search from Home.'
+  if (reason === 'offer_conflict') return answer.saved
+    ? 'This search’s request doesn’t match what you sell in Settings. Update Settings or start a new search from Home.'
+    : 'What you sell is missing or unclear in Settings, so this search can’t run again yet. Update it in Settings, then try again.'
   if (reason === 'original_controls_unavailable') return 'We couldn’t recover your original audience and limits. Start a new search to review them.'
   if (reason === 'invalid_revision') return 'Choose a different description between 3 and 600 characters, or start a new search.'
   if (status === 404) return 'This search is no longer available. Open Leads to choose another search.'
@@ -30,11 +39,8 @@ function retryProblem(status: number, reason: unknown) {
   if (reason === 'operation_key_conflict') return 'This search changed. Open Leads to review your existing searches first.'
   if (reason === 'trial_exhausted' || reason === 'quota_exceeded') return 'You’ve reached your search limit. Check your plan in Settings.'
   if (status === 429) return 'Please wait a few minutes before trying again.'
-  // The retry route returns one of these plain refusals before submitting the search.
-  if (status === 409 && typeof reason === 'string') {
-    if (reason.startsWith('This search is still running.')) return 'This search is still running. Open Leads to check progress.'
-    if (reason.startsWith('The original selling offer is missing.')) return 'Your original offer is missing. Update what you sell in Settings and start a new search.'
-  }
+  // The retry route words this refusal itself, before submitting the search.
+  if (status === 409 && typeof reason === 'string' && reason.startsWith('This search is still running.')) return 'This search is still running. Open Leads to check progress.'
   return 'We couldn’t restart this search. Please try again later.'
 }
 
@@ -83,7 +89,7 @@ export default function RetrySearch({ jobId, label='Try again', className='btn-p
         setSaveFailed(true)
         return setError(result.error)
       }
-      if (!response.ok) return setError(retryProblem(response.status, result?.error))
+      if (!response.ok) return setError(retryProblem(response.status, result))
       if (typeof result?.job_id !== 'string' || !/^[a-f0-9]{24}$/.test(result.job_id)) return setError(unconfirmed)
       // Leads reads its job on page load. A soft route change can retain the old list.
       const destination = new URL(`/app/leads?job_id=${result.job_id}`, window.location.origin)

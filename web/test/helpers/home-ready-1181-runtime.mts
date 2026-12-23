@@ -1,3 +1,4 @@
+import { acceptedMailbox } from './mailbox-evidence.ts'
 // Refs #1181. Real Home endpoint and migrations, isolated SQLite stores, no network.
 // The timer starts after seeding. CI asserts a read bound instead of a wall clock
 // sensitive to unrelated test workers. Run this file directly for local timings.
@@ -34,8 +35,11 @@ function setup(t: TestContext) {
       const lead = 'lead-' + j + '-' + i, host = 'clinic' + i + '.example'
       addLead.run(lead, id, 'Clinic ' + i, host, held ? 'quote_unconfirmed' : null, recent, 4, at, held ? null : at)
       if (held) continue
-      const facts = [...ownSiteBuyerRows(host, { at }), { kind: 'email', value: 'dana@' + host, label: null, source_url: 'https://' + host + '/contact' }]
-      for (const row of facts) addFact.run(lead + '-' + row.kind, lead, user, 'sitecrawl', row.kind, row.value, row.label, row.source_url, recent, at)
+      const address = 'dana@' + host
+      const facts = [...ownSiteBuyerRows(host, { at }),
+        { connector: 'sitecrawl', kind: 'email', value: address, label: null, source_url: 'https://' + host + '/contact' },
+        acceptedMailbox(address, at)]
+      for (const row of facts) addFact.run(lead + '-' + row.kind, lead, user, row.connector, row.kind, row.value, row.label, row.source_url, recent, at)
     }
     closeJob.run(id)
     return id
@@ -123,7 +127,7 @@ test('#1181 batch contact checks respect global unsubscribe and tenant-specific 
   block.run('other', 'dana@clinic2.example', 'unsubscribe')
   block.run('seller', 'dana@clinic3.example', 'bounce')
   const result = await homeReady('seller', now)
-  assert.deepEqual(result.companies.map(c => c.details?.email), ['dana@clinic1.example', null, null])
+  assert.deepEqual(result.companies.filter(c => c.ready).map(c => c.details?.email), ['dana@clinic1.example'])
 })
 
 test('#1181 the per-scan cap is applied before hiding a higher-ranked row', async t => {
@@ -152,5 +156,6 @@ test('#1181 Home honors the latest matching source review before displaying a co
     insert.run('wrong-job-' + i, 'seller', other, lead, i === 1 ? sales : hiring, now)
   }
   const result = await homeReady('seller', now)
-  assert.deepEqual(result.companies.map(c => c.details?.email), [null, 'dana@clinic2.example'])
+  assert.deepEqual(result.companies.find(c => c.lead_id === 'lead-1-1')?.details?.email ?? null, null)
+  assert.equal(result.companies.find(c => c.lead_id === 'lead-2-2')?.details?.email, 'dana@clinic2.example')
 })

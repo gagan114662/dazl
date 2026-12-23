@@ -8,13 +8,16 @@ import { createWatch, listWatches, watchAction } from '@/lib/watch'
 import { normalizeScanBudget } from '@/lib/scan/run-budget'
 import { denied } from '@/lib/workspace-access'
 import { systemMailAvailable } from '@/lib/system-mail'
+import { competitorTargets } from '@/lib/linkedin-tasks/competitor-targets'
+import { hasExtension } from '@/lib/linkedin-tasks/buyers'
 
 export async function GET() {
   const user = await requireUser()
   if (!user) return NextResponse.json({ error: 'Not signed in' }, { status: 401 })
   // emails: whether this host can send the new-leads email after a run (#1042, lib/play-mail.ts), so the Plays page
   // never promises an email the host cannot send
-  return NextResponse.json({ watches: await listWatches(await getDb(), user.tenantId), emails: systemMailAvailable() })
+  const db = await getDb()
+  return NextResponse.json({ watches: await listWatches(db, user.tenantId), emails: systemMailAvailable(), linkedin_connected: await hasExtension(db, user.tenantId) })
 }
 
 export async function POST(req: NextRequest) {
@@ -40,7 +43,11 @@ export async function POST(req: NextRequest) {
   const budgetSupplied = body !== null && typeof body === 'object' && 'budget' in body
   const nb = normalizeScanBudget(budgetSupplied ? body.budget : undefined, budgetSupplied)
   if (!nb.ok) return NextResponse.json({ error: 'invalid_budget', detail: nb.error }, { status: 400 })
-  const { watch, error, code } = await createWatch(db, user.tenantId, query, JSON.stringify(icp), nb.value)
+  const targets = body?.competitor_targets === undefined ? { targets: [] } : competitorTargets(body.competitor_targets)
+  if ('error' in targets) return NextResponse.json({ error: targets.error }, { status: 400 })
+  if (targets.targets.length && body?.competitor_targets_confirmed !== true) return NextResponse.json({ error: 'confirm_competitor_targets' }, { status: 400 })
+  const storedIcp = targets.targets.length ? { ...icp, competitor_targets: targets.targets } : icp
+  const { watch, error, code } = await createWatch(db, user.tenantId, query, JSON.stringify(storedIcp), nb.value)
   if (error) return NextResponse.json({ error, code }, { status: code ? 409 : 400 })
   return NextResponse.json({ watch })
 }

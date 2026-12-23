@@ -13,7 +13,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import type { Db, Tx, TxBody } from '../db/client.ts'
-import { LIMITS, MAX_PEOPLE, endOfLocalDay, inWorkingHours, isTaskKind, nextGapS, personOk, taskUrlOk, validZone, type ReadPerson, type TaskKind } from './limits.ts'
+import { LIMITS, MAX_PEOPLE, endOfLocalDay, engagerOk, inWorkingHours, isTaskKind, nextGapS, personOk, taskUrlOk, validZone, type ReadPerson, type TaskKind } from './limits.ts'
 
 export function migrateLiTasks(db: Database.Database): void {
   const first = !db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'li_task_gate'").get()
@@ -155,7 +155,7 @@ export function parseResult(kind: TaskKind, body: CompleteBody): Parsed {
   if (kind === 'profile') { const p = personOk(body.person); return p ? { ok: true, people: [p] } : null }
   if (!Array.isArray(body.people) || body.people.length > MAX_PEOPLE) return null
   const seen = new Set<string>(), people: ReadPerson[] = []
-  for (const raw of body.people) { const p = personOk(raw); if (p && !seen.has(p.profile_url)) { seen.add(p.profile_url); people.push(p) } }
+  for (const raw of body.people) { const p = kind === 'post_engagement' ? engagerOk(raw) : personOk(raw); if (p && !seen.has(p.profile_url)) { seen.add(p.profile_url); people.push(p) } }
   return { ok: true, people }
 }
 

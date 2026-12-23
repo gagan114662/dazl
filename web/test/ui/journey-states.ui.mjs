@@ -35,7 +35,7 @@ const job = o => ({ id: P, status: 'done', error: null, query: 'Dental practice 
 // The rows GET /api/leads returns: since #1176 a day is verified by its proof (event_date_proof -> day_verified, set by the route), not by the
 // retired date_status 'verified' (no scan writes it); an undated lead below overrides both.
 const lead = (id, company, o = {}) => ({ id, name: '', company, contact: `hello@${id[0]}.example`, signal: `${company} opened a second office`, source_url: `https://news.example/${id.slice(0, 4)}`, score: 70, evidence_excerpt: `${company} opened a second office`, event_date: '2026-10-12', date_status: 'unverified', event_date_proof: 'page_bound', day_verified: true, published_at: null, confidence: 90, review_reason: null, company_domain: `${id[0]}.example`, human_confirmed_at: null, fit: 4, intent: 4, action: 3, why: `${company} just opened a second Ohio office.`, signals: null, icp_match: null, enrichments: [], events: [], ...o })
-const GOOD = lead('1'.repeat(24), 'Bright Dental')
+const GOOD = lead('1'.repeat(24), 'Bright Dental', { name: 'Dana Ruiz', contact: 'dana@1.example', work_email_ready: true })
 const NO_CONTACT = lead('2'.repeat(24), 'Maple Family Dentistry', { contact: null })
 const WRONG_CO = lead('3'.repeat(24), 'Gramercy Dental Practice', { review_reason: 'identity_mismatch' })
 const UNDATED = lead('4'.repeat(24), 'Lakeside Smiles', { event_date: null, date_status: 'undated', event_date_proof: null, day_verified: false })
@@ -185,11 +185,11 @@ try {
         }
         if (name === 'useful') {
           assert.equal(stage, 'useful')
-          assert.deepEqual((await preview.allTextContents()).map(t => t.match(/Bright Dental|Maple Family Dentistry|Gramercy|Lakeside|Old Town/)?.[0]), ['Bright Dental', 'Maple Family Dentistry'])
-          assert.deepEqual(await page.getByTestId('journey-contact').allTextContents(), ['Contact ready', 'No published contact yet'])
-          assert.equal(await page.getByTestId('journey-line').textContent(), '2 opportunities in this play.', 'held leads never inflate the count')
+          assert.deepEqual((await preview.allTextContents()).map(t => t.match(/Bright Dental|Maple Family Dentistry|Gramercy|Lakeside|Old Town/)?.[0]), ['Bright Dental'])
+          assert.deepEqual(await page.getByTestId('journey-contact').allTextContents(), ['Contact ready'])
+          assert.equal(await page.getByTestId('journey-line').textContent(), '1 opportunity in this play.', 'held leads never inflate the count')
           assert.equal(await page.getByTestId('journey-held').count(), 0, 'research-only leads are not a review task')
-          assert.match(await page.getByTestId('journey-research').textContent(), /^3 research only/)
+          assert.match(await page.getByTestId('journey-research').textContent(), /^4 research only/)
           // Same campaign: the drafts action points at this play only; approved-unsent is reported apart from drafts.
           assert.deepEqual([actionText, href], ['Review 1 draft', `/app/outreach?job_id=${P}`])
           assert.equal(await page.getByTestId('journey-approved').textContent(), '1 approved, not sent yet')
