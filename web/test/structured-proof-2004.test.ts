@@ -217,3 +217,32 @@ test('#2250 a clipped quote cannot hide an explicit year when a new article desc
   assert.equal(checked.date, null)
   assert.equal(checked.date_on_page, false)
 })
+
+test('#2250/#2004 a job page does not turn Article.datePublished filler into a non-hiring event day', async () => {
+  const r = rec('yoast-nl-marketing.json')
+  const quote = 'Yoast helps small businesses optimize their websites.'
+  const nodes = [
+    {
+      '@context': 'https://schema.org',
+      '@type': 'JobPosting',
+      title: 'Facilities Coordinator',
+      datePosted: '2026-11-26',
+      hiringOrganization: { '@type': 'Organization', name: r.company },
+      url: r.url,
+    },
+    {
+      '@context': 'https://schema.org',
+      '@type': 'Article',
+      headline: 'Facilities Coordinator',
+      datePublished: '2026-11-26',
+      url: r.url,
+    },
+  ]
+  const page = html({ ...r, blocks: [JSON.stringify(nodes)], text: quote })
+  const checked = await checkLead(leadOf(r, quote, quote), [], fetchOf(page), 5_000, NOW)
+  assert.equal(checked.proof, 'confirmed')
+  assert.equal(checked.signal_seen, true)
+  assert.equal(checked.date, null, 'the job page publication day is not the buyer event')
+  assert.equal(checked.date_on_page, false)
+  assert.equal(discoveredLead(checked, NOW.getTime()).event_date_proof, null)
+})
