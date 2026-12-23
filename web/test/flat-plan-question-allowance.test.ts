@@ -10,6 +10,7 @@ const { runHermesDiscovery, QUESTIONS_PER_COMPANY } = await import('../lib/searc
 const { runWithoutAccountSpend } = await import('../lib/scan/spend-cap.ts')
 const { withChatgptTest, CODEX_MODEL } = await import('../lib/llm/chatgpt-test.ts')
 const { isShown } = await import('../lib/discover/check.ts')
+const { searchLimits } = await import('../lib/search/search-limits.ts')
 
 const input = { query: 'bakery Oakville', offer: 'Office bakery catering' }
 // Every company is found on every search page, so sourcing never runs dry.
