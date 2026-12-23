@@ -5,7 +5,7 @@ import { tableExists } from '../outreach/send-budget.ts'
 import { scanModelProviders } from '../llm/subscription-provider.ts'
 import { onChatgptTest, withChatgptTestIn } from '../llm/chatgpt-test.ts'
 import { reviewedCriteria } from './brief-parts.ts'
-import { readModelSignals, signalInterpretationGuidance } from './signal-model.ts'
+import { modelSignalReadingFits, readModelSignals, signalInterpretationGuidance } from './signal-model.ts'
 import { hermesSearchEnabled, runHermesDiscovery, seenPage } from '../search/hermes-search.ts'
 import { withCompanyList } from './company-list-store.ts'
 import type { CompanyList } from '../search/company-base.ts'
@@ -2087,13 +2087,20 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
       [JSON.stringify(profile), saveSource, ...attemptFence(job)])
     if (saved.changes !== 1) throw new ScanStopped()
   }
+  const remainingDiscoveryRoom = async () => {
+    const ctx = scanSpendContext()
+    const capRoom = ctx ? (effectiveCapUsd(ctx) ?? 0) - ((await scanSpendRow(ctx.db, ctx.jobId, ctx.tenantId))?.spend_cap_reserved_usd ?? 0) : Infinity
+    const room = Math.min(capRoom, trialReserveUsd ?? Infinity, ...spendGuards.map(g => g.limitUsd - g.reservedUsd))
+    return { ctx, capRoom, room }
+  }
   let signalGuidance = ''
   const requestText = (job.query ?? '').replace(/\s+/gu, ' ').toLowerCase()
   const signalWords = reviewed?.signals ?? profile?.signals.filter(signal => {
     const text = signal.replace(/\s+/gu, ' ').trim().toLowerCase()
     return !!text && requestText.includes(text)
   }) ?? []
-  if (signalWords.length) {
+  const signalRoom = await remainingDiscoveryRoom()
+  if (signalWords.length && modelSignalReadingFits(signalWords, profileProvider.configuredModel?.(), signalRoom.room, DISCOVER_TRIAL_MIN_USD)) {
     try {
       await assertOwned(scanDb, job)
       const readings = await readModelSignals(signalWords, key, profileProvider.complete, fetchImpl, job.attempts)
@@ -2129,9 +2136,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   // What this run may still spend: the tightest of the job's own budget, the account's limits and the scan's cap. With room for a full
   // run it gets the full search budget; with less (a free-trial run, or a request that set its own lower limit) it gets the smaller
   // budget and reserves what there is; with too little for even that, the scan stops and says so.
-  const ctx = scanSpendContext()
-  const capRoom = ctx ? (effectiveCapUsd(ctx) ?? 0) - ((await scanSpendRow(ctx.db, ctx.jobId, ctx.tenantId))?.spend_cap_reserved_usd ?? 0) : Infinity
-  const room = Math.min(capRoom, trialReserveUsd ?? Infinity, ...spendGuards.map(g => g.limitUsd - g.reservedUsd))
+  const { ctx, capRoom, room } = await remainingDiscoveryRoom()
   if (!(room >= DISCOVER_TRIAL_MIN_USD)) {
     // Claude only (#1435): too little is left for even the smallest search. The scan stops as a budget stop that names the limit and
     // what was left; the older engine never runs in its place. Nothing was reserved or sent here.
