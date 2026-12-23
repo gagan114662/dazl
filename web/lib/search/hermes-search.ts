@@ -36,7 +36,8 @@ import {findRequestPosts,cleanVenues,type Venue} from './request-posts.ts'
 import {readThroughPublicReader} from './public-reader.ts'
 import {Resolver} from 'node:dns/promises'
 import type {SeenPage} from '../discover/agent.ts'
-import type {SearchMarket} from '../scan/search-market.ts'
+import {searchMarketTasks,type SearchMarket} from '../scan/search-market.ts'
+import {excludedCountries,marketWordingQuestion,planMarketQueries,readMarketWording,type LocalWording,type MarketPlan,type WordingOutcome} from './market-sources.ts'
 import { marketCountry, positiveBrief } from '../scan/search-audience.ts'
 import { researchBrief } from '../scan/brief-parts.ts'
 import { vacancyHints } from './vacancy-hints.ts'
@@ -69,8 +70,10 @@ export async function searchServiceReachable(base:string,signal?:AbortSignal,now
  return true
 }
 
-// locale: the place's language and country (search-locale.ts), so the engines answer with that country's pages.
-async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSignal,onProgress?:()=>Promise<void>,onBatch?:(data:HermesSearchResponse)=>void,locale?:string|null,cooldown={until:0},followup=false,deadline=Infinity):Promise<HermesSearchResponse>{
+// locale: the place's language and country (search-locale.ts), so the engines answer with that country's pages. A map gives each
+// query its own (#2257, market-sources.ts): a batch never mixes two locales, and every locale's first batch goes out before any
+// locale's second, so each market is asked as early as the others.
+async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSignal,onProgress?:()=>Promise<void>,onBatch?:(data:HermesSearchResponse)=>void,locale?:string|null|ReadonlyMap<string,string|null>,cooldown={until:0},followup=false,deadline=Infinity):Promise<HermesSearchResponse>{
  // A signed-in personal search runs the whole turn locally. Unlike the shared
  // search service, there is no cached answer to retrieve after a timeout.
  const singleTurn=onChatgptTest()&&process.env.HERMES_SEARCH_SINGLE_ATTEMPT==='1'
@@ -79,14 +82,18 @@ async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSig
  const data:HermesSearchResponse={};let answered=0,next=0
  // Nothing listening at the search address: the search fails now, not after every batch's retries (searchServiceReachable).
  if(queries.length&&!await searchServiceReachable((process.env.HERMES_SEARCH_URL||SEARCH).replace(/\/$/,''),signal))throw new Error('search_sources_unavailable')
- const batches:Array<string[]>=[];for(let i=0;i<queries.length;i+=3)batches.push(queries.slice(i,i+3))
+ const localeOf=(q:string)=>locale&&typeof locale==='object'?locale.get(q)??null:locale??null
+ const lanes=new Map<string|null,string[][]>()
+ for(const q of queries){const key=localeOf(q),lane=lanes.get(key)??[];lanes.set(key,lane);const last=lane.at(-1);if(last&&last.length<3)last.push(q);else lane.push([q])}
+ const batches:Array<{queries:string[];locale:string|null}>=[]
+ for(let i=0;[...lanes.values()].some(lane=>i<lane.length);i++)for(const [key,lane] of lanes)if(i<lane.length)batches.push({queries:lane[i],locale:key})
  // A batch the search service did not answer in time loses its pages: say so, so a thin search is never a silent one.
  const dropped=(batch:string[],status:number|string)=>console.warn(JSON.stringify({type:'buyer_search_batch_dropped',queries:batch.length,status}))
  await Promise.all(Array.from({length:Math.min(3,batches.length)},async()=>{
   for(let i=next++;i<batches.length;i=next++){
-   signal?.throwIfAborted();const batch=batches[i];usage.searches+=batch.length;await onProgress?.()
+   signal?.throwIfAborted();const {queries:batch,locale:batchLocale}=batches[i];usage.searches+=batch.length;await onProgress?.()
    try{
-    const ask=(waitMs:number)=>fetch(`${(process.env.HERMES_SEARCH_URL||SEARCH).replace(/\/$/,'')}/search`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(locale?{queries:batch,locale}:{queries:batch}),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(waitMs)]):AbortSignal.timeout(waitMs)})
+    const ask=(waitMs:number)=>fetch(`${(process.env.HERMES_SEARCH_URL||SEARCH).replace(/\/$/,'')}/search`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(batchLocale?{queries:batch,locale:batchLocale}:{queries:batch}),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(waitMs)]):AbortSignal.timeout(waitMs)})
     const response=await sourceBatch(ask,{
      size:batch.length,singleTurn,followup,window,answered:()=>answered>0,signal,progress:onProgress,
     })
@@ -265,21 +272,27 @@ const QUALIFY_PROBE_MS = 5000
 // proposals naming a page that was not in their batch, companies passed on to research, and why the rest were cut.
 export interface SortingCounts { batches: number; unreadable: number; proposed: number; off_list: number; accepted: number; cut: Record<string, number> }
 export type QualifyState = 'on' | 'off:disabled' | 'off:no_token' | `off:health_${number}` | 'off:gateway_without_qualify_v1' | 'off:probe_failed'
-async function qualifyOffered(signal: AbortSignal | undefined): Promise<QualifyState> {
+// The gateway's contract as /health states it, read without holding any spend, or why it could not be read.
+async function gatewayContract(signal: AbortSignal | undefined): Promise<Record<string, unknown> | 'off:no_token' | `off:health_${number}` | 'off:probe_failed'> {
   try {
     const token = process.env.DAZL_HERMES_GATEWAY_TOKEN
     if (!token) return 'off:no_token'
     // Bounded: production passes no signal here, and the job deadline cannot interrupt an await, so a stalled probe or body
-    // would hold the whole search. After QUALIFY_PROBE_MS the search goes on without the qualify question.
+    // would hold the whole search. After QUALIFY_PROBE_MS the search goes on without the question it asked about.
     const bounded = boundedSignal(signal, QUALIFY_PROBE_MS)
     const health = await fetch(new URL('/health', endpoint()), { headers: { Authorization: `Bearer ${token}` }, signal: bounded })
     if (!health.ok) return `off:health_${health.status}`
-    const contract = await health.json() as { qualify?: unknown }
-    return contract?.qualify === 'v1' ? 'on' : 'off:gateway_without_qualify_v1'
+    const contract = await health.json() as unknown
+    return contract && typeof contract === 'object' ? contract as Record<string, unknown> : {}
   } catch { return 'off:probe_failed' }
 }
+async function qualifyOffered(signal: AbortSignal | undefined): Promise<QualifyState> {
+  const contract = await gatewayContract(signal)
+  if (typeof contract === 'string') return contract
+  return contract.qualify === 'v1' ? 'on' : 'off:gateway_without_qualify_v1'
+}
 
-async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_qualify'|'buyer_company_kinds'='buyer_verification', stableChars=0, { together, retryAllowed = true, beforeRetry, turn = false }: { together?: () => Promise<void>; retryAllowed?: boolean; beforeRetry?: () => Promise<void>; turn?: boolean } = {}): Promise<unknown> {
+async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_qualify'|'buyer_company_kinds'|'buyer_market_wording'='buyer_verification', stableChars=0, { together, retryAllowed = true, beforeRetry, turn = false }: { together?: () => Promise<void>; retryAllowed?: boolean; beforeRetry?: () => Promise<void>; turn?: boolean } = {}): Promise<unknown> {
   let url: string, hold: Awaited<ReturnType<typeof reserveScanSpend>>
   const shared = roomOf(usage)
   // Gives back what this question set aside in the search's room: its answer is in, or it was never sent.
@@ -344,6 +357,7 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     // A gateway that does not offer the qualify question yet: not asked, so nothing is cut on it (the research runs as before).
     if (responseKind === 'buyer_qualify' && contract.qualify !== 'v1') throw new Error('qualify_unavailable')
     if (responseKind === 'buyer_company_kinds' && contract.company_kinds !== 'v1') throw new Error('company_kinds_unavailable')
+    if (responseKind === 'buyer_market_wording' && contract.market_wording !== 'v1') throw new Error('market_wording_unavailable')
     // Trial switch (off unless the operator names a model): research turns may run on another model the gateway offers and
     // dazl has a price for. Its answers are held to a shorter length, so a reply that runs away costs little and reads as
     // one bad turn. Every other step stays on MODEL.
@@ -699,7 +713,11 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
   return plan
 }
 
-export async function runHermesDiscovery(input: { query: string; offer?: string | null; location?:string|null; exclude?: string[]; excludeAccounts?: { company: string; company_domain: string | null }[]; market?:Partial<SearchMarket>; skip?: string[]; criteria?: string; reviewed?: { signals: string[]; exclude: string[] }; ownSite?: string | null }, deps: { apiKey: string; signal?: AbortSignal; maxUsd?: number; jobId?:string; readyTarget?:number; readYield?:()=>Promise<DiscoverCounts|null>; timeLeft?:()=>number; onCompanies?:(list:CompanyList)=>void; onVerification?:(phase:'start'|'finish')=>void; onLeadVerified?:(lead:CheckedLead)=>void|Promise<void>; onLeadWithdrawn?:(lead:CheckedLead)=>void|Promise<void>;onDiscoveryProgress?:(progress:LiveProgress)=>void|Promise<void>; onProgress?:()=>void|Promise<void>; readPage?:(url:string)=>Promise<SeenPage|null>; onPlan?:(plan:{buyer_types:string[];buyer_contacts:string[];location:string})=>void|Promise<void> }): Promise<DiscoveryRun & { usage: DiscoverUsage; stop: 'end_turn' | 'error'; failure?: Error }> {
+// markets: one entry per market of a request naming two to four countries, searched as one search (market-sources.ts).
+// markets_unsearched: a named market got no answered search of its own, or the request named more than MAX_SEARCH_MARKETS. The
+// result's leads are kept either way; this says that the search did not reach every market it was asked about.
+export type HermesDiscoveryRun = DiscoveryRun & { usage: DiscoverUsage; stop: 'end_turn' | 'error'; failure?: Error; markets_unsearched?: true }
+export async function runHermesDiscovery(input: { query: string; offer?: string | null; location?:string|null; exclude?: string[]; excludeAccounts?: { company: string; company_domain: string | null }[]; market?:Partial<SearchMarket>; skip?: string[]; criteria?: string; reviewed?: { signals: string[]; exclude: string[] }; ownSite?: string | null }, deps: { apiKey: string; signal?: AbortSignal; maxUsd?: number; jobId?:string; readyTarget?:number; readYield?:()=>Promise<DiscoverCounts|null>; timeLeft?:()=>number; onCompanies?:(list:CompanyList)=>void; onVerification?:(phase:'start'|'finish')=>void; onLeadVerified?:(lead:CheckedLead)=>void|Promise<void>; onLeadWithdrawn?:(lead:CheckedLead)=>void|Promise<void>;onDiscoveryProgress?:(progress:LiveProgress)=>void|Promise<void>; onProgress?:()=>void|Promise<void>; readPage?:(url:string)=>Promise<SeenPage|null>; onPlan?:(plan:{buyer_types:string[];buyer_contacts:string[];location:string})=>void|Promise<void> }): Promise<HermesDiscoveryRun> {
   let recovery:RecoveryReport|undefined
   let pendingVenues: BuyerPlan['venues'] | undefined
   let pendingCompanies: Promise<ListedCompany[]> = Promise.resolve([])
@@ -715,9 +733,10 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
   const interrupted = interruption.signal
   const sourcingSignal = deps.signal ? AbortSignal.any([deps.signal, interrupted]) : interrupted
   let qualifyState: QualifyState | null = null
+  let marketPlan: MarketPlan | null = null, marketsOverLimit = false
   // How the company-picking step went, so a search that ends with no companies says why (run report discover.sorting).
   const sorting: SortingCounts = { batches: 0, unreadable: 0, proposed: 0, off_list: 0, accepted: 0, cut: {} }
-  const result = (leads: CheckedLead[], stop: 'end_turn' | 'error', note: string | null, pages: string[] = [], failure?: Error): DiscoveryRun & { usage: DiscoverUsage; stop: 'end_turn' | 'error'; failure?: Error } => ({ leads, usage, stop, note, pages, ...(qualifyState ? { qualify: qualifyState } : {}), ...(sorting.batches || sorting.unreadable ? { sorting: { ...sorting, cut: { ...sorting.cut } } } : {}), usd: usage.usd, searches: usage.searches, requests: usage.requests, passes: recovery?.second_queries ? 2 : usage.searches ? 1 : 0, ...(recovery ? { recovery } : {}), enriched: 0, emailDropped: 0, model: MODEL, ...(failure ? { failure } : {}) })
+  const result = (leads: CheckedLead[], stop: 'end_turn' | 'error', note: string | null, pages: string[] = [], failure?: Error): HermesDiscoveryRun => ({ leads, usage, stop, note, pages, ...(qualifyState ? { qualify: qualifyState } : {}), ...(marketPlan ? { markets: marketPlan.markets.map(market => ({ ...market })) } : {}), ...(marketsOverLimit || marketPlan?.markets.some(market => !market.queries || !market.answered) ? { markets_unsearched: true as const } : {}), ...(sorting.batches || sorting.unreadable ? { sorting: { ...sorting, cut: { ...sorting.cut } } } : {}), usd: usage.usd, searches: usage.searches, requests: usage.requests, passes: recovery?.second_queries ? 2 : usage.searches ? 1 : 0, ...(recovery ? { recovery } : {}), enriched: 0, emailDropped: 0, model: MODEL, ...(failure ? { failure } : {}) })
   try {
     const agentMode=process.env.DAZL_BUYER_RESEARCH_AGENT!=='0'
     // The search's own spending limit refused a question (budgetRefusal). From then on nothing new is started: no further group
@@ -877,10 +896,43 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const aboutEvent = DATED_REQUEST.test(target) || requestAsksForCompanyEvent(target, input.reviewed?.signals)
     const listFirst = !hiring.patterns.length && !peopleRoles.length && !aboutEvent
     const fromList = listFirst && listed.length >= LIST_ENOUGH
-    const rounds = fromList ? { initial: [], reserve: [] } : agentMode && deps.readYield && readyTarget > 0
+    const rounds: { initial: string[]; reserve: string[] } = fromList ? { initial: [], reserve: [] } : agentMode && deps.readYield && readyTarget > 0
       ? sourceRounds(plan.search_queries) : { initial: plan.search_queries, reserve: [] }
+    const stopsSearch=(error:unknown)=>!!deps.signal?.aborted||!!progressFailure||uncertainRuns.has(usage)||refusedRuns.has(usage)||spendAttemptUncertain()||
+      (error instanceof Error && ['gateway_unbounded', 'gateway_auth_missing', 'chatgpt_test_unavailable', 'subscription_auth_required'].includes(error.message))||
+      (error instanceof SpendRefused&&!budgetRefusal(error))
+    // #2257: a request naming two to four countries (its reviewed exclusions applied) gives each an equal share of this first round,
+    // asked in its own locale, and the round is no larger than for one market. One wording question, asked only when the web is
+    // searched, adds searches in each market's language; without its answer every market is still searched in its own locale.
+    // The second round (recover below) is asked without a locale.
+    const tasks = input.market?.country ? undefined : searchMarketTasks(target)
+    marketsOverLimit = tasks === null
+    let sourceLocale: string | null | ReadonlyMap<string, string | null> = locale, onWeb = receiveWeb, wordingRefused = false
+    if (tasks && tasks.length > 1 && !fromList && rounds.initial.length) {
+      const excluded = excludedCountries(target, tasks.map(task => task.country))
+      const question = marketWordingQuestion(tasks, plan.buyer_types)
+      let wording: Map<string, LocalWording> | null = null, outcome: WordingOutcome = 'unavailable'
+      // Read before the question holds any spend: a gateway without it costs this search nothing and refuses nothing.
+      const contract = question ? await gatewayContract(deps.signal) : null
+      if (question && contract && typeof contract === 'object' && contract.market_wording === 'v1') {
+        try {
+          wording = readMarketWording(await analyze(question.prompt, deps.signal, usage, deps.maxUsd ?? 1, 'buyer_market_wording'), question.asked, excluded)
+          outcome = wording ? 'answered' : 'invalid'
+        } catch (error) {
+          // An unknown charge, a refusal or a stop ends the search here, before any search is sent; its budget ends it at its limit.
+          if (outOfBudget(error)) { outcome = 'spend_limit'; wordingRefused = true }
+          else if (stopsSearch(error)) throw error
+          else outcome = error instanceof Error && error.message === 'model_response_invalid' ? 'invalid' : error instanceof Error && error.message === 'market_wording_unavailable' ? 'unavailable' : 'failed'
+        }
+      }
+      const planned = marketPlan = planMarketQueries(rounds.initial, tasks, wording, outcome, excluded)
+      rounds.initial = planned.queries
+      sourceLocale = planned.locales
+      onWeb = data => { planned.received(data); receiveWeb(data) }
+      console.info(JSON.stringify({ type: 'buyer_market_dispatch', job_id: deps.jobId, markets: tasks.length, wording: outcome, queries: planned.queries.length, local_queries: planned.markets.reduce((n, market) => n + market.local_queries, 0) }))
+    }
     const sourceDeadline = sourceWindow(false, sourceCooldown).deadline
-    const sources:Array<Promise<unknown>>=fromList?[]:[freeQueries(rounds.initial,usage,sourceSignal,pulse,receiveWeb,locale,sourceCooldown,false,sourceDeadline)]
+    const sources:Array<Promise<unknown>>=fromList||wordingRefused?[]:[freeQueries(rounds.initial,usage,sourceSignal,pulse,onWeb,sourceLocale,sourceCooldown,false,sourceDeadline)]
     if(!agentMode&&process.env.DAZL_OSM_SOURCES!=='0')sources.push(osmBuyerListings(plan.location,plan.buyer_types,sourceSignal).then(rows=>receive({['OpenStreetMap named buyer listings '+plan.location]:rows})))
     const sourcing=Promise.allSettled(sources).then(lanes=>{
       for(let i=0;i<lanes.length;i++)if(lanes[i].status==='rejected')console.warn(JSON.stringify({type:'buyer_source_unavailable',source:i===0?'web_search':'openstreetmap'}))
