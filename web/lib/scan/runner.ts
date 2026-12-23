@@ -2165,9 +2165,9 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
       { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, location:job.location, exclude: known, ...(excludeAccounts.length ? { excludeAccounts } : {}), market, skip: sellerSkipKinds(db, job.user_id), criteria, reviewed, ownSite: (await readSellerProfile(process.env.DATABASE_URL ? await getDb() : sqliteDb(db), job.user_id).catch(() => null))?.website },
       { apiKey: key, signal: undefined, jobId: job.id,
         readyTarget: configuredWantShown(),
-        ...(timeLimit ? { timeLeft: () => timeLimit.at - timeLimit.now() } : {}),
         onCompanies: list => saveCompanyList(db, job, list),
         readYield: () => discoverJobCounts(sqliteDb(db), job.user_id, job.id),
+        ...(timeLimit ? { timeLeft: () => timeLimit.at - timeLimit.now() } : {}),
         onPlan: async plan=>{ await saveSearchBuyers(process.env.DATABASE_URL?await getDb():sqliteDb(db), job.user_id, sells?.offer ?? null, plan) }, onLeadVerified: websites.publish, onLeadWithdrawn: lead=>withdrawDiscoveryLead(db,job,lead), onDiscoveryProgress: progress=>saveLiveProgress(db,job,progress), onProgress: async()=>{ assertOwned(db,job); if(sharedScanQueue()){const queue=process.env.DATABASE_URL?await getDb():sqliteDb(db);await renewScanLeases(queue,sqliteDb(db),STALE_RUNNING_S)} }, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: hermesSearchEnabled() && (process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === job.user_id && id.trim() !== '*') ? Infinity : searchCapByUser(job.user_id) ?? Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8),
         // A test hands in its own page reader (fetchPage), as every other step of a scan takes it; without one the search reads the web itself.
         ...(fetchPage ? { readPage: async (url: string) => { const page = await fetchPage(url); return page && 'text' in page ? seenPage(url, page) : null } } : {}) }

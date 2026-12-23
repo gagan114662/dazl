@@ -14,7 +14,7 @@ import { apiKeyAccess } from '../llm/model-access.ts'
 import { connectionLost, waitForGateway } from '../llm/gateway-outage.ts'
 import { gatewayBusy, gatewayBusyPause, GATEWAY_BUSY_RETRIES, provenProviderLimit } from '../llm/gateway-busy.ts'
 import { sourceBatch, sourceWindow } from './source-batch.ts'
-import { sourceRounds, queryKey, prioritizeSources, recoveryReason, type RecoveryReport } from './recovery.ts'
+import { sourceRounds, queryKey, prioritizeSources, recoveryReason, secondRoundCompanies, SECOND_ROUND_MS, SECOND_ROUND_PAGES_MS, type RecoveryReport } from './recovery.ts'
 import type { DiscoverCounts } from '../discover/card.ts'
 import { searchLimits } from './search-limits.ts'
 import { evidenceExcerpt, verifyDiscoveredBuyers } from './hermes-verify.ts'
@@ -127,6 +127,8 @@ export const stoppedAtBudgetNote=(checked:number,unchecked:number,reason='scan_s
 const RESEARCH_LOOKAHEAD = 6
 // No company of the list is started with less than this left of the scan's own time limit: its research must be able to end.
 const LIST_RESEARCH_MS = 5 * 60_000
+// Enough companies with a website of their own that hunting for more on the web adds nothing: more than one search has time to research.
+const LIST_ENOUGH = 40
 // A company of the list as research takes it: a name and its listed website, with nothing about it proven yet.
 const DATED_REQUEST = /\b(last|past|since|recent|newly|days|weeks|months)\b/i
 const listedLead = (c: ListedCompany): CheckedLead => ({ company: c.name, domain: null, signal: '', signal_date: null, evidence_url: c.website!, evidence_quote: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: '', proof: 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false, page_age: null, date: null, date_source: null })
@@ -837,10 +839,12 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       receive(data)
     }
     const readyTarget = Math.min(deps.readyTarget ?? 0, limits.confirmed)
-    // Research takes its companies from the list, best first, and the web is not searched for companies. A request about something
-    // that happened, or about named people, still starts from the web, because the list holds neither; the list then fills what time is left.
+    // Research takes its companies from the list, best first. With enough of them the web is not searched for companies at all (one
+    // search spent 99 web searches on that, 2026-12-22); with fewer, the web search runs as well. A request about something that
+    // happened, or about named people, still starts from the web, because the list holds neither; the list then fills what time is left.
     const listed = agentMode ? (await pendingCompanies).filter(c => c.own_site).map(listedLead) : []
-    const fromList = listed.length > 0 && !hiring.patterns.length && !peopleRoles.length && !DATED_REQUEST.test(target)
+    const listFirst = !hiring.patterns.length && !peopleRoles.length && !DATED_REQUEST.test(target)
+    const fromList = listFirst && listed.length >= LIST_ENOUGH
     const rounds = fromList ? { initial: [], reserve: [] } : agentMode && deps.readYield && readyTarget > 0
       ? sourceRounds(plan.search_queries) : { initial: plan.search_queries, reserve: [] }
     const sourceDeadline = sourceWindow(false, sourceCooldown).deadline
@@ -1009,6 +1013,8 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       active.add(task)
     }
     let successfulBatches=0,parsedCount=0,acceptedCount=0
+    // Tightened once, when the second round starts (recover, below).
+    let acceptLimit = limits.accepted, pagesUntil = Infinity
     // Count each in-flight or queued company as a potential confirmation.
     // When the remaining slots are reserved, wait for a real outcome before
     // asking about another company. A rejected or merged lead frees its slot.
@@ -1016,11 +1022,11 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       .filter(l => !merged.has(l) && l.proof === 'confirmed' && !l.buyer_excluded && isShown(l))
       .map(l => l.domain?.toLowerCase().replace(/^www\./, '') ?? l.company.toLowerCase())).size
     const admissionRoom = async () => {
-      while (!interrupted.aborted && !budget.stop && acceptedCount < limits.accepted) {
+      while (!interrupted.aborted && !budget.stop && acceptedCount < acceptLimit && Date.now() < pagesUntil) {
         deps.signal?.throwIfAborted()
         if (agentFailure) throw agentFailure
         const room = limits.confirmed - confirmedCount() - backlog - active.size
-        if (room > 0) return Math.min(room, limits.accepted - acceptedCount)
+        if (room > 0) return Math.min(room, acceptLimit - acceptedCount)
         if (backlog) await starting
         else if (active.size) await Promise.race(active)
         else return 0
@@ -1062,9 +1068,10 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       if (!plan.localCompanies || !accountHost(url) || !namesPlace(text, plan.location)) return 0
       return 10 + (phonesIn(text).length || /@[a-z0-9.-]+\.[a-z]{2,}/i.test(text) ? 3 : 0)
     }
-    // Reuse the original source clock, the worker's stored verdict, the same
-    // exclusions, and the same in-flight research and URL caches. Never spend
-    // a new provider turn just because the first one failed.
+    // Reuse the worker's stored verdict, the same exclusions, and the same
+    // in-flight research and URL caches. The first source clock has run out by
+    // now in any real search, so this round is timed on its own (recovery.ts).
+    // Never spend a new provider turn just because the first one failed.
     let decided = !rounds.reserve.length
     const recover = async () => {
       decided = true
@@ -1084,7 +1091,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       recovery = { first_queries: rounds.initial.length, first_urls: byUrl.size,
         first_ready: stored?.ready ?? 0, target: readyTarget, reason, second_queries: 0, new_urls: 0, outcome: 'coverage_limit' }
       if (recovery.first_ready >= readyTarget) { recovery.outcome = 'target'; return }
-      if (Date.now() >= sourceDeadline) { recovery.outcome = 'time_limit'; return }
+      if (deps.timeLeft && deps.timeLeft() < SECOND_ROUND_MS) { recovery.outcome = 'time_limit'; return }
       const tried = new Set([...rounds.initial.map(queryKey), ...asked.keys()])
       const choices = [...rounds.reserve, ...alternatives.slice(limits.queries)]
         .filter(q => { const k = queryKey(q); if (!k || tried.has(k)) return false; tried.add(k); return true })
@@ -1093,9 +1100,10 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       await pulse()
       checkAttempt(usage)
       sourceSignal.throwIfAborted()
-      if (Date.now() >= sourceDeadline) { recovery.outcome = 'time_limit'; return }
       recovery.second_queries = next.length
-      const batch = freeQueries(next,usage,sourceSignal,pulse,receiveWeb,locale,sourceCooldown,true,sourceDeadline)
+      acceptLimit = Math.min(limits.accepted, acceptedCount + secondRoundCompanies(readyTarget - recovery.first_ready))
+      pagesUntil = Date.now() + SECOND_ROUND_PAGES_MS
+      const batch = freeQueries(next,usage,sourceSignal,pulse,receiveWeb,locale,sourceCooldown,true)
       for (const query of next) {
         const answer = batch.then(data => data[query] ?? [])
         asked.set(queryKey(query), answer)
@@ -1103,7 +1111,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       }
       try { await batch } catch (error) {
         if (stopsSearch(error) || interrupted.aborted) throw error
-        recovery.outcome = Date.now() >= sourceDeadline ? 'time_limit' : 'source_unavailable'
+        recovery.outcome = 'source_unavailable'
         if (!byUrl.size) sourceFailure = new Error('search_sources_unavailable')
       }
       recovery.new_urls = byUrl.size - recovery.first_urls
@@ -1127,7 +1135,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     }
     try {
     budget.wake=()=>{wake?.();wake=null}
-    if (fromList) await admitListed()
+    if (listFirst) await admitListed()
     while(pending.length||peoplePending.length||!sourceFinished||!decided){
       await pulse();deps.signal?.throwIfAborted()
       if (budget.stop || !(await admissionRoom())) break
@@ -1341,13 +1349,14 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     checked.push(...group.filter(l=>!excludedAccount(l.company,accountHost(l.domain))));acceptedCount+=leads.length
     if (confirmedCount() >= limits.confirmed || acceptedCount >= limits.accepted) break
     }
-    if (!fromList) await admitListed()
+    if (!listFirst) await admitListed()
     } finally {sourceController.abort();await sourcing;await starting;await Promise.all(active);await requestsRunning}
     if(agentFailure)throw agentFailure
     if (recovery && recovery.outcome === 'coverage_limit') {
       if (budget.stop) recovery.outcome = 'budget_limit'
       else if (interrupted.aborted) recovery.outcome = 'interrupted'
-      else if (acceptedCount >= limits.accepted || confirmedCount() >= limits.confirmed) recovery.outcome = 'admission_limit'
+      else if (acceptedCount >= acceptLimit || confirmedCount() >= limits.confirmed) recovery.outcome = 'admission_limit'
+      else if (pending.length && Date.now() >= pagesUntil) recovery.outcome = 'time_limit'
     }
     // How many companies' research ended, for the words about where a search stopped (counted before the public requests join the list).
     const researched=agentMode?researchDone:checked.length
