@@ -696,7 +696,7 @@ export function discoverRecipientRefusalsForJob(
   return verdicts
 }
 
-function discoverDraftChecks(db: Database.Database, tenantId: string, lead: Lead & { company_domain: string | null }, leadId: string, likely = false) {
+function discoverDraftChecks(db: Database.Database, tenantId: string, lead: Lead & { company_domain: string | null; source_kind: string | null }, leadId: string, likely = false) {
   if (requiredGateHeld(db, tenantId, leadId)) throw new OutreachError('sales_hiring_check_failed')
   const state = db.prepare('SELECT review_reason, company_domain FROM leads WHERE id = ?').get(leadId) as { review_reason: string | null; company_domain: string | null } | undefined
   if (state?.review_reason || evidenceStateOf(lead) === 'unverified') throw new OutreachError('lead_not_verified')
