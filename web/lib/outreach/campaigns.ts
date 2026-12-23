@@ -1,5 +1,4 @@
 import type Database from 'better-sqlite3'
-import type { DiscoverState } from '../discover/card.ts'
 import { sequenceAnalytics } from './sequences.ts'
 import { evidenceStateOf } from './evidence-state.ts'
 import { currentnessHeld, leadWindowHeld, windowHeld } from './currentness.ts'
@@ -13,6 +12,7 @@ import { discoverCounts, discoverLinkedIn, type DiscoverCounts } from '../discov
 import { DISCOVER_LEAD_COLUMNS, discoverNoTable, discoverStatesFromRows, discoverStatesOfDb, discoverStoredSql, type DiscoverStoredRow } from '../discover/state-db.ts'
 import { buyerUnreachable, buyerUnreachableFrom, buyerReachSql, noTable, type ReachRow } from '../people/buyer-reach.ts'
 import { listQual, publicPostNext } from '../run-status.ts'
+import type { DiscoverState } from '../discover/card.ts'
 import { approveBlockReason, manualDraftBlockReason, sendBlockReason } from './service.ts'
 import { readAccountZone } from '../account-zone.ts'
 
