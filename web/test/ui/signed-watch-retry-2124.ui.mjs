@@ -77,10 +77,16 @@ try {
 
   const { chromium } = require('playwright')
   browser = await chromium.launch()
-  const home = async tenant => {
+  const signedIn = async tenant => {
     const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1280, height: 900 } })
     await context.route(u => u.origin !== base, r => r.abort())
     await context.addCookies([{ name: 'dazl_session', value: sessions[tenant], url: base }])
+    return context
+  }
+  // skippedSetup: Home sends an account that has not said what it sells to the setup page until it presses Skip for now.
+  const home = async (tenant, { skippedSetup = false } = {}) => {
+    const context = await signedIn(tenant)
+    if (skippedSetup) await context.addInitScript(() => sessionStorage.setItem('dazl-welcome-skipped', '1'))
     const page = await context.newPage()
     await page.goto(base + '/app', { waitUntil: 'networkidle' })
     const panel = page.getByTestId('unfinished-runs')
@@ -114,9 +120,14 @@ try {
     console.log('Home Try again on a watch run saved without an offer started job', job_id, 'with the same request')
     await context.close()
   }
-  // 2. A workspace with nothing saved about what it sells: the button says why, and nothing is queued.
+  // 2. A workspace with nothing saved about what it sells: Home sends it to the setup page; once it skips that, the
+  // button says why the search can't run again, and nothing is queued.
   {
-    const { context, page, panel } = await home(bare)
+    const setup = await signedIn(bare), first = await setup.newPage()
+    await first.goto(base + '/app')
+    await first.waitForURL(u => u.pathname === '/app/welcome')
+    await setup.close()
+    const { context, page, panel } = await home(bare, { skippedSetup: true })
     const retried = page.waitForResponse(r => new URL(r.url()).pathname === '/api/scan/retry' && r.request().method() === 'POST')
     await panel.getByRole('button', { name: 'Try again', exact: true }).click()
     assert.equal((await retried).status(), 409)
