@@ -1,5 +1,5 @@
 import { parse, type DefaultTreeAdapterMap } from 'parse5'
-import { htmlContainers, jsonLdBodies, stripHtml, visibleHtml, visibleMarkup } from '../page-markup.ts'
+import { jsonLdBodies, stripHtml, visibleHtml, visibleMarkup } from '../page-markup.ts'
 import { publicPeople } from '../contacts/public-schema.ts'
 import { isPeopleNavigationPath, peoplePageKind } from '../search/people-pages.ts'
 import { reserveScanSpend, unitCostUsd } from './spend-cap.ts'
@@ -349,21 +349,26 @@ export function htmlToText(html: string, includeEmailLinks = false): { text: str
 }
 
 // Owner ruling (#2251): an address a company's page prints in the sections of two or more named people and in the page's own footer
-// is the company's shared mailbox, not one person's email. A section is an <article> whose first heading is a person's name (a title
-// may follow a comma); one person written twice, with or without a middle initial or an honorific, counts once. Only what a visitor
-// sees counts, and a mail link to several recipients at once attributes none of them. The verifier refuses such an address as a
-// person's email (lib/discover/enrich.ts verifyContact); the website read keeps it as the company's contact (lib/connectors/sitecrawl.ts).
+// is the company's shared mailbox, not one person's email. A person's section is the widest element around a heading that names
+// them and holds no other person-name heading of the same or a higher rank (an article, a div or list-item card, or a section inside
+// another; a lower-rank subheading under the name stays inside), short of the body and of any element holding the page footer; a
+// title may follow the name after a comma. The page footer is a <footer> outside every
+// article, aside, nav and section, as HTML defines the body's footer, and headings inside a footer name no staff. One person
+// written twice, with or without a middle initial or an honorific, counts once. Only what a visitor sees counts, and a mail link to
+// several recipients at once attributes none of them. The verifier refuses such an address as a person's email (lib/discover/enrich.ts
+// verifyContact); the website read keeps it as the company's contact (lib/connectors/sitecrawl.ts).
 const MAILBOX = /[a-z0-9._%+-]{1,64}@(?:[a-z0-9-]+\.)+[a-z]{2,}/gi
 const ONE_MAILBOX = new RegExp(`^${MAILBOX.source}$`, 'i')
-const SECTIONS = new Set(['article', 'footer']), HEADINGS = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6'])
+const SECTIONING = new Set(['article', 'aside', 'nav', 'section', 'footer'])
+type MarkupElement = DefaultTreeAdapterMap['element']
 export function sharedStaffMailboxes(html: string): string[] {
-  if (!/<article\b/i.test(html) || !/<footer\b/i.test(html)) return []
-  const sections = htmlContainers(visibleMarkup(revealEmails(html)), SECTIONS)
-  if (sections.filter(s => s.name === 'article').length < 2 || !sections.some(s => s.name === 'footer')) return []
-  const plain = (markup: string) => decode(stripHtml(markup)).replace(/\s+/g, ' ').trim()
-  const mailboxes = (markup: string) => {
-    const out = new Set((plain(markup).match(MAILBOX) ?? []).map(a => a.toLowerCase()))
-    for (const link of markup.matchAll(/<a\b[^>]*?\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi)) {
+  if (!/<footer\b/i.test(html)) return []
+  const markup = visibleMarkup(revealEmails(html))
+  const plain = (fragment: string) => decode(stripHtml(fragment)).replace(/\s+/g, ' ').trim()
+  const outer = (el: MarkupElement) => el.sourceCodeLocation ? markup.slice(el.sourceCodeLocation.startOffset, el.sourceCodeLocation.endOffset) : ''
+  const mailboxes = (fragment: string) => {
+    const out = new Set((plain(fragment).match(MAILBOX) ?? []).map(a => a.toLowerCase()))
+    for (const link of fragment.matchAll(/<a\b[^>]*?\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi)) {
       const href = decode(link[1] ?? link[2] ?? link[3] ?? '').trim()
       if (!/^mailto:/i.test(href)) continue
       let recipients: string[]
@@ -372,19 +377,41 @@ export function sharedStaffMailboxes(html: string): string[] {
     }
     return out
   }
-  const person = (article: string) => {
-    const heading = htmlContainers(article, HEADINGS)[0]
-    const name = heading ? plain(heading.body).split(',')[0].trim() : ''
+  const person = (heading: string) => {
+    const name = plain(heading).split(',')[0].trim()
     if (!isPersonName(name)) return null
     const words = name.replace(/^(?:dr|mr|mrs|ms|mx|prof)\.?\s+/i, '').toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '')
       .split(/[^\p{L}]+/u).filter(w => w.length > 1)
     return words.length >= 2 ? `${words[0]} ${words.at(-1)}` : words.join(' ')
   }
-  const footer = new Set(sections.filter(s => s.name === 'footer').flatMap(s => [...mailboxes(s.body)]))
+  const parent = new Map<MarkupElement, MarkupElement | null>(), footers: MarkupElement[] = [], named: { heading: MarkupElement; who: string; rank: number }[] = []
+  const stack: { node: MarkupNode; up: MarkupElement | null; sectioned: boolean; inFooter: boolean }[] =
+    [{ node: parse(markup, { sourceCodeLocationInfo: true }) as MarkupNode, up: null, sectioned: false, inFooter: false }]
+  for (let visited = 0; stack.length && ++visited <= 50_000; ) {
+    const { node, up, sectioned, inFooter } = stack.pop()!
+    let here = up, inSection = sectioned, footer = inFooter
+    if ('tagName' in node) {
+      parent.set(node, up); here = node
+      if (node.tagName === 'footer') { if (!sectioned) footers.push(node); footer = true }
+      else if (!inFooter && /^h[1-6]$/.test(node.tagName)) { const who = person(outer(node)); if (who) named.push({ heading: node, who, rank: Number(node.tagName[1]) }) }
+      if (SECTIONING.has(node.tagName)) inSection = true
+    }
+    if ('childNodes' in node) for (let i = node.childNodes.length - 1; i >= 0; i--) stack.push({ node: node.childNodes[i], up: here, sectioned: inSection, inFooter: footer })
+  }
+  if (!footers.length || named.length < 2) return []
+  const ancestors = function* (el: MarkupElement) { for (let p = parent.get(el); p; p = parent.get(p)) yield p }
+  const ranksIn = new Map<MarkupElement, number[]>(), holdsFooter = new Set<MarkupElement>()
+  for (const { heading, rank } of named) for (const p of ancestors(heading)) ranksIn.set(p, [...ranksIn.get(p) ?? [], rank])
+  for (const footer of footers) for (const p of ancestors(footer)) holdsFooter.add(p)
+  const footerMail = new Set(footers.flatMap(footer => [...mailboxes(outer(footer))]))
   const people = new Map<string, Set<string>>()
-  for (const section of sections) {
-    const who = section.name === 'article' ? person(section.body) : null
-    if (who) for (const address of mailboxes(section.body)) if (footer.has(address)) people.set(address, (people.get(address) ?? new Set()).add(who))
+  for (const { heading, who, rank } of named) {
+    let section = heading
+    for (const p of ancestors(heading)) {
+      if (p.tagName === 'body' || p.tagName === 'html' || (ranksIn.get(p) ?? []).filter(r => r <= rank).length !== 1 || holdsFooter.has(p)) break
+      section = p
+    }
+    for (const address of mailboxes(outer(section))) if (footerMail.has(address)) people.set(address, (people.get(address) ?? new Set()).add(who))
   }
   return [...people].filter(([, who]) => who.size >= 2).map(([address]) => address)
 }

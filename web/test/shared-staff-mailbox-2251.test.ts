@@ -63,6 +63,44 @@ test('owner ruling: a staff mailbox the page does not share between people stays
   }
 })
 
+// The same ruling when a site builds its staff cards from div or list items, or nests sections, instead of articles.
+const card = (tag: string, name: string, role: string, address = shared) => `<${tag} class="card"><h3>${name}</h3><p>${role}</p>${mail(address)}</${tag}>`
+const nested = (address = shared) => `<section><h2>Our people</h2><section><h3>Alex Ellis, Director</h3><p>${mail(address)}</p></section>` +
+  `<section><div class="inner"><h3>Casey Ward</h3><p>Manager</p><p>${mail(shared)}</p></div></section></section>`
+
+test('owner ruling: a mailbox shared by two named staff and the footer is neither person’s email in div, list and nested-section layouts', () => {
+  const layouts: [string, string][] = [
+    ['div cards', `<div class="grid">${card('div', 'Alex Ellis', 'Director')}${card('div', 'Casey Ward', 'Manager')}</div>${footer()}`],
+    ['list items', `<ul class="team">${card('li', 'Alex Ellis', 'Director')}${card('li', 'Casey Ward', 'Manager')}</ul>${footer()}`],
+    ['nested sections', nested() + footer()],
+    ['cards with a lower-rank subheading and the mailbox beside the photo', `<section><h2>Our people</h2>` +
+      `<article><div class="body"><h3>Alex Ellis, Director</h3><h4>Member of the Lakeside Guild</h4></div><div class="media">${mail(shared)}</div></article>` +
+      `<article><div class="body"><div><h3>Casey Ward, Manager</h3></div><p>${mail(shared)}</p></div></article></section>${footer()}`],
+  ]
+  for (const [what, html] of layouts) {
+    for (const [person, title] of [['Alex Ellis', 'Director'], ['Casey Ward', 'Manager']]) {
+      const result = verifyContact(lead, proposed(person, title), new Map([[team, page(`<title>Harbor Works team</title><p>${intro}</p>${html}`)]]))
+      assert.equal(result.person, person, `${what}: the person on the staff page is still verified`)
+      assert.equal(result.email, null, `${what}: ${person} is not given the company's shared mailbox`)
+    }
+  }
+})
+
+test('owner ruling: in div, list and nested-section layouts a staff mailbox the page does not share stays that person’s email', () => {
+  const pages: [string, string][] = [
+    ['one div card and the footer', card('div', 'Alex Ellis', 'Director') + footer()],
+    ['two list items and no footer', `<ul>${card('li', 'Alex Ellis', 'Director')}${card('li', 'Casey Ward', 'Manager')}</ul>`],
+    ['two div cards and a footer that prints a different address', card('div', 'Alex Ellis', 'Director') + card('div', 'Casey Ward', 'Manager') + footer(`office@${domain}`)],
+    ['a hidden second div card', card('div', 'Alex Ellis', 'Director') + `<div hidden>${card('div', 'Casey Ward', 'Manager')}</div>` + footer()],
+    ['the same person in two list items', `<ul>${card('li', 'Alex Ellis', 'Director')}${card('li', 'Alex J. Ellis', 'Director')}</ul>` + footer()],
+    ['a staff card inside the footer', card('div', 'Alex Ellis', 'Director') + `<footer>${card('div', 'Casey Ward', 'Manager')}<p>Harbor Works</p>${mail(shared)}</footer>`],
+  ]
+  for (const [what, html] of pages) {
+    const result = verifyContact(lead, proposed('Alex Ellis', 'Director'), new Map([[team, page(`<title>Harbor Works team</title>${html}`)]]))
+    assert.equal(result.email, shared, what)
+  }
+})
+
 test('owner ruling: after research recovery the website read keeps the shared mailbox as the company contact beside the person', async t => {
   const previous = process.env.SITECRAWL_ENABLED
   process.env.SITECRAWL_ENABLED = '1'
