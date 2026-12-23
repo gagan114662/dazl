@@ -203,6 +203,9 @@ export function personalTransport(turn: ReturnType<typeof cliTurn>) {
     signal.throwIfAborted()
     try {
       if (req.url === sources + '/' && req.method === 'GET') return new Response(null)
+      // The adapter serves only POST /search and the root. Any other GET is a 404, which the app reads as no company data; the
+      // gateway token is never sent to the search host (the auth check below would otherwise stop the whole case as wrong_route).
+      if (req.method === 'GET' && req.url.startsWith(sources + '/')) return new Response(null, { status: 404 })
       if (searchRequest) {
         const { queries, locale } = await req.json()
         if (Array.isArray(queries) && queries.length === 0) return Response.json({ error: 'invalid_queries' }, { status: 400 })

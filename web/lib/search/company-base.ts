@@ -12,6 +12,8 @@ export interface ListedCompany { id: string; name: string; category: string | nu
 export interface TeamOnSite { people: { name: string; title: string | null; email: string | null }[]; emails: string[] }
 export const LIST_ATTRIBUTION = 'Overture Maps Foundation, overturemaps.org'
 export const LIST_PAGE = 50
+/** The most companies the search host sends in one answer (MAX_PAGE in ops/company_base.py, which refuses a larger ask). */
+export const HOST_PAGE = 400
 /** How many of the best companies the search takes for its research. */
 const FOR_RESEARCH = 400
 const MAX_PLACES = 6
