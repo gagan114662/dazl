@@ -9,6 +9,7 @@ const provider: Provider = {
   research: async () => { throw new Error('unexpected research request') },
   configuredModel: () => SUBSCRIPTION_MODEL,
   complete: async () => reading,
+  completeDetailed: async () => ({ text: reading, model: SUBSCRIPTION_MODEL, usage: { input_tokens: 100, output_tokens: 100 } }),
 }
 
 export const signalProviders = { anthropic: provider, openai: provider }

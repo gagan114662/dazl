@@ -105,7 +105,7 @@ test('#2084: unreviewed signals absent from the request do not trigger a reading
   const s = await scanOf(w, 'unreviewed-reading', (db, id) => {
     db.prepare('UPDATE scan_jobs SET icp=?, icp_inferred=1 WHERE id=?').run(JSON.stringify({ summary: 'Audience', ...filters }), id)
   })
-  const provider = { ...signalProviders.anthropic, complete: async () => { throw new Error('unexpected reading') } }
+  const provider = { ...signalProviders.anthropic, completeDetailed: async () => { throw new Error('unexpected reading') } }
   let received: string | undefined
   let discoveryCalls = 0
   try {
@@ -132,7 +132,7 @@ test('#2084: a reclaimed search keeps reviewed signals without a second reading'
     db.prepare('UPDATE scan_jobs SET icp=?, icp_inferred=4 WHERE id=?').run(JSON.stringify({ summary: 'Confirmed audience', ...filters }), id)
   })
   s.db.prepare('UPDATE scan_jobs SET attempts=2 WHERE id=?').run(s.id)
-  const provider = { ...signalProviders.anthropic, complete: async () => { throw new Error('unexpected reading') } }
+  const provider = { ...signalProviders.anthropic, completeDetailed: async () => { throw new Error('unexpected reading') } }
   let received: string[] | undefined
   try {
     await withEnv({ DAZL_HERMES_SEARCH: '0' }, async () => {
@@ -151,7 +151,7 @@ test('#2084: a reclaimed search keeps reviewed signals without a second reading'
 })
 
 for (const [label, provider] of [
-  ['an uncharged reading failure', { ...signalProviders.anthropic, complete: async () => { throw new ProviderError('retry', 'subscription_link_unavailable', 'none') } }],
+  ['an uncharged reading failure', { ...signalProviders.anthropic, completeDetailed: async () => { throw new ProviderError('retry', 'subscription_link_unavailable', 'none') } }],
   ['an unavailable completion', { research: signalProviders.anthropic.research }],
 ] as const) {
   test(`#2084: ${label} leaves the reviewed signal available to discovery`, async () => {
@@ -189,7 +189,7 @@ for (const [label, failure, error] of [
     const s = await scanOf(w, 'reviewed-reading-stop', (db, id) => {
       db.prepare('UPDATE scan_jobs SET icp=?, icp_inferred=4 WHERE id=?').run(JSON.stringify({ summary: 'Confirmed audience', ...filters }), id)
     })
-    const provider = { ...signalProviders.anthropic, complete: async () => { throw failure } }
+    const provider = { ...signalProviders.anthropic, completeDetailed: async () => { throw failure } }
     let discovered = false
     try {
       await withEnv({ DAZL_HERMES_SEARCH: '0' }, async () => {

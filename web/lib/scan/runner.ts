@@ -3,7 +3,7 @@ import { runClaudeWebSearch, ClaudeSearchError, CLAUDE_SEARCH_MODEL, CLAUDE_COMP
 import { skipKinds } from '../search/skip-kinds.ts'
 import { tableExists } from '../outreach/send-budget.ts'
 import { scanModelProviders } from '../llm/subscription-provider.ts'
-import { onChatgptTest, withChatgptTestIn } from '../llm/chatgpt-test.ts'
+import { CODEX_MODEL, onChatgptTest, withChatgptTestIn } from '../llm/chatgpt-test.ts'
 import { reviewedCriteria } from './brief-parts.ts'
 import { modelSignalReadingFits, readModelSignals, signalInterpretationGuidance } from './signal-model.ts'
 import { hermesSearchEnabled, runHermesDiscovery, seenPage } from '../search/hermes-search.ts'
@@ -87,7 +87,7 @@ import { extractionNote } from './extraction-note.ts'
 import { canonicalUrl, limits as tfLimits, migrateTinyfish, pickFetchUrls, isLoginWalled, queryPlan, queryPrompt, windowAfter, tfFetch, tfFetchMany, tfSearch, tinyfishEnabled, sanitizeQueries, toEvidence, focusTerms, withGeography } from '../search/tinyfish.ts'
 import { buyerSourceCitation, companyHostsFromSearch, crawlConcurrency, crawlJob, defaultGet, hostNamesFor, MAX_SITES_PER_SCAN, ownSiteHost, sitecrawlEnabled, TECH_AUDIT } from '../connectors/sitecrawl.ts'
 import { freeCompanySitesDetailed, siteCompanyKey } from '../connectors/free-site-finder.ts'
-import { effectiveCapUsd, noteAccountLimitRefusal, reserveScanSpend, scanSpendContext, scanSpendRow, spendAttemptLimit, spendAttemptRejected, spendAttemptUncertain } from './spend-cap.ts'
+import { effectiveCapUsd, noteAccountLimitRefusal, reserveScanSpend, scanSpendContext, scanSpendRow, servedCostUsd, spendAttemptLimit, spendAttemptRejected, spendAttemptUncertain } from './spend-cap.ts'
 import { captureError } from '../ops/errors.ts'
 import { credentialStore, withModelKeyOwner } from '../ops/model-credential.ts'
 import { reportScanFailure } from './failure-report.ts'
@@ -2117,11 +2117,19 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     // The reading must fit above the room needed for the search's current budget tier.
     const spareUsd = roomAboveBudgetUsd(signalRoom)
     const model = signalModel
-    const complete: Provider['complete'] = profileProvider.complete && (async (k, prompt, f, max = 10) => {
+    const complete: Provider['complete'] = profileProvider.completeDetailed && (async (k, prompt, f, max = 10) => {
       // The counted-token guard applies this margin; estimating one token per UTF-8 byte covers its reservation.
       const worstUsd = (() => { try { return callCostUsd(model, Math.ceil(Buffer.byteLength(prompt) * COUNT_FACTOR), max) } catch { return Infinity } })()
-      if (!(worstUsd <= spareUsd)) throw new Error('signal_reading_no_room')
-      return profileProvider.complete!(k, prompt, f, max)
+      const engine = leadEngine === undefined ? leadEngineConfig() : leadEngine
+      const couldUseEngine = !!engine && spendGuards.length === 0 && trialReserveUsd === null && !onChatgptTest() && signalRoom >= ENGINE_MIN_ROOM_USD
+      const searchHold = searchReserveUsd(job, signalRoom, couldUseEngine, false)
+      const ownerRoom = ctx?.accountLimits ? await sharedPool(ctx.db, ctx.tenantId, ctx.accountLimits).headroom?.().catch(() => -Infinity) : Infinity
+      if (!(worstUsd <= spareUsd) || !(await optionalCallHasRoom(spendGuards, worstUsd)) ||
+          !(await poolRoomFor(spendGuards, worstUsd + searchHold)) || !(typeof ownerRoom === 'number' && ownerRoom >= worstUsd + searchHold)) throw new Error('signal_reading_no_room')
+      const result = await profileProvider.completeDetailed!(k, prompt, f, max)
+      if (!(onChatgptTest() && result.model === CODEX_MODEL) && servedCostUsd(result.model, result.usage) === null) throw new ProviderError('retry', 'signal_reading_usage_unknown', 'uncertain')
+      if (result.stop === 'refusal') throw new ProviderError('retry', 'signal_reading_refused', 'rejected')
+      return result.text
     })
     try {
       await assertOwned(scanDb, job)

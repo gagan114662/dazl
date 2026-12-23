@@ -257,9 +257,9 @@ test('#2084: an optional signal reading cannot consume the engine start window',
   const icp = JSON.stringify({ summary: job.query, signals: recordedSignalWords, exclude: [] })
   db.prepare('UPDATE scan_jobs SET icp=?, icp_inferred=4 WHERE id=?').run(icp, id)
   let at = 5_000_000, readings = 0
-  const provider = { ...signalProviders.anthropic, complete: async (...args: Parameters<NonNullable<typeof signalProviders.anthropic.complete>>) => {
+  const provider = { ...signalProviders.anthropic, completeDetailed: async (...args: Parameters<NonNullable<typeof signalProviders.anthropic.completeDetailed>>) => {
     readings++; at += 6_000
-    return signalProviders.anthropic.complete!(...args)
+    return signalProviders.anthropic.completeDetailed!(...args)
   } }
   const e = engine({ views: [viewMeasured({ leads: [] })] })
   try {
@@ -278,9 +278,9 @@ test('#2084: a timed built-in search keeps its time for discovery instead of an 
   db.prepare('UPDATE scan_jobs SET icp=?, icp_inferred=4 WHERE id=?').run(icp, id)
   let at = 5_000_000, readings = 0, searches = 0
   let reviewed: string[] | undefined
-  const provider = { ...signalProviders.anthropic, complete: async (...args: Parameters<NonNullable<typeof signalProviders.anthropic.complete>>) => {
+  const provider = { ...signalProviders.anthropic, completeDetailed: async (...args: Parameters<NonNullable<typeof signalProviders.anthropic.completeDetailed>>) => {
     readings++; at += 90_000
-    return signalProviders.anthropic.complete!(...args)
+    return signalProviders.anthropic.completeDetailed!(...args)
   } }
   try {
     const result = await runJob(db, { ...job, icp }, { master, discover: true, enrichImpl: null, leadEngine: null,

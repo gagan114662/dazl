@@ -15,7 +15,7 @@ const TRIAL = { DAZL_TRIAL_ANTHROPIC_KEY: 'sk-ant-fixture-operator', DAZL_TRIAL_
 const ANTHROPIC = 'https://api.anthropic.com/v1/messages'
 type Path = 'subscription' | 'built-in'
 // recorded: the reading is answered; lost: it was sent and no answer came back, so it may have been billed.
-type Answer = 'recorded' | 'lost'
+type Answer = 'recorded' | 'lost' | 'missing-usage' | 'refusal'
 
 interface Trial {
   outcome: string; error: string | null; budget: unknown
@@ -28,7 +28,7 @@ interface Trial {
   ledger: { kind: string; status: string }[]
 }
 
-async function trialSearch(path: Path, reserveUsd: string, signals: string[], answer: Answer = 'recorded'): Promise<Trial> {
+async function trialSearch(path: Path, reserveUsd: string, signals: string[], answer: Answer = 'recorded', extraEnv: Record<string, string> = {}): Promise<Trial> {
   const w = world({ companies: 30, usage: call => call.kind === 'buyer_research_turn' ? costing(0.03) : costing(0.003) })
   const t: Trial = { outcome: '', error: null, budget: undefined, readings: [], after: [], unexpected: [], researched: 0, searches: [], guidance: [], reviewed: [], plans: [], ledger: [] }
   const lost = () => Promise.reject(new TypeError('fetch failed'))
@@ -40,7 +40,7 @@ async function trialSearch(path: Path, reserveUsd: string, signals: string[], an
     if (url.href === GATEWAY && body && body.response_kind === undefined) {
       t.readings.push(String(body.prompt))
       if (answer === 'lost') return lost()
-      return Response.json({ text: recordedReading, model: 'claude-sonnet-4-6', usage: { ...costing(0.003), cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } })
+      return Response.json({ text: recordedReading, model: 'claude-sonnet-4-6', ...(answer === 'missing-usage' ? {} : { usage: { ...costing(0.003), cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } }), ...(answer === 'refusal' ? { stop_reason: 'refusal' } : {}) })
     }
     if (body?.response_kind === 'buyer_company_plan') t.plans.push(String(body.prompt))
     return w.fetch(input, init)
@@ -51,12 +51,12 @@ async function trialSearch(path: Path, reserveUsd: string, signals: string[], an
     if (url.href !== ANTHROPIC) { t.unexpected.push(url.href); return new Response(null, { status: 404 }) }
     t.readings.push(String((JSON.parse(String(init?.body)) as { messages: { content: string }[] }).messages[0].content))
     if (answer === 'lost') return lost()
-    return Response.json({ id: 'msg_fixture', type: 'message', model: 'claude-sonnet-4-5', content: [{ type: 'text', text: recordedReading }], stop_reason: 'end_turn', usage: costing(0.003) })
+    return Response.json({ id: 'msg_fixture', type: 'message', model: 'claude-sonnet-4-5', content: [{ type: 'text', text: recordedReading }], stop_reason: answer === 'refusal' ? 'refusal' : 'end_turn', ...(answer === 'missing-usage' ? {} : { usage: costing(0.003) }) })
   }) as typeof fetch
   const real = globalThis.fetch
   if (path === 'subscription') globalThis.fetch = gateway
   try {
-    await withEnv({ ...TRIAL, DAZL_TRIAL_SCAN_RESERVE_USD: reserveUsd, DAZL_HERMES_SEARCH: path === 'subscription' ? '1' : '0', DAZL_SEARCH_RESEARCH_PARALLEL: '1' }, async () => {
+    await withEnv({ ...TRIAL, DAZL_TRIAL_SCAN_RESERVE_USD: reserveUsd, DAZL_HERMES_SEARCH: path === 'subscription' ? '1' : '0', DAZL_SEARCH_RESEARCH_PARALLEL: '1', ...extraEnv }, async () => {
       const scan = await scanOf(w, 'acct-free', (db, id) => {
         db.prepare("UPDATE scan_jobs SET funded_by = 'trial', icp = ?, icp_inferred = 4 WHERE id = ?")
           .run(JSON.stringify({ summary: 'Confirmed audience', signals, exclude: ['Suppliers'] }), id)
@@ -107,6 +107,17 @@ for (const path of ['subscription', 'built-in'] as const) {
   }
 }
 
+test('#2084: account headroom reserved for a built-in search is not spent on an optional reading', async () => {
+  const env = { DAZL_OWNER_DAY_MAX_USD: '1.50' }
+  const plain = await trialSearch('built-in', '5', grammarSignals, 'recorded', env)
+  const unread = await trialSearch('built-in', '5', recordedSignalWords, 'recorded', env)
+  assert.deepEqual([plain.outcome, plain.error], ['done', null])
+  assert.ok(plain.searches.length > 0)
+  assert.deepEqual([unread.outcome, unread.error, unread.readings.length], ['done', null, 0])
+  assert.deepEqual(unread.searches, plain.searches)
+  assert.deepEqual(unread.reviewed[0], recordedSignalWords)
+})
+
 test('#2084: a multilingual reading leaves room for the counted-token guard margin', async () => {
   const unread = await trialSearch('subscription', '0.7852', recordedSignalWords)
   assert.deepEqual([unread.outcome, unread.error, unread.budget, unread.readings.length], ['done', null, 'small', 0])
@@ -130,6 +141,17 @@ for (const path of ['subscription', 'built-in'] as const) {
       assert.ok(unread.plans[0].includes('"interpretation":"Opening a new location"'))
     }
   })
+}
+
+for (const path of ['subscription', 'built-in'] as const) {
+  for (const [answer, error] of [['missing-usage', 'accounting_uncertain'], ['refusal', 'provider_rejected']] as const) {
+    test(`#2084: a ${path} reading with ${answer} stops before paid discovery`, async () => {
+      const t = await trialSearch(path, '1.00', recordedSignalWords, answer)
+      assert.deepEqual([t.outcome, t.error, t.readings.length], ['failed', error, 1])
+      assert.deepEqual(t.after, [])
+      assert.deepEqual([t.researched, t.searches.length, t.plans.length], [0, 0, 0])
+    })
+  }
 }
 
 // A reading that was sent and never answered may have been billed: the trial ends as uncertain and nothing more is sent.
