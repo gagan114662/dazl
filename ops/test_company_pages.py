@@ -3,11 +3,17 @@
 Each page here is the shape a real site sent, with its company's name, address, phone and email replaced by example ones.
 """
 import asyncio
+import os
 import socket
+import stat
+import subprocess
+import sys
 import tempfile
+import threading
 import unittest
 from functools import partial
 from pathlib import Path
+from unittest import mock
 
 import aiohttp
 from aiohttp import web
@@ -220,14 +226,35 @@ class Sites(unittest.TestCase):
         root = f'http://localhost:{port}'
         self.assertEqual([p['url'] for p in result['pages']], [f'{root}/', f'{root}/meet-the-team/', f'{root}/contact/', f'{root}/aboutus.html'])
 
+    def test_a_german_sites_legal_notice_team_and_contact_pages_are_read_before_its_about_page(self):
+        # A German, Austrian or Swiss company must publish an Impressum: who runs it, its address, phone and email. Its links name its
+        # pages in German, so none of them was read beside the home page.
+        links = ['/leistungen/', '/ueber-uns/', '/kontakt/', '/impressum/', '/datenschutz/', '/unser-team/']
+        home = '<html><body><p>Steuerberatung seit 1998.</p>' + ''.join(f'<a href="{link}">{link}</a>' for link in links) + '</body></html>'
+        page = '<html><body><p>Eine Seite der Kanzlei.</p></body></html>'
+        result, port = read({'/': (200, home, {}), **{link: (200, page, {}) for link in links}}, '/')
+        root = f'http://localhost:{port}'
+        self.assertEqual([p['url'] for p in result['pages']], [f'{root}/', f'{root}/impressum/', f'{root}/unser-team/', f'{root}/kontakt/'])
+
+    def test_legal_notice_team_about_and_contact_pages_are_named_in_the_languages_the_contact_crawler_reads(self):
+        site = 'https://firma.example'
+        named = ['/imprint/', '/legal-notice/', '/mentions-legales/', '/mentions-l%C3%A9gales/', '/aviso-legal/', '/note-legali/',
+                 '/colofon/', '/notre-%C3%A9quipe/', '/l%27equipe/', '/nuestro-equipo/', '/ons-team/', '/ansprechpartner/', '/mitarbeiter/',
+                 '/who-we-are/', '/leadership/', '/contactez-nous/', '/contacto/', '/contato/', '/contatti/', '/get-in-touch/',
+                 '/%C3%BCber-uns/', '/qui-sommes-nous/', '/quienes-somos/', '/sobre-nosotros/', '/chi-siamo/', '/quem-somos/', '/over-ons/',
+                 '/اتصل-بنا/', '/من-نحن/', '/فريقنا/']
+        not_named = ['/kontaktlinsen/', '/equipos-deportivos/', '/sobre-ruedas/', '/blog/impressum-fuer-blogger/', '/legal/', '/teamwork/']
+        self.assertEqual([path for path in named if pages.team_links(f'<a href="{path}">a</a>', site + '/') != [site + path]], [])
+        self.assertEqual([path for path in not_named if pages.team_links(f'<a href="{path}">a</a>', site + '/')], [])
+
     def test_a_listed_page_that_moved_with_its_company_and_is_gone_there_is_read_from_the_new_sites_root(self):
-        # The gone page's root is asked on the site that answered it: the listed name can be the company's old domain.
+        # The gone page's root is asked on the site that answered it: the listed host can be an older one of the company's own domain.
         home = (FIRST + REST).decode()
-        result, _ = read({'accounting-firm.co.uk/services/contactus': (301, '', {'Location': 'http://accounting-firm.com/services/contactus'}),
-                          'accounting-firm.co.uk/': (200, '<html><body><p>This site has moved.</p></body></html>', {}),
-                          'accounting-firm.com/': (200, home, {})}, '/services/contactus', host='accounting-firm.co.uk')
-        self.assertEqual((result['status'], result['url'], result['pages'][0]), ('read', 'http://accounting-firm.com/',
-                                                                                 {'url': 'http://accounting-firm.com/', 'html': home}))
+        result, _ = read({'old.accounting-firm.example/services/contactus': (301, '', {'Location': 'http://www.accounting-firm.example/services/contactus'}),
+                          'old.accounting-firm.example/': (200, '<html><body><p>This site has moved.</p></body></html>', {}),
+                          'www.accounting-firm.example/': (200, home, {})}, '/services/contactus', host='old.accounting-firm.example')
+        self.assertEqual((result['status'], result['url'], result['pages'][0]), ('read', 'http://www.accounting-firm.example/',
+                                                                                 {'url': 'http://www.accounting-firm.example/', 'html': home}))
 
     def test_a_site_that_moved_to_another_owners_domain_keeps_no_page_and_says_why(self):
         # 2 of the 3 redirect chains past five on the 1,000 list ended on another owner's spam page; a sold or parked domain lands on a
@@ -239,6 +266,18 @@ class Sites(unittest.TestCase):
         self.assertEqual(result, {'status': 'moved', 'url': 'http://accounting-firm.ca/', 'pages': []})
         self.assertEqual(log, ['accounting-firm.ca/robots.txt', pages.GAP, 'accounting-firm.ca/'])
 
+    def test_a_site_that_moved_to_its_name_under_another_ending_keeps_no_page_and_one_that_moved_within_its_own_domain_is_read(self):
+        # Review of #2564: a same name under another ending is not the listed company's by that alone; 7 of the 1,000 sites moved so.
+        home = (FIRST + REST).decode()
+        log = []
+        result, _ = read({'accounting-firm.co.uk/': (301, '', {'Location': 'http://accounting-firm.com/'}), 'accounting-firm.com/': (200, home, {})},
+                         '/', host='accounting-firm.co.uk', log=log)
+        self.assertEqual(result, {'status': 'moved', 'url': 'http://accounting-firm.co.uk/', 'pages': []})
+        self.assertEqual(log, ['accounting-firm.co.uk/robots.txt', pages.GAP, 'accounting-firm.co.uk/'])
+        result, _ = read({'accounting-firm.example/': (301, '', {'Location': 'http://en.accounting-firm.example/'}),
+                          'en.accounting-firm.example/': (200, home, {})}, '/', host='accounting-firm.example')
+        self.assertEqual(result, {'status': 'read', 'url': 'http://en.accounting-firm.example/',
+                                  'pages': [{'url': 'http://en.accounting-firm.example/', 'html': home}]})
 
     def test_a_site_that_answers_only_over_http_is_read_over_http(self):
         # A hand check of 30 sites that a 523-site run left unread found 6 that answer only over http. A website listed with no scheme
@@ -305,6 +344,15 @@ class Manners(unittest.TestCase):
         # A site that asks for more than a minute between requests is taken as asking not to be read.
         self.assertEqual((result['status'], too_slow), ('robots_delay', [f'localhost:{too_slow_port}/robots.txt']))
 
+    def test_the_longest_matching_rule_wins_for_our_group_and_its_delay_is_read(self):
+        robots = pages.Robots('User-agent: *\nDisallow: /\n\nUser-agent: dazl\nAllow: /\nDisallow: /private\nAllow: /private/contact$\n'
+                              'Disallow: /*.pdf$\nCrawl-delay: 7\n')
+        self.assertEqual([robots.allows(p) for p in ('/', '/kontakt/', '/private/x', '/private/contact', '/private/contact/x', '/a/b.pdf')],
+                         [True, True, False, True, False, False])
+        self.assertEqual(robots.delay, 7)
+        self.assertFalse(pages.Robots('User-agent: *\nDisallow: /\n').allows('/contact'))
+        self.assertTrue(pages.Robots('User-agent: otherbot\nDisallow: /\n').allows('/contact'))
+
 
 class Safety(unittest.TestCase):
     def test_a_website_on_this_computers_own_addresses_is_never_asked(self):
@@ -319,6 +367,107 @@ class Safety(unittest.TestCase):
 
         self.assertEqual((asyncio.run(go()), asked), (['not_public', 'not_public'], []))
 
+    def test_an_own_address_written_in_digits_the_client_reads_as_an_address_is_never_asked(self):
+        # Review of #2564: full-width digits are not an address to ipaddress but are 127.0.0.1 to the client, which then connects
+        # without asking the resolver; a leading zero makes a part octal (012.0.0.1 is 10.0.0.1).
+        asked = []
+
+        async def go():
+            async with serve({'/': (200, (FIRST + REST).decode(), {})}, asked) as server:
+                async with pages.Web() as reader:
+                    return [(await pages.read_site(f'http://{host}:{server.port}/', reader.fetch))['status']
+                            for host in ('１２７.0.0.1', '127。0。0。1', '012.0.0.1', '127.1')]
+
+        self.assertEqual((asyncio.run(go()), asked), (['not_public'] * 4, []))
+
+
+class Owners(unittest.TestCase):
+    def test_a_hosts_owner_is_its_registrable_domain_by_the_public_suffix_list_private_suffixes_included(self):
+        # Review of #2564: the company base's grouping rule took any name of three letters or fewer for a domain ending, so en.abc and
+        # en.xyz read as one owner and abc's own en. and www2. hosts as another's; and two sites on one host's suffix are two owners.
+        self.assertEqual([pages.registrable(h) for h in ('en.abc.example', 'www2.abc.example', 'shop.example.co.uk', 'bakery-one.github.io',
+                                                          'www.bakery-two.github.io', 'github.io')],
+                         ['abc.example', 'abc.example', 'example.co.uk', 'bakery-one.github.io', 'bakery-two.github.io', 'github.io'])
+        self.assertEqual([pages.same_owner(a, b) for a, b in (('abc.example', 'en.abc.example'), ('abc.example', 'www2.abc.example'),
+                                                              ('en.abc.example', 'en.xyz.example'), ('bakery-one.github.io', 'bakery-two.github.io'),
+                                                              ('example.co.uk', 'example.com'))],
+                         [True, True, False, False, False])
+
+
+class Pacing(unittest.TestCase):
+    def test_two_sites_of_one_domain_read_at_once_are_asked_one_request_at_a_time_a_gap_apart_and_another_domain_is_not_held(self):
+        # Review of #2564: each read_site keeps its own requests GAP apart, but two branches' hosts under one chain's domain, read
+        # at once, would reach that domain's server together.
+        asked = {}
+
+        async def answer(session, url):
+            loop = asyncio.get_running_loop()
+            asked[url] = [loop.time()]
+            await asyncio.sleep(0.05)
+            asked[url].append(loop.time())
+            return pages.Page(url, 200, 'text/html', (FIRST + REST).decode(), None)
+
+        async def run():
+            with mock.patch.object(pages, 'fetch', answer), mock.patch.object(pages, 'GAP', 0.3):
+                async with pages.Web() as web:
+                    await asyncio.gather(*(web.fetch(u) for u in ('https://north.chain.example/', 'https://south.chain.example/',
+                                                                  'https://other.example/')))
+        asyncio.run(run())
+        (first, second), other = sorted((asked['https://north.chain.example/'], asked['https://south.chain.example/'])), asked['https://other.example/']
+        self.assertGreaterEqual(second[0] - first[1], 0.3 - 0.01)
+        self.assertLess(other[0] - first[0], 0.05)
+
+
+class HostileAndHandWritten(unittest.TestCase):
+    def test_a_robots_txt_saved_with_a_byte_order_mark_is_obeyed(self):
+        # Windows editors start a file with one; it hid the first line, so the group it opens was read as no rule at all.
+        self.assertFalse(pages.Robots('\ufeffUser-agent: *\nDisallow: /\n').allows('/'))
+
+    def test_a_rule_and_a_path_are_compared_percent_encoded_however_each_is_written(self):
+        # RFC 9309, 2.2.2. A German site's /über-uns/ is linked raw and ruled encoded, or the other way round.
+        for rule in ('/über-uns/', '/%C3%BCber-uns/', '/%c3%bcber-uns/'):
+            robots = pages.Robots(f'User-agent: *\nDisallow: {rule}\n')
+            self.assertEqual([robots.allows(p) for p in ('/über-uns/', '/%C3%BCber-uns/', '/%c3%bcber-uns/', '/kontakt/')],
+                             [False, False, False, True], rule)
+
+    def test_a_rule_of_many_wildcards_is_answered_at_once(self):
+        # As a regular expression it backtracked for minutes, holding every other site's read.
+        code = ('import company_pages as p\n'
+                'assert p.Robots("User-agent: *\\nDisallow: /" + "*a" * 12 + "*b\\n").allows("/" + "a" * 200)\n')
+        subprocess.run([sys.executable, '-c', code], check=True, timeout=10, cwd=Path(__file__).resolve().parent)
+
+    def test_a_site_that_rate_limits_its_robots_txt_is_not_asked_for_a_page(self):
+        # 429 is a 4xx that says slow down, not that there is no file.
+        log = []
+        result, port = read({'/robots.txt': (429, 'Too many requests', {}), '/': (200, (FIRST + REST).decode(), {})}, '/', log=log)
+        self.assertEqual((result['status'], log), ('robots_error', [f'localhost:{port}/robots.txt']))
+
+    def test_a_charset_that_is_not_a_web_charset_is_not_used(self):
+        # Python decodes punycode in time that grows with the square of the page's length, and idna only strictly.
+        raw = 'Bäckerei-abc'.encode()
+        self.assertEqual([pages.decode(raw, name) for name in ('punycode', 'idna', 'undefined')], ['Bäckerei-abc'] * 3)
+
+    def test_links_written_without_quotes_with_spaces_or_with_character_references_are_read(self):
+        # HTML minifiers drop the quotes; some site builders write an umlaut as a character reference.
+        site = 'https://firma.example'
+        for tag, path in (('<a href=/impressum/>a</a>', '/impressum/'), ('<a HREF = "/kontakt/">a</a>', '/kontakt/'),
+                          ('<a href="/&#252;ber-uns/">a</a>', '/über-uns/'), ("<a href='/contact/#form'>a</a>", '/contact/')):
+            self.assertEqual(pages.team_links(tag, site + '/'), [site + path], tag)
+
+
+    def test_a_listed_website_that_is_no_address_says_so_instead_of_ending_the_run(self):
+        # The list's websites are as their sources wrote them; one unclosed bracket raised out of read_site.
+        result, _ = read({}, '', scheme='', host='[accounting-firm.example')
+        self.assertEqual(result, {'status': 'no_address', 'url': 'https://[accounting-firm.example', 'pages': []})
+
+    def test_a_site_that_says_too_many_requests_is_not_asked_for_another_page(self):
+        log = []
+        home = (FIRST + REST).decode()
+        result, port = read({'/': (200, home, {}), '/our-team/': (429, 'Too many requests', {}), '/contact-us/': (200, CONTACT, {})},
+                            '/', log=log)
+        self.assertEqual((result['status'], len(result['pages'])), ('read', 1))
+        self.assertNotIn(f'localhost:{port}/contact-us/', log)
+
 
 class Keeping(unittest.TestCase):
     def test_the_cache_gives_back_each_page_as_sent_with_its_links_structured_data_and_protected_address(self):
@@ -329,6 +478,34 @@ class Keeping(unittest.TestCase):
             pages.Cache(Path(folder) / 'pages.sqlite').put('physio-clinic.example', site, 1798050000)
             again = pages.Cache(Path(folder) / 'pages.sqlite').get('physio-clinic.example')
         self.assertEqual(again, {**site, 'read_at': 1798050000})
+
+    def test_the_cache_gives_a_sites_pages_with_the_time_they_were_read_on_any_thread_and_none_for_a_site_it_never_read(self):
+        # What the company base reads a list row's site contacts from (ops/company_base.py Base(pages=...)).
+        site = {'status': 'read', 'url': 'https://www.physio-clinic.example/',
+                'pages': [{'url': 'https://www.physio-clinic.example/contact-us/', 'html': CONTACT}]}
+        with tempfile.TemporaryDirectory() as folder:
+            cache = pages.Cache(Path(folder) / 'pages.sqlite')
+            cache.put('physio-clinic.example', site, 1798050000)
+            got = []  # read on another thread than the one that opened it, as the company base's answering threads do
+            reader = threading.Thread(target=lambda: got.extend(cache.pages(h) for h in ('physio-clinic.example', 'unknown.example')))
+            reader.start()
+            reader.join()
+        self.assertEqual(got, [[{'url': 'https://www.physio-clinic.example/contact-us/', 'html': CONTACT, 'read_at': 1798050000}], []])
+
+    def test_the_cache_file_is_readable_and_writable_by_its_owner_only_and_one_made_before_is_made_so(self):
+        # Review of #2564: its pages name a company's people and their addresses, on a host other services share. A cache made before
+        # this rule was readable by every account there.
+        umask = os.umask(0o022)
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                new, old = Path(folder) / 'pages.sqlite', Path(folder) / 'older.sqlite'
+                old.touch(0o644)
+                for path in (new, old):
+                    pages.Cache(path).put('physio-clinic.example', {'status': 'read', 'url': 'https://www.physio-clinic.example/',
+                                                                    'pages': [{'url': 'https://www.physio-clinic.example/', 'html': CONTACT}]}, 1798050000)
+                self.assertEqual([stat.S_IMODE(path.stat().st_mode) for path in (new, old)], [0o600, 0o600])
+        finally:
+            os.umask(umask)
 
 
 if __name__ == '__main__':
