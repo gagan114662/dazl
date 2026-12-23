@@ -1619,9 +1619,10 @@ const ENGINE_MAX_MS = 10 * 60_000   // searches take about 1 to 9 minutes; one s
 const ENGINE_DEADLINE_MARGIN_MS = ENGINE_STOP_GRACE_MS + 2 * ENGINE_REQUEST_TIMEOUT_MS + ENGINE_POLL_MS
 const DISCOVER_SCORE = { high: 85, medium: 65, low: 45 } as const
 // #1592: the kind of company event the discovery loop named, as the lead's stored signal type (lib/scan/score.ts SIGNALS), so the lead
-// is counted and labelled under it wherever a signal type is. "other" has no signal type and stays untyped. A hiring lead keeps
-// hiring's own rules whatever kind came with it. Only a discovery lead is stored this way (finish), and only when nothing graded it.
-const EVENT_SIGNAL_KIND: Record<EventKind, SignalId | null> = { funding: 'raised_funding', expansion: 'expansion', launch: 'product_launch', contract: 'customer_win', other: null }
+// is counted and labelled under it wherever a signal type is. "other" keeps an explicit marker, so a new unclassified event cannot
+// look like a legacy row saved before event types existed. A hiring lead keeps hiring's own rules whatever kind came with it.
+// Only a discovery lead is stored this way (finish), and only when nothing graded it.
+const EVENT_SIGNAL_KIND: Record<EventKind, SignalId | null> = { funding: 'raised_funding', expansion: 'expansion', launch: 'product_launch', contract: 'customer_win', other: 'other_event' }
 const EVENT_SIGNAL_KINDS: ReadonlySet<string> = new Set(Object.values(EVENT_SIGNAL_KIND).filter((kind): kind is SignalId => kind !== null))
 const eventSignalKind = (kind: string | null | undefined): string | null => kind && EVENT_SIGNAL_KINDS.has(kind) ? kind : null
 export function discoveredLead(l: CheckedLead, now: number): VerifiedLead & { signal_kind?: SignalId } {

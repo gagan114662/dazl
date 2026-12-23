@@ -45,6 +45,7 @@ test('the event type the research names reaches the lead as its stored signal ty
   assert.equal(lead.date, iso(day)); assert.equal(lead.evidence_url, news)
   assert.equal(lead.event_kind, 'funding')
   assert.equal(discoveredLead(lead, 1).signal_kind, 'raised_funding')
+  assert.equal(discoveredLead({ ...lead, event_kind: 'other' }, 1).signal_kind, 'other_event', 'a new unclassified event stays typed instead of looking legacy')
   assert.match(prompts[0], /event_kind/, 'the research turn is told about the field')
 })
 
@@ -53,6 +54,8 @@ test('a type is kept only for the sentence that proves it', async () => {
   const invented = 'Harbour Ledger raised a second round of $90 million last week.'
   const { lead } = await research(FUNDING, [finish({ evidence_quote: invented, signal: invented })])
   assert.equal(lead.event_kind, undefined, 'the quoted sentence is not on the page')
+  const merelyVerbatim = await research('Bookkeeping software companies in London', [finish({ evidence_url: about, evidence_quote: aboutQuote, signal: aboutQuote, signal_date: null, event_kind: 'funding' })], seedAt(about))
+  assert.equal(merelyVerbatim.lead.event_kind, undefined, 'a verbatim non-event sentence does not retain a proposed event type')
 })
 
 test('a lead cited to an about page is sent back once to the page that states the event', async () => {
@@ -115,10 +118,12 @@ test('a request for an event does not list a good-fit company with no proven eve
   assert.equal(state(FUNDING, event), 'ready_email', 'a proven dated event saved before types were stored still counts')
   assert.equal(state(FUNDING, { ...event, event_date_proof: null, signal_kind: 'raised_funding', timing_note: 'The page prints no date. This is the day the search index dates the page.' }), 'research', 'the day a search index gives is not the day of the event')
   assert.equal(state(FUNDING, { ...event, signal_kind: 'customer_win' }), 'research', 'another kind of event is not the one asked for')
+  assert.equal(state(FUNDING, { ...event, signal_kind: 'other_event' }), 'research', 'a new unclassified event is not mistaken for a legacy untyped lead')
   assert.equal(state(FUNDING, { ...event, event_date_proof: 'ats_structured', signal: 'Hiring a payroll manager' }), 'research', 'a job posting is not a funding round')
   assert.equal(state('Startups that raised funding or are hiring a payroll manager', { ...event, event_date_proof: 'ats_structured', signal: 'Hiring a payroll manager' }), 'ready_email', 'either sign answers this request')
   assert.equal(state('Clinics opening a new location or expanding', { ...event, signal_kind: 'product_launch' }), 'ready_email', 'a launch and an opening are one family')
   assert.equal(state('Firms that recently merged', { ...event, signal_kind: 'expansion' }), 'ready_email', 'an event with no type of its own accepts any')
+  assert.equal(state('Firms that recently merged', { ...event, signal_kind: 'other_event' }), 'ready_email', 'the unclassified event marker answers a generic event request')
 })
 
 test('the draft gate, the counts and the page agree on it, and only discovery leads are read this way', async () => {

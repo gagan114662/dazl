@@ -247,7 +247,7 @@ export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answ
  const claimless={...lead}
  delete claimless.event_kind
  const kind=EVENT_KINDS.find(k=>k===a.event_kind)
- const typed=(l:CheckedLead):CheckedLead=>kind&&l.proof==='confirmed'&&l.quote_on_page?{...l,event_kind:kind}:l
+ const typed=(l:CheckedLead):CheckedLead=>kind&&l.proof==='confirmed'&&l.quote_on_page&&l.signal_seen?{...l,event_kind:kind}:l
  const candidate={...claimless,...contact,signal,signal_date:day,evidence_url:url,evidence_quote:quote}
  if(!seen.get(url)?.text)return {...lead,...contact}
  const result=await checkLead(candidate,[...seen.values()],undefined,undefined,now)
