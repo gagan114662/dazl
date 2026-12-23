@@ -47,6 +47,7 @@ if (process.env[childFlag]) {
     const alternate = run.leads.find(row => row.id === 'alternate')
     assert.ok(alternate)
     assert.equal(resultContacts(alternate).email, `dana.buyer@${alternate.company_domain}`)
+    assert.deepEqual(run.leads.filter(row => row.legacy_alternate_email).map(row => row.id), ['alternate'])
     assert.equal(publishedEmail(alternate), alternate.contact, 'display does not select a new draft recipient')
     assert.equal(approveState(alternate).ok, false, 'the refused primary still blocks draft approval')
   })

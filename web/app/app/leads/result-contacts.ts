@@ -43,6 +43,7 @@ function sourcedAddress(lead: ResultContactLead) {
   }
   if (!email || !PUBLISHED_EMAIL_RE.test(email) || !emailSourceUrl(source)) return null
   const address = email.trim().toLowerCase()
+  // The server's alternate verdict also accounts for mailbox checks not included in enrichment rows.
   if (classifyPurpose(address, alternate ? null : displayed.contact_context).purpose === 'non-sales' ||
       rows.some(r => r.kind === 'email' && r.suppressed && r.value.trim().toLowerCase() === address) ||
       (!alternate && deliverabilityBlocked(address, rows)) || domainReviewFor(displayed, displayed.enrichments).state === 'required') return null

@@ -1,3 +1,4 @@
+import { emailDomainInvalid } from '@/lib/outreach/contact-route'
 import { legacyMailboxDecisions } from '@/lib/outreach/lead-hold'
 import { companyFirstResults } from '@/lib/scan/company-first-results'
 import { discoverRecipientRefusalsForJob } from '@/lib/outreach/service'
@@ -110,7 +111,9 @@ export async function GET(req: NextRequest) {
   const recipientRefusals = discoverRecipientRefusalsForJob(scanDb, user.tenantId, job.id, leads.filter(lead => lead.source_kind === 'discover'))
   const safeLeads = leads.map(l => { const t = surfaceStoredIntent(l, timingOpts); const tr = timingUnconfirmedReason(l, timingOpts)
     const mailbox = mailboxes.get(l.id)
-    return {...l, email_cannot_receive_mail: mailbox?.refused ?? false, legacy_alternate_email: l.quarantined_at == null ? mailbox?.alternate : undefined,
+    const alternate = mailbox?.alternate
+    return {...l, email_cannot_receive_mail: mailbox?.refused ?? false,
+    legacy_alternate_email: l.quarantined_at == null && alternate && !emailDomainInvalid(alternate) ? alternate : undefined,
     stored_intent:l.intent, intent:t.intent, timing:t.timing, timing_reason:tr, day_verified:eventDayVerified(l), window_missed:tr === 'out_of_window',
     stored_why:(l as typeof l & {why?:string|null}).why ?? null,
     // #377: the fit / use-case rationale apart from timing status, and the machine timing proof's gap (null = proven).
