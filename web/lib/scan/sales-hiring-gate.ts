@@ -263,70 +263,94 @@ function affirmativeFundingAnnouncement(sentence: string, company: string | null
 const RAISE_VERBS = new RegExp(RAISE_VERB.source, 'gi')
 const REPORTING_VERB = /^(?:announc|unveil)/i
 const BACKING_VERB = /^(?:backed|funded|seed-funded)$/i
-// "-backed", "a VC-funded startup", "is backed", "funded by": the backed company is the subject, so it is read like a raise verb.
-const BACKED_SUBJECT = /(?:-|\b(?:am|is|are|was|were|be|been|being|a|an|the)\s+(?:\w+ly\s+)?)$/i
-const ROUND_HEAD = /\b(?:(?:pre-?)?seed|series\s+[a-z]|(?:growth|bridge)\s+(?:round|equity)|funding|financing|fundrais(?:e|ing)|investment|round|raise|capital)(?:\s+(?:funding|financing|fundrais(?:e|ing)|investment|round|raise|capital|extension))*\b/i
-// What may follow the round when it heads the object: the end, punctuation or a word that starts a phrase about it ("led by", "to expand",
-// "this week"). Any other word makes the round describe that word ("Series A investor event"), and the reading fails closed.
-const ROUND_TAIL = /^(?:\s*(?:$|[,.;:!?()"”–—])|\s+-\s|\s+(?:and|or|to|for|in|at|on|as|with|from|of|by|led|co-led|backed|funded|that|which|this|last|earlier|today|yesterday|after|following|bringing|taking|totall?ing|worth|valued|amid|during|since|through|via|has|had|was|is|were|are)\b)/i
+// "is backed", "a seed-funded startup", "funded by": the backed company is the subject, so it is read like a raise verb.
+const BACKED_SUBJECT = /\b(?:am|is|are|was|were|be|been|being|a|an|the)\s+(?:\w+ly\s+)?$/i
+// "Tarnavip-backed Orbelwick raised ...": an investor compound only describes the company after it, so the clause is read without it. The
+// capitalised words in front are the rest of the investor's name ("Blue Harbor-backed"), never a stage or a preposition from a headline.
+const INVESTOR_COMPOUND = /(?<![\p{L}\d&.-])(?:(?!(?:Series|Seed|Pre-Seed|Round|Funding|Financing|From|By|With|And|In|Of|For|The|A|An|To|Led)\s)\p{Lu}[\p{L}\d&.]*\s+){0,2}(?![Ss]eed-)[\p{L}\d&.]+-(?:[Bb]acked|[Ff]unded|BACKED|FUNDED)\b/gu
+const ROUND_HEAD = /\b(?:(?:pre-?)?seed|series\s+[a-z]|(?:growth|bridge)\s+(?:round|equity)|funding|financing|fundraise|investment|round|raise|capital)(?:\s+(?:funding|financing|fundraise|investment|round|raise|capital|extension|close))*\b/i
+// What may follow the round when it heads the object: the end, punctuation, a word that starts a phrase about it ("led by", "to expand",
+// "this week") or a verb that says it closed. Any other word makes the round describe that word ("Series A investor event") or says
+// something else about it ("its Series A has begun"), and the reading fails closed.
+const ROUND_TAIL = /^(?:\s*(?:$|[,.;:!?()"”–—])|\s+-\s|\s+(?:and|or|to|for|in|at|on|as|with|from|of|by|led|co-led|backed|funded|that|which|this|last|earlier|today|yesterday|after|following|bringing|taking|totall?ing|worth|valued|amid|during|since|through|via)\b|\s+(?:has|have|had|was|were|is|are)\s+(?:(?:now|been|already|officially|successfully|fully|also)\s+)*(?:closed|completed?|led|co-led|oversubscribed|backed|funded)\b)/i
 const REPORT_TIME = /^\s*,?\s*(?:today|yesterday|(?:earlier\s+)?this\s+(?:morning|afternoon|evening|week|month|quarter|year)|on\s+(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b\s*,?/i
 const ROUND_OWNER = /((?:\p{Lu}[\p{L}\d&.-]*\s+){0,3}[\p{L}\d][\p{L}\d&.-]*)['’]s\s+(?:\p{Sc}?\s*\d[\d,.]*\s*(?:[kKmMbB][nN]?|[Tt]housand|[Mm]illion|[Bb]illion)?\s+)?(?=(?:[Pp]re-?[Ss]eed|[Ss]eed|SEED|[Ss]eries\s+[a-zA-Z]|SERIES\s+[A-Z]|[Ff]unding\s+[Rr]ound|[Ff]inancing\s+[Rr]ound)\b)/gu
 const AMOUNT_WORD = /^(?:\p{Sc}?\d[\d,.]*(?:[kmb]n?)?|\p{Sc}|thousand|million|billion|usd|eur|gbp|cad|aud|dollars?|euros?|pounds?)$/iu
 // Words that make the object a clause or another thing: a preposition, a conjunction, a pronoun or a verb before the round.
 const NOT_IN_ROUND = /^(?:in|of|for|with|from|to|on|at|by|as|about|into|behind|after|and|or|that|which|who|it|we|they|i|he|she|has|have|had|is|are|was|were|be|been)$/i
 // true: the lead itself (its full name, or the first words of it); false: another named company; null: a pronoun or a generic noun.
-// Leading generic words ("Today", "The") are not part of the name.
+// Leading generic words ("Today", "The") are not part of the name, nor is a capitalised word at the start of a sentence ("Yesterday Orbelwick").
 function namesLead(text: string, company: string | null | undefined): boolean | null {
   const lead = companyKey(company ?? ''), words = companyKey(text).split(' ').filter(Boolean)
   while (words.length && NOT_ENTITY.has(words[0])) words.shift()
   const key = words.join(' ')
   if (!lead || !key) return null
-  return key === lead || lead.startsWith(`${key} `)
+  return key === lead || lead.startsWith(`${key} `) || key.endsWith(` ${lead}`)
 }
-// The words before the round, read from the last item of a list ("a new office and a $10M Series A").
-function roundObject(words: string): boolean {
+// A round described as not (yet) done.
+const UNFINISHED = /^(?:potential|possible|prospective|proposed|planned|intended|anticipated|expected|forthcoming|upcoming|future|next|pending|failed|aborted|abandoned|stalled|delayed|postponed|cancell?ed|rumou?red|would-be|hoped-for|targeted|tentative|mooted)$/i
+// The words before the round, read from the last item of a list ("a new office and a $10M Series A"). "the Tarnavip Series A" names
+// another company's round (lowercase "the" only: in a title-case headline every word is capitalised).
+function roundObject(words: string, company?: string | null): boolean {
   const last = words.split(/\s+and\s+|\s*,\s*/).pop() ?? ''
-  const w = last.replace(/^\s*(?:the\s+)?(?:[\w-]+\s+){0,2}?(?:close|completion)\s+of\b/i, '').trim().split(/\s+/).filter(Boolean)
-  return w.length <= 6 && w.every((x, k) => AMOUNT_WORD.test(x) || /['’]s$/.test(x) || (/^(?:in|of)$/i.test(x) ? k > 0 && AMOUNT_WORD.test(w[k - 1]) : !NOT_IN_ROUND.test(x) && !RAISE_VERB.test(x)))
+  const object = last.replace(/^\s*(?:the\s+)?(?:[\w-]+\s+){0,2}?(?:close|completion)\s+of\b/i, '').trim()
+  const owner = /^the\s+((?:\p{Lu}[\p{L}\d&.'’-]*\s*)+)/u.exec(object)
+  if (owner && namesLead(owner[1], company) === false) return false
+  const w = object.split(/\s+/).filter(Boolean)
+  return w.length <= 6 && !w.some(x => UNFINISHED.test(x)) && w.every((x, k) => AMOUNT_WORD.test(x) || /['’]s$/.test(x) || (/^(?:in|of)$/i.test(x) ? k > 0 && AMOUNT_WORD.test(w[k - 1]) : !NOT_IN_ROUND.test(x) && !RAISE_VERB.test(x)))
 }
-function reportsRound(after: string): boolean {
+// "the $10M Series A of Tarnavip", "a Series A for Tarnavip": a name after the round is its owner.
+const OWNER_AFTER = /^\s+(?:of|for)\s+(?:the\s+)?(\p{Lu}[\p{L}\d&.'’-]*(?:\s+\p{Lu}[\p{L}\d&.'’-]*){0,3})(?=\s*(?:$|[,.;:!?()"”]|\s(?:and|led|co-led|to|in|on|at|with|which|that|this|last)\b))/u
+function reportsRound(after: string, company: string | null | undefined): boolean {
   const object = after.replace(REPORT_TIME, ' ')
   if (/^\s*that\b/i.test(object)) return false
   const head = ROUND_HEAD.exec(object)
-  if (!head || !roundObject(object.slice(0, head.index))) return false
+  if (!head || !roundObject(object.slice(0, head.index), company)) return false
   const tail = object.slice(head.index + head[0].length)
-  // "announced its investment in Tarnavip": the speaker is the investor.
-  if (/invest/i.test(head[0]) && /^\s+in\s+(?!(?:its|their|our|his|her|my|the|this|new|future)\b)/i.test(tail)) return false
-  return ROUND_TAIL.test(tail)
+  // "announced its investment in Tarnavip" or "in the Tarnavip Series A": the speaker is the investor.
+  if (/invest/i.test(head[0]) && /^\s+in\s+(?!(?:its|their|our|his|her|my|new|future)\b)/i.test(tail)) return false
+  const owner = OWNER_AFTER.exec(tail)
+  return !(owner && namesLead(owner[1], company) === false) && ROUND_TAIL.test(tail)
 }
 function backedIsLead(after: string, company: string | null | undefined): boolean {
   const m = /^\s+([^,;:()]+?)(?:['’]s\s+|\s+in\s+)(.*)$/u.exec(after); if (!m) return false
   const head = ROUND_HEAD.exec(m[2])
-  return !!head && roundObject(m[2].slice(0, head.index)) && namesLead(m[1], company) === true
+  return !!head && roundObject(m[2].slice(0, head.index), company) && namesLead(m[1], company) === true
 }
 type FundingProof = 'raised' | 'announced' | null
-function fundingClauseProof(c: string, company: string | null | undefined, stage: Stage): FundingProof {
+const BACK_REFERENCE = /\b(?:rounds?|it|the\s+(?:funding|financing|raise|deal|investment|money|capital|close|closing))\b/i
+function fundingClauseProof(clause: string, company: string | null | undefined, stage: Stage): FundingProof {
+  const c = clause.replace(INVESTOR_COMPOUND, ' ')
   if (!mentionsFunding(c) || FUNDING_NEG.test(c) || FUNDING_HYPO.test(c) || !stageOk(c, stage)) return null
   let ownRound = false
   for (const o of c.matchAll(ROUND_OWNER)) { const lead = namesLead(o[1], company); if (lead === false) return null; ownRound ||= lead === true }
-  return verbProof(c, company, ownRound)
+  return verbProof(c, company, ownRound, stage)
+}
+// "Orbelwick announced a partnership and raised ...": a verb joined to the reporting verb by "and" shares its subject. A bare name, a verb
+// or "that" in between ("announced that Tarnavip expanded and raised") opens a reported clause, which keeps its own subject; a name after a
+// preposition ("announced its investment in Tarnavip and raised") is only an object.
+const JOINED_VERB = /^([^,;]*?),?\s+and\s+(?:(?:has|have|had|also|then|later|since|recently|just|now)\s+)*$/i
+const NAMED_OBJECT = /\b(?:in|into|with|from|by|at|for|of|to|via|behind|alongside|about|on)\s+(?:\p{Lu}[\p{L}\d&.'’-]*\s*)+/gu
+function sharesSpeaker(own: string): boolean {
+  const m = JOINED_VERB.exec(own)
+  return !!m && !/\b(?:that|which|who)\b/i.test(m[1]) && !m[1].replace(NAMED_OBJECT, ' ').split(/\s+/).some(w => (/^\p{Lu}/u.test(w) && !NOT_ENTITY.has(w.toLowerCase())) || /^[a-z]+ed$/i.test(w))
 }
 // The first funding verb decides; a reporting verb that introduces a clause hands the decision to the clause's own verb.
-function verbProof(c: string, company: string | null | undefined, ownRound: boolean): FundingProof {
+function verbProof(c: string, company: string | null | undefined, ownRound: boolean, stage: Stage): FundingProof {
   let speaker: string | null = null, from = 0
   for (const v of c.matchAll(RAISE_VERBS)) {
     const own = c.slice(from, v.index), after = c.slice(v.index + v[0].length)
     // "Orbelwick announced that it has raised": a reported clause whose subject names no company is about the speaker.
-    const subject: string = speaker !== null && !subjectIsOther(own, company) && !wordsOf(own).some(w => ownWords(company).has(w)) ? speaker : own
+    const subject: string = speaker !== null && (sharesSpeaker(own) || (!subjectIsOther(own, company) && !wordsOf(own).some(w => ownWords(company).has(w)))) ? speaker : own
     if (REPORTING_VERB.test(v[0])) {
-      if (reportsRound(after)) return ownRound || !subjectIsOther(subject, company) ? 'announced' : null
+      if (reportsRound(after, company)) return ownRound || !subjectIsOther(subject, company) ? 'announced' : null
       speaker = subject; from = v.index + v[0].length; continue
     }
     if (BACKING_VERB.test(v[0]) && !BACKED_SUBJECT.test(own) && !/^\s+by\b/i.test(after)) {
       if (backedIsLead(after, company)) return 'raised'
-      // "Tarnavip, which backed Orbelwick, raised ...": the relative clause describes the subject; read the sentence without it.
+      // "Tarnavip, which backed Orbelwick, raised ...": the relative clause describes the subject; read the sentence without it, stage included.
       const rel = /,\s*(?:which|who)\s+(?:\w+\s+){0,2}$/i.exec(c.slice(0, v.index)), end = after.indexOf(',')
-      return rel && end >= 0 ? verbProof(c.slice(0, rel.index) + after.slice(end + 1), company, ownRound) : null
+      return rel && end >= 0 ? fundingClauseProof(c.slice(0, rel.index) + after.slice(end + 1), company, stage) : null
     }
     return subjectIsOther(subject, company) ? null : 'raised'
   }
@@ -339,13 +363,18 @@ export const quoteShowsEvent = (excerpt: string | null, signal: string | null, f
   if (proofs.includes('raised')) return true
   // Keep the entire announcement, including qualifications after “though” or “yet” and decimal amounts in the round.
   const sentences = text.split(/[;!?\n]+|(?<!\d)\.|\.(?!\d)/).map(s => s.trim()).filter(Boolean)
-  const announced = parts.filter((_, k) => proofs[k] === 'announced').concat(sentences.filter(s => affirmativeFundingAnnouncement(s, company, stage)))
-  if (!announced.length) return false
+  const plain = parts.filter((_, k) => proofs[k] === 'announced')
+  if (!plain.length && !sentences.some(s => affirmativeFundingAnnouncement(s, company, stage))) return false
   // An announcement does not say the round closed, however it is worded: a qualification about the round anywhere in the quote decides.
-  // A sentence that names only another stage ("We plan to raise a Series B") is about another round.
-  const round = stage ?? requestedStage(announced[0])
+  const qualified = sentences.filter(qualifiesAnnouncedRound)
+  if (!qualified.length) return true
+  if (!plain.length) return false
+  // "Orbelwick announced its Series A. We plan to raise a Series B next year.": a sentence that names only another stage and does not
+  // refer back to the round is about another round. Only the plain path, which read no later sentence before, makes this exception; the
+  // "pleased to announce" path keeps its stricter reading.
+  const round = stage ?? requestedStage(plain[0])
   const namesRound = round && new RegExp(round === 'seed' ? '\\b(?:pre-?)?seed\\b' : `\\bseries\\s+${round.slice(7)}\\b`, 'i')
-  return !sentences.some(s => qualifiesAnnouncedRound(s) && !(namesRound && /\b(?:pre-?seed|seed|series\s+[a-z])\b/i.test(s) && !namesRound.test(s)))
+  return !!namesRound && qualified.every(s => /\b(?:pre-?seed|seed|series\s+[a-z])\b/i.test(s) && !namesRound.test(s) && !BACK_REFERENCE.test(s))
 }
 export const requestAsksFunding = (query: string | null | undefined, _icp?: string | null): boolean => { void _icp; return mentionsFunding(query ?? '') } // #1201: the user's words only (see requestedStage)
 // Affirmative hiring proof, not keyword co-occurrence. A CLAUSE (split on sentence ends and but / however / while / although / yet) must say the lead's OWN
