@@ -132,12 +132,15 @@ export function statedOffer(query: string | null | undefined): string | null {
   return findOffer(query)?.offer ?? null
 }
 
-// The offer part of a recorded seller line "<sells> - <website>" (the website, a URL or a bare domain, dropped).
+// The offer part of a recorded seller line "<sells> - <website>" (the website, a URL or a bare domain, dropped). The line
+// of a profile that saved a website and nothing about what it sells is the website alone (auth-db.ts sellerLine), and
+// that states no offer: a search, a retry or a draft must not run for "https://example.com".
+const WEBSITE = /^(https?:\/\/)?[\w-]+(\.[\w-]+)+(\/\S*)?$/i
 export function offerOfSeller(seller: string | null | undefined): string | null {
   const s = (seller ?? '').trim()
-  if (!s) return null
+  if (!s || WEBSITE.test(s)) return null
   const m = /^(.*)\s-\s(\S+)$/.exec(s)
-  const offer = m && /^(https?:\/\/)?[\w-]+(\.[\w-]+)+(\/\S*)?$/i.test(m[2]) ? m[1] : s
+  const offer = m && WEBSITE.test(m[2]) ? m[1] : s
   return cleanOffer(offer) || null
 }
 
