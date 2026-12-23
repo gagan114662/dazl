@@ -214,7 +214,42 @@ test('rows reach the caller as each question is answered, and a failure stops th
   assert.deepEqual([prose.length, failed], [0, [`model_response_invalid ${TEAM_READ_COMPANIES}`]])
 })
 
-// One companys read of one page, for the pairing rules below: what address the person named in the answer keeps.
+test('an answer whose lines name only company numbers the question did not ask about was not read', () => {
+  // A review of #2581 found a four-company answer numbered 5 (or 0) returned all four companies as read, with nobody on their pages.
+  const four = [1, 2, 3, 4].map(i => ({ ...nordvik, id: `c${i}` }))
+  for (const number of ['5', '0', 'company 5']) {
+    assert.throws(() => readTeamAnswer(`person | ${number} | Hanne Toft | Administrerende direktør | hato@nordvik-maskiner.example`, four), /model_response_invalid/)
+  }
+  // A line for an asked company still reads that company; a stray number beside it is passed over.
+  const rows = readTeamAnswer(['person | 5 | Peder Rask | Salgschef | -', 'person | 2 | Hanne Toft | Administrerende direktør | -'].join('\n'), four)
+  assert.deepEqual(rows.map(r => r.people.map(p => p.name)), [[], ['Hanne Toft'], [], []])
+})
+
+// A Chinese team page, where a name is written without a space (isPersonName accepts it), each entry with its phone and address.
+const huaxin: TeamCompany = { id: 'c-huaxin', name: 'Huaxin Jixie', website: 'https://www.huaxin-jixie.example', pages: [{ url: 'https://www.huaxin-jixie.example/about/team', kind: 'team', text: [
+  '管理团队',
+  '王伟', '总经理', '电话：+86 21 5555 0101', 'wangwei@huaxin-jixie.example',
+  '李娜', '销售总监', '电话：+86 21 5555 0102', 'lina@huaxin-jixie.example',
+].join('\n') }] }
+
+test('a name written without spaces, as Chinese, Japanese and Korean names are, is a person the page names', () => {
+  const row = kept(ask([['王伟', '总经理', 'wangwei@huaxin-jixie.example'], ['李娜', '销售总监', 'lina@huaxin-jixie.example']]), huaxin)
+  assert.deepEqual(row.people.map(p => [p.name, p.title, p.email]), [
+    ['王伟', '总经理', 'wangwei@huaxin-jixie.example'],
+    ['李娜', '销售总监', 'lina@huaxin-jixie.example'],
+  ])
+  const korean: TeamCompany = { ...huaxin, pages: [{ url: huaxin.pages[0]!.url, text: '김민준\n대표이사\nminjun.kim@huaxin-jixie.example' }] }
+  assert.deepEqual(kept(ask([['김민준', '대표이사', 'minjun.kim@huaxin-jixie.example']]), korean).people.map(p => [p.name, p.title, p.email]), [['김민준', '대표이사', 'minjun.kim@huaxin-jixie.example']])
+  // The whole name, not a part of a longer one the page prints.
+  const longer: TeamCompany = { ...huaxin, pages: [{ url: huaxin.pages[0]!.url, text: '王伟明\n总经理' }] }
+  assert.deepEqual(kept(ask([['王伟', '总经理', '']]), longer).people, [])
+})
+
+test('#2406: a colleague printed without spaces whom the read did not list keeps their address from the person listed above them', () => {
+  // The listed person's entry prints no address; the next entry, a name the read left out, prints its own.
+  const page: TeamCompany = { ...huaxin, pages: [{ url: huaxin.pages[0]!.url, text: '王伟\n总经理\n电话：+86 21 5555 0101\n李娜\n销售总监\nlina@huaxin-jixie.example' }] }
+  assert.deepEqual(kept(ask([['王伟', '总经理', 'lina@huaxin-jixie.example']]), page).people.map(p => [p.name, p.email]), [['王伟', null]])
+})
 
 // One company's read of one page, for the pairing rules below: what address the person named in the answer keeps.
 const paired = (page: string, name: string, email: string) => {
