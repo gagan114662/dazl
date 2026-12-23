@@ -140,6 +140,7 @@ export const ROUTE_TEMPLATES: readonly string[] = [
   '/api/track',
   '/api/unsubscribe',
   '/api/usage',
+  '/api/usage/searches',
   '/api/warm/connections',
   '/api/watch',
   '/api/workers',

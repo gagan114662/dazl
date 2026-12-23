@@ -84,7 +84,7 @@ export interface ScanRecord {
   free_search_kept?: boolean
 }
 // An amount is shown rounded UP (to 1/100 of a cent when it is not a whole cent), so the page never names less than the ledger holds.
-const usd = (v: number) => { const up = Math.ceil(v * 1e4 - 1e-9) / 1e4; return `$${Math.abs(up * 100 - Math.round(up * 100)) < 1e-9 ? up.toFixed(2) : up.toFixed(4)}` }
+export const usd = (v: number) => { const up = Math.ceil(v * 1e4 - 1e-9) / 1e4; return `$${Math.abs(up * 100 - Math.round(up * 100)) < 1e-9 ? up.toFixed(2) : up.toFixed(4)}` }
 const countedAmount = (j: ScanRecord) => typeof j.uncertain_usd === 'number' && Number.isFinite(j.uncertain_usd) && j.uncertain_usd > 0 ? usd(j.uncertain_usd) : null
 const countedSteps = (j: ScanRecord) => typeof j.uncertain_steps === 'number' && Number.isSafeInteger(j.uncertain_steps) && j.uncertain_steps > 0 ? j.uncertain_steps : null
 // #2124 (owner rule 2026-12-12, lib/billing/trial-budget.ts failedUncharged): a search that failed is never charged to the person.
