@@ -19,6 +19,7 @@ export interface ProofLeadRow {
   event_date: string | null; date_status: string | null; review_reason: string | null; quarantined_at: number | null
   evidence_purged_at: number | null; confidence: number | null; score: number
   event_date_proof?: string | null; signal_kind?: string | null   // how the scan proved event_date (#460); the proof, not date_status, makes the day verified (#1176)
+  source_kind?: string | null; timing_note?: string | null
   window_held?: boolean | null                                   // outside the run's own recency window (lib/outreach/currentness.ts windowHeld), as on Home
   human_confirmed_from?: string | null
   gate_held?: boolean | number | null                            // a REQUIRED check did not pass (lib/scan/held-state.ts requiredGateHeldForJob): never in a prospect-facing preview
@@ -97,7 +98,7 @@ export function buildProofPreview(input: ProofInput, now = Date.now()): ProofPre
 }
 
 const RUN_SQL = 'SELECT id, user_id, status, finished_at, icp, query FROM scan_jobs WHERE id = ? AND user_id = ?'
-const LEADS_SQL = `SELECT l.id, l.company, l.signal, l.source_url, l.evidence_excerpt, l.event_date, l.date_status, l.event_date_proof, l.signal_kind, l.review_reason, l.human_confirmed_from, l.quarantined_at,
+const LEADS_SQL = `SELECT l.id, l.company, l.signal, l.source_url, l.evidence_excerpt, l.event_date, l.date_status, l.event_date_proof, l.signal_kind, l.source_kind, l.timing_note, l.review_reason, l.human_confirmed_from, l.quarantined_at,
   l.evidence_purged_at, l.confidence, l.score
   FROM leads l WHERE l.scan_job_id = ?`
 
@@ -110,6 +111,6 @@ export async function loadProofInput(db: Db, tenantId: string, jobId: string, ex
   return {
     run: { jobId: job.id, tenantId, status: job.status, finishedAt: job.finished_at === null ? null : Number(job.finished_at), spendUsd: extra.spendUsd },
     inferredOffer: extra.inferredOffer,
-    leads: leads.map(l => ({ ...l, gate_held: held.has(l.id), window_held: windowHeld({ event_date: l.event_date, icp: job.icp, query: job.query }, new Date(extra.now ?? Date.now())), score: Number(l.score), confidence: l.confidence === null ? null : Number(l.confidence), quarantined_at: l.quarantined_at === null ? null : Number(l.quarantined_at), evidence_purged_at: l.evidence_purged_at === null ? null : Number(l.evidence_purged_at) })),
+    leads: leads.map(l => ({ ...l, gate_held: held.has(l.id), window_held: windowHeld({ event_date: l.event_date, icp: job.icp, query: job.query, source_kind: l.source_kind, signal: l.signal, signal_kind: l.signal_kind, event_date_proof: l.event_date_proof, timing_note: l.timing_note }, new Date(extra.now ?? Date.now())), score: Number(l.score), confidence: l.confidence === null ? null : Number(l.confidence), quarantined_at: l.quarantined_at === null ? null : Number(l.quarantined_at), evidence_purged_at: l.evidence_purged_at === null ? null : Number(l.evidence_purged_at) })),
   }
 }

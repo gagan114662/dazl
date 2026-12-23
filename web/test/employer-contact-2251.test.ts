@@ -1,14 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { verifyContact } from '../lib/discover/enrich.ts'
-import type { SeenPage } from '../lib/discover/agent.ts'
 import { htmlToText } from '../lib/scan/fetch-page.ts'
 import { seenPage } from '../lib/search/hermes-search.ts'
 import { readThroughPublicReader } from '../lib/search/public-reader.ts'
 
 // #2251: anonymised public team-page wording.
 const url = 'https://north-university.example/our-team/'
-const text = 'Alex M. Ellis is a Senior Staff Scientist at the West Institute’s Laboratory and the Professor of Earth Sciences at East University. Email: aellis@west.example'
+const text = 'Alex M. Ellis is a Senior Staff Scientist at the West Institute. Email: aellis@west.example'
 
 test('#2251 a person listed at another employer does not lend their email to the site owner', () => {
   const lead = { company: 'North University', domain: 'north-university.example', person: null } as never
@@ -71,7 +70,7 @@ test('#2251 an external speaker section does not supply the buyer email', () => 
   const lead = { company: 'North University', domain: 'stat.north-university.example', person: null } as never
   const candidate = { domain: 'stat.north-university.example', person: 'Alex Collins', title: null, person_source_url: url, email: 'alexcollins@west-lab.example', email_source_url: url, linkedin_url: null }
   const html = '<title>CASE Speakers</title><h2>SPEAKERS</h2><p>Full Name Email Institution Department Alex Collins alexcollins@west-lab.example West Lab AI &amp; Earth and Environmental Sciences</p>'
-  const page = seenPage(url, { ...htmlToText(html), retrievedAt: 1 })
+  const page = seenPage(url, { ...htmlToText(html, true), retrievedAt: 1 })
   assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
 })
 
@@ -131,343 +130,35 @@ test('#2251 keeps a parent-domain mailbox on the buyer\'s named subsite director
   assert.equal(verifyContact(lead, candidate, new Map([[own, page]])).email, 'lanej@board.example')
 })
 
-for (const title of [null, 'Chief Executive Officer']) test(`#2251 rejects a named outside employer with ${title ?? 'no proposed role'}`, () => {
-  const url = 'https://north-university.example/team'
-  const lead = { company: 'North University', domain: 'north-university.example', person: null } as never
-  const candidate = { domain: 'north-university.example', person: 'Alex Ellis', title, person_source_url: url, email: 'alex@west.example', email_source_url: url, linkedin_url: null }
-  const page = { url, title: 'Our Team', page_age: null, text: 'Alex Ellis is Chief Executive Officer of West Institute. alex@west.example' }
-  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
-})
-
-test('#2251 keeps the buyer mailbox despite a structured namesake at another employer', () => {
-  const url = 'https://harbourhr.example/contact'
-  const lead = { company: 'Harbour HR', domain: 'harbourhr.example', person: null } as never
-  const candidate = { domain: 'harbourhr.example', person: 'Taylor Reed', title: 'Owner', person_source_url: url, email: 'taylor@taylorreed.example', email_source_url: url, linkedin_url: null }
-  const page = { url, title: 'Harbour HR', page_age: null, text: 'Harbour HR. Taylor Reed, Owner. taylor@taylorreed.example.', structured_contacts: [{ name: 'Taylor Reed', role: 'Director', employer: 'West Institute', email: 'taylor@west.example' }] }
-  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, 'taylor@taylorreed.example')
-})
-
-for (const title of [null, 'Director']) test(`#2251 retains employer evidence through a ${title ? 'titled' : 'roleless'} profile fallback`, () => {
-  const own = 'https://north-university.example/team'
-  const bio = 'https://directory.example/people/alex-ellis'
-  const profile = 'https://www.linkedin.com/in/alex-ellis/'
-  const lead = { company: 'North University', domain: 'north-university.example', person: null } as never
-  const candidate = { domain: 'north-university.example', person: 'Alex Ellis', title, person_source_url: bio, email: 'alex@west.example', email_source_url: own, linkedin_url: null }
-  const page = { url: own, title: 'Our Team', page_age: null, text: 'Alex Ellis alex@west.example' }
-  const biography = { url: bio, title: 'Directory', page_age: null, text: 'Alex Ellis is a Director at West Institute. alex@west.example' }
-  const headline = title ? 'Alex Ellis - Director - North University | LinkedIn' : 'Alex Ellis - North University | LinkedIn'
-  const linked = { url: profile, title: headline, search_title: headline, page_age: null, text: null }
-  assert.equal(verifyContact(lead, candidate, new Map<string, SeenPage>([[own, page], [bio, biography], [profile, linked]])).email, null)
-})
-
-test('#2251 keeps an address outside an external section for a namesake', () => {
-  const url = 'https://harbourhr.example/contact'
-  const lead = { company: 'Harbour HR', domain: 'harbourhr.example', person: null } as never
-  const candidate = { domain: 'harbourhr.example', person: 'Taylor Reed', title: 'Owner', person_source_url: url, email: 'taylor@taylorreed.example', email_source_url: url, linkedin_url: null }
-  const html = '<title>Harbour HR</title><h2>Our team</h2><p>Taylor Reed Owner taylor@taylorreed.example</p><h2>Partners</h2><p>Taylor Reed taylor@west.example</p>'
-  const page = seenPage(url, { ...htmlToText(html), retrievedAt: 1 })
-  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, 'taylor@taylorreed.example')
-})
-
-test('#2251 keeps a buyer address when a namesake bio identifies another employer', () => {
-  const url = 'https://harbourhr.example/contact'
-  const lead = { company: 'Harbour HR', domain: 'harbourhr.example', person: null } as never
-  const candidate = { domain: 'harbourhr.example', person: 'Taylor Reed', title: 'Owner', person_source_url: url, email: 'taylor@taylorreed.example', email_source_url: url, linkedin_url: null }
-  const page = { url, title: 'Harbour HR', page_age: null, text: 'Taylor Reed Owner taylor@taylorreed.example. Taylor Reed is Director at West Institute. taylor@west.example' }
-  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, 'taylor@taylorreed.example')
-})
-
-test('#2251 a department after a role is not contrary employer evidence', () => {
-  const url = 'https://harbourhr.example/contact'
-  const lead = { company: 'Harbour HR', domain: 'harbourhr.example', person: null } as never
-  const candidate = { domain: 'harbourhr.example', person: 'Taylor Reed', title: 'Director', person_source_url: url, email: 'taylor@taylorreed.example', email_source_url: url, linkedin_url: null }
-  const page = { url, title: 'Harbour HR', page_age: null, text: 'Taylor Reed is Director of Engineering. taylor@taylorreed.example' }
-  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, 'taylor@taylorreed.example')
-})
-
-test('#2251 reads a complete speaker heading after malformed heading markup', () => {
-  const html = '<h2>Program<h2>Speakers</h2><p>Alex Collins alexcollins@west-lab.example</p><h2>Travel</h2><p>Schedule and directions.</p>'
-  const page = htmlToText(html)
-  assert.deepEqual(page.heading_sections, [{ heading: 'Speakers', text: 'Alex Collins alexcollins@west-lab.example' }])
-})
-
-for (const title of [null, 'Chief Executive Officer']) {
-  for (const mailDomain of ['westinstitute.example', 'mail.west.example']) {
-    test(`#2251 rejects a corroborated employer domain ${mailDomain} with ${title ?? 'no proposed role'}`, () => {
-      const url = 'https://north-university.example/team'
-      const email = `alex@${mailDomain}`
-      const lead = { company: 'North University', domain: 'north-university.example', person: null } as never
-      const candidate = { domain: 'north-university.example', person: 'Alex Ellis', title, person_source_url: url, email, email_source_url: url, linkedin_url: null }
-      const page = { url, title: 'Our Team', page_age: null, text: `Alex Ellis is Chief Executive Officer of West Institute. ${email}` }
-      assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
-    })
-  }
-}
-
-for (const title of [null, 'Director']) test(`#2251 rejects a leading outside address before ${title ?? 'a roleless'} contact`, () => {
-  const url = 'https://north-university.example/team'
-  const lead = { company: 'North University', domain: 'north-university.example', person: null } as never
-  const candidate = { domain: 'north-university.example', person: 'Alex Ellis', title, person_source_url: url, email: 'alex@west.example', email_source_url: url, linkedin_url: null }
-  const page = { url, title: 'Our Team', page_age: null, text: 'alex@west.example Alex Ellis is Director at West Institute. Pat Hall Manager pat@other.example' }
-  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
-})
-
-for (const title of [null, 'Chief Executive Officer']) test(`#2251 keeps the buyer legal-name variant with ${title ?? 'no proposed role'}`, () => {
-  const url = 'https://harbourhr.example/contact'
-  const lead = { company: 'Harbour HR', domain: 'harbourhr.example', person: null } as never
-  const candidate = { domain: 'harbourhr.example', person: 'Taylor Reed', title, person_source_url: url, email: 'taylor@taylorreed.example', email_source_url: url, linkedin_url: null }
-  const page = { url, title: 'Harbour HR', page_age: null, text: 'Taylor Reed is Chief Executive Officer of Harbour HR LLC. taylor@taylorreed.example' }
-  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, 'taylor@taylorreed.example')
-})
-
-for (const title of [null, 'Chief Executive Officer']) test(`#2251 refuses a distinct company with a similar legal name and ${title ?? 'no proposed role'}`, () => {
-  const url = 'https://harbourhr.example/contact'
-  const lead = { company: 'Harbour HR', domain: 'harbourhr.example', person: null } as never
-  const candidate = { domain: 'harbourhr.example', person: 'Taylor Reed', title, person_source_url: url, email: 'taylor@harbourhrgroup.example', email_source_url: url, linkedin_url: null }
-  const page = { url, title: 'Harbour HR', page_age: null, text: 'Taylor Reed is Chief Executive Officer of Harbour HR Group LLC. taylor@harbourhrgroup.example' }
-  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
-})
-
-test('#2251 refuses a cross-domain contact listed under a partner heading', () => {
-  const url = 'https://north-university.example/conference'
-  const lead = { company: 'North University', domain: 'north-university.example', person: null } as never
-  const candidate = { domain: 'north-university.example', person: 'Alex Collins', title: null, person_source_url: url, email: 'alexcollins@west-lab.example', email_source_url: url, linkedin_url: null }
-  const html = '<title>North University</title><h2>Partners</h2><p>Alex Collins alexcollins@west-lab.example</p>'
-  const page = seenPage(url, { ...htmlToText(html), retrievedAt: 1 })
-  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
-})
-
-for (const title of [null, 'Director']) test(`#2251 rejects a different explicit legal form with ${title ?? 'no proposed role'}`, () => {
-  const url = 'https://harbor-works.example/team', email = 'alex@outside.example'
-  const lead = { company: 'Harbor Works LLC', domain: 'harbor-works.example', person: null } as never
-  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title, person_source_url: url, email, email_source_url: url, linkedin_url: null }
-  const page = { url, title: 'Our Team', page_age: null, text: `Alex Ellis Director ${email}`, structured_contacts: [{ name: 'Alex Ellis', role: 'Director', employer: 'Harbor Works Inc', email }] }
-  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
-})
-
-test('#2251 a partner heading explicitly identifying own staff retains a business address', () => {
-  const url = 'https://harbor-works.example/team', address = 'alex@partner-service.example'
-  const html = `<title>Harbor Works</title><h2>Our Partners — Our Staff</h2><p>Alex Ellis Director ${address}</p>`
-  const source = seenPage(url, { ...htmlToText(html, true), retrievedAt: 1 })
-  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email: address, email_source_url: url, linkedin_url: null }
-  const lead = { company: 'Harbor Works', domain: candidate.domain, person: null } as never
-  assert.equal(verifyContact(lead, candidate, new Map([[url, source]])).email, address)
-  const external = html.replace('Our Partners — Our Staff', 'Our Partners — Speak with our staff')
-  const externalPage = seenPage(url, { ...htmlToText(external, true), retrievedAt: 1 })
-  assert.equal(verifyContact(lead, candidate, new Map([[url, externalPage]])).email, null)
-})
-
-test('#2251 a compact directory role names the outside employer even without a proposed title', () => {
-  const url = 'https://harbor-works.example/team', email = 'alex@west-institute.example'
-  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: null } as never
-  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: null, person_source_url: url, email, email_source_url: url, linkedin_url: null }
-  const page = { url, title: 'Team', page_age: null, text: `Alex Ellis, Director at West Institute, ${email}` }
-  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
-})
-
-for (const [company, expected] of [['Harbor and Works', 'alex@harborandworks.example'], ['Harbor', null]] as const) test(`#2251 keeps the full employer name with a conjunction for ${company}`, () => {
-  const url = 'https://harbor.example/team', email = 'alex@harborandworks.example'
-  const lead = { company, domain: 'harbor.example', person: null } as never
-  const candidate = { domain: 'harbor.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
-  const page = { url, title: 'Team', page_age: null, text: `Alex Ellis Director at Harbor and Works. ${email}` }
-  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, expected)
-})
-
-for (const structured of [false, true]) test(`#2251 treats Inc and Incorporated as the same employer in ${structured ? 'structured' : 'prose'} evidence`, () => {
-  const url = 'https://harbor-works.example/team', email = 'alex@other.example'
-  const lead = { company: 'Harbor Works Inc.', domain: 'harbor-works.example', person: null } as never
-  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
-  const page = { url, title: 'Team', page_age: null, text: structured ? `Alex Ellis Director ${email}` : `Alex Ellis Director at Harbor Works Incorporated. ${email}`, ...(structured ? { structured_contacts: [{ name: 'Alex Ellis', role: 'Director', employer: 'Harbor Works Incorporated', email }] } : {}) }
-  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, email)
-})
-
-test('#2251 own-staff exception applies to the buyer section, not another publisher', () => {
-  const own = 'https://harbor-works.example/team', outside = 'https://publisher.example/partners', email = 'alex@other.example'
-  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: null } as never
-  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: outside, email, email_source_url: own, linkedin_url: null }
-  const ownPage = { url: own, title: 'Team', page_age: null, text: `Alex Ellis Director ${email}` }
-  const publisher = seenPage(outside, { ...htmlToText(`<title>Our Partners — Our Staff</title><p>Alex Ellis Director ${email}</p>`, true), retrievedAt: 1 })
-  assert.equal(verifyContact(lead, candidate, new Map([[own, ownPage], [outside, publisher]])).email, null)
-})
-
-test('#2251 a buyer staff subsection stays available within a partners section', () => {
-  const own = 'https://harbor-works.example/team', email = 'alex@other.example'
-  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: null } as never
-  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: own, email, email_source_url: own, linkedin_url: null }
-  const staffPage = seenPage(own, { ...htmlToText(`<title>Team</title><h2>Partners</h2><h3>Our Staff</h3><p>Alex Ellis Director ${email}</p>`, true), retrievedAt: 1 })
-  assert.equal(verifyContact(lead, candidate, new Map([[own, staffPage]])).email, email)
-})
-
-for (const format of ['markdown', 'html']) test(`#2251 enrichment keeps fetched ${format} speaker-section evidence for contact verification`, async () => {
-  const { enrichLeads } = await import('../lib/discover/enrich.ts')
-  const { sseEvents, sseResponse } = await import('./helpers/claude-sse.ts')
-  const url = 'https://harbor-works.example/conference', email = 'alex@other.example'
-  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', signal: 'Conference', signal_date: null, evidence_url: url, evidence_quote: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'high', why: '' } as const
-  const fetch: typeof globalThis.fetch = async () => sseResponse(sseEvents({ id: 'msg_fixture', model: 'claude-haiku-5-5', stop_reason: 'end_turn', content: [
-    { type: 'web_fetch_tool_result', tool_use_id: 'srvtoolu_fixture', content: { type: 'web_fetch_result', url, content: { title: 'Conference', source: { type: 'text', data: format === 'html' ? `<h1>Conference</h1><h2>Speakers</h2><p>Alex Ellis Director ${email}</p>` : `# Conference\n\n## Speakers\n\nAlex Ellis Director ${email}` } } } },
-    { type: 'text', text: JSON.stringify({ domain: lead.domain, person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url }) },
-  ], usage: { input_tokens: 100, output_tokens: 30, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, server_tool_use: { web_search_requests: 1 } } }))
-  const result = await enrichLeads([lead], {}, { apiKey: 'fixture-only', fetch })
-  assert.equal(result.accountingUncertain, false)
-  assert.equal(result.leads[0].email, null)
-})
-
-test('#2251 a comma before an explicit different legal form does not hide the outside employer', () => {
-  const url = 'https://harbor-works.example/team', email = 'alex@other.example'
-  const lead = { company: 'Harbor Works Inc.', domain: 'harbor-works.example', person: null } as never
-  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
-  const page = { url, title: 'Team', page_age: null, text: `Alex Ellis Director at Harbor Works, LLC. ${email}` }
-  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
-})
-
-for (const fetched of [false, true]) test(`#2251 first-pass ${fetched ? 'fetched' : 'seen'} source refuses a published outside-employer mailbox`, async () => {
+test('#2251 the first discovery source refuses an address explicitly tied to another employer', async () => {
   const { checkEmailSource } = await import('../lib/discover/check.ts')
   const url = 'https://harbor-works.example/team', email = 'alex@westinstitute.example'
-  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url }
+  const lead = { company: 'Harbor Works', person: 'Alex Ellis', title: 'Director', email, email_source_url: url }
   const page = { url, title: 'Team', page_age: null, text: `Alex Ellis Director at West Institute ${email}` }
-  const result = await checkEmailSource(lead, fetched ? [] : [page], async () => page)
-  assert.equal(result.email, null)
-})
-
-for (const [email, expected] of [['alex@westinstitute.example', null], ['alex@consultant.example', 'alex@consultant.example']] as const) test(`#2251 associates a second affiliation with its mailbox ${email}`, () => {
-  const url = 'https://harbor-works.example/team'
-  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: null } as never
-  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
-  const page = { url, title: 'Team', page_age: null, text: `Alex Ellis Director at Harbor Works and Advisor at West Institute ${email}` }
-  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, expected)
-})
-
-for (const [title, headings, expected] of [
-  ['Team', '<h2>Our Staff</h2><h3>Speakers</h3>', null],
-  ['Partners', '<h2>Our Staff</h2>', 'alex@other.example'],
-] as const) test(`#2251 uses the specific section under ${title} for contact attribution`, () => {
-  const url = 'https://harbor-works.example/team', email = 'alex@other.example'
-  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: null } as never
-  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
-  const source = seenPage(url, { ...htmlToText(`<title>${title}</title>${headings}<p>Alex Ellis Director ${email}</p>`, true), retrievedAt: 1 })
-  assert.equal(verifyContact(lead, candidate, new Map([[url, source]])).email, expected)
-})
-
-test('#2251 enrichment decodes nonbreaking-space entities in fetched speaker headings', async () => {
-  const { enrichLeads } = await import('../lib/discover/enrich.ts')
-  const { sseEvents, sseResponse } = await import('./helpers/claude-sse.ts')
-  const url = 'https://harbor-works.example/conference', email = 'alex@other.example'
-  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', signal: 'Conference', signal_date: null, evidence_url: url, evidence_quote: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'high', why: '' } as const
-  const fetch: typeof globalThis.fetch = async () => sseResponse(sseEvents({ id: 'msg_fixture', model: 'claude-haiku-5-5', stop_reason: 'end_turn', content: [
-    { type: 'web_fetch_tool_result', tool_use_id: 'srvtoolu_fixture', content: { type: 'web_fetch_result', url, content: { title: 'Conference', source: { type: 'text', data: `<h1>Conference</h1><h2>Speakers&nbsp;</h2><p>Alex Ellis Director ${email}</p>` } } } },
-    { type: 'text', text: JSON.stringify({ domain: lead.domain, person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url }) },
-  ], usage: { input_tokens: 100, output_tokens: 30, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, server_tool_use: { web_search_requests: 1 } } }))
-  const result = await enrichLeads([lead], {}, { apiKey: 'fixture-only', fetch })
-  assert.equal(result.accountingUncertain, false)
-  assert.equal(result.leads[0].email, null)
-})
-
-test('#2251 the first discovery lead check clears an outside-employer address', async () => {
-  const { checkLead } = await import('../lib/discover/check.ts')
-  const url = 'https://harbor-works.example/news', email = 'alex@westinstitute.example'
-  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', signal: 'Harbor Works opens a new office', signal_date: null, evidence_url: url, evidence_quote: 'Harbor Works opens a new office', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null, confidence: 'high', why: '' } as const
-  const page = { url, title: 'Harbor Works', page_age: null, text: `Harbor Works opens a new office. Alex Ellis Director at West Institute ${email}` }
-  const result = await checkLead(lead, [page])
-  assert.equal(result.email, null)
-  assert.equal(result.email_source_url, null)
-})
-
-for (const format of ['markdown', 'html']) test(`#2251 first discovery ${format} fetch keeps speaker section evidence`, async () => {
-  const { discoverLeads } = await import('../lib/discover/agent.ts')
-  const { checkLead } = await import('../lib/discover/check.ts')
-  const { sseEvents, sseResponse } = await import('./helpers/claude-sse.ts')
-  const url = 'https://harbor-works.example/conference', email = 'alex@other.example'
-  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', signal: 'Harbor Works hosts a conference', evidence_url: url, evidence_quote: 'Harbor Works hosts a conference', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url }
-  const data = format === 'html' ? `<h1>Conference</h1><p>Harbor Works hosts a conference</p><h2>Speakers&nbsp;</h2><p>Alex Ellis Director ${email}</p>` : `# Conference\nHarbor Works hosts a conference\n## Speakers\nAlex Ellis Director ${email}`
-  const fetch: typeof globalThis.fetch = async () => sseResponse(sseEvents({ id: 'msg_fixture', model: 'claude-sonnet-5-5', stop_reason: 'end_turn', content: [
-    { type: 'web_fetch_tool_result', tool_use_id: 'srvtoolu_fixture', content: { type: 'web_fetch_result', url, content: { title: 'Conference', source: { type: 'text', data } } } },
-    { type: 'text', text: JSON.stringify({ leads: [lead] }) },
-  ], usage: { input_tokens: 100, output_tokens: 30, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, server_tool_use: { web_search_requests: 1 } } }))
-  const discovered = await discoverLeads({ query: 'Find companies hosting conferences' }, { apiKey: 'fixture-only', fetch })
-  assert.equal(discovered.leads.length, 1)
-  assert.equal((await checkLead(discovered.leads[0], discovered.seen)).email, null)
-})
-
-test('#2251 a richer cited snapshot retains its speaker evidence', async () => {
-  const { checkEmailSource } = await import('../lib/discover/check.ts')
-  const url = 'https://harbor-works.example/conference', email = 'alex@other.example'
-  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url }
-  const page = { url, title: 'Conference', page_age: null, text: `Alex Ellis Director ${email}` }
-  const detailed = { ...page, heading_sections: [{ heading: 'Speakers', text: page.text }] }
-  assert.equal((await checkEmailSource(lead, [page, detailed])).email, null)
-})
-
-for (const format of ['markdown', 'html']) test(`#2251 a ${format} speaker subheading remains bound to its mailbox`, async () => {
-  const { markdownPlain, markdownSections } = await import('../lib/section-evidence.ts')
-  const url = 'https://harbor-works.example/conference', email = 'alex@other.example'
-  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: null } as never
-  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
-  const markdown = `# Conference\n## Speakers\n### Alex Ellis\nDirector ${email}`
-  const page = format === 'html' ? seenPage(url, { ...htmlToText(`<title>Conference</title><h2>Speakers</h2><h3>Alex Ellis</h3><p>Director ${email}</p>`, true), retrievedAt: 1 }) : { url, title: 'Conference', page_age: null, text: markdownPlain(markdown), heading_sections: markdownSections(markdown) }
-  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
-})
-
-for (const wording of ['is Advisor at West Institute', 'is employed by West Institute', 'works at West Institute']) for (const [email, expected] of [['alex@harborworks.example', 'alex@harborworks.example'], ['alex@westinstitute.example', null]] as const) test(`#2251 a reversed affiliation ${wording} follows its corroborated mailbox ${email}`, () => {
-  const url = 'https://harbor-works.example/team'
-  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: null } as never
-  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: null, person_source_url: url, email, email_source_url: url, linkedin_url: null }
-  const page = { url, title: 'Team', page_age: null, text: `Alex Ellis ${wording} and Director at Harbor Works. ${email}` }
-  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, expected)
-})
-
-test('#2251 a proposed outside domain cannot bypass first-pass employer refusal', async () => {
-  const { checkEmailSource } = await import('../lib/discover/check.ts')
-  const url = 'https://harbor-works.example/team', email = 'alex@westinstitute.example'
-  const lead = { company: 'Harbor Works', domain: 'westinstitute.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url }
-  const page = { url, title: 'Harbor Works Team', page_age: null, text: `Harbor Works Team. Alex Ellis Director at West Institute ${email}` }
   assert.equal((await checkEmailSource(lead, [page])).email, null)
 })
 
-for (const [email, expected] of [['alex@westinstitute.example', null], ['alex@harborworks.example', 'alex@harborworks.example']] as const) test(`#2251 a proposed later title preserves both affiliations for ${email}`, () => {
-  const url = 'https://harbor-works.example/team'
+test('#2251 a neighboring person at another employer does not veto the buyer mailbox', () => {
+  const url = 'https://harbor-works.example/team', email = 'alex@consultant.example'
   const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: null } as never
   const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
-  const page = { url, title: 'Team', page_age: null, text: `Alex Ellis, Advisor at West Institute and Director at Harbor Works. ${email}` }
-  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, expected)
+  const page = { url, title: 'Team', page_age: null, text: `Alex Ellis Director ${email}. Morgan Vale is Director at West Institute morgan@west.example` }
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, email)
 })
 
-for (const format of ['markdown', 'html']) test(`#2251 a ${format} nested contact heading retains its speaker without crossing to another person`, async () => {
-  const { markdownPlain, markdownSections } = await import('../lib/section-evidence.ts')
-  const url = 'https://harbor-works.example/conference', email = 'alex@other.example'
+for (const heading of ['Partners', 'Clients', 'Speakers']) test(`#2251 a direct ${heading.toLowerCase()} listing does not supply the buyer email`, () => {
+  const url = 'https://harbor-works.example/event', email = 'alex@other.example'
   const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: null } as never
   const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
-  const markdown = `# Conference\n## Speakers\n### Alex Ellis\n#### Contact\nDirector ${email}\n### Morgan Vale\n#### Contact\nDirector morgan@elsewhere.example`
-  const page = format === 'html' ? seenPage(url, { ...htmlToText(`<title>Conference</title><h2>Speakers</h2><h3>Alex Ellis</h3><h4>Contact</h4><p>Director ${email}</p><h3>Morgan Vale</h3><h4>Contact</h4><p>Director morgan@elsewhere.example</p>`, true), retrievedAt: 1 }) : { url, title: 'Conference', page_age: null, text: markdownPlain(markdown), heading_sections: markdownSections(markdown) }
-  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
-  const other = { ...candidate, email: 'morgan@elsewhere.example' }
-  assert.equal(verifyContact(lead, other, new Map([[url, page]])).email, null)
-})
-
-test('#2251 Markdown speaker evidence preserves underscores in the published mailbox', async () => {
-  const { markdownPlain, markdownSections } = await import('../lib/section-evidence.ts')
-  const url = 'https://harbor-works.example/conference', email = 'alex_ellis@other.example'
-  const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: null } as never
-  const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
-  const markdown = `# Conference\n## Speakers\n**Alex Ellis** Director ${email}`
-  const page = { url, title: 'Conference', page_age: null, text: markdown, heading_sections: markdownSections(markdown) }
-  assert.equal(markdownPlain(markdown).includes(email), true)
+  const lined = `${heading}\nAlex Ellis Director ${email}`
+  const page = { url, title: 'Event', page_age: null, text: lined.replace(/\n/g, ' '), lined }
   assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
 })
 
-test('#2251 a proposed outside domain cannot bypass people-pass employer refusal', () => {
-  const url = 'https://harbor-works.example/team', email = 'alexellis@westinstitute.example'
-  const lead = { company: 'Harbor Works', domain: 'westinstitute.example', person: null } as never
-  const candidate = { domain: 'westinstitute.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
-  const page = { url, title: 'Harbor Works Team', page_age: null, text: `Harbor Works Team. Alex Ellis Director at West Institute ${email}` }
-  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
-})
-
-test('#2251 a nested staff contact stays available after an unrelated speaker section', async () => {
-  const { markdownSections } = await import('../lib/section-evidence.ts')
-  const url = 'https://harbor-works.example/team', email = 'alex_ellis@other.example'
+test('#2251 a buyer name printed with a suffix retains its cross-domain mailbox', () => {
+  const url = 'https://harbor-works.example/team', email = 'alex@consultant.example'
   const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: null } as never
   const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
-  const text = `# Harbor Works\n## Speakers\n### Morgan Vale\n#### Contact\nDirector morgan@elsewhere.example\n## Our Staff\n### Alex Ellis\n#### Contact\nDirector ${email}`
-  const page = { url, title: 'Team', page_age: null, text, heading_sections: markdownSections(text) }
+  const page = { url, title: 'Team', page_age: null, text: `Alex Ellis Director at Harbor Works LLC ${email}` }
   assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, email)
 })
