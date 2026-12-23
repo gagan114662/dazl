@@ -124,7 +124,10 @@ class Service(unittest.IsolatedAsyncioTestCase):
         from test_contact_crawler import HOTEL, IMPRESSUM, STRIP
         read_at = 1798041600  # 2026-12-23 00:00 UTC
         companies = [row('0001', 'Beispiel Metall', 'https://www.beispiel-metall.example/'), row('0002', 'Hotel', 'hotel.example'),
-                     row('0003', 'Erosion Control', 'https://www.erosion.example/'), row('0004', 'Not Read', 'https://not-read.example/')]
+                     row('0003', 'Erosion Control', 'https://www.erosion.example/'), row('0004', 'Not Read', 'https://not-read.example/'),
+                     # Two companies listed only by their pages on one directory: what the directory's own pages print is not theirs.
+                     row('0005', 'Lakeside Clinic', 'https://www.local-listings.example/listing/lakeside'),
+                     row('0006', 'Harbour Dental', 'https://www.local-listings.example/listing/harbour')]
         with tempfile.TemporaryDirectory() as folder:
             cache = company_pages.Cache(Path(folder) / 'pages.sqlite')  # as company_pages.read_site filled it
             cache.put('beispiel-metall.example', {'status': 'read', 'url': 'https://www.beispiel-metall.example/', 'pages': [
@@ -135,6 +138,8 @@ class Service(unittest.IsolatedAsyncioTestCase):
             cache.put('erosion.example', {'status': 'read', 'url': 'https://www.erosion.example/', 'pages': [
                 {'url': 'https://www.erosion.example/', 'html': STRIP}]}, read_at)
             cache.put('not-read.example', {'status': 'robots_disallow', 'url': 'https://not-read.example/', 'pages': []}, read_at)
+            cache.put('local-listings.example', {'status': 'read', 'url': 'https://www.local-listings.example/', 'pages': [
+                {'url': 'https://www.local-listings.example/', 'html': '<p>Advertise with us: <a href="mailto:ads@local-listings.example">ads@local-listings.example</a></p>'}]}, read_at)
             (Path(folder) / 'categories.json').write_text(json.dumps({'release': '2026-12-16.0', 'tree': TREE}))
             async with TestServer(base.app(base.Base(folder, lambda release, spec: (companies, False), pages=cache))) as inner:
                 async with TestClient(TestServer(transport_launcher.search_app(companies=str(inner.make_url('')).rstrip('/')))) as client:
@@ -148,6 +153,7 @@ class Service(unittest.IsolatedAsyncioTestCase):
                                          'phones': [{'number': '01803 555 225', 'page': 'https://hotel.example/contact'}], 'read': '2026-12-22'})
         self.assertEqual([e['address'] for e in site['Erosion Control']['emails']], ['office@erosion.example'])
         self.assertIsNone(site['Not Read'])
+        self.assertEqual((site['Lakeside Clinic'], site['Harbour Dental']), (None, None))
 
     async def test_without_the_service_the_search_service_says_so(self):
         from aiohttp.test_utils import TestClient, TestServer
