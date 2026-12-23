@@ -22,7 +22,7 @@ const briefEcho = 'companies selling to other businesses with outreach handled b
 
 type Controls = Pick<Parameters<typeof runHermesDiscovery>[0], 'skip' | 'reviewed'>
 
-async function search(brief: string, controls: Controls = {}) {
+async function search(brief: string, controls: Controls = {}, planFields: { fallback_plan?: true } = {}) {
   const original = globalThis.fetch
   const searches: string[] = [], published: { company: string; proof: string; url: string; email: string | null; date: string | null }[] = []
   const plan = [brief, offer, event, offerEcho, briefEcho, 'agencies outbound team US', 'consultancies internal sales UK', 'B2B SaaS prospecting Canada',
@@ -42,7 +42,7 @@ async function search(brief: string, controls: Controls = {}) {
       }
       assert.equal(address.hostname, 'hermes.fixture.test')
       if (body.response_kind === 'buyer_venues') return reply({ venues: [] })
-      if (body.response_kind === 'buyer_company_plan') return reply({ seller_category: 'sales software', buyer_types: ['B2B SaaS startups'], buyer_contacts: ['Founder'], location, search_queries: plan })
+      if (body.response_kind === 'buyer_company_plan') return reply({ seller_category: 'sales software', buyer_types: ['B2B SaaS startups'], buyer_contacts: ['Founder'], location, search_queries: plan, ...planFields })
       if (body.response_kind === 'buyer_candidates') return reply({ candidates: [{ company, evidence_url: url, signal: quote,
         buyer_fit: true, is_competitor: false, competitive_relation: 'end_buyer', entity: 'single_organisation' }] })
       assert.equal(body.response_kind, 'buyer_research_turn')
@@ -70,7 +70,7 @@ test('#2249 a distinct planned segment can add a source-backed company to the sa
 })
 
 test('#2249 exclusions in the brief, review or Settings keep the narrower first round', async () => {
-  const exclusion = 'insurtech companies'
+  const exclusion = 'recruitment agencies'
   const scenarios: [string, Controls][] = [
     [`${query}. Skip: ${exclusion}`, {}],
     [query, { reviewed: { signals: [], exclude: [exclusion] } }],
@@ -81,4 +81,11 @@ test('#2249 exclusions in the brief, review or Settings keep the narrower first 
     assert.ok(searches.includes(event))
     assert.ok(!searches.some(q => q.toLowerCase() === segment.toLowerCase()), JSON.stringify({ brief, controls }))
   }
+})
+
+test('#2249 a planner fallback claim cannot send copied brief text to public search', async () => {
+  const { searches } = await search(query, {}, { fallback_plan: true })
+  assert.ok(searches.includes(event))
+  assert.ok(!searches.includes(offerEcho), offerEcho)
+  assert.ok(!searches.includes(briefEcho), briefEcho)
 })
