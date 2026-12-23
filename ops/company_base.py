@@ -312,6 +312,7 @@ class Base:
     def __init__(self, folder=None, read=None):
         self.folder = Path(folder or home())
         self.lists = self.folder / 'lists'
+        self.signals = self.folder / 'signals.sqlite'
         self.read = read or self.read_source
 
     def release(self):
@@ -331,11 +332,18 @@ class Base:
     def build(self, raw, first=0):
         data = self.release()
         spec = clean_spec(raw, tree_names(data['tree']))
-        key = hashlib.sha256(json.dumps([VERSION, CONFIDENCE, data['release'], spec], sort_keys=True).encode()).hexdigest()[:24]
+        # The list's order follows the signals joined to it (below), so a store written since makes it a new list.
+        signals = self.signals.stat().st_mtime_ns if self.signals.exists() else None
+        key = hashlib.sha256(json.dumps([VERSION, CONFIDENCE, data['release'], spec, signals], sort_keys=True).encode()).hexdigest()[:24]
         if not (self.lists / f'{key}.gz').exists():
             began = time.monotonic()
             found, more = self.read(data['release'], spec)
             rows = arrange(found, spec)
+            # A company with a dated signal comes first, the newest first: the search researches the top of the list, and such a company
+            # can be shown with a reason to reach out now. Among the rest, and among equal days, the order of arrange stands.
+            joined = self.joined(data['release'], [i for r in rows for i in r['members']])
+            newest = {r['id']: max((s['date'] for i in r['members'] for s in joined.get(i, [])), default='') for r in rows}
+            rows.sort(key=lambda r: newest[r['id']], reverse=True)
             head = {'id': key, 'release': data['release'], 'total': len(rows), 'listings': len(found), 'kept': min(len(rows), MAX_ROWS), 'more': more,
                     'with_website': sum(r['own_site'] for r in rows), 'with_email': sum(bool(r['email']) for r in rows),
                     'seconds': round(time.monotonic() - began, 1)}
@@ -364,20 +372,25 @@ class Base:
             raise Unusable('list_not_kept') from None
         return {**head, 'offset': offset, 'rows': self.signed(head['release'], rows)}
 
-    def signed(self, release, rows):
-        """Each row with the dated signals joined to its company (ops/company_signals.py), newest first. They only add to a row and never
-        decide which rows there are: with no store of them, or one that cannot be read, every row is as listed."""
-        found, path = {}, self.folder / 'signals.sqlite'
-        if rows and path.exists():
-            import company_signals  # here, not at the top: it imports this module
+    def joined(self, release, ids):
+        """{listing id: the dated signals joined to it, newest first} (ops/company_signals.py). Signals only add to a list and never decide
+        which companies are in it: with no store of them, or one that cannot be read, there are none."""
+        if not ids or not self.signals.exists():
+            return {}
+        import company_signals  # here, not at the top: it imports this module
+        try:
+            store = company_signals.Store(self.signals)
             try:
-                store = company_signals.Store(path)
-                try:
-                    found = store.signals_for(release, [i for r in rows for i in r.get('members') or [r['id']]])
-                finally:
-                    store.db.close()
-            except sqlite3.Error as error:
-                print(f'company_signals_unread kind={type(error).__name__}', file=sys.stderr, flush=True)
+                return store.signals_for(release, ids)
+            finally:
+                store.db.close()
+        except sqlite3.Error as error:
+            print(f'company_signals_unread kind={type(error).__name__}', file=sys.stderr, flush=True)
+            return {}
+
+    def signed(self, release, rows):
+        """Each row with the dated signals joined to its company, newest first, as they are when the page is read."""
+        found = self.joined(release, [i for r in rows for i in r.get('members') or [r['id']]])
         for r in rows:
             got = {(s['source'], s['id']): s for i in r.pop('members', None) or [r['id']] for s in found.get(i, [])}
             r['signals'] = [{k: s[k] for k in ('source', 'id', 'kind', 'date', 'url')}
