@@ -66,6 +66,7 @@ export function approveState(l: CardLead): ApproveState {
   if (l.window_held) return { ok: false, reason: 'Outside the time window you asked for, or its date is unknown. Research only.' }
   if (evidenceStateOf({ evidence_excerpt: l.evidence_excerpt, confidence: l.confidence ?? null, human_confirmed_at: l.human_confirmed_at ?? null }) === 'unverified') return { ok: false, reason: 'Open the source to check the quote first.' }
   if (l.fit === 0 && l.intent === null) return { ok: false, reason: 'Graded as not a fit for your profile.' }
+  if (l.recipient_refused === 'unreadable') return { ok: false, reason: 'dazl could not check this address just now, so Approve stays off. Reload the page to try again.' }
   const email = publishedEmail(l)
   if (!email) return { ok: false, reason: 'No published email address to draft to yet.' }
   const review = domainReviewFor({ id: l.id ?? '', contact: l.contact }, l.enrichments ?? [])
@@ -135,7 +136,7 @@ export function leadCardSummary(l: CardLead & { name?: string; published_at?: st
   const displayed = found ? discoveryDisplayEvidence(l, found.email?.address) : l
   const contactStatus = contact ? statusOf(displayed, !!card.who, titlesRuledOut, found?.email?.address) : null
   const person = card.who ? { name: card.who.name, title: card.who.title, roleRelevant: buyerRoles.trim() && card.who.title ? titleMatches(card.who.title, buyerRoles).length > 0 : null } : null
-  const r = contactRoute(l, person)
+  const r = contactRoute(l, person, undefined, found?.email ?? undefined)
   const route = r.channel === 'none' || (found && r.email && r.email !== email) ? null : r
   let sourceHost = l.source_url
   try { sourceHost = new URL(l.source_url).hostname.replace(/^www\./, '') } catch { /* keep the raw value */ }

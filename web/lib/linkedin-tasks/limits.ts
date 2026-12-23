@@ -64,6 +64,7 @@ export function taskUrlOk(kind: TaskKind, raw: unknown): string | null {
 
 // A person as the extension read them: a name, a title and their own public profile URL. Anything else is refused.
 export interface ReadPerson { name: string; title: string; profile_url: string }
+export interface ReadEngager extends ReadPerson { comment?: string }
 const clean = (v: unknown, max: number) => typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : ''
 export function personOk(v: unknown): ReadPerson | null {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return null
@@ -73,5 +74,12 @@ export function personOk(v: unknown): ReadPerson | null {
   // "LinkedIn Member" is how LinkedIn shows a person it hides from the viewer: not a named person.
   if (!name || !title || !url || /^linkedin member$/i.test(name)) return null
   return { name, title, profile_url: url }
+}
+export const engagementComment = (v: unknown): string => clean(v, 500)
+export function engagerOk(v: unknown): ReadEngager | null {
+  const person = personOk(v)
+  if (!person) return null
+  const comment = engagementComment((v as Record<string, unknown>).comment)
+  return comment ? { ...person, comment } : person
 }
 export const MAX_PEOPLE = 100

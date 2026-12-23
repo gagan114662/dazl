@@ -5,6 +5,7 @@ import type { PlayOffer } from '@/lib/scan/play-offer-text'
 import Link from 'next/link'
 import { useEffect, useState } from 'react'
 import { editedBuyer, journey, playLeads, playLeadsUrl, showList, type JourneyInput, type JourneyJob, type PreviewLead } from '@/lib/journey'
+import { NO_CONFIRMED_WORK_EMAIL } from '@/lib/outreach/work-mailbox'
 import { scanCounts } from '@/lib/outreach/scan-drafts'
 import { constraintPills, PILLS_SHOWN, playName, playPace, skipNoticeLine, widenActions, type PlayWatch } from '@/lib/play-card'
 import { capNotice } from '@/lib/readiness'
@@ -74,7 +75,7 @@ export default function Journey() {
     let live = true
     void get(`/api/scan/latest?job_id=${encodeURIComponent(playId)}`).then(r => { if (live) setPlayIcp(r && r.query ? { jobId: playId, icp: r.icp ?? null } : null) })
     return () => { live = false }
-  }, [playId]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [playId])
   const playStatus = base.jobs?.find(j => j.id === playId)?.status
   const playDone = playStatus === 'done'
   const playActive = playStatus === 'pending' || playStatus === 'running' || playStatus === 'enriching'
@@ -84,7 +85,7 @@ export default function Journey() {
     if (!playActive) return
     const t = setInterval(() => { void get('/api/scan/jobs').then(j => { if (Array.isArray(j?.jobs)) setJobs(j.jobs) }) }, POLL_MS)
     return () => clearInterval(t)
-  }, [playActive, playId]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [playActive, playId])
   const [stopNote, setStopNote] = useState('')
   // The same Stop as the Leads page: POST /api/scan/cancel for this play only, then re-read the jobs.
   async function stop(id: string) {
@@ -97,7 +98,7 @@ export default function Journey() {
   useEffect(() => {
     if (!playId) return
     void get(`/api/campaigns/${playId}`).then(c => setPlayOfferOf({ id: playId, offer: c && 'offer' in c ? c.offer ?? null : null }))
-  }, [playId]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [playId])
   // the offer read for the play shown now (an earlier play's read never shows under a newer play)
   const playOffer = playOfferOf && playOfferOf.id === playId ? playOfferOf.offer : undefined
   useEffect(() => {
@@ -115,7 +116,7 @@ export default function Journey() {
         setSent(ok ? (c.messages as { lead_id: string; status: string }[]).filter(m => ids.has(m.lead_id) && m.status === 'sent').length : null)
       })
     })
-  }, [playId, playDone]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [playId, playDone])
 
   if (profile === null || jobs === null || watches === 'loading') return <div className="card p-6 text-sm text-[var(--ink-2)]" data-testid="journey-loading">Loading...</div>
   const j = journey({ ...base, leads, drafts })
@@ -187,7 +188,7 @@ export default function Journey() {
               <div className="flex items-start gap-3">
                 <Avatar name={c.company} size={40} />
                 <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2"><span className="font-semibold">{c.company}</span>{l.fit != null && <Pill tone="plain">fit {l.fit}/5</Pill>}<Pill tone={l.contactReady ? 'mint' : 'plain'} testid="journey-contact">{l.contactReady ? 'Contact ready' : 'No published contact yet'}</Pill></div>
+                  <div className="flex flex-wrap items-center gap-2"><span className="font-semibold">{c.company}</span>{l.fit != null && <Pill tone="plain">fit {l.fit}/5</Pill>}<Pill tone="mint" testid="journey-contact">Contact ready</Pill></div>
                   {c.contact && <p className="text-xs text-[var(--ink-2)] mt-0.5">{c.contact}</p>}
                   <p className="font-semibold mt-1.5 leading-snug">{c.why}</p>
                   <p className="text-xs mt-2 flex flex-wrap gap-2"><span className="pill pill-plain"><Icon name="link" className="w-3 h-3" />{c.sourceHost}</span><span className="sr-only"> · </span><span className="pill pill-plain"><Icon name="calendar" className="w-3 h-3" />{c.date}</span></p>
@@ -213,7 +214,7 @@ export default function Journey() {
         </div>}
         <div className="mt-4 flex flex-wrap items-center gap-2 text-sm">
           {j.split && j.split.review.length > 0 && <Link className="btn-ghost btn-sm" href={`/app/leads?job_id=${j.play.id}`} data-testid="journey-held">{j.split.review.length} need{j.split.review.length === 1 ? 's' : ''} your review<InfoTip>Leads where checking the source yourself can settle it. They are never counted as opportunities.</InfoTip></Link>}
-          {noContactN > 0 && <Link className="btn-ghost btn-sm" href={`/app/leads?job_id=${j.play.id}`} data-testid="journey-no-contact">{noContactN} with no contact yet<InfoTip>Leads with a dated, confirmed proof page where no person with their own email address or LinkedIn profile was found yet. They are never counted as ready.</InfoTip></Link>}
+          {noContactN > 0 && <Link className="btn-ghost btn-sm" href={`/app/leads?job_id=${j.play.id}`} data-testid="journey-no-contact">{noContactN} with {NO_CONFIRMED_WORK_EMAIL}<InfoTip>These leads have proof, but not a confirmed work email for the buyer. A published address or a manual action may still be available.</InfoTip></Link>}
           {researchN > 0 && <Link className="btn-ghost btn-sm" href={`/app/leads?job_id=${j.play.id}`} data-testid="journey-research">{researchN} research only<InfoTip>{researchTip(j.split?.research.map(r => r.cause) ?? [])}</InfoTip></Link>}
           {j.split && j.split.opportunities.length > PREVIEW && <Link className="btn-ghost btn-sm" href={`/app/leads?job_id=${j.play.id}`}>All {j.split.opportunities.length} leads</Link>}
           <Link className="btn-ghost btn-sm" href={`/app/outcomes?job_id=${j.play.id}`} data-testid="journey-campaign"><Icon name="check" className="w-3.5 h-3.5" />Drafts and outcomes</Link>
