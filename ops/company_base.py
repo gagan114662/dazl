@@ -389,7 +389,7 @@ def app(base=None):
     import asyncio
     from aiohttp import web
     base = base or Base()
-    reading = asyncio.Semaphore(2)  # two reads of the copy at once: each may use 1.5 GB
+    reading = asyncio.Semaphore(1)  # one read of the copy at a time: it may use 1.5 GB and the service has 2.5 GB
 
     def answer(work):
         async def handler(request):
