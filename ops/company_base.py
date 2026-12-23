@@ -398,6 +398,18 @@ class Base:
             self.read_sites[key] = found
         return found
 
+    def whole(self, key):
+        """The kept file itself, opened for reading. Still open, it stays readable when trim removes it, so its time is set
+        through the open file."""
+        if not isinstance(key, str) or not ID.fullmatch(key):
+            raise Unusable('invalid_list')
+        try:
+            f = (self.lists / f'{key}.gz').open('rb')
+        except FileNotFoundError:
+            raise Unusable('list_not_kept') from None
+        os.utime(f.fileno())
+        return f
+
     def trim(self, keep, most=STORE_BYTES):
         files = sorted(((p.stat().st_mtime, p.stat().st_size, p) for p in self.lists.glob('*.gz')), reverse=True)
         used = 0
@@ -452,13 +464,16 @@ def app(base=None):
     base = base or Base()
     reading = asyncio.Semaphore(1)  # one read of the copy at a time: it may use 1.5 GB and the service has 2.5 GB
 
+    def refused(error):
+        code = str(error)
+        return web.json_response({'error': code}, status=503 if code == 'categories_not_read' else 404 if code == 'list_not_kept' else 400)
+
     def answer(work):
         async def handler(request):
             try:
                 return web.json_response(await work(request))
             except Unusable as error:
-                code = str(error)
-                return web.json_response({'error': code}, status=503 if code == 'categories_not_read' else 404 if code == 'list_not_kept' else 400)
+                return refused(error)
             except Exception as error:
                 print(f'company_base_failed kind={type(error).__name__}', file=sys.stderr, flush=True)
                 return web.json_response({'error': 'company_base_unavailable'}, status=503)
@@ -486,10 +501,28 @@ def app(base=None):
             raise Unusable('invalid_page') from None
         return await asyncio.to_thread(base.page, request.match_info['id'], offset, limit)
 
+    async def rows(request):
+        # The whole list in one read: the kept file as it is on disk, its head line first, then every row in order. It stays
+        # compressed, so the tunnel carries about a fifth of the bytes. Content-Length is the file's size, so a cut-off answer is
+        # seen as one by the reader. An error once the answer has begun closes the connection instead of ending it cleanly.
+        try:
+            f = await asyncio.to_thread(base.whole, request.match_info['id'])
+        except Unusable as error:
+            return refused(error)
+        with f:
+            out = web.StreamResponse(headers={'Content-Type': 'application/x-ndjson', 'Content-Encoding': 'gzip'})
+            out.content_length = os.fstat(f.fileno()).st_size
+            await out.prepare(request)
+            while chunk := await asyncio.to_thread(f.read, 1 << 16):
+                await out.write(chunk)
+            await out.write_eof()
+        return out
+
     out = web.Application(client_max_size=2_000_000)
     out.router.add_get('/companies/categories', answer(categories))
     out.router.add_post('/companies', answer(build))
     out.router.add_get('/companies/{id}', answer(page))
+    out.router.add_get('/companies/{id}/rows', rows)
     return out
 
 

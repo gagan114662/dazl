@@ -6,7 +6,7 @@ import { checkSessionWithin } from '@/lib/auth-gate'
 import { warmStore } from '@/lib/store-warm'
 import { isServerActionProbe } from '@/lib/ops/server-action-probe'
 import { canonicalPageUrl } from '@/lib/canonical-host'
-import { appContentSecurityPolicy, newCspNonce } from '@/lib/csp'
+import { appContentSecurityPolicy, isPublicNoncePage, newCspNonce } from '@/lib/csp'
 import { SESSION_FIX_COOKIE, oldDomainSessionExpiry, shouldDropOldSessionCookie } from '@/lib/session-cookie'
 
 // Runs before /app pages and /api routes (Node runtime). Gives each request an id (lib/ops/request-log.ts), logs it
@@ -80,7 +80,7 @@ export async function proxy(req: NextRequest) {
   // Not under `next dev`: React's development build evaluates code, so every page would report.
   const template = routeTemplate(pathname)
   const appPage = template === '/app' || (template.startsWith('/app/') && template !== '/app/[unknown]')
-  const csp = appPage && process.env.NODE_ENV !== 'development' ? appContentSecurityPolicy(newCspNonce()) : null
+  const csp = (appPage || isPublicNoncePage(pathname)) && process.env.NODE_ENV !== 'development' ? appContentSecurityPolicy(newCspNonce()) : null
   // Next takes the nonce from the first of the two policy headers on the request: only ours is ever there
   if (csp) { headers.delete('content-security-policy-report-only'); headers.set(CSP_HEADER, csp) }
   const res = NextResponse.next({ request: { headers } })
@@ -103,4 +103,5 @@ const escapeHtml = (v: string) => v.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<
 const logLine = (l: Record<string, unknown>) => { try { console.log(JSON.stringify(l)) } catch { /* logging never breaks a request */ } }
 
 // The fourth entry (#1686): every page asked for on a www host, so it can be sent to the site's own hostname (lib/canonical-host.ts).
-export const config = { matcher: ['/app/:path*', '/api/:path*', { source: '/:path*', has: [{ type: 'header', key: 'next-action' }] }, { source: '/((?!api/|_next/).*)', has: [{ type: 'host', value: 'www\\..*' }] }] }
+// The public pages of lib/csp.ts isPublicNoncePage, for their nonce policy (#1672).
+export const config = { matcher: ['/app/:path*', '/api/:path*', { source: '/:path*', has: [{ type: 'header', key: 'next-action' }] }, { source: '/((?!api/|_next/).*)', has: [{ type: 'host', value: 'www\\..*' }] }, '/', '/contact', '/preview/:path*', '/pricing', '/privacy', '/reset', '/sign-in', '/sign-up', '/terms', '/verify'] }

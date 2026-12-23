@@ -31,9 +31,12 @@ export const AMBIGUOUS_COMPANY = 'Several companies share this name. Check the c
 // name-only lead must not bridge two businesses or silently assign its Ready verdict to either one.
 export class CompanyIdentities {
   private sites = new Map<string, string | null>()
+  // #1181: thousands of rows repeat a few domains; parse each once per request.
+  private accounts = new Map<string | null | undefined, string | null>()
 
   observe(nameKey: string, domain: string | null | undefined, id: string): string {
-    const account = accountSite(domain)
+    let account = this.accounts.get(domain)
+    if (account === undefined) this.accounts.set(domain, account = accountSite(domain))
     const name = 'n:' + nameKey
     if (!account) return nameKey ? name : 'id:' + id
     const site = 'd:' + account

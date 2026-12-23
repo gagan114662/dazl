@@ -19,11 +19,8 @@ test('#1796 public Terms response config enables HSTS preload and denies framing
   assert.ok(hsts.includes('includesubdomains'), 'preload requires includeSubDomains')
   const maxAge = hsts.find(s => /^max-age=\d+$/.test(s))
   assert.ok(maxAge && Number(maxAge.slice(8)) >= 31536000, 'preload requires at least one year')
-  const csp = headers.get('content-security-policy')?.trim()
-  assert.ok(csp, 'missing CSP')
-  const framing = csp.split(';').map(s => s.trim()).find(s => /^frame-ancestors\b/i.test(s))
-  if (framing) assert.match(framing, /^frame-ancestors\s+'none'$/i)
-  else assert.equal(headers.get('x-frame-options')?.toUpperCase(), 'DENY')
+  // /terms gets its CSP (with frame-ancestors) from proxy.ts (test/csp-1672.test.ts); this header is the config's own
+  assert.equal(headers.get('x-frame-options')?.toUpperCase(), 'DENY')
 })
 
 test('#1796 registered internal and worker GET handlers reject anonymous requests', async t => {

@@ -4,7 +4,7 @@ import Database from 'better-sqlite3'
 import { migrateScan, createJob } from '../lib/scan/store.ts'
 import { migrateConnectors } from '../lib/connectors/store.ts'
 import { crawlJob, type Get } from '../lib/connectors/sitecrawl.ts'
-import { publishedCandidateRowsForLeads, splitName, localFor, inferPattern, rankPattern, ownersOf, publishedFor, personalLocals, candidateAddress, usEvidence, verifyCandidates, candidateLabel, verifierFromEnv, recordEmailGuesses, migrateEmailGuess, type MailboxVerifier, type VerifyAnswer } from '../lib/people/email-pattern.ts'
+import { publishedCandidateRowsForLeads, splitName, localFor, ownersOf, publishedFor, personalAddresses, usEvidence, verifyCandidates, candidateLabel, verifierFromEnv, recordEmailGuesses, migrateEmailGuess, type MailboxVerifier, type VerifyAnswer } from '../lib/people/email-pattern.ts'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -16,20 +16,11 @@ test('names split to ascii first/last; honorifics and accents handled; single na
   assert.deepEqual(splitName('Dana Lee'), { first: 'dana', last: 'lee' })
   assert.equal(splitName('Madonna'), null)
   assert.equal(localFor('flast', { first: 'dana', last: 'lee' }), 'dlee')
-  assert.equal(candidateAddress({ first: 'ben', last: 'ortiz' }, 'acme.com', 'first.last'), 'ben.ortiz@acme.com')
 })
 
 test('only personal addresses on the company domain count: role boxes and other domains are ignored', () => {
   const html = 'dana.lee@acme.com sales@acme.com info@acme.com pat.kim@uk.acme.com x.y@gmail.com mailto:ben.ortiz@ACME.com'
-  assert.deepEqual(personalLocals(html, 'acme.com').sort(), ['ben.ortiz', 'dana.lee', 'pat.kim'])
-})
-
-test('a format needs 2+ supporting people and must be strictly ahead; otherwise no pattern', () => {
-  const dana = { first: 'dana', last: 'lee' }, ben = { first: 'ben', last: 'ortiz' }, cara = { first: 'cara', last: 'diaz' }
-  assert.deepEqual(inferPattern(['dana.lee', 'ben.ortiz'], [dana, ben, cara]), { format: 'first.last', support: 2 })
-  assert.equal(inferPattern(['dana.lee'], [dana, ben]), null) // one example is not a pattern
-  assert.equal(inferPattern(['dana.lee', 'bortiz'], [dana, ben]), null) // two formats, one each: ambiguous
-  assert.equal(inferPattern(['someone.else', 'other.person'], [dana, ben]), null) // addresses not matching any listed person
+  assert.deepEqual(personalAddresses(html, 'acme.com').map(a => a.local).sort(), ['ben.ortiz', 'dana.lee', 'pat.kim'])
 })
 
 const html = (b: string) => `<html><body>${b}</body></html>`
@@ -239,20 +230,6 @@ test('a published address keeps its printed domain; a guess never claims publish
   assert.equal(candidateLabel({ verification: 'verified', checked_at: 1, verifier: 'x', country_basis: 'b', tier: 'guessed', source_url: 'https://x' }), 'guessed, verified')
 })
 
-test('pattern confidence is graded by evidence: high, medium (mixed formats), low (one example), none (tie)', () => {
-  const p = (f: string, l: string) => ({ first: f, last: l })
-  const dana = p('dana', 'lee'), ben = p('ben', 'ortiz'), cara = p('cara', 'diaz'), eve = p('eve', 'ng')
-  assert.deepEqual(pick(rankPattern(['dana.lee', 'ben.ortiz', 'cara.diaz'], [dana, ben, cara])), { format: 'first.last', support: 3, runnerUp: 0, confidence: 'high', score: 95 })
-  assert.deepEqual(pick(rankPattern(['dana.lee', 'ben.ortiz'], [dana, ben])), { format: 'first.last', support: 2, runnerUp: 0, confidence: 'high', score: 90 })
-  assert.deepEqual(pick(rankPattern(['dana.lee', 'ben.ortiz', 'eng'], [dana, ben, eve])), { format: 'first.last', support: 2, runnerUp: 1, confidence: 'medium', score: 47 })
-  assert.deepEqual(pick(rankPattern(['dlee'], [dana, ben])), { format: 'flast', support: 1, runnerUp: 0, confidence: 'low', score: 35 })
-  assert.equal(rankPattern(['dana.lee', 'bortiz'], [dana, ben]), null)
-  assert.equal(rankPattern([], [dana]), null)
-  // inferPattern (the "is there a pattern of record" rule) still needs 2+ supporters.
-  assert.equal(inferPattern(['dlee'], [dana, ben]), null)
-})
-const pick = (r: ReturnType<typeof rankPattern>) => r && { format: r.format, support: r.support, runnerUp: r.runnerUp, confidence: r.confidence, score: r.score }
-
 test('only high-confidence guesses are eligible for the mailbox check; published and medium/low never are', async () => {
   const db = new Database(':memory:'); const on = { EMAIL_GUESS_ENABLED: '1', EMAIL_VERIFY_DAILY_CAP: '50' }
   // guessed rows an earlier release left at rest (the crawl writes none now), and a published one
@@ -282,8 +259,6 @@ test('two named people fit one printed address: attributed to neither; nothing i
   const seen = [{ address: 'asmith@acme.com', url: 'https://acme.com/team' }]
   assert.equal(publishedFor(anna, seen, [anna, alex]), null)
   assert.equal(publishedFor(alex, seen, [anna, alex]), null)
-  // One ambiguous address cannot count as two supporters of 'flast'.
-  assert.equal(rankPattern(['asmith'], [anna, alex]), null)
   const r = recordEmailGuesses(db, 'A', 'L1', 'acme.com', ['asmith'], ['Anna Smith, CEO', 'Alex Smith, CFO'], { env, homeText: 'Austin, TX 78701', seen })
   assert.equal(r, null) // nothing attributable: no published row, no pattern, nothing stored
   assert.equal((db.prepare("SELECT count(*) n FROM sqlite_master WHERE name = 'email_candidates'").get() as { n: number }).n, 0)

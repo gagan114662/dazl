@@ -1,0 +1,76 @@
+{
+ "about": "The search planner's signal_kinds answers, as given, recorded 2026-12-23. Each is the plan question a search asks (lib/search/hermes-search.ts companyPlanQuestion) under the gateway's buyer_company_plan schema, answered by claude-sonnet-5-5 through Claude Code on a claude.ai subscription. The saved requests and their translations (saved-requests.json) were asked by scripts/request-reading-compare.mts; the request with reviewed signals and exclusions was asked with the reviewed lines a first search adds (lib/scan/brief-parts.ts reviewedCriteria).",
+ "answers": {
+  "de-berlin-ecommerce-marketing-hiring": {
+   "query": "E-Commerce-Marken in Berlin, die einen Head of Marketing oder Head of Growth suchen",
+   "signal_kinds": {
+    "hiring": "die einen Head of Marketing oder Head of Growth suchen",
+    "new_leader": null,
+    "company_event": null,
+    "pain_post": null
+   }
+  },
+  "es-sydney-logistics-new-leader": {
+   "query": "Empresas de logística y transporte en Sídney con un nuevo CEO, COO o director de operaciones este año",
+   "signal_kinds": {
+    "hiring": null,
+    "new_leader": "con un nuevo CEO, COO o director de operaciones este año",
+    "company_event": null,
+    "pain_post": null
+   }
+  },
+  "ja-singapore-restaurants-new-outlets": {
+   "query": "シンガポールで新店舗を出店しているレストラングループ",
+   "signal_kinds": {
+    "hiring": null,
+    "new_leader": null,
+    "company_event": "新店舗を出店している",
+    "pain_post": null
+   }
+  },
+  "pt-bengaluru-hospitals-new-branch": {
+   "query": "Hospitais e redes de clínicas em Bengaluru que estão abrindo novas unidades",
+   "signal_kinds": {
+    "hiring": null,
+    "new_leader": null,
+    "company_event": "que estão abrindo novas unidades",
+    "pain_post": null
+   }
+  },
+  "de-toronto-dental-expanding": {
+   "query": "Zahnarztpraxen in Toronto, die einen neuen Standort eröffnen oder expandieren",
+   "signal_kinds": {
+    "hiring": null,
+    "new_leader": null,
+    "company_event": "die einen neuen Standort eröffnen oder expandieren",
+    "pain_post": null
+   }
+  },
+  "de-freeze-lifted": {
+   "query": "Softwarefirmen in München, deren Einstellungsstopp aufgehoben wurde",
+   "signal_kinds": {
+    "hiring": "deren Einstellungsstopp aufgehoben wurde",
+    "new_leader": null,
+    "company_event": null,
+    "pain_post": null
+   }
+  },
+  "de-reviewed-signal-and-exclusion": {
+   "query": "Zahnarztpraxen in Toronto",
+   "reviewed": {
+    "signals": [
+     "stellt Dentalhygieniker ein"
+    ],
+    "exclude": [
+     "Ketten, die neue Filialen eröffnen"
+    ]
+   },
+   "signal_kinds": {
+    "hiring": "stellt Dentalhygieniker ein",
+    "new_leader": null,
+    "company_event": null,
+    "pain_post": null
+   }
+  }
+ }
+}
