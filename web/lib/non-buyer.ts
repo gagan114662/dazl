@@ -59,16 +59,29 @@ export function isPublicSectorBody(input: {
 }
 
 // #1926: whether a search's request or offer asks for this organization's kind of public body. It does when it targets government or
-// the public sector as an offer can (above), or names the kind the organization's name shows ("towns" or "municipalities" for
-// "Town of X", "school boards", "hospitals"), and not after a negation ("not towns", "excluding hospitals"). Such a body is then
-// judged by the research verdict like any other buyer, never refused by its name.
+// the public sector as an offer can (above), or names that kind in the plural as the buyers it wants ("towns" or "municipalities" for
+// "Town of X", "school boards", "hospitals"). A singular word ("in the city", "small town") and a place phrase ("in towns across")
+// describe where buyers are, not who they are, and a negation before or just after ("not towns", "towns are excluded") excludes them.
+// Such a body is then judged by the research verdict like any other buyer, never refused by its name.
 export function asksForPublicBody(text: string | null | undefined, company: string): boolean {
-  const kinds = publicBodyKinds(company);
-  const named = kinds.length ? new RegExp(`\\b(?:${kinds.flatMap(kind => [kind, kind.endsWith('y') ? `${kind.slice(0, -1)}ies` : `${kind}s`]).join('|')})\\b`) : null;
+  const plurals = publicBodyKinds(company).map(kind => kind.endsWith('s') ? kind : kind.endsWith('y') ? `${kind.slice(0, -1)}ies` : `${kind}s`);
+  const named = plurals.length ? new RegExp(`\\b(?:${plurals.join('|')})\\b`, 'g') : null;
   return (text ?? '').toLowerCase().split(/[.!?;\n]+/).some(clause => {
     const words = clause.replace(/[^a-z0-9]+/g, ' ').trim();
-    return [GOVERNMENT_TARGET, named].some(target => !!target && target.test(words) && !governmentOfferMatchesNegated(words, target, NEGATION));
+    return asked(words, new RegExp(GOVERNMENT_TARGET.source, 'g'), false) || (!!named && asked(words, named, true));
   });
+}
+const AFTER_NEGATION = /\b(?:not|never|no|excluded|except|aren t|isn t)\b/;
+const PLACE_BEFORE = /\b(?:in|across|throughout|around|near|within|from|of)\b/;
+function asked(words: string, target: RegExp, kindWord: boolean): boolean {
+  for (const match of words.matchAll(target)) {
+    const before = words.slice(0, match.index).split(' ').filter(Boolean);
+    const after = words.slice(match.index! + match[0].length).split(' ').filter(Boolean).slice(0, 3).join(' ');
+    if (NEGATION.test(before.slice(-6).join(' ')) || AFTER_NEGATION.test(after)) continue;
+    if (kindWord && PLACE_BEFORE.test(before.slice(-3).join(' '))) continue;
+    return true;
+  }
+  return false;
 }
 
 // The words a request uses for the kind of public body a name shows, from the same name forms isPublicSectorBody reads.
@@ -84,7 +97,7 @@ function publicBodyKinds(name: string): string[] {
   if (INSTITUTION_FORMS.has(lastTwo) || PUBLIC_HEALTH_FORMS.has(lastTwo)) kinds.add(lastTwo);
   if (last === 'hospital' || last === 'hospitals') kinds.add('hospital');
   if (first === 'ministry' || first === 'department') kinds.add(first);
-  if ([...kinds].some(kind => LOCAL_FORMS.has(kind))) kinds.add('municipality').add('municipal');
+  if ([...kinds].some(kind => LOCAL_FORMS.has(kind))) kinds.add('municipality');
   return [...kinds];
 }
 

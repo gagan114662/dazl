@@ -21,13 +21,13 @@ const scan = 'd'.repeat(24)
 const day = new Date(Date.now() - 86400_000).toISOString().slice(0, 10)
 const BODY = 'body', FIRM = 'firm'
 
-function fixture(t: { after(fn: () => void): void }, search: { query: string; offer?: string | null; seller?: string }) {
+function fixture(t: { after(fn: () => void): void }, search: { query: string; offer?: string | null; seller?: string }, body = 'Town of Exampleton') {
   const db = new Database(':memory:')
   t.after(() => db.close())
   migrateAllSqlite(db)
   db.prepare(`INSERT INTO scan_jobs (id, user_id, business_name, industry, location, query, offer, status, seller)
     VALUES (?, ?, 'Workspace', 'services', '-', ?, ?, 'running', ?)`).run(scan, tenant, search.query, search.offer ?? null, search.seller ?? 'Commercial fit-outs')
-  for (const [id, company, domain] of [[BODY, 'Town of Exampleton', 'exampleton.example'], [FIRM, 'Example Workshops Ltd', 'workshops.example']] as const) {
+  for (const [id, company, domain] of [[BODY, body, 'exampleton.example'], [FIRM, 'Example Workshops Ltd', 'workshops.example']] as const) {
     db.prepare(`INSERT INTO leads (id, scan_job_id, name, company, company_domain, signal, source_url, evidence_excerpt, event_date,
         event_date_proof, date_status, source_kind, score, confidence, fit, intent, why)
       VALUES (?, ?, 'Sam Example', ?, ?, 'Opening a new community site', ?, 'Opening a new community site', ?, 'page_bound', 'unverified',
@@ -98,16 +98,20 @@ test('a public body graded MATCH 80 or more is Ready and gets a draft; one grade
 })
 
 test('a request or an offer that asks for that kind of public body makes it Ready and draftable; one that excludes it does not', async t => {
-  const cases: [string, { query: string; offer?: string }, boolean][] = [
+  const cases: [string, { query: string; offer?: string }, boolean, string?][] = [
     ['request names its kind', { query: 'Towns and private companies opening a new site' }, true],
     ['request names municipalities', { query: 'Municipalities opening a new community site' }, true],
     ['request asks for the public sector', { query: 'Public sector organizations opening a new site' }, true],
     ['offer names its kind', { query: 'Organizations opening a new site', offer: 'Fit-outs for towns and cities' }, true],
     ['request excludes its kind', { query: 'Companies opening a new site, not towns' }, false],
+    ['request excludes its kind after naming it', { query: 'Companies opening a new site. Towns are excluded' }, false],
     ['request names another kind', { query: 'Hospitals opening a new site' }, false],
+    ['request uses the kind as a place', { query: 'Software companies in the city opening a new site' }, false, 'City of Exampleton'],
+    ['request uses the kind as a describing word', { query: 'Small town businesses opening a new site' }, false],
+    ['request names the kind as where buyers are', { query: 'Shops in towns across the county opening a new site' }, false],
   ]
-  for (const [name, search, ready] of cases) {
-    const db = fixture(t, search)
+  for (const [name, search, ready, company] of cases) {
+    const db = fixture(t, search, company)
     const body = await seen(db, BODY)
     assert.equal(body.state, ready ? 'ready_email' : 'research', name)
     assert.equal(body.counts?.ready_email, ready ? 2 : 1, name)
