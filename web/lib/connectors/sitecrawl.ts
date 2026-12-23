@@ -1639,7 +1639,8 @@ function siteLocationProof(pages: LocationPage[], where: string[], company: stri
 
 function officePlaceKey(label: string): string {
   const [city, ...regions] = label.split(',')
-  return [norm(city), ...regions.map(part => regionOf(part) ?? norm(part))].join(',')
+  // regionOf treats periods as word breaks, so dotted postal codes need them removed first.
+  return [norm(city), ...regions.map(part => regionOf(part.replace(/\./g, '')) ?? norm(part))].join(',')
 }
 
 function aboutOfficeProof(pages: LocationPageWithAboutOffices[], placeLabels: string[], agrees: (address: string) => boolean): LocationProof | undefined {

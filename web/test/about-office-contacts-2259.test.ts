@@ -73,6 +73,14 @@ test('#2259 an About office heading can spell out the requested postal region', 
   assert.match(result.proof?.label ?? '', /Austin, Texas: 870 Canal Avenue/)
 })
 
+test('#2259 a dotted postal abbreviation in an About office heading still places a guessed site', async () => {
+  const about = '<h2>Our offices</h2><h3>Albany, N.Y.</h3><address>420 Lantern Avenue, Albany, NY 12207</address>'
+  const result = await crawl(about, 'Albany, NY')
+  assert.deepEqual(result.contacts, [mailbox])
+  assert.equal(result.proof?.source_url, aboutUrl)
+  assert.match(result.proof?.label ?? '', /Albany, N\.Y\.: 420 Lantern Avenue/)
+})
+
 test('#2259 a conflicting region in an About office heading prevents location proof', async () => {
   const about = headingDirectory('Our offices').replace('<h3>Austin</h3>', '<h3>Austin, Pennsylvania</h3>')
   const result = await crawl(about, 'Austin, TX')
