@@ -6,7 +6,7 @@ export const SAVE_FAILED_DETAIL = 'You can still review any companies saved earl
 export const SAVE_FAILED_MESSAGE = `${SAVE_FAILED_LABEL}. ${SAVE_FAILED_DETAIL}`
 export const SEARCH_PROBLEM = 'This search hit a problem. Try again'
 // #1862 #1727: shown only for a failed free search that was given back (lib/scan/free-search-kept.ts).
-export const FREE_SEARCH_NOT_USED = "This search didn't use up a free search."
+export const FREE_SEARCH_NOT_USED = "You weren't charged, and this search didn't use up a free search."
 export const SEARCH_PROBLEM_NEXT = { text: 'Try again', href: '/app/leads', rerun: true as const }
 // A search that stopped at its spending limit is not a fault: it says so, and how the limit is raised.
 // Owner decision 2026-12-12: customers have no limit control; the limit is raised by asking us.

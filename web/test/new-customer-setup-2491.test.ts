@@ -122,3 +122,24 @@ test('the confirmed address reaches the sign-in form, and nothing else is read f
   for (const none of [null, {}, { email: 1 }, 'x']) assert.equal(confirmedEmail(none), '')
   assert.match(code('app/verify/page.tsx'), /<SignInForm confirmed email=\{email\} \/>/)
 })
+
+// Seen on dazl.ai 2026-12-23: a normal 270-character description led to a suggestion dazl then refused itself: "Your search and filters
+// exceed 600 characters." The person had written nothing too long and could not go on.
+test('dazl\'s own suggestion always continues, however long its signs and exclusions are', () => {
+  const long = (n: number, word: string) => Array.from({ length: n }, (_, i) => `${word} number ${i} ${'with more detail '.repeat(8)}`.trim().slice(0, 158))
+  for (const [who, signals, exclude] of [[2, 2, 2], [8, 8, 6], [1, 0, 6], [1, 8, 0]]) {
+    const read = welcomeRead({ sells: 'Desk assessments for offices', icp: { summary: 'They need this.', who: long(who, 'Employers'), industries: long(2, 'Industry'), where: ['Halifax, Nova Scotia'], signals: long(signals, 'A permit'), exclude: long(exclude, 'Competitors') } })!
+    const query = welcomeQuery(read)!
+    const brief = firstSearchBrief(read, query)
+    assert.ok(brief && brief.length <= 600, `${who}/${signals}/${exclude}`)
+    assert.ok(brief.startsWith(query) && query.endsWith('Halifax, Nova Scotia'), 'the place is always searched')
+    const saved = welcomeBuyer(read, query)
+    assert.deepEqual([saved.signals, saved.exclude], [read.signals, read.exclude], 'the saved target keeps every sign and exclusion')
+  }
+})
+test('signs give way before exclusions, whole and from the end', () => {
+  const read = welcomeRead({ sells: 'Desk assessments', icp: { summary: 'They need this.', who: ['Employers with office staff'], where: ['Halifax'], signals: ['A'.repeat(150), 'B'.repeat(150), 'C'.repeat(150), 'D'.repeat(150)], exclude: ['Competitors', 'Home users'] } })!
+  const brief = firstSearchBrief(read, welcomeQuery(read)!)!
+  assert.ok(brief.includes('B'.repeat(150)) && !brief.includes('D'))
+  assert.ok(brief.endsWith('Competitors; Home users'))
+})
