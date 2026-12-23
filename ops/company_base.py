@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 import unicodedata
+import zlib
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -36,6 +37,7 @@ TREE_BYTES = 24_000     # the category question must fit the gateway's 32,000 by
 STORE_BYTES = 2_000_000_000
 CHAIN_SITES = 5         # a name or website with this many addresses in the result is a chain, for a search that wants independents
 SITES_KEPT = 100_000     # companies whose site contacts are kept read in memory, the oldest read going first
+PART_SECONDS = 1        # a whole list joined with site contacts is sent at least this often: the web waits 8 s for each next part
 COPY_FREE_BYTES = 8_000_000_000  # what must be free before a copy starts: the old one stays until the new one is complete
 NOTICE_TEXT = 'Overture Maps Foundation, overturemaps.org'
 ID = re.compile(r'[0-9a-f]{24}')
@@ -375,7 +377,25 @@ class Base:
             os.utime(path)  # a list somebody still opens is kept longest
         except FileNotFoundError:
             raise Unusable('list_not_kept') from None
-        return {**head, 'offset': offset, 'rows': [{**r, 'site': self.site(r)} for r in rows]}
+        return {**head, 'offset': offset, 'rows': [self.joined(r) for r in rows]}
+
+    def joined(self, row):
+        """A kept row as a page and the whole list answer it: with its site contacts when the service reads a page cache."""
+        return row if self.pages is None else {**row, 'site': self.site(row)}
+
+    def whole_joined(self, f):
+        """The kept file f, opened by whole, with each row joined to its site contacts: gzip NDJSON as the file is, in parts."""
+        out = zlib.compressobj(5, zlib.DEFLATED, 31)  # 31: a gzip stream, as the kept file is
+        with gzip.open(f, 'rt', encoding='utf-8') as lines:
+            part, began = [out.compress(next(lines).encode())], time.monotonic()
+            for line in lines:
+                part.append(out.compress((json.dumps(self.joined(json.loads(line)), ensure_ascii=False) + '\n').encode()))
+                if time.monotonic() - began >= PART_SECONDS:
+                    part.append(out.flush(zlib.Z_SYNC_FLUSH))
+                    yield b''.join(part)
+                    part, began = [], time.monotonic()
+        part.append(out.flush())
+        yield b''.join(part)
 
     def site(self, row):
         """The contacts the company's own website publishes, as its cached pages show them (#2550), or None when none is cached.
@@ -505,15 +525,21 @@ def app(base=None):
         # The whole list in one read: the kept file as it is on disk, its head line first, then every row in order. It stays
         # compressed, so the tunnel carries about a fifth of the bytes. Content-Length is the file's size, so a cut-off answer is
         # seen as one by the reader. An error once the answer has begun closes the connection instead of ending it cleanly.
+        # With a page cache each row also carries its site contacts, as a page's rows do (#2550): the file is then re-read and
+        # compressed again, with no length, so a cut-off answer is seen by the chunked encoding's missing end and the rows' count.
         try:
             f = await asyncio.to_thread(base.whole, request.match_info['id'])
         except Unusable as error:
             return refused(error)
         with f:
             out = web.StreamResponse(headers={'Content-Type': 'application/x-ndjson', 'Content-Encoding': 'gzip'})
-            out.content_length = os.fstat(f.fileno()).st_size
+            if base.pages is None:
+                out.content_length = os.fstat(f.fileno()).st_size
+                parts = iter(lambda: f.read(1 << 16), b'')
+            else:
+                parts = base.whole_joined(f)
             await out.prepare(request)
-            while chunk := await asyncio.to_thread(f.read, 1 << 16):
+            while chunk := await asyncio.to_thread(next, parts, b''):
                 await out.write(chunk)
             await out.write_eof()
         return out

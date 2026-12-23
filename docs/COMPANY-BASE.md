@@ -20,7 +20,9 @@ unchecked. Ready keeps its own rules (`web/lib/scan`). The research then works t
 7. `GET /api/scan/companies/export` downloads every company the list keeps as one CSV file (#2550), with the email and phone as listed
    and unchecked. It reads the whole list in one answer (`GET /companies/{id}/rows`: the kept file as it is, still compressed). A page
    re-reads the list from its start, so reading a whole list in pages takes time that grows with its square: 92,122 companies took
-   33 s in pages and 2.8 s in one answer, on the search host (2026-12-23). A search host without that answer is read in pages of 400.
+   33 s in pages and 2.8 s in one answer, on the search host (2026-12-23). A service with a page cache (item 8) sends each row joined
+   with its website contacts instead, compressed again as it is read and sent at least once a second. A search host without that
+   answer is read in pages of 400.
    An answer that fails part-way breaks the download instead of leaving it shorter than the list.
 8. Each company of a page and of the download carries what its own website publishes (#2550): the emails at its own domain and the
    phones its pages show, each with the page it is on, and the day the site was read (UTC). `ops/company_base.py` reads them from a page
