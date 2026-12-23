@@ -1,8 +1,8 @@
-// The compact lead card on Leads: company, contact, one line on why it fits, source + date, Approve / Reject.
+// The compact lead card on Leads: company, contact, one line on why it fits, source + date, Write a message / Reject.
 // Reads stored fields only; nothing is inferred.
-// "Approve" creates a draft for review (POST /api/outreach), which never sends; createDraft re-checks every gate on the
-// server. approveState mirrors the conditions under which the existing "Draft email" button appears, plus the window
-// and timing holds, so the card never offers an action the server would refuse for those reasons.
+// "Write a message" creates a draft for review (POST /api/outreach), which never sends or approves (#2611); createDraft
+// re-checks every gate on the server. approveState mirrors the conditions under which the existing "Draft email" button
+// appears, plus the window and timing holds, so the card never offers an action the server would refuse for those reasons.
 import { discoverApprove, discoverContact, discoverLinkedIn, isDiscoverLead } from '../discover/card.ts'
 import { contactIdentity, opportunityCard, type CardLead } from './opportunity.ts'
 import { classifyPurpose, pickCrawledEmail, publishedContact, publishedEmail, type PublishedEmailLead } from '../outreach/published-email.ts'
@@ -41,10 +41,22 @@ export interface LeadCardSummary {
   linkedin: { name: string; profile: string } | null
 }
 
+// #2610: the period of a title, company or address word (Dr. Lee, Group Inc. (Ohio), St. Catharines), of an initial or a
+// dotted degree (J. Lee, D.D.S.), or one followed by a lowercase word (approx. three) does not end the sentence. A lone
+// capital also reads as an initial, so "a Series A. It" runs on to the next sentence end: a longer line, never a cut one.
+const NOT_SENTENCE_END = /(?:^|[\s(])(?:dr|mr|mrs|ms|mx|prof|rev|sr|jr|st|mt|ft|ave|blvd|rd|inc|ltd|corp|co|llc|plc|dept|no|vs|etc|approx|ph\.d|[a-z](?:\.[a-z])*)\.$/i
+const WHY_MAX = 220
+// A line over the cap ends on its last whole word with an ellipsis, never mid-word.
+const clipWords = (t: string) => t.length <= WHY_MAX ? t : `${t.slice(0, WHY_MAX + 1).replace(/\s+\S*$/, '').replace(/[\s,;:–—-]+$/, '')}…`
 const firstSentence = (s: string) => {
   const t = s.replace(/\s+/g, ' ').trim()
-  const m = /^(.{20,}?[.!?])(\s|$)/.exec(t)
-  return (m ? m[1] : t).slice(0, 220)
+  for (const m of t.matchAll(/[.!?](?= |$)/g)) {
+    const end = m.index + 1
+    if (m.index < 20) continue
+    if (m[0] === '.' && (NOT_SENTENCE_END.test(t.slice(0, end)) || /^ \p{Ll}/u.test(t.slice(end)))) continue
+    return clipWords(t.slice(0, end))
+  }
+  return clipWords(t)
 }
 
 export function approveState(l: CardLead): ApproveState {
@@ -92,13 +104,13 @@ export function cardDate(eventDate: string | null, publishedAt?: string | null, 
   return 'No dated source'
 }
 
-// The count bar over the cards. Rejected = rejected cards; Approved = cards with a draft made from them (from this scan's
-// Outreach emails, plus Approve clicks this session) - a draft is never sent by approving; To review = the rest.
-// When this scan's emails could not be read, Approved is unknown (null) rather than guessed from clicks alone.
-export function cardCounts(leads: { id: string; quarantined_at?: number | null }[], drafted: Set<string> | null, approvedNow: Record<string, boolean>): { approved: number | null; rejected: number; toReview: number | null } {
+// The count bar over the cards. Rejected = rejected cards; Approved = cards whose email was approved in Outreach
+// (lib/outreach/scan-drafts.ts leadEmailStates; #2611: writing or opening a draft never approves); To review = the rest.
+// When this scan's emails could not be read, Approved is unknown (null) rather than guessed.
+export function cardCounts(leads: { id: string; quarantined_at?: number | null }[], approvedLeads: Set<string> | null): { approved: number | null; rejected: number; toReview: number | null } {
   const rejected = leads.filter(l => l.quarantined_at).length
-  if (!drafted) return { approved: null, rejected, toReview: null }
-  const approved = leads.filter(l => !l.quarantined_at && (drafted.has(l.id) || approvedNow[l.id])).length
+  if (!approvedLeads) return { approved: null, rejected, toReview: null }
+  const approved = leads.filter(l => !l.quarantined_at && approvedLeads.has(l.id)).length
   return { approved, rejected, toReview: leads.length - rejected - approved }
 }
 

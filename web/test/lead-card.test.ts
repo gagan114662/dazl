@@ -28,6 +28,30 @@ test('without a rationale the why line is the saved signal claim; unknowns stay 
   assert.equal(s.date, 'No dated source')
 })
 
+// #2610: in the owner's staging searches (dental clinics; hiring Series A SaaS companies) "Why this matched" ended at the
+// period of "Dr." and at the 220-character cap mid-word. The wording below is that search's research, names replaced.
+const whyLine = (why: string) => leadCardSummary({ ...base, why }).why
+
+test('#2610 the why line does not end at a title, company or street abbreviation', () => {
+  const coOwner = 'As co-owner of a dental clinic in Oakville, Dr. Okafor would be the decision-maker for purchasing outbound B2B SaaS sales services targeting dental clinics.'
+  assert.equal(whyLine(coOwner), coOwner)
+  const ownerDentist = 'Harbourview Dental is an owner-operated dental clinic in Oakville, ON; Dr. Sam Okafor is co-owner and dentist, making him the decision-maker for any outbound sales or B2B SaaS services the practice might procure.'
+  assert.equal(whyLine(ownerDentist), ownerDentist)
+  assert.equal(whyLine('The careers page names the office manager, Mr. Okafor, as the hiring contact. The post is two weeks old.'),
+    'The careers page names the office manager, Mr. Okafor, as the hiring contact.')
+  assert.equal(whyLine('Lakeshore Dental opened a second clinic in St. Catharines in October. It is hiring a receptionist.'),
+    'Lakeshore Dental opened a second clinic in St. Catharines in October.')
+  assert.equal(whyLine('The hiring post comes from Lakeshore Dental Group Inc. (three clinics), which is adding a hygienist. It was posted this week.'),
+    'The hiring post comes from Lakeshore Dental Group Inc. (three clinics), which is adding a hygienist.')
+})
+
+test('#2610 an initial or a dotted degree does not end the why line, and a long line ends on a whole word', () => {
+  assert.equal(whyLine('Harbourview Dentistry is a Halifax dental clinic with two locations and an owner-dentist (Dr. J. Sam Okafor, D.D.S.) who would be the decision-maker for bringing in temporary or permanent dental hygienists and assistants through a staffing agency.'),
+    'Harbourview Dentistry is a Halifax dental clinic with two locations and an owner-dentist (Dr. J. Sam Okafor, D.D.S.) who would be the decision-maker for bringing in temporary or permanent dental hygienists and assistants…')
+  assert.equal(whyLine('Northwind Labs closed a Series B in November 2026 with a new CEO incoming; a freshly funded B2B SaaS company under new leadership will need to accelerate revenue growth, making this an ideal moment to propose an outbound sales agency to build pipeline quickly. Its SVP Revenue is the direct buyer of outbound sales services.'),
+    'Northwind Labs closed a Series B in November 2026 with a new CEO incoming; a freshly funded B2B SaaS company under new leadership will need to accelerate revenue growth, making this an ideal moment to propose an outbound…')
+})
+
 test('the date line never invents a date: claimed event date, else the published date, else "No dated source"', () => {
   assert.equal(cardDate('2026-10-12'), 'claimed event date 12 Oct 2026')
   assert.equal(cardDate(null, '2026-10-03'), 'published 3 Oct 2026, event date unknown')
@@ -43,12 +67,14 @@ test('#1716 the ready card shows the date seen on the source page without callin
   assert.equal(cardDate('2026-11-04', null, { dayVerified: true }), 'Date seen on the source page: 4 Nov 2026')
 })
 
-test('count bar: rejected cards, cards with a draft (from Outreach or approved now), and the rest to review', () => {
+// #2611: in the owner's staging searches, pressing Write a message moved the lead to Approved. Writing or opening a draft
+// never approves; only approving its email in Outreach does.
+test('#2611 count bar: rejected cards, cards whose email you approved in Outreach, and the rest to decide', () => {
   const L = [{ id: 'a' }, { id: 'b' }, { id: 'c', quarantined_at: 1 }, { id: 'd' }]
-  assert.deepEqual(cardCounts(L, new Set(['a']), {}), { approved: 1, rejected: 1, toReview: 2 })
-  assert.deepEqual(cardCounts(L, new Set(['a']), { b: true }), { approved: 2, rejected: 1, toReview: 1 })
-  assert.deepEqual(cardCounts(L, new Set(['c']), {}), { approved: 0, rejected: 1, toReview: 3 }, 'a rejected card is counted once, as rejected')
-  assert.deepEqual(cardCounts(L, null, { b: true }), { approved: null, rejected: 1, toReview: null }, 'drafts not loaded: Approved is unknown, not guessed')
+  assert.deepEqual(cardCounts(L, new Set(['a'])), { approved: 1, rejected: 1, toReview: 2 })
+  assert.deepEqual(cardCounts(L, new Set()), { approved: 0, rejected: 1, toReview: 3 })
+  assert.deepEqual(cardCounts(L, new Set(['c'])), { approved: 0, rejected: 1, toReview: 3 }, 'a rejected card is counted once, as rejected')
+  assert.deepEqual(cardCounts(L, null), { approved: null, rejected: 1, toReview: null }, 'emails not loaded: Approved is unknown, not guessed')
 })
 
 test('Approve is offered only when every existing draft condition holds', () => {
