@@ -13,6 +13,7 @@ import { claimKeyedJob, runJob, type RunDeps } from '../lib/scan/runner.ts'
 import type { DiscoverResult } from '../lib/discover/agent.ts'
 import { engineCustomer } from '../lib/lead-engine/run.ts'
 import { cfg, emailCheck, engine, record, SID, TOKEN, view, viewMeasured, viewNoEstimate, withChecks } from './helpers/lead-engine-fixture.ts'
+import { recordedSignalWords, signalProviders } from './helpers/recorded-signal-2084.ts'
 
 const setup = (runBudget?: { max_usd: number }) => {
   const master = randomBytes(32)
@@ -251,19 +252,61 @@ test('nothing the engine is sent or answers with is logged, and the token least 
   for (const secret of [TOKEN, 'Avery Sample', 'Northfield Dental Group', 'Clinic fit-out contractor']) assert.ok(!said.includes(secret), `logged: ${secret}`)
 })
 
+test('#2084: an optional signal reading cannot consume the engine start window', async () => {
+  const { db, job, id, master } = setup()
+  const icp = JSON.stringify({ summary: job.query, signals: recordedSignalWords, exclude: [] })
+  db.prepare('UPDATE scan_jobs SET icp=?, icp_inferred=4 WHERE id=?').run(icp, id)
+  let at = 5_000_000, readings = 0
+  const provider = { ...signalProviders.anthropic, completeDetailed: async (...args: Parameters<NonNullable<typeof signalProviders.anthropic.completeDetailed>>) => {
+    readings++; at += 6_000
+    return signalProviders.anthropic.completeDetailed!(...args)
+  } }
+  const e = engine({ views: [viewMeasured({ leads: [] })] })
+  try {
+    const result = await runJob(db, { ...job, icp }, { master, ...on(e, { jobBudgetMs: 85_000, clock: () => at }), providers: { ...signalProviders, anthropic: provider } })
+    assert.equal(result, 'done')
+    assert.equal(readings, 0)
+    assert.equal(reportOf(db, id).discover?.via, 'lead_engine')
+    const body = e.calls[0].body as { request: string }
+    for (const wording of recordedSignalWords) assert.ok(body.request.includes(wording))
+  } finally { db.close() }
+})
+
+test('#2084: a timed built-in search keeps its time for discovery instead of an optional reading', async () => {
+  const { db, job, id, master } = setup()
+  const icp = JSON.stringify({ summary: job.query, signals: recordedSignalWords, exclude: [] })
+  db.prepare('UPDATE scan_jobs SET icp=?, icp_inferred=4 WHERE id=?').run(icp, id)
+  let at = 5_000_000, readings = 0, searches = 0
+  let reviewed: string[] | undefined
+  const provider = { ...signalProviders.anthropic, completeDetailed: async (...args: Parameters<NonNullable<typeof signalProviders.anthropic.completeDetailed>>) => {
+    readings++; at += 90_000
+    return signalProviders.anthropic.completeDetailed!(...args)
+  } }
+  try {
+    const result = await runJob(db, { ...job, icp }, { master, discover: true, enrichImpl: null, leadEngine: null,
+      jobBudgetMs: 85_000, clock: () => at, providers: { ...signalProviders, anthropic: provider },
+      discoverImpl: async input => { searches++; reviewed = input.reviewedSignals; return builtIn() } })
+    assert.equal(result, 'done')
+    assert.equal(readings, 0)
+    assert.ok(searches > 0)
+    assert.deepEqual(reviewed, recordedSignalWords)
+  } finally { db.close() }
+})
+
 test('a confirmed search carries reviewed filters outside the positive audience in the engine request', async () => {
   const { db, job, id, master } = setup()
-  const profile = { summary: job.query, signals: ['New clinic'], exclude: ['Other suppliers'] }
+  const profile = { summary: job.query, signals: recordedSignalWords, exclude: ['Other suppliers'] }
   const icp = JSON.stringify(profile)
   db.prepare('UPDATE scan_jobs SET icp=?, icp_inferred=4 WHERE id=?').run(icp, id)
   const e = engine({ views: [viewMeasured({ leads: [] })] })
   try {
-    const result = await runJob(db, { ...job, icp }, { master, ...on(e) })
+    const result = await runJob(db, { ...job, icp }, { master, ...on(e), providers: signalProviders })
     assert.equal(result, 'done')
     const body = e.calls[0].body as { request: string }
-    const [target, signals, exclude] = body.request.split('\n')
+    const [target, signals, exclude, guidance] = body.request.split('\n')
     assert.equal(target, 'I sell: Clinic fit-out contractor. I want: Dental groups in a city opening a new clinic.')
     assert.equal(signals, 'REVIEWED SIGNALS TO LOOK FOR: ' + JSON.stringify(profile.signals))
     assert.equal(exclude, 'REVIEWED EXCLUSIONS (never target these buyers or locations): ' + JSON.stringify(profile.exclude))
+    assert.ok(guidance.includes('"interpretation":"Opening a new location"'))
   } finally { db.close() }
 })

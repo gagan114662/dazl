@@ -54,7 +54,9 @@ bothEngines('#1040: the last 30 days - new leads, contacted, replied, interested
   assert.equal(r.latest_leads.length, 4); assert.ok(r.latest_leads.every(l => l.company.startsWith('Co a')), 'only this tenant\'s leads')
   assert.deepEqual(r.latest_replies.map(x => [x.company, x.classification]), [['Co a1', 'other'], ['Co a3', 'negative'], ['Co a1', 'positive']], 'person-written replies to messages sent in the window only, newest first (same time: the newest gmail id first)')
   // another tenant sees only its own
-  assert.deepEqual((await homeResults(db, 'B', NOW)).tiles, { leads: 1, contacted: 1, replied: 1, interested: 1 })
+  const otherTenant = await homeResults(db, 'B', NOW)
+  assert.deepEqual(otherTenant.tiles, { leads: 1, contacted: 1, replied: 1, interested: 1 })
+  assert.deepEqual(otherTenant.by_signal.map(s => [s.signal, s.interested]), [['hiring', 1]])
   // a new workspace: zeros, empty lists
   const z = await homeResults(db, 'nobody', NOW)
   assert.deepEqual(z.tiles, { leads: 0, contacted: 0, replied: 0, interested: 0 }); assert.deepEqual([z.by_signal, z.latest_leads, z.latest_replies], [[], [], []])
@@ -112,7 +114,7 @@ bothEngines('#1040 round 3: Interested decides per Gmail thread like the Inbox; 
   assert.equal(off.reply_reading, false); assert.equal(off.tiles.replied, null); assert.equal(off.tiles.interested, null)
   assert.equal(off.tiles.contacted, r.tiles.contacted)
   assert.ok(off.latest_replies.length > 0, 'the replies already stored stay listed as what was seen')
-  assert.ok(off.by_signal.every(s => s.contacted > 0 ? s.replied === null : s.replied === 0))
+  assert.ok(off.by_signal.every(s => s.contacted > 0 ? s.replied === null && s.interested === null : s.replied === 0 && s.interested === 0))
   assert.deepEqual((await homeResults(db, 'nobody', NOW, false)).tiles, { leads: 0, contacted: 0, replied: 0, interested: 0 })
 })
 

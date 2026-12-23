@@ -62,6 +62,24 @@
 .home-metric:is(:hover, :focus-visible) :is(.home-value, .home-metric-arrow) { color: var(--rust); }
 .home-atLeast { font-size: 15px; letter-spacing: -.01em; white-space: nowrap; }
 
+.home-signals { margin-top: 30px; }
+.home-results .home-signals h3 { font-size: 18px; margin-bottom: 12px; }
+.home-signals-scroll { overflow-x: auto; }
+.home-signals table { width: 100%; border-collapse: collapse; text-align: left; font-size: 14px; }
+.home-signals th, .home-signals td { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.home-signals th:first-child { padding-left: 0; }
+.home-signals td { font-variant-numeric: tabular-nums; }
+.home-signals .home-count { margin-top: 8px; }
+@media (max-width: 600px) {
+  .home-signals table, .home-signals tbody { display: block; }
+  .home-signals thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .home-signals tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .home-signals th, .home-signals td { border: 0; padding: 0; }
+  .home-signals th { grid-column: 1 / -1; }
+  .home-signals td { display: flex; justify-content: space-between; gap: 8px; }
+  .home-signals td::before { content: attr(data-label); color: var(--ink-2); }
+}
+
 .home-activity {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 298px), 1fr));

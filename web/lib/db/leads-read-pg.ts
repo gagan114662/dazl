@@ -83,7 +83,7 @@ export function pgLeadsRead(pg: PgQueryable): LeadsReadDb {
       )).rows as ReapedRow[])
       await pg.query(SETTLE_REAPED_TRIAL_SQL.replace('settled_at = ?', 'settled_at = $1'), [Math.floor(Date.now() / 1000)]).catch(() => {}); await pg.query(RELEASE_CREATION_RESERVE_SQL).catch(() => {}); await pg.query(RELEASE_REFUSAL_RESERVE_SQL).catch(() => {}) // trial scans the reaper just failed are settled (an interrupted one gives its free scan back)
       const { rows } = await pg.query(
-        'SELECT id, status, error, query, icp, icp_inferred, created_at, claimed_at, attempts, finished_at, candidates, verified, needs_review, dropped, drop_reasons, industry, location, enrich_started_at, enrich_finished_at FROM scan_jobs WHERE id = $1 AND user_id = $2',
+        'SELECT id, status, error, query, icp, icp_inferred, watch_id, created_at, claimed_at, attempts, finished_at, candidates, verified, needs_review, dropped, drop_reasons, industry, location, enrich_started_at, enrich_finished_at FROM scan_jobs WHERE id = $1 AND user_id = $2',
         [id, userId],
       )
       const job = rows[0] as Record<string, unknown> | undefined
