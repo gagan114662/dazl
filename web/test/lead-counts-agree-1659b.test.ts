@@ -93,7 +93,7 @@ test('finding 2: the count beside Latest leads on Home is the companies the read
 
 test('finding 2: Home prints that count beside Latest leads for each state of the ready read, never the bare row count', () => {
   const results = {
-    since: 100, window_days: 30, tiles: { leads: 15, contacted: 0, replied: 0, interested: 0 },
+    since: 100, window_days: 30, tiles: { leads: 15, contacted: 0, replied: 0, interested: 0 }, by_signal: [], companies: 13, unnamed_leads: 0,
     latest_leads: [{ id: 'l', job_id: 'a'.repeat(24), company: 'Co a', created_at: 104 }], latest_replies: [],
   }
   const shown = (ready: unknown) => {

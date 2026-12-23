@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { useEffect, useState } from 'react'
 import type { HomeResults } from '@/lib/outreach/home-results'
 import type { HomeReady } from '@/lib/outreach/home-ready'
-import { homeWindowHeading, homeWindowScope, latestLeadsCount } from '@/lib/outreach/hold-words'
+import { bySignalLeadsNote, homeWindowHeading, homeWindowScope, latestLeadsCount } from '@/lib/outreach/hold-words'
 import { signalLabel, bySignalFootnote } from '@/lib/outreach/signal-label'
 import RetrySearch from './leads/retry-search'
 import { unfinishedRuns, type UnfinishedRun } from '@/lib/scan/unfinished-runs'
@@ -165,7 +165,7 @@ export default function HomeResultsPanel() {
               <td data-label="Replied">{s.replied ?? 'Unknown'}</td><td data-label="Interested">{s.interested ?? 'Unknown'}</td>
             </tr>)}</tbody>
           </table></div>
-          <p className="home-count">{bySignalFootnote(t.leads, r.companies, r.unnamed_leads)}. The lead count includes a company once for each search that found it. Contacted counts sent emails. Replied and Interested count conversations.</p>
+          <p className="home-count">{bySignalFootnote(t.leads, r.companies, r.unnamed_leads)}. {bySignalLeadsNote}</p>
         </div>}
         <div className="home-activity">
           {r.latest_leads.length > 0 && <div className="home-column">

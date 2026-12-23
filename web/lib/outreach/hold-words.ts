@@ -18,9 +18,11 @@ export const holdWords = (reason: string, count: number): string => (WORDS[reaso
 export const homeWindowHeading = (days: number): string => `Last ${days} days, all your searches`
 export const homeWindowScope = (days: number): string => `These numbers cover every search in the last ${days} days. Open a search for its own totals.`
 
-// A count of lead ROWS repeats a company: one found by two searches, found again by a repeat, or saved twice by one search (two names
-// on one domain, which lib/outreach/home-results.ts counts as one company) is a row each time.
+// A count of lead ROWS repeats a company: one found by two searches, found again by a repeat, or saved twice by one search (two name
+// variants on one domain, which lib/outreach/home-results.ts counts as one company) is a row each time. Home says so beside every
+// lead-row count: the Latest leads fallback below and the Leads column of the by-signal table (bySignalLeadsNote).
 export const LEAD_ROWS_REPEAT = 'a company found more than once counts each time'
+export const bySignalLeadsNote = `In the Leads column, ${LEAD_ROWS_REPEAT}. Contacted counts sent emails. Replied and Interested count conversations.`
 
 // The count beside Home's "Latest leads". It printed the lead ROWS found in the window (lib/outreach/home-results.ts tiles.leads: a company
 // found more than once counts each time) as "N new", beside "Not ready yet (N of M companies checked)", which counts COMPANIES

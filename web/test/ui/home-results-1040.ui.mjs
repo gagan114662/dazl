@@ -98,7 +98,7 @@ try {
     const sec = page.getByTestId('home-results'); await sec.waitFor({ timeout: 20000 })
     assert.equal(await page.getByTestId('results-scope').textContent(), 'These numbers cover every search in the last 30 days. Open a search for its own totals.', 'the scope line claims no unit that a lead-row count would break')
     const signals = page.getByTestId('results-by-signal')
-    assert.match(await signals.locator('.home-count').textContent(), /The lead count includes a company once for each search that found it\. Contacted counts sent emails\. Replied and Interested count conversations\./)
+    assert.match(await signals.locator('.home-count').textContent(), /In the Leads column, a company found more than once counts each time\. Contacted counts sent emails\. Replied and Interested count conversations\./)
     assert.deepEqual(await signals.locator('tbody tr').allTextContents(), ['Hiring2211', 'Raised funding1210', 'No signal type1000'])
     assert.equal(await signals.evaluate(el => {
       const box = el.getBoundingClientRect()
