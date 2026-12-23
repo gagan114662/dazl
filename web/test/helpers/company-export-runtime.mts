@@ -84,13 +84,30 @@ test('each downloaded company carries the email and phone its own website publis
   setUser(A); host({ from: site })
   const [head, ...body] = parseCsv((await (await get(job)).text()).replace(/^\uFEFF/, ''))
   const col = (start: string) => { const i = head.findIndex(h => h.startsWith(start)); assert.ok(i >= 0, `a ${start} column`); return i }
-  const [name, email, phone, page, read] = ['Company', 'Email on Its Website', 'Phone on Its Website', 'Found On', 'Website Read On'].map(col)
-  assert.deepEqual(body.map(r => [r[name], r[email], r[phone], r[page], r[read]]), [
-    ['Beispiel Metall', 'info@beispiel-metall.example', "'+49 (0) 3600 / 46 77 – 0", 'https://www.beispiel-metall.example/impressum/', '2026-12-23'],
-    ['Hotel', 'stay@hotel.example', '01803 555 225', 'https://hotel.example/contact', '2026-12-22'],
-    ['Erosion Control', 'office@erosion.example', '4035550022', 'https://www.erosion.example/', '2026-12-23'],
-    ['Not Read', '', '', '', ''],
+  const [name, email, emailPage, phone, phonePage, read] = ['Company', 'Email on Its Website', 'Email Found On', 'Phone on Its Website', 'Phone Found On', 'Website Read On'].map(col)
+  assert.match(head[email], /not checked/, 'an address read from a website is said to be unchecked')
+  assert.match(head[phone], /not checked/, 'a number read from a website is said to be unchecked')
+  const impressum = 'https://www.beispiel-metall.example/impressum/', hotel = 'https://hotel.example/contact', erosion = 'https://www.erosion.example/'
+  assert.deepEqual(body.map(r => [r[name], r[email], r[emailPage], r[phone], r[phonePage], r[read]]), [
+    ['Beispiel Metall', 'info@beispiel-metall.example', impressum, "'+49 (0) 3600 / 46 77 – 0", impressum, '2026-12-23'],
+    ['Hotel', 'stay@hotel.example', hotel, '01803 555 225', hotel, '2026-12-22'],
+    ['Erosion Control', 'office@erosion.example', erosion, '4035550022', erosion, '2026-12-23'],
+    ['Not Read', '', '', '', '', ''],
   ])
+})
+
+test('contacts found on different pages are downloaded each beside its own page, in the same order', async () => {
+  const site = JSON.parse(readFileSync(new URL('../fixtures/company-site-2550.json', import.meta.url), 'utf8')) as typeof recorded
+  const two = { ...site, rows: [{ ...site.rows[1], site: { read: '2026-12-22', phones: [{ number: '01803 555 225', page: 'https://hotel.example/' }],
+    emails: [{ address: 'stay@hotel.example', page: 'https://hotel.example/contact' }, { address: 'events@hotel.example', page: 'https://hotel.example/about' },
+      { address: 'spa@hotel.example', page: 'https://hotel.example/contact' }] } }] } as unknown as typeof recorded
+  const { job } = seed(two)
+  setUser(A); host({ from: two })
+  const [head, row] = parseCsv((await (await get(job)).text()).replace(/^\uFEFF/, ''))
+  const cell = (start: string) => row[head.findIndex(h => h.startsWith(start))]
+  assert.equal(cell('Email on Its Website'), 'stay@hotel.example; events@hotel.example; spa@hotel.example')
+  assert.equal(cell('Email Found On'), 'https://hotel.example/contact; https://hotel.example/about; https://hotel.example/contact')
+  assert.equal(cell('Phone Found On'), 'https://hotel.example/')
 })
 
 test('a list the search host no longer keeps, or a host that is away, is said instead of a shorter file', async () => {

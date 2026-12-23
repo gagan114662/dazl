@@ -22,10 +22,11 @@ unchecked. Ready keeps its own rules (`web/lib/scan`). The research then works t
    leaving it shorter than the list.
 8. Each company of a page and of the download carries what its own website publishes (#2550): the emails at its own domain and the
    phones its pages show, each with the page it is on, and the day the site was read (UTC). `ops/company_base.py` reads them from a page
-   cache of raw HTML through `site_contacts` in `ops/contact_crawler.py` and fetches nothing itself: `Base(pages=...)` takes the page
-   cache `ops/company_pages.py` fills (`Cache(path)`), or any object whose `pages(host)` gives each cached page of a site as its
-   address, HTML and read time. With no cache given, as the service
-   runs today, or none of a site's pages cached, a company shows none. The web keeps an email only at the company's own registrable
+   cache of raw HTML through `site_contacts` in `ops/contact_crawler.py` and fetches nothing itself. The service opens the cache at
+   `DAZL_COMPANY_PAGES`, by default `~/.local/share/dazl-company-base/pages.sqlite`; its folder needs `company_pages.py` and
+   `contact_crawler.py` beside `company_base.py`, and the host needs the `publicsuffix` package. Until something fills that cache
+   (`company_pages.read_site`, then `Cache.put`) a company shows none. A company listed by a page further into a site than its
+   front page shows none unless the site carries its name or listed email. A row carries at most 20 emails and 20 phones. The web keeps an email only at the company's own registrable
    domain and anything only from a page on that domain (over https, or http where only http answers); a same name under another ending
    is another owner. Reading takes about 14 ms a page; the answer for each site is kept in memory for the last 100,000 sites read.
 

@@ -1,7 +1,9 @@
 import asyncio
 import json
+import os
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import company_base as base
@@ -153,6 +155,42 @@ class Service(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([e['address'] for e in site['Erosion Control']['emails']], ['office@erosion.example'])
         self.assertIsNone(site['Not Read'])
         self.assertEqual((site['Lakeside Clinic'], site['Harbour Dental']), (None, None))
+
+    def test_a_company_listed_by_one_page_of_a_site_it_does_not_own_shows_none_of_that_sites_contacts(self):
+        # Review of #2589: a site builder or directory that only one company of a list is on counts as "its own site", so whatever that
+        # host's cached pages print, another company's contacts included, went on its row.
+        printed = [{'url': 'https://sites.hosting.example/view/other-firm', 'read_at': 1798041600,
+                    'html': '<a href="tel:+15550100200">Call</a>'}]
+
+        class Pages:
+            def pages(self, host):
+                return [{**p, 'url': p['url'].replace('sites.hosting.example', host)} for p in printed]
+
+        with tempfile.TemporaryDirectory() as folder:
+            made = base.Base(folder, pages=Pages())
+
+            def phones(name, website, email=None):
+                found = made.site({'name': name, 'website': website, 'own_site': True, 'listed_email': email})
+                return found and [p['number'] for p in found['phones']]
+
+            self.assertIsNone(phones('Lakeside Clinic', 'https://sites.hosting.example/view/lakeside'))
+            self.assertIsNone(phones('Lakeside Clinic', 'https://www.local-listings.example/?listing=812'))
+            for website, email in (('https://clinic.example', None), ('https://clinic.example/', None),
+                                   ('https://clinic.example/en-gb/index.html', None), ('https://clinic.example/?utm_source=listing', None),
+                                   ('https://lakeside.example/locations/north', None),
+                                   ('https://lcg.example/locations/north', 'north@lcg.example')):
+                self.assertEqual(phones('Lakeside Clinic', website, email), ['+15550100200'], website)
+
+    def test_the_service_reads_contacts_from_the_page_cache_the_page_reader_fills(self):
+        # Review of #2589: the service was started with no page cache, so no company ever showed a contact.
+        import company_pages
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(Path(folder) / 'pages.sqlite')
+            company_pages.Cache(path).put('clinic.example', {'status': 'read', 'url': 'https://clinic.example/', 'pages': [
+                {'url': 'https://clinic.example/', 'html': '<a href="mailto:desk@clinic.example">Write</a>'}]}, 1798041600)
+            with mock.patch.dict(os.environ, {'DAZL_COMPANY_PAGES': path, 'DAZL_COMPANY_BASE_DIR': folder}):
+                found = base.serving().site({'name': 'Clinic', 'website': 'https://clinic.example/', 'own_site': True})
+        self.assertEqual([e['address'] for e in found['emails']], ['desk@clinic.example'])
 
     async def test_without_the_service_the_search_service_says_so(self):
         from aiohttp.test_utils import TestClient, TestServer

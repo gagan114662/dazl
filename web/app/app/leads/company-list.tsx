@@ -13,16 +13,17 @@ const pageName = (u: string) => { try { const url = new URL(u); return (url.host
 // The read day is a UTC date (ops/company_base.py), so it is shown as that day wherever the reader is.
 const day = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
 
-// #2550: what the company's own website publishes, with the pages it is on, so a reader can open each one.
-function OnItsWebsite({ site }: { site: SiteContacts }) {
+// #2550: what the company's own website publishes, each beside the page it is on, so a reader can open that page and check it.
+export function OnItsWebsite({ site }: { site: SiteContacts }) {
   if (!site.emails.length && !site.phones.length) return null
-  const pages = [...new Set([...site.emails, ...site.phones].map(f => f.page))]
+  const from = (page: string) => <span className="text-[var(--ink-3)]"> (<a className="underline" href={page} target="_blank" rel="noopener noreferrer nofollow">{pageName(page)}</a>)</span>
   // A phone number is kept on one line: broken across two it reads as two numbers.
-  const found = [...site.emails.map(e => <span key={e.address}>{e.address}</span>), ...site.phones.map(p => <span key={p.number} className="whitespace-nowrap">{p.number}</span>)]
+  const found = [...site.emails.map(e => <span key={e.address}>{e.address}{from(e.page)}</span>),
+    ...site.phones.map(p => <span key={p.number}><span className="whitespace-nowrap">{p.number}</span>{from(p.page)}</span>)]
   return (
     <span className="block text-xs text-[var(--ink-2)]" data-testid="company-site">
       On its website: {found.map((f, i) => <Fragment key={i}>{i > 0 && ' · '}{f}</Fragment>)}{' '}
-      <span className="text-[var(--ink-3)]">(from {pages.map((p, i) => <Fragment key={p}>{i > 0 && ', '}<a className="underline" href={p} target="_blank" rel="noopener noreferrer nofollow">{pageName(p)}</a></Fragment>)}, read {day(site.read)})</span>
+      <span className="text-[var(--ink-3)]">read {day(site.read)}, not checked</span>
     </span>
   )
 }

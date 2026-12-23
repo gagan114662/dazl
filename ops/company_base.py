@@ -113,6 +113,20 @@ def site_of(url):
     return url, host
 
 
+# A listed website that is a site's front page, in any language: nothing but a language, an index page and campaign tags.
+FRONT = re.compile(r'(?:/[a-z]{2}(?:[-_][a-z]{2})?)?(?:/(?:index|home|default)\.\w+)?/?', re.I)
+
+
+def speaks_for_site(row, host):
+    """Whether what a website's pages print is this company's. Its front page's is. A company listed by one page further in may be one
+    of many on a site builder or directory (the list counts a host as shared only when two of its companies are on it), so then the
+    site has to carry its name, or its listed email."""
+    url = urlsplit(site_of(row.get('website'))[0])
+    if FRONT.fullmatch(url.path) and all(p.lower().startswith('utm_') for p in url.query.split('&') if p):
+        return True
+    return names_site(row.get('name'), host) or (row.get('listed_email') or '').lower().endswith('@' + host)
+
+
 def domain(host):
     """The website a page's address belongs to, near enough to join pages of ONE name: branch.brand.example is brand.example."""
     labels = host.split('.')
@@ -367,7 +381,7 @@ class Base:
         """The contacts the company's own website publishes, as its cached pages show them (#2550), or None when none is cached.
         A row whose website is a page about it on another site has none: that site's contacts are not the company's."""
         host = site_of(row.get('website'))[1] if row.get('own_site') else None
-        if not host or self.pages is None:
+        if not host or self.pages is None or not speaks_for_site(row, host):
             return None
         from contact_crawler import site_contacts  # it imports this module, so not at the top
         pages = self.pages.pages(host)
@@ -425,6 +439,13 @@ def refresh(folder=None):
     return {**data, 'tree': len(data['tree'])}
 
 
+def serving():
+    """The company base as the service runs it: rows carry contacts from the page cache the search's page reading fills."""
+    import company_pages
+    cache = os.environ.get('DAZL_COMPANY_PAGES') or str(Path.home() / '.local/share/dazl-company-base/pages.sqlite')
+    return Base(pages=company_pages.Cache(cache))
+
+
 def app(base=None):
     import asyncio
     from aiohttp import web
@@ -477,6 +498,6 @@ if __name__ == '__main__':
         print(json.dumps(refresh()))
     elif sys.argv[1:] == ['serve']:
         from aiohttp import web
-        web.run_app(app(), host='127.0.0.1', port=int(os.environ.get('DAZL_COMPANY_BASE_PORT') or 48904), access_log=None, print=None)
+        web.run_app(app(serving()), host='127.0.0.1', port=int(os.environ.get('DAZL_COMPANY_BASE_PORT') or 48904), access_log=None, print=None)
     else:
         sys.exit('usage: company_base.py refresh|serve')
