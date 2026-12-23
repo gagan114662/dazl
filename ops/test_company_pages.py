@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from functools import partial
 from pathlib import Path
+from urllib.parse import quote
 
 import aiohttp
 from aiohttp import web
@@ -219,6 +220,27 @@ class Sites(unittest.TestCase):
         result, port = read({'/': (200, home, {}), **{link: (200, page, {}) for link in links}}, '/')
         root = f'http://localhost:{port}'
         self.assertEqual([p['url'] for p in result['pages']], [f'{root}/', f'{root}/meet-the-team/', f'{root}/contact/', f'{root}/aboutus.html'])
+
+    def test_a_german_sites_legal_notice_team_and_contact_pages_are_read_before_its_about_page(self):
+        # A German, Austrian or Swiss company must publish an Impressum: who runs it, its address, phone and email. Its links name its
+        # pages in German, so none of them was read beside the home page.
+        links = ['/leistungen/', '/ueber-uns/', '/kontakt/', '/impressum/', '/datenschutz/', '/unser-team/']
+        home = '<html><body><p>Steuerberatung seit 1998.</p>' + ''.join(f'<a href="{link}">{link}</a>' for link in links) + '</body></html>'
+        page = '<html><body><p>Eine Seite der Kanzlei.</p></body></html>'
+        result, port = read({'/': (200, home, {}), **{link: (200, page, {}) for link in links}}, '/')
+        root = f'http://localhost:{port}'
+        self.assertEqual([p['url'] for p in result['pages']], [f'{root}/', f'{root}/impressum/', f'{root}/unser-team/', f'{root}/kontakt/'])
+
+    def test_legal_notice_team_about_and_contact_pages_are_named_in_the_languages_the_contact_crawler_reads(self):
+        site = 'https://firma.example'
+        named = ['/imprint/', '/legal-notice/', '/mentions-legales/', '/mentions-l%C3%A9gales/', '/aviso-legal/', '/note-legali/',
+                 '/colofon/', '/notre-%C3%A9quipe/', '/l%27equipe/', '/nuestro-equipo/', '/ons-team/', '/ansprechpartner/', '/mitarbeiter/',
+                 '/who-we-are/', '/leadership/', '/contactez-nous/', '/contacto/', '/contato/', '/contatti/', '/get-in-touch/',
+                 '/%C3%BCber-uns/', '/qui-sommes-nous/', '/quienes-somos/', '/sobre-nosotros/', '/chi-siamo/', '/quem-somos/', '/over-ons/',
+                 '/' + quote('اتصل-بنا') + '/', '/' + quote('من-نحن') + '/', '/' + quote('فريقنا') + '/']
+        not_named = ['/kontaktlinsen/', '/equipos-deportivos/', '/sobre-ruedas/', '/blog/impressum-fuer-blogger/', '/legal/', '/teamwork/']
+        self.assertEqual([path for path in named if pages.team_links(f'<a href="{path}">a</a>', site + '/') != [site + path]], [])
+        self.assertEqual([path for path in not_named if pages.team_links(f'<a href="{path}">a</a>', site + '/')], [])
 
     def test_a_listed_page_that_moved_with_its_company_and_is_gone_there_is_read_from_the_new_sites_root(self):
         # The gone page's root is asked on the site that answered it: the listed name can be the company's old domain.
