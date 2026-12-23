@@ -31,7 +31,8 @@ const require = createRequire(import.meta.url)
 const source = readFileSync(new URL('../../app/app/leads/retry-search.tsx', import.meta.url), 'utf8')
 const compiled = ts.transpileModule(source, { fileName: 'retry-search.tsx', compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText
 const button = {} as { retryProblem: (status: number, result: unknown) => string }
-vm.runInNewContext(compiled, { exports: button, require })
+const aliased: Record<string, unknown> = { '@/lib/scan/waiting-list-copy': await import('../../lib/scan/waiting-list-copy.ts') }
+vm.runInNewContext(compiled, { exports: button, require: (name: string) => aliased[name] ?? require(name) })
 
 const SELLS = 'Bookkeeping for small clinics'
 const LINE = `${SELLS} - https://fixture.example`
