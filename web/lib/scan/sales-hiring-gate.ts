@@ -222,14 +222,20 @@ function qualifiesAnnouncedRound(sentence: string): boolean {
   const text = sentence.replace(ANNOUNCEMENT_INTRO, '$1 ').trim()
   if (!ROUND_CONTEXT.test(text)) return false
   const claim = text.replace(/^(?:(?:the|final)\s+)*closing\b/i, '')
-  return FUNDING_NEG.test(claim) || ANNOUNCEMENT_DENIAL.test(claim) || FUNDING_HYPO.test(claim) || CONDITIONAL_ROUND.test(claim)
-    || (ROUND_COMPLETION.test(text) && FUTURE_ROUND_CREDIT.test(claim))
+  // Generic words such as “could” only qualify the announcement when this sentence
+  // actually describes the round's state. Product-use language must not veto a
+  // completed announcement in another sentence.
+  const describesRoundState = RAISE_VERB.test(text) || ROUND_COMPLETION.test(text) || CONDITIONAL_ROUND.test(text)
+  return describesRoundState && (FUNDING_NEG.test(claim) || ANNOUNCEMENT_DENIAL.test(claim) || FUNDING_HYPO.test(claim) || CONDITIONAL_ROUND.test(claim)
+    || (ROUND_COMPLETION.test(text) && FUTURE_ROUND_CREDIT.test(claim)))
 }
 function affirmativeFundingAnnouncement(sentence: string, company: string | null | undefined, stage: Stage): boolean {
   const intro = ANNOUNCEMENT_INTRO.exec(sentence)
   if (!intro || FUNDING_NEG.test(sentence) || ANNOUNCEMENT_DENIAL.test(sentence) || !stageOk(sentence, stage)) return false
   const prefix = intro[1] ?? ''
-  const speaker = prefix.replace(ANNOUNCEMENT_TIME, '').trim()
+  // Introductory phrases may precede the grammatical subject. Attribution uses
+  // the nearest comma-delimited subject, while hypothesis checks retain the full prefix.
+  const speaker = prefix.replace(ANNOUNCEMENT_TIME, '').split(/\s*,\s*/).at(-1)?.trim() ?? ''
   const claim = sentence.slice(intro[0].length)
   if (!mentionsFunding(claim) || FUNDING_HYPO.test(`${prefix} ${claim}`) || NONASSERTIVE_ANNOUNCEMENT.test(prefix) || CONDITIONAL_ROUND.test(claim)) return false
   const leadKey = companyKey(company ?? '')

@@ -16,6 +16,8 @@ test('funding proof accepts completed raises in an announcement clause or a name
     'This morning, Orbelwick is delighted to announce its Series A',
     'Proud to announce our Series A. There are no changes to our leadership team.',
     'Proud to announce our Series A. The funding will be used to expand next year.',
+    'Proud to announce our Series A. The funding could support hiring.',
+    'After months of work, we are pleased to announce our Series A',
     'Thrilled to announce we closed our Series A financing round',
     'Tarnavip is pleased to announce that Orbelwick has raised a $10M Series A',
     'Orbelwick announced its $10M Series A',
