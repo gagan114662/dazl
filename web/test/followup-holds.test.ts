@@ -6,7 +6,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
 import { migrateConnectors } from '../lib/connectors/store.ts'
-import { sqliteDb, type Db } from '../lib/db/client.ts'
+import { sqliteDb, type Db, type Param } from '../lib/db/client.ts'
 import { followupOverview, GAPS_DAYS, runFollowups } from '../lib/outreach/followups.ts'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { migrateReplies, READ_CONSENT_VERSION } from '../lib/outreach/replies.ts'
@@ -104,10 +104,11 @@ bothEngines('#1804 a due warm follow-up loses its promised date when Gmail recon
 
 bothEngines('a due Gmail follow-up waits for reply sync instead of showing next one due now', async ({ db }) => {
   const tenant = 'gmail-reader'
-  await ready(db, tenant, 2)
+  await ready(db, tenant, 3)
   const repliedAt = NOW - 4 * DAY
-  await db.run('UPDATE followup_threads SET last_activity_at = ?, last_lead_reply_at = ? WHERE thread_id = ?', [repliedAt, repliedAt, `th-${tenant}-1`])
-  for (const [i, reply] of [[1, repliedAt], [2, NOW - DAY]] as const) {
+  await db.run('UPDATE followup_threads SET last_activity_at = ?, last_lead_reply_at = ? WHERE tenant_id = ? AND thread_id IN (?, ?)',
+    [repliedAt, repliedAt, tenant, `th-${tenant}-1`, `th-${tenant}-3`])
+  for (const [i, reply] of [[1, repliedAt], [2, NOW - DAY], [3, repliedAt]] as const) {
     await db.run(`INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, thread_id, sent_from, sent_at)
       SELECT ?, t.tenant_id, t.lead_id, t.to_email, 'Quick introduction', 'Would more details help?', 'sent', t.thread_id, g.email, ?
       FROM followup_threads t JOIN gmail_accounts g ON g.tenant_id = t.tenant_id
@@ -116,14 +117,27 @@ bothEngines('a due Gmail follow-up waits for reply sync instead of showing next 
   await db.run(`INSERT INTO scheduler_progress (tenant_id, kind, last_attempt_at, last_success_at, last_outcome, consecutive_failures)
     VALUES (?, 'reply_sync', ?, ?, 'failure', 2)`, [tenant, NOW - 60, NOW - 7201])
   const scheduledAt = NOW - DAY
+  const recipients = await db.all<{ to_email: string }>('SELECT to_email FROM followup_threads WHERE tenant_id = ? ORDER BY thread_id', [tenant])
+  const addresses = new Set(recipients.map(r => r.to_email))
+  const historyReads: Param[][] = []
+  const observeHistory = (sql: string, args?: Param[]) => {
+    if (args?.some(a => typeof a === 'string' && addresses.has(a)) && /\bFROM outreach_messages\b/.test(sql)) historyReads.push(args)
+  }
+  const observed: Db = {
+    ...db,
+    get(sql, args) { observeHistory(sql, args); return db.get(sql, args) },
+    all(sql, args) { observeHistory(sql, args); return db.all(sql, args) },
+  }
   const at = async (now: number) => {
-    const o = await followupOverview(db, tenant, { flags: FLAGS, now })
+    const o = await followupOverview(observed, tenant, { flags: FLAGS, now })
     return o.threads.map(t => [t.thread_id, t.scheduled_at, t.next_due_at, t.hold])
   }
   const future = [`th-${tenant}-2`, NOW + 2 * DAY, NOW + 2 * DAY, null]
-  const eligible = [future, [`th-${tenant}-1`, scheduledAt, scheduledAt, null]]
+  const eligible = [future, ...[1, 3].map(i => [`th-${tenant}-${i}`, scheduledAt, scheduledAt, null])]
   assert.deepEqual(await at(NOW - 1), eligible, 'exactly two hours since success is still fresh, even after a later failed attempt')
-  assert.deepEqual(await at(NOW), [future, [`th-${tenant}-1`, scheduledAt, null, 'reply_sync_stale']], 'one second past two hours holds only the due row')
+  assert.deepEqual(await at(NOW), [future, ...[1, 3].map(i => [`th-${tenant}-${i}`, scheduledAt, null, 'reply_sync_stale'])],
+    'one second past two hours holds both due rows without changing the later row')
+  assert.deepEqual(historyReads, [[tenant, recipients[0].to_email, recipients[2].to_email]], 'one scoped history read covers both due recipients')
   await db.run("UPDATE scheduler_progress SET last_attempt_at = ?, last_success_at = ?, last_outcome = 'success', consecutive_failures = 0 WHERE tenant_id = ? AND kind = 'reply_sync'", [NOW, NOW, tenant])
   assert.deepEqual(await at(NOW), eligible, 'a successful sync restores the schedule')
 })

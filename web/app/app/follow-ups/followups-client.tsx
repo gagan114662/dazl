@@ -1,12 +1,9 @@
 'use client'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import GmailGate from '../gmail-gate'
 import { GMAIL_EXPLAINER_PATH } from '@/lib/auth-google-explainer'
 import { followupAsk } from '@/lib/outreach/followup-ask'
-
-interface Thread { thread_id: string; company: string; name: string; to_email: string; last_lead_reply_at: number | null; followups_sent: number; scheduled_at: number | null; next_due_at: number | null; hold: string | null; stopped: string | null }
-interface Sent { thread_id: string; company: string; to_email: string; step: number; status: string; created_at: number }
-interface Overview { enabled: boolean; account: string | null; hold: string | null; threads: Thread[]; sent: Sent[] }
+import type { FollowupOverview } from '@/lib/outreach/followups'
 // Why nothing will be sent (lib/outreach/followups.ts accountHold/threadHold): the runner's own checks, read-only.
 const HOLD: Record<string, string> = {
   not_available: 'automatic sending is not available on this server',
@@ -40,9 +37,10 @@ const STOPPED: Record<string, string> = { replied: 'They replied again - the seq
 const day = (t: number) => new Date(t * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
 
 export default function FollowupsClient() {
-  const [data, setData] = useState<Overview | null>(null)
-  const [now, setNow] = useState(0)
+  const [data, setData] = useState<FollowupOverview | null>(null)
+  const [scheduleExpired, setScheduleExpired] = useState(false)
   const [error, setError] = useState('')
+  const overviewRequest = useRef<AbortController | null>(null)
   const [warm, setWarm] = useState<Warm[]>([])
   const [reopens, setReopens] = useState<Warm[]>([])
   const [warmMsg, setWarmMsg] = useState<{ text: string; reconnect?: boolean } | null>(null)
@@ -88,21 +86,45 @@ export default function FollowupsClient() {
     }
     setWarm(j.warm); setReopens(j.reopens)
   }
-  const loadOverview = () =>
-    fetch('/api/outreach/followups').then(async r => {
-      if (!r.ok) { setError(r.status === 401 ? 'Sign in first.' : 'Could not load follow-ups'); return }
-      const result = await r.json()
-      setNow(Math.floor(Date.now() / 1000))
+  const loadOverview = useCallback(async () => {
+    overviewRequest.current?.abort()
+    const request = new AbortController()
+    overviewRequest.current = request
+    try {
+      const response = await fetch('/api/outreach/followups', { signal: request.signal })
+      if (request.signal.aborted) return
+      if (!response.ok) { setError(response.status === 401 ? 'Sign in first.' : 'Could not load follow-ups'); return }
+      const result: FollowupOverview = await response.json()
+      if (request.signal.aborted) return
       setData(result)
+      setScheduleExpired(false)
       setError('')
-    }).catch(() => setError('Could not load follow-ups'))
-  useEffect(() => { void loadOverview() }, [])
+    } catch { if (!request.signal.aborted) setError('Could not load follow-ups') }
+  }, [])
+  useEffect(() => {
+    void loadOverview()
+    return () => overviewRequest.current?.abort()
+  }, [loadOverview])
 
   useEffect(() => {
-    if (!data?.threads.some(t => !t.stopped && t.next_due_at)) return
-    const timer = window.setInterval(() => setNow(Math.floor(Date.now() / 1000)), 30_000)
-    return () => window.clearInterval(timer)
-  }, [data])
+    if (!data || data.recheck_at == null) return
+    // Relative to the server snapshot so a fast or slow browser clock cannot move a due date.
+    const delay = Math.min((data.recheck_at - data.checked_at) * 1000, 2_147_483_647)
+    const deadline = performance.now() + delay
+    const recheck = () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', checkOnReturn)
+      setScheduleExpired(true)
+      void loadOverview()
+    }
+    const checkOnReturn = () => { if (!document.hidden && performance.now() >= deadline) recheck() }
+    const timer = window.setTimeout(recheck, delay)
+    document.addEventListener('visibilitychange', checkOnReturn)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', checkOnReturn)
+    }
+  }, [data, loadOverview])
 
   const active = (data?.threads ?? []).filter(t => !t.stopped)
   const stopped = (data?.threads ?? []).filter(t => t.stopped)
@@ -142,7 +164,9 @@ export default function FollowupsClient() {
                 </div>
                 <div className={SIDE}>
                   {t.followups_sent} of 2 sent
-                  {t.next_due_at && <div>{t.next_due_at <= now ? 'next one due now' : `next one ${day(t.next_due_at)}`}</div>}
+                  {t.next_due_at && (scheduleExpired
+                    ? <div>schedule said {day(t.next_due_at)}</div>
+                    : <div>{t.next_due_at <= data.checked_at ? 'next one due now' : `next one ${day(t.next_due_at)}`}</div>)}
                   {!t.next_due_at && t.scheduled_at && t.hold && <div data-testid="thread-held">held: {HOLD[t.hold] ?? t.hold}<br /><span className="text-[#999]">schedule said {day(t.scheduled_at)}</span></div>}
                 </div>
               </div>
