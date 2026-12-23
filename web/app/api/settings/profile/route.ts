@@ -3,6 +3,7 @@ import { requireUser } from '@/lib/scan/service'
 import { readBusinessName, readBuyerProfile, readSellerProfile, readSkipKinds, readUserTimezone, writeBusinessName, writeBuyerProfile, writeSellerProfile, writeSkipKinds, writeUserTimezone } from '@/lib/auth-db'
 import { cleanSkipKinds } from '@/lib/search/skip-kinds'
 import { validZone } from '@/lib/account-zone'
+import { offerLine } from '@/lib/offer-line'
 import { getDb } from '@/lib/db/client'
 import type { Db } from '@/lib/db/client'
 import { normalizeIcp } from '@/lib/scan/icp'
@@ -36,7 +37,7 @@ export async function POST(req: NextRequest) {
   const db = await getDb()
   const cur = await readSellerProfile(db, user.tenantId)
   // Fields the caller omits keep their stored value (a name-only save must not wipe sells/website).
-  const sells = typeof body?.sells === 'string' ? body.sells.trim().slice(0, 150) : cur.sells
+  const sells = typeof body?.sells === 'string' ? offerLine(body.sells) : cur.sells
   const website = typeof body?.website === 'string' ? body.website.trim().slice(0, 200) : cur.website
   // Optional buyer profile (who they sell to). Omitted keeps the stored one, null clears it, anything else must pass the
   // same normalizeIcp validation a scan profile does - an invalid one is refused, never silently stored or dropped.

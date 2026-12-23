@@ -1,18 +1,19 @@
 'use client'
 import { useEffect, useRef, useState } from 'react'
 import { readBatchReviewState, reviewDrafts } from '@/lib/outreach/review-drafts'
-import { hasDraftPlaceholder, placeholderWarning } from '@/lib/outreach/draft-feedback'
+import { accessCode, ACCESS_WORDS, hasDraftPlaceholder, placeholderWarning } from '@/lib/outreach/draft-feedback'
 import type { PlayOffer } from '@/lib/scan/play-offer-text'
 import { PlayOfferCard } from '../play-offer'
 import Provenance from './provenance'
 import type { OutreachProvenance } from '@/lib/outreach/provenance'
 import SequencesClient from './sequences-client'
+import { FOLLOWUP_WAIT_COPY } from '@/lib/outreach/followup-wait-copy'
 import SendReadiness from './send-readiness'
 import { gmailReconnectNotice } from '@/lib/gmail/notice'
 import { forScan, isJobId, listUrl } from '@/lib/outreach/scan-drafts'
 import { dailyCapMessage } from '@/lib/outreach/send-cap-copy'
 import Caveat from '@/app/app/caveat'
-import { RECIPIENT_COOLDOWN_WORDS, RECIPIENT_CONTACTED_SINCE_WORDS } from '@/lib/outreach/recipient-cooldown'
+import { ACCOUNT_COOLDOWN_WORDS, ACCOUNT_CONTACTED_SINCE_WORDS, RECIPIENT_COOLDOWN_WORDS, RECIPIENT_CONTACTED_SINCE_WORDS } from '@/lib/outreach/recipient-cooldown'
 import CopyOut from './copy-out'
 import { copyOutWords, followupHeldWords, type CopyOutView, type ManualFollowupView, type WhatsAppView } from '@/lib/outreach/copy-out-text'
 import WhatsAppOut from './whatsapp-out'
@@ -29,7 +30,10 @@ const ERR: Record<string, string> = Object.assign(Object.create(null), {
   lead_existing_customer: 'This company is on the customer list you gave dazl, so it is not emailed.',
   approve_sequence_set: 'Review and approve all three emails together in Sequences.',
   approval_changed: 'Approval could not be removed. Check the latest status before taking another action.',
+  ...ACCESS_WORDS,
   not_a_draft: 'This email has changed. Review its latest status.',
+  not_skippable: 'This email has changed. Review its latest status.',
+  not_found: 'This email is no longer in your workspace. Reload the page to see the current list.',
   refreshing: 'Checking the saved draft…',
   paused: 'Sending is paused. Check your mailbox settings.',
   test_tenant_recipient: 'This test workspace can only contact its approved test inbox.',
@@ -46,7 +50,9 @@ const ERR: Record<string, string> = Object.assign(Object.create(null), {
   gmail_reconnect_needed: 'Gmail needs to be reconnected in Settings.',
   suppressed: 'This address unsubscribed, so it will not be emailed.',
   recipient_cooldown: RECIPIENT_COOLDOWN_WORDS,
+  account_cooldown: ACCOUNT_COOLDOWN_WORDS,
   recipient_contacted_since_approval: RECIPIENT_CONTACTED_SINCE_WORDS,
+  account_contacted_since_approval: ACCOUNT_CONTACTED_SINCE_WORDS,
   daily_cap: 'You have sent all of today\'s emails. More tomorrow, to keep your mailbox safe.',
   gmail_rate_limited: 'Gmail is rate limiting you. Try again later.',
   changed_since_approval: 'The message changed after approval. Approve it again.',
@@ -56,7 +62,7 @@ const ERR: Record<string, string> = Object.assign(Object.create(null), {
   domain_unconfirmed: 'The website behind this draft is not confirmed as the right company. Confirm it on the Leads page ("This website is the right company"). That check is not need or consent. If the lead shows no check there, skip this draft and create a new one from the lead.',
   lead_evidence_withdrawn: 'The lead confirmation behind this draft was withdrawn. Re-confirm the lead on the Leads page - dazl has not verified it.',
   already_sending: 'This message is already being sent.',
-  send_outcome_unknown: 'Your mailbox did not confirm that send. Check your Sent folder before trying again.',
+  send_outcome_unknown: 'Your mailbox did not confirm that send. Check your Sent folder before trying again. An empty Sent folder alone does not show it was not delivered.',
   smtp_sign_in_failed: 'Your mailbox refused the sign-in. Nothing was sent. Check the app password in Settings, then try again.',
   smtp_rejected: 'Your mailbox refused this email before sending it. Nothing was sent.',
   smtp_unavailable: 'Your mailbox could not be reached just now. Nothing was sent. Try again in a minute.',
@@ -64,7 +70,12 @@ const ERR: Record<string, string> = Object.assign(Object.create(null), {
   reply_sync_stale: 'You have emailed this address before, and dazl cannot check for their reply or unsubscribe right now. Nothing was sent. Check your inbox before writing again.',
   gmail_unavailable: 'Gmail could not be reached just now. Nothing was sent. Try again in a minute.',
   connection_replaced: 'Your mailbox connection changed while sending. Nothing was sent. Check Settings, then try again.',
-  already_uncertain: 'We could not confirm whether this was sent. Check your Sent folder, then choose below.',
+  already_uncertain: 'We could not confirm whether this was sent. Check your Sent folder, then choose below. An empty Sent folder alone does not show it was not delivered.',
+  // The first email of an approved set is refused before anything is handed over: nothing was sent.
+  mailbox_reading_off: `Nothing was sent. ${FOLLOWUP_WAIT_COPY.mailbox_reading_off}`,
+  mailbox_read_failed: `Nothing was sent. ${FOLLOWUP_WAIT_COPY.mailbox_read_failed}`,
+  mailbox_reading_stale: `Nothing was sent. ${FOLLOWUP_WAIT_COPY.mailbox_reading_stale}`,
+  mailbox_message_unread: `Nothing was sent. ${FOLLOWUP_WAIT_COPY.mailbox_message_unread}`,
   copy_out_sequence: 'This email starts a 3-step sequence, which sends its later steps from a connected mailbox. Connect your mailbox to send it.',
 })
 // A date in the reader's own words and timezone, for the follow-up after an email they sent themselves.
@@ -80,6 +91,7 @@ const words = (options: Record<string, string>, code: unknown, fallback: string)
   typeof code === 'string' && Object.hasOwn(options, code) ? options[code] : fallback
 
 const REWRITE: Record<string, string> = {
+  ...ACCESS_WORDS,
   no_key: 'Rewriting is unavailable right now. You can edit the draft yourself.',
   spend_limit: 'The workspace spending limit was reached. You can edit the draft yourself.',
   no_profile: 'Add what you sell in Business before rewriting the draft.',
@@ -211,7 +223,7 @@ export default function OutreachClient() {
         const r = await fetch('/api/outreach/polish', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message_id: id }), signal: AbortSignal.timeout(60000) })
         const j = await r.json()
         tell(id, r.ok && j?.rewritten === true ? 'Draft rewritten. Review the new words before approving.'
-          : words(REWRITE, j?.reason, 'The rewrite could not be confirmed. Check your draft before trying again.'))
+          : words(REWRITE, j?.reason ?? accessCode(r.status, j?.error), 'The rewrite could not be confirmed. Check your draft before trying again.'))
       } catch { tell(id, 'The rewrite could not be confirmed. Check your draft before trying again.') }
       await load(true)
     })
@@ -263,13 +275,13 @@ export default function OutreachClient() {
           body: JSON.stringify(undo || needsReview ? { action, words_rev: reviewed } : { action }), signal: AbortSignal.timeout(30000),
         })
         const j = await r.json()
-        if (!r.ok) tell(id, j.error === 'daily_cap' && Number.isInteger(j.cap) ? sendCapNote(j.cap, Number.isInteger(j.resets_at) ? j.resets_at : null) : words(ERR, j.error, unknown))
+        if (!r.ok) tell(id, j.error === 'daily_cap' && Number.isInteger(j.cap) ? sendCapNote(j.cap, Number.isInteger(j.resets_at) ? j.resets_at : null) : words(ERR, accessCode(r.status, j.error), unknown))
         else if (undo && j.ok === true && j.status === 'draft') {
           // Hide every old send affordance immediately, including during a failed reload.
           setMsgs(old => old.map(m => m.id === id ? { ...m, status: 'draft', approval_revision: null, approval_hold: 'refreshing' } : m))
           tell(id, 'Approval removed. Review the draft before approving again.')
         }
-        else if (j.result === 'uncertain') tell(id, 'Your mailbox did not confirm the send. Check your Sent folder before deciding what to do.')
+        else if (j.result === 'uncertain') tell(id, 'Your mailbox did not confirm the send. Check your Sent folder before deciding what to do. An empty Sent folder alone does not show it was not delivered.')
         else if (j.result === 'test_sent') tell(id, 'Test sent to your own inbox. This draft is unchanged.')
         else if (j.result === 'sent') tell(id, 'Sent.')
         else if (j.ok !== true || undo) tell(id, unknown)
@@ -282,6 +294,8 @@ export default function OutreachClient() {
   // silently reverted. The API error code now names the field, shown under the editor; the edit stays open.
   const [editError, setEditError] = useState<Record<string, string>>({})
   const SAVE_ERR: Record<string, string> = {
+    signed_out: 'You are signed out, so nothing was saved. Your edits are still here. Sign in again in another tab, then press Save.',
+    forbidden: 'Your role in this workspace does not allow edits, so nothing was saved. Your edits are still here to copy.',
     placeholder: placeholderWarning,
     bad_subject: 'The subject cannot be empty or longer than 150 characters. Nothing was saved; your last saved subject is still in place.',
     bad_body: 'The message must be 20 to 3000 characters. Nothing was saved; your last saved message is still in place.',
@@ -306,7 +320,7 @@ export default function OutreachClient() {
         const r = await fetch(`/api/outreach/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(e), signal: AbortSignal.timeout(20000) })
         const j = await r.json()
         if (!r.ok || j?.ok !== true) {
-          problem(words(SAVE_ERR, j?.error, unknown))
+          problem(words(SAVE_ERR, accessCode(r.status, j?.error), unknown))
           if (j?.error === 'draft_changed') await load(true)
           return
         }
@@ -438,7 +452,7 @@ export default function OutreachClient() {
                   <input disabled={!!busy[m.id]} className="bg-white border border-black/20 rounded px-3 py-2" value={e.subject} maxLength={150} onChange={x => setEdit({ ...edit, [m.id]: { ...e, subject: x.target.value } })} aria-label="Subject" />
                   <textarea disabled={!!busy[m.id]} className="bg-white border border-black/20 rounded px-3 py-2" rows={9} value={e.body} maxLength={3000} onChange={x => setEdit({ ...edit, [m.id]: { ...e, body: x.target.value } })} aria-label="Message" />
                   <div className="flex gap-2"><button disabled={!!busy[m.id]} className={btn} onClick={() => save(m.id)}>{busy[m.id] ? 'Saving…' : 'Save'}</button><button disabled={!!busy[m.id]} className={btn} onClick={() => closeEditor(m.id)}>Cancel</button></div>
-                  {editError[m.id] && <p className="text-xs text-[#111] border-l-2 border-[#111] pl-3" role="alert">{editError[m.id]}</p>}
+                  {editError[m.id] && <p className="text-xs text-[#111] border-l-2 border-[#111] pl-3" role="alert">{editError[m.id]}{editError[m.id] === SAVE_ERR.signed_out && <> <a className="underline" href="/sign-in" target="_blank" rel="noopener">Sign in in a new tab</a></>}</p>}
                 </div>
               ) : (
                 <>

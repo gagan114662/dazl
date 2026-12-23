@@ -243,11 +243,14 @@ test('an unrestricted undated MATCH keeps its existing profile-fit status, while
   const db = fixture(t)
   strongMatch(db)
   db.prepare("UPDATE leads SET event_date = NULL WHERE id = 'page-dated'").run()
+  // #1592: the fixture's own request asks for an opening, which an undated match does not answer
+  assert.equal((await discoverJobCounts(sqliteDb(db), tenant, scan))?.ready, 0)
+  assert.equal(currentnessHeld(db, tenant, 'page-dated'), true)
+  db.prepare("UPDATE scan_jobs SET query = 'Companies with several sites' WHERE id = ?").run(scan)
   assert.equal((await discoverJobCounts(sqliteDb(db), tenant, scan))?.ready, 1)
   assert.equal(currentnessHeld(db, tenant, 'page-dated'), false)
-  // The separate manual-draft proof gate stays in place.
-  assert.throws(() => createDraft(db, tenant, 'page-dated', 'Workspace', { manual: true }),
-    (error: unknown) => error instanceof OutreachError && error.code === 'lead_not_verified')
+  // #1710: a lead the card shows as Ready on profile fit can be drafted; the window below still holds it.
+  assert.doesNotThrow(() => createDraft(db, tenant, 'page-dated', 'Workspace', { manual: true }))
   db.prepare("UPDATE scan_jobs SET query = query || ' in the past 90 days' WHERE id = ?").run(scan)
   assert.equal((await discoverJobCounts(sqliteDb(db), tenant, scan))?.ready, 0)
   assert.equal(currentnessHeld(db, tenant, 'page-dated'), true)

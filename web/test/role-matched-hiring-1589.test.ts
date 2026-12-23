@@ -1,27 +1,24 @@
 // #1589: hiring is a sign only when the advertised role matches, and the person to contact is the one the role reports to, never the
 // person who posted the job. Both are instructions to the one discovery loop (lib/discover) and its contact pass, given ONLY when the
-// request itself asks for hiring (read by the targeting compiler, lib/scan/targeting.ts); any other request is asked exactly what
-// main asked. Nothing here reads a feed, and no code decides whether a lead is kept. The first request is one of the issue's own
+// request itself asks for hiring (read by the targeting compiler, lib/scan/targeting.ts); any other request keeps the
+// base instructions. Nothing here reads a feed, and no code decides whether a lead is kept. The first request is one of the issue's own
 // fixed production searches, word for word; the companies are invented and the model is stubbed, so no network is used.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
 import { discoverLeads, userMessage, type DiscoveredLead } from '../lib/discover/agent.ts'
 import { enrichLeads } from '../lib/discover/enrich.ts'
 import { runDiscovery } from '../lib/discover/run.ts'
 import { hiringRolePlan, HIRING_CONTACT_RULE, requestAsksForHiring } from '../lib/discover/hiring-role-plan.ts'
 import { companyEventPlan } from '../lib/discover/company-event-plan.ts'
 import { sseEvents, sseResponse } from './helpers/claude-sse.ts'
+import { BASE_DISCOVERY_FINGERPRINT, fingerprint } from './helpers/discovery-prompt-fingerprint.ts'
 
 const ISSUE_SEARCH = 'B2B SaaS founders in the US and Canada hiring their first SDR or salesperson'
 const NOT_HIRING = 'Independent publishers opening an office in Lisbon'
-// The instructions on main at aa5edcd93fd7add808c18f8f46ee04ecccfe84be, before this change: their length and SHA-256.
-const MAIN_DISCOVERY = { length: 6939, sha256: '5ee0304224945ba98d6724e562188880c42fabaae60c3cba193f83928e868bbf' }
 const MAIN_CONTACT = { length: 1913, sha256: '291aa8f3aa459667a2be6d4332dbc57ad7522469d64bb77492e16d9d8f2b3106' }
 // #1592: two of the requests below ask for a company event (an office opening, an expansion), so they now also get that one rule and
-// its answer field (test/company-events-1592.test.ts). Hiring's own claim is unchanged: with that block taken out, the text is main's.
+// its answer field (test/company-events-1592.test.ts). Hiring's own claim is unchanged: with that block taken out, only the base instructions remain.
 const withoutCompanyEvent = (text: string) => text.replace(companyEventPlan() + '\n', '').replace('"event_kind":null,', '')
-const fingerprint = (text: string) => ({ length: text.length, sha256: createHash('sha256').update(text).digest('hex') })
 const usage = { input_tokens: 10, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, server_tool_use: { web_search_requests: 0 } }
 
 type DiscoveryRequest = { system: { text: string }[]; messages: { content: string }[]; tools: { name: string; max_uses: number }[] }
@@ -61,10 +58,10 @@ test('#1589 a request that asks for hiring is read by the targeting compiler; an
   assert.equal(requestAsksForHiring('Agencies in Leeds', ['opened a second office']), false)
 })
 
-test('#1589 a request that is not about hiring is asked exactly what main asked, byte for byte', async () => {
+test('#1589 a request that is not about hiring receives the base discovery prompt byte for byte', async () => {
   for (const [query, offer] of [[NOT_HIRING, 'Translation services'], ['Companies expanding their team', 'Office furniture'], ['Marketing agencies in Toronto looking to win more clients', undefined]] as const) {
     const request = await discoveryRequest(query, offer)
-    assert.deepEqual(fingerprint(withoutCompanyEvent(request.text)), MAIN_DISCOVERY, query)
+    assert.deepEqual(fingerprint(withoutCompanyEvent(request.text)), BASE_DISCOVERY_FINGERPRINT, query)
     assert.equal(request.messages[0].content, userMessage({ query, offer }, '2026-12-19', 10))
     assert.deepEqual(request.tools.map(tool => [tool.name, tool.max_uses]), [['web_search', 2], ['web_fetch', 3]])
   }
@@ -82,7 +79,7 @@ test('#1589 a hiring request adds the role rule and the contact rule, and nothin
   assert.match(request.text, /In why, say which role is advertised and how it ties to what the seller sells/)
   assert.ok(request.text.includes(HIRING_CONTACT_RULE))
   // with the two added lines taken out, it is main's text
-  assert.deepEqual(fingerprint(request.text.replace(hiringRolePlan() + '\n', '').replace(HIRING_CONTACT_RULE + '\n', '')), MAIN_DISCOVERY)
+  assert.deepEqual(fingerprint(request.text.replace(hiringRolePlan() + '\n', '').replace(HIRING_CONTACT_RULE + '\n', '')), BASE_DISCOVERY_FINGERPRINT)
   assert.equal(request.messages[0].content, userMessage({ query: ISSUE_SEARCH, offer: 'Outbound sales training for founders' }, '2026-12-19', 10))
   assert.ok((await discoveryRequest('Agencies in Leeds', undefined, ['hiring a bookkeeper'])).text.includes(hiringRolePlan()), 'a reviewed hiring signal adds them too')
 

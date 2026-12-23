@@ -21,7 +21,7 @@ export async function POST(req: NextRequest) {
     if (reason === 'original_controls_unavailable') return NextResponse.json({error:reason},{status:409})
     if (reason === 'discovery_save_failed') return NextResponse.json({error:SAVE_FAILED_MESSAGE,code:reason},{status:409})
     if (reason === 'invalid_revision') return NextResponse.json({error:reason},{status:400})
-    const text=reason==='still_running'?'This search is still running. Open its results instead.':reason==='uncertain_cost'?'The previous search has an uncertain charge. It has not been retried.':'The original selling offer is missing. Start a search from Home.'
+    const text=reason==='still_running'?'This search is still running. Open its results instead.':'The original selling offer is missing. Start a search from Home.'
     return NextResponse.json({error:text},{status:409})
   }
   if (!body) return NextResponse.json({error:'Search not found'},{status:404})

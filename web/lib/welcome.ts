@@ -2,19 +2,45 @@
 // Client-safe: no server imports, network, or model calls.
 
 import { SIGNAL_LABEL, SKIP_LABEL } from './scan/brief-parts.ts'
+import { INTRODUCTION_MAX, offerLine } from './offer-line.ts'
 
 export interface WelcomeRead { sells: string; summary: string; who: string[]; industries: string[]; sizes: string[]; where: string[]; signals: string[]; exclude: string[]; source: string }
 const text = (v: unknown, max = 200): string => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '')
 // Match normalizeIcp's 160-character items. Shortening a rule here also shortens the profile used to verify the save.
 const list = (v: unknown, max = 8): string[] => [...new Set((Array.isArray(v) ? v : []).map(x => text(x, 160)).filter(Boolean))].slice(0, max)
 
+// Words that tie a buyer to a place. Without one of these the place is part of the name and stays.
+const PLACED = '(?:(?:based|located|operating|working)\\s+)?(?:in|near|around|across|throughout|within|of|from|serving|en|\u00e0|au|aux|dans|em|no|na|a|im|bei|aus)'
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const fold = (s: string) => s.toLowerCase()
+
+/** A place inside or before another one ("Porto" beside "Porto, Portugal") is the same place said twice. */
+function distinctPlaces(where: string[]): string[] {
+  return where.filter((place, i) => !where.some((other, j) => j !== i && (fold(other).startsWith(fold(place) + ',') || (fold(other) === fold(place) && j < i))))
+}
+
+/** The audience ends with its places, so a buyer group does not name them again. */
+function withoutPlaces(groups: string[], where: string[]): string[] {
+  const names = [...new Set(where.flatMap(place => [place, ...place.split(',').map(part => part.trim())]))].filter(Boolean).sort((a, b) => b.length - a.length).map(escape).join('|')
+  if (!names) return groups
+  const places = `(?:${names})(?:(?:\\s*,\\s*(?:and\\s+)?|\\s+(?:and|&)\\s+)(?:${names}))*`
+  const after = new RegExp(`(?:\\s+${PLACED}\\s+(?:the\\s+)?${places}|\\s*\\(${places}\\)|\\s*,\\s*${places})\\s*$`, 'iu')
+  // Before the group only when an ordinary word follows: "Paris hotels", never the "Paris" of a proper name.
+  const before = new RegExp(`^${places}(?:-based)?\\s+(?=\\p{Ll})`, 'u')
+  return [...new Set(groups.map(group => {
+    const bare = group.replace(after, '').replace(before, '').trim()
+    return bare.length < 3 ? group : bare === group ? group : bare[0].toUpperCase() + bare.slice(1)
+  }))]
+}
+
 /** The site read's answer (POST /api/scan/icp-from-url), or null when it wrote no profile to confirm. */
 export function welcomeRead(body: unknown): WelcomeRead | null {
   const j = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>
   const icp = (j.icp && typeof j.icp === 'object' ? j.icp : null) as Record<string, unknown> | null
-  const summary = text(icp?.summary, 1200), sells = text(j.sells, 150)
+  const summary = text(icp?.summary, 1200), sells = offerLine(j.sells)
   if (!icp || !summary || sells.length < 3) return null
-  return { sells, summary, who: list(icp.who), industries: list(icp.industries), sizes: list(icp.sizes), where: list(icp.where), signals: list(icp.signals), exclude: list(icp.exclude, 6), source: text(j.source, 300) }
+  const where = distinctPlaces(list(icp.where))
+  return { sells, summary, who: withoutPlaces(list(icp.who), where), industries: withoutPlaces(list(icp.industries), where), sizes: list(icp.sizes), where, signals: list(icp.signals), exclude: list(icp.exclude, 6), source: text(j.source, 300) }
 }
 
 /** The name to greet: the first word of the account's name, else nothing (never a guess from the email address). */
@@ -33,8 +59,15 @@ export function sellerInput(raw: string): { url: string } | { description: strin
     } catch { /* malformed URL */ }
     return { error: 'Enter a public website address or describe your business in a sentence.' }
   }
-  if (value.length < 3 || value.length > 150) return { error: 'Describe your business in 3 to 150 characters, or enter your website.' }
+  if (value.length < 3) return { error: 'Describe your business in a sentence or two, or enter your website.' }
+  if (value.length > INTRODUCTION_MAX) return { error: `Your description is ${value.length} characters. Shorten it to ${INTRODUCTION_MAX} or fewer, or enter your website.` }
   return { description: value }
+}
+
+/** The length to show under the field while someone describes the business, or null for an empty field or a website. */
+export function introductionLength(raw: string): number | null {
+  const length = raw.trim().replace(/\s+/g, ' ').length
+  return length === 0 || 'url' in sellerInput(raw) ? null : length
 }
 
 const join = (items: string[]): string => items.length <= 1 ? (items[0] ?? '') : items.slice(0, -1).join(', ') + ' and ' + items.at(-1)
@@ -49,11 +82,14 @@ function suggestion(read: WelcomeRead) {
   const place = welcomePlace(read.where)
   const industry = read.who.length && read.industries.length ? ' in ' + join(read.industries) : ''
   const size = read.sizes.length ? ', ' + join(read.sizes) : ''
-  for (let count = buyers.length; count > 0; count--) {
+  // Leave room for what to skip, so the search and its exclusions are sent together. When they cannot both fit, the search wins:
+  // the saved target still carries every exclusion.
+  const skip = read.exclude.length ? ('. ' + SKIP_LABEL + read.exclude.join('; ')).length : 0
+  for (const limit of [600 - skip, 600]) for (let count = buyers.length; count > 0; count--) {
     const groups = buyers.slice(0, count)
     for (const detail of [industry + size, industry, '']) {
       const query = join(groups) + detail + place
-      if (query.length > 600) continue
+      if (query.length > limit) continue
       const who = read.who.length ? groups : []
       const industries = !read.who.length ? groups : industry && detail ? read.industries : []
       const sizes = size && detail === industry + size ? read.sizes : []
@@ -63,6 +99,14 @@ function suggestion(read: WelcomeRead) {
     }
   }
   return null
+}
+
+/** The same suggestion for reading: the buyers, then each other choice on its own labelled line. */
+export function welcomeAudience(read: WelcomeRead): { buyers: string; rows: { label: string; text: string }[] } | null {
+  const buyer = suggestion(read)?.buyer
+  if (!buyer) return null
+  const rows = [{ label: 'Industry', items: buyer.who.length ? buyer.industries : [] }, { label: 'Size', items: buyer.sizes }, { label: 'Where', items: buyer.where }]
+  return { buyers: join(buyer.who.length ? buyer.who : buyer.industries), rows: rows.filter(r => r.items.length).map(r => ({ label: r.label, text: join(r.items) })) }
 }
 
 export function welcomeQuery(read: WelcomeRead): string | null {
@@ -78,11 +122,18 @@ type KeepCriteria = { signals: boolean; exclude: boolean }
 export function firstSearchBrief(read: WelcomeRead, query: string, keep?: KeepCriteria): string | null {
   const search = welcomeSearch(query)
   const buyer = welcomeBuyer(read, search, keep)
-  const parts = [search]
-  if (buyer.signals?.length) parts.push(SIGNAL_LABEL + buyer.signals.join('; '))
-  if (buyer.exclude?.length) parts.push(SKIP_LABEL + buyer.exclude.join('; '))
-  const brief = parts.join('. ')
-  return brief.length <= 600 ? brief : null
+  const signals = [...buyer.signals ?? []], exclude = [...buyer.exclude ?? []]
+  const suggested = search === suggestion(read)?.query
+  // The brief has 600 characters. A search the person wrote or chose filters for is never shortened behind their back: they are asked
+  // to. dazl's own suggestion must never stop them, so its signs, then its exclusions, are left out whole and from the end. Nothing is
+  // lost: the saved target holds them all, and the search adds the target's filters to the brief (lib/scan/brief-parts.ts).
+  for (;;) {
+    const brief = [search, signals.length ? SIGNAL_LABEL + signals.join('; ') : '', exclude.length ? SKIP_LABEL + exclude.join('; ') : ''].filter(Boolean).join('. ')
+    if (brief.length <= 600) return brief
+    if (!suggested) return null
+    if (signals.length) signals.pop()
+    else exclude.pop()
+  }
 }
 
 /** A rewritten audience keeps only criteria the seller explicitly selected for it. */

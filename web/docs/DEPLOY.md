@@ -16,7 +16,11 @@ Required (`/api/ready` answers 503 until every one is set and well-formed, so `o
 - `STRIPE_WEBHOOK_SECRET` - whsec_ for https://dazl.ai/api/billing/webhook (or https://dazl.ai/api/stripe, the same handler)
 
 The v2 deploy merges the live environment with the run file (`PROD_RUN_ENV`, default
-`/home/ubuntu/dazl-pr16-run.env`). Signed-in searches use `/app#new-search` even when a separate home page
+`/srv/dazl-prod/dazl-pr16-run.env`) and writes the result to the new release's `.release.env`, the only env file
+`ops/prod/run-release.sh` loads. Restarting a `dazl-prod@<port>` instance reloads that release's `.release.env`, not
+the run file, so an edit to the run file reaches the app only with the next deploy.
+
+Signed-in searches use `/app#new-search` even when a separate home page
 sets `HOME_SEARCH_FORM=on`. See [search entry points](../lib/search-entry.ts).
 
 Account deletion (#359): `DAZL_TOMBSTONE_LEDGER` - an append-only file outside the database and backup directories (for example /var/lib/dazl-ledger/tombstones.jsonl, owned by the app user, which appends to it, and made append-only by root with `chattr +a`: `ops/backup/install-prod.sh` sets the flag, #1089); keep a copy off-host with the backups (set the same path as `DAZL_TOMBSTONE_LEDGER` in `/etc/dazl-backup/env` and create the file empty at provisioning: `ops/backup/offhost-copy.sh` then ships an encrypted copy after every backup and `dazl-backup-check` alerts when it lags). Unset = the settings page refuses account deletion (503); export still works. docs/TENANT-LIFECYCLE.md.
@@ -126,13 +130,18 @@ To undo, remove the `import` line and the folder; the deploy then stops at its f
 
 The tools assume Caddy already routes dazl.ai to a running release. Verify the live port and current commit with
 `/usr/local/lib/dazl-prod/deploy-prod.sh --status`. The app user needs write access to the database and its
-directory for WAL files, read access to `/home/ubuntu/dazl-pr16-run.env` and a working Chromium for the form
+directory for WAL files, read access to `/srv/dazl-prod/dazl-pr16-run.env` and a working Chromium for the form
 checks. The run file contains plain `KEY=value` lines. Keep `DATABASE_URL` unset until the approved PostgreSQL cutover.
 
 Verify the merged environment against the [launch readiness checks](../lib/ops/launch-checks.ts) before deployment.
 Set a nonempty `SYSTEM_MAIL_FROM` and a valid `SYSTEM_MAIL_SMTP_URL` with a hostname and the `smtp://` or
 `smtps://` scheme. Use the provider's submission port. Port 25 is rejected. The default is 465 for SMTPS or
-`secure=true` and 587 otherwise. Keep credentials out of logs. Require the spare release to pass `/api/ready`.
+`secure=true` and 587 otherwise. Keep credentials out of logs.
+Account mail (sign-up confirmation, password reset, sign-in and email-change notices) is sent from `ACCOUNT_MAIL_FROM` when
+it is set. Otherwise it uses `SYSTEM_MAIL_FROM` with the local part replaced by `account`, so
+`dazl <leads@notify.dazl.ai>` becomes `dazl <account@notify.dazl.ai>`. It carries `Reply-To: support@dazl.ai` and a text and an
+HTML part. Play alerts and the inbound mail relay keep `SYSTEM_MAIL_FROM`. The SMTP provider must accept the account
+address as a sender: the sending domain must be verified for any local part, or the address verified on its own. Require the spare release to pass `/api/ready`.
 
 Require a successful [release gate](#release-gate-before-every-production-deploy) **and** a successful
 `main-green` commit status on the exact 40-character SHA. If either is missing or failed, stop.

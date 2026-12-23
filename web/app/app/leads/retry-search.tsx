@@ -1,5 +1,6 @@
 'use client'
 import { useRef, useState } from 'react'
+import { WAITING_LIST_COPY } from '@/lib/scan/waiting-list-copy'
 
 const unconfirmed = 'We could not confirm whether it started. Try again to check the same request without starting a duplicate.'
 
@@ -19,6 +20,7 @@ function retryKey(jobId: string, name: string) {
 function retryProblem(status: number, reason: unknown) {
   if (status >= 500 || status === 408) return unconfirmed
   if (status === 401) return 'Sign in again to continue.'
+  if (reason === 'waiting_list') return WAITING_LIST_COPY
   if (status === 403) return 'Ask the workspace owner for permission to start searches.'
   if (reason === 'original_controls_unavailable') return 'We couldn’t recover your original audience and limits. Start a new search to review them.'
   if (reason === 'invalid_revision') return 'Choose a different description between 3 and 600 characters, or start a new search.'
@@ -30,7 +32,6 @@ function retryProblem(status: number, reason: unknown) {
   if (status === 429) return 'Please wait a few minutes before trying again.'
   // The retry route returns one of these plain refusals before submitting the search.
   if (status === 409 && typeof reason === 'string') {
-    if (reason.startsWith('The previous search has an uncertain charge.')) return 'We need to check the previous search before it can be repeated. Contact support.'
     if (reason.startsWith('This search is still running.')) return 'This search is still running. Open Leads to check progress.'
     if (reason.startsWith('The original selling offer is missing.')) return 'Your original offer is missing. Update what you sell in Settings and start a new search.'
   }

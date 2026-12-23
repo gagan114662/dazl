@@ -20,6 +20,7 @@ export function isUnconfirmedTimingResearch(lead: {
   event_date?: string | null
   timing_note?: string | null
   window_held?: boolean | null
+  event_missing?: boolean | null
   reason_max_age_days?: number | null
 }): boolean {
   if (lead.source_kind === 'discover') return !lead.review_reason && !lead.quarantined_at && discoverDateHold(lead) !== null

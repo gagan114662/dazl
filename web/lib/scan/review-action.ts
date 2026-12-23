@@ -4,7 +4,7 @@
 // Under a window only a valid, non-future event date inside it is actionable (windowStatus, lib/scan/window.ts), so:
 //   - no valid date (missing, invalid or in the future): research only, and no window ever changes that;
 //   - a valid date older than the window: research only for THIS lead; only a NEW scan with a wider window can find it
-//     as current (window-notice.ts: "a new scan uses your usual scan budget");
+//     as current (window-notice.ts: "that search uses your usual search budget");
 //   - held but the date facts are not known here: safe common wording, no claimed cure.
 // A hold no check can change (someone else's customer, a different place, a closed opening - uncheckableCause in lib/lead-state.ts) is research only too, the same
 // classification the home journey shows (#352): confirming keeps it for reading and the draft gate keeps it out of drafting. So is a REQUIRED check that could

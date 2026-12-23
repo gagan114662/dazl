@@ -1,0 +1,74 @@
+'use client'
+import { useEffect, useState } from 'react'
+import type { CompanyList, ListedCompany } from '@/lib/search/company-base'
+
+// #1910: the companies that fit this search, from public business listings, a page at a time. Shown apart from the leads: nothing
+// here is ready to contact, and it says so. It appears while the research is still running and stays when that research fails.
+interface Page { list: CompanyList; offset: number; page_size: number; attribution: string; companies: ListedCompany[] | null; state: 'ok' | 'not_kept' | 'unavailable' }
+const POLL_MS = 4000
+const words = (kind: string) => kind.replace(/^b2b_/, '').replaceAll('_', ' ')
+const number = (n: number) => n.toLocaleString('en')
+
+// Folded to one line once the search has leads, so the leads are what the first screen shows (#1038); one press opens it.
+export default function CompanyListPanel({ jobId, running, folded = false }: { jobId: string; running: boolean; folded?: boolean }) {
+  const [opened, setOpened] = useState<boolean | null>(null)
+  const [page, setPage] = useState<Page | null>(null)
+  const [offset, setOffset] = useState(0)
+  const [failed, setFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  useEffect(() => {
+    let live = true, timer: ReturnType<typeof setTimeout> | undefined
+    const read = async () => {
+      let waiting = false
+      try {
+        const r = await fetch(`/api/scan/companies?job_id=${encodeURIComponent(jobId)}&offset=${offset}`, { signal: AbortSignal.timeout(15000) })
+        const j = r.ok ? await r.json() : null
+        if (!live) return
+        if (j?.list) { setPage(j as Page); setFailed(false) } else { waiting = !!j; setFailed(!j && offset > 0) }
+      } catch { if (!live) return; waiting = true; setFailed(offset > 0) }
+      if (waiting && running) timer = setTimeout(() => void read(), POLL_MS)
+    }
+    void read()
+    return () => { live = false; clearTimeout(timer) }
+  }, [jobId, offset, running, attempt])
+  if (!page) return null
+  const { list, companies } = page, last = Math.min(page.offset + page.page_size, list.kept)
+  const busy = !failed && page.offset !== offset, shown = opened ?? !folded
+  return (
+    <section className={`card mb-6 ${shown ? 'p-5' : 'px-5 py-3'}`} aria-labelledby="company-list-title" data-testid="company-list">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="company-list-title" className="text-lg font-bold tracking-tight">{list.more && 'More than '}{number(list.total)} {list.total === 1 ? 'company fits' : 'companies fit'}{list.places.length > 0 && ` in ${list.places.join('; ')}`}</h2>
+        {folded && <button type="button" className="btn-ghost btn-sm" aria-expanded={shown} aria-controls="company-list-body" onClick={() => setOpened(!shown)}>{shown ? 'Hide companies' : 'Show companies'}</button>}
+      </div>
+      <div id="company-list-body" hidden={!shown}>
+      <p className="text-sm text-[var(--ink-2)] mt-1">{list.more && 'This is a large area, so dazl lists the ones that are easiest to reach. '}From public business listings: {number(list.with_website)} with a website, {number(list.with_email)} with a listed email. These are not ready leads. dazl has not checked their emails or found a reason to contact them yet{running ? '; it is researching the best ones now' : ''}.</p>
+      {list.kinds.length > 0 && <p className="text-xs text-[var(--ink-2)] mt-1 [overflow-wrap:anywhere]">Kinds of business: {list.kinds.map(words).join(', ')}</p>}
+      {companies ? (
+        <ul className="mt-3 divide-y divide-[var(--line)] border-t border-[var(--line)]" aria-busy={busy}>
+          {companies.map(c => (
+            <li key={c.id} className="py-2 text-sm [overflow-wrap:anywhere]" data-testid="company-row">
+              <span className="font-semibold">{c.name}</span>{c.category && <span className="text-[var(--ink-2)]"> · {words(c.category)}</span>}{c.locations > 1 && <span className="text-[var(--ink-2)]"> · {number(c.locations)} locations</span>}
+              <span className="block text-xs text-[var(--ink-2)]">
+                {[c.address, c.city, c.region?.replace(/^[A-Z]{2}-/, '')].filter(Boolean).join(', ')}
+                {c.website && <> · <a className="underline" href={c.website} target="_blank" rel="noopener noreferrer nofollow">{c.own_site ? 'Website' : 'Page'}</a></>}
+                {c.listed_phone && <> · {c.listed_phone}</>}
+                {c.listed_email && <> · {c.listed_email} (listed, not checked)</>}
+              </span>
+              {c.sources.length > 0 && <span className="block text-xs text-[var(--ink-3)]">Listed by {c.sources.join(', ')}</span>}
+            </li>
+          ))}
+        </ul>
+      ) : <p className="text-sm mt-3" role="status">{page.state === 'not_kept' ? 'This list is no longer kept. Run the search again to rebuild it.' : 'The list can’t be loaded right now.'}</p>}
+      {(failed || page.state === 'unavailable') && <p className="text-sm mt-2" role="alert">{failed && 'That page didn’t load. '}<button type="button" className="underline" onClick={() => setAttempt(n => n + 1)}>Try again</button></p>}
+      {list.kept > page.page_size && (
+        <nav className="flex flex-wrap items-center gap-3 mt-3 text-sm" aria-label="Pages of companies">
+          <button type="button" className="btn-ghost btn-sm" disabled={busy || page.offset === 0} onClick={() => setOffset(Math.max(0, page.offset - page.page_size))}>Previous</button>
+          <span aria-live="polite">{number(page.offset + 1)} to {number(last)} of {number(list.kept)}</span>
+          <button type="button" className="btn-ghost btn-sm" disabled={busy || last >= list.kept} onClick={() => setOffset(page.offset + page.page_size)}>Next</button>
+        </nav>
+      )}
+      <p className="text-xs text-[var(--ink-3)] mt-3">Business listings: <a className="underline" href="https://docs.overturemaps.org/attribution/" target="_blank" rel="noopener noreferrer">{page.attribution}</a>, release {list.release}. Includes data from Meta, Microsoft and Foursquare, merged and filtered by dazl. Area boundaries © <a className="underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>.</p>
+      </div>
+    </section>
+  )
+}

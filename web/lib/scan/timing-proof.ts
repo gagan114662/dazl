@@ -33,12 +33,19 @@ const ACTIONABLE_CONNECTOR = 'scan:actionable' // lib/scan/actionable.ts ACTIONA
 export type TimingProofGap = 'no_lead' | 'not_machine_verified' | 'needs_review' | 'quarantined' | 'unresolved_recency_bound' | 'timing_unproven'
   | 'no_domain' | 'domain_unconfirmed' | 'not_actionable' | 'no_record' | 'version_mismatch' | 'binding_changed'
 
+// isHiringTrigger reads "X is looking for a" as hiring. A posting's plural wording of the same claim ("The team at X are looking for a")
+// names hiring too. Any other "are looking for a" does not: customers look for a faster tool, and a buyer's "we're looking for a" names
+// a vendor at least as often as a hire.
+const discoveryHiringSignal = (signal: string): boolean =>
+  isHiringTrigger(signal) || /^\s*(?:recruiting|looking\s+for)\s+(?:an?\s+)?\S/i.test(signal) ||
+  /\bthe\s+team\s+at\s[^.!?;]{1,80}?\s+are\s+looking\s+for\s+an?\s/i.test(signal)
+
 export function isDiscoveryHiringLead(lead: { signal: string; evidence_url: string }): boolean {
-  if (isHiringTrigger(lead.signal) || /^\s*recruiting\s+(?:an?\s+)?\S/i.test(lead.signal)) return true
+  if (discoveryHiringSignal(lead.signal)) return true
   let url: URL
   try { url = new URL(lead.evidence_url) } catch { return false }
   if (/(^|\.)(?:jobbank\.gc\.ca|indeed\.[a-z.]+|ziprecruiter\.com|myworkdayjobs\.com|greenhouse\.io|lever\.co|ashbyhq\.com|workopolis\.com|workopia\.io)$/i.test(url.hostname)) return true
-  return /(?:^|\/)(?:jobs?|careers|vacancies)(?:\/|$)/i.test(url.pathname)
+  return /(?:^|\/)(?:jobs?|careers|vacancies|postings)(?:\/|$)/i.test(url.pathname)
 }
 
 // Discovery stores a display date separately from its origin. An index date can
@@ -54,6 +61,9 @@ export function discoveryHiringDateProven(lead: {
   date_record_url?: string | null
 }, windowDays: number, now: Date): boolean {
   if (!isDiscoveryHiringLead(lead)) return true
+  // A job page can include company boilerplate that is unrelated to the vacancy. Its posted/found day
+  // dates the job, not that boilerplate claim. Only a claim that actually names hiring may use job timing (#2250).
+  if (!discoveryHiringSignal(lead.signal)) return false
   const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()))
   // A day the page prints is page_bound. A day the page's own embedded board record names (#2096) is that board record - it is never
   // page_bound, because the page text does not carry it. Anything else keeps the long-standing page_bound reading.

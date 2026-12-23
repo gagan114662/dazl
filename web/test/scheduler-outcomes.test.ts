@@ -32,6 +32,7 @@ const MATRIX: [string, Work, string][] = [
   ['followups', { sent: 1, skipped: 0, stopped: 'uncertain_send' }, 'failure:uncertain_send'], // a send of unknown outcome outranks earlier progress
   ['followups', idle('gmail_or_identity'), 'failure:gmail_or_identity'],
   ['followups', idle('gmail_unavailable'), 'failure:gmail_unavailable'],
+  ['followups', { sent: 1, skipped: 0, stopped: 'gmail_reconnect_needed' }, 'failure:gmail_reconnect_needed'], // #1804: a provider refusal outranks earlier progress
   ['followups', idle('connection_replaced'), 'hold:connection_replaced'],             // #739: the Gmail connection was replaced mid-call; nothing sent, retried next tick
   // runSequences
   ['sequences', seqIdle(), 'success'],                                                // idle pass: no step due
@@ -45,6 +46,7 @@ const MATRIX: [string, Work, string][] = [
   ['sequences', seqIdle('sequences_disabled'), 'failure:sequences_disabled'],         // operator switch off / kill switch
   ['sequences', seqIdle('reading_not_enabled'), 'failure:reading_not_enabled'],       // active work, replies cannot be read
   ['sequences', seqIdle('gmail_unavailable'), 'failure:gmail_unavailable'],
+  ['sequences', seqIdle('gmail_reconnect_needed'), 'failure:gmail_reconnect_needed'],
   ['sequences', seqIdle('connection_replaced'), 'hold:connection_replaced'],
   ['sequences', seqIdle('reply_sync_failed'), 'failure:reply_sync_failed'],
   ['sequences', seqIdle('reply_sync_incomplete'), 'failure:reply_sync_incomplete'], // #355: a due thread left unread by the budget
@@ -52,6 +54,13 @@ const MATRIX: [string, Work, string][] = [
   ['sequences', seqIdle('gmail_or_identity'), 'failure:gmail_or_identity'],
   // a stop reason the tick does not know, or an empty one, is never read as progress
   ['sequences', seqIdle('something_new'), 'failure:something_new'],
+  // an app-password mailbox that cannot be read or cannot send fails like a Gmail one (#2122)
+  ['sequences', { started: 0, sent: 0, skipped: 0, stopped: 'imap_sign_in_failed' }, 'failure:imap_sign_in_failed'],
+  ['sequences', { started: 0, sent: 0, skipped: 0, stopped: 'imap_unavailable' }, 'failure:imap_unavailable'],
+  ['sequences', { started: 0, sent: 0, skipped: 0, stopped: 'smtp_sign_in_failed' }, 'failure:smtp_sign_in_failed'],
+  ['sequences', { started: 0, sent: 0, skipped: 0, stopped: 'smtp_rejected' }, 'failure:smtp_rejected'],
+  ['sequences', { started: 0, sent: 0, skipped: 0, stopped: 'smtp_unavailable' }, 'failure:smtp_unavailable'],
+  ['sequences', { started: 0, sent: 0, skipped: 0, stopped: 'authority_unreadable' }, 'failure:authority_unreadable'],
   ['followups', { sent: 1, skipped: 0, stopped: 'something_new' }, 'failure:something_new'],
   ['followups', { sent: 0, skipped: 0, stopped: '' }, 'failure:unknown_stop'],
   ['followups', { sent: 0, skipped: 0, stopped: 'PAUSED' }, 'failure:PAUSED'],                // reasons are exact: no case folding

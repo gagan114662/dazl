@@ -1,3 +1,5 @@
+import { accessCode } from './draft-feedback.ts'
+
 type Review = 'approve' | 'approve_copy' | 'skip'
 type Row = { id: string; draft_revision?: number }
 type Result = { id: string; ok: boolean; error: string }
@@ -46,7 +48,7 @@ export async function reviewDrafts(rows: readonly Row[], action: Review, current
       })
       const data = await response.json()
       const ok = response.ok && data?.ok === true
-      results.push({ id, ok, error: typeof data?.error === 'string' ? data.error : '' })
+      results.push({ id, ok, error: accessCode(response.status, data?.error) })
       if (!ok && ![409, 422].includes(response.status)) break
     } catch {
       results.push({ id, ok: false, error: '' })

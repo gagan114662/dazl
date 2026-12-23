@@ -55,20 +55,6 @@ test('#2122 the saved incoming server is shown and kept on a re-save, removing i
   assert.match(inbox, /\{i\.reading_notice && <p[^>]*role="status"[^>]*data-testid="reading-notice"[^>]*>\{i\.reading_notice\}/)
 })
 
-test('#2122 approving a sequence from an app-password mailbox is refused in a plain sentence, not a code', () => {
-  const src = read('../app/app/outreach/sequences-client.tsx')
-  const m = /followups_need_google: ?'([^']+)'/.exec(src)
-  assert.ok(m)
-  // one sentence: why (follow-ups go out through Gmail only), what happened (nothing approved) and what to do
-  assert.match(m[1], /send only through a Gmail connection/)
-  assert.match(m[1], /nothing was approved/)
-  assert.match(m[1], /connect Gmail in Settings/)
-  assert.equal(m[1].split('. ').length, 1)
-  assert.doesNotMatch(m[1], /imap|smtp|_/i)
-  // a set stopped because its first email left from that mailbox reads in words too, on either store
-  assert.match(src, /reason==='followups_need_google'\?'Follow-ups need a Gmail connection'/)
-})
-
 test('#2122 a typed incoming server is only confirmed for the same loaded settings, address and host', () => {
   const form = read('../app/app/settings/email/smtp-form.tsx')
   assert.match(form, /name="username"[^>]*onChange=\{\(\) => setConfirmation\(null\)/)

@@ -1,6 +1,9 @@
 'use client'
 import { useEffect, useState } from 'react'
 import { reconcileActions, type BookingStatus as Status } from '@/lib/calcom/outcome-rules'
+import { acknowledged, HttpError, postJson, record } from '../request-state'
+import { actionFailure } from '../action-failure'
+import { panelError } from './panel-error'
 
 type Booking = { booking_uid: string; attendee_email: string; attendee_name: string | null; created_at: number; lead_id: string | null; company: string | null; lead_name: string | null; status: Status; start_at: number | null; end_at: number | null; ended_at: number | null; rescheduled_to: string | null; rescheduled_from: string | null; manual_outcome: string | null }
 type Manual = 'held' | 'no_show' | 'cancelled' | null
@@ -13,13 +16,22 @@ const LABEL: Record<Status, string> = {
 export default function CalcomPanel() {
   const [st, setSt] = useState<{ configured: boolean; can_configure: boolean; secret: string | null; secret_hidden?: boolean; webhook_url: string; bookings: Booking[]; now: number } | null>(null)
   const [msg, setMsg] = useState('')
+  const [rotating, setRotating] = useState(false)
   const fetchState = () => fetch('/api/settings/calcom').then(r => (r.ok ? r.json() : null)).then(j => { if (j) setSt(j) }).catch(() => {})
   async function load() { await fetchState() }
   useEffect(() => { void fetchState() }, [])
   async function rotate() {
-    const r = await fetch('/api/settings/calcom', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'rotate' }) })
-    setMsg(r.ok ? 'Secret ready - paste it into your Cal.com webhook.' : 'Something went wrong')
-    void load()
+    if (rotating) return
+    setRotating(true); setMsg('')
+    try {
+      const { secret } = await postJson('/api/settings/calcom', { action: 'rotate' }, (v): v is { ok: true; secret: string } =>
+        record(v) && typeof v.secret === 'string' && v.secret.length > 0 && acknowledged(v))
+      setSt(current => current && { ...current, configured: true, secret })
+      setMsg('Secret ready - paste it into your Cal.com webhook.')
+    } catch (e) {
+      const fallback = actionFailure('the webhook secret changed', e)
+      setMsg(panelError(e instanceof HttpError && fallback === e.message ? e.message : undefined, fallback))
+    } finally { setRotating(false) }
   }
   async function reconcile(uid: string, outcome: Manual) {
     const r = await fetch('/api/settings/calcom', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'outcome', uid, outcome }) })
@@ -36,19 +48,21 @@ export default function CalcomPanel() {
     <div className="card p-6 mb-4">
       <h2 className="font-semibold mb-1">Cal.com bookings</h2>
       <p className="text-[#555] text-sm mb-3">When someone books a call, the matching lead gets a &ldquo;booked call&rdquo; stage. A booking only matches when the attendee email matches exactly one lead&apos;s contact - anything else stays in the unmatched list below. Cancellations, reschedules and no-shows from Cal.com update the booking; a cancelled booking stops counting as booked (the lead&apos;s earlier stage comes back unless you changed it). Cal.com never confirms that a meeting took place, so mark held meetings here.</p>
-      {st.configured ? (
-        <div className="text-sm space-y-2">
-          <div>Webhook URL: <code className="text-xs break-all">{st.webhook_url}</code></div>
-          {st.secret_hidden
-            ? <div className="text-[#555]">Only admins and owners of this workspace see the signing secret.</div>
-            : <div>Secret: <code className="text-xs break-all">{st.secret}</code></div>}
-          {canConfigure && <button className="underline underline-offset-2" onClick={rotate}>Rotate secret</button>}
-        </div>
-      ) : canConfigure ? (
-        <button className="btn-primary" onClick={rotate}>Set up the webhook</button>
-      ) : (
-        <div className="text-sm text-[#555]">Not set up yet. Only admins and owners of this workspace can set up the webhook.</div>
-      )}
+      <fieldset disabled={rotating} className="min-w-0">
+        {st.configured ? (
+          <div className="text-sm space-y-2">
+            <div>Webhook URL: <code className="text-xs break-all">{st.webhook_url}</code></div>
+            {st.secret_hidden
+              ? <div className="text-[#555]">Only admins and owners of this workspace see the signing secret.</div>
+              : <div>Secret: <code className="text-xs break-all">{st.secret}</code></div>}
+            {canConfigure && <button className="underline underline-offset-2" onClick={rotate}>Rotate secret</button>}
+          </div>
+        ) : canConfigure ? (
+          <button className="btn-primary" onClick={rotate}>Set up the webhook</button>
+        ) : (
+          <div className="text-sm text-[#555]">Not set up yet. Only admins and owners of this workspace can set up the webhook.</div>
+        )}
+      </fieldset>
       {st.bookings.length > 0 && (
         <ul className="text-sm mt-3 space-y-1">
           {st.bookings.map(b => { const acts = reconcileActions(b, canConfigure, nowS); return (
@@ -68,7 +82,7 @@ export default function CalcomPanel() {
           ) })}
         </ul>
       )}
-      {msg && <p className="text-sm text-[#555] mt-2">{msg}</p>}
+      {msg && <p role="status" className="text-sm text-[#555] mt-2">{msg}</p>}
     </div>
   )
 }

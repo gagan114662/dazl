@@ -2,7 +2,12 @@
 // depends on what they can do about it, and the retry sends the failed search's own request.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import test from 'node:test'
+import vm from 'node:vm'
+import { createElement, type ComponentType } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import ts from 'typescript'
 import { outcomeOwnCopy, scanOutcome, SERVICE_UNAVAILABLE_COPY, type ScanRecord } from '../lib/scan/scan-outcome.ts'
 import { outcomeInputs } from '../lib/scan/progress.ts'
 import { refusalKind } from '../lib/llm/provider-refusal.ts'
@@ -64,28 +69,33 @@ test('#48 review: service trouble, the customer\'s own key and a request that ca
 
 const client = readFileSync(new URL('../app/app/leads/leads-client.tsx', import.meta.url), 'utf8')
 const failedNotice = readFileSync(new URL('../app/app/leads/failed-search.tsx', import.meta.url), 'utf8')
+// Render the real notice and its retry button without a browser, requests, or a running app (as test/home-activity.test.ts does).
+const require = createRequire(import.meta.url)
+function component(path: string, imports: Record<string, unknown>) {
+  const { outputText } = ts.transpileModule(readFileSync(new URL('../app/app/' + path, import.meta.url), 'utf8'), {
+    fileName: path, compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+  })
+  const exports = {} as { default: ComponentType<{ jobId: string }> }
+  vm.runInNewContext(outputText, { exports, require: (id: string) => imports[id] ?? require(id) })
+  return exports.default
+}
 // Owner decision 2026-12-11 (#2197): on Leads a search that did not finish reads as one plain notice with "Try again", which runs
 // the same search on the server (app/app/leads/failed-search.tsx, POST /api/scan/retry). The per-cause sentences the page used to
-// write are gone on purpose. A search that may have used something is still never run again on its own: the retry refuses it and
-// says why in one plain sentence (lib/scan/retry-same-search.ts).
-test('#48 review: a search that truly may have used something says so in one plain sentence', async () => {
-  assert.match(client, /status === 'failed' && <FailedSearch key=\{jobId\} jobId=\{jobId\} spendLimit=\{spendLimit\}\s+clarify=\{stopReason === 'buyer_intent_unresolved' && clarification\?\.job === jobId \? clarification\.query : undefined\} \/>/)
-  assert.match(failedNotice, /This search did not finish/)
-  assert.match(failedNotice, /<RetrySearch jobId=\{jobId\} \/>/)
-  assert.doesNotMatch(client + failedNotice, /counted as billed|interrupted while a paid step/)
+// write are gone on purpose. #2124: a failed search is not charged to the person, so a step whose cost was lost no longer stops
+// the retry; dazl itself still never runs it again on its own.
+test('#48 #2124: a search that did not finish reads as one plain notice, and Try again runs the same search whatever stopped it', async () => {
+  const FailedSearch = component('leads/failed-search.tsx', { './retry-search': { default: component('leads/retry-search.tsx', { '@/lib/scan/waiting-list-copy': await import('../lib/scan/waiting-list-copy.ts') }) }, '@/lib/plain-problem': await import('../lib/plain-problem.ts') })
+  const html = renderToStaticMarkup(createElement(FailedSearch, { jobId: 'a'.repeat(24) }))
+  assert.match(html, /<h2[^>]*>This search did not finish<\/h2>.*<button[^>]*>Try again<\/button>/)
+  assert.doesNotMatch(html, /counted as billed|interrupted while a paid step|charged/i)
   const db = new Database(':memory:')
   db.exec('CREATE TABLE scan_jobs (id TEXT, user_id TEXT, status TEXT, error TEXT, query TEXT, offer TEXT, seller TEXT)')
   const add = db.prepare("INSERT INTO scan_jobs VALUES (?, 'tenant', 'failed', ?, 'owners opening a second site', 'booking software', NULL)")
   const UNSURE = 'a'.repeat(24), REFUSED = 'b'.repeat(24)
   add.run(UNSURE, 'accounting_uncertain'); add.run(REFUSED, 'provider_rejected')
-  await assert.rejects(() => retrySearchBody(db, 'tenant', UNSURE), /uncertain_cost/)
-  assert.deepEqual(await retrySearchBody(db, 'tenant', REFUSED), { query: 'owners opening a second site', offer: 'booking software' })
+  for (const id of [UNSURE, REFUSED]) assert.deepEqual(await retrySearchBody(db, 'tenant', id), { query: 'owners opening a second site', offer: 'booking software' })
   assert.equal(await retrySearchBody(db, 'someone-else', REFUSED), null, 'another workspace cannot rerun this search')
   db.close()
-  const route = readFileSync(new URL('../app/api/scan/retry/route.ts', import.meta.url), 'utf8')
-  const said = /reason==='uncertain_cost'\?'([^']*)'/.exec(route)?.[1] ?? ''
-  assert.equal(said, 'The previous search has an uncertain charge. It has not been retried.')
-  assert.ok(!INTERNAL.test(said), said)
 })
 
 // PR #2191 removed the app's big search form and its run(). Since #2197 the failure notice has a "Try again" that asks the server to
@@ -101,4 +111,10 @@ test('#48 second review: the rate-limit sentence does not say a refused request 
   assert.doesNotMatch(client, /jobError === '/, 'no per-cause sentence on the page')
   assert.doesNotMatch(client + failedNotice, /stays counted|does not claim/)
   assert.doesNotMatch(failedNotice, /rate.limit|too busy/i, 'the notice names no cause')
+})
+
+test('#1727: Try again tells an account on the waiting list the real reason, not to ask for permission', () => {
+  const source = readFileSync(new URL('../app/app/leads/retry-search.tsx', import.meta.url), 'utf8')
+  const waiting = source.indexOf("reason === 'waiting_list'"), permission = source.indexOf('status === 403')
+  assert.ok(waiting > 0 && waiting < permission, 'the scan route answers 403 for both, so the reason is read first')
 })

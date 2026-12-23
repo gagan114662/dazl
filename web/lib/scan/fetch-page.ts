@@ -1,5 +1,7 @@
+import { parse, type DefaultTreeAdapterMap } from 'parse5'
 import { jsonLdBodies, stripHtml, visibleHtml } from '../page-markup.ts'
 import { publicPeople } from '../contacts/public-schema.ts'
+import { isPeopleNavigationPath, peoplePageKind } from '../search/people-pages.ts'
 import { reserveScanSpend, unitCostUsd } from './spend-cap.ts'
 import { scanLookupAll, scanLookupCb } from '../net/scan-dns.ts' // #1463: c-ares, never a libuv pool thread
 import https from 'node:https'
@@ -13,7 +15,9 @@ import { withAtsReadSlot } from './ats-read-slots.ts' // #1127: at most ATS_RECO
 // page is a public ATS board's own API record for exactly this posting URL (lib/sources/ats-posting.ts): the board's
 // first-published day for it, the posting's own structured publish date (#460).
 // board: set only for a posting read through its board's API record (#1126); the identity the verifier matches instead of the title
-export interface Page { text: string; title: string; retrievedAt: number; published?: string | null; structured?: string[]; postedAt?: string | null; board?: BoardIdentity; navigation_links?: string[]; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[] }
+// finalUrl: where the redirects ended, set only when a redirect was followed.
+// lined: the same text with a line break where the page starts a new heading, paragraph, list item or table cell. Read for the search only.
+export interface Page { text: string; lined?: string; title: string; retrievedAt: number; finalUrl?: string; published?: string | null; structured?: string[]; postedAt?: string | null; board?: BoardIdentity; navigation_links?: string[]; navigation_hints?: NavigationHint[]; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[] }
 
 // True only for addresses on the public internet. Everything private, loopback,
 // link-local, cloud-metadata, CGNAT, multicast or reserved is refused.
@@ -248,26 +252,75 @@ function linkedPosting(html:string, origin:URL):string|null {
  return form&&detail?detail:null
 }
 
-// Same-site navigation plus at most one explicitly linked public posting.
-export function buyerNavigationLinks(html:string,base:string):string[]{
- const origin=new URL(base),out=new Set<string>()
- const clean=visibleHtml(html)
+// A browser resolves relative links against the first <base href> in the
+// document, read against the page's own address. One inside a comment, script
+// or template is not part of the document. A base that does not parse, or is
+// not https, falls back to the page's address, so it never turns links into
+// targets the reader refuses.
+function documentBase(clean:string,page:URL):URL{
+ for(const b of clean.matchAll(/<base(?=[\s/>])([^>]*)>/gi)){
+  const href=/\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(' '+b[1])
+  if(!href)continue
+  const declared=URL.parse(decode(href[1]??href[2]??href[3]),page)
+  return declared?.protocol==='https:'?declared:page
+ }
+ return page
+}
+
+export type NavigationHint = { url: string; kind: number }
+
+type MarkupNode = DefaultTreeAdapterMap['node']
+function visibleNavigationLabels(html:string):Map<number,string>{
+ const labels=new Map<number,string[]>(),root=parse(html,{sourceCodeLocationInfo:true}) as MarkupNode
+ const stack:{node:MarkupNode;anchor?:number}[]=[{node:root}]
+ let visited=0
+ while(stack.length&&++visited<=50_000){
+  const {node,anchor}=stack.pop()!
+  let current=anchor
+  if('tagName' in node){
+   const attr=(name:string)=>node.attrs.find(a=>a.name===name)?.value
+   const style=attr('style')??'',classes=attr('class')??''
+   const responsive=/(?:^|\s)(?:(?:sm|md|lg|xl|2xl):(?:block|inline|inline-block|flex|inline-flex|grid|inline-grid|table)|d-(?:sm|md|lg|xl|xxl)-(?:block|inline|inline-block|flex|inline-flex|grid|table))(?:\s|$)/i.test(classes)
+   if(attr('hidden')!==undefined||attr('aria-hidden')?.trim().toLowerCase()==='true'||
+      /display\s*:\s*none|visibility\s*:\s*hidden/i.test(style)||
+      /(?:^|\s)(?:invisible|sr-only|visually-hidden)(?:\s|$)/i.test(classes)||
+      !responsive&&/(?:^|\s)(?:hidden|d-none)(?:\s|$)/i.test(classes))continue
+   if(node.tagName==='a'&&node.sourceCodeLocation){current=node.sourceCodeLocation.startOffset;labels.set(current,[])}
+  }else if(node.nodeName==='#text'&&'value' in node&&current!==undefined)labels.get(current)?.push(node.value)
+  if('childNodes' in node)for(let i=node.childNodes.length-1;i>=0;i--)stack.push({node:node.childNodes[i],anchor:current})
+ }
+ return new Map([...labels].map(([index,parts])=>[index,parts.join(' ')]))
+}
+
+// Labels guide page selection only; they do not establish employment or a recipient.
+export function buyerNavigation(html:string,base:string):{navigation_links:string[];navigation_hints:NavigationHint[]}{
+ const origin=new URL(base),out=new Set<string>(),hints=new Map<string,number>()
+ const clean=visibleHtml(html),labels=visibleNavigationLabels(clean)
  const posting=linkedPosting(clean,origin)
  if(posting)out.add(posting)
+ const from=documentBase(clean,origin)
  for(const a of clean.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)){
   const href=/\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(' '+a[1])
   if(!href)continue
   try{
-   const u=new URL(decode(href[1]??href[2]??href[3]),origin)
+   const u=new URL(decode(href[1]??href[2]??href[3]),from)
    if(u.protocol!=='https:'||u.username||u.password||u.port&&u.port!=='443'||u.hostname.replace(/^www\./,'')!==origin.hostname.replace(/^www\./,''))continue
-   if(!/staff|team|people|leadership|contact|about|news|press|blog|career|jobs|vacanc|events|project|portfolio|case.stud/i.test(u.pathname+' '+a[2]))continue
-   out.add(u.href);if(out.size>=24)break
+   const label=(labels.get(a.index??-1)??'').trim().replace(/[^\p{L}\p{N}]+/gu,'-')
+   const hint=isPeopleNavigationPath('/'+label)?peoplePageKind('/'+label):-1
+   if(hint>=0&&(hints.has(u.href)||hints.size<24))hints.set(u.href,Math.min(hints.get(u.href)??hint,hint))
+   if(!/staff|team|people|leadership|contact|about|news|press|blog|career|jobs|vacanc|events|project|portfolio|case.stud/i.test(u.pathname+' '+a[2])&&!isPeopleNavigationPath(u.pathname))continue
+   if(out.size<24)out.add(u.href)
   }catch{ /* a malformed navigation target is not a request */ }
  }
- return [...out]
+ return {navigation_links:[...out],navigation_hints:[...hints].map(([url,kind])=>({url,kind}))}
+}
+export function buyerNavigationLinks(html:string,base:string):string[]{
+ return buyerNavigation(html,base).navigation_links
 }
 
-export function htmlToText(html: string, includeEmailLinks = false): { text: string; title: string; published: string | null; structured: string[] } {
+// Tags that start a new statement on the page. <br> and <span> are not here: a sentence often runs on across them.
+const BLOCK_TAG = /<\/?(?:h[1-6]|p|div|section|article|header|footer|nav|main|aside|ul|ol|li|dl|dt|dd|table|tr|td|th|blockquote|figcaption|form|button|option|hr)\b[^<>]*>/gi
+export function htmlToText(html: string, includeEmailLinks = false): { text: string; lined?: string; title: string; published: string | null; structured: string[] } {
   const body = visibleHtml(html)
   const title = decode(body.match(/<title[^<>]*>([\s\S]*?)<\/title>/i)?.[1] ?? '')
   // Keep each published address at its source. Appending a deduplicated list to the
@@ -290,7 +343,8 @@ export function htmlToText(html: string, includeEmailLinks = false): { text: str
       } catch { return whole }
     }) : body
   const text = decode(stripHtml(content)).replace(/\s+/g, ' ').trim()
-  return { text, title: title.replace(/\s+/g, ' ').trim().slice(0, 300), published: publishedDate(html), structured: ldJsonBlocks(html) }
+  const lined = includeEmailLinks ? decode(stripHtml(content.replace(/\s+/g, ' ').replace(BLOCK_TAG, tag => `\u2029${tag}`))).split('\u2029').map(line => line.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n') : null
+  return { text, ...(lined ? { lined } : {}), title: title.replace(/\s+/g, ' ').trim().slice(0, 300), published: publishedDate(html), structured: ldJsonBlocks(html) }
 }
 
 export type FetchFail = { fail: 'blocked' | 'js_required' | 'not_found' | 'error' | 'refused' }
@@ -413,7 +467,7 @@ async function fetchPageRead(
       } else {
         const t = htmlToText(html, hopPolicy?.includeEmailLinks)
         thin = classifyThin(html, t.text)
-        if (!thin) return t.text ? { ...t, ...(hopPolicy?.includeEmailLinks?{structured_contacts:publicPeople(t.structured)}:{}), ...(hopPolicy?.includeNavigationLinks?{navigation_links:buyerNavigationLinks(html,url.href)}:{}), retrievedAt: Math.floor(Date.now() / 1000) } : { fail: 'error' }
+        if (!thin) return t.text ? { ...t, ...(hopPolicy?.includeEmailLinks?{structured_contacts:publicPeople(t.structured)}:{}), ...(hopPolicy?.includeNavigationLinks?buyerNavigation(html,url.href):{}), ...(i ? { finalUrl: url.href } : {}), retrievedAt: Math.floor(Date.now() / 1000) } : { fail: 'error' }
       }
       if (thin === 'blocked') hopPolicy?.blocked(url)
       // a board API that refused the record is a refusal: never sent to the rendering service
@@ -422,7 +476,7 @@ async function fetchPageRead(
       const rendered = await render(url.toString())
       if (rendered) {
         const t = htmlToText(rendered, hopPolicy?.includeEmailLinks)
-        if (t.text.length >= 200 && !classifyThin(rendered, t.text)) return { ...t, ...(hopPolicy?.includeEmailLinks?{structured_contacts:publicPeople(t.structured)}:{}), ...(hopPolicy?.includeNavigationLinks?{navigation_links:buyerNavigationLinks(rendered,url.href)}:{}), retrievedAt: Math.floor(Date.now() / 1000) }
+        if (t.text.length >= 200 && !classifyThin(rendered, t.text)) return { ...t, ...(hopPolicy?.includeEmailLinks?{structured_contacts:publicPeople(t.structured)}:{}), ...(hopPolicy?.includeNavigationLinks?buyerNavigation(rendered,url.href):{}), ...(i ? { finalUrl: url.href } : {}), retrievedAt: Math.floor(Date.now() / 1000) }
       }
       return { fail: thin }
     }

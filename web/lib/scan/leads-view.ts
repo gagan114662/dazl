@@ -157,7 +157,8 @@ export function timingHeadline(t?: { timing: 'proof_backed' | 'unconfirmed'; rea
 }
 
 export function reviewTimingCopy(reason: string, note?: string | null): string {
-  return [reason.trim(), note?.trim()].filter((part): part is string => Boolean(part))
+  // A saved note can start with the check's own code ("reason_stale: the reason is dated ..."). The code is for records, never for the page (#2256).
+  return [reason.trim(), note?.trim().replace(/^[a-z]+(?:_[a-z]+)+:\s*/, '')].filter((part): part is string => Boolean(part))
     .map(part => /[.!?]$/.test(part) ? part : `${part}.`).join(' ')
 }
 
@@ -217,6 +218,12 @@ export function reviewListSplit<L extends { review_reason?: string | null }>(lea
     else research.push(l)
   }
   return { review, research }
+}
+// #1592: the leads of a search that asked for a company event and for which no source proves one, apart from the other research-only leads.
+// event_missing is the server's own reading (lib/discover/requested-event.ts); a rejected lead stays where it was.
+export function splitNoEvent<L extends { event_missing?: boolean | null; quarantined_at?: number | null }>(leads: readonly L[]): { noEvent: L[]; other: L[] } {
+  const apart = (l: L) => l.event_missing === true && !l.quarantined_at
+  return { noEvent: leads.filter(apart), other: leads.filter(l => !apart(l)) }
 }
 
 // The repeating-searches box on Leads: the count beside a search is its LAST run's new leads (lib/watch.ts listWatches), while the Plays
