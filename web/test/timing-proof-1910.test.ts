@@ -1,3 +1,4 @@
+import { acceptedMailbox } from './helpers/mailbox-evidence.ts'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { parseLeads } from '../lib/discover/agent.ts'
@@ -28,6 +29,7 @@ async function readiness(postingDate: string | null, otherMarkup = '') {
       { connector: 'discover', kind: 'person', value: 'Dana Rivera, Owner', source_url: `https://${site}/team` },
       // 4fb339bc: Ready by email needs the address verified on its source page
       { connector: 'discover', kind: 'email', value: `dana@${site}`, label: 'email verified on source page', source_url: `https://${site}/contact` },
+      acceptedMailbox(`dana@${site}`),
     ],
   }
   assert.equal(checked.signal_seen, true, 'the hiring claim itself has independent proof')

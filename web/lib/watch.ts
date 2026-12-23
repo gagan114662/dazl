@@ -3,8 +3,7 @@
 // - every run counts against the monthly scan quota
 // - never trial-funded: a watch with no user key pauses, it never touches the operator key
 // - max 3 active watches per user
-// - "new" = the lead's company domain (or normalized name) was not seen by this watch before, and (#883) no other
-//   play of the tenant has already alerted that company (lib/play-alerts.ts)
+// - dated, named signals are new by person and source; other leads retain the company-level alert identity
 // - results surface in-app only
 // On the Db layer (SQLite or Postgres), except markWatchLeads: the scan runner still calls it on the raw handle.
 import type Database from 'better-sqlite3'
@@ -19,8 +18,9 @@ import { admitTrialRun, isFirstPlayRepeat, isFirstPlayRepeatStep, lockScanAdmiss
 import { LeaseLost, StaleLeaseWrite } from './shared/lease.ts'
 import { captureError } from './ops/errors.ts'
 import { alertKeysOf, migrateMonitorEvents } from './monitor-events.ts'
-import { ALERT_ROW_SQL, alertHolderStep, alertKindOf, claimAlertStep, heldElsewhere, holderOf, learnAlertKeysStep, lockAlertsStep, migratePlayAlerts, seedPlayAlertsStep, VISIBLE_LEAD, type PlayAlert } from './play-alerts.ts'
+import { ALERT_ROW_SQL, alertHolderStep, alertKindOf, claimAlertStep, heldElsewhere, holderOf, learnAlertKeysStep, lockAlertsStep, migratePlayAlerts, seedPlayAlertsStep, seedSignalAlertsStep, VISIBLE_LEAD, type PlayAlert } from './play-alerts.ts'
 import { cappedRunBudget, DAY_S, PLAY_SKIPPED, freeCapApplies, FREE_DAILY_RUNS, scansTodayStep, skipNotice, skipWatchRunStep, watchIntervalS, WEEK_S } from './play-cadence.ts'
+import { watchSignalFreshness, watchSignalKey } from './discover/watch-signal.ts'
 
 export const MAX_WATCHES = 3
 
@@ -125,35 +125,52 @@ export function seenKey(company: string, domain: string | null): string {
   return company.toLowerCase().replace(/[^a-z0-9]/g, '')
 }
 
-// After a watch run finishes: flag leads this watch has never surfaced, and remember them. Sync on the raw handle (the
-// runner today); writeWatchLeads is the same on the Db layer, in one transaction. A lead is new when its key was not
-// seen before this run, so two leads of one company in one run are both new, in either version.
-// #883: a company another run of the tenant has already alerted (play_alerts: another play's run, or an earlier run of
-// this play under another spelling) is not new either. This is only the early read; the claim itself is
-// claimWatchAlertsStep, in the transaction that sends the run's mail.
-const WATCH_LEADS_SQL = 'SELECT id, company, company_domain FROM leads WHERE scan_job_id = ?'
+// After a watch run finishes, remember its leads and flag new ones. A dated named signal uses its person and source;
+// other leads retain the company-level key. The alert claim is made later, in the transaction that sends the mail.
+const WATCH_LEADS_SQL = 'SELECT id, company, company_domain, name, source_url, event_date, event_date_proof FROM leads WHERE scan_job_id = ? ORDER BY id'
+const WATCH_RUN_SQL = 'SELECT created_at FROM scan_jobs WHERE id = ? AND watch_id = ?'
+const PREVIOUS_WATCH_RUN_SQL = `SELECT p.created_at FROM scan_jobs p JOIN scan_jobs j ON j.id = ? AND j.watch_id = ? AND j.user_id = p.user_id
+  WHERE p.watch_id = j.watch_id AND p.status = 'done' AND (p.created_at < j.created_at OR (p.created_at = j.created_at AND p.insert_seq < j.insert_seq))
+  ORDER BY p.created_at DESC, p.insert_seq DESC LIMIT 1`
 const WATCH_SEEN_SQL = 'SELECT seen_key FROM watch_seen WHERE watch_id = ?'
 const WATCH_TENANT_SQL = 'SELECT user_id FROM watches WHERE id = ?'
 const MARK_NEW_SQL = 'UPDATE leads SET watch_new = 1 WHERE id = ?'
 // only the primary key can conflict here (the watch id is the caller's, from a live watch), as with INSERT OR IGNORE
 const REMEMBER_SQL = 'INSERT INTO watch_seen (watch_id, seen_key) VALUES (?, ?) ON CONFLICT (watch_id, seen_key) DO NOTHING'
-type WatchLead = { id: string; company: string; company_domain: string | null }
-const freshLeads = (leads: WatchLead[], seen: Set<string>) => leads.map(l => ({ id: l.id, key: seenKey(l.company, l.company_domain), keys: alertKeysOf(l) })).map(x => ({ ...x, fresh: !!x.key && !seen.has(x.key) }))
+type WatchLead = { id: string; company: string; company_domain: string | null; name: string | null; source_url: string | null; event_date: string | null; event_date_proof: string | null }
+type RunTime = { created_at: number }
+const signalAlertKeys = (lead: WatchLead) => {
+  const key = watchSignalKey(lead)
+  return key ? { domainKey: null, nameKey: key } : alertKeysOf(lead)
+}
+// A signal listed twice in one run counts once; same-company leads still each count (they carry different signals).
+const freshLeads = (leads: WatchLead[], seen: ReadonlySet<string>, run: RunTime | undefined, previous: RunTime | undefined) => { const runSignals = new Set<string>(); return leads.map(l => {
+  const companyKey = seenKey(l.company, l.company_domain), signalKey = watchSignalKey(l)
+  const signalFresh = run ? watchSignalFreshness(l, seen, previous == null ? null : Number(previous.created_at), Number(run.created_at)) : null
+  const key = signalKey ?? companyKey
+  const repeatInRun = signalKey != null && runSignals.has(signalKey)
+  if (signalKey) runSignals.add(signalKey)
+  const fresh = repeatInRun ? false : signalFresh ?? (!!companyKey && !seen.has(companyKey))
+  return { id: l.id, key, companyKey, keys: signalAlertKeys(l), fresh }
+}) }
 export function markWatchLeads(db: Database.Database, watchId: string, jobId: string): number {
   const leads = db.prepare(WATCH_LEADS_SQL).all(jobId) as WatchLead[]
   const seen = new Set((db.prepare(WATCH_SEEN_SQL).all(watchId) as { seen_key: string }[]).map(r => r.seen_key))
+  const run = db.prepare(WATCH_RUN_SQL).get(jobId, watchId) as RunTime | undefined
+  const previous = db.prepare(PREVIOUS_WATCH_RUN_SQL).get(jobId, watchId) as RunTime | undefined
   const tenant = (db.prepare(WATCH_TENANT_SQL).get(watchId) as { user_id: string } | undefined)?.user_id
   // #883: what main mailed before the alert record existed is read in first, once per account (lib/play-alerts.ts). The SQLite
   // transaction runs to its end inside this call (lib/db/client.ts); a failure leaves the record unseeded for the next pass.
-  if (tenant) void sqliteDb(db).tx(t => seedPlayAlertsStep(t, tenant, alertKeysOf)).catch(e => captureError(e, { source: 'worker', where: 'watch:seed-play-alerts', tenantId: tenant })) // seeded by the next pass (the mail pass seeds before it claims)
+  if (tenant) void sqliteDb(db).tx(function* (t) { yield* seedPlayAlertsStep(t, tenant, alertKeysOf); yield* seedSignalAlertsStep(t, tenant) }).catch(e => captureError(e, { source: 'worker', where: 'watch:seed-play-alerts', tenantId: tenant })) // seeded by the next pass (the mail pass seeds before it claims)
   let fresh = 0
   const mark = db.prepare(MARK_NEW_SQL)
   const remember = db.prepare(REMEMBER_SQL)
   const row = db.prepare(ALERT_ROW_SQL)
   const held = (t: string, k: ReturnType<typeof alertKeysOf>) => holderOf(k, k.domainKey ? row.get(t, k.domainKey) as PlayAlert | undefined : null, k.nameKey ? row.get(t, k.nameKey) as PlayAlert | undefined : null, jobId)
-  for (const l of freshLeads(leads, seen)) {
+  for (const l of freshLeads(leads, seen, run, previous)) {
     if (l.fresh && !(tenant && heldElsewhere(held(tenant, l.keys), jobId))) { mark.run(l.id); fresh++ }
-    remember.run(watchId, l.key)
+    if (l.key) remember.run(watchId, l.key)
+    if (l.companyKey && l.companyKey !== l.key) remember.run(watchId, l.companyKey)
   }
   return fresh
 }
@@ -162,12 +179,15 @@ export function markWatchLeads(db: Database.Database, watchId: string, jobId: st
 export function* watchLeadsStep(t: Tx, watchId: string, jobId: string): TxBody<number> {
   const leads = yield* t.all<WatchLead>(WATCH_LEADS_SQL, [jobId])
   const seen = new Set((yield* t.all<{ seen_key: string }>(WATCH_SEEN_SQL, [watchId])).map(r => r.seen_key))
+  const run = yield* t.get<RunTime>(WATCH_RUN_SQL, [jobId, watchId])
+  const previous = yield* t.get<RunTime>(PREVIOUS_WATCH_RUN_SQL, [jobId, watchId])
   const tenant = (yield* t.get<{ user_id: string }>(WATCH_TENANT_SQL, [watchId]))?.user_id
-  if (tenant) { yield* lockAlertsStep(t, tenant); yield* seedPlayAlertsStep(t, tenant, alertKeysOf) }
+  if (tenant) { yield* lockAlertsStep(t, tenant); yield* seedPlayAlertsStep(t, tenant, alertKeysOf); yield* seedSignalAlertsStep(t, tenant) }
   let fresh = 0
-  for (const l of freshLeads(leads, seen)) {
+  for (const l of freshLeads(leads, seen, run, previous)) {
     if (l.fresh && !(tenant && heldElsewhere(yield* alertHolderStep(t, tenant, l.keys, jobId), jobId))) { yield* t.run(MARK_NEW_SQL, [l.id]); fresh++ }
-    yield* t.run(REMEMBER_SQL, [watchId, l.key])
+    if (l.key) yield* t.run(REMEMBER_SQL, [watchId, l.key])
+    if (l.companyKey && l.companyKey !== l.key) yield* t.run(REMEMBER_SQL, [watchId, l.companyKey])
   }
   return fresh
 }
@@ -178,15 +198,14 @@ export function writeWatchLeads(db: Db, watchId: string, jobId: string): Promise
 // #883: the claim, made in the transaction that sends the run's mail (lib/play-mail.ts) and nowhere else for a run
 // that mails, so a company is held exactly when its mail goes out; the first play's repeat makes it once for that
 // play's own results (lib/play-repeat.ts). Each lead this run marked new and the Leads list shows (VISIBLE_LEAD) claims
-// its company in the tenant's alert record (lib/play-alerts.ts); a lead whose company another run already holds stops
+// its signal or company in the tenant's alert record (lib/play-alerts.ts); a lead another run already holds stops
 // being new (watch_new = 0), so the mail and the Plays page's "N new", which both read watch_new, leave it out. A
-// hidden (low-fit or quarantined) lead claims nothing: another play that finds the company as a real lead may still
-// alert it. A shown lead that is not new claims nothing either, but what it adds to a company already held (its
-// website, another spelling) is recorded under the holder, so the next play to find it under that website recognises it.
+// hidden (low-fit or quarantined) lead claims nothing. A shown lead that is not new claims nothing either; for
+// company-level identities, a new spelling or website is recorded under the existing holder.
 // Idempotent: a second pass over the same run keeps what the run holds and clears nothing more. Returns the number of
 // leads that stay new. The watch is read through its tenant, under the tenant's claim lock, so a job of another tenant
 // or of a play deleted meanwhile claims nothing.
-const SHOWN_SQL = `SELECT l.id, l.company, l.company_domain, l.event_date, l.event_date_proof, l.signal_kind, l.watch_new FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
+const SHOWN_SQL = `SELECT l.id, l.company, l.company_domain, l.name, l.source_url, l.event_date, l.event_date_proof, l.signal_kind, l.watch_new FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
   WHERE l.scan_job_id = ? AND j.watch_id = ? AND j.user_id = ? AND ${VISIBLE_LEAD} ORDER BY l.score DESC, l.id`
 const CLEAR_NEW_SQL = 'UPDATE leads SET watch_new = 0 WHERE id = ?'
 type AlertLead = WatchLead & { event_date: string | null; event_date_proof: string | null; signal_kind: string | null; watch_new: number }
@@ -196,13 +215,17 @@ export function* claimWatchAlertsStep(t: Tx, watchId: string, jobId: string, now
   yield* lockAlertsStep(t, tenant)
   if (!(yield* t.get('SELECT 1 AS x FROM watches WHERE id = ? AND user_id = ?', [watchId, tenant]))) return 0 // deleted while this waited
   yield* seedPlayAlertsStep(t, tenant, alertKeysOf) // what main mailed before this record existed, once per account
+  yield* seedSignalAlertsStep(t, tenant)
   let kept = 0
   for (const l of yield* t.all<AlertLead>(SHOWN_SQL, [jobId, watchId, tenant])) {
-    const keys = alertKeysOf(l)
+    const keys = signalAlertKeys(l)
     if (Number(l.watch_new) !== 1) { yield* learnAlertKeysStep(t, tenant, keys, jobId, now); continue }
     const held = yield* claimAlertStep(t, { tenantId: tenant, keys, playKind: 'watch', playId: watchId, jobId, eventDate: l.event_date ?? null, signalKind: alertKindOf(l), now })
     if (heldElsewhere(held, jobId)) yield* t.run(CLEAR_NEW_SQL, [l.id])
-    else kept++
+    else {
+      if (watchSignalKey(l)) yield* claimAlertStep(t, { tenantId: tenant, keys: alertKeysOf(l), playKind: 'watch', playId: watchId, jobId, eventDate: l.event_date ?? null, signalKind: alertKindOf(l), now })
+      kept++
+    }
   }
   return kept
 }

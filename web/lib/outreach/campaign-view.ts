@@ -30,7 +30,11 @@ export function leadStatus(l: ViewLead, msgs: ViewMsg[]): LeadStatus {
     return own.stage === 'qualified' ? { stage: own.stage, text: `${own.text} (an earlier email was skipped)` } : own
   }
   // A lead from the new engine: its ONE state and that state's words (lib/discover/card.ts), the same as on Home, Leads and Campaigns (#1238).
-  if (l.discover_state) { const s = l.discover_state; return { stage: s === 'ready_email' || s === 'ready_linkedin' || s === 'ready_request' ? 'qualified' : s, text: DISCOVER_STATE_LABEL[s] } }
+  if (l.discover_state) {
+    const s = l.discover_state
+    const stage = s === 'ready_email' ? 'qualified' : s === 'ready_linkedin' || s === 'ready_request' ? 'no_contact' : s
+    return { stage, text: DISCOVER_STATE_LABEL[s] }
+  }
   // A review-list lead no check can make usable is research, never a review item (#683; the same verdict as Home, lib/lead-state.ts).
   if (l.review_reason) return reviewIsActionable(l) ? { stage: 'review', text: 'Needs your review' } : { stage: 'research', text: 'Research only - checking the source cannot make it ready' }
   // A required check that has not passed holds it whatever its evidence state: checking the source cannot release it (#1062).

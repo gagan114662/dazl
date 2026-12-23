@@ -42,7 +42,7 @@ export const JOBS: JobEntry[] = [
   { id: 'tick:audit_purge', worker: 'purgeAudit', isolation: { global: 'off unless AUDIT_RETENTION_DAYS is explicitly valid; then deletes only events older than it, bounded per tick', test: 'audit-retention-tick.test.ts', via: 'AUDIT_RETENTION_DAYS' } },
   { id: 'tick:onboarding_redact', worker: 'redactOnboardingAuditDetails', isolation: { global: 'redacts only content-free onboarding_audit rows past the retention after a tenant erasure completed; live tenants never match', test: 'onboarding-policy.test.ts' } },
   { id: 'tick:onboarding_purge', worker: 'purgeOnboardingAudit', isolation: { global: 'purges only onboarding_audit rows of tenants whose erasure completed past the retention; live or deleting tenants never match', test: 'onboarding-policy.test.ts' } },
-  { id: 'tick:gone_proof', worker: 'rejectGoneProof', isolation: { global: 'reads the saved public proof page of a few discovery leads of any tenant and rejects only that same lead when its own page is gone; never a lead a person confirmed; fenced like every tick writer', test: 'proof-backfill-1701.test.ts' } },
+  { id: 'tick:gone_proof', worker: 'rejectGoneProof', isolation: { global: 'reads the saved public proof page of a few discovery leads of any tenant and rejects only that same lead when its own page is gone; never a lead a person confirmed; keeps one global read position in work_queue_meta (gone-proof:after, the insert_seq of a lead, no tenant data); fenced like every tick writer', test: 'proof-backfill-1701.test.ts' } },
 ]
 
 // Tick-route lib imports that are not tenant work: scheduler bookkeeping, lease fencing, error capture. A new lib
