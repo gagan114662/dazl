@@ -28,10 +28,10 @@ test('on the operator\'s own plans a search researches as many companies at once
   const real = globalThis.fetch
   const order: string[] = []
   // Each research question is held until five are open together, so the peak shows how many companies research takes on at once.
-  // A search that never opens five lets them go after three seconds and fails on the peak below.
+  // A search that never opens five would wait for ever: after twenty seconds they are let go and it fails on the peak below.
   let open = 0, peak = 0, release!: () => void
   const together = new Promise<void>(resolve => { release = resolve })
-  const fallback = setTimeout(() => release(), 3000)
+  const fallback = setTimeout(() => release(), 20_000)
   const w = world({ companies: COMPANIES, flatPlan: true, onModel: async call => {
     if (call.kind !== 'buyer_research_turn' || !call.company) return
     if (!order.includes(call.company)) order.push(call.company)
@@ -58,7 +58,8 @@ test('on the operator\'s own plans a search researches as many companies at once
 test('a priced search reports what each proven lead cost', async () => {
   const real = globalThis.fetch
   // Every answer costs US$0.003, so a proven lead costs the search's answers until its research ended, shared among the leads.
-  const w = world({ companies: COMPANIES, usage: () => costing(0.003) })
+  // Each answer takes 5 ms: twelve companies four at a time take at least three rounds of research, 15 ms.
+  const w = world({ companies: COMPANIES, usage: () => costing(0.003), holdMs: 5 })
   globalThis.fetch = w.fetch
   try {
     const { result: r, pace } = await paced(() => withEnv({ DAZL_SEARCH_RESEARCH_PARALLEL: '4' }, () =>
@@ -69,7 +70,8 @@ test('a priced search reports what each proven lead cost', async () => {
     const answered = w.calls.filter(c => c.kind !== 'buyer_same_places').length
     const usd = Math.round(answered * 0.003 * 10000) / 10000
     assert.deepEqual([pace[0].parallel, pace[0].researched, pace[0].proven, pace[0].usd, pace[0].usd_per_proven], [4, COMPANIES, COMPANIES, usd, Math.round(usd / COMPANIES * 10000) / 10000])
-    assert.ok(pace[0].research_ms > 0 && pace[0].leads_per_minute > 0, JSON.stringify(pace[0]))
+    assert.ok(pace[0].research_ms >= 15, `${pace[0].research_ms} ms of research`)
+    assert.equal(pace[0].leads_per_minute, Math.round(COMPANIES * 60000 / pace[0].research_ms * 100) / 100, 'leads per minute of research')
   } finally { globalThis.fetch = real }
 })
 

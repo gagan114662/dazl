@@ -1076,11 +1076,12 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     }
     let researchNumber = 0, researchFirst = 0, researchLast = 0
     // #2607: one line per search on how fast its research went and what a proven lead cost, a stopped search included. Proven
-    // leads are those published to the person, confirmed and shown; usd is all the search had spent by then.
+    // leads are those published to the person, confirmed and shown; usd is all the search had spent by then. Research time runs
+    // from the first company's start to the last one's end, so time spent waiting for more companies counts against the pace.
     const notePace = () => {
       if (!researchNumber) return
       const proven = published.filter(e => e.lead.proof === 'confirmed' && isShown(e.lead)).length
-      const ms = Math.max(1, researchLast - researchFirst), usd = Math.round(usage.usd * 10000) / 10000
+      const ms = Math.max(1, (researchLast || Date.now()) - researchFirst), usd = Math.round(usage.usd * 10000) / 10000
       console.info(JSON.stringify({ type: 'buyer_research_pace', job_id: deps.jobId, parallel: limits.parallel, researched: researchDone, proven, research_ms: ms,
         leads_per_minute: Math.round(proven * 60000 / ms * 100) / 100, usd, usd_per_proven: proven ? Math.round(usd / proven * 10000) / 10000 : null }))
     }
