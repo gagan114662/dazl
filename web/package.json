@@ -13,7 +13,7 @@
     "test": "SITECRAWL_ENABLED=0 NEWS_SEARCH_ENABLED=0 node --experimental-strip-types --import ./test/helpers/net-fence.ts --test test/*.test.ts test/crm-webhook-unknown-ui.test.mjs",
     "db:migrate": "node --experimental-strip-types --no-warnings scripts/db-migrate.mts",
     "prebuild": "git rev-parse HEAD > .build-commit 2>/dev/null || rm -f .build-commit",
-    "test:smoke": "node test/smoke/app-pages.smoke.mjs && npm run test:smoke:frontend && npm run test:smoke:touch && npm run test:smoke:console && npm run test:smoke:csp",
+    "test:smoke": "node test/smoke/app-pages.smoke.mjs && npm run test:smoke:frontend && npm run test:smoke:touch && npm run test:smoke:console && npm run test:smoke:csp && npm run test:smoke:signals",
     "test:smoke:csp": "node test/smoke/csp.smoke.mjs",
     "test:smoke:frontend": "SHOTS=preview/frontend-baseline node test/ui/frontend-baseline.ui.mjs",
     "test:smoke:touch": "node test/ui/touch-targets.ui.mjs",
@@ -30,7 +30,8 @@
     "test:smoke:recovery": "node --experimental-strip-types --no-warnings test/smoke/recovery-drill.smoke.mjs",
     "test:smoke:replacement": "node --experimental-strip-types --no-warnings test/smoke/replacement-drill.smoke.mjs",
     "evals": "SITECRAWL_ENABLED=0 NEWS_SEARCH_ENABLED=0 node --experimental-strip-types --no-warnings --import ./test/helpers/net-fence.ts scripts/evals.mts",
-    "test:smoke:authforms": "node test/smoke/auth-form-fallback.smoke.mjs"
+    "test:smoke:authforms": "node test/smoke/auth-form-fallback.smoke.mjs",
+    "test:smoke:signals": "node test/ui/signal-leads-2084.ui.mjs"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.84",
