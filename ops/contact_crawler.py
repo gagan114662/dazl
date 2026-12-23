@@ -92,6 +92,8 @@ class Reader(HTMLParser):
             self.hidden += 1
         elif tag in BLOCKS:
             self.newline()
+        else:
+            self.gap()
         if tag == 'a':
             href = (attrs.get('href') or '').strip()
             if href.lower().startswith('mailto:'):
@@ -113,6 +115,8 @@ class Reader(HTMLParser):
                 self.script = None
         elif tag in BLOCKS:
             self.newline()
+        else:
+            self.gap()
         if tag == 'a' and self.anchor:
             self.links.append((self.anchor[0], ' '.join(''.join(self.anchor[1]).split())))
             self.anchor = None
@@ -124,6 +128,13 @@ class Reader(HTMLParser):
             self.line.append(data)
             if self.anchor:
                 self.anchor[1].append(data)
+
+    def gap(self):
+        # Two elements side by side are two texts: "(403) 555-0022" and "office@x" must not read as one "0022office@x".
+        if not self.hidden:
+            self.line.append(' ')
+            if self.anchor:
+                self.anchor[1].append(' ')
 
     def newline(self):
         text = ' '.join(''.join(self.line).split())
@@ -155,9 +166,14 @@ DOT = r'\s*(?:\[\s*dot\s*\]|\(\s*dot\s*\)|\{\s*dot\s*\})\s*'
 BRACKETED = re.compile(rf'(?<![\w.%+-])([a-z0-9][a-z0-9._%+-]{{0,63}}){AT}([a-z0-9][a-z0-9-]{{0,62}}(?:(?:\.|{DOT})[a-z0-9-]{{1,63}}){{1,8}})(?![\w-])', re.I)
 
 
+# Names reserved for examples (RFC 2606): a form's "name@example.com" hint is not an address. (The .example names in the tests are
+# the same reservation's other half, kept usable so the tests need no real company's domain.)
+PLACEHOLDER = re.compile(r'@(?:example\.(?:com|net|org)|[\w.-]+\.(?:test|invalid|localhost))$')
+
+
 def address(raw):
     value = unquote(raw).strip().strip('.,;:').lower()
-    return value if ADDRESS.fullmatch(value) and not FILE.search(value) else None
+    return value if ADDRESS.fullmatch(value) and not FILE.search(value) and not PLACEHOLDER.search(value) else None
 
 
 def unprotect(hexed):
@@ -201,7 +217,7 @@ def phone(raw):
 
 # Leading, ownership and management titles in the languages of the first countries read; no industry's own titles. A page names
 # its own people this way; any other line next to a name (a trade, a department, a profession) does not make a lead's buyer.
-ROLE = re.compile(r'(?<!\w)(?:' + '|'.join((
+ROLE = re.compile(r'(?<![\w-])(?:' + '|'.join((
     r'owner', r'co-?owner', r'co-?founder', r'founder', r'ceo', r'coo', r'cfo', r'cto', r'cmo', r'cio', r'chief(?: \w+){1,2} officer',
     r'president', r'vice[- ]president', r'chair(?:man|woman|person)?', r'managing director', r'director', r'partner', r'principal',
     r'proprietor', r'manager', r'head of', r'board member',
@@ -225,7 +241,8 @@ HONORIFIC = re.compile(r'^(?:(?:dr|prof|dipl|ing|mag|mr|mrs|ms|sir|dame)\.?(?:-\
 
 
 def capitalised(word):
-    return all(len(part) >= 2 and part[0].isupper() and part[1:].isalpha() and part[1:].islower() for part in re.split(r"[-'\u2019]", word))
+    parts = re.split(r"[-'\u2019]", re.sub(r'^Ma?c(?=[A-Z][a-z])', '', word))
+    return all(len(part) >= 2 and part[0].isupper() and part[1:].isalpha() and part[1:].islower() for part in parts)
 
 
 def person_name(text):
@@ -240,8 +257,34 @@ def person_name(text):
     return text
 
 
-def role_line(text):
-    return text if len(text) <= 60 and len(text.split()) <= 8 and ':' not in text and ROLE.search(text) and not person_name(text) else None
+SENTENCE = re.compile(r"(?<!\w)(?:a|an|the|your|our)(?!\w)|['\u2019]s(?!\w)", re.I)
+DASH = re.compile(r'\s+[\u2013\u2014|-]\s+|,\s+')
+
+
+def role_line(text, links=()):
+    """The text when it is a title: short, naming a leading role, and not a menu item, a sentence ("Become a member-owner"), a
+    possessive ("Chairman's message") or another person's own line ("A B - Office Manager")."""
+    if len(text) > 60 or len(text.split()) > 8 or re.search(r'[:@]|https?://|www\.', text) or not ROLE.search(text) or person_name(text) or text in links \
+            or SENTENCE.search(text) or person_name(DASH.split(text)[0]):
+        return None
+    return text
+
+
+def capitalised_runs(line):
+    """Whole runs of capitalised words, as a name is written in running text: "Inner Strength Physical Therapy" is one run, so its
+    "Inner Strength" is not taken for a name. A particle or an initial may sit inside a run; punctuation ends one."""
+    run = []
+    for raw in line.split() + ['']:
+        word = raw.strip('.,;:()|"\u201c\u201d')
+        if word and (capitalised(word) or (run and (word in PARTICLES or re.fullmatch(r'[A-Z]\.', raw)))):
+            run.append(raw if re.fullmatch(r'[A-Z]\.', raw) else word)
+            if raw != word and raw[-1] in '.,;:)|' and not re.fullmatch(r'[A-Z]\.|(?:Dr|Prof|Mr|Mrs|Ms)\.', raw):
+                yield ' '.join(run)
+                run = []
+            continue
+        if run:
+            yield ' '.join(run)
+        run = []
 
 
 FOREIGN = re.compile(r'(?:https?://|www\.)([\w.-]+\.[a-z]{2,24})|@([\w-]+(?:\.[\w-]+)*\.[a-z]{2,24})', re.I)
@@ -273,9 +316,10 @@ def people(reader, site, own):
             if 'Person' in str(item.get('@type')) and ROLE.search(str(item.get('jobTitle') or '')):
                 add(item.get('name'), str(item['jobTitle']).strip())
             for founder in listed(item.get('founder')):
-                if isinstance(founder, dict) and not ROLE.search(str(founder.get('jobTitle') or '')):
+                if isinstance(founder, dict) and 'Person' in str(founder.get('@type')) and not ROLE.search(str(founder.get('jobTitle') or '')):
                     add(founder.get('name'), 'founder')
     lines = reader.lines
+    links = {text for _, text in reader.links}
     foreign = False
     for i, line in enumerate(lines):
         # A legal notice names the company's people first; a line with another firm's website starts that firm's credit (a designer's owner).
@@ -286,22 +330,22 @@ def people(reader, site, own):
             names = rest.strip() or (lines[i + 1] if i + 1 < len(lines) else '')
             for part in re.split(r',|;| und | and | et | y | & ', names):
                 add(part.strip(), label.strip())
-        if person_name(line):
+        parts = DASH.split(line, maxsplit=1)
+        if len(parts) == 2 and person_name(parts[0]) and role_line(parts[1], links):
+            add(parts[0], parts[1])
+        elif person_name(line):
             for after in lines[i + 1:i + 3]:
-                if person_name(after):
+                if person_name(after) or person_name(DASH.split(after)[0]):
                     break
-                if role_line(after):
+                if role_line(after, links):
                     add(line, after)
                     break
+    runs = [name for line in lines for run in capitalised_runs(line) if (name := person_name(run))]
     for email in own:
         key = re.sub(r'[._-]', '', email.split('@')[0])
-        for line in lines:
-            words = line.split()
-            for size in (2, 3):
-                for j in range(len(words) - size + 1):
-                    name = person_name(' '.join(words[j:j + size]).strip('.,;:()'))
-                    if name and key in mailbox_names(name):
-                        add(name, None, email)
+        for name in runs:
+            if key in mailbox_names(name):
+                add(name, None, email)
     out = {}
     for p in found:
         key = folded(HONORIFIC.sub('', p['name']))
@@ -332,8 +376,9 @@ def folded(text):
     return company_base.folded(text)
 
 
-def read_page(html, url, site):
-    """The contacts one page shows. site: the company's listed website host; an address on another domain is kept but not as its own."""
+def read_page(html, url, site, also=()):
+    """The contacts one page shows. site: the company's listed website host (also: another host of the same company, where its home
+    page moved); an address on another domain is kept but not as the company's own."""
     reader = parse(html)
     found = emails(reader)
     numbers = [phone(t) for t in reader.tel]
@@ -348,7 +393,8 @@ def read_page(html, url, site):
     for line in reader.lines:
         numbers += [phone(m.group(1)) for m in LABELLED.finditer(line)]
     found = list(dict.fromkeys(a for a in found if a))
-    own = [a for a in found if domain(a.split('@')[1]) == domain(site)]
+    domains = {domain(h) for h in (site, *also)}
+    own = [a for a in found if domain(a.split('@')[1]) in domains]
     phones = []
     for n in numbers:
         if n and not any(same_number(n['dial'], p['dial']) for p in phones):
@@ -465,6 +511,12 @@ def path_of(url):
 
 # ---- one site ---------------------------------------------------------------------------------------------------------------
 
+def same_owner(listed, landed):
+    """Whether a home page that moved stayed with its company: the same name under another ending (example.co.uk to example.com).
+    Anything else (a domain market, a parked page, a web agency, a new owner) says nothing about the company listed."""
+    return domain(listed).split('.')[0] == domain(landed).split('.')[0]
+
+
 def html_page(page):
     return page is not None and 200 <= page.status < 300 and page.type in TEXT_TYPES[:3]
 
@@ -510,6 +562,11 @@ async def read_site(host, website, fetch, sleep=asyncio.sleep):
         robots = await robots_of(netloc)
         for _ in range(REDIRECTS + 1):
             target = urlsplit(url)
+            landed = (target.hostname or '').removeprefix('www.')
+            if landed != host.removeprefix('www.'):
+                final_host = landed
+                if not same_owner(host, landed):  # a domain market, a parked page, a new owner: nothing there is the company's
+                    raise Stop('moved')
             if target.scheme != 'https':
                 raise Stop('not_https')
             if target.netloc != netloc:
@@ -529,10 +586,9 @@ async def read_site(host, website, fetch, sleep=asyncio.sleep):
             raise Stop('redirects')
         if not html_page(home):
             raise Stop('not_html' if 200 <= home.status < 300 else 'http_error')
-        landed = (urlsplit(url).hostname or '').removeprefix('www.')
-        final_host = landed if landed != host.removeprefix('www.') else None
+        also = (final_host,) if final_host else ()
         reader = parse(home.body)
-        contacts = read_page(home.body, url, host)
+        contacts = read_page(home.body, url, host, also)
         state['pages'] = 1
         for link in choose_pages(home.body, url, reader):
             page, at = None, link
@@ -550,7 +606,7 @@ async def read_site(host, website, fetch, sleep=asyncio.sleep):
                     continue
                 break
             if html_page(page):
-                merge(contacts, read_page(page.body, at, host))
+                merge(contacts, read_page(page.body, at, host, also))
                 state['pages'] += 1
     except Stop as stop:
         return {'status': stop.status, 'pages': state['pages'], 'final_host': final_host, 'contacts': None}

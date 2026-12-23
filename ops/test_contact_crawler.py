@@ -227,7 +227,7 @@ class Reading(unittest.TestCase):
         result, site = self.read({f'{root}/': Response(301, location=landing), 'https://domain-market.example/robots.txt': Response(200, '', 'text/plain'),
                                   landing: Response(200, '<p>sales@domain-market.example</p><a href="/contact">Contact</a>')})
         self.assertEqual((result['status'], result['final_host'], result['contacts']), ('moved', 'domain-market.example', None))
-        self.assertEqual([u for u, _ in site.asked], [f'{root}/robots.txt', f'{root}/', 'https://domain-market.example/robots.txt', landing])
+        self.assertEqual([u for u, _ in site.asked], [f'{root}/robots.txt', f'{root}/'])
         result, _ = self.read({f'{root}/': Response(301, location='https://www.beispiel-metall.co.example/'),
                                'https://www.beispiel-metall.co.example/': Response(200, '<p>info@beispiel-metall.co.example, Tel. 0361 555 0100</p>')})
         self.assertEqual((result['status'], result['final_host']), ('read', 'beispiel-metall.co.example'))
