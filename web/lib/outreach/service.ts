@@ -191,15 +191,17 @@ function contactTimeSql(db: Database.Database): string {
   if (tableExists(db, 'sequences') && tableExists(db, 'sequence_steps')) times.push(`COALESCE((SELECT MAX(COALESCE(st.sent_at, st.claimed_at)) FROM sequences s JOIN sequence_steps st ON st.tenant_id = s.tenant_id AND st.sequence_id = s.id
          WHERE s.tenant_id = m.tenant_id AND s.message_id = m.id AND st.status IN ('sent','sending','uncertain')), 0)`)
   if (tableExists(db, 'followup_threads')) {
+    // Reply sync records the actual Message-ID and can recover it even if the Gmail thread ID is not saved.
     const sameThread = `ft.tenant_id = m.tenant_id AND ft.lead_id = m.lead_id AND ft.to_email = m.to_email
-      AND (ft.thread_id = m.thread_id OR ft.root_message_id = m.id)`
+      AND (ft.thread_id = m.thread_id OR ft.root_message_id = m.id
+        OR SUBSTR(ft.root_message_id, 1, LENGTH(m.id) + 6) = 'dazl.' || m.id || '@')`
     times.push(`COALESCE((SELECT MAX(ft.last_followup_at) FROM followup_threads ft WHERE ${sameThread}), 0)`)
     if (tableExists(db, 'followup_messages')) times.push(`COALESCE((SELECT MAX(f.created_at) FROM followup_threads ft JOIN followup_messages f
           ON f.tenant_id = ft.tenant_id AND f.thread_id = ft.thread_id
           WHERE ${sameThread} AND f.status IN ('sending','sent','uncertain')), 0)`)
   }
   if (tableExists(db, 'reopen_messages')) times.push(`COALESCE((SELECT MAX(r.sent_at) FROM reopen_messages r
-        WHERE r.tenant_id = m.tenant_id AND r.thread_id = m.thread_id AND r.lead_id = m.lead_id AND r.to_email = m.to_email AND r.status IN ('approved','sent')), 0)`)
+        WHERE r.tenant_id = m.tenant_id AND r.lead_id = m.lead_id AND r.to_email = m.to_email AND r.status IN ('approved','sent')), 0)`)
   return `MAX(${times.join(', ')})`
 }
 

@@ -4,8 +4,12 @@ import { randomBytes } from 'node:crypto'
 import Database from 'better-sqlite3'
 import { addEnrichment, migrateConnectors } from '../lib/connectors/store.ts'
 import { approve, copyOutBlockReason, createDraft, editDraft, markSentManually, manualDraftBlockReason, saveSettings, sendMessage } from '../lib/outreach/service.ts'
+import { ATTESTATIONS, CONSENT_VERSION, drainFirstTouch, enable, migrateAutopilot, offerHashFor } from '../lib/outreach/autopilot.ts'
 import { completeOAuth, startOAuth } from '../lib/gmail/oauth.ts'
 import { migrateReplies } from '../lib/outreach/replies.ts'
+import { grantConsent, migrateLedger } from '../lib/outreach/ledger.ts'
+import { runFollowups, setFollowups } from '../lib/outreach/followups.ts'
+import { createReopenDraft, migrateReopen, sendReopen } from '../lib/outreach/reopen.ts'
 import { migrateOutreach } from '../lib/outreach/store.ts'
 import { createJob, migrateScan } from '../lib/scan/store.ts'
 import { migrateMemory, saveMemory } from '../lib/memory.ts'
@@ -110,9 +114,7 @@ test('#855: after 30 days a prior approval still needs review, but a new approva
   assert.equal(copyOutBlockReason(db, tenant, approved, { now }), null)
 })
 
-test('#855: while one play waits on transport, a second play cannot dispatch to the same company', async t => {
-  const db = setup()
-  t.after(() => db.close())
+async function connectMailbox(db: Database.Database) {
   const env = { GOOGLE_CLIENT_ID: 'disposable-oauth-client', GOOGLE_CLIENT_SECRET: 'disposable', PUBLIC_BASE_URL: 'https://app.example' }
   const master = randomBytes(32)
   const identity = Buffer.from(JSON.stringify({ email: `sender@${senderDomain}`, email_verified: true })).toString('base64url')
@@ -125,6 +127,13 @@ test('#855: while one play waits on transport, a second play cannot dispatch to 
     return Response.json({ access_token: 'oauth-access', expires_in: 3600, token_type: 'Bearer' })
   }
   await completeOAuth(db, tenant, 'authorization-code', state, { env, master, now, fetchImpl })
+  return { env, master, now, fetchImpl }
+}
+
+test('#855: while one play waits on transport, a second play cannot dispatch to the same company', async t => {
+  const db = setup()
+  t.after(() => db.close())
+  const mailbox = await connectMailbox(db)
   const first = draft(db, lead(db, 'contact-1'))
   const second = draft(db, lead(db, 'contact-2'))
   approve(db, tenant, first); approve(db, tenant, second)
@@ -138,7 +147,7 @@ test('#855: while one play waits on transport, a second play cannot dispatch to 
     if (delivered.length === 1) await finish.promise
     return { id: 'gmail-sent-message', threadId: 'gmail-thread' }
   }
-  const deps = { env, master, now, fetchImpl, sendFn }
+  const deps = { ...mailbox, sendFn }
   const dispatch = sendMessage(db, tenant, first, deps)
   try {
     await Promise.race([entered.promise, dispatch])
@@ -152,20 +161,87 @@ test('#855: while one play waits on transport, a second play cannot dispatch to 
   assert.equal(await dispatch, 'sent')
 })
 
-test('#855: a thread follow-up claim starts a new company cooldown before it reaches the mailbox', async t => {
+async function warmThread(db: Database.Database, threadAge = 5 * DAY, savedThreadId = true) {
+  const thread = '191629fb8db3df10'
+  const email = `contact-1@${site}`
+  const leadId = lead(db, 'contact-1')
+  const message = draft(db, leadId)
+  approve(db, tenant, message, false, { copyOut: true })
+  await record(db, message, now - 55 * DAY)
+  db.prepare('UPDATE outreach_messages SET gmail_id = ?, thread_id = ?, sent_manually_at = NULL WHERE id = ?')
+    .run(thread, savedThreadId ? thread : null, message)
+  db.prepare('INSERT INTO followup_threads (tenant_id, thread_id, lead_id, to_email, root_message_id, last_activity_at, last_lead_reply_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(tenant, thread, leadId, email, `dazl.${message}@${senderDomain}`, now - threadAge, now - threadAge)
+  return { thread, leadId, email }
+}
+
+test('#855: a thread follow-up claim counts even if the original send has no saved Gmail thread ID', async t => {
   const db = setup()
   t.after(() => db.close())
   migrateReplies(db)
-  const thread = '191629fb8db3df10'
-  const firstLead = lead(db, 'contact-1')
-  const first = draft(db, firstLead)
-  approve(db, tenant, first, false, { copyOut: true })
-  await record(db, first, now - 40 * DAY)
+  const { thread } = await warmThread(db, 5 * DAY, false)
   const next = lead(db, 'contact-2')
   assert.equal(manualDraftBlockReason(db, tenant, next), null)
-  db.prepare('UPDATE outreach_messages SET thread_id = ?, gmail_id = ?, sent_manually_at = NULL WHERE id = ?').run(thread, thread, first)
-  db.prepare('INSERT INTO followup_threads (tenant_id, thread_id, lead_id, to_email, root_message_id, last_activity_at, last_lead_reply_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .run(tenant, thread, firstLead, `contact-1@${site}`, `dazl.${first}@${senderDomain}`, now - 5 * DAY, now - 5 * DAY)
   db.prepare("INSERT INTO followup_messages (tenant_id, thread_id, step, status, created_at) VALUES (?, ?, 0, 'sending', ?)").run(tenant, thread, now)
   assert.equal(manualDraftBlockReason(db, tenant, next), 'account_cooldown')
+})
+
+test('#855: the warm follow-up runner waits instead of claiming a thread at a recently contacted company', async t => {
+  const db = setup()
+  t.after(() => db.close())
+  migrateReplies(db); migrateAutopilot(db); migrateLedger(db)
+  const mailbox = await connectMailbox(db)
+  const { email, thread } = await warmThread(db)
+  const recent = draft(db, lead(db, 'contact-2'))
+  approve(db, tenant, recent, false, { copyOut: true })
+  await record(db, recent, now - DAY)
+  enable(db, tenant, { version: CONSENT_VERSION, attestations: [...ATTESTATIONS], daily_cap: 3 })
+  setFollowups(db, tenant, true)
+  grantConsent(db, tenant, email, { channel: 'email', scope: 'followup', basis: 'inbound_reply', evidenceRef: `thread:${thread}`, now: now - 5 * DAY })
+  const flags = { AUTOPILOT_AVAILABLE: '1', AUTOPILOT_ENABLED: '1' }
+  let handoffs = 0
+  const result = await runFollowups(db, tenant, 'Sender Workspace', { ...mailbox, flags, sendFn: async () => { handoffs++; return { id: 'gmail-sent-message' } } })
+  assert.deepEqual(result, { sent: 0, skipped: 1 })
+  assert.equal(handoffs, 0)
+  assert.equal(db.prepare("SELECT detail FROM autopilot_audit WHERE action = 'followup_skipped' AND tenant_id = ? ORDER BY created_at DESC LIMIT 1").pluck().get(tenant), 'account_cooldown')
+  assert.equal(db.prepare('SELECT count(*) FROM followup_messages WHERE tenant_id = ? AND thread_id = ?').pluck().get(tenant, thread), 0)
+})
+
+test('#855: a saved warm re-open stops before sending if another play contacted the company', async t => {
+  const db = setup()
+  t.after(() => db.close())
+  migrateReplies(db); migrateReopen(db)
+  const mailbox = await connectMailbox(db)
+  const { thread } = await warmThread(db, 41 * DAY)
+  createReopenDraft(db, tenant, thread, 'Sender Workspace')
+  const recent = draft(db, lead(db, 'contact-2'))
+  approve(db, tenant, recent, false, { copyOut: true })
+  await record(db, recent, now - DAY)
+  let handoffs = 0
+  await assert.rejects(sendReopen(db, tenant, thread, { ...mailbox, sendFn: async () => { handoffs++; return { id: 'gmail-sent-message' } } }), { code: 'account_cooldown' })
+  assert.equal(handoffs, 0)
+  assert.equal(db.prepare('SELECT status FROM reopen_messages WHERE tenant_id = ? AND thread_id = ?').pluck().get(tenant, thread), 'draft')
+})
+
+test('#855: the old first-touch drain returns a cooled-down draft for review without sending or discarding it', async t => {
+  const db = setup()
+  t.after(() => db.close())
+  migrateAutopilot(db)
+  const mailbox = await connectMailbox(db)
+  const first = draft(db, lead(db, 'contact-1'))
+  const waitingLead = lead(db, 'contact-2')
+  const waiting = draft(db, waitingLead)
+  approve(db, tenant, first, false, { copyOut: true })
+  await record(db, first, now - 8 * DAY)
+  enable(db, tenant, { version: CONSENT_VERSION, attestations: [...ATTESTATIONS], daily_cap: 3 })
+  db.prepare("UPDATE outreach_messages SET hold_reason = 'daily_cap', hold_until = ?, hold_policy = ?, offer_hash = ? WHERE id = ?")
+    .run(now - 60, CONSENT_VERSION, offerHashFor(db, tenant, waitingLead), waiting)
+  const flags = { AUTOPILOT_AVAILABLE: '1', AUTOPILOT_ENABLED: '1', AUTOPILOT_WARMUP: '1' }
+  let handoffs = 0
+  const result = await drainFirstTouch(db, tenant, { ...mailbox, flags, sendFn: async () => { handoffs++; return { id: 'gmail-sent-message' } } })
+  assert.equal(handoffs, 0)
+  assert.deepEqual(result, { sent: 0, held: 1, skipped: 0 })
+  assert.deepEqual(db.prepare('SELECT status, hold_reason, hold_until FROM outreach_messages WHERE id = ?').get(waiting), {
+    status: 'draft', hold_reason: null, hold_until: null,
+  })
 })

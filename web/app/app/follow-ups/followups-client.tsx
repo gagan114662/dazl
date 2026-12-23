@@ -144,7 +144,7 @@ export default function FollowupsClient() {
                 </div>
                 <div className={SIDE}>
                   {t.followups_sent} of 2 sent
-                  {t.next_due_at && <div>{t.next_due_at <= now ? 'next one due now' : `next one ${day(t.next_due_at)}`}</div>}
+                  {t.next_due_at && <div>{t.next_due_at <= now ? 'next one due now' : `next one ${day(t.next_due_at)}`}, if still eligible</div>}
                   {!t.next_due_at && t.scheduled_at && t.hold && <div data-testid="thread-held">held: {HOLD[t.hold] ?? t.hold}<br /><span className="text-[#999]">schedule said {day(t.scheduled_at)}</span></div>}
                 </div>
               </div>
