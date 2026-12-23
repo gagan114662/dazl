@@ -133,7 +133,7 @@ export function listCampaigns(db: Database.Database, tenantId: string, limit = 1
     // Leads of THIS job of THIS tenant only (scan_jobs.user_id is the tenant).
     const L = `FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id AND j.user_id = ? WHERE l.scan_job_id = ?`
     type Row = { id: string; scan_job_id: string; contact: string | null; source_url: string; evidence_excerpt: string | null; confidence: number | null; human_confirmed_at: number | null; review_reason: string | null; human_confirmed_from: string | null; quarantined_at: number | null; name: string | null; company_domain: string | null; event_date: string | null; fit: number | null; intent: number | null; source_kind: string | null }
-    const every = db.prepare(`SELECT l.id, l.scan_job_id, l.contact, l.source_url, l.evidence_excerpt, l.confidence, l.human_confirmed_at, l.review_reason, l.human_confirmed_from, l.quarantined_at, j.query, j.icp, j.run_budget, ${DISCOVER_LEAD_COLUMNS} ${L}`).all(tenantId, j.id) as Row[]
+    const every = db.prepare(`SELECT l.id, l.scan_job_id, l.contact, l.source_url, l.evidence_excerpt, l.confidence, l.human_confirmed_at, l.review_reason, l.human_confirmed_from, l.quarantined_at, j.query, j.icp, j.run_budget, j.offer, j.seller, ${DISCOVER_LEAD_COLUMNS} ${L}`).all(tenantId, j.id) as Row[]
     // #1238: the new engine's leads have ONE state each (lib/discover/card.ts discoverState). They are counted from it below and are
     // left out of the older engine's rules, which `rows` and everything derived from it keep exactly as they were.
     let dStored: DiscoverStoredRow[] = []
@@ -324,7 +324,7 @@ export async function historyCampaignsDb(db: Db, tenantId: string, jobIds: strin
   const shown = await companyFirstShownDb(db, tenantId, jobs, now)
   type Row = { id: string; scan_job_id: string; contact: string | null; evidence_excerpt: string | null; confidence: number | null; human_confirmed_at: number | null; review_reason: string | null; human_confirmed_from: string | null; quarantined_at: number | null; event_date: string | null; query: string | null; icp: string | null; run_budget: string | null; name: string | null; company_domain: string | null; fit: number | null; intent: number | null; source_kind: string | null }
   const jq = jobs.map(() => '?').join(',')
-  const rows = await db.all<Row>(`SELECT l.id, l.scan_job_id, l.contact, l.evidence_excerpt, l.confidence, l.human_confirmed_at, l.review_reason, l.human_confirmed_from, l.quarantined_at, j.query, j.icp, j.run_budget, ${DISCOVER_LEAD_COLUMNS}
+  const rows = await db.all<Row>(`SELECT l.id, l.scan_job_id, l.contact, l.evidence_excerpt, l.confidence, l.human_confirmed_at, l.review_reason, l.human_confirmed_from, l.quarantined_at, j.query, j.icp, j.run_budget, j.offer, j.seller, ${DISCOVER_LEAD_COLUMNS}
     FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id AND j.user_id = ? WHERE l.scan_job_id IN (${jq})`, [tenantId, ...jobs.map(j => j.id)])
   // the required-check verdict per listed scan (requiredGateHeldForJob: the campaign page's own reader, 3 reads per scan whatever its lead count)
   const gate = new Set<string>()

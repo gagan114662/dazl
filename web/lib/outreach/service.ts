@@ -832,9 +832,12 @@ function createDraftInner(db: Database.Database, tenantId: string, leadId: strin
   const r = firstTouchOffer(play, tenant)
   if (r.refuse) throw new OutreachError(r.refuse)
   const positioning = r.offer ?? ''
-  // A discovery lead is held by the research verdict's rule, read from its own search exactly as its card and the counts read it.
-  const publicBody = lead.source_kind === 'discover'
-    ? discoverPublicBodyHeld({ ...lead, qualification: qualificationsFor(db, tenantId, [lead.id]).get(lead.id) ?? null }, play ?? {})
+  // A discovery lead is held by the research verdict's rule. It is refused only when the rule holds it both as its card and the
+  // counts read it (its own search's offer, seller and request) and with the offer this draft states (which may come from the
+  // workspace's Memory): a lead the card shows Ready is never refused here, and an offer kept only in Memory still counts.
+  const graded = lead.source_kind === 'discover' ? { ...lead, qualification: qualificationsFor(db, tenantId, [lead.id]).get(lead.id) ?? null } : null
+  const publicBody = graded
+    ? discoverPublicBodyHeld(graded, play ?? {}) && discoverPublicBodyHeld(graded, { query: play?.query, offer: positioning })
     : isPublicSectorBody({ company: lead.company, domain: lead.company_domain, offer: positioning }).nonBuyer
   if (publicBody) throw new OutreachError('public_sector_non_buyer')
   let t: ReturnType<typeof composeDraftCopy>

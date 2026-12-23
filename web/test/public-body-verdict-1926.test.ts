@@ -18,6 +18,7 @@ if (process.env[childFlag]) {
   const { migrateAllSqlite } = await import('../lib/db/sqlite-migrations.ts')
   const { createDraft, OutreachError, saveSettings } = await import('../lib/outreach/service.ts')
   const { leadCardSummary } = await import('../lib/scan/lead-card.ts')
+  const { saveMemory } = await import('../lib/memory.ts')
   const { setScanDb, setUser } = await import('./helpers/tenant-route-db.ts')
 
   const tenant = 'public-body-fixture'
@@ -27,14 +28,14 @@ if (process.env[childFlag]) {
   type Db = InstanceType<typeof Database>
   type CardRow = Parameters<typeof leadCardSummary>[0] & { id: string; discover_state: string | null }
 
-  const fixture = (t: { after(fn: () => void): void }, search: { query: string; offer?: string | null; seller?: string }, body = 'Town of Exampleton') => {
+  const fixture = (t: { after(fn: () => void): void }, search: { query: string; offer?: string | null; seller?: string | null }, body = 'Town of Exampleton') => {
     const db = new Database(':memory:')
     t.after(() => db.close())
     migrateAllSqlite(db)
     setScanDb(db)
     setUser({ id: tenant, business_name: 'Workspace' })
     db.prepare(`INSERT INTO scan_jobs (id, user_id, business_name, industry, location, query, offer, status, seller)
-      VALUES (?, ?, 'Workspace', 'services', '-', ?, ?, 'running', ?)`).run(scan, tenant, search.query, search.offer ?? null, search.seller ?? 'Commercial fit-outs')
+      VALUES (?, ?, 'Workspace', 'services', '-', ?, ?, 'running', ?)`).run(scan, tenant, search.query, search.offer ?? null, search.seller === undefined ? 'Commercial fit-outs' : search.seller)
     for (const [id, company, domain] of [[BODY, body, 'exampleton.example'], [FIRM, 'Example Workshops Ltd', 'workshops.example']] as const) {
       db.prepare(`INSERT INTO leads (id, scan_job_id, name, company, company_domain, signal, source_url, evidence_excerpt, event_date,
           event_date_proof, date_status, source_kind, score, confidence, fit, intent, why)
@@ -126,6 +127,14 @@ if (process.env[childFlag]) {
       assert.equal(drafts(db, BODY), ready ? 'drafted' : 'public_sector_non_buyer', name)
     }
   })
+
+  // Review of this change: the draft states the workspace's Memory offer when its search has none, and an offer that asks for public
+  // bodies let such a body be drafted before this change (the #1792 offer rule). Kept only in Memory, it still does.
+  test('an offer kept only in the workspace Memory that asks for that kind of public body still lets it be drafted', async t => {
+    const db = fixture(t, { query: 'Organizations opening a new site', seller: null })
+    saveMemory(db, tenant, { positioning: 'Commercial fit-outs for municipalities' })
+    assert.equal(drafts(db, BODY), 'drafted')
+  })
 } else {
   test('#1926 public bodies through the real Leads and Home routes and the draft step', () => {
     const env: NodeJS.ProcessEnv = { ...process.env, [childFlag]: '1' }
@@ -136,6 +145,6 @@ if (process.env[childFlag]) {
       '--test', './test/public-body-verdict-1926.test.ts',
     ], { cwd: new URL('../', import.meta.url), env, encoding: 'utf8', timeout: 120_000 })
     assert.equal(child.status, 0, child.stdout + child.stderr)
-    assert.match(child.stdout, /# pass 3\b/)
+    assert.match(child.stdout, /# pass 4\b/)
   })
 }
