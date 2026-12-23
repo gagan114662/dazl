@@ -9,6 +9,7 @@ import { pageReadings } from './page-copies.ts'
 import { emailsInText } from '../outreach/published-email.ts'
 import { revealEmails } from '../people/email-reveal.ts'
 import { fetchPageDetailed, htmlToText } from '../scan/fetch-page.ts'
+import { publicPeople } from '../contacts/public-schema.ts'
 import { expiredPostingMarker } from '../scan/closed-job.ts'
 import { dateMentions, eventYears } from '../scan/date-in-text.ts'
 import { dayStatedForEvent, eventDateBound } from '../scan/event-date-binding.ts'
@@ -735,8 +736,8 @@ async function readLead(lead: DiscoveredLead, seen: SeenPage[], fetchImpl: typeo
       const r = await fetchImpl(u, { redirect: 'follow', signal: AbortSignal.timeout(timeoutMs), headers: { 'user-agent': 'Mozilla/5.0 (compatible; dazl/1.0; +https://dazl.ai)', accept: 'text/html,application/xhtml+xml' } })
       if (r.ok) {
         const html = (await r.text()).slice(0, 1_500_000), body = text(html)
-        const { title, text: visible, lined, heading_sections } = htmlToText(html, true)
-        const emailPage = { url: r.url || u.href, title, page_age: null, text: visible, ...(lined ? { lined } : {}), ...(heading_sections ? { heading_sections } : {}) }
+        const { title, text: visible, lined, structured, heading_sections } = htmlToText(html, true)
+        const emailPage = { url: r.url || u.href, title, page_age: null, text: visible, lined, structured_contacts: publicPeople(structured), ...(heading_sections ? { heading_sections } : {}) }
         lead = await checkEmailSource(lead, [...seen, emailPage])
         return fromPage(await settle(judge(lead, body, 'dazl', hit?.page_age ?? null, now, title), body, ask), html, u, fetchImpl, timeoutMs, now)
       }

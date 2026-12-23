@@ -37,12 +37,13 @@ if (!up) { srv.kill(); rmSync(tmp, { recursive: true, force: true }); throw new 
 
 const NOW = Math.floor(Date.now() / 1000)
 const FULL = { window_days: 30, since: NOW - 30 * 86400, reply_reading: true, tiles: { leads: 4, contacted: 4, replied: 2, interested: 1 },
-  by_signal: [{ signal: 'hiring', leads: 2, contacted: 2, replied: 1 }, { signal: 'raised_funding', leads: 1, contacted: 2, replied: 1 }, { signal: 'unknown', leads: 1, contacted: 0, replied: 0 }],
+  companies: 4, unnamed_leads: 0,
+  by_signal: [{ signal: 'hiring', leads: 2, contacted: 2, replied: 1, interested: 1 }, { signal: 'raised_funding', leads: 1, contacted: 2, replied: 1, interested: 0 }, { signal: 'unknown', leads: 1, contacted: 0, replied: 0, interested: 0 }],
   latest_leads: [{ id: 'l1', company: 'Bright Smile Dental', signal: 'hiring', job_id: 'a'.repeat(24), created_at: NOW - 86400 }],
   latest_replies: [{ thread_id: 't1', company: 'Lakeview Dental Group', classification: 'positive', received_at: NOW - 3600 }] }
 const ZERO = { window_days: 30, since: NOW - 30 * 86400, reply_reading: true, tiles: { leads: 0, contacted: 0, replied: 0, interested: 0 }, by_signal: [], latest_leads: [], latest_replies: [] }
 // reply reading off (the API's null): unknown, never 0
-const OFF = { ...FULL, reply_reading: false, tiles: { ...FULL.tiles, replied: null, interested: null }, by_signal: FULL.by_signal.map(s => ({ ...s, replied: s.contacted > 0 ? null : 0 })) }
+const OFF = { ...FULL, reply_reading: false, tiles: { ...FULL.tiles, replied: null, interested: null }, by_signal: FULL.by_signal.map(s => ({ ...s, replied: s.contacted > 0 ? null : 0, interested: s.contacted > 0 ? null : 0 })) }
 const b = await chromium.launch(process.env.PW_CHROME ? { executablePath: process.env.PW_CHROME } : {})
 const out = []
 // what GET /api/home/ready answers: the counts, and the companies behind them (one row each on /app/leads/checked)
@@ -52,7 +53,7 @@ const mk = (o) => ({ window_days: 30, capped: false, ...o, judged: o.companies.l
 const READY = mk({ scans_checked: 3, scans_in_window: 3, scans: [{ job_id: JA, ready: 3 }],
   held: [{ reason: 'needs your review', count: 12, job_id: null, scans: 2 }, { reason: 'a required check has not passed', count: 9, job_id: JB, scans: 1 }, { reason: 'no verified date', count: 1, job_id: JB, scans: 1 }],
   companies: [...co(3, JA, ''), ...co(7, JA, 'needs your review'), ...co(5, JC, 'needs your review'), ...co(9, JB, 'a required check has not passed'), ...co(1, JB, 'no verified date')] })
-async function open(width, results, ready = READY) {
+async function open(width, results, ready = READY, jobs = 'ok') {
   const ctx = await b.newContext({ viewport: { width, height: 900 } })
   await ctx.addCookies([{ name: 'dazl_session', value: token, url: base }])
   const writes = [], inboxUrls = []
@@ -64,7 +65,7 @@ async function open(width, results, ready = READY) {
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
     if (p === '/api/home/results') return results === 'fail' ? json({ error: 'unavailable' }, 503) : json(results)
     if (p === '/api/home/ready') return ready === 'fail' ? json({ error: 'unavailable' }, 503) : json(ready)
-    if (p === '/api/scan/jobs') return json({ jobs: [] })
+    if (p === '/api/scan/jobs') return jobs === 'fail' ? json({ error: 'unavailable' }, 503) : json({ jobs: [] })
     // a workspace that has its business details (a brand-new one sees the onboarding wizard, not Home's results)
     if (p === '/api/settings/profile') return json({ business_name: 'Bright Smile', sells: 'Online booking for dental practices', website: 'https://brightsmile.example', buyer: { summary: 'Independent dental practices', who: ['Practice owner'], industries: [], sizes: [], where: ['Ohio'], signals: ['opened a new location'], exclude: [] }, new_play_offer: null })
     // the workspace HAS a thread (an older reply); Home's filters (?sent_since, ?class) match nothing
@@ -94,6 +95,16 @@ try {
     assert.equal(await page.getByTestId('tile-ready').evaluate(el => getComputedStyle(el).flexDirection), 'column', 'the metric value and label cannot run together')
     if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `dashboard-${width}.png`) })
     const sec = page.getByTestId('home-results'); await sec.waitFor({ timeout: 20000 })
+    const signals = page.getByTestId('results-by-signal')
+    assert.match(await signals.locator('.home-count').textContent(), /The lead count includes a company once for each search that found it\. Contacted counts sent emails\. Replied and Interested count conversations\./)
+    assert.deepEqual(await signals.locator('tbody tr').allTextContents(), ['Hiring2211', 'Raised funding1210', 'No signal type1000'])
+    assert.equal(await signals.evaluate(el => {
+      const box = el.getBoundingClientRect()
+      return [...el.querySelectorAll('th, td')].every(cell => {
+        const rect = cell.getBoundingClientRect()
+        return rect.left >= box.left && rect.right <= box.right
+      })
+    }), true, `${width}: signal table cells stay in view`)
     const tile = async id => (await page.getByTestId(`tile-${id}`).textContent()).replace(/\s+/g, ' ').trim()
     await page.waitForFunction(() => !/\.\.\./.test(document.querySelector('[data-testid=tile-ready]')?.textContent ?? '...'), null, { timeout: 20000 })
     assert.equal(await tile('ready'), '3Ready leads', 'the Leads page\'s ready count (acceptance 1)'); assert.match(await page.getByTestId('new-leads').textContent(), /^\(25 new companies\)$/, 'the count beside Latest leads is the companies the ready read judged (ready + not ready), not lead rows'); assert.equal(await tile('contacted'), '4Contacted'); assert.equal(await tile('replied'), '2Replied'); assert.equal(await tile('interested'), '1Interested')
@@ -133,14 +144,18 @@ try {
     }
     await ctx.close()
   }
-  { const { ctx, page } = await open(1280, ZERO)
+  for (const width of [1280, 390]) { const { ctx, page } = await open(width, ZERO)
+    await page.evaluate(() => document.fonts.ready)
+    assert.equal(await page.getByTestId('home-results-empty').count(), 0)
     assert.equal(await page.getByTestId('home-results').count(), 0)
+    if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `home-empty-${width}.png`) })
     assert.equal(await page.locator('[data-testid^=tile-]').count(), 0)
     assert.ok(await page.getByTestId('app-search-start').getByRole('button', { name: 'Start search' }).isEnabled())
     assert.equal(await page.getByTestId('new-search').count(), 0)
-    out.push('empty workspace: one search form, no empty tiles'); await ctx.close() }
+    out.push('empty workspace: one search form and no empty results or tiles'); await ctx.close() }
   { const { ctx, page } = await open(390, OFF)
     await page.getByTestId('reading-off').waitFor({ timeout: 20000 })
+    assert.deepEqual(await page.getByTestId('results-by-signal').locator('tbody tr').allTextContents(), ['Hiring22UnknownUnknown', 'Raised funding12UnknownUnknown', 'No signal type1000'])
     assert.match(await page.getByTestId('reading-off').textContent(), /Reply counts are unknown.*New Gmail connections allow sending only.*Review mailbox settings/)
     assert.equal(await page.getByTestId('reading-off').getByRole('link').getAttribute('href'), '/app/settings#gmail')
     for (const id of ['replied', 'interested']) assert.match(await page.getByTestId(`tile-${id}`).textContent(), /unknown/, `${id}: unknown, not a number`)
@@ -223,6 +238,14 @@ try {
     await page.getByTestId('results-unread').waitFor({ timeout: 20000 })
     assert.equal(await page.getByTestId('home-results').count(), 0, 'a failed read shows no tiles (never zeros)')
     out.push('failed read: says so'); await ctx.close() }
+  for (const width of [1280, 390]) { const { ctx, page } = await open(width, ZERO, READY, 'fail')
+    const notice = page.getByTestId('history-unread')
+    await notice.waitFor({ timeout: 20000 })
+    assert.equal(await notice.textContent(), 'Recent search history could not be loaded. Refresh to retry.')
+    assert.equal(await page.getByTestId('home-results').count(), 0)
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `${width}: no horizontal scroll`)
+    if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `home-history-unread-${width}.png`) })
+    out.push(`${width}: unread search history explains the failure`); await ctx.close() }
   console.log(`home results UI check passed (real build): ${out.join('; ')}`)
 } finally {
   await b.close(); srv.kill(); rmSync(tmp, { recursive: true, force: true })

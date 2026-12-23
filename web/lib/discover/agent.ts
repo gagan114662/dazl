@@ -27,7 +27,7 @@ const MAX_SEARCHES = process.env.DAZL_DISCOVER_SEARCHES
 const MAX_FETCHES = Number(process.env.DAZL_DISCOVER_FETCHES || 12)
 const MAX_CONTINUATIONS = 4
 
-export interface DiscoverInput { query: string; offer?: string | null; today?: Date; maxLeads?: number; maxSearches?: number; maxFetches?: number; exclude?: string[]; excludeAccounts?: { company: string; company_domain: string | null }[]; profile?: DiscoverProfile | null; profileCarried?: boolean; reviewedSignals?: string[]; market?: SearchMarket }
+export interface DiscoverInput { query: string; offer?: string | null; today?: Date; maxLeads?: number; maxSearches?: number; maxFetches?: number; exclude?: string[]; excludeAccounts?: { company: string; company_domain: string | null }[]; profile?: DiscoverProfile | null; profileCarried?: boolean; reviewedSignals?: string[]; signalGuidance?: string; market?: SearchMarket }
 // The customer's saved buyer profile for this play, in their own words. One they reviewed for THIS search narrows the request; the
 // request's own words win where they differ. One carried over unreviewed from an earlier search (profileCarried, #1579) is background
 // only: a new typed request for other buyers ran beside "Toronto agencies hiring an SDR" on production and found nothing, twice.
@@ -122,7 +122,9 @@ const host = (v: unknown): string | null => {
 
 // A reported site can disambiguate a namesake, but the proof URL is not necessarily the company's site.
 export function sameDiscoveryAccount(a: Pick<DiscoveredLead, 'company' | 'domain'>, b: Pick<DiscoveredLead, 'company' | 'domain'>): boolean {
-  return a.company.toLowerCase() === b.company.toLowerCase() && accountSite(a.domain) === accountSite(b.domain)
+  if (a.company.toLowerCase() !== b.company.toLowerCase()) return false
+  const aSite = accountSite(a.domain), bSite = accountSite(b.domain)
+  return aSite !== null && bSite !== null && aSite === bSite
 }
 
 export function sameDiscoveryProof(a: DiscoveredLead, b: DiscoveredLead): boolean {
@@ -176,7 +178,9 @@ export function parseLeads(text: string, max: number): { leads: DiscoveredLead[]
     // Only the same claim on the same first-party page can fill a missing site without taking another slot.
     const repeat = out.findIndex(prior => {
       const priorSite = accountSite(prior.domain)
-      return (site === null) !== (priorSite === null) && (site ?? priorSite) === accountSite(evidence_url) && sameDiscoveryProof(prior, lead)
+      const sameProof = sameDiscoveryProof(prior, lead)
+      return sameProof && ((site === null && priorSite === null) ||
+        ((site === null) !== (priorSite === null) && (site ?? priorSite) === accountSite(evidence_url)))
     })
     if (repeat !== -1) {
       const prior = out[repeat]
@@ -213,6 +217,7 @@ export function userMessage(input: DiscoverInput, today: string, max: number): s
     input.profileCarried === true && profile.length ? 'The request above is the whole search: it decides who to look for, where, and which signal.' : '',
     ...profile, marketHint,
     input.reviewedSignals?.length ? 'REVIEWED SIGNALS TO LOOK FOR: ' + JSON.stringify(input.reviewedSignals) : '',
+    input.signalGuidance ?? '',
     input.profile?.carry_exclude?.length ? `Mandatory exclusions (apply even when the profile above is background): ${input.profile.carry_exclude.map(c => str(c, 200)).filter(Boolean).join('; ')}` : '',
     excluded.length ? `Already found, do not return these companies again: ${excluded.join('; ')}. A bare name excludes every result with that name. A website entry alone excludes only that organisation, not a namesake with a different own website.` : '',
     `Return up to ${max} leads.`].filter(Boolean).join('\n')
