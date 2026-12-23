@@ -57,7 +57,7 @@ test('finding 1: a rejected lead with a reason and a lead without one are never 
 })
 
 test('finding 1: the Leads page renders the two lists from that split, each under its own heading', () => {
-  assert.match(leadsPage, /const reviewSplit = reviewListSplit\(leads\)/)
+  assert.match(leadsPage, /const reviewSplit = reviewListSplit\(leads\.filter\(kept\)\)/)
   assert.match(leadsPage, /const unconfirmedTiming = leads\.filter\(isUnconfirmedTimingResearch\)/)
   const unconfirmed = { timing: 'unconfirmed', review_reason: null, quarantined_at: null, human_confirmed_at: null }
   assert.equal(isUnconfirmedTimingResearch(unconfirmed), true)
@@ -65,10 +65,10 @@ test('finding 1: the Leads page renders the two lists from that split, each unde
   assert.equal(isUnconfirmedTimingResearch({ ...unconfirmed, review_reason: 'blocked_by_site' }), false)
   assert.equal(isUnconfirmedTimingResearch({ ...unconfirmed, quarantined_at: 1 }), false)
   assert.equal(isUnconfirmedTimingResearch({ ...unconfirmed, human_confirmed_at: 1 }), false)
-  assert.match(leadsPage, /const researchLeads = \[\.\.\.reviewSplit\.research, \.\.\.unconfirmedTiming\]/)
+  assert.match(leadsPage, /const researchLeads = \[\.\.\.reviewSplit\.research, \.\.\.unconfirmedTiming\.filter\(kept\)\]/)
   // #1592: a third list, split from the same research leads, for companies without the event the search asked for
   assert.match(leadsPage, /const \{ noEvent, other: remainingResearch \} = splitNoEvent\(researchLeads\.filter\(l => !researchIds\.has\(l\.id\)\)\)/)
-  assert.match(leadsPage, /const n = cardCounts\(decisionLeads, draftedLeads, approved\)/)
+  assert.match(leadsPage, /const n = cardCounts\(\[\.\.\.decisionLeads, \.\.\.rejectedHeld\], draftedLeads, approved\)/)
   assert.match(leadsPage, /researchIds\.has\(panelLead\.id\)[\s\S]{0,180}researchDetails\(panelLead\)/)
   const details = leadsPage.slice(leadsPage.indexOf('const researchDetails ='), leadsPage.indexOf('if (!jobId && invalidSearchLink)'))
   assert.match(details, /channels\.email && <ResearchPublishedEmail/)
