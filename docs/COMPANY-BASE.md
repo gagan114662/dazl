@@ -157,7 +157,7 @@ Search host (dazl-box), as the user that runs `dazl-buyer-gateway`, from a check
 ```sh
 python3 -m venv ~/.local/share/dazl-company-base/venv
 ~/.local/share/dazl-company-base/venv/bin/pip install duckdb==2.0.1 aiohttp
-install -m 644 ops/company_base.py ~/.local/share/dazl-company-base/company_base.py
+install -m 644 ops/company_base.py ops/company_signals.py ~/.local/share/dazl-company-base/
 install -m 644 ops/dazl-company-base*.service ops/dazl-company-base-refresh.timer ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user start --no-block dazl-company-base-refresh.service   # about 20 minutes, once
@@ -187,7 +187,18 @@ The first source is SEC's quarterly Form D data sets (US companies). Each origin
 when money was raised, `offering` when nothing is sold yet, or `acquisition` when the shares were issued to buy another company. It
 is dated by SEC's filing date and carries the date of first sale when the form states one no later than the filing, the amount sold,
 and the filing's page on sec.gov. Investment funds and amendments are left out. A data set whose columns changed, or that gives no
-signal at all, is refused whole and not marked read. Searches do not read the signals yet; showing them on the list is a later change.
+signal at all, is refused whole and not marked read.
+
+Each company of a list carries its three newest signals, those joined to any listing merged into it for the copy in use. Companies
+with a signal come first, the newest first; the rest keep their order. A signal never adds a company to a list or takes one out. A
+list is made again once the store changes, because its order depends on the signals. A store that cannot be read adds no signals.
+
+When a researched company is shown with no dated reason, the search takes its newest signal, if under the age limit for a reason (a
+year by default), and reads the filing's page on sec.gov. The filing becomes the reason only when that page carries the filing's
+number, the company's name, the filing day and Form D's title, with no search and no question to the model. The lead
+then shows "Filed a Form D notice of an exempt offering of securities with the SEC" with the day as seen on the source page. A filing
+whose page does not, or a request whose conditions a filing does not meet, such as one asking for hiring, leaves the lead to the
+search's own look for a dated reason. The amount is not part of the reason, since the page does not state it.
 
 SEC publishes a quarter's data set weeks after the quarter ends, so the filings made since the newest data set are read day by day
 from EDGAR's daily index: each finished day's list of filings, then each original Form D's own document, read into the same signal
