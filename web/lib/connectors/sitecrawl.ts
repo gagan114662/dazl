@@ -1,4 +1,4 @@
-import { jsonLdBodies, sectionMarkup, stripHtml, visibleHtml } from '../page-markup.ts'
+import { jsonLdBodies, sectionMarkup, stripHtml, visibleHtml, visibleMarkup } from '../page-markup.ts'
 import { aboutOfficeEntries, type AboutOffice } from './about-offices.ts'
 import { COMPANY_INBOX_LABEL } from '../discover/card.ts'
 import { companyPhoneKey, contactPageOnSite, phonePageOnSite, primaryCompanyLine } from '../discover/company-lines.ts'
@@ -23,7 +23,7 @@ import { parse, type DefaultTreeAdapterMap } from 'parse5'
 import { emailsInHtml } from '../scan/emails-in-html.ts'
 import { scanLookupAll } from '../net/scan-dns.ts' // #1463: c-ares, never a libuv pool thread
 import { isIP } from 'node:net'
-import { guardedLookup, isPublicIp } from '../scan/fetch-page.ts'
+import { guardedLookup, isPublicIp, sharedStaffMailboxes } from '../scan/fetch-page.ts'
 import { audit, addEnrichment, recordCrawlPage, type Enrichment } from './store.ts'
 import { DOMAIN_UNRESOLVED_KIND, DOMAIN_UNRESOLVED_TOKEN } from './domain-unresolved.ts'
 export { DOMAIN_UNRESOLVED_KIND, DOMAIN_UNRESOLVED_TOKEN, domainUnresolvedWords } from './domain-unresolved.ts'
@@ -446,40 +446,6 @@ export function findCompanySitesWithBasis(company: string, evidenceHtml: string,
   // main's cap of 2 applies to the page's own links; a structured-data site keeps its own slot after them (review of #1219: with 2 anchored
   // company-named links it was cut off), so a lead tries at most 2 linked sites and 1 structured one
   return [...out.slice(0, Math.min(anchors, 2)), ...out.slice(anchors, anchors + 1).map(o => ({ ...o, structured: true }))]
-}
-// #2145: only what a visitor can see. Drops comments, script/style/noscript/template/svg blocks and any element that is hidden (hidden attribute,
-// aria-hidden="true", display:none / visibility:hidden inline, hidden/d-none classes) with everything inside it. One linear pass over the tags.
-const VOID_TAG = /^(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/
-export function visibleMarkup(html: string): string {
-  const src = visibleHtml(html.slice(0, 2_000_000))
-  const out: string[] = []; const stack: Array<{ tag: string; hide: boolean }> = []
-  let hiddenDepth = 0, last = 0
-  const tagRe = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>/g
-  for (let m: RegExpExecArray | null; (m = tagRe.exec(src)); ) {
-    if (!hiddenDepth) out.push(src.slice(last, m.index))
-    last = m.index + m[0].length
-    const tag = m[2].toLowerCase()
-    if (m[1]) {
-      const i = stack.map(e => e.tag).lastIndexOf(tag)
-      if (i >= 0) { for (const e of stack.splice(i)) if (e.hide) hiddenDepth-- }
-      if (!hiddenDepth) out.push(m[0])
-      continue
-    }
-    const attrs = m[3]
-    const bare = attrs.replace(/(["'])[^"']*\1/g, ' ')
-    const val = (n: string) => new RegExp(`\\b${n}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(attrs)
-    const ariaM = val('aria-hidden'), styleM = val('style'), classM = val('class')
-    const style = styleM ? (styleM[1] ?? styleM[2] ?? styleM[3] ?? '') : ''
-    const cls = classM ? (classM[1] ?? classM[2] ?? classM[3] ?? '') : ''
-    const hide = /(?:^|\s)hidden(?:\s|=|\/|$)/i.test(bare) || (!!ariaM && (ariaM[1] ?? ariaM[2] ?? ariaM[3] ?? '').trim().toLowerCase() === 'true') ||
-      /display\s*:\s*none|visibility\s*:\s*hidden/i.test(style) || /(?:^|\s)(?:hidden|d-none|invisible|sr-only|visually-hidden)(?:\s|$)/i.test(cls)
-    const selfClose = VOID_TAG.test(tag) || /\/\s*$/.test(attrs)
-    if (!selfClose) { stack.push({ tag, hide }); if (hide) hiddenDepth++ }
-    else if (hide) { /* a hidden void element carries no text */ continue }
-    if (!hiddenDepth) out.push(m[0])
-  }
-  if (!hiddenDepth) out.push(src.slice(last))
-  return out.join('')
 }
 // #2145: the site a posting page itself names for the employer, when the name label does not already make it a company link: a link
 // labelled as the employer's website ("Visit employer website"). A "Website:" sentence or a host in running text is NOT taken here (only a dt/dd or table-row field is): test/jobbank-printed-domain-crawl-1910 requires a printed site
@@ -2269,7 +2235,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
     // identity check. Site-level outcomes (robots, unreachable) are the same for every lead and are reused as they are.
     type Crawled = Awaited<ReturnType<typeof crawlSite>>
     const siteRead = new Map<string, Crawled>()
-    const strictSeenForRead = new WeakMap<Crawled, Map<string, { cards: ReturnType<typeof strictOwnContactCards>; at: number }>>()
+    const strictSeenForRead = new WeakMap<Crawled, Map<string, { cards: ReturnType<typeof strictOwnContactCards>; shared: string[]; at: number }>>()
     type SharedReads = { deadline: number; pages: number; responses: Map<string, Awaited<ReturnType<Get>>>; fetchedAt: Map<string, number> }
     const sharedReads = new Map<string, SharedReads>()
     const hintedRead = new Map<string, Map<string, Crawled>>()
@@ -2305,7 +2271,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
       // Every page the crawl fetches is recorded with its exact URL and its own completion time (#871); the email
       // finder keeps riding the same callback when enabled. The crawl runs under an intrinsic wall-clock budget so a
       // slow host or a polite per-host gap cannot stretch one site's read past CRAWL_BUDGET_MS.
-      const strictSeen = new Map<string, { cards: ReturnType<typeof strictOwnContactCards>; at: number }>()
+      const strictSeen = new Map<string, { cards: ReturnType<typeof strictOwnContactCards>; shared: string[]; at: number }>()
       const onPage = (html: string, url: string, status: number) => {
         const at = sharedReads.get(cand)?.fetchedAt.get(url) ?? Math.floor((deps.now ?? Date.now()) / 1000)
         if (companyFirstContacts) {
@@ -2315,7 +2281,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
             if (page.protocol === 'https:' && !page.port && !page.username && !page.password && !page.search && !page.hash &&
                 page.href === url && (page.hostname.replace(/^www\./, '') === cand || page.hostname.endsWith(`.${cand}`))) {
               // Qodo #1553: the crawl reaches an own subdomain only through the site's own redirect (app.uare.ai/site); its cards are the site's
-              strictSeen.set(url, { cards: strictOwnContactCards(html, cand), at })
+              strictSeen.set(url, { cards: strictOwnContactCards(html, cand), shared: sharedStaffMailboxes(html), at })
             }
           }
           return // no reveal, inferred pattern, guessed or alternative display addresses
@@ -2424,7 +2390,9 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
               pages: Math.max(1, rest.pages - 1), buyerPages: Math.max(0, (rest.buyerPages ?? 0) - 1) } : rest
             // The hinted card cannot become eligible (excluded from found),
             // but still vetoes a conflicting role or mailbox on another page.
-            strictSeenForRead.set(unhinted, strictSeen)
+            // Its shared mailbox is not another lead's company route either.
+            strictSeenForRead.set(unhinted, !withoutHint ? strictSeen : new Map([...strictSeen]
+              .map(([url, page]): [string, typeof page] => [url, url === withoutHint.url ? { ...page, shared: [] } : page])))
             siteRead.set(cand, unhinted)
           }
         } else siteRead.set(cand, r)
@@ -2879,6 +2847,9 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
       const guessed = (basisOf.get(site) ?? 'name_probe') === 'name_probe'
       let named = 0
       let routeStored = false
+      // Owner ruling (#2251): a mailbox this read's own pages print for two or more named people and in their footer is the company's
+      // shared mailbox (lib/scan/fetch-page.ts sharedStaffMailboxes), so it can be the company route, after the site's role mailboxes.
+      const routes = [...r.found, ...[...(strictSeenForRead.get(r) ?? [])].flatMap(([url, page]) => page.shared.map(value => ({ kind: 'email', value, url })))]
       if (companyFirstContacts) {
         // The guarded crawl and old verifier still select this exact buyer.
         // Establishing a name/place-matched probe alone cannot authorize proof.
@@ -2934,7 +2905,10 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
           const card = exact[0]
           const observedElsewhere = [...strictPages.values()].flatMap(p => p.cards).filter(c => c !== card)
           if (observedElsewhere.some(c => cardKey(c.name) === cardKey(card.name) && cardKey(c.quote) !== cardKey(card.quote))) continue
-          const email = card.email && !observedElsewhere.some(c =>
+          // Owner ruling (#2251): a mailbox this read's pages print for two or more named people and in their footer is the company's,
+          // never this buyer's own address; it can be the company route below.
+          const sharedMailbox = [...strictPages.values()].some(p => !!card.email && p.shared.includes(card.email.toLowerCase()))
+          const email = card.email && !sharedMailbox && !observedElsewhere.some(c =>
             (c.email?.toLowerCase() === card.email?.toLowerCase() && cardKey(c.name) !== cardKey(card.name)) ||
             (cardKey(c.name) === cardKey(card.name) && !!c.email && c.email.toLowerCase() !== card.email?.toLowerCase())) ? card.email : null
           strictBuyers.push({ person: f.value, quote: card.quote, name: card.name, email, source: f.url, at: page.at })
@@ -2977,7 +2951,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         // contact@ ...) counts as its contact when no named person's own address is published. Stored as the company route, from a
         // site read for THIS lead (established or identity-confirmed) and printed on that site, never press, support, careers or billing.
         if (allowed || confirmedSite) {
-          const row = companyRouteRow(r.found, site, Math.floor((deps.now ?? Date.now()) / 1000), today)
+          const row = companyRouteRow(routes, site, Math.floor((deps.now ?? Date.now()) / 1000), today)
           if (row && allowedContact({ email: row.value })) { addEnrichment(db, tenantId, l.id, row); n++; routeStored = true }
         }
         // #1122 step 3: still no buyer on a confirmed site that links exactly one LinkedIn company page -> one read of that page's People
@@ -3010,7 +2984,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
           // PM (#1513 review): the site's own role mailbox is the COMPANY's contact route, never the buyer's email. It is stored under its own
           // kind (company_route), which no recipient, email count or actionability route reads.
           if (companyFirstContacts && !routeStored) {
-            const row = companyRouteRow(r.found, site, at, today)
+            const row = companyRouteRow(routes, site, at, today)
             if (row && allowedContact({ email: row.value })) { addEnrichment(db, tenantId, l.id, row); n++ }
           }
         }

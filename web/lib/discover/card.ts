@@ -79,6 +79,7 @@ export const PAGE_BESIDE_NAME_EMAIL_LABEL = 'email printed beside their name on 
 // Product call (Quest for the owner, 2026-12-14, contact depth): for a small local business the inbox it publishes on its own website
 // (info@, hello@, contact@ ...) is a valid way to reach it when no named person's own address is published. Stored under this label
 // only from the company's own site read (lib/scan/runner.ts copies the crawl's company route), never guessed, never press or support.
+// Owner ruling (#2251): a mailbox the site prints for two or more named people and in its footer is such an inbox too.
 export const COMPANY_INBOX_LABEL = 'company inbox printed on its own website'
 const doctorBound = (local: string, name: string, title?: string | null) => (/^dr\.?\s/i.test(name) || /\b(?:dentist|doctor|dds|dmd|[a-z]*odontist)\b/i.test(title ?? '')) && nameBound(local.replace(/^dr[._-]?/, ''), name)
 /** The label a verified discovery email is stored under: name-carrying, or printed beside the name. */
@@ -128,7 +129,10 @@ export function discoverContact(l: { source_kind?: string | null; name?: string 
     const doctor = /^dr\.?\s/i.test(person.name) || /\b(?:dentist|doctor|dds|dmd|[a-z]*odontist)\b/i.test(person.title ?? '')
     return nameBound(local, person.name) || (doctor && nameBound(local.replace(/^dr[._-]?/, ''), person.name))
   }
-  const named = mails.filter(own)
+  // Owner ruling (#2251): an address the company's own site read keeps as its inbox is the company's, even when it spells this
+  // person's name (a mailbox printed for several staff and in the footer) and an earlier save stored it as theirs.
+  const companyAddresses = new Set(inboxes.map(r => r.value!.trim().toLowerCase()))
+  const named = mails.filter(r => own(r) && !companyAddresses.has(r.value!.trim().toLowerCase()))
   const e = named.find(row => emailOnCompanySite(row.value!, row.source_url, l.company_domain))
     ?? named[0]
   const sharedInbox = mails.some(r => isGenericInbox(r.value)), otherAddress = mails.some(r => !isGenericInbox(r.value) && !own(r))
