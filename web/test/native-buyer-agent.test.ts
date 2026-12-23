@@ -549,7 +549,8 @@ for(const mode of ['local research','country verifier'] as const)test(`the outag
 
 for (const scenario of [
  {name:'the outage fallback does not depend on a location mentioned only in the private brief',input:{query:'Find buyers in Toronto, Canada for the Copper Lantern pilot'},failure:'buyer_completion_unavailable'},
- {name:'the outage fallback rejects conflicting explicit and market countries before public search',input:{query:'Find office buyers',offer:'Workplace catering',location:'Paris, France',market:{country:'CA'}},failure:'buyer_market_mismatch'},
+ // Italy is a country marker only in the final segment, so checking after appending the market would miss it.
+ {name:'the outage fallback rejects conflicting explicit and market countries before public search',input:{query:'Find office buyers',offer:'Workplace catering',location:'Rome, Italy',market:{country:'CA'}},failure:'buyer_market_mismatch'},
 ] as const) test(scenario.name,async t=>{
  const real=globalThis.fetch
  const publicQueries:string[]=[], unexpectedRequests:string[]=[]
