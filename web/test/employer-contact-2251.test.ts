@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { verifyContact } from '../lib/discover/enrich.ts'
+import type { SeenPage } from '../lib/discover/agent.ts'
 import { htmlToText } from '../lib/scan/fetch-page.ts'
 import { seenPage } from '../lib/search/hermes-search.ts'
 import { readThroughPublicReader } from '../lib/search/public-reader.ts'
@@ -128,4 +129,64 @@ test('#2251 keeps a parent-domain mailbox on the buyer\'s named subsite director
   const candidate = { domain: 'secondary.board.example', person: 'Jordan Lane', title: 'Principal', person_source_url: own, email: 'lanej@board.example', email_source_url: own, linkedin_url: null }
   const page = { url: own, title: 'Staff', page_age: null, text: 'Lakeside Catholic Secondary School. Jordan Lane Principal LaneJ@board.example.' }
   assert.equal(verifyContact(lead, candidate, new Map([[own, page]])).email, 'lanej@board.example')
+})
+
+for (const title of [null, 'Chief Executive Officer']) test(`#2251 rejects a named outside employer with ${title ?? 'no proposed role'}`, () => {
+  const url = 'https://north-university.example/team'
+  const lead = { company: 'North University', domain: 'north-university.example', person: null } as never
+  const candidate = { domain: 'north-university.example', person: 'Alex Ellis', title, person_source_url: url, email: 'alex@west.example', email_source_url: url, linkedin_url: null }
+  const page = { url, title: 'Our Team', page_age: null, text: 'Alex Ellis is Chief Executive Officer of West Institute. alex@west.example' }
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, null)
+})
+
+test('#2251 keeps the buyer mailbox despite a structured namesake at another employer', () => {
+  const url = 'https://harbourhr.example/contact'
+  const lead = { company: 'Harbour HR', domain: 'harbourhr.example', person: null } as never
+  const candidate = { domain: 'harbourhr.example', person: 'Taylor Reed', title: 'Owner', person_source_url: url, email: 'taylor@taylorreed.example', email_source_url: url, linkedin_url: null }
+  const page = { url, title: 'Harbour HR', page_age: null, text: 'Harbour HR. Taylor Reed, Owner. taylor@taylorreed.example.', structured_contacts: [{ name: 'Taylor Reed', role: 'Director', employer: 'West Institute', email: 'taylor@west.example' }] }
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, 'taylor@taylorreed.example')
+})
+
+for (const title of [null, 'Director']) test(`#2251 retains employer evidence through a ${title ? 'titled' : 'roleless'} profile fallback`, () => {
+  const own = 'https://north-university.example/team'
+  const bio = 'https://directory.example/people/alex-ellis'
+  const profile = 'https://www.linkedin.com/in/alex-ellis/'
+  const lead = { company: 'North University', domain: 'north-university.example', person: null } as never
+  const candidate = { domain: 'north-university.example', person: 'Alex Ellis', title, person_source_url: bio, email: 'alex@west.example', email_source_url: own, linkedin_url: null }
+  const page = { url: own, title: 'Our Team', page_age: null, text: 'Alex Ellis alex@west.example' }
+  const biography = { url: bio, title: 'Directory', page_age: null, text: 'Alex Ellis is a Director at West Institute. alex@west.example' }
+  const headline = title ? 'Alex Ellis - Director - North University | LinkedIn' : 'Alex Ellis - North University | LinkedIn'
+  const linked = { url: profile, title: headline, search_title: headline, page_age: null, text: null }
+  assert.equal(verifyContact(lead, candidate, new Map<string, SeenPage>([[own, page], [bio, biography], [profile, linked]])).email, null)
+})
+
+test('#2251 keeps an address outside an external section for a namesake', () => {
+  const url = 'https://harbourhr.example/contact'
+  const lead = { company: 'Harbour HR', domain: 'harbourhr.example', person: null } as never
+  const candidate = { domain: 'harbourhr.example', person: 'Taylor Reed', title: 'Owner', person_source_url: url, email: 'taylor@taylorreed.example', email_source_url: url, linkedin_url: null }
+  const html = '<title>Harbour HR</title><h2>Our team</h2><p>Taylor Reed Owner taylor@taylorreed.example</p><h2>Partners</h2><p>Taylor Reed taylor@west.example</p>'
+  const page = seenPage(url, { ...htmlToText(html), retrievedAt: 1 })
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, 'taylor@taylorreed.example')
+})
+
+test('#2251 keeps a buyer address when a namesake bio identifies another employer', () => {
+  const url = 'https://harbourhr.example/contact'
+  const lead = { company: 'Harbour HR', domain: 'harbourhr.example', person: null } as never
+  const candidate = { domain: 'harbourhr.example', person: 'Taylor Reed', title: 'Owner', person_source_url: url, email: 'taylor@taylorreed.example', email_source_url: url, linkedin_url: null }
+  const page = { url, title: 'Harbour HR', page_age: null, text: 'Taylor Reed Owner taylor@taylorreed.example. Taylor Reed is Director at West Institute. taylor@west.example' }
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, 'taylor@taylorreed.example')
+})
+
+test('#2251 a department after a role is not contrary employer evidence', () => {
+  const url = 'https://harbourhr.example/contact'
+  const lead = { company: 'Harbour HR', domain: 'harbourhr.example', person: null } as never
+  const candidate = { domain: 'harbourhr.example', person: 'Taylor Reed', title: 'Director', person_source_url: url, email: 'taylor@taylorreed.example', email_source_url: url, linkedin_url: null }
+  const page = { url, title: 'Harbour HR', page_age: null, text: 'Taylor Reed is Director of Engineering. taylor@taylorreed.example' }
+  assert.equal(verifyContact(lead, candidate, new Map([[url, page]])).email, 'taylor@taylorreed.example')
+})
+
+test('#2251 reads a complete speaker heading after malformed heading markup', () => {
+  const html = '<h2>Program<h2>Speakers</h2><p>Alex Collins alexcollins@west-lab.example</p><h2>Travel</h2><p>Schedule and directions.</p>'
+  const page = htmlToText(html)
+  assert.deepEqual(page.heading_sections, [{ heading: 'Speakers', text: 'Alex Collins alexcollins@west-lab.example' }])
 })

@@ -1,4 +1,5 @@
-import { jsonLdBodies, stripHtml, visibleHtml } from '../page-markup.ts'
+import { htmlHeadings, jsonLdBodies, stripHtml, visibleHtml } from '../page-markup.ts'
+import { sectionEvidence } from '../section-evidence.ts'
 import { publicPeople } from '../contacts/public-schema.ts'
 import { isPeopleNavigationPath } from '../search/people-pages.ts'
 import { reserveScanSpend, unitCostUsd } from './spend-cap.ts'
@@ -307,17 +308,7 @@ export function htmlToText(html: string, includeEmailLinks = false): { text: str
       } catch { return whole }
     }) : body
   const text = decode(stripHtml(content)).replace(/\s+/g, ' ').trim()
-  const headings = [...content.matchAll(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1\s*>/gi)]
-  const ends = new Array<number>(headings.length), stack: number[] = []
-  for (let i = headings.length - 1; i >= 0; i--) {
-    while (stack.length && Number(headings[stack[stack.length - 1]][1]) > Number(headings[i][1])) stack.pop()
-    ends[i] = stack.length ? headings[stack[stack.length - 1]].index! : content.length
-    stack.push(i)
-  }
-  const heading_sections = headings.map((h, i) => {
-    const section = content.slice(h.index! + h[0].length, ends[i])
-    return { heading: decode(stripHtml(h[2])).replace(/\s+/g, ' ').trim(), text: decode(stripHtml(section)).replace(/\s+/g, ' ').trim() }
-  }).filter(section => section.heading && section.text)
+  const heading_sections = sectionEvidence(content, htmlHeadings(content), value => decode(stripHtml(value)).replace(/\s+/g, ' ').trim())
   return { text, title: title.replace(/\s+/g, ' ').trim().slice(0, 300), published: publishedDate(html), structured: ldJsonBlocks(html), heading_sections }
 }
 

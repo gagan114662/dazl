@@ -12,6 +12,7 @@ import { publishedEmail, type DiscoveredLead, type DiscoverUsage, type SeenPage 
 import { retryingProviderFetch, type ProviderRetryOptions } from '../llm/provider-retry.ts'
 import { isPeoplePageExact } from '../search/people-pages.ts'
 import { NEW_LEADER_CONTACT_RULE } from './new-leader-plan.ts'
+import { externalHeading } from '../section-evidence.ts'
 
 export const ENRICH_MODEL = process.env.DAZL_DISCOVER_ENRICH_MODEL?.trim() || 'claude-haiku-5-5'
 // US$ per million tokens for the default small model, and per web search.
@@ -526,22 +527,32 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     : ownPage(url)&&isPeoplePageExact(url??'')
   const schemaPerson=person&&isPersonName(person)&&title&&schemaPeople(candidate.person_source_url).some(record=>samePerson(person,record.name)&&record.role&&containsPhrase(record.role.replace(/&/g,' and '),title.replace(/&/g,' and '))&&!/\b(?:former|retired|emeritus|assistant to)\b/i.test(record.role)&&schemaEmployer(record.employer,candidate.person_source_url))
   // A company page can publish a partner's mailbox; proximity alone does not override explicit contrary employment evidence.
-  const otherEmployer=(url:string|null,buyer:string)=>{
+  const otherEmployer=(url:string|null,buyer:string,address:string)=>{
     const page=url?seen.get(url):undefined
     if(!page)return false
-    const external=/^(?:(?:our|industry|external|guest|featured)\s+)*(?:partners?|clients?|speakers?|collaborators?|advisory\s+board(?:\s+members?)?|board\s+guests?)(?:\s*[:|–—-]|\s*$)/i
-    if(page.title&&external.test(page.title)&&page.text&&containsPhrase(page.text,buyer))return true
-    if(page.heading_sections?.some(section=>external.test(section.heading)&&containsPhrase(section.text,buyer)))return true
-    if(schemaPeople(url).some(record=>samePerson(buyer,record.name)&&!!record.employer&&!containsPhrase(record.employer,buyer)&&!schemaEmployer(record.employer,url)))return true
+    const bound=(text:string)=>addressBesideName(text,buyer,address)&&printedForBuyer(text,buyer,address)
+    if(page.heading_sections?.some(section=>externalHeading(section.heading)&&bound(section.text)))return true
+    if(page.title&&externalHeading(page.title)&&page.text&&bound(page.text))return true
+    if(schemaPeople(url).some(record=>samePerson(buyer,record.name)&&record.email?.toLowerCase()===address&&!!record.employer&&!containsPhrase(record.employer,buyer)&&!schemaEmployer(record.employer,url)))return true
     if(!page.text)return false
     const role=title?.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')
-    const pattern=role?new RegExp(`\\b${role}\\s+(?:at|with|for)\\s+(?:the\\s+)?([^.;\\n]{2,120})`,'i'):null
-    const stated=/^\s*(?:is\s+(?:an?\s+)?(?!former\b|retired\b|emeritus\b)(?:[\p{L}\d'’-]+\s+){1,8}(?:at|with|for)|works\s+(?:at|for)|is\s+employed\s+by)\s+(?:the\s+)?([^.;\n]{2,120})/iu
-    return [...aroundName(page.text,buyer,300)].some(({after})=>{
-      const sentence=after.split(/(?<=[.!?])\s+/u)[0]
-      const match=pattern?.exec(sentence)??stated.exec(sentence)
-      if(!match)return false
-      const employer=match[1].split(/\s+(?:and|or)\s+|[,|]/i)[0].trim()
+    const pattern=role?new RegExp(`\\b${role}\\s+(at|with|for|of)\\s+(?:the\\s+)?([^.;\\n]{2,120})`,'i'):null
+    const stated=/^\s*(?:is\s+(?:an?\s+)?(?!former\b|retired\b|emeritus\b)(?:[\p{L}\d'’-]+\s+){1,8}(at|with|for|of)|works\s+(at|for)|is\s+employed\s+(by))\s+(?:the\s+)?([^.;\n]{2,120})/iu
+    const addresses=/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g
+    return [...aroundName(page.text,buyer,300)].some(({before,after})=>{
+      const next=[...after.toLowerCase().matchAll(addresses)][0]
+      const previous=[...before.toLowerCase().matchAll(addresses)].at(-1)
+      if(next?next[0]!==address:previous?.[0]!==address)return false
+      const sentence=(next?after.slice(0,next.index):after).split(/(?<=[.!?])\s+/u)[0]
+      const direct=pattern?.exec(sentence),description=direct?null:stated.exec(sentence)
+      const relation=direct?.[1]??description?.[1]??description?.[2]??description?.[3]
+      const employer=(direct?.[2]??description?.[4]??'').split(/\s+(?:and|or)\s+|[,|]/i)[0].trim()
+      if(!employer)return false
+      if(relation?.toLowerCase()==='of'){
+        const label=address.split('@')[1]?.split('.')[0]??''
+        const words=fold(employer).match(/[a-z0-9]+/g)??[]
+        if(!(label.length>=3&&containsPhrase(employer,label))&&!words.some(word=>LEGAL_FORM.includes(word)))return false
+      }
       const first=[...employer][0]
       return !!first&&first===first.toUpperCase()&&first!==first.toLowerCase()&&!schemaEmployer(employer,url)
     })
@@ -609,16 +620,16 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
   })()
   // Owner decision 2026-12-11: with no verified role and no LinkedIn match, a person is still a contact when the company's own
   // website prints an address that carries their own name. The role stays blank ("contact found, role not confirmed").
-  // The address must be printed on a page that was read on the company's own domain, be on that domain, and not be a shared or
-  // role inbox. Its local part must carry the surname (samina.sial@, ssial@); a first-name address (samina@) counts only when a
-  // page of the company's own site prints the full name. A guessed address is on no page, so it never passes.
+  // The address must be printed on the company's own page and not be a shared or role inbox. A cross-domain business
+  // address also needs the person beside it and is refused when its entry identifies an outside employer. A name-bearing
+  // mailbox needs the surname or a full name on the site; otherwise the printed address must be adjacent to the name.
   const ownNameEmail = (() => {
     if (verifiedPerson || profilePerson || !person || !isPersonName(person) || !candidate.email || !ownPage(candidate.email_source_url)) return null
     const address = candidate.email.trim().toLowerCase(), [local, addressDomain] = address.split('@')
     const source = seen.get(candidate.email_source_url!)?.text
     if (!local || !addressDomain || !source || !printedForBuyer(source, person, address)) return null
     // A consumer mailbox is never a work email, and another employer's contact cannot be assigned to this buyer.
-    if (addressDomain !== domain && (CONSUMER_MAIL.test(addressDomain) || !addressBesideName(source, person, address) || otherEmployer(candidate.email_source_url, person) || otherEmployer(candidate.person_source_url, person))) return null
+    if (addressDomain !== domain && (CONSUMER_MAIL.test(addressDomain) || !addressBesideName(source, person, address) || otherEmployer(candidate.email_source_url, person, address) || otherEmployer(candidate.person_source_url, person, address))) return null
     const mailbox = local.split('+')[0].replace(/[._-]/g, '').replace(/\d+$/, '')
     // A desk word anywhere in the address (harbour.team@, sales.oakville@) makes it a desk, whatever "name" it was given.
     if (local.split(/[._+-]/).some(token => isGenericInbox(token + '@' + addressDomain))) return null
@@ -646,7 +657,7 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     const mailbox = local.split('+')[0].replace(/[._-]/g, '').replace(/\d+$/, '')
     const source = seen.get(contact.email_source_url!)?.text
     const structuredEmail=schemaPeople(contact.email_source_url).some(record=>samePerson(buyer,record.name)&&record.email?.toLowerCase()===email&&schemaEmployer(record.employer,contact.email_source_url))
-    if ((addressDomain === domain || (!CONSUMER_MAIL.test(addressDomain ?? '') && !otherEmployer(contact.email_source_url, buyer) && !otherEmployer(contact.person_source_url, buyer))) && !isGenericInbox(mailbox) && !roleMailbox(mailbox, contact.title) &&
+    if ((addressDomain === domain || (!CONSUMER_MAIL.test(addressDomain ?? '') && !otherEmployer(contact.email_source_url, buyer, email) && !otherEmployer(candidate.person_source_url, buyer, email) && !otherEmployer(contact.person_source_url, buyer, email))) && !isGenericInbox(mailbox) && !roleMailbox(mailbox, contact.title) &&
       ((source && printedForBuyer(source, buyer, email) && (addressBesideName(source, buyer, email) || (!elsewhere && addressDomain === domain && addressInPersonBlock(source, buyer, email)))) || structuredEmail)) return { ...contact, email }
   }
   return { ...contact, email: null, email_source_url: null }
