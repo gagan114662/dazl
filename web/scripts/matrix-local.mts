@@ -4,7 +4,7 @@
 // PASS/FAIL. The DEFINITIONS differ in places (see the footer the table prints), so compare a local row with a local row: run it
 // BEFORE a change and AFTER it, and show both in the PR.
 //
-//   cd web && npm run matrix:local -- [--cases toronto-dental,berlin-fintech] [--contacts] [--apollo-budget N] [--dry] [--json] [--timeout 300]
+//   cd web && npm run matrix:local -- [--cases toronto-dental,berlin-fintech] [--contacts] [--apollo-budget N] [--dry] [--json] [--timeout seconds]
 //        [--cap 0.50] [--env-file ~/.config/hermes/dazl_matrix.env] [--matrix path/to/matrix.json] [--out dir]
 //
 // --claude runs every model and web-search turn through `claude -p` on the operator's claude.ai subscription (scripts/claude-local.mts).
@@ -74,7 +74,10 @@ const capReq = opt('cap') === undefined ? HARD_CAP : Number(opt('cap'))
 const fileCap = Number(matrix.thresholds?.per_case_confirm_cap_usd ?? HARD_CAP)
 const cap = Math.min(capReq, fileCap, HARD_CAP)
 if (!(cap > 0 && cap <= HARD_CAP)) refuse(`the per-case cap must be a number above 0 and at most US$${HARD_CAP} (--cap ${opt('cap') ?? '-'}, matrix file ${matrix.thresholds?.per_case_confirm_cap_usd ?? '-'}). Not running.`)
-const timeoutS = Number(opt('timeout') ?? 300)
+// A subscription CLI takes 3 to 18 seconds a question, so in --claude and --codex one company's research can outlast five minutes
+// (a Dubai case of 2026-12-22 researched one company for about 260 seconds). Those modes give a case ten minutes; the 100 turns a
+// case may use (scripts/codex-local.mts TURNS_PER_CASE) bound what it uses.
+const timeoutS = Number(opt('timeout') ?? (localCli ? 600 : 300))
 if (!Number.isFinite(timeoutS) || timeoutS <= 0) refuse('--timeout must be a number of seconds above 0. Not running.')
 const thresholds: MatrixThresholds = { ...matrix.thresholds, per_case_confirm_cap_usd: cap }
 
@@ -240,8 +243,9 @@ const results: CaseResult[] = []
 let crashed = false
 for await (const r of runMatrixCases(cases, async c => {
   const tenantId = tenantOf(c)
+  personal?.startCase()
   const before = personal?.usage()
-  if (chatgpt) process.env.DAZL_CHATGPT_TEST_USERS = tenantId
+  if (chatgpt) { process.env.DAZL_CHATGPT_TEST_USERS = tenantId; process.env.DAZL_SEARCH_FLAT_PLAN_QUESTIONS ||= '36' }
   let scanId: string | undefined
   let candidates: Parameters<NonNullable<RunDeps['onApolloEvidence']>>[0] | undefined
   let run: typeof runJob | undefined
@@ -299,7 +303,7 @@ const outDir = path.resolve(expand(opt('out') ?? process.env.MATRIX_OUT ?? path.
 mkdirSync(outDir, { recursive: true })
 const stamp = `${new Date().toISOString().slice(0, 10)}-${commit}-${Date.now().toString(36)}`
 writeFileSync(path.join(outDir, `${stamp}.txt`), (modeLine ? modeLine + '\n' : '') + table + '\n')
-if (flag('json') || stopped || localCli) writeFileSync(path.join(outDir, `${stamp}.json`), JSON.stringify({ commit, date, engine, receipts, ...(localCodex ? { codex_model: flag('luna') ? 'gpt-6-luna' : 'cli-default' } : {}), ...(claude ? { claude_model: claude.model, claude_effort: claude.effort, claude_cli_version: claude.version, timeout_s: timeoutS, claude_usage: { ...claude.turn.report(), retried_turns: personal?.retried() } } : {}), mode: claude ? 'claude-cli' : localCodex ? 'codex-cli' : chatgpt ? 'chatgpt' : contacts ? 'contacts' : 'budget', cap_usd: cap, thresholds, planned_cases: cases.length, ...(stopped ? { stopped } : {}), results }, null, 2))
+if (flag('json') || stopped || localCli) writeFileSync(path.join(outDir, `${stamp}.json`), JSON.stringify({ commit, date, engine, receipts, timeout_s: timeoutS, ...(localCodex ? { codex_model: flag('luna') ? 'gpt-6-luna' : 'cli-default' } : {}), ...(claude ? { claude_model: claude.model, claude_effort: claude.effort, claude_cli_version: claude.version, claude_usage: { ...claude.turn.report(), retried_turns: personal?.retried() } } : {}), mode: claude ? 'claude-cli' : localCodex ? 'codex-cli' : chatgpt ? 'chatgpt' : contacts ? 'contacts' : 'budget', cap_usd: cap, thresholds, planned_cases: cases.length, ...(stopped ? { stopped } : {}), results }, null, 2))
 console.log(`engine: ${engine}`)
 if (claude) console.log(modeLine)
 console.log(table)

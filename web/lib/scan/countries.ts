@@ -342,3 +342,16 @@ export function regionOf(segment: string): string | null {
 export const regionsIn = (text: string): string[] => [...new Set(text.split(',').map(regionOf).filter((x): x is string => !!x))]
 // A region implies its country: Ontario is Canada, New York is the United States, Scotland is the United Kingdom.
 export const countryOfRegion = (r: string): string => (r.startsWith('CA-') ? 'CA' : r.startsWith('GB-') ? 'GB' : 'US')
+
+// State and province codes can imply a country in a postal address. The constituent-country aliases are not postal codes.
+const postalRegionCountries = new Set([...Object.keys(US_STATES), ...Object.values(CA_PROV)].flatMap(code => {
+  const region = regionOf(code)
+  return region ? [countryOfRegion(region)] : []
+}))
+
+export function countryOnlyWithPostalRegions(places: readonly string[]): boolean {
+  return places.length > 0 && places.every(place => {
+    const country = resolveSegment(place, true)
+    return country !== null && postalRegionCountries.has(country)
+  })
+}

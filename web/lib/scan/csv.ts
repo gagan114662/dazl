@@ -12,8 +12,10 @@ const cell = (v: unknown): string => {
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }
 
+// Only csvHead carries the BOM, so a file streamed in parts is csvHead once, then csvLines for each part.
+export const csvHead = (columns: CsvColumn[]): string => '﻿' + columns.map(c => cell(c.label)).join(',') + '\r\n'
+export const csvLines = (rows: Record<string, unknown>[], columns: CsvColumn[]): string => rows.map(r => columns.map(c => cell(r[c.key])).join(',') + '\r\n').join('')
+
 export function toCsv(rows: Record<string, unknown>[], columns: CsvColumn[]): string {
-  const head = columns.map(c => cell(c.label)).join(',')
-  const body = rows.map(r => columns.map(c => cell(r[c.key])).join(','))
-  return '﻿' + [head, ...body].join('\r\n') + '\r\n'
+  return csvHead(columns) + csvLines(rows, columns)
 }

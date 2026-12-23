@@ -14,6 +14,8 @@ import { intentSearchPlan } from './intent-search-plan.ts'
 import { PUBLIC_SECTOR_BUYER_POLICY } from './public-sector-policy.ts'
 import { hiringRolePlan, HIRING_CONTACT_RULE, requestAsksForHiring } from './hiring-role-plan.ts'
 import { companyEventPlan, requestAsksForCompanyEvent } from './company-event-plan.ts'
+import { painPostPlan, requestAsksForPainPosts } from './pain-post-plan.ts'
+import { competitorSearchBrief } from '../linkedin-tasks/competitor-targets.ts'
 import { DISCOVERY_SONNET_MODEL, DISCOVERY_SONNET_PRICE as PRICE } from './pricing.ts'
 import { configuredSearchAllowance, createSearchBudget, searchAllowance, type SearchBudget } from './search-budget.ts'
 import { parseDropCounts, missingParserField, type ParseDropCounts } from './parse-drop-counts.ts'
@@ -24,7 +26,7 @@ const MAX_SEARCHES = process.env.DAZL_DISCOVER_SEARCHES
 const MAX_FETCHES = Number(process.env.DAZL_DISCOVER_FETCHES || 12)
 const MAX_CONTINUATIONS = 4
 
-export interface DiscoverInput { query: string; offer?: string | null; today?: Date; maxLeads?: number; maxSearches?: number; maxFetches?: number; exclude?: string[]; excludeAccounts?: { company: string; company_domain: string | null }[]; profile?: DiscoverProfile | null; profileCarried?: boolean; reviewedSignals?: string[]; signalGuidance?: string; market?: SearchMarket }
+export interface DiscoverInput { query: string; offer?: string | null; today?: Date; maxLeads?: number; maxSearches?: number; maxFetches?: number; exclude?: string[]; excludeAccounts?: { company: string; company_domain: string | null }[]; profile?: DiscoverProfile | null; profileCarried?: boolean; reviewedSignals?: string[]; signalGuidance?: string; competitorTargets?: string[]; market?: SearchMarket }
 // The customer's saved buyer profile for this play, in their own words. One they reviewed for THIS search narrows the request; the
 // request's own words win where they differ. One carried over unreviewed from an earlier search (profileCarried, #1579) is background
 // only: a new typed request for other buyers ran beside "Toronto agencies hiring an SDR" on production and found nothing, twice.
@@ -69,11 +71,11 @@ export interface DiscoverUsage { input_tokens: number; output_tokens: number; ca
 // refuses its second read of the same page (production 2026-12: a job board answered the reader and refused the next request).
 // read_at: when the reader read the page, in milliseconds since the epoch; a typed time at that moment is the page's render stamp.
 // read_url: the address the reader's redirects ended on, when they moved it.
-export interface SeenPage { url: string; title: string | null; page_age: string | null; text: string | null; lined?: string; navigation_links?: string[]; navigation_hints?: import('../scan/fetch-page.ts').NavigationHint[]; job_links?: import('../scan/fetch-page.ts').JobLink[]; search_title?:string; search_snippet?: string; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[]; structured?: string[]; read_at?: number; read_url?: string }
+export interface SeenPage { url: string; title: string | null; page_age: string | null; text: string | null; lined?: string; navigation_links?: string[]; navigation_hints?: import('../scan/fetch-page.ts').NavigationHint[]; job_links?: import('../scan/fetch-page.ts').JobLink[]; search_title?:string; search_snippet?: string; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[]; shared_mailboxes?: string[]; structured?: string[]; read_at?: number; read_url?: string }
 export interface DiscoverResult { leads: DiscoveredLead[]; usage: DiscoverUsage; stop: string; model: string; note: string | null; seen: SeenPage[]; parse_counts?: ParseDropCounts }
 
 // #1589, #1590, #1592: the hiring, new-person-in-role and company-event rules apply only when the request asks for that signal.
-const systemFor = ({ hiring, newLeader, event }: { hiring: boolean; newLeader: boolean; event: boolean }): string => `You find sales leads for a seller. You are given what the seller sells and who they want to find.
+const systemFor = ({ hiring, newLeader, event, painPost }: { hiring: boolean; newLeader: boolean; event: boolean; painPost: boolean }): string => `You find sales leads for a seller. You are given what the seller sells and who they want to find.
 
 A lead is a real company (or a named person at one) that matches the request AND shows a recent, dated sign that it may need what the seller sells. The sign is whatever the request asks for: hiring, funding, a new leader, an expansion or new location, a public post, and so on.
 
@@ -82,7 +84,7 @@ How to work:
 - Search for the signal first, in the place and industry the request names. Dated pages make the best proof: news items, press releases, dated blog or social posts, job postings, permit and registry records. Search in the local language too when the place calls for it.
 - Check buyer fit before researching contacts or counting an organization toward the result target. ${PUBLIC_SECTOR_BUYER_POLICY}
 ${intentSearchPlan()}
-- For each candidate, open the page that proves the signal. Use the date printed on that page for the event. A company's own page often announces something without a date: then look for a dated page about the same event and use that as the proof. If no page prints a date, set signal_date to null; never estimate one. When a page gives an age instead of a date ("Posted 4 days ago"), work the calendar date out from today's date and use it. For a job posting use the date it was posted. For a news item or press release that is itself the announcement, its printed publication date is the date.
+${painPost ? painPostPlan() + '\n' : ''}- For each candidate, open the page that proves the signal. Use the date printed on that page for the event. A company's own page often announces something without a date: then look for a dated page about the same event and use that as the proof. If no page prints a date, set signal_date to null; never estimate one. When a page gives an age instead of a date ("Posted 4 days ago"), work the calendar date out from today's date and use it. For a job posting use the date it was posted. For a news item or press release that is itself the announcement, its printed publication date is the date.
 - A lead with a dated proof page is worth far more to the seller than one without. Prefer companies whose signal you can date, and spend a search on dating a strong candidate before adding an undated one.
 - evidence_url must be a page you opened or one that appeared in your search results, and the company's name must be on it.
 - evidence_quote is the sentence on the proof page that states the event itself, copied word for word, 300 characters at most. A job posting usually has no such sentence: there, evidence_quote is the posting's own title line exactly as the page prints it (the role, with the place when it stands on the same line), never a sentence of your own such as "X is hiring a Y". A line that only describes the company (its services, its address, its opening hours) is not a quote for the event. Write signal as one short line that says what that sentence says, keeping the sentence's own words for what happened and its numbers and names. Leave out of signal any detail the proof page does not state.
@@ -212,6 +214,7 @@ export function userMessage(input: DiscoverInput, today: string, max: number): s
     input.profileCarried === true && profile.length ? 'The request above is the whole search: it decides who to look for, where, and which signal.' : '',
     ...profile, marketHint,
     input.reviewedSignals?.length ? 'REVIEWED SIGNALS TO LOOK FOR: ' + JSON.stringify(input.reviewedSignals) : '',
+    competitorSearchBrief(input.competitorTargets),
     input.signalGuidance ?? '',
     input.profile?.carry_exclude?.length ? `Mandatory exclusions (apply even when the profile above is background): ${input.profile.carry_exclude.map(c => str(c, 200)).filter(Boolean).join('; ')}` : '',
     excluded.length ? `Already found, do not return these companies again: ${excluded.join('; ')}. A bare name excludes every result with that name. A website entry alone excludes only that organisation, not a namesake with a different own website.` : '',
@@ -230,7 +233,7 @@ export async function discoverLeads(input: DiscoverInput, deps: { apiKey: string
   const today = (input.today ?? new Date()).toISOString().slice(0, 10)
   const user = userMessage(input, today, max)
   const signals = [input.query, input.reviewedSignals] as const
-  const SYSTEM = systemFor({ hiring: requestAsksForHiring(...signals), newLeader: requestAsksForNewLeader(...signals), event: requestAsksForCompanyEvent(...signals) })
+  const SYSTEM = systemFor({ hiring: requestAsksForHiring(...signals), newLeader: requestAsksForNewLeader(...signals), event: requestAsksForCompanyEvent(...signals), painPost: requestAsksForPainPosts(...signals) })
   const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: 'user', content: user }]
   const usage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, searches: 0, requests: 0 }
   let text = '', stop = 'unknown', model = DISCOVER_MODEL

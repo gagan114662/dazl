@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import type { CheckedLead } from '../lib/discover/check.ts'
 import { htmlToText } from '../lib/scan/fetch-page.ts'
-import { seenPage } from '../lib/search/hermes-search.ts'
+import { listedLead, seenPage } from '../lib/search/hermes-search.ts'
 import { QUALIFY_BAR, promptLedger, qualifyCompany, researchBuyer } from '../lib/search/buyer-research-agent.ts'
 
 const url = 'https://capetents.example/about'
@@ -83,7 +83,7 @@ test('the search asks the qualify question unless the operator switches it off, 
   // Whether it was asked, and why not, is in the run report, so a search with no profile-fit grades says why.
   assert.match(search, /\.\.\.\(qualifyState \? \{ qualify: qualifyState \} : \{\}\)/)
   assert.match(fs.readFileSync(new URL('../lib/scan/runner.ts', import.meta.url), 'utf8'), /\.\.\.\(run\.qualify \? \{ qualify: run\.qualify \} : \{\}\)/)
-  assert.match(search, /qualify:qualifyOn\?prompt=>analyze\(prompt,deps\.signal,usage,deps\.maxUsd\?\?1,'buyer_qualify',0,\{beforeRetry\}\):undefined/)
+  assert.match(search, /qualify:qualifyOn\?prompt=>answered\(analyze\(prompt,deps\.signal,usage,deps\.maxUsd\?\?1,'buyer_qualify',0,\{beforeRetry\}\)\):undefined/)
   assert.match(search, /return contract\?\.qualify === 'v1' \? 'on' : 'off:gateway_without_qualify_v1'/)
   assert.match(search, /responseKind === 'buyer_qualify' && contract\.qualify !== 'v1'\) throw new Error\('qualify_unavailable'\)/)
 })
@@ -229,4 +229,50 @@ test('the pages shown to the model never start or end inside a sentence', async 
   assert.ok(shown.includes('Harbour Kitchen runs two busy restaurants in Cape Town.'))
   const sentences = new Set(lined.split(/\n|(?<=\.) /))
   assert.deepEqual(shown.split(/\n|(?<=\.) /).filter(l => l && !l.startsWith('[separate') && l !== 'source excerpt]' && !sentences.has(l)), [])
+})
+
+// #2259, a new customer's first search: 11 of its 16 research-only leads were graded a fit on a confirmed proof page and carried no
+// qualify grade. Every lead of that search came from the business list, which gives each company its website. In a replay of the
+// qualify question on those home pages, the model graded most of them 80 or more on a home page sentence that does not name the
+// company, and such a sentence counted only once the research had found the website again and its address spelt the name. The page
+// below has the shape of those home pages; its company, place and wording are made up.
+test('a company from the business list keeps a grade its listed website backs, and a grade under the bar still cuts nothing (#2259)', async () => {
+  const company = 'Kestrel Electrical Services', site = 'kes-power.example', home = `https://www.${site}/`
+  const said = 'Licensed electricians working across Kingston and nearby towns for over ten years.'
+  const proof = 'Kestrel Electrical Services handles residential and commercial wiring, panel upgrades and EV charger installs.'
+  const local = { location: 'Kingston, Ontario, Canada', offer: 'Bookkeeping for small contractors', roles: ['Owner'] }
+  const page = { url: home, title: `${company} | Electricians in Kingston`, page_age: null, text: `Wired right the first time. ${said} Services Residential Commercial Industrial. ${proof}` }
+  const other = 'kestrel-electric.example', elsewhere = { url: `https://${other}/`, title: company, page_age: null, text: `${company} is a family-run electrical contractor in Kingston.` }
+  const cases = [
+    { name: 'the research found the listed website', listed: site, domain: site, score: 88, kept: true },
+    { name: 'the research found no website', listed: site, domain: null, score: 88, kept: true },
+    { name: 'the research found another website', listed: site, domain: other, score: 88, kept: false },
+    { name: 'found on the web, not on the list', listed: undefined, domain: site, score: 88, kept: false },
+    { name: 'under the bar', listed: site, domain: site, score: 72, kept: false },
+  ]
+  for (const c of cases) {
+    const lead = { ...seed(company, ''), evidence_url: home, ...(c.listed ? { listed_site: c.listed } : {}) } as CheckedLead
+    const published: CheckedLead[] = []
+    let turns = 0
+    const checked = await researchBuyer(lead, local, {
+      read: async u => u === home ? page : u === elsewhere.url ? elsewhere : null, search: async () => [], mx: async () => false, publish: row => { published.push(row) },
+      qualify: async () => ({ sells: 'electrical contracting', sells_to: 'homeowners and businesses', verdict: 'MATCH', score: c.score, deciding_quote: said }),
+      ask: async () => { turns++; return { action: 'finish', record: { company, domain: c.domain, evidence_url: home, evidence_quote: proof, signal: proof, why: proof, competitive_relation: 'end_buyer', status: 'not_publicly_found' } } },
+    })
+    assert.equal(turns, 1, `${c.name}: researched, never cut on a sentence that does not name it`)
+    assert.equal(checked.proof, 'confirmed', c.name)
+    assert.equal(checked.domain ?? null, c.domain, `${c.name}: the website the research established`)
+    assert.notEqual(checked.contact_research?.reason, 'qualify_below_bar', c.name)
+    assert.equal(published.at(-1)?.qualification, checked.qualification, c.name)
+    if (c.kept) assert.deepEqual(checked.qualification, { verdict: 'MATCH', score: 88, quote: said, url: home, sells: 'electrical contracting', sells_to: 'homeowners and businesses' }, c.name)
+    else assert.equal(checked.qualification, undefined, c.name)
+  }
+})
+
+test('a company taken from the business list carries the website the list gives it, unproven', () => {
+  const row = { id: 'ovt-1', name: 'Kestrel Electrical Services', category: 'electrician', website: 'http://www.kes-power.example/', own_site: true, listed_email: null,
+    listed_phone: null, address: null, city: 'Kingston', region: 'ON', country: 'CA', locations: 1, sources: ['meta'] }
+  const lead = listedLead(row)
+  assert.equal(lead.listed_site, 'kes-power.example')
+  assert.equal(lead.domain, null, 'the research still establishes the website before it is the company\'s')
 })

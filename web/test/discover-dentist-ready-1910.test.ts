@@ -1,3 +1,4 @@
+import { acceptedMailbox } from './helpers/mailbox-evidence.ts'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { discoverApprove, discoverContact, discoverSources, discoverState, PAGE_PROVEN_EMAIL_LABEL } from '../lib/discover/card.ts'
@@ -15,11 +16,12 @@ const lead = (mailbox: string) => ({
   enrichments: [
     { kind: 'person', connector: 'discover', value: 'Dana Ruiz, Dentist', source_url: source },
     { kind: 'email', connector: 'discover', value: `${mailbox}@cedar.example`, source_url: source, label: PAGE_PROVEN_EMAIL_LABEL },
+    acceptedMailbox(`${mailbox}@cedar.example`),
   ],
 })
 
 for (const mailbox of ['drruiz', 'dr.ruiz', 'dr_ruiz', 'dr-ruiz']) {
-  test(`#1910: a published ${mailbox} address makes the named dentist Ready`, () => {
+  test(`#1910: an accepted ${mailbox} address makes the named dentist Ready`, () => {
     const row = lead(mailbox)
     assert.equal(discoverState(row), 'ready_email')
     assert.deepEqual(discoverApprove(row), { ok: true })

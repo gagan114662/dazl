@@ -1,3 +1,4 @@
+import { routedDomain } from './helpers/mailbox-evidence.ts'
 // Contact depth (product call 2026-12-14): a small local business's own published inbox (info@, hello@ ...) read on its own website
 // is its contact when no named person's own address is published. It is said as a company inbox, never as the person's address.
 import test from 'node:test'
@@ -24,12 +25,14 @@ test('published general and office inboxes in different languages stay company c
     assert.equal(route?.value, email, local)
     assert.equal(route?.source_url, site)
     assert.ok(isGenericInbox(email))
-    const contact = lead([person, inbox(email)])
+    const stored = [person, inbox(email)].map(row => ({ ...row, connector: 'discover' }))
+    const enrichments = [...stored, routedDomain('capemetal.example')]
+    const contact = lead([], { enrichments })
     assert.equal(discoverContact(contact as never)?.companyInbox, true)
     assert.equal(discoverContact(contact as never)?.person?.name, 'Sean Williams')
     assert.equal(discoverState(contact as never), 'ready_email')
     for (const hold of [{ event_date: null, date_status: null }, { review_reason: 'source_review_required' }, { quarantined_at: 1 }]) {
-      assert.notEqual(discoverState(lead([person, inbox(email)], hold) as never), 'ready_email')
+      assert.notEqual(discoverState(lead([], { ...hold, enrichments }) as never), 'ready_email')
     }
     assert.equal(companyRouteRow(extractContacts(html, 'https://other.example/contact', 'capemetal.example'), 'capemetal.example', 1, '2026-12-14'), null)
     assert.equal(companyRouteRow(extractContacts(html.replace('capemetal.example','other.example'), site, 'capemetal.example'), 'capemetal.example', 1, '2026-12-14'), null)
@@ -50,10 +53,22 @@ test('the company inbox is the email when no named person\'s own address is publ
   assert.equal(none?.person, null, 'nobody is made up')
 })
 
-test('the named person\'s own address always wins over the company inbox', () => {
+test('the named person\'s own address wins over a different company inbox', () => {
   const c = discoverContact(lead([person, inbox(), { kind: 'email', value: 'sean@capemetal.example', source_url: site, label: PAGE_PROVEN_EMAIL_LABEL }]) as never)
   assert.equal(c?.email?.address, 'sean@capemetal.example')
   assert.equal(c?.companyInbox, undefined)
+})
+
+// Owner ruling (#2251): a mailbox the site prints for several named staff and in its footer is the company's, even when it spells
+// one of their names. A lead saved before that ruling may also hold it as the person's own address, from another page.
+test('an address the website read keeps as the company inbox stays the company inbox when it is also stored as the person\'s own', () => {
+  const shared = 'seanwilliams@capemetal.example'
+  const c = discoverContact(lead([person, inbox(shared, 'https://capemetal.example/team'),
+    { kind: 'email', value: shared, source_url: 'https://capemetal.example/', label: PAGE_PROVEN_EMAIL_LABEL }]) as never)
+  assert.equal(c?.email?.address, shared)
+  assert.equal(c?.email?.source, 'https://capemetal.example/team')
+  assert.equal(c?.companyInbox, true)
+  assert.equal(c?.person?.name, 'Sean Williams')
 })
 
 test('an inbox neither at the company\'s own domain nor printed on its own site is not used', () => {
@@ -67,12 +82,15 @@ test('a shared inbox stored any other way is still not a contact (#1250 unchange
   assert.equal(c?.sharedInbox, true)
 })
 
-test('a dated lead with a company inbox can be approved and is ready by email', () => {
-  const l = lead([person, inbox()])
+test('a published company inbox can be Ready without attributing it to a person', () => {
+  const stored = { ...inbox(), connector: 'discover' }
+  const enrichments = [stored, routedDomain('capemetal.example')]
+  const l = lead([], { enrichments })
   assert.deepEqual(discoverApprove(l as never), { ok: true })
   assert.equal(discoverState(l as never), 'ready_email')
-  // Ready still needs a dated reason (#2198): the inbox does not make an undated lead ready
-  assert.notEqual(discoverState(lead([person, inbox()], { event_date: null, date_status: null }) as never), 'ready_email')
+  assert.equal(leadCardSummary(l as never).contactNoPerson, 'info@capemetal.example (company inbox)')
+  assert.equal(discoverState(lead([inbox()]) as never), 'no_contact', 'the company address still needs routing proof')
+  assert.notEqual(discoverState(lead([], { enrichments, event_date: null, date_status: null }) as never), 'ready_email')
 })
 
 test('the card says the address is the company inbox', () => {
@@ -92,15 +110,20 @@ test('the crawl\'s company route is the site\'s own contact inbox, never press, 
 
 // Found on dazl.ai 2026-12-23: five well-matched trades companies print service@, dispatch@ or generalinfo@ on their own site and were
 // saved with no email, because only info@, sales@, office@ and the like were read as an inbox.
-test('the desk a business prints for its customers is its company inbox; private desks and people are not', () => {
-  const read = (local: string, page = site, domain = 'capemetal.example') => companyRouteRow(extractContacts(`<p>Call or write: ${local}@${domain}</p>`, page, 'capemetal.example'), 'capemetal.example', 1, '2026-12-23')?.value ?? null
+test('Batch 5 customer desks count as Ready company inboxes only with positive routing', () => {
+  const read = (local: string, page = site, domain = 'capemetal.example') => companyRouteRow(extractContacts(`<p>Call or write: ${local}@${domain}</p>`, page, 'capemetal.example'), 'capemetal.example', 1, '2026-12-23')
   for (const desk of ['service', 'dispatch', 'generalinfo', 'general.info', 'estimates', 'quotes', 'ventas', 'vertrieb', 'devis', 'segreteria']) {
     const email = `${desk}@capemetal.example`
-    assert.equal(read(desk), email, desk)
+    const published = read(desk)
+    assert.ok(published, desk)
+    assert.equal(published.value, email, desk)
+    assert.equal(published.source_url, site)
     assert.ok(isGenericInbox(email), desk + ' is a desk, never a person')
-    const c = discoverContact(lead([person, inbox(email)]) as never)
-    assert.equal(c?.companyInbox, true, desk)
-    assert.equal(discoverState(lead([person, inbox(email)]) as never), 'ready_email', desk)
+    const stored = [person, inbox(published.value, published.source_url)].map(row => ({ ...row, connector: 'discover' }))
+    const routed = lead([], { enrichments: [...stored, routedDomain('capemetal.example')] })
+    assert.equal(discoverContact(routed as never)?.companyInbox, true, desk)
+    assert.equal(discoverState(routed as never), 'ready_email', desk)
+    assert.equal(discoverState(lead([], { enrichments: stored }) as never), 'no_contact', desk)
   }
   for (const other of ['careers', 'billing', 'support', 'privacy', 'legal', 'accounts', 'service.careers', 'selfservice', 'jason', 'storey', 'shopland', 'noreply']) assert.equal(read(other), null, other)
   assert.equal(read('service', 'https://directory.example/contact'), null, 'printed on another site')

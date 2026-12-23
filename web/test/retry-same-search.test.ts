@@ -16,8 +16,40 @@ test('retry retains the original offer and query, not the current profile', asyn
   // #2124: a failed search whose step lost its answer was not charged to the person, so it runs again like any other failure
   db.prepare('UPDATE scan_jobs SET status=?,error=?').run('failed','accounting_uncertain')
   assert.deepEqual(await retrySearchBody(db,'owner',id),{query:'bakery Mississauga',offer:'Wholesale bread'})
+  // A search saved without an offer (a watch run, an older search) is sent without one, so POST /api/scan gives it the
+  // offer a new search with the same request gets instead of storing the workspace's offer as reviewed for it.
   db.prepare('UPDATE scan_jobs SET error=?,offer=NULL,seller=NULL').run('source_error')
-  await assert.rejects(()=>retrySearchBody(db,'owner',id),/original_offer_missing/)
+  assert.deepEqual(await retrySearchBody(db,'owner',id),{query:'bakery Mississauga'})
+  db.prepare("UPDATE scan_jobs SET offer=''").run()
+  assert.deepEqual(await retrySearchBody(db,'owner',id),{query:'bakery Mississauga'})
+  for (const query of [null, '']) {
+    db.prepare('UPDATE scan_jobs SET query=?,offer=?').run(query,'Wholesale bread')
+    await assert.rejects(()=>retrySearchBody(db,'owner',id),/original_request_missing/,'a search saved without its request has nothing to run again')
+  }
+  db.close()
+})
+
+test('#2124 an older search saved with only its profile line is retried with that line\'s offer, never its website', async () => {
+  const db = new Database(':memory:')
+  db.exec('CREATE TABLE scan_jobs (id TEXT, user_id TEXT, status TEXT, error TEXT, query TEXT, offer TEXT, seller TEXT)')
+  const id='c'.repeat(24)
+  const put=(query:string,seller:string|null)=>{db.prepare('DELETE FROM scan_jobs').run();db.prepare('INSERT INTO scan_jobs VALUES (?,?,?,?,?,?,?)').run(id,'owner','failed','accounting_uncertain',query,null,seller)}
+  put('bakeries in Fixtureville opening a second shop','Wholesale bread - https://bread.example')
+  assert.deepEqual(await retrySearchBody(db,'owner',id),{query:'bakeries in Fixtureville opening a second shop',offer:'Wholesale bread'})
+  // a line too long to be an offer used to reach POST /api/scan whole and be refused; its offer part fits
+  const long = 'Wholesale bread and pastry delivery for independent cafes, hotels and caterers across the region, with same-day orders'
+  put('cafes in Fixtureville',`${long} - https://${'bakery-'.repeat(20)}example.test`)
+  assert.deepEqual(await retrySearchBody(db,'owner',id),{query:'cafes in Fixtureville',offer:long})
+  // a request that names another offer than the recorded line never had one of its own: no offer is sent for it
+  put('Selling CRM setup to bakeries in Fixtureville','Wholesale bread - https://bread.example')
+  assert.deepEqual(await retrySearchBody(db,'owner',id),{query:'Selling CRM setup to bakeries in Fixtureville'})
+  // a recorded line cut inside a parenthesis is not an offer either
+  put('cafes in Fixtureville','Wholesale bread (and pastry')
+  assert.deepEqual(await retrySearchBody(db,'owner',id),{query:'cafes in Fixtureville'})
+  // a revised request is read against the line too: one that names another offer is sent without the line's
+  db.prepare('UPDATE scan_jobs SET error=?,seller=?').run('buyer_intent_unresolved','Wholesale bread - https://bread.example')
+  assert.deepEqual(await retrySearchBody(db,'owner',id,'Selling CRM setup to bakeries in Fixtureville'),{query:'Selling CRM setup to bakeries in Fixtureville'})
+  assert.deepEqual(await retrySearchBody(db,'owner',id,'bakeries in Fixtureville opening a second shop'),{query:'bakeries in Fixtureville opening a second shop',offer:'Wholesale bread'})
   db.close()
 })
 

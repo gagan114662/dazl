@@ -35,7 +35,8 @@ export interface RecoveryReport {
   outcome: 'target' | 'coverage_limit' | 'admission_limit' | 'time_limit' | 'source_unavailable' | 'budget_limit' | 'interrupted'
 }
 
-// Only the stored Leads verdict counts towards the target. These other
+// Only the stored Leads verdict counts towards the target, read before the scan
+// saves mail routing (lib/discover/card.ts discoverStateBeforeRouting). These other
 // indicators choose an order for the remaining sources, never change a grade.
 export function recoveryReason(stored: DiscoverCounts | null, seen: {
   proposals: number; accepted: number; datedNeeded: boolean

@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3'
+import { NO_CONFIRMED_WORK_EMAIL } from './work-mailbox.ts'
 import { sequenceAnalytics } from './sequences.ts'
 import { evidenceStateOf } from './evidence-state.ts'
 import { currentnessHeld, leadWindowHeld, windowHeld } from './currentness.ts'
@@ -8,7 +9,7 @@ import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
 import { companyFirstResults } from '../scan/company-first-results.ts'
 import { enrichState } from '../scan/enrichment.ts'
 import { reviewIsActionable, uncheckableCause } from '../lead-state.ts'
-import { discoverCounts, discoverLinkedIn, type DiscoverCounts } from '../discover/card.ts'
+import { discoverApprove, discoverCounts, discoverLinkedIn, discoverRoleUnconfirmed, type DiscoverCounts } from '../discover/card.ts'
 import { DISCOVER_LEAD_COLUMNS, discoverNoTable, discoverStatesFromRows, discoverStatesOfDb, discoverStoredSql, type DiscoverStoredRow } from '../discover/state-db.ts'
 import { buyerUnreachable, buyerUnreachableFrom, buyerReachSql, noTable, type ReachRow } from '../people/buyer-reach.ts'
 import { listQual, publicPostNext } from '../run-status.ts'
@@ -17,8 +18,8 @@ import { approveBlockReason, manualDraftBlockReason, sendBlockReason } from './s
 import { readAccountZone } from '../account-zone.ts'
 
 import { enrichmentsForLeads } from '../connectors/store.ts'
-import { legacyMailboxRefusals } from './lead-hold.ts'
-import { publishedEmail } from './published-email.ts'
+import { legacyMailboxStates } from './lead-hold.ts'
+import { eventDayVerified } from '../scan/scoreboard.ts'
 import { SEARCH_FORM_HREF } from '../search-entry.ts'
 
 // One row per search (a scan job is a campaign, as in the Outreach analytics): discovery -> qualification -> contact ->
@@ -43,11 +44,11 @@ export interface Campaign {
   // research or heldResearch (its window, an uncheckable cause) keeps that verdict. No check a person can do releases them, so they are
   // never "needs your review", and the next step names them all (live check on prod 23c6533: "2 research-only leads" beside 3 held).
   // A lead from the new engine (source_kind 'discover') is counted by its ONE state (lib/discover/card.ts discoverState), never by the rules
-  // above: ready (by email or on LinkedIn) is in sourceChecked, review in needsReview, research in research, rejected in rejected, and
+  // above: ready by work email is in sourceChecked, review in needsReview, research in research, rejected in rejected, and
   // noContact holds the ones whose proof is fine but nobody can be reached yet. discover = those leads' own counts, as every page says them.
   qualification: { sourceChecked: number; confirmedByYou: number; needsReview: number; research: number; unverified: number; held: number; heldResearch: number; heldResearchSourceChecked: number; rejected: number; heldByChecks?: number; noContact?: number; discover?: DiscoverCounts }
-  // withContact: any live lead with a stored contact. readyWithContact: of those, the qualified ones (source-checked
-  // or confirmed by you) whose timing is not held. draftable: leads every draft gate accepts right now, not yet drafted.
+  // withContact includes manual discovery routes but not an unconfirmed address. Legacy scans still use their stored contacts.
+  // draftable excludes leads already drafted, even if they are still Ready.
   // linkedinOnly (#1583): leads Approve cannot draft an email for, whose named person's own LinkedIn profile is known and whose proof
   // holds - the card offers "Message on LinkedIn" (lib/discover/card.ts discoverLinkedIn). The user writes and sends that message.
   contact: { withContact: number; readyWithContact: number; draftable: number; linkedinOnly?: number }
@@ -132,8 +133,8 @@ export function listCampaigns(db: Database.Database, tenantId: string, limit = 1
     const n = (sql: string, ...a: unknown[]) => (db.prepare(sql).get(...a) as { n: number }).n
     // Leads of THIS job of THIS tenant only (scan_jobs.user_id is the tenant).
     const L = `FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id AND j.user_id = ? WHERE l.scan_job_id = ?`
-    type Row = { id: string; scan_job_id: string; contact: string | null; source_url: string; evidence_excerpt: string | null; confidence: number | null; human_confirmed_at: number | null; review_reason: string | null; human_confirmed_from: string | null; quarantined_at: number | null; name: string | null; company_domain: string | null; event_date: string | null; fit: number | null; intent: number | null; source_kind: string | null }
-    const every = db.prepare(`SELECT l.id, l.scan_job_id, l.contact, l.source_url, l.evidence_excerpt, l.confidence, l.human_confirmed_at, l.review_reason, l.human_confirmed_from, l.quarantined_at, j.query, j.icp, j.run_budget, ${DISCOVER_LEAD_COLUMNS} ${L}`).all(tenantId, j.id) as Row[]
+    type Row = { id: string; scan_job_id: string; contact: string | null; source_url: string; evidence_excerpt: string | null; confidence: number | null; human_confirmed_at: number | null; review_reason: string | null; human_confirmed_from: string | null; quarantined_at: number | null; name: string | null; company_domain: string | null; event_date: string | null; fit: number | null; intent: number | null; source_kind: string | null; icp: string | null; signal: string; event_date_proof: string | null }
+    const every = db.prepare(`SELECT l.id, l.scan_job_id, l.contact, l.source_url, l.evidence_excerpt, l.confidence, l.human_confirmed_at, l.review_reason, l.human_confirmed_from, l.quarantined_at, j.query, j.icp, j.run_budget, j.offer, j.seller, ${DISCOVER_LEAD_COLUMNS} ${L}`).all(tenantId, j.id) as Row[]
     // #1238: the new engine's leads have ONE state each (lib/discover/card.ts discoverState). They are counted from it below and are
     // left out of the older engine's rules, which `rows` and everything derived from it keep exactly as they were.
     let dStored: DiscoverStoredRow[] = []
@@ -180,16 +181,14 @@ export function listCampaigns(db: Database.Database, tenantId: string, limit = 1
     // #683 round 3: the sourceChecked-only slice, so a one-line reader can subtract exactly the leads it is about to
     // stop calling sourceChecked, never a held-research lead that was confirmedByYou all along.
     const heldResearchSourceChecked = heldResearchRows.filter(r => evidenceStateOf(r) === 'machine').length
-    // A discovery lead is "with a contact" exactly when it is ready, by email or on LinkedIn (discoverState): the card's own actions. It used
-    // to count here whenever an address or a profile was stored, also while its proof held it, so the card said "1 with a contact" beside a
-    // Leads page that offered no action for any lead (#1238, staging 96111ddd). A shared inbox or another employee's address is never one (#1250).
     if (dc) { sourceChecked += dc.ready; needsReview += dc.review; research += dc.research }
     const hasContact = (r: Row) => (r.contact ?? '').trim() !== ''
-    const qualified = liveRows.filter(r => evidenceStateOf(r) !== 'unverified' && !heldIds.has(r.id))
+    const qualified = liveRows.filter(r => evidenceStateOf(r) !== 'unverified' && !heldIds.has(r.id) && !r.review_reason && eventDayVerified(r))
     const evidence = enrichmentsForLeads(db, tenantId, qualified.map(r => r.id))
-    const refused = legacyMailboxRefusals(db, tenantId, qualified, evidence)
-    const readyWithContact = qualified.filter(r => !refused.has(r.id) && publishedEmail({ ...r, enrichments: evidence[r.id] })).length + (dc?.ready ?? 0)
-    const withContact = allLive.filter(hasContact).length + (dc?.ready ?? 0)
+    const mailboxes = legacyMailboxStates(db, tenantId, qualified, evidence)
+    const readyWithContact = qualified.filter(r => mailboxes.get(r.id)?.email).length + (dc?.ready ?? 0)
+    const discoveryContacts = dc ? dc.ready_email + dc.ready_linkedin + dc.ready_request : 0
+    const withContact = allLive.filter(hasContact).length + discoveryContacts
     const msg = (status: string) => n(`SELECT count(*) AS n FROM outreach_messages m JOIN leads l ON l.id = m.lead_id JOIN scan_jobs j ON j.id = l.scan_job_id AND j.user_id = ? WHERE m.tenant_id = ? AND l.scan_job_id = ? AND m.status = ? AND coalesce(m.test, 0) = 0`, tenantId, tenantId, j.id, status)
     // Test sends (outreach_messages.test) are fixtures, never real work: excluded from every count here.
     const drafts = msg('draft'), approved = msg('approved'), sent = msg('sent')
@@ -212,20 +211,24 @@ export function listCampaigns(db: Database.Database, tenantId: string, limit = 1
     const an = sequenceAnalytics(db, tenantId, leadIds)
     const interested = leadIds.length ? n(`SELECT count(DISTINCT thread_id) AS n FROM inbound_messages WHERE tenant_id = ? AND classification = 'positive' AND lead_id IN (${leadIds.map(() => '?').join(',')})`, tenantId, ...leadIds) : 0
     const drafted = new Set((db.prepare('SELECT lead_id FROM outreach_messages WHERE tenant_id = ?').all(tenantId) as { lead_id: string }[]).map(r => r.lead_id))
-    // a discovery lead can be drafted only when it is ready by email; #1583: the gate read is the Approve button's own (a person asks for
-    // the draft). Every draft is made by hand during the beta.
-    const emailReady = dStates ? every.filter(r => dStates.get(r.id) === 'ready_email') : []
-    const undrafted = [...liveRows, ...emailReady].filter(r => !byChecks(r.id) && !drafted.has(r.id) && manualDraftBlockReason(db, tenantId, r.id) === null).length
-    // The card can offer manual LinkedIn outreach even when no email makes a lead Ready.
     const storedByLead = new Map<string, DiscoverStoredRow[]>()
     for (const row of dStored) {
       const stored = storedByLead.get(row.lead_id) ?? []
       stored.push(row)
       storedByLead.set(row.lead_id, stored)
     }
-    // A lead ready on LinkedIn (08e04d2b: a confirmed-role buyer's own profile, no usable email) is offered here as well as a
-    // no-contact lead whose card still shows the profile: Approve cannot draft for either.
-    const linkedinOnly = every.filter(row => (dStates?.get(row.id) === 'no_contact' || dStates?.get(row.id) === 'ready_linkedin') && !byChecks(row.id) &&
+    // #1583: Approve prepares a draft without requiring a positive routing result. Do not use the Ready count for this action.
+    const canDraft = (row: Row) => !byChecks(row.id) && manualDraftBlockReason(db, tenantId, row.id) === null
+    const discoveryDrafts = new Set(every.filter(row => {
+      const state = dStates?.get(row.id)
+      if (state !== 'ready_email' && state !== 'no_contact' && state !== 'ready_linkedin') return false
+      const lead = { ...row, enrichments: storedByLead.get(row.id) }
+      return !discoverRoleUnconfirmed(lead) && discoverApprove(lead).ok && canDraft(row)
+    }).map(row => row.id))
+    const undrafted = liveRows.filter(row => !drafted.has(row.id) && canDraft(row)).length +
+      [...discoveryDrafts].filter(id => !drafted.has(id)).length
+    const linkedinOnly = every.filter(row => !discoveryDrafts.has(row.id) && !byChecks(row.id) &&
+      (dStates?.get(row.id) === 'no_contact' || dStates?.get(row.id) === 'ready_linkedin') &&
       discoverLinkedIn({ ...row, enrichments: storedByLead.get(row.id) })).length
     const c: Omit<Campaign, 'next'> = {
       id: j.id, query: j.query, status: j.status, error: j.error, created_at: j.created_at,
@@ -278,9 +281,9 @@ export function nextAction(c: Omit<Campaign, 'next'>, undrafted: number, posts =
     return { label, href }
   }
   if (c.qualification.unverified > 0) return { label: `Check ${plural(c.qualification.unverified, 'unverified lead', 'unverified leads')} against their sources`, href: leadsHref }
-  // New-engine leads whose proof is fine but nobody can be reached yet: they are not research, so the step is to open them.
+  // A mailbox hold does not make the underlying signal research.
   const noContact = c.qualification.noContact ?? 0
-  if (noContact > 0) return { label: `${plural(noContact, 'lead has', 'leads have')} proof but no contact yet. Open the search to see ${noContact === 1 ? 'it' : 'them'}`, href: leadsHref }
+  if (noContact > 0) return { label: `${plural(noContact, 'lead has', 'leads have')} proof but ${NO_CONFIRMED_WORK_EMAIL}. Open the search to see ${noContact === 1 ? 'it' : 'them'}`, href: leadsHref }
   // Research only: checking cannot make these ready, so the step offered is one that can change the result - a new search (#352/#683).
   // #1062: leads held by a company-first scan's checks are all inside research / heldResearch; they get their own read-only step, which counts
   // every one of them (the run page lists them with why), and only the other research-only leads get the research step.
@@ -324,7 +327,7 @@ export async function historyCampaignsDb(db: Db, tenantId: string, jobIds: strin
   const shown = await companyFirstShownDb(db, tenantId, jobs, now)
   type Row = { id: string; scan_job_id: string; contact: string | null; evidence_excerpt: string | null; confidence: number | null; human_confirmed_at: number | null; review_reason: string | null; human_confirmed_from: string | null; quarantined_at: number | null; event_date: string | null; query: string | null; icp: string | null; run_budget: string | null; name: string | null; company_domain: string | null; fit: number | null; intent: number | null; source_kind: string | null }
   const jq = jobs.map(() => '?').join(',')
-  const rows = await db.all<Row>(`SELECT l.id, l.scan_job_id, l.contact, l.evidence_excerpt, l.confidence, l.human_confirmed_at, l.review_reason, l.human_confirmed_from, l.quarantined_at, j.query, j.icp, j.run_budget, ${DISCOVER_LEAD_COLUMNS}
+  const rows = await db.all<Row>(`SELECT l.id, l.scan_job_id, l.contact, l.evidence_excerpt, l.confidence, l.human_confirmed_at, l.review_reason, l.human_confirmed_from, l.quarantined_at, j.query, j.icp, j.run_budget, j.offer, j.seller, ${DISCOVER_LEAD_COLUMNS}
     FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id AND j.user_id = ? WHERE l.scan_job_id IN (${jq})`, [tenantId, ...jobs.map(j => j.id)])
   // the required-check verdict per listed scan (requiredGateHeldForJob: the campaign page's own reader, 3 reads per scan whatever its lead count)
   const gate = new Set<string>()

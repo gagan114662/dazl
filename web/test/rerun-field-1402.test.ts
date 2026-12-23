@@ -1,6 +1,7 @@
 // #1402: one missing field of a saved lead is looked up again on its own (lib/discover/rerun-field.ts): the free read of the
 // company's own website, for that lead only. Only the field asked for changes; nothing is charged; nothing is guessed.
 import test from 'node:test'
+import { Resolver } from 'node:dns/promises'
 import { register } from 'node:module'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createElement } from 'react'
@@ -85,8 +86,10 @@ test('#1402 before anything runs, each missing field says what a lookup costs: t
   assert.deepEqual(w.reads, [], 'reading the offer reads no website')
 })
 
-test('#1402 the email lookup stores only the published email, on the same search, at no cost; asking again reads nothing', async () => {
+test('#1402 and #1980 the email lookup stores the published email and separate routing, on the same search at no cost', async t => {
   const w = world()
+  t.after(() => w.db.close())
+  t.mock.method(Resolver.prototype, 'resolveMx', async () => [{ exchange: 'aspmx.l.google.com', priority: 1 }])
   const { id, job } = w.lead('owner')
   w.db.prepare("INSERT INTO lead_enrichments (id, lead_id, tenant_id, connector, kind, value, label, confidence, source_url, source_date, retrieved_at) VALUES ('e1', ?, 'owner', 'discover', 'qualification', 'MATCH 90/100: a clinic', 'Qualified against your customer profile', NULL, ?, '2026-12-01', 1)").run(id, origin + '/news')
   const before = w.snapshot(id), had = w.rows('owner', id)
@@ -96,6 +99,7 @@ test('#1402 the email lookup stores only the published email, on the same search
   const now = w.rows('owner', id)
   const added = now.filter(row => !had.some(h => h.connector === row.connector && h.kind === row.kind && h.value === row.value))
   assert.deepEqual(added.filter(row => row.connector === 'discover').map(row => [row.kind, row.value, row.label, row.source_url]), [['email', inbox, COMPANY_INBOX_LABEL, origin + '/contact']])
+  assert.deepEqual(added.filter(row => row.kind === 'deliverability').map(row => [row.value, row.source_url]), [[`@${host}|mx_found`, origin + '/contact']])
   assert.deepEqual(added.filter(row => ['phone', 'company_phone', 'person'].includes(row.kind)), [], 'the phone line on the same page is not a field that was asked for')
   assert.equal(discoverContact(w.card('owner', id))?.person, null, 'nobody is named by an email lookup')
   assert.ok(w.reads.every(u => new URL(u).hostname === host), "only the company's own website was read")
@@ -194,6 +198,22 @@ function withContacts(w: ReturnType<typeof world>, named: boolean) {
   return { id, job }
 }
 const TEAM = (address: string) => '<p>' + prose + '</p><article><h2>Dana Ruiz</h2><p>Owner</p><a href="mailto:' + address + '">' + address + '</a></article>'
+
+// Owner ruling (#2251): a mailbox the site prints for two or more named staff and in its footer is the company's shared mailbox.
+test('#1402 an email lookup on a lead whose person shares the site\'s staff mailbox stores it as the company inbox, never as theirs', async () => {
+  const shared = 'danaruiz@' + host
+  const mail = '<a href="mailto:' + shared + '">' + shared + '</a>'
+  const w = world('<p>' + prose + '</p>', '<p>' + prose + '</p><article><h2>Dana Ruiz</h2><p>Owner</p>' + mail + '</article>' +
+    '<article><h2>Sam Ortiz</h2><p>Office manager</p>' + mail + '</article><footer><p>Forest Care</p>' + mail + '</footer>')
+  const { id, job } = w.lead('owner')
+  w.enrich(id, 'discover', 'person', 'Dana Ruiz, Owner', origin + '/team')
+  assert.deepEqual(await w.run('owner', id, 'email'), { status: 'found', field: 'email', job_id: job, cost_usd: 0, value: shared, source_url: origin + '/team' })
+  assert.deepEqual(w.rows('owner', id).filter(row => row.connector === 'discover' && row.kind === 'email').map(row => [row.value, row.label]),
+    [[shared, COMPANY_INBOX_LABEL]], 'the address is stored once, as the company inbox')
+  const contact = discoverContact(w.card('owner', id))
+  assert.equal(contact?.person?.name, 'Dana Ruiz')
+  assert.equal(contact?.companyInbox, true)
+})
 
 test('#1402 a person lookup on a lead whose only contact is the company inbox leaves the inbox, the phone and every other row byte-identical', async () => {
   // the website prints no person: nothing at all changes

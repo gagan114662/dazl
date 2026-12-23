@@ -125,6 +125,10 @@ const limitCut=(reason:string)=>reason===OWNER_POOL_LIMIT_REASON?'account_spend_
 /** What a search that ended at its spending limit says, in plain words. */
 export const stoppedAtBudgetNote=(checked:number,unchecked:number,reason='scan_spend_cap',pagesUnread=0):string=>`The search stopped at ${limitName(reason)} after checking ${checked} ${checked===1?'company':'companies'}.${unchecked?` ${unchecked} more it had found ${unchecked===1?'was':'were'} not checked.`:''}${pagesUnread?` ${pagesUnread} ${pagesUnread===1?'page':'pages'} it had found ${pagesUnread===1?'was':'were'} not read.`:''}`
 const RESEARCH_LOOKAHEAD = 6
+// The least one company's research is taken to ask (the flat plan's question allowance, below): about six research turns, a fit
+// check and a qualify question each in the benchmark cases of 2026-12-22. The companies that finish first are the quick ones (one
+// ruled out early asks one or two), so the mean of those that ended alone runs low while slower ones are still being researched.
+export const QUESTIONS_PER_COMPANY = 8
 // No company of the list is started with less than this left of the scan's own time limit: its research must be able to end.
 const LIST_RESEARCH_MS = 5 * 60_000
 // With this many companies that have a website of their own, hunting for more on the web adds nothing. It is also how many of them
@@ -140,7 +144,7 @@ export const readableSite = (website: string): string => {
   if (u.protocol === 'http:' && !u.port) u.protocol = 'https:'
   return u.href
 }
-const listedLead = (c: ListedCompany): CheckedLead => ({ company: c.name, domain: null, signal: '', signal_date: null, evidence_url: readableSite(c.website!), evidence_quote: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: '', proof: 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false, page_age: null, date: null, date_source: null })
+export const listedLead = (c: ListedCompany): CheckedLead => ({ company: c.name, domain: null, listed_site: accountHost(c.website) ?? undefined, signal: '', signal_date: null, evidence_url: readableSite(c.website!), evidence_quote: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: '', proof: 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false, page_age: null, date: null, date_source: null })
 const MODEL = 'claude-sonnet-4-6'
 const MAX_TOKENS = 4096
 // prod's private search tunnel (127.0.0.1:18902 forwards to the search app, ops/transport_launcher.py :48903). Port 8001 on
@@ -154,7 +158,7 @@ export const hermesSearchEnabled = (env: Record<string, string | undefined> = pr
 /** A page as the scan's page reader returns it (lib/scan/fetch-page.ts), as the steps of a search read it. */
 export const seenPage=(url:string,page:Page):SeenPage=>{
   const jobs=page.navigation_links && page.structured ? buyerJobLinks(page.structured,url) : []
-  return {url,title:page.title,page_age:null,text:page.text,...(page.lined?{lined:page.lined}:{}),navigation_links:page.navigation_links,navigation_hints:page.navigation_hints,structured_contacts:page.structured_contacts,...(jobs.length?{job_links:jobs}:{}),...(page.structured?.length?{structured:page.structured,read_at:page.retrievedAt*1000,...(page.finalUrl?{read_url:page.finalUrl}:{})}:{})}
+  return {url,title:page.title,page_age:null,text:page.text,...(page.lined?{lined:page.lined}:{}),navigation_links:page.navigation_links,navigation_hints:page.navigation_hints,structured_contacts:page.structured_contacts,shared_mailboxes:page.shared_mailboxes,...(jobs.length?{job_links:jobs}:{}),...(page.structured?.length?{structured:page.structured,read_at:page.retrievedAt*1000,...(page.finalUrl?{read_url:page.finalUrl}:{})}:{})}
 }
 
 function endpoint(): string {
@@ -766,7 +770,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // Only these fixed numeric and boolean fields belong in operational telemetry.
     const noteCounts = (event: Record<string, unknown>) => {
       const out: Record<string, number | boolean> = {}
-      for (const k of ['direct', 'results', 'pages', 'read', 'snippet', 'text_bytes', 'proposed', 'accepted', 'role_from_profile', 'role_from_page', 'site_searched', 'kept_on_first_look']) {
+      for (const k of ['direct', 'results', 'pages', 'read', 'snippet', 'text_bytes', 'proposed', 'accepted', 'role_from_profile', 'role_from_page', 'site_searched', 'kept_on_first_look', 'dated_sign']) {
         const value = event[k]
         if (typeof value === 'boolean' || (typeof value === 'number' && Number.isSafeInteger(value))) out[k] = value
       }
@@ -890,6 +894,8 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const readOnce=(url:string)=>{if(!cache.has(url))cache.set(url,Promise.resolve().then(async()=>{await pulse();const page=await read(url);await pulse();return page}).catch(()=>null));return cache.get(url)!}
     const checked:CheckedLead[]=[]
     const active=new Set<Promise<void>>();let agentFailure:unknown=null,fitChecks=0
+    // The questions each company's research has asked: those still running, and every one that has ended.
+    const researching=new Map<number,()=>number>(),researchQuestions:number[]=[]
     // One company whose research breaks (a page or an answer that never came) is skipped and the search goes on with the
     // others. The whole search stops only when it was stopped, reached its spending limit, or every company so far broke.
     // researchUnavailable: companies whose research the gateway could not answer, so the result says some went unchecked.
@@ -1018,11 +1024,15 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       const candidate = ++researchNumber
       const indexed=indexedEvidence.get(lead.evidence_url),found=lead.company
       void live.checking(found)
+      // Counted when the answer arrives, as usage.requests is, so a question still in flight is held for and never counted twice.
+      let questions=0
+      const answered=<T,>(reply:Promise<T>)=>reply.then(value=>{questions++;return value})
+      researching.set(candidate,()=>questions)
       const task:Promise<void>=researchBuyer(lead,{location:plan.location,offer:input.offer??null,roles:plan.buyer_contacts,customer_kinds:plan.buyer_types,brief:target,...(plan.rival_types.length?{rival_kinds:plan.rival_types}:{})},{
         vacancyPatterns, localCompanies: plan.localCompanies,
-        ask:(prompt,stable)=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn',stable,{beforeRetry,turn:true}),
-        fitCheck:process.env.DAZL_BUYER_FIT_CHECK==='0'?undefined:prompt=>{fitChecks++;return analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn',0,{beforeRetry})},
-        qualify:qualifyOn?prompt=>analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_qualify',0,{beforeRetry}):undefined,
+        ask:(prompt,stable)=>answered(analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn',stable,{beforeRetry,turn:true})),
+        fitCheck:process.env.DAZL_BUYER_FIT_CHECK==='0'?undefined:prompt=>{fitChecks++;return answered(analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn',0,{beforeRetry}))},
+        qualify:qualifyOn?prompt=>answered(analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_qualify',0,{beforeRetry})):undefined,
         read:readOnce,
         readHard:deps.readPage?undefined:readThroughPublicReader,
         search:async queries=>{const hits=await searchOnce(queries);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},
@@ -1039,7 +1049,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         researchBroke++
         console.warn(JSON.stringify({type:'buyer_research_failed',job_id:deps.jobId,candidate,broke:researchBroke,done:researchDone}))
         if(researchBroke>=RESEARCH_BROKE_STOP&&!researchDone)agentFailure??=error
-      }).finally(()=>{active.delete(task)})
+      }).finally(()=>{active.delete(task);researching.delete(candidate);researchQuestions.push(questions)})
       active.add(task)
     }
     let successfulBatches=0,parsedCount=0,acceptedCount=0
@@ -1051,11 +1061,32 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const confirmedCount = () => new Set(checked
       .filter(l => !merged.has(l) && l.proof === 'confirmed' && !l.buyer_excluded && isShown(l))
       .map(l => l.domain?.toLowerCase().replace(/^www\./, '') ?? l.company.toLowerCase())).size
-    const admissionRoom = async () => {
+    // On the flat plan no answer is priced, so the spending limit cannot end the search (searchLimits flatPlanQuestions). A company is
+    // admitted only while its research, at what each company's research has asked so far, fits beside the questions already answered
+    // and those held for the companies still being researched or waiting. Research already started is never cut short: the search
+    // ends the way it ends at its company limit, with every company it started checked, and no budget stop is recorded.
+    let allowanceReached=false
+    const questionRoom = (found: boolean) => {
+      if (!Number.isFinite(limits.flatPlanQuestions)) return Infinity
+      const each = Math.max(QUESTIONS_PER_COMPANY, Math.ceil(researchQuestions.reduce((a, b) => a + b, 0) / (researchQuestions.length || 1)))
+      let held = backlog * each
+      for (const asked of researching.values()) held += Math.max(each - asked(), 0)
+      // Until one company is taken on, the first company found is researched even past the allowance, and sorting may go on while any
+      // of it is left: a low setting, or a first company found by the question that spent the allowance, would otherwise end the search
+      // with no company researched. Sorting that finds no company still ends at the allowance.
+      const first = acceptedCount ? 0 : found || usage.requests < limits.flatPlanQuestions ? 1 : 0
+      const room = Math.max(Math.floor((limits.flatPlanQuestions - usage.requests - held) / each), first)
+      if (room <= 0 && !allowanceReached && !backlog && !active.size) {
+        allowanceReached = true
+        console.info(JSON.stringify({ type: 'buyer_question_allowance', job_id: deps.jobId, allowance: limits.flatPlanQuestions, requests: usage.requests, per_company: each, companies: researchQuestions.length }))
+      }
+      return room
+    }
+    const admissionRoom = async (found = false) => {
       while (!interrupted.aborted && !budget.stop && acceptedCount < acceptLimit && Date.now() < pagesUntil) {
         deps.signal?.throwIfAborted()
         if (agentFailure) throw agentFailure
-        const room = limits.confirmed - confirmedCount() - backlog - active.size
+        const room = Math.min(limits.confirmed - confirmedCount() - backlog - active.size, questionRoom(found))
         if (room > 0) return Math.min(room, acceptLimit - acceptedCount)
         if (backlog) await starting
         else if (active.size) await Promise.race(active)
@@ -1066,7 +1097,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const admit = async (leads: CheckedLead[]) => {
       let sent = 0
       while (sent < leads.length) {
-        const room = await admissionRoom()
+        const room = await admissionRoom(true)
         if (!room) {
           if (budget.stop) budget.unchecked += leads.length - sent
           break

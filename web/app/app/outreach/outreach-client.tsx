@@ -61,6 +61,8 @@ const ERR: Record<string, string> = Object.assign(Object.create(null), {
   review_unreadable: 'The website check could not be read just now. Nothing was sent and nothing was changed. Try again in a minute.',
   domain_unconfirmed: 'The website behind this draft is not confirmed as the right company. Confirm it on the Leads page ("This website is the right company"). That check is not need or consent. If the lead shows no check there, skip this draft and create a new one from the lead.',
   lead_evidence_withdrawn: 'The lead confirmation behind this draft was withdrawn. Re-confirm the lead on the Leads page - dazl has not verified it.',
+  lead_research_only: 'This lead is research only now, so this draft cannot be approved or sent. Your words are kept. Review the lead to see why.',
+  lead_needs_review: 'This lead needs your review again. Check its source on Leads first; until then this draft cannot be approved or sent.',
   already_sending: 'This message is already being sent.',
   send_outcome_unknown: 'Your mailbox did not confirm that send. Check your Sent folder before trying again. An empty Sent folder alone does not show it was not delivered.',
   smtp_sign_in_failed: 'Your mailbox refused the sign-in. Nothing was sent. Check the app password in Settings, then try again.',

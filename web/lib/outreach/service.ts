@@ -3,7 +3,7 @@ import {contactPurposeRestricted} from './contact-purpose-db.ts'
 import { carriedExcluded } from '../scan/carry-gate.ts'
 import { customerKeysOf, suppliedCustomer, type CustomerKeys } from '../scan/lookalike-discovery.ts'
 import { evidenceStateOf, type EvidenceState } from './evidence-state.ts'
-import {currentnessHeld,qualificationsFor} from './currentness.ts'
+import {currentnessHeld, qualificationsFor} from './currentness.ts'
 import {requiredGateHeld} from '../scan/held-state.ts'
 import { messageProvenance } from './provenance.ts'
 import { snapshotSignalContext, clearSignalContext } from './attribution.ts'
@@ -23,7 +23,9 @@ import { norm, replySafetyStale } from './store.ts'
 import { domainReviewFor } from './domain-review.ts'
 import { deliverabilityBlocked, type RouteRow } from './contact-route.ts'
 import { classifyPurpose, pickCrawledEmail, addressCitationUrl, draftEvidenceUrls } from './published-email.ts'
-import { discoverContact, discoverLikelyEmail, emailOnCompanySite, discoverProofHold } from '../discover/card.ts'
+import { discoverContact, discoverLikelyEmail, emailOnCompanySite, discoverProofHold, discoverPublicBodyHeld, profileFitScore } from '../discover/card.ts'
+import { discoverLeadSql, discoverNoTable, discoverStatesFromRows, discoverStoredLeadSql, type DiscoverLeadRow, type DiscoverStoredRow } from '../discover/state-db.ts'
+import { personalMailbox } from './work-mailbox.ts'
 import { isGenericInbox } from './generic-inbox.ts'
 import { undeliverableAddress } from './undeliverable-address.ts'
 import { isQuarantined } from '../scan/quarantine.ts'
@@ -39,6 +41,7 @@ import { sendSmtpMessage, SmtpDeliveryError } from '../email/smtp-connect.ts'
 import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
 import { domainConfirmed, domainRelationship } from '../signals/domain-basis.ts'
 import { accountHost } from '../scan/company-identity.ts'
+import { registrable } from '../verifier/text.ts'
 import { COMPANY_FIRST_ROLE_LABEL } from '../people/company-first-published-display.ts'
 import { isNamedOwnMailbox } from '../connectors/strict-own-contacts.ts'
 import { contextLabel } from './contact-context.ts'
@@ -50,9 +53,6 @@ import { OPTED_OUT_SQL, optedOutParams, OPTED_OUT_SCOPE, PHONE_OPTED_OUT_SQL } f
 
 export const DAILY_CAP = Math.min(ACCOUNT_SEND_CAP, Number(process.env.OUTREACH_DAILY_CAP || 20))
 export const SENDING_STALE_S = 10 * 60
-
-// Personal mailbox providers: a published address there is not a business contact.
-const CONSUMER = new Set(['gmail.com', 'googlemail.com', 'yahoo.com', 'yahoo.ca', 'hotmail.com', 'outlook.com', 'live.com', 'msn.com', 'icloud.com', 'me.com', 'aol.com', 'proton.me', 'protonmail.com', 'gmx.com'])
 
 // Off by default. Only the env-designated test tenant (OUTREACH_TEST_TENANT_ID) and this exact
 // inbox qualify. This is a code gate only, not evidence of user permission.
@@ -78,12 +78,12 @@ const isDesignatedTestTenant = (tenantId: string): boolean =>
 // #1364: explain a refusal only after the existing recipient gate fails.
 // A personal address is still personal even in the designated workspace.
 export const recipientRefusalCode = (tenantId: string, email: string) =>
-  isDesignatedTestTenant(tenantId) && !CONSUMER.has(norm(email).split('@')[1])
+  isDesignatedTestTenant(tenantId) && !personalMailbox(email)
     ? 'test_tenant_recipient' as const : 'personal_email' as const
 
 const recipientAllowedWith = (tenantId: string, email: string, testApproved: () => boolean): boolean => {
   if (isInboxFixtureAddress(email)) return false
-  if (!isDesignatedTestTenant(tenantId) && !CONSUMER.has(norm(email).split('@')[1])) return true
+  if (!isDesignatedTestTenant(tenantId) && !personalMailbox(email)) return true
   return norm(email) === TEST_INBOX && testApproved()
 }
 export const recipientAllowed = (db: Database.Database, tenantId: string, email: string): boolean =>
@@ -174,6 +174,24 @@ export function leadEvidenceState(db: Database.Database, tenantId: string, leadI
 }
 export function leadEvidenceEligible(db: Database.Database, tenantId: string, leadId: string): boolean {
   return leadEvidenceState(db, tenantId, leadId) !== 'unverified'
+}
+
+// #1926: a saved draft of a discovery lead is approved, copied out or sent only while its lead is neither research only nor back in
+// review, by the lead's ONE state as its card and every count read it (lib/discover/state-db.ts). A draft made before its lead's
+// grade, reason or proof changed, or by an older release, keeps its words and goes no further.
+export type DiscoverDraftHold = 'lead_research_only' | 'lead_needs_review'
+// Outreach reads the hold once per listed draft, and compiling these two statements cost more than running them, so each
+// database compiles them once. The enrichment read is kept only once it compiles: a database without that table yet retries.
+const holdReads = new WeakMap<Database.Database, { lead: Database.Statement; stored?: Database.Statement }>()
+export function discoverDraftHold(db: Database.Database, tenantId: string, leadId: string): DiscoverDraftHold | null {
+  let reads = holdReads.get(db)
+  if (!reads) holdReads.set(db, reads = { lead: db.prepare(discoverLeadSql) })
+  const lead = reads.lead.get(tenantId, leadId) as DiscoverLeadRow | undefined
+  if (!lead) return null
+  let stored: DiscoverStoredRow[]
+  try { stored = (reads.stored ??= db.prepare(discoverStoredLeadSql)).all(tenantId, tenantId, leadId) as DiscoverStoredRow[] } catch (e) { stored = discoverNoTable(e) }
+  const state = discoverStatesFromRows([lead], stored).get(lead.scan_job_id)?.get(lead.id)
+  return state === 'research' ? 'lead_research_only' : state === 'review' ? 'lead_needs_review' : null
 }
 
 // Server-created test material (test = 1) addressed to the currently allowlisted,
@@ -299,6 +317,14 @@ export function readUnsubToken(token: string, master = getMasterKey()): string |
 
 export function isSuppressed(db: Database.Database, tenantId: string, email: string): boolean {
   return !!db.prepare(OPTED_OUT_SQL).get(...optedOutParams(tenantId, norm(email)))
+}
+
+export function suppressedRecipients(db: Database.Database, tenantId: string, addresses: readonly string[]): Set<string> {
+  if (!addresses.length) return new Set()
+  const keys = JSON.stringify(Object.fromEntries(addresses.map(address => [norm(address), true])))
+  const rows = db.prepare(`SELECT email FROM suppressions WHERE ${OPTED_OUT_SCOPE}
+    AND email IN (SELECT key FROM json_each(?))`).all(tenantId, keys) as { email: string }[]
+  return new Set(rows.map(row => row.email))
 }
 
 export function suppress(db: Database.Database, tenantId: string, email: string, reason: 'unsubscribe' | 'manual' | 'bounce'): void {
@@ -480,9 +506,7 @@ export function dispatchMailboxHold(db: Database.Database | Db, tenantId: string
       const verdict = row.verification === 'undeliverable' ? 'rejected' : 'accepted'
       rows.push({ connector: 'mailbox-check', kind: 'deliverability', value: `${norm(to)}|${verdict}`, retrieved_at: row.checked_at })
     }
-    // The checks have second precision. A refusal requires a strictly later acceptance to supersede it.
-    const negative = (r: RouteRow) => Number(/\|(rejected|no_mx)$/i.test(r.value))
-    return deliverabilityBlocked(to, rows.sort((a, b) => negative(b) - negative(a))) ? 'undeliverable' : null
+    return deliverabilityBlocked(to, rows) ? 'undeliverable' : null
   }
   // A failed read before dispatch is a visible hold. Nothing reached a provider, so a
   // worker can release its claim without reporting a delivery of unknown outcome.
@@ -626,14 +650,15 @@ export function createDraftWithWords(db: Database.Database, tenantId: string, le
 // The address a discovery lead is drafted to: the named person's own, as the card decides it (lib/discover/card.ts discoverContact).
 // One read, used by the draft check and by the card's recipient verdict, so both judge the same address.
 type DiscoveryRecipientLead = { id: string; name: string | null; company_domain: string | null }
-type DiscoveryContactEvidence = { kind: string; connector: string; value: string; label: string | null; source_url: string }
+type DiscoveryContactEvidence = { kind: string; connector: string; value: string; label: string | null; source_url: string; retrieved_at: number }
+const DISCOVERY_CONTACT_EVIDENCE = "((connector = 'discover' AND kind IN ('person', 'email', 'linkedin')) OR kind = 'deliverability')"
 type RecipientRefusal = ReturnType<typeof recipientRefusalCode> | 'suppressed' | 'unreadable' | null
 
 const discoveryEmailFromEvidence = (lead: Omit<DiscoveryRecipientLead, 'id'>, enrichments: DiscoveryContactEvidence[]) =>
   discoverContact({ ...lead, source_kind: 'discover', enrichments })?.email ?? null
 
 const discoverOwnEmail = (db: Database.Database, tenantId: string, leadId: string, name: string | null, companyDomain: string | null) =>
-  discoveryEmailFromEvidence({ name, company_domain: companyDomain }, db.prepare("SELECT kind, connector, value, label, source_url FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'discover' AND kind IN ('person', 'email', 'linkedin') ORDER BY retrieved_at, id").all(tenantId, leadId) as DiscoveryContactEvidence[])
+  discoveryEmailFromEvidence({ name, company_domain: companyDomain }, db.prepare(`SELECT kind, connector, value, label, source_url, retrieved_at FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND ${DISCOVERY_CONTACT_EVIDENCE} ORDER BY retrieved_at, id`).all(tenantId, leadId) as DiscoveryContactEvidence[])
 
 export function discoverRecipientRefusal(db: Database.Database, tenantId: string, leadId: string): RecipientRefusal {
   try {
@@ -649,46 +674,26 @@ export function discoverRecipientRefusal(db: Database.Database, tenantId: string
   }
 }
 
-// Display-only projection. The caller supplies the visible leads read from this owned job.
-export function discoverRecipientRefusalsForJob(
-  db: Database.Database, tenantId: string, jobId: string | readonly string[], leads: readonly DiscoveryRecipientLead[],
+// The caller has already read these rows from the tenant's owned leads. Dispatch still reads its own evidence.
+export function discoverRecipientRefusals(
+  db: Database.Database, tenantId: string, leads: readonly DiscoveryRecipientLead[],
+  byLead: Readonly<Record<string, DiscoveryContactEvidence[]>>,
 ): Map<string, RecipientRefusal> {
   const verdicts = new Map<string, RecipientRefusal>()
   if (!leads.length) return verdicts
 
-  const keys = (values: Iterable<string>) => JSON.stringify(Object.fromEntries(Array.from(values, value => [value, true])))
   try {
-    const jobs = typeof jobId === 'string' ? '= ?' : 'IN (SELECT key FROM json_each(?))'
-    const jobScope = typeof jobId === 'string' ? jobId : keys(jobId)
-    const evidence = db.prepare(`SELECT lead_id, kind, connector, value, label, source_url
-      FROM lead_enrichments
-      WHERE tenant_id = ? AND connector = 'discover' AND kind IN ('person', 'email', 'linkedin')
-        AND lead_id IN (SELECT l.id FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
-          WHERE j.user_id = ? AND j.id ${jobs} AND l.id IN (SELECT key FROM json_each(?)))
-      ORDER BY retrieved_at, id`).all(tenantId, tenantId, jobScope, keys(leads.map(lead => lead.id))) as (DiscoveryContactEvidence & { lead_id: string })[]
-    const byLead = new Map<string, DiscoveryContactEvidence[]>()
-    for (const row of evidence) {
-      const existing = byLead.get(row.lead_id)
-      if (existing) existing.push(row)
-      else byLead.set(row.lead_id, [row])
-    }
-
     const allowedAddresses = new Map<string, string>()
     let testApproved: boolean | undefined
     const approvedTestRecipient = () => testApproved ??= testRecipientApproved(db, tenantId, TEST_INBOX)
     for (const lead of leads) {
-      const email = norm(discoveryEmailFromEvidence(lead, byLead.get(lead.id) ?? [])?.address ?? '')
+      const email = norm(discoveryEmailFromEvidence(lead, byLead[lead.id] ?? [])?.address ?? '')
       if (!EMAIL_RE.test(email)) verdicts.set(lead.id, null)
       else if (!recipientAllowedWith(tenantId, email, approvedTestRecipient)) verdicts.set(lead.id, recipientRefusalCode(tenantId, email))
       else allowedAddresses.set(lead.id, email)
     }
-    if (allowedAddresses.size) {
-      const rows = db.prepare(`SELECT email FROM suppressions
-        WHERE ${OPTED_OUT_SCOPE} AND email IN (SELECT key FROM json_each(?))`)
-        .all(tenantId, keys(allowedAddresses.values())) as { email: string }[]
-      const suppressed = new Set(rows.map(row => row.email))
-      for (const [id, email] of allowedAddresses) verdicts.set(id, suppressed.has(email) ? 'suppressed' : null)
-    }
+    const suppressed = suppressedRecipients(db, tenantId, [...allowedAddresses.values()])
+    for (const [id, email] of allowedAddresses) verdicts.set(id, suppressed.has(email) ? 'suppressed' : null)
   } catch (e) {
     captureError(e, { source: 'route', where: '/api/leads', tenantId })
     for (const lead of leads) if (!verdicts.has(lead.id)) verdicts.set(lead.id, 'unreadable')
@@ -696,7 +701,7 @@ export function discoverRecipientRefusalsForJob(
   return verdicts
 }
 
-function discoverDraftChecks(db: Database.Database, tenantId: string, lead: Lead & { company_domain: string | null }, leadId: string, likely = false) {
+function discoverDraftChecks(db: Database.Database, tenantId: string, lead: Lead & { company_domain: string | null; source_kind: string | null }, leadId: string, likely = false) {
   if (requiredGateHeld(db, tenantId, leadId)) throw new OutreachError('sales_hiring_check_failed')
   const state = db.prepare('SELECT review_reason, company_domain FROM leads WHERE id = ?').get(leadId) as { review_reason: string | null; company_domain: string | null } | undefined
   if (state?.review_reason || evidenceStateOf(lead) === 'unverified') throw new OutreachError('lead_not_verified')
@@ -736,9 +741,9 @@ function discoverDraftChecks(db: Database.Database, tenantId: string, lead: Lead
 
 function draftChecks(db: Database.Database, tenantId: string, leadId: string, manual = false, likely = false) {
   const lead = db.prepare(
-    `SELECT l.id, l.company, l.name, l.contact, l.signal, l.source_url, l.evidence_excerpt, l.confidence, l.fit, l.intent, l.human_confirmed_at, l.review_reason, l.event_date, l.event_date_proof, l.signal_kind, l.company_domain
+    `SELECT l.id, l.company, l.name, l.contact, l.signal, l.source_url, l.evidence_excerpt, l.confidence, l.fit, l.intent, l.human_confirmed_at, l.review_reason, l.event_date, l.event_date_proof, l.signal_kind, l.company_domain, l.source_kind
      FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ?`,
-  ).get(leadId, tenantId) as (Lead & { company_domain: string | null }) | undefined
+  ).get(leadId, tenantId) as (Lead & { company_domain: string | null; source_kind: string | null }) | undefined
   if (!lead) throw new OutreachError('not_found')
   // A test-only inbox fixture contact (#369) is never drafted to, whatever else holds the lead.
   if (isInboxFixtureAddress(lead.contact ?? '')) throw new OutreachError('fixture_recipient')
@@ -821,6 +826,24 @@ export function playOfferRow(db: Database.Database, tenantId: string, leadId: st
   } catch (e) { if (isMissingSchema(e)) return null; throw e }
 }
 
+// The qualify step's deciding sentence (lib/search/buyer-research-agent.ts checkedQualification: one whole sentence printed on a page
+// it read for this company), stored as "MATCH 95/100: <sentence>" beside that page. The draft opens with it when the lead's saved line
+// says nothing it can tell back (composeDraftCopy), which takes it only from the company's own site, so the best grade is chosen
+// among those: a better grade read on a directory would otherwise hide the own-site sentence.
+function fitSentence(db: Database.Database, tenantId: string, leadId: string, companyDomain: string | null | undefined): { fit_quote: string | null; fit_url: string | null } {
+  const site = registrable(companyDomain ?? '')
+  let best: { value: string; source_url: string; score: number } | null = null
+  try {
+    const rows = !site ? [] : db.prepare(`SELECT value, source_url FROM lead_enrichments
+      WHERE tenant_id = ? AND lead_id = ? AND connector = 'discover' AND kind = 'qualification'`).all(tenantId, leadId) as { value: string; source_url: string }[]
+    for (const r of rows) {
+      const score = registrable(r.source_url ?? '') === site ? profileFitScore({ qualification: r.value }) : null
+      if (score !== null && (!best || score > best.score)) best = { ...r, score }
+    }
+  } catch (e) { if (!isMissingSchema(e)) throw e }
+  return best ? { fit_quote: best.value.replace(/^MATCH \d{1,3}\/100:\s*/, ''), fit_url: best.source_url } : { fit_quote: null, fit_url: null }
+}
+
 function createDraftInner(db: Database.Database, tenantId: string, leadId: string, businessName: string, manual = false, likely = false): string {
   const { lead, to, test } = draftChecks(db, tenantId, leadId, manual, likely)
   // What this lead's play sells (lib/scan/play-offer-text.ts draftOffer): the offer reviewed for the play, else the one
@@ -833,12 +856,17 @@ function createDraftInner(db: Database.Database, tenantId: string, leadId: strin
   const r = firstTouchOffer(play, tenant)
   if (r.refuse) throw new OutreachError(r.refuse)
   const positioning = r.offer ?? ''
-  if (isPublicSectorBody({ company: lead.company, domain: lead.company_domain, offer: positioning }).nonBuyer) {
-    throw new OutreachError('public_sector_non_buyer')
-  }
+  // A discovery lead is held by the research verdict's rule. It is refused only when the rule holds it both as its card and the
+  // counts read it (its own search's offer, seller and request) and with the offer this draft states (which may come from the
+  // workspace's Memory): a lead the card shows Ready is never refused here, and an offer kept only in Memory still counts.
+  const graded = lead.source_kind === 'discover' ? { ...lead, qualification: qualificationsFor(db, tenantId, [lead.id]).get(lead.id) ?? null } : null
+  const publicBody = graded
+    ? discoverPublicBodyHeld(graded, play ?? {}) && discoverPublicBodyHeld(graded, { query: play?.query, offer: positioning })
+    : isPublicSectorBody({ company: lead.company, domain: lead.company_domain, offer: positioning }).nonBuyer
+  if (publicBody) throw new OutreachError('public_sector_non_buyer')
   let t: ReturnType<typeof composeDraftCopy>
   try {
-    t = composeDraftCopy(lead, businessName, r.pitch ?? '')
+    t = composeDraftCopy({ ...lead, ...fitSentence(db, tenantId, lead.id, lead.company_domain) }, businessName, r.pitch ?? '')
   } catch (error) {
     if (error instanceof DraftCopyError) throw new OutreachError(error.code)
     throw error
@@ -991,6 +1019,8 @@ function approveChecks(db: Database.Database, tenantId: string, id: string, sequ
 
   if (!testFixtureSend(db,tenantId,m) && currentnessHeld(db,tenantId,m.lead_id)) throw new OutreachError('lead_currentness_unconfirmed')
   if (!testFixtureSend(db, tenantId, m) && !leadEvidenceEligible(db, tenantId, m.lead_id)) throw new OutreachError('lead_evidence_withdrawn')
+  const held = testFixtureSend(db, tenantId, m) ? null : discoverDraftHold(db, tenantId, m.lead_id)
+  if (held) throw new OutreachError(held)
   return m
 }
 
@@ -1016,6 +1046,8 @@ export function approve(db: Database.Database, tenantId: string, id: string, seq
     if (excluded) throw new OutreachError(excluded)
     checkRecipientMailbox(db, tenantId, m)
     if (!testFixtureSend(db,tenantId,m) && currentnessHeld(db,tenantId,m.lead_id)) throw new OutreachError('lead_currentness_unconfirmed')
+    const held = testFixtureSend(db, tenantId, m) ? null : discoverDraftHold(db, tenantId, m.lead_id)
+    if (held) throw new OutreachError(held)
     // Read under the write lock, the same lock the identity review action takes, so a withdraw cannot slip in between this check and the update.
     if (!testFixtureSend(db, tenantId, m) && domainReviewHeld(db, tenantId, m.lead_id, m.to_email)) throw new OutreachError(domainHoldCode(db, tenantId, m.lead_id, m.to_email))
     if (!testFixtureSend(db, tenantId, m)) requirePlayCooldownClear(db, tenantId, m.to_email, m.lead_id) // #855, under the write lock
@@ -1093,6 +1125,8 @@ function sendPreChecks(db: Database.Database, tenantId: string, pre: StoredMsg):
   if (leadHeld(db, tenantId, pre.lead_id)) throw new OutreachError(leadHoldCode(db, tenantId, pre.lead_id))
   if (!testFixtureSend(db,tenantId,pre) && currentnessHeld(db,tenantId,pre.lead_id)) throw new OutreachError('lead_currentness_unconfirmed')
   if (!testFixtureSend(db, tenantId, pre) && !leadEvidenceEligible(db, tenantId, pre.lead_id)) throw new OutreachError('lead_evidence_withdrawn')
+  const held = testFixtureSend(db, tenantId, pre) ? null : discoverDraftHold(db, tenantId, pre.lead_id)
+  if (held) throw new OutreachError(held)
   if (!testFixtureSend(db, tenantId, pre) && domainReviewHeld(db, tenantId, pre.lead_id, pre.to_email)) throw new OutreachError(domainHoldCode(db, tenantId, pre.lead_id, pre.to_email))
   if (anyUncertainSend(db, tenantId)) throw new OutreachError('already_uncertain')
   if (tableExists(db, 'autopilot_settings') && (db.prepare('SELECT paused FROM autopilot_settings WHERE tenant_id = ?').get(tenantId) as { paused: number } | undefined)?.paused) throw new OutreachError('paused')
@@ -1299,6 +1333,7 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
       if (leadHeld(db,tenantId,m.lead_id)) release(leadHoldCode(db,tenantId,m.lead_id))
       if (!testFixtureSend(db,tenantId,m) && currentnessHeld(db,tenantId,m.lead_id)) release('lead_currentness_unconfirmed')
       if (!testFixtureSend(db,tenantId,m) && !leadEvidenceEligible(db,tenantId,m.lead_id)) release('lead_evidence_withdrawn')
+      { const held = testFixtureSend(db, tenantId, m) ? null : discoverDraftHold(db, tenantId, m.lead_id); if (held) release(held) }
       if (!testFixtureSend(db,tenantId,m) && domainReviewHeld(db,tenantId,m.lead_id,m.to_email)) release(domainHoldCode(db,tenantId,m.lead_id,m.to_email))
       if (isSuppressed(db,tenantId,m.to_email)) release('suppressed')
       { const why = recheckSendAuthority(db, tenantId, { to: m.to_email, now: nowS(d), ...authority }); if (why) release(why) } // the shared recheck (send-authority.ts); the first-touch set above stays

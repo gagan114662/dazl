@@ -156,16 +156,19 @@ export async function publicQaPage(req: Request, read: typeof fetchPublicHtml): 
     : new Response(null, { status: 404 })
 }
 
+// The most CLI turns (model and search) one benchmark case may use. Each case starts again at zero (startCase), so a run of every
+// prompt gives the last case the same room as the first.
+export const TURNS_PER_CASE = 100
 export function personalTransport(turn: ReturnType<typeof cliTurn>) {
   const token = randomBytes(32).toString('hex')
   const env = { HERMES_GATEWAY_URL: model, HERMES_SEARCH_URL: sources, DAZL_HERMES_GATEWAY_TOKEN: token,
     HERMES_SEARCH_SINGLE_ATTEMPT: '1', DAZL_HERMES_SEARCH: '1', DAZL_DISCOVER_LANE: '1' }
   const stop = new AbortController()
   const usage = { search_turns: 0, model_turns: 0 }
-  let retried = 0
+  let retried = 0, caseStart = 0
   const count = (kind: string, signal: AbortSignal) => {
     signal.throwIfAborted()
-    if (usage.search_turns + usage.model_turns >= 100) throw new Error('codex_turn_cap')
+    if (usage.search_turns + usage.model_turns - caseStart >= TURNS_PER_CASE) throw new Error('codex_turn_cap')
     if (kind === 'web_search') usage.search_turns++
     else usage.model_turns++
   }
@@ -200,6 +203,9 @@ export function personalTransport(turn: ReturnType<typeof cliTurn>) {
     signal.throwIfAborted()
     try {
       if (req.url === sources + '/' && req.method === 'GET') return new Response(null)
+      // The adapter serves only POST /search and the root. Any other GET is a 404, which the app reads as no company data; the
+      // gateway token is never sent to the search host (the auth check below would otherwise stop the whole case as wrong_route).
+      if (req.method === 'GET' && req.url.startsWith(sources + '/')) return new Response(null, { status: 404 })
       if (searchRequest) {
         const { queries, locale } = await req.json()
         if (Array.isArray(queries) && queries.length === 0) return Response.json({ error: 'invalid_queries' }, { status: 400 })
@@ -237,6 +243,7 @@ export function personalTransport(turn: ReturnType<typeof cliTurn>) {
   }
   return {
     env, send, usage: () => ({ ...usage }), retried: () => retried, stopped: () => stop.signal.aborted,
+    startCase: () => { caseStart = usage.search_turns + usage.model_turns },
     reason: (): string | null => stop.signal.aborted ? stop.signal.reason : null,
     cancel: () => stop.abort('codex_cancelled'),
   }

@@ -18,31 +18,33 @@ const fail = (db: Database.Database, id: string, error: string) => {
 }
 const snap = (db: Database.Database) => JSON.stringify(db.prepare('SELECT * FROM scan_jobs ORDER BY id').all())
 
-test('history flags exactly the stored offers retry can use without exposing offer or seller text', async () => {
+test('#2124 history offers Try again for every search that kept its request, its offer saved or not, without exposing offer or seller text', async () => {
   const db = new Database(':memory:')
   migrateScan(db); migrateOutreach(db); migrateRunReport(db)
   const store = sqliteDb(db)
-  const make = (tenant: string, offer: string | null, seller: string | null) => {
+  const make = (tenant: string, query: string | null, offer: string | null, seller: string | null) => {
     const id = createJob(db, tenant, { business_name: 'Example', industry: 'test', location: 'test' })
-    db.prepare("UPDATE scan_jobs SET query='Example search', offer=?, seller=? WHERE id=?").run(offer, seller, id)
+    db.prepare('UPDATE scan_jobs SET query=?, offer=?, seller=? WHERE id=?').run(query, offer, seller, id)
     fail(db, id, 'source_error')
     return id
   }
-  const modern = make('A', 'private offer', null)
-  const fallback = make('A', '', 'private seller')
-  const legacy = make('A', null, 'private seller')
-  const missing = make('A', null, null)
-  const empty = make('A', '', '')
-  make('B', 'private other tenant', null)
+  const modern = make('A', 'Example search', 'private offer', null)
+  const fallback = make('A', 'Example search', '', 'private seller')
+  const legacy = make('A', 'Example search', null, 'private seller')
+  const missing = make('A', 'Example search', null, null)
+  const empty = make('A', 'Example search', '', '')
+  const noRequest = make('A', null, 'private offer', null)
+  make('B', 'Example search', 'private other tenant', null)
   const jobs = await historyJobs(store, 'A')
-  assert.equal(jobs.length, 5)
-  for (const id of [modern, fallback, legacy, missing, empty]) {
+  assert.equal(jobs.length, 6)
+  for (const id of [modern, fallback, legacy, missing, empty, noRequest]) {
     const job = jobs.find(j => j.id === id)!
-    const eligible = id !== missing && id !== empty
-    assert.equal(job.has_retry_offer, eligible)
     assert.ok(!('seller' in job) && !('offer' in job))
-    if (eligible) assert.ok((await retrySearchBody(store, 'A', id))?.offer)
-    else await assert.rejects(retrySearchBody(store, 'A', id), /original_offer_missing/)
+    assert.equal(job.can_retry, id !== noRequest)
+    if (id === noRequest) { await assert.rejects(retrySearchBody(store, 'A', id), /original_request_missing/); continue }
+    const body = await retrySearchBody(store, 'A', id)
+    assert.equal(body?.query, 'Example search')
+    assert.equal(body?.offer, id === missing || id === empty ? undefined : id === modern ? 'private offer' : 'private seller', 'a saved offer is sent; a search saved without one gets its offer from POST /api/scan')
   }
   assert.doesNotMatch(JSON.stringify(jobs), /private/)
   db.close()

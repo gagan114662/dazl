@@ -1,0 +1,8 @@
+{
+  "@context": "https://schema.org",
+  "@type": "SocialMediaPosting",
+  "@id": "https://www.linkedin.com/posts/example-author_sample-post-activity-1000000000000000000-AbCd",
+  "headline": "A sample post written for this test.",
+  "datePublished": "2026-04-17T10:20:24.959Z",
+  "author": { "@type": "Person", "name": "Sample Author", "url": "https://uk.linkedin.com/in/example-author" }
+}
