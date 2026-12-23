@@ -58,11 +58,3 @@ export function tiedToName(local: string, person: string): boolean {
   if ((last.length >= 3 && l.includes(last)) || (first.length >= 3 && l.includes(first))) return true
   return l.length >= 2 && l.length <= 4 && l[0] === first[0] && l[l.length - 1] === last[0]
 }
-// #2606: is this address the person's own, so a draft to it may greet them by name? Never a shared inbox. Otherwise the address
-// carries their name the ways discoverContact (lib/discover/card.ts) reads a person's own address: a shape of the name, the name after
-// a leading dr, or something of the person when the page prints the address beside them.
-export function addressOfPerson(email: string | null | undefined, name: string | null | undefined): boolean {
-  const local = (email ?? '').trim().toLowerCase().split('@')[0] ?? ''
-  if (!local || !name?.trim() || isGenericInbox(email)) return false
-  return nameBound(local, name) || nameBound(local.replace(/^dr[._-]?/, ''), name) || tiedToName(local, name)
-}

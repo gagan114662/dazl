@@ -168,9 +168,11 @@ function likelyAtCompany(email: string, sourceUrl: string | null | undefined, co
   try { const host = bare(new URL(sourceUrl ?? '').hostname); return host === site || host.endsWith('.' + site) } catch { return false }
 }
 /** An inferred address is display-only, never an email recipient or READY proof. */
+// A company inbox beside it is no contact (#2606), so the person's likely address is still shown when only the inbox is published.
 export function discoverLikelyEmail(lead:Parameters<typeof discoverContact>[0]&{quarantined_at?:number|null}):{address:string;label:string}|null{
- if(lead.quarantined_at||!isDiscoverLead(lead)||discoverContact(lead)?.email)return null
- const person=discoverContact(lead)?.person
+ const contact=lead.quarantined_at||!isDiscoverLead(lead)?null:discoverContact(lead)
+ if(!contact||(contact.email&&!contact.companyInbox))return null
+ const person=contact.person
  if(!person?.name)return null
  const row=lead.enrichments?.find(e=>e.connector==='discover'&&e.kind==='likely_email'&&e.value&&EMAIL.test(e.value.trim().toLowerCase())&&!isGenericInbox(e.value)&&likelyAtCompany(e.value,e.source_url,lead.company_domain)&&nameBound(e.value.trim().toLowerCase().split('@')[0],person.name))
  return row?.value?{address:row.value.trim(),label:'Likely email — not verified'}:null

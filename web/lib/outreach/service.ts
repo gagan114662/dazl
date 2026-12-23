@@ -10,7 +10,7 @@ import { readAccountZone } from '../account-zone.ts'
 import { checkedMailboxesForLeads } from '../people/email-pattern.ts'
 import { asDb, type Db } from '../db/client.ts'
 import { displayStopReason } from './lifecycle.ts'
-import { composeDraftCopy, DraftCopyError, visibleSellerName } from './draft-copy.ts'
+import { addressOfPerson, composeDraftCopy, DraftCopyError, visibleSellerName } from './draft-copy.ts'
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import { getMasterKey } from '../secrets.ts'
@@ -24,7 +24,6 @@ import { pickCrawledEmail, addressCitationUrl, draftEvidenceUrls } from './publi
 import { discoverContact, discoverLikelyEmail, discoverPublicBodyHeld, profileFitScore } from '../discover/card.ts'
 import { discoverLeadSql, discoverNoTable, discoverStatesFromRows, discoverStoredLeadSql, type DiscoverLeadRow, type DiscoverStoredRow } from '../discover/state-db.ts'
 import { personalMailbox } from './work-mailbox.ts'
-import { addressOfPerson } from './generic-inbox.ts'
 import { isQuarantined } from '../scan/quarantine.ts'
 import { isMissingSchema, firstTouchOffer } from '../scan/play-offer-text.ts'
 import { readTenantOffer } from './play-memory.ts'
@@ -815,7 +814,7 @@ function createDraftInner(db: Database.Database, tenantId: string, leadId: strin
   if (publicBody) throw new OutreachError('public_sector_non_buyer')
   let t: ReturnType<typeof composeDraftCopy>
   try {
-    // #2606: the greeting names the lead's person only when the draft goes to that person's own address, never to a shared inbox.
+    // #2606: the greeting names the lead's person only at an address shaped like their own name (addressOfPerson), never at a shared inbox.
     t = composeDraftCopy({ ...lead, name: addressOfPerson(to, lead.name) ? lead.name : '', ...fitSentence(db, tenantId, lead.id, lead.company_domain) }, businessName, r.pitch ?? '')
   } catch (error) {
     if (error instanceof DraftCopyError) throw new OutreachError(error.code)
