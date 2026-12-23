@@ -48,6 +48,8 @@ if (process.env[childFlag]) {
       })
       enrich('person', 'Sam Example, Facilities Manager')
       enrich('email', `sam.example@${domain}`)
+      // The run's mail-routing check of the domain: a Ready email needs a positive one (card.ts stateWith).
+      enrich('deliverability', `@${domain}|mx_found`)
     }
     db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = ?").run(scan)
     saveSettings(db, tenant, { sender_name: 'Pat Example', postal_address: '100 Example Road, Exampletown EX 00000' })
