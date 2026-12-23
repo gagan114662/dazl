@@ -33,12 +33,12 @@ const home = 'https://www.fieldcrew.example/', team = 'https://www.fieldcrew.exa
 const about = 'Today, Fieldcrew powers payroll , compliance , and workforce management for specialty contractors - replacing spreadsheets, paper time cards, and fragmented systems with a single platform built specifically for construction teams.'
 const announced = "I'm proud to announce Fieldcrew's $10M Series A led by Harbor Point Capital, with continued support from Keystone Ventures and Northgate Labs, and a new partnership with Meridian Properties."
 async function research(t: TestContext, pick: Record<string, unknown> | null, page: Rec = blog,
-  { now = '2026-12-21T12:00:00Z', proof = { url: home, quote: about } }: { now?: string; proof?: { url: string; quote: string } } = {}) {
+  { now = '2026-12-21T12:00:00Z', proof = { url: home, quote: about }, domain = 'fieldcrew.example' }: { now?: string; proof?: { url: string; quote: string }; domain?: string | null } = {}) {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse(now) })
   const seed = { company: 'Fieldcrew', domain: null, person: null, title: null, email: null, signal: about, why: 'Runs payroll for contractors.',
     evidence_url: home, proof: 'listed', confidence: 'medium' } as CheckedLead
-  const record = { domain: 'fieldcrew.example', evidence_url: proof.url, evidence_quote: proof.quote, signal: proof.quote, signal_date: null, person: 'Dana Ruiz',
-    title: 'Founder & CEO', person_source_url: team, email: 'dana.ruiz@fieldcrew.example', email_source_url: team, competitive_relation: 'end_buyer',
+  const record = { domain, evidence_url: proof.url, evidence_quote: proof.quote, signal: proof.quote, signal_date: null, person: 'Dana Ruiz',
+    title: 'Founder & CEO', person_source_url: team, email: domain ? 'dana.ruiz@fieldcrew.example' : null, email_source_url: domain ? team : null, competitive_relation: 'end_buyer',
     why: 'Runs payroll for contractors.', status: 'complete' }
   const searched: string[][] = [], asked: string[] = [], published: CheckedLead[] = []
   const lead = await researchBuyer(seed, { location: 'Toronto, ON', offer: 'Payroll outsourcing', roles: ['Founder'], brief: 'Companies that raised a Series A in the last 90 days' }, {
@@ -98,15 +98,33 @@ test('#2250 with no dated sign, one the page does not print, or one printed with
 
 test('#2250 a dated sign on another website that does not name the buyer\'s site is not taken as this buyer\'s', async t => {
   // Another organisation can carry the same name; this page gives nothing that ties it to this one.
-  // A line elsewhere on the page that names the place searched does not tie it either.
+  // A line elsewhere on the page that names the place searched does not tie it either, and neither does a longer host that contains
+  // the buyer's: a namesake's own site printing its address, or a page naming another company's site.
   const elsewhere = { ...blog, url: 'https://news.example/fieldcrew-raises-a-10m-series-a' }
-  for (const page of [elsewhere, { ...elsewhere, text: `${elsewhere.text} More news: Toronto startup Lumen opens a second office.` }]) {
-    const { lead, searched, asked } = await research(t, { signal: announced, evidence_quote: announced, evidence_url: elsewhere.url, signal_date: null }, page)
+  const namesake = { ...blog, url: 'https://fieldcrew.example.au/blog/fieldcrew-raises-a-10m-series-a', text: `${blog.text} © Fieldcrew Pty Ltd. fieldcrew.example.au` }
+  for (const page of [elsewhere, { ...elsewhere, text: `${elsewhere.text} More news: Toronto startup Lumen opens a second office.` }, namesake,
+    { ...elsewhere, text: `${elsewhere.text} Visit getfieldcrew.example for more.` }]) {
+    const { lead, searched, asked } = await research(t, { signal: announced, evidence_quote: announced, evidence_url: page.url, signal_date: null }, page)
     assert.equal(searched.length, 1)
-    assert.equal(asked.length, 0)
+    assert.equal(asked.length, 0, page.url)
     assert.deepEqual([lead.evidence_url, lead.date], [home, null])
     t.mock.timers.reset()
   }
+  // The same announcement on a news page that names the buyer's own site is tied to it, and dated by its own markup.
+  const tied = { ...elsewhere, blocks: blog.blocks.map(block => block.split(blog.url).join(elsewhere.url)), text: `${elsewhere.text} Learn more at fieldcrew.example.` }
+  const taken = await research(t, { signal: announced, evidence_quote: announced, evidence_url: tied.url, signal_date: null }, tied)
+  assert.deepEqual([taken.asked.length, taken.lead.evidence_url, taken.lead.date], [1, tied.url, '2026-03-25'])
+})
+
+test('#2250 a buyer with no website takes a dated sign only from a sentence that names the place searched', async t => {
+  const url = 'https://news.example/fieldcrew-raises-a-10m-series-a'
+  const placed = 'Toronto-based Fieldcrew announced its $10M Series A led by Harbor Point Capital on March 25, 2026.'
+  const page = { ...blog, url, blocks: blog.blocks.map(block => block.split(blog.url).join(url)), text: `${blog.text} ${placed}` }
+  const unplaced = await research(t, { signal: announced, evidence_quote: announced, evidence_url: url, signal_date: null }, page, { domain: null })
+  assert.deepEqual([unplaced.asked.length, unplaced.lead.evidence_url, unplaced.lead.date], [1, home, null])
+  t.mock.timers.reset()
+  const named = await research(t, { signal: placed, evidence_quote: placed, evidence_url: url, signal_date: null }, page, { domain: null })
+  assert.deepEqual([named.lead.evidence_url, named.lead.evidence_quote, named.lead.date], [url, placed, '2026-03-25'])
 })
 
 test('#2250 the dated-sign look is not spent on a dated proof, a resting search source, or a sign older than the limit', async t => {

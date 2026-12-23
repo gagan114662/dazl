@@ -473,8 +473,8 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
    }
   }
   // A shown buyer whose proof carries no day the page states (production 2026-12: 127 of the last 135 leads, most proved by a sentence
-  // saying what the company does) gets one look for a dated sign of this organisation: one search, up to three results whose title or
-  // snippet names it, and the model's pick of one sentence from them. The usual check decides: only a confirmed proof whose day the
+  // saying what the company does) gets one look for a dated sign of this organisation: one search call of up to two queries, up to three
+  // results whose title or snippet names it, and the model's pick of one sentence from them. The usual check decides: only a confirmed proof whose day the
   // page itself states replaces the undated one, and the contact stays as it was verified. It shares the people lookup's rest, and a
   // buyer whose research stopped on the scan's budget or whose proof left a condition of the request unconfirmed gets none.
   if(!signSearched&&deps.fitCheck&&reason!=='research_budget_stopped'&&checked.proof==='confirmed'&&isShown(checked)&&!checked.buyer_excluded&&
@@ -484,11 +484,13 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
     const found=await timed(()=>deps.search(datedSignQueries(checked.company,context.location,context.brief??'')));searches++
     const hits=found.filter(p=>webUrl(p.url)&&p.url!==checked.evidence_url&&!/linkedin\.com\/in\//i.test(p.url)&&companyOnPage(checked.company,`${p.search_title??p.title??''} ${p.search_snippet??''}`)).slice(0,3)
     for(const p of found)if(webUrl(p.url)&&!pages.has(p.url))pages.set(p.url,p)
-    // Another organisation can carry the same name. A buyer with a website takes a page only on that website or one that names it; one
-    // without takes only a sentence that itself names the place searched.
+    // Another organisation can carry the same name. A buyer with a website takes a page only on that website or one that names it as a
+    // whole host (a namesake prints a longer one: name.example.au, getname.example); one without takes only a sentence that itself
+    // names the place searched.
     const site=checked.domain?checked.domain.toLowerCase().replace(/^www\./,''):null
+    const siteNamed=site?new RegExp(`(?<![a-z0-9-])${site.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}(?![a-z0-9-]|\\.[a-z0-9])`,'i'):null
     const ours=(p:SeenPage)=>{if(!site)return true;let host='';try{host=new URL(p.url).hostname}catch{return false}
-     return sameWebsite(host,site)||p.text!.toLowerCase().includes(site)}
+     return sameWebsite(host,site)||siteNamed!.test(p.text!)}
     const read=(await Promise.all(hits.map(p=>open(p.url).catch(()=>null)))).filter((p):p is SeenPage=>!!p?.text&&ours(p))
     const passages=read.map(p=>{
      const sentences=p.text!.split(/(?<=[.!?])\s+|\n+/u),at=sentences.map((t,i)=>companyOnPage(checked.company,t)?i:-1).filter(i=>i>=0).slice(0,6)
