@@ -252,6 +252,8 @@ function qualifiesAnnouncedRound(sentence: string): boolean {
   const claim = text.replace(/^(?:(?:the|final)\s+)*closing\b/i, '')
     .replace(/\b(?:were|was|are|is)\s+not\s+disclosed\b/gi, '')
     .replace(/^(the|our|its|these)\s+(funding|financing|capital|funds|proceeds)\s+(?:may|could)\s+(?=(?:help|support|enable|allow|be\s+used)\b)/i, '$1 $2 ')
+    // "The funding will not be used for acquisitions" says where the money goes, not that the round is unfinished.
+    .replace(/^((?:the|our|its|their|these|this)\s+(?:funding|financing|capital|funds|proceeds|money)\s+(?:will|would|is|are)\s+)not\s+((?:be\s+|being\s+)?(?:used|spent|put|directed|allocated|applied)\b)/i, '$1$2')
     .replace(/^(?:we|i)\s+could(?:\s+not|n['’]t)\s+have\s+(?:(?:raised|closed|secured)\s+(?:(?:this|the|our)\s+(?:round|funding|financing)|it)|done\s+it)\s+without\b/i, '')
   return FUNDING_NEG.test(claim) || ANNOUNCEMENT_DENIAL.test(claim) || FUNDING_HYPO.test(claim) || CONDITIONAL_ROUND.test(claim)
     || (ROUND_COMPLETION.test(text) && FUTURE_ROUND_CREDIT.test(claim))

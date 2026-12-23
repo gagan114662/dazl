@@ -110,6 +110,7 @@ test('an announced round proves funding only when it is the completed round itse
     'Orbelwick announced the initial closing of its $10M Series A',
     'Orbelwick’s $10M Series A will be announced',
     'Orbelwick announced the first close of its $5M Series A',
+    'Orbelwick announced its Series A. The funding will not be used until the round closes.',
   ]) assert.equal(shows(quote, 'Orbelwick'), false, quote)
   for (const quote of [
     'Orbelwick announces $10 million Series A funding to accelerate growth',
@@ -130,6 +131,8 @@ test('an announced round proves funding only when it is the completed round itse
     'Orbelwick announced a Rs 50 crore Series A',
     'Orbelwick’s $10M Series A was announced',
     'Orbelwick’s $10M Series A was announced on Tuesday',
+    'Orbelwick announced its Series A. The funding will not be used for acquisitions.',
+    'Pleased to announce our Series A. The funds will not be spent on acquisitions.',
   ]) assert.equal(shows(quote, 'Orbelwick'), true, quote)
 })
 
