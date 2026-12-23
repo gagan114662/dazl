@@ -70,6 +70,23 @@ function* tags(html: string, options: Options): Generator<Tag> {
   if (outer) yield { ...outer, end: html.length, hidden: true }
 }
 
+// Visible <h1>-<h6> headings in page order. An unclosed heading is dropped when another heading opens, so
+// '<h2>Program<h2>Speakers</h2>' yields only the complete 'Speakers' heading.
+export function htmlHeadings(html: string): import('./section-evidence.ts').Heading[] {
+  const headings: import('./section-evidence.ts').Heading[] = []
+  let open: { level: number; start: number; content: number } | null = null
+  for (const tag of tags(html, {})) {
+    if (tag.hidden || !/^h[1-6]$/.test(tag.name)) continue
+    const level = Number(tag.name[1])
+    if (!tag.closing) open = { level, start: tag.start, content: tag.end }
+    else if (open?.level === level) {
+      headings.push({ level, start: open.start, end: tag.end, label: html.slice(open.content, tag.start) })
+      open = null
+    }
+  }
+  return headings
+}
+
 // Keep element boundaries (e.g. for navigation) without exposing comments or script contents.
 export function visibleHtml(html: string, options: Options & { gap?: string } = {}): string {
   const out: string[] = []

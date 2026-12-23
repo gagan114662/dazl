@@ -5,6 +5,9 @@
 // A record is a claim with its proof attached (evidence_url, signal_date). lib/discover/check.ts then reads the proof page
 // itself and labels the record; it never hides one.
 import Anthropic from '@anthropic-ai/sdk'
+import { htmlToText } from '../scan/fetch-page.ts'
+import { markdownSections, type HeadingSection } from '../section-evidence.ts'
+import { withEarlierCopy } from './page-copies.ts'
 import { classifyProviderFailure } from '../llm/provider-refusal.ts'
 import type { SearchMarket } from '../scan/search-market.ts'
 import { newLeaderPlan, requestAsksForNewLeader } from './new-leader-plan.ts'
@@ -64,7 +67,13 @@ export interface DiscoveredLead {
 export interface DiscoverUsage { input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number; searches: number; requests: number; usd: number }
 // A page Claude's own tools returned during the run: a search result (title, and the page's age when the index knows it) or a page it
 // opened (its text). check.ts uses these to tell a proof URL the run really saw from one the model made up.
-export interface SeenPage { url: string; title: string | null; page_age: string | null; text: string | null; lined?: string; navigation_links?: string[]; job_links?: import('../scan/fetch-page.ts').JobLink[]; search_title?:string; search_snippet?: string; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[] }
+// heading_sections and copies are read by the other-employer check only: lib/section-evidence.ts and lib/discover/page-copies.ts.
+export interface SeenPage { url: string; title: string | null; page_age: string | null; text: string | null; lined?: string; navigation_links?: string[]; job_links?: import('../scan/fetch-page.ts').JobLink[]; search_title?:string; search_snippet?: string; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[]; heading_sections?: HeadingSection[]; copies?: SeenPage[] }
+/** A page as Claude's web_fetch tool returned it: HTML when it carries heading tags, otherwise the tool's Markdown-like text. */
+export function fetchedPage(url: string, title: string | null, page_age: string | null, text: string | null): SeenPage {
+  const heading_sections = !text ? [] : /<h[1-6]\b/i.test(text) ? htmlToText(text, true).heading_sections ?? [] : markdownSections(text)
+  return { url, title, page_age, text, ...(heading_sections.length ? { heading_sections } : {}) }
+}
 export interface DiscoverResult { leads: DiscoveredLead[]; usage: DiscoverUsage; stop: string; model: string; note: string | null; seen: SeenPage[]; parse_counts?: ParseDropCounts }
 
 // #1589, #1590, #1592: the hiring, new-person-in-role and company-event rules apply only when the request asks for that signal.
@@ -241,7 +250,8 @@ export async function discoverLeads(input: DiscoverInput, deps: { apiKey: string
       if (b.type === 'web_search_tool_result' && Array.isArray(b.content)) for (const r of b.content) if (r.type === 'web_search_result' && !seen.has(r.url)) seen.set(r.url, { url: r.url, title: r.title ?? null, page_age: r.page_age ?? null, text: null })
       if (b.type === 'web_fetch_tool_result' && b.content.type === 'web_fetch_result') {
         const src = b.content.content?.source
-        seen.set(b.content.url, { url: b.content.url, title: b.content.content?.title ?? seen.get(b.content.url)?.title ?? null, page_age: seen.get(b.content.url)?.page_age ?? null, text: src && src.type === 'text' ? src.data.slice(0, 400_000) : null })
+        const earlier = seen.get(b.content.url)
+        seen.set(b.content.url, withEarlierCopy(fetchedPage(b.content.url, b.content.content?.title ?? earlier?.title ?? null, earlier?.page_age ?? null, src && src.type === 'text' ? src.data.slice(0, 400_000) : null), earlier))
       }
     }
     const answer = res.content.filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === 'text').map(b => b.text).join('')

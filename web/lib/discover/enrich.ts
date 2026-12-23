@@ -8,7 +8,10 @@ import { classifyProviderFailure } from '../llm/provider-refusal.ts'
 import { isGenericInbox, nameBound, nameSpellings, tiedToName } from '../outreach/generic-inbox.ts'
 import { isPersonName } from '../people/job-title-name.ts'
 import { configuredSearchAllowance, createSearchBudget, type SearchBudget } from './search-budget.ts'
-import { publishedEmail, type DiscoveredLead, type DiscoverUsage, type SeenPage } from './agent.ts'
+import { fetchedPage, publishedEmail, type DiscoveredLead, type DiscoverUsage, type SeenPage } from './agent.ts'
+import { pageReadings, withEarlierCopy } from './page-copies.ts'
+import { externalHeading, ownStaffHeading } from '../section-evidence.ts'
+import { getDomainWithoutSuffix } from 'tldts'
 import { retryingProviderFetch, type ProviderRetryOptions } from '../llm/provider-retry.ts'
 import { isPeoplePageExact } from '../search/people-pages.ts'
 import { NEW_LEADER_CONTACT_RULE } from './new-leader-plan.ts'
@@ -500,13 +503,33 @@ export function siteNamesCompany(company: string, domain: string, text: string):
   return false
 }
 
-export function directEmployerConflict(company: string, buyer: string, title: string | null, email: string, page: SeenPage): boolean {
-  const address = email.toLowerCase(), text = page.text ?? ''
+// Several affiliations printed for one person: "Director at Harbor Works and Advisor at West Institute". An "and" or "or" starts
+// another affiliation only when a role and "at", "with" or "for" follow it; "Smith and Jones" stays one employer's name.
+const CO_AFFILIATION = /\s+(?:and|or)\s+(?=(?:[\p{L}\d'’-]+\s+){1,8}?(?:at|with|for)\s)/u
+const ROLE_AT = /^(?:[\p{L}\d'’-]+\s+){1,8}?(?:at|with|for)\s+(?:the\s+)?(.+)$/su
+// The affiliation joined in front of a proposed role: "Advisor at West Institute and " before "Director at Harbor Works".
+const EARLIER_AFFILIATION = /(?:^|[\s,;(–—-])(?:[\p{L}\d'’-]+\s+){1,8}?(?:at|with|for)\s+(?:the\s+)?([^.;\n]+?)\s+(?:and|or)\s+(?:the\s+)?$/u
+
+// The mailbox's own domain spells the employer's name, or its first words: alex@westinstitute.example for West Institute.
+function mailboxNames(employer: string, address: string): boolean {
+  const label = fold(getDomainWithoutSuffix(address.split('@')[1] ?? '') ?? '').replace(/[^a-z0-9]/g, '')
+  const words = (fold(employer).match(/[a-z0-9]+/g) ?? []).filter((word, i) => i || word !== 'the')
+  return label.length >= 3 && words.some((_, i) => words.slice(0, i + 1).join('') === label)
+}
+
+// One reading of a page ties this address to another organisation. ownSite: the page is on the buyer's own website.
+function readingConflict(company: string, buyer: string, title: string | null, address: string, page: SeenPage, ownSite: boolean): boolean {
+  const text = page.text ?? ''
   const bound = (value: string) => addressBesideName(value, buyer, address) && printedForBuyer(value, buyer, address)
-  const external = /^(?:(?:our|industry|external|guest|featured)\s+)*(?:partners?|clients?|speakers?|collaborators?|advisory\s+board(?:\s+members?)?|board\s+guests?)(?:\s*[:|–—-]|\s*$)/i
-  if (page.title && external.test(page.title) && bound(text)) return true
+  // An outside heading lists another organisation's people, unless the buyer's own site calls it its staff.
+  const outside = (label: string) => externalHeading(label) && !(ownSite && ownStaffHeading(label))
+  // Nested headings: on the buyer's own site the nearest heading above the contact decides, so its own staff listed inside a
+  // speakers section stay its own. On any other site an outside heading anywhere above the contact decides.
+  const sections = (page.heading_sections ?? []).filter(section => bound(section.text))
+  if (sections.some(section => ownSite ? outside(section.headings.at(-1)!) : section.headings.some(externalHeading))) return true
+  if (page.title && outside(page.title) && bound(text) && !(ownSite && sections.length)) return true
   const lines = (page.lined ?? text).split(/\r?\n/).map(line => line.replace(/^#{1,6}\s*/, '').trim()).filter(Boolean)
-  if (lines.some((line, i) => external.test(line) && !!lines[i + 1] && bound(lines[i + 1]))) return true
+  if (lines.some((line, i) => outside(line) && !!lines[i + 1] && bound(lines[i + 1]))) return true
   const different = (employer: string) => !containsPhrase(employer, company) && !containsPhrase(company, employer)
   if (page.structured_contacts?.some(record => samePerson(buyer, record.name) && record.email?.toLowerCase() === address && !!record.employer && different(record.employer))) return true
   if (!bound(text)) return false
@@ -517,11 +540,23 @@ export function directEmployerConflict(company: string, buyer: string, title: st
     const next = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i.exec(after)
     if (!next || next[0].toLowerCase() !== address) return false
     const sentence = after.slice(0, next.index).split(/(?<=[.!?])\s+/u)[0]
-    const match = pattern?.exec(sentence) ?? stated.exec(sentence)
+    const direct = pattern?.exec(sentence), match = direct ?? stated.exec(sentence)
     if (!match) return false
-    const employer = match[1].split(/[,|]/)[0].trim()
-    return !/\b(?:and|or)\b/i.test(employer) && /^\p{Lu}/u.test(employer) && different(employer)
+    const [first, ...more] = match[1].split(CO_AFFILIATION)
+    const earlier = direct ? EARLIER_AFFILIATION.exec(sentence.slice(0, direct.index))?.[1] : undefined
+    const employers = [earlier, first, ...more.map(part => ROLE_AT.exec(part)?.[1])]
+      .flatMap(value => value ? [value.split(/[,|]/)[0].trim()] : []).filter(employer => /^\p{Lu}/u.test(employer))
+    const others = employers.filter(different)
+    // Every employer printed for the person is another organisation; or the person is the buyer's too, and the mailbox is on
+    // the domain of one of their other employers.
+    return !!others.length && (others.length === employers.length || others.some(employer => mailboxNames(employer, address)))
   })
+}
+
+/** The page, or any other reading of it (lib/discover/page-copies.ts), ties the address to another employer than the buyer.
+ *  domain: the buyer's own website, when it is known. */
+export function directEmployerConflict(company: string, buyer: string, title: string | null, email: string, page: SeenPage, domain: string | null = null): boolean {
+  return pageReadings(page).some(reading => readingConflict(company, buyer, title, email.toLowerCase(), reading, !!domain && host(reading.url) === domain))
 }
 
 export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: ReadonlyMap<string, SeenPage>): Enriched {
@@ -621,7 +656,7 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     const source = seen.get(candidate.email_source_url!)?.text
     if (!local || !addressDomain || !source || !printedForBuyer(source, person, address)) return null
     // A consumer mailbox is never a work email, and another employer's contact cannot be assigned to this buyer.
-    if (addressDomain !== domain && (CONSUMER_MAIL.test(addressDomain) || !addressBesideName(source, person, address) || directEmployerConflict(lead.company, person, title, address, seen.get(candidate.email_source_url!)!) || (candidate.person_source_url && seen.has(candidate.person_source_url) && directEmployerConflict(lead.company, person, title, address, seen.get(candidate.person_source_url)!)))) return null
+    if (addressDomain !== domain && (CONSUMER_MAIL.test(addressDomain) || !addressBesideName(source, person, address) || directEmployerConflict(lead.company, person, title, address, seen.get(candidate.email_source_url!)!, domain) || (candidate.person_source_url && seen.has(candidate.person_source_url) && directEmployerConflict(lead.company, person, title, address, seen.get(candidate.person_source_url)!, domain)))) return null
     const mailbox = local.split('+')[0].replace(/[._-]/g, '').replace(/\d+$/, '')
     // A desk word anywhere in the address (harbour.team@, sales.oakville@) makes it a desk, whatever "name" it was given.
     if (local.split(/[._+-]/).some(token => isGenericInbox(token + '@' + addressDomain))) return null
@@ -649,7 +684,7 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     const mailbox = local.split('+')[0].replace(/[._-]/g, '').replace(/\d+$/, '')
     const source = seen.get(contact.email_source_url!)?.text
     const structuredEmail=schemaPeople(contact.email_source_url).some(record=>samePerson(buyer,record.name)&&record.email?.toLowerCase()===email&&schemaEmployer(record.employer,contact.email_source_url))
-    if ((addressDomain === domain || (!CONSUMER_MAIL.test(addressDomain ?? '') && !(contact.email_source_url && seen.has(contact.email_source_url) && directEmployerConflict(lead.company, buyer, title, email, seen.get(contact.email_source_url)!)) && !(candidate.person_source_url && seen.has(candidate.person_source_url) && directEmployerConflict(lead.company, buyer, title, email, seen.get(candidate.person_source_url)!)))) && !isGenericInbox(mailbox) && !roleMailbox(mailbox, contact.title) &&
+    if ((addressDomain === domain || (!CONSUMER_MAIL.test(addressDomain ?? '') && !(contact.email_source_url && seen.has(contact.email_source_url) && directEmployerConflict(lead.company, buyer, title, email, seen.get(contact.email_source_url)!, domain)) && !(candidate.person_source_url && seen.has(candidate.person_source_url) && directEmployerConflict(lead.company, buyer, title, email, seen.get(candidate.person_source_url)!, domain)))) && !isGenericInbox(mailbox) && !roleMailbox(mailbox, contact.title) &&
       ((source && printedForBuyer(source, buyer, email) && (addressBesideName(source, buyer, email) || (!elsewhere && addressDomain === domain && addressInPersonBlock(source, buyer, email)))) || structuredEmail)) return { ...contact, email }
   }
   return { ...contact, email: null, email_source_url: null }
@@ -687,7 +722,7 @@ async function enrichOne(client: Anthropic, lead: DiscoveredLead, offer: string 
       if (b.type === 'web_search_tool_result' && Array.isArray(b.content)) for (const r of b.content) if (r.type === 'web_search_result' && !seen.has(r.url)) seen.set(r.url, { url: r.url, title: r.title ?? null, page_age: r.page_age ?? null, text: null })
       if (b.type === 'web_fetch_tool_result' && b.content.type === 'web_fetch_result') {
         const src = b.content.content?.source
-        seen.set(b.content.url, { url: b.content.url, title: b.content.content?.title ?? null, page_age: null, text: src && src.type === 'text' ? src.data.slice(0, 200_000) : null })
+        seen.set(b.content.url, withEarlierCopy(fetchedPage(b.content.url, b.content.content?.title ?? null, null, src && src.type === 'text' ? src.data.slice(0, 200_000) : null), seen.get(b.content.url)))
       }
     }
     text = res.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map(b => b.text).join('')

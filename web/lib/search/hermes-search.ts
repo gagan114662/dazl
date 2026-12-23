@@ -155,7 +155,7 @@ export const hermesSearchEnabled = (env: Record<string, string | undefined> = pr
 /** A page as the scan's page reader returns it (lib/scan/fetch-page.ts), as the steps of a search read it. */
 export const seenPage=(url:string,page:Page):SeenPage=>{
   const jobs=page.navigation_links && page.structured ? buyerJobLinks(page.structured,url) : []
-  return {url,title:page.title,page_age:null,text:page.text,...(page.lined?{lined:page.lined}:{}),navigation_links:page.navigation_links,structured_contacts:page.structured_contacts,...(jobs.length?{job_links:jobs}:{})}
+  return {url,title:page.title,page_age:null,text:page.text,...(page.lined?{lined:page.lined}:{}),navigation_links:page.navigation_links,structured_contacts:page.structured_contacts,...(page.heading_sections?{heading_sections:page.heading_sections}:{}),...(jobs.length?{job_links:jobs}:{})}
 }
 
 function endpoint(): string {
