@@ -1,5 +1,5 @@
-// #1672: the enforced nonce Content-Security-Policy for a signed-in /app page. Violations are reported to /api/csp-report.
-// Only /app page routes receive it; the prerendered not-found document under /app keeps the static policy.
+// #1672: the enforced nonce Content-Security-Policy for a signed-in /app page and for the public pages. Violations are reported to /api/csp-report.
+// Page routes receive it; a prerendered not-found document keeps the static policy.
 //
 // An /app page is rendered per request, so its scripts can carry a nonce: proxy.ts makes one per request and puts this policy on
 // the request it forwards (Next reads the nonce from there and writes it on every inline script it renders for that request)
@@ -20,6 +20,12 @@ import { CHUNK_RECOVERY_INLINE, STALL_WATCH_INLINE } from './inline-scripts.ts'
 const REACT_SHELL_TIME_SCRIPT = 'requestAnimationFrame(function(){$RT=performance.now()});'
 
 export const CSP_REPORT_PATH = '/api/csp-report'
+
+// The public pages that get the same nonce policy. Each is rendered at least partly per request (components/RequestTime, or
+// its own dynamic read), so its inline scripts carry the nonce. proxy.ts `config.matcher` and next.config.ts name the same
+// pages (test/csp-1672.test.ts and test/smoke/csp.smoke.mjs hold them together).
+const PUBLIC_NONCE_PAGES = new Set(['/', '/contact', '/preview/claim', '/pricing', '/privacy', '/reset', '/sign-in', '/sign-up', '/terms', '/verify'])
+export const isPublicNoncePage = (pathname: string): boolean => PUBLIC_NONCE_PAGES.has(pathname) || /^\/preview\/[^/]+$/.test(pathname)
 
 const SHELL_SCRIPT_HASHES = [CHUNK_RECOVERY_INLINE, STALL_WATCH_INLINE, REACT_SHELL_TIME_SCRIPT]
   .map(text => `'sha256-${createHash('sha256').update(text).digest('base64')}'`).join(' ')

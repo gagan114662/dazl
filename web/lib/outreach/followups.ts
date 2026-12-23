@@ -1,18 +1,16 @@
-import {contactPurposeRestricted} from './contact-purpose-db.ts'
-import {currentnessHeld} from './currentness.ts'
 import { accountSendCount, ACCOUNT_SEND_CAP, anyUncertainSend, tableExists } from './send-budget.ts'
 import type Database from 'better-sqlite3'
 import type { Db, Param } from '../db/client.ts'
 import { isMissingSchema } from '../scan/play-offer-text.ts'
-import { norm, replySafetyStale, REPLY_SAFETY_STALE_S } from './store.ts'
+import { norm, REPLY_SAFETY_STALE_S } from './store.ts'
 import { buildMime, toBase64Url } from '../gmail/mime.ts'
 import { gmailReconnectNotice } from '../gmail/notice.ts'
 import { GmailSendError, confirmedSendResult, getAccessTokenBound, gmailSend, isConnectionReplaced, gmailStatus, markNeedsReconnectBound, readGmailStatus, type OAuthDeps } from '../gmail/oauth.ts'
 import { auditAt, autopilotAvailable, CONSENT_VERSION, DEFAULT_DAILY, getState, pause } from './autopilot.ts'
 import { autopilotInBeta } from '../beta.ts'
-import { hasConsent } from './ledger.ts'
 import { recheckSendAuthority } from './send-authority.ts'
-import { composeBody, getSettings, isSuppressed, likelyRecipient, likelyRecipientState, LIKELY_NEEDS_CLICK, domainReviewStatus, leadEvidenceEligible, leadHeld, leadHoldCode, dispatchMailboxHold, recipientAllowed, recipientRefusalCode, crossPlayCooldown, recheckPlayCooldown, testFixtureSend, unsubToken, type Deps, type DomainReviewStatus } from './service.ts'
+import { composeBody, getSettings, dispatchMailboxHold, unsubToken, type Deps } from './service.ts'
+import { handOff, HandoffRefused, mayEmail, type Who } from './send-gate.ts'
 import { composeFollowupCopy } from './draft-copy.ts'
 import { llmFollowupText } from './draft-llm.ts'
 import { getMasterKey } from '../secrets.ts'
@@ -41,6 +39,14 @@ export function followupText(step: number, lead: { company: string; name: string
 
 export interface FollowResult { sent: number; skipped: number; stopped?: string }
 
+// A website that needs confirming, or a quarantined lead, retires the thread (releasing the lead does not restart it).
+function stopForWebsite(db: Database.Database, tenantId: string, threadId: string, v: { rule: string; code: string }): void {
+  if (v.rule === 'domain_review' && (v.code === 'domain_unconfirmed' || v.code === 'lead_quarantined'))
+    db.prepare("UPDATE followup_threads SET stopped = ? WHERE tenant_id = ? AND thread_id = ? AND stopped IS NULL").run(v.code, tenantId, threadId)
+}
+// The shared authority refusals that end the whole pass, not only this thread.
+const AUTHORITY_STOPS = new Set(['autopilot_off', 'paused', 'followups_off', 'sender_changed', 'gmail_not_connected', 'authority_unreadable'])
+
 export async function runFollowups(db: Database.Database, tenantId: string, businessName: string, d: Deps & { flags?: Record<string, string | undefined> } = {}): Promise<FollowResult> {
   const out: FollowResult = { sent: 0, skipped: 0 }
   const flags = d.flags ?? process.env
@@ -62,21 +68,16 @@ export async function runFollowups(db: Database.Database, tenantId: string, busi
     if (cur.paused || !cur.enabled || !autopilotAvailable(flags) || !followupsEnabled(db, tenantId)) return stop('paused')
     if (tableExists(db, 'sequences') && db.prepare("SELECT 1 FROM sequences WHERE tenant_id = ? AND lead_id = ?").get(tenantId,t.lead_id)) continue // sequence enrollment owns this thread; never layer warm automation on it
     const skip = (why: string) => { out.skipped++; auditAt(db, tenantId, 'followup_skipped', why, t.lead_id, undefined, now) }
-    // A likely email is only ever sent to by a person's own click: no automatic follow-up, even after a reply.
-    if (likelyRecipientState(db,tenantId,t.lead_id,t.to_email) === 'unreadable') { skip('review_unreadable'); continue }   // a retryable fault: skip this round, no stop
-    if (likelyRecipient(db,tenantId,t.lead_id,t.to_email)) { skip(LIKELY_NEEDS_CLICK); continue }
-    if (leadHeld(db,tenantId,t.lead_id) || !recipientAllowed(db,tenantId,t.to_email)) { skip(leadHeld(db,tenantId,t.lead_id) ? leadHoldCode(db,tenantId,t.lead_id) : recipientRefusalCode(tenantId, t.to_email)); continue }
-    // A withdrawn lead confirmation stops the thread for good before any warm follow-up
-    // quotes the revoked signal; re-confirming the lead does not resurrect a stopped thread.
-    if (contactPurposeRestricted(db,tenantId,t.lead_id,t.to_email)) { skip('not_sales_contact'); continue }
-    const mailboxHold = dispatchMailboxHold(db, tenantId, t.lead_id, t.to_email)
-    if (mailboxHold) { skip(mailboxHold); continue }
-    if (currentnessHeld(db,tenantId,t.lead_id)) { skip('lead_currentness_unconfirmed'); continue }
-    if (!leadEvidenceEligible(db,tenantId,t.lead_id)) { db.prepare("UPDATE followup_threads SET stopped = 'evidence_withdrawn' WHERE tenant_id = ? AND thread_id = ?").run(tenantId, t.thread_id); skip('evidence_withdrawn'); continue }
+    // A likely email is only ever sent to by a person's own click: no automatic follow-up, even after a reply (an unreadable
+    // record is a retryable fault: skipped this round, no stop). A withdrawn lead confirmation stops the thread for good before
+    // any warm follow-up quotes the revoked signal; re-confirming the lead does not resurrect a stopped thread.
+    const who: Who = { tenantId, leadId: t.lead_id, to: t.to_email, now }
+    const lead = mayEmail(db, 'followup.lead', who)
+    if (!lead.ok) { if (lead.rule === 'evidence') db.prepare("UPDATE followup_threads SET stopped = 'evidence_withdrawn' WHERE tenant_id = ? AND thread_id = ?").run(tenantId, t.thread_id); skip(lead.code); continue }
     if (t.last_followup_at && t.last_lead_reply_at > t.last_followup_at) { db.prepare("UPDATE followup_threads SET stopped = 'replied_again' WHERE tenant_id = ? AND thread_id = ?").run(tenantId, t.thread_id); skip('replied again, left for you'); continue }
     if (now - t.last_activity_at < GAPS_DAYS[t.followups_sent] * 86400) continue
-    if (isSuppressed(db, tenantId, t.to_email)) { db.prepare("UPDATE followup_threads SET stopped = 'suppressed' WHERE tenant_id = ? AND thread_id = ?").run(tenantId, t.thread_id); skip('suppressed'); continue }
-    if (!hasConsent(db, tenantId, t.to_email, 'email', 'followup', now)) { skip('no valid consent'); continue }
+    const recipient = mayEmail(db, 'followup.recipient', who)
+    if (!recipient.ok) { if (recipient.rule === 'suppressed') db.prepare("UPDATE followup_threads SET stopped = 'suppressed' WHERE tenant_id = ? AND thread_id = ?").run(tenantId, t.thread_id); skip(recipient.code); continue }
     if (accountSendCount(db,tenantId,now) >= Math.min(ACCOUNT_SEND_CAP,cur.daily_cap)) return stop('daily_cap')
 
     // A lead can have another message. A warm reply belongs to the sent
@@ -92,23 +93,18 @@ export async function runFollowups(db: Database.Database, tenantId: string, busi
 
     // A website rejection retires the thread. A cooldown or an unreadable review only delays it.
     // The claim and both checks share the write lock with website review and other plays' claims.
-    const claim = db.transaction((): { changes: number } | Exclude<DomainReviewStatus, 'ok'> | NonNullable<ReturnType<typeof crossPlayCooldown>> => {
-      const st = domainReviewStatus(db, tenantId, t.lead_id, t.to_email)
-      if (st !== 'ok') return st
-      const cooldown = testFixtureSend(db, tenantId, { to_email: t.to_email, test: orig.test }) ? null : crossPlayCooldown(db, tenantId, t.to_email, t.lead_id, now)
-      if (cooldown) return cooldown
+    const sent = { ...who, test: orig.test }
+    const claim = db.transaction(() => {
+      const v = mayEmail(db, 'followup.claim', sent)
+      if (!v.ok) return v
       return db.prepare("INSERT OR IGNORE INTO followup_messages (tenant_id, thread_id, step, status, created_at) VALUES (?, ?, ?, 'sending', ?)").run(tenantId, t.thread_id, t.followups_sent, now)
     }).immediate()
-    if (claim === 'recipient_provenance_missing') { skip(claim); continue }
-    if (claim === 'unreadable') { skip('review_unreadable'); continue }
-    // A quarantined lead stops its thread for good, like an unconfirmed website (releasing it does not restart it).
-    if (claim === 'quarantined') { db.prepare("UPDATE followup_threads SET stopped = 'lead_quarantined' WHERE tenant_id = ? AND thread_id = ? AND stopped IS NULL").run(tenantId, t.thread_id); skip('lead_quarantined'); continue }
-    if (claim === 'required') { db.prepare("UPDATE followup_threads SET stopped = 'domain_unconfirmed' WHERE tenant_id = ? AND thread_id = ? AND stopped IS NULL").run(tenantId, t.thread_id); skip('domain_unconfirmed'); continue }
-    if (typeof claim === 'string') { skip(claim); continue }
+    if ('ok' in claim) { stopForWebsite(db, tenantId, t.thread_id, claim); skip(claim.code); continue }
     if (claim.changes !== 1) { skip('already claimed'); continue }
     if (accountSendCount(db,tenantId,now) > Math.min(ACCOUNT_SEND_CAP,cur.daily_cap)) { db.prepare('DELETE FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND step = ?').run(tenantId,t.thread_id,t.followups_sent); return stop('daily_cap') }
     // #413: stale safety ingest holds the follow-up (claim row removed, thread untouched) until reply_sync recovers.
-    if (!testFixtureSend(db, tenantId, { to_email: t.to_email, test: orig.test }) && replySafetyStale(db, tenantId, t.to_email, now)) { db.prepare('DELETE FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND step = ?').run(tenantId, t.thread_id, t.followups_sent); skip('reply_sync_stale'); continue }
+    const claimed = mayEmail(db, 'followup.claimed', sent)
+    if (!claimed.ok) { db.prepare('DELETE FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND step = ?').run(tenantId, t.thread_id, t.followups_sent); skip(claimed.code); continue }
     const master = d.master ?? getMasterKey()
     const unsubUrl = `${(d.baseUrl ?? process.env.PUBLIC_BASE_URL ?? 'https://dazl.ai').replace(/\/$/, '')}/api/unsubscribe?t=${unsubToken(orig.id, master)}`
     let token: string
@@ -116,69 +112,43 @@ export async function runFollowups(db: Database.Database, tenantId: string, busi
     try { { const b = await getAccessTokenBound(db, tenantId, d as OAuthDeps); token = b.token; tokenGen = b.refreshCt } } catch (e) { db.prepare('DELETE FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND step = ?').run(tenantId, t.thread_id, t.followups_sent); if (isConnectionReplaced(e, db, tenantId)) return stop('connection_replaced'); pause(db, tenantId, 'gmail_reconnect_needed'); return stop('gmail_unavailable') }
     try {
       const raw = toBase64Url(buildMime({ fromName: settings.sender_name, fromEmail: acct.email, to: t.to_email, subject: orig.subject.startsWith('Re:') ? orig.subject : `Re: ${orig.subject}`, body: composeBody((await llmFollowupText(db, tenantId, t.followups_sent, { ...orig, lead_id: t.lead_id }, businessName, settings.booking_url, d)) ?? followupText(t.followups_sent, orig, businessName, settings.booking_url), settings, unsubUrl), messageId: `dazl.f${t.followups_sent}.${orig.id}@${acct.email.split('@')[1]}`, unsubscribeUrl: unsubUrl, date: new Date(now * 1000), inReplyTo: t.root_message_id }))
-      if (leadHeld(db,tenantId,t.lead_id) || !recipientAllowed(db,tenantId,t.to_email)) {
-        db.prepare('DELETE FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND step = ?').run(tenantId,t.thread_id,t.followups_sent)
-        skip(leadHeld(db,tenantId,t.lead_id) ? leadHoldCode(db,tenantId,t.lead_id) : recipientRefusalCode(tenantId, t.to_email)); continue
-      }
-      // Re-checked after the token await: withdrawal during the await deletes the claim
-      // row (nothing stuck in 'sending') and stops the thread, never sends.
-      const finalMailboxHold = dispatchMailboxHold(db, tenantId, t.lead_id, t.to_email)
-      if (finalMailboxHold) {
-        db.prepare('DELETE FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND step = ?').run(tenantId,t.thread_id,t.followups_sent)
-        skip(finalMailboxHold); continue
-      }
-      if (contactPurposeRestricted(db,tenantId,t.lead_id,t.to_email)) {
-        db.prepare('DELETE FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND step = ?').run(tenantId,t.thread_id,t.followups_sent)
-        skip('not_sales_contact'); continue
-      }
-      if (currentnessHeld(db,tenantId,t.lead_id)) {
-        db.prepare('DELETE FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND step = ?').run(tenantId,t.thread_id,t.followups_sent)
-        skip('lead_currentness_unconfirmed'); continue
-      }
-      if (!leadEvidenceEligible(db,tenantId,t.lead_id)) {
-        db.prepare('DELETE FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND step = ?').run(tenantId,t.thread_id,t.followups_sent)
-        db.prepare("UPDATE followup_threads SET stopped = 'evidence_withdrawn' WHERE tenant_id = ? AND thread_id = ?").run(tenantId, t.thread_id)
-        skip('evidence_withdrawn'); continue
-      }
-      if (!testFixtureSend(db, tenantId, { to_email: t.to_email, test: orig.test }) && replySafetyStale(db, tenantId, t.to_email, now)) {
-        db.prepare('DELETE FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND step = ?').run(tenantId, t.thread_id, t.followups_sent)
-        skip('reply_sync_stale'); continue
-      }
-      const stAfter = domainReviewStatus(db,tenantId,t.lead_id,t.to_email)
-      if (stAfter !== 'ok') {
-        db.prepare('DELETE FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND step = ?').run(tenantId,t.thread_id,t.followups_sent)
-        if (stAfter === 'required' || stAfter === 'quarantined') db.prepare("UPDATE followup_threads SET stopped = ? WHERE tenant_id = ? AND thread_id = ? AND stopped IS NULL").run(stAfter === 'quarantined' ? 'lead_quarantined' : 'domain_unconfirmed', tenantId, t.thread_id)
-        skip(stAfter === 'required' ? 'domain_unconfirmed' : stAfter === 'quarantined' ? 'lead_quarantined' : stAfter === 'unreadable' ? 'review_unreadable' : stAfter); continue
-      }
-      // Shared authority recheck (send-authority.ts), after every await on this path (token, follow-up text) and immediately
-      // before the handoff: tenant switches, suppression, ledger consent and the sending identity as they are NOW.
-      const why = recheckSendAuthority(db, tenantId, { to: t.to_email, sender: acct.email, now: d.now ?? Math.floor(Date.now() / 1000), autopilot: 'followups', consentScope: 'followup', expectRefreshCt: tokenGen })
-      if (why) {
-        db.prepare('DELETE FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND step = ?').run(tenantId,t.thread_id,t.followups_sent)
-        if (why === 'suppressed') db.prepare("UPDATE followup_threads SET stopped = 'suppressed' WHERE tenant_id = ? AND thread_id = ? AND stopped IS NULL").run(tenantId, t.thread_id)
-        skip(why); if (why === 'autopilot_off' || why === 'paused' || why === 'followups_off' || why === 'sender_changed' || why === 'gmail_not_connected' || why === 'authority_unreadable') return stop(why === 'sender_changed' || why === 'gmail_not_connected' ? 'gmail_unavailable' : 'paused'); continue
-      }
-      // Reply sync can move or stop this thread while the token or copy is being fetched.
-      const current = db.prepare('SELECT stopped, last_lead_reply_at, last_followup_at, last_activity_at FROM followup_threads WHERE tenant_id = ? AND thread_id = ? AND lead_id = ? AND to_email = ? AND root_message_id = ? AND followups_sent = ?')
-        .get(tenantId, t.thread_id, t.lead_id, t.to_email, t.root_message_id, t.followups_sent) as { stopped: string | null; last_lead_reply_at: number | null; last_followup_at: number | null; last_activity_at: number } | undefined
-      const repliedAgain = current?.last_followup_at != null && current.last_lead_reply_at != null && current.last_lead_reply_at > current.last_followup_at
-      if (!current || current.stopped || repliedAgain || JSON.stringify(original()) !== JSON.stringify(orig)
-          || JSON.stringify(getSettings(db, tenantId)) !== JSON.stringify(settings) || now - current.last_activity_at < GAPS_DAYS[t.followups_sent] * 86400) {
-        db.prepare('DELETE FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND step = ?').run(tenantId, t.thread_id, t.followups_sent)
-        if (repliedAgain) db.prepare("UPDATE followup_threads SET stopped = 'replied_again' WHERE tenant_id = ? AND thread_id = ? AND stopped IS NULL").run(tenantId, t.thread_id)
-        skip(repliedAgain ? 'replied again, left for you' : 'thread changed')
+      // Re-checked after the token and copy awaits, through the send gate's handoff checkpoint, whose fresh yes alone lets the
+      // follow-up reach Gmail: a refusal deletes the claim row (nothing stuck in 'sending') and never sends; a withdrawal
+      // during the await also stops the thread. The shared authority recheck (send-authority.ts) re-reads the tenant
+      // switches, suppression, ledger consent and the sending identity as they are NOW. Reply sync can move or stop this
+      // thread while the token or copy is being fetched.
+      let repliedAgain = false
+      const handoffNow = d.now ?? Math.floor(Date.now() / 1000)
+      const v = mayEmail(db, 'followup.handoff', { ...sent, now: handoffNow }, {
+        authority: () => recheckSendAuthority(db, tenantId, { to: t.to_email, sender: acct.email, now: handoffNow, autopilot: 'followups', consentScope: 'followup', expectRefreshCt: tokenGen }),
+        thread: () => {
+          const current = db.prepare('SELECT stopped, last_lead_reply_at, last_followup_at, last_activity_at FROM followup_threads WHERE tenant_id = ? AND thread_id = ? AND lead_id = ? AND to_email = ? AND root_message_id = ? AND followups_sent = ?')
+            .get(tenantId, t.thread_id, t.lead_id, t.to_email, t.root_message_id, t.followups_sent) as { stopped: string | null; last_lead_reply_at: number | null; last_followup_at: number | null; last_activity_at: number } | undefined
+          repliedAgain = current?.last_followup_at != null && current.last_lead_reply_at != null && current.last_lead_reply_at > current.last_followup_at
+          return !current || current.stopped || repliedAgain || JSON.stringify(original()) !== JSON.stringify(orig)
+            || JSON.stringify(getSettings(db, tenantId)) !== JSON.stringify(settings) || now - current.last_activity_at < GAPS_DAYS[t.followups_sent] * 86400
+            ? (repliedAgain ? 'replied again, left for you' : 'thread changed') : null
+        },
+      })
+      if (!v.ok) {
+        db.prepare(`DELETE FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND step = ?${v.rule === 'play_cooldown' ? " AND status = 'sending'" : ''}`).run(tenantId, t.thread_id, t.followups_sent)
+        if (v.rule === 'evidence') db.prepare("UPDATE followup_threads SET stopped = 'evidence_withdrawn' WHERE tenant_id = ? AND thread_id = ?").run(tenantId, t.thread_id)
+        stopForWebsite(db, tenantId, t.thread_id, v)
+        if (v.rule === 'own:authority' && v.code === 'suppressed') db.prepare("UPDATE followup_threads SET stopped = 'suppressed' WHERE tenant_id = ? AND thread_id = ? AND stopped IS NULL").run(tenantId, t.thread_id)
+        if (v.rule === 'own:thread' && repliedAgain) db.prepare("UPDATE followup_threads SET stopped = 'replied_again' WHERE tenant_id = ? AND thread_id = ? AND stopped IS NULL").run(tenantId, t.thread_id)
+        skip(v.code)
+        if (v.rule === 'own:authority' && AUTHORITY_STOPS.has(v.code)) return stop(v.code === 'sender_changed' || v.code === 'gmail_not_connected' ? 'gmail_unavailable' : 'paused')
         continue
       }
-      const cooldown = recheckPlayCooldown(db, tenantId, { to_email: t.to_email, lead_id: t.lead_id, test: orig.test }, d.now ?? Math.floor(Date.now() / 1000))
-      if (cooldown) {
-        db.prepare("DELETE FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND step = ? AND status = 'sending'").run(tenantId, t.thread_id, t.followups_sent)
-        skip(cooldown); continue
-      }
-      const r = confirmedSendResult(await (d.sendFn ?? gmailSend)(token, raw, d.fetchImpl, t.thread_id))
+      const r = confirmedSendResult(await handOff(v.yes, who, () => (d.sendFn ?? gmailSend)(token, raw, d.fetchImpl, t.thread_id)))
       db.prepare("UPDATE followup_messages SET status = 'sent', gmail_id = ? WHERE tenant_id = ? AND thread_id = ? AND step = ?").run(r.id, tenantId, t.thread_id, t.followups_sent)
       db.prepare('UPDATE followup_threads SET followups_sent = followups_sent + 1, last_followup_at = ?, last_activity_at = ? WHERE tenant_id = ? AND thread_id = ?').run(now, now, tenantId, t.thread_id)
       auditAt(db, tenantId, 'followup_sent', `step ${t.followups_sent + 1}`, t.lead_id, orig.id, now); out.sent++
     } catch (error) {
+      if (error instanceof HandoffRefused) { // nothing reached Gmail
+        db.prepare('DELETE FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND step = ?').run(tenantId, t.thread_id, t.followups_sent)
+        skip(error.code); continue
+      }
       if (error instanceof GmailSendError && error.status === 401) {
         db.prepare("DELETE FROM followup_messages WHERE tenant_id = ? AND thread_id = ? AND step = ? AND status = 'sending'").run(tenantId, t.thread_id, t.followups_sent)
         if (markNeedsReconnectBound(db, tenantId, tokenGen)) return stop('gmail_reconnect_needed')

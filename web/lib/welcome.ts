@@ -25,10 +25,12 @@ function withoutPlaces(groups: string[], where: string[]): string[] {
   if (!names) return groups
   const places = `(?:${names})(?:(?:\\s*,\\s*(?:and\\s+)?|\\s+(?:and|&)\\s+)(?:${names}))*`
   const after = new RegExp(`(?:\\s+${PLACED}\\s+(?:the\\s+)?${places}|\\s*\\(${places}\\)|\\s*,\\s*${places})\\s*$`, 'iu')
+  // Before a "who ..." clause too. Not "of" or "from": those can say who the people are, not where.
+  const inside = new RegExp(`\\s+(?:(?:based|located|operating|working)\\s+)?(?:in|near|around|across|throughout|within|serving)\\s+(?:the\\s+)?${places}(?=\\s*,?\\s+(?:who|that|which|whose)\\b)`, "giu")
   // Before the group only when an ordinary word follows: "Paris hotels", never the "Paris" of a proper name.
   const before = new RegExp(`^${places}(?:-based)?\\s+(?=\\p{Ll})`, 'u')
   return [...new Set(groups.map(group => {
-    const bare = group.replace(after, '').replace(before, '').trim()
+    const bare = group.replace(after, '').replace(inside, '').replace(before, '').trim()
     return bare.length < 3 ? group : bare === group ? group : bare[0].toUpperCase() + bare.slice(1)
   }))]
 }
