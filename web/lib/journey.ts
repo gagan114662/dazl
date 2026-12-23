@@ -27,22 +27,25 @@ export type PreviewLead = CardLead & { id: string; seen_before?: number | boolea
 export const NO_PUBLISHED_EMAIL = 'no published email'
 export const EMAIL_CANNOT_RECEIVE_MAIL = "email can't receive mail"
 
-export function publishedAddressRefused(lead: Pick<CardLead, 'contact' | 'source_url' | 'evidence_excerpt' | 'enrichments'>): boolean {
+export function publishedMailboxDecision(lead: Pick<CardLead, 'contact' | 'source_url' | 'evidence_excerpt' | 'enrichments'>): { refused: boolean; alternate?: string } {
   const email = publishedEmail(lead)
-  if (!email) return false
+  if (!email) return { refused: false }
   const verdict = (address: string) => recordedDeliverability(address, lead.enrichments ?? [])?.verdict
   const primary = verdict(email)
-  if (primary !== 'rejected' && primary !== 'no_mx') return false
+  if (primary !== 'rejected' && primary !== 'no_mx') return { refused: false }
   const crawledAddresses = (lead.enrichments ?? []).filter(row => row.connector === 'sitecrawl' && row.kind === 'email')
   const restricted = new Set(crawledAddresses
     .filter(row => classifyPurpose(row.value.trim().toLowerCase(), readContextLabel(row.label, row.source_url)).purpose === 'non-sales')
     .map(row => row.value.trim().toLowerCase()))
-  return !crawledAddresses.some(row => {
+  for (const row of crawledAddresses) {
     const alternate = row.value.trim().toLowerCase()
-    return alternate !== email && PUBLISHED_EMAIL_RE.test(alternate) && !restricted.has(alternate)
-      && !!displayedEmailSource(lead, alternate) && verdict(alternate) === 'accepted'
-  })
+    if (alternate !== email && PUBLISHED_EMAIL_RE.test(alternate) && !restricted.has(alternate)
+      && displayedEmailSource(lead, alternate) && verdict(alternate) === 'accepted') return { refused: false, alternate }
+  }
+  return { refused: true }
 }
+
+export const publishedAddressRefused = (lead: Parameters<typeof publishedMailboxDecision>[0]): boolean => publishedMailboxDecision(lead).refused
 
 
 // Why a lead is not an opportunity (first failing check), or null when it is one.

@@ -35,6 +35,15 @@ function reviewOutcome(lead: Lead, blocked: boolean): Exclude<Outcome, 'quaranti
   return person ? null : 'unnamed'
 }
 
+function serializationConflict(error: unknown): boolean {
+  let cause: unknown = error
+  for (let depth = 0; depth < 4 && cause; depth++) {
+    if (typeof cause === 'object' && (cause as { code?: unknown }).code === '40001') return true
+    cause = typeof cause === 'object' && 'cause' in cause ? (cause as { cause?: unknown }).cause : null
+  }
+  return false
+}
+
 // #1701: one pass over a workspace's stored discovery leads. Only the original public proof URL is read. A page that is gone
 // rejects the lead (page_not_found); a page that refuses the read moves an unconfirmed lead to review (blocked_by_site).
 export async function recheckDiscoveryProof(db: Db, { tenantId, execute, readPage = fetchPublicHtml }: Options) {
@@ -123,16 +132,23 @@ export async function rejectGoneProof(db: Db, { limit = 20, fence, readPage = fe
         const page = await Promise.race([readPage(lead.source_url).catch(() => null), timeUp])
         if (stop.signal.aborted || !proofGone(page)) continue
         // Awaited before the add: `tally.rejected += await …` reads the count before the await, so two readers would overwrite each other.
-        const rejected = await db.tx(function* (tx) {
-          if (fence) yield* fence(tx)
-          if (yield* tx.get("SELECT 1 AS released FROM audit_events WHERE tenant_id = ? AND action = 'pipeline.released' AND resource_type = 'lead' AND resource_id = ? LIMIT 1",
-            [lead.tenant_id, lead.id])) return 0
-          return (yield* tx.run(
-            `UPDATE leads SET quarantined_at = ?, quarantine_reason = ? WHERE id = ? AND source_url = ?
-               AND quarantined_at IS NULL AND evidence_purged_at IS NULL AND human_confirmed_at IS NULL`,
-            [Math.floor(Date.now() / 1000), PROOF_GONE_REASON, lead.id, lead.source_url],
-          )).changes
-        })
+        let rejected = 0
+        try {
+          rejected = await db.tx(function* (tx) {
+            if (fence) yield* fence(tx)
+            if (yield* tx.get("SELECT 1 AS released FROM audit_events WHERE tenant_id = ? AND action = 'pipeline.released' AND resource_type = 'lead' AND resource_id = ? LIMIT 1",
+              [lead.tenant_id, lead.id])) return 0
+            return (yield* tx.run(
+              `UPDATE leads SET quarantined_at = ?, quarantine_reason = ? WHERE id = ? AND source_url = ?
+                 AND quarantined_at IS NULL AND evidence_purged_at IS NULL AND human_confirmed_at IS NULL`,
+              [Math.floor(Date.now() / 1000), PROOF_GONE_REASON, lead.id, lead.source_url],
+            )).changes
+          }, 'serializable')
+        } catch (error) {
+          // PostgreSQL aborts this serializable decision when Undo commits after the marker read. Do not retry the
+          // rejection: the next tick will see the durable release marker, while this tick leaves the lead as the person chose.
+          if (db.kind !== 'pg' || !serializationConflict(error)) throw error
+        }
         tally.rejected += rejected
       }
     }
