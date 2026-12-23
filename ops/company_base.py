@@ -110,6 +110,12 @@ def site_of(url):
     return url, host
 
 
+def domain(host):
+    """The website a page's address belongs to, near enough to join pages of ONE name: branch.brand.example is brand.example."""
+    labels = host.split('.')
+    return '.'.join(labels[-3:] if len(labels) > 2 and len(labels[-2]) <= 3 else labels[-2:])
+
+
 def listed_email(value):
     value = value.strip() if isinstance(value, str) else ''
     return value if len(value) <= 254 and re.fullmatch(r"[\w.+'-]+@[\w-]+(\.[\w-]+)+", value) else None
@@ -136,7 +142,7 @@ def shared_hosts(rows):
 
 
 def merge(rows):
-    """One row per company: rows with the same website of their own, the same name and address, or the same name and phone."""
+    """One row per company: rows with the same website of their own, the same name on one website, the same name and address, or the same name and phone."""
     shared = shared_hosts(rows)
     parent = list(range(len(rows)))
 
@@ -151,7 +157,7 @@ def merge(rows):
         name, own = folded(r['name']), r['host'] and r['host'] not in shared
         street = folded(r['address'])
         phone = re.sub(r'\D', '', r['phone'] or '')
-        keys = [('site', r['host'])] if own else [('page', name, r['host'])] if r['host'] else []
+        keys = ([('site', r['host'])] if own else []) + ([('page', name, domain(r['host']))] if r['host'] else [])
         if street:
             keys.append(('address', name, street, folded(r['city'])))
         if len(phone) >= 7:
@@ -201,7 +207,7 @@ def arrange(rows, spec):
 def shown(r):
     return {'id': r['id'], 'name': r['name'], 'category': r['category'], 'website': r['website'], 'own_site': r['own_site'],
             'listed_email': r['email'], 'listed_phone': r['phone'], 'address': r['address'], 'city': r['city'], 'region': r['region'],
-            'country': r['country'], 'locations': r['locations'], 'confidence': round(r['confidence'], 2), 'sources': r['sources']}
+            'country': r['country'], 'locations': r['locations'], 'confidence': round(r['confidence'], 2), 'sources': [s for s in r['sources'] if s != 'Overture'] or r['sources']}  # Overture's own entry only says it scored the row
 
 
 def clean_spec(raw, known):

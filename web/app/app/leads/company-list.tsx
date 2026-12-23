@@ -43,7 +43,7 @@ export default function CompanyListPanel({ jobId, running }: { jobId: string; ru
             <li key={c.id} className="py-2 text-sm [overflow-wrap:anywhere]" data-testid="company-row">
               <span className="font-semibold">{c.name}</span>{c.category && <span className="text-[var(--ink-2)]"> · {words(c.category)}</span>}{c.locations > 1 && <span className="text-[var(--ink-2)]"> · {number(c.locations)} locations</span>}
               <span className="block text-xs text-[var(--ink-2)]">
-                {[c.address, c.city, c.region].filter(Boolean).join(', ')}
+                {[c.address, c.city, c.region?.replace(/^[A-Z]{2}-/, '')].filter(Boolean).join(', ')}
                 {c.website && <> · <a className="underline" href={c.website} target="_blank" rel="noopener noreferrer nofollow">{c.own_site ? 'Website' : 'Page'}</a></>}
                 {c.listed_phone && <> · {c.listed_phone}</>}
                 {c.listed_email && <> · {c.listed_email} (listed, not checked)</>}

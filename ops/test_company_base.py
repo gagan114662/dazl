@@ -35,9 +35,10 @@ class Lists(unittest.TestCase):
                 row('2', 'The Harbour Hotel & Spa', 'http://www.harbourhotel.example/rooms', email='stay@harbourhotel.example', address='2 Quay', city='Whitby'),
                 row('3', 'Moor View', None, address='5 Hill Rd', city='Leeds', phone='+44 113 496 0000'),
                 row('4', 'Moor View', None, address='5 hill rd', city='leeds', sources=['Foursquare']),
-                row('5', 'Alpha Inn', 'https://social.example/alpha'), row('6', 'Beta Lodge', 'https://social.example/beta'), row('7', 'Gamma House', 'https://social.example/gamma')]
+                row('5', 'Alpha Inn', 'https://social.example/alpha'), row('6', 'Beta Lodge', 'https://social.example/beta'), row('7', 'Gamma House', 'https://social.example/gamma'),
+                row('8', 'Branch Agency', 'https://north.agency.co.uk/'), row('9', 'Branch Agency', 'https://south.agency.co.uk/'), row('a', 'Other Agency', 'https://west.other.co.uk/')]
         got = {r['id']: r for r in base.merge(rows)}
-        self.assertEqual(set(got), {'2', '3', '5', '6', '7'})
+        self.assertEqual(set(got), {'2', '3', '5', '6', '7', '9', 'a'})
         self.assertEqual((got['2']['locations'], got['2']['email']), (2, 'stay@harbourhotel.example'))
         self.assertEqual(got['3']['sources'], ['Foursquare', 'meta'])
         self.assertFalse(got['5']['own_site'])
