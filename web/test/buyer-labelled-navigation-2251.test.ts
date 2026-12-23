@@ -61,6 +61,6 @@ test('#2251 the verifier requires employer and printed individual address after 
  const markup='<a href="/p/243#equipe">Notre équipe</a>'
  const positive=await run(markup,'Example Atelier. Arden Example, Geschäftsführer. arden.example@example-atelier.example.')
  assert.equal(positive.result.email,'arden.example@example-atelier.example')
- const other=await run(markup,'Other Example Atelier. Arden Example, Geschäftsführer. arden.example@other-atelier.example.',{...record,domain:'other-atelier.example',email:'arden.example@other-atelier.example'})
+ const other=await run(markup,'Arden Example, Geschäftsführer at Other Example Atelier. arden.example@other-atelier.example.',{...record,domain:'other-atelier.example',email:'arden.example@other-atelier.example'})
  assert.equal(other.result.email,null)
 })
