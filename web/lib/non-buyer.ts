@@ -7,6 +7,11 @@ const PUBLIC_HEALTH_FORMS = new Set(['health sciences', 'health network', 'healt
 const PUBLIC_HOSPITAL_MODIFIERS = new Set(['general', 'regional', 'memorial', 'district', 'university', 'public']);
 const COMMERCIAL_HOSPITAL_WORDS = new Set(['animal', 'veterinary', 'vet', 'pet', 'laptop', 'phone', 'computer', 'doll', 'teddy', 'toy', 'private']);
 
+const GOVERNMENT_TARGET = /\bserves? government agencies\b|\b(?:serves?|for) (?:municipalities|(?:local|state|federal) governments?)\b|\bserves? public schools\b|\bpublic sector procurement\b|\bgovtech\b|\bsled\b|\bpublic sector\b/;
+const NEGATION = /\b(?:not|never|don t|do not|no|isn t|aren t|doesn t|won t|exclud(?:e|es|ing))\b/;
+const CIVIC_NAME = /^(regional municipality|town|city|county|township|village|municipality|region|province|state|district|borough) of (.+)$/;
+const LOCAL_FORMS = new Set(['municipality', 'town', 'city', 'county', 'township', 'village', 'region', 'district', 'borough']);
+
 export function isPublicSectorBody(input: {
   company: string;
   domain?: string | null;
@@ -16,19 +21,17 @@ export function isPublicSectorBody(input: {
   const domain = hostname(input.domain);
   const offerClauses = (input.offer ?? '').toLowerCase().split(/[.!?;\n]+/);
 
-  const governmentOffer = /\bserves? government agencies\b|\b(?:serves?|for) (?:municipalities|(?:local|state|federal) governments?)\b|\bserves? public schools\b|\bpublic sector procurement\b|\bgovtech\b|\bsled\b|\bpublic sector\b/;
-  const negation = /\b(?:not|never|don t|do not|no|isn t|aren t|doesn t|won t|exclud(?:e|es|ing))\b/;
   const offerTargetsGovernment = offerClauses.some(clause => {
     const words = clause.replace(/[^a-z0-9]+/g, ' ').trim();
-    return governmentOffer.test(words) && !governmentOfferMatchesNegated(words, governmentOffer, negation);
+    return GOVERNMENT_TARGET.test(words) && !governmentOfferMatchesNegated(words, GOVERNMENT_TARGET, NEGATION);
   });
   if (offerTargetsGovernment) {
     return { nonBuyer: false, reason: 'The offer is explicitly aimed at government or public-sector buyers.' };
   }
 
   const govDomain = /(?:^|\.)(?:gov(?:\.[a-z]{2})?|gc\.ca|mil|ontario\.ca|canada\.ca)$/.test(domain);
-  const civicName = company.match(/^(?:regional municipality|town|city|county|township|village|municipality|region|province|state|district|borough) of (.+)$/);
-  const place = civicName?.[1] ?? '';
+  const civicName = company.match(CIVIC_NAME);
+  const place = civicName?.[2] ?? '';
   // Ambiguous multiword names need civic wording, a geographic ending, or a matching site.
   const civicPlace = /^[a-z0-9]+$/.test(place) ||
     /^.+ (?:bay|creek|falls|harbour|harbor|heights|hills|island|lake|mountain|rapids|river|springs|valley)$/.test(place) ||
@@ -53,6 +56,36 @@ export function isPublicSectorBody(input: {
     return { nonBuyer: true, reason: govDomain || provincialHealthDomain ? 'The domain identifies a government or public-sector organization.' : 'The organization name identifies a government or public-sector body.' };
   }
   return { nonBuyer: false, reason: 'No clear public-sector identity was found.' };
+}
+
+// #1926: whether a search's request or offer asks for this organization's kind of public body. It does when it targets government or
+// the public sector as an offer can (above), or names the kind the organization's name shows ("towns" or "municipalities" for
+// "Town of X", "school boards", "hospitals"), and not after a negation ("not towns", "excluding hospitals"). Such a body is then
+// judged by the research verdict like any other buyer, never refused by its name.
+export function asksForPublicBody(text: string | null | undefined, company: string): boolean {
+  const kinds = publicBodyKinds(company);
+  const named = kinds.length ? new RegExp(`\\b(?:${kinds.flatMap(kind => [kind, kind.endsWith('y') ? `${kind.slice(0, -1)}ies` : `${kind}s`]).join('|')})\\b`) : null;
+  return (text ?? '').toLowerCase().split(/[.!?;\n]+/).some(clause => {
+    const words = clause.replace(/[^a-z0-9]+/g, ' ').trim();
+    return [GOVERNMENT_TARGET, named].some(target => !!target && target.test(words) && !governmentOfferMatchesNegated(words, target, NEGATION));
+  });
+}
+
+// The words a request uses for the kind of public body a name shows, from the same name forms isPublicSectorBody reads.
+function publicBodyKinds(name: string): string[] {
+  const company = name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const words = company.split(' ');
+  const first = words[0], last = words.at(-1) ?? '', lastTwo = words.slice(-2).join(' ');
+  const kinds = new Set<string>();
+  const civic = company.match(CIVIC_NAME)?.[1];
+  if (civic) kinds.add(civic === 'regional municipality' ? 'municipality' : civic);
+  if (last === 'county' || last === 'township' || last === 'council') kinds.add(last);
+  if (lastTwo === 'city council' || lastTwo === 'town council') kinds.add(words.at(-2)!);
+  if (INSTITUTION_FORMS.has(lastTwo) || PUBLIC_HEALTH_FORMS.has(lastTwo)) kinds.add(lastTwo);
+  if (last === 'hospital' || last === 'hospitals') kinds.add('hospital');
+  if (first === 'ministry' || first === 'department') kinds.add(first);
+  if ([...kinds].some(kind => LOCAL_FORMS.has(kind))) kinds.add('municipality').add('municipal');
+  return [...kinds];
 }
 
 function hostname(domain: string | null | undefined): string {

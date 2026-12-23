@@ -6,6 +6,7 @@ import { CAUSE_TEXT, uncheckableCause } from '../lead-state.ts'
 import { windowStatus } from '../scan/window.ts'
 import { eventDayVerified } from '../scan/scoreboard.ts'
 import { hasDiscoveryEventDate } from './timing.ts'
+import { asksForPublicBody, isPublicSectorBody } from '../non-buyer.ts'
 import { REASON_MAX_AGE_DAYS_DEFAULT, reasonLimitDays, reasonStale, reasonStaleHold } from './reason-dates.ts'
 import { hotSignalKind, hotSignalWithinWindow, HOT_SIGNAL_LABEL } from '../search/hot-signals.ts'
 // What a lead from the Claude discovery lane says about itself on its card: how sure dazl is, and plainly what is missing
@@ -218,6 +219,17 @@ export function profileFitScore(l: QualifiedLead): number | null {
   return best
 }
 const profileFit = (l: QualifiedLead): boolean => (profileFitScore(l) ?? -1) >= PROFILE_FIT_BAR
+// #1926, lead decision of 2026-12-23: the research verdict decides whether a public body is a buyer. A discovery lead whose name or
+// site shows a public body (lib/non-buyer.ts) is still not a fit unless the qualify step graded it MATCH 80 or more, or its own
+// search's offer or request asks for that kind of body. The card, every count, Home and the draft (lib/outreach/service.ts
+// createDraftInner) read this one answer, as public_body_held, so a lead that cannot get a draft is never called Ready.
+export type PublicBodySearch = { query?: string | null; offer?: string | null; seller?: string | null }
+export function discoverPublicBodyHeld(l: QualifiedLead & { company?: string | null; company_domain?: string | null; source_kind?: string | null }, search: PublicBodySearch): boolean {
+  if (l.source_kind !== 'discover' || !l.company) return false
+  const offer = search.offer || search.seller || null
+  if (!isPublicSectorBody({ company: l.company, domain: l.company_domain, offer }).nonBuyer || profileFit(l)) return false
+  return !asksForPublicBody(search.query, l.company) && !asksForPublicBody(offer, l.company)
+}
 // event_missing (#1592): the search asked for a company event and no source proves one for this lead (lib/discover/requested-event.ts).
 type DatedLead = { window_held?: boolean | null; event_missing?: boolean | null; event_date?: string | null; timing_note?: string | null; reason_max_age_days?: number | null } & QualifiedLead
 export function discoverWindowCause(l: DatedLead, now: Date = new Date()): 'undated' | 'older' {
@@ -256,7 +268,7 @@ function reasonDateHold(l: DatedLead, now: Date): string | null {
 // What holds a discovery lead whatever its contact: rejected, a required check, an unconfirmed proof page, no dated reason (above),
 // not graded a fit, no specific reason.
 // One list, read by Approve (email) and by the LinkedIn route below.
-type ProofLead = Parameters<typeof eventDayVerified>[0] & { timing_note?: string | null; quarantined_at?: number | null; window_held?: boolean | null; event_missing?: boolean | null; gate_held?: boolean | null; review_reason?: string | null; human_confirmed_from?: string | null; event_date?: string | null; fit?: number | null; intent?: number | null; reason_max_age_days?: number | null; why?: string | null; fit_rationale?: string | null; icp_match?: string | null; signal?: string | null; source_url?: string | null }
+type ProofLead = Parameters<typeof eventDayVerified>[0] & { public_body_held?: boolean | null; timing_note?: string | null; quarantined_at?: number | null; window_held?: boolean | null; event_missing?: boolean | null; gate_held?: boolean | null; review_reason?: string | null; human_confirmed_from?: string | null; event_date?: string | null; fit?: number | null; intent?: number | null; reason_max_age_days?: number | null; why?: string | null; fit_rationale?: string | null; icp_match?: string | null; signal?: string | null; source_url?: string | null }
 // A missing assessment and a negative assessment both block outreach, but only the latter ruled the company out.
 export function discoverQualificationHold(l: ProofLead): 'ungraded' | 'unfit' | 'no_reason' | null {
   if (l.fit == null) return 'ungraded'
@@ -269,7 +281,7 @@ export function discoverQualificationHold(l: ProofLead): 'ungraded' | 'unfit' | 
 function persistentProofHold(l: ProofLead, now: Date): string | null {
   if (l.quarantined_at) return 'Rejected. Undo to use it again.'
   if (l.gate_held) return 'A required check has not passed. Research only.'
-  if (l.review_reason === 'public_sector_non_buyer' || l.human_confirmed_from === 'public_sector_non_buyer') return 'Not a fit for this offer. The organization is a public-sector body.'
+  if (l.review_reason === 'public_sector_non_buyer' || l.human_confirmed_from === 'public_sector_non_buyer' || l.public_body_held) return 'Not a fit for this offer. The organization is a public-sector body.'
   const confirmedHold = uncheckableCause(l.human_confirmed_from) ?? uncheckableCause(l.review_reason)
   if (confirmedHold) return `Research only: ${CAUSE_TEXT[confirmedHold]}.`
   // Ready needs a date (owner decision 2026-12-13, #2198; reverses that part of 4fb339bc). The fit grade and the specific reason

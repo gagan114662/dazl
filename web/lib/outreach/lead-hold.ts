@@ -3,6 +3,7 @@
 // its enrichments), then lib/journey.ts heldReason. Relative imports only, so scripts (web/scripts/matrix-local.mts) can use it.
 import type Database from 'better-sqlite3'
 import { requestedEventMissing } from '../discover/requested-event.ts'
+import { discoverPublicBodyHeld } from '../discover/card.ts'
 import { currentnessHeld, currentnessHeldFromRow, leadEventMissing, leadWindowHeld, qualificationsFor, windowHeld } from './currentness.ts'
 import { requiredGateHeld, requiredGatesForRows, SALES_GATE_HELD } from '../scan/held-state.ts'
 import { eventDayVerified, surfaceStoredIntent, TIMING_REQUESTED } from '../scan/scoreboard.ts'
@@ -69,7 +70,7 @@ function reasonForPreview(preview: PreviewLead, timing: 'proof_backed' | 'unconf
 // recipient decisions still use their own tenant- and job-scoped readers.
 export type HomeLead = PreviewLead & {
   scan_job_id: string; name: string | null; source_kind: string | null; timing_note: string | null
-  query: string | null; icp: string | null; run_budget: string | null; human_confirmed_at: number | null
+  query: string | null; offer: string | null; seller: string | null; icp: string | null; run_budget: string | null; human_confirmed_at: number | null
   human_confirmed_from: string | null; confidence: number | null; enrichments: Enrichment[]
 }
 
@@ -78,7 +79,7 @@ export async function homeHoldBatch(db: Database.Database, tenant: string, ids: 
   const leads = await store.all<HomeLead>(`SELECT l.id, l.scan_job_id, l.name, l.company, l.company_domain, l.contact, l.signal, l.source_url,
     l.evidence_excerpt, l.event_date, l.event_date_proof, l.event_date_proof_note, l.signal_kind, l.date_status, l.confidence,
     l.review_reason, l.human_confirmed_at, l.human_confirmed_from, l.source_kind, l.quarantined_at, l.timing_note,
-    l.fit, l.intent, l.action, l.why, l.signals, l.icp_match, j.query, j.icp, j.run_budget
+    l.fit, l.intent, l.action, l.why, l.signals, l.icp_match, j.query, j.offer, j.seller, j.icp, j.run_budget
     FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
     WHERE j.user_id = ? AND l.id IN (${ids.map(() => '?').join(',')})`, [tenant, ...ids])
   const byId = new Map(leads.map(l => [l.id, l]))
@@ -118,6 +119,7 @@ export async function homeHoldBatch(db: Database.Database, tenant: string, ids: 
       ...l, ...surfaced, ...(overlay ? { review_reason: SALES_GATE_HELD, confidence: null } : {}),
       recipient_refused: refusals.get(l.id) ?? null, stored_intent: l.intent ?? null,
       day_verified: eventDayVerified(l, { now: at }), window_held: windowHeld(l, at), event_missing: requestedEventMissing(l),
+      public_body_held: discoverPublicBodyHeld({ ...l, qualification: grades.get(l.id) ?? null }, l),
       currentness_held: current, gate_held: gate, email_cannot_receive_mail: mailboxes.has(l.id),
     } as PreviewLead, surfaced.timing)
   }

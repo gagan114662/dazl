@@ -26,7 +26,7 @@ import { jobWindowDays } from '@/lib/scan/window'
 import { currentBuyingNeedsForLeads } from '@/lib/scan/need-evidence'
 import { leadLookalikeFit, lookalikeOf } from '@/lib/scan/lookalike-discovery'
 import { classifyEntityMatch, classifyBoardMatch, qualifyEvent, withinEventWindow } from '@/lib/signals/entity-match'
-import { discoverCounts, discoverContactChannel, discoverHeat, discoverHeatRank, discoverHotSignal, stillResearching } from '@/lib/discover/card'
+import { discoverCounts, discoverContactChannel, discoverHeat, discoverHeatRank, discoverHotSignal, discoverPublicBodyHeld, stillResearching } from '@/lib/discover/card'
 import { reasonLimitDays } from '@/lib/discover/reason-dates'
 import { requestedEventMissing } from '@/lib/discover/requested-event'
 import { discoverStatesForDb } from '@/lib/discover/state-db'
@@ -46,7 +46,7 @@ export async function GET(req: NextRequest) {
   // The worker saves the leads before it checks company contact pages. Match
   // /api/scan/status so a poll during that pass cannot be reused as the final list.
   const status = effectiveStatus(job)
-  const saved = scanDb.prepare('SELECT run_budget FROM scan_jobs WHERE id = ? AND user_id = ?').get(job.id, user.tenantId) as { run_budget: string | null } | undefined
+  const saved = scanDb.prepare('SELECT run_budget, offer, seller FROM scan_jobs WHERE id = ? AND user_id = ?').get(job.id, user.tenantId) as { run_budget: string | null; offer: string | null; seller: string | null } | undefined
   const companyFirst = hasCompanyFirstBudget(saved?.run_budget)
   const includeHidden = !companyFirst && req.nextUrl.searchParams.get('all') === '1'
   const rows = await db.listLeads(user.tenantId, job.id, 200, includeHidden) as { id: string; quarantined_at?: number | null; name: string | null; source_kind: string | null; source_url: string; company: string; company_domain: string | null; event_date: string | null; event_date_proof?: string | null; signal_kind?: string | null; score: number; fit: number | null; intent: number | null; action: number | null; signal: string }[]
@@ -120,7 +120,7 @@ export async function GET(req: NextRequest) {
     // #377: the fit / use-case rationale apart from timing status, and the machine timing proof's gap (null = proven).
     fit_rationale:fitRationale((l as typeof l & {why?:string|null}).why, t.timing), timing_proof_gap:proofGap(l.id),
     why:savedGradeWhy(l as typeof l & {why?:string|null}, { timing: t.timing, reason: tr }),
-    currentness_held:currentnessHeldFromRow(timingRows.get(l.id), now, () => gateHeld(l.id), () => proofGap(l.id) !== null), window_held:heldByWindow(l.id), event_missing:!stillResearching(enr[l.id]) && requestedEventMissing({ ...l, query: job.query }), gate_held:gateHeld(l.id), recipient_refused:recipientRefusals.get(l.id) ?? null,
+    currentness_held:currentnessHeldFromRow(timingRows.get(l.id), now, () => gateHeld(l.id), () => proofGap(l.id) !== null), window_held:heldByWindow(l.id), public_body_held:discoverPublicBodyHeld({ ...l, enrichments: enr[l.id] ?? [] }, { query: job.query, offer: saved?.offer, seller: saved?.seller }), event_missing:!stillResearching(enr[l.id]) && requestedEventMissing({ ...l, query: job.query }), gate_held:gateHeld(l.id), recipient_refused:recipientRefusals.get(l.id) ?? null,
     // GetFoolish/dazl-qa#16: the reason-age limit in force, sent with the lead so the page judges age by the server's setting, not a number of its own
     reason_max_age_days:reasonLimitDays(),
     lookalike_fit:la && la !== 'unreadable' && !la.exclusionsOnly ? leadLookalikeFit(la, l as typeof l & {evidence_excerpt?:string|null}, t.timing === 'proof_backed' && !heldByWindow(l.id) && !(l as typeof l & {review_reason?:string|null}).review_reason) : null} })
