@@ -13,16 +13,16 @@ export interface AustinLead { id: string; company: string; company_domain: strin
 export const AUSTIN_LEADS: AustinLead[] = [
   { id: '00000000000000000000b002', company: 'Larkspur Agency', company_domain: 'larkspur-agency.example', name: 'Robin Hale', signal: 'Hiring a Social Media Intern to join its PR team in Austin, Texas', source_url: 'https://larkspur-agency.example/were-hiring-social-media-intern-fall/', event_date: '2026-09-17', date_status: 'unverified', review_reason: 'source_review_required', evidence_excerpt: 'Larkspur Agency is hiring a Social Media Intern to join our PR team in Austin, Texas.' },
   { id: '00000000000000000000b001', company: 'Quillfern Media', company_domain: 'quillfernmedia.example', name: 'Jordan Ellery Vance', signal: 'Hiring an Account Manager/Brand Strategist in Austin, TX', source_url: 'https://www.indeed.com/viewjob?jk=000000000000b001', event_date: null, date_status: 'undated', review_reason: 'source_review_required', evidence_excerpt: 'Account Manager/Brand Strategist' },
-  { id: '00000000000000000000b003', company: 'OMNIQ Search', company_domain: null, name: '', signal: 'Hiring a Strategic Account Manager for its Austin, TX office (hybrid)', source_url: 'https://www.ziprecruiter.com/c/OMNIQ-Search/Job/Strategic-Account-Manager/-in-Austin,TX?jid=000000000000b003', event_date: null, date_status: 'undated', review_reason: 'source_review_required', evidence_excerpt: 'Strategic Account Manager – Digital Marketing (Austin, TX – Hybrid)' },
+  { id: '00000000000000000000b003', company: 'Brindlecove Search', company_domain: null, name: '', signal: 'Hiring a Strategic Account Manager for its Austin, TX office (hybrid)', source_url: 'https://www.ziprecruiter.com/c/Brindlecove-Search/Job/Strategic-Account-Manager/-in-Austin,TX?jid=000000000000b003', event_date: null, date_status: 'undated', review_reason: 'source_review_required', evidence_excerpt: 'Strategic Account Manager – Digital Marketing (Austin, TX – Hybrid)' },
 ]
 
 export const AUSTIN_ENRICHMENTS = [
   { lead_id: '00000000000000000000b002', kind: 'person', value: 'Robin Hale, CEO', label: 'named on a public page', source_url: 'https://larkspur-agency.example/about/' },
   { lead_id: '00000000000000000000b002', kind: 'email', value: 'robin@larkspur-agency.example.invalid', label: 'published on a public page', source_url: 'https://partner-guide.example/wp-content/uploads/2024/11/MediaPartnerGuide_April_2025.pdf' },
-  { lead_id: '00000000000000000000b002', kind: 'linkedin', value: 'https://www.linkedin.com/in/robin-hale/', label: 'linked from a public page', source_url: 'https://larkspur-agency.example/about/' },
+  { lead_id: '00000000000000000000b002', kind: 'linkedin', value: 'https://www.linkedin.com/in/robin-hale-0000b002/', label: 'linked from a public page', source_url: 'https://larkspur-agency.example/about/' },
   { lead_id: '00000000000000000000b001', kind: 'person', value: 'Jordan Ellery Vance, Co-Founder & CEO', label: 'named on a public page', source_url: 'https://quillfernmedia.example/team/jordan-ellery-vance/' },
   { lead_id: '00000000000000000000b001', kind: 'email', value: 'jordan@quillfernmedia.example.invalid', label: 'published on a public page', source_url: 'https://quillfernmedia.example/team/jordan-ellery-vance/' },
-  { lead_id: '00000000000000000000b001', kind: 'linkedin', value: 'https://www.linkedin.com/in/jordanellery/', label: 'linked from a public page', source_url: 'https://quillfernmedia.example/team/jordan-ellery-vance/' },
+  { lead_id: '00000000000000000000b001', kind: 'linkedin', value: 'https://www.linkedin.com/in/jordanellery-0000b001/', label: 'linked from a public page', source_url: 'https://quillfernmedia.example/team/jordan-ellery-vance/' },
 ]
 
 export function seedAustinJob(db: Database.Database, tenant: string, now: number): void {
