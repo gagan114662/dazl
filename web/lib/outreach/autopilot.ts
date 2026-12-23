@@ -280,6 +280,17 @@ function holdSendFailure(db: Database.Database, tenantId: string, msgId: string,
   // Claim conflict: another tick owns this send right now. The loser writes nothing (setHold's status filter excludes
   // a claimed row), consumes no attempt and never touches the winner's claim; it simply looks again later.
   if (code === 'already_sending') { setHold(db, tenantId, msgId, leadId, 'send_failed', now + TRANSIENT_RETRY_S); return 'held' }
+  // Another play's contact is a reason to review this draft, not to discard it or later send on an old approval.
+  if (code === 'account_cooldown' || code === 'recipient_cooldown' || code === 'account_contacted_since_approval' || code === 'recipient_contacted_since_approval') {
+    db.transaction(() => {
+      const changed = db.prepare("UPDATE outreach_messages SET status = 'draft', approved_hash = NULL, hold_reason = NULL, hold_until = NULL, hold_policy = NULL, error = NULL WHERE tenant_id = ? AND id = ? AND status IN ('draft','approved')").run(tenantId, msgId)
+      if (changed.changes) {
+        clearSignalContext(db, tenantId, msgId)
+        auditAt(db, tenantId, 'released', code, leadId, msgId, now)
+      }
+    }).immediate()
+    return 'held'
+  }
   // Legitimate cap still in force: wait for the window to roll. Never counts toward retry exhaustion.
   if (code === 'daily_cap') { setHold(db, tenantId, msgId, leadId, 'daily_cap', accountCapDueAt(db, tenantId, now)); return 'held' }
   // #739: a same-address reconnect replaced the connection between token mint and handoff. Proven not sent and the new

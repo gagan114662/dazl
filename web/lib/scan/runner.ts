@@ -141,7 +141,7 @@ import { companyFirstJobWindow, parseWindowDays, splitByWindow, windowStatus } f
 import { applyBuyerFitGate, buyerFitCalls, failClosedBuyerFit, isHiringLead, nativeBuyerFitTarget } from './buyer-fit.ts'
 import { dropKnown, knownAccount, lookalikeOf } from './lookalike-discovery.ts'
 import { lookalikeTarget } from './lookalike-block.ts'
-import { accountHost } from './company-identity.ts'
+import { accountHost, accountSite } from './company-identity.ts'
 import { freshBoardPostings, orderByBoardDate, dateBoards } from '../company-first/board-postings.ts'
 import { fundingSourceVerdicts, type FundingSourceReason } from '../company-first/funding-source.ts'
 import { boardOf } from '../sources/ats-board-api.ts'
@@ -2189,6 +2189,8 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   // Repeating watches exclude companies found on earlier runs.
   const excludeAccounts = job.watch_id ? db.prepare('SELECT DISTINCT l.company, l.company_domain FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE j.user_id = ? AND j.watch_id = ? AND l.company <> ? ORDER BY l.created_at DESC LIMIT 80').all(job.user_id, job.watch_id, '') as { company: string; company_domain: string | null }[] : []
   const known = [...new Set(excludeAccounts.map(r => r.company))]
+  const knownSites = excludeAccounts.filter(row => accountSite(row.company_domain))
+  const knownNames = [...new Set(excludeAccounts.filter(row => !accountSite(row.company_domain)).map(row => row.company))]
   let providerDispatchStarted = false, providerAccepted = 0, providerUnanswered = 0
   const providerFetch: typeof fetch = async (input, init) => {
     const signal = init && 'signal' in init ? init.signal : input instanceof Request ? input.signal : null
@@ -2216,7 +2218,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   // usedEngine: the engine answered (or may have started a search). engineRefused: the status with which it refused to start one.
   let usedEngine = viaEngine, usedHermes = false, engineRefused: number | null = null
   // The run may spend what was reserved, less a margin for the people pass; a full run is held to the owner's US$1 a request.
-  const builtInRun = () => runDiscovery({ query: job.query!, ...(reviewed?.signals.length ? { reviewedSignals: reviewed.signals } : {}), ...(signalGuidance ? { signalGuidance } : {}), ...(market.country || market.language ? { market } : {}), offer: sells?.offer ?? sells?.seller ?? null, ...(profile ? { profile, profileCarried } : {}), ...(known.length ? { exclude: known } : {}) },
+  const builtInRun = () => runDiscovery({ query: job.query!, ...(reviewed?.signals.length ? { reviewedSignals: reviewed.signals } : {}), ...(signalGuidance ? { signalGuidance } : {}), ...(market.country || market.language ? { market } : {}), offer: sells?.offer ?? sells?.seller ?? null, ...(profile ? { profile, profileCarried } : {}), ...(knownNames.length ? { exclude: knownNames } : {}), ...(knownSites.length ? { excludeAccounts: knownSites } : {}) },
     { maxUsd: Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8), ...(small ? (room < DISCOVER_SMALL_MIN_USD ? DISCOVER_TINY_BUDGET : DISCOVER_TRIAL_BUDGET) : {}) },
     { apiKey: key, fetch: fetchImpl, providerFetch, discover, enrich })
 
