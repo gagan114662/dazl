@@ -87,13 +87,19 @@ for (const title of ['Senior Staff Scientist', null]) test(`#2251 a person whose
   assert.equal(verifyContact(lead, candidate, new Map([[team, { url: team, title: 'Our Team', page_age: null, text: twoAffiliations }]])).email, null)
 })
 
-for (const wording of ['Alex Ellis Director at Harbor Works and Advisor at West Institute', 'Alex Ellis, Advisor at West Institute and Director at Harbor Works.', 'Alex Ellis Director at Harbor Works and Advisor at West Institute LLC'])
+for (const wording of ['Alex Ellis Director at Harbor Works and Advisor at West Institute', 'Alex Ellis, Advisor at West Institute and Director at Harbor Works.', 'Alex Ellis Director at Harbor Works and Advisor at West Institute LLC', 'Alex Ellis Director at West Institute LLC and Advisor at Meridian'])
   for (const [email, expected] of [['alex@westinstitute.example', null], ['alex@consultant.example', 'alex@consultant.example'], ['alex@harborworks.example', 'alex@harborworks.example']] as const)
     test(`#2251 "${wording}" ${expected ? 'keeps' : 'refuses'} ${email}`, () => {
       const url = 'https://harbor-works.example/team'
       const page = { url, title: 'Team', page_age: null, text: `${wording} ${email}` }
       assert.equal(verifyContact(harborLead, harborCandidate(email, url), new Map([[url, page]])).email, expected)
     })
+
+test('#2251 a person whose stated employers are all shown to be other organisations loses an unrelated mailbox too', () => {
+  const url = 'https://harbor-works.example/team', email = 'alex@consultant.example'
+  const page = { url, title: 'Team', page_age: null, text: `Alex Ellis Director at West Institute LLC and Advisor at East Lab Inc ${email}` }
+  assert.equal(verifyContact(harborLead, harborCandidate(email, url), new Map([[url, page]])).email, null)
+})
 
 // Conflicting page copies: two readings of one address, one keeping the speakers heading and one flattening it away.
 const summitHtml = (email: string) => `<title>Harbor Works Summit</title><h2>Speakers</h2><h3>Keynote</h3><p>Harbor Works. Alex Ellis, Director. ${email}</p>`
@@ -119,6 +125,12 @@ for (const order of ['sectioned first', 'flattened first']) test(`#2251 the firs
   const readings = [readHtml(harbor, summitHtml(email)), flat(email)]
   const lead = { company: 'Harbor Works', domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', email, email_source_url: harbor }
   assert.equal((await checkEmailSource(lead, order === 'sectioned first' ? readings : readings.reverse())).email, null)
+})
+
+test('#2251 the reading that kept the speakers heading is still checked after four later readings of the page', async () => {
+  const email = 'alex@other.example'
+  const later = [1, 2, 3, 4].map(n => ({ ...flat(email), text: `${flat(email).text} Updated ${n}.` }))
+  assert.equal((await verifyBuyerEvidence(summitLead, [readHtml(harbor, summitHtml(email)), ...later], answer(email))).email, null)
 })
 
 // Claude's web_fetch tool returns the page as Markdown-like text; enrichment keeps its headings for the contact check.

@@ -578,8 +578,9 @@ function readingConflict(company: string, buyer: string, title: string | null, a
       return !ownTradeName(employer) && !related(employer) && !roleScope && employerEvidence && employer.split(/\b(?:and|or)\b/i).length === 1 && !!first && first === first.toUpperCase() && first !== first.toLowerCase() && different(employer)
     }
     const others = affiliations.filter(conflict)
-    // The person works for another organisation; when they are the buyer's too, the mailbox must be on that other employer's domain.
-    return !!others.length && (!affiliations.some(({ employer }) => !different(employer) || ownTradeName(employer)) || others.some(({ employer }) => mailboxSpells(employer)))
+    // Every stated employer is shown to be another organisation; or one is, and the mailbox is on its name. An employer without
+    // that evidence may be the buyer under another name, so it alone never refuses the address.
+    return !!others.length && (others.length === affiliations.length || others.some(({ employer }) => mailboxSpells(employer)))
   })
 }
 

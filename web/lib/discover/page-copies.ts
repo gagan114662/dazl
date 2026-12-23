@@ -21,7 +21,9 @@ export function withEarlierCopy(next: SeenPage, earlier: SeenPage | undefined): 
   for (const page of [earlier, ...(earlier.copies ?? []), ...(next.copies ?? [])].map(single))
     if (page.text && !sameReading(page, next) && !kept.some(other => sameReading(other, page))) kept.push(page)
   const page = single(next)
-  return kept.length ? { ...page, copies: kept.slice(0, MAX_COPIES) } : page
+  // Over the bound, readings that kept the page's headings or structured contacts stay first: they hold what a flattened reading loses.
+  const structured = (reading: SeenPage) => !!(reading.heading_sections?.length || reading.structured_contacts?.length)
+  return kept.length ? { ...page, copies: [...kept.filter(structured), ...kept.filter(reading => !structured(reading))].slice(0, MAX_COPIES) } : page
 }
 
 /** Every reading of a page: the page itself, then its earlier copies. */

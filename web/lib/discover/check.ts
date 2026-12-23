@@ -272,7 +272,7 @@ export async function checkEmailSource<T extends Pick<DiscoveredLead, 'email' | 
     }
     // Every reading of the cited page this run holds is checked, not only the one that proves the address (lib/discover/page-copies.ts).
     const readings = page ? [page, ...seen.filter(item => item !== page && emailPageKey(item.url) === key)].flatMap(pageReadings) : []
-    // The buyer's own staff heading shields a contact only on a website of the buyer's that names it, as in verifyContact.
+    // The buyer's own staff heading shields a contact only on the buyer's website, and only when a reading of the page names the buyer.
     const { company, domain, person } = lead
     const own = company && domain && readings.some(reading => !!reading.text && siteNamesCompany(company, domain, reading.text)) ? domain : null
     if (page && (!company || !person || !directEmployerConflict(company, person, lead.title ?? null, email, { ...page, copies: readings.slice(1) }, own))) return lead
