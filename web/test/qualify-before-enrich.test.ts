@@ -137,6 +137,37 @@ test('the customers the seller wants are the kinds of buyer, not the roles to co
   assert.match(search, /roles:plan\.buyer_contacts,customer_kinds:plan\.buyer_types,/)
 })
 
+// #2609 (the owner's live test): a search for one kind of organisation, run for an offer worded for another kind, graded each one
+// MATCH 95 to 97 and drafted that offer to them. Asked on the offer alone, the same model said NO.
+test('#2609 a company that passed is asked again on the offer alone, and a NO there rules it out', async () => {
+  const clinic = 'Lakeshore Family Dental provides complete dental care to families across Oakville.'
+  const page = { url, title: 'x', page_age: null, text: clinic }
+  const seller = { location: 'Oakville, Ontario', offer: 'Outbound sales agency for B2B SaaS', roles: ['Owner'], customer_kinds: ['dental clinics'], brief: 'dental clinics in Oakville, Ontario' }
+  const grade = (alone: Record<string, unknown> | null) => {
+    const prompts: Record<string, unknown>[] = []
+    return qualifyCompany('Lakeshore Family Dental', [page], seller, async p => {
+      prompts.push(JSON.parse(p.split('\nSELLER: ')[1].split('\n')[0]))
+      return prompts.length === 1 ? { sells: 'dental care', sells_to: 'families', verdict: 'MATCH', score: 95, deciding_quote: clinic } : alone
+    }).then(q => ({ q, prompts }))
+  }
+  const no = await grade({ sells: 'dental care', sells_to: 'families', verdict: 'NO', score: 10, deciding_quote: clinic })
+  assert.deepEqual([no.q?.verdict, no.q?.score], ['NO', 10])
+  assert.deepEqual(no.prompts, [
+    { offer: 'Outbound sales agency for B2B SaaS', location: 'Oakville, Ontario', customers_wanted: ['dental clinics'], brief: 'dental clinics in Oakville, Ontario' },
+    { offer: 'Outbound sales agency for B2B SaaS', location: 'Oakville, Ontario' },
+  ])
+  // Only a NO the page backs overrules the pass; an unsure, a lower grade or an unreadable answer keeps it.
+  for (const alone of [{ verdict: 'UNSURE', score: 40, deciding_quote: clinic }, { verdict: 'MATCH', score: 60, deciding_quote: clinic },
+    { verdict: 'NO', score: 10, deciding_quote: 'Lakeshore Family Dental only sells to patients.' }, null]) {
+    const kept = await grade(alone)
+    assert.deepEqual([kept.q?.verdict, kept.q?.score, kept.prompts.length], ['MATCH', 95, 2], JSON.stringify(alone))
+  }
+  // With no request beside the offer there is nothing to ask again.
+  let asks = 0
+  await qualifyCompany('Lakeshore Family Dental', [page], { location: 'Oakville, Ontario', offer: 'Outbound sales agency for B2B SaaS', roles: [] }, async () => { asks++; return { verdict: 'MATCH', score: 95, deciding_quote: clinic } })
+  assert.equal(asks, 1)
+})
+
 test('the probe for the qualify question is bounded, so a stalled gateway never holds the search', () => {
   const search = fs.readFileSync(new URL('../lib/search/hermes-search.ts', import.meta.url), 'utf8')
   const probe = search.slice(search.indexOf('async function gatewayContract'), search.indexOf('async function analyze'))
