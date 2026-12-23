@@ -231,6 +231,15 @@ test('#1710 a line that says what the company is, not what happened, is never re
     'Cedar Studio has the right room for meetings, breakfasts and talks.',
     'Cedar Studio was founded on a simple idea: good work should be easy to find.',
     'Cedar Studio began in 1990 with one van and a small shop.',
+    'Cedar Studio has served the town for over 20 years.',
+    'Cedar Studio has proudly served the town since 1985.',
+    'Cedar Studio has helped thousands of families move home since 1995.',
+    "Cedar Studio has become one of the town's favourite design studios.",
+    'Cedar Studio has experienced staff ready to help.',
+    'Cedar Studio is proud to serve the town.',
+    'Cedar Studio is leading provider of design work in town.',
+    'Cedar Studio, established in 1990, offers design help.',
+    'Cedar Studio founded in 1990 by two friends.',
   ]) assert.equal(undated(line), neutral, line)
   // with a checked day the page is still named, without repeating the description
   assert.equal(opener({ evidence_excerpt: 'Cedar Studio is a small accounting firm.' }), 'I saw the October 30, 2025 news about Cedar Studio.')
@@ -244,6 +253,15 @@ test('#1710 control: what is going on, planned or done stays the reason for writ
     'Cedar Studio is now open in Leeds',
     'Cedar Studio has been acquired by a larger studio',
     'Cedar Studio has announced the opening of its new workshop',
+    'Cedar Studio is to open a second office',
+    'Cedar Studio is now part of a larger group',
+    'Cedar Studio is under new ownership',
+    'Cedar Studio has new owners',
+    'Cedar Studio is the new sponsor of the town fair',
+    'Cedar Studio has broken ground on its new workshop',
+    'Cedar Studio has struck a deal with a larger studio',
+    'Cedar Studio has now officially opened',
+    'Cedar Studio is pleased to announce the opening of its second office',
   ]) assert.equal(undated(`${line}.`), `I saw ${line}.`, line)
 })
 
@@ -254,8 +272,18 @@ test('#1710 a name that begins with the letters of a denial word does not drop a
     'Cedar Studio opened its Leeds office with a ribbon cutting',
     'Cedar Studio, a not-for-profit gallery, opened a second office',
   ]) assert.match(body({ evidence_excerpt: line }), new RegExp(`I saw that on October 30, 2025, ${line}\\.[^]*That news is why I'm writing to you\\.`), line)
+  for (const company of ['Allegro Studio', 'Stopper Studio']) {
+    assert.equal(opener({ company, evidence_excerpt: `${company} opened a second office` }), `I saw that on October 30, 2025, ${company} opened a second office.`)
+  }
+  const posting = (evidence_excerpt: string) => opener({ signal: 'Hiring a curator', signal_kind: 'hiring', evidence_excerpt })
+  assert.equal(posting('Cedar Studio, a not-for-profit gallery, is hiring a curator.'), 'I saw from the October 30, 2025 posting that Cedar Studio, a not-for-profit gallery, is hiring a curator.')
+  assert.equal(posting('Cedar Studio is not hiring a curator this year.'), neutral)
   // control: the words themselves still stop the opener
-  for (const line of ['Cedar Studio halted its Leeds expansion', 'Cedar Studio halts hiring in Leeds', 'Cedar Studio cuts 40 jobs', 'Cedar Studio will not open the Leeds office']) {
+  for (const line of [
+    'Cedar Studio halted its Leeds expansion', 'Cedar Studio halts hiring in Leeds', 'Cedar Studio cuts 40 jobs', 'Cedar Studio will not open the Leeds office',
+    'Cedar Studio has made cut-backs to its Leeds expansion', 'Cedar Studio stopped its Leeds expansion', 'Cedar Studio cancelled its Leeds expansion',
+    'Cedar Studio said reports of its Leeds opening were not only premature but inaccurate',
+  ]) {
     assert.equal(opener({ evidence_excerpt: line }), neutral, line)
   }
 })

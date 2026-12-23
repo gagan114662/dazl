@@ -157,19 +157,25 @@ function statementVerb(line: string, company: string): string {
   const said = PREDICATE.exec(rest) ?? PREDICATE.exec(aside ?? '')
   return said && !describesCompany(said[1], said.input.slice(said[0].length)) ? said[1] : ''
 }
-// "X is a family-owned bakery", "X has the perfect room", "X has been serving the city for 20 years" and "X was founded on a
-// simple belief" say what the company is, not what happened: repeated back to the company they read as flattery, not as a
-// reason for writing. "is" or "are" stays only before what is going on or planned ("is hiring", "is expected to open", "is now
-// open"); "has" or "have" only before what was done ("has opened", "has been acquired"); how it began stays out.
-const ADVERB = '(?:(?:\\p{Ll}+ly|also|still|now|officially|currently|just|recently) )?'
-const UNDER_WAY = new RegExp(`^\\s+${ADVERB}(?:(?!(?:some|any|every|no)thing\\b)\\p{Ll}{2,}ing\\b|(?:expected|set|due|about|going|scheduled|slated|poised|planned|proud|pleased|excited|delighted|thrilled) to\\b|(?:now|officially) open\\b)`, 'u')
-const DONE = new RegExp(`^\\s+${ADVERB}(?:been\\s+)?(?:\\p{Ll}{2,}ed|won|grown|begun|built|bought|sold|taken|made|got|gotten|led|set|chosen|hit|cut|put|brought|given|drawn|undergone)\\b`, 'u')
+// "X is a family-owned bakery", "X has served the town for 20 years", "X has the perfect room" and "X was founded on a simple
+// belief" say what the company is, not what happened: repeated back to the company they read as flattery, not as a reason for
+// writing. "is" or "are" stays only before what is going on, planned or new ("is hiring", "is to open", "is expected to open",
+// "is now open", "is under new ownership"); "has" or "have" only before what was done ("has opened", "has been acquired") or
+// something new ("has new owners"), and not before a way of working kept up over time ("has helped families since 1995")
+// or a standing ("has become one of the town's best"); how it began stays out.
+const ADVERB = '(?:(?:\\p{Ll}+ly|also|still|now|officially|currently|just|recently) ){0,2}'
+const DESCRIBING_ING = '(?:(?:some|any|every|no)thing|leading|amazing|outstanding|interesting|exciting|welcoming|inviting|stunning|charming|caring|loving|thriving)'
+const UNDER_WAY = new RegExp(`^\\s+${ADVERB}(?:(?!${DESCRIBING_ING}\\b)\\p{Ll}{2,}ing\\b|(?:expected|set|due|about|going|scheduled|slated|poised|planned) to\\b|to \\p{Ll}{2,}\\b|(?:proud|pleased|excited|delighted|thrilled|happy) to (?:announce|welcome|introduce|launch|open|unveil|share|celebrate|join|partner|expand)\\b|(?:now|officially) open\\b|now part of\\b|under new\\b|the new\\b|back (?:in|open)\\b)`, 'u')
+const KEPT_UP = '(?:served|helped|provided|supported|offered|earned|maintained|worked|based|speciali[sz]ed|focused|dedicated|committed|remained|continued|prided|experienced|talented|skilled|qualified|licensed|certified|seasoned|devoted|trusted|renowned)'
+const DONE = new RegExp(`^\\s+${ADVERB}(?:(?:been\\s+)?(?!${KEPT_UP}\\b)(?:\\p{Ll}{2,}ed|won|grown|begun|built|bought|sold|taken|made|got|gotten|led|set|chosen|hit|cut|put|brought|given|drawn|undergone|become(?! one of\\b)|broken|struck|found|spent|paid|risen|seen|gone|done|held|sent|met|written)|(?:a\\s+)?new)\\b`, 'u')
+const OVER_TIME = /\b(?:for (?:(?:over|more than|nearly|almost|about|the past|the last) )?(?:\d+|\p{Ll}+) (?:years?|decades?|generations?)|for (?:years|decades|generations)|since (?:\d{4}|the \d{4}s))\b/u
 const ORIGIN = /^\s+(?:\p{Ll}+ly )?(?:founded|established|born|built|started|formed|incorporated|created)\b/u
 function describesCompany(verb: string, after: string): boolean {
   if (/^(?:is|are)$/.test(verb)) return !UNDER_WAY.test(after)
-  if (/^(?:has|have)$/.test(verb)) return !DONE.test(after)
+  if (/^(?:has|have)$/.test(verb)) return !DONE.test(after) || OVER_TIME.test(after)
   if (/^(?:was|were)$/.test(verb)) return ORIGIN.test(after)
-  return /^(?:began|started)$/.test(verb) && /^\s+(?:in|as|out|back|life)\b/.test(after)
+  // "X, established in 1990, offers ...", "X founded in 1990 by two friends", "X began as a market stall".
+  return /^(?:began|started|founded|established|formed|incorporated)$/.test(verb) && /^\s+(?:in|on|by|as|out|back|life|\d)\b/.test(after)
 }
 // A posting's title line, without the job board's own text around it. '' when what is left is not a title.
 function postedRole(line: string, company: string): string {
@@ -202,15 +208,15 @@ function isPostingPage(lead: DraftCopyLead, role: string): boolean {
 }
 // Words that deny, stop or dispute an event, and bad news about the company. One of either anywhere in the cited line and the
 // line is not used at all: no opener and no reason for writing. A good line that happens to hold one loses its opener too;
-// that is the safe side. A word that only begins like one of these is not it: a name starting with "Halt", "cutting-edge",
-// "not-for-profit", "not only" and a ribbon cutting used to drop checked events.
-const DISPUTED = /\b(?:not(?!-| only\b)|never|no longer|without|den(?:y|ies|ied)|disput\w+|alleg\w+|accus\w+|lawsuit|rumou?r\w*|cancel\w*|paus(?:e|es|ed|ing)|halt(?:s|ed|ing)?|stopp\w+|suspend\w*|withdr[ae]w\w*|clos(?:ed|ing|es)|layoffs?|laid off|(?<!ribbon[- ])cut(?:s|ting)?(?!-| the ribbon)|false|incorrect|untrue|retract\w*|correction|no one|nobody|critics?|claim(?:s|ed)|failed|fails?(?!-))\b|n['’]t\b/i
-const ADVERSE = /\b(?:fine[sd]?|sue[sd]?|suing|lawsuits?|legal action|accus\w+|alleg\w+|hack(?:ed|ers?|ing)|breach\w*|cyber ?-?attack\w*|attack\w*|ransomware|bankrupt\w*|insolven\w*|liquidat\w*|(?:in|into|entered|enters) administration|administrators|receivership|investigat\w*|probe[sd]?|fraud\w*|penalt\w*|loss(?:es)?|lost|missed|liabilit\w*|collaps\w*|scandal\w*|recall(?:s|ed)|guilty|convict\w*|deaths?|died|killed|fatal\w*|injur\w*|redundanc\w*|layoffs?|laid off|lays off|job cuts|shut(?:s|ting)? down|scrap\w*|abandon\w*|ditch\w*|postpon\w*|delay\w*|fired|sack(?:ed|s|ing)|w(?:ind(?:s|ing)?|ound) up|downsiz\w*|shr[aiu]nk\w*|exit\w*|went bust|quit\w*|resign\w*)\b/i
+// that is the safe side. A denial word counts only whole, with its own endings: a name beginning with "Halt", "Alleg" or
+// "Stopp", "cutting-edge", "not-for-profit" and a ribbon cutting used to drop checked events.
+const DISPUTED = /\b(?:not(?![- ]for[- ]profit\b)|never|no longer|without|den(?:y|ies|ied)|disput(?:e|es|ed|ing)|alleg(?:e|es|ed|edly|ing|ations?)|accus(?:e|es|ed|ing|ations?|ers?)|lawsuit|rumou?r(?:s|ed)?|cancel(?:s|led|ed|ling|ing|lations?)?|paus(?:e|es|ed|ing)|halt(?:s|ed|ing)?|stopp(?:ed|ing|ages?)|suspend(?:s|ed|ing)?|withdr(?:aw|aws|awn|awing|awals?|ew)|clos(?:ed|ing|es)|layoffs?|laid off|(?<!ribbon[- ])cut(?:s|ting)?(?!-edge\b| the ribbon)|false|incorrect|untrue|retract(?:s|ed|ing|ions?)?|correction|no one|nobody|critics?|claim(?:s|ed)|failed|fails?(?!-))\b|n['’]t\b/i
+const ADVERSE = /\b(?:fine[sd]?|sue[sd]?|suing|lawsuits?|legal action|accus(?:e|es|ed|ing|ations?|ers?)|alleg(?:e|es|ed|edly|ing|ations?)|hack(?:ed|ers?|ing)|breach\w*|cyber ?-?attack\w*|attack\w*|ransomware|bankrupt\w*|insolven\w*|liquidat\w*|(?:in|into|entered|enters) administration|administrators|receivership|investigat\w*|probe[sd]?|fraud\w*|penalt\w*|loss(?:es)?|lost|missed|liabilit\w*|collaps\w*|scandal\w*|recall(?:s|ed)|guilty|convict\w*|deaths?|died|killed|fatal\w*|injur\w*|redundanc\w*|layoffs?|laid off|lays off|job cuts|shut(?:s|ting)? down|scrap\w*|abandon\w*|ditch\w*|postpon\w*|delay\w*|fired|sack(?:ed|s|ing)|w(?:ind(?:s|ing)?|ound) up|downsiz\w*|shr[aiu]nk\w*|exit\w*|went bust|quit\w*|resign\w*)\b/i
 // Words that say something began or grew. A saved event kind of that sort says the same.
 const GROWTH = /\b(?:open(?:s|ed|ing)?|rais(?:es|ed|ing)|w[io]n(?:s|ning)?|hir(?:es|ed|ing)|recruiting|launch\w*|expand\w*|expansion|grow(?:s|ing|th)?|grew|creat(?:es|ed|ing)|add(?:s|ed|ing)|appoint\w*|invest(?:s|ed|ing|ment)|buil(?:ds?|t|ding)|acquir(?:es|ed|ing)|bought|secur(?:es|ed|ing)|sign(?:s|ed)|mov(?:es|ed|ing)|partner(?:s|ed|ing))\b/i
 const GROWTH_KINDS = new Set(['funding', 'raised_funding', 'expansion', 'launch', 'product_launch', 'contract', 'customer_win'])
 // "We're not hiring": there is no posting to have seen.
-const NOT_HIRING = /(?:\bnot|\bno longer|\bnever|n['’]t)\b[^.]{0,30}\b(?:hiring|recruiting|accepting|taking)\b/i
+const NOT_HIRING = /(?:\bnot(?![- ]for[- ]profit\b)|\bno longer|\bnever|n['’]t)\b[^.]{0,30}\b(?:hiring|recruiting|accepting|taking)\b/i
 
 // The one connection between the event and the offer that can be stated: a subject both name. It says only that the
 // source speaks of that subject, never that the company needs anything. The offer is read up to who or what it is for; the word
@@ -387,18 +393,22 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
 }
 
 // A title before the name is not the name ("Hi Dr.,"), and an initial alone is not a first name ("Hi K.,"). With only a
-// surname after the title, the title stays with it ("Hi Dr. Ross,").
-const HONORIFIC = /^(?:dr|mr|mrs|ms|mx|miss|prof|sir|dame|rev)\.?$/i
+// surname after the title, the title stays with it ("Hi Dr. Ross,"); a suffix after the surname is not a word of the name.
+const HONORIFIC = /^(?:dr|doctor|mr|mister|mrs|ms|mx|miss|prof|professor|sir|dame|madam|mme|mlle|lady|lord|rev|reverend)\.?$/i
+const SUFFIX = /^(?:jr|sr|ii|iii|iv)\.?$/i
 const GIVEN = /^(?!\p{L}\.?$)[\p{L}][\p{L}\p{M}'’.-]{0,48}$/u
 // A reply already has context. Don't introduce a new claim from the search
 // signal, paste the source URL, or guess that the recipient needs the offer.
 export function followupName(name: string | null | undefined): string {
   const words = clean(name ?? '', 150).split(' ').filter(Boolean)
-  if (HONORIFIC.test(words[0] ?? '')) {
-    if (words.length === 2 && GIVEN.test(words[1])) return `${words[0]} ${words[1]}`
-    return GIVEN.test(words[1] ?? '') ? words[1] : 'there'
-  }
-  return GIVEN.test(words[0] ?? '') ? words[0] : 'there'
+  while (words.length > 1 && SUFFIX.test(words.at(-1)!)) words.pop()
+  let at = 0
+  while (HONORIFIC.test(words[at] ?? '')) at++
+  if (!at) return GIVEN.test(words[0] ?? '') ? words[0] : 'there'
+  // "Mr and Mrs Ross", "dr ross": what follows the title is not a name written as one.
+  const next = words[at] ?? ''
+  if (!/^\p{Lu}/u.test(next) || !GIVEN.test(next)) return 'there'
+  return words.length === at + 1 ? `${words[at - 1]} ${next}` : next
 }
 
 export function composeFollowupCopy(name: string | null, replied: boolean, last: boolean, bookingUrl?: string | null): string {

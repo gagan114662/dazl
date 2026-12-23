@@ -228,6 +228,11 @@ test('#1710 a title or an initial is never greeted as the first name', () => {
   assert.equal(hi('K. Ross'), 'Hi there,')
   assert.equal(hi('Dr. K. Ross'), 'Hi there,')
   assert.equal(hi('Dr.'), 'Hi there,')
+  assert.equal(hi('Professor Nadia Ross'), 'Hi Nadia,')
+  assert.equal(hi('Prof Dr Nadia Ross'), 'Hi Nadia,')
+  assert.equal(hi('Mr and Mrs Ross'), 'Hi there,')
+  assert.equal(hi('dr ross'), 'Hi there,')
+  assert.equal(hi('Dr. Ross Jr.'), 'Hi Dr. Ross,')
   // control
   assert.equal(hi('Nadia Ross'), 'Hi Nadia,')
   assert.equal(hi("Mary-Jane O'Neil"), 'Hi Mary-Jane,')
