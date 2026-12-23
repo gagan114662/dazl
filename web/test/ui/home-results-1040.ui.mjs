@@ -221,7 +221,8 @@ try {
       // the count falls back to lead rows, which can repeat a company, and says so
       assert.equal(await page.getByTestId('new-leads').textContent(), '(4 found; a company found more than once counts each time)')
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `${width}: no horizontal scroll`)
-      if (process.env.SHOTS) { await page.evaluate(() => document.fonts.ready); await page.getByTestId('home-results').screenshot({ path: path.join(process.env.SHOTS, `home-results-limit-${width}.png`) }) }
+      // a viewport taller than the section, or the part below the fold is captured blank (main scrolls inside its own box)
+      if (process.env.SHOTS) { await page.setViewportSize({ width, height: 1400 }); await page.evaluate(() => document.fonts.ready); await page.getByTestId('home-results').screenshot({ path: path.join(process.env.SHOTS, `home-results-limit-${width}.png`) }) }
       await ctx.close()
     }
     out.push('limit reached: ready or more, exact scope, and a lead-row count that says it repeats companies') }
