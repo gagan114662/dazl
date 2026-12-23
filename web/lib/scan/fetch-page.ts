@@ -15,8 +15,9 @@ import { withAtsReadSlot } from './ats-read-slots.ts' // #1127: at most ATS_RECO
 // page is a public ATS board's own API record for exactly this posting URL (lib/sources/ats-posting.ts): the board's
 // first-published day for it, the posting's own structured publish date (#460).
 // board: set only for a posting read through its board's API record (#1126); the identity the verifier matches instead of the title
+// finalUrl: where the redirects ended, set only when a redirect was followed.
 // lined: the same text with a line break where the page starts a new heading, paragraph, list item or table cell. Read for the search only.
-export interface Page { text: string; lined?: string; title: string; retrievedAt: number; published?: string | null; structured?: string[]; postedAt?: string | null; board?: BoardIdentity; navigation_links?: string[]; navigation_hints?: NavigationHint[]; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[] }
+export interface Page { text: string; lined?: string; title: string; retrievedAt: number; finalUrl?: string; published?: string | null; structured?: string[]; postedAt?: string | null; board?: BoardIdentity; navigation_links?: string[]; navigation_hints?: NavigationHint[]; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[] }
 
 // True only for addresses on the public internet. Everything private, loopback,
 // link-local, cloud-metadata, CGNAT, multicast or reserved is refused.
@@ -466,7 +467,7 @@ async function fetchPageRead(
       } else {
         const t = htmlToText(html, hopPolicy?.includeEmailLinks)
         thin = classifyThin(html, t.text)
-        if (!thin) return t.text ? { ...t, ...(hopPolicy?.includeEmailLinks?{structured_contacts:publicPeople(t.structured)}:{}), ...(hopPolicy?.includeNavigationLinks?buyerNavigation(html,url.href):{}), retrievedAt: Math.floor(Date.now() / 1000) } : { fail: 'error' }
+        if (!thin) return t.text ? { ...t, ...(hopPolicy?.includeEmailLinks?{structured_contacts:publicPeople(t.structured)}:{}), ...(hopPolicy?.includeNavigationLinks?buyerNavigation(html,url.href):{}), ...(i ? { finalUrl: url.href } : {}), retrievedAt: Math.floor(Date.now() / 1000) } : { fail: 'error' }
       }
       if (thin === 'blocked') hopPolicy?.blocked(url)
       // a board API that refused the record is a refusal: never sent to the rendering service
@@ -475,7 +476,7 @@ async function fetchPageRead(
       const rendered = await render(url.toString())
       if (rendered) {
         const t = htmlToText(rendered, hopPolicy?.includeEmailLinks)
-        if (t.text.length >= 200 && !classifyThin(rendered, t.text)) return { ...t, ...(hopPolicy?.includeEmailLinks?{structured_contacts:publicPeople(t.structured)}:{}), ...(hopPolicy?.includeNavigationLinks?buyerNavigation(rendered,url.href):{}), retrievedAt: Math.floor(Date.now() / 1000) }
+        if (t.text.length >= 200 && !classifyThin(rendered, t.text)) return { ...t, ...(hopPolicy?.includeEmailLinks?{structured_contacts:publicPeople(t.structured)}:{}), ...(hopPolicy?.includeNavigationLinks?buyerNavigation(rendered,url.href):{}), ...(i ? { finalUrl: url.href } : {}), retrievedAt: Math.floor(Date.now() / 1000) }
       }
       return { fail: thin }
     }
