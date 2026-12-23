@@ -4,6 +4,7 @@ import { atsPostingRef } from '../sources/ats-posting.ts'
 // Reads a lead's proof page ourselves and labels the lead. It never hides one (launch brief, Step 3): a page we could not
 // read, or that does not name the company, lowers what we say about the lead and is shown to the user as such.
 import type { DiscoveredLead, SeenPage } from './agent.ts'
+import { directEmployerConflict } from './enrich.ts'
 import { emailsInText } from '../outreach/published-email.ts'
 import { revealEmails } from '../people/email-reveal.ts'
 import { fetchPageDetailed, htmlToText } from '../scan/fetch-page.ts'
@@ -255,16 +256,19 @@ function publicUrl(raw: string): URL | null {
 }
 
 // A citation from the model is a candidate. Only the text of that exact page can prove it.
-export async function checkEmailSource<T extends Pick<DiscoveredLead, 'email' | 'email_source_url'>>(
-  lead: T, seen: SeenPage[], read: (url: string) => Promise<{ text: string } | null> = readEmailPage,
+export async function checkEmailSource<T extends Pick<DiscoveredLead, 'email' | 'email_source_url'> & Partial<Pick<DiscoveredLead, 'company' | 'person' | 'title'>>>(
+  lead: T, seen: SeenPage[], read: (url: string) => Promise<({ text: string } & Partial<SeenPage>) | null> = readEmailPage,
 ): Promise<T> {
   const { email, email_source_url: source } = lead
   const url = source && publicUrl(source)
   if (email && url) {
     const key = emailPageKey(url)
-    if (!atsPostingRef(url.href) && seen.some(page => emailPageKey(page.url) === key && ((page.text && emailInPageText(email, page.text)) || page.structured_contacts?.some(person=>person.email?.toLowerCase()===email.toLowerCase())))) return lead
-    const page = await read(url.href).catch(() => null)
-    if (page?.text && emailInPageText(email, page.text)) return lead
+    let page = !atsPostingRef(url.href) ? seen.find(item => emailPageKey(item.url) === key && ((item.text && emailInPageText(email, item.text)) || item.structured_contacts?.some(person => person.email?.toLowerCase() === email.toLowerCase()))) : undefined
+    if (!page) {
+      const fetched = await read(url.href).catch(() => null)
+      if (fetched?.text && emailInPageText(email, fetched.text)) page = { url: source!, title: null, page_age: null, ...fetched }
+    }
+    if (page && (!lead.company || !lead.person || !directEmployerConflict(lead.company, lead.person, lead.title ?? null, email, page))) return lead
   }
   return { ...lead, email: null, email_source_url: null }
 }
@@ -398,9 +402,12 @@ async function settle(c: CheckedLead, body: string, ask?: AskSignal): Promise<Ch
 // never read (a template edit moves it), a bare "datePublished" string with no node typing it is not evidence, and the age and future
 // guards apply exactly as they do to a printed day.
 // schema.org's own hierarchy, in one place, so a subtype counts by what it IS and never by which site publishes it: NewsArticle,
-// BlogPosting, Report, ScholarlyArticle and TechArticle are subtypes of Article; the six news subtypes are subtypes of NewsArticle.
+// SocialMediaPosting, Report, ScholarlyArticle and TechArticle are subtypes of Article; BlogPosting and DiscussionForumPosting are
+// subtypes of SocialMediaPosting, LiveBlogPosting of BlogPosting; the six news subtypes are subtypes of NewsArticle. A public post
+// carries its day as SocialMediaPosting.datePublished (production 2026-12: dated company posts were cited and left undated).
 const SCHEMA_PARENT: Record<string, string> = {
-  NewsArticle: 'Article', BlogPosting: 'Article', Report: 'Article', ScholarlyArticle: 'Article', TechArticle: 'Article',
+  NewsArticle: 'Article', SocialMediaPosting: 'Article', Report: 'Article', ScholarlyArticle: 'Article', TechArticle: 'Article',
+  BlogPosting: 'SocialMediaPosting', DiscussionForumPosting: 'SocialMediaPosting', LiveBlogPosting: 'BlogPosting',
   ReportageNewsArticle: 'NewsArticle', AnalysisNewsArticle: 'NewsArticle', OpinionNewsArticle: 'NewsArticle',
   BackgroundNewsArticle: 'NewsArticle', ReviewNewsArticle: 'NewsArticle', AskPublicNewsArticle: 'NewsArticle',
 }
@@ -409,13 +416,59 @@ const schemaRoot = (type: string): string => {
   for (let i = 0; i < 8 && SCHEMA_PARENT[t]; i++) t = SCHEMA_PARENT[t]
   return t
 }
+// A typed day that is the moment of a read is the page stamping its own render time, never the day of an event (#2250; the owner's rule
+// after production 2026-12-22: a page read date is never an event date). The reads are the check's own and, when the check reads the
+// run's copy, the reader's: a stated time within a quarter hour of either, on either side, is that stamp. A bare day (or a midnight
+// time) is one when it is a read's own calendar day: in the zone it states, or with none stated, in any zone from UTC-12 to UTC+14 -
+// so a page posted that same day, or a bare day posted late the evening before, loses its date and keeps its lead. A time with no zone
+// (a site's wall clock), or one Date.parse cannot read ("... UTC", "...Z[UTC]"), cannot be placed against a read and is taken as its
+// bare day. A zoned time further off is left to the day rules: a news page read within the hour of publishing keeps its day, and a page
+// that labels its local time as UTC can read hours ahead.
+const READ_STAMP_MS = 15 * 60_000
+const dayAt = (t: number, offsetMinutes: number): string => new Date(t + offsetMinutes * 60_000).toISOString().slice(0, 10)
+function readStamp(raw: string, reads: number[]): boolean {
+  const v = raw.trim(), day = v.slice(0, 10)
+  const zone = /^\d{4}-\d{2}-\d{2}T00:00(?::00(?:\.0+)?)?(Z|[+-]\d{2}:?\d{2})$/i.exec(v)?.[1]
+  if (zone) {
+    const offset = /^z$/i.test(zone) ? 0 : (zone[0] === '-' ? -1 : 1) * (Number(zone.slice(1, 3)) * 60 + Number(zone.slice(-2)))
+    return reads.some(t => day === dayAt(t, offset))
+  }
+  const t = Date.parse(v)
+  if (!/(?:Z|[+-]\d{2}:?\d{2})$/i.test(v) || !Number.isFinite(t)) {
+    return reads.some(read => day >= dayAt(read, -720) && day <= dayAt(read, 840))
+  }
+  return reads.some(read => Math.abs(t - read) <= READ_STAMP_MS)
+}
+// A site's home page (no path, or only a language and an index or home file, and no query beyond tracking and language) is the site's
+// front door: the day its markup states is when the site or that page was made, never an event of a company it lists or describes
+// (production 2026-12-22: a directory's home page dated a listed manufacturer by the directory's own publication day). Only common
+// language codes count as a language segment: a two-letter path such as /hr or /ai is an ordinary page.
+const LANGUAGE_SEGMENT = /^(?:ar|bg|ca|cs|da|de|el|en|es|et|fa|fi|fr|he|hi|hu|id|it|ja|ko|lt|lv|ms|nb|nl|no|pl|pt|ro|ru|sk|sl|sr|sv|th|tr|uk|vi|zh)(?:[-_](?:[a-z]{2}|[a-z]{4}|\d{3}))?$/i
+const FRONT_FILE = /^(?:index|default|home)(?:\.[a-z]{3,4})?$/i
+const FRONT_PARAM = /^(?:utm_[a-z0-9_]+|gclid|fbclid|msclkid|dclid|yclid|mc_cid|mc_eid|igshid|_hsenc|_hsmi|_ga|_gl|srsltid|amp|ref|source|lang|hl|locale)$/i
+function siteHome(u: URL | null): boolean {
+  if (!u) return false
+  const seg = u.pathname.split('/').filter(Boolean)
+  if (seg.length && LANGUAGE_SEGMENT.test(seg[0])) seg.shift()
+  return (seg.length === 0 || (seg.length === 1 && FRONT_FILE.test(seg[0]))) && [...u.searchParams.keys()].every(k => FRONT_PARAM.test(k))
+}
+// A cited page that now redirects to its site's home page has been taken down, and the home page states nothing about the lead.
+const movedHome = (landed: string | null | undefined, u: URL | null): boolean => !!landed && !!u && siteHome(URL.parse(landed)) && !siteHome(u)
+// A public post, a forum thread or a live blog prints its replies or updates under it, and the one node states the first post's day:
+// that day dates only a sentence the node's own text holds.
+const POST_BODY = new Set(['SocialMediaPosting', 'DiscussionForumPosting', 'LiveBlogPosting'])
+function postHolds(o: Record<string, unknown>, quote: string | null): boolean {
+  const q = fold(entities(quote ?? ''))
+  return !!q && ['articleBody', 'text', 'headline', 'description'].some(k => typeof o[k] === 'string' && fold(entities(o[k] as string)).includes(q))
+}
 export interface StructuredDay { day: string; field: string; title: string | null; url: string | null; postings: number; names_page?: boolean }
-export function structuredDay(html: string, now: Date, hiringOnly: boolean, pageUrl: URL | null = null): StructuredDay | null {
-  return structuredEvidence(html, now, hiringOnly, pageUrl).date
+export function structuredDay(html: string, now: Date, hiringOnly: boolean, pageUrl: URL | null = null, quote: string | null = null, readAt: number | null = null): StructuredDay | null {
+  return structuredEvidence(html, now, hiringOnly, pageUrl, quote, readAt).date
 }
 type PostingIdentity = Pick<StructuredDay, 'title' | 'url' | 'postings' | 'names_page'>
-function structuredEvidence(html: string, now: Date, hiringOnly: boolean, pageUrl: URL | null) {
-  let found: StructuredDay | null = null, postings = 0
+function structuredEvidence(html: string, now: Date, hiringOnly: boolean, pageUrl: URL | null, quote: string | null = null, readAt: number | null = null) {
+  const reads = readAt === null ? [now.getTime()] : [now.getTime(), readAt]
+  let found: StructuredDay | null = null, postings = 0, rendered = false
   let employer: string | null = null, postingTitle: string | null = null
   const expired: PostingIdentity[] = []
   const articleDays = new Set<string>()
@@ -443,15 +496,22 @@ function structuredEvidence(html: string, now: Date, hiringOnly: boolean, pageUr
       // posting after the deadline, even if datePosted is absent or too old.
       if (hiringOnly && postingExpired(o.validThrough, now)) expired.push({ title, url: names, postings: 0 })
       else if (typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw)) {
-        const day = validDay(Date.parse(`${raw.slice(0, 10)}T00:00:00Z`), now)
+        const stamp = readStamp(raw, reads)
+        // A post the quote is not from (a reply, or another post the page embeds) is another statement: it gives no day, and its day is no
+        // conflict with the day of the statement the quote is from.
+        const otherPost = types.some(t => POST_BODY.has(t)) && !postHolds(o, quote)
+        const day = stamp || otherPost ? null : validDay(Date.parse(`${raw.slice(0, 10)}T00:00:00Z`), now)
         // A careers page carries a related-jobs rail of other postings' nodes, and the rail can come first. The node that names THIS page is
         // the page's own posting and outranks any other; with no node naming it, the first node still wins and is checked later.
         const own = day ? namesThisPage(names, pageUrl) : false
         // An article in a related-stories list cannot date this page. Conflicting
         // publication days for the page itself are never broken by document order.
         const relevant = hiringOnly || !pageUrl || !names || own
+        // A page that stamps its render time into its own node, or into one that names no page, has said nothing about when anything
+        // happened, in that node or another. A related posting's node that names another page may carry a role really posted today.
+        if (stamp && (!pageUrl || !names || namesThisPage(names, pageUrl))) rendered = true
         const calendar = raw.slice(0, 10)
-        if (!hiringOnly && relevant) articleDays.add(calendar)
+        if (!hiringOnly && relevant && !otherPost) articleDays.add(calendar)
         if (day && day === calendar && relevant && (found === null || (own && !found.names_page))) found = { day, field: `${type}.${field}`, title, url: names, postings: 0, names_page: own }
       }
     }
@@ -467,7 +527,7 @@ function structuredEvidence(html: string, now: Date, hiringOnly: boolean, pageUr
     ? text((/<h1\b[^>]*>([\s\S]*?)<\/h1>/i.exec(html) ?? /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html))?.[1] ?? '')
     : ''
   const gone = expired.some(node => datesThisPosting({ ...node, postings }, heading, pageUrl))
-  const date = gone || found === null || articleDays.size > 1 ? null : { ...(found as StructuredDay), postings }
+  const date = gone || found === null || articleDays.size > 1 || rendered || siteHome(pageUrl) ? null : { ...(found as StructuredDay), postings }
   return { date, gone, hasExpiredPosting: expired.length > 0,
     sole: postings === 1 ? { employer, title: postingTitle } : null }
 }
@@ -495,8 +555,10 @@ export function datesThisPosting(n: PostingIdentity, pageText: string, u: URL | 
   // page and print the title the page shows, so a rail node (another url, another title) never dates this lead.
   return n.postings === 1 ? names || printed : names && printed
 }
-export function embeddedDay(html: string, now: Date, hiringOnly = false): string | null {
-  const postingDays = new Set([...html.matchAll(/"datePosted"\s*:\s*"(\d{4}-\d{2}-\d{2})/g)].map(m => m[1]))
+export function embeddedDay(html: string, now: Date, hiringOnly = false, readAt: number | null = null): string | null {
+  const posted = [...html.matchAll(/"datePosted"\s*:\s*"(\d{4}-\d{2}-\d{2}[^"]{0,40})"/g)].map(m => m[1])
+  if (posted.some(raw => readStamp(raw, readAt === null ? [now.getTime()] : [now.getTime(), readAt]))) return null
+  const postingDays = new Set(posted.map(raw => raw.slice(0, 10)))
   if (postingDays.size > 1) return null
   if (postingDays.size) {
     const [posted] = postingDays
@@ -565,7 +627,7 @@ export function profileOnPage(html: string, person: string): string | null {
 // What the proof page itself adds to a confirmed lead: a date (the job board's own record of the posting, else the page's structured
 // data) when the run and the page text gave none, and the named person's LinkedIn profile when the page links it. `html` is dazl's raw
 // read when it has one; otherwise the page is fetched once, and only when something is still missing.
-async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetchImpl: typeof fetch, timeoutMs: number, now: Date): Promise<CheckedLead> {
+async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetchImpl: typeof fetch, timeoutMs: number, now: Date, readerRaw: string | null = null, readAt: number | null = null): Promise<CheckedLead> {
   if (c.proof !== 'confirmed') return c
   const needDate = c.date_source !== 'page', needProfile = !!c.person && !c.linkedin_url
   // a day read from the text (relative, or stated) still leaves the typed markup to read: it is the page's own statement, and only it
@@ -593,10 +655,18 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
       fromBoard = true
     }
   }
-  let raw = html
+  let raw = html, removed = false
   const page = async (): Promise<string | null> => {
-    if (raw !== null || !u) return raw
-    try { const r = await fetchImpl(u, { redirect: 'follow', signal: AbortSignal.timeout(Math.min(timeoutMs, 8_000)), headers: { 'user-agent': 'Mozilla/5.0 (compatible; dazl/1.0; +https://dazl.ai)', accept: 'text/html,application/xhtml+xml' } }); if (r.ok) raw = (await r.text()).slice(0, 1_500_000) } catch { /* nothing more from the page */ }
+    if (raw !== null || removed || !u) return raw
+    try {
+      const r = await fetchImpl(u, { redirect: 'follow', signal: AbortSignal.timeout(Math.min(timeoutMs, 8_000)), headers: { 'user-agent': 'Mozilla/5.0 (compatible; dazl/1.0; +https://dazl.ai)', accept: 'text/html,application/xhtml+xml' } })
+      const home = r.ok && movedHome(r.url, u)
+      if (r.ok && !home) raw = (await r.text()).slice(0, 1_500_000); else removed = home || r.status === 404 || r.status === 410
+    } catch { /* nothing more from the page */ }
+    // A site that answered the run's reader can refuse this second request (999, 403) or answer it with an empty body: the reader's
+    // copy of the same page's markup is then the page's own statement, read by the same rules. A page the site now says is gone (404,
+    // 410, or a redirect to its home page) states nothing, and a later read in this check does not ask again.
+    if (!removed && !raw) raw = readerRaw ?? raw
     return raw
   }
   // A reader's visible "Posted" line does not include JSON-LD deadlines.
@@ -613,7 +683,7 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
   // A bare role on a detail page may have no hiring verb or recognizable
   // board path. Only the sole posting for this employer can date the exact
   // title printed as the main heading. Never borrow an article's byline.
-  let metadata = markup && (needMarkupDate || hiring) ? structuredEvidence(markup, now, hiring, u) : null
+  let metadata = markup && (needMarkupDate || hiring) ? structuredEvidence(markup, now, hiring, u, c.evidence_quote, readAt) : null
   // A board URL already marks this as hiring, but a bare role title still needs to become an explicit
   // hiring claim before its posting day can qualify. Run the same exact-title binding in both cases (#2250).
   if (needMarkupDate && markup && metadata?.sole && u && c.quote_on_page && c.signal_seen) {
@@ -624,7 +694,7 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
       const headings = [...body.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)]
       const exact = headings.length === 1 && norm(text(headings[0][1])) === title &&
         !!norm(c.company) && norm(metadata.sole.employer) === norm(c.company)
-      const posting = exact ? structuredEvidence(markup, now, true, u) : null
+      const posting = exact ? structuredEvidence(markup, now, true, u, null, readAt) : null
       metadata = null
       if (posting?.gone || (posting?.date && datesThisPosting(posting.date, text(markup), u) &&
           (!c.signal_date || c.signal_date === posting.date.day))) {
@@ -669,10 +739,10 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
     // page that happens to embed a vacancy never borrows the vacancy's day.
     const embedded = hiring ? await careersAtsDate(raw, u, fetchImpl, now, reasonLimitDays(), timeoutMs, claim) : null
     if (embedded) out = { ...out, date: embedded.date, date_source: 'page', date_proof: 'ats_structured', date_record_url: embedded.sourceUrl }
-    else if (hiring && !otherPosting) {
+    else if (hiring && !otherPosting && !siteHome(u)) {
       // Preserve the single bare posting date on job pages. Never let the
       // legacy reader undo a rejected typed article or another job's date.
-      const day = embeddedDay(raw, now, true)
+      const day = embeddedDay(raw, now, true, readAt)
       if (day) out = { ...out, date: day, date_source: 'page' }
     }
   }
@@ -690,6 +760,13 @@ export async function checkLead(lead: DiscoveredLead, seen: SeenPage[] = [], fet
   return { ...dated, date: null, date_source: null, date_on_page: false, date_on_page_field: null, date_proof: null, date_record_url: null, reason_age_days: age, reason_stale: true, reason_date: day }
 }
 
+// The reader's JSON-LD for a page, with the title and text it read, as markup fromPage reads like its own fetch of that page.
+const escapeHtml = (t: string): string => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+function readerMarkup(page: SeenPage): string | null {
+  if (!page.structured?.length || movedHome(page.read_url, URL.parse(page.url))) return null
+  return page.structured.map(block => `<script type="application/ld+json">${block}</script>`).join('\n') +
+    `\n<title>${escapeHtml(page.title ?? '')}</title>\n<p>${escapeHtml(page.text ?? '')}</p>`
+}
 async function readLead(lead: DiscoveredLead, seen: SeenPage[], fetchImpl: typeof fetch, timeoutMs: number, now: Date, ask?: AskSignal): Promise<CheckedLead> {
   const key = pageKey(lead.evidence_url)
   const hit = seen.find(p => pageKey(p.url) === key) ?? null
@@ -702,7 +779,7 @@ async function readLead(lead: DiscoveredLead, seen: SeenPage[], fetchImpl: typeo
     // A printed day is only a reason to fetch a missing quote. The full page must independently prove the event.
     if (!u || reader.proof !== 'confirmed' || reader.quote_on_page || reader.signal_seen || reader.proof_check ||
         reader.signal_by || reader.date_certain === false || reader.contradicted_conditions?.length || !dayOnPage(lead.signal_date, hit.text)) {
-      return fromPage(reader, null, u, fetchImpl, timeoutMs, now)
+      return fromPage(reader, null, u, fetchImpl, timeoutMs, now, readerMarkup(hit), hit.read_at ?? null)
     }
   }
   // Never transfer proof from a redirect. Pin public DNS and bound this additional read.
@@ -725,10 +802,11 @@ async function readLead(lead: DiscoveredLead, seen: SeenPage[], fetchImpl: typeo
       const r = await fetchImpl(u, { redirect: 'follow', signal: AbortSignal.timeout(timeoutMs), headers: { 'user-agent': 'Mozilla/5.0 (compatible; dazl/1.0; +https://dazl.ai)', accept: 'text/html,application/xhtml+xml' } })
       if (r.ok) {
         const html = (await r.text()).slice(0, 1_500_000), body = text(html)
-        const { title, text: visible } = htmlToText(html, true)
-        const emailPage = { url: r.url || u.href, title, page_age: null, text: visible }
+        const { title, text: visible, lined } = htmlToText(html, true)
+        const emailPage = { url: r.url || u.href, title, page_age: null, text: visible, lined }
         lead = await checkEmailSource(lead, [...seen, emailPage])
-        return fromPage(await settle(judge(lead, body, 'dazl', hit?.page_age ?? null, now, title), body, ask), html, u, fetchImpl, timeoutMs, now)
+        // A read that landed on the site's home page gives the page's own markup nothing to state (movedHome).
+        return fromPage(await settle(judge(lead, body, 'dazl', hit?.page_age ?? null, now, title), body, ask), movedHome(r.url, u) ? '' : html, u, fetchImpl, timeoutMs, now)
       }
       denied = r.status === 401 || r.status === 403
       // dazl asked and the address is gone: a search result's title does not bring it back

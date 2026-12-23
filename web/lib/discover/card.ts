@@ -268,7 +268,7 @@ function reasonDateHold(l: DatedLead, now: Date): string | null {
 // What holds a discovery lead whatever its contact: rejected, a required check, an unconfirmed proof page, no dated reason (above),
 // not graded a fit, no specific reason.
 // One list, read by Approve (email) and by the LinkedIn route below.
-type ProofLead = Parameters<typeof eventDayVerified>[0] & { public_body_held?: boolean | null; timing_note?: string | null; quarantined_at?: number | null; window_held?: boolean | null; event_missing?: boolean | null; gate_held?: boolean | null; review_reason?: string | null; human_confirmed_from?: string | null; event_date?: string | null; fit?: number | null; intent?: number | null; reason_max_age_days?: number | null; why?: string | null; fit_rationale?: string | null; icp_match?: string | null; signal?: string | null; source_url?: string | null }
+type ProofLead = Parameters<typeof eventDayVerified>[0] & { public_body_held?: boolean | null; qualification?: string | null; timing_note?: string | null; quarantined_at?: number | null; window_held?: boolean | null; event_missing?: boolean | null; gate_held?: boolean | null; review_reason?: string | null; human_confirmed_from?: string | null; event_date?: string | null; fit?: number | null; intent?: number | null; reason_max_age_days?: number | null; why?: string | null; fit_rationale?: string | null; icp_match?: string | null; signal?: string | null; source_url?: string | null }
 // A missing assessment and a negative assessment both block outreach, but only the latter ruled the company out.
 export function discoverQualificationHold(l: ProofLead): 'ungraded' | 'unfit' | 'no_reason' | null {
   if (l.fit == null) return 'ungraded'

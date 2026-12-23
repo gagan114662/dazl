@@ -84,7 +84,7 @@ function component(path: string, imports: Record<string, unknown>) {
 // write are gone on purpose. #2124: a failed search is not charged to the person, so a step whose cost was lost no longer stops
 // the retry; dazl itself still never runs it again on its own.
 test('#48 #2124: a search that did not finish reads as one plain notice, and Try again runs the same search whatever stopped it', async () => {
-  const FailedSearch = component('leads/failed-search.tsx', { './retry-search': { default: component('leads/retry-search.tsx', {}) }, '@/lib/plain-problem': await import('../lib/plain-problem.ts') })
+  const FailedSearch = component('leads/failed-search.tsx', { './retry-search': { default: component('leads/retry-search.tsx', { '@/lib/scan/waiting-list-copy': await import('../lib/scan/waiting-list-copy.ts') }) }, '@/lib/plain-problem': await import('../lib/plain-problem.ts') })
   const html = renderToStaticMarkup(createElement(FailedSearch, { jobId: 'a'.repeat(24) }))
   assert.match(html, /<h2[^>]*>This search did not finish<\/h2>.*<button[^>]*>Try again<\/button>/)
   assert.doesNotMatch(html, /counted as billed|interrupted while a paid step|charged/i)
@@ -111,4 +111,10 @@ test('#48 second review: the rate-limit sentence does not say a refused request 
   assert.doesNotMatch(client, /jobError === '/, 'no per-cause sentence on the page')
   assert.doesNotMatch(client + failedNotice, /stays counted|does not claim/)
   assert.doesNotMatch(failedNotice, /rate.limit|too busy/i, 'the notice names no cause')
+})
+
+test('#1727: Try again tells an account on the waiting list the real reason, not to ask for permission', () => {
+  const source = readFileSync(new URL('../app/app/leads/retry-search.tsx', import.meta.url), 'utf8')
+  const waiting = source.indexOf("reason === 'waiting_list'"), permission = source.indexOf('status === 403')
+  assert.ok(waiting > 0 && waiting < permission, 'the scan route answers 403 for both, so the reason is read first')
 })

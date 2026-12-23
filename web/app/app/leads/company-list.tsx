@@ -9,7 +9,9 @@ const POLL_MS = 4000
 const words = (kind: string) => kind.replace(/^b2b_/, '').replaceAll('_', ' ')
 const number = (n: number) => n.toLocaleString('en')
 
-export default function CompanyListPanel({ jobId, running }: { jobId: string; running: boolean }) {
+// Folded to one line once the search has leads, so the leads are what the first screen shows (#1038); one press opens it.
+export default function CompanyListPanel({ jobId, running, folded = false }: { jobId: string; running: boolean; folded?: boolean }) {
+  const [opened, setOpened] = useState<boolean | null>(null)
   const [page, setPage] = useState<Page | null>(null)
   const [offset, setOffset] = useState(0)
   const [failed, setFailed] = useState(false)
@@ -31,10 +33,14 @@ export default function CompanyListPanel({ jobId, running }: { jobId: string; ru
   }, [jobId, offset, running, attempt])
   if (!page) return null
   const { list, companies } = page, last = Math.min(page.offset + page.page_size, list.kept)
-  const busy = !failed && page.offset !== offset
+  const busy = !failed && page.offset !== offset, shown = opened ?? !folded
   return (
-    <section className="card p-5 mb-6" aria-labelledby="company-list-title" data-testid="company-list">
-      <h2 id="company-list-title" className="text-lg font-bold tracking-tight">{list.more && 'More than '}{number(list.total)} {list.total === 1 ? 'company fits' : 'companies fit'}{list.places.length > 0 && ` in ${list.places.join('; ')}`}</h2>
+    <section className={`card mb-6 ${shown ? 'p-5' : 'px-5 py-3'}`} aria-labelledby="company-list-title" data-testid="company-list">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="company-list-title" className="text-lg font-bold tracking-tight">{list.more && 'More than '}{number(list.total)} {list.total === 1 ? 'company fits' : 'companies fit'}{list.places.length > 0 && ` in ${list.places.join('; ')}`}</h2>
+        {folded && <button type="button" className="btn-ghost btn-sm" aria-expanded={shown} aria-controls="company-list-body" onClick={() => setOpened(!shown)}>{shown ? 'Hide companies' : 'Show companies'}</button>}
+      </div>
+      <div id="company-list-body" hidden={!shown}>
       <p className="text-sm text-[var(--ink-2)] mt-1">{list.more && 'This is a large area, so dazl lists the ones that are easiest to reach. '}From public business listings: {number(list.with_website)} with a website, {number(list.with_email)} with a listed email. These are not ready leads. dazl has not checked their emails or found a reason to contact them yet{running ? '; it is researching the best ones now' : ''}.</p>
       {list.kinds.length > 0 && <p className="text-xs text-[var(--ink-2)] mt-1 [overflow-wrap:anywhere]">Kinds of business: {list.kinds.map(words).join(', ')}</p>}
       {companies ? (
@@ -62,6 +68,7 @@ export default function CompanyListPanel({ jobId, running }: { jobId: string; ru
         </nav>
       )}
       <p className="text-xs text-[var(--ink-3)] mt-3">Business listings: <a className="underline" href="https://docs.overturemaps.org/attribution/" target="_blank" rel="noopener noreferrer">{page.attribution}</a>, release {list.release}. Includes data from Meta, Microsoft and Foursquare, merged and filtered by dazl. Area boundaries © <a className="underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>.</p>
+      </div>
     </section>
   )
 }
