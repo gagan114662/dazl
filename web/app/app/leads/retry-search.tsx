@@ -1,5 +1,6 @@
 'use client'
 import { useRef, useState } from 'react'
+import { WAITING_LIST_COPY } from '@/lib/scan/waiting-list-copy'
 
 const unconfirmed = 'We could not confirm whether it started. Try again to check the same request without starting a duplicate.'
 
@@ -24,6 +25,7 @@ export function retryProblem(status: number, result: unknown) {
   const reason = answer.error
   if (status >= 500 || status === 408) return unconfirmed
   if (status === 401) return 'Sign in again to continue.'
+  if (reason === 'waiting_list') return WAITING_LIST_COPY
   if (status === 403) return 'Ask the workspace owner for permission to start searches.'
   if (reason === 'original_request_missing') return 'This search was saved without its request, so it can’t run again. Start a new search from Home.'
   if (reason === 'offer_conflict') return answer.saved
