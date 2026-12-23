@@ -475,26 +475,64 @@ test('one rejected subscription completion is retried without charge, then that 
  }finally{globalThis.fetch=real;console.warn=realWarn}
 })
 
-test('an unavailable planning completion is skipped: a generic free-source plan keeps the search going',async()=>{
+test('the outage fallback keeps local company discovery without sending the private offer or brief to public search',async t=>{
  const real=globalThis.fetch,realInfo=console.info;const planEvents:Array<Record<string,unknown>>=[];const docs=[{url:'https://fallback.fixture.test/team',title:'Fallback Offices',snippet:'Fallback Offices operates an Oakville office for forty staff.'}];let plans=0
+ const offer='Blue Orchard catering pilot', query='Heads of operations at offices planning the Sealed Expansion'
+ const publicQueries:string[]=[]
+ let researchTurns=0
  console.info=(...args:unknown[])=>{try{const event=JSON.parse(String(args[0]));if(event.type==='buyer_search_plan')planEvents.push(event)}catch{}}
  globalThis.fetch=async(input,init)=>{
   const u=new URL(String(input));if(u.pathname==='/health')return Response.json(contract)
   const b=JSON.parse(String(init?.body))
-  if(u.hostname==='search.fixture.test')return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,docs])))
-  if(b.response_kind==='buyer_venues')return Response.json({text:JSON.stringify({venues:[]})})
-  if(b.response_kind==='buyer_company_plan'&&plans++<2)return Response.json({error:'completion_unavailable'},{status:502})
+  if(u.hostname==='search.fixture.test'){
+   assert.equal(u.pathname,'/search')
+   publicQueries.push(...b.queries)
+   return Response.json(Object.fromEntries(b.queries.map((q:string)=>[q,docs])))
+  }
+  assert.equal(u.hostname,'hermes.fixture.test')
+  if(b.response_kind==='buyer_venues')return Response.json({text:JSON.stringify({venues:[{name:'Requests Board',domain:'requests.fixture.test',search_query:`site:requests.fixture.test ${query}`}]})})
+  if(b.response_kind==='buyer_company_plan'){plans++;return Response.json({error:'completion_unavailable'},{status:502})}
   if(b.response_kind==='buyer_candidates'){const batch=JSON.parse(b.prompt.split('EVIDENCE: ')[1]);return Response.json({text:JSON.stringify({candidates:batch.map((p:{title:string;url:string})=>({company:p.title,evidence_url:p.url,signal:p.title+' operates an Oakville office for forty staff.',buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer'}))})})}
+  if(b.response_kind==='buyer_requests')return Response.json({text:'{"posts":[]}'})
+  assert.equal(b.response_kind,'buyer_research_turn')
+  if(++researchTurns===1)return Response.json({text:JSON.stringify({action:'search',queries:[`${docs[0].title} ${offer}`]})})
   const quote=docs[0].title+' operates an Oakville office for forty staff.'
   return Response.json({text:JSON.stringify({action:'finish',record:{canonical_company:docs[0].title,domain:'fallback.fixture.test',person:'Dana Ruiz',title:'Office Manager',person_source_url:docs[0].url,email:'dana.ruiz@fallback.fixture.test',email_source_url:docs[0].url,evidence_url:docs[0].url,evidence_quote:quote,signal:quote,why:'Workplace breakfasts.',competitive_relation:'end_buyer',status:'complete'}})})
  }
  try{
   const saved:string[]=[],locations:string[]=[]
-  const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'bakery Oakville',offer:'Office bakery catering',location:'Oakville'},{apiKey:'fixture',readPage:async url=>url===docs[0].url?{...docs[0],text:docs[0].title+'. Dana Ruiz, Office Manager. dana.ruiz@fallback.fixture.test. '+docs[0].snippet,page_age:null}:null,onPlan:p=>{locations.push(p.location)},onLeadVerified:l=>{saved.push(l.company)}}))
+  const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query,offer,location:'Oakville'},{apiKey:'fixture',readPage:async url=>url===docs[0].url?{...docs[0],text:docs[0].title+'. Dana Ruiz, Office Manager. dana.ruiz@fallback.fixture.test. '+docs[0].snippet,page_age:null}:null,onPlan:p=>{locations.push(p.location)},onLeadVerified:l=>{saved.push(l.company)}}))
+  t.diagnostic(`Public search received ${publicQueries.length} queries; company planning made ${plans} attempts; ${saved.length} company was published from the fixture page.`)
+  assert.ok(publicQueries.some(q=>q.includes('Oakville')&&q.includes('business directory')),JSON.stringify(publicQueries))
+  assert.doesNotMatch(publicQueries.join('\n'),/Blue Orchard|Sealed Expansion|"Heads? of operations"/i)
   assert.equal(r.stop,'end_turn',r.note??'');assert.deepEqual(saved,[docs[0].title]);assert.equal(plans,2,'one retry, then the failed planning source is skipped');assert.deepEqual(locations,['Oakville'],'the job location survives the planning-source fallback')
   assert.equal(planEvents.length,1)
-  assert.doesNotMatch(JSON.stringify(planEvents),/Oakville|bakery/i)
+  assert.doesNotMatch(JSON.stringify(planEvents),/Oakville|Blue Orchard|Sealed Expansion/i)
  }finally{globalThis.fetch=real;console.info=realInfo}
+})
+
+test('the outage fallback does not use a private brief as the public query when no location is supplied',async t=>{
+ const real=globalThis.fetch
+ const publicQueries:string[]=[]
+ globalThis.fetch=async(input,init)=>{
+  const url=new URL(String(input))
+  if(url.pathname==='/health')return Response.json(contract)
+  const body=JSON.parse(String(init?.body))
+  if(url.hostname==='search.fixture.test'){
+   publicQueries.push(...body.queries)
+   return Response.json(Object.fromEntries(body.queries.map((q:string)=>[q,[]])))
+  }
+  assert.equal(url.hostname,'hermes.fixture.test')
+  assert.equal(body.response_kind,'buyer_company_plan')
+  return Response.json({error:'completion_unavailable'},{status:502})
+ }
+ try{
+  const r=await runWithoutAccountSpend('test',()=>runHermesDiscovery({query:'Find buyers for the Copper Lantern pilot'},{apiKey:'fixture'}))
+  t.diagnostic(`Public search received ${publicQueries.length} queries; the search returned ${r.stop}.`)
+  assert.deepEqual(publicQueries,[])
+  assert.equal(r.stop,'error')
+  assert.equal(r.failure?.message,'buyer_completion_unavailable')
+ }finally{globalThis.fetch=real}
 })
 
 test('a transient planning source failure retries once and then uses the successful answer',async()=>{
