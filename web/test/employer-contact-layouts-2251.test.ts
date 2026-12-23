@@ -123,6 +123,28 @@ for (const [wording, email, title, expected] of [
   assert.equal(verifyContact(harborLead, { ...harborCandidate(email, url), title }, seen).email, expected)
 })
 
+// The proposed role printed more than once: a past occurrence never hides a current one, and when every occurrence is past the
+// person's current affiliations are read as when no role is proposed. Two or more affiliations before the proposed role are each read.
+for (const [wording, email, title, expected] of [
+  ['Alex Ellis former Director at Harbor Works and Director at West Institute LLC', 'alex@westinstitute.example', 'Director', null],
+  ['Alex Ellis, former Director at Harbor Works and Director at West Institute LLC', 'alex@westinstitute.example', 'Director', null],
+  ['Alex Ellis former Director at West Agency LLC and Director at Harbor Works', 'alex@westagency.example', 'Director', 'alex@westagency.example'],
+  ['Alex Ellis former Director at Harbor Works and Advisor at West Institute LLC', 'alex@westinstitute.example', 'Director', null],
+  ['Alex Ellis, former Director at Harbor Works and Advisor at West Institute LLC', 'alex@westinstitute.example', 'Director', null],
+  ['Alex Ellis former Director at Harbor Works and Advisor at West Institute LLC', 'alex@westinstitute.example', null, null],
+  ['Alex Ellis former Director at Harbor Works and Advisor at West Institute', 'alex@consultant.example', 'Director', 'alex@consultant.example'],
+  ['Alex Ellis, Advisor at West LLC and former Director at Harbor Works', 'alex@west.example', 'Director', null],
+  ['Alex Ellis Advisor at West LLC and Trustee at East LLC and Director at Harbor Works', 'alex@west.example', 'Director', null],
+  ['Alex Ellis Advisor at West LLC and Trustee at East LLC and Director at Harbor Works', 'alex@east.example', 'Director', null],
+  ['Alex Ellis Advisor at West LLC and Trustee at East LLC and Director at Harbor Works', 'alex@consultant.example', 'Director', 'alex@consultant.example'],
+  ['Alex Ellis Advisor at West LLC and Trustee at East LLC and Director at Harbor Works', 'alex@harborworks.example', 'Director', 'alex@harborworks.example'],
+  ['Alex Ellis, former Advisor at West LLC and Trustee at East LLC and Director at Harbor Works', 'alex@east.example', 'Director', null],
+  ['Alex Ellis, former Advisor at West LLC and Trustee at East LLC and Director at Harbor Works', 'alex@west.example', 'Director', 'alex@west.example'],
+] as const) test(`#2251 "${wording}" ${expected ? 'keeps' : 'refuses'} ${email} ${title ? `for the proposed ${title.toLowerCase()} role` : 'with no role proposed'}`, () => {
+  const { url, seen } = teamPage(`${wording} ${email}`)
+  assert.equal(verifyContact(harborLead, { ...harborCandidate(email, url), title }, seen).email, expected)
+})
+
 test('#2251 a person whose stated employers are all shown to be other organisations loses an unrelated mailbox too', () => {
   const url = 'https://harbor-works.example/team', email = 'alex@consultant.example'
   const page = { url, title: 'Team', page_age: null, text: `Alex Ellis Director at West Institute LLC and Advisor at East Lab Inc ${email}` }
@@ -161,6 +183,28 @@ for (const kind of Object.keys(laterReadings) as (keyof typeof laterReadings)[])
   const email = 'alex@other.example'
   const later = [1, 2, 3, 4].map(n => laterReadings[kind](email, n))
   assert.equal((await verifyBuyerEvidence(summitLead, [readHtml(harbor, summitHtml(email)), ...later], answer(email))).email, null)
+})
+
+// A reading whose line breaks alone put the address under the speakers heading, and the same text read again without them.
+const linedText = (email: string) => `Speakers Harbor Works. Alex Ellis, Director. ${email}`
+const unlined = (email: string, n?: number) => ({ url: harbor, title: 'Harbor Works Summit', page_age: null, text: `${linedText(email)}${n ? ` Updated ${n}.` : ''}` })
+const lined = (email: string) => ({ ...unlined(email), lined: `Speakers\nHarbor Works. Alex Ellis, Director. ${email}` })
+
+test('#2251 the reading without line breaks alone keeps the email, and the one with them alone refuses it', async () => {
+  const email = 'alex@other.example'
+  assert.equal((await verifyBuyerEvidence(summitLead, [unlined(email)], answer(email))).email, email)
+  assert.equal((await verifyBuyerEvidence(summitLead, [lined(email)], answer(email))).email, null)
+})
+
+for (const order of ['lined first', 'unlined first']) test(`#2251 a later reading without line breaks does not replace the one whose lines put the address under speakers (${order})`, async () => {
+  const email = 'alex@other.example'
+  const readings = [lined(email), unlined(email)]
+  assert.equal((await verifyBuyerEvidence(summitLead, order === 'lined first' ? readings : readings.reverse(), answer(email))).email, null)
+})
+
+test('#2251 the reading whose lines put the address under speakers is still checked after four later readings without line breaks', async () => {
+  const email = 'alex@other.example'
+  assert.equal((await verifyBuyerEvidence(summitLead, [lined(email), ...[1, 2, 3, 4].map(n => unlined(email, n))], answer(email))).email, null)
 })
 
 // Claude's web_fetch tool returns the page as Markdown-like text, or as HTML; enrichment keeps its headings for the contact check.

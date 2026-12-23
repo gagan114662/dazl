@@ -8,7 +8,8 @@ import { externalHeading } from '../section-evidence.ts'
 // lost the contrary evidence cannot hide it. Bounded: a page keeps at most this many copies.
 const MAX_COPIES = 3
 
-const sameReading = (a: SeenPage, b: SeenPage) => a.text === b.text && a.title === b.title &&
+// lined is compared too: its line breaks alone can put an address on the line after a speakers heading.
+const sameReading = (a: SeenPage, b: SeenPage) => a.text === b.text && a.title === b.title && (a.lined ?? null) === (b.lined ?? null) &&
   JSON.stringify(a.heading_sections ?? []) === JSON.stringify(b.heading_sections ?? []) &&
   JSON.stringify(a.structured_contacts ?? []) === JSON.stringify(b.structured_contacts ?? [])
 
@@ -23,8 +24,10 @@ export function withEarlierCopy(next: SeenPage, earlier: SeenPage | undefined): 
     if (page.text && !sameReading(page, next) && !kept.some(other => sameReading(other, page))) kept.push(page)
   const page = single(next)
   // Over the bound, the readings that can tie the address to another organisation stay first (a structured contact, or an outside
-  // heading such as partners or speakers), then other headed readings, then flat ones; the sort is stable, so newer stays first.
-  const rank = (reading: SeenPage) => reading.structured_contacts?.length || reading.heading_sections?.some(section => section.headings.some(externalHeading)) ? 0 : reading.heading_sections?.length ? 1 : 2
+  // heading such as partners or speakers, as a heading or as a line of its own), then other headed readings, then flat ones; the
+  // sort is stable, so newer stays first. Lines are read as the other-employer check reads them: lined, or the text's own lines.
+  const outsideLine = (reading: SeenPage) => (reading.lined ?? reading.text ?? '').split(/\r?\n/).some(line => externalHeading(line.replace(/^#{1,6}\s*/, '').trim()))
+  const rank = (reading: SeenPage) => reading.structured_contacts?.length || reading.heading_sections?.some(section => section.headings.some(externalHeading)) || outsideLine(reading) ? 0 : reading.heading_sections?.length ? 1 : 2
   return kept.length ? { ...page, copies: kept.sort((a, b) => rank(a) - rank(b)).slice(0, MAX_COPIES) } : page
 }
 

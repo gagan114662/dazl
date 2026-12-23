@@ -508,8 +508,15 @@ const CO_AFFILIATION = /\s+(?:and|or)\s+(?=(?:[\p{L}\d'’-]+\s+){1,8}?(?:at|wit
 const ROLE_AT = /^(?:[\p{L}\d'’-]+\s+){1,8}?(?:at|with|for)\s+(?:the\s+)?([\s\S]+)$/iu
 // A past role: "former Advisor at", "previously Director at", printed before the employer.
 const past = (before: string) => /\b(?:former|formerly|previously|past|retired|emeritus)\b/i.test(before)
-// The affiliation joined in front of a proposed role: "Advisor at West Institute and " before "Director at Harbor Works".
-const EARLIER_AFFILIATION = /(?:^|[\s,;(–—-])(?:[\p{L}\d'’-]+\s+){1,8}?(?:at|with|for)\s+(?:the\s+)?([^.;\n]+?)\s+(?:and|or)\s+(?:the\s+)?$/iu
+// The affiliations joined in front of a role: "Advisor at West Institute and " before "Director at Harbor Works", or before a
+// past "former Director at Harbor Works". The capture may hold several; they are split as the ones after a role are.
+const EARLIER_AFFILIATION = /(?:^|[\s,;(–—-])(?:[\p{L}\d'’-]+\s+){1,8}?(?:at|with|for)\s+(?:the\s+)?([^.;\n]+?)\s+(?:and|or)\s+(?:the\s+)?(?:(?:former|formerly|previously|past|retired|emeritus)\s+)?$/iu
+// Each "Role at Employer" printed in one run of affiliations, with its role: "Advisor at West Institute and Director at Harbor Works".
+const affiliationsFrom = (role: string, employers: string) => {
+  const [first, ...more] = employers.split(CO_AFFILIATION)
+  return [{ role, employer: first }, ...more.flatMap(part => { const at = ROLE_AT.exec(part); return at ? [{ role: part.slice(0, part.length - at[1].length), employer: at[1] }] : [] })]
+    .map(({ role, employer }) => ({ role, employer: employer.split('|')[0].trim() }))
+}
 
 // One reading of a page ties this address to another organisation. ownSite: the page is on the buyer's own website.
 function readingConflict(company: string, buyer: string, title: string | null, address: string, page: SeenPage, ownSite: boolean): boolean {
@@ -549,8 +556,9 @@ function readingConflict(company: string, buyer: string, title: string | null, a
   if (page.structured_contacts?.some(record => samePerson(buyer, record.name) && record.email?.toLowerCase() === address && !!record.employer && different(record.employer) && !related(record.employer))) return true
   if (!bound(text)) return false
   const role = title?.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const pattern = role ? new RegExp(`\\b${role}\\s+(?:at|with|for)\\s+(?:the\\s+)?([^.;\\n]{2,120})`, 'i') : null
-  const stated = /^\s*(?:(?:is\s+(?:an?\s+)?)?(?!former\b|retired\b|emeritus\b)(?:[\p{L}\d'’-]+\s+){1,8}?(?:at|with|for)|works\s+(?:at|for)|is\s+employed\s+by)\s+(?:the\s+)?([^.;\n]{2,120})/iu
+  const pattern = role ? new RegExp(`\\b${role}\\s+(?:at|with|for)\\s+(?:the\\s+)?([^.;\\n]{2,120})`, 'gi') : null
+  // A leading past role ("former Director at ...") matches too: its own affiliation is left out below and the ones after it are read.
+  const stated = /^\s*(?:(?:is\s+(?:an?\s+)?)?(?:[\p{L}\d'’-]+\s+){1,8}?(?:at|with|for)|works\s+(?:at|for)|is\s+employed\s+by)\s+(?:the\s+)?([^.;\n]{2,120})/iu
   return [...aroundName(text, buyer, 300)].some(({ after }) => {
     const next = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i.exec(after)
     if (!next || next[0].toLowerCase() !== address) return false
@@ -558,20 +566,23 @@ function readingConflict(company: string, buyer: string, title: string | null, a
     // "former" before an earlier "and", "or", comma or semicolon belongs to that earlier role: "former Advisor at Harbor Works and
     // Director at ..." is a current directorship.
     const isPast = (found: RegExpExecArray) => past(sentence.slice(0, found.index).split(/\s(?:and|or)\s|[,;]/i).at(-1)! + found[0].slice(0, -found[1].length))
-    // A proposed role printed as past is no affiliation: the person's current ones are read as when no role is proposed.
-    const proposed = pattern?.exec(sentence), direct = proposed && !isPast(proposed) ? proposed : null, match = direct ?? stated.exec(sentence)
-    if (!match || isPast(match)) return false
-    const rolePhrase = match[0].slice(0, -match[1].length)
-    // Every affiliation printed for the person, each with its role: "Advisor at West Institute and Director at Harbor Works".
-    // A past one is left out, as #2511 leaves out a single past role.
-    const [first, ...more] = match[1].split(CO_AFFILIATION)
-    const earlier = direct ? EARLIER_AFFILIATION.exec(sentence.slice(0, direct.index)) : null
-    const before = earlier && !past(earlier[0].slice(0, earlier[0].lastIndexOf(earlier[1]))) ? earlier : null
+    // Every printing of the proposed role, each starting at a later word than the one before: an earlier one may be past.
+    const proposed: RegExpExecArray[] = []
+    if (pattern) for (let found: RegExpExecArray | null; (found = pattern.exec(sentence)); pattern.lastIndex = found.index + 1) proposed.push(found)
+    // A proposed role printed only as past is no affiliation: the person's current ones are read as when no role is proposed,
+    // from the sentence's first role, or from the past one when the sentence does not open with a role.
+    const direct = proposed.find(found => !isPast(found)) ?? null, match = direct ?? stated.exec(sentence) ?? proposed[0]
+    if (!match) return false
+    // Every affiliation printed for the person, each with its role, the ones before the matched role included. A past one is
+    // left out, as #2511 leaves out a single past role.
+    const earlier = EARLIER_AFFILIATION.exec(sentence.slice(0, match.index))
+    const [own, ...later] = affiliationsFrom(match[0].slice(0, -match[1].length), match[1])
+    const current = ({ role }: { role: string }) => !past(role)
     const affiliations = [
-      ...(before ? [{ role: before[0].slice(0, before[0].lastIndexOf(before[1])), employer: before[1] }] : []),
-      { role: rolePhrase, employer: first },
-      ...more.flatMap(part => { const at = ROLE_AT.exec(part), role = at && part.slice(0, part.length - at[1].length); return at && role && !past(role) ? [{ role, employer: at[1] }] : [] }),
-    ].map(({ role, employer }) => ({ role, employer: employer.split('|')[0].trim() }))
+      ...(earlier ? affiliationsFrom(earlier[0].slice(0, earlier[0].lastIndexOf(earlier[1])), earlier[1]).filter(current) : []),
+      ...(isPast(match) ? [] : [own]),
+      ...later.filter(current),
+    ]
     const buyerName = entity(company)
     const label = address.split('@')[1]?.split('.')[0] ?? ''
     const mailboxSpells = (employer: string) => { const distinctive = companyWords(employer)[0]; return !!distinctive && distinctive.length >= 4 && label.startsWith(distinctive) }
@@ -585,7 +596,7 @@ function readingConflict(company: string, buyer: string, title: string | null, a
     // The proposed role's own employer decides as for one employer, wherever it is listed. Beyond it, every stated employer is
     // shown to be another organisation, or one is and the mailbox is on its name: an employer without that evidence may be the
     // buyer under another name, so it alone never refuses the address.
-    if (direct && conflict(affiliations[before ? 1 : 0])) return true
+    if (direct && conflict(own)) return true
     const others = affiliations.filter(conflict)
     return !!others.length && (others.length === affiliations.length || others.some(({ employer }) => mailboxSpells(employer)))
   })
