@@ -19,6 +19,8 @@ const segment = 'insurtech SaaS teams UK outbound sales'
 const event = 'B2B SaaS teams hiring sales leads UK'
 const offerEcho = 'Outbound prospecting software Toronto hiring'
 const briefEcho = 'companies selling to other businesses with outreach handled by their own teams Toronto'
+const reviewedSignal = 'moving outbound prospecting from external providers to an internal team'
+const reviewedEcho = `${reviewedSignal} UK`
 
 type Controls = Pick<Parameters<typeof runHermesDiscovery>[0], 'skip' | 'reviewed'>
 
@@ -27,7 +29,7 @@ async function search(brief: string, controls: Controls = {}, planFields: { fall
   const searches: string[] = [], published: { company: string; proof: string; url: string; email: string | null; date: string | null }[] = []
   const plan = [brief, offer, event, offerEcho, briefEcho, 'agencies outbound team US', 'consultancies internal sales UK', 'B2B SaaS prospecting Canada',
     'digital studios pipeline Europe', 'software consultancies sales team Canada', 'SaaS commercial team US', segment,
-    'INSURTECH SaaS teams UK outbound sales']
+    'INSURTECH SaaS teams UK outbound sales', ...(controls.reviewed?.signals.length ? [reviewedEcho] : [])]
   const reply = (value: unknown) => Response.json({ text: JSON.stringify(value) })
   try {
     globalThis.fetch = async (input, init) => {
@@ -65,7 +67,7 @@ test('#2249 a distinct planned segment can add a source-backed company to the sa
   assert.deepEqual(published, [{ company, proof: 'confirmed', url, email: null, date: null }])
   assert.equal(result.passes, 1)
   assert.equal(searches.filter(q => q.toLowerCase() === segment.toLowerCase()).length, 1)
-  for (const echo of [query, offer, offerEcho, briefEcho]) assert.ok(!searches.includes(echo), echo)
+  for (const echo of [query, offer, offerEcho, briefEcho]) assert.ok(!searches.some(q => q.toLowerCase() === echo.toLowerCase()), echo)
   assert.ok(searches.length <= 18)
 })
 
@@ -83,9 +85,9 @@ test('#2249 exclusions in the brief, review or Settings keep the narrower first 
   }
 })
 
-test('#2249 a planner fallback claim cannot send copied brief text to public search', async () => {
-  const { searches } = await search(query, {}, { fallback_plan: true })
+test('#2249 a planner fallback claim cannot skip screening copied company queries', async () => {
+  const { searches } = await search(query, { reviewed: { signals: [reviewedSignal], exclude: [] } }, { fallback_plan: true })
   assert.ok(searches.includes(event))
-  assert.ok(!searches.includes(offerEcho), offerEcho)
-  assert.ok(!searches.includes(briefEcho), briefEcho)
+  assert.ok(searches.includes(segment))
+  for (const echo of [offerEcho, briefEcho, reviewedEcho]) assert.ok(!searches.some(q => q.toLowerCase() === echo.toLowerCase()), echo)
 })

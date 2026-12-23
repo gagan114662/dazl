@@ -528,6 +528,7 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
       search_queries:[`${scope} business directory`,`${scope} companies "our team"`,`${scope} local employers`,`${scope} organisations leadership team contact`]
     }
   }
+  const buyerCategory = (type: string) => employerCategory(type).replace(/\b(?:seeking|requiring|needing)\b.*$/i, '').trim()
   // Only the local recovery path may bypass the copied-prose screen for its own generated queries.
   const parsePlan = (raw: unknown, fallback = false) => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('buyer_intent_unresolved')
@@ -535,7 +536,7 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
     const distinct = (phrases: unknown, limit: number) => strings(phrases).filter(q => q.length <= limit && normalized(q) !== original).slice(0, 6)
     // Wider retrieval can publish planner output previously lost to the cap. Screen copied prose before choosing any lane.
     const seenQueries = new Set([queryKey(query), queryKey(target), queryKey(offer ?? '')])
-    const briefWords = words(query).split(' '), offerWords = words(offer ?? '')
+    const briefWords = words(target).split(' '), offerWords = words(offer ?? '')
     const privatePhrases = briefWords.slice(6).map((_, i) => briefWords.slice(i, i + 7).join(' '))
     if (offerWords.includes(' ')) privatePhrases.push(offerWords)
     const distinctQueries = strings(p.search_queries).filter(q => {
@@ -584,8 +585,9 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
     }
     if (!plan.request_queries.length) plan.buyer_kind = 'organisations'
     // Even when every submitted query is screened out, the independent buyer categories can still be searched.
+    const hasBuyerLane = distinctQueries.length > 0 && plan.buyer_types.some(type => buyerCategory(type))
     const complete = !!plan.seller_category && (plan.buyer_kind === 'individuals' ||
-      (!!plan.buyer_types.length && (distinctQueries.length > 0 || plan.search_queries.length > 0)))
+      (!!plan.buyer_types.length && (plan.search_queries.length > 0 || hasBuyerLane)))
     const hasPlanFields = Array.isArray(p.buyer_types) || Array.isArray(p.search_queries)
     return { plan, complete, hasPlanFields, localAudience, fallback, localQueries: language ? distinct(p.local_queries, 300) : [] }
   }
@@ -614,7 +616,7 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
     if(!plan.location.toLowerCase().includes(country.toLowerCase()))plan.location+=', '+country
     plan.search_queries=plan.search_queries.map(q=>q.toLowerCase().includes(country.toLowerCase())?q:q+' '+country)
   }
-  const categories=plan.buyer_types.map((type,i)=>employerCategory(type).replace(/\b(?:seeking|requiring|needing)\b.*$/i,'').trim()+' '+searchPlace(plan.location,i))
+  const categories=plan.buyer_types.map((type,i)=>buyerCategory(type)+' '+searchPlace(plan.location,i))
   const year=new Date().getUTCFullYear()
   const dated=categories.map(q=>q+' (opening OR moving OR hiring OR anniversary OR event) ('+year+' OR '+(year-1)+')')
   // Preserve the planner's specific business-event searches: replacing them all
