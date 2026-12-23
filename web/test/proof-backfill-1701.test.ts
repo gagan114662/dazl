@@ -114,7 +114,7 @@ test('a proof recheck never replaces an existing blocked-by-site hold on an unna
 // #1701 asked for the saved-proof recheck to repeat ("plus a daily job"): the by-hand run of 2026-12-19 held only the pages dead that day.
 test('#1701 the scheduler tick rejects a saved lead whose proof page has gone since its scan, in any workspace, and leaves every other read as it is', async () => {
   const { rejectGoneProof, PROOF_GONE_REASON } = await import('../lib/proof-backfill.ts')
-  const { AUDIT_DDL, record } = await import('../lib/audit.ts')
+  const { AUDIT_DDL } = await import('../lib/audit.ts')
   const { migrateFeedback, releaseLead } = await import('../lib/scan/feedback.ts')
   const raw = new Database(':memory:')
   try {
@@ -182,8 +182,9 @@ test('#1701 the scheduler tick rejects a saved lead whose proof page has gone si
     assert.deepEqual(raw.prepare("SELECT source_url, quarantined_at FROM leads WHERE id = 'moved'").get(), { source_url: 'https://jobs.example/moved-live', quarantined_at: null })
 
     // Undo on the card: the quarantine route's DELETE releases the lead and records 'pipeline.released' (app/api/leads/[lead]/quarantine/route.ts)
-    assert.equal((await releaseLead(db, 'workspace-a', 'dead')).status, 'released')
-    await record(db, { tenantId: 'workspace-a', actorId: 'workspace-a', action: 'pipeline.released', resourceType: 'lead', resourceId: 'dead', summary: { feedback_reset: 0 } })
+    assert.equal((await releaseLead(db, 'workspace-a', 'dead', Date.now(), { actorId: 'workspace-a', correlationId: 'undo-request' })).status, 'released')
+    assert.deepEqual(raw.prepare("SELECT action, resource_id, correlation_id FROM audit_events WHERE tenant_id = 'workspace-a' AND action = 'pipeline.released'").get(),
+      { action: 'pipeline.released', resource_id: 'dead', correlation_id: 'undo-request' }, 'Undo returns only after its durable marker committed')
     seen.length = 0
     assert.equal(await rejectGoneProof(db, { limit: 100, readPage }), 0)
     assert.equal(seen.includes('dead'), true, 'the released lead was read again and its page is still gone')

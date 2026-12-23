@@ -113,7 +113,9 @@ const host = (v: unknown): string | null => {
 
 // A reported site can disambiguate a namesake, but the proof URL is not necessarily the company's site.
 export function sameDiscoveryAccount(a: Pick<DiscoveredLead, 'company' | 'domain'>, b: Pick<DiscoveredLead, 'company' | 'domain'>): boolean {
-  return a.company.toLowerCase() === b.company.toLowerCase() && accountSite(a.domain) === accountSite(b.domain)
+  if (a.company.toLowerCase() !== b.company.toLowerCase()) return false
+  const aSite = accountSite(a.domain), bSite = accountSite(b.domain)
+  return aSite !== null && bSite !== null && aSite === bSite
 }
 
 export function sameDiscoveryProof(a: DiscoveredLead, b: DiscoveredLead): boolean {
@@ -167,7 +169,9 @@ export function parseLeads(text: string, max: number): { leads: DiscoveredLead[]
     // Only the same claim on the same first-party page can fill a missing site without taking another slot.
     const repeat = out.findIndex(prior => {
       const priorSite = accountSite(prior.domain)
-      return (site === null) !== (priorSite === null) && (site ?? priorSite) === accountSite(evidence_url) && sameDiscoveryProof(prior, lead)
+      const sameProof = sameDiscoveryProof(prior, lead)
+      return sameProof && ((site === null && priorSite === null) ||
+        ((site === null) !== (priorSite === null) && (site ?? priorSite) === accountSite(evidence_url)))
     })
     if (repeat !== -1) {
       const prior = out[repeat]
