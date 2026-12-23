@@ -651,8 +651,12 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     const address = candidate.email.trim().toLowerCase(), [local, addressDomain] = address.split('@')
     const source = seen.get(candidate.email_source_url!)?.text
     if (!local || !addressDomain || !source || !printedForBuyer(source, person, address)) return null
-    // Only an established buyer domain exempts an address from the cross-domain guard.
-    if (addressDomain !== establishedDomain && (CONSUMER_MAIL.test(addressDomain) || !addressBesideName(source, person, address) || directEmployerConflict(lead.company, person, title, address, seen.get(candidate.email_source_url!)!) || (candidate.person_source_url && seen.has(candidate.person_source_url) && directEmployerConflict(lead.company, person, title, address, seen.get(candidate.person_source_url)!)))) return null
+    // The company's own page may print a person's address on another business domain (a franchise's, a parent's, the person's
+    // own practice). It is theirs only when it stands right beside their name there; a consumer mailbox is never a work email.
+    if (addressDomain !== domain && (CONSUMER_MAIL.test(addressDomain) || !addressBesideName(source, person, address))) return null
+    // A model-proposed domain is not proof of the buyer's own site: only an established one outweighs a page that ties the
+    // address to another employer.
+    if (addressDomain !== establishedDomain && (directEmployerConflict(lead.company, person, title, address, seen.get(candidate.email_source_url!)!) || (candidate.person_source_url && seen.has(candidate.person_source_url) && directEmployerConflict(lead.company, person, title, address, seen.get(candidate.person_source_url)!)))) return null
     const mailbox = local.split('+')[0].replace(/[._-]/g, '').replace(/\d+$/, '')
     // A desk word anywhere in the address (harbour.team@, sales.oakville@) makes it a desk, whatever "name" it was given.
     if (local.split(/[._+-]/).some(token => isGenericInbox(token + '@' + addressDomain))) return null
@@ -680,7 +684,8 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     const mailbox = local.split('+')[0].replace(/[._-]/g, '').replace(/\d+$/, '')
     const source = seen.get(contact.email_source_url!)?.text
     const structuredEmail=schemaPeople(contact.email_source_url).some(record=>samePerson(buyer,record.name)&&record.email?.toLowerCase()===email&&schemaEmployer(record.employer,contact.email_source_url))
-    if ((addressDomain === establishedDomain || (!CONSUMER_MAIL.test(addressDomain ?? '') && !(contact.email_source_url && seen.has(contact.email_source_url) && directEmployerConflict(lead.company, buyer, title, email, seen.get(contact.email_source_url)!)) && !(candidate.person_source_url && seen.has(candidate.person_source_url) && directEmployerConflict(lead.company, buyer, title, email, seen.get(candidate.person_source_url)!)))) && !isGenericInbox(mailbox) && !roleMailbox(mailbox, contact.title) &&
+    const outsideEmployer = addressDomain !== establishedDomain && ((!!contact.email_source_url && seen.has(contact.email_source_url) && directEmployerConflict(lead.company, buyer, title, email, seen.get(contact.email_source_url)!)) || (!!candidate.person_source_url && seen.has(candidate.person_source_url) && directEmployerConflict(lead.company, buyer, title, email, seen.get(candidate.person_source_url)!)))
+    if ((addressDomain === domain || !CONSUMER_MAIL.test(addressDomain ?? '')) && !outsideEmployer && !isGenericInbox(mailbox) && !roleMailbox(mailbox, contact.title) &&
       ((source && printedForBuyer(source, buyer, email) && (addressBesideName(source, buyer, email) || (!elsewhere && addressDomain === domain && addressInPersonBlock(source, buyer, email)))) || structuredEmail)) return { ...contact, email }
   }
   return { ...contact, email: null, email_source_url: null }
