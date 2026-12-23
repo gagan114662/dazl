@@ -27,7 +27,7 @@ test('a search carries the seller\'s kinds first and whole, then the plan\'s', a
 test('the list has its own field, column and place in the search; the offer line is untouched', () => {
   const panel = read('../app/app/settings/sells-panel.tsx'), route = read('../app/api/settings/profile/route.ts')
   assert.match(panel, /id="settings-skip"[^>]*maxLength=\{600\}/); assert.match(panel, /\{skip\.length\} \/ 600/)
-  assert.match(panel, /id="settings-sells"[^>]*maxLength=\{150\}/, 'the offer line keeps its own limit')
+  assert.match(panel, /if \(value\.length > OFFER_LINE_MAX\) \{ setMsg/, 'the offer line keeps its own limit')
   assert.match(route, /'skip_kinds' in body/); assert.match(route, /under 600 characters/)
   assert.match(read('../lib/db/sqlite-store.ts'), /ALTER TABLE users ADD COLUMN skip_kinds TEXT/)
   assert.match(read('../lib/db/migrations/pg/0082_users_skip_kinds.sql'), /ALTER TABLE users ADD COLUMN skip_kinds TEXT;/)

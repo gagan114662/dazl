@@ -1,5 +1,6 @@
 import { interruptedTrialAttemptRestored } from '../billing/trial-budget.ts'
 import { settleReapedTrialForJob } from '../billing/trial-reap.ts'
+import { freeSearchesKept } from './free-search-kept.ts'
 import type { Db } from '../db/client.ts'
 import { listJobs } from './store-db.ts'
 import { effectiveStatus } from './enrichment.ts'
@@ -27,6 +28,7 @@ export async function historyJobs(db: Db, userId: string) {
   // trial reservation was never settled is settled and released before anything is read from it below, so
   // the card, the trial counter and the allowance agree.
   for (const j of jobs) if (j.status === 'failed' && (j.error === 'accounting_uncertain' || j.error === 'provider_rejected' || j.error === 'timeout')) await settleReapedTrialForJob(db, j.id)
+  const kept = await freeSearchesKept(db, userId, jobs.filter(j => j.status === 'failed').map(j => j.id))
   const trial = new Set((await db.all<{ id: string }>("SELECT id FROM scan_jobs WHERE user_id = ? AND funded_by = 'trial'", [userId])).map(r => r.id))
   // A failed read leaves the map empty: no job then claims anything about charges (scan-outcome.ts), and the list still loads.
   const spend = new Map((await db.all<{ id: string; run: number | string | null; cap: number | string | null }>('SELECT id, spend_reserved_usd AS run, spend_cap_reserved_usd AS cap FROM scan_jobs WHERE user_id = ?', [userId]).catch(() => [])).map(r => [r.id, recordedJobCostUsd(r.run, r.cap)]))
@@ -48,6 +50,7 @@ export async function historyJobs(db: Db, userId: string) {
     ...(spend.get(j.id) != null ? { spend_usd: spend.get(j.id) } : {}),   // unread or unreadable: left out, never 0
     ...((j.error === 'accounting_uncertain' || j.error === 'provider_rejected') && await interruptedTrialAttemptRestored(db, userId, j.id)
       ? { trial_attempt_restored: true } : {}),
+    ...(kept.has(j.id) ? { free_search_kept: true } : {}),
     funded_by: trial.has(j.id) ? 'trial' as const : null,
     status: effectiveStatus(j),
     // Why a scan extracted nothing, as recorded (counts only); null when not recorded or not that outcome.

@@ -11,7 +11,7 @@ import { rateLimit } from '@/lib/rate-limit'
 import { denied } from '@/lib/workspace-access'
 import { getDb } from '@/lib/db/client'
 import { readGmailStatus } from '@/lib/gmail/oauth'
-import { imapReadingAddress } from '@/lib/email/smtp-store'
+import { imapReadingAddress, ownMailboxConnected } from '@/lib/email/smtp-store'
 import { audit } from '@/lib/audit-route'
 
 export async function GET() {
@@ -19,7 +19,7 @@ export async function GET() {
   if (!user) return NextResponse.json({ error: 'Not signed in' }, { status: 401 })
   const db = await getDb()
   const tenant = user.tenantId
-  const [gmail, consent, bounceConsent, settings, inbound, ownMailbox] = await Promise.all([
+  const [gmail, consent, bounceConsent, settings, inbound, ownMailbox, ownConnected] = await Promise.all([
     readGmailStatus(db, tenant),
     db.get<{ version: string }>('SELECT version FROM mail_read_consent WHERE tenant_id = ?', [tenant]),
     db.get<{ version: string }>('SELECT version FROM mail_bounce_scan_consent WHERE tenant_id = ?', [tenant]),
@@ -27,6 +27,7 @@ export async function GET() {
     db.all<{ from_email: string; excerpt: string; classification: string; received_at: number }>(
       'SELECT from_email, excerpt, classification, received_at FROM inbound_messages WHERE tenant_id = ? ORDER BY received_at DESC LIMIT 30', [tenant]),
     imapReadingAddress(db, tenant),
+    ownMailboxConnected(db, tenant),
   ])
   const gmail_status = !gmail ? 'none' : gmail.status === 'active' ? 'active' : 'needs_reconnect'
   const autopilot_available = autopilotAvailable()
@@ -38,6 +39,7 @@ export async function GET() {
     bounce_scan: { version: BOUNCE_SCAN_CONSENT_VERSION, text: BOUNCE_SCAN_CONSENT_TEXT, accepted: bounceConsent?.version === BOUNCE_SCAN_CONSENT_VERSION },
     read_granted: gmail?.read_granted ?? false,
     mailbox_reads: !!ownMailbox,
+    own_mailbox: ownConnected,
     followups_enabled: Number(settings?.followups_enabled) === 1,
     autopilot_available,
     autopilot_on: autopilot_available && Number(settings?.enabled) === 1,
