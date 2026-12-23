@@ -25,7 +25,7 @@ export const UNAVAILABLE_DELETE_MESSAGE = 'Account deletion is not available yet
 // so the panel shows the unavailable note instead of an active control. A missing field (older server) keeps the
 // old behavior here too.
 // The export control is not gated here: export is a viewer action (web/lib/workspaces.ts), open to every role.
-export function DeleteControls({ s, sup, setSup, confirm, setConfirm, onDelete, name }: {
+export function DeleteControls({ s, sup, setSup, confirm, setConfirm, onDelete, name, busy }: {
   s: LifecycleStatus
   sup: 'retain' | 'erase'
   setSup: (v: 'retain' | 'erase') => void
@@ -33,6 +33,7 @@ export function DeleteControls({ s, sup, setSup, confirm, setConfirm, onDelete, 
   setConfirm: (v: string) => void
   onDelete: () => void
   name?: string | null
+  busy?: boolean
 }) {
   const team = s.workspace_kind === 'team'
   const noun = team ? 'workspace' : 'account'
@@ -46,7 +47,7 @@ export function DeleteControls({ s, sup, setSup, confirm, setConfirm, onDelete, 
       <p>Deletion requested {new Date(d.requested_at * 1000).toLocaleString()} - {d.state === 'completed' ? 'completed' : `at "${d.state}"`}.</p>
       {d.retained && <p className="text-xs text-[#666] mt-1">Kept after deletion: {retainedSentence(d.retained)}. The opt-out list was {d.policy.suppressions === 'retain' ? `kept, and stays suppressed if this ${noun} is ever restored` : 'erased with everything else'}.</p>}
       {reason ? <p className="text-xs text-[#666] mt-1">{reason}</p>
-        : d.state !== 'completed' && <button className="btn-primary mt-2" onClick={onDelete}>Resume deletion</button>}
+        : d.state !== 'completed' && <button className="btn-primary mt-2" disabled={busy} onClick={onDelete}>Resume deletion</button>}
     </div>
   )
   if (reason) return (
@@ -65,7 +66,7 @@ export function DeleteControls({ s, sup, setSup, confirm, setConfirm, onDelete, 
       </div>
       <div className="flex flex-col sm:flex-row gap-2 mt-2">
         <input className="field flex-1 min-w-0 w-full" aria-label="Confirm deletion" placeholder={`Type ${confirmWord(name)} to confirm`} value={confirm} onChange={e => setConfirm(e.target.value)} />
-        <button className="btn-primary" disabled={!confirmMatches(name, confirm)} onClick={onDelete}>{title}</button>
+        <button className="btn-primary" disabled={busy || !confirmMatches(name, confirm)} onClick={onDelete}>{title}</button>
       </div>
     </div>
   )
