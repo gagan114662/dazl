@@ -186,6 +186,17 @@ test('a short list is researched and the web is searched as well; a request abou
   }
 })
 
+// #2250, five dazl.ai searches of 2026-12-23: '... that are hiring' named no role, so each took the list-first path and searched the web
+// for nothing. A business-list entry holds no job opening and no day.
+test('a request for companies that are hiring starts on the web although it names no role', async () => {
+  const hiring = await search('Hiring Town, Ontario, Canada', { query: 'Property managers that are hiring' })
+  assert.ok(hiring.webSearches > 10, `web searches: ${hiring.webSearches}`)
+  assert.equal(hiring.saved!.total, recorded.total, 'the list is still shown')
+  const not = await search('Freeze Town, Ontario, Canada', { query: 'Property managers that are not hiring' })
+  assert.equal(not.asked.buyer_candidates ?? 0, 0)
+  assert.ok(not.webSearches < hiring.webSearches, `no open role asked for: ${not.webSearches}`)
+})
+
 test('the list is saved although the plan, and so the whole search, fails', async () => {
   const got = await search('Failed Town, Ontario, Canada', { planFails: true })
   assert.equal(got.result.stop, 'error')

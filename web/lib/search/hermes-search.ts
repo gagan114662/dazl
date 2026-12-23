@@ -44,6 +44,7 @@ import {countriesIn,regionsIn,countryOfRegion,isCountryOrRegion} from '../scan/c
 import {regionName,storedPlace} from '../scan/stored-placeholders.ts'
 import {appointmentQuery,describesPeople,rolesIn,peopleQueries,combinePeopleQueries,peopleFrom,employerFitPrompt,fittingPeople,personLead,type ProfileLine} from './people-first.ts'
 import { requestAsksForCompanyEvent } from '../discover/company-event-plan.ts'
+import { requestAsksForHiring } from '../discover/hiring-role-plan.ts'
 
 // Is anything listening at the search service's address? One plain GET of its root: a live service answers at once, with
 // any status (the search app answers 404 there), so an answer of any kind is "reachable". Only a connection that could not be
@@ -860,10 +861,11 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const readyTarget = Math.min(deps.readyTarget ?? 0, limits.confirmed)
     // Research takes its companies from the list, best first. With enough of them the web is not searched for companies at all (one
     // search spent 99 web searches on that, 2026-12-22); with fewer, the web search runs as well. A request about something that
-    // happened, or about named people, still starts from the web, because the list holds neither; the list then fills what time is left.
+    // happened, about open jobs or about named people still starts from the web, because the list holds none of them; the list then fills what time is left.
     const listed = agentMode ? (await pendingCompanies).filter(c => c.own_site).map(listedLead) : []
     const aboutEvent = DATED_REQUEST.test(target) || requestAsksForCompanyEvent(target, input.reviewed?.signals)
-    const listFirst = !hiring.patterns.length && !peopleRoles.length && !aboutEvent
+    // hiring.patterns holds named roles only: "companies that are hiring" names none and still asks for something the list cannot hold.
+    const listFirst = !hiring.patterns.length && !requestAsksForHiring(target, input.reviewed?.signals) && !peopleRoles.length && !aboutEvent
     const fromList = listFirst && listed.length >= LIST_ENOUGH
     const rounds = fromList ? { initial: [], reserve: [] } : agentMode && deps.readYield && readyTarget > 0
       ? sourceRounds(plan.search_queries) : { initial: plan.search_queries, reserve: [] }
