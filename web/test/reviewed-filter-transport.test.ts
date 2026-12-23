@@ -36,7 +36,7 @@ test('the planner receives the confirmed filters as data and the location stays 
         db.prepare('UPDATE scan_jobs SET icp=?, icp_inferred=4 WHERE id=?').run(icp, id)
       })
       try {
-        assert.equal(await runJob(s.db, s.job, { ...s.deps, providers: signalProviders, leadEngine: null }), 'done')
+        assert.equal(await runJob(s.db, s.job, { ...s.deps, providers: signalProviders }), 'done')
         assert.equal(plans.length, 1)
         const lines = plans[0].split('\n')
         assert.ok(lines.includes('BRIEF: ' + JSON.stringify(s.job.query)))
@@ -62,7 +62,7 @@ test('the built-in finder keeps the same audience and asks for reviewed signals 
   try {
     await withEnv({ DAZL_HERMES_SEARCH: '0' }, async () => {
       const outcome = await runJob(s.db, s.job, {
-        ...s.deps, providers: signalProviders, leadEngine: null, enrichImpl: null,
+        ...s.deps, providers: signalProviders, enrichImpl: null,
         discoverImpl: async input => {
           prompts.push(userMessage(input, '2026-12-01', 2))
           return { leads: [], seen: [], model: 'fixture', note: null, stop: 'end_turn',
@@ -111,7 +111,7 @@ test('#2084: unreviewed signals absent from the request do not trigger a reading
   try {
     await withEnv({ DAZL_HERMES_SEARCH: '0' }, async () => {
       const outcome = await runJob(s.db, s.job, {
-        ...s.deps, providers: { ...signalProviders, anthropic: provider }, leadEngine: null, enrichImpl: null,
+        ...s.deps, providers: { ...signalProviders, anthropic: provider }, enrichImpl: null,
         discoverImpl: async input => {
           discoveryCalls++
           received = input.signalGuidance
@@ -137,7 +137,7 @@ test('#2084: a reclaimed search keeps reviewed signals without a second reading'
   try {
     await withEnv({ DAZL_HERMES_SEARCH: '0' }, async () => {
       const outcome = await runJob(s.db, { ...s.job, attempts: 2 }, {
-        ...s.deps, providers: { ...signalProviders, anthropic: provider }, leadEngine: null, enrichImpl: null,
+        ...s.deps, providers: { ...signalProviders, anthropic: provider }, enrichImpl: null,
         discoverImpl: async input => {
           received = input.reviewedSignals
           return { leads: [], seen: [], model: 'fixture', note: null, stop: 'end_turn',
@@ -163,7 +163,7 @@ for (const [label, provider] of [
     try {
       await withEnv({ DAZL_HERMES_SEARCH: '0' }, async () => {
         const outcome = await runJob(s.db, s.job, {
-          ...s.deps, providers: { ...signalProviders, anthropic: provider }, leadEngine: null, enrichImpl: null,
+          ...s.deps, providers: { ...signalProviders, anthropic: provider }, enrichImpl: null,
           discoverImpl: async input => {
             received = input.reviewedSignals
             return { leads: [], seen: [], model: 'fixture', note: null, stop: 'end_turn',
@@ -194,7 +194,7 @@ for (const [label, failure, error] of [
     try {
       await withEnv({ DAZL_HERMES_SEARCH: '0' }, async () => {
         const outcome = await runJob(s.db, s.job, {
-          ...s.deps, providers: { ...signalProviders, anthropic: provider }, leadEngine: null, enrichImpl: null,
+          ...s.deps, providers: { ...signalProviders, anthropic: provider }, enrichImpl: null,
           discoverImpl: async () => { discovered = true; throw new Error('unexpected discovery') },
         })
         assert.equal(outcome, 'failed')
