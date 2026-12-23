@@ -484,11 +484,11 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
     const found=await timed(()=>deps.search(datedSignQueries(checked.company,context.location,context.brief??'')));searches++
     const hits=found.filter(p=>webUrl(p.url)&&p.url!==checked.evidence_url&&!/linkedin\.com\/in\//i.test(p.url)&&companyOnPage(checked.company,`${p.search_title??p.title??''} ${p.search_snippet??''}`)).slice(0,3)
     for(const p of found)if(webUrl(p.url)&&!pages.has(p.url))pages.set(p.url,p)
-    // Another organisation can carry the same name: a page counts as this one's only on its own website, or when it names this one's
-    // website or the place searched.
-    const site=checked.domain
-    const ours=(p:SeenPage)=>{let host='';try{host=new URL(p.url).hostname}catch{return false}
-     return (!!site&&(sameWebsite(host,site)||p.text!.toLowerCase().includes(site.toLowerCase().replace(/^www\./,''))))||namesPlace(p.text,context.location)}
+    // Another organisation can carry the same name. A buyer with a website takes a page only on that website or one that names it; one
+    // without takes only a sentence that itself names the place searched.
+    const site=checked.domain?checked.domain.toLowerCase().replace(/^www\./,''):null
+    const ours=(p:SeenPage)=>{if(!site)return true;let host='';try{host=new URL(p.url).hostname}catch{return false}
+     return sameWebsite(host,site)||p.text!.toLowerCase().includes(site)}
     const read=(await Promise.all(hits.map(p=>open(p.url).catch(()=>null)))).filter((p):p is SeenPage=>!!p?.text&&ours(p))
     const passages=read.map(p=>{
      const sentences=p.text!.split(/(?<=[.!?])\s+|\n+/u),at=sentences.map((t,i)=>companyOnPage(checked.company,t)?i:-1).filter(i=>i>=0).slice(0,6)
@@ -503,13 +503,13 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
       const {domain,person,title,person_source_url,email,email_source_url,linkedin_url}=checked
       const dated=await verifyBuyerEvidence({...lead,company:checked.company},[...pages.values()],{domain,person,title,person_source_url,email,email_source_url,linkedin_url,signal:quote,evidence_quote:quote,evidence_url:url,signal_date:typeof r!.signal_date==='string'?r!.signal_date:null},undefined,{narrowQuote:true})
       const day=!!dated.date&&dated.date_source==='page'&&(dated.date_on_page||(dated.date_proof==='ats_structured'&&!!dated.date_record_url))
-      const sound=dated.company===checked.company&&dated.evidence_url===url&&companyOnPage(checked.company,quote)&&dated.proof==='confirmed'&&isShown(dated)&&dated.quote_on_page&&!dated.buyer_excluded&&
+      const sound=dated.company===checked.company&&dated.evidence_url===url&&companyOnPage(checked.company,quote)&&(!!site||namesPlace(quote,context.location))&&dated.proof==='confirmed'&&isShown(dated)&&dated.quote_on_page&&!dated.buyer_excluded&&
        !dated.proof_check&&!dated.unconfirmed_conditions?.length&&!dated.reason_stale&&dated.date_certain!==false
       if(day&&sound)checked=withDatedProof(checked,dated)
       deps.note?.({dated_sign:day&&sound})
      }
     }
-   }catch{/* the search source was unavailable: the lead stands on its undated proof, and the lookup rests */}
+   }catch{/* the search, a read or the model was unavailable: the lead stands on its undated proof (a failed search also rests the lookup) */}
   }
   return publishChecked(checked,reason)
  }

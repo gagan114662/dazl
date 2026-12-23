@@ -96,13 +96,17 @@ test('#2250 with no dated sign, one the page does not print, or one printed with
   }
 })
 
-test('#2250 a dated sign on another website that names neither the buyer\'s site nor the place is not taken as this buyer\'s', async t => {
+test('#2250 a dated sign on another website that does not name the buyer\'s site is not taken as this buyer\'s', async t => {
   // Another organisation can carry the same name; this page gives nothing that ties it to this one.
+  // A line elsewhere on the page that names the place searched does not tie it either.
   const elsewhere = { ...blog, url: 'https://news.example/fieldcrew-raises-a-10m-series-a' }
-  const { lead, searched, asked } = await research(t, { signal: announced, evidence_quote: announced, evidence_url: elsewhere.url, signal_date: null }, elsewhere)
-  assert.equal(searched.length, 1)
-  assert.equal(asked.length, 0)
-  assert.deepEqual([lead.evidence_url, lead.date], [home, null])
+  for (const page of [elsewhere, { ...elsewhere, text: `${elsewhere.text} More news: Toronto startup Lumen opens a second office.` }]) {
+    const { lead, searched, asked } = await research(t, { signal: announced, evidence_quote: announced, evidence_url: elsewhere.url, signal_date: null }, page)
+    assert.equal(searched.length, 1)
+    assert.equal(asked.length, 0)
+    assert.deepEqual([lead.evidence_url, lead.date], [home, null])
+    t.mock.timers.reset()
+  }
 })
 
 test('#2250 the dated-sign look is not spent on a dated proof, a resting search source, or a sign older than the limit', async t => {
