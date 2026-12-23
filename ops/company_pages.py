@@ -10,7 +10,8 @@ Why sites were not read, measured on one search's list of 1,000 companies on 202
 with no text, 61 of them only because the first kilobyte or so was read (`body`); 68 answered with their host's bot check whatever the
 request said; 40 had no address; 14 were gone (5 were a gone page on a live site: `read_site` asks the root); 14 hung up; 8 sent a
 security-policy header longer than aiohttp's 8,190 bytes (`HEADER_BYTES`); the rest timed out, were rate-limited or failed on their
-server.
+server. A hand check of 30 sites that another run of 523 left unread found 6 that answer only over http (`ask`) and 7 behind more
+than two redirects (`REDIRECTS`).
 
 A cache is one SQLite file on the search host. It holds what companies publish, people's names and addresses included, so it never
 leaves that host.
@@ -31,10 +32,11 @@ from aiohttp.abc import AbstractResolver
 UA = 'dazl-contact-check/1.0 (+https://dazl.ai/bot)'  # the contact crawler's (ops/contact_crawler.py), so a site sees one dazl reader
 PAGE_BYTES = 1_000_000  # one page is read up to here
 HEADER_BYTES = 65_536   # longest header line taken; the longest of the 1,000 sites was 19,268 bytes
-REDIRECTS = 5           # the longest real chain seen was 4; the longer ones (6 and 7) went through other owners' sites to spam pages
+REDIRECTS = 10          # a chain's end may not be the company's: 2 of the 3 chains past 5 on the 1,000 list ended on another owner's spam
 SUBPAGES = 3
 HTML_TYPES = ('text/html', 'application/xhtml+xml', '')
 MOVED = (301, 302, 303, 307, 308)
+FALLBACK = ('tls_error', 'unreachable', 'disconnected', 'timeout')  # https failures http may not share; no address fails both
 LINK = re.compile(r'team|about|contact|staff|people|our-|meet', re.I)
 PEOPLE = re.compile(r'team|staff|people|meet', re.I)
 CHARSET = re.compile(rb'<meta[^>]+charset\s*=\s*["\']?([\w.:-]+)', re.I)
@@ -164,6 +166,16 @@ async def follow(url, fetch):
     raise FetchError('redirects')
 
 
+async def ask(url, fetch):
+    """follow(url), asked again over http when https fails."""
+    try:
+        return await follow(url, fetch)
+    except FetchError as error:
+        if not url.startswith('https://') or error.kind not in FALLBACK:
+            raise
+    return await follow('http://' + url[len('https://'):], fetch)
+
+
 def readable(page):
     return page is not None and 200 <= page.status < 300 and page.type in HTML_TYPES
 
@@ -184,14 +196,15 @@ def team_links(html, url):
 
 
 async def read_site(website, fetch):
-    """Read one company's website: its home page, then its own team, about and contact pages. fetch(url) gives a Page.
+    """Read one company's website, over https unless only http answers: its home page, then its own team, about and contact pages.
+    fetch(url) gives a Page.
     Returns {'status': 'read' or why not, 'url': where the home page was read, 'pages': [{'url', 'html'}]}, home page first."""
     listed = website if '://' in website else 'https://' + website
     try:
-        home = await follow(listed, fetch)
+        home = await ask(listed, fetch)
         parts = urlsplit(listed)
         if home.status in (404, 410) and parts.path.strip('/'):  # a listed page that is gone, on a site that is not
-            home = await follow(f'{parts.scheme}://{parts.netloc}/', fetch)
+            home = await ask(f'{parts.scheme}://{parts.netloc}/', fetch)
     except FetchError as error:
         return {'status': error.kind, 'url': listed, 'pages': []}
     if not readable(home):
@@ -199,7 +212,7 @@ async def read_site(website, fetch):
 
     async def quietly(url):
         try:
-            return await follow(url, fetch)
+            return await ask(url, fetch)
         except FetchError:
             return None
 
