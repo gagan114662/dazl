@@ -1,3 +1,4 @@
+import { acceptedMailbox } from './helpers/mailbox-evidence.ts'
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import Database from 'better-sqlite3'
@@ -29,6 +30,7 @@ test('a dated hiring lead selects the valid named work mailbox after an ineligib
     enrichments: [
       published('maya.chen@elsewhere.example', 'https://directory.example/orchard'),
       published(address, source),
+      acceptedMailbox(address),
     ],
   }
   assert.equal(discoverState(lead), 'ready_email')
@@ -73,6 +75,7 @@ function storedLead(t: TestContext) {
     published(workAddress, 'https://orchard.example/team'),
   ].entries()) addEnrichment(db, tenant, leadId, { ...row, confidence: null, source_date: day, retrieved_at: index + 1 })
   db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = ?").run(jobId)
+  addEnrichment(db, tenant, leadId, acceptedMailbox(workAddress))
   return db
 }
 

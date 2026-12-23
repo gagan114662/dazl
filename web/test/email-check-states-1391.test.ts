@@ -73,7 +73,7 @@ test('#1391 recorded checks: only a recorded mailbox acceptance of this exact ad
   assert.notEqual(recordedEmailCheck(a, [row('@northquay-supply.example|accepted')])?.state, 'mailbox_accepted')
   assert.equal(recordedEmailCheck(a, [row('sam.okoro@northquay-supply.example|accepted')]), null)
   assert.equal(recordedEmailCheck(a, [row(`${a}|verified`)]), null)
-  assert.equal(recordedEmailCheck(a, [row(`${a}|accepted`, 100), row(`${a}|catch_all`, 200)])?.state, 'mailbox_accepted', 'a later domain-wide answer does not erase the mailbox answer (contact-route rule)')
+  assert.equal(recordedEmailCheck(a, [row(`${a}|accepted`, 100), row('@northquay-supply.example|mx_found', 200)])?.state, 'mailbox_accepted', 'a later positive routing result does not replace exact acceptance')
   assert.equal(recordedEmailCheck(a, [row(`${a}|accepted`, 100), row(`${a}|rejected`, 200)])?.state, 'could_not_verify', 'a later refusal does')
 })
 

@@ -5,7 +5,8 @@ import Database from 'better-sqlite3'
 import { migrateAllSqlite } from '../../lib/db/sqlite-migrations.ts'
 import { setScanDb, setUser } from './tenant-route-db.ts'
 import { PATCH, POST } from '../../app/api/outreach/[id]/route.ts'
-import { GET } from '../../app/api/outreach/route.ts'
+import { GET, POST as createDraftRoute } from '../../app/api/outreach/route.ts'
+import { saveMemory } from '../../lib/memory.ts'
 
 const tenant = 'account-a'
 const id = '1'.repeat(24)
@@ -179,4 +180,38 @@ test('#1711 selected skip requires the same revision and draft status', async t 
   assert.equal((await approval('skip', 5)).status, 200)
   assert.deepEqual(db.prepare('SELECT status, attempts, sent_at FROM outreach_messages').get(),
     { status: 'skipped', attempts: 0, sent_at: null })
+})
+
+// #1711 live check, 2026-12-23: with no company name saved, the draft introduced the seller as "At <personal name>, we
+// offer ...". The account's personal name is never the company name: the route refuses and links to Business instead.
+test('#1711 no company name: the draft asks for one with the Business link and never introduces the seller by personal name', async t => {
+  const db = new Database(':memory:')
+  t.after(() => db.close())
+  migrateAllSqlite(db)
+  setScanDb(db)
+  setUser({ id: tenant, business_name: '' })
+  db.prepare("INSERT INTO users (id, email, name, business_name, password_hash, salt) VALUES (?, 'owner@example.test', 'Pat Example', '', 'x', 'x')").run(tenant)
+  saveMemory(db, tenant, { positioning: 'Software that finds leads with linked public evidence.' })
+  const job = 'c'.repeat(24), lead = 'd'.repeat(24)
+  db.prepare("INSERT INTO scan_jobs (id, user_id, status, business_name, industry, location) VALUES (?, ?, 'running', 'Search', 'Software', 'Anywhere')").run(job, tenant)
+  db.prepare("INSERT INTO leads (id, scan_job_id, company, contact, signal, source_url, evidence_excerpt, human_confirmed_at) VALUES (?, ?, 'Buyer Company', 'buyer@company.example', 'A dated public signal', 'https://company.example/news', 'A dated public signal', 1800000000)").run(lead, job)
+  const create = () => createDraftRoute(new NextRequest('https://dazl.test/api/outreach', {
+    method: 'POST', headers: { host: 'dazl.test', origin: 'https://dazl.test', 'content-type': 'application/json' },
+    body: JSON.stringify({ lead_id: lead }),
+  }))
+  const refused = await create()
+  const answer = await refused.json()
+  assert.equal(refused.status, 422, JSON.stringify(answer))
+  assert.equal(answer.code, 'seller_context_required')
+  assert.equal(answer.fix_href, '/app/business')
+  assert.match(answer.error, /company name in Business/)
+  assert.doesNotMatch(answer.error, /your name or/)
+  assert.equal(db.prepare('SELECT COUNT(*) FROM outreach_messages').pluck().get(), 0, 'nothing is drafted')
+
+  db.prepare("UPDATE users SET business_name = 'Seller Company' WHERE id = ?").run(tenant)
+  const created = await create()
+  assert.equal(created.status, 201)
+  const body = db.prepare('SELECT body FROM outreach_messages WHERE id = ?').pluck().get((await created.json()).id) as string
+  assert.match(body, /At Seller Company, /)
+  assert.doesNotMatch(body, /Pat Example/)
 })

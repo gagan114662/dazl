@@ -1,3 +1,4 @@
+import { acceptedMailbox } from './helpers/mailbox-evidence.ts'
 // Owner decision 2026-12-12 (the later one): a person matched by name and employer with no confirmed role is NOT a ready lead.
 // They are listed in their own bucket, "Contact found, role unconfirmed", with the route to them.
 import test from 'node:test'
@@ -14,7 +15,7 @@ test('a contact whose role is not confirmed is not ready; it is its own bucket w
  const mail={...l,enrichments:[{...l.enrichments[0],source_url:'https://sawcplanners.example/contact'},{connector:'discover',kind:'email',value:'neha.chopra@sawcplanners.example',label:PAGE_PROVEN_EMAIL_LABEL,source_url:'https://sawcplanners.example/contact'}]}
  assert.equal(discoverState(mail as never),'no_contact');assert.equal(discoverRoleUnconfirmed(mail as never),'email')
 })
-test('a person with a confirmed role is ready as before, and a roleless person with no route is in neither',()=>{
+test('a confirmed role keeps the manual profile route; a roleless person with no route is in neither',()=>{
  const titled={...lead('named on a public page'),enrichments:[{...lead('x').enrichments[0],value:'Neha Chopra, Founder',label:'named on a public page'},lead('x').enrichments[1]]}
  assert.equal(discoverState(titled as never),'ready_linkedin');assert.equal(discoverRoleUnconfirmed(titled as never),null)
  assert.equal(discoverState(lead('named on a public page') as never),'no_contact');assert.equal(discoverRoleUnconfirmed(lead('named on a public page') as never),null)
@@ -24,7 +25,7 @@ test('a person with a confirmed role is ready as before, and a roleless person w
 })
 
 test('an assistant or receptionist is a route, not the buyer: never ready, in the same separate bucket under its own words',()=>{
- const withTitle=(title:string)=>({...lead('named on a public page'),company_domain:'sawcplanners.example',enrichments:[{connector:'discover',kind:'person',value:'Neha Chopra, '+title,label:'named on a public page',source_url:'https://sawcplanners.example/team'},{connector:'discover',kind:'email',value:'neha.chopra@sawcplanners.example',label:PAGE_PROVEN_EMAIL_LABEL,source_url:'https://sawcplanners.example/team'}]})
+ const withTitle=(title:string)=>({...lead('named on a public page'),company_domain:'sawcplanners.example',enrichments:[{connector:'discover',kind:'person',value:'Neha Chopra, '+title,label:'named on a public page',source_url:'https://sawcplanners.example/team'},{connector:'discover',kind:'email',value:'neha.chopra@sawcplanners.example',label:PAGE_PROVEN_EMAIL_LABEL,source_url:'https://sawcplanners.example/team'},acceptedMailbox('neha.chopra@sawcplanners.example')]})
  for(const title of ['Assistant to Sam McDadi','Executive Assistant','Executive Assistant to the CEO','Personal Assistant','Administrative Assistant','Receptionist','Front Desk Coordinator','EA to the President']){
   const l=withTitle(title)
   assert.equal(discoverState(l as never),'no_contact',title);assert.equal(discoverHeat(l as never),null,title)

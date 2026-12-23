@@ -1,7 +1,8 @@
 import { onChatgptTest } from '../llm/chatgpt-test.ts'
 
 // How wide one search goes. Every limit is a number an operator can raise without a code change; none of them is about a
-// kind of business or a place. Defaults aim at a hundred or more companies when the market has them.
+// kind of business or a place. Defaults aim at a hundred or more companies when the market has them; a priced search's spending
+// limit, or on the operator's flat plan its question allowance, usually ends it sooner.
 const whole = (value: string | undefined, fallback: number, min: number, max: number): number => {
   const n = value !== undefined && /^\d{1,5}$/.test(value.trim()) ? Number(value.trim()) : NaN
   return Number.isFinite(n) && n >= min && n <= max ? n : fallback
@@ -15,6 +16,8 @@ export interface SearchLimits {
   confirmed: number; accepted: number
   /** companies researched at the same time */
   parallel: number
+  /** model questions one search plans for on the operator's flat plan, where every answer costs the search nothing; Infinity elsewhere */
+  flatPlanQuestions: number
 }
 export function searchLimits(env: Record<string, string | undefined> = process.env): SearchLimits {
   const parallel = whole(env.DAZL_SEARCH_RESEARCH_PARALLEL, 3, 1, 12)
@@ -29,5 +32,8 @@ export function searchLimits(env: Record<string, string | undefined> = process.e
     confirmed: whole(env.DAZL_SEARCH_CONFIRMED_STOP, 150, 1, 2000),
     accepted: whole(env.DAZL_SEARCH_ACCEPTED_STOP, 400, 1, 5000),
     parallel: onChatgptTest() ? Math.min(parallel, 2) : parallel,
+    // A priced search ends at its spending limit. A benchmark run on the flat plan has no such end, so it may set an allowance
+    // (36 fits its 300 seconds). Unset, a customer's search on the flat plan is not capped: 36 would research about four companies.
+    flatPlanQuestions: onChatgptTest() && env.DAZL_SEARCH_FLAT_PLAN_QUESTIONS?.trim() ? whole(env.DAZL_SEARCH_FLAT_PLAN_QUESTIONS, 36, 10, 2000) : Infinity,
   }
 }

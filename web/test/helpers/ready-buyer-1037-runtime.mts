@@ -1,8 +1,4 @@
-// #1037: a lead is READY only when it names its buyer: a real person listed on the company's OWN website, with a title and a LinkedIn
-// profile that the company's own page links. Everything on the path is the real code: the real site crawl (crawlJob, pages served through a
-// stubbed fetch) writes the buyer, and the real /api/leads and /api/home/ready handlers judge the lead on the real store.
-// The lead itself is stored as a finished scan stores it (its dated, structurally proven posting day, the user's "I checked the source", and the
-// sales-hiring check's recorded pass), so the buyer is the only thing each case varies. Companies, people and sites are INVENTED (.example).
+// #1037 isolates buyer proof from the saved day, source approval, and sales-hiring checks. The crawl reads the buyer and company-published contact pages; a saved positive MX observation keeps routing from masking the buyer gate.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
@@ -19,6 +15,7 @@ import { LABEL as PROFILE_SEARCH_LABEL } from '../../lib/people/people-search.ts
 import { tiedLabel } from '../../lib/people/company-tie.ts'
 import { GET as leadsGET } from '../../app/api/leads/route.ts'
 import { GET as readyGET } from '../../app/api/home/ready/route.ts'
+import { routedDomain } from './mailbox-evidence.ts'
 
 const company = 'Brindle Ledger', host = 'brindleledger.example', origin = 'https://' + host, where = 'Austin, TX'
 const prose = '<p>Brindle Ledger has served its local community for many years. We help businesses find the right products and manage the process from start to finish with clear service and transparent information.</p>'
@@ -36,7 +33,8 @@ async function judged(bio: Bio, extra: (db: Database.Database, lead: string) => 
   db.prepare('INSERT INTO leads (id,scan_job_id,company,contact,signal,source_url,evidence_excerpt,confidence,score,fit,event_date,event_date_proof,human_confirmed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
     .run(lead, job, company, null, `${company} is hiring an Account Executive in ${where}`, posting, `${company} is hiring an Account Executive to grow our customer base in ${where}`, 90, 80, 4, day, 'ats_structured', now)
   for (const pass of ['sales_hiring', 'requested_role_v1']) addEnrichment(db, 'A', lead, { connector: 'scan:gate', kind: 'gate_passed', value: pass, label: 'gate', confidence: null, source_url: posting, source_date: day, retrieved_at: now })
-  const card = bio === 'none' ? '' : '<article>' + prose + '<h1>Dana Reyes</h1><p>Head of Sales</p>' + (bio === 'linked' ? `<a href="${profile}">Dana Reyes on LinkedIn</a>` : '') + '</article>'
+  const address = `dana.reyes@${host}`
+  const card = bio === 'none' ? '' : `<article>${prose}<h1>Dana Reyes</h1><p>Head of Sales</p><a href="mailto:${address}">${address}</a>${bio === 'linked' ? `<a href="${profile}">Dana Reyes on LinkedIn</a>` : ''}</article>`
   const pages: Record<string, string> = {
     [origin + '/robots.txt']: 'User-agent: *\nAllow: /',
     [origin + '/']: wrap(`${prose}<p>${company}, 100 Example Ave, ${where} 78702</p><a href="/team">Team</a><a href="/contact">Contact</a>`),
@@ -50,6 +48,7 @@ async function judged(bio: Bio, extra: (db: Database.Database, lead: string) => 
     return { status: pages[url] ? 200 : 404, body: pages[url] ?? '', finalUrl: url }
   }
   await crawlJob(db, 'A', job, { get, gapMs: 0, env: { SITECRAWL_ENABLED: '1' } })
+  addEnrichment(db, 'A', lead, routedDomain(host, now))
   extra(db, lead)
   setScanDb(db); setUser({ id: 'A', business_name: 'Acme' })
   const [l] = ((await (await leadsGET(new NextRequest(`http://test/api/leads?job_id=${job}`))).json()) as { leads: (PreviewLead & { company: string })[] }).leads
@@ -65,7 +64,7 @@ const assertHeld = (r: Awaited<ReturnType<typeof judged>>, what: string) => {
   assert.ok(r.home.held.some(h => h.reason === NO_OWN_BUYER), `${what}: Home says why: ${JSON.stringify(r.home.held)}`)
 }
 
-test('#1037 a lead whose company page names its buyer with a title and the LinkedIn profile that page links is READY, and the row names that buyer', async () => {
+test('#1037 a routed work address with a buyer proved on the company site makes the lead Ready and names that buyer', async () => {
   const r = await judged('linked')
   assert.deepEqual(r.person, { name: 'Dana Reyes', title: 'Head of Sales', linkedin: profile, source: origin + '/team/dana-reyes', via: 'the company website (listed with this title)', current: true })
   assert.equal(heldReason(r.l), null, `held for: ${heldReason(r.l)}`)
