@@ -2,7 +2,9 @@
 pages, many sites at once, with no model call. It runs on the search host beside the company base (ops/company_base.py), whose list
 gives the websites. It reads as the contact crawler (ops/contact_crawler.py) and the search's own crawl do, under their user agent:
 robots.txt obeyed (one that fails on its server means the site is not read; a missing one means no rule), one request every 2 s to a
-site or as far apart as its robots.txt asks, and a site that moved to another owner's domain not read.
+site or as far apart as its robots.txt asks (and, through Web, to a registrable domain, so two sites of one domain read at once are
+kept apart too), and a site that moved to another owner's domain not read. A host's owner is its registrable domain by the public
+suffix list (`registrable`): a same name under another ending is another owner.
 
 Every page is kept whole, as the HTML the site sent: on-page email reading needs what a text conversion drops (mailto and tel links,
 JSON-LD, Cloudflare-protected addresses). Pages are untrusted data, never instructions. Only public internet addresses are asked: the
@@ -15,23 +17,24 @@ security-policy header longer than aiohttp's 8,190 bytes (`HEADER_BYTES`); the r
 server. A hand check of 30 sites that another run of 523 left unread found 6 that answer only over http (`ask`) and 7 behind more
 than two redirects (`REDIRECTS`).
 
-A cache is one SQLite file on the search host. It holds what companies publish, people's names and addresses included, so it never
-leaves that host.
+A cache is one SQLite file on the search host, readable by its owner only. It holds what companies publish, people's names and
+addresses included, so it never leaves that host.
 """
 import asyncio
 import ipaddress
 import json
+import os
 import re
 import socket
 import sqlite3
+import threading
 import zlib
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit
 
 import aiohttp
+import yarl
 from aiohttp.abc import AbstractResolver
-
-from company_base import domain
 
 UA = 'dazl-contact-check/1.0 (+https://dazl.ai/bot)'  # the contact crawler's (ops/contact_crawler.py), so a site sees one dazl reader
 TOKENS = ('dazl-contact-check', 'dazl')  # the robots.txt groups obeyed, as the contact crawler and the search's own crawl do
@@ -105,6 +108,7 @@ class Web:
 
     def __init__(self, concurrency=160):
         self.concurrency = concurrency
+        self.domains = {}  # registrable domain: [its lock, requests holding or waiting for it, when its last request ended]
 
     async def __aenter__(self):
         self.session = client(PublicResolver(), self.concurrency)
@@ -115,8 +119,28 @@ class Web:
         await self.session.close()
 
     async def fetch(self, url):
-        async with self.gate:  # a request waits here, not for a pooled connection, which aiohttp bills to the request's 10 s
-            return await fetch(self.session, url)
+        """One request at a time to a registrable domain, GAP after the last one ended: read_site keeps one site's requests apart,
+        and this keeps apart two sites of one domain (a chain's branches) read at once."""
+        loop = asyncio.get_running_loop()
+        key = registrable(urlsplit(url).hostname or '')
+        slot = self.domains.setdefault(key, [asyncio.Lock(), 0, float('-inf')])
+        slot[1] += 1
+        try:
+            async with slot[0]:
+                await asyncio.sleep(max(0.0, slot[2] + GAP - loop.time()))
+                try:
+                    async with self.gate:  # a request waits here, not for a pooled connection, which aiohttp bills to the request's 10 s
+                        return await fetch(self.session, url)
+                finally:
+                    slot[2] = loop.time()
+        finally:
+            slot[1] -= 1
+            if not slot[1]:
+                loop.call_later(GAP, self.forget, key, slot)
+
+    def forget(self, key, slot):
+        if not slot[1] and self.domains.get(key) is slot:  # a run of a million sites keeps only the domains it is reading
+            del self.domains[key]
 
 
 async def body(content, cap=PAGE_BYTES):
@@ -144,14 +168,26 @@ def decode(raw, declared):
     return raw.decode('utf-8', errors='replace')
 
 
+def refuse_private_address(url):
+    """aiohttp connects to a host that is an address without asking the resolver, so that one is judged here, as the client will
+    read it: full-width digits become ASCII ones. Digits and dots that are not a plain public address (127.1, 012.0.0.1) are
+    refused too, since the system reads them as an address."""
+    try:
+        host = yarl.URL(url).raw_host or ''
+    except ValueError:
+        raise FetchError('unreachable') from None
+    if ':' in host or re.fullmatch(r'[0-9.]+', host):
+        try:
+            public = ipaddress.ip_address(host).is_global
+        except ValueError:
+            public = False
+        if not public:
+            raise FetchError('not_public')
+
+
 async def fetch(session, url):
     """One page, its redirect not followed (read_site follows it, so every step is asked through here)."""
-    try:
-        literal = ipaddress.ip_address(urlsplit(url).hostname or '')
-    except ValueError:
-        literal = None
-    if literal is not None and not literal.is_global:  # aiohttp connects to a literal address without asking the resolver
-        raise FetchError('not_public')
+    refuse_private_address(url)
     try:
         async with session.get(url, allow_redirects=False) as answer:
             type = answer.headers.get('content-type', '').split(';')[0].strip().lower()
@@ -264,10 +300,57 @@ async def robots_of(origin, fetch):
     return robots
 
 
+# Ubuntu's publicsuffix package (installed on the search host and in CI). Its private section is kept: two sites on one hosting
+# suffix (a.github.io, b.github.io) are two owners, as web/lib/verifier/text.ts reads them with tldts.
+SUFFIXES = Path('/usr/share/publicsuffix/public_suffix_list.dat')
+SUFFIX_RULES = {}
+
+
+def suffix_rules():
+    if not SUFFIX_RULES:
+        rules = {}
+        for line in SUFFIXES.read_text(encoding='utf-8').splitlines():
+            rule = line.strip().split(' ')[0].lower()
+            if rule and not rule.startswith('//'):
+                kind = '!' if rule.startswith('!') else '*' if rule.startswith('*.') else ''
+                name = rule.removeprefix('!').removeprefix('*.')
+                for form in {name, *ascii_form(name)}:
+                    rules[(kind, form)] = True
+        SUFFIX_RULES.update(rules)
+    return SUFFIX_RULES
+
+
+def ascii_form(name):
+    try:
+        return [name.encode('idna').decode('ascii')]
+    except UnicodeError:
+        return []
+
+
+def registrable(host):
+    """The domain its owner registered (the public suffix list's registrable domain): shop.example.co.uk is example.co.uk. A host
+    that is itself a suffix, or an address, is its own."""
+    host = (host or '').lower().rstrip('.')
+    try:
+        ipaddress.ip_address(host.strip('[]'))
+        return host
+    except ValueError:
+        pass
+    rules, labels = suffix_rules(), host.split('.')
+    for i in range(len(labels)):
+        name = '.'.join(labels[i:])
+        if ('!', name) in rules:
+            return name
+        if ('', name) in rules or ('*', '.'.join(labels[i + 1:])) in rules and i + 1 < len(labels):
+            return '.'.join(labels[i - 1:]) if i else host
+    return '.'.join(labels[-2:])
+
+
 def same_owner(listed, landed):
-    """Whether a site that moved stayed with its company: the same name under another ending (example.co.uk to example.com). Anything
-    else (a domain market, a parked page, a web agency, a new owner) says nothing about the company listed."""
-    return domain(listed).split('.')[0] == domain(landed).split('.')[0]
+    """Whether a site that moved stayed with its company: the same registrable domain (example.com to en.example.com). A same name
+    under another ending (example.co.uk to example.com) is not proof of one owner by itself, and a domain market, a parked page, a
+    web agency or a new owner says nothing about the company listed."""
+    return registrable(listed) == registrable(landed)
 
 
 def team_links(html, url):
@@ -334,21 +417,41 @@ async def read_site(website, fetch, sleep=asyncio.sleep):
 
 
 class Cache:
-    """One row a website: its status, when it was read, and its pages' HTML as sent, compressed."""
+    """One row a website: its status, when it was read, and its pages' HTML as sent, compressed. The company base reads it on each of
+    its answering threads, so one connection is shared under a lock."""
 
     def __init__(self, path):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(path)
+        self.path = Path(path)
+        os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))  # its pages name people and their addresses; SQLite's journal takes this mode
+        os.chmod(path, 0o600)
+        self.db, self.lock = sqlite3.connect(path, check_same_thread=False), threading.Lock()
         self.db.execute('create table if not exists sites (host text primary key, status text not null, read_at integer not null, '
                         'url text not null, pages blob not null) without rowid')
 
     def put(self, host, result, read_at):
         pages = zlib.compress(json.dumps(result['pages'], ensure_ascii=False).encode())
-        with self.db:
+        with self.lock, self.db:
             self.db.execute('insert or replace into sites values (?, ?, ?, ?, ?)', (host, result['status'], read_at, result['url'], pages))
 
     def get(self, host):
-        row = self.db.execute('select status, read_at, url, pages from sites where host = ?', (host,)).fetchone()
-        if row is None:
-            return None
-        return {'status': row[0], 'read_at': row[1], 'url': row[2], 'pages': json.loads(zlib.decompress(row[3]))}
+        with self.lock:
+            row = self.db.execute('select status, read_at, url, pages from sites where host = ?', (host,)).fetchone()
+        return None if row is None else site(row)
+
+    def pages(self, host):
+        """The pages of a site, each with the time it was read (what ops/company_base.py Base(pages=...) reads). A site read_site
+        could not read keeps no pages."""
+        found = self.get(host)
+        return [{**page, 'read_at': found['read_at']} for page in found['pages']] if found else []
+
+    def sites(self):
+        """(host, its row as get gives it) for every site, in host order."""
+        with self.lock:
+            rows = self.db.execute('select host, status, read_at, url, pages from sites order by host').fetchall()
+        return [(row[0], site(row[1:])) for row in rows]
+
+
+def site(row):
+    status, read_at, url, pages = row
+    return {'status': status, 'read_at': read_at, 'url': url, 'pages': json.loads(zlib.decompress(pages))}
