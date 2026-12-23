@@ -257,12 +257,13 @@ function publicUrl(raw: string): URL | null {
 }
 // publicUrl only reads the address; a public-looking name can still resolve to an internal one or redirect there. So the check requests
 // a page the model proposed only through the guarded transport (lib/net/public-fetch.ts): it looks the host up, refuses any non-public
-// answer, connects to the address it checked and checks each redirect hop again. An injected fetch (a test's, or the alternate recheck's
-// in run.ts) takes only the request's place; the lookup and the hop checks still run.
+// answer, checks each redirect hop again and, with the default fetch, connects to the address it checked. An injected fetch (a test's,
+// the alternate recheck's in run.ts, trace capture's) still gets only hosts that looked public, but makes its own connection.
+// identity: the pinned request does not decompress a body.
 const PAGE_HEADERS = { 'user-agent': 'Mozilla/5.0 (compatible; dazl/1.0; +https://dazl.ai)', accept: 'text/html,application/xhtml+xml', 'accept-encoding': 'identity' }
 const readProposedPage = (u: URL, fetchImpl: typeof fetch, timeoutMs: number) => fetchPublicHtml(u.href, {
   fetchImpl: fetchImpl === fetch ? undefined : fetchImpl, headers: PAGE_HEADERS, accept: null, timeoutMs, maxBytes: 1_500_000,
-})
+}).catch((): Awaited<ReturnType<typeof fetchPublicHtml>> => ({ error: 'blocked' }))
 
 // A citation from the model is a candidate. Only the text of that exact page can prove it.
 export async function checkEmailSource<T extends Pick<DiscoveredLead, 'email' | 'email_source_url'> & Partial<Pick<DiscoveredLead, 'company' | 'person' | 'title'>>>(
