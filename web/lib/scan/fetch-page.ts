@@ -1,6 +1,6 @@
 import { jsonLdBodies, stripHtml, visibleHtml } from '../page-markup.ts'
 import { publicPeople } from '../contacts/public-schema.ts'
-import { isPeopleNavigationPath } from '../search/people-pages.ts'
+import { isPeopleNavigationPath, peoplePageKind } from '../search/people-pages.ts'
 import { reserveScanSpend, unitCostUsd } from './spend-cap.ts'
 import { scanLookupAll, scanLookupCb } from '../net/scan-dns.ts' // #1463: c-ares, never a libuv pool thread
 import https from 'node:https'
@@ -14,7 +14,7 @@ import { withAtsReadSlot } from './ats-read-slots.ts' // #1127: at most ATS_RECO
 // page is a public ATS board's own API record for exactly this posting URL (lib/sources/ats-posting.ts): the board's
 // first-published day for it, the posting's own structured publish date (#460).
 // board: set only for a posting read through its board's API record (#1126); the identity the verifier matches instead of the title
-export interface Page { text: string; title: string; retrievedAt: number; published?: string | null; structured?: string[]; postedAt?: string | null; board?: BoardIdentity; navigation_links?: string[]; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[] }
+export interface Page { text: string; title: string; retrievedAt: number; published?: string | null; structured?: string[]; postedAt?: string | null; board?: BoardIdentity; navigation_links?: string[]; navigation_hints?: NavigationHint[]; structured_contacts?: import('../contacts/public-schema.ts').PublicPerson[] }
 
 // True only for addresses on the public internet. Everything private, loopback,
 // link-local, cloud-metadata, CGNAT, multicast or reserved is refused.
@@ -264,9 +264,11 @@ function documentBase(clean:string,page:URL):URL{
  return page
 }
 
-// Same-site navigation plus at most one explicitly linked public posting.
-export function buyerNavigationLinks(html:string,base:string):string[]{
- const origin=new URL(base),out=new Set<string>()
+export type NavigationHint = { url: string; kind: number }
+
+// Labels guide page selection only; they do not establish employment or a recipient.
+export function buyerNavigation(html:string,base:string):{navigation_links:string[];navigation_hints:NavigationHint[]}{
+ const origin=new URL(base),out=new Set<string>(),hints=new Map<string,number>()
  const clean=visibleHtml(html)
  const posting=linkedPosting(clean,origin)
  if(posting)out.add(posting)
@@ -277,11 +279,18 @@ export function buyerNavigationLinks(html:string,base:string):string[]{
   try{
    const u=new URL(decode(href[1]??href[2]??href[3]),from)
    if(u.protocol!=='https:'||u.username||u.password||u.port&&u.port!=='443'||u.hostname.replace(/^www\./,'')!==origin.hostname.replace(/^www\./,''))continue
+   const label=decode(stripHtml(a[2])).trim().replace(/[^\p{L}\p{N}]+/gu,'-')
+   const hidden=/\s(?:hidden(?:\s|=|$)|aria-hidden\s*=\s*['"]?true(?:['"\s]|$)|style\s*=\s*['"][^'"]*(?:display\s*:\s*none|visibility\s*:\s*hidden))/i.test(' '+a[1])
+   const hint=!hidden&&isPeopleNavigationPath('/'+label)?peoplePageKind('/'+label):-1
+   if(hint>=0&&hints.size<24)hints.set(u.href,Math.min(hints.get(u.href)??hint,hint))
    if(!/staff|team|people|leadership|contact|about|news|press|blog|career|jobs|vacanc|events|project|portfolio|case.stud/i.test(u.pathname+' '+a[2])&&!isPeopleNavigationPath(u.pathname))continue
    out.add(u.href);if(out.size>=24)break
   }catch{ /* a malformed navigation target is not a request */ }
  }
- return [...out]
+ return {navigation_links:[...out],navigation_hints:[...hints].map(([url,kind])=>({url,kind}))}
+}
+export function buyerNavigationLinks(html:string,base:string):string[]{
+ return buyerNavigation(html,base).navigation_links
 }
 
 export function htmlToText(html: string, includeEmailLinks = false): { text: string; title: string; published: string | null; structured: string[] } {
@@ -430,7 +439,7 @@ async function fetchPageRead(
       } else {
         const t = htmlToText(html, hopPolicy?.includeEmailLinks)
         thin = classifyThin(html, t.text)
-        if (!thin) return t.text ? { ...t, ...(hopPolicy?.includeEmailLinks?{structured_contacts:publicPeople(t.structured)}:{}), ...(hopPolicy?.includeNavigationLinks?{navigation_links:buyerNavigationLinks(html,url.href)}:{}), retrievedAt: Math.floor(Date.now() / 1000) } : { fail: 'error' }
+        if (!thin) return t.text ? { ...t, ...(hopPolicy?.includeEmailLinks?{structured_contacts:publicPeople(t.structured)}:{}), ...(hopPolicy?.includeNavigationLinks?buyerNavigation(html,url.href):{}), retrievedAt: Math.floor(Date.now() / 1000) } : { fail: 'error' }
       }
       if (thin === 'blocked') hopPolicy?.blocked(url)
       // a board API that refused the record is a refusal: never sent to the rendering service
@@ -439,7 +448,7 @@ async function fetchPageRead(
       const rendered = await render(url.toString())
       if (rendered) {
         const t = htmlToText(rendered, hopPolicy?.includeEmailLinks)
-        if (t.text.length >= 200 && !classifyThin(rendered, t.text)) return { ...t, ...(hopPolicy?.includeEmailLinks?{structured_contacts:publicPeople(t.structured)}:{}), ...(hopPolicy?.includeNavigationLinks?{navigation_links:buyerNavigationLinks(rendered,url.href)}:{}), retrievedAt: Math.floor(Date.now() / 1000) }
+        if (t.text.length >= 200 && !classifyThin(rendered, t.text)) return { ...t, ...(hopPolicy?.includeEmailLinks?{structured_contacts:publicPeople(t.structured)}:{}), ...(hopPolicy?.includeNavigationLinks?buyerNavigation(rendered,url.href):{}), retrievedAt: Math.floor(Date.now() / 1000) }
       }
       return { fail: thin }
     }
