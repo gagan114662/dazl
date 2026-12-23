@@ -176,10 +176,12 @@ function statementVerb(line: string, company: string, plain = false, describing 
   let at = -1, end = -1
   // "The Cedar Studio Board will ..." names it too.
   const before = /-based$/i.test(words[0] ?? '') ? 3 : !plain && nameWord(words[0] ?? '') === 'the' && name[0] !== 'the' ? 1 : 0
-  // "&" in a name ("Cedar & Pine") is no word of it, in the line as in the company name.
+  // "&" in a name ("Cedar & Pine") is no word of it, in the line as in the company name; in a line about a company without one,
+  // "Cedar & Pine" may be two companies.
+  const amp = company.split(/\s+/).includes('&')
   const fullName = (i: number): number => {
     let j = i
-    for (const w of name) { while (words[j] === '&') j++; if (nameWord(words[j] ?? '') !== w) return -1; j++ }
+    for (const w of name) { while (amp && words[j] === '&') j++; if (nameWord(words[j] ?? '') !== w) return -1; j++ }
     return j
   }
   for (let i = 0; i <= before && name.length && at < 0; i++) { const e = fullName(i); if (e >= 0) { at = i; end = e } }
@@ -301,8 +303,9 @@ const SUBJECT_WORD = /^\p{L}{4,}(?:ing|[^s]s|ment|tion|sion|ance|ence|ity)$/u
 const NO_SUBJECT = new Set(('services solutions products tools systems teams companies businesses clients customers users people things firms agencies signals leads sources links offers '
   + 'something anything everything nothing during including following leading growing existing opening openings posting postings listing hiring being having making using working running '
   + 'building providing offering helping getting finding management equipment department development position location information organization organisation corporation').split(' '))
-// A verb in the present tense after the name is what the company does ("X offers ..."); a plural noun there is not one ("X services include ...").
-const DESCRIBING = new RegExp(`^(?:\\p{Ll}+ly )?(${FINITE}|(?!(?:services|solutions|products|tools|systems|teams|companies|businesses|clients|customers|users|things|firms|agencies|locations|offices|branches|stores|shops)\\b)\\p{Ll}{2,}(?<!s)s)\\b`, 'u')
+// A verb in the present tense after the name is what the company does ("X offers ..."); a plural noun there is not one ("X services include ...",
+// "X prices start at ...").
+const DESCRIBING = new RegExp(`^(?:\\p{Ll}+ly )?(${FINITE}|(?!(?:services|solutions|products|tools|systems|teams|companies|businesses|clients|customers|users|things|firms|agencies|locations|offices|branches|stores|shops)\\b)\\p{Ll}{2,}(?<!s)s)\\b(?!\\s+(?:are|were|start|include|vary|range|begin)\\b)`, 'u')
 function sharedSubject(line: string, offer: string, company: string): string {
   const core = offer.replace(/^we\s+/i, '').split(/[.;:]|\s(?:for|to|that|which|who|so|in|with|from|by|at|on)\s/i)[0] ?? ''
   const own = new Set(company.split(/\s+/).map(nameWord))
@@ -334,17 +337,33 @@ function ownStatement(line: string, url: string | null | undefined, lead: DraftC
 // search for a kind of company, not an event, saves such a line for every lead, and without it every draft of dazl.ai's first
 // new-customer search on 2026-12-23 opened "I came across X", which says nothing about the company (#1710, #2259). Said about a company
 // by another page it would read as news ("I saw that X is a ..."), so it is told back only from the company's own site, as one whole
-// sentence with its subject; a boast is flattery, and a line about what the company wants or feels is not what it does.
-const BOAST = /\b(?:best|leading|premier|top|finest|greatest|largest|number one|award[- ]winning|world[- ]class|unmatched|unrivall?ed|exceptional|outstanding|unforgettable)\b|#1\b/i
-const WISH = /^we(?:['’]re| are)?\s+(?:\p{Ll}+ly\s+)?(?:strive|aim|believe|love|pride|hope|want|wish|promise|guarantee|ensure|value|care|understand|know|think|feel|look(?:ing)? forward|proud|committed|dedicated|passionate)\b/iu
+// sentence with its subject. A boast is flattery, a line about what the company wants, believes or feels is not what it does, and selling
+// up, retiring or owing money is not told back to a company.
+const BOAST = /\b(?:best|leading|premier|top|finest|greatest|largest|number one|award[- ]winning|world[- ]class|unmatched|unrivall?ed|unparalleled|unbeatable|exceptional|outstanding|unforgettable|renowned|superior|the \p{Ll}+iest|(?:the|our|its) only|one of the (?:\p{Ll}+est|most|best|top|leading|first)|most (?:trusted|experienced|respected|popular|reliable|recommended))\b|#1\b/iu
+const FEELING = '(?:proud|committed|dedicated|passionate|excited|eager|honou?red|delighted|thrilled|pleased|happy|glad|determined)'
+const SO = '(?:(?:so|very|truly|really|always|\\p{Ll}+ly)\\s+)*'
+const WISH = new RegExp(`^we(?:['’](?:re|ve|d)| are| have| had)?\\s+${SO}(?:striv(?:e|ed|ing)|strove|aim(?:ed|ing)?|believ(?:e|ed|ing)|lov(?:e|ed|ing)|pride|hop(?:e|ed|ing)`
+  + `|want(?:ed|ing)?|wish(?:ed|ing)?|promis(?:e|ed|ing)|guarantee(?:d|ing)?|ensur(?:e|ed|ing)|valu(?:e|ed|ing)|car(?:e|ed|ing)|understand(?:ing)?|understood|know|knew`
+  + `|think(?:ing)?|thought|feel(?:ing)?|felt|look(?:ed|ing)? forward)\\b`
+  + `|(?:\\b(?:is|are|was|were|feels?|remains?)|['’]re)\\s+${SO}${FEELING}\\b|\\btak(?:e|es|ing) (?:great )?pride\\b`, 'iu')
+const WISHES = /^(?:strives|aims|believes|loves|prides|hopes|wants|wishes|promises|guarantees|ensures|values|cares|understands|knows|thinks|feels|looks)$/
+const SELLING_UP = /\b(?:for sale|being sold|(?:is|are|was|were|been|be) sold|sell(?:s|ing)? (?:the|our|its|their|this) (?:business|company|firm|practice|shop|store)|retir(?:e|es|ed|ing|ement)|debts?|struggl\w*|arrears|owe[sd]?|owing|hardship)\b/i
+// A customer's words are printed on the same site in the same first person ("We used X for our kitchen", "We moved in last spring"), so a
+// "we" line that names the company or tells what was done once may be theirs; one about what will be done is a promise.
+const ONCE = /^we(?:['’](?:ll|d)| will| would| shall| can| could| may| might)\b|^we\s+(?:\p{Ll}+ly\s+)?(?:\p{Ll}{2,}ed|had|used|got|went|came|took|made|did|paid|found|chose|bought|saw|met|knew|left|gave|told|won|ran|began|brought|built|sold|spent)\b/iu
 function siteDescription(line: string, url: string | null | undefined, lead: DraftCopyLead, company: string): string {
   const one = line.replace(/\.$/, '')
   const ends = [...one.matchAll(/[.!?](?=\s)/g)].filter(m => !NOT_SENTENCE_END.test(one.slice(0, m.index! + 1)))
-  if (!/\.$/.test(line) || ends.length || BOAST.test(one) || ADVERSE.test(one) || DISPUTED.test(one) || /;/.test(one)) return ''
-  if (/^we\b/i.test(one)) return WISH.test(one) ? '' : ownStatement(one, url, lead, company, true)
+  // "…" joins pieces of a page (lib/discover/check.ts quoteStatements), which are not one sentence.
+  if (!/\.$/.test(line) || ends.length || /[;…]|\.{3}/.test(one) || [BOAST, WISH, SELLING_UP, ADVERSE, DISPUTED].some(re => re.test(one))) return ''
+  if (/^we\b/i.test(one)) {
+    const key = company.split(/\s+/).map(nameWord).find(w => w && !/^(?:the|a|an)$/.test(w))
+    return ONCE.test(one) || one.split(/\s+/).some(w => /^\p{Lu}/u.test(w) && nameWord(w) === key) ? '' : ownStatement(one, url, lead, company, true)
+  }
   const site = registrable(lead.company_domain ?? ''), words = one.split(/\s+/)
   if (!site || registrable(url ?? '') !== site || words.length < 5 || words.length > 35 || PRAISE.test(one) || /[|•·:!?"“”]/.test(one)) return ''
-  return statementVerb(one, company, false, true) ? one : ''
+  const verb = statementVerb(one, company, false, true)
+  return !verb || WISHES.test(verb) ? '' : /^(?:the|this)\b/i.test(one) ? lowerFirstSafe(one, company) : one
 }
 const NEWS_KINDS = new Set(['news', 'press_mention', 'funding', 'raised_funding', 'expansion', 'launch', 'product_launch', 'contract', 'customer_win'])
 
