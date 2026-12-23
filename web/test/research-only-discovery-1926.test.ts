@@ -15,6 +15,7 @@ import { currentnessHeld, currentnessHeldFromRow, currentnessRowsForJob, leadWin
 import { historyCampaigns, listCampaigns } from '../lib/outreach/campaigns.ts'
 import { withCopyOut } from '../lib/outreach/copy-out.ts'
 import { approve, approveBlockReason, copyOutBlockReason, createDraft, discoverDraftHold, listMessages, markSentManually, OutreachError, saveSettings, sendBlockReason, sendMessage, type Deps } from '../lib/outreach/service.ts'
+import { approveSequence, createSequence, runSequences } from '../lib/outreach/sequences.ts'
 import { completeOAuth, GMAIL_READ_SCOPE, startOAuth } from '../lib/gmail/oauth.ts'
 import { acceptReadConsent } from '../lib/outreach/replies.ts'
 import { reviewAction } from '../lib/scan/review-action.ts'
@@ -193,8 +194,8 @@ test('an approved draft whose lead turns research only is not copied out, record
   assert.equal((words(db, id) as { status: string }).status, 'approved')
 })
 
-test('a lead that turns research only while the mailbox token refreshes stops the send at the last recheck, and the Ready lead then sends', async t => {
-  const db = fixture(t)
+// A connected mailbox whose token refresh can run a change first, so a test can move the lead between the first checks and the hand-off.
+async function connectedMailbox(db: Database.Database) {
   sender(db)
   acceptReadConsent(db, tenant)
   const master = randomBytes(32), now = Math.floor(Date.now() / 1000)
@@ -202,31 +203,85 @@ test('a lead that turns research only while the mailbox token refreshes stops th
   const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200 })
   const state = new URL(startOAuth(db, tenant, { env, now })).searchParams.get('state')!
   await completeOAuth(db, tenant, 'c', state, { env, master, now, fetchImpl: (async () => json({ refresh_token: 'test-token', scope: `https://www.googleapis.com/auth/gmail.send ${GMAIL_READ_SCOPE}`, id_token: 'x.' + Buffer.from(JSON.stringify({ email: 'pat@workspace.example', email_verified: true })).toString('base64url') + '.y' })) as typeof fetch })
+  const box = { duringRefresh: null as (() => void) | null, sent: [] as string[] }
+  const deps = {
+    env, master, now,
+    fetchImpl: (async (u: unknown) => {
+      if (String(u).includes('oauth2')) { box.duringRefresh?.(); return json({ access_token: 'at' }) }
+      return json({ messages: [] })
+    }) as typeof fetch,
+    sendFn: (async (_t: string, raw: string) => { box.sent.push(raw); return { id: `gm${box.sent.length}`, threadId: 'thread-1' } }) as Deps['sendFn'],
+  }
+  return { box, deps }
+}
+
+test('a lead that turns research only while the mailbox token refreshes stops the send at the last recheck, and the Ready lead then sends', async t => {
+  const db = fixture(t)
+  const { box, deps } = await connectedMailbox(db)
   const id = createDraft(db, tenant, 'page-dated', 'Workspace', { manual: true })
   db.prepare('UPDATE leads SET fit = 1 WHERE id = ?').run('page-dated')
   assert.throws(() => approve(db, tenant, id), (e: unknown) => e instanceof OutreachError && e.code === 'lead_research_only')
   db.prepare('UPDATE leads SET fit = 4 WHERE id = ?').run('page-dated')
   approve(db, tenant, id)
 
-  let duringRefresh: (() => void) | null = () => db.prepare('UPDATE leads SET fit = 1 WHERE id = ?').run('page-dated')
-  const sent: string[] = []
-  const deps = {
-    env, master, now,
-    fetchImpl: (async (u: unknown) => {
-      if (String(u).includes('oauth2')) { duringRefresh?.(); return json({ access_token: 'at' }) }
-      return json({ messages: [] })
-    }) as typeof fetch,
-    sendFn: (async (_t: string, raw: string) => { sent.push(raw); return { id: `gm${sent.length}`, threadId: 'thread-1' } }) as Deps['sendFn'],
-  }
+  box.duringRefresh = () => db.prepare('UPDATE leads SET fit = 1 WHERE id = ?').run('page-dated')
   assert.equal(sendBlockReason(db, tenant, id), null)
   await assert.rejects(sendMessage(db, tenant, id, deps), (e: unknown) => e instanceof OutreachError && e.code === 'lead_research_only')
-  assert.equal(sent.length, 0)
+  assert.equal(box.sent.length, 0)
   assert.deepEqual(db.prepare('SELECT status, error, sent_at FROM outreach_messages WHERE id = ?').get(id), { status: 'approved', error: 'lead_research_only', sent_at: null })
 
-  duringRefresh = null
+  box.duringRefresh = null
   db.prepare('UPDATE leads SET fit = 4 WHERE id = ?').run('page-dated')
   assert.equal(await sendMessage(db, tenant, id, deps), 'sent')
-  assert.equal(sent.length, 1)
+  assert.equal(box.sent.length, 1)
+})
+
+test('a sequence whose lead turns research only or goes back to review holds its later steps, before the claim and after the token refresh, and sends them once the lead is Ready', async t => {
+  const db = fixture(t)
+  const { box, deps } = await connectedMailbox(db)
+  const run = { ...deps, flags: { SEQUENCES_ENABLED: '1' } }
+  const id = createDraft(db, tenant, 'page-dated', 'Workspace', { manual: true })
+  const seq = createSequence(db, tenant, id, { businessName: 'Workspace' })
+  approveSequence(db, tenant, seq, m => approve(db, tenant, m, true), deps.now)
+  assert.equal(await sendMessage(db, tenant, id, deps), 'sent')
+  await runSequences(db, tenant, 'Workspace', { ...run, now: deps.now + 1 })
+  const steps = () => db.prepare('SELECT step, subject, body, approved_hash, status, claimed_at FROM sequence_steps WHERE sequence_id = ? ORDER BY step').all(seq)
+  const sequence = () => db.prepare('SELECT status, stop_reason FROM sequences WHERE id = ?').get(seq)
+  const kept = steps(), active = sequence()
+  const stepTwo = deps.now + 4 * 86400
+  // Step 2 waits for a fresh reply read (store.ts replySafetyStale); the scheduler records that read, not runSequences.
+  db.prepare("INSERT INTO scheduler_progress (tenant_id, kind, last_attempt_at, last_success_at, last_outcome, consecutive_failures) VALUES (?, 'reply_sync', ?, ?, 'success', 0)").run(tenant, stepTwo, stepTwo)
+
+  for (const [change, undo] of [
+    ['UPDATE leads SET fit = 1 WHERE id = ?', 'UPDATE leads SET fit = 4 WHERE id = ?'],
+    ["UPDATE leads SET review_reason = 'quote_unconfirmed' WHERE id = ?", 'UPDATE leads SET review_reason = NULL WHERE id = ?'],
+  ]) {
+    db.prepare(change).run('page-dated')
+    assert.ok(discoverDraftHold(db, tenant, 'page-dated'))
+    let refreshes = 0
+    box.duringRefresh = () => { refreshes++ }
+    const before = await runSequences(db, tenant, 'Workspace', { ...run, now: stepTwo })
+    assert.equal(refreshes, 1)
+    assert.equal(before.sent, 0)
+    assert.deepEqual(steps(), kept)
+    assert.deepEqual(sequence(), active)
+    db.prepare(undo).run('page-dated')
+
+    // The reply read refreshes the token first; the second refresh is the one for step 2, after its claim.
+    refreshes = 0
+    box.duringRefresh = () => { if (++refreshes === 2) db.prepare(change).run('page-dated') }
+    const after = await runSequences(db, tenant, 'Workspace', { ...run, now: stepTwo })
+    box.duringRefresh = null
+    assert.equal(refreshes, 2)
+    assert.equal(after.sent, 0)
+    assert.deepEqual(steps(), kept)
+    assert.deepEqual(sequence(), active)
+    db.prepare(undo).run('page-dated')
+  }
+  assert.equal(box.sent.length, 1)
+
+  assert.equal((await runSequences(db, tenant, 'Workspace', { ...run, now: stepTwo })).sent, 1)
+  assert.equal(box.sent.length, 2)
 })
 
 test('the hold reads discovery leads only: a lead from another kind of search keeps its own checks', t => {

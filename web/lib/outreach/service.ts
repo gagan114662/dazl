@@ -180,11 +180,16 @@ export function leadEvidenceEligible(db: Database.Database, tenantId: string, le
 // review, by the lead's ONE state as its card and every count read it (lib/discover/state-db.ts). A draft made before its lead's
 // grade, reason or proof changed, or by an older release, keeps its words and goes no further.
 export type DiscoverDraftHold = 'lead_research_only' | 'lead_needs_review'
+// Outreach reads the hold once per listed draft, and compiling these two statements cost more than running them, so each
+// database compiles them once. The enrichment read is kept only once it compiles: a database without that table yet retries.
+const holdReads = new WeakMap<Database.Database, { lead: Database.Statement; stored?: Database.Statement }>()
 export function discoverDraftHold(db: Database.Database, tenantId: string, leadId: string): DiscoverDraftHold | null {
-  const lead = db.prepare(discoverLeadSql).get(tenantId, leadId) as DiscoverLeadRow | undefined
+  let reads = holdReads.get(db)
+  if (!reads) holdReads.set(db, reads = { lead: db.prepare(discoverLeadSql) })
+  const lead = reads.lead.get(tenantId, leadId) as DiscoverLeadRow | undefined
   if (!lead) return null
   let stored: DiscoverStoredRow[]
-  try { stored = db.prepare(discoverStoredLeadSql).all(tenantId, tenantId, leadId) as DiscoverStoredRow[] } catch (e) { stored = discoverNoTable(e) }
+  try { stored = (reads.stored ??= db.prepare(discoverStoredLeadSql)).all(tenantId, tenantId, leadId) as DiscoverStoredRow[] } catch (e) { stored = discoverNoTable(e) }
   const state = discoverStatesFromRows([lead], stored).get(lead.scan_job_id)?.get(lead.id)
   return state === 'research' ? 'lead_research_only' : state === 'review' ? 'lead_needs_review' : null
 }
