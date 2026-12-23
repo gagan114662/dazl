@@ -111,14 +111,16 @@ export async function forgetRejection(db: Db, tenantId: string, id: string): Pro
 // Forgets the company's replies up to its newest one now. False when this workspace remembers no reply under that key.
 export async function forgetReply(db: Db, tenantId: string, key: string): Promise<boolean> {
   return db.tx(function* (t) {
-    const raw = yield* t.get<{ forgotten_replies: string }>(FORGOTTEN_SQL, [tenantId])
+    const rows = (yield* t.all<ReplyRow>(REPLIES_SQL, [tenantId])).filter(r => accountKey(r.company, r.company_domain) === key)
+    if (!rows.length) return false
+    // The list is read and written whole, so on Postgres the row is locked first: two forgets at once must not drop one of them.
+    yield* t.run('INSERT INTO tenant_memory (tenant_id) VALUES (?) ON CONFLICT (tenant_id) DO NOTHING', [tenantId])
+    const raw = yield* t.get<{ forgotten_replies: string }>(FORGOTTEN_SQL + (t.kind === 'pg' ? ' FOR UPDATE' : ''), [tenantId])
     const forgotten = parseForgotten(raw?.forgotten_replies)
-    const rows = yield* t.all<ReplyRow>(REPLIES_SQL, [tenantId])
-    const newest = rows.find(r => accountKey(r.company, r.company_domain) === key && !forgotten.some(f => f.key === key && Number(r.received_at) <= f.upto))
+    const newest = rows.find(r => !forgotten.some(f => f.key === key && Number(r.received_at) <= f.upto))
     if (!newest) return false
     const next = [{ key, upto: Number(newest.received_at) }, ...forgotten.filter(f => f.key !== key)].slice(0, FORGOTTEN_KEPT)
-    yield* t.run('INSERT INTO tenant_memory (tenant_id, forgotten_replies) VALUES (?, ?) ON CONFLICT (tenant_id) DO UPDATE SET forgotten_replies = excluded.forgotten_replies',
-      [tenantId, JSON.stringify(next)])
+    yield* t.run('UPDATE tenant_memory SET forgotten_replies = ? WHERE tenant_id = ?', [JSON.stringify(next), tenantId])
     return true
   })
 }

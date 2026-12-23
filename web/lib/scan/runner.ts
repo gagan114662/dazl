@@ -2172,12 +2172,13 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   assertOwned(db, job)
   // Repeating watches exclude companies found on earlier runs.
   const playAccounts = job.watch_id ? db.prepare('SELECT DISTINCT l.company, l.company_domain FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE j.user_id = ? AND j.watch_id = ? AND l.company <> ? ORDER BY l.created_at DESC LIMIT 80').all(job.user_id, job.watch_id, '') as { company: string; company_domain: string | null }[] : []
-  // #2591: the workspace's search memory goes first, because the loop's prompt keeps only the first 80 companies it is told to leave out.
+  // #2591: the companies the workspace's search memory leaves out. The built-in loop is told them apart from the watch's repeats
+  // (DiscoverInput.remembered); the Hermes search drops any lead matching either list.
   const remembered = hermesMemoryEnabled() ? await searchMemoryFor(scanDb, job.user_id) : null
   const excludeAccounts = [...(remembered?.excludeAccounts ?? []), ...playAccounts]
   const known = [...new Set([...(remembered?.exclude ?? []), ...excludeAccounts.map(r => r.company)])]
-  const knownSites = excludeAccounts.filter(row => accountSite(row.company_domain))
-  const knownNames = [...new Set([...(remembered?.exclude ?? []), ...excludeAccounts.filter(row => !accountSite(row.company_domain)).map(row => row.company)])]
+  const knownSites = playAccounts.filter(row => accountSite(row.company_domain))
+  const knownNames = [...new Set(playAccounts.filter(row => !accountSite(row.company_domain)).map(row => row.company))]
   let providerDispatchStarted = false, providerAccepted = 0, providerUnanswered = 0
   const providerFetch: typeof fetch = async (input, init) => {
     const signal = init && 'signal' in init ? init.signal : input instanceof Request ? input.signal : null
@@ -2200,7 +2201,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   let run: DiscoveryRun
   let usedHermes = false
   // The run may spend what was reserved, less a margin for the people pass; a full run is held to the owner's US$1 a request.
-  const builtInRun = () => runDiscovery({ query: job.query!, ...(reviewed?.signals.length ? { reviewedSignals: reviewed.signals } : {}), ...(signalGuidance ? { signalGuidance } : {}), ...(competitorTargets.length ? { competitorTargets } : {}), ...(market.country || market.language ? { market } : {}), offer: sells?.offer ?? sells?.seller ?? null, ...(profile ? { profile, profileCarried } : {}), ...(knownNames.length ? { exclude: knownNames } : {}), ...(knownSites.length ? { excludeAccounts: knownSites } : {}), ...(remembered?.examples.length ? { repliedExamples: remembered.examples } : {}) },
+  const builtInRun = () => runDiscovery({ query: job.query!, ...(reviewed?.signals.length ? { reviewedSignals: reviewed.signals } : {}), ...(signalGuidance ? { signalGuidance } : {}), ...(competitorTargets.length ? { competitorTargets } : {}), ...(market.country || market.language ? { market } : {}), offer: sells?.offer ?? sells?.seller ?? null, ...(profile ? { profile, profileCarried } : {}), ...(knownNames.length ? { exclude: knownNames } : {}), ...(knownSites.length ? { excludeAccounts: knownSites } : {}), ...(remembered && (remembered.exclude.length || remembered.excludeAccounts.length) ? { remembered: { exclude: remembered.exclude, excludeAccounts: remembered.excludeAccounts } } : {}), ...(remembered?.examples.length ? { repliedExamples: remembered.examples } : {}) },
     { maxUsd: Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8), ...(small ? (room < DISCOVER_SMALL_MIN_USD ? DISCOVER_TINY_BUDGET : DISCOVER_TRIAL_BUDGET) : {}) },
     { apiKey: key, fetch: fetchImpl, providerFetch, discover, enrich })
 

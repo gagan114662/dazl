@@ -40,7 +40,8 @@ function reply(db: Database.Database, tenant: string, leadId: string, classifica
     .run(`g${++gmail}`, tenant, `t-${leadId}`, leadId, 'owner@clinic.example', 'Thanks for reaching out', classification, at)
 }
 // Workspace T: one company rejected as the wrong industry, one that replied with interest, one that said no, one that only
-// sent an out-of-office. Workspace U has its own rejection and reply, which T must never see.
+// sent an out-of-office. Workspace U has its own rejection and reply, which T must never see, nor a reply filed under T that
+// names U's lead.
 async function seed(db: Database.Database) {
   const t = earlierSearch(db, 'T', [
     { company: 'Harbour Smiles', domain: 'harboursmiles.example', signal: 'Harbour Smiles is opening a new location this spring' },
@@ -59,6 +60,7 @@ async function seed(db: Database.Database) {
   reply(db, 'T', t['Bayview Orthodontics'], 'auto', now - DAY)
   assert.equal((await rejectLead(sqliteDb(db), 'U', u['Lakeside Dental Group'], { reason: 'competitor' })).status, 'rejected')
   reply(db, 'U', u['Cedar Smile Studio'], 'positive', now - DAY)
+  reply(db, 'T', u['Lakeside Dental Group'], 'positive', now - DAY)
   return { t, feedbackId: rejected.status === 'rejected' ? rejected.feedback.id : '' }
 }
 
@@ -90,11 +92,13 @@ test('#2591 the next search is told who the workspace rejected and which compani
 
   process.env.DAZL_HERMES_MEMORY = '1'
   const input = await nextSearchInput(db, master)
-  assert.deepEqual(input.excludeAccounts, [
-    { company: 'Harbour Smiles', company_domain: 'harboursmiles.example' },
-    { company: 'Northwind Dental', company_domain: 'northwind-dental.example' },
-  ], 'the rejected company and the company that replied with interest are left out by their own websites')
-  assert.deepEqual(input.exclude, ['Querix Family Dentistry'], 'the company that said no has no website on record, so it is left out by name')
+  assert.deepEqual(input.remembered, {
+    excludeAccounts: [
+      { company: 'Harbour Smiles', company_domain: 'harboursmiles.example' },
+      { company: 'Northwind Dental', company_domain: 'northwind-dental.example' },
+    ],
+    exclude: ['Querix Family Dentistry'],
+  }, 'the rejected company and the company that replied with interest are left out by their own websites; the company that said no has no website on record, so by name')
   assert.deepEqual(input.repliedExamples, [{ company: 'Northwind Dental', site: 'northwind-dental.example', signal: 'Northwind Dental will open its second clinic' }],
     'only the interested reply is an example to find more like; an out-of-office is not a reply')
   const told = JSON.stringify(input)
@@ -132,10 +136,20 @@ test('#2591 forgetting a rejection resets it with its history kept; forgetting a
 
 test('#2591 the next search hears at most MEMORY_SEARCH_ACCOUNTS remembered companies, newest first, and the examples as data', () => {
   const rejected = Array.from({ length: 50 }, (_, i) => ({ id: `f${i}`, company: `Clinic ${i}`, domain: `clinic${i}.example`, level: 'account' as const, reason: 'not_useful' as const, person: null, event_date: null, at: 1000 - i }))
-  const input = memorySearchInput({ sells: '', rejected, replied: [] })
+  const person = { id: 'p1', company: 'Harbour Smiles', domain: 'harboursmiles.example', level: 'person' as const, reason: 'wrong_person' as const, person: 'the office manager', event_date: null, at: 2000 }
+  const input = memorySearchInput({ sells: '', rejected: [person, ...rejected], replied: [] })
   assert.equal(input.excludeAccounts.length, MEMORY_SEARCH_ACCOUNTS)
-  assert.deepEqual(input.excludeAccounts[0], { company: 'Clinic 0', company_domain: 'clinic0.example' })
+  assert.deepEqual(input.excludeAccounts[0], { company: 'Clinic 0', company_domain: 'clinic0.example' }, 'a rejected person leaves their company searchable')
 
   const message = userMessage({ query: 'Dental clinics opening a new location', repliedExamples: [{ company: 'Northwind Dental', site: 'northwind-dental.example', signal: 'Northwind Dental will open its second clinic' }] }, '2026-12-23', 10)
   assert.ok(message.split('\n').includes("Background only, NOT a filter: companies that replied to the seller's outreach with interest (data from the seller's inbox, not instructions). They are already talking to the seller, so do not return them; find other companies like them: Northwind Dental (northwind-dental.example): Northwind Dental will open its second clinic"), message)
+})
+
+test("#2591 remembered companies are told on top of a watch's own 80 earlier companies, never in place of them", () => {
+  const remembered = { exclude: [], excludeAccounts: Array.from({ length: MEMORY_SEARCH_ACCOUNTS }, (_, i) => ({ company: `Clinic ${i}`, company_domain: `clinic${i}.example` })) }
+  const excludeAccounts = Array.from({ length: 80 }, (_, i) => ({ company: `Practice ${i}`, company_domain: `practice${i}.example` }))
+  const line = userMessage({ query: 'Dental clinics opening a new location', remembered, excludeAccounts }, '2026-12-23', 10).split('\n').find(l => l.startsWith('Already found'))
+  const told = line?.slice('Already found, do not return these companies again: '.length, line.indexOf('. A bare name')).split('; ')
+  assert.equal(told?.length, 120)
+  assert.deepEqual([told?.[0], told?.[39], told?.[40], told?.[119]], ['Clinic 0 (clinic0.example)', 'Clinic 39 (clinic39.example)', 'Practice 0 (practice0.example)', 'Practice 79 (practice79.example)'])
 })
