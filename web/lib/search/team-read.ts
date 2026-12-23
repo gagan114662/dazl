@@ -273,7 +273,13 @@ function checkCompany(company: TeamCompany, reply: Reply): TeamRead {
     if (people.length >= TEAM_READ_PEOPLE) break
   }
   const names = people.map(p => p.name)
-  for (const p of people) p.title = p.said && titleNear(p.page, p.name, p.said, names) ? p.said : null
+  // A title is looked for on every page that names the person (a site names its staff on its home page and gives their roles on its
+  // team page), and the page that prints it beside them is the person's source.
+  for (const p of people) {
+    const titled = p.said ? pages.find(pg => namePlaces(pg, p.name).length && titleNear(pg, p.name, p.said!, names)) : undefined
+    p.title = titled ? p.said : null
+    if (titled) p.page = titled
+  }
   const fits = (local: string, who: string) => nameBound(local, who) || tiedToName(local, who)
   // Which side of a name this page prints its address: read from the addresses that carry their owner's name. After, unless
   // most of those stand before.
