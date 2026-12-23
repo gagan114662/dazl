@@ -29,6 +29,7 @@ import time
 import zipfile
 from datetime import date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from company_base import folded, home, names_site, site_of
 
@@ -172,9 +173,12 @@ DAILY = 'https://www.sec.gov/Archives/edgar/daily-index/{year}/QTR{quarter}/'
 
 
 def daily_filings(text):
-    """(cik, accession, filing day as YYYYMMDD) of every original Form D in one day's form index."""
-    return [(m.group(1), m.group(3), m.group(2)) for m in
-            re.finditer(r'(?m)^D {2,}.+? {2,}(\d{1,10}) +(\d{8}) +edgar/data/\d+/(\d{10}-\d\d-\d{6})\.txt\s*$', text)]
+    """(cik, accession, filing day as YYYYMMDD) of every original Form D in one day's form index, once each: a filing made by several
+    companies together is listed under each of them."""
+    found = {}
+    for m in re.finditer(r'(?m)^D {2,}.+? {2,}(\d{1,10}) +(\d{8}) +edgar/data/\d+/(\d{10}-\d\d-\d{6})\.txt\s*$', text):
+        found.setdefault(m.group(3), (m.group(1), m.group(3), m.group(2)))
+    return list(found.values())
 
 
 def form_d_doc(xml_bytes, accession, filed, today):
@@ -211,8 +215,9 @@ def after_quarter(year, quarter):
 
 
 def ingest_daily(store, fetch, today):
-    """Read every finished day after the newest data set read, each day stored whole or not at all. Today's index is left for tomorrow:
-    SEC adds to it until the day ends. Returns {day: signals kept}."""
+    """Read every finished day after the newest data set read, each day stored whole or not at all. today is the date in New York:
+    EDGAR's days are Eastern days, and a day's index is read only once that day is over. Returns {day: signals kept}, None for a day
+    left unread because none of its documents could be fetched."""
     import urllib.error
     quarters = [p for p in store.parts(SOURCE) if re.fullmatch(r'\d{4}q[1-4]', p)]
     if not quarters:
@@ -221,7 +226,12 @@ def ingest_daily(store, fetch, today):
     done = {}
     while start < today:
         folder = DAILY.format(year=start.year, quarter=(start.month - 1) // 3 + 1)
-        listed = json.loads(fetch(folder + 'index.json'))['directory']['item']
+        try:
+            listed = json.loads(fetch(folder + 'index.json'))['directory']['item']
+        except urllib.error.HTTPError as e:
+            if e.code in (403, 404) and (today - start).days < 7:
+                break  # SEC makes a quarter's folder with its first day's index, so a quarter's first days have none
+            raise
         days = sorted(m.group(1) for m in (re.fullmatch(r'form\.(\d{8})\.idx', i.get('name', '')) for i in listed) if m)
         for day in days:
             if not start.strftime('%Y%m%d') <= day < today.strftime('%Y%m%d') or store.has(SOURCE, day):
@@ -234,15 +244,13 @@ def ingest_daily(store, fetch, today):
                     if e.code == 404:
                         continue  # a filing SEC took down or never put in this form: there is nothing to read
                     raise
-                try:
-                    signal = form_d_doc(doc, accession, filed, today)
-                except Unreadable:
-                    continue
                 read += 1
+                signal = form_d_doc(doc, accession, filed, today)  # an unreadable answer stops the run before the day is stored
                 if signal:
                     found.append(signal)
             if filings and not read:
-                raise Unreadable('form_d_day_unreadable')  # dozens of companies file a Form D each business day: none read means SEC changed
+                done[day] = None  # left unread for the next run: SEC may have moved every document, and a day of nothing must not be kept
+                continue
             store.put(SOURCE, day, found)
             done[day] = len(found)
         start = after_quarter(start.year, (start.month - 1) // 3 + 1)
@@ -412,7 +420,7 @@ class Store:
 
 
 if __name__ == '__main__':
-    store, today = Store(), date.today()
+    store, today = Store(), datetime.now(ZoneInfo('America/New_York')).date()
     if sys.argv[1:2] == ['ingest'] and len(sys.argv) <= 3:
         quarters = ingest_form_d(store, sec_fetch, today, int(sys.argv[2]) if len(sys.argv) == 3 else 4)
         print(json.dumps({'quarters': quarters, 'days': ingest_daily(store, sec_fetch, today)}))

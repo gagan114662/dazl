@@ -205,6 +205,10 @@ D                1860 LLC                                                      2
 D                3i North American Infrastructure Fund II A LP                 2169639     20261222    edgar/data/2169639/0002169639-26-000002.txt
 D/A              2W Capital Fund, LP                                           2101497     20261222    edgar/data/2101497/0002101497-26-000001.txt
 """
+# Real lines of the same day: one filing made by several funds together is listed once under each of them.
+CO_ISSUED = """D                AlpInvest Co-Investment Fund (Lux Euro Feeder) X, SCSp        2171168     20261222    edgar/data/2171168/0000904454-26-000667.txt
+D                AlpInvest Co-Investment Fund (Lux Euro Master) X, SCSp        2170772     20261222    edgar/data/2170772/0000904454-26-000667.txt
+"""
 FILING = """<?xml version="1.0"?>
 <edgarSubmission>
     <schemaVersion>X0708</schemaVersion>
@@ -262,8 +266,9 @@ def folder_listing(*days):
 
 class Daily(unittest.TestCase):
     def test_only_original_form_d_filings_are_taken_from_the_days_index(self):
-        self.assertEqual(signals.daily_filings(DAILY_INDEX), [
-            ('2170568', '0002170568-26-000001', '20261222'), ('2169639', '0002169639-26-000002', '20261222')])
+        self.assertEqual(signals.daily_filings(DAILY_INDEX + CO_ISSUED), [
+            ('2170568', '0002170568-26-000001', '20261222'), ('2169639', '0002169639-26-000002', '20261222'),
+            ('2171168', '0000904454-26-000667', '20261222')])
 
     def test_a_filing_read_on_its_own_is_the_same_signal_as_in_a_data_set(self):
         got = signals.form_d_doc(FILING.encode(), '0002170568-26-000001', '20261222', TODAY)
@@ -278,6 +283,7 @@ class Daily(unittest.TestCase):
         later = FILING.replace('<value>2026-12-14</value>', '<value>2026-12-23</value>')
         self.assertIsNone(signals.form_d_doc(fund.encode(), '0002170568-26-000001', '20261222', TODAY))
         self.assertIsNone(signals.form_d_doc(amended.encode(), '0002170568-26-000001', '20261222', TODAY))
+        self.assertIsNone(signals.form_d_doc(FILING.replace('<testOrLive>LIVE', '<testOrLive>TEST').encode(), '0002170568-26-000001', '20261222', TODAY))
         self.assertIsNone(signals.form_d_doc(FILING.encode(), '0002170568-26-000001', '20261224', TODAY))
         self.assertIsNone(signals.form_d_doc(not_yet.encode(), '0002170568-26-000001', '20261222', TODAY)['first_sale'])
         self.assertIsNone(signals.form_d_doc(later.encode(), '0002170568-26-000001', '20261222', TODAY)['first_sale'])
@@ -317,17 +323,27 @@ class Daily(unittest.TestCase):
             self.assertEqual(fetched, [DAILY_FOLDER + 'index.json'])
 
     def test_the_days_go_on_into_the_next_quarters_folder_until_its_data_set_is_out(self):
+        import urllib.error
         new_year = 'https://www.sec.gov/Archives/edgar/daily-index/2027/QTR1/'
+        not_made = urllib.error.HTTPError(new_year + 'index.json', 403, 'Forbidden', {}, None)  # how SEC answers for a folder not made yet
         answers = {DAILY_FOLDER + 'index.json': folder_listing('20261222'), DAILY_FOLDER + 'form.20261222.idx': DAILY_INDEX.encode(),
-                   new_year + 'index.json': folder_listing('20270104', '20270105'),
-                   new_year + 'form.20270104.idx': DAILY_INDEX.replace('20261222', '20270104').encode(), FILING_DOC: FILING.encode(),
-                   FUND_DOC: FILING.replace('<industryGroupType>Residential', '<industryGroupType>Pooled Investment Fund').encode()}
+                   new_year + 'index.json': not_made, new_year + 'form.20270104.idx': DAILY_INDEX.replace('20261222', '20270104').encode(),
+                   FILING_DOC: FILING.encode(), FUND_DOC: FILING.replace('<industryGroupType>Residential', '<industryGroupType>Pooled Investment Fund').encode()}
+
+        def fetch(url):
+            if isinstance(answers[url], Exception):
+                raise answers[url]
+            return answers[url]
         with tempfile.TemporaryDirectory() as folder:
             store = signals.Store(Path(folder) / 'signals.sqlite')
             store.put('sec-form-d', '2026q3', [])
-            self.assertEqual(signals.ingest_daily(store, answers.__getitem__, date(2027, 1, 5)), {'20261222': 1, '20270104': 1})
+            self.assertEqual(signals.ingest_daily(store, fetch, date(2027, 1, 3)), {'20261222': 1})  # no filing day in the new quarter yet
+            with self.assertRaises(urllib.error.HTTPError):
+                signals.ingest_daily(store, fetch, date(2027, 1, 20))  # weeks into a quarter, a missing folder is a changed source
+            answers[new_year + 'index.json'] = folder_listing('20270104', '20270105')
+            self.assertEqual(signals.ingest_daily(store, fetch, date(2027, 1, 5)), {'20270104': 1})
 
-    def test_a_filing_sec_no_longer_serves_is_left_out_but_a_day_of_unreadable_filings_is_refused(self):
+    def test_a_filing_sec_no_longer_serves_is_left_out_an_unreadable_one_stops_the_run_and_a_day_with_none_is_read_again(self):
         import urllib.error
         gone = urllib.error.HTTPError(FILING_DOC, 404, 'Not Found', {}, None)
         fund = FILING.replace('<industryGroupType>Residential', '<industryGroupType>Pooled Investment Fund').encode()
@@ -345,7 +361,8 @@ class Daily(unittest.TestCase):
                 return signals.ingest_daily(store, fetch, TODAY), store.has('sec-form-d', '20261222')
         self.assertEqual(run(gone, fund), ({'20261222': 0}, True))
         with self.assertRaises(signals.Unreadable):
-            run(b'<html>moved</html>', b'<html>moved</html>')
+            run(FILING.encode(), b'<html>moved</html>')  # one unreadable answer: the day is not stored, so the next run reads it again
+        self.assertEqual(run(gone, gone), ({'20261222': None}, False))  # nothing could be fetched: tried again, and later days still read
 
 
 def duckdb_here():
