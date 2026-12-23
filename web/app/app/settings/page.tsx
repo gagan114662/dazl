@@ -11,6 +11,7 @@ import CalcomPanel from './calcom-panel'
 import EnrichmentPanel from './enrichment-panel'
 import CompetitorsPanel from './competitors-panel'
 import MemoryPanel from './memory-panel'
+import SearchMemoryPanel from './search-memory-panel'
 import UsagePanel from './usage-panel'
 import LifecyclePanel from './lifecycle-panel'
 import TeamPanel from './team-panel'
@@ -26,6 +27,7 @@ import { connection } from 'next/server'
 import { requireUser } from '@/lib/scan/service'
 import { can } from '@/lib/workspaces'
 import { billingAvailable } from '@/lib/beta'
+import { hermesMemoryEnabled } from '@/lib/hermes/memory'
 
 // cacheComponents: the session read is request-time data, so it sits inside its own Suspense boundary (same pattern as
 // the claimed preview page).
@@ -69,6 +71,7 @@ async function SettingsBody() {
             <p className="text-sm" data-testid="business-link"><a className="underline underline-offset-4 inline-flex items-center min-h-11" href="/app/business">Edit your business profile</a></p>
             <p className="text-sm mb-4" data-testid="plays-link"><a className="underline underline-offset-4 inline-flex items-center min-h-11" href="/app/plays">Pause, resume or delete recurring searches</a></p>
             <div id="memory" className="scroll-mt-6"><MemoryPanel /></div>
+            {hermesMemoryEnabled() && <div id="search-memory" className="scroll-mt-6"><SearchMemoryPanel /></div>}
             <CompetitorsPanel />
             <UsagePanel />
             <LinkedInExtensionPanel />

@@ -223,6 +223,8 @@ export const ROUTES: RouteEntry[] = [
   { path: 'settings/memory', method: 'PUT', auth: 'session', crossTenant: 'session-scope', role: 'configure' },
   { path: 'settings/feedback', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'read' },
   { path: 'settings/feedback', method: 'POST', auth: 'session', crossTenant: 'session-scope', role: 'configure' },
+  { path: 'settings/search-memory', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/hermes-memory-route-runtime.mts' }, role: 'read' },
+  { path: 'settings/search-memory', method: 'DELETE', auth: 'session', crossTenant: { covered: 'helpers/hermes-memory-route-runtime.mts' }, role: 'configure' },
   { path: 'settings/profile', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'read' },
   { path: 'settings/profile', method: 'POST', auth: 'session', crossTenant: 'session-scope', role: 'configure' },
   { path: 'settings/search-market', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'read' },
