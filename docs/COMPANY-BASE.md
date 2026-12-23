@@ -18,8 +18,10 @@ unchecked. Ready keeps its own rules (`web/lib/scan`). The research then works t
    ready leads.
 6. `GET /api/scan/companies` gives one page of 50. The page never holds more than that.
 7. `GET /api/scan/companies/export` downloads every company the list keeps as one CSV file (#2550), with the email and phone as listed
-   and unchecked. It reads the search host 400 companies at a time; an answer that fails part-way breaks the download instead of
-   leaving it shorter than the list.
+   and unchecked. It reads the whole list in one answer (`GET /companies/{id}/rows`: the kept file as it is, still compressed). A page
+   re-reads the list from its start, so reading a whole list in pages takes time that grows with its square: 92,122 companies took
+   33 s in pages and 2.8 s in one answer, on the search host (2026-12-23). A search host without that answer is read in pages of 400.
+   An answer that fails part-way breaks the download instead of leaving it shorter than the list.
 
 ## Where it runs, and why
 
@@ -86,6 +88,11 @@ curl -s 127.0.0.1:48904/companies/categories | head -c 100            # a releas
 Then move both gateway services to this release, with no search running: `dazl-buyer-gateway` (`ops/transport_launcher.py`, which passes
 `/companies` on) and `dazl-buyer-agent-gateway` (`ops/hermes_buyer_gateway.py`, which answers `buyer_company_kinds`). Until both are
 moved, searches work as before without a list.
+
+A release that changes `ops/company_base.py` or `ops/transport_launcher.py` needs both installed and restarted the same way:
+`install` the file as above and `systemctl --user restart dazl-company-base.service`, then move `dazl-buyer-gateway` with no search
+running. `curl -s 127.0.0.1:48903/companies/000000000000000000000000/rows` answers `{"error": "list_not_kept"}` once both have the
+whole-list answer, and `404: Not Found` before; until then a download is read in pages.
 
 Production: only the normal release. Check the tunnel with `curl -s 127.0.0.1:18902/companies/categories | head -c 100`. To switch the
 list off, set `DAZL_COMPANY_LIST=0` and restart.

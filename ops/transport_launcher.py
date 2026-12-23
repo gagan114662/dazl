@@ -31,7 +31,7 @@ def search_app(upstream='http://127.0.0.1:48902', companies='http://127.0.0.1:48
             return web.json_response({'error': 'search_sources_unavailable', 'message': 'All search sources are temporarily unavailable. No leads were saved. Try again later.'}, status=503)
         return web.json_response({**outcome['results'], '_sources': outcome['sources']})
 
-    # The company base (ops/company_base.py) runs beside this service with its own memory limit. Its three answers are passed on
+    # The company base (ops/company_base.py) runs beside this service with its own memory limit. Its answers are passed on
     # unchanged, so production reaches it through this service's tunnel.
     async def company_base(request):
         try:
@@ -42,10 +42,30 @@ def search_app(upstream='http://127.0.0.1:48902', companies='http://127.0.0.1:48
         except (ClientError, asyncio.TimeoutError):
             return web.json_response({'error': 'company_base_unavailable'}, status=503)
 
+    # A whole list (up to 100,000 rows) is passed on as it arrives and still compressed, so this service never holds it. The wait
+    # is for the next bytes, not for the whole answer. A break after the answer has begun is re-raised, which closes the
+    # connection: the reader then sees fewer bytes than Content-Length instead of a shorter list.
+    async def company_rows(request):
+        out = None
+        try:
+            async with ClientSession(timeout=ClientTimeout(sock_connect=10, sock_read=30), auto_decompress=False) as client:
+                async with client.get(companies + request.path) as answer:
+                    out = web.StreamResponse(status=answer.status, headers={k: answer.headers[k] for k in ('Content-Type', 'Content-Encoding', 'Content-Length') if k in answer.headers})
+                    await out.prepare(request)
+                    async for chunk in answer.content.iter_any():
+                        await out.write(chunk)
+            await out.write_eof()
+            return out
+        except (ClientError, asyncio.TimeoutError):
+            if out is not None:
+                raise
+            return web.json_response({'error': 'company_base_unavailable'}, status=503)
+
     app = web.Application(client_max_size=2_000_000)  # a country's boundary is part of the question
     app.router.add_post('/search', search)
     app.router.add_get('/companies/categories', company_base)
     app.router.add_get('/companies/{id:[0-9a-f]{24}}', company_base)
+    app.router.add_get('/companies/{id:[0-9a-f]{24}}/rows', company_rows)
     app.router.add_post('/companies', company_base)
     return app
 
