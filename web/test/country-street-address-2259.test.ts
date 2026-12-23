@@ -6,36 +6,36 @@ import { countryStreet, countryStreetScope } from '../lib/connectors/country-str
 import { migrateConnectors } from '../lib/connectors/store.ts'
 import { createQueryJob, migrateScan } from '../lib/scan/store.ts'
 
-// #2259: minimized public contact pages and publisher records. The Canadian
+// #2259: anonymized public-source contact pages and publisher records. The Canadian
 // directory also prints the street and postal code; the site writes the suite differently.
-const konverge = {
-  company: 'Konverge Digital Solutions',
-  sourceTitle: 'Konverge Digital Solutions - 400 University Ave Suite 103-A, Toronto, ON | ProfileCanada.com',
-  site: 'konverge.com',
-  source: 'https://www.profilecanada.com/companydetail.cfm?company=232283_Konverge_Digital_Solutions_Toronto_ON',
+const canadian = {
+  company: 'Cypress Bay Digital Solutions',
+  sourceTitle: 'Cypress Bay Digital Solutions - 400 University Ave Suite 103-A, Toronto, ON | Canadian Business Directory',
+  site: 'cypressbaydigitalsolutions.example',
+  source: 'https://canadian-directory.example/companydetail.cfm?company=472618_Cypress_Bay_Digital_Solutions_Toronto_ON',
   street: '400 University Avenue, Suite 103, Toronto, ON, M5G 1S5',
   quote: '400 University Ave Suite 103-A, Toronto, ON, M5G 1S5',
-  email: 'info@konverge.com',
+  email: 'info@cypressbaydigitalsolutions.example',
 }
-const orca = {
-  company: 'Software Orca',
-  sourceTitle: 'Software Orca - Mobile App Development Company in Dallas',
-  site: 'softwareorca.com',
-  source: 'https://reviews.birdeye.com/software-orca-mobile-app-development-company-in-dallas-176070395687761',
+const american = {
+  company: 'Verdant Orbit Software',
+  sourceTitle: 'Verdant Orbit Software - Mobile App Development Company in Dallas',
+  site: 'verdantorbitsoftware.example',
+  source: 'https://business-reviews.example/verdant-orbit-software-company-in-dallas-176030405472618',
   street: '1341 W Mockingbird Ln suite 600w, Dallas, TX 75247',
   quote: '1341 W Mockingbird Ln #600W, Dallas, TX, 75247, United States',
-  email: 'hello@softwareorca.com',
+  email: 'hello@verdantorbitsoftware.example',
 }
-const toi = {
-  company: 'Toi Labs',
-  sourceTitle: 'TOI LABS, INC.',
-  site: 'toilabs.com',
-  source: 'https://taggs.hhs.gov/Detail/RecipDetail?arg_EntityId=recxsWnBYPFyQePrVtYUSA%3D%3D',
+const compactOffice = {
+  company: 'Estuary Device Labs',
+  sourceTitle: 'ESTUARY DEVICE LABS, INC.',
+  site: 'estuarydevicelabs.example',
+  source: 'https://public-awards.example/Detail/RecipDetail?arg_EntityId=Q291bnRyeUFkZHJlc3M%3D',
   street: '128 King Street Unit 300 San Francisco, CA 94107',
   quote: '128 KING ST UNIT 300 SAN FRANCISCO, CA 94107-1905',
-  email: 'info@toilabs.com',
+  email: 'info@estuarydevicelabs.example',
 }
-type Fixture = typeof konverge
+type Fixture = typeof canadian
 
 async function run(fixture: Fixture, where: string[], { linked = false, quote = fixture.quote, heading = 'Address', otherSection = '',
   headless = false, linkText, homeAddress = '', omitContactAddress = false }: { linked?: boolean; quote?: string; heading?: string;
@@ -83,77 +83,76 @@ const kept = ({ site, email, source }: Fixture, basis: 'name_probe' | 'evidence_
 }
 
 test('#2259: a Canada-wide publisher link keeps the inbox when the company prints a provincial postal address', async () => {
-  assert.deepEqual(await run(konverge, ['Canada'], { linked: true, quote: 'Konverge Digital Solutions' }), kept(konverge, 'evidence_link_domain_label'))
+  assert.deepEqual(await run(canadian, ['Canada'], { linked: true, quote: canadian.company }), kept(canadian, 'evidence_link_domain_label'))
 })
 
 test('#2259: a US-wide guess keeps the inbox when its ZIP address matches the directory evidence', async () => {
-  assert.deepEqual(await run(orca, ['United States']), kept(orca, 'name_probe'))
+  assert.deepEqual(await run(american, ['United States']), kept(american, 'name_probe'))
 })
 
 test('#2259: a compact address without a city-region comma still keeps the corroborated inbox', async () => {
-  const compact = { ...toi, street: toi.street.replace(', CA', ' CA') }
-  assert.deepEqual(await run(compact, ['United States']), kept(toi, 'name_probe'))
+  const compact = { ...compactOffice, street: compactOffice.street.replace(', CA', ' CA') }
+  assert.deepEqual(await run(compact, ['United States']), kept(compactOffice, 'name_probe'))
 })
 
 test('#2259: a name-only guess cannot use the same in-country address without an independent tie', async () => {
-  assert.deepEqual(await run(konverge, ['Canada'], { quote: 'Konverge Digital Solutions' }), [])
+  assert.deepEqual(await run(canadian, ['Canada'], { quote: canadian.company }), [])
 })
 
 test('#2259: a guess does not use a directory address that gives another suite at the same street and postal code', async () => {
-  assert.deepEqual(await run(konverge, ['Canada']), [])
+  assert.deepEqual(await run(canadian, ['Canada']), [])
 })
 
 test('#2259: a guessed street match cannot borrow another ZIP code or omit it', async () => {
-  for (const quote of [orca.quote.replace('75247', '75248'), orca.quote.replace(', 75247', '')]) {
-    assert.deepEqual(await run(orca, ['United States'], { quote }), [], quote)
+  for (const quote of [american.quote.replace('75247', '75248'), american.quote.replace(', 75247', '')]) {
+    assert.deepEqual(await run(american, ['United States'], { quote }), [], quote)
   }
 })
 
 test('#2259: a matching street and ZIP do not override a conflicting state in the corroborating address', async () => {
-  const quote = orca.quote.replace('Dallas, TX', 'Los Angeles, CA')
-  assert.deepEqual(await run(orca, ['United States'], { quote }), [])
+  const quote = american.quote.replace('Dallas, TX', 'Los Angeles, CA')
+  assert.deepEqual(await run(american, ['United States'], { quote }), [])
 })
 
 test('#2259: a matching ZIP does not override a country contradiction in the corroborating address', async () => {
-  const quote = orca.quote.replace('United States', 'Mexico')
-  assert.deepEqual(await run(orca, ['United States'], { quote }), [])
+  const quote = american.quote.replace('United States', 'Mexico')
+  assert.deepEqual(await run(american, ['United States'], { quote }), [])
 })
 
 test('#2259: a publisher link does not override the distinct suite printed by the same directory', async () => {
-  assert.deepEqual(await run(konverge, ['Canada'], { linked: true }), [])
+  assert.deepEqual(await run(canadian, ['Canada'], { linked: true }), [])
 })
 
 test('#2259: an unattributed directory link cannot identify a namesake in the requested country', async () => {
-  const listing = { ...konverge, sourceTitle: 'Computer Programming Services in Toronto, ON | ProfileCanada.com' }
-  assert.deepEqual(await run(listing, ['Canada'], { linked: true, quote: 'Konverge Digital Solutions', linkText: 'Website' }), [])
+  const listing = { ...canadian, sourceTitle: 'Computer Programming Services in Toronto, ON | Canadian Business Directory' }
+  assert.deepEqual(await run(listing, ['Canada'], { linked: true, quote: canadian.company, linkText: 'Website' }), [])
 })
 
 test('#2259: a homepage company heading alone does not attribute a street to the site owner', async () => {
-  assert.deepEqual(await run(konverge, ['Canada'], {
-    linked: true, quote: 'Konverge Digital Solutions', homeAddress: konverge.street, omitContactAddress: true,
+  assert.deepEqual(await run(canadian, ['Canada'], {
+    linked: true, quote: canadian.company, homeAddress: canadian.street, omitContactAddress: true,
   }), [])
 })
 
 test('#2259: a labeled office may place a multi-office site unless its homepage contradicts the country', async () => {
-  const options = { linked: true, quote: 'Konverge Digital Solutions', otherSection: `<h3>Office Address</h3><p>${orca.street}</p>` }
-  assert.deepEqual(await run(konverge, ['Canada'], options), kept(konverge, 'evidence_link_domain_label'))
-  assert.deepEqual(await run(konverge, ['Canada'], { ...options, homeAddress: `${konverge.company}, ${orca.street}` }), [])
+  const options = { linked: true, quote: canadian.company, otherSection: `<h3>Office Address</h3><p>${american.street}</p>` }
+  assert.deepEqual(await run(canadian, ['Canada'], options), kept(canadian, 'evidence_link_domain_label'))
+  assert.deepEqual(await run(canadian, ['Canada'], { ...options, homeAddress: `${canadian.company}, ${american.street}` }), [])
 })
 
 test('#2259: a single unheaded contact address counts, while a list without labels does not', async () => {
-  const options = { linked: true, quote: 'Konverge Digital Solutions', headless: true }
-  assert.deepEqual(await run(konverge, ['Canada'], options), kept(konverge, 'evidence_link_domain_label'))
-  // Kinaxis's Canadian headquarters is a different address in the same country.
+  const options = { linked: true, quote: canadian.company, headless: true }
+  assert.deepEqual(await run(canadian, ['Canada'], options), kept(canadian, 'evidence_link_domain_label'))
   const otherSection = '<p>3199 Palladium Drive, Ottawa, ON K2T 0N9</p>'
-  assert.deepEqual(await run(konverge, ['Canada'], { ...options, otherSection }), [])
+  assert.deepEqual(await run(canadian, ['Canada'], { ...options, otherSection }), [])
 })
 
 test('#2259: a linked Canadian office is not proof of the United States', async () => {
-  assert.deepEqual(await run(konverge, ['United States'], { linked: true, quote: 'Konverge Digital Solutions' }), [])
+  assert.deepEqual(await run(canadian, ['United States'], { linked: true, quote: canadian.company }), [])
 })
 
 test('#2259: an address nested under a client heading is not the site owner’s office', async () => {
-  assert.deepEqual(await run(konverge, ['Canada'], { linked: true, quote: 'Konverge Digital Solutions', otherSection: '<h2>Clients</h2>' }), [])
+  assert.deepEqual(await run(canadian, ['Canada'], { linked: true, quote: canadian.company, otherSection: '<h2>Clients</h2>' }), [])
 })
 
 test('#2259: a state abbreviation needs a compatible ZIP, not the name of a large city', () => {
