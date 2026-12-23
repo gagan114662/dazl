@@ -515,6 +515,15 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
   if (lead.person && candidate.person && !samePerson(lead.person, candidate.person)) {
     candidate = { ...candidate, email: null, email_source_url: null }
   }
+  // Owner ruling (#2251): a page of the address's own site that prints it for two or more named people and in its footer makes it the
+  // company's shared mailbox (lib/scan/fetch-page.ts sharedStaffMailboxes), so it is no one person's email, whichever page is cited.
+  // The person stays; the website read keeps the address as the company's contact.
+  const mailbox = candidate.email?.trim().toLowerCase()
+  const mailboxSite = mailbox?.split('@')[1]
+  if (mailbox && mailboxSite && [...seen.values()].some(page => page.shared_mailboxes?.includes(mailbox) &&
+    (host(page.url) === mailboxSite || !!host(page.url)?.endsWith('.' + mailboxSite)))) {
+    candidate = { ...candidate, email: null, email_source_url: null }
+  }
   const ownPage = (url: string | null) => !!domain && !!url && host(url) === domain
   const person = candidate.person
   const title = candidate.title
