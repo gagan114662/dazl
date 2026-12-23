@@ -11,7 +11,7 @@ import { addEnrichment } from '../../lib/connectors/store.ts'
 import { historyTotals } from '../../lib/scan/history-jobs.ts'
 import { POST as actOnDraft } from '../../app/api/outreach/[id]/route.ts'
 import { POST as createDraft } from '../../app/api/outreach/route.ts'
-import { GET as readBusiness } from '../../app/api/settings/profile/route.ts'
+import { GET as readBusiness, POST as saveBusiness } from '../../app/api/settings/profile/route.ts'
 import { GET as readUsage } from '../../app/api/usage/route.ts'
 import { acceptReadConsent } from '../../lib/outreach/replies.ts'
 import { replyReadingState } from '../../lib/outreach/replies-view.ts'
@@ -168,13 +168,27 @@ test('starting approval uses the Business name already saved for the workspace',
   assert.match((db.prepare('SELECT body FROM outreach_messages WHERE lead_id = ?').get(lead) as { body: string }).body, /Saved Business/)
 })
 
-test('a solo seller with only a personal name can create and approve a draft', async t => {
+// #1711 live check, 2026-12-23: a personal name stood in for the company ("At <personal name>, we offer ..."). A solo
+// seller is asked for a company name on Business first; the send setup still takes a personal sender name.
+test('a solo seller with only a personal name is asked for a company name, then can create and approve a draft', async t => {
   const { db, tenant, request } = seedDraftApproval(t, 'Robin Ellis', '')
   const profile = await (await readBusiness()).json()
   assert.equal(profile.business_name, '')
   assert.equal(profile.website, '')
   assert.equal(db.prepare('SELECT 1 FROM outreach_settings WHERE tenant_id = ?').get(tenant), undefined)
 
+  const refused = await createDraft(request())
+  assert.equal(refused.status, 422, await refused.clone().text())
+  const answer = await refused.json()
+  assert.equal(answer.code, 'seller_context_required')
+  assert.equal(answer.fix_href, '/app/business')
+  assert.equal(db.prepare('SELECT COUNT(*) FROM outreach_messages').pluck().get(), 0)
+
+  const business = await saveBusiness(new NextRequest('https://dazl.test/api/settings/profile', {
+    method: 'POST', headers: { host: 'dazl.test', origin: 'https://dazl.test', 'content-type': 'application/json' },
+    body: JSON.stringify({ business_name: 'Solo Studio' }),
+  }))
+  assert.equal(business.status, 200, await business.clone().text())
   const draft = await createDraft(request())
   assert.equal(draft.status, 201, await draft.clone().text())
   const { id } = await draft.json()
@@ -194,7 +208,8 @@ test('a solo seller with only a personal name can create and approve a draft', a
     status: string; body: string; sent_at: number | null
   }
   assert.equal(saved.status, 'approved')
-  assert.match(saved.body, /Robin Ellis/)
+  assert.match(saved.body, /At Solo Studio, /)
+  assert.doesNotMatch(saved.body, /Robin Ellis/)
   assert.equal(saved.sent_at, null)
 })
 
