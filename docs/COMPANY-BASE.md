@@ -22,19 +22,22 @@ unchecked. Ready keeps its own rules (`web/lib/scan`). The research then works t
 
 Beside the research, every listed company with a website of its own has its pages read for the people they print.
 
-1. The search service on the search host (`ops/list_pages.py`, in `ops/transport_launcher.py`) reads the list's websites, best
-   listed first and 40 at once, through `ops/company_pages.py`: the home page and up to three team, about or contact pages, with TLS
-   checked. It sends each site on as soon as it is read, one JSON line a site, without its scripts, styles and comments. On 167 saved
+1. The search service on the search host (`ops/list_pages.py`, in `ops/transport_launcher.py`) reads the list's websites, in the
+   list's order and 40 at once, through `ops/company_pages.py`: the home page and up to three team, about or contact pages, with TLS
+   checked. It sends each site on as soon as it is read, one JSON line a site, without its scripts, styles and comments. A website
+   listed for two companies is read and sent once. On 167 saved
    pages that left the text the search reads unchanged and cut 30.4 MB to 12.9 MB.
-2. The search asks the team read (`web/lib/search/team-read.ts`) about four companies at a time and six questions at once, on the small
-   model, through the gateway's subscription call. The answer is a line per person and per shared address, so a line the model breaks
+2. The search asks the team read (`web/lib/search/team-read.ts`) about four companies at a time and three questions at once, on the
+   small model, through the gateway's subscription call. The gateway answers eight questions at a time for all searches, and a
+   search's research asks three at a time, so a search uses six and two searches still fit. The answer is a line per person and per shared address, so a line the model breaks
    costs only that line. A person is kept when a page prints the name, a title when the page prints it beside the name, and an address
    only when that page prints it whole, on the company's own domain, in that person's own entry. No address is built from a name.
-3. Each company's checked people go back to the search host (`POST /companies/{list}/people`), and the company list shows them under
-   the company as "On its website".
-4. The read may spend 40% of the search's spending limit, priced at the model's list price, and stops after 15 minutes or a minute
-   before the search's own time ends. A refused budget, an unknown charge or a stopped search stops it. The research does not wait for
-   it; the search ends once the last answer is saved.
+3. Each company's checked people go back to the search host (`POST /companies/{list}/people`), which keeps them only for a site it
+   sent that list, and the company list shows them under each company whose website is its own as "On its website".
+4. The read may spend 40% of the search's spending limit, priced at the model's list price: a question is asked only when its worst
+   cost fits beside what is spent and what the questions still out may cost. It stops after 15 minutes or three minutes before the
+   search's own time ends. A refused budget, an unknown charge or a stopped search stops it; a stopped read still waits for the
+   questions it has out. The research does not wait for it; the search ends once the last answer is saved.
 
 The pages and the checked reads stay on the search host in one SQLite file (`DAZL_COMPANY_PAGES`, by default
 `~/.local/share/dazl-company-base/pages.sqlite`), each page's HTML whole, under the website's host without `www.`. A site read in the
@@ -111,7 +114,8 @@ curl -s 127.0.0.1:48904/companies/categories | head -c 100            # a releas
 ```
 
 Then move both gateway services to this release, with no search running: `dazl-buyer-gateway` (`ops/transport_launcher.py`, which passes
-`/companies` on and reads the list's websites) and `dazl-buyer-agent-gateway` (`ops/hermes_buyer_gateway.py`, which answers
+`/companies` on and reads the list's websites; it imports `ops/list_pages.py`, `ops/company_pages.py` and `ops/company_base.py`, which
+go into its folder beside it, or it does not start) and `dazl-buyer-agent-gateway` (`ops/hermes_buyer_gateway.py`, which answers
 `buyer_company_kinds` and `buyer_team_read`). Until both are moved, searches work as before without a list or without its team pages.
 
 Production: only the normal release. Check the tunnel with `curl -s 127.0.0.1:18902/companies/categories | head -c 100`. To switch the

@@ -2,6 +2,7 @@
 and the people the search checked on those pages come back to the list (ops/list_pages.py). The sites are invented; their pages
 are laid out as small companies' sites are."""
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -88,13 +89,46 @@ class SearchService(unittest.IsolatedAsyncioTestCase):
                             'source_url': 'https://harbourhotel.example/our-team/'}]}
         stranger = await self.client.post(f'/companies/{self.list}/people', json={'rows': [read]})
         self.assertEqual(stranger.status, 401)
-        answer = await self.client.post(f'/companies/{self.list}/people', json={'rows': [read, {'website': 'not a site', 'people': [], 'emails': []}]}, headers=AUTH)
+        early = await self.client.post(f'/companies/{self.list}/people', json={'rows': [read]}, headers=AUTH)
+        self.assertEqual(await early.json(), {'kept': 0}, 'people are kept only for a site this list was sent')
+        await self.read(**AUTH)
+        other = {**read, 'website': 'https://elsewhere.example/'}
+        answer = await self.client.post(f'/companies/{self.list}/people', json={'rows': [read, other, {'website': 'not a site', 'people': [], 'emails': []}]}, headers=AUTH)
         self.assertEqual(await answer.json(), {'kept': 1})
         page = await (await self.client.get(f'/companies/{self.list}?offset=0&limit=50')).json()
         team = {r['id']: r.get('team') for r in page['rows']}
         self.assertEqual(team['1']['people'], read['people'])
         self.assertEqual(team['1']['emails'], read['emails'])
         self.assertIsNone(team['3'])
+
+
+class ReadList(unittest.IsolatedAsyncioTestCase):
+    async def test_a_website_listed_twice_is_sent_once_and_a_cache_that_cannot_be_written_costs_only_its_own_site(self):
+        store = list_pages.Store(str(Path(self.enterContext(tempfile.TemporaryDirectory())) / 'pages.sqlite'))
+        put = store.pages.put
+
+        def full(host, read, at):
+            if host == 'quaylodge.example':
+                raise sqlite3.OperationalError('database or disk is full')
+            put(host, read, at)
+
+        store.pages.put = full
+        sites = Sites({'https://harbourhotel.example/': HOME, 'https://harbourhotel.example/our-team/': TEAM,
+                       'https://quaylodge.example/': HOME.replace('Harbour Hotel', 'Quay Lodge')})
+        rows = [row('1', 'Harbour Hotel', 'https://harbourhotel.example/', own_site=True),
+                row('2', 'Harbour Hotel Bar', 'https://www.harbourhotel.example/', own_site=True),
+                row('3', 'Quay Lodge', 'https://quaylodge.example/', own_site=True)]
+        sent = [(r['id'], read['status']) async for r, read in list_pages.read_list(rows, sites.fetch, store)]
+        self.assertEqual(sorted(sent), [('1', 'read'), ('3', 'read')])
+        self.assertEqual(sites.asked.count('https://harbourhotel.example/'), 1)
+        self.assertIsNone(store.pages.get('quaylodge.example'), 'the read that could not be kept is still sent')
+
+    def test_a_site_read_is_shown_only_on_rows_whose_website_is_their_own(self):
+        store = list_pages.Store(str(Path(self.enterContext(tempfile.TemporaryDirectory())) / 'pages.sqlite'))
+        store.put_read('harbourhotel.example', 1, [{'name': 'Mara Quayle', 'title': None, 'email': None, 'source_url': None}], [])
+        body = json.dumps({'rows': [row('1', 'Harbour Hotel', 'https://harbourhotel.example/', own_site=True),
+                                    row('2', 'Harbour Hotel Bar', 'https://harbourhotel.example/', own_site=False)]}).encode()
+        self.assertEqual(['team' in r for r in json.loads(list_pages.with_reads(body, lambda: store))['rows']], [True, False])
 
 
 if __name__ == '__main__':

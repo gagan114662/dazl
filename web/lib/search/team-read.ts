@@ -327,9 +327,13 @@ export async function readTeams(companies: Iterable<TeamCompany> | AsyncIterable
         continue
       }
       rows.push(...read)
-      await o.onRead?.(read)
+      // A caller that fails to take rows stops the reads as a failed ask does, so no question is asked with nobody to take it.
+      try { await o.onRead?.(read) } catch (error) { stopped = true; throw error }
     }
   }
-  await Promise.all(Array.from({ length: Math.max(1, o.together ?? 8) }, worker))
+  // Every worker is waited for, also after one has failed: a question still out is this read's spend until it is answered.
+  const ends = await Promise.allSettled(Array.from({ length: Math.max(1, o.together ?? 8) }, worker))
+  const failed = ends.find(end => end.status === 'rejected')
+  if (failed) throw failed.reason
   return rows
 }

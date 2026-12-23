@@ -704,8 +704,9 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
   let pendingVenues: BuyerPlan['venues'] | undefined
   let pendingCompanies: Promise<ListedCompany[]> = Promise.resolve([])
   // The team read of the company list (list-team-read.ts). The search ends only once it has: its questions are this search's spend.
+  // It starts once the list is found, so the list is waited for first, also by a search that ends before it needs the list.
   let teamReading: Promise<ListRead | null> = Promise.resolve(null)
-  const ended = async <T>(made: () => T): Promise<T> => { await teamReading; return made() }
+  const ended = async <T>(made: () => T): Promise<T> => { await pendingCompanies; await teamReading; return made() }
   let progressFailure: unknown = null
   const locale = searchLocale(input.market?.country)
   const pulse = async () => {
@@ -746,11 +747,9 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         // Every listed company with a website of its own has its team pages read, beside the research. It may spend at most
         // TEAM_READ_SHARE of the search's limit, so the research keeps the rest; one question that fails costs only its companies.
         if (found && process.env.DAZL_TEAM_READ !== '0') {
-          const share = (deps.maxUsd ?? 1) * TEAM_READ_SHARE
-          teamReading = readListTeams(found.list.id, prompt => {
-            if ((stageUse.get(usage)?.buyer_team_read?.usd ?? 0) >= share) throw new SpendRefused('team_read_share')
-            return analyze(prompt, deps.signal, usage, deps.maxUsd ?? 1, 'buyer_team_read').then(String)
-          }, { goOn: error => (error instanceof CompletionRejected && !(error instanceof ResearchInterrupted)) || (error instanceof Error && error.message === 'model_response_invalid'),
+          teamReading = readListTeams(found.list.id, prompt => analyze(prompt, deps.signal, usage, deps.maxUsd ?? 1, 'buyer_team_read').then(String), {
+            share: { usd: (deps.maxUsd ?? 1) * TEAM_READ_SHARE, spent: () => stageUse.get(usage)?.buyer_team_read?.usd ?? 0, worst: prompt => modelCostUsd(TEAM_READ_MODEL, prompt + 'x'.repeat(4096), MAX_TOKENS) },
+            goOn: error => (error instanceof CompletionRejected && !(error instanceof ResearchInterrupted)) || (error instanceof Error && error.message === 'model_response_invalid'),
             signal: deps.signal, jobId: deps.jobId, within: deps.timeLeft?.() })
         }
         return found?.best ?? []

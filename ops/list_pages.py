@@ -1,9 +1,9 @@
 """The websites of a search's company list, for the team read (web/lib/search/team-read.ts; #1910, #2406, #2550).
 
 Each listed company that has its own website is read through company_pages.read_site and kept whole in its cache, and the search
-gets the companies one at a time as their sites are read, best listed first. The search checks what the model read on those pages
-and sends each company's people and addresses back; they are kept beside the pages under the site's host, so the company list shows
-them and the contact crawler can join them. This runs in the search service (ops/transport_launcher.py), under the gateway's
+gets the companies one at a time as their sites are read (asked in the list's order, sent as each is done). The search checks what
+the model read on those pages and sends each company's people and addresses back; they are kept beside the pages under the site's
+host, so the company list shows them and the contact crawler can join them. Only a host this list was sent can have them kept. This runs in the search service (ops/transport_launcher.py), under the gateway's
 Python: on the company base's older TLS library about 2% of sites answered every request with a bot check.
 
 A page leaves this host without its scripts, styles and comments, which the search's page reader never shows (web/lib/page-markup.ts
@@ -19,6 +19,7 @@ import json
 import os
 import re
 import sqlite3
+import sys
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -65,13 +66,22 @@ def text(value, most):
 
 
 class Store:
-    """The page cache, and beside it in the same file each site's last checked team read, one row a host."""
+    """The page cache, and beside it in the same file each site's last checked team read, one row a host, and the hosts each list
+    was sent."""
 
     def __init__(self, path):
         self.pages = company_pages.Cache(path)
         self.db = self.pages.db
         self.db.execute('create table if not exists team_reads (host text primary key, read_at integer not null, people text not null, '
                         'emails text not null) without rowid')
+        self.db.execute('create table if not exists sent (list text not null, host text not null, primary key (list, host)) without rowid')
+
+    def mark_sent(self, key, host):
+        with self.db:
+            self.db.execute('insert or ignore into sent values (?, ?)', (key, host))
+
+    def was_sent(self, key, host):
+        return self.db.execute('select 1 from sent where list = ? and host = ?', (key, host)).fetchone() is not None
 
     def site(self, host, now):
         got = self.pages.get(host)
@@ -93,8 +103,9 @@ class Store:
 
 
 async def read_list(rows, fetch, store, now=time.time):
-    """(row, read) for each listed company with its own website, as its site is read. Sites are asked best listed first; a site
-    read recently comes from the cache, and one website listed twice is read once.
+    """(row, read) for each listed company with its own website, as its site is read. Sites are asked in the list's order; a site
+    read recently comes from the cache, and one website listed twice is read once and sent once, for the first company listed
+    with it (the list shows its read on each).
 
     A site holds its place among the SITES_AT_ONCE until the caller has taken its read, so a caller that takes them slowly (the
     search waits for the model) slows the reading instead of piling pages up in memory."""
@@ -107,10 +118,15 @@ async def read_list(rows, fetch, store, now=time.time):
 
     async def site(host, listed):
         async with gate:
-            read = store.site(host, int(now()))
-            if read is None:
-                read = await company_pages.read_site(listed[0]['website'], fetch)
-                store.pages.put(host, read, int(now()))
+            read = None
+            try:
+                read = store.site(host, int(now()))
+                if read is None:
+                    read = await company_pages.read_site(listed[0]['website'], fetch)
+                    store.pages.put(host, read, int(now()))
+            except Exception as error:  # a cache that cannot be written (a full disk) costs this site, not the rest of the list
+                print(f'list_pages: a site was not read or kept: {type(error).__name__}', file=sys.stderr)
+                read = read or {'status': 'failed', 'url': listed[0]['website'], 'pages': []}
             taken = asyncio.Event()
             await done.put((listed, read, taken))
             await taken.wait()
@@ -120,8 +136,7 @@ async def read_list(rows, fetch, store, now=time.time):
         for _ in work:
             listed, read, taken = await done.get()
             try:
-                for row in listed:
-                    yield row, read
+                yield listed[0], read
             finally:
                 taken.set()
     finally:
@@ -202,6 +217,7 @@ def install(app, companies, token, store=None, web_pages=None, now=time.time):
         statuses = {}
         async with (web_pages() if web_pages else company_pages.Web(SITES_AT_ONCE)) as reader:
             async for row, read in read_list(rows, reader.fetch, opened(), now):
+                opened().mark_sent(key, site_of(row.get('website'))[1])
                 statuses[read['status']] = statuses.get(read['status'], 0) + 1
                 await answer.write((json.dumps(line(row, read), ensure_ascii=False) + '\n').encode())
         await answer.write((json.dumps({'done': True, 'sites': sum(statuses.values()), 'statuses': statuses}) + '\n').encode())
@@ -218,7 +234,7 @@ def install(app, companies, token, store=None, web_pages=None, now=time.time):
             rows = None
         if not LIST_ID.fullmatch(key) or not isinstance(rows, list) or not 1 <= len(rows) <= ROWS_SENT:
             return web.json_response({'error': 'invalid_question'}, status=400)
-        kept = [r for r in map(clean_read, rows) if r]
+        kept = [r for r in map(clean_read, rows) if r and opened().was_sent(key, r[0])]
         for host, found, emails in kept:
             opened().put_read(host, int(now()), found, emails)
         return web.json_response({'kept': len(kept)})
@@ -241,6 +257,7 @@ def with_reads(body, opened):
     except (ValueError, OSError, sqlite3.Error):
         return body
     for i, host in hosts.items():
-        if host in reads:
+        # A row whose website is not its own (a chain's) was not read: the site's people are not its people.
+        if host in reads and rows[i].get('own_site') is True:
             rows[i]['team'] = reads[host]
     return json.dumps(page, ensure_ascii=False).encode()

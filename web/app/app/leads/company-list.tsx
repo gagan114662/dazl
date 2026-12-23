@@ -13,7 +13,7 @@ const number = (n: number) => n.toLocaleString('en')
 function OnSite({ company }: { company: ListedCompany }) {
   const { people, emails } = company.team!
   const others = emails.filter(e => !people.some(p => p.email === e))
-  if (!people.length && !others.length) return <span className="block text-xs text-[var(--ink-3)]" data-testid="company-team">No names or addresses on its website</span>
+  if (!people.length && !others.length) return <span className="block text-xs text-[var(--ink-3)]" data-testid="company-team">No names or addresses on the pages dazl read</span>
   return (
     <span className="block text-xs mt-0.5" data-testid="company-team">
       On its website: {people.map(p => [p.name, p.title, p.email].filter(Boolean).join(', ')).join(' · ')}

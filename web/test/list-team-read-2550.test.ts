@@ -4,6 +4,7 @@
 // invented companies and people.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { SpendRefused } from '../lib/llm/spend-guard.ts'
 import { listedSite, readListTeams } from '../lib/search/list-team-read.ts'
 import { TEAM_READ_COMPANIES, type TeamCompany } from '../lib/search/team-read.ts'
 
@@ -28,7 +29,7 @@ const answer = (batch: TeamCompany[]) => batch.flatMap((c, i) => {
 }).join('\n')
 
 // The search host: it sends the companies' pages one line at a time and keeps what comes back.
-function host(count: number, { holdAfter = Infinity }: { holdAfter?: number } = {}) {
+function host(count: number, { holdAfter = Infinity, cut = false }: { holdAfter?: number; cut?: boolean } = {}) {
   const saved: { company_id: string; website: string; people: { name: string; email: string | null }[]; emails: string[] }[] = []
   let released = () => {}
   const firstSave = new Promise<void>(resolve => { released = resolve })
@@ -47,7 +48,7 @@ function host(count: number, { holdAfter = Infinity }: { holdAfter?: number } = 
           if (n === holdAfter) await firstSave
           stream.enqueue(new TextEncoder().encode(JSON.stringify(site(n)) + '\n'))
         }
-        stream.enqueue(new TextEncoder().encode(JSON.stringify({ done: true, sites: count, statuses: { read: count } }) + '\n'))
+        if (!cut) stream.enqueue(new TextEncoder().encode(JSON.stringify({ done: true, sites: count, statuses: { read: count } }) + '\n'))
         stream.close()
       },
     })
@@ -79,13 +80,44 @@ test('each answer\'s checked people go back to the search host before the host h
 })
 
 test('the read stops at a refused budget and at the search\'s own stop, and says which', async () => {
-  const refused = Object.assign(new Error('scan_spend_cap'), { name: 'SpendRefused' })
+  const refused = new SpendRefused('scan_spend_cap')
   let tried = 0
   const capped = await readListTeams('b'.repeat(24), async () => { tried++; throw refused }, { fetch: host(TEAM_READ_COMPANIES * 3).fetch, goOn: e => e !== refused, together: 1 })
-  assert.equal(capped.stopped, 'scan_spend_cap')
+  assert.equal(capped.stopped, 'spend_refused:scan_spend_cap')
   assert.equal(tried, 1)
   const stop = new AbortController()
   const stopped = await readListTeams('c'.repeat(24), async (_prompt, batch) => { stop.abort(); return answer(batch) }, { fetch: host(TEAM_READ_COMPANIES * 3).fetch, goOn: () => true, together: 1, signal: stop.signal })
   assert.equal(stopped.stopped, 'search_stopped')
   assert.ok(stopped.read <= TEAM_READ_COMPANIES)
+})
+
+test('a refusal ends the read only once the questions already out are answered, and their people are kept', { timeout: 10_000 }, async () => {
+  const { fetch, saved } = host(TEAM_READ_COMPANIES * 4)
+  let asked = 0, ended = false, secondOut = () => {}, answerSecond = () => {}
+  const out = new Promise<void>(resolve => { secondOut = resolve }), gate = new Promise<void>(resolve => { answerSecond = resolve })
+  const reading = readListTeams('d'.repeat(24), async (_prompt, batch) => {
+    if (asked++ === 0) { await out; throw new SpendRefused('scan_spend_cap') }
+    secondOut()
+    await gate
+    return answer(batch)
+  }, { fetch, goOn: () => false, together: 2 }).then(done => { ended = true; return done })
+  await out
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(ended, false, 'the read waits for the question still out')
+  answerSecond()
+  const done = await reading
+  assert.deepEqual([done.stopped, asked, done.read, saved.length], ['spend_refused:scan_spend_cap', 2, TEAM_READ_COMPANIES, TEAM_READ_COMPANIES])
+})
+
+test('questions asked at once together stay within the read\'s share, counting what the ones still out may cost', { timeout: 10_000 }, async () => {
+  let asked = 0
+  const done = await readListTeams('e'.repeat(24), async (_prompt, batch) => { asked++; await new Promise(resolve => setTimeout(resolve, 50)); return answer(batch) },
+    { fetch: host(TEAM_READ_COMPANIES * 6).fetch, goOn: () => false, together: 3, share: { usd: 1, spent: () => 0, worst: () => 0.4 } })
+  assert.deepEqual([asked, done.stopped], [2, 'spend_refused:team_read_share'])
+})
+
+test('a host answer that ends before its last line keeps what came and says the list was not read whole', { timeout: 10_000 }, async () => {
+  const { fetch, saved } = host(TEAM_READ_COMPANIES + 1, { cut: true })
+  const done = await readListTeams('f'.repeat(24), async (_prompt, batch) => answer(batch), { fetch, goOn: () => false, together: 1 })
+  assert.deepEqual([done.stopped, done.sites, saved.length], ['host_stream_cut', TEAM_READ_COMPANIES + 1, TEAM_READ_COMPANIES + 1])
 })
