@@ -173,7 +173,7 @@ function savedRun(t: TestContext) {
     return job
   }
   const run = (job: ReturnType<typeof start>, messages: (model: string, prompt: string) => Response, enrich = false) => runJob(db, job, {
-    master, discover: true, leadEngine: null, ...(enrich ? {} : { enrichImpl: null }),
+    master, discover: true, ...(enrich ? {} : { enrichImpl: null }),
     fetchImpl: async (input, init) => {
       if (!init?.body) return new Response(null, { status: 404 })
       assert.equal(String(input), 'https://api.anthropic.com/v1/messages')

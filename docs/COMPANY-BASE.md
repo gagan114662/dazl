@@ -93,6 +93,57 @@ Readings take about 89 MB a million domains; the annotated file about 514 MB a m
 
 Seven listed values were not one whole address and were refused. A mail server for the domain says nothing about the mailbox itself.
 
+## Reading a listed company's own pages: the accuracy set (#2550)
+
+A fixed set of companies from the base whose own pages were saved once and labelled, so any reader of those pages is scored on the
+same pages: the product's site reader (`crawlSite` in `web/lib/connectors/sitecrawl.ts`, run as crawlJob runs it, with a search's buyer
+roles when given, the strict own-card rule for a person's address and the shared-mailbox rule) and the fast read of #2550 (branch `spike/fast-company-read`: the home page and up to three team, about or contact
+pages, one small-model call for eight companies).
+
+- **Drawn:** `set-2026-12-23` holds 90 companies: three a cell, six categories by five places in five countries, chosen by a seeded
+  order among the companies with their own website in the first 400 of each list (lists are sorted best first). The held-out email quality sample is left out, so it stays unseen.
+- **Saved:** every answer the site reader asked for, robots.txt included, and every page the fast read asks for, once. 66 companies had
+  at least one readable page (366 pages); the other 24 did not answer or showed no readable page.
+- **Labelled:** from plain-text copies of the saved pages only, before any reader ran, by six Claude labellers. A label lists the
+  company's current staff the pages name (title and own address as printed), every address that reaches the company, and other
+  addresses printed there (a web designer, a platform). `check` fails if a labelled name or whole address is not printed on a saved page; it passes on this set.
+  After both readers ran, every disagreement was read against the pages. One label changed: a short first name the page also prints
+  for the same person is now an alias.
+- **Where:** on the search host, under `~/.local/share/dazl-company-base/read-accuracy/` (mode 0700). Pages, labels and rows hold names
+  and addresses, so they are never committed, attached to CI or posted. Only counts are published.
+
+```sh
+cd web
+node --experimental-strip-types --no-warnings scripts/read-accuracy.mts save <draw.json> <set-dir>     # fetches; once
+node --experimental-strip-types --no-warnings scripts/read-accuracy.mts sheets <set-dir>               # text copies to label
+node --experimental-strip-types --no-warnings scripts/read-accuracy.mts check <set-dir> <labels.jsonl>
+node --experimental-strip-types --no-warnings scripts/read-accuracy.mts old <set-dir> <rows.jsonl> [concurrency] ['role; role']
+python3 ../ops/fast_read_replay.py <fast_company_read.py> <set-dir> <rows.jsonl>                        # no fetch; model calls
+node --experimental-strip-types --no-warnings scripts/read-accuracy.mts score <set-dir> <labels.jsonl> old=<rows> fast=<rows>
+```
+
+A reader that is neither writes one JSON line a company (`company_id`, `people` [{`name`, `title`, `email`}], `emails`) and is scored by
+`score`. Replays fetch nothing and make no model call except the fast read's own, so they measure what a reader finds, not how fast. A
+replay that reports pages asked for but never saved read less than a live run would, so its scores are not comparable. The site
+reader's rows are what it finds on the pages (three people and every company mailbox), before crawlJob keeps one buyer and one company
+route for a lead.
+
+Measured 2026-12-23 on the 66 companies (site reader as of #2559; the fast read made 8 model calls, 53,679 tokens in and 5,525 out, on
+the operator's Claude plan). "Found" is the share of companies whose pages print one that the reader returned at least once; "right /
+returned" is the share of what it returned that the label holds. A title counts only where the label has one. "Not on any page" counts
+returned names and addresses no saved page prints.
+
+| Reader | Right person found | Right people / returned | Right titles | Person email found | Right person emails / returned | Right email found | Right emails / returned | Not on any page |
+|---|---|---|---|---|---|---|---|---|
+| Site reader | 8 of 45 (18%) | 10 of 10 (100%) | 7 of 8 (88%) | 0 of 9 (0%) | 0 of 0 | 42 of 53 (79%) | 46 of 46 (100%) | 0 |
+| Fast read | 33 of 45 (73%) | 57 of 58 (98%) | 40 of 47 (85%) | 3 of 9 (33%) | 5 of 6 (83%) | 37 of 53 (70%) | 40 of 41 (98%) | 0 |
+
+The fast read finds people at four times the site reader's rate, with one wrong person (a firm's name read as a person). It finds a
+company address slightly less often. Of the 12 companies where it found nobody, 8 name their people only on pages it does not open
+(mostly a legal notice page), 3 on its pages but outside its 3,500-character excerpt, and 1 by a first name only. Of the 16 where it
+found no company address, 14 print it only on pages it does not open or behind Cloudflare's address hiding, which it does not decode
+(8 of those 14 sites use it), and 2 show no text. It also reads pages without asking robots.txt; the site reader asks.
+
 ## Licence and attribution
 
 Overture's own page: https://docs.overturemaps.org/attribution/ . Places data is under CDLA Permissive 2.0 (Meta, Microsoft and others),
@@ -128,8 +179,9 @@ uses no key, no model and no paid call. A signal keeps the date its source state
 date the source does not clearly state is left out, never guessed.
 
 A signal joins a company only when both carry the same name (legal form, punctuation and a leading "the" aside) and the same
-phone number, or the same town when only one company there has that name. A name alone
-never joins: many companies share one, and a signal on the wrong company would give it a false date.
+phone number, or the same town when only one company there has that name. Rows there count as one company only when they share
+a website that carries that name; pages on a site of many businesses count as separate companies. A name alone never joins: many
+companies share one, and a signal on the wrong company would give it a false date.
 
 The first source is SEC's quarterly Form D data sets (US companies). Each original Form D a company files is one signal: `funding`
 when money was raised, `offering` when nothing is sold yet, or `acquisition` when the shares were issued to buy another company. It
@@ -137,22 +189,41 @@ is dated by SEC's filing date and carries the date of first sale when the form s
 and the filing's page on sec.gov. Investment funds and amendments are left out. A data set whose columns changed, or that gives no
 signal at all, is refused whole and not marked read. Searches do not read the signals yet; showing them on the list is a later change.
 
+SEC publishes a quarter's data set weeks after the quarter ends, so the filings made since the newest data set are read day by day
+from EDGAR's daily index: each finished day's list of filings, then each original Form D's own document, read into the same signal
+and dated by the filing day the index states. A day counts as finished once it is over in New York. A day is stored whole or not at
+all: an answer that is not a Form D document, or any error other than a missing filing, stops the run, and the next run reads that day
+again. A filing SEC no longer serves is left out. A day whose documents all answer as missing is left unread and tried again.
+
 Measured on 2026-12-23 with the four newest data sets (2025 Q4 to 2026 Q3) and the copy of release 2026-12-16.0, on the busy build box:
 
 | Filings kept | Read (s) | Join (s) | Companies given a signal | By phone | By town | Name shared in one town (left out) | No match | Outside the US | Store |
 |---|---|---|---|---|---|---|---|---|---|
-| 17,796 (13,946 funding, 3,194 offering, 656 acquisition) | 5.8 | 259 (620 MB) | 1,100 | 604 | 528 | 32 | 15,575 | 1,057 | 10 MB |
+| 17,796 (13,946 funding, 3,194 offering, 656 acquisition) | 5.8 | 192 (650 MB) | 1,098 | 604 | 527 | 33 | 15,575 | 1,057 | 10 MB |
 
 Twenty joins were drawn at random, ten by phone and ten by town. In all 20, the filing's page on sec.gov names the filer and states
 the stored date, and the company of the base has the filer's name and town. Of the 18 with a website, 15 home pages name the company,
 1 is the practice group the filer belongs to, 1 has no title and 1 refused the request. Only 273 of the signals were under 90 days
-old on that day, because the newest data set ends on 30 September. Fresher filings need SEC's daily index, a later change.
+old on that day, because the newest data set ends on 30 September.
+
+Measured the same day with every finished day since (56 days, 1 October to 22 December) and a join of all signals:
+
+| Filings kept from the days | Read (min) | Join (s) | Companies given a signal | By phone | By town | Name shared in one town (left out) | Store |
+|---|---|---|---|---|---|---|---|
+| 4,152 (3,241 funding, 749 offering, 162 acquisition) | 61 (30 MB) | 285 (690 MB) | 1,218 | 708 | 620 | 38 | 13 MB |
+
+Two filings were missing at SEC and no document was unreadable. Signals under 90 days old went from 273 to 4,425, and companies
+with one from 13 to 192. The first read of twelve weeks of days takes about an hour; after that a run reads each new day in about
+a minute. Twenty joins of the new filings were drawn at random, ten by phone and ten by town. In all 20, the filing's page on
+sec.gov names the filer and states the stored date. The company of the base has the filer's name in all 20 and its town in 18; the
+other 2 share its phone and are listed in a nearby town. Of the 17 with a website, 12 home pages name the company, 1 names only a
+product, 3 have no title and 1 refused the request.
 
 Run it as the user that runs `dazl-company-base`, one heavy job at a time (the join reads every US row of the copy):
 
 ```sh
 install -m 644 ops/company_signals.py ~/.local/share/dazl-company-base/company_signals.py
-~/.local/share/dazl-company-base/venv/bin/python ~/.local/share/dazl-company-base/company_signals.py ingest 4   # newest 4 quarters not read yet
+~/.local/share/dazl-company-base/venv/bin/python ~/.local/share/dazl-company-base/company_signals.py ingest 4   # newest 4 quarters not read yet, then each finished day since
 ~/.local/share/dazl-company-base/venv/bin/python ~/.local/share/dazl-company-base/company_signals.py join       # for the copy in use
 ~/.local/share/dazl-company-base/venv/bin/python ~/.local/share/dazl-company-base/company_signals.py report     # counts only
 ```
