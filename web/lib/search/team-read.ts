@@ -171,6 +171,8 @@ function addressPlaces(page: FoldedPage, email: string): number[] {
   return places
 }
 
+// The first word of a mail link's label ("Email Dana"), which would else read as a first name with the person's own as surname.
+const LINK_VERB = /(?<![\p{L}\p{N}])(?:e-?mail|mail|contact|message)(?=[^\S\n]+\p{Lu})/giu
 const ANY_ADDRESS = /[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+/g
 // Is the address printed in this person's own entry on the page? A list prints each person's address after their name (name,
 // title, phone, address) or, on some pages, before it: `after` says which. After: the nearest listed name before the address is
@@ -336,7 +338,7 @@ function checkCompany(company: TeamCompany, reply: Reply): TeamRead {
     // person's only when the page prints it in their own entry.
     // Every two capitalised words side by side are read as a name too, for cards run together on one line (enrich.ts). The person
     // is named as the page spells them, so their own name in capitals or with its accents is not someone else's.
-    if (pagesWith.some(pg => otherPersonFits(pg.raw, pg.raw.slice(...nameSpans(pg, person.name)[0]!), email))) return null
+    if (pagesWith.some(pg => otherPersonFits(pg.raw.replace(LINK_VERB, verb => verb.toLowerCase()), pg.raw.slice(...nameSpans(pg, person.name)[0]!), email))) return null
     const self = letters(person.name)
     const others = [...names, ...printedNames()].filter(n => !letters(n).includes(self) && fits(local, n))
     if (others.some(n => nameBound(local, n)) && !nameBound(local, person.name)) return null

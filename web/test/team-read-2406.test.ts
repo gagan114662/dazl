@@ -238,3 +238,8 @@ test('a capital dotted I does not move an address past the name printed after it
   const page = `${'İ'.repeat(30)}\nJane Doe\nx1@harbourworks.example\nJohn Roe`
   assert.equal(paired(page, 'John Roe', 'x1@harbourworks.example').people[0]!.email, null)
 })
+
+test('a mail link labelled with the person\'s first name leaves the address theirs, and a colleague\'s still is not', () => {
+  assert.equal(paired('Dana Whitlock\nOwner\nEmail Dana dana@harbourworks.example', 'Dana Whitlock', 'dana@harbourworks.example').people[0]!.email, 'dana@harbourworks.example')
+  assert.equal(paired('Dana Whitlock\nOwner\nLee Dana dana@harbourworks.example', 'Dana Whitlock', 'dana@harbourworks.example').people[0]!.email, null)
+})
