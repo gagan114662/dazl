@@ -76,7 +76,7 @@ test('#2084: status reports the wordings saved for its own search', async () => 
     assert.deepEqual(status?.outcome.wordings, [
       { text: signals[0], path: 'wording_table', negated: false },
       { text: signals[1], path: 'wording_table', negated: false },
-      { text: signals[2], path: 'unread', negated: null, note: '“Vertriebsteam wird aufgebaut”: this wording couldn\'t be turned into a search; try rewording it' },
+      { text: signals[2], path: 'unread', negated: null, note: '“Vertriebsteam wird aufgebaut”: dazl didn\'t search for this wording. Try rewording it.' },
     ])
     assert.equal(await readScanStatus(db, 'B', id), undefined)
   } finally {
@@ -95,7 +95,7 @@ test('#2084: an outcome carries the saved signal paths without changing the rest
     ['équipe commerciale en construction', 'unread', null],
   ])
   assert.equal(readings[3].note, '“Vertriebsteam wird aufgebaut”: dazl searched for this as you wrote it, but couldn\'t turn it into something it can check on each lead. Try rewording it.')
-  assert.equal(readings[4].note, '“équipe commerciale en construction”: this wording couldn\'t be turned into a search; try rewording it')
+  assert.equal(readings[4].note, '“équipe commerciale en construction”: dazl didn\'t search for this wording. Try rewording it.')
   for (const r of readings.slice(0, 3)) assert.equal(r.note, undefined)
   const record = { id: 'j1', status: 'done', error: null, candidates: 3, verified: 2, needs_review: 1, dropped: 0, lead_count: 3 }
   const plain = scanOutcome(record)
