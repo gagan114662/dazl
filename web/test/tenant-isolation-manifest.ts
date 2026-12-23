@@ -180,6 +180,8 @@ export const ROUTES: RouteEntry[] = [
   { path: 'scan', method: 'POST', auth: 'session', crossTenant: 'session-scope', role: 'operate' },
   { path: 'scan/retry', method: 'POST', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-runtime.mts' }, role: 'operate' },
   { path: 'scan/companies', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-reads-runtime.mts' }, role: 'read' },
+  { path: 'scan/companies/enrich', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/stage2-route-runtime.mts' }, role: 'read' },
+  { path: 'scan/companies/enrich', method: 'POST', auth: 'session', crossTenant: { covered: 'helpers/stage2-route-runtime.mts' }, role: 'operate' },
   { path: 'scan/companies/export', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/company-export-runtime.mts' }, role: 'export' },
   { path: 'scan/rejected', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-reads-runtime.mts' }, role: 'read' },
   { path: 'scan/sources', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'read' },
