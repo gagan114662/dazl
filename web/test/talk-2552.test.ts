@@ -16,7 +16,7 @@ import { explainLead, talkLead, talkTrouble } from '../app/app/talk/talk-words.t
 
 const master = randomBytes(32)
 const KEY = 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
-const CTX: TalkContext = { sells: 'Walk-in cooler repair for restaurants', search: 'restaurants in Ottawa opening a second location', leads: ['Harbour Street Bistro', 'Glebe Noodle House'], focus: null, draft: false }
+const CTX: TalkContext = { sells: 'Walk-in cooler repair for restaurants', search: 'restaurants in Ottawa opening a second location', leads: ['Larkmoor Bistro', 'Fennick Noodle House'], focus: null, draft: false }
 
 test('a message is taken with what the conversation shows, never with what the page says the account sells', () => {
   assert.deepEqual(talkInput({ message: '  only   Ontario ', search: CTX.search, leads: CTX.leads, focus: 2, draft: true, sells: 'something else' }),
@@ -64,7 +64,7 @@ test('reading a message is one bounded call, reserved before it is sent and sett
     assert.equal(sent.length, 1)
     assert.equal(sent[0].max_tokens, 400, 'an action, or a two-sentence answer, and no more')
     assert.match(sent[0].prompt, /What the seller sells: "Walk-in cooler repair for restaurants"/)
-    assert.match(sent[0].prompt, /1\. "Harbour Street Bistro"\n2\. "Glebe Noodle House"/)
+    assert.match(sent[0].prompt, /1\. "Larkmoor Bistro"\n2\. "Fennick Noodle House"/)
     // 10 tokens in and 10 out at $3 and $15 a million: the day and the month each hold the settled cost.
     assert.deepEqual(await settled(raw, 'T'), [['d:', 0.00018, 0.00018, 1], ['m:', 0.00018, 0.00018, 1]])
     assert.deepEqual(await interpretTurn(raw, 'T', 'hello', CTX, { fetchImpl: answering('Hello! How can I help?'), master }), { error: 'unreadable' })
@@ -81,19 +81,19 @@ test('reading a message is one bounded call, reserved before it is sent and sett
 
 // The leads route's row for a restaurant whose own news page announced a second location: no date, no contact found yet.
 const ROW = {
-  id: 'a1b2c3d4e5f6a7b8c9d0e1f2', name: '', company: 'Harbour Street Bistro', contact: null, signal: 'Opening a second location in the spring',
-  source_url: 'https://harbourstreetbistro.example/news/second-location', evidence_excerpt: 'We are opening our second location on Bank Street this spring, with a larger kitchen.',
+  id: 'a1b2c3d4e5f6a7b8c9d0e1f2', name: '', company: 'Larkmoor Bistro', contact: null, signal: 'Opening a second location in the spring',
+  source_url: 'https://larkmoorbistro.example/news/second-location', evidence_excerpt: 'We are opening our second location on Bank Street this spring, with a larger kitchen.',
   event_date: null, date_status: null, review_reason: null, fit: 8, intent: 7, why: 'A second kitchen needs cold storage installed and serviced.',
-  icp_match: null, company_domain: 'harbourstreetbistro.example', quarantined_at: null, confidence: 80, human_confirmed_at: null,
+  icp_match: null, company_domain: 'larkmoorbistro.example', quarantined_at: null, confidence: 80, human_confirmed_at: null,
 }
 
 test('"why this one?" gives the reason, the page and its words, and says what is missing', () => {
   const lead = talkLead(ROW)
-  assert.equal(explainLead(lead), 'Harbour Street Bistro: A second kitchen needs cold storage installed and serviced. harbourstreetbistro.example says: \u201cWe are opening our second location on Bank Street this spring, with a larger kitchen.\u201d No dated source. I have not found a contact for it yet.')
+  assert.equal(explainLead(lead), 'Larkmoor Bistro: A second kitchen needs cold storage installed and serviced. larkmoorbistro.example says: \u201cWe are opening our second location on Bank Street this spring, with a larger kitchen.\u201d No dated source. I have not found a contact for it yet.')
   assert.doesNotMatch(explainLead(lead), new RegExp(ROW.id), 'no record id')
   const bare = talkLead({ ...ROW, source_url: 'not a link', evidence_excerpt: 'score_value {x}', why: 'fit_rationale: strong' })
   assert.equal(bare.source, null)
-  assert.equal(explainLead(bare), 'Harbour Street Bistro: I could not put its reason in plain words. Leads shows the source. I have no source page for it. No dated source. I have not found a contact for it yet.')
+  assert.equal(explainLead(bare), 'Larkmoor Bistro: I could not put its reason in plain words. Leads shows the source. I have no source page for it. No dated source. I have not found a contact for it yet.')
 })
 
 test('a message that could not be read is said in plain words, never as its code', () => {
@@ -108,9 +108,9 @@ test('a message that could not be read is said in plain words, never as its code
 // Review of #2552: "nothing is sent without approval", and the model reads "send it" beside company names taken from public
 // pages. Its reading of send is acted on alone only for the person's own short command; anything else shows the button.
 test('"send it" is taken on the model\'s reading alone only as a short command that names no lead and no number', () => {
-  const leads = ['Harbour Street Bistro', 'Glebe Noodle House']
+  const leads = ['Larkmoor Bistro', 'Fennick Noodle House']
   for (const said of ['send it', 'Yes, send it now', 'envoie-le', 'Go ahead and send']) assert.equal(sendAsSaid(said, leads), true, said)
-  for (const said of ['send it to Glebe Noodle House', 'why is 2 a fit?', 'send it to harbour street   bistro', 'send it, then write to the other ones on the list', '']) {
+  for (const said of ['send it to Fennick Noodle House', 'why is 2 a fit?', 'send it to larkmoor   bistro', 'send it, then write to the other ones on the list', '']) {
     assert.equal(sendAsSaid(said, leads), false, said)
   }
 })

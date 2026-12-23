@@ -63,14 +63,14 @@ const LONG = 'The Valley Heritage Mill Restaurant, Banquet Hall, Bakery and Cate
 // Fictional companies on reserved .example domains; a company inbox, never a person's.
 const lead = (id, company, host, o = {}) => ({ id, name: '', company, contact: null, signal: `${company} is opening a second location`, source_url: `https://${host}/news/second-location`, score: 70, evidence_excerpt: `${company} is opening its second location this spring, with a larger kitchen.`, event_date: null, date_status: null, confidence: 80, review_reason: null, company_domain: host, human_confirmed_at: null, human_confirmed_from: null, fit: 8, intent: 7, action: 6, why: 'A second kitchen needs cold storage installed and serviced.', signals: null, icp_match: null, quarantined_at: null, ...o })
 const LEADS = [
-  lead(L1, 'Harbour Street Bistro', 'harbourstreetbistro.example'),
-  lead(L2, 'Glebe Noodle House', 'glebenoodles.example', { contact: 'hello@glebenoodles.example', event_date: '2026-11-30', day_verified: true }),
-  lead(L3, 'Rideau Grill', 'rideaugrill.example', { review_reason: 'quote_unconfirmed' }),
+  lead(L1, 'Larkmoor Bistro', 'larkmoorbistro.example'),
+  lead(L2, 'Fennick Noodle House', 'fennicknoodles.example', { contact: 'hello@fennicknoodles.example', event_date: '2026-11-30', day_verified: true }),
+  lead(L3, 'Ostrel Grill', 'ostrelgrill.example', { review_reason: 'quote_unconfirmed' }),
   lead(L4, LONG, 'valleyheritagemill.example'),
 ]
 const COMPANY = (n, name, city) => ({ id: `c${n}`, name, category: 'restaurant', website: `https://${name.toLowerCase().replace(/[^a-z]+/g, '')}.example`, own_site: true, listed_email: null, listed_phone: n % 2 ? '+1 613 555 01' + String(n).padStart(2, '0') : null, address: null, city, region: 'CA-ON', country: 'CA', locations: 1, sources: ['overture'] })
-const COMPANIES = ['Harbour Street Bistro', 'Glebe Noodle House', 'Rideau Grill', 'Byward Table', 'Elgin Street Diner', 'Westboro Kitchen'].map((n, i) => COMPANY(i + 1, n, 'Ottawa'))
-const DRAFT = { id: 'm1', lead_id: L2, to_email: 'hello@glebenoodles.example', subject: 'Cold storage for your second kitchen', body: 'Hello,\n\nCongratulations on the second location. We repair and service walk-in coolers for restaurants.\n\nWould a short call next week help?', send_footer: 'Cold Line Service\n100 Example Road, Ottawa, ON\nTo stop these emails, reply "unsubscribe".', status: 'draft', draft_revision: 3 }
+const COMPANIES = ['Larkmoor Bistro', 'Fennick Noodle House', 'Ostrel Grill', 'Quenby Table', 'Varrow Diner', 'Tamsett Kitchen'].map((n, i) => COMPANY(i + 1, n, 'Ottawa'))
+const DRAFT = { id: 'm1', lead_id: L2, to_email: 'hello@fennicknoodles.example', subject: 'Cold storage for your second kitchen', body: 'Hello,\n\nCongratulations on the second location. We repair and service walk-in coolers for restaurants.\n\nWould a short call next week help?', send_footer: 'Cold Line Service\n100 Example Road, Ottawa, ON\nTo stop these emails, reply "unsubscribe".', status: 'draft', draft_revision: 3 }
 
 const shots = process.env.SHOTS
 const b = await chromium.launch(process.env.DAZL_UI_CHROMIUM ? { executablePath: process.env.DAZL_UI_CHROMIUM } : {})
@@ -186,21 +186,21 @@ await scene('returning account', { sells: SAVED }, async ({ page, log, s, shot, 
   const firstCompanies = Date.now() - sent
   assert.ok(firstCompanies < 5000, `the first companies appear within seconds (${firstCompanies} ms)`)
   assert.deepEqual(s.scans, [{ offer: SAVED, query: OTTAWA }])
-  for (const n of ['Harbour Street Bistro', 'Byward Table', 'Elgin Street Diner']) await log.getByText(n).first().waitFor()
-  assert.equal(await log.getByText('Westboro Kitchen').count(), 0, 'five companies, not the whole list')
+  for (const n of ['Larkmoor Bistro', 'Quenby Table', 'Varrow Diner']) await log.getByText(n).first().waitFor()
+  assert.equal(await log.getByText('Tamsett Kitchen').count(), 0, 'five companies, not the whole list')
   assert.match(await log.locator('li.talk-dazl', { has: page.locator('.talk-companies') }).innerText(), /Business listings: Overture Maps Foundation, overturemaps\.org, release 2026-11\.[\s\S]*OpenStreetMap contributors/, 'the listings are credited as on Leads')
   await log.getByText('I found companies with a reason to reach out:').waitFor({ timeout: 15000 })
   const leads = log.locator('.talk-leads > li')
   assert.equal(await leads.count(), 3, 'the lead kept for a closer look is not listed as ready')
-  assert.match(await leads.nth(0).innerText(), /Harbour Street Bistro[\s\S]*A second kitchen needs cold storage[\s\S]*No dated source · No contact found yet · harbourstreetbistro\.example/)
-  assert.match(await leads.nth(1).innerText(), /Glebe Noodle House[\s\S]*Date seen on the source page: 30 Nov 2026 · hello@glebenoodles\.example · glebenoodles\.example/)
+  assert.match(await leads.nth(0).innerText(), /Larkmoor Bistro[\s\S]*A second kitchen needs cold storage[\s\S]*No dated source · No contact found yet · larkmoorbistro\.example/)
+  assert.match(await leads.nth(1).innerText(), /Fennick Noodle House[\s\S]*Date seen on the source page: 30 Nov 2026 · hello@fennicknoodles\.example · fennicknoodles\.example/)
   await log.getByText('That is everything for this search.', { exact: false }).waitFor({ timeout: 15000 })
   await log.getByText('Leads also has 1 company that needs a closer look before you reach out.').waitFor()
   await shot('after-search-results-desktop')
 
   const talked = s.talk.length
   await leads.nth(0).getByRole('button', { name: 'Why this one?' }).click()
-  await log.getByText('harbourstreetbistro.example says:', { exact: false }).waitFor()
+  await log.getByText('larkmoorbistro.example says:', { exact: false }).waitFor()
   assert.match(await log.locator('li.talk-dazl').last().innerText(), /No dated source\. I have not found a contact for it yet\./)
   assert.equal(s.talk.length, talked, 'the button answers from the lead itself, with no model call')
 
@@ -208,31 +208,31 @@ await scene('returning account', { sells: SAVED }, async ({ page, log, s, shot, 
   assert.deepEqual(s.reviews, [], 'no draft on screen: nothing approved or sent')
 
   await leads.nth(0).getByRole('button', { name: 'Write to them' }).click()
-  await log.getByText('I cannot write to Harbour Street Bistro yet. No published email address to draft to yet.').waitFor()
+  await log.getByText('I cannot write to Larkmoor Bistro yet. No published email address to draft to yet.').waitFor()
   assert.deepEqual(s.drafts, [], 'a lead with no address is not drafted')
 
-  await say('write to Glebe Noodle House', 'Here is a draft to hello@glebenoodles.example.')
+  await say('write to Fennick Noodle House', 'Here is a draft to hello@fennicknoodles.example.')
   assert.deepEqual(s.drafts, [{ lead_id: L2 }])
-  assert.match(await log.locator('.talk-draft').last().innerText(), /To hello@glebenoodles\.example[\s\S]*Cold storage for your second kitchen[\s\S]*Would a short call next week help\?[\s\S]*Added when it is sent:[\s\S]*100 Example Road, Ottawa, ON/)
+  assert.match(await log.locator('.talk-draft').last().innerText(), /To hello@fennicknoodles\.example[\s\S]*Cold storage for your second kitchen[\s\S]*Would a short call next week help\?[\s\S]*Added when it is sent:[\s\S]*100 Example Road, Ottawa, ON/)
   assert.deepEqual(s.reviews, [], 'a draft on screen is not sent until they say so')
   await shot('after-draft-desktop')
   await leads.nth(0).getByRole('button', { name: 'Write to them' }).click()
-  await log.getByText('I cannot write to Harbour Street Bistro yet.', { exact: false }).nth(1).waitFor()
+  await log.getByText('I cannot write to Larkmoor Bistro yet.', { exact: false }).nth(1).waitFor()
   await say('send it', 'There is no email on screen to send yet.')
   assert.deepEqual(s.reviews, [], 'writing to another lead puts the earlier draft away: "send it" no longer sends it')
 
-  await say('write to Glebe Noodle House', 'Here is a draft to hello@glebenoodles.example.')
-  await say('send it to Glebe Noodle House', 'To send this email to hello@glebenoodles.example, press Send it below.')
+  await say('write to Fennick Noodle House', 'Here is a draft to hello@fennicknoodles.example.')
+  await say('send it to Fennick Noodle House', 'To send this email to hello@fennicknoodles.example, press Send it below.')
   assert.deepEqual(s.reviews, [], 'a send message that names a lead is not acted on alone: the draft is shown with its button')
   const draft = log.locator('.talk-draft').last()
-  await say('send it', 'Sent to hello@glebenoodles.example.')
+  await say('send it', 'Sent to hello@fennicknoodles.example.')
   assert.deepEqual(s.reviews, ['approve:3', 'send:3'], 'the shown words are approved, then sent')
   assert.equal(await draft.getByRole('button', { name: 'Send it' }).count(), 0, 'a sent draft offers no second send')
 
   await say('only Ontario', `I am looking for: ${ONTARIO}.`)
   const refine = s.talk.at(-1)
   assert.equal(refine.search, OTTAWA)
-  assert.deepEqual(refine.leads, ['Harbour Street Bistro', 'Glebe Noodle House', LONG.slice(0, COMPANY_MAX)], 'a long name is sent cut, never refused')
+  assert.deepEqual(refine.leads, ['Larkmoor Bistro', 'Fennick Noodle House', LONG.slice(0, COMPANY_MAX)], 'a long name is sent cut, never refused')
   assert.deepEqual(s.scans.at(-1), { offer: SAVED, query: ONTARIO })
 
   await say('and only ones with a patio', 'One search runs at a time. I will look for this as soon as the current one ends:')
@@ -250,7 +250,7 @@ await scene('returning account', { sells: SAVED }, async ({ page, log, s, shot, 
 
   await page.reload({ waitUntil: 'networkidle' })
   await log.getByText(`I am looking for: ${ONTARIO}.`).waitFor()
-  assert.ok(await log.getByText('Sent to hello@glebenoodles.example.').isVisible(), 'the thread comes back after a reload')
+  assert.ok(await log.getByText('Sent to hello@fennicknoodles.example.').isVisible(), 'the thread comes back after a reload')
   s.tenant = 't2'
   await page.reload({ waitUntil: 'networkidle' })
   assert.equal(await log.count(), 0, 'another workspace on the same tab never reads this thread')
