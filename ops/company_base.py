@@ -19,6 +19,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import unicodedata
 from pathlib import Path
@@ -34,6 +35,7 @@ MAX_PAGE = 400
 TREE_BYTES = 24_000     # the category question must fit the gateway's 32,000 byte prompt with the brief
 STORE_BYTES = 2_000_000_000
 CHAIN_SITES = 5         # a name or website with this many addresses in the result is a chain, for a search that wants independents
+SITES_KEPT = 100_000     # companies whose site contacts are kept read in memory, the oldest read going first
 COPY_FREE_BYTES = 8_000_000_000  # what must be free before a copy starts: the old one stays until the new one is complete
 NOTICE_TEXT = 'Overture Maps Foundation, overturemaps.org'
 ID = re.compile(r'[0-9a-f]{24}')
@@ -306,10 +308,12 @@ def read_places(c, table, spec):
 class Base:
     """The lists on disk and the release they are read from."""
 
-    def __init__(self, folder=None, read=None):
+    def __init__(self, folder=None, read=None, pages=None):
         self.folder = Path(folder or home())
         self.lists = self.folder / 'lists'
         self.read = read or self.read_source
+        self.pages = pages  # the page cache: pages(host) gives the raw HTML of each page of the company's own site read, else []
+        self.read_sites, self.reading_sites = {}, threading.Lock()
 
     def release(self):
         try:
@@ -357,7 +361,28 @@ class Base:
             os.utime(path)  # a list somebody still opens is kept longest
         except FileNotFoundError:
             raise Unusable('list_not_kept') from None
-        return {**head, 'offset': offset, 'rows': rows}
+        return {**head, 'offset': offset, 'rows': [{**r, 'site': self.site(r)} for r in rows]}
+
+    def site(self, row):
+        """The contacts the company's own website publishes, as its cached pages show them (#2550), or None when none is cached.
+        A row whose website is a page about it on another site has none: that site's contacts are not the company's."""
+        host = site_of(row.get('website'))[1] if row.get('own_site') else None
+        if not host or self.pages is None:
+            return None
+        from contact_crawler import site_contacts  # it imports this module, so not at the top
+        pages = self.pages.pages(host)
+        # Reading a cached page takes about 14 ms (209 KB on average, measured on real company pages), so each company's pages are read
+        # once while they stay the same, not again for every page of the list and every download.
+        key = (host, tuple((p['url'], p['read_at']) for p in pages))
+        with self.reading_sites:  # pages are answered on several threads at once
+            if key in self.read_sites:
+                return self.read_sites[key]
+        found = site_contacts(host, pages)
+        with self.reading_sites:
+            if len(self.read_sites) >= SITES_KEPT:
+                self.read_sites.pop(next(iter(self.read_sites)))
+            self.read_sites[key] = found
+        return found
 
     def trim(self, keep, most=STORE_BYTES):
         files = sorted(((p.stat().st_mtime, p.stat().st_size, p) for p in self.lists.glob('*.gz')), reverse=True)

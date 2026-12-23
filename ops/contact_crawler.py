@@ -406,9 +406,10 @@ def folded(text):
     return company_base.folded(text)
 
 
-def read_page(html, url, site, also=()):
+def read_page(html, url, site, also=(), named=True):
     """The contacts one page shows. site: the company's listed website host (also: another host of the same company, where its home
-    page moved); an address on another domain is kept but not as the company's own."""
+    page moved); an address on another domain is kept but not as the company's own. named=False reads no people: they take a third
+    of the time."""
     reader = parse(html)
     found = emails(reader)
     numbers = [phone(t) for t in reader.tel]
@@ -430,7 +431,7 @@ def read_page(html, url, site, also=()):
         if n and not any(same_number(n['dial'], p['dial']) for p in phones):
             phones.append({**n, 'page': url})
     return {'emails': [{'address': a, 'own': a in own, 'page': url} for a in found], 'phones': phones,
-            'people': [{**p, 'page': url} for p in people(reader, site, own)]}
+            'people': [{**p, 'page': url} for p in people(reader, site, own)] if named else []}
 
 
 def same_number(a, b):
@@ -642,6 +643,22 @@ async def read_site(host, website, fetch, sleep=asyncio.sleep):
     except Stop as stop:
         return {'status': stop.status, 'pages': state['pages'], 'final_host': final_host, 'contacts': None}
     return {'status': 'read', 'pages': state['pages'], 'final_host': final_host, 'contacts': contacts}
+
+
+def site_contacts(host, pages):
+    """What a company's own pages publish, for its row in a search's list: the addresses on its own domain and its phones, each with
+    the page that shows it, and the day its newest page was read. pages: the page cache's raw HTML for the company ({url, html,
+    read_at}). None when none of its pages is cached."""
+    if not pages:
+        return None
+    found = {'emails': [], 'phones': [], 'people': []}
+    for page in pages:
+        landed = (urlsplit(page['url']).hostname or '').removeprefix('www.')
+        if landed == host or same_owner(host, landed):  # a page on another owner's site says nothing about this company
+            merge(found, read_page(page['html'], page['url'], host, also=(landed,), named=False))
+    return {'emails': [{'address': e['address'], 'page': e['page']} for e in found['emails'] if e['own']],
+            'phones': [{'number': n['number'], 'page': n['page']} for n in found['phones']],
+            'read': time.strftime('%Y-%m-%d', time.gmtime(max(int(page['read_at']) for page in pages)))}
 
 
 # ---- the internet, public addresses only --------------------------------------------------------------------------------------
