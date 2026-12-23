@@ -33,7 +33,7 @@ const UNKNOWN_LINE = 'Could not confirm whether reply reading is on. Reload the 
 function readingLine(incoming: Incoming, consent: Consent | null, signIn: MailboxStatus['sign_in']): string {
   if (!consent?.accepted) return 'Reading replies: off. dazl reads nothing in this mailbox until you turn reply reading on.'
   // the same sentence the Inbox shows: what happened, what is on hold, what to do
-  const problem = imapProblemLine(incoming.state, signIn ?? 'app_password')
+  const problem = imapProblemLine(incoming.state, signIn)
   if (problem) return problem
   return incoming.read_at ? `Reading replies: on. Last read ${new Date(incoming.read_at * 1000).toLocaleString()}.` : 'Reading replies: on. The first read has not happened yet.'
 }

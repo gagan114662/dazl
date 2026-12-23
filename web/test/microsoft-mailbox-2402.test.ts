@@ -6,8 +6,9 @@
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { sqliteDb } from '../lib/db/client.ts'
-import { completeMicrosoftSignIn, microsoftConfigured, MicrosoftSignInError, MICROSOFT_IMAP_SCOPE, MICROSOFT_SMTP_SCOPE, startMicrosoftSignIn } from '../lib/email/microsoft-sign-in.ts'
-import { ownMailboxSignIn, saveMicrosoftMailbox, smtpMailboxStatus, imapMailboxStatus } from '../lib/email/smtp-store.ts'
+import { completeMicrosoftSignIn, microsoftAccessToken, microsoftConfigured, MicrosoftSignInError, MICROSOFT_IMAP_SCOPE, MICROSOFT_SMTP_SCOPE, startMicrosoftSignIn } from '../lib/email/microsoft-sign-in.ts'
+import { disconnectSmtpMailbox, microsoftCredentialContext, ownMailboxSignIn, removeImapSettings, savedIncoming, saveMicrosoftMailbox, smtpMailboxStatus, imapMailboxStatus } from '../lib/email/smtp-store.ts'
+import { decryptSecret } from '../lib/secrets.ts'
 import { openImap, ImapError, type ImapDial } from '../lib/email/imap-client.ts'
 import { syncImapReplies } from '../lib/email/imap-monitor.ts'
 import type { SendingTransport, SmtpOptions } from '../lib/email/smtp-connect.ts'
@@ -57,9 +58,11 @@ function microsoftImap(mail: Mail[], token = ACCESS, user = ADDRESS) {
 }
 
 // The outgoing server's sign-in check, as nodemailer's verify() makes it: records what it was given to sign in with.
-function smtpCheck(accepts: boolean) {
+// false: the server refuses the token, as nodemailer reports it; 'down': the connection fails before any sign-in.
+function smtpCheck(accepts: boolean | 'down') {
   const seen: SmtpOptions[] = []
-  return { seen, connect: (options: SmtpOptions) => { seen.push(options); return { verify: async () => { if (!accepts) throw Object.assign(new Error('535 5.7.139 Authentication unsuccessful'), { code: 'EAUTH' }); return true }, close: () => {} } } }
+  const refusal = accepts === 'down' ? Object.assign(new Error('Connection timeout'), { code: 'ETIMEDOUT' }) : Object.assign(new Error('535 5.7.139 Authentication unsuccessful'), { code: 'EAUTH', responseCode: 535 })
+  return { seen, connect: (options: SmtpOptions) => { seen.push(options); return { verify: async () => { if (accepts !== true) throw refusal; return true }, close: () => {} } } }
 }
 
 function signInDb() {
@@ -142,21 +145,26 @@ test('#2402 the return from Microsoft saves the mailbox only after its outgoing 
 })
 
 test('#2402 a sign-in another workspace started, a refused code, sending not granted or an outgoing server that refuses the token saves nothing; a refused incoming server saves the mailbox for sending only', async () => {
-  const fails = async (answer: Parameters<typeof tokenEndpoint>[0], smtpAccepts: boolean, failure: string, startedBy = 'A') => {
+  const fails = async (answer: Parameters<typeof tokenEndpoint>[0], smtpAccepts: boolean | 'down', failure: string, startedBy = 'A', returnedAt = NOW) => {
     const { db, state } = signInDb()
     const ms = tokenEndpoint(answer)
     const deps = { env: ENV, fetchImpl: ms.fetchImpl, master, now: NOW, lookup, smtpConnect: smtpCheck(smtpAccepts).connect, imap: { dial: microsoftImap([]).dial } }
     const started = state(await startMicrosoftSignIn(db, startedBy, deps))
-    await assert.rejects(completeMicrosoftSignIn(db, 'A', 'code', started, deps), (e: unknown) => e instanceof MicrosoftSignInError && e.failure === failure, failure)
+    await assert.rejects(completeMicrosoftSignIn(db, 'A', 'code', started, { ...deps, now: returnedAt }), (e: unknown) => e instanceof MicrosoftSignInError && e.failure === failure, failure)
     assert.deepEqual(db.prepare('SELECT id FROM mailbox_connections').all(), [], failure)
   }
   await fails(() => granted(), true, 'state', 'B')
+  await fails(() => granted(), true, 'state', 'A', NOW + 601) // the ten minutes ran out
   await fails(() => invalidGrant, true, 'refused')
   await fails(() => granted({ scope: MICROSOFT_IMAP_SCOPE }), true, 'refused')
   await fails(() => granted({ refresh_token: undefined }), true, 'refused')
   await fails(() => granted({ id_token: idToken({ tid: WORK_TENANT, preferred_username: 'pat' }) }), true, 'no_address')
   await fails(() => granted(), false, 'smtp_refused')
+  // an outgoing server that cannot be reached is not one that refused: nobody is told to ask an administrator
+  await fails(() => granted(), 'down', 'unavailable')
   await fails(() => ({ status: 503, body: { error: 'temporarily_unavailable' } }), true, 'unavailable')
+  // Microsoft refusing this server's own app (a wrong or expired client secret) is the server's set-up, not the person's
+  await fails(() => ({ status: 401, body: { error: 'invalid_client', error_description: 'AADSTS7000222: The provided client secret keys are expired.', error_codes: [7000222] } }), true, 'config')
 
   // IMAP turned off for the mailbox: it is saved, sending only, with no incoming server
   const { db, store, state } = signInDb()
@@ -211,6 +219,48 @@ test('#2402 an approved email leaves through Microsoft\'s outgoing server signed
   await sendOne(db, 'A', 'second@leadco.example', { smtp })
   assert.equal(relayed.length, 2)
   assert.equal((db.prepare('SELECT id FROM mailbox_connections WHERE tenant_id = ?').get('A') as { id: string }).id, id)
+})
+
+test('#2402 two uses that refresh at once both get a token, and the refresh token kept is the one the first to finish was given', async () => {
+  const { db, id } = await microsoftWorkspace()
+  let calls = 0
+  let releaseSecond!: () => void
+  const second = new Promise<void>(r => { releaseSecond = r })
+  const fetchImpl = (async () => {
+    const n = calls++
+    if (n === 1) await second
+    const body = granted({ refresh_token: n === 0 ? ROTATED : `${ROTATED}-later`, id_token: undefined }).body
+    return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
+  }) as typeof fetch
+  const deps = { env: ENV, fetchImpl, master }
+  const a = microsoftAccessToken(db, 'A', id, deps)
+  const b = microsoftAccessToken(db, 'A', id, deps)
+  assert.equal(await a, ACCESS)
+  releaseSecond()
+  assert.equal(await b, ACCESS)
+  assert.equal(calls, 2)
+  // the second one read the refresh token the first replaced, so it leaves the first one's in place
+  const sealed = (db.prepare('SELECT smtp_password_encrypted AS s FROM mailbox_connections WHERE id = ?').get(id) as { s: string }).s
+  assert.equal(decryptSecret(sealed, microsoftCredentialContext('A', id), master), ROTATED)
+})
+
+test('#2402 a Microsoft mailbox is replaced by an app-password one, stops being read when its incoming server is removed, and disconnects', async () => {
+  const { db, id } = await microsoftWorkspace()
+  const store = sqliteDb(db)
+  // an app-password save for the same address never inherits Microsoft's incoming server: it takes no app password
+  assert.equal(await savedIncoming(store, 'A', ADDRESS), null)
+  // reading off: the mailbox still sends, and nothing is read from it
+  assert.equal(await removeImapSettings(store, 'A', id), true)
+  assert.equal(await imapMailboxStatus(store, 'A'), null)
+  assert.deepEqual(readyMailbox(db, 'A'), { kind: 'smtp', email: ADDRESS })
+  // disconnecting the shown connection removes it, and no own mailbox is left to send from
+  assert.equal(await disconnectSmtpMailbox(store, 'A', id), true)
+  assert.equal(readyMailbox(db, 'A'), null)
+  // an app-password mailbox saved over a Microsoft one leaves only the app-password one
+  const again = await microsoftWorkspace()
+  const replaced = await connect(again.db)
+  assert.deepEqual(again.db.prepare("SELECT id, provider FROM mailbox_connections WHERE tenant_id = 'A'").all(), [{ id: replaced, provider: 'smtp' }])
+  assert.equal(await ownMailboxSignIn(sqliteDb(again.db), 'A'), 'app_password')
 })
 
 test('#2402 when Microsoft refuses the stored sign-in, nothing reaches the outgoing server and the send says the mailbox refused the sign-in', async () => {

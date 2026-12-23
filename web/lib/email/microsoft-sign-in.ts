@@ -19,7 +19,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { asDb, type DbLike } from '../db/client.ts'
 import { EMAIL_RE } from '../gmail/mime.ts'
 import { decryptSecret, encryptSecret } from '../secrets.ts'
-import { verifySmtpMailbox, type SmtpOptions } from './smtp-connect.ts'
+import { SmtpVerifyError, verifySmtpMailbox, type SmtpOptions } from './smtp-connect.ts'
 import { verifyImapMailbox, type ImapDeps } from './imap-client.ts'
 import { microsoftCredentialContext, saveMicrosoftMailbox } from './smtp-store.ts'
 import { SignInRefused } from './mailbox-auth.ts'
@@ -54,10 +54,11 @@ export interface MicrosoftDeps {
   imap?: ImapDeps
 }
 
-// config: the server has no Microsoft app. state: the return does not match a sign-in this workspace started.
-// refused: Microsoft refused the code or the refresh token, or did not grant sending. no_address: the account has no
-// email address. smtp_refused: Microsoft's outgoing server refused the token (on Microsoft 365 an administrator can turn
-// authenticated SMTP off for a mailbox). unavailable: Microsoft could not be reached or answered with an error of its own.
+// config: the server has no Microsoft app, or Microsoft refused the app itself (a wrong or expired client secret).
+// state: the return does not match a sign-in this workspace started. refused: Microsoft refused the code or the refresh
+// token, or did not grant sending. no_address: the account has no email address. smtp_refused: Microsoft's outgoing
+// server refused the token (on Microsoft 365 an administrator can turn authenticated SMTP off for a mailbox).
+// unavailable: Microsoft could not be reached or answered with an error of its own.
 export type MicrosoftFailure = 'config' | 'state' | 'refused' | 'no_address' | 'smtp_refused' | 'unavailable'
 export class MicrosoftSignInError extends Error {
   readonly failure: MicrosoftFailure
@@ -105,8 +106,13 @@ export async function startMicrosoftSignIn(db: DbLike, tenantId: string, deps: M
 
 type TokenAnswer = { access_token?: string; refresh_token?: string; id_token?: string; scope?: string; error?: string }
 
-// One call to Microsoft's token endpoint. A refusal (400/401: invalid_grant, a revoked consent, a disabled account) is
-// 'refused'; no answer, or any other status, is 'unavailable'. Microsoft's own words are never kept.
+// The token endpoint's error codes that mean the person's grant is gone (expired, revoked, consent withdrawn, account
+// disabled), so only signing in again helps. The app's own refusals mean the server's Microsoft app is wrong, which no
+// sign-in fixes (learn.microsoft.com/entra/identity-platform/v2-oauth2-auth-code-flow#error-codes-for-token-endpoint-errors).
+const GRANT_REFUSED = new Set(['invalid_grant', 'interaction_required', 'consent_required'])
+const APP_REFUSED = new Set(['invalid_client', 'unauthorized_client'])
+
+// One call to Microsoft's token endpoint. Microsoft's own words (error_description) are never kept or logged.
 async function token(env: MicrosoftEnv, form: Record<string, string>, deps: MicrosoftDeps): Promise<TokenAnswer> {
   const c = client(env)
   let res: Response
@@ -120,9 +126,11 @@ async function token(env: MicrosoftEnv, form: Record<string, string>, deps: Micr
   } catch {
     throw new MicrosoftSignInError('unavailable')
   }
-  if (res.status === 400 || res.status === 401) throw new MicrosoftSignInError('refused')
-  if (!res.ok) throw new MicrosoftSignInError('unavailable')
   const answer = await res.json().catch(() => null) as TokenAnswer | null
+  if (!res.ok) {
+    const code = typeof answer?.error === 'string' ? answer.error : ''
+    throw new MicrosoftSignInError(GRANT_REFUSED.has(code) ? 'refused' : APP_REFUSED.has(code) ? 'config' : 'unavailable')
+  }
   if (!answer?.access_token) throw new MicrosoftSignInError('unavailable')
   return answer
 }
@@ -159,11 +167,10 @@ export async function completeMicrosoftSignIn(db: DbLike, tenantId: string, code
   client(env)
   const store = asDb(db)
   const key = stateKey(state)
-  // read and delete together: two returns with the same state cannot both redeem it
+  // Only the return whose delete removed the state may redeem it: on Postgres two returns can both read it first.
   const row = await store.tx(function* (t) {
     const r = yield* t.get<{ tenant_id: string; verifier: string; expires_at: number | string }>('SELECT tenant_id, verifier, expires_at FROM oauth_states WHERE state_hash = ?', [key])
-    yield* t.run('DELETE FROM oauth_states WHERE state_hash = ?', [key])
-    return r
+    return (yield* t.run('DELETE FROM oauth_states WHERE state_hash = ?', [key])).changes === 1 ? r : undefined
   })
   if (!row || row.tenant_id !== tenantId || Number(row.expires_at) < nowS(deps)) throw new MicrosoftSignInError('state')
 
@@ -175,8 +182,8 @@ export async function completeMicrosoftSignIn(db: DbLike, tenantId: string, code
   const smtp = account.personal ? SMTP_PERSONAL : SMTP_WORK
   try {
     await verifySmtpMailbox({ ...smtp, username: account.email, accessToken }, { lookup: deps.lookup, connect: deps.smtpConnect })
-  } catch {
-    throw new MicrosoftSignInError('smtp_refused')
+  } catch (e) {
+    throw new MicrosoftSignInError(e instanceof SmtpVerifyError && e.refused ? 'smtp_refused' : 'unavailable')
   }
   let reading = false
   if (granted(t.scope, MICROSOFT_IMAP_SCOPE)) {

@@ -137,12 +137,6 @@ export function readyMailbox(db: Database.Database, tenantId: string): { kind: S
   return m && (m.kind === 'smtp' || m.status === 'active') ? { kind: m.kind, email: m.email } : null
 }
 
-// How one use signs in to exactly this connection: its app password, decrypted for it, or for a Microsoft mailbox a fresh
-// access token, fetched only when the connection is opened (lib/email/microsoft-sign-in.ts microsoftAccessToken).
-export type MailboxSignIn = { host: string; port: number; username: string } & MailboxAuth
-const signInFor = (db: Database.Database, tenantId: string, connectionId: string, provider: string, ciphertext: string, context: string, master: Buffer): MailboxAuth =>
-  provider === 'outlook' ? { accessToken: () => microsoftAccessToken(db, tenantId, connectionId, { master }) } : { password: decryptSecret(ciphertext, context, master) }
-
 // The SMTP sign-in for exactly this connection, for one send. A replaced or disconnected mailbox reads null.
 export function smtpCredentials(db: Database.Database, tenantId: string, connectionId: string, master = getMasterKey()): MailboxSignIn | null {
   if (!tableExists(db, 'mailbox_connections')) return null
@@ -199,6 +193,13 @@ export function imapCredentials(db: Database.Database, tenantId: string, connect
   const row = db.prepare(`SELECT provider, imap_host AS host, imap_port AS port, imap_username AS username, imap_password_encrypted AS ciphertext FROM mailbox_connections WHERE tenant_id = ? AND ${OWN_MAILBOX} AND id = ?`).get(tenantId, connectionId) as { provider: string; host: string | null; port: number | null; username: string | null; ciphertext: string | null } | undefined
   if (!row || !row.host || !row.username || (row.provider !== 'outlook' && !row.ciphertext)) return null
   return { host: row.host, port: Number(row.port), username: row.username, ...signInFor(db, tenantId, connectionId, row.provider, row.ciphertext ?? '', imapCredentialContext(tenantId, connectionId), master) }
+}
+
+// How one use signs in to exactly this connection: its app password, decrypted for it, or for a Microsoft mailbox a fresh
+// access token, fetched only when the connection is opened (lib/email/microsoft-sign-in.ts microsoftAccessToken).
+export type MailboxSignIn = { host: string; port: number; username: string } & MailboxAuth
+function signInFor(db: Database.Database, tenantId: string, connectionId: string, provider: string, ciphertext: string, context: string, master: Buffer): MailboxAuth {
+  return provider === 'outlook' ? { accessToken: () => microsoftAccessToken(db, tenantId, connectionId, { master }) } : { password: decryptSecret(ciphertext, context, master) }
 }
 
 // What a read leaves on the connection. state: 'ok', or the fixed reason the attempt failed (shown in Settings in plain

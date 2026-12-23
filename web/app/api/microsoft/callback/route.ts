@@ -22,8 +22,10 @@ export async function GET(req: NextRequest) {
     await audit(user, req, { action: 'credential.saved', resource: 'microsoft_mailbox', id: connected.id })
     return back(connected.reading ? 'connected' : 'send_only')
   } catch (e) {
-    if (e instanceof MicrosoftSignInError && e.failure !== 'unavailable') return back(e.failure)
+    const failure = e instanceof MicrosoftSignInError ? e.failure : null
+    // Microsoft unreachable, or refusing this server's own app (an expired client secret): an operator has to know.
+    if (failure && failure !== 'unavailable' && failure !== 'config') return back(failure)
     captureError(e, { source: 'route', where: '/api/microsoft/callback', method: 'GET', tenantId: user.tenantId, requestId: requestIdOf(req) })
-    return back('error')
+    return back(failure === 'config' ? 'config' : 'error')
   }
 }

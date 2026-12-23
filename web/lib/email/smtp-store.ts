@@ -79,7 +79,9 @@ export async function saveSmtpMailbox(db: Db, workspaceId: string, mailbox: Mail
 const STATUS_FIELDS = 'id, smtp_host AS host, smtp_port AS port, smtp_username AS username'
 const SMTP_ROW = `FROM mailbox_connections WHERE tenant_id = ? AND ${OWN_MAILBOX}`
 
-// One transaction: the other kind of own mailbox goes, and this one replaces any of its own kind.
+// One transaction: the other kind of own mailbox goes, and this one replaces any of its own kind. Serializable, so on
+// Postgres an app-password save and a Microsoft sign-in finishing at once cannot both commit and leave two mailboxes:
+// one fails and the person saves again.
 function upsertOwnMailbox(db: Db, workspaceId: string, provider: 'smtp' | 'outlook', values: (string | number | null)[]) {
   const same = 'lower(mailbox_connections.imap_username) = lower(excluded.imap_username) AND lower(mailbox_connections.imap_host) = lower(excluded.imap_host)'
   const keep = (column: string) => `${column} = CASE WHEN ${same} THEN mailbox_connections.${column} ELSE NULL END`
@@ -96,7 +98,7 @@ function upsertOwnMailbox(db: Db, workspaceId: string, provider: 'smtp' | 'outlo
         imap_password_encrypted = excluded.imap_password_encrypted, ${keep('imap_uidvalidity')}, ${keep('imap_last_uid')}, ${keep('imap_read_at')},
         imap_state = NULL, imap_state_at = NULL, updated_at = excluded.updated_at
     `, values)
-  })
+  }, 'serializable')
 }
 
 // A mailbox the person signed in to with Microsoft (Refs #2402), after dazl signed in to its outgoing server (and, when
@@ -151,6 +153,8 @@ export async function carriedIncoming(db: Db, workspaceId: string, username: str
 }
 
 export async function savedIncoming(db: Db, workspaceId: string, username: string): Promise<{ host: string; port: number } | null> {
+  // a Microsoft mailbox's incoming server takes no app password, so an app-password save never inherits it (Refs #2402)
+  if (await ownMailboxSignIn(db, workspaceId) !== 'app_password') return null
   const address = await imapReadingAddress(db, workspaceId)
   if (!address || address.trim().toLowerCase() !== username.trim().toLowerCase()) return null
   const saved = await imapMailboxStatus(db, workspaceId)

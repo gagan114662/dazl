@@ -16,12 +16,13 @@ export async function GET() {
   if (!user) return NextResponse.json({ error: 'Not signed in' }, { status: 401 })
   const db = await getDb()
   // imap: present only when the mailbox was saved with its incoming server (Refs #2122): where replies are read from and
-  // how the last read went. Never the sign-in. sign_in: how the mailbox was connected, an app password or Microsoft sign-in
-  // (Refs #2402); microsoft: whether this server can offer Microsoft sign-in at all.
+  // how the last read went. Never the sign-in. Refs #2402: sign_in 'microsoft' marks a mailbox connected with Microsoft
+  // sign-in, and microsoft: true says this server can offer it; both are absent otherwise, so an app-password mailbox
+  // reads as before.
   const imap = await imapMailboxStatus(db, user.tenantId)
   const mailbox = await smtpMailboxStatus(db, user.tenantId)
-  const signIn = mailbox ? await ownMailboxSignIn(db, user.tenantId) : null
-  return NextResponse.json({ mailbox: mailbox && signIn ? { ...mailbox, sign_in: signIn } : mailbox, ...(imap ? { imap } : {}), microsoft: microsoftConfigured() })
+  const microsoftMailbox = !!mailbox && await ownMailboxSignIn(db, user.tenantId) === 'microsoft'
+  return NextResponse.json({ mailbox: microsoftMailbox ? { ...mailbox, sign_in: 'microsoft' } : mailbox, ...(imap ? { imap } : {}), ...(microsoftConfigured() ? { microsoft: true } : {}) })
 }
 
 export async function PUT(req: NextRequest) {
