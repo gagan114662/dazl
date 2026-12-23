@@ -79,6 +79,29 @@ test('a listed company carries its email only as listed: no field says it is ver
   assert.equal(link.website, null)
 })
 
+// #2550: "put your crawled contacts into a search's company list rows ... only on-page, checked contacts, never guessed ones." The rows
+// are a recorded answer of ops/company_base.py over its page cache of company-published pages (test/fixtures/company-site-2550.json).
+test('a listed company carries the contacts its own website publishes, each with its page and the day it was read, and no other', async () => {
+  const site = JSON.parse(readFileSync(new URL('./fixtures/company-site-2550.json', import.meta.url), 'utf8')) as { id: string; rows: Record<string, unknown>[] }
+  const rows = (await companyPage(site.id, 0, 50, async () => Response.json({ rows: site.rows })))!
+  assert.deepEqual(rows.map(r => [r.name, r.site]), [
+    ['Beispiel Metall', { emails: [{ address: 'info@beispiel-metall.example', page: 'https://www.beispiel-metall.example/impressum/' }],
+      phones: [{ number: '+49 (0) 3600 / 46 77 – 0', page: 'https://www.beispiel-metall.example/impressum/' }], read: '2026-12-23' }],
+    ['Hotel', { emails: [{ address: 'stay@hotel.example', page: 'https://hotel.example/contact' }], phones: [{ number: '01803 555 225', page: 'https://hotel.example/contact' }], read: '2026-12-22' }],
+    ['Erosion Control', { emails: [{ address: 'office@erosion.example', page: 'https://www.erosion.example/' }], phones: [{ number: '4035550022', page: 'https://www.erosion.example/' }], read: '2026-12-23' }],
+    ['Not Read', null],
+  ])
+  // An answer that put another firm's address, or a contact from a page on another site (one of the same name under another ending
+  // included: no proof of one owner), on a row shows neither; a page of its own site read over http, where only http answers, is its
+  // own. One whose read day is not a day shows no site contacts at all.
+  const hotel = (read: string) => companyPage(site.id, 0, 1, async () => Response.json({ rows: [{ ...site.rows[1], site: { read,
+    emails: [{ address: 'bookings@partner-agency.example', page: 'https://hotel.example/contact' }, { address: 'stay@hotel.example', page: 'https://elsewhere.example/' },
+      { address: 'stay@hotel.example', page: 'https://www.hotel.test/contact' }, { address: 'stay@hotel.example', page: 'http://hotel.example/contact' }],
+    phones: [{ number: '01803 555 225', page: 'https://elsewhere.example/' }, { number: '01803 555 225', page: 'https://hotel.test/' }] } }] }))
+  assert.deepEqual((await hotel('2026-12-22'))![0].site, { emails: [{ address: 'stay@hotel.example', page: 'http://hotel.example/contact' }], phones: [], read: '2026-12-22' })
+  assert.equal((await hotel('yesterday'))![0].site, null)
+})
+
 const LIST: CompanyList = { id: 'ab'.repeat(12), release: '2026-12-16.0', total: 1389, kept: 1389, with_website: 998, with_email: 473, places: ['Hamilton, Ontario, Canada'], kinds: ['property_management'] }
 const JOB = 'a'.repeat(24)
 const seed = () => {

@@ -20,8 +20,19 @@ unchecked. Ready keeps its own rules (`web/lib/scan`). The research then works t
 7. `GET /api/scan/companies/export` downloads every company the list keeps as one CSV file (#2550), with the email and phone as listed
    and unchecked. It reads the whole list in one answer (`GET /companies/{id}/rows`: the kept file as it is, still compressed). A page
    re-reads the list from its start, so reading a whole list in pages takes time that grows with its square: 92,122 companies took
-   33 s in pages and 2.8 s in one answer, on the search host (2026-12-23). A search host without that answer is read in pages of 400.
+   33 s in pages and 2.8 s in one answer, on the search host (2026-12-23). A service with a page cache (item 8) sends each row joined
+   with its website contacts instead, compressed again as it is read and sent at least once a second. A search host without that
+   answer is read in pages of 400.
    An answer that fails part-way breaks the download instead of leaving it shorter than the list.
+8. Each company of a page and of the download carries what its own website publishes (#2550): the emails at its own domain and the
+   phones its pages show, each with the page it is on, and the day the site was read (UTC). `ops/company_base.py` reads them from a page
+   cache of raw HTML through `site_contacts` in `ops/contact_crawler.py` and fetches nothing itself. The service opens the cache at
+   `DAZL_COMPANY_PAGES`, by default `~/.local/share/dazl-company-base/pages.sqlite`; its folder needs `company_pages.py` and
+   `contact_crawler.py` beside `company_base.py`, and the host needs the `publicsuffix` package. Until something fills that cache
+   (`company_pages.read_site`, then `Cache.put`) a company shows none. A company listed by a page further into a site than its
+   front page shows none unless the site carries its name or listed email. A row carries at most 20 emails and 20 phones. The web keeps an email only at the company's own registrable
+   domain and anything only from a page on that domain (over https, or http where only http answers); a same name under another ending
+   is another owner. Reading takes about 14 ms a page; the answer for each site is kept in memory for the last 100,000 sites read.
 
 ## Where it runs, and why
 
@@ -232,12 +243,16 @@ OpenStreetMap data. Boundaries come from OpenStreetMap (ODbL). The credit is und
 
 ## Install
 
-Search host (dazl-box), as the user that runs `dazl-buyer-gateway`, from a checkout of the release:
+Search host (dazl-box), as the user that runs `dazl-buyer-gateway`, from a checkout of the release. The service opens its page cache
+through `company_pages.py` and reads it through `contact_crawler.py`, so all three files go in its folder; without them it stops at
+start. The host also needs Ubuntu's `publicsuffix` package, which `company_pages.py` reads to tell who owns a site.
 
 ```sh
 python3 -m venv ~/.local/share/dazl-company-base/venv
 ~/.local/share/dazl-company-base/venv/bin/pip install duckdb==2.0.1 aiohttp
 install -m 644 ops/company_base.py ~/.local/share/dazl-company-base/company_base.py
+install -m 644 ops/company_pages.py ~/.local/share/dazl-company-base/company_pages.py
+install -m 644 ops/contact_crawler.py ~/.local/share/dazl-company-base/contact_crawler.py
 install -m 644 ops/dazl-company-base*.service ops/dazl-company-base-refresh.timer ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user start --no-block dazl-company-base-refresh.service   # about 20 minutes, once
@@ -249,8 +264,9 @@ Then move both gateway services to this release, with no search running: `dazl-b
 `/companies` on) and `dazl-buyer-agent-gateway` (`ops/hermes_buyer_gateway.py`, which answers `buyer_company_kinds`). Until both are
 moved, searches work as before without a list.
 
-A release that changes `ops/company_base.py` or `ops/transport_launcher.py` needs both installed and restarted the same way:
-`install` the file as above and `systemctl --user restart dazl-company-base.service`, then move `dazl-buyer-gateway` with no search
+A release that changes `ops/company_base.py`, `ops/company_pages.py`, `ops/contact_crawler.py` or `ops/transport_launcher.py` needs
+them installed and restarted the same way: `install` the three company base files as above and
+`systemctl --user restart dazl-company-base.service`, then move `dazl-buyer-gateway` with no search
 running. `curl -s 127.0.0.1:48903/companies/000000000000000000000000/rows` answers `{"error": "list_not_kept"}` once both have the
 whole-list answer, and `404: Not Found` before; until then a download is read in pages.
 
