@@ -16,6 +16,7 @@ const HOLD: Record<string, string> = {
   followups_off: 'the follow-ups switch is off',
   uncertain_send: 'an earlier send has an unknown result - check your Gmail Sent folder first',
   gmail_or_identity: 'Gmail or your sender details need attention',
+  reply_reading_unavailable: 'reply reading is unavailable',
   sequence: 'this lead is in a sequence, which sends instead',
   authority_unreadable: 'the safety check is temporarily unavailable',
   undeliverable: 'this address can’t receive email',
@@ -118,7 +119,7 @@ export default function FollowupsClient() {
       {error && <p className="text-[#111] text-sm border-l-2 border-[#111] pl-3" role="status">{error}</p>}
       {data && followupAsk(data) === 'connect' && (
         <div className="mb-6">
-          <GmailGate intro="Automatic follow-ups need reply access. New Gmail connections only allow sending." />
+          <GmailGate intro="Automatic follow-ups need reply access. New Gmail connections only allow sending." ownMailboxNote="Automatic follow-ups to people who replied are not sent from this mailbox. Answer them from your own email." />
         </div>
       )}
       {data && followupAsk(data) === 'switch' && (

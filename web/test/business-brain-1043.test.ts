@@ -1,6 +1,7 @@
 // #1043: "Your business" sections, built only from what is stored, with honest provenance.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { businessSections, profilePayload, type BrainProfile, type ProfileForm } from '../lib/business-brain.ts'
 import type { Icp } from '../lib/scan/icp.ts'
 
@@ -68,4 +69,14 @@ test('#1043 council: "from your site" needs the quote found on the page and rese
   const moved = businessSections({ ...profile, website: 'https://newsite.example' }, null, null).flatMap(x => x.items)
   assert.ok(!moved.some(i => i.source.kind === 'site'))
   assert.ok(!moved.some(i => i.text === 'Office manager'), 'research about another site is not shown as known')
+})
+
+test('#1728: a profile filled in from the website and saved without page links is never told the website was not read', () => {
+  // "Read from my website" fills the form and Save keeps the text, not a page per item, so no item has a site source
+  const saved = profilePayload(null, form({ summary: 'Dental practices', who: ['Practice owner'] }))
+  assert.ok('body' in saved)
+  assert.ok(!businessSections(saved.body as BrainProfile, null, null).some(s => s.items.some(i => i.source.kind === 'site')))
+  const page = readFileSync(new URL('../app/app/business/business-client.tsx', import.meta.url), 'utf8')
+  assert.doesNotMatch(page, /has not read your website/)
+  assert.match(page, /Nothing here links to a page on your website\./)
 })

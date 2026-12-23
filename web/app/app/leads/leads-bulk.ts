@@ -8,8 +8,8 @@ export const BULK_MAX = 20
 
 // state says what is known: done, already (the CRM had it: nothing was sent), failed (nothing changed) or unknown (the
 // change may or may not have happened: the person has to look before trying again).
-export type BulkResult = { ok: boolean; text: string; stop?: boolean; state?: 'done' | 'already' | 'failed' | 'unknown' }
-export type BulkAct = (leadId: string) => Promise<BulkResult>
+export type BulkResult = { ok: boolean; text: string; stop?: boolean; state?: 'done' | 'already' | 'failed' | 'unknown'; kind?: BulkKind }
+export type BulkAct = (leadId: string, reason?: string) => Promise<BulkResult>
 export type BulkKind = 'reject' | 'push'
 export type BulkActions = Partial<Record<BulkKind, BulkAct>>
 export interface BulkOutcome { results: Record<string, BulkResult>; done: string[]; failed: string[]; notRun: string[]; stopped: string | null }
@@ -80,13 +80,14 @@ function blocked(status: number, body: { error?: unknown } | null): BulkResult |
 const post = (request: typeof fetch, url: string, body: unknown) =>
   request(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) })
 
-// Reject = the card's reversible quarantine, with the same reason the card records when none is typed.
-export async function rejectOne(leadId: string, reason: string, request: typeof fetch = fetch): Promise<BulkResult> {
+// Use the card’s quarantine reason and, for a preset, its structured feedback reason.
+export async function rejectOne(leadId: string, reason: string, request: typeof fetch = fetch, feedbackReason?: string): Promise<BulkResult> {
   try {
-    const r = await post(request, `/api/leads/${leadId}/quarantine`, { reason })
+    const r = await post(request, `/api/leads/${leadId}/quarantine`, feedbackReason ? { reason, feedback_reason: feedbackReason } : { reason })
     const j = await r.json().catch(() => null)
     const no = blocked(r.status, j)
     if (no) return no
+    if (r.status === 400 && feedbackReason) return { ok: false, text: 'That reason doesn’t match this lead. Choose another reason.' }
     if (r.status === 404) return { ok: false, text: 'This lead is no longer available. Refresh your results.' }
     if (!r.ok || j?.quarantined !== true) return { ok: false, state: 'unknown', text: UNSURE }
     return { ok: true, state: 'done', text: 'Rejected' }

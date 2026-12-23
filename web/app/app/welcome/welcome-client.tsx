@@ -3,8 +3,10 @@ import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { Icon } from '../ui/icons'
 import { takeIntroduction } from '@/lib/landing-intro'
-import { firstName, firstSearchBrief, readFailure, savedWelcomeBuyer, sellerInput, welcomeBuyer, welcomeQuery, welcomeRead, welcomeSearch, WELCOME_SKIPPED_KEY, type WelcomeRead } from '@/lib/welcome'
+import { firstName, firstSearchBrief, introductionLength, readFailure, savedWelcomeBuyer, sellerInput, welcomeAudience, welcomeBuyer, welcomeQuery, welcomeRead, welcomeSearch, WELCOME_SKIPPED_KEY, type WelcomeRead } from '@/lib/welcome'
 import { normalizeWebsite } from '@/lib/onboarding'
+import { INTRODUCTION_MAX, OFFER_LINE_MAX } from '@/lib/offer-line'
+import { saveSearchDraft, takeSearchDraft } from '@/lib/search-draft'
 import { startRefusal } from '@/lib/scan/start-refusal'
 import PlanInterestBox from '../plan-interest-box'
 import { planInterestState, type PlanInterestState } from '@/lib/plan-interest-copy'
@@ -21,6 +23,7 @@ export default function WelcomeClient() {
   const [input, setInput] = useState('')
   const [read, setRead] = useState<WelcomeRead | null>(null)
   const [query, setQuery] = useState('')
+  const [savedWebsite, setSavedWebsite] = useState('')
   const [editing, setEditing] = useState(false)
   const [keep, setKeep] = useState({ signals: false, exclude: false })
   const [error, setError] = useState('')
@@ -38,6 +41,7 @@ export default function WelcomeClient() {
   }, [])
   useEffect(() => { void fetch('/api/usage').then(r => r.ok ? r.json() : null).then(j => { if (j) { setBilling(j.billing_available === true); setInterest(planInterestState(j)) } }).catch(() => {}) }, [])
 
+  useEffect(() => { void fetch('/api/settings/profile', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(j => { if (typeof j?.website === 'string') setSavedWebsite(j.website) }).catch(() => {}) }, [])
   useEffect(() => { void fetch('/api/auth/email').then(r => r.ok ? r.json() : null).then(j => setName(firstName(j?.name))).catch(() => {}) }, [])
   useEffect(() => {
     if (step !== 'reading' && step !== 'starting') return
@@ -52,12 +56,14 @@ export default function WelcomeClient() {
   const working = step === 'reading' || step === 'starting'
   const seller = sellerInput(input)
   const typed = 'description' in seller
+  const length = introductionLength(input)
   // Usage can finish after the scan request. Always use the current billing state.
   const refused = failure && startRefusal(failure.status, failure.body, billing)
   const message = refused?.notice === 'text' ? refused.text : error
   const refusalAction = refused?.notice === 'text' ? refused.action : undefined
   const showInterest = refusalAction === null
   const followLink = refusalAction && 'href' in refusalAction ? refusalAction : null
+  const audience = read && welcomeAudience(read)
   const changed = read && welcomeSearch(query) !== welcomeQuery(read)
 
   async function infer(e: React.FormEvent) {
@@ -89,7 +95,7 @@ export default function WelcomeClient() {
       }
       const source = typed ? '' : normalizeWebsite(draft.source || seller.url)
       if (source.length > 200) { setError('That website address is too long to save. Try the homepage or describe your business.'); setStep('site'); return }
-      setRead(typed ? { ...draft, sells: seller.description, source } : { ...draft, source })
+      setRead(typed ? { ...draft, sells: seller.description.length <= OFFER_LINE_MAX ? seller.description : draft.sells, source } : { ...draft, source })
       setQuery(suggested); setEditing(false); setKeep({ signals: false, exclude: false }); setStep('review')
     } catch { setError('Could not reach dazl. Your introduction is still here.'); setStep('site') }
     finally { active.current = false }
@@ -109,6 +115,7 @@ export default function WelcomeClient() {
     active.current = true
     setError(''); setRefused(null); setSeconds(0); setStep('starting')
     const { sells, source } = read
+    try { takeSearchDraft(sessionStorage) } catch { /* storage disabled */ }
     let saved = false
     try {
       const profile = { sells, website: source, buyer: welcomeBuyer(read, search, keep) }
@@ -128,6 +135,8 @@ export default function WelcomeClient() {
       if (!j || res.ok || (res.status >= 500 && !j.error)) return checkLeads()
       else {
         setRefused({ status: res.status, body: j })
+        // The next step can lead to another page: its search box shows this search again.
+        try { saveSearchDraft(sessionStorage, search) } catch { /* storage disabled */ }
       }
     } catch {
       if (saved) return checkLeads()
@@ -155,13 +164,13 @@ export default function WelcomeClient() {
       {step === 'site' && <form onSubmit={e => void infer(e)} id="welcome-form">
         {name && <p className="welcome-greeting">Hi {name}</p>}
         <h1>What do you <span>sell?</span></h1>
-        <p className="welcome-sub" id="welcome-hint">Share your website or a short description. You’ll choose who to reach next.</p>
+        <p className="welcome-sub" id="welcome-hint">Share your website, or describe your business in up to {INTRODUCTION_MAX} characters. You’ll choose who to reach next.</p>
         <label htmlFor="welcome-site" className="sr-only">Website or short introduction</label>
         <div className="welcome-input">
-          <textarea id="welcome-site" className="field w-full" rows={2} value={input} autoComplete="off" aria-describedby="welcome-hint" onChange={e => { setInput(e.target.value); setError(''); setManual(false) }} placeholder="yourcompany.com or “We help small teams manage payroll”" />
+          <textarea id="welcome-site" className="field w-full" rows={2} value={input} autoComplete="off" aria-describedby="welcome-hint welcome-count" onChange={e => { setInput(e.target.value); setError(''); setManual(false) }} placeholder="yourcompany.com or “We help small teams manage payroll”" />
           {suggesting && nextAction}
         </div>
-        {typed && input.trim().length >= 120 && <p className="text-sm mt-2" aria-live="polite">{150 - seller.description.length} characters left</p>}
+        <p id="welcome-count" className="text-sm mt-2" data-testid="welcome-count">{length !== null && `${length} / ${INTRODUCTION_MAX}${length > INTRODUCTION_MAX ? ` (${length - INTRODUCTION_MAX} too many)` : ''}`}</p>
       </form>}
       {working && <div role="status" data-testid="welcome-working">
         <h1>{step === 'starting' ? 'Starting your first search' : typed ? 'Finding your audience' : 'Reading your website'}</h1>
@@ -177,7 +186,7 @@ export default function WelcomeClient() {
           {editing ? <><label htmlFor="welcome-query" className="block font-semibold mb-2">First search</label>
             <textarea id="welcome-query" className="field w-full" rows={4} value={query} maxLength={600} autoFocus onChange={e => { setQuery(e.target.value); setError(''); setRefused(null)
               if (welcomeSearch(e.target.value) === welcomeQuery(read)) setKeep({ signals: false, exclude: false }) }} /></>
-            : <><div className="welcome-customer">{changed ? 'Your audience' : 'Suggested audience'}</div><p className="welcome-audience" data-testid="welcome-audience">{query}</p></>}
+            : <><div className="welcome-customer">{changed ? 'Your audience' : 'Suggested audience'}</div><p className="welcome-audience" data-testid="welcome-audience">{changed || !audience ? query : audience.buyers}</p></>}
           {changed && (read.signals.length > 0 || read.exclude.length > 0) && <fieldset className="welcome-options">
             <legend>Keep any of these filters?</legend>
             {(['signals', 'exclude'] as const).map(key => read[key].length > 0 && <label key={key}>
@@ -188,6 +197,7 @@ export default function WelcomeClient() {
             </label>)}
           </fieldset>}
           {!changed && <>
+            {!editing && audience?.rows.map(row => <div key={row.label} className="welcome-criteria"><strong>{row.label}</strong><span>{row.text}</span></div>)}
             {read.summary && read.summary !== read.sells && read.summary !== query.trim() && <p className="welcome-summary" data-testid="welcome-summary">{read.summary}</p>}
             {read.signals.length > 0 && <div className="welcome-criteria"><strong>Look for</strong><span>{read.signals.join(' · ')}</span></div>}
             {read.exclude.length > 0 && <div className="welcome-criteria"><strong>Exclude</strong><span>{read.exclude.join(' · ')}</span></div>}
@@ -200,7 +210,7 @@ export default function WelcomeClient() {
             }}>Restore suggestion</button>}
           </div>
         </div>
-        {typed && <p className="text-sm text-[var(--ink-2)] mt-4">Your introduction will replace any saved website.</p>}
+        {typed && savedWebsite && <p className="text-sm text-[var(--ink-2)] mt-4">Your introduction will replace your saved website, {savedWebsite}.</p>}
       </section>}
       {step === 'unconfirmed' && <h1>Check your leads</h1>}
       {message && <p role="alert" className="text-sm mt-4" data-testid="welcome-error">{message}</p>}

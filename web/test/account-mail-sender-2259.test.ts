@@ -14,7 +14,7 @@ import { accountMailFrom, deliverAccountMail, sendSystemMail, setTransportForTes
 const REAL = { from: 'dazl <leads@notify.dazl.ai>', to: 'owner@example.test', subject: 'Confirm your email for dazl' }
 const TOKEN = 'a'.repeat(64)
 const URL = `https://dazl.ai/verify#t=${TOKEN}`
-const TEXT = `Confirm this is your email address for dazl:\n\n${URL}\n\nThe link works once, for up to 24 hours. If you did not create a dazl account, ignore this email.`
+const TEXT = `Welcome to dazl. Confirm this is your email address to finish creating your account:\n\n${URL}\n\nThe link works once, for up to 24 hours. If you did not create a dazl account, ignore this email.`
 
 function withEnv<T>(vars: Record<string, string | undefined>, run: () => Promise<T>): Promise<T> {
   const old = { ...process.env }
@@ -40,14 +40,14 @@ test('#2259 the December 22 confirmation: account sender, support Reply-To, text
   assert.equal(m.text, TEXT)
   assert.ok(m.html)
   assert.match(m.html, /<a href="https:\/\/dazl\.ai\/verify#t=a{64}"[^>]*>Confirm email<\/a>/)
-  assert.ok(m.html.includes(`copy this link into your browser:<br>${URL}`))
+  assert.ok(m.html.includes(`>${URL}</a>`), 'the link is written out')
   assert.ok(m.html.includes('>dazl</p>'))
   assert.doesNotMatch(m.html, /<img|<script|src=|url\(|<link/i)
 })
 
 test('#2259 ACCOUNT_MAIL_FROM wins; a bare SYSTEM_MAIL_FROM gets the account local part', () => {
   assert.equal(accountMailFrom({ SYSTEM_MAIL_FROM: 'dazl <leads@notify.dazl.ai>', ACCOUNT_MAIL_FROM: 'dazl accounts <hello@dazl.ai>' }), 'dazl accounts <hello@dazl.ai>')
-  assert.equal(accountMailFrom({ SYSTEM_MAIL_FROM: 'leads@notify.dazl.ai' }), 'account@notify.dazl.ai')
+  assert.equal(accountMailFrom({ SYSTEM_MAIL_FROM: 'leads@notify.dazl.ai' }), 'dazl <account@notify.dazl.ai>')
   assert.equal(accountMailFrom({ SYSTEM_MAIL_FROM: '"dazl, inc" <leads@notify.dazl.ai>' }), '"dazl, inc" <account@notify.dazl.ai>')
   assert.equal(accountMailFrom({ SYSTEM_MAIL_FROM: 'dazl < leads@notify.dazl.ai >' }), 'dazl <account@notify.dazl.ai>')
   assert.equal(accountMailFrom({}), undefined)
@@ -104,8 +104,8 @@ for (const own of [undefined, 'dazl accounts <hello@dazl.ai>']) {
     const button = (m: Parameters<Transport>[0]) => /<a href="([^"]+)"[^>]*>([^<]+)<\/a>/.exec(m.html ?? '')?.slice(1)
     // [subject, recipient, button label, path of the button's link]
     const expected: [string, string, string, RegExp, RegExp][] = [
-      ['Confirm your email for dazl', 'p@example.test', 'Confirm email', /^https:\/\/dazl\.ai\/verify#t=[a-f0-9]{64}$/, /up to 24 hours.*ignore this email/],
-      ['Reset your dazl password', 'p@example.test', 'Reset password', /^https:\/\/dazl\.ai\/reset#t=[a-f0-9]{64}$/, /30 minutes and signs your account out everywhere.*ignore/],
+      ['Confirm your email for dazl', 'p@example.test', 'Confirm email', /^https:\/\/dazl\.ai\/verify#t=[a-f0-9]{64}$/, /expires in 24 hours/],
+      ['Reset your dazl password', 'p@example.test', 'Reset password', /^https:\/\/dazl\.ai\/reset#t=[a-f0-9]{64}$/, /expires in 30 minutes/],
       ['Signing in to dazl', 'g@example.test', 'Continue with Google', /^https:\/\/dazl\.ai\/sign-in$/, /no password to reset/],
       ['Someone tried to sign up to dazl with your email', 'p@example.test', 'Sign in', /^https:\/\/dazl\.ai\/sign-in$/, /reset your password at https:\/\/dazl\.ai\/reset, and if not, ignore/],
       ['Someone tried to sign up to dazl with your email', 'g@example.test', 'Sign in', /^https:\/\/dazl\.ai\/sign-in$/, /sign in with Google, and if not, ignore/],
@@ -124,10 +124,14 @@ for (const own of [undefined, 'dazl accounts <hello@dazl.ai>']) {
       assert.equal(text, label, subject)
       assert.match(url, href, subject)
       assert.ok(m.text.includes(url), `${subject}: the button link is in the plain text`)
-      assert.equal(m.html!.split(url).length - 1, 2, `${subject}: the link is the button and written out once`)
-      const summary = /<\/p><p style="[^"]*">([^<]+)<\/p><p style="[^"]*"><a /.exec(m.html!)?.[1] ?? ''
-      assert.match(summary, /^[A-Z][^]*\.$/, `${subject}: the summary ends with its one full stop`)
-      assert.doesNotMatch(summary, /[.!?]\s+[A-Za-z]/, `${subject}: the summary is one sentence`)
+      // sign-up and reset use the account-link layout (#2254); the other five use the one-sentence notice layout
+      const linkLayout = subject === 'Confirm your email for dazl' || subject === 'Reset your dazl password'
+      if (!linkLayout) assert.equal(m.html!.split(url).length - 1, 2, `${subject}: the link is the button and written out once`)
+      if (!linkLayout) {
+        const summary = /<\/p><p style="[^"]*">([^<]+)<\/p><p style="[^"]*"><a /.exec(m.html!)?.[1] ?? ''
+        assert.match(summary, /^[A-Z][^]*\.$/, `${subject}: the summary ends with its one full stop`)
+        assert.doesNotMatch(summary, /[.!?]\s+[A-Za-z]/, `${subject}: the summary is one sentence`)
+      }
       assert.match(m.html!, warning, subject)
     }
   })

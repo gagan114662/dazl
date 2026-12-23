@@ -68,6 +68,8 @@
   gap: 7px;
 }
 .app-shell .goal-entry .search-offer svg { color: currentColor; }
+/* The label is already shortened between words (lib/offer-line.ts offerLabel): wrap it, never cut it again. */
+.app-shell .goal-entry .search-offer > span { white-space: normal; }
 .app-shell .goal-entry .search-actions:has(small) .search-offer { max-width: calc(100% - 120px); }
 .app-shell .goal-entry .search-actions:has(a.btn-primary) .search-offer { max-width: calc(100% - 162px); }
 .app-shell .goal-entry .search-actions button.btn-primary,

@@ -86,7 +86,7 @@ bothEngines('#2324 real SMTP refusal, restart, one accepted verification and no 
       return { type: /Content-Type: ([^;\r\n]+)/i.exec(h)?.[1], body }
     })
     assert.deepEqual(parts.map(x => x.type), ['text/plain', 'text/html'])
-    assert.equal(parts[0]!.body.replace(/\r\n/g, '\n'), `Confirm this is your email address for dazl:\n\nhttps://local.example.test/verify#t=${bearer}\n\nThe link works once, for up to 24 hours. If you did not create a dazl account, ignore this email.`)
+    assert.equal(parts[0]!.body.replace(/\r\n/g, '\n'), `Welcome to dazl. Confirm this is your email address to finish creating your account:\n\nhttps://local.example.test/verify#t=${bearer}\n\nThe link works once, for up to 24 hours. If you did not create a dazl account, ignore this email.`)
     assert.match(parts[1]!.body, new RegExp(`<a href="https://local\\.example\\.test/verify#t=${bearer}"[^>]*>Confirm email</a>`))
     assert.doesNotMatch(parts[1]!.body, /<img|<script|src=/i)
     assert.equal(JSON.stringify(await db.all('SELECT * FROM email_tokens')).includes(bearer), false)

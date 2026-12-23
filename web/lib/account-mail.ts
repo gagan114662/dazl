@@ -14,9 +14,17 @@ const seconds = (options: Clock) => options.now ?? Math.floor(Date.now() / 1000)
 const backoff = [60, 180, 600]
 const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 
-const escapeHtml = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+const htmlEscape = (value: string) => value.replace(/[&<>"']/g, char => {
+  switch (char) {
+    case '&': return '&amp;'
+    case '<': return '&lt;'
+    case '>': return '&gt;'
+    case '"': return '&quot;'
+    default: return '&#39;'
+  }
+})
 
-// Account mail: the text part is exactly `text`. The HTML part is the dazl name, one sentence (`summary`, which keeps
+// Account notices: the text part is exactly `text`. The HTML part is the dazl name, one sentence (`summary`, which keeps
 // the warnings the text carries), one button and the same URL written out. Remote content, images and tracking are
 // left out on purpose, so the message stays short and loads nothing.
 export type AccountAction = { summary: string; label: string; url: string }
@@ -24,22 +32,45 @@ export function accountMail(userId: string, to: string, subject: string, text: s
   const small = 'margin:0 0 16px;font-size:13px;line-height:1.5;color:#555555'
   const html = `<!doctype html><html><body style="margin:0;padding:24px;background:#ffffff;font-family:Arial,Helvetica,sans-serif">` +
     `<div style="max-width:480px"><p style="margin:0 0 20px;font-size:20px;font-weight:bold;color:#1a1a1a">dazl</p>` +
-    `<p style="margin:0 0 16px;font-size:15px;line-height:1.5;color:#1a1a1a">${escapeHtml(action.summary)}</p>` +
-    `<p style="margin:0 0 16px"><a href="${escapeHtml(action.url)}" style="display:inline-block;padding:10px 20px;background:#1a1a1a;color:#ffffff;text-decoration:none;border-radius:6px;font-size:15px">${escapeHtml(action.label)}</a></p>` +
-    `<p style="${small}">Or copy this link into your browser:<br>${escapeHtml(action.url)}</p></div></body></html>`
+    `<p style="margin:0 0 16px;font-size:15px;line-height:1.5;color:#1a1a1a">${htmlEscape(action.summary)}</p>` +
+    `<p style="margin:0 0 16px"><a href="${htmlEscape(action.url)}" style="display:inline-block;padding:10px 20px;background:#1a1a1a;color:#ffffff;text-decoration:none;border-radius:6px;font-size:15px">${htmlEscape(action.label)}</a></p>` +
+    `<p style="${small}">Or copy this link into your browser:<br>${htmlEscape(action.url)}</p></div></body></html>`
   return { userId, to, subject, text, html, account: true }
+}
+
+function accountLinkHtml(purpose: Purpose, link: string): string {
+  const verify = purpose === 'verify'
+  const heading = verify ? 'Confirm your email' : 'Reset your password'
+  const intro = verify ? 'Welcome to dazl. Confirm this email address to finish creating your account.' : 'Someone asked to reset the password for your dazl account.'
+  const action = verify ? 'Confirm email' : 'Reset password'
+  const expiry = verify ? '24 hours' : '30 minutes'
+  const safeLink = htmlEscape(link)
+  return `<!doctype html><html><body style="margin:0;background:#f7f5ef;color:#171714;font-family:Arial,sans-serif">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f7f5ef;padding:32px 16px"><tr><td align="center">
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;background:#ffffff;border:1px solid #e6e1d7;border-radius:16px;padding:32px">
+        <tr><td><p style="margin:0 0 24px;font-size:18px;font-weight:700">dazl</p>
+          <h1 style="margin:0 0 16px;font-size:28px;line-height:1.2">${heading}</h1>
+          <p style="margin:0 0 24px;font-size:16px;line-height:1.6">${intro}</p>
+          <p style="margin:0 0 24px"><a href="${safeLink}" style="display:inline-block;background:#171714;color:#ffffff;text-decoration:none;border-radius:10px;padding:13px 20px;font-weight:700">${action}</a></p>
+          <p style="margin:0 0 8px;font-size:13px;line-height:1.5;color:#696760">This link works once and expires in ${expiry}.</p>
+          <p style="margin:0;font-size:13px;line-height:1.5;color:#696760">If the button does not work, copy and paste this address into your browser:<br><a href="${safeLink}" style="color:#171714;word-break:break-all">${safeLink}</a></p>
+          <p style="margin:24px 0 0;font-size:13px;line-height:1.5;color:#696760">If you did not request this, you can ignore this email.</p>
+        </td></tr>
+      </table>
+    </td></tr></table>
+  </body></html>`
 }
 
 export function accountLinkMail(userId: string, purpose: Purpose, to: string, token: string): SystemMail {
   const base = process.env.PUBLIC_BASE_URL || 'https://dazl.ai'
-  const url = `${base}/${purpose === 'verify' ? 'verify' : 'reset'}#t=${token}`
+  const link = `${base}/${purpose === 'verify' ? 'verify' : 'reset'}#t=${token}`
   return purpose === 'verify'
-    ? accountMail(userId, to, 'Confirm your email for dazl',
-      `Confirm this is your email address for dazl:\n\n${url}\n\nThe link works once, for up to 24 hours. If you did not create a dazl account, ignore this email.`,
-      { summary: 'Confirm this is your email address for dazl with the link below, which works once for up to 24 hours; if you did not create a dazl account, ignore this email.', label: 'Confirm email', url })
-    : accountMail(userId, to, 'Reset your dazl password',
-      `Someone asked to reset the password of your dazl account. To choose a new one:\n\n${url}\n\nThe link works once, for up to 30 minutes, and signs your account out everywhere. If it was not you, ignore this email.`,
-      { summary: 'Someone asked to reset the password of your dazl account, so use the link below, which works once for up to 30 minutes and signs your account out everywhere; if it was not you, ignore this email.', label: 'Reset password', url })
+    ? { userId, to, subject: 'Confirm your email for dazl',
+      text: `Welcome to dazl. Confirm this is your email address to finish creating your account:\n\n${link}\n\nThe link works once, for up to 24 hours. If you did not create a dazl account, ignore this email.`,
+      html: accountLinkHtml(purpose, link), account: true }
+    : { userId, to, subject: 'Reset your dazl password',
+      text: `Someone asked to reset the password of your dazl account. To choose a new one:\n\n${link}\n\nThe link works once, for up to 30 minutes, and signs your account out everywhere. If it was not you, ignore this email.`,
+      html: accountLinkHtml(purpose, link), account: true }
 }
 
 // Used inside account creation too. The placeholder is unrelated to any future bearer.

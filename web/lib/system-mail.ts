@@ -29,8 +29,9 @@ export type Transport = (m: { from: string; to: string; subject: string; text: s
 export function accountMailFrom(env: Record<string, string | undefined> = process.env): string | undefined {
   const own = env.ACCOUNT_MAIL_FROM?.trim()
   if (own) return own
-  const system = env.SYSTEM_MAIL_FROM?.trim()
-  if (!system) return undefined
+  const configured = env.SYSTEM_MAIL_FROM?.trim()
+  if (!configured) return undefined
+  const system = systemMailSender(configured)
   const named = /^(.*)<\s*[^<>@\s]+@([^<>@\s]+)\s*>$/.exec(system)
   if (named) return `${named[1]}<account@${named[2]}>`
   const bare = /^[^<>@\s]+@([^<>@\s]+)$/.exec(system)
@@ -59,6 +60,13 @@ async function smtp(url: string, accountLink = false): Promise<Transport> {
 
 export const systemMailAvailable = (env: Record<string, string | undefined> = process.env): boolean => !!(env.SYSTEM_MAIL_SMTP_URL && env.SYSTEM_MAIL_FROM)
 
+// Keep the configured mailbox address while giving account mail a human sender name. A configured
+// display name is preserved; only a bare address gets the product name added.
+export function systemMailSender(from: string): string {
+  const value = from.trim()
+  return /^[^@\s<>]+@[^@\s<>]+$/.test(value) ? `dazl <${value}>` : value
+}
+
 // A configured account-link delivery never falls back to the local outbox, even if the mail
 // configuration disappears during a retry. Transport exceptions may contain the recipient or the link.
 // Do not log or persist them. If the server may have accepted DATA, never resend automatically.
@@ -66,7 +74,7 @@ export async function deliverAccountMail(m: SystemMail): Promise<'accepted' | 'r
   const { SYSTEM_MAIL_SMTP_URL: url, SYSTEM_MAIL_FROM: from } = process.env
   if (!url || !from) return 'retry'
   try {
-    await (override ?? await smtp(url, true))(envelope({ ...m, account: true }, from, process.env))
+    await (override ?? await smtp(url, true))(envelope({ ...m, account: true }, systemMailSender(from), process.env))
     return 'accepted'
   } catch (error) {
     const { command, code, responseCode, timeoutType } = (error ?? {}) as { command?: string; code?: string; responseCode?: number; timeoutType?: string }
@@ -83,7 +91,7 @@ export async function deliverAccountMail(m: SystemMail): Promise<'accepted' | 'r
 export async function sendSystemMail(db: Db, m: SystemMail, env: Record<string, string | undefined> = process.env): Promise<'sent' | 'outbox'> {
   const url = env.SYSTEM_MAIL_SMTP_URL, from = env.SYSTEM_MAIL_FROM
   if (url && from) {
-    try { await (override ?? await smtp(url))(envelope(m, from, env)) } catch (error) {
+    try { await (override ?? await smtp(url))(envelope(m, systemMailSender(from), env)) } catch (error) {
       // A provider error can quote the message, which holds a bearer link. Account mail drops its text and cause
       // here; the failure still propagates to the caller as before.
       if (!m.account) throw error

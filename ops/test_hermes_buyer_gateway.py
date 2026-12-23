@@ -9,6 +9,12 @@ assert spec is not None and spec.loader is not None
 gateway = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gateway)
 
+CODEX_NOTICE = (b'WARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately '
+                b'rejects approval requests it receives.\n- To review requests yourself, run this turn from the TUI.\n'
+                b"- To change the thread's saved reviewer, pass `--config 'approvals_reviewer=\"auto_review\"'` to `codex exec resume`.\n"
+                b'- To disable approval prompts for this and future turns, pass `--config` to `codex exec resume`.\n')
+
+
 class BoundedCompletion(unittest.TestCase):
     def fixture(self, reply_error=False):
         calls = []
@@ -482,6 +488,11 @@ class CodexTestRoute(unittest.TestCase):
                 (b'{"type":"thread.started","thread_id":"abc"}\n' + start, b'', True, 504),
                 (start + b'{"type":"item.completed","item":{"text":"API rate limits"}}', b'', True, 502),
                 (start, b'Authentication required', True, 502),
+                # Codex prints this notice on every non-interactive run (seen on the box, 2026-12-22): it is not an error.
+                (start, CODEX_NOTICE, True, 504),
+                (start, CODEX_NOTICE + b'Authentication required\n', True, 502),
+                (start, CODEX_NOTICE + b'HTTP 429\n', True, 429),
+                (start, CODEX_NOTICE, False, 502),
                 (start, b'', False, 502),
                 (b'', b'', True, 502),
                 (start + b'{"type":"error","message":"usage_limit_reached"}', b'', True, 429),
@@ -812,6 +823,27 @@ class ClaudeCodeRoute(unittest.TestCase):
             with self.assertRaises(gateway.ClaudeFailed):
                 gateway.claude_code_complete({'prompt': 'x'}, run=run, environ=self.ENV)
 
+    def test_a_slow_research_turn_can_be_asked_again_and_other_slow_answers_cannot(self):
+        import subprocess
+        limits = []
+        def run(command, **kwargs):
+            limits.append(kwargs['timeout'])
+            raise subprocess.TimeoutExpired(command, kwargs['timeout'])
+        for kind in ('buyer_research_turn', 'buyer_qualify'):
+            with self.assertRaises(gateway.CodexTurnTimeout):
+                gateway.claude_code_complete({'prompt': 'x', 'response_kind': kind}, run=run, environ=self.ENV)
+        for kind in ('buyer_candidates', None):
+            with self.assertRaises(gateway.ClaudeFailed):
+                gateway.claude_code_complete({'prompt': 'x', **({'response_kind': kind} if kind else {})}, run=run, environ=self.ENV)
+        self.assertEqual(limits, [45, 45, 100, 100], 'two research turns must fit in the time the app waits')
+
+    def test_the_model_asked_is_the_one_the_gateway_says_it_serves(self):
+        # dazl stops a search whose answer comes from a model it has no price for.
+        run, seen = self.run_with(self.stream(self.INIT, self.RESULT))
+        gateway.claude_code_complete({'prompt': 'x'}, run=run, environ=self.ENV)
+        command = seen[0][0]
+        self.assertEqual(command[command.index('--model') + 1], gateway.MODEL)
+
     def test_a_proven_claude_code_limit_hands_over_to_chatgpt(self):
         ledger = gateway.PlanLedger(lambda: 100.0)
         def claude(payload):
@@ -819,6 +851,250 @@ class ClaudeCodeRoute(unittest.TestCase):
         out = gateway.plans_complete({'prompt': 'x'}, claude=claude, codex=lambda p: {'model': 'chatgpt-codex'}, ledger=ledger)
         self.assertEqual(out, {'model': 'chatgpt-codex'})
         self.assertEqual(ledger.spent_until('claude'), 400.0)
+
+
+# The gateway process under test: the shipped serve() with the box's two apps (model gateway and search bridge), on the
+# sockets the test passes the way systemd passes a .socket unit's. Its model call is a stand-in that, like the claude or
+# codex run of a plan call, works in a child process; a turn whose prompt starts with HOLD waits there for the test.
+RESTART_SERVICE = r'''
+import asyncio, importlib.util, os, subprocess, sys
+ops, release, started, model_port, search_port = sys.argv[1:6]
+sys.path.insert(0, ops)
+spec = importlib.util.spec_from_file_location('gateway_under_test', os.path.join(ops, 'hermes_buyer_gateway.py'))
+gateway = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gateway)
+import transport_launcher
+
+def complete(payload):
+    if payload['prompt'].startswith('HOLD'):
+        with open(started, 'w') as signal:
+            signal.write('1')
+        subprocess.run(['head', '-c1', release], check=True, capture_output=True)
+    return {'response': '{"companies": []}', 'model': gateway.MODEL, 'usage': {'input_tokens': 2140, 'output_tokens': 96}, 'stop_reason': 'end_turn'}
+
+async def fetch_source(client, source, query, upstream, locale=None):
+    return [{'title': 'Office relocation notice', 'url': 'https://www.example.org/news/relocation', 'snippet': query}]
+transport_launcher.fetch_source = fetch_source
+
+async def main():
+    await gateway.serve([(gateway.create_app('restart-fixture-token', complete=complete), int(model_port)),
+                         (transport_launcher.search_app('http://searx.invalid'), int(search_port))])
+asyncio.run(main())
+'''
+
+
+class RestartDrain(unittest.IsolatedAsyncioTestCase):
+    """#2124: on 2026-12-20 the box's gateways died mid-search; the app counts a lost answer as possibly billed and ended
+    the search with 0 leads. A restart (SIGTERM from systemd) must let the running call finish; a new question must wait
+    for it before getting the busy answer, so the app's next try finds the next process (a drill of 2026-12-22 that
+    turned questions away at once lost three of six companies); a question sent down a connection the caller kept open
+    from before the stop must be answered, not cut (the same drill lost one that way, ending the search); and a question
+    sent while the old process has gone and the new one is starting must wait for the new one instead of being refused."""
+
+    async def test_a_restart_answers_the_running_call_and_the_next_process_answers_what_came_in_between(self):
+        import asyncio, contextlib, json, re, signal, socket, subprocess, sys, tempfile
+        from aiohttp import ClientSession, ClientTimeout, TCPConnector
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        script, release, started = (os.path.join(work.name, name) for name in ('service.py', 'release', 'started'))
+        with open(script, 'w') as f:
+            f.write(RESTART_SERVICE)
+        os.mkfifo(release)
+        os.mkfifo(started)
+        # The test holds the listening sockets as systemd does across a restart.
+        listeners = []
+        for _ in range(2):
+            sock = socket.socket()
+            sock.bind(('127.0.0.1', 0))
+            sock.listen(16)
+            self.addCleanup(sock.close)
+            listeners.append(sock)
+        model_port, search_port = (sock.getsockname()[1] for sock in listeners)
+        ops = str(Path(__file__).resolve().parent)
+
+        def start():
+            fds = [sock.fileno() for sock in listeners]
+            handoff = 'LISTEN_PID=$$ LISTEN_FDS=2 exec "$0" "$@" 3<&%d 4<&%d %d<&- %d<&-' % (*fds, *fds)
+            proc = subprocess.Popen(['sh', '-c', handoff, sys.executable, script, ops, release, started, str(model_port), str(search_port)],
+                                    pass_fds=fds, stderr=subprocess.PIPE, text=True)
+            self.addCleanup(proc.stderr.close)
+            self.addCleanup(lambda: proc.poll() is None and proc.kill())
+            return proc
+
+        def through_fifo(path, mode):
+            with open(path, mode) as fifo:
+                return fifo.write('1') if mode == 'w' else fifo.read()
+
+        def read_until(proc, word):
+            seen = []
+            for line in proc.stderr:
+                seen.append(line)
+                if line.startswith(word):
+                    return seen
+            self.fail('%s never logged; it wrote %r' % (word, seen))
+
+        async def off_loop(blocking, unblock, *args):
+            # A thread blocked on a fifo or a pipe outlives a cancelled wait and would keep the test run from ending, so a
+            # wait that runs out first unblocks it: the other end of the fifo opened, or the gateway killed.
+            waiting = asyncio.ensure_future(asyncio.to_thread(blocking, *args))
+            if not (await asyncio.wait({waiting}, timeout=30))[0]:
+                unblock()
+                with contextlib.suppress(Exception):
+                    await waiting
+                self.fail('%s%r still waiting after 30 s' % (blocking.__name__, args[1:]))
+            return waiting.result()
+
+        def fifo(path, mode):
+            other_end = os.O_RDONLY if mode == 'w' else os.O_WRONLY
+            return off_loop(through_fifo, lambda: os.close(os.open(path, other_end | os.O_NONBLOCK)), path, mode)
+
+        def logged(proc, word):
+            return off_loop(read_until, proc.kill, proc, word)
+
+        # This client opens a connection per request; the connection kept open between requests is `kept` below.
+        client = ClientSession(headers={'Authorization': 'Bearer restart-fixture-token'}, timeout=ClientTimeout(total=30),
+                               connector=TCPConnector(force_close=True))
+        self.addAsyncCleanup(client.close)
+        model = 'http://127.0.0.1:%d' % model_port
+
+        async def kept_send(method, path, body=b''):
+            kept_writer.write(b'%s %s HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer restart-fixture-token\r\n'
+                              b'Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s' % (method, path, len(body), body))
+            await kept_writer.drain()
+            head = (await asyncio.wait_for(kept_reader.readuntil(b'\r\n\r\n'), 30)).decode().lower()
+            body = json.loads(await kept_reader.readexactly(int(re.search(r'content-length: (\d+)', head).group(1))))
+            return head.split(' ')[1], 'connection: close' in head, body
+
+        async def ask(prompt):
+            async with client.post(model + '/api/hermes/analyze', json={'prompt': prompt, 'max_tokens': 1024}) as response:
+                return response.status, await response.json()
+
+        async def health():
+            async with client.get(model + '/health') as response:
+                return response.status, (await response.json())['draining']
+
+        old = start()
+        self.assertEqual(await health(), (200, False))
+        kept_reader, kept_writer = await asyncio.open_connection('127.0.0.1', model_port)
+        self.addCleanup(kept_writer.close)
+        status, closing, body = await kept_send(b'GET', b'/health')
+        self.assertEqual((status, closing, body['draining']), ('200', False, False))
+        held = asyncio.create_task(ask('HOLD research turn for the company on the evidence page'))
+        await fifo(started, 'r')
+        old.send_signal(signal.SIGTERM)
+        await logged(old, 'gateway_draining')
+
+        self.assertEqual(await health(), (200, True))
+        turned = asyncio.create_task(ask('Research turn asked while the gateway stops'))
+        async with client.post('http://127.0.0.1:%d/search' % search_port, json={'queries': ['companies announcing a new office']}) as response:
+            self.assertEqual(response.status, 200)
+        self.assertFalse(held.done())
+        self.assertFalse(turned.done())
+
+        await fifo(release, 'w')
+        self.assertEqual((await held)[0], 200)
+        self.assertEqual(await turned, (429, {'error': 'gateway_refused'}))
+        question = json.dumps({'prompt': 'Research turn sent down the connection kept from before the stop', 'max_tokens': 1024})
+        self.assertEqual(await kept_send(b'POST', b'/api/hermes/analyze', question.encode()),
+                         ('429', True, {'error': 'gateway_refused'}))
+        self.assertEqual(await asyncio.wait_for(kept_reader.read(), 30), b'')
+        await logged(old, 'gateway_drained')
+        self.assertEqual(await asyncio.to_thread(old.wait, 20), 0)
+
+        between = asyncio.create_task(ask('Research turn asked between the two processes'))
+        new = start()
+        status, answer = await between
+        self.assertEqual((status, answer['response']), (200, '{"companies": []}'))
+        new.send_signal(signal.SIGTERM)
+        self.assertEqual(await asyncio.to_thread(new.wait, 20), 0)
+
+
+class StopHolding(unittest.IsolatedAsyncioTestCase):
+    """#2124: while the gateway stops, a question that has not run waits for the running calls and then gets the busy
+    answer, which the app may safely ask again. A question still waiting for a slot when the stop began waits for the
+    running calls only, not for other waiting questions; and every held question is answered before its caller gives up
+    or the stop's own wait runs out, since an unanswered question counts as possibly billed."""
+
+    async def serve_eight_running(self):
+        import asyncio, threading
+        from aiohttp import ClientSession, ClientTimeout, web
+        release, all_entered, lock, started = threading.Event(), threading.Event(), threading.Lock(), []
+
+        def complete(payload):
+            with lock:
+                started.append(payload['prompt'])
+                if len(started) == 8:
+                    all_entered.set()
+            release.wait(20)
+            return {'response': '{"companies": []}', 'model': gateway.MODEL, 'usage': {'input_tokens': 2140, 'output_tokens': 96}}
+
+        app = gateway.create_app('local-fixture', complete=complete)
+        runner = web.AppRunner(app, access_log=None)
+        await runner.setup()
+        self.addAsyncCleanup(runner.cleanup)
+        await web.TCPSite(runner, '127.0.0.1', 0).start()
+        url = 'http://127.0.0.1:%d' % runner.addresses[0][1]
+        client = ClientSession(headers={'Authorization': 'Bearer local-fixture'}, timeout=ClientTimeout(total=40))
+        self.addAsyncCleanup(client.close)
+
+        async def ask(prompt, deadline_ms=None):
+            headers = {} if deadline_ms is None else {gateway.DEADLINE_HEADER: str(deadline_ms)}
+            async with client.post(url + '/api/hermes/analyze', headers=headers, json={'prompt': prompt}) as response:
+                return response.status, await response.json()
+
+        running = [asyncio.create_task(ask('Research turn %d' % i)) for i in range(8)]
+        self.addAsyncCleanup(asyncio.gather, *running, return_exceptions=True)
+        self.addCleanup(release.set)
+        self.assertTrue(await asyncio.to_thread(all_entered.wait, 5))
+        return app[gateway.drain_key()], ask, running, release, started, client, url
+
+    async def test_questions_waiting_for_a_slot_at_the_stop_are_answered_busy_once_the_running_calls_finish(self):
+        import asyncio
+        drain, ask, running, release, started, client, url = await self.serve_eight_running()
+        queued = [asyncio.create_task(ask('Research turn queued before the stop %d' % i)) for i in range(2)]
+        for _ in range(100):
+            async with client.get(url + '/health') as response:
+                if (await response.json())['admission']['queued'] == 2:
+                    break
+            await asyncio.sleep(0.01)
+        drain.draining, drain.ends = True, asyncio.get_running_loop().time() + gateway.DRAIN_MAX_S
+        new = asyncio.create_task(ask('Research turn asked after the stop'))
+        await asyncio.sleep(0.3)
+        self.assertFalse(any(task.done() for task in queued + [new]))
+        release.set()
+        self.assertEqual([status for status, _ in await asyncio.gather(*running)], [200] * 8)
+        answers = await asyncio.wait_for(asyncio.gather(*queued, new), 3)
+        self.assertEqual(answers, [(429, {'error': 'gateway_refused'})] * 3)
+        self.assertEqual(len(started), 8)
+
+    async def test_a_held_question_is_answered_before_its_caller_or_the_stop_gives_up(self):
+        import asyncio, time
+        drain, ask, running, release, started, client, url = await self.serve_eight_running()
+        loop = asyncio.get_running_loop()
+        drain.draining, drain.ends = True, loop.time() + gateway.DRAIN_MAX_S
+        # The app sends its own give-up time; 11.5 s from now leaves 1.5 s before the busy answer is due.
+        began = loop.time()
+        self.assertEqual(await ask('Research turn with little time left', int(time.time() * 1000) + 11500),
+                         (429, {'error': 'gateway_refused'}))
+        self.assertLess(loop.time() - began, 4)
+        drain.ends = loop.time() + 11.5
+        began = loop.time()
+        self.assertEqual(await ask('Research turn with time to spare', int(time.time() * 1000) + 100000),
+                         (429, {'error': 'gateway_refused'}))
+        self.assertLess(loop.time() - began, 4)
+        self.assertFalse(any(task.done() for task in running))
+        release.set()
+        self.assertEqual([status for status, _ in await asyncio.gather(*running)], [200] * 8)
+        self.assertEqual(len(started), 8)
+
+
+class SocketHandoff(unittest.TestCase):
+    def test_sockets_named_for_another_process_are_not_taken_and_no_child_sees_them(self):
+        # systemd names the process its sockets are for (LISTEN_PID, sd_listen_fds(3)); a gateway started by another
+        # program that kept these variables must not take that process's descriptors as its listening sockets.
+        environ = {'LISTEN_PID': str(os.getppid()), 'LISTEN_FDS': '2', 'LISTEN_FDNAMES': 'model:search', 'HOME': '/home/gateway'}
+        self.assertEqual(gateway.listening_sockets(environ), {})
+        self.assertEqual(environ, {'HOME': '/home/gateway'})
 
 
 if __name__ == '__main__':
