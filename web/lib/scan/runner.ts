@@ -7,6 +7,7 @@ import { CODEX_MODEL, onChatgptTest, withChatgptTestIn } from '../llm/chatgpt-te
 import { reviewedCriteria } from './brief-parts.ts'
 import { modelSignalReadingFits, readModelSignals, signalInterpretationGuidance } from './signal-model.ts'
 import { hermesSearchEnabled, runHermesDiscovery, seenPage } from '../search/hermes-search.ts'
+import { joinedRuns, pauseWhileOwned, researchResumeMs } from '../search/resume-research.ts'
 import { withCompanyList } from './company-list-store.ts'
 import type { CompanyList } from '../search/company-base.ts'
 import type { LiveProgress } from './live-progress.ts'
@@ -2242,31 +2243,50 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   let verificationStarted:number|null=null, verificationFinished:number|null=null
   let researchInterrupted = false
   const websites = discoveryWebsiteChecks(db, job, { crawlGet }, rules)
+  // Research ended because the research service stopped answering, with no charge of unknown cost and no refusal in this attempt.
+  const recoverable = (result: { failure?: Error }) => result.failure?.message === 'research_interrupted' && !spendAttemptUncertain() && spendAttemptRejected() === null
   const hermesRun = async (): Promise<DiscoveryRun> => {
     usedHermes = true
     if (!job.watch_id) known.push(...interruptedCompanies(db, job, sells?.offer || sells?.seller || null))
-    const result = await runHermesDiscovery(
-      { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, location:job.location, exclude: known, ...(excludeAccounts.length ? { excludeAccounts } : {}), market, skip: sellerSkipKinds(db, job.user_id), criteria: [criteria, competitorSearchBrief(competitorTargets)].filter(Boolean).join('\n'), reviewed, ownSite: (await readSellerProfile(process.env.DATABASE_URL ? await getDb() : sqliteDb(db), job.user_id).catch(() => null))?.website },
+    const ownSite = (await readSellerProfile(process.env.DATABASE_URL ? await getDb() : sqliteDb(db), job.user_id).catch(() => null))?.website
+    const renew = async () => { assertOwned(db,job); if(sharedScanQueue()){const queue=process.env.DATABASE_URL?await getDb():sqliteDb(db);await renewScanLeases(queue,sqliteDb(db),STALE_RUNNING_S)} }
+    const maxUsd = hermesSearchEnabled() && (process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === job.user_id && id.trim() !== '*') ? Infinity : searchCapByUser(job.user_id) ?? Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8)
+    let listed = false
+    // A later round skips the companies an earlier one confirmed (found) and spends only what that one left (spent).
+    const round = (found: CheckedLead[], spent: number) => runHermesDiscovery(
+      { query: job.query!, offer: sells?.offer ?? sells?.seller ?? null, location:job.location, exclude: known, ...(excludeAccounts.length || found.length ? { excludeAccounts: [...excludeAccounts, ...found.map(l => ({ company: l.company, company_domain: l.domain ?? null }))] } : {}), market, skip: sellerSkipKinds(db, job.user_id), criteria: [criteria, competitorSearchBrief(competitorTargets)].filter(Boolean).join('\n'), reviewed, ownSite },
       { apiKey: key, signal: undefined, jobId: job.id,
         readyTarget: configuredWantShown(),
-        onCompanies: list => saveCompanyList(db, job, list),
+        // Every round looks the company list up, since its companies are among those the round researches. A later round's list
+        // leaves out the companies already found, so only the first list is saved and shown.
+        onCompanies: (list: CompanyList) => { if (!listed) saveCompanyList(db, job, list); listed = true },
         readYield: () => discoverJobCounts(sqliteDb(db), job.user_id, job.id, discoverStateBeforeRouting),
         ...(timeLimit ? { timeLeft: () => timeLimit.at - timeLimit.now() } : {}),
-        onPlan: async plan=>{ await saveSearchBuyers(process.env.DATABASE_URL?await getDb():sqliteDb(db), job.user_id, sells?.offer ?? null, plan) }, onLeadVerified: websites.publish, onLeadWithdrawn: lead=>withdrawDiscoveryLead(db,job,lead), onDiscoveryProgress: progress=>saveLiveProgress(db,job,progress), onProgress: async()=>{ assertOwned(db,job); if(sharedScanQueue()){const queue=process.env.DATABASE_URL?await getDb():sqliteDb(db);await renewScanLeases(queue,sqliteDb(db),STALE_RUNNING_S)} }, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: hermesSearchEnabled() && (process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === job.user_id && id.trim() !== '*') ? Infinity : searchCapByUser(job.user_id) ?? Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8),
+        onPlan: async plan=>{ await saveSearchBuyers(process.env.DATABASE_URL?await getDb():sqliteDb(db), job.user_id, sells?.offer ?? null, plan) }, onLeadVerified: websites.publish, onLeadWithdrawn: lead=>withdrawDiscoveryLead(db,job,lead), onDiscoveryProgress: progress=>saveLiveProgress(db,job,progress), onProgress: renew, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: maxUsd - spent,
         // A test hands in its own page reader (fetchPage), as every other step of a scan takes it; without one the search reads the web itself.
         ...(fetchPage ? { readPage: async (url: string) => { const page = await fetchPage(url); return page && 'text' in page ? seenPage(url, page) : null } } : {}) }
-    ).then(async result => {
+    )
+    let result: Awaited<ReturnType<typeof round>>
+    try {
+      result = await round([], 0)
+      // #2124: research the service stopped answering is taken up once more after a pause (lib/search/resume-research.ts), for the
+      // companies not confirmed yet. Not when the job's own time limit would end first or the search has no money left.
+      const pause = researchResumeMs()
+      if (recoverable(result) && pause > 0 && maxUsd - result.usd > 0 && (!timeLimit || timeLimit.at - timeLimit.now() > pause)) {
+        await pauseWhileOwned(pause, renew)
+        console.info(JSON.stringify({ type: 'buyer_research_resumed', job_id: job.id, kept: result.leads.length }))
+        // A second round that throws ends the search the way a first round that throws does.
+        result = joinedRuns(result, await round(result.leads, result.usd))
+      }
       // No final website pass follows a recoverable research interruption.
       // Finish the bounded reads already in flight for companies we are keeping.
-      if (result.failure?.message === 'research_interrupted' && !spendAttemptUncertain() && spendAttemptRejected() === null)
-        await websites.drain()
-      return result
-    }).finally(websites.close)
+      if (recoverable(result)) await websites.drain()
+    } finally { await websites.close() }
     if (result.stop === 'error') {
       const message = result.failure?.message ?? 'buyer_discovery_failed'
       // Hermes has joined every in-flight request. A settled outage can return
       // verified records through the normal persistence path, still as a failure.
-      if (message === 'research_interrupted' && !spendAttemptUncertain() && spendAttemptRejected() === null) {
+      if (recoverable(result)) {
         researchInterrupted = true
         failureCause.set(job, result.failure)
         return result

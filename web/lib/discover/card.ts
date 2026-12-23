@@ -8,6 +8,7 @@ import { CAUSE_TEXT, uncheckableCause } from '../lead-state.ts'
 import { windowStatus } from '../scan/window.ts'
 import { eventDayVerified } from '../scan/scoreboard.ts'
 import { hasDiscoveryEventDate } from './timing.ts'
+import { asksForPublicBody, isPublicSectorBody } from '../non-buyer.ts'
 import { REASON_MAX_AGE_DAYS_DEFAULT, reasonLimitDays, reasonStale, reasonStaleHold } from './reason-dates.ts'
 import { hotSignalKind, hotSignalWithinWindow, HOT_SIGNAL_LABEL } from '../search/hot-signals.ts'
 import { NAMED_TOOL, STATED_GAP } from './posting-details.ts'
@@ -82,6 +83,7 @@ export const PAGE_BESIDE_NAME_EMAIL_LABEL = 'email printed beside their name on 
 // Product call (Quest for the owner, 2026-12-14, contact depth): for a small local business the inbox it publishes on its own website
 // (info@, hello@, contact@ ...) is a valid way to reach it when no named person's own address is published. Stored under this label
 // only from the company's own site read (lib/scan/runner.ts copies the crawl's company route), never guessed, never press or support.
+// Owner ruling (#2251): a mailbox the site prints for two or more named people and in its footer is such an inbox too.
 export const COMPANY_INBOX_LABEL = 'company inbox printed on its own website'
 const doctorBound = (local: string, name: string, title?: string | null) => (/^dr\.?\s/i.test(name) || /\b(?:dentist|doctor|dds|dmd|[a-z]*odontist)\b/i.test(title ?? '')) && nameBound(local.replace(/^dr[._-]?/, ''), name)
 /** The label a verified discovery email is stored under: name-carrying, or printed beside the name. */
@@ -131,7 +133,10 @@ export function discoverContact(l: { source_kind?: string | null; name?: string 
     const doctor = /^dr\.?\s/i.test(person.name) || /\b(?:dentist|doctor|dds|dmd|[a-z]*odontist)\b/i.test(person.title ?? '')
     return nameBound(local, person.name) || (doctor && nameBound(local.replace(/^dr[._-]?/, ''), person.name))
   }
-  const named = mails.filter(own)
+  // Owner ruling (#2251): an address the company's own site read keeps as its inbox is the company's, even when it spells this
+  // person's name (a mailbox printed for several staff and in the footer) and an earlier save stored it as theirs.
+  const companyAddresses = new Set(inboxes.map(r => r.value!.trim().toLowerCase()))
+  const named = mails.filter(r => own(r) && !companyAddresses.has(r.value!.trim().toLowerCase()))
   const local = named.filter(row => emailOnCompanySite(row.value!, row.source_url, l.company_domain))
   const e = local.find(row => isPageProvenEmail(row) && !personalMailbox(row.value!) && classifyPurpose(row.value!).purpose !== 'non-sales' && positiveMailRoute(discoveryMailbox(l, row.value!)))
     ?? local[0] ?? named[0]
@@ -233,6 +238,17 @@ export function profileFitScore(l: QualifiedLead): number | null {
   return best
 }
 const profileFit = (l: QualifiedLead): boolean => (profileFitScore(l) ?? -1) >= PROFILE_FIT_BAR
+// #1926, lead decision of 2026-12-23: the research verdict decides whether a public body is a buyer. A discovery lead whose name or
+// site shows a public body (lib/non-buyer.ts) is still not a fit unless the qualify step graded it MATCH 80 or more, or its own
+// search's offer or request asks for that kind of body. The card, every count, Home and the draft (lib/outreach/service.ts
+// createDraftInner) read this one answer, as public_body_held, so a lead that cannot get a draft is never called Ready.
+export type PublicBodySearch = { query?: string | null; offer?: string | null; seller?: string | null }
+export function discoverPublicBodyHeld(l: QualifiedLead & { company?: string | null; company_domain?: string | null; source_kind?: string | null }, search: PublicBodySearch): boolean {
+  if (l.source_kind !== 'discover' || !l.company) return false
+  const offer = search.offer || search.seller || null
+  if (!isPublicSectorBody({ company: l.company, domain: l.company_domain, offer }).nonBuyer || profileFit(l)) return false
+  return !asksForPublicBody(search.query, l.company) && !asksForPublicBody(offer, l.company)
+}
 // event_missing (#1592): the search asked for a company event and no source proves one for this lead (lib/discover/requested-event.ts).
 type DatedLead = { window_held?: boolean | null; event_missing?: boolean | null; event_date?: string | null; timing_note?: string | null; reason_max_age_days?: number | null } & QualifiedLead
 export function discoverWindowCause(l: DatedLead, now: Date = new Date()): 'undated' | 'older' {
@@ -271,7 +287,7 @@ function reasonDateHold(l: DatedLead, now: Date): string | null {
 // What holds a discovery lead whatever its contact: rejected, a required check, an unconfirmed proof page, no dated reason (above),
 // not graded a fit, no specific reason.
 // One list, read by Approve (email) and by the LinkedIn route below.
-type ProofLead = Parameters<typeof eventDayVerified>[0] & { qualification?: string | null; timing_note?: string | null; quarantined_at?: number | null; window_held?: boolean | null; event_missing?: boolean | null; gate_held?: boolean | null; review_reason?: string | null; human_confirmed_from?: string | null; event_date?: string | null; fit?: number | null; intent?: number | null; reason_max_age_days?: number | null; why?: string | null; fit_rationale?: string | null; icp_match?: string | null; signal?: string | null; source_url?: string | null }
+type ProofLead = Parameters<typeof eventDayVerified>[0] & { public_body_held?: boolean | null; qualification?: string | null; timing_note?: string | null; quarantined_at?: number | null; window_held?: boolean | null; event_missing?: boolean | null; gate_held?: boolean | null; review_reason?: string | null; human_confirmed_from?: string | null; event_date?: string | null; fit?: number | null; intent?: number | null; reason_max_age_days?: number | null; why?: string | null; fit_rationale?: string | null; icp_match?: string | null; signal?: string | null; source_url?: string | null }
 // A missing assessment and a negative assessment both block outreach, but only the latter ruled the company out.
 export function discoverQualificationHold(l: ProofLead): 'ungraded' | 'unfit' | 'no_reason' | null {
   if (l.fit == null) return 'ungraded'
@@ -284,7 +300,7 @@ export function discoverQualificationHold(l: ProofLead): 'ungraded' | 'unfit' | 
 function persistentProofHold(l: ProofLead, now: Date): string | null {
   if (l.quarantined_at) return 'Rejected. Undo to use it again.'
   if (l.gate_held) return 'A required check has not passed. Research only.'
-  if (l.review_reason === 'public_sector_non_buyer' || l.human_confirmed_from === 'public_sector_non_buyer') return 'Not a fit for this offer. The organization is a public-sector body.'
+  if (l.review_reason === 'public_sector_non_buyer' || l.human_confirmed_from === 'public_sector_non_buyer' || l.public_body_held) return 'Not a fit for this offer. The organization is a public-sector body.'
   const confirmedHold = uncheckableCause(l.human_confirmed_from) ?? uncheckableCause(l.review_reason)
   if (confirmedHold) return `Research only: ${CAUSE_TEXT[confirmedHold]}.`
   // Ready needs a date (owner decision 2026-12-13, #2198; reverses that part of 4fb339bc). The fit grade and the specific reason

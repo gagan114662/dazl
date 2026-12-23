@@ -8,6 +8,7 @@ import { directEmployerConflict } from './enrich.ts'
 import { emailsInText } from '../outreach/published-email.ts'
 import { revealEmails } from '../people/email-reveal.ts'
 import { fetchPageDetailed, htmlToText } from '../scan/fetch-page.ts'
+import { publicPeople } from '../contacts/public-schema.ts'
 import { expiredPostingMarker } from '../scan/closed-job.ts'
 import { dateMentions, eventYears } from '../scan/date-in-text.ts'
 import { dayStatedForEvent, eventDateBound } from '../scan/event-date-binding.ts'
@@ -24,7 +25,7 @@ import type { PostingClaim, PostingProof } from './posting-details.ts'
 export type ProofState = 'confirmed' | 'listed' | 'company_not_on_page' | 'unseen' | 'gone'
 // date_source distinguishes a date taken from an opened source from the search index's day for the page itself.
 // date_on_page records whether the exact calendar day was found in the proof page's text.
-export interface CheckedLead extends DiscoveredLead { phones?: string[]; likely_email?: string | null; likely_email_source_url?: string | null; buyer_excluded?: 'competitor'; request_reply?: string; contact_research?: {reason:string; pages_read:number; team_pages_read:number; linkedin_match:boolean; turns?:number}; proof: ProofState; proof_read_by: 'reader' | 'dazl' | null; quote_on_page: boolean; signal_seen: boolean; claim_lacks: string[]; date_on_page: boolean; date_on_page_field?: string | null; page_age: string | null; date: string | null; date_source: 'page' | 'index' | null; date_proof?: 'ats_structured' | null; date_record_url?: string | null; reason_age_days?: number; reason_stale?: true; reason_date?: string; date_certain?: false; signal_by?: 'claude'; proof_check?: 'spend_cap' | 'unavailable'; unconfirmed_conditions?: string[]; contradicted_conditions?: string[]; qualification?: Qualification; posting_proven?: PostingProof }
+export interface CheckedLead extends DiscoveredLead { phones?: string[]; likely_email?: string | null; likely_email_source_url?: string | null; buyer_excluded?: 'competitor'; request_reply?: string; contact_research?: {reason:string; pages_read:number; team_pages_read:number; linkedin_match:boolean; turns?:number}; proof: ProofState; proof_read_by: 'reader' | 'dazl' | null; quote_on_page: boolean; signal_seen: boolean; claim_lacks: string[]; date_on_page: boolean; date_on_page_field?: string | null; page_age: string | null; date: string | null; date_source: 'page' | 'index' | null; date_proof?: 'ats_structured' | null; date_record_url?: string | null; reason_age_days?: number; reason_stale?: true; reason_date?: string; date_certain?: false; signal_by?: 'claude'; proof_check?: 'spend_cap' | 'unavailable'; unconfirmed_conditions?: string[]; contradicted_conditions?: string[]; qualification?: Qualification; listed_site?: string; posting_proven?: PostingProof }
 // Contact depth (2026-12-14): the company qualified against the seller's customer profile before its contact research. quote is
 // the one sentence the verdict rests on, printed on a page read for this company.
 export interface Qualification { verdict: 'MATCH' | 'NO' | 'UNSURE'; score: number; quote: string; url: string; sells: string | null; sells_to: string | null }
@@ -825,8 +826,8 @@ async function readLead(lead: DiscoveredLead, seen: SeenPage[], fetchImpl: typeo
       const r = await fetchImpl(u, { redirect: 'follow', signal: AbortSignal.timeout(timeoutMs), headers: { 'user-agent': 'Mozilla/5.0 (compatible; dazl/1.0; +https://dazl.ai)', accept: 'text/html,application/xhtml+xml' } })
       if (r.ok) {
         const html = (await r.text()).slice(0, 1_500_000), body = text(html)
-        const { title, text: visible, lined } = htmlToText(html, true)
-        const emailPage = { url: r.url || u.href, title, page_age: null, text: visible, lined }
+        const { title, text: visible, lined, structured } = htmlToText(html, true)
+        const emailPage = { url: r.url || u.href, title, page_age: null, text: visible, lined, structured_contacts: publicPeople(structured) }
         lead = await checkEmailSource(lead, [...seen, emailPage])
         // A read that landed on the site's home page gives the page's own markup nothing to state (movedHome).
         return fromPage(await settle(judge(lead, body, 'dazl', hit?.page_age ?? null, now, title), body, ask), movedHome(r.url, u) ? '' : html, u, fetchImpl, timeoutMs, now)
