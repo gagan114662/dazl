@@ -13,7 +13,7 @@ PRO_OFFER = ("Pro · US$49 per month Import people who comment on posts. Dazl st
              "Renews monthly until canceled. You can stay on Free. Review Pro in Dazl → ")
 PRO_LINK = "Review the optional Pro plan"
 PRO_FAQ = "No. Pro does not increase your free search allowance. " + PRO_LINK
-ALLOWANCE = re.compile(r"Free searches are currently unavailable\.|With Google: up to \d+ free search(?:es)?\.(?: With email: \d+ free search(?:es)?\.)?|Checking search limits…")
+ALLOWANCE = re.compile(r"While dazl is in testing, searches are limited to a few early accounts\. New accounts join the waiting list\.|Free searches are currently unavailable\.|With Google: up to \d+ free search(?:es)?\.(?: With email: \d+ free search(?:es)?\.)?|Checking search limits…")
 LINKS = ["/", "/app", "/app", "mailto:support@dazl.ai"]
 STREAM_PLACEHOLDER = re.compile(r"B:[0-9a-f]+")
 
@@ -113,7 +113,7 @@ class Pricing(HTMLParser):
 BOUNDARY = re.compile(r'<!--\$\?--><template id="B:([0-9a-f]+)"></template>(Checking search limits…)?<!--/\$-->')
 SEGMENT = re.compile(
     r'<div hidden id="S:([0-9a-f]+)">((?:(?!<div hidden\b|<script\b).)*?)</div>'
-    r'<script>(?:\$RB=\[\];(?:(?!</script>).)*;)?\$RC\("B:\1","S:\1"\)</script>', re.S,
+    r'<script(?: nonce="[A-Za-z0-9+/=_-]+")?>(?:\$RB=\[\];(?:(?!</script>).)*;)?\$RC\("B:\1","S:\1"\)</script>', re.S,
 )
 
 
