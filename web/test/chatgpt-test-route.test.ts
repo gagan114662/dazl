@@ -188,35 +188,7 @@ test('a run with its own max_usd: successive Codex answers leave the job guard a
   } finally { for (const k of Object.keys(process.env)) if (!(k in old)) delete process.env[k]; Object.assign(process.env, old) }
 })
 
-test('with the lead engine switched on, a test account\'s scan never goes to it, and an ordinary account\'s still does', async () => {
-  const Database = (await import('better-sqlite3')).default
-  const { randomBytes } = await import('node:crypto')
-  const { migrateAllSqlite } = await import('../lib/db/sqlite-migrations.ts')
-  const { saveKey } = await import('../lib/llm/key-store.ts')
-  const { createQueryJob } = await import('../lib/scan/store.ts')
-  const { claimKeyedJob, runJob } = await import('../lib/scan/runner.ts')
-  const { cfg, engine, record, viewMeasured } = await import('./helpers/lead-engine-fixture.ts')
-  const old = { ...process.env }
-  try {
-    for (const [owner, onList] of [['owner-1', true], ['T', false]] as const) {
-      process.env.DAZL_CHATGPT_TEST_USERS = 'owner-1'
-      const master = randomBytes(32)
-      process.env.DAZL_MASTER_KEY = master.toString('base64')
-      const db = new Database(':memory:'); migrateAllSqlite(db)
-      saveKey(db, owner, 'anthropic', 'sk-ant-test', master)
-      const id = createQueryJob(db, owner, { query: 'Dental groups in a city opening a new clinic', seller: 'Clinic fit-out contractor' }) as string
-      const e = engine({ views: [viewMeasured({ leads: [record()] })] })
-      let builtIn = 0
-      await runJob(db, claimKeyedJob(db, id)!, { master, discover: true, enrichImpl: null, fetchImpl: e.fetchImpl, leadEngine: cfg, leadEngineSleep: async () => {},
-        discoverImpl: async () => { builtIn++; return { leads: [], seen: [], usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, searches: 1, requests: 1, usd: 0.05 }, stop: 'end_turn', model: 'm', note: null } } })
-      if (onList) { assert.equal(e.calls.length, 0, 'the test account never asks the engine'); assert.ok(builtIn >= 1) }
-      else { assert.ok(e.calls.length >= 1, 'an ordinary account keeps engine routing'); assert.equal(builtIn, 0) }
-    }
-  } finally { for (const k of Object.keys(process.env)) if (!(k in old)) delete process.env[k]; Object.assign(process.env, old) }
-})
 
-// Intent (brief, 2026-12-21): a test account uses the Claude plan first and the ChatGPT plan at its limit. The app asks the link
-// for both plans only when the link says it has the handover; an older link keeps the Codex-only route.
 test('a test account asks for both plans when the link has the handover, and for Codex alone when it does not', async () => {
   const { subscriptionProvider } = await import('../lib/llm/subscription-provider.ts')
   const { runWithoutAccountSpend } = await import('../lib/scan/spend-cap.ts')

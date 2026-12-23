@@ -72,7 +72,7 @@ test('#1792: completion keeps a research-approved municipal buyer for an offer a
   }
   let first = true
   const status = await runJob(db, job, {
-    master, discover: true, fetchImpl: proofFetch, enrichImpl: null, leadEngine: null,
+    master, discover: true, fetchImpl: proofFetch, enrichImpl: null,
     discoverImpl: async () => {
       if (!first) return { ...response, leads: [], seen: [] }
       first = false
