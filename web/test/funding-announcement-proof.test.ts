@@ -16,6 +16,7 @@ test('funding proof accepts completed raises in an announcement clause or a name
     'This morning, Orbelwick is delighted to announce its Series A',
     'Proud to announce our Series A. There are no changes to our leadership team.',
     'Proud to announce our Series A. The funding will be used to expand next year.',
+    'Proud to announce our Series A. Revenue is expected to double.',
     'We are pleased to announce that Orbelwick has raised a $10M Series A. Terms of the investment were not disclosed.',
     'We are pleased to announce that Orbelwick has raised a $10M Series A. The funding may help us expand.',
     'We’re thrilled to announce we’ve raised our Series A! We couldn’t have raised this round without our community.',
@@ -61,6 +62,18 @@ test('funding proof still rejects plans, hopes and announcements without a compl
     'Thrilled to announce we closed our Series A. The round has not closed.',
     'Proud to announce our Series A. We hope to raise it by March.',
     'Proud to announce our Series A. The round has not been raised.',
+    'Proud to announce our Series A. We are raising $10M.',
+    'Proud to announce our Series A. We are still raising the rest of the round.',
+    'Proud to announce our Series A. We are negotiating the round with investors.',
+    'Proud to announce our Series A. The round is ongoing.',
+    'Proud to announce our Series A. We are in talks with investors about the round.',
+    'Proud to announce our Series A. We are looking to raise $10M.',
+    'Proud to announce our Series A. The deal could still fall through.',
+    'Proud to announce our Series A. The funding has not been received.',
+    'Proud to announce our Series A. The money hasn’t arrived yet.',
+    'Proud to announce our Series A. We have not yet raised the full amount.',
+    'Proud to announce our Series A. Commitments are not yet signed.',
+    'Proud to announce our Series A. We couldn’t have raised this round without our community, but the funding has not been received.',
   ]) assert.equal(shows(quote), false, quote)
 })
 
@@ -77,6 +90,7 @@ test('funding proof still requires the requested company and round stage', () =>
     'Tarnavip, Orbelwick’s lead investor, is pleased to announce its Series A',
     'Tarnavip, an investor in Orbelwick, is pleased to announce its $10M Series A',
     'Tarnavip which backs Orbelwick is pleased to announce its Series A',
+    'We are pleased to announce that Orbelwick, backed by Tarnavip, is opening a Series A round',
   ]) assert.equal(shows(quote), false, quote)
   assert.equal(shows('Orbelwick is excited to announce its $10M Series B'), false)
   for (const quote of [
@@ -86,5 +100,6 @@ test('funding proof still requires the requested company and round stage', () =>
   for (const quote of [
     'Tarnavip is pleased to announce that Orbelwick has been funded by returning investors in its Series A',
     'Orbelwick is pleased to announce that it was backed by a returning investor in its Series A',
+    'We are pleased to announce that Orbelwick, backed by Tarnavip, has raised a $10M Series A',
   ]) assert.equal(shows(quote), true, quote)
 })
