@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3'
 import { crawlJob, sitecrawlEnabled, type Get } from '../connectors/sitecrawl.ts'
+import { recordPublishedMailRouting } from '../people/published-mail-routing.ts'
 import { companySearchEligible } from './find-contact-eligible.ts'
 
 // On request from the user, run the same free public contact-page crawl that scans run for
@@ -28,5 +29,6 @@ export async function findContactForConfirmedLead(
   const count = () => (db.prepare("SELECT count(*) AS n FROM lead_enrichments WHERE lead_id = ? AND connector = 'sitecrawl' AND kind IN ('email','phone')").get(lead.id) as { n: number }).n
   const before = count()
   await crawlJob(db, userId, lead.scan_job_id, { ...deps, leads: [{ id: lead.id, company: lead.company, source_url: lead.source_url }] })
+  await recordPublishedMailRouting(db, { tenantId: userId, jobId: lead.scan_job_id, leadIds: [lead.id] }, { signal: deps.signal })
   return { status: 'done', contacts: Math.max(0, count() - before) }
 }

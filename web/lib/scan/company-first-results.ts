@@ -56,7 +56,7 @@ export async function readBoundCompanyFirstResults(raw: Database.Database, db: D
     for (const row of rows) {
       const canPassFinalChecks = !currentnessHeld(raw, tenantId, row.id, now)
       if (canPassFinalChecks || Object.hasOwn(displayProof, row.id)) ids.add(row.id)
-      if (canPassFinalChecks && !leadHoldReason(raw, tenantId, row, enrichments[row.id] ?? [], timing, now)) ready.add(row.id)
+      if (canPassFinalChecks && !leadHoldReason(raw, tenantId, row, enrichments[row.id] ?? [], timing, now, job.icp)) ready.add(row.id)
     }
   }
   return { final, counts: { candidates: job.candidates, ready: ready.size, reviewable: ids.size, held: Math.max(0, job.stored - ids.size), dropped: job.dropped },

@@ -85,3 +85,13 @@ test('#683 round 2: a mixed research-only + unverified result still offers to re
   // imply nothing here can be changed, while the unverified lead can still be checked.
   assert.equal(run.tag, 'Not verified yet')
 })
+
+test('#2012 mixed-engine history names missing work-email proof, not a missing contact', () => {
+  const common = { evidence_excerpt: 'A new office opened', human_confirmed_at: null, review_reason: null, quarantined_at: null }
+  const q = currentQual([
+    { ...common, confidence: 80, discover_state: 'no_contact' },
+    { ...common, confidence: null },
+  ])
+  const run = currentRun(runStatusOf(job({ candidates: 2, verified: 1, needs_review: 0, lead_count: 2 }) as never), q)
+  assert.match(run.label, /1 with no confirmed work email/)
+})

@@ -123,7 +123,7 @@ export function measureCase(db: Database.Database, tenantId: string, jobId: stri
     if (loc.some(k => keywordIn(placeText, k)) && cat.some(k => keywordIn(text, k))) match++
     const key = identities.observe(companyKey(company), l.company_domain, l.id)
     if (!byKey.get(key)?.ready) {
-      const why = leadHoldReason(db, tenantId, l, e, timing, at)
+      const why = leadHoldReason(db, tenantId, l, e, timing, at, job.icp)
       if (!byKey.has(key) || why === null) byKey.set(key, { ready: why === null, why })
     }
   }
