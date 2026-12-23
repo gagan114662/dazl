@@ -8,7 +8,6 @@ import tempfile
 import unittest
 from functools import partial
 from pathlib import Path
-from urllib.parse import quote
 
 import aiohttp
 from aiohttp import web
@@ -237,7 +236,7 @@ class Sites(unittest.TestCase):
                  '/colofon/', '/notre-%C3%A9quipe/', '/l%27equipe/', '/nuestro-equipo/', '/ons-team/', '/ansprechpartner/', '/mitarbeiter/',
                  '/who-we-are/', '/leadership/', '/contactez-nous/', '/contacto/', '/contato/', '/contatti/', '/get-in-touch/',
                  '/%C3%BCber-uns/', '/qui-sommes-nous/', '/quienes-somos/', '/sobre-nosotros/', '/chi-siamo/', '/quem-somos/', '/over-ons/',
-                 '/' + quote('اتصل-بنا') + '/', '/' + quote('من-نحن') + '/', '/' + quote('فريقنا') + '/']
+                 '/اتصل-بنا/', '/من-نحن/', '/فريقنا/']
         not_named = ['/kontaktlinsen/', '/equipos-deportivos/', '/sobre-ruedas/', '/blog/impressum-fuer-blogger/', '/legal/', '/teamwork/']
         self.assertEqual([path for path in named if pages.team_links(f'<a href="{path}">a</a>', site + '/') != [site + path]], [])
         self.assertEqual([path for path in not_named if pages.team_links(f'<a href="{path}">a</a>', site + '/')], [])

@@ -1,7 +1,7 @@
-"""Company websites for the fast company read (#2550): each company's home page and up to three of its own team, legal notice, about
-and contact pages, many sites at once, with no model call. It runs on the search host beside the company base (ops/company_base.py),
-whose list gives the websites. It reads as the contact crawler (ops/contact_crawler.py) and the search's own crawl do, under their user
-agent: robots.txt obeyed (one that fails on its server means the site is not read; a missing one means no rule), one request every 2 s to a
+"""Company websites for the fast company read (#2550): each company's home page and up to three of its own team, legal, about and contact
+pages, many sites at once, with no model call. It runs on the search host beside the company base (ops/company_base.py), whose list
+gives the websites. It reads as the contact crawler (ops/contact_crawler.py) and the search's own crawl do, under their user agent:
+robots.txt obeyed (one that fails on its server means the site is not read; a missing one means no rule), one request every 2 s to a
 site or as far apart as its robots.txt asks, and a site that moved to another owner's domain not read.
 
 Every page is kept whole, as the HTML the site sent: on-page email reading needs what a text conversion drops (mailto and tel links,
