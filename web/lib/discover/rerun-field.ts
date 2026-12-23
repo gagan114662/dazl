@@ -24,6 +24,7 @@ import { crawlJob, sitecrawlEnabled, type Get } from '../connectors/sitecrawl.ts
 import { addEnrichment, enrichmentsForLeads, type Enrichment } from '../connectors/store.ts'
 import { carryCrawledContact, savedLeadContactRules, type Job } from '../scan/runner.ts'
 import { tryLease } from '../shared/lease.ts'
+import { currentReviewedDomain } from '../signals/domain-basis.ts'
 import { discoverContact, discoverSite } from './card.ts'
 import { fieldValue, missingFieldOffers, rerunRefusal, type FieldOffer, type RerunField } from './missing-field.ts'
 
@@ -110,10 +111,18 @@ export async function rerunLeadField(db: Database.Database, tenantId: string, le
   try {
     scratch = await scratchStore(job, whole)
     const named = discoverContact(lead)?.person?.name ?? null
+    // The scratch crawl must not inherit contact rows or mistake their absence for a withdrawn review.
+    const hasCurrentReview = () => currentReviewedDomain(db, tenantId, leadId) === site
+    let usedReview = false
     await crawlJob(scratch, tenantId, row.scan_job_id, {
       leads: [{ id: row.id, company: row.company, source_url: row.source_url, signal: row.signal, evidence_excerpt: row.evidence_excerpt }],
       textSites: [{ leadId: row.id, company: row.company, website: site }],
       companyFirstContacts: true, onlySite: site,
+      hasOnlySiteReview: id => {
+        if (id !== leadId || !hasCurrentReview()) return false
+        usedReview = true
+        return true
+      },
       allowContact: (_id, host, value) => host === site && rules.allowContact(host, value),
       ...(deps.get ? { get: deps.get } : {}), ...(deps.gapMs !== undefined ? { gapMs: deps.gapMs } : {}), ...(deps.env ? { env: deps.env } : {}),
       ...(deps.signal ? { signal: deps.signal } : {}), ...(deps.now !== undefined ? { now: deps.now } : {}),
@@ -132,7 +141,7 @@ export async function rerunLeadField(db: Database.Database, tenantId: string, le
       if (!current) return null
       const now = withRows(db, tenantId, current)
       const still = !rerunRefusal(now) && discoverSite(current.company_domain) === site && (discoverContact(now)?.person?.name ?? null) === named &&
-        missingFieldOffers(now).some(o => o.field === field && o.missing)
+        (!usedReview || hasCurrentReview()) && missingFieldOffers(now).some(o => o.field === field && o.missing)
       if (still) for (const e of fresh) addEnrichment(db, tenantId, leadId, e)
       return withRows(db, tenantId, current)
     })
