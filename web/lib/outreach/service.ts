@@ -3,7 +3,7 @@ import {contactPurposeRestricted} from './contact-purpose-db.ts'
 import { carriedExcluded } from '../scan/carry-gate.ts'
 import { customerKeysOf, suppliedCustomer, type CustomerKeys } from '../scan/lookalike-discovery.ts'
 import { evidenceStateOf, type EvidenceState } from './evidence-state.ts'
-import {currentnessHeld,qualificationsFor} from './currentness.ts'
+import {currentnessHeld, qualificationsFor} from './currentness.ts'
 import {requiredGateHeld} from '../scan/held-state.ts'
 import { messageProvenance } from './provenance.ts'
 import { snapshotSignalContext, clearSignalContext } from './attribution.ts'
@@ -23,7 +23,7 @@ import { norm, replySafetyStale } from './store.ts'
 import { domainReviewFor } from './domain-review.ts'
 import { deliverabilityBlocked, type RouteRow } from './contact-route.ts'
 import { classifyPurpose, pickCrawledEmail, addressCitationUrl, draftEvidenceUrls } from './published-email.ts'
-import { discoverContact, discoverLikelyEmail, emailOnCompanySite, discoverProofHold } from '../discover/card.ts'
+import { discoverContact, discoverLikelyEmail, emailOnCompanySite, discoverProofHold, discoverPublicBodyHeld } from '../discover/card.ts'
 import { personalMailbox } from './work-mailbox.ts'
 import { isGenericInbox } from './generic-inbox.ts'
 import { undeliverableAddress } from './undeliverable-address.ts'
@@ -681,7 +681,7 @@ export function discoverRecipientRefusals(
   return verdicts
 }
 
-function discoverDraftChecks(db: Database.Database, tenantId: string, lead: Lead & { company_domain: string | null }, leadId: string, likely = false) {
+function discoverDraftChecks(db: Database.Database, tenantId: string, lead: Lead & { company_domain: string | null; source_kind: string | null }, leadId: string, likely = false) {
   if (requiredGateHeld(db, tenantId, leadId)) throw new OutreachError('sales_hiring_check_failed')
   const state = db.prepare('SELECT review_reason, company_domain FROM leads WHERE id = ?').get(leadId) as { review_reason: string | null; company_domain: string | null } | undefined
   if (state?.review_reason || evidenceStateOf(lead) === 'unverified') throw new OutreachError('lead_not_verified')
@@ -721,9 +721,9 @@ function discoverDraftChecks(db: Database.Database, tenantId: string, lead: Lead
 
 function draftChecks(db: Database.Database, tenantId: string, leadId: string, manual = false, likely = false) {
   const lead = db.prepare(
-    `SELECT l.id, l.company, l.name, l.contact, l.signal, l.source_url, l.evidence_excerpt, l.confidence, l.fit, l.intent, l.human_confirmed_at, l.review_reason, l.event_date, l.event_date_proof, l.signal_kind, l.company_domain
+    `SELECT l.id, l.company, l.name, l.contact, l.signal, l.source_url, l.evidence_excerpt, l.confidence, l.fit, l.intent, l.human_confirmed_at, l.review_reason, l.event_date, l.event_date_proof, l.signal_kind, l.company_domain, l.source_kind
      FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ?`,
-  ).get(leadId, tenantId) as (Lead & { company_domain: string | null }) | undefined
+  ).get(leadId, tenantId) as (Lead & { company_domain: string | null; source_kind: string | null }) | undefined
   if (!lead) throw new OutreachError('not_found')
   // A test-only inbox fixture contact (#369) is never drafted to, whatever else holds the lead.
   if (isInboxFixtureAddress(lead.contact ?? '')) throw new OutreachError('fixture_recipient')
@@ -818,9 +818,14 @@ function createDraftInner(db: Database.Database, tenantId: string, leadId: strin
   const r = firstTouchOffer(play, tenant)
   if (r.refuse) throw new OutreachError(r.refuse)
   const positioning = r.offer ?? ''
-  if (isPublicSectorBody({ company: lead.company, domain: lead.company_domain, offer: positioning }).nonBuyer) {
-    throw new OutreachError('public_sector_non_buyer')
-  }
+  // A discovery lead is held by the research verdict's rule. It is refused only when the rule holds it both as its card and the
+  // counts read it (its own search's offer, seller and request) and with the offer this draft states (which may come from the
+  // workspace's Memory): a lead the card shows Ready is never refused here, and an offer kept only in Memory still counts.
+  const graded = lead.source_kind === 'discover' ? { ...lead, qualification: qualificationsFor(db, tenantId, [lead.id]).get(lead.id) ?? null } : null
+  const publicBody = graded
+    ? discoverPublicBodyHeld(graded, play ?? {}) && discoverPublicBodyHeld(graded, { query: play?.query, offer: positioning })
+    : isPublicSectorBody({ company: lead.company, domain: lead.company_domain, offer: positioning }).nonBuyer
+  if (publicBody) throw new OutreachError('public_sector_non_buyer')
   let t: ReturnType<typeof composeDraftCopy>
   try {
     t = composeDraftCopy(lead, businessName, r.pitch ?? '')
