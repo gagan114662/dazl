@@ -23,8 +23,7 @@ from urllib.parse import unquote, urlsplit
 
 import company_base
 import company_pages
-from company_base import domain
-from company_pages import same_owner
+from company_pages import registrable, same_owner
 
 
 # ---- what a page shows --------------------------------------------------------------------------------------------------------
@@ -45,7 +44,7 @@ class Reader(HTMLParser):
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         for value in (attrs.get('data-cfemail'), (attrs.get('href') or '').partition('/cdn-cgi/l/email-protection#')[2]):
-            if value:
+            if value and not self.hidden:
                 self.protected.append(value)
         if tag == 'script' and (attrs.get('type') or '').strip().lower() == 'application/ld+json':
             self.script = []
@@ -57,7 +56,9 @@ class Reader(HTMLParser):
             self.gap()
         if tag == 'a':
             href = (attrs.get('href') or '').strip()
-            if href.lower().startswith('mailto:'):
+            if self.hidden:
+                pass
+            elif href.lower().startswith('mailto:'):
                 self.mailto.append(href[7:])
             elif href.lower().startswith('tel:'):
                 self.tel.append(href[4:])
@@ -247,7 +248,7 @@ def role_line(text, links=(), site=''):
             or SENTENCE.search(text) or person_name(DASH.split(text)[0]) or HEADING.search(text) or titled(text) \
             or re.search(r'(?:[,&]|\s(?:and|und|et|y))$', text.strip()):
         return None
-    label = letters(domain(site).split('.')[0]) if site else ''
+    label = letters(registrable(site).split('.')[0]) if site else ''
     if any(letters(m.group(1)) not in label for m in EMPLOYER.finditer(text)):
         return None
     return text
@@ -287,7 +288,7 @@ def people(reader, site, own):
     cards (a name, then its role on one of the next two lines) and its named mailboxes (a.b@ the company's own domain beside "A B")."""
     found = []
 
-    site_name = letters(domain(site).split('.')[0])
+    site_name = letters(registrable(site).split('.')[0])
 
     def add(name, role, email=None):
         name = person_name(name)
@@ -312,7 +313,7 @@ def people(reader, site, own):
     foreign = False
     for i, line in enumerate(lines):
         # A legal notice names the company's people first; a line with another firm's website starts that firm's credit (a designer's owner).
-        foreign = foreign or any(domain((m.group(1) or m.group(2)).lower().removeprefix('www.')) != domain(site) for m in FOREIGN.finditer(line))
+        foreign = foreign or any(registrable((m.group(1) or m.group(2)).lower().removeprefix('www.')) != registrable(site) for m in FOREIGN.finditer(line))
         label, colon, rest = line.partition(':')
         if colon and not foreign and len(label) <= 40 and len(label.split()) <= 5 and (ROLE.search(label) or REPRESENTS.search(label)) \
                 and not person_name(label):
@@ -385,8 +386,8 @@ def read_page(html, url, site, also=(), named=True):
     for line in reader.lines:
         numbers += [phone(m.group(1)) for m in LABELLED.finditer(line)]
     found = list(dict.fromkeys(a for a in found if a))
-    domains = {domain(h) for h in (site, *also)}
-    own = [a for a in found if domain(a.split('@')[1]) in domains]
+    domains = {registrable(h) for h in (site, *also)}
+    own = [a for a in found if registrable(a.split('@')[1]) in domains]
     phones = []
     for n in numbers:
         if n and not any(same_number(n['dial'], p['dial']) for p in phones):
@@ -403,8 +404,11 @@ def same_number(a, b):
 
 
 def merge(into, more):
+    """Another page's contacts added to a site's. A person already found is found again unless this page gives a role or a mailbox
+    the earlier record lacks: that record is kept too, with its own page."""
     for kind, same in (('emails', lambda a, b: a['address'] == b['address']), ('phones', lambda a, b: same_number(a['dial'], b['dial'])),
-                       ('people', lambda a, b: folded(HONORIFIC.sub('', a['name'])) == folded(HONORIFIC.sub('', b['name'])))):
+                       ('people', lambda a, b: folded(HONORIFIC.sub('', a['name'])) == folded(HONORIFIC.sub('', b['name']))
+                        and not (a['role'] and not b['role']) and not (a['email'] and not b['email']))):
         for c in more[kind]:
             if not any(same(c, have) for have in into[kind]):
                 into[kind].append(c)
