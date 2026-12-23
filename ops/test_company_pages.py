@@ -3,6 +3,7 @@
 Each page here is the shape a real site sent, with its company's name, address, phone and email replaced by example ones.
 """
 import asyncio
+import contextlib
 import socket
 import ssl
 import subprocess
@@ -94,9 +95,18 @@ def serve(routes, asked=None):
             return web.Response(status=status, body=html, headers={'Content-Type': 'text/html', **headers})
         return web.Response(status=status, text=html, content_type='text/html', headers=headers)
 
-    app = web.Application()
-    app.router.add_route('GET', '/{tail:.*}', handler)
-    return TestServer(app, host='127.0.0.1', ssl=TLS['server'])
+    @contextlib.asynccontextmanager
+    async def served():
+        app = web.Application()
+        app.router.add_route('GET', '/{tail:.*}', handler)
+        server = TestServer(app, host='127.0.0.1')
+        await server.start_server(ssl=TLS['server'])  # TestServer takes its TLS context here, not when made
+        try:
+            yield server
+        finally:
+            await server.close()
+
+    return served()
 
 
 async def no_wait(seconds):
