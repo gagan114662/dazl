@@ -39,13 +39,17 @@ globalThis.fetch = (async (u: string) => { outbound.push(String(u)); throw new E
 const JOB = 'a'.repeat(24)
 db.prepare(`INSERT INTO scan_jobs (id, user_id, business_name, industry, location, query, status, seller)
   VALUES (?, 'A', 'Workspace', 'software', '-', 'Construction software companies that just raised money', 'running', 'We help newly funded software companies hire their first sales team')`).run(JOB)
+// A second search that names no offer, in a workspace that saved none: dazl does not invent one.
+const NO_OFFER_JOB = 'c'.repeat(24)
+db.prepare(`INSERT INTO scan_jobs (id, user_id, business_name, industry, location, query, status)
+  VALUES (?, 'A', 'Workspace', 'software', '-', 'Construction software companies that just raised money', 'running')`).run(NO_OFFER_JOB)
 let n = 0
-function lead(o: { linkedin?: boolean; profile?: string; email?: boolean; proof?: string | null; timing_note?: string | null } = {}): string {
+function lead(o: { job?: string; linkedin?: boolean; profile?: string; email?: boolean; proof?: string | null; timing_note?: string | null } = {}): string {
   const id = (++n).toString(16).padStart(24, 'b')
   db.prepare(`INSERT INTO leads (id, scan_job_id, name, company, company_domain, signal, source_url, evidence_excerpt,
     event_date, event_date_proof, date_status, timing_note, source_kind, signal_kind, score, confidence, fit, intent)
     VALUES (?, ?, 'Dana Ruiz', ?, 'fieldcrew.example', 'Raised a $10M Series A to build back-office software for specialty contractors', ?, ?, ?, ?, 'unverified', ?, 'discover', 'raised_funding', 85, 85, 4, 4)`)
-    .run(id, JOB, post.company, post.url, EXCERPT, day, o.proof === undefined ? 'page_bound' : o.proof, o.timing_note ?? null)
+    .run(id, o.job ?? JOB, post.company, post.url, EXCERPT, day, o.proof === undefined ? 'page_bound' : o.proof, o.timing_note ?? null)
   const rows: [string, string, string][] = [['person', 'Dana Ruiz, Founder & CEO', 'named on a public page']]
   if (o.linkedin !== false) rows.push(['linkedin', o.profile ?? PROFILE, 'linked from a public page'])
   if (o.email) rows.push(['email', 'dana@fieldcrew.example', 'published on a public page'])
@@ -53,8 +57,8 @@ function lead(o: { linkedin?: boolean; profile?: string; email?: boolean; proof?
   return id
 }
 const ready = lead(), noProfile = lead({ linkedin: false }), indexDated = lead({ proof: null, timing_note: 'The page prints no date. This is the day the search index dates the page.' }), rejected = lead()
-const companyPage = lead({ profile: 'https://www.linkedin.com/company/fieldcrew-example/' }), unconfirmed = lead(), optedOut = lead({ email: true })
-db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = ?").run(JOB)
+const companyPage = lead({ profile: 'https://www.linkedin.com/company/fieldcrew-example/' }), unconfirmed = lead(), optedOut = lead({ email: true }), noOffer = lead({ job: NO_OFFER_JOB })
+db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id IN (?, ?)").run(JOB, NO_OFFER_JOB)
 db.prepare('UPDATE leads SET quarantined_at = ? WHERE id = ?').run(now, rejected)
 db.prepare("UPDATE leads SET review_reason = 'quote_unconfirmed' WHERE id = ?").run(unconfirmed)
 db.prepare("INSERT INTO suppressions (tenant_id, email, reason) VALUES ('A', 'dana@fieldcrew.example', 'manual')").run()
@@ -97,7 +101,7 @@ test('with the flag on, the named buyer gets a connection note and a message fro
   } finally { delete process.env.DAZL_LINKEDIN_DRAFTS }
 })
 
-test("with the flag on, B with A's lead id gets not found; a lead with no personal profile, unconfirmed proof, a held date, a rejection or an opt-out gets its reason", async () => {
+test("with the flag on, B with A's lead id gets not found; a lead with no personal profile, unconfirmed proof, a held date, a rejection or an opt-out gets its reason; with no offer or company name it says what to add", async () => {
   process.env.DAZL_LINKEDIN_DRAFTS = '1'
   try {
     const before = written()
@@ -113,6 +117,15 @@ test("with the flag on, B with A's lead id gets not found; a lead with no person
       assert.equal(j.code, code)
       assert.doesNotMatch(j.error, /\bemail/i)
     }
+    const noOfferRes = await get(noOffer)
+    assert.equal(noOfferRes.status, 422, await noOfferRes.clone().text())
+    assert.equal((await noOfferRes.json() as { code: string }).code, 'seller_offer_required')
+    setUser({ id: 'A', business_name: '' })
+    const unnamed = await get(ready)
+    assert.equal(unnamed.status, 422)
+    const u = await unnamed.json() as { code: string; fix_href?: string; note?: string }
+    assert.deepEqual([u.code, u.fix_href, u.note], ['seller_context_required', '/app/business', undefined])
+    asUser('A')
     assert.equal((await get('not-a-lead-id')).status, 404)
     assert.equal(written(), before)
     assert.deepEqual(outbound, [])

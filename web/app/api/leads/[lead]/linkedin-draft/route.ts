@@ -5,6 +5,7 @@ import { getDb } from '@/lib/db/client'
 import { linkedinDraft, OutreachError } from '@/lib/outreach/service'
 import { linkedinDraftsOn } from '@/lib/outreach/linkedin-draft'
 import { captureError } from '@/lib/ops/errors'
+import { denied } from '@/lib/workspace-access'
 import { requestIdOf } from '@/lib/ops/request-log'
 
 // #2591 row 6: the connection note and message for a lead the customer reaches on LinkedIn (lib/outreach/linkedin-draft.ts).
@@ -31,6 +32,8 @@ const MSG: Record<string, [number, string]> = {
 export async function GET(req: NextRequest, { params }: { params: Promise<{ lead: string }> }) {
   const user = await requireUser()
   if (!user) return NextResponse.json({ error: 'Not signed in' }, { status: 401 })
+  // Writing outreach words is an operator's job, as for an email draft (app/api/outreach/route.ts), though nothing is stored.
+  const no = denied(user, 'operate'); if (no) return no
   if (!linkedinDraftsOn()) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   const { lead } = await params
   if (!/^[a-f0-9]{24}$/.test(lead)) return NextResponse.json({ error: 'Not found' }, { status: 404 })

@@ -12,8 +12,9 @@ function CopyBox({ label, value, onChange, max }: { label: string; value: string
     catch { setStatus('Select the text and copy it yourself. Nothing was sent.') }
   }
   const over = max !== undefined && value.length > max
-  // Tall enough to show the whole draft before anyone copies it: its lines plus room for one wrapped line.
-  const rows = Math.min(16, Math.max(3, value.split('\n').length + 2))
+  // Tall enough to show the whole draft before anyone copies it: each line, wrapped at about 70 characters (the card's width at
+  // this text size), plus one spare row.
+  const rows = Math.min(20, Math.max(3, value.split('\n').reduce((n, line) => n + Math.max(1, Math.ceil(line.length / 70)), 1)))
   return <div className="space-y-1">
     <label className="block font-semibold">{label}
       <textarea className="mt-1 w-full border border-[var(--line)] rounded p-2 text-xs font-normal text-[#111] bg-white" rows={rows} value={value} onChange={e => onChange(e.target.value)} />

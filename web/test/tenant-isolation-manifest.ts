@@ -91,7 +91,7 @@ export const ROUTES: RouteEntry[] = [
   { path: 'leads/[lead]/feedback', method: 'POST', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-ids-runtime.mts' }, role: 'operate' },
   { path: 'leads/[lead]/feedback', method: 'DELETE', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-ids-runtime.mts' }, role: 'operate' },
   { path: 'leads/[lead]/brief', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-ids-runtime.mts' }, role: 'export' },
-  { path: 'leads/[lead]/linkedin-draft', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/linkedin-draft-route-2591-runtime.mts' }, role: 'read' },
+  { path: 'leads/[lead]/linkedin-draft', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/linkedin-draft-route-2591-runtime.mts' }, role: 'operate' },
   { path: 'leads/[lead]/warm-path', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-ids-runtime.mts' }, role: 'read' },
   { path: 'leads/[lead]/warm-path', method: 'POST', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-ids-runtime.mts' }, role: 'operate' },
   { path: 'leads/[lead]/warm-path', method: 'DELETE', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-ids-runtime.mts' }, role: 'operate' },
