@@ -196,6 +196,23 @@ export const wholeStatementOnPage = (quote: string | null, page: string): boolea
   return !!q && statements(page).some(statement => fold(statement) === q)
 }
 
+// The same rule on text that keeps the page's own line breaks, where a full stop or semicolon inside a statement does not end it: the
+// next word is in lower case ("Groves Ltd. has provided"), or the stop belongs to a short form ("Wm. Groves", "St. Mary").
+const SHORT_FORM = /(?:^|[\s(])(?:inc|co|corp|[b-df-hj-np-tv-z]{1,4})$/i
+export const wholeLineStatement = (quote: string | null, lined: string): boolean => {
+  const q = fold(quote ?? '')
+  return !!q && lined.split(/\n+/).some(line => {
+    let start = 0
+    for (const stop of line.matchAll(/[.!?…;]\s+/g)) {
+      const next = stop.index + stop[0].length
+      if (/^\p{Ll}/u.test(line.slice(next)) || (stop[0][0] === '.' && SHORT_FORM.test(line.slice(start, stop.index)))) continue
+      if (fold(line.slice(start, next)) === q) return true
+      start = next
+    }
+    return fold(line.slice(start)) === q
+  })
+}
+
 // Match a complete date mention and exclude labels for edits and copyright notices.
 const EDIT_DATE_PREFIX = /(?:\b(?:updated|modified|copyright)\b|©)(?:\s+(?:on|at|as of))?[\s:(|·,–—-]*(?:(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\.?[\s,]+)?(?:\d{1,2}:\d{2}(?:\s*(?:a\.?m\.?|p\.?m\.?))?(?:\s+[a-z]{2,5})?[\s,]+)?[\s:(|·,–—-]*$/i
 
@@ -597,7 +614,9 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
   // board path. Only the sole posting for this employer can date the exact
   // title printed as the main heading. Never borrow an article's byline.
   let metadata = markup && (needMarkupDate || hiring) ? structuredEvidence(markup, now, hiring, u) : null
-  if (!hiring && needMarkupDate && markup && metadata?.sole && u && c.quote_on_page && c.signal_seen) {
+  // A board URL already marks this as hiring, but a bare role title still needs to become an explicit
+  // hiring claim before its posting day can qualify. Run the same exact-title binding in both cases (#2250).
+  if (needMarkupDate && markup && metadata?.sole && u && c.quote_on_page && c.signal_seen) {
     const norm = (s: string | null | undefined) => (s ?? '').normalize('NFC').trim().replace(/\s+/g,' ').toLowerCase()
     const title = norm(metadata.sole.title)
     if (title && norm(c.signal) === title && norm(c.evidence_quote) === title) {

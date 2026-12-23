@@ -14,6 +14,15 @@ export function sourceRounds(queries: string[]) {
   return { initial: all.slice(0, first), reserve: all.slice(first) }
 }
 
+// The second round has its own time. The first round's clock is long over once
+// its companies are researched. New pages are taken up for five minutes, which
+// leaves five for the companies already accepted. A job with less time than
+// that left keeps what it has. Two companies per missing Ready lead bounds the
+// model calls, also for accounts whose searches have no dollar limit.
+export const SECOND_ROUND_MS = 600_000
+export const SECOND_ROUND_PAGES_MS = 300_000
+export const secondRoundCompanies = (missing: number) => missing * 2
+
 type Loss = 'extraction' | 'fit' | 'timing' | 'identity' | 'contact' | 'coverage'
 export interface RecoveryReport {
   first_queries: number

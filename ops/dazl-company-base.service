@@ -1,0 +1,13 @@
+[Unit]
+Description=dazl company base (businesses in an area, from Overture Maps open data)
+
+[Service]
+ExecStart=%h/.local/share/dazl-company-base/venv/bin/python %h/.local/share/dazl-company-base/company_base.py serve
+Restart=on-failure
+RestartSec=3
+MemoryMax=2500M
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
