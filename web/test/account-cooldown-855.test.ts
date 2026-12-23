@@ -49,7 +49,7 @@ function lead(db: Database.Database, local: string, opts: { tenant?: string; job
   db.prepare(`INSERT INTO leads (id, scan_job_id, company, company_domain, contact, signal, source_url, evidence_excerpt, confidence, human_confirmed_at, human_confirmed_from)
     VALUES (?, ?, 'Company A', ?, ?, 'Opened a regional office', ?, 'Company A opened a regional office.', 85, ?, 'review')`)
     .run(leadId, job, domain, `${local}@${domain}`, source, now)
-  if (opts.confirmed !== false) addEnrichment(db, id, leadId, { connector: 'sitecrawl', kind: 'domain', value: `${domain}|evidence_own_domain`, label: 'domain-basis-v1:evidence_own_domain', source_url: source, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
+  if (opts.confirmed !== false) addEnrichment(db, id, leadId, { connector: 'sitecrawl', kind: 'domain', value: `${domain}|evidence_own_domain`, label: 'domain-basis-v1:evidence_own_domain', confidence: null, source_url: source, source_date: new Date(now * 1000).toISOString().slice(0, 10), retrieved_at: now })
   return leadId
 }
 
