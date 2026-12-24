@@ -68,6 +68,18 @@ test('an address that carries nothing of the person\'s name is not joined', () =
   assert.equal(withTeamEmail(lead, new Map([['lindqvistdental.example', row!.people]])).email, null)
 })
 
+// The card shows an address stored as a person's own (the final save's label) only when it spells their name (card.ts discoverContact):
+// one that carries only their initials, though the team read keeps it in their entry, would leave the lead Ready with no email shown.
+test('an address that carries only the person\'s initials is not joined', () => {
+  const [row] = readTeamAnswer(answer.replaceAll('mellsworth@', 'mae@'), [listedSite({ company_id: 'c1', name: 'Ellsworth Grey LLP', website: `${FIRM}/`, status: 'read',
+    pages: [{ url: `${FIRM}/contact/`, kind: 'contact', html: `<html><body><h1>Contact</h1>
+<p>MARA ELLSWORTH Managing Partner Email: <a href="mailto:mae@ellsworthgrey.example">mae@ellsworthgrey.example</a> Phone: 416-555-0142</p>
+<p>TOMAS GREY Director of Operations Email: <a href="mailto:tgrey@ellsworthgrey.example">tgrey@ellsworthgrey.example</a> Phone: 604-555-0177</p>
+</body></html>` }] })!])
+  assert.equal(row!.people.find(p => p.name === 'MARA ELLSWORTH')!.email, 'mae@ellsworthgrey.example', 'the team read keeps it in her entry')
+  assert.equal(withTeamEmail(researched('Mara Ellsworth', 'Managing Partner'), read([row!])).email, null)
+})
+
 // Two people the pages name alike (a founder and his son), each with his own address: the lead's "Peter Lund" may be either.
 test('a name two listed people share takes neither address', () => {
   const firm = listedSite({ company_id: 'c3', name: 'Lund & Lund', website: 'https://lundandlund.example/', status: 'read', pages: [

@@ -7,7 +7,7 @@
 import type { CheckedLead } from '../discover/check.ts'
 import { samePerson } from '../discover/enrich.ts'
 import { SpendRefused } from '../llm/spend-guard.ts'
-import { isGenericInbox, nameBound, tiedToName } from '../outreach/generic-inbox.ts'
+import { isGenericInbox, nameBound } from '../outreach/generic-inbox.ts'
 import { accountHost, accountSite } from '../scan/company-identity.ts'
 import { htmlToText } from '../scan/fetch-page.ts'
 import { searchHost } from './company-base.ts'
@@ -151,19 +151,19 @@ export type TeamPeople = ReadonlyMap<string, readonly TeamPerson[]>
 const NO_EMAIL_FOUND = new Set(['no_verified_email_or_linkedin', 'linkedin_only_no_verified_work_email'])
 // A lead whose research named a person and found no address of theirs takes the one the team read kept for that same person on the
 // same website: printed whole on a page of the company's own site that names them, and tied to them and nobody else (team-read.ts).
-// Only the address joins; the person, the title and the proof stay the research's. Two different addresses for the person join none.
-// The address must also carry the person's name, as the lead card asks of a person's own address (card.ts discoverContact): one the
-// team read kept only for where it stands would be shown as another address, not theirs.
+// Only the address joins; the person, the title and the proof stay the research's. Two different addresses for the person join none,
+// whatever their shape: the lead's person may be either of two people the pages name alike.
+// The address must also spell the person's name (nameBound): the final save stores it as their own address, which the lead card shows
+// only then (card.ts discoverContact). One the team read kept only for where it stands, or that carries only their initials, would leave
+// the lead with no address shown.
 export function withTeamEmail(lead: CheckedLead, read: TeamPeople): CheckedLead {
   if (lead.email || !lead.person || lead.buyer_excluded || lead.request_reply) return lead
   const host = accountHost(lead.domain), site = accountSite(lead.domain), person = lead.person
-  const found = (host ? read.get(host) ?? [] : []).filter(p => {
-    const [local = '', domain] = p.email?.split('@') ?? []
-    return !!p.email && !!p.email_source_url && samePerson(person, p.name) && !isGenericInbox(p.email) && accountSite(domain) === site &&
-      (nameBound(local, person) || tiedToName(local, person))
-  })
+  const found = (host ? read.get(host) ?? [] : []).filter(p => !!p.email && !!p.email_source_url && samePerson(person, p.name) &&
+    !isGenericInbox(p.email) && accountSite(p.email.split('@')[1]) === site)
   if (!found.length || new Set(found.map(p => p.email)).size !== 1) return lead
   const [own] = found
+  if (!nameBound(own!.email!.split('@')[0]!, person)) return lead
   const reason = lead.contact_research && NO_EMAIL_FOUND.has(lead.contact_research.reason) ? (lead.title ? 'verified_work_email' : 'own_name_email_role_unconfirmed') : null
   return { ...lead, email: own!.email, email_source_url: own!.email_source_url!, ...(reason ? { contact_research: { ...lead.contact_research!, reason } } : {}) }
 }
