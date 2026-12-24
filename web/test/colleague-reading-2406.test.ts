@@ -31,12 +31,14 @@ test('#2406: page words beside the buyer\'s given name are not a second person w
 })
 
 test('#2406: a colleague the page names still keeps their address from the buyer', () => {
-  const colleague: [string, string, string][] = [
+  const colleague: [string, string][] = [
     ['the same given name, with the address in the colleague\'s entry', `Dana Ruiz, Office Manager. Dana Lee, Accountant: dana${at}`],
     ['the same given name after a heading', `Dana Ruiz, Office Manager. Meet Dana Lee, our accountant: dana${at} Book a call to meet the team.`],
     ['the same given name, also written in lower case', `Dana Ruiz, Office Manager. Dana Lee, Accountant: dana${at} Questions about your return? Just ask dana.`],
     ['the colleague\'s entry ends nearer the address than the buyer\'s', `Dana Lee, Accountant. Dana Ruiz, Office Manager. Dana Lee: dana${at}`],
     ['a surname-first directory label', `Ruiz, Dana | Office Manager\nLee, Dana | Accountant | dana${at}`],
+    ['a surname-first label that opens its sentence after an address, then lower-case words', `Dana Ruiz, Office Manager. dana.ruiz${at} Lee, Dana our accountant is here: dana${at}`],
+    ['a double-barrelled surname that starts with the buyer\'s', `Dana Ruiz, Office Manager. Dana Ruiz-Lee, Accountant: dana${at}`],
     ['an address printed above the colleague\'s name', `Dana Ruiz Office Manager dana.ruiz${at}\ndana${at} Dana Lee Accountant`],
     // A colleague surnamed with the buyer's given name: their own given name may be an everyday word, yet their entry holds the address.
     ['a colleague\'s given name the page also writes in lower case', `Dana Ruiz, Office Manager. We will reply within a day. Our team: Will Dana dana${at}`],

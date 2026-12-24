@@ -341,8 +341,9 @@ function anotherNameBefore(text: string, buyer: string, email: string): boolean 
 function wholeNamePlaces(source: string, buyer: string): { start: number; end: number }[] {
   const words = buyer.normalize('NFC').match(/[\p{L}\p{M}]+/gu) ?? []
   if (words.length < 2) return []
-  // Spaces, a hyphen or an apostrophe between the words, or an initial's full stop; never an address's own dana.ruiz@ or dana-ruiz@.
-  const name = new RegExp(`(?<![\\p{L}\\p{M}])${words.join('(?:[^\\S\\n]+|[-‐’\'][^\\S\\n]*|\\.[^\\S\\n]+)')}(?![\\p{L}\\p{M}@])`, 'giu')
+  // Spaces, a hyphen or an apostrophe between the words, or an initial's full stop; never an address's own dana.ruiz@ or dana-ruiz@,
+  // nor the start of a longer double-barrelled name ("Dana Ruiz-Lee" is someone else).
+  const name = new RegExp(`(?<![\\p{L}\\p{M}])${words.join('(?:[^\\S\\n]+|[-‐’\'][^\\S\\n]*|\\.[^\\S\\n]+)')}(?![\\p{L}\\p{M}@]|[-‐][\\p{L}\\p{M}])`, 'giu')
   return [...source.matchAll(name)].map(m => ({ start: m.index, end: m.index + m[0].length }))
 }
 export function otherPersonFits(text: string, buyer: string, email: string): boolean {
@@ -362,11 +363,14 @@ export function otherPersonFits(text: string, buyer: string, email: string): boo
   // Prose runs on from the reading along its own line: three lower-case words in a row ("Work With Dana and her team are"), never a
   // field after a comma, colon, dash or bracket ("Will Dana, tax partner: dana@") nor a role or contact line below a name.
   const prose = (line: string) => !/^[^\S\n]*[,:;|(–—-]/u.test(line) && /(?<![\p{L}\p{M}'’-])\p{Ll}[\p{L}\p{M}'’-]*(?:[^\S\n]+\p{Ll}[\p{L}\p{M}'’-]*){2}/u.test(line)
+  // A comma reading inside a sentence ("As Head of Operations, Dana makes") follows lower-case words of that sentence; a "Lee, Dana"
+  // label opens its own line or sentence.
+  const midSentence = (at: number) => /(?<![\p{L}\p{M}'’-])\p{Ll}/u.test(source.slice(Math.max(0, at - PERSON_BLOCK), at).split(/[.!?]\s|\n/).at(-1)!.replace(/[^\s@]+@[^\s@]+/g, ' '))
   const addresses = [...source.toLowerCase().matchAll(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g)]
   for (const p of people) {
     if (buyerAt.some(b => p.start < b.end && b.start < p.end) || !p.names.some(fits) || ownSurnameBusiness(p.first, buyer)) continue
     // "Dana's Bookkeeping" is a possessive and a noun, not a given name and a surname.
-    if (commaInProse(source, p) || /['’]s$/u.test(p.first)) continue
+    if ((commaInProse(source, p) && midSentence(p.start)) || /['’]s$/u.test(p.first)) continue
     const after = addresses.find(a => a.index >= p.end && a.index - p.end <= PERSON_BLOCK)
     const pageWords = p.names.filter(fits).every(givenAsSurname) && prose(source.slice(p.end, after?.index).split('\n')[0])
     if (after?.[0] === email) { if (buyerBetween(p.end, after.index) || pageWords) continue; return true }
