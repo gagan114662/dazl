@@ -46,9 +46,9 @@ Beside the research, every listed company with a website of its own has its page
    listed for two companies is read and sent once. On 167 saved
    pages that left the text the search reads unchanged and cut 30.4 MB to 12.9 MB.
 2. The search asks the team read (`web/lib/search/team-read.ts`) about four companies at a time and three questions at once, on the
-   small model, through the gateway's subscription call. The gateway answers eight questions at a time for all searches, and a
+   small model, through the gateway's subscription call, with the model's thinking turned off: the answer is copied, not reasoned. The gateway answers eight questions at a time for all searches, and a
    search's research asks three at a time, so a search uses six and two searches still fit. The answer is a line per person and per shared address, so a line the model breaks
-   costs only that line. A person is kept when a page prints the name, a title when the page prints it beside the name, and an address
+   costs only that line, and an answer with no such line (prose or a refusal) is asked once more. A person is kept when a page prints the name, a title when the page prints it beside the name, and an address
    only when that page prints it whole, on the company's own domain, in that person's own entry. No address is built from a name.
 3. Each company's checked people go back to the search host (`POST /companies/{list}/people`), which keeps them only for a site it
    sent that list, and the company list shows them under each company whose website is its own as "On its website".
