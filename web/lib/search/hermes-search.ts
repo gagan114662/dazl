@@ -1078,9 +1078,20 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       if (agentFailure) throw agentFailure
       if (budget.stop) throw budget.stop
     }
-    let researchNumber = 0
+    let researchNumber = 0, researchFirst = 0, researchLast = 0
+    // #2607: one line per search on how fast its research went and what a proven lead cost, a stopped search included. Proven
+    // leads are those published to the person, confirmed and shown; usd is all the search had spent by then. Research time runs
+    // from the first company's start to the last one's end, so time spent waiting for more companies counts against the pace.
+    const notePace = () => {
+      if (!researchNumber) return
+      const proven = published.filter(e => e.lead.proof === 'confirmed' && isShown(e.lead)).length
+      const ms = Math.max(1, (researchLast || Date.now()) - researchFirst), usd = Math.round(usage.usd * 10000) / 10000
+      console.info(JSON.stringify({ type: 'buyer_research_pace', job_id: deps.jobId, parallel: limits.parallel, researched: researchDone, proven, research_ms: ms,
+        leads_per_minute: Math.round(proven * 60000 / ms * 100) / 100, usd, usd_per_proven: proven ? Math.round(usd / proven * 10000) / 10000 : null }))
+    }
     const startResearch=(lead:CheckedLead)=>{
       const candidate = ++researchNumber
+      researchFirst ||= Date.now()
       const indexed=indexedEvidence.get(lead.evidence_url),found=lead.company
       void live.checking(found)
       // Counted when the answer arrives, as usage.requests is, so a question still in flight is held for and never counted twice.
@@ -1108,7 +1119,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         researchBroke++
         console.warn(JSON.stringify({type:'buyer_research_failed',job_id:deps.jobId,candidate,broke:researchBroke,done:researchDone}))
         if(researchBroke>=RESEARCH_BROKE_STOP&&!researchDone)agentFailure??=error
-      }).finally(()=>{active.delete(task);researching.delete(candidate);researchQuestions.push(questions)})
+      }).finally(()=>{active.delete(task);researching.delete(candidate);researchQuestions.push(questions);researchLast=Date.now()})
       active.add(task)
     }
     let successfulBatches=0,parsedCount=0,acceptedCount=0
@@ -1492,7 +1503,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     if (confirmedCount() >= limits.confirmed || acceptedCount >= limits.accepted) break
     }
     if (!listFirst) await admitListed()
-    } finally {sourceController.abort();await sourcing;await starting;await Promise.all(active);await requestsRunning}
+    } finally {sourceController.abort();await sourcing;await starting;await Promise.all(active);await requestsRunning;notePace()}
     if(agentFailure)throw agentFailure
     if (recovery && recovery.outcome === 'coverage_limit') {
       if (budget.stop) recovery.outcome = 'budget_limit'
