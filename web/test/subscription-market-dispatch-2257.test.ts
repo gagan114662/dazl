@@ -59,6 +59,8 @@ function gateway(o: Options) {
     if (url.hostname === 'search.fixture.test' && url.pathname === '/companies/categories') return o.list ? Response.json({ release: '2026-12-16.0', tree: TREE }) : new Response('', { status: 404 })
     if (url.hostname === 'search.fixture.test' && url.pathname === '/companies') return Response.json({ id: 'ab'.repeat(12), release: '2026-12-16.0', total: o.list!.length, kept: o.list!.length, with_website: o.list!.length, with_email: 0, rows: o.list })
     if (url.hostname === 'search.fixture.test') {
+      // The search host's own read of the listed websites' team pages: none is served here, so it is not counted as a web search.
+      if (url.pathname.endsWith('/pages')) return new Response('', { status: 404 })
       if (init?.method !== 'POST') return new Response('ok')
       const body = JSON.parse(String(init.body)) as { queries: string[]; locale?: string }
       posts.push(body)
