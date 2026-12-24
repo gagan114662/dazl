@@ -3,8 +3,9 @@
 One small service on 127.0.0.1, beside the search service (ops/transport_launcher.py passes /companies on to it, so production
 reaches it through the tunnel it already has). `refresh` copies the columns a list needs out of the public Places files (about 4 GB,
 from 13); a search then reads only that copy, because reading the bucket took 32 seconds for Germany and minutes for the whole US.
-Each finished list is kept as one compressed file, so paging a list of thousands never reads the copy again. No key, no model, no
-paid call, and nothing about a customer is stored: a list is public data under the hash of the question.
+A list holds every business that matches, however many: it is made by DuckDB, which keeps what does not fit its memory limit on
+disk meanwhile. Each finished list is kept as one compressed file, so paging a list of millions never reads the copy again. No key,
+no model, no paid call, and nothing about a customer is stored: a list is public data under the hash of the question.
 
 What a row is: a business as public directories list it. Its email, phone and website are as listed and unchecked, and it carries
 no date and no buying signal. Licence and attribution: https://docs.overturemaps.org/attribution/ (see NOTICE_TEXT).
@@ -18,22 +19,28 @@ import itertools
 import json
 import os
 import re
+import shutil
 import sys
+import threading
 import time
 import unicodedata
+import zlib
 from pathlib import Path
 from urllib.parse import urlsplit
 
 BUCKET = 'overturemaps-us-west-2'
-VERSION = 2  # raised when the same question would give another list: old files are then not reused
+VERSION = 3  # raised when the same question would give another list: old files are then not reused (3: no more 100,000 cap)
 # Measured on the release of 2026-12-16 (docs/COMPANY-BASE.md has the samples). Overture's score is only "does this place exist".
 CONFIDENCE = 0.6
-MAX_ROWS = 100_000      # kept of one list, best first; the full count is always reported
-MAX_SOURCE_ROWS = MAX_ROWS  # read of one question, the most reachable first, so a whole large country fits the service's memory
 MAX_PAGE = 400
+MEMORY = '1500MB'       # DuckDB's limit for one read: the service has 2.5 GB, and a list longer than this fits is kept on disk while it is made
+BATCH = 10_000          # rows Python holds at a time while it makes a list
+BUILD_FREE_BYTES = 3_000_000_000  # a list is not made, or stops, when less disk than this would be left free
 TREE_BYTES = 24_000     # the category question must fit the gateway's 32,000 byte prompt with the brief
 STORE_BYTES = 2_000_000_000
 CHAIN_SITES = 5         # a name or website with this many addresses in the result is a chain, for a search that wants independents
+SITES_KEPT = 100_000     # companies whose site contacts are kept read in memory, the oldest read going first
+PART_SECONDS = 1        # a whole list joined with site contacts is sent at least this often: the web waits 8 s for each next part
 COPY_FREE_BYTES = 8_000_000_000  # what must be free before a copy starts: the old one stays until the new one is complete
 NOTICE_TEXT = 'Overture Maps Foundation, overturemaps.org'
 ID = re.compile(r'[0-9a-f]{24}')
@@ -111,6 +118,20 @@ def site_of(url):
     return url, host
 
 
+# A listed website that is a site's front page, in any language: nothing but a language, an index page and campaign tags.
+FRONT = re.compile(r'(?:/[a-z]{2}(?:[-_][a-z]{2})?)?(?:/(?:index|home|default)\.\w+)?/?', re.I)
+
+
+def speaks_for_site(row, host):
+    """Whether what a website's pages print is this company's. Its front page's is. A company listed by one page further in may be one
+    of many on a site builder or directory (the list counts a host as shared only when two of its companies are on it), so then the
+    site has to carry its name, or its listed email."""
+    url = urlsplit(site_of(row.get('website'))[0])
+    if FRONT.fullmatch(url.path) and all(p.lower().startswith('utm_') for p in url.query.split('&') if p):
+        return True
+    return names_site(row.get('name'), host) or (row.get('listed_email') or '').lower().endswith('@' + host)
+
+
 def domain(host):
     """The website a page's address belongs to, near enough to join pages of ONE name: branch.brand.example is brand.example."""
     labels = host.split('.')
@@ -132,93 +153,167 @@ def names_site(name, host):
         or any(len(p) >= 4 and p in joined for p in re.split(r'[.-]', host)[:-1]) or (len(initials) >= 3 and initials in label)
 
 
-def shared_hosts(rows):
-    """Website hosts that carry many businesses' pages. Group subdomains by their registrable-looking parent so site builders such as
-    one-business-per-subdomain are not mistaken for each business's own site."""
-    groups = {}
-    for r in rows:
-        if r['host']:
-            key = domain(r['host'])
-            entry = groups.setdefault(key, {'hosts': set(), 'names': {}})
-            entry['hosts'].add(r['host'])
-            entry['names'].setdefault(folded(r['name']), r['name'])
-    shared = set()
-    for key, entry in groups.items():
-        names = entry['names']
-        if len(names) > 1 and sum(names_site(n, key) for n in names.values()) < 0.3 * len(names):
-            shared.update(entry['hosts'])
-    return shared
+def listing(name, website, email, phone, address, city):
+    """What one listing is matched on, from its own fields: its name, website and the website's host and owner, its email, and its
+    name, street and town folded for comparing, its phone's digits and whether its website is named after it."""
+    name = name.strip()[:200]
+    website, host = site_of(website)
+    return (name, website, host, domain(host) if host else None, listed_email(email), folded(name), folded(address), folded(city),
+            re.sub(r'\D', '', phone or ''), bool(host) and names_site(name, host))
 
 
-def merge(rows):
-    """One row per company: rows with the same website of their own, the same name on one website, the same name and address, or the same name and phone."""
-    shared = shared_hosts(rows)
-    parent = list(range(len(rows)))
-
-    def root(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    seen = {}
-    for i, r in enumerate(rows):
-        name, own = folded(r['name']), r['host'] and r['host'] not in shared
-        street = folded(r['address'])
-        phone = re.sub(r'\D', '', r['phone'] or '')
-        keys = ([('site', r['host'])] if own else []) + ([('page', name, domain(r['host']))] if r['host'] else [])
-        if street:
-            keys.append(('address', name, street, folded(r['city'])))
-        if len(phone) >= 7:
-            keys.append(('phone', name, phone))
-        for key in keys:
-            if key in seen:
-                parent[root(i)] = root(seen[key])
-            else:
-                seen[key] = i
-    groups = {}
-    for i, r in enumerate(rows):
-        groups.setdefault(root(i), []).append(r)
-    out = []
-    for group in groups.values():
-        def worth(r):
-            return bool(r['host'] and r['host'] not in shared), bool(r['email']), bool(r['phone']), r['confidence'], r['id']
-        group.sort(key=worth, reverse=True)
-        row = dict(group[0])
-        for field in ('email', 'phone', 'address'):
-            row[field] = row[field] or next((g[field] for g in group if g[field]), None)
-        row['own_site'] = bool(row['host'] and row['host'] not in shared)
-        row['named_site'] = row['own_site'] and (names_site(row['name'], row['host']) or (row['email'] or '').endswith('@' + row['host']))
-        row['locations'] = len({(folded(g['address']), folded(g['city'])) for g in group})
-        row['brand'] = next((g['brand'] for g in group if g['brand']), None)
-        row['sources'] = sorted({s for g in group for s in g['sources']})
-        out.append(row)
-    return out
+LISTING = ('name varchar, website varchar, host varchar, owner varchar, email varchar, fname varchar, fstreet varchar, fcity varchar, '
+           'digits varchar, named boolean')
+SPACE = ' || '.join(f'chr({n})' for n in range(sys.maxunicode + 1) if chr(n).isspace())  # what str.strip() takes off a text
+# listing() and names_site() as DuckDB macros, for a listing whose website is a plain address and whose email and phone are ASCII; a
+# name, street or town that is not ASCII is folded by folded(), once a text. For those they give exactly what the Python gives
+# (test_company_base compares them on random texts), so a list of millions needs Python only for the few listings that are not plain.
+# DuckDB's length, left and substr count code points, as Python does. Lambda names end in _ so they never meet a column's name.
+MACROS = rf"""
+create or replace temp macro is_ascii(x) as x is null or strlen(x) = length(x);
+create or replace temp macro stripped(x) as trim(x, {SPACE});
+create or replace temp macro fold(x) as array_to_string(regexp_extract_all(lower(coalesce(x, '')), '[a-z0-9_]+'), ' ');
+create or replace temp macro email_of(e) as case when length(stripped(e)) <= 254
+  and regexp_full_match(stripped(e), '[A-Za-z0-9_.+''-]+@[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+') then stripped(e) end;
+create or replace temp macro plain_site(w) as w is null or (length(w) <= 500 and regexp_full_match(w, '(?i:https?://)?[A-Za-z0-9._-]+(:[0-9]*)?([/?#][!-~]*)?')
+  and not regexp_matches(w, '[@\[\]\\]') and (regexp_matches(w, '^(?i:https?)://') or not contains(w, '://')));
+create or replace temp macro plain(website, email, phone) as is_ascii(email) and is_ascii(phone) and plain_site(website);
+create or replace temp macro site_host(w) as rtrim(regexp_replace(lower(split_part(regexp_extract(regexp_replace(w, '^(?i:https?)://', ''), '^[^/?#]*'), ':', 1)),
+  '^www\.', ''), '.');
+create or replace temp macro owner_of(host) as case when len(string_split(host, '.')) > 2 and length(string_split(host, '.')[-2]) <= 3
+  then array_to_string(string_split(host, '.')[-3:], '.') else array_to_string(string_split(host, '.')[-2:], '.') end;
+create or replace temp macro words_of(f) as case when f = '' then []::varchar[] else string_split(f, ' ') end;
+create or replace temp macro label_of(host) as regexp_replace(regexp_replace(host, '\.[^.]*$', ''), '[^a-z0-9_]', '', 'g');
+create or replace temp macro initials_of(f) as array_to_string(list_transform(words_of(f), lambda w_: left(w_, 1)), '');
+create or replace temp macro named_after(f, host) as len(list_filter(words_of(f), lambda w_: length(w_) >= 4 and contains(label_of(host), w_))) > 0
+  or (length(replace(f, ' ', '')) >= 3 and contains(label_of(host), replace(f, ' ', '')))
+  or len(list_filter(list_slice(string_split_regex(host, '[.-]'), 1, len(string_split_regex(host, '[.-]')) - 1),
+    lambda p_: length(p_) >= 4 and contains(replace(f, ' ', ''), p_))) > 0
+  or (length(initials_of(f)) >= 3 and contains(label_of(host), initials_of(f)));
+"""
 
 
-def arrange(rows, spec):
-    """The finished list: merged, without the seller, the companies already known and (when asked) chains, best first."""
-    hosts = {h.lower().removeprefix('www.') for h in spec['exclude_hosts']}
-    names = {folded(n) for n in spec['exclude_names']}
-    def related(host):
-        return bool(host and any(host == h or host.endswith('.' + h) or h.endswith('.' + host) for h in hosts))
-    rows = [r for r in merge(rows) if not related(r['host']) and folded(r['name']) not in names]
-    if spec['independent_only']:
-        same = {}
-        for r in rows:
-            same[folded(r['name'])] = same.get(folded(r['name']), 0) + r['locations']
-        rows = [r for r in rows if not r['brand'] and r['locations'] < CHAIN_SITES and same[folded(r['name'])] < CHAIN_SITES]
-    order = {c: i for i, c in enumerate(spec['categories'])}
-    # A company whose website is plainly its own and that lists an email comes first: it can be researched and written to.
-    rows.sort(key=lambda r: (-r['named_site'], -r['own_site'], -bool(r['email']), min((order[c] for c in r['kinds'] if c in order), default=len(order)),
-                             -r['confidence'], r['id']))
-    return rows
+def batches(c, query, params=None):
+    result = c.execute(query, params or {})
+    while batch := result.fetchmany(BATCH):
+        yield batch
 
 
-def shown(r):
-    return {'id': r['id'], 'name': r['name'], 'category': r['category'], 'website': r['website'], 'own_site': r['own_site'],
-            'listed_email': r['email'], 'listed_phone': r['phone'], 'address': r['address'], 'city': r['city'], 'region': r['region'],
-            'country': r['country'], 'locations': r['locations'], 'confidence': round(r['confidence'], 2), 'sources': [s for s in r['sources'] if s != 'Overture'] or r['sources']}  # Overture's own entry only says it scored the row
+def load(c, table, rows):
+    """rows into table, one parameter a column, so a batch reaches DuckDB without a file on the way."""
+    columns = [list(column) for column in zip(*rows)]
+    c.execute(f"insert into {table} select {', '.join(f'unnest(${n + 1})' for n in range(len(columns)))}", columns)
+
+
+def match(c, room):
+    """What every listing of the table `listing` of c is matched on, as the table `matched`: the macros for the plain ones, listing()
+    for the others, one batch at a time."""
+    c.execute(MACROS)
+    writer = c.cursor()  # c streams a batch while writer stores what Python made of the one before
+    c.execute("""create table texts as select distinct t from (select unnest([substr(stripped(name), 1, 200), address, city]) as t
+        from listing where plain(website, email, phone)) where not is_ascii(t)""")
+    c.execute('create table folds (t varchar, f varchar)')
+    for batch in batches(c, 'select t from texts'):
+        load(writer, 'folds', [(t, folded(t)) for (t,) in batch])
+    c.execute(f'drop table texts; create table matched (i bigint, {LISTING})')
+    c.execute("""insert into matched select i, name, website, host, case when host is not null then owner_of(host) end, email, fname, fstreet,
+          fcity, digits, host is not null and named_after(fname, host)
+        from (select i, name, website, host, email, digits, coalesce(n.f, fold(name)) as fname, coalesce(a.f, fold(address)) as fstreet,
+            coalesce(t.f, fold(city)) as fcity
+          from (select i, substr(stripped(name), 1, 200) as name, email_of(email) as email, address, city,
+              regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g') as digits,
+              case when contains(site_host(website), '.') then case when contains(website, '://') then website else 'https://' || website end end as website,
+              case when contains(site_host(website), '.') then site_host(website) end as host
+            from listing where plain(website, email, phone)) p
+          left join folds n on n.t = p.name left join folds a on a.t = p.address left join folds t on t.t = p.city)""")
+    c.execute('drop table folds')
+    room()
+    for batch in batches(c, 'select i, name, website, email, phone, address, city from listing where not plain(website, email, phone)'):
+        load(writer, 'matched', [(i, *listing(*fields)) for i, *fields in batch])
+        room()
+    # A website that carries many businesses' pages is nobody's own. Subdomains are grouped by their registrable-looking owner, so
+    # a site builder's one-business-per-subdomain pages are not mistaken for each business's own site.
+    c.execute("""create table site_names as select owner, named_after(fname, owner) as named
+        from (select owner, fname from matched where owner is not null and is_ascii(owner) group by owner, fname)""")
+    for batch in batches(c, 'select owner, any_value(name) from matched where owner is not null and not is_ascii(owner) group by owner, fname'):
+        load(writer, 'site_names', [(owner, names_site(name, owner)) for owner, name in batch])
+    c.execute("""create table shared as select owner from site_names group by owner
+        having count(*) > 1 and count_if(named) < 0.3::double * count(*)""")
+    c.execute('drop table site_names')
+
+
+def arrange(c, spec, room):
+    """The finished list from the table `listing` of c, as the table `final`: one row a company, without the seller, the companies
+    already known and (when asked) chains. Every step is a query of DuckDB, which keeps what does not fit its memory limit on disk,
+    so a list of any length is made in the same memory."""
+    match(c, room)
+    c.execute("""create table rows as select l.i, l.id, m.name, l.category, l.kinds, m.website, m.host, m.owner, m.email, l.phone, l.address, l.city,
+          l.region, l.country, l.confidence, l.brand, l.sources, m.fname, m.fstreet, m.fcity, m.digits, m.named,
+          m.host is not null and m.owner not in (select owner from shared) as own
+        from listing l join matched m using (i)""")
+    c.execute('drop table matched; drop table shared; drop table listing')
+    room()
+    # One company is the listings joined by the same website of their own, the same name on one website, the same name and
+    # address, or the same name and phone. Each listing takes the lowest number of the listings it shares one of these with, and
+    # then the number that one took, until no number changes: every listing of a company ends on the same number.
+    c.execute("""create table keys as select i, 'site' || chr(31) || host as k from rows where own
+        union all select i, concat_ws(chr(31), 'page', fname, owner) from rows where host is not null
+        union all select i, concat_ws(chr(31), 'address', fname, fstreet, fcity) from rows where fstreet <> ''
+        union all select i, concat_ws(chr(31), 'phone', fname, digits) from rows where length(digits) >= 7""")
+    c.execute('create table company as select i, i as l from rows')
+    while True:
+        c.execute("""create table step as with low as (select k, min(l) as l from keys join company using (i) group by k),
+              near as (select keys.i, min(low.l) as l from keys join low using (k) group by keys.i)
+            select company.i, least(company.l, coalesce(near.l, company.l)) as l from company left join near using (i)""")
+        c.execute('create table jump as select step.i, up.l from step join step up on up.i = step.l')
+        changed = c.execute('select count(*) from company join jump using (i) where company.l <> jump.l').fetchone()[0]
+        c.execute('drop table company; drop table step; alter table jump rename to company')
+        room()
+        if not changed:
+            break
+    # A company is shown as its best listing (a website of its own, an email, a phone, the surest), with an email, phone, address and
+    # brand from the next best listing that has one.
+    c.execute("""create table ranked as select rows.*, company.l, row_number() over (partition by company.l
+          order by own desc, email is not null desc, coalesce(phone, '') <> '' desc, confidence desc, id desc) as rank
+        from rows join company using (i)""")
+    c.execute('drop table rows; drop table keys; drop table company')
+    c.execute("""create table merged as select b.id, b.name, b.fname, b.category, b.kinds, b.website, b.host, b.own as own_site,
+          b.own and (b.named or coalesce(ends_with(f.email, '@' || b.host), false)) as named_site, f.email, f.phone, f.address, b.city,
+          b.region, b.country, b.confidence, f.brand, f.locations, f.sources
+        from ranked b join (select l, arg_min(email, rank) filter (where email is not null) as email,
+            arg_min(phone, rank) filter (where phone <> '') as phone, arg_min(address, rank) filter (where address <> '') as address,
+            arg_min(brand, rank) filter (where brand <> '') as brand, count(distinct [fstreet, fcity]) as locations,
+            list_sort(list_distinct(flatten(list(sources)))) as sources
+          from ranked group by l) f using (l)
+        where b.rank = 1""")
+    c.execute('drop table ranked')
+    room()
+    c.execute("""create table kept as select * from merged
+        where not coalesce(len(list_filter($hosts::varchar[], lambda h_: host = h_ or ends_with(host, '.' || h_) or ends_with(h_, '.' || host))) > 0, false)
+          and not list_contains($names::varchar[], fname)
+        qualify not $independent or (brand is null and locations < $chain and sum(locations) over (partition by fname) < $chain)""",
+              {'hosts': sorted({h.lower().removeprefix('www.') for h in spec['exclude_hosts']}), 'names': sorted({folded(n) for n in spec['exclude_names']}),
+               'independent': spec['independent_only'], 'chain': CHAIN_SITES})
+    c.execute('drop table merged')
+    # As shown: confidence to two places as Python rounds it, and Overture's own entry left out of the sources when there are others,
+    # since it only says Overture scored the row. A company whose website is plainly its own and that lists an email comes first: it
+    # can be researched and written to.
+    c.execute('create table rounded (confidence double, shown double)')
+    writer = c.cursor()
+    for batch in batches(c, 'select distinct confidence from kept'):
+        load(writer, 'rounded', [(x, round(x, 2)) for (x,) in batch])
+    c.execute("""create table final as select row_number() over (order by named_site desc, own_site desc, email is not null desc,
+          coalesce(list_min(list_transform(list_filter(kinds, lambda k_: list_contains($kinds, k_)), lambda k_: list_position($kinds, k_))), len($kinds) + 1),
+          confidence desc, id) as pos,
+        id, name, category, website, own_site, email as listed_email, phone as listed_phone, address, city, region, country, locations,
+        rounded.shown as confidence,
+        case when len(list_filter(sources, lambda s_: s_ <> 'Overture')) > 0 then list_filter(sources, lambda s_: s_ <> 'Overture') else sources end as sources
+      from kept join rounded using (confidence)""", {'kinds': spec['categories']})
+    c.execute('drop table kept; drop table rounded')
+
+
+SHOWN = ('id', 'name', 'category', 'website', 'own_site', 'listed_email', 'listed_phone', 'address', 'city', 'region', 'country', 'locations',
+         'confidence', 'sources')
 
 
 def clean_spec(raw, known):
@@ -261,7 +356,7 @@ def connect(network=False):
         c.execute("install httpfs; load httpfs; install spatial; set s3_region='us-west-2'; set threads=12")
     else:
         c.execute("load spatial; set threads=4")
-    c.execute("set memory_limit='1500MB'")
+    c.execute(f"set memory_limit='{MEMORY}'")
     return c
 
 
@@ -279,37 +374,40 @@ def slim(c, source, target, confidence=CONFIDENCE):
 
 
 def read_places(c, table, spec):
-    """The businesses of the asked kinds inside each place's real boundary (its rectangle and country when no boundary is known).
-    A business is matched on its category's whole path, so a parent category covers everything under it.
-    Returns the rows and whether there are more than were read: a broader question gets its best rows, never a refusal."""
-    out, more = {}, False
+    """Every business of the asked kinds inside each place's real boundary (its rectangle and country when no boundary is known), as
+    the table `listing` of c, one row a listing. A business is matched on its category's whole path, so a parent category covers
+    everything under it. Returns how many listings there are: all of them, however large the place."""
     for n, p in enumerate(spec['places']):
         south, west, north, east = p['box']
-        share = (MAX_SOURCE_ROWS - len(out)) // (len(spec['places']) - n)  # so one large country cannot leave nothing for the next
-        got = c.execute(f"""
-            with near as (select * from {table} where (country = $country or country is null) and x between $west and $east
-              and y between $south and $north and list_has_any(kinds, $categories) and not list_has_any(kinds, $rivals) and not list_has_any(also, $rivals))
-            select id, name, category, kinds, website, email, phone, address, city, region, country, confidence, brand, sources
-            from near where $shape is null or ST_Contains(ST_GeomFromGeoJSON($shape), ST_Point(x, y))
-            order by website is null, email is null, confidence desc, id limit {share + 1}""",
-            {'west': west, 'east': east, 'south': south, 'north': north, 'categories': spec['categories'], 'rivals': spec['exclude_categories'],
-             'country': p['country'], 'shape': json.dumps(p['shape']) if p['shape'] else None}).fetchall()
-        more = more or len(got) > share
-        for r in got[:share]:
-            website, host = site_of(r[4])
-            out[r[0]] = {'id': r[0], 'name': r[1].strip()[:200], 'category': r[2], 'kinds': r[3], 'website': website, 'host': host,
-                         'email': listed_email(r[5]), 'phone': r[6], 'address': r[7], 'city': r[8], 'region': r[9], 'country': r[10] or p['country'],
-                         'confidence': r[11], 'brand': r[12], 'sources': sorted(s for s in r[13] or [] if s)}
-    return list(out.values()), more
+        c.execute(f"""{'create table found as' if n == 0 else 'insert into found'}
+            select {n} as place, id, name, category, kinds, website, email, phone, address, city, region, coalesce(country, $country) as country,
+              confidence, brand, coalesce(list_sort(list_filter(sources, lambda s_: s_ <> '')), []) as sources
+            from (select * from {table} where (country = $country or country is null) and x between $west and $east and y between $south and $north
+              and list_has_any(kinds, $categories) and not list_has_any(kinds, $rivals) and not list_has_any(also, $rivals)) near
+            where $shape is null or ST_Contains(ST_GeomFromGeoJSON($shape), ST_Point(x, y))""",
+                  {'west': west, 'east': east, 'south': south, 'north': north, 'categories': spec['categories'], 'rivals': spec['exclude_categories'],
+                   'country': p['country'], 'shape': json.dumps(p['shape']) if p['shape'] else None})
+    # a business inside two of the places is listed once
+    c.execute("""create table listing as select row_number() over () as i, * exclude (place) from found
+        qualify row_number() over (partition by id order by place desc) = 1""")
+    c.execute('drop table found')
+    return c.execute('select count(*) from listing').fetchone()[0]
+
+
+def list_key(release, spec):
+    """The name a list is kept under: a new version of how lists are made makes every list again."""
+    return hashlib.sha256(json.dumps([VERSION, CONFIDENCE, release, spec], sort_keys=True).encode()).hexdigest()[:24]
 
 
 class Base:
     """The lists on disk and the release they are read from."""
 
-    def __init__(self, folder=None, read=None):
+    def __init__(self, folder=None, pages=None):
         self.folder = Path(folder or home())
         self.lists = self.folder / 'lists'
-        self.read = read or self.read_source
+        self.building = self.folder / 'building'
+        self.pages = pages  # the page cache: pages(host) gives the raw HTML of each page of the company's own site read, else []
+        self.read_sites, self.reading_sites = {}, threading.Lock()
 
     def release(self):
         try:
@@ -318,36 +416,60 @@ class Base:
             raise Unusable('categories_not_read') from None
         return data
 
-    def read_source(self, release, spec):
-        c = connect()
-        try:
-            return read_places(c, f"read_parquet('{self.folder}/places-{release}/*.parquet')", spec)
-        finally:
-            c.close()
+    def clear(self):
+        """Remove what a list that was being made when the service stopped left behind: its working files can be gigabytes."""
+        shutil.rmtree(self.building, ignore_errors=True)
+        for path in self.lists.glob('*.part'):
+            path.unlink(missing_ok=True)
+
+    def room(self):
+        if shutil.disk_usage(self.folder).free < BUILD_FREE_BYTES:
+            raise Unusable('not_enough_disk')
 
     def build(self, raw, first=0):
         data = self.release()
         spec = clean_spec(raw, tree_names(data['tree']))
-        key = hashlib.sha256(json.dumps([VERSION, CONFIDENCE, data['release'], spec], sort_keys=True).encode()).hexdigest()[:24]
+        key = list_key(data['release'], spec)
         if not (self.lists / f'{key}.gz').exists():
+            self.room()
             began = time.monotonic()
-            found, more = self.read(data['release'], spec)
-            rows = arrange(found, spec)
-            head = {'id': key, 'release': data['release'], 'total': len(rows), 'listings': len(found), 'kept': min(len(rows), MAX_ROWS), 'more': more,
-                    'with_website': sum(r['own_site'] for r in rows), 'with_email': sum(bool(r['email']) for r in rows),
-                    'seconds': round(time.monotonic() - began, 1)}
             self.lists.mkdir(parents=True, exist_ok=True)
-            part = self.lists / f'{key}.{os.getpid()}.{time.monotonic_ns()}.part'
-            with gzip.open(part, 'wt', encoding='utf-8', compresslevel=5) as f:
-                f.write(json.dumps(head) + '\n')
-                for r in rows[:MAX_ROWS]:
-                    f.write(json.dumps(shown(r), ensure_ascii=False) + '\n')
-            part.replace(self.lists / f'{key}.gz')
+            self.building.mkdir(exist_ok=True)
+            name = f'{key}.{os.getpid()}.{time.monotonic_ns()}'
+            part, work = self.lists / f'{name}.part', self.building / name
+            c = connect()
+            try:
+                # What does not fit the memory limit goes to disk, and only as much as leaves the disk its floor.
+                spare = max(shutil.disk_usage(self.folder).free - BUILD_FREE_BYTES, 0) // 1_000_000
+                c.execute(f"set temp_directory='{work}.tmp'; set max_temp_directory_size='{spare}MB'; set preserve_insertion_order=false")
+                listings = read_places(c, f"read_parquet('{self.folder}/places-{data['release']}/*.parquet')", spec)
+                self.room()
+                arrange(c, spec, self.room)
+                total, with_website, with_email = c.execute('select count(*), count_if(own_site), count(listed_email) from final').fetchone()
+                head = {'id': key, 'release': data['release'], 'total': total, 'listings': listings, 'kept': total, 'with_website': with_website,
+                        'with_email': with_email, 'seconds': round(time.monotonic() - began, 1)}
+                # The line that says what the list is, then one line a company, best first, as DuckDB writes them. Python compresses
+                # them: DuckDB's own gzip took 27 s for a list of 1.3 million companies, this about 9 s.
+                c.execute('set preserve_insertion_order=true')
+                c.execute(f"copy (select {', '.join(SHOWN)} from final order by pos) to '{work}.rows' (format json)")
+                c.execute('drop table final')
+                self.room()
+                with gzip.open(part, 'wb', compresslevel=3) as f, open(f'{work}.rows', 'rb') as rows:
+                    f.write((json.dumps(head) + '\n').encode())
+                    while chunk := rows.read(1 << 20):
+                        f.write(chunk)
+                        self.room()
+                part.replace(self.lists / f'{key}.gz')
+            finally:
+                c.close()
+                part.unlink(missing_ok=True)
+                for path in self.building.glob(f'{name}.*'):
+                    shutil.rmtree(path) if path.is_dir() else path.unlink()
             self.trim(key)
         return self.page(key, 0, first)
 
     def page(self, key, offset, limit):
-        if not isinstance(key, str) or not ID.fullmatch(key) or not 0 <= offset <= MAX_ROWS or not 0 <= limit <= MAX_PAGE:
+        if not isinstance(key, str) or not ID.fullmatch(key) or offset < 0 or not 0 <= limit <= MAX_PAGE:
             raise Unusable('invalid_page')
         path = self.lists / f'{key}.gz'
         try:
@@ -357,7 +479,46 @@ class Base:
             os.utime(path)  # a list somebody still opens is kept longest
         except FileNotFoundError:
             raise Unusable('list_not_kept') from None
-        return {**head, 'offset': offset, 'rows': rows}
+        return {**head, 'offset': offset, 'rows': [self.joined(r) for r in rows]}
+
+    def joined(self, row):
+        """A kept row as a page and the whole list answer it: with its site contacts when the service reads a page cache."""
+        return row if self.pages is None else {**row, 'site': self.site(row)}
+
+    def whole_joined(self, f):
+        """The kept file f, opened by whole, with each row joined to its site contacts: gzip NDJSON as the file is, in parts."""
+        out = zlib.compressobj(5, zlib.DEFLATED, 31)  # 31: a gzip stream, as the kept file is
+        with gzip.open(f, 'rt', encoding='utf-8') as lines:
+            part, began = [out.compress(next(lines).encode())], time.monotonic()
+            for line in lines:
+                part.append(out.compress((json.dumps(self.joined(json.loads(line)), ensure_ascii=False) + '\n').encode()))
+                if time.monotonic() - began >= PART_SECONDS:
+                    part.append(out.flush(zlib.Z_SYNC_FLUSH))
+                    yield b''.join(part)
+                    part, began = [], time.monotonic()
+        part.append(out.flush())
+        yield b''.join(part)
+
+    def site(self, row):
+        """The contacts the company's own website publishes, as its cached pages show them (#2550), or None when none is cached.
+        A row whose website is a page about it on another site has none: that site's contacts are not the company's."""
+        host = site_of(row.get('website'))[1] if row.get('own_site') else None
+        if not host or self.pages is None or not speaks_for_site(row, host):
+            return None
+        from contact_crawler import site_contacts  # it imports this module, so not at the top
+        pages = self.pages.pages(host)
+        # Reading a cached page takes about 14 ms (209 KB on average, measured on real company pages), so each company's pages are read
+        # once while they stay the same, not again for every page of the list and every download.
+        key = (host, tuple((p['url'], p['read_at']) for p in pages))
+        with self.reading_sites:  # pages are answered on several threads at once
+            if key in self.read_sites:
+                return self.read_sites[key]
+        found = site_contacts(host, pages)
+        with self.reading_sites:
+            if len(self.read_sites) >= SITES_KEPT:
+                self.read_sites.pop(next(iter(self.read_sites)))
+            self.read_sites[key] = found
+        return found
 
     def whole(self, key):
         """The kept file itself, opened for reading. Still open, it stays readable when trim removes it, so its time is set
@@ -382,7 +543,6 @@ class Base:
 
 def refresh(folder=None):
     """Copy the newest release and read its category values. Lists go on using the old copy until the new one is complete."""
-    import shutil
     import urllib.request
     listing = urllib.request.urlopen(f'https://{BUCKET}.s3.amazonaws.com/?list-type=2&prefix=release/&delimiter=/', timeout=30).read().decode()
     release = max(re.findall(r'<Prefix>release/(\d{4}-\d\d-\d\d\.\d+)/</Prefix>', listing))
@@ -412,15 +572,23 @@ def refresh(folder=None):
     return {**data, 'tree': len(data['tree'])}
 
 
+def serving():
+    """The company base as the service runs it: rows carry contacts from the page cache the search's page reading fills."""
+    import company_pages
+    cache = os.environ.get('DAZL_COMPANY_PAGES') or str(Path.home() / '.local/share/dazl-company-base/pages.sqlite')
+    return Base(pages=company_pages.Cache(cache))
+
+
 def app(base=None):
     import asyncio
     from aiohttp import web
     base = base or Base()
+    base.clear()
     reading = asyncio.Semaphore(1)  # one read of the copy at a time: it may use 1.5 GB and the service has 2.5 GB
 
     def refused(error):
         code = str(error)
-        return web.json_response({'error': code}, status=503 if code == 'categories_not_read' else 404 if code == 'list_not_kept' else 400)
+        return web.json_response({'error': code}, status=503 if code in ('categories_not_read', 'not_enough_disk') else 404 if code == 'list_not_kept' else 400)
 
     def answer(work):
         async def handler(request):
@@ -459,15 +627,21 @@ def app(base=None):
         # The whole list in one read: the kept file as it is on disk, its head line first, then every row in order. It stays
         # compressed, so the tunnel carries about a fifth of the bytes. Content-Length is the file's size, so a cut-off answer is
         # seen as one by the reader. An error once the answer has begun closes the connection instead of ending it cleanly.
+        # With a page cache each row also carries its site contacts, as a page's rows do (#2550): the file is then re-read and
+        # compressed again, with no length, so a cut-off answer is seen by the chunked encoding's missing end and the rows' count.
         try:
             f = await asyncio.to_thread(base.whole, request.match_info['id'])
         except Unusable as error:
             return refused(error)
         with f:
             out = web.StreamResponse(headers={'Content-Type': 'application/x-ndjson', 'Content-Encoding': 'gzip'})
-            out.content_length = os.fstat(f.fileno()).st_size
+            if base.pages is None:
+                out.content_length = os.fstat(f.fileno()).st_size
+                parts = iter(lambda: f.read(1 << 16), b'')
+            else:
+                parts = base.whole_joined(f)
             await out.prepare(request)
-            while chunk := await asyncio.to_thread(f.read, 1 << 16):
+            while chunk := await asyncio.to_thread(next, parts, b''):
                 await out.write(chunk)
             await out.write_eof()
         return out
@@ -485,6 +659,6 @@ if __name__ == '__main__':
         print(json.dumps(refresh()))
     elif sys.argv[1:] == ['serve']:
         from aiohttp import web
-        web.run_app(app(), host='127.0.0.1', port=int(os.environ.get('DAZL_COMPANY_BASE_PORT') or 48904), access_log=None, print=None)
+        web.run_app(app(serving()), host='127.0.0.1', port=int(os.environ.get('DAZL_COMPANY_BASE_PORT') or 48904), access_log=None, print=None)
     else:
         sys.exit('usage: company_base.py refresh|serve')

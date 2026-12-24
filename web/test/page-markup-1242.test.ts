@@ -20,6 +20,9 @@ import { atsRecord } from '../lib/sources/ats-posting.ts'
 import { hnBoards } from '../lib/sources/jobboards.ts'
 import { decodeText } from '../lib/sources/rss.ts'
 import { htmlToText as verifiedText } from '../lib/verifier/text.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const site = 'https://sample.example'
 const record = (html: string) => atsRecord({ id: 'one', text: 'Sales manager', lists: [{ content: html }] },

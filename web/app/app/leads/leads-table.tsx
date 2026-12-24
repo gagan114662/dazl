@@ -30,6 +30,8 @@ export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approve
   jobId?: string | null
   tab: LeadTab
   icpWho: string
+  // #2611: leads with only an unapproved draft (null when this scan's emails could not be read), and leads whose email
+  // was approved in Outreach. Only the second read Approved.
   drafted: Set<string> | null | undefined
   approved: Record<string, unknown>
   openId?: string | null
@@ -191,7 +193,8 @@ export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approve
                 <td className="px-3 whitespace-nowrap max-sm:hidden">
                   {l.quarantined_at ? <span className={quiet}>Rejected</span>
                     : research ? <span className={quiet} data-testid="research-only-status">Research only</span>
-                    : approved[l.id] || drafted?.has(l.id) ? <span className={quiet}>Approved</span>
+                    : approved[l.id] ? <span className={quiet}>Approved</span>
+                    : drafted?.has(l.id) ? <span className={quiet}>Draft written</span>
                     : drafted == null ? <span className={quiet}>couldn&apos;t load</span>
                     : <LeadHeatBadge lead={l} />}
                 </td>

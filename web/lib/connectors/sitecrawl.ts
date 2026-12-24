@@ -43,7 +43,7 @@ export { OWN_POSTING_PERSON_LABEL }
 import { atsGtmBoard } from '../signals/ats-gtm.ts'
 import { roleContradicted, roleEndedByDate, titleMatches } from '../people/rank.ts'
 import { findJobBankEmployerSite } from '../discover/jobbank-employer-site.ts'
-import { placeAgreement, cityScoped, geoTerms, ownProbePlace, US_STATES, wholeUs } from '../scan/place-agreement.ts'
+import { addressInAskedCity, placeAgreement, cityScoped, geoTerms, otherNamesAsked, ownProbePlace, US_STATES, wholeUs } from '../scan/place-agreement.ts'
 import { countryOnlyWithPostalRegions, isCountryOrRegion, resolveSegment, regionOf, trimCanadianPostalTail } from '../scan/countries.ts'
 import { candidateDomainSuffixes, countryDomainHints } from './country-domain-hints.ts'
 import { countryStreet, countryStreetScope, evidenceStreetAgreement } from './country-street-address.ts'
@@ -751,7 +751,9 @@ export function probeDomains(company: string, where: string[] = []): string[] {
 export const MAX_PROBES_PER_SCAN = MAX_SITES_PER_SCAN   // #1037: matches MAX_SITES_PER_SCAN, so every lead the crawl picks may have its site found by name
 
 // ---- extraction ----
-export const ROLE = /^(info|hello|hi|contact|contactus|enquiries|enquiry|inquiries|inquiry|sales|business|office|admin|general|mail|team|support|help|press|media|partnerships|partners|bookings|booking|reservations|hola|contacto|kontakt|bonjour|ciao|ola|connect)$/i
+// A general mailbox written as a greeting (say.hi@, hey@) and a new-business desk (newbusiness@, growth@) are the company's
+// desks too (#2251); isGenericInbox (lib/outreach/generic-inbox.ts) reads them as shared inboxes, never a person's.
+export const ROLE = /^(info|hello|hi|contact|contactus|enquiries|enquiry|inquiries|inquiry|sales|business|office|admin|general|mail|team|support|help|press|media|partnerships|partners|bookings|booking|reservations|hola|contacto|kontakt|bonjour|ciao|ola|connect|sayhi|sayhello|hey|heythere|hithere|hellothere|howdy|newbusiness|newbiz|growth)$/i
 export const sameSite = (emailDomain: string, site: string) => { const a = emailDomain.toLowerCase(); return a === site || a.endsWith('.' + site) }
 
 export interface Found {
@@ -1633,7 +1635,7 @@ function siteLocationProof(pages: LocationPage[], where: string[], company: stri
   const ukScope = guessed && probeCountry(where) === 'GB'
   const agrees = (fragment: string, alreadyBound = false) => (guessed
     ? probeScopeAgreement(fragment, where, company, alreadyBound) : placeAgreement(fragment, where, company)) === 'agrees' &&
-    !ownAddressElsewhere(fragment, where)
+    !ownAddressElsewhere(fragment, where, guessed)
   for (const { url, headed, statements, offices, footerOffices, hiringMarkets } of pages) {
     const footer = footerOffices.find(({ heading, address }) => requestedPlaces.has(norm(heading)) && !FOREIGN_SUBJECT.test(address) && agrees(address, true))
     if (footer) return { url, excerpt: `${footer.heading}: ${footer.address}` }
@@ -2056,13 +2058,16 @@ export function placeTerms(where: string[], evidenceText: string, company = ''):
 // With no scan geography, a place the lead's own evidence names (filtered as below) that the homepage repeats, or an address match, accepts the guess. Anything else: the domain is not saved and no contact is attached.
 // A homepage that prints a full "City, ST 12345" address is giving the SITE OWNER's own address (that is what an address line on a company's own page is). When none of those addresses is in the asked state
 // and the asked place does not appear in one, the page belongs to a business somewhere else - however many times it also names the asked city as an area it serves.
+// `guessed`: the site is a name-only guess, which its address alone places. A request stored as the bare city ("in Lakeside, TX" is kept
+// as "lakeside") cannot tell the asked city from a same-name city in another state, so for a guess only an address in the asked state
+// counts as here; crediting the asked city there took a namesake's site and inbox.
 const ZIP_ADDRESS = /([A-Z][\p{L}'.-]+(?: [A-Z][\p{L}'.-]+){0,2}),\s*([A-Z]{2})\s+\d{5}(?:-\d{4})?\b/gu
-export function ownAddressElsewhere(home: string, where: string[]): boolean {
+export function ownAddressElsewhere(home: string, where: string[], guessed = false): boolean {
   if (wholeUs(where)) return false // every US address is inside a search of the whole country
   const terms = geoTerms(where)
   const ours = new Set(Object.entries(US_STATES).filter(([ab, name]) => terms.some(x => x === name || x === ab.toLowerCase() || x.endsWith(`, ${ab.toLowerCase()}`))).map(([ab]) => ab))
   let elsewhere = false, here = false
-  for (const m of home.matchAll(ZIP_ADDRESS)) { if (!(m[2] in US_STATES)) continue; if (ours.has(m[2])) here = true; else elsewhere = true }
+  for (const m of home.matchAll(ZIP_ADDRESS)) { if (!(m[2] in US_STATES)) continue; if (ours.has(m[2]) || (!guessed && addressInAskedCity(m[1], m[2], where))) here = true; else elsewhere = true }
   return elsewhere && !here
 }
 const CITY_STATE = /([A-Z][\p{L}'.-]+(?: [A-Z][\p{L}'.-]+){0,2}),?\s+([A-Z]{2})\b/gu
@@ -2078,7 +2083,7 @@ function probeScopeAgreement(text: string, where: string[], company: string, alr
   const qualified = scopes.some(parts => parts.some(isCountryOrRegion))
   const separated = scopes.flatMap(([head, ...tail]) => !isCountryOrRegion(head) && (tail.some(isCountryOrRegion) || qualified) ? [head] : [])
   const regions = scopes.flatMap(([head]) => regionOf(head) ? [trimCanadianPostalTail(head)] : [])
-  const narrow = separated.length ? separated : regions
+  const narrow = separated.length ? [...separated, ...otherNamesAsked(where)] : regions
   if (!narrow.length) return verdict
   if (verdict === 'agrees' && ownProbePlace(text, narrow, company, alreadyBound)) return verdict
   return 'scope_unconfirmed'
@@ -2086,7 +2091,7 @@ function probeScopeAgreement(text: string, where: string[], company: string, alr
 export function probeLocationAgrees(home: string | undefined, where: string[], lead: { company: string; signal?: string | null; evidence_excerpt?: string | null }, evidence?: { homeNorm: string | undefined; places: string[] }): boolean {
   const text = home ?? ''
   if (!text) return false
-  if (where.length > 0 && ownAddressElsewhere(text, where)) return false   // the site's own address is in another state
+  if (where.length > 0 && ownAddressElsewhere(text, where, true)) return false   // the site's own address is in another state
   if (where.length > 0) {
     const verdict = probeScopeAgreement(text, where, lead.company)
     if (verdict === 'agrees') return true
@@ -2831,7 +2836,7 @@ export async function crawlJob(db: Database.Database, tenantId: string, jobId: s
         const needsProbeIdentity = companyFirstContacts && guessed && countryWide && (r.reason === 'ok' || r.reason === 'none_published')
         const vHome = r.homeText ? (guessed ? probeScopeAgreement(r.homeText, where, l.company) : placeAgreement(r.homeText, where, l.company)) : 'unconfirmed'
         const homeLocationOk = guessed ? probeLocationAgrees(r.homeText, where, l, { homeNorm: r.homeNorm, places }) : placeConsistent(r.homeNorm, places)
-        const homeElsewhere = !!r.homeText && ownAddressElsewhere(r.homeText, where)
+        const homeElsewhere = !!r.homeText && ownAddressElsewhere(r.homeText, where, guessed)
         locationProof = !unread(r) && basis !== 'evidence_own_domain' && (!homeLocationOk || vHome === 'mismatch' || homeElsewhere)
           ? siteLocationProof(r.locationPages ?? [], where, l.company, vHome === 'mismatch' || (vHome !== 'scope_unconfirmed' && (vHome !== 'unconfirmed' || !!firstPlaceLabel(r.homeText ?? ''))), guessed)
           : undefined

@@ -12,6 +12,7 @@ import { createJob } from '../../lib/scan/store.ts'
 
 process.env.HERMES_SEARCH_URL = 'http://search.fixture.test:8001'
 const { GET } = await import('../../app/api/scan/companies/export/route.ts')
+const { GET: companiesPage } = await import('../../app/api/scan/companies/route.ts')
 
 type Row = { id: string; name: string; website: string | null; listed_email: string | null; listed_phone: string | null; city: string | null }
 const recorded = JSON.parse(readFileSync(new URL('../fixtures/company-list-1910.json', import.meta.url), 'utf8')) as { id: string; release: string; rows: Row[] }
@@ -25,18 +26,18 @@ const A = { id: 'owner-a', business_name: 'Window cleaning' }, B = { id: 'owner-
 // that row; `cutAt` breaks the whole-list answer after that row; `holds` is how many companies the host has.
 let asked: string[] = []
 let stopped = false
-function host({ most = 400, gone = false, failAt = -1, cutAt = -1, holds = rows.length, paged = false, part = 7 } = {}) {
+function host({ most = 400, gone = false, failAt = -1, cutAt = -1, holds = rows.length, paged = false, part = 7, from = recorded } = {}) {
   asked = []; stopped = false
   globalThis.fetch = (async (input: unknown) => {
     const u = new URL(String(input))
     asked.push(u.pathname + u.search)
     if (u.hostname !== 'search.fixture.test') throw new Error(`unexpected request ${u.href}`)
-    if (u.pathname === `/companies/${recorded.id}/rows`) {
+    if (u.pathname === `/companies/${from.id}/rows`) {
       if (paged) return new Response('404: Not Found', { status: 404, headers: { 'content-type': 'text/plain' } })
       if (gone) return Response.json({ error: 'list_not_kept' }, { status: 404 })
       if (failAt === 0) return Response.json({ error: 'company_base_unavailable' }, { status: 503 })
-      const kept = rows.slice(0, holds)
-      const lines = [{ id: recorded.id, release: recorded.release, total: kept.length, kept: kept.length }, ...kept].map((r, i) => ({ text: JSON.stringify(r) + '\n', row: i }))
+      const kept = from.rows.slice(0, holds)
+      const lines = [{ id: from.id, release: from.release, total: kept.length, kept: kept.length }, ...kept].map((r, i) => ({ text: JSON.stringify(r) + '\n', row: i }))
       const at = cutAt < 0 ? lines.length : cutAt + 1
       const bytes = new TextEncoder().encode(lines.slice(0, at).map(l => l.text).join(''))
       let sent = 0
@@ -48,20 +49,20 @@ function host({ most = 400, gone = false, failAt = -1, cutAt = -1, holds = rows.
         cancel() { stopped = true },
       }), { headers: { 'content-type': 'application/x-ndjson' } })
     }
-    if (u.pathname !== `/companies/${recorded.id}`) throw new Error(`unexpected request ${u.href}`)
+    if (u.pathname !== `/companies/${from.id}`) throw new Error(`unexpected request ${u.href}`)
     if (gone) return Response.json({ error: 'list_not_kept' }, { status: 404 })
     const offset = Number(u.searchParams.get('offset')), limit = Number(u.searchParams.get('limit'))
     if (offset === failAt) return Response.json({ error: 'company_base_unavailable' }, { status: 503 })
-    return Response.json({ id: recorded.id, release: recorded.release, offset, rows: rows.slice(0, holds).slice(offset, offset + Math.min(limit, most)) })
+    return Response.json({ id: from.id, release: from.release, offset, rows: from.rows.slice(0, holds).slice(offset, offset + Math.min(limit, most)) })
   }) as typeof fetch
 }
 
-function seed() {
+function seed(from = recorded) {
   const db = new Database(':memory:')
   migrateAllSqlite(db); setScanDb(db)
   const job = createJob(db, A.id, { business_name: A.business_name, industry: 'property management', location: 'Hamilton' })
   // The list as the search saved it, its id and counts only, while its research is still running and has saved no lead.
-  const list = { id: recorded.id, release: recorded.release, total: rows.length, kept: rows.length, with_website: rows.length, with_email: rows.length, places: ['Hamilton, Ontario, Canada'], kinds: ['property_management'] }
+  const list = { id: from.id, release: from.release, total: from.rows.length, kept: from.rows.length, with_website: from.rows.length, with_email: from.rows.length, places: ['Hamilton, Ontario, Canada'], kinds: ['property_management'] }
   db.prepare("UPDATE scan_jobs SET status='running', query='Property managers in Hamilton', live_progress=? WHERE id=?").run(JSON.stringify({ list }), job)
   return { db, job }
 }
@@ -108,6 +109,40 @@ test('GET /api/scan/companies/export: every kept company of a search downloads i
   assert.equal(db.prepare('SELECT COUNT(*) FROM leads').pluck().get(), 0)
 })
 
+// #2550: "put your crawled contacts into ... the CSV download ... only on-page, checked contacts, never guessed ones." The rows of
+// test/fixtures/company-site-2550.json, a recorded answer of ops/company_base.py over a page cache of company-published pages.
+test('each downloaded company carries the email and phone its own website publishes, the page they are on and the day it was read', async () => {
+  const site = JSON.parse(readFileSync(new URL('../fixtures/company-site-2550.json', import.meta.url), 'utf8')) as typeof recorded
+  const { job } = seed(site)
+  setUser(A); host({ from: site })
+  const [head, ...body] = parseCsv((await (await get(job)).text()).replace(/^\uFEFF/, ''))
+  const col = (start: string) => { const i = head.findIndex(h => h.startsWith(start)); assert.ok(i >= 0, `a ${start} column`); return i }
+  const [name, email, emailPage, phone, phonePage, read] = ['Company', 'Email on Its Website', 'Email Found On', 'Phone on Its Website', 'Phone Found On', 'Website Read On'].map(col)
+  assert.match(head[email], /not checked/, 'an address read from a website is said to be unchecked')
+  assert.match(head[phone], /not checked/, 'a number read from a website is said to be unchecked')
+  const impressum = 'https://www.beispiel-metall.example/impressum/', hotel = 'https://hotel.example/contact', erosion = 'https://www.erosion.example/'
+  assert.deepEqual(body.map(r => [r[name], r[email], r[emailPage], r[phone], r[phonePage], r[read]]), [
+    ['Beispiel Metall', 'info@beispiel-metall.example', impressum, "'+49 (0) 3600 / 46 77 – 0", impressum, '2026-12-23'],
+    ['Hotel', 'stay@hotel.example', hotel, '01803 555 225', hotel, '2026-12-22'],
+    ['Erosion Control', 'office@erosion.example', erosion, '4035550022', erosion, '2026-12-23'],
+    ['Not Read', '', '', '', '', ''],
+  ])
+})
+
+test('contacts found on different pages are downloaded each beside its own page, in the same order', async () => {
+  const site = JSON.parse(readFileSync(new URL('../fixtures/company-site-2550.json', import.meta.url), 'utf8')) as typeof recorded
+  const two = { ...site, rows: [{ ...site.rows[1], site: { read: '2026-12-22', phones: [{ number: '01803 555 225', page: 'https://hotel.example/' }],
+    emails: [{ address: 'stay@hotel.example', page: 'https://hotel.example/contact' }, { address: 'events@hotel.example', page: 'https://hotel.example/about' },
+      { address: 'spa@hotel.example', page: 'https://hotel.example/contact' }] } }] } as unknown as typeof recorded
+  const { job } = seed(two)
+  setUser(A); host({ from: two })
+  const [head, row] = parseCsv((await (await get(job)).text()).replace(/^\uFEFF/, ''))
+  const cell = (start: string) => row[head.findIndex(h => h.startsWith(start))]
+  assert.equal(cell('Email on Its Website'), 'stay@hotel.example; events@hotel.example; spa@hotel.example')
+  assert.equal(cell('Email Found On'), 'https://hotel.example/contact; https://hotel.example/about; https://hotel.example/contact')
+  assert.equal(cell('Phone Found On'), 'https://hotel.example/')
+})
+
 test('a list the search host no longer keeps, or a host that is away, is said instead of a shorter file', async () => {
   const { job } = seed()
   setUser(A)
@@ -148,4 +183,15 @@ test("another account's search downloads nothing and answers like one that does 
   assert.deepEqual(asked, [], 'no company was read for the other account')
   setUser(null)
   assert.equal((await get(job)).status, 401)
+})
+
+// A list is no longer cut at 100,000, so it can hold over a million companies and the page route must reach all of them.
+test('GET /api/scan/companies: a page past the millionth company of a long list is read', async () => {
+  const { db, job } = seed()
+  const list = JSON.parse((db.prepare('SELECT live_progress FROM scan_jobs WHERE id=?').get(job) as { live_progress: string }).live_progress).list
+  db.prepare('UPDATE scan_jobs SET live_progress=? WHERE id=?').run(JSON.stringify({ list: { ...list, total: 1_289_462, kept: 1_289_462 } }), job)
+  setUser(A); host()
+  const res = await companiesPage(new NextRequest(`http://localhost/api/scan/companies?job_id=${job}&offset=1000000`, { method: 'GET' }))
+  assert.equal(res.status, 200)
+  assert.deepEqual(asked, [`/companies/${recorded.id}?offset=1000000&limit=50`])
 })

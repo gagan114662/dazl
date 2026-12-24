@@ -15,10 +15,14 @@ export async function GET(req?: NextRequest) {
   // Each row's run status is the same recorded outcome the Leads history and the campaign page show (one record per
   // scan from historyJobs, which carries the extraction diagnostic); a row not in that read keeps its own next action.
   const adb = await getDb()
-  const jobs = new Map((await historyJobs(adb, user.tenantId)).map(j => [j.id, j]))
+  const history = req?.nextUrl?.searchParams.get('view') === 'history'
+  // &before=<search id>: the history page of searches older than that one (GET /api/scan/jobs?before=), for its cards.
+  const before = history ? req?.nextUrl?.searchParams.get('before') ?? null : null
+  if (before !== null && !/^[a-f0-9]{24}$/.test(before)) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  const jobs = new Map((await historyJobs(adb, user.tenantId, { before: before ?? undefined })).map(j => [j.id, j]))
   // ?view=history (#1136, HIST-BATCH): the Leads history's cards - only the current split of the very scans that history lists (same ids, so
   // no LIMIT tie can drop one), in a bounded number of queries; never the full campaign pipeline on the Leads page's request path.
-  if (req?.nextUrl?.searchParams.get('view') === 'history')
+  if (history)
     return NextResponse.json({ campaigns: (await historyCampaignsDb(adb, user.tenantId, [...jobs.keys()])).map(c => campaignStatus(c, (jobs.get(c.id) as never) ?? null)) })
   return NextResponse.json({ campaigns: (await listCampaignsNow(getScanDb(), user.tenantId, limit)).map(c => campaignStatus(c, (jobs.get(c.id) as never) ?? null)) })
 }

@@ -67,6 +67,7 @@ Server configuration is feature-dependent:
 - `DAZL_MASTER_KEY`: base64-encoded 32-byte key for encrypting stored tenant secrets. Keep it stable for that database and out of Git.
 - Research uses the model-provider key configured for the account.
 - Gmail features require `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and the matching callback at `/api/gmail/callback`. `PUBLIC_BASE_URL` controls the callback origin.
+- Microsoft sign-in for Outlook.com and Microsoft 365 mailboxes requires `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET` from a Microsoft Entra app registration that accepts work and personal accounts, with the callback `/api/microsoft/callback` and the delegated permissions `SMTP.Send` and `IMAP.AccessAsUser.All`. Without them Settings offers only the app-password connection.
 - Optional workers use `ADVANCED_WORKER_URL` and `ADVANCED_WORKER_TOKEN`; see their own READMEs before enabling them.
 
 This is a development entry point, not a complete production deployment guide. See [operator documentation](docs/AUTOPILOT.md) for the outreach background-work setup and safeguards.

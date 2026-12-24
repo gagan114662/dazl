@@ -20,7 +20,8 @@ process.env.HERMES_GATEWAY_URL = 'http://hermes.fixture.test:8900/api/hermes/ana
 process.env.DAZL_GATEWAY_OUTAGE_WAIT_MS = '0'
 process.env.HERMES_SEARCH_URL = 'http://search.fixture.test:8001'
 process.env.DAZL_HERMES_GATEWAY_TOKEN = 'fixture-service-token-only'
-const { readableSite, runHermesDiscovery } = await import('../lib/search/hermes-search.ts')
+const { readableSite, runHermesDiscovery, GATEWAY_SLOTS } = await import('../lib/search/hermes-search.ts')
+const { LEASE_RENEW_MS } = await import('../lib/search/list-team-read.ts')
 const { fetchPageDetailed } = await import('../lib/scan/fetch-page.ts')
 
 const recorded = JSON.parse(readFileSync(new URL('./fixtures/company-list-1910.json', import.meta.url), 'utf8')) as { id: string; release: string; total: number; rows: Record<string, unknown>[] }
@@ -79,6 +80,29 @@ test('a listed company carries its email only as listed: no field says it is ver
   assert.equal(link.website, null)
 })
 
+// #2550: "put your crawled contacts into a search's company list rows ... only on-page, checked contacts, never guessed ones." The rows
+// are a recorded answer of ops/company_base.py over its page cache of company-published pages (test/fixtures/company-site-2550.json).
+test('a listed company carries the contacts its own website publishes, each with its page and the day it was read, and no other', async () => {
+  const site = JSON.parse(readFileSync(new URL('./fixtures/company-site-2550.json', import.meta.url), 'utf8')) as { id: string; rows: Record<string, unknown>[] }
+  const rows = (await companyPage(site.id, 0, 50, async () => Response.json({ rows: site.rows })))!
+  assert.deepEqual(rows.map(r => [r.name, r.site]), [
+    ['Beispiel Metall', { emails: [{ address: 'info@beispiel-metall.example', page: 'https://www.beispiel-metall.example/impressum/' }],
+      phones: [{ number: '+49 (0) 3600 / 46 77 – 0', page: 'https://www.beispiel-metall.example/impressum/' }], read: '2026-12-23' }],
+    ['Hotel', { emails: [{ address: 'stay@hotel.example', page: 'https://hotel.example/contact' }], phones: [{ number: '01803 555 225', page: 'https://hotel.example/contact' }], read: '2026-12-22' }],
+    ['Erosion Control', { emails: [{ address: 'office@erosion.example', page: 'https://www.erosion.example/' }], phones: [{ number: '4035550022', page: 'https://www.erosion.example/' }], read: '2026-12-23' }],
+    ['Not Read', null],
+  ])
+  // An answer that put another firm's address, or a contact from a page on another site (one of the same name under another ending
+  // included: no proof of one owner), on a row shows neither; a page of its own site read over http, where only http answers, is its
+  // own. One whose read day is not a day shows no site contacts at all.
+  const hotel = (read: string) => companyPage(site.id, 0, 1, async () => Response.json({ rows: [{ ...site.rows[1], site: { read,
+    emails: [{ address: 'bookings@partner-agency.example', page: 'https://hotel.example/contact' }, { address: 'stay@hotel.example', page: 'https://elsewhere.example/' },
+      { address: 'stay@hotel.example', page: 'https://www.hotel.test/contact' }, { address: 'stay@hotel.example', page: 'http://hotel.example/contact' }],
+    phones: [{ number: '01803 555 225', page: 'https://elsewhere.example/' }, { number: '01803 555 225', page: 'https://hotel.test/' }] } }] }))
+  assert.deepEqual((await hotel('2026-12-22'))![0].site, { emails: [{ address: 'stay@hotel.example', page: 'http://hotel.example/contact' }], phones: [], read: '2026-12-22' })
+  assert.equal((await hotel('yesterday'))![0].site, null)
+})
+
 const LIST: CompanyList = { id: 'ab'.repeat(12), release: '2026-12-16.0', total: 1389, kept: 1389, with_website: 998, with_email: 473, places: ['Hamilton, Ontario, Canada'], kinds: ['property_management'] }
 const JOB = 'a'.repeat(24)
 const seed = () => {
@@ -104,18 +128,34 @@ test('the list stays with its search through later progress, a full progress rec
 
 // ---- the search itself ----
 const contract = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, structured_outputs: true, schema_max_bytes: 4096, competitive_scope: 'end-buyer-v1', subscription_auth: true }
-// request replaces the composed request whole; kinds is the plan's signal_kinds answer (lib/discover/request-reading.ts).
-async function search(town: string, { list = true, rows = recorded.rows, planFails = false, query = 'Property managers', readyAfter = Infinity, request = '', kinds = undefined as unknown } = {}) {
-  let webSearches = 0, pages = 0, saved: CompanyList | null = null, savedBeforeResearch = false
+// request replaces the composed request whole; kinds is the plan's signal_kinds answer (lib/discover/request-reading.ts). teamHold:
+// the search host says it was asked for the list's pages and sends them only once `until` is settled. progress: the search's lease
+// renewal (deps.onProgress, the runner's renew). teamAnswers: the gateway holds each team read answer until `until` is settled and
+// says how many team read questions it holds and how many research questions it was asked so far (out).
+async function search(town: string, { list = true, rows = recorded.rows, planFails = false, query = 'Property managers', readyAfter = Infinity, request = '', kinds = undefined as unknown, team = false, gatewayTeam = null as boolean | null, teamSites = 6, flatPlan = false, teamHold = null as { asked: () => void; until: Promise<void> } | null, progress = undefined as (() => void) | undefined, teamAnswers = null as { out: (held: number, research: number) => void; until: Promise<void> } | null } = {}) {
+  let webSearches = 0, pages = 0, saved: CompanyList | null = null, savedBeforeResearch = false, teamHeld = 0
+  const teamModels = new Set<string>(), teamSaved: { website: string; people: { name: string; email: string | null }[] }[] = []
   const asked: Record<string, number> = {}, researched = new Set<string>(), opened: string[] = [], research: string[] = []
   const original = globalThis.fetch
   globalThis.fetch = async (input, init) => {
     const u = new URL(String(input))
     if (u.hostname.includes('nominatim')) return Response.json([place])
-    if (u.pathname === '/health') return Response.json({ ...contract, ...(list ? { company_kinds: 'v1' } : {}) })
+    if (u.pathname === '/health') return Response.json({ ...contract, ...(flatPlan ? { codex_test: true } : {}), ...(list ? { company_kinds: 'v1' } : {}), ...((gatewayTeam ?? team) ? { team_read: 'v1', models: [contract.model, 'claude-haiku-4-5'] } : {}) })
     if (u.pathname === '/companies/categories') return list ? Response.json({ release: recorded.release, tree: TREE }) : new Response('404', { status: 404 })
     if (u.pathname === '/companies') return Response.json({ ...recorded, kept: recorded.total, with_website: rows.length, with_email: 0, rows })
     if (u.hostname === 'search.fixture.test') {
+      // The search host's own read of the listed websites (ops/list_pages.py): a team page a company, and the checked people kept.
+      if (u.pathname.endsWith('/pages')) {
+        if (!team) return new Response('', { status: 404 })
+        const own = rows.filter(r => r.own_site).slice(0, teamSites)
+        const lines = own.map(r => JSON.stringify({ company_id: r.id, name: r.name, website: r.website, status: 'read', pages: [{ url: r.website, kind: 'team',
+          html: `<h3>Dana Whitlock</h3><p>Owner</p><p><a href="mailto:dana@${new URL(String(r.website)).hostname.replace(/^www\./, '')}">Email Dana</a></p>` }] })).join('\n') + '\n'
+        if (!teamHold) return new Response(lines)
+        teamHold.asked()
+        const hold = teamHold.until
+        return new Response(new ReadableStream({ async start(stream) { await hold; stream.enqueue(new TextEncoder().encode(lines)); stream.close() } }))
+      }
+      if (u.pathname.endsWith('/people')) { const got = JSON.parse(String(init?.body)).rows; teamSaved.push(...got); return Response.json({ kept: got.length }) }
       if (init?.method !== 'POST') return new Response('')
       const { queries } = JSON.parse(String(init.body)); webSearches += queries.length
       return Response.json(Object.fromEntries(queries.map((q: string) => [q, []])))
@@ -123,6 +163,12 @@ async function search(town: string, { list = true, rows = recorded.rows, planFai
     const body = JSON.parse(String(init?.body)), kind = body.response_kind as string
     asked[kind] = (asked[kind] ?? 0) + 1
     const say = (v: unknown) => Response.json({ text: JSON.stringify(v), model: contract.model, usage: { input_tokens: 1, output_tokens: 1 } })
+    if (kind === 'buyer_team_read') {
+      teamModels.add(body.model)
+      if (teamAnswers) { teamHeld++; teamAnswers.out(teamHeld, asked.buyer_research_turn ?? 0); await teamAnswers.until; teamHeld-- }
+      const lines = String(body.prompt).split('=== company ').slice(1).map(block => `person | ${block.split(':')[0]} | Dana Whitlock | Owner | ${/dana@[\w.-]+/.exec(block)![0]}`)
+      return Response.json({ text: lines.join('\n'), model: body.model, usage: { input_tokens: 1, output_tokens: 1 } })
+    }
     if (kind === 'buyer_company_kinds') return say({ buyer_categories: ['property_management'], seller_categories: [], independent_only: false, places: [town] })
     if (kind === 'buyer_venues') return say({ venues: [] })
     if (kind === 'buyer_company_plan') return planFails ? say({ seller_category: '', buyer_types: [], search_queries: [] }) : say({ seller_category: 'window cleaning', buyer_kind: 'organisations', buyer_types: ['property managers', 'office landlords'], buyer_contacts: ['Property manager'], location: town, search_queries: ['one two', 'three four'], request_queries: [], rival_types: [], local_queries: [], ...(kinds === undefined ? {} : { signal_kinds: kinds }) })
@@ -133,10 +179,10 @@ async function search(town: string, { list = true, rows = recorded.rows, planFai
   try {
     const result = await quiet(() => runWithoutAccountSpend('test', () => runHermesDiscovery({ query: request || `${query} in ${town}`, offer: 'Window cleaning', market: { country: 'CA' } }, {
       apiKey: 'unused', maxUsd: Infinity, readyTarget: 5, readYield: async () => ({ ready: researched.size > readyAfter ? 5 : 0 }) as never,
-      onCompanies: l => { saved = l },
+      onCompanies: l => { saved = l }, onProgress: progress,
       readPage: async url => { pages++; opened.push(url); researched.add(new URL(url).hostname); return { url, title: 'Page', text: 'A page about the business and its buildings.', page_age: null } },
     } as Parameters<typeof runHermesDiscovery>[1])))
-    return { result, webSearches, pages, asked, researched, opened, research, saved: saved as CompanyList | null, savedBeforeResearch }
+    return { result, webSearches, pages, asked, researched, opened, research, saved: saved as CompanyList | null, savedBeforeResearch, teamModels, teamSaved }
   } finally { globalThis.fetch = original }
 }
 
@@ -152,6 +198,59 @@ test('with enough listed companies the web is not searched for companies, and re
   assert.ok(after.researched.size >= 30 && after.researched.size <= 45, `one search takes a bounded number of them: ${after.researched.size}`)
   const own = recorded.rows.filter(r => r.own_site).map(r => new URL(String(r.website)).hostname)
   assert.ok([...after.researched].slice(0, 3).every(h => own.slice(0, 6).includes(h)), 'best first')
+})
+
+// #2550: the listed companies' team pages are read beside the research, on the small model, through the search's own question
+// (its spend held and settled); the search ends once every company's checked people are back on the search host.
+test('the listed companies\' team pages are read on the small model, and the search ends once their people are saved', async () => {
+  const got = await search('Team Town, Ontario, Canada', { team: true })
+  assert.deepEqual([...got.teamModels], ['claude-haiku-4-5'])
+  assert.equal(got.teamSaved.length, Math.min(6, recorded.rows.filter(r => r.own_site).length))
+  for (const read of got.teamSaved) assert.deepEqual(read.people.map(p => [p.name, p.email]), [['Dana Whitlock', `dana@${new URL(read.website).hostname.replace(/^www\./, '')}`]])
+  const without = await search('Old Gateway Town, Ontario, Canada', { team: true, gatewayTeam: false })
+  assert.equal(without.asked.buyer_team_read ?? 0, 0, 'a gateway that does not offer the team read is not asked it')
+  assert.deepEqual(without.teamSaved, [])
+})
+
+// #2607, dazl.ai 2026-12-24: a list search of 40 companies ended two minutes after its research, reading team pages three at a
+// time while the gateway's other slots stood idle. The read asks only into slots the search's research does not hold, and once
+// its research is over, into every slot.
+test('once the research is done, the team read asks as many questions at once as the gateway has slots', async () => {
+  let most = 0, researchAtMost = -1, release = () => {}
+  const until = new Promise<void>(resolve => { release = resolve })
+  // A read that never holds that many would wait for ever: after twenty seconds its answers are let go and it fails below.
+  const fallback = setTimeout(() => release(), 20_000)
+  try {
+    const sites = 40
+    const got = await search('Slot Town, Ontario, Canada', { team: true, teamSites: sites, teamAnswers: { until, out: (held, research) => {
+      most = Math.max(most, held)
+      if (held === GATEWAY_SLOTS) { researchAtMost = research; release() }
+    } } })
+    assert.equal(most, GATEWAY_SLOTS, `${most} team read questions were out at once`)
+    assert.equal(researchAtMost, got.asked.buyer_research_turn, 'the read took every slot only once the research had asked its last question')
+    assert.equal(got.teamSaved.length, sites, 'every listed site was read')
+    assert.ok(got.researched.size >= 30, `the research went on beside the read: ${got.researched.size}`)
+  } finally { clearTimeout(fallback) }
+})
+
+// Searches that die mid-run (#2259): the search renews its lease (deps.onProgress) at each step of its research, and once that is
+// done it waits for its team read alone. The read renews the lease itself, so a search whose read waits on a quiet host is not
+// taken for a dead one.
+test('a search waiting for its team read on a quiet host keeps renewing its lease', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  let asked = () => {}, release = () => {}
+  const reading = new Promise<void>(resolve => { asked = resolve }), until = new Promise<void>(resolve => { release = resolve })
+  let renewals = 0
+  const running = search('Quiet Town, Ontario, Canada', { team: true, teamHold: { asked, until }, progress: () => { renewals++ } })
+  await reading
+  for (let i = 0; i < 3; i++) {
+    const before = renewals
+    t.mock.timers.tick(LEASE_RENEW_MS)
+    assert.equal(renewals, before + 1, 'each interval of the read renews the lease once')
+  }
+  release()
+  const got = await running
+  assert.equal(got.teamSaved.length, Math.min(6, recorded.rows.filter(r => r.own_site).length))
 })
 
 // Found on dazl.ai 2026-12-23: 36 of the first 50 listed sites of a search were http:// and the reader refused each one unread, so
@@ -219,4 +318,20 @@ test('the list is saved although the plan, and so the whole search, fails', asyn
   const got = await search('Failed Town, Ontario, Canada', { planFails: true })
   assert.equal(got.result.stop, 'error')
   assert.equal(got.saved!.total, recorded.total)
+})
+
+// The flat plan's question allowance (search-limits.ts, set only for a benchmark run) is what the research plans for: the team
+// read's questions are not the research's and take no company out of it.
+test('on the flat plan the team read takes nothing from the research\'s question allowance', async () => {
+  const { withChatgptTest } = await import('../lib/llm/chatgpt-test.ts')
+  const sites = recorded.rows.filter(r => r.own_site).length
+  const env = { DAZL_CHATGPT_TEST_USERS: 'private', DAZL_SEARCH_FLAT_PLAN_QUESTIONS: '36' }
+  const before = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]))
+  Object.assign(process.env, env)
+  try {
+    const off = await withChatgptTest('private', () => search('Plain Town, Ontario, Canada', { flatPlan: true }))
+    const on = await withChatgptTest('private', () => search('Read Town, Ontario, Canada', { flatPlan: true, team: true, teamSites: sites }))
+    assert.ok((on.asked.buyer_team_read ?? 0) >= 10, `${on.asked.buyer_team_read} team questions`)
+    assert.equal(on.asked.buyer_research_turn, off.asked.buyer_research_turn)
+  } finally { for (const [k, v] of Object.entries(before)) { if (v === undefined) delete process.env[k]; else process.env[k] = v } }
 })

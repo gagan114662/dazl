@@ -8,7 +8,9 @@ import { classifyProviderFailure } from '../llm/provider-refusal.ts'
 import { isGenericInbox, nameBound, nameSpellings, tiedToName } from '../outreach/generic-inbox.ts'
 import { isPersonName } from '../people/job-title-name.ts'
 import { configuredSearchAllowance, createSearchBudget, type SearchBudget } from './search-budget.ts'
-import { publishedEmail, type DiscoveredLead, type DiscoverUsage, type SeenPage } from './agent.ts'
+import { fetchedPage, publishedEmail, type DiscoveredLead, type DiscoverUsage, type SeenPage } from './agent.ts'
+import { pageReadings, withEarlierCopy } from './page-copies.ts'
+import { externalHeading, ownStaffHeading } from '../section-evidence.ts'
 import { retryingProviderFetch, type ProviderRetryOptions } from '../llm/provider-retry.ts'
 import { isPeoplePageExact } from '../search/people-pages.ts'
 import { NEW_LEADER_CONTACT_RULE } from './new-leader-plan.ts'
@@ -285,33 +287,96 @@ function namesakeNearer(field: string, buyer: string, local: string): boolean {
 // Pages often run cards together on one line ("Dana Ruiz Owner Diego (Dee) Ruiz Designer"), so every two capitalised words side by
 // side are read as a name, with a nickname in brackets or quotes or an initial allowed between them.
 const NAME_GAP = /^[^\S\n]+(?:(?:[("“'‘](\p{Lu}[\p{L}’'-]*)[)"”'’]|\p{Lu}\.)[^\S\n]+)?$/u
-export function otherPersonFits(text: string, buyer: string, email: string): boolean {
-  const local = email.split('@')[0].replace(/\d+$/, ''), source = text.normalize('NFC')
-  const fits = (name: string) => nameSpellings(name).some(parts => nameBound(local, parts.join(' ')))
-  const buyerWords = nameSpellings(buyer), own = new Set(buyerWords.flat())
+// The names a text prints as two capitalised words in a row, with where each stands. reversed: read surname first ("Ruiz, Dana").
+function printedPeople(source: string): { start: number; end: number; first: string; names: string[]; reversed?: true }[] {
   const words = [...source.matchAll(/(?<![\p{L}’'(“‘"-])\p{Lu}[\p{L}’'-]+/gu)].map(m => ({ w: m[0], at: m.index, end: m.index + m[0].length }))
-  const people = words.slice(1).flatMap((last, i) => {
+  return words.slice(1).flatMap((last, i) => {
     const first = words[i], separator = source.slice(first.end, last.at)
     // A directory can print surname first. Keep the printed span for proximity
     // but use the given name for both mailbox matching and the surname guard.
     if (/^[^\S\n]*,[^\S\n]*$/.test(separator) && NAME_WORD.test(last.w)) {
-      return [{ start: first.at, end: last.end, first: last.w, names: [`${last.w} ${first.w}`] }]
+      return [{ start: first.at, end: last.end, first: last.w, names: [`${last.w} ${first.w}`], reversed: true }]
     }
     const gap = separator.match(NAME_GAP)
     if (!gap || !NAME_WORD.test(first.w)) return []
     return [{ start: first.at, end: last.end, first: first.w, names: [`${first.w} ${last.w}`, ...(gap[1] ? [`${gap[1]} ${last.w}`] : [])] }]
   })
-  const buyerAt = people.filter(p => p.names.some(n => samePerson(buyer, n)))
+}
+// The buyer's own surname printed again as a business name ("Ruiz Design") is not another person.
+const ownSurnameBusiness = (first: string, buyer: string) => {
+  const buyerWords = nameSpellings(buyer), own = new Set(buyerWords.flat())
+  return nameSpellings(first).flat().some(w => own.has(w) && !buyerWords.some(parts => parts[0] === w))
+}
+const addressFits = (local: string, name: string) => nameSpellings(name).some(parts => nameBound(local, parts.join(' ')))
+// Someone else the text names whose name the address fits as well: two staff called Alex, and alex@ printed on the contact page.
+// Names may be printed given-name first or surname first. Words the address does not spell must not occur in lower-case prose:
+// "Lakeside, Alex is" and "Meet Alex" name no one else, while "Alex Chen" stays a person beside "ask alex".
+const lowerWords = (source: string) => new Set(source.replace(/[^\s@]+@[^\s@]+/g, ' ').match(/(?<![\p{L}\p{M}'’-])\p{Ll}[\p{L}\p{M}'’-]*/gu))
+// A comma inside prose ("Northshire, Alex is ...") is not a surname-first directory label.
+// Keep reversed labels at the end, before punctuation or another capitalised field.
+const commaInProse = (source: string, p: { end: number; reversed?: true }) => !!p.reversed && /^\s+\p{Ll}/u.test(source.slice(p.end))
+// Readings that share words with the buyer's own printed name ("Contact Müller, Jörg") are not someone else.
+const otherPeople = (source: string, buyer: string, explicitLabel = false) => {
+  const people = printedPeople(source), buyerAt = people.filter(p => p.names.some(n => samePerson(buyer, n)))
+  return people.filter(p => !(!explicitLabel && commaInProse(source, p)) && !buyerAt.some(b => p.start < b.end && b.start < p.end) && !ownSurnameBusiness(p.first, buyer))
+}
+function anotherNameFits(text: string, buyer: string, email: string): boolean {
+  const local = email.split('@')[0].replace(/\d+$/, ''), source = text.normalize('NFC'), spelled = local.replace(/[._-]/g, ''), lower = lowerWords(source)
+  return otherPeople(source, buyer).some(p => p.names.some(n => addressFits(local, n) && n.split(' ').every(w => spelled.includes(fold(w)) || !lower.has(w.toLowerCase()))))
+}
+// Another person's entry ending in the address: their name, then only "at", a colon or a short role ("Write to Jordan Blake at
+// alex@", "Jordan Blake: alex@", "Jordan Blake, Partner alex@"). The page gives the address to them, whatever name it carries. A
+// name after a house number is a street ("12 Fairview Rd, Lakeside. alex@"), and prose between them gives the address to no one.
+const LABEL_ONLY = /^(?:\s*(?:[:|–—-]|at)\s*|[^\S\n]*,[^\S\n]*(?:\p{Lu}[\p{L}’'-]*[^\S\n]*){1,3}[.:,|–—-]?[^\S\n]*)$/u
+function anotherNameBefore(text: string, buyer: string, email: string): boolean {
+  const source = text.normalize('NFC')
+  // An explicit recipient label is stronger evidence than unrelated lowercase prose elsewhere on the page.
+  const named = otherPeople(source, buyer, true).filter(p => !/\d[^\S\n]*$/.test(source.slice(0, p.start)))
+  const literal = email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return [...source.matchAll(new RegExp(`(?<![a-z0-9._%+-])${literal}`, 'gi'))].some(({ index: at }) =>
+    named.some(p => p.end <= at && LABEL_ONLY.test(source.slice(p.end, at))))
+}
+// Where the text prints the buyer's whole name, every word in order. Two words of a longer name ("Dana Ruiz" in "Dana Ruiz Moreno")
+// are not the whole name, yet they are the buyer, not someone else.
+function wholeNamePlaces(source: string, buyer: string): { start: number; end: number }[] {
+  const words = buyer.normalize('NFC').match(/[\p{L}\p{M}]+/gu) ?? []
+  if (words.length < 2) return []
+  // Spaces, a hyphen or an apostrophe between the words, or an initial's full stop; never an address's own dana.ruiz@ or dana-ruiz@,
+  // nor the start of a longer double-barrelled name ("Dana Ruiz-Lee" is someone else).
+  const name = new RegExp(`(?<![\\p{L}\\p{M}])${words.join('(?:[^\\S\\n]+|[-‐’\'][^\\S\\n]*|\\.[^\\S\\n]+)')}(?![\\p{L}\\p{M}@]|[-‐][\\p{L}\\p{M}])`, 'giu')
+  return [...source.matchAll(name)].map(m => ({ start: m.index, end: m.index + m[0].length }))
+}
+export function otherPersonFits(text: string, buyer: string, email: string): boolean {
+  const local = email.split('@')[0].replace(/\d+$/, ''), source = text.normalize('NFC')
+  const fits = (name: string) => addressFits(local, name)
+  const people = printedPeople(source)
+  const buyerAt = [...people.filter(p => p.names.some(n => samePerson(buyer, n))), ...wholeNamePlaces(source, buyer)]
+  // A page calls the buyer by their given name after a heading or a title ("Meet Dana", "Work With Dana"), and that reads the given
+  // name as a surname. When the address spells nothing but that word, the page writes the words before it in lower case too
+  // ("meet", "with") and prose runs on from the reading, they are page words, not someone's entry. Lee Dana, whose given name the
+  // page never writes in lower case, and "Will Dana dana@", printed as an entry, are still someone else.
+  const mailbox = local.split('+')[0].replace(/[._-]/g, ''), given = new Set(nameSpellings(buyer).map(parts => parts[0])), lower = lowerWords(source)
+  const givenAsSurname = (name: string) => given.has(mailbox) && nameSpellings(name).every(parts => !nameBound(local, parts.join(' ')) || (parts.length >= 2 && parts.at(-1) === mailbox))
+    && name.split(' ').slice(0, -1).every(word => lower.has(word.toLowerCase()))
+  // The buyer's own name printed between a reading and the address stands nearer to it: by position the address is the buyer's.
+  const buyerBetween = (from: number, to: number) => buyerAt.some(b => from <= b.start && b.end <= to)
+  // Prose runs on from the reading along its own line: three lower-case words in a row ("Work With Dana and her team are"), never a
+  // field after a comma, colon, dash or bracket ("Will Dana, tax partner: dana@") nor a role or contact line below a name.
+  const prose = (line: string) => !/^[^\S\n]*[,:;|(–—-]/u.test(line) && /(?<![\p{L}\p{M}'’-])\p{Ll}[\p{L}\p{M}'’-]*(?:[^\S\n]+\p{Ll}[\p{L}\p{M}'’-]*){2}/u.test(line)
+  // A comma reading inside a sentence ("As Head of Operations, Dana makes") follows lower-case words of that sentence; a "Lee, Dana"
+  // label opens its own line or sentence.
+  const midSentence = (at: number) => /(?<![\p{L}\p{M}'’-])\p{Ll}/u.test(source.slice(Math.max(0, at - PERSON_BLOCK), at).split(/[.!?]\s|\n/).at(-1)!.replace(/[^\s@]+@[^\s@]+/g, ' '))
   const addresses = [...source.toLowerCase().matchAll(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g)]
   for (const p of people) {
-    if (buyerAt.some(b => p.start < b.end && b.start < p.end) || !p.names.some(fits)) continue
-    // The buyer's own surname printed again as a business name ("Ruiz Design") is not another person.
-    if (nameSpellings(p.first).flat().some(w => own.has(w) && !buyerWords.some(parts => parts[0] === w))) continue
+    if (buyerAt.some(b => p.start < b.end && b.start < p.end) || !p.names.some(fits) || ownSurnameBusiness(p.first, buyer)) continue
+    // "Dana's Bookkeeping" is a possessive and a noun, not a given name and a surname.
+    if ((commaInProse(source, p) && midSentence(p.start)) || /['’]s$/u.test(p.first)) continue
     const after = addresses.find(a => a.index >= p.end && a.index - p.end <= PERSON_BLOCK)
-    if (after?.[0] === email) return true
+    const pageWords = p.names.filter(fits).every(givenAsSurname) && prose(source.slice(p.end, after?.index).split('\n')[0])
+    if (after?.[0] === email) { if (buyerBetween(p.end, after.index) || pageWords) continue; return true }
     if (after && nameBound(after[0].split('@')[0], p.names[0])) continue
     const before = addresses.findLast(a => a.index + a[0].length <= p.start && p.start - a.index <= PERSON_BLOCK)
-    if (before?.[0] === email) return true
+    if (before?.[0] === email && !buyerBetween(before.index + email.length, p.start) && !pageWords) return true
   }
   return false
 }
@@ -500,13 +565,38 @@ export function siteNamesCompany(company: string, domain: string, text: string):
   return false
 }
 
-export function directEmployerConflict(company: string, buyer: string, title: string | null, email: string, page: SeenPage): boolean {
-  const address = email.toLowerCase(), text = page.text ?? ''
+// Several affiliations printed for one person: "Director at Harbor Works and Advisor at West Institute". An "and" or "or" starts
+// another affiliation only when a role and "at", "with" or "for" follow it; "Smith and Jones" stays one employer's name.
+const CO_AFFILIATION = /\s+(?:and|or)\s+(?=(?:[\p{L}\d'’-]+\s+){1,8}?(?:at|with|for)\s)/iu
+const ROLE_AT = /^(?:[\p{L}\d'’-]+\s+){1,8}?(?:at|with|for)\s+(?:the\s+)?([\s\S]+)$/iu
+// A past role: "former Advisor at", "previously Director at", printed before the employer.
+const past = (before: string) => /\b(?:former|formerly|previously|past|retired|emeritus)\b/i.test(before)
+// The affiliations joined in front of a role: "Advisor at West Institute and " before "Director at Harbor Works", or before a
+// past "former Director at Harbor Works". The capture may hold several; they are split as the ones after a role are.
+const EARLIER_AFFILIATION = /(?:^|[\s,;(–—-])(?:[\p{L}\d'’-]+\s+){1,8}?(?:at|with|for)\s+(?:the\s+)?([^.;\n]+?)\s+(?:and|or)\s+(?:the\s+)?(?:(?:former|formerly|previously|past|retired|emeritus)\s+)?$/iu
+// The employer of a past role, however the sentence joins it: "previously at X", "Professor Emeritus at X". "the past five years" is
+// no past role. The name is read in a lookahead, so a second past role inside the same stretch is found too.
+const PAST_EMPLOYER = /(?<!\bthe\s)\b(?:former|formerly|previously|past|retired|emeritus)\b[\p{L}\d'’\s-]{0,60}?\b(?:at|with|for)\s+(?:the\s+)?(?=([^.;,\n|]{2,80}))/giu
+// Each "Role at Employer" printed in one run of affiliations, with its role: "Advisor at West Institute and Director at Harbor Works".
+const affiliationsFrom = (role: string, employers: string) => {
+  const [first, ...more] = employers.split(CO_AFFILIATION)
+  return [{ role, employer: first }, ...more.flatMap(part => { const at = ROLE_AT.exec(part); return at ? [{ role: part.slice(0, part.length - at[1].length), employer: at[1] }] : [] })]
+    .map(({ role, employer }) => ({ role, employer: employer.split('|')[0].trim() }))
+}
+
+// One reading of a page ties this address to another organisation. ownSite: the page is on the buyer's own website.
+function readingConflict(company: string, buyer: string, title: string | null, address: string, page: SeenPage, ownSite: boolean): boolean {
+  const text = page.text ?? ''
   const bound = (value: string) => addressBesideName(value, buyer, address) && printedForBuyer(value, buyer, address)
-  const external = /^(?:(?:our|industry|external|guest|featured)\s+)*(?:partners?|clients?|speakers?|collaborators?|advisory\s+board(?:\s+members?)?|board\s+guests?)(?:\s*[:|–—-]|\s*$)/i
-  if (page.title && external.test(page.title) && bound(text)) return true
+  // An outside heading lists another organisation's people, unless the buyer's own site calls it its staff.
+  const outside = (label: string) => externalHeading(label) && !(ownSite && ownStaffHeading(label))
+  // Nested headings: on the buyer's own site the nearest heading above the contact decides, so its own staff listed inside a
+  // speakers section stay its own. On any other site an outside heading anywhere above the contact decides.
+  const sections = (page.heading_sections ?? []).filter(section => bound(section.text))
+  if (sections.some(section => ownSite ? outside(section.headings.at(-1)!) : section.headings.some(externalHeading))) return true
+  if (page.title && outside(page.title) && bound(text) && !(ownSite && sections.length)) return true
   const lines = (page.lined ?? text).split(/\r?\n/).map(line => line.replace(/^#{1,6}\s*/, '').trim()).filter(Boolean)
-  if (lines.some((line, i) => external.test(line) && !!lines[i + 1] && bound(lines[i + 1]))) return true
+  if (lines.some((line, i) => outside(line) && !!lines[i + 1] && bound(lines[i + 1]))) return true
   const entity = (name: string) => {
     const form = new RegExp(`[\\s,]+(${FORM})\\.?$`, 'iu').exec(name.trim())
     const core = form ? name.trim().slice(0, form.index) : name.trim()
@@ -532,26 +622,62 @@ export function directEmployerConflict(company: string, buyer: string, title: st
   if (page.structured_contacts?.some(record => samePerson(buyer, record.name) && record.email?.toLowerCase() === address && !!record.employer && different(record.employer) && !related(record.employer))) return true
   if (!bound(text)) return false
   const role = title?.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const pattern = role ? new RegExp(`\\b${role}\\s+(?:at|with|for)\\s+(?:the\\s+)?([^.;\\n]{2,120})`, 'i') : null
-  const stated = /^\s*(?:(?:is\s+(?:an?\s+)?)?(?!former\b|retired\b|emeritus\b)(?:[\p{L}\d'’-]+\s+){1,8}?(?:at|with|for)|works\s+(?:at|for)|is\s+employed\s+by)\s+(?:the\s+)?([^.;\n]{2,120})/iu
+  const pattern = role ? new RegExp(`\\b${role}\\s+(?:at|with|for)\\s+(?:the\\s+)?([^.;\\n]{2,120})`, 'gi') : null
+  // A leading past role ("former Director at ...") matches too: its own affiliation is left out below and the ones after it are read.
+  const stated = /^\s*(?:(?:is\s+(?:an?\s+)?)?(?:[\p{L}\d'’-]+\s+){1,8}?(?:at|with|for)|works\s+(?:at|for)|is\s+employed\s+by)\s+(?:the\s+)?([^.;\n]{2,120})/iu
   return [...aroundName(text, buyer, 300)].some(({ after }) => {
     const next = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i.exec(after)
     if (!next || next[0].toLowerCase() !== address) return false
     const sentence = after.slice(0, next.index).split(/(?<=[.!?])\s+/u)[0]
-    const match = pattern?.exec(sentence) ?? stated.exec(sentence)
+    // "former" before an earlier "and", "or", comma or semicolon belongs to that earlier role: "former Advisor at Harbor Works and
+    // Director at ..." is a current directorship.
+    const isPast = (found: RegExpExecArray) => past(sentence.slice(0, found.index).split(/\s(?:and|or)\s|[,;]/i).at(-1)! + found[0].slice(0, -found[1].length))
+    // Every printing of the proposed role, each starting at a later word than the one before: an earlier one may be past.
+    const proposed: RegExpExecArray[] = []
+    if (pattern) for (let found: RegExpExecArray | null; (found = pattern.exec(sentence)); pattern.lastIndex = found.index + 1) proposed.push(found)
+    // A proposed role printed only as past is no affiliation: the person's current ones are read as when no role is proposed,
+    // from the sentence's first role, or from the past one when the sentence does not open with a role.
+    const direct = proposed.find(found => !isPast(found)) ?? null, match = direct ?? stated.exec(sentence) ?? proposed[0]
+    const buyerName = entity(company)
+    const label = address.split('@')[1]?.split('.')[0] ?? ''
+    const mailboxSpells = (employer: string) => { const distinctive = companyWords(employer)[0]; return !!distinctive && distinctive.length >= 4 && label.startsWith(distinctive) }
+    const ownTradeName = (employer: string) => { const name = entity(employer); return containsPhrase(text, `${company} trading as ${employer}`) || (!name.form && buyerName.core.startsWith(`${name.core} `)) }
+    // A mailbox on a past employer's name is that employer's address, unless it is on the buyer's name too.
+    const buyerWord = companyWords(company)[0]
+    if (!(buyerWord && label.startsWith(buyerWord)) && [...sentence.matchAll(PAST_EMPLOYER)].some(([, found]) => {
+      const employer = found.trim(), first = [...employer][0]
+      return !!first && first !== first.toLowerCase() && mailboxSpells(employer) && different(employer) && !related(employer) && !ownTradeName(employer)
+    })) return true
     if (!match) return false
-    const rolePhrase = match[0].slice(0, -match[1].length)
-    if (/\b(?:former|formerly|previously|past|retired|emeritus)\b/i.test(sentence.slice(0, match.index) + rolePhrase)) return false
-    const employer = match[1].split('|')[0].trim()
-    const first = [...employer][0]
-    const name = entity(employer), buyerName = entity(company)
-    const ownTradeName = containsPhrase(text, `${company} trading as ${employer}`) || (!name.form && buyerName.core.startsWith(`${name.core} `))
-    const roleScope = !name.form && (/\bfor\s+(?:the\s+)?$/i.test(rolePhrase) && !/^\s*(?:works|is employed)\b/i.test(rolePhrase) || /\b(?:office|branch|department|region)\s*$/i.test(name.core))
-    const label = email.split('@')[1]?.split('.')[0] ?? ''
-    const distinctive = companyWords(employer)[0]
-    const employerEvidence = !!name.form || (name.core !== buyerName.core && containsPhrase(employer, company)) || (!!distinctive && distinctive.length >= 4 && label.toLowerCase().startsWith(distinctive))
-    return !ownTradeName && !related(employer) && !roleScope && employerEvidence && employer.split(/\b(?:and|or)\b/i).length === 1 && !!first && first === first.toUpperCase() && first !== first.toLowerCase() && different(employer)
+    // Every affiliation printed for the person, each with its role, the ones before the matched role included. A past one is
+    // left out here: a past employer refuses only a mailbox on its own name, above.
+    const earlier = EARLIER_AFFILIATION.exec(sentence.slice(0, match.index))
+    const [own, ...later] = affiliationsFrom(match[0].slice(0, -match[1].length), match[1])
+    const current = ({ role }: { role: string }) => !past(role)
+    const affiliations = [
+      ...(earlier ? affiliationsFrom(earlier[0].slice(0, earlier[0].lastIndexOf(earlier[1])), earlier[1]).filter(current) : []),
+      ...(isPast(match) ? [] : [own]),
+      ...later.filter(current),
+    ]
+    const conflict = ({ role, employer }: { role: string; employer: string }) => {
+      const first = [...employer][0], name = entity(employer)
+      const roleScope = !name.form && (/\bfor\s+(?:the\s+)?$/i.test(role) && !/^\s*(?:works|is employed)\b/i.test(role) || /\b(?:office|branch|department|region)\s*$/i.test(name.core))
+      const employerEvidence = !!name.form || (name.core !== buyerName.core && containsPhrase(employer, company)) || mailboxSpells(employer)
+      return !ownTradeName(employer) && !related(employer) && !roleScope && employerEvidence && employer.split(/\b(?:and|or)\b/i).length === 1 && !!first && first === first.toUpperCase() && first !== first.toLowerCase() && different(employer)
+    }
+    // The proposed role's own employer decides as for one employer, wherever it is listed. Beyond it, every stated employer is
+    // shown to be another organisation, or one is and the mailbox is on its name: an employer without that evidence may be the
+    // buyer under another name, so it alone never refuses the address.
+    if (direct && conflict(own)) return true
+    const others = affiliations.filter(conflict)
+    return !!others.length && (others.length === affiliations.length || others.some(({ employer }) => mailboxSpells(employer)))
   })
+}
+
+/** The page, or any other reading of it (lib/discover/page-copies.ts), ties the address to another employer than the buyer.
+ *  domain: the buyer's own website, when it is known. */
+export function directEmployerConflict(company: string, buyer: string, title: string | null, email: string, page: SeenPage, domain: string | null = null): boolean {
+  return pageReadings(page).some(reading => readingConflict(company, buyer, title, email.toLowerCase(), reading, !!domain && host(reading.url) === domain))
 }
 
 export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: ReadonlyMap<string, SeenPage>): Enriched {
@@ -650,22 +776,26 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     }
     return found.size===1?[...found.values()][0]:null
   })()
-  // Owner decision 2026-12-11: with no verified role and no LinkedIn match, a person is still a contact when the company's own
-  // website prints an address that carries their own name. The role stays blank ("contact found, role not confirmed").
+  // Owner decision 2026-12-11: a person's own address is one the company's own website prints and that carries their own name.
   // The address must be printed on a page that was read on the company's own domain, be on that domain, and not be a shared or
   // role inbox. Its local part must carry the surname (samina.sial@, ssial@); a first-name address (samina@) counts only when a
   // page of the company's own site prints the full name. A guessed address is on no page, so it never passes.
+  // With no verified role and no LinkedIn match the person is still a contact through it, the role blank ("contact found, role not
+  // confirmed"). A verified person keeps it too, whichever page of the site prints it (a contact page, a footer): their role being
+  // verified never makes their own address count less (#2606).
   const ownNameEmail = (() => {
-    if (verifiedPerson || profilePerson || !person || !isPersonName(person) || !candidate.email || !ownPage(candidate.email_source_url)) return null
+    if (!person || !isPersonName(person) || !candidate.email || !ownPage(candidate.email_source_url)) return null
     const address = candidate.email.trim().toLowerCase(), [local, addressDomain] = address.split('@')
     const source = seen.get(candidate.email_source_url!)?.text
     if (!local || !addressDomain || !source || !printedForBuyer(source, person, address)) return null
+    // On a page that names a verified person, where the address stands decides (beside their name, inside their own card), as below.
+    if ((verifiedPerson || profilePerson) && containsPhrase(source.replace(/[^\s@]+@[^\s@]+/g, ' '), person)) return null
     // The company's own page may print a person's address on another business domain (a franchise's, a parent's, the person's
     // own practice). It is theirs only when it stands right beside their name there; a consumer mailbox is never a work email.
     if (addressDomain !== domain && (CONSUMER_MAIL.test(addressDomain) || !addressBesideName(source, person, address))) return null
     // A model-proposed domain is not proof of the buyer's own site: only an established one outweighs a page that ties the
     // address to another employer.
-    if (addressDomain !== establishedDomain && (directEmployerConflict(lead.company, person, title, address, seen.get(candidate.email_source_url!)!) || (candidate.person_source_url && seen.has(candidate.person_source_url) && directEmployerConflict(lead.company, person, title, address, seen.get(candidate.person_source_url)!)))) return null
+    if (addressDomain !== establishedDomain && (directEmployerConflict(lead.company, person, title, address, seen.get(candidate.email_source_url!)!, establishedDomain) || (candidate.person_source_url && seen.has(candidate.person_source_url) && directEmployerConflict(lead.company, person, title, address, seen.get(candidate.person_source_url)!, establishedDomain)))) return null
     const mailbox = local.split('+')[0].replace(/[._-]/g, '').replace(/\d+$/, '')
     // A desk word anywhere in the address (harbour.team@, sales.oakville@) makes it a desk, whatever "name" it was given.
     if (local.split(/[._+-]/).some(token => isGenericInbox(token + '@' + addressDomain))) return null
@@ -673,15 +803,19 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     // Owner decision 2026-12-12: an address that does not spell the name is still this person's when the company's own page
     // prints it right beside their name, and no other address stands there.
     if (!nameBound(local, person)) return addressBesideName(source, person, address) ? address : null
+    // Printed apart from their name, the address is theirs by its name alone: never when another person the site's pages name fits
+    // it too, or a page prints it just after someone else's name.
+    if (!addressBesideName(source, person, address) && [...seen.values()].some(p => ownPage(p.url) && !!p.text && (anotherNameFits(p.text, person, address) || anotherNameBefore(p.text, person, address)))) return null
     const carriesSurname = nameSpellings(person).some((parts, _, [plain]) => parts.length >= 2 && plain!.at(-1)!.length >= 3 && mailbox.includes(parts.at(-1)!))
     const namePrinted = [...seen.values()].some(p => ownPage(p.url) && !!p.text && containsPhrase(p.text, person))
     return carriesSurname || namePrinted || addressDomain !== domain ? address : null
   })()
-  if (ownNameEmail) return { ...candidate, title: null, person_source_url: candidate.email_source_url, linkedin_url: null, email: ownNameEmail }
+  if (ownNameEmail && !verifiedPerson && !profilePerson) return { ...candidate, title: null, person_source_url: candidate.email_source_url, linkedin_url: null, email: ownNameEmail }
   const contact = verifiedPerson ? candidate : profilePerson
     ? { ...candidate, person_source_url:profile, linkedin_url:profile }
     : roleless ? { ...candidate, title: null, person_source_url: roleless, linkedin_url: roleless }
     : { ...candidate, person: null, title: null, person_source_url: null, linkedin_url: null }
+  if (ownNameEmail) return { ...contact, email: ownNameEmail }
   const buyer = lead.person ?? contact.person
   const email = contact.email?.toLowerCase()
   // Owner decision 2026-11-23: a named person's address at the company's own domain counts wherever it is printed. On a page that
@@ -693,7 +827,7 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     const mailbox = local.split('+')[0].replace(/[._-]/g, '').replace(/\d+$/, '')
     const source = seen.get(contact.email_source_url!)?.text
     const structuredEmail=schemaPeople(contact.email_source_url).some(record=>samePerson(buyer,record.name)&&record.email?.toLowerCase()===email&&schemaEmployer(record.employer,contact.email_source_url))
-    const outsideEmployer = addressDomain !== establishedDomain && ((!!contact.email_source_url && seen.has(contact.email_source_url) && directEmployerConflict(lead.company, buyer, title, email, seen.get(contact.email_source_url)!)) || (!!candidate.person_source_url && seen.has(candidate.person_source_url) && directEmployerConflict(lead.company, buyer, title, email, seen.get(candidate.person_source_url)!)))
+    const outsideEmployer = addressDomain !== establishedDomain && ((!!contact.email_source_url && seen.has(contact.email_source_url) && directEmployerConflict(lead.company, buyer, title, email, seen.get(contact.email_source_url)!, establishedDomain)) || (!!candidate.person_source_url && seen.has(candidate.person_source_url) && directEmployerConflict(lead.company, buyer, title, email, seen.get(candidate.person_source_url)!, establishedDomain)))
     if ((addressDomain === domain || !CONSUMER_MAIL.test(addressDomain ?? '')) && !outsideEmployer && !isGenericInbox(mailbox) && !roleMailbox(mailbox, contact.title) &&
       ((source && printedForBuyer(source, buyer, email) && (addressBesideName(source, buyer, email) || (!elsewhere && addressDomain === domain && addressInPersonBlock(source, buyer, email)))) || structuredEmail)) return { ...contact, email }
   }
@@ -732,14 +866,14 @@ async function enrichOne(client: Anthropic, lead: DiscoveredLead, offer: string 
       if (b.type === 'web_search_tool_result' && Array.isArray(b.content)) for (const r of b.content) if (r.type === 'web_search_result' && !seen.has(r.url)) seen.set(r.url, { url: r.url, title: r.title ?? null, page_age: r.page_age ?? null, text: null })
       if (b.type === 'web_fetch_tool_result' && b.content.type === 'web_fetch_result') {
         const src = b.content.content?.source
-        seen.set(b.content.url, { url: b.content.url, title: b.content.content?.title ?? null, page_age: null, text: src && src.type === 'text' ? src.data.slice(0, 200_000) : null })
+        seen.set(b.content.url, withEarlierCopy(fetchedPage(b.content.url, b.content.content?.title ?? null, null, src && src.type === 'text' ? src.data.slice(0, 200_000) : null), seen.get(b.content.url)))
       }
     }
     text = res.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map(b => b.text).join('')
     if (res.stop_reason !== 'pause_turn') break
     messages.push({ role: 'assistant', content: res.content as Anthropic.ContentBlockParam[] })
   }
-  for (const [url, page] of seen) if (!allSeen.has(url) || page.text) allSeen.set(url, page)
+  for (const [url, page] of seen) if (!allSeen.has(url) || page.text) allSeen.set(url, withEarlierCopy(page, allSeen.get(url)))
   const verified = keepSeenProfile(verifyContact(lead, parseEnriched(text), seen), seen)
   // A lone address on a team page can still belong to another person.
   const buyerName = lead.person ?? verified.person

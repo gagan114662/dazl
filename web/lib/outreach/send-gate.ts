@@ -4,10 +4,11 @@
 // test send in test-send.ts, the launch check in calibration.ts) reach no lead and do not ask.
 //
 // RULES holds every rule once. CHECKPOINTS says, for each step and phase, which rules that step asks and in which
-// order: the answers each step gave before this module existed, kept as they were (the differences between steps are
-// deliberate until someone decides otherwise). A rule no checkpoint names is asked at every checkpoint, after the
-// listed ones, so a rule added to RULES alone is refused by every step. Once any checkpoint names a rule, only the
-// checkpoints that name it ask it: naming a new rule at one step removes it from every other step.
+// order: the answers each step gave before this module existed, kept as they were except for the one check marked at
+// reopen.claim (the differences between steps are deliberate until someone decides otherwise). A rule no checkpoint
+// names is asked at every checkpoint, after the listed ones, so a rule added to RULES alone is refused by every step.
+// Once any checkpoint names a rule, only the checkpoints that name it ask it: naming a new rule at one step removes it
+// from every other step.
 //
 // A step's own checks (its account, its words, its schedule) stay in the step. Where one sits between two rules today,
 // the checkpoint names it ({ own }) and the step passes it in, so the order of reasons is unchanged.
@@ -84,8 +85,9 @@ export const RULES: Rule[] = [
   { id: 'review_reason', check: (_db, w) => draftOf(w).reviewReason ? 'lead_not_verified' : null },
   { id: 'evidence', check: (db, w) => leadEvidenceEligible(db, w.tenantId, w.leadId) ? null : 'lead_evidence_withdrawn' },
   { id: 'currentness', check: (db, w) => currentnessHeld(db, w.tenantId, w.leadId) ? 'lead_currentness_unconfirmed' : null },
-  // #1926: a discovery lead that turned research only or went back to review holds its saved draft and later steps.
-  { id: 'discover_hold', check: (db, w) => discoverDraftHold(db, w.tenantId, w.leadId) },
+  // #1926: a discovery lead that turned research only or went back to review holds its saved draft and later steps, and so does
+  // a draft of one addressed to a shared inbox.
+  { id: 'discover_hold', check: (db, w) => discoverDraftHold(db, w.tenantId, w.leadId, w.to) },
   // The card's proof rule, with the saved fit grade: without it every undated profile-fit lead read Ready and then refused
   // its draft (#1710).
   { id: 'discover_proof', check: (db, w) => discoverProofHold({ ...draftOf(w).lead, review_reason: draftOf(w).reviewReason, qualification: qualificationsFor(db, w.tenantId, [w.leadId]).get(w.leadId) ?? null }) ? 'lead_not_verified' : null },
@@ -147,6 +149,9 @@ export const CHECKPOINTS = {
   'draft.discover': { entries: [r('required_check'), r('review_reason'), r('evidence', notVerified), r('currentness'), r('discover_proof'), r('lead_ungraded'),
     r('discover_inbox_purpose'), r('fixture_address'), r('email_address'), r('undeliverable_address'), r('address_purpose'), r('company_site_address'),
     r('saved_deliverability'), r('recipient_allowed'), r('suppressed'), r('play_cooldown', T)] },
+  // A LinkedIn draft (#2591 row 6): a discovery lead's own proof rules, as draft.discover, without its address rules. The customer
+  // sends it on LinkedIn, so nothing here reads an address (to is empty).
+  'draft.linkedin': { entries: [r('required_check'), r('review_reason'), r('evidence', notVerified), r('currentness'), r('discover_proof'), r('lead_ungraded')] },
   'draft.cited': { entries: [r('required_check'), r('currentness'), r('evidence', notVerified), r('lead_ungraded'), r('fixture_address'), r('email_address'),
     r('undeliverable_address'), r('shared_inbox', { automatic: true }), r('contact_purpose'), r('crawl_review'), r('saved_deliverability'), r('recipient_allowed'),
     r('suppressed'), r('play_cooldown', T)] },
@@ -201,6 +206,8 @@ export const CHECKPOINTS = {
   'reopen.cooldown': { entries: [r('play_cooldown', T)] },
   'reopen.token': { entries: [r('recipient_allowed'), r('lead_exclusion'), r('lead_ungraded'), r('suppressed'), r('contact_purpose'), r('recipient_mailbox'), r('currentness'),
     r('evidence'), r('domain_review'), r('paused'), own('authority'), r('reply_sync_stale', T)] },
+  // Its suppression entry is the one check added since this module replaced the steps' own: an opt-out another process
+  // saves between the check after the token and this claim's write lock holds the email.
   'reopen.claim': { handoff: true, entries: [own('draft'), r('suppressed'), r('contact_purpose'), r('recipient_mailbox'), r('currentness'), r('evidence'), r('domain_review'), r('play_cooldown', T)] },
   // autopilot: before it reserves a send slot, and its drain of approved drafts (approve and sendMessage then ask theirs)
   'autopilot.queue': { entries: [r('suppressed')] },

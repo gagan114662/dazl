@@ -32,7 +32,8 @@ jobs:
         if: env.FULL_CI == 'true'
         run: python3 ops/test_ci_discovery.py
       # The Hermes buyer gateway and the free buyer sources run on aiohttp; their real-HTTP tests need it, so it is installed
-      # from the Ubuntu package (as aiosmtpd is below) rather than the tests being skipped.
+      # from the Ubuntu package (as aiosmtpd is below) rather than the tests being skipped. ops/company_pages.py tells a site's
+      # owner by the public suffix list of Ubuntu's publicsuffix package, as the search host has it.
       - name: Ops tests (ops/test_*.py)
         if: env.FULL_CI == 'true'
         run: |

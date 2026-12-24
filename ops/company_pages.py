@@ -282,9 +282,16 @@ class Robots:
         return best is None or best[0]
 
 
+UNRESERVED = frozenset(string.ascii_letters + string.digits + '-._~')
+
+
 def encoded(value):
     """A rule or a path with what is not ASCII percent-encoded, its hex in capitals, so both are compared in one form."""
-    return re.sub('%[0-9a-fA-F]{2}', lambda found: found[0].upper(), quote(value, safe=string.punctuation, errors='replace'))
+    def one(found):  # an escaped letter, digit or -._~ is that character; any other escape stays one
+        char = chr(int(found[0][1:], 16))
+        return char if char in UNRESERVED else found[0].upper()
+
+    return re.sub('%[0-9a-fA-F]{2}', one, quote(value, safe=string.punctuation, errors='replace'))
 
 
 def matches(rule, path):
@@ -479,10 +486,12 @@ class Cache:
         return [{**page, 'read_at': found['read_at']} for page in found['pages']] if found else []
 
     def sites(self):
-        """(host, its row as get gives it) for every site, in host order."""
+        """(host, its row as get gives it) for every site, in host order, one at a time: a cache of many sites is larger than
+        memory once its pages are opened."""
         with self.lock:
-            rows = self.db.execute('select host, status, read_at, url, pages from sites order by host').fetchall()
-        return [(row[0], site(row[1:])) for row in rows]
+            hosts = [row[0] for row in self.db.execute('select host from sites order by host')]
+        for host in hosts:
+            yield host, self.get(host)
 
 
 def site(row):

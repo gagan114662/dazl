@@ -4,6 +4,10 @@ process.env.DAZL_BUYER_FIT_CHECK='0'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {answerVenuesAside} from './helpers/venues-aside.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
+
 answerVenuesAside()
 process.env.HERMES_GATEWAY_URL='http://hermes.fixture.test:8900/api/hermes/analyze'
 process.env.HERMES_SEARCH_URL='http://search.fixture.test:8001'
@@ -51,12 +55,15 @@ test('every limit is a number an operator can raise; a malformed value keeps the
 test('every kind of buyer in the plan gets its own searches, up to the limit', () => {
   const types = Array.from({ length: 10 }, (_, i) => `kind ${i}`)
   const all = expandBuyerQueries([], types, 'Anytown', ['Manager'], 90)
-  for (const t of types) assert.ok(all.some(q => q.startsWith(t + ' Anytown')), t)
-  assert.equal(all.length, 50)
+  // #2608: each kind's first five lanes (free-buyer-lanes.test.ts) come before any kind's evidence lanes, which fill up to the limit
+  for (const t of types) assert.equal(all.slice(0, 50).filter(q => q.startsWith(t + ' Anytown')).length, 5, t)
+  assert.equal(all.length, 90)
   assert.equal(expandBuyerQueries([], types, 'Anytown', ['Manager'], 12).length, 12)
 })
 
-test('personal research leaves room for planning without slowing other accounts', async () => {
+// #2607: research on the operator's own plans was held to two at once, below the setting; a list of 192 companies on staging then
+// gave about one proven lead a minute. Every route takes the operator's setting, a lower one included.
+test('personal research runs at the operator\'s setting, like every other account', async () => {
   const { withChatgptTestIn } = await import('../lib/llm/chatgpt-test.ts')
   const before = process.env.DAZL_CHATGPT_TEST_USERS
   const config = { DAZL_SEARCH_RESEARCH_PARALLEL: '5' }
@@ -68,7 +75,7 @@ test('personal research leaves room for planning without slowing other accounts'
         return [searchLimits(config).parallel, searchLimits({ DAZL_SEARCH_RESEARCH_PARALLEL: '1' }).parallel]
       })
     assert.deepEqual(await Promise.all([read('operator',1),read('customer',1),read('operator',2)]),
-      [[2,1],[5,1],[5,1]])
+      [[5,1],[5,1],[5,1]])
     assert.equal(searchLimits(config).parallel, 5)
   } finally {
     if (before === undefined) delete process.env.DAZL_CHATGPT_TEST_USERS

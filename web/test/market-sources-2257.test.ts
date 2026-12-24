@@ -62,19 +62,19 @@ test('#2257: one wording question carries the request verbatim and asks every ma
 })
 
 test('#2257: the recorded wording answer is read; a search naming another market or an excluded country is dropped', () => {
-  assert.deepEqual(readMarketWording(recorded, asked, []), new Map([
+  assert.deepEqual(readMarketWording(recorded, asked), new Map([
     ['MX', { translated: spanish, queries: [mexicoOnly] }],
     ['BR', { translated: portuguese, queries: [brazilOnly] }],
   ]))
   const copied = { markets: [{ country: 'MX', translated: spanish, queries: [spanish, mexicoOnly, spanish.replace('México o ', '')] }, { country: 'BR', translated: null, queries: [request, brazilOnly] }] }
-  assert.deepEqual(readMarketWording(copied, asked, []), new Map([
+  assert.deepEqual(readMarketWording(copied, asked), new Map([
     ['MX', { translated: spanish, queries: [mexicoOnly] }],
     ['BR', { translated: null, queries: [brazilOnly] }],
   ]), 'the translation, the request and a search for the other market are not that market\'s searches')
   // The search shape the planner's own lanes write for a place (expandBuyerQueries), here for the country the request excludes.
   const excluding = marketWordingQuestion(searchMarketTasks('Companies in France and Germany excluding Canada')!, ['companies'])!.asked
   const strayed = { markets: [{ country: 'FR', translated: null, queries: [] }, { country: 'DE', translated: null, queries: ['companies Canada (hiring OR careers OR vacancies)'] }] }
-  assert.deepEqual(readMarketWording(strayed, excluding, ['CA'])!.get('DE')!.queries, [], 'an excluded country is never searched')
+  assert.deepEqual(readMarketWording(strayed, excluding)!.get('DE')!.queries, [], 'an excluded country is never searched')
 })
 
 test('#2257: a search in a market\'s own language that names an excluded country or another market there is dropped, in a script without spaces too', () => {
@@ -85,10 +85,29 @@ test('#2257: a search in a market\'s own language that names an excluded country
     { country: 'JP', translated: null, queries: ['日本 製造業 採用', '中国 製造業 採用', '韓国の製造業 採用'] },
     { country: 'KR', translated: null, queries: ['한국 제조업체 채용', '중국 제조업체 채용', '일본에서 제조업체 채용'] },
   ] }
-  assert.deepEqual(readMarketWording(answer, markets, excludedCountries(korea, ['JP', 'KR'])), new Map([
+  assert.deepEqual(readMarketWording(answer, markets), new Map([
     ['JP', { translated: null, queries: ['日本 製造業 採用'] }],
     ['KR', { translated: null, queries: ['한국 제조업체 채용'] }],
   ]))
+})
+
+test('#2257: a search kept for a market names that market, by name or by a city the request named there, and no other country', () => {
+  // A search of a third country, or of no place at all, sent in Brazil's locale would be counted as Brazil searched.
+  const strayed = { markets: [
+    { country: 'MX', translated: null, queries: [mexicoOnly, 'empresas manufactureras que abren una nueva planta'] },
+    { country: 'BR', translated: null, queries: ['fabricantes Argentina', 'fabricantes no Brasil e na Argentina', 'fabricantes industriais abrindo uma nova fábrica'] },
+  ] }
+  assert.deepEqual(readMarketWording(strayed, asked), new Map([
+    ['MX', { translated: null, queries: [mexicoOnly] }],
+    ['BR', { translated: null, queries: [] }],
+  ]))
+  // The city request of search-market-tasks-2257.test.ts: a search naming only the city the request named in Brazil is Brazil's.
+  const cityTasks = searchMarketTasks('Manufacturers in Mexico City, Mexico and São Paulo, Brazil')!
+  const cityMarkets = marketWordingQuestion(cityTasks, ['manufacturers'])!.asked
+  const cityOnly = { markets: [{ country: 'MX', translated: null, queries: [] }, { country: 'BR', translated: null, queries: ['fabricantes em São Paulo'] }] }
+  const places = new Map(cityTasks.map(task => [task.country, task.places]))
+  assert.deepEqual(readMarketWording(cityOnly, cityMarkets, places)!.get('BR')!.queries, ['fabricantes em São Paulo'])
+  assert.deepEqual(readMarketWording(cityOnly, cityMarkets)!.get('BR')!.queries, [], 'without the request\'s cities it names no market')
 })
 
 test('#2257: a wording answer that breaks its contract is refused whole', () => {
@@ -106,7 +125,7 @@ test('#2257: a wording answer that breaks its contract is refused whole', () => 
     'no markets': {},
     'a list': [mx, br],
   }
-  for (const [why, answer] of Object.entries(broken)) assert.equal(readMarketWording(answer, asked, []), null, why)
+  for (const [why, answer] of Object.entries(broken)) assert.equal(readMarketWording(answer, asked), null, why)
 })
 
 test('#2257: without an answer, each market gets an equal share of the first round, named in its own place and asked in its own locale', () => {
@@ -131,7 +150,7 @@ test('#2257: without an answer, each market gets an equal share of the first rou
 })
 
 test('#2257: each market\'s own-language search leads its share, within the same number of searches', () => {
-  const plan = planMarketQueries(firstRound, tasks, readMarketWording(recorded, asked, []), 'answered', [])
+  const plan = planMarketQueries(firstRound, tasks, readMarketWording(recorded, asked), 'answered', [])
   assert.equal(plan.queries.length, firstRound.length)
   assert.deepEqual(plan.queries.slice(0, 4), [mexicoOnly, brazilOnly, firstRound[0], firstRound[1]])
   assert.equal(plan.locales.get(mexicoOnly), 'es-MX')
@@ -140,6 +159,18 @@ test('#2257: each market\'s own-language search leads its share, within the same
     ['MX', spanish, 'translated', 5, 1],
     ['BR', portuguese, 'translated', 4, 1],
   ])
+})
+
+test('#2257: a planned search naming two requested markets is sent in no market\'s locale and counted for neither', () => {
+  const both = 'manufacturing companies in Mexico and Brazil'
+  const plan = planMarketQueries([both, 'manufacturing companies Mexico', 'manufacturing companies Brazil'], tasks, null, 'unavailable', [])
+  assert.deepEqual(new Set(plan.queries), new Set([both, 'manufacturing companies Mexico', 'manufacturing companies Brazil']))
+  assert.equal(plan.locales.get(both), null)
+  assert.equal(plan.locales.get('manufacturing companies Mexico'), 'es-MX')
+  assert.equal(plan.locales.get('manufacturing companies Brazil'), 'pt-BR')
+  assert.deepEqual(plan.markets.map(m => [m.country, m.queries]), [['MX', 1], ['BR', 1]])
+  plan.received({ [both]: [{ url: 'https://example.com/', title: 'A result', snippet: '' }] })
+  assert.deepEqual(plan.markets.map(m => [m.country, m.answered, m.rows]), [['MX', 0, 0], ['BR', 0, 0]], 'its answer is no market\'s search')
 })
 
 test('#2257: a search the planner wrote for an excluded country is not sent', () => {
@@ -183,7 +214,7 @@ test('#2257: a request in English and the same request in German ask the same ma
 test('#2257: answered batches and their results are counted for the market they were asked for', () => {
   const board = JSON.parse(readFileSync(new URL('./fixtures/1201-alertmedia-greenhouse.json', import.meta.url), 'utf8')) as { list: { jobs: { absolute_url: string; title: string; location: { name: string } }[] } }
   const rows = board.list.jobs.filter(job => job.location.name === 'Mexico City, Mexico').map(job => ({ url: job.absolute_url, title: job.title, snippet: job.location.name }))
-  const plan = planMarketQueries(firstRound, tasks, readMarketWording(recorded, asked, []), 'answered', [])
+  const plan = planMarketQueries(firstRound, tasks, readMarketWording(recorded, asked), 'answered', [])
   plan.received({ [mexicoOnly]: rows, [firstRound[0]]: [] })
   plan.received({ [brazilOnly]: [] })
   plan.received({ 'a search this plan never sent': rows })

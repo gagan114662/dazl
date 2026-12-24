@@ -307,7 +307,8 @@ export function countriesIn(text: string): string[] {
   })
   return [...found]
 }
-export const COUNTRY_COUNT = new Set([...BY_NAME.values()]).size
+export const COUNTRY_CODES: readonly string[] = [...new Set(BY_NAME.values())]
+export const COUNTRY_COUNT = COUNTRY_CODES.length
 
 // True when a comma segment of a place is a country or a region (a US state / DC, a two-letter state code, "England"): the parts of "East Kensington, London, UK" that are NOT a city or neighbourhood.
 export function isCountryOrRegion(segment: string): boolean {

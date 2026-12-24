@@ -8,6 +8,9 @@ import { saveKey } from '../lib/llm/key-store.ts'
 import { createQueryJob } from '../lib/scan/store.ts'
 import { claimKeyedJob, runJob } from '../lib/scan/runner.ts'
 import type { DiscoverResult } from '../lib/discover/agent.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 test('1725 actual runner retains full money hold and records unknown cost after enrichment fails',async()=>{
   const db=new Database(':memory:')

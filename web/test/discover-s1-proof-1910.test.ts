@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { parseLeads } from '../lib/discover/agent.ts'
 import { checkLead, isShown } from '../lib/discover/check.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const candidate = (company: string, evidence_url: string, signal: string, evidence_quote: string, alternate?: object) =>
   parseLeads(JSON.stringify({ leads: [{ company, evidence_url, signal, evidence_quote, alternate_evidence: alternate }] }), 1).leads[0]

@@ -11,6 +11,9 @@ import { checkLead, structuredDay } from '../lib/discover/check.ts'
 import type { DiscoveredLead, SeenPage } from '../lib/discover/agent.ts'
 import { discoveredLead } from '../lib/scan/runner.ts'
 import { discoveryHiringDateProven, isDiscoveryHiringLead } from '../lib/scan/timing-proof.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 type Rec = { url: string; title: string; company: string; blocks: string[]; text: string }
 const rec = (name: string): Rec => JSON.parse(readFileSync(new URL(`./fixtures/lead-dates-2250/${name}`, import.meta.url), 'utf8')) as Rec
@@ -146,7 +149,7 @@ test('#2250 a directory home page\'s publish date never dates a company it lists
   // by the check, by the reader, or by the check after the reader. Here the home page's Article names no page, so it would.
   const unnamed: Rec = { ...r, blocks: r.blocks.map(b => { const j = JSON.parse(b); for (const n of j['@graph'] ?? []) if (n['@type'] === 'Article') delete n.mainEntityOfPage; return JSON.stringify(j) }) }
   const member = 'https://suppliers-directory.example/members/korvent'
-  const toHome = (async () => ({ ok: true, status: 200, redirected: true, url: r.url, headers: new Headers({ 'content-type': 'text/html' }), body: null, text: async () => html(unnamed) })) as unknown as typeof fetch
+  const toHome = (async (url: string) => url === member ? new Response(null, { status: 301, headers: { location: r.url } }) : new Response(html(unnamed), { status: 200, headers: { 'content-type': 'text/html' } })) as typeof fetch
   const asRead: SeenPage = { ...seen(unnamed), url: member, read_url: r.url }
   for (const [pages, fetchImpl] of [[[], toHome], [[asRead], refused], [[{ ...asRead, read_url: undefined }], toHome]] as [SeenPage[], typeof fetch][]) {
     const checked = await checkLead({ ...leadOf(r, quote), evidence_url: member }, pages, fetchImpl, 5_000, now)

@@ -1,6 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { gatewayEnv, world, withEnv } from './helpers/search-budget-world.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 gatewayEnv()
 const { runHermesDiscovery } = await import('../lib/search/hermes-search.ts')

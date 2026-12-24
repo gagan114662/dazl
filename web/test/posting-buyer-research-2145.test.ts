@@ -3,6 +3,9 @@ import test from 'node:test'
 import type { SeenPage } from '../lib/discover/agent.ts'
 import type { CheckedLead } from '../lib/discover/check.ts'
 import { researchBuyer } from '../lib/search/buyer-research-agent.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 // Fictional employer. The posting proves the vacancy and the day. A different
 // page may prove a person or a mailbox, never a replacement date for the event.

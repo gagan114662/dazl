@@ -1,8 +1,8 @@
-// The compact lead card on Leads: company, contact, one line on why it fits, source + date, Approve / Reject.
+// The compact lead card on Leads: company, contact, one line on why it fits, source + date, Write a message / Reject.
 // Reads stored fields only; nothing is inferred.
-// "Approve" creates a draft for review (POST /api/outreach), which never sends; createDraft re-checks every gate on the
-// server. approveState mirrors the conditions under which the existing "Draft email" button appears, plus the window
-// and timing holds, so the card never offers an action the server would refuse for those reasons.
+// "Write a message" creates a draft for review (POST /api/outreach), which never sends or approves (#2611); createDraft
+// re-checks every gate on the server. approveState mirrors the conditions under which the existing "Draft email" button
+// appears, plus the window and timing holds, so the card never offers an action the server would refuse for those reasons.
 import { discoverApprove, discoverContact, discoverLinkedIn, isDiscoverLead } from '../discover/card.ts'
 import { contactIdentity, opportunityCard, type CardLead } from './opportunity.ts'
 import { classifyPurpose, pickCrawledEmail, publishedContact, publishedEmail, type PublishedEmailLead } from '../outreach/published-email.ts'
@@ -12,6 +12,7 @@ import { evidenceStateOf } from '../outreach/evidence-state.ts'
 import { contactRoute, deliverabilityBlocked, type ContactRoute } from '../outreach/contact-route.ts'
 import { displayedCompanyPhones } from './displayed-company-phones.ts'
 import { titleMatches } from '../people/rank.ts'
+import { reasonStaleDay } from '../discover/reason-dates.ts'
 
 export type ApproveState = { ok: true } | { ok: false; reason: string }
 
@@ -41,10 +42,23 @@ export interface LeadCardSummary {
   linkedin: { name: string; profile: string } | null
 }
 
+// #2610: the period of a title, company, address or month word (Dr. Lee, Group Inc. (Ohio), St. Catharines, Dec. 10,
+// owner—Dr. Lee), of an initial or a dotted degree (J. Lee, D.D.S.), or one followed by a lowercase word (approx. three)
+// does not end the sentence. A lone capital also reads as an initial, so "a Series A. It" runs on to the next sentence
+// end: a longer line, never a cut one.
+const NOT_SENTENCE_END = /(?:^|[\s(\["'“‘—–/-])(?:dr|mr|mrs|ms|mx|prof|rev|sr|jr|st|mt|ft|ave|blvd|rd|inc|ltd|corp|co|bros|llc|plc|dept|no|vs|etc|approx|est|ste|hwy|univ|gov|sen|capt|lt|col|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec|ph\.d|[a-z](?:\.[a-z])*)\.$/i
+const WHY_MAX = 220
+// A line over the cap ends on its last whole word with an ellipsis, never mid-word.
+const clipWords = (t: string) => t.length <= WHY_MAX ? t : `${t.slice(0, WHY_MAX + 1).replace(/\s+\S*$/, '').replace(/[\s,;:–—-]+$/, '')}…`
 const firstSentence = (s: string) => {
   const t = s.replace(/\s+/g, ' ').trim()
-  const m = /^(.{20,}?[.!?])(\s|$)/.exec(t)
-  return (m ? m[1] : t).slice(0, 220)
+  for (const m of t.matchAll(/[.!?](?= |$)/g)) {
+    const end = m.index + 1
+    if (m.index < 20) continue
+    if (m[0] === '.' && (NOT_SENTENCE_END.test(t.slice(0, end)) || /^ \p{Ll}/u.test(t.slice(end)))) continue
+    return clipWords(t.slice(0, end))
+  }
+  return clipWords(t)
 }
 
 export function approveState(l: CardLead): ApproveState {
@@ -79,26 +93,30 @@ export function approveState(l: CardLead): ApproveState {
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 // '2026-10-01' -> '1 Oct 2026'. Anything that is not a full date is shown as stored (never guessed into one).
 const dayMonth = (d: string) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(d); return m && +m[2] >= 1 && +m[2] <= 12 ? `${+m[3]} ${MONTHS[+m[2] - 1]} ${m[1]}` : d }
-// The card's date line: the claimed event date when there is one; else the page's published date, saying the event
-// date is unknown; else "No dated source". A date is never invented for an undated lead.
-export function cardDate(eventDate: string | null, publishedAt?: string | null, opts: { dayVerified?: boolean; windowMissed?: boolean } = {}): string {
+// The card's date line: the claimed event date when there is one; else the day a proof check found and dropped as too old or in
+// the future (timingNote, lib/discover/reason-dates.ts reasonStaleNote), said as that; else the page's published date, saying the
+// event date is unknown; else "No dated source". A date is never invented for an undated lead.
+export function cardDate(eventDate: string | null, publishedAt?: string | null, opts: { dayVerified?: boolean; windowMissed?: boolean; timingNote?: string | null } = {}): string {
   // Attribute a source-backed date to the page. Anything unproven stays labeled as claimed.
   if (eventDate) {
     if (opts.dayVerified && opts.windowMissed) return `event date ${dayMonth(eventDate)} (verified on the cited source; outside the requested window)`
     if (opts.dayVerified) return `Date seen on the source page: ${dayMonth(eventDate)}`
     return `claimed event date ${dayMonth(eventDate)}`
   }
+  // #2250: the proof of such a lead often prints its day, so "No dated source" beside it would be false.
+  const stale = reasonStaleDay(opts.timingNote)
+  if (stale) return `event date ${dayMonth(stale.day)} (${stale.future ? 'in the future, so not trusted' : `older than the ${stale.limitDays ? `${stale.limitDays}-day ` : ''}limit, so not a reason to write now`})`
   if (publishedAt) return `published ${dayMonth(publishedAt)}, event date unknown`
   return 'No dated source'
 }
 
-// The count bar over the cards. Rejected = rejected cards; Approved = cards with a draft made from them (from this scan's
-// Outreach emails, plus Approve clicks this session) - a draft is never sent by approving; To review = the rest.
-// When this scan's emails could not be read, Approved is unknown (null) rather than guessed from clicks alone.
-export function cardCounts(leads: { id: string; quarantined_at?: number | null }[], drafted: Set<string> | null, approvedNow: Record<string, boolean>): { approved: number | null; rejected: number; toReview: number | null } {
+// The count bar over the cards. Rejected = rejected cards; Approved = cards whose email was approved in Outreach
+// (lib/outreach/scan-drafts.ts leadEmailStates; #2611: writing or opening a draft never approves); To review = the rest.
+// When this scan's emails could not be read, Approved is unknown (null) rather than guessed.
+export function cardCounts(leads: { id: string; quarantined_at?: number | null }[], approvedLeads: Set<string> | null): { approved: number | null; rejected: number; toReview: number | null } {
   const rejected = leads.filter(l => l.quarantined_at).length
-  if (!drafted) return { approved: null, rejected, toReview: null }
-  const approved = leads.filter(l => !l.quarantined_at && (drafted.has(l.id) || approvedNow[l.id])).length
+  if (!approvedLeads) return { approved: null, rejected, toReview: null }
+  const approved = leads.filter(l => !l.quarantined_at && approvedLeads.has(l.id)).length
   return { approved, rejected, toReview: leads.length - rejected - approved }
 }
 
@@ -121,7 +139,7 @@ export function discoveryDisplayEvidence<T extends PublishedEmailLead>(lead: T, 
   }
 }
 
-export function leadCardSummary(l: CardLead & { name?: string; published_at?: string | null; fit_rationale?: string | null }, buyerRoles = ''): LeadCardSummary {
+export function leadCardSummary(l: CardLead & { name?: string; published_at?: string | null; fit_rationale?: string | null; timing_note?: string | null }, buyerRoles = ''): LeadCardSummary {
   const card = opportunityCard(l, buyerRoles)
   // A crawl may name a different employee. Only the discovery contact passed
   // the run's buyer checks, including the fallback to a proven company inbox.
@@ -153,7 +171,7 @@ export function leadCardSummary(l: CardLead & { name?: string; published_at?: st
     timing: l.fit_rationale?.trim() && l.why?.trim() ? firstSentence(l.why) : null,
     sourceUrl: l.source_url,
     sourceHost,
-    date: cardDate(l.event_date, l.published_at, { dayVerified: l.day_verified === true, windowMissed: l.window_missed === true }),
+    date: cardDate(l.event_date, l.published_at, { dayVerified: l.day_verified === true, windowMissed: l.window_missed === true, timingNote: l.timing_note }),
     approve: approveState(l),
     linkedin: discoverLinkedIn(l as never),
   }
