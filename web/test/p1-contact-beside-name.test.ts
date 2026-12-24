@@ -4,6 +4,9 @@ import assert from 'node:assert/strict'
 import type { CheckedLead } from '../lib/discover/check.ts'
 import { discoverContact, discoverEmailLabel, discoverState, PAGE_BESIDE_NAME_EMAIL_LABEL, PAGE_PROVEN_EMAIL_LABEL } from '../lib/discover/card.ts'
 import { researchBuyer } from '../lib/search/buyer-research-agent.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const url = 'https://buyer.example/team'
 const quote = 'Buyer Offices operates an Oakville office for forty staff.'

@@ -1,7 +1,7 @@
 // The beta rules the owner fixed on 2026-11-23, as the signed-in app must obey them:
 //   A. autopilot is not available: with the switch off, an account whose stored setting says "enabled" sends nothing;
 //   B. no automatic function drafts to a shared inbox (info@, sales@, hello@ ...);
-//   C. the next step names Approve when a draft is possible by hand and LinkedIn when only the profile is known (#1583).
+//   C. the next step names Write a message when a draft is possible by hand and LinkedIn when only the profile is known (#1583).
 // The routes (enable refused, checkout refused) are in test/beta-rules-routes.test.ts.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -178,20 +178,20 @@ const home = (db: Database.Database): ReadinessInput => ({
   campaigns: listCampaigns(db, 'T') as never, messages: [],
 })
 
-test('C: a dated discovery lead with the person\'s own address on the company site: Campaigns and Home both name Approve', () => {
+test('C: a dated discovery lead with the person\'s own address on the company site: Campaigns and Home both name the draft step', () => {
   const db = discoverDb()
   const id = discoverLead(db, 'je', [person, email]); finish(db, 'je')
   assert.notEqual(draftBlockReason(db, 'T', id), null, 'the automatic gate does not read the published address (why the hint was wrong)')
-  assert.equal(manualDraftBlockReason(db, 'T', id), null, 'the Approve button would create the draft')
+  assert.equal(manualDraftBlockReason(db, 'T', id), null, 'the Write a message button would create the draft')
   const c = listCampaigns(db, 'T').find(x => x.id === 'je')!
   assert.equal(c.contact.draftable, 1)
   assert.equal(c.contact.linkedinOnly ?? 0, 0)
-  assert.deepEqual(c.next, { label: 'Approve 1 lead to draft emails', href: '/app/leads?job_id=je' })
+  assert.deepEqual(c.next, { label: 'Write a message to 1 lead', href: '/app/leads?job_id=je' })
   const draft = readyItems(home(db)).find(x => x.id === 'draft')!
   assert.match(draft.detail, /^approve a qualified lead with a contact and dazl drafts the email$/)
   assert.deepEqual(draft.fix, { href: '/app/leads?job_id=je', label: 'Review leads' })
   assert.doesNotMatch(draft.detail, /draft check is holding/)
-  // once the person approves it, the step moves on: nothing is offered twice
+  // once a message is written to the lead, the step moves on: nothing is offered twice
   createDraft(db, 'T', id, 'Seller', { manual: true })
   assert.equal(listCampaigns(db, 'T').find(x => x.id === 'je')!.contact.draftable, 0)
 })
@@ -215,7 +215,7 @@ test('C: only the person\'s LinkedIn profile is known: Campaigns and Home both n
   assert.match(s.next.label, /^Message 1 lead on LinkedIn/)
 })
 
-test('C: LinkedIn is not offered when the proof does not hold or the link is a company page; Approve comes first when both exist', () => {
+test('C: LinkedIn is not offered when the proof does not hold or the link is a company page; Write a message comes first when both exist', () => {
   const db = discoverDb()
   // 4fb339bc (#2197): a date is no longer part of the proof READY needs, so the proof that fails here is the fit grade
   discoverLead(db, 'jn', [person, linkedin], { fit: null })                                                // ungraded: the card offers no LinkedIn button
@@ -227,8 +227,8 @@ test('C: LinkedIn is not offered when the proof does not hold or the link is a c
   discoverLead(db, 'jb', [person, linkedin, email]); discoverLead(db, 'jb', [person, linkedin]); finish(db, 'jb')
   const b = listCampaigns(db, 'T').find(x => x.id === 'jb')!
   assert.deepEqual([b.contact.draftable, b.contact.linkedinOnly], [1, 1])
-  assert.equal(b.next.label, 'Approve 1 lead to draft emails')
-  // the wording, on its own: plural, and LinkedIn only after Approve
+  assert.equal(b.next.label, 'Write a message to 1 lead')
+  // the wording, on its own: plural, and LinkedIn only after Write a message
   const base = { ...b, contact: { ...b.contact, draftable: 0, linkedinOnly: 2 } }
   assert.equal(nextAction(base, 0).label, 'Message 2 leads on LinkedIn: open each lead and use "Message on LinkedIn"')
 })

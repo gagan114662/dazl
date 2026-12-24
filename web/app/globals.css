@@ -6,7 +6,7 @@
 
 /* The home page's two typefaces, self-hosted (public/fonts, each beside its licence; the short hash in a file name is the start of its sha256, so a changed file gets a new address and next.config.ts can cache /fonts/ for a year). Same
    family names, weight ranges and font-display as the home page's @font-face rules (dazl-next workspace_style.py). */
-@font-face { font-family: "Dazl Serif"; src: url("/fonts/dazl-serif.62981321.woff2") format("woff2"); font-weight: 200 800; font-style: normal; font-display: swap; }
+@font-face { font-family: "Dazl Display"; src: url("/fonts/dazl-display.77fefe8c.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
 @font-face { font-family: "Dazl Sans"; src: url("/fonts/dazl-sans.3100e775.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
 
 /* Readability on the cream canvas: Tailwind's stock gray-300 (#d1d5db) and gray-400 (#9ca3af) fail WCAG AA at 12px.
@@ -37,8 +37,8 @@ body:has(> .app-shell) { display: flex; flex-direction: column; height: 100dvh; 
 body:has(> .app-shell) > [data-testid="staging-banner"] { flex: none; }
 body:has(> .app-shell) > .app-shell { height: auto; flex: 1 1 0; min-height: 0; }
 body { font-family: var(--font-dazl-body); font-size: 16px; line-height: 1.5; letter-spacing: var(--tracking-dazl-body); text-rendering: optimizeLegibility; }
-/* Page headings in the home page's serif. Size and weight stay with each page's own classes. */
-h1 { font-family: var(--font-dazl-display); letter-spacing: -0.025em; }
+/* Page headings in the display grotesk. Size stays with each page's own classes. */
+h1 { font-family: var(--font-dazl-display); font-weight: var(--font-weight-dazl-display); letter-spacing: var(--tracking-dazl-display); }
 /* The home page's focus ring, for anything that does not set its own. */
 :focus-visible { outline: var(--outline-dazl-focus) solid var(--color-dazl-accent); outline-offset: 2px; }
 
@@ -64,10 +64,8 @@ h1 { font-family: var(--font-dazl-display); letter-spacing: -0.025em; }
 }
 /* #1649: a form's submit button in sentence case, like the heading and links beside it. */
 .btn-plain { font-family: inherit; letter-spacing: inherit; text-transform: none; font-size: .875rem; }
-.btn-primary { background: var(--color-dazl-ink); color: var(--color-dazl-surface); border-color: var(--color-dazl-ink); }
-.btn-primary:hover { background: var(--color-dazl-ink-hover); border-color: var(--color-dazl-ink-hover); }
-.btn-accent { background: var(--color-dazl-ink); color: var(--color-dazl-surface); border-color: var(--color-dazl-ink); }
-.btn-accent:hover { background: var(--color-dazl-ink-hover); border-color: var(--color-dazl-ink-hover); }
+.btn-primary, .btn-accent { background: var(--color-dazl-action); color: var(--color-dazl-surface); border-color: var(--color-dazl-action); }
+.btn-primary:hover, .btn-accent:hover { background: var(--color-dazl-accent-hover); border-color: var(--color-dazl-accent-hover); }
 .btn-ghost { background: transparent; color: var(--color-dazl-ink); border-color: var(--color-dazl-ink); }
 .btn-ghost:hover { background: var(--color-dazl-wash); }
 .btn-primary:focus-visible, .btn-ghost:focus-visible, .btn-accent:focus-visible { outline: var(--outline-dazl-focus) solid var(--color-dazl-accent); outline-offset: 2px; }
@@ -130,8 +128,8 @@ h1 { font-family: var(--font-dazl-display); letter-spacing: -0.025em; }
 .app-ui .badge { border-radius: 999px; border-color: var(--line-2); color: var(--ink); }
 
 /* The ask: one pill input with a round send button inside it. */
-.ask { position: relative; background: var(--color-dazl-surface); border: 1px solid var(--line-2); border-radius: var(--radius-dazl-prompt); box-shadow: 0 10px 30px -18px rgba(34,29,26,.35); transition: border-color .15s, box-shadow .15s; }
-.ask:focus-within { border-color: var(--ink); box-shadow: 0 0 0 3px var(--color-dazl-accent), 0 10px 30px -18px rgba(34,29,26,.35); }
+.ask { position: relative; background: var(--color-dazl-surface); border: 1px solid var(--line-2); border-radius: var(--radius-dazl-prompt); box-shadow: 0 10px 30px -18px rgba(36,30,32,.35); transition: border-color .15s, box-shadow .15s; }
+.ask:focus-within { border-color: var(--ink); box-shadow: 0 0 0 3px var(--color-dazl-accent), 0 10px 30px -18px rgba(36,30,32,.35); }
 .ask textarea { display: block; width: 100%; background: transparent; border: 0; outline: 0; resize: none; padding: 1.05rem 4.25rem 1.05rem 1.25rem; font-size: 1.05rem; line-height: 1.5; color: var(--ink); }
 .ask textarea::placeholder { color: var(--ink-3); }
 .app-ui .ask .send { padding: 0; position: absolute; right: .7rem; bottom: .6rem; width: 2.75rem; height: 2.75rem; /* #672: 44px touch target */ border-radius: 0; isolation: isolate; background: transparent; color: var(--color-dazl-surface); display: inline-flex; align-items: center; justify-content: center; transition: opacity .15s; }
@@ -164,7 +162,7 @@ h1 { font-family: var(--font-dazl-display); letter-spacing: -0.025em; }
 /* Tabs (segmented). */
 .seg { display: inline-flex; gap: .25rem; padding: .25rem; border-radius: 12px; background: #f1ebe5; }
 .seg button { min-height: 2.75rem; min-width: 2.75rem; font-size: .82rem; font-weight: 600; padding: .4rem .9rem; border-radius: 9px; color: var(--ink-2); }
-.seg button[aria-selected="true"] { background: var(--color-dazl-surface); color: var(--ink); box-shadow: 0 1px 2px rgba(34,29,26,.12); }
+.seg button[aria-selected="true"] { background: var(--color-dazl-surface); color: var(--ink); box-shadow: 0 1px 2px rgba(36,30,32,.12); }
 
 /* (i) info tooltips: caveats live here. Opens on hover, keyboard focus or click. */
 .infotip { position: relative; display: inline-flex; vertical-align: middle; }
@@ -178,7 +176,7 @@ h1 { font-family: var(--font-dazl-display); letter-spacing: -0.025em; }
 .infotip > button::before { content: ""; position: absolute; inset: .825rem; z-index: -1; border-radius: 999px; border: 1px solid var(--line-2); background: var(--color-dazl-surface); }
 .infotip > button:hover, .infotip > button:focus-visible { color: var(--ink); outline: none; }
 .infotip > button:hover::before, .infotip > button:focus-visible::before { border-color: var(--ink); }
-.infotip > [role="tooltip"] { display: none; position: absolute; z-index: 40; left: 50%; top: calc(100% + .45rem); transform: translateX(-50%); width: min(22rem, 80vw); background: var(--ink); color: var(--color-dazl-surface); font-size: .78rem; font-weight: 400; font-style: normal; line-height: 1.45; text-align: left; padding: .7rem .85rem; border-radius: var(--radius-dazl-card); box-shadow: 0 12px 28px -8px rgba(34,29,26,.45); white-space: normal; letter-spacing: 0; text-transform: none; }
+.infotip > [role="tooltip"] { display: none; position: absolute; z-index: 40; left: 50%; top: calc(100% + .45rem); transform: translateX(-50%); width: min(22rem, 80vw); background: var(--ink); color: var(--color-dazl-surface); font-size: .78rem; font-weight: 400; font-style: normal; line-height: 1.45; text-align: left; padding: .7rem .85rem; border-radius: var(--radius-dazl-card); box-shadow: 0 12px 28px -8px rgba(36,30,32,.45); white-space: normal; letter-spacing: 0; text-transform: none; }
 .infotip > [role="tooltip"] a { color: var(--color-dazl-surface); text-decoration: underline; }
 .infotip[data-open="true"] > [role="tooltip"], .infotip:hover > [role="tooltip"], .infotip:focus-within > [role="tooltip"] { display: block; }
 

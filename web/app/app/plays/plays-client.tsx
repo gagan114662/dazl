@@ -149,6 +149,8 @@ export default function PlaysClient() {
   const items = listed ? playsPageItems(listed) : null
   // Daily repeats are no longer started for new accounts (#1571); a few older ones still run, and only their owners read about them.
   const hasDaily = !!listed?.watches.some(w => w.auto)
+  // #2591: with DAZL_DAILY_RUNS=1 a play saved by hand repeats every day too, under the same free-plan cap
+  const savedDaily = !!listed?.watches.some(w => !w.auto && w.interval_s === 86400)
   return (
     <div className="p-4 sm:p-8 max-w-5xl">
       <div className="flex flex-wrap items-start justify-between gap-3 mb-6">
@@ -215,7 +217,7 @@ export default function PlaysClient() {
             })}
           </div>
         )}
-      <p className="text-xs text-[var(--ink-3)] mt-6">Each run, scheduled or started with Find leads now, is a real scan. {hasDaily && <>Your first play&apos;s daily repeat can use your free searches while you have some left. On the free plan that repeat runs at most 1 search a day (skipped on a day another search already ran), and its runs on your free searches are held to $0.30. </>}Find leads now moves the next scheduled run earlier; it does not add one. A search you ran once is listed here too, with its leads in <Link className="underline" href="/app/leads?latest=1">Leads</Link>; each search&apos;s funnel is in <Link className="underline" href="/app/campaigns">Campaigns</Link>.</p>
+      <p className="text-xs text-[var(--ink-3)] mt-6">Each run, scheduled or started with Find leads now, is a real scan. {hasDaily && <>Your first play&apos;s daily repeat can use your free searches while you have some left. On the free plan that repeat runs at most 1 search a day (skipped on a day another search already ran), and its runs on your free searches are held to $0.30. </>}{savedDaily && <>On the free plan your daily plays share 1 search a day: a play skipped because another search already ran that day moves to 00:00 UTC the next day, and plays skipped together take turns. </>}Find leads now moves the next scheduled run earlier; it does not add one. A search you ran once is listed here too, with its leads in <Link className="underline" href="/app/leads?latest=1">Leads</Link>; each search&apos;s funnel is in <Link className="underline" href="/app/campaigns">Campaigns</Link>.</p>
     </div>
   )
 }

@@ -4,6 +4,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { costing, gatewayEnv, scanOf, withEnv, world, type World } from './helpers/search-budget-world.ts'
 import type { DiscoverResult } from '../lib/discover/agent.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
+
 gatewayEnv()
 const { runJob, searchReserveUsd } = await import('../lib/scan/runner.ts')
 

@@ -15,7 +15,8 @@ const STAMP = /(?:posted|published|reposted|republished)\b[^.\n]{0,25}$/i
 const STOP = new Set('this that with from have been were they their will would could should about into over after before more most other these those when where which while also very just than then them what your ours its our new'.split(' '))
 const SUFFIX = new Set(['inc', 'llc', 'ltd', 'corp', 'corporation', 'company', 'co', 'gmbh', 'sarl', 'sas', 'plc', 'lp', 'llp', 'the', 'group'])
 const words = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').split(/[^a-z0-9]+/).filter(Boolean)
-const companyTokens = (company: string) => words(company).filter(w => !SUFFIX.has(w) && w.length > 1)
+// a number of any length is part of a name ("<Name> 7" is not "<Name> 42"), so a one-digit word is kept
+const companyTokens = (company: string) => words(company).filter(w => !SUFFIX.has(w) && (w.length > 1 || /\d/.test(w)))
 const normalise = (s: string) => s.replace(/\s+/g, ' ').trim()
 
 interface Span { start: number; end: number }
@@ -204,6 +205,53 @@ function localDayBound(eventDate: string, pageText: string, quote: string, compa
   })
 }
 
+// #2608: a sentence that refers back to the company instead of naming it ("<Company> has raised $20M across 2 rounds. The latest is a $12M
+// Series A announced on <day>, led by ...") dates that company's event only when every link of the reference is plain: the dated sentence is
+// the evidence quote's own, it opens on a word that can only point back (it, they, its, their, the company / firm / round / latest ...), the
+// sentence just before it has this company as its subject and tells the company's own event (its name, not held in a phrase such as "An
+// investor in <Company>" or "The fund <Company> raised", followed by "has raised", "secured", "received", "opened", "launched" or "hired"),
+// and neither sentence brings in another party or a second statement: no other organisation, named or not ("acquired a startup", "a
+// customer"), and before the day in the dated sentence no capitalised word but the company's own and a round's name. Known fail-closed
+// losses: a referring sentence two sentences on, a sentence before it with any other verb, one that names an investor the quote does not
+// repeat, and a place named before the day.
+const REFERS = /^\s*(?:it|they|its|their|(?:the|this|that)\s+(?:(?:new|latest|recent|most\s+recent|first)\s+)?(?:company|firm|business|startup|start-up|organisation|organization|team|latest|round|deal|raise|funding|financing|investment|acquisition|announcement))\b/i
+const OWN_EVENT = /^\s+(?:(?:has|have|had)\s+)?(?:(?:now|already|recently|just)\s+)?(?:raised|secured|received|opened|launched|hired)\b/
+// a word just before the name that makes it part of someone else's phrase ("an investor in", "the fund that backed", "investors backing")
+const DEPENDENT = new Set('a an the its their his her our your this that which who whose whom and or nor of in on at for to from with by into over about against alongside beside besides including like than unlike versus vs via behind among between after before following under'.split(' '))
+// a subject phrase that holds the name instead of being it ("The fund <Company> raised has ...", "Its customer <Company> ...")
+const HELD = /\b(?:[Tt]he|[Aa]n?|[Tt]his|[Tt]hat|[Ii]ts|[Tt]heir|[Oo]ur|[Hh]is|[Hh]er|[Ee]ach|[Ee]very)\s+(?:[a-z][a-z-]*\s+){1,3}$/
+// an unnamed organisation, or a deal that brings one in, which "it", "the company" or "the latest" could point to instead
+const OTHER_ORG = /\b(?:compan(?:y|ies)|firms?|startups?|start-ups?|business(?:es)?|organi[sz]ations?|subsidiar(?:y|ies)|partner\w*|customers?|clients?|investors?|backers?|acquir\w*|acquisitions?|buyers?|rivals?|competitors?|brands?|merg(?:e|ed|er|ers|ing)|bought|buys|sold|sells|spun|spin-?offs?|portfolio|invest(?:s|ed|ing)|investments?(?=\s*(?:in(?:to)?\b|,)))\b/i
+const STAGE = new Set(['series', 'seed', 'pre-seed'])
+// Currency codes come from the platform's currency inventory, and count only beside an amount.
+const CURRENCIES = new Set(Intl.supportedValuesOf('currency').map(code => code.toLowerCase()))
+const strangerIn = (segment: string, co: string[]) => [...segment.matchAll(/[A-Za-z0-9][A-Za-z0-9&'’.-]*/g)].some(m => {
+  const w = m[0].replace(/\.+$/, '').replace(/['’]s?$/, '').toLowerCase()
+  const tail = segment.slice(m.index! + m[0].length)
+  const amount = (/^[A-Z]{3}$/.test(m[0]) && CURRENCIES.has(w) && /^\s*\d/.test(tail)) || (/^[A-Z]{2}$/.test(m[0]) && /^\$\s*\d/.test(tail))
+  return !amount && /^[A-Z]/.test(m[0]) && w.length > 1 && !(co.includes(w) || PLAIN_CAPS.has(w) || LEGAL.has(w) || STAGE.has(w) || CAL.test(w))
+})
+function refersBack(text: string, sents: Span[], s: Span, day: number, co: string[], mention: RegExp, qCaps: Set<string>): boolean {
+  const opener = REFERS.exec(text.slice(s.start, s.end))
+  const i = sents.indexOf(s)
+  if (!opener || i < 1) return false
+  const from = s.start + opener[0].length, gap = text.slice(from, day)
+  if (connectiveIn(text.slice(from, s.end), gap.length) || strangerIn(gap, co) || OTHER_ORG.test(gap)) return false
+  const prev = sents[i - 1], sent = fold(text.slice(prev.start, prev.end))
+  const last = [...sent.matchAll(mention)].pop()
+  if (!last) return false
+  const at = prev.start + last.index!, end = at + last[0].length
+  const prefix = text.slice(prev.start, at), word = (prefix.match(/([A-Za-z’']+)\s*$/)?.[1] ?? '').toLowerCase()
+  if (subordinateMention(prefix) || HELD.test(prefix) || DEPENDENT.has(word) || /ed$/.test(word) || (/ing$/.test(word) && !ING_NOUN.test(word))) return false
+  const tail = text.slice(end, prev.end)
+  if (!OWN_EVENT.test(tail) || connectiveIn(tail, tail.length) || OTHER_ORG.test(tail)) return false
+  // another party named in the sentence before could be what "it" or "the firm" points to
+  return ![...tail.matchAll(/\b[A-Z][A-Za-z0-9&'’.-]*/g)].some(m => {
+    const w = m[0].toLowerCase().replace(/[.'’]+$/, '')
+    return m[0].length > 1 && !(co.includes(w) || qCaps.has(w) || PLAIN_CAPS.has(w) || LEGAL.has(w) || CAL.test(m[0]))
+  })
+}
+
 export function eventDateBound(eventDate: string | null, pageText: string, quote: string, company: string): { bound: boolean; why: string } {
   if (!eventDate || !/^\d{4}-\d{2}-\d{2}$/.test(eventDate)) return { bound: false, why: 'no event date' }
   const text = normalise(pageText), q = normalise(quote)
@@ -229,8 +277,17 @@ export function eventDateBound(eventDate: string | null, pageText: string, quote
   const sentOf = (i: number) => sents.find(s => i >= s.start && i < s.end)!
   const qSent = qAt >= 0 ? sentOf(qAt) : null
   const co = companyTokens(company), qWords = new Set(words(q).filter(w => w.length >= 4 && !STOP.has(w) && !co.includes(w)))
+  // #2608: a name's trailing words of one or two letters may be left out ("<Name> AI" is written "<Name>"), as companyOnPage reads a
+  // name; unlike there, a number never may
+  const long = co.reduce((n, t, i) => t.length > 2 || /\d/.test(t) ? i + 1 : n, 0), core = long ? co.slice(0, long) : co
+  const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const mentionSource = `\\b${core.map(esc).join('[^a-z0-9]+')}(?<rest>${co.slice(core.length).reduceRight((rest, t) => `(?:[^a-z0-9]+${esc(t)}${rest})?`, '')})\\b`
+  // a mention that leaves those words out and runs on into another capitalised word or a number names another company ("<Name> Capital"
+  // or "<Name> 7" for "<Name> AI")
+  const mentionsIn = (sent: string) => [...sent.matchAll(new RegExp(mentionSource, 'gi'))].filter(m =>
+    core.length === co.length || !!m.groups?.rest || !/^[^\S\n]+[\p{Lu}\p{N}]/u.test(sent.slice(m.index! + m[0].length)))
   // the quote's own predicate: the first content word after the company's name ("opened" in "Aurora Agency opened a new office")
-  const lastTok = co.length ? new RegExp(`\\b${co[co.length - 1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').exec(q) : null
+  const lastTok = core.length ? new RegExp(`\\b${esc(core[core.length - 1])}\\b`, 'i').exec(q) : null
   const AUX = new Set(['today', 'recently', 'officially', 'also', 'just', 'now', 'has', 'have', 'had', 'is', 'was', 'will', 'would', 'which', 'who', 'that', 'inc', 'ltd', 'llc'])
   const afterName = lastTok ? words(q.slice(lastTok.index + lastTok[0].length)).find(w => w.length >= 3 && !STOP.has(w) && !AUX.has(w)) ?? null : null
   const qCaps = new Set([...q.matchAll(/\b[A-Z][A-Za-z0-9&'’.-]*/g)].map(m => m[0].toLowerCase().replace(/[.'’]+$/, '')))
@@ -243,10 +300,12 @@ export function eventDateBound(eventDate: string | null, pageText: string, quote
     let cw: Set<string>
     if (co.length > 0) {
       // Latin script: the sentence names the company by its words, and no other subject stands between its nearest mention and the day
-      const mention = new RegExp(`\\b${co.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[^a-z0-9]+')}\\b`, 'gi')
       const sent = fold(text.slice(s.start, s.end))   // accents folded per character, so positions stay the same ("Müller" is "muller")
-      const ms = [...sent.matchAll(mention)].map(m => ({ start: s.start + m.index!, end: s.start + m.index! + m[0].length }))
-      if (!ms.length) { unbound = true; continue }
+      const ms = mentionsIn(sent).map(m => ({ start: s.start + m.index!, end: s.start + m.index! + m[0].length }))
+      if (!ms.length) {
+        if (qSent && s.start === qSent.start && refersBack(text, sents, s, h.index, co, new RegExp(mentionSource, 'gi'), qCaps)) return { bound: true, why: 'stated in the evidence sentence, which continues the sentence before it about this company' }
+        unbound = true; continue
+      }
       const dist = (m: Span) => Math.min(Math.abs(m.start - h.index), Math.abs(m.end - h.index))
       const near = ms.reduce((a, m) => dist(m) < dist(a) ? m : a)
       if (subordinateMention(text.slice(s.start, near.start)) || /^[’']s\b/.test(text.slice(near.end)) || /^\s+(?:advises|supports|serves|represents|assists|manages)\s+(?:opened|launched|announced|hired|raised)\b/i.test(text.slice(near.end))) { unbound = true; continue }

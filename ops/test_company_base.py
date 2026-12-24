@@ -2,6 +2,7 @@ import asyncio
 import gzip
 import json
 import os
+import re
 import shutil
 import tempfile
 import tracemalloc
@@ -261,8 +262,168 @@ class Service(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await client.get('/companies/' + '0' * 24)).status, 404)
                     self.assertEqual((await client.post('/companies', data='x')).status, 400)
 
+    async def test_a_lists_rows_carry_the_contacts_their_own_cached_pages_publish_and_nothing_else(self):
+        # #2550: a search's list rows and its download carry the contacts the company's own pages print, from the page cache the
+        # search's page reading fills (raw HTML per page, keyed by company and address); never an address on another firm's domain.
+        from aiohttp.test_utils import TestClient, TestServer
+        import company_pages
+        import transport_launcher
+        from test_contact_crawler import HOTEL, IMPRESSUM, STRIP
+        read_at = 1798041600  # 2026-12-23 00:00 UTC
+        companies = [place('0001', 'Beispiel Metall', 'https://www.beispiel-metall.example/'), place('0002', 'Hotel', 'hotel.example'),
+                     place('0003', 'Erosion Control', 'https://www.erosion.example/'), place('0004', 'Not Read', 'https://not-read.example/'),
+                     # Two companies listed only by their pages on one directory: what the directory's own pages print is not theirs.
+                     place('0005', 'Lakeside Clinic', 'https://www.local-listings.example/listing/lakeside'),
+                     place('0006', 'Harbour Dental', 'https://www.local-listings.example/listing/harbour')]
+        with tempfile.TemporaryDirectory() as folder:
+            cache = company_pages.Cache(Path(folder) / 'pages.sqlite')  # as company_pages.read_site filled it
+            cache.put('beispiel-metall.example', {'status': 'read', 'url': 'https://www.beispiel-metall.example/', 'pages': [
+                {'url': 'https://www.beispiel-metall.example/', 'html': '<html><body><a href="/impressum/">Impressum</a></body></html>'},
+                {'url': 'https://www.beispiel-metall.example/impressum/', 'html': IMPRESSUM}]}, read_at)
+            cache.put('hotel.example', {'status': 'read', 'url': 'https://hotel.example/', 'pages': [
+                {'url': 'https://hotel.example/contact', 'html': HOTEL}]}, read_at - 86400)
+            cache.put('erosion.example', {'status': 'read', 'url': 'https://www.erosion.example/', 'pages': [
+                {'url': 'https://www.erosion.example/', 'html': STRIP}]}, read_at)
+            cache.put('not-read.example', {'status': 'robots_disallow', 'url': 'https://not-read.example/', 'pages': []}, read_at)
+            cache.put('local-listings.example', {'status': 'read', 'url': 'https://www.local-listings.example/', 'pages': [
+                {'url': 'https://www.local-listings.example/', 'html': '<p>Advertise with us: <a href="mailto:ads@local-listings.example">ads@local-listings.example</a></p>'}]}, read_at)
+            release_copy(folder, companies)
+            async with TestServer(base.app(base.Base(folder, pages=cache))) as inner:
+                async with TestClient(TestServer(transport_launcher.search_app(companies=str(inner.make_url('')).rstrip('/')))) as client:
+                    made = await (await client.post('/companies', json=question())).json()
+                    page = await (await client.get(f"/companies/{made['id']}?offset=0&limit=50")).json()
+                    # The download reads the whole list in one answer (GET /companies/{id}/rows): its rows carry the same contacts.
+                    whole = await client.get(f"/companies/{made['id']}/rows")
+                    self.assertEqual((whole.status, whole.headers['Content-Encoding']), (200, 'gzip'))
+                    head, *rows = [json.loads(line) for line in (await whole.text()).splitlines()]
+        self.assertEqual((head['id'], len(rows)), (made['id'], 6))
+        self.assertEqual(rows, page['rows'])
+        site = {r['name']: r['site'] for r in page['rows']}
+        self.assertEqual(site['Beispiel Metall'], {
+            'emails': [{'address': 'info@beispiel-metall.example', 'page': 'https://www.beispiel-metall.example/impressum/'}],
+            'phones': [{'number': '+49 (0) 3600 / 46 77 – 0', 'page': 'https://www.beispiel-metall.example/impressum/'}], 'read': '2026-12-23'})
+        self.assertEqual(site['Hotel'], {'emails': [{'address': 'stay@hotel.example', 'page': 'https://hotel.example/contact'}],
+                                         'phones': [{'number': '01803 555 225', 'page': 'https://hotel.example/contact'}], 'read': '2026-12-22'})
+        self.assertEqual([e['address'] for e in site['Erosion Control']['emails']], ['office@erosion.example'])
+        self.assertIsNone(site['Not Read'])
+        self.assertEqual((site['Lakeside Clinic'], site['Harbour Dental']), (None, None))
+
+    async def test_a_whole_list_is_one_read_of_its_kept_file_passed_on_as_it_arrives(self):
+        # #2550: a page re-reads the list from its start, so a whole list read in pages costs time that grows with its square.
+        from aiohttp.test_utils import TestClient, TestServer
+        import transport_launcher
+        with tempfile.TemporaryDirectory() as folder:
+            release_copy(folder, [place(f'{i:05}', f'Hôtel {i}', email=f'desk{i}@hotel{i}.example' if i % 3 else None) for i in range(3000)])
+            async with TestServer(base.app(base.Base(folder))) as inner:
+                # auto_decompress off: the bytes as the search service sends them, so they can be held against the file on disk.
+                async with TestClient(TestServer(transport_launcher.search_app(companies=str(inner.make_url('')).rstrip('/'))), auto_decompress=False) as client:
+                    made = await (await client.post('/companies', json=question())).json()
+                    whole = await client.get(f"/companies/{made['id']}/rows")
+                    self.assertEqual(whole.status, 200)
+                    self.assertEqual((whole.headers['Content-Type'], whole.headers['Content-Encoding']), ('application/x-ndjson', 'gzip'))
+                    sent = await whole.read()
+                    kept = (Path(folder) / 'lists' / f"{made['id']}.gz").read_bytes()
+                    self.assertEqual(sent, kept)
+                    self.assertEqual(int(whole.headers['Content-Length']), len(kept))
+                    head, *rows = [json.loads(line) for line in gzip.decompress(sent).decode().splitlines()]
+                    self.assertEqual((head['id'], head['kept'], head['with_email']), (made['id'], 3000, 2000))
+                    paged = []
+                    for offset in range(0, 3000, base.MAX_PAGE):
+                        paged += (await (await client.get(f"/companies/{made['id']}?offset={offset}&limit={base.MAX_PAGE}")).json())['rows']
+                    self.assertEqual(rows, paged)
+                    gone = await client.get(f"/companies/{'0' * 24}/rows")
+                    self.assertEqual((gone.status, json.loads(await gone.read())), (404, {'error': 'list_not_kept'}))
+            async with TestClient(TestServer(base.app(base.Base(folder)))) as direct:
+                self.assertEqual((await direct.get('/companies/not-a-list/rows')).status, 400)
+
 
 class Store(unittest.IsolatedAsyncioTestCase):
+    def test_a_company_listed_by_one_page_of_a_site_it_does_not_own_shows_none_of_that_sites_contacts(self):
+        # Review of #2589: a site builder or directory that only one company of a list is on counts as "its own site", so whatever that
+        # host's cached pages print, another company's contacts included, went on its row.
+        printed = [{'url': 'https://sites.hosting.example/view/other-firm', 'read_at': 1798041600,
+                    'html': '<a href="tel:+15550100200">Call</a>'}]
+
+        class Pages:
+            def pages(self, host):
+                return [{**p, 'url': p['url'].replace('sites.hosting.example', host)} for p in printed]
+
+        with tempfile.TemporaryDirectory() as folder:
+            made = base.Base(folder, pages=Pages())
+
+            def phones(name, website, email=None):
+                found = made.site({'name': name, 'website': website, 'own_site': True, 'listed_email': email})
+                return found and [p['number'] for p in found['phones']]
+
+            self.assertIsNone(phones('Lakeside Clinic', 'https://sites.hosting.example/view/lakeside'))
+            self.assertIsNone(phones('Lakeside Clinic', 'https://www.local-listings.example/?listing=812'))
+            for website, email in (('https://clinic.example', None), ('https://clinic.example/', None),
+                                   ('https://clinic.example/en-gb/index.html', None), ('https://clinic.example/?utm_source=listing', None),
+                                   ('https://lakeside.example/locations/north', None),
+                                   ('https://lcg.example/locations/north', 'north@lcg.example')):
+                self.assertEqual(phones('Lakeside Clinic', website, email), ['+15550100200'], website)
+
+    def test_the_service_as_its_install_steps_put_it_reads_contacts_from_the_page_cache_the_page_reader_fills(self):
+        # Review of #2589: the service was started with no page cache, so no company ever showed a contact. Then its install steps
+        # (docs/COMPANY-BASE.md) put company_base.py alone in the service's folder, and the service, which opens the cache through
+        # company_pages.py and reads its pages through contact_crawler.py, stopped at start: every search would lose its list.
+        import shutil
+        import subprocess
+        import sys
+        import company_pages
+        ops = Path(__file__).resolve().parent
+        steps = (ops.parent / 'docs' / 'COMPANY-BASE.md').read_text(encoding='utf-8')
+        with tempfile.TemporaryDirectory() as home:
+            service = Path(home) / '.local/share/dazl-company-base'
+            service.mkdir(parents=True)
+            for name in re.findall(r'^install -m 644 ops/(\w+\.py) ~/\.local/share/dazl-company-base/\1$', steps, re.M):
+                shutil.copy(ops / name, service / name)
+            path = str(Path(home) / 'pages.sqlite')
+            company_pages.Cache(path).put('clinic.example', {'status': 'read', 'url': 'https://clinic.example/', 'pages': [
+                {'url': 'https://clinic.example/', 'html': '<a href="mailto:desk@clinic.example">Write</a>'}]}, 1798041600)
+            # As the unit starts it: the service's folder first on the path, and nothing of this checkout.
+            started = subprocess.run([sys.executable, '-I', '-c', 'import json, sys; sys.path.insert(0, sys.argv[1]); import company_base; '
+                                      'print(json.dumps(company_base.serving().site({"name": "Clinic", "website": "https://clinic.example/", "own_site": True})))',
+                                      str(service)], env={'HOME': home, 'DAZL_COMPANY_PAGES': path, 'DAZL_COMPANY_BASE_DIR': home},
+                                     capture_output=True, text=True, timeout=60)
+        self.assertEqual(started.returncode, 0, started.stderr)
+        self.assertEqual([e['address'] for e in json.loads(started.stdout)['emails']], ['desk@clinic.example'])
+
+    async def test_the_search_service_passes_a_whole_list_on_while_it_comes_and_breaks_with_it(self):
+        from aiohttp import ClientPayloadError, web
+        from aiohttp.test_utils import TestClient, TestServer
+        import transport_launcher
+        body = gzip.compress(b''.join(json.dumps({'id': f'{i:05}', 'name': f'Hotel {i}'}).encode() + b'\n' for i in range(2000)))
+        more, cut = asyncio.Event(), {'at': None}
+
+        async def rows(request):
+            out = web.StreamResponse(headers={'Content-Type': 'application/x-ndjson', 'Content-Encoding': 'gzip'})
+            out.content_length = len(body)
+            await out.prepare(request)
+            await out.write(body[:100])
+            await more.wait()
+            if cut['at']:
+                await out.write(body[100:cut['at']])
+                request.transport.close()
+                return out
+            await out.write(body[100:])
+            return out
+        inner_app = web.Application()
+        inner_app.router.add_get('/companies/{id}/rows', rows)
+        async with TestServer(inner_app) as inner:
+            async with TestClient(TestServer(transport_launcher.search_app(companies=str(inner.make_url('')).rstrip('/'))), auto_decompress=False) as client:
+                answer = await client.get(f"/companies/{'a' * 24}/rows")
+                # The first bytes are here while the company base still holds the rest: nothing waits for the whole list.
+                first = await asyncio.wait_for(answer.content.read(100), 5)
+                more.set()
+                self.assertEqual(first + await answer.read(), body)
+                more.clear()
+                cut['at'] = 500
+                broken = await client.get(f"/companies/{'a' * 24}/rows")
+                more.set()
+                with self.assertRaises(ClientPayloadError):
+                    await broken.read()
+
     async def test_without_the_service_the_search_service_says_so(self):
         from aiohttp.test_utils import TestClient, TestServer
         import transport_launcher

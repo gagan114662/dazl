@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
 import { accessCode, ACCESS_WORDS, requestDraft } from '../lib/outreach/draft-feedback.ts'
 import { reviewDrafts } from '../lib/outreach/review-drafts.ts'
+import { CHECKPOINTS, RULES, type Checkpoint } from '../lib/outreach/send-gate.ts'
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8')
 const lead = 'a'.repeat(24)
@@ -42,9 +43,12 @@ test('#1711 the page has its own words for both, on every action, and a refused 
 
 test('#1926 every reason a draft can be refused for has its own words, never "we could not confirm"', async () => {
   const service = read('../lib/outreach/service.ts')
-  const checks = service.slice(service.indexOf('function discoverDraftChecks('), service.indexOf('// Read-only: why createDraft would refuse')) +
+  const checks = service.slice(service.indexOf('function draftChecks('), service.indexOf('// Read-only: why createDraft would refuse')) +
     service.slice(service.indexOf('function createDraftInner('), service.indexOf('interface Msg {'))
-  const codes = [...new Set([...checks.matchAll(/new OutreachError\('([a-z_]+)'\)/g)].map(m => m[1]))]
+  // The send gate's rules at the drafting checkpoints answer the rest, each code as that checkpoint gives it.
+  const gate = (['draft', 'draft.discover', 'draft.cited'] as const).flatMap(at => (CHECKPOINTS[at] as Checkpoint).entries.flatMap(e => 'rule' in e
+    ? [...String(RULES.find(r => r.id === e.rule)!.check).matchAll(/[?:] '([a-z_]+)'/g)].map(m => e.as?.[m[1]] ?? m[1]) : []))
+  const codes = [...new Set([...[...checks.matchAll(/new OutreachError\('([a-z_]+)'\)/g)].map(m => m[1]), ...gate])]
   for (const code of ['public_sector_non_buyer', 'lead_quarantined', 'lead_not_verified', 'already_drafted']) assert.ok(codes.includes(code), code)
   const route = read('../app/api/outreach/route.ts')
   for (const code of codes) {

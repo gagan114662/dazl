@@ -4,6 +4,9 @@ import { verifyContact } from '../lib/discover/enrich.ts'
 import { htmlToText } from '../lib/scan/fetch-page.ts'
 import { seenPage } from '../lib/search/hermes-search.ts'
 import { readThroughPublicReader } from '../lib/search/public-reader.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 // #2251: anonymised public team-page wording.
 const url = 'https://north-university.example/our-team/'
@@ -193,7 +196,7 @@ for (const structured of [false, true]) test(`#2251 a different named legal enti
 
 for (const firstPass of [false, true]) test(`#2251 a former employer does not veto a buyer mailbox in the ${firstPass ? 'first' : 'people'} pass`, async () => {
   const { checkEmailSource } = await import('../lib/discover/check.ts')
-  const url = 'https://harbor-works.example/team', email = 'alex@west.example'
+  const url = 'https://harbor-works.example/team', email = 'alex@consultant.example'
   const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: 'Director', person_source_url: url, email, email_source_url: url, linkedin_url: null }
   const page = { url, title: 'Team', page_age: null, text: `Alex Ellis former Director at West Institute ${email}` }
   if (firstPass) assert.equal((await checkEmailSource({ ...candidate, company: 'Harbor Works' }, [page])).email, email)
@@ -307,7 +310,7 @@ test('#2251 for inside an employer name is not a role-scope connector', async ()
 
 for (const firstPass of [false, true]) test(`#2251 formerly worked does not veto a buyer mailbox in the ${firstPass ? 'first' : 'people'} path`, async () => {
   const { checkEmailSource } = await import('../lib/discover/check.ts')
-  const url = 'https://harbor-works.example/team', email = 'alex@west.example', company = 'Harbor Works'
+  const url = 'https://harbor-works.example/team', email = 'alex@consultant.example', company = 'Harbor Works'
   const candidate = { domain: 'harbor-works.example', person: 'Alex Ellis', title: null, person_source_url: url, email, email_source_url: url, linkedin_url: null }
   const page = { url, title: 'Team', page_age: null, text: `Harbor Works. Alex Ellis formerly worked at West Institute ${email}` }
   if (firstPass) assert.equal((await checkEmailSource({ ...candidate, company }, [page])).email, email)

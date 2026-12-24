@@ -82,7 +82,8 @@ process.env.SYSTEM_MAIL_SMTP_URL = 'smtp://fixture.invalid'; process.env.SYSTEM_
 const { setTransportForTests } = await import('../../lib/system-mail.ts')
 setTransportForTests(async m => { await db.run('INSERT INTO system_mail_outbox (id, user_id, to_email, subject, body, created_at) VALUES (?, ?, ?, ?, ?, ?)', [crypto.randomUUID(), 'fixture', m.to, m.subject, m.text, Math.floor(Date.now() / 1000)]) })
 const signup = await import('../../app/api/auth/signup/route.ts')
-const up = await withJar(jar, () => signup.POST(req('/api/auth/signup', 'POST', { email: `${tag}@example.test`, password: `pw-${tag}-${process.env.PT_PW}`, name: tag, business_name: `Biz ${tag}` })))
+const { signUpStamp } = await import('../../lib/signup-stamp.ts')
+const up = await withJar(jar, () => signup.POST(req('/api/auth/signup', 'POST', { email: `${tag}@example.test`, password: `pw-${tag}-${process.env.PT_PW}`, name: tag, business_name: `Biz ${tag}`, form_stamp: signUpStamp() })))
 if (up.status !== 200 || jar.has('dazl_session')) throw new Error(`signup ${up.status} ${await up.text()}`)
 // #357: the account confirms its email (the link from the outbox), then signs in
 const link = /\/verify#t=([a-f0-9]{64})/.exec((await db.get<{ body: string }>('SELECT body FROM system_mail_outbox WHERE to_email = ?', [`${tag}@example.test`]))?.body ?? '')?.[1]

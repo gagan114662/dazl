@@ -5,6 +5,10 @@ import { ProviderError } from '../lib/llm/provider.ts'
 import { SpendRefused } from '../lib/llm/spend-guard.ts'
 import { gatewayEnv, scanOf, withEnv, world } from './helpers/search-budget-world.ts'
 import { recordedSignalWords, signalProviders } from './helpers/recorded-signal-2084.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
+
 gatewayEnv()
 const { runJob } = await import('../lib/scan/runner.ts')
 
