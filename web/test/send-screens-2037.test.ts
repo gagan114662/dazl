@@ -31,6 +31,9 @@ import { readBatchReviewState } from '../lib/outreach/review-drafts.ts'
 import * as scanDrafts from '../lib/outreach/scan-drafts.ts'
 import * as sendCapCopy from '../lib/outreach/send-cap-copy.ts'
 import { schedulerReadiness } from '../lib/outreach/scheduler-readiness.ts'
+import { leadEvidenceState } from '../lib/outreach/service.ts'
+import { approveSequence, createSequence, SequenceError, sequenceStepsView } from '../lib/outreach/sequences.ts'
+import { createJob } from '../lib/scan/store.ts'
 import * as schedulerCopy from '../lib/ops/scheduler-copy.ts'
 
 const require = createRequire(import.meta.url)
@@ -138,6 +141,49 @@ for (const [scheduler, env] of Object.entries(SCHEDULER)) {
     if (scheduler === 'operatorOff') assert.match(page, /Scheduled sending is paused right now\. Approved steps 2 and 3 will not send until it resumes\./)
   })
 }
+
+// A draft sequence made through the create action while the workspace still read replies, listed the way the sequences route
+// lists it (route.ts GET: its rows, evidence state and step view).
+function withDraftSequence(db: Database.Database): string {
+  const job = createJob(db, TENANT, { business_name: 'Seller Co', industry: 'web design', location: 'Toronto' })
+  db.prepare("UPDATE scan_jobs SET status = 'running' WHERE id = ?").run(job)
+  db.prepare("INSERT INTO leads (id, scan_job_id, company, contact, signal, source_url, evidence_excerpt, confidence, human_confirmed_at, human_confirmed_from) VALUES ('lead-1', ?, 'Example Roofing', 'owner@roofing.example', 'Hiring roofers', 'https://roofing.example/jobs', 'Hiring roofers', 90, ?, 'test_review')").run(job, NOW)
+  db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = ?").run(job)
+  db.prepare("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body) VALUES ('msg-1', ?, 'lead-1', 'owner@roofing.example', 'A quick question', 'The first email, written for this roofer.')").run(TENANT)
+  return createSequence(db, TENANT, 'msg-1')
+}
+function listedSequences(db: Database.Database) {
+  const rows = db.prepare('SELECT id, message_id, lead_id, to_email, status, stop_reason FROM sequences WHERE tenant_id = ?').all(TENANT) as { id: string; message_id: string; lead_id: string; status: string }[]
+  return rows.map(s => ({ ...s, evidence_state: leadEvidenceState(db, TENANT, s.lead_id), currentness_held: false, steps: sequenceStepsView(db, TENANT, s) }))
+}
+
+// With reply reading turned off after a sequence was drafted, its card showed steps 2 and 3 "3 days" and "7 days after step 1"
+// and an "Approve exact words of all 3 steps" button, which the server always refuses (reading_not_enabled), right below
+// "Follow-up sequences are not available for your account".
+test('#2037 with reply reading off, a draft sequence offers no approval and no schedule, and keeps its words and Stop', () => {
+  const db = sendOnlyWorkspace(true)
+  const seq = withDraftSequence(db)
+  db.prepare('UPDATE gmail_accounts SET read_granted = 0 WHERE tenant_id = ?').run(TENANT)
+  db.prepare('DELETE FROM mail_read_consent WHERE tenant_id = ?').run(TENANT)
+  assert.throws(() => approveSequence(db, TENANT, seq, () => {}, NOW), (e: Error) => (e as SequenceError).code === 'reading_not_enabled')
+  const page = sequencesSection({ ...sequencesData(db), sequences: listedSequences(db) })
+  assert.match(page, /Follow-up sequences are not available for your account/)
+  assert.doesNotMatch(page, /Approve exact words of all 3 steps/)
+  assert.doesNotMatch(page, /days after step 1/)
+  assert.match(page, /This sequence cannot be approved while dazl does not read your replies\. Its words are kept\./)
+  assert.match(page, /The first email, written for this roofer\./)
+  assert.match(page, /Stop sequence/)
+})
+
+test('#2037 with reply reading on, a draft sequence still shows its schedule and the approval button', () => {
+  const db = sendOnlyWorkspace(true)
+  withDraftSequence(db)
+  const page = sequencesSection({ ...sequencesData(db), sequences: listedSequences(db) })
+  assert.match(page, /Step 2 - 3 days after step 1 \(draft\)/)
+  assert.match(page, /Step 3 - 7 days after step 1 \(draft\)/)
+  assert.match(page, /Approve exact words of all 3 steps/)
+  assert.doesNotMatch(page, /cannot be approved while dazl does not read your replies/)
+})
 
 // The Outreach page's first paint with the given sequences read (its sixth useState), or with the page's own first value before
 // any read answered; autopilot not available as on dazl.ai.
