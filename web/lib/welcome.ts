@@ -108,7 +108,8 @@ export function welcomeAudience(read: WelcomeRead): { buyers: string; rows: { la
   const buyer = suggestion(read)?.buyer
   if (!buyer) return null
   const rows = [{ label: 'Industry', items: buyer.who.length ? buyer.industries : [] }, { label: 'Size', items: buyer.sizes }, { label: 'Where', items: buyer.where }]
-  return { buyers: join(buyer.who.length ? buyer.who : buyer.industries), rows: rows.filter(r => r.items.length).map(r => ({ label: r.label, text: join(r.items) })) }
+  // Each audience is a phrase of its own with its own "and"s, so they are set apart by a dot, not run together (#2491).
+  return { buyers: (buyer.who.length ? buyer.who : buyer.industries).join(' · '), rows: rows.filter(r => r.items.length).map(r => ({ label: r.label, text: join(r.items) })) }
 }
 
 export function welcomeQuery(read: WelcomeRead): string | null {
