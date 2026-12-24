@@ -1,6 +1,7 @@
 import { jsonLdBodies, stripHtml, visibleHtml } from '../page-markup.ts'
 import { fetchPublicHtml } from '../net/public-fetch.ts'
 import { atsPostingRef } from '../sources/ats-posting.ts'
+import { sameCompanyName } from '../connectors/free-site-finder.ts'
 // Reads a lead's proof page ourselves and labels the lead. It never hides one (launch brief, Step 3): a page we could not
 // read, or that does not name the company, lowers what we say about the lead and is shown to the user as such.
 import type { DiscoveredLead, SeenPage } from './agent.ts'
@@ -663,7 +664,7 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
       fromBoard = true
     }
   }
-  let raw = html, removed = false
+  let raw = html, removed = false, redirected = false
   const page = async (): Promise<string | null> => {
     if (raw !== null || removed || !u) return raw
     try {
@@ -685,6 +686,7 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
       timeoutMs: Math.min(timeoutMs, 3_000), maxBytes: 1_500_000,
     })
     if (!('error' in read)) raw = read.html
+    else redirected = !!read.redirect
   }
   const needMarkupDate = !out.date_on_page && !fromBoard && !noMarkupRead
   const markup = needMarkupDate ? await page() : raw
@@ -692,20 +694,29 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
   // board path. Only the sole posting for this employer can date the exact
   // title printed as the main heading. Never borrow an article's byline.
   let metadata = markup && (needMarkupDate || hiring) ? structuredEvidence(markup, now, hiring, u, c.evidence_quote, readAt) : null
+  // #2608: a day the page's text already printed on a bare vacancy title needs the same binding, or the title loses that day; the
+  // posting must state that same day. A page the original URL redirected away from binds nothing, and when the original read got no
+  // markup, the page's later read serves only this binding, so its expiry counts only for a posting it binds.
+  const printedDay = !needMarkupDate && !fromBoard && hiring && out.date_on_page && !redirected ? out.date : null
+  const bindMarkup = printedDay && !markup ? await page() : markup
+  const bindMeta = bindMarkup === markup ? metadata : bindMarkup ? structuredEvidence(bindMarkup, now, hiring, u, c.evidence_quote, readAt) : null
   // A board URL already marks this as hiring, but a bare role title still needs to become an explicit
   // hiring claim before its posting day can qualify. Run the same exact-title binding in both cases (#2250).
-  if (needMarkupDate && markup && metadata?.sole && u && c.quote_on_page && c.signal_seen) {
+  if ((needMarkupDate || printedDay) && bindMarkup && bindMeta?.sole && u && c.quote_on_page && c.signal_seen) {
     const norm = (s: string | null | undefined) => (s ?? '').normalize('NFC').trim().replace(/\s+/g,' ').toLowerCase()
-    const title = norm(metadata.sole.title)
+    const title = norm(bindMeta.sole.title)
     if (title && norm(c.signal) === title && norm(c.evidence_quote) === title) {
-      const body = visibleHtml(markup)
+      const body = visibleHtml(bindMarkup)
       const headings = [...body.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)]
+      // the employer is this company when it is the same name, a legal tail aside ("<Name> Inc." for "<Name>", #2608), never a longer one
+      const employer = bindMeta.sole.employer ?? ''
       const exact = headings.length === 1 && norm(text(headings[0][1])) === title &&
-        !!norm(c.company) && norm(metadata.sole.employer) === norm(c.company)
-      const posting = exact ? structuredEvidence(markup, now, true, u, null, readAt) : null
-      metadata = null
-      if (posting?.gone || (posting?.date && datesThisPosting(posting.date, text(markup), u) &&
-          (!c.signal_date || c.signal_date === posting.date.day))) {
+        !!norm(c.company) && (norm(employer) === norm(c.company) || sameCompanyName(c.company, employer))
+      const posting = exact ? structuredEvidence(bindMarkup, now, true, u, null, readAt) : null
+      // a printed day's lead keeps what its original read's markup already said when this binding fails
+      if (needMarkupDate) metadata = null
+      if (posting?.gone || (posting?.date && datesThisPosting(posting.date, text(bindMarkup), u) &&
+          (!c.signal_date || c.signal_date === posting.date.day) && (!printedDay || printedDay === posting.date.day))) {
         metadata = posting
         hiring = true
         out = { ...out, signal: 'Job posting for ' + c.signal }
