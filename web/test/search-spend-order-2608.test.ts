@@ -66,3 +66,22 @@ test('a priced search takes on the next accepted company once a research answer 
   assert.ok(second, 'a second company was researched')
   assert.ok(turns.findIndex(c => c.company === second) < turns.findLastIndex(c => c.company === first), 'the second company was taken on while the first was still being researched')
 })
+
+// #2608 independent review: the first cheap answer cannot price every later answer.
+test('a cheap first research answer does not leave several admitted companies unfinished', async () => {
+  let firstSorting: number | null = null
+  let researchTurns = 0
+  const w = world({ companies: 60, holdMs: 5, usage: call => costing(call.kind === 'buyer_candidates' ? SORTING_USD : call.kind === 'buyer_research_turn' ? 0.0229 : 0.003), onModel: (call: ModelCall) => {
+    if (call.kind === 'buyer_candidates') { firstSorting ??= call.n; if (call.n !== firstSorting) return reply({ candidates: [] }, SORTING_USD) }
+    if (call.kind === 'buyer_research_turn') {
+      const price = ++researchTurns === 1 ? 0.0025 : 0.0229
+      if (call.turn < TURNS) return reply({ action: 'search', queries: [`${call.company} team ${call.turn}`] }, price)
+    }
+  } })
+  const r = await search(w)
+  const turns = w.calls.filter(c => c.kind === 'buyer_research_turn')
+  const started = [...new Set(turns.map(c => c.company!))]
+  const incomplete = started.filter(company => turns.filter(c => c.company === company).length < TURNS)
+  assert.ok(incomplete.length <= 1, `${incomplete.length} of ${started.length} companies left unfinished`)
+  assert.ok(r.usage.usd <= 0.6)
+})

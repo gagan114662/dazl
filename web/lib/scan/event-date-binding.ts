@@ -221,11 +221,15 @@ const DEPENDENT = new Set('a an the its their his her our your this that which w
 // a subject phrase that holds the name instead of being it ("The fund <Company> raised has ...", "Its customer <Company> ...")
 const HELD = /\b(?:[Tt]he|[Aa]n?|[Tt]his|[Tt]hat|[Ii]ts|[Tt]heir|[Oo]ur|[Hh]is|[Hh]er|[Ee]ach|[Ee]very)\s+(?:[a-z][a-z-]*\s+){1,3}$/
 // an unnamed organisation, or a deal that brings one in, which "it", "the company" or "the latest" could point to instead
-const OTHER_ORG = /\b(?:compan(?:y|ies)|firms?|startups?|start-ups?|business(?:es)?|organi[sz]ations?|subsidiar(?:y|ies)|partner\w*|customers?|clients?|investors?|backers?|acquir\w*|acquisitions?|buyers?|rivals?|competitors?|brands?|merg(?:e|ed|er|ers|ing)|bought|buys|sold|sells|spun|spin-?offs?|portfolio|invest\w*)\b/i
+const OTHER_ORG = /\b(?:compan(?:y|ies)|firms?|startups?|start-ups?|business(?:es)?|organi[sz]ations?|subsidiar(?:y|ies)|partner\w*|customers?|clients?|investors?|backers?|acquir\w*|acquisitions?|buyers?|rivals?|competitors?|brands?|merg(?:e|ed|er|ers|ing)|bought|buys|sold|sells|spun|spin-?offs?|portfolio)\b/i
 const STAGE = new Set(['series', 'seed', 'pre-seed'])
+// Currency codes come from the platform's currency inventory, and count only beside an amount.
+const CURRENCIES = new Set(Intl.supportedValuesOf('currency').map(code => code.toLowerCase()))
 const strangerIn = (segment: string, co: string[]) => [...segment.matchAll(/[A-Za-z0-9][A-Za-z0-9&'’.-]*/g)].some(m => {
   const w = m[0].replace(/\.+$/, '').replace(/['’]s?$/, '').toLowerCase()
-  return /^[A-Z]/.test(m[0]) && w.length > 1 && !(co.includes(w) || PLAIN_CAPS.has(w) || LEGAL.has(w) || STAGE.has(w) || CAL.test(w))
+  const tail = segment.slice(m.index! + m[0].length)
+  const amount = (CURRENCIES.has(w) && /^\s*\d/.test(tail)) || (/^[A-Z]{2}$/.test(m[0]) && /^\$\s*\d/.test(tail))
+  return !amount && /^[A-Z]/.test(m[0]) && w.length > 1 && !(co.includes(w) || PLAIN_CAPS.has(w) || LEGAL.has(w) || STAGE.has(w) || CAL.test(w))
 })
 function refersBack(text: string, sents: Span[], s: Span, day: number, co: string[], mention: RegExp, qCaps: Set<string>): boolean {
   const opener = REFERS.exec(text.slice(s.start, s.end))

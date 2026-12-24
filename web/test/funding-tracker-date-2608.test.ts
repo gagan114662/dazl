@@ -114,3 +114,15 @@ test("on an investor's page, the round of a company it backed is not the investo
     ['Sample Ventures has raised 3 funds. ', 'The latest is a $9M Series A in Northwind, announced on 3 Oct 2026.'],
   ]) assert.equal((await dated(investor(before, quote), quote, 'Sample Ventures', at)).date, null, before + quote)
 })
+
+// #2608 independent review: ordinary investment nouns and currency amounts name no second actor.
+test('a received investment and currency amounts preserve a referred-back funding day', async () => {
+  for (const verb of ['received', 'secured']) {
+    const page = PAGE.replace('Northwind has raised $14M across 2 recorded funding rounds. ', `Northwind has ${verb} a $14M investment. `)
+    assert.equal((await dated(page)).date, DAY, verb)
+  }
+  for (const amount of ['US$9M', 'CAD 9M', 'EUR 9M']) {
+    const quote = QUOTE.replace('$9M', amount)
+    assert.equal((await dated(PAGE.replace(QUOTE, quote), quote)).date, DAY, amount)
+  }
+})

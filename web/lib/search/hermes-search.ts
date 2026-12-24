@@ -254,11 +254,14 @@ function askedTogether():()=>Promise<void>{let n=0,open!:()=>void;const both=new
 // Which step each model request belonged to, so one search's requests and cost can be read per step in the log.
 export type StageUse=Record<string,{requests:number;usd:number;input_tokens:number;output_tokens:number}>
 const stageUse=new WeakMap<DiscoverUsage,StageUse>()
+// Admission estimates use the highest observed research price, never an average diluted by cheap answers.
+const researchHighWater=new WeakMap<DiscoverUsage,number>()
 export const stageUsage=(usage:DiscoverUsage):StageUse=>stageUse.get(usage)??{}
 export function addStageUse(usage:DiscoverUsage,stage:string,usd:number,input:number,output:number){
   const all=stageUse.get(usage)??{};stageUse.set(usage,all)
   const s=all[stage]??={requests:0,usd:0,input_tokens:0,output_tokens:0}
   s.requests++;s.usd=Math.round((s.usd+usd)*1e4)/1e4;s.input_tokens+=input;s.output_tokens+=output
+  if(stage==='buyer_research_turn'||stage==='buyer_qualify')researchHighWater.set(usage,Math.max(researchHighWater.get(usage)??0,usd))
 }
 // Whether the gateway offers the qualify question. Asked once per search, before any spend is held, so a gateway
 // without it costs nothing and changes nothing (the research runs exactly as before).
@@ -1147,7 +1150,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // of the largest question it may ask (the limit refuses a question that does not fit whole). Otherwise sorting went on while
     // accepted companies waited and spent the money they needed: on staging five companies were accepted and none was researched
     // to its end. Until a research question is answered its price is unknown (planning and sorting answers can cost far more or far
-    // less), so one company goes first and its first answer prices the rest (nextAnswer). With nothing being researched or waiting,
+    // less), so one company goes first and its first two answers price the rest (nextAnswer). With nothing being researched or waiting,
     // no answer still to come can make room, so the limit itself decides, as before: one more company or group of pages goes ahead
     // until a question no longer fits.
     const moneyRoom = (each: number, held: number) => {
@@ -1157,8 +1160,9 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       const idle = backlog || active.size ? 0 : 1
       const research = [stages.buyer_research_turn, stages.buyer_qualify].filter(s => !!s)
       const answered = research.reduce((n, s) => n + s.requests, 0)
-      if (!answered) return idle
-      const perQuestion = research.reduce((u, s) => u + s.usd, 0) / answered
+      // One cheap opening answer is not a sample of the following research. Wait for its next answer before fan-out.
+      if (answered < 2) return idle
+      const perQuestion = researchHighWater.get(usage) ?? 0
       if (!(perQuestion > 0)) return Infinity
       const largest = modelCostUsd(MODEL, 'x'.repeat(MAX_PROMPT_BYTES + 4096), MAX_TOKENS)   // the worst case analyze sets aside for its largest prompt
       const room = Math.floor((maxUsd - largest - usage.usd - held * perQuestion) / (each * perQuestion))
