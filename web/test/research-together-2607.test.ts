@@ -280,11 +280,11 @@ test('#2607 concurrent fit exclusions spend at most one speculative qualify ques
   } finally { globalThis.fetch = real }
 })
 
-test('#2607 a kept fit releases the reservation so later companies still overlap their questions', async () => {
+test('#2607 with no company ruled out, later companies in the search still ask their qualify question early', async () => {
   const real = globalThis.fetch
   const companies = 6, parallel = 2
-  // The first company to ask its fit question is ruled out by it, as a rival; every other one is a buyer. A fit answer takes twenty
-  // turns of the event loop, longer than a qualify question asked beside it takes to arrive.
+  // Every company is a buyer. A fit answer takes twenty turns of the event loop, longer than a qualify question asked beside it
+  // takes to arrive.
   const fitOrder: string[] = [], fitAnswered = new Set<string>(), early = new Set<string>()
   const w = world({ companies, flatPlan: true })
   const answer = (value: unknown) => Response.json({ text: JSON.stringify(value), model: CODEX_MODEL, usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } })
@@ -311,7 +311,55 @@ test('#2607 a kept fit releases the reservation so later companies still overlap
     assert.equal(r.stop, 'end_turn', r.note ?? '')
     assert.equal(fitOrder.length, companies, 'every company was researched')
     assert.ok(early.has(fitOrder[0]), 'the first company asks early')
-    assert.ok(early.size > 1, 'later companies can reserve spare capacity after a kept fit')
+    assert.ok(early.size > 1, 'later companies ask early too')
     assert.equal(r.leads.filter(l => l.proof === 'confirmed' && isShown(l)).length, companies, 'every buyer is still proven')
   } finally { globalThis.fetch = real }
+})
+
+// Review finding C1 on #2633: a company its fit answer keeps gives up the early question at once (the note fit_kept), not when its
+// whole research ends. That release carries this change's speed gain.
+test('#2607 a company its fit answer keeps frees the early question while its research goes on', async () => {
+  const real = globalThis.fetch
+  const companies = 3, parallel = 2
+  // The first company asks early and its fit answer keeps it. Its research turn is then held until a company whose fit question goes
+  // out after that answer has its own fit answer, so that company's fit question is asked while the first company's research runs.
+  // A search that asks no such fit question would wait for ever: after twenty seconds the turn is let go and it fails below.
+  const fitOrder: string[] = [], fitAnswered = new Set<string>(), early = new Set<string>(), duringResearch: string[] = []
+  let letGo!: () => void, released = false, held = false, byTimer = false
+  const researchHeld = new Promise<void>(resolve => { letGo = () => { released = true; resolve() } })
+  const fallback = setTimeout(() => { byTimer = true; letGo() }, 20_000)
+  const w = world({ companies, flatPlan: true })
+  const answer = (value: unknown) => Response.json({ text: JSON.stringify(value), model: CODEX_MODEL, usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } })
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+    const u = new URL(String(input))
+    if (u.pathname === '/health') return Response.json({ ...CONTRACT, codex_test: true, qualify: 'v1' })
+    const b = u.hostname === 'hermes.fixture.test' ? JSON.parse(String(init?.body)) as { prompt: string; response_kind: string } : null
+    const company = b?.prompt.includes('\nORGANISATION: ') ? JSON.parse(b.prompt.split('\nORGANISATION: ')[1].split('\n')[0]) as string : null
+    if (company && b!.prompt.startsWith('Decide two things')) {
+      fitOrder.push(company)
+      if (fitAnswered.has(fitOrder[0])) duringResearch.push(company)
+      await later(() => fitAnswered.add(company), 20)
+      if (duringResearch[0] === company) letGo()
+      return answer(fitRecord({ competitive_relation: 'end_buyer', area: 'not_stated' }))
+    }
+    if (company && b!.response_kind === 'buyer_qualify') {
+      if (!fitAnswered.has(company)) early.add(company)
+      return answer({ ...match, deciding_quote: `${company} operates an Oakville office for forty staff.` })
+    }
+    if (b?.response_kind === 'buyer_research_turn' && (JSON.parse(b.prompt.split('\nBUYER: ')[1].split('\n')[0]) as { company: string }).company === fitOrder[0]) {
+      held ||= !released
+      await researchHeld
+    }
+    return w.fetch(input as string, init)
+  }) as typeof fetch
+  try {
+    const r = await withEnv({ DAZL_BUYER_FIT_CHECK: undefined, DAZL_CHATGPT_TEST_USERS: 'private', DAZL_SEARCH_RESEARCH_PARALLEL: String(parallel) }, () =>
+      withChatgptTest('private', () => runWithoutAccountSpend('test', () => runHermesDiscovery({ query: 'bakery Oakville', offer: 'Office bakery catering' }, { apiKey: 'fixture', maxUsd: 1, readPage: w.readPage }))))
+    assert.equal(r.stop, 'end_turn', r.note ?? '')
+    assert.equal(byTimer, false, 'a company asked its fit question while the first company\'s research was held')
+    assert.ok(held, 'the first company\'s research turn was held')
+    assert.ok(early.has(fitOrder[0]), 'the first company asked early')
+    assert.ok(early.has(duringResearch[0]), `${duringResearch[0]} asked its qualify question early while the first company's research went on`)
+    assert.equal(r.leads.filter(l => l.proof === 'confirmed' && isShown(l)).length, companies, 'every buyer is still proven')
+  } finally { clearTimeout(fallback); globalThis.fetch = real }
 })
