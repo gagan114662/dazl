@@ -84,7 +84,10 @@ export function decisionSpans(t: Trace, decisions: readonly { url?: string; fate
   const kept = ((t.output?.leads ?? []) as readonly { source_url?: string; review_reason?: string | null }[])
     .map((l, i) => ({ id: `kept:${i}`, url: l.source_url, fate: l.review_reason ? `review:${l.review_reason}` : 'verified' }))
   const ruled = decisions.map((d, i) => ({ id: `decision:${i}`, url: d.url, fate: d.fate })).filter(d => !kept.length || String(d.fate).startsWith('dropped'))
-  return [...kept, ...ruled].map(d => {
+  // Companies cut while sorting were never leads and are not in the report: the 'sorting' step holds their host and reason.
+  const sorted = (t.spans ?? []).filter(s => s.name === 'sorting').flatMap(s => ((obj(s.output).decisions ?? []) as { host?: string | null; reason?: string }[])
+    .map((d, i) => ({ id: `sorted:${s.id}:${i}`, url: d.host ? `https://${d.host}/` : undefined, fate: `dropped:sorting:${d.reason}` })))
+  return [...kept, ...ruled, ...sorted].map(d => {
     const [kind, ...rest] = String(d.fate ?? '').split(':')
     return {
       traceId, spanId: hex(`${t.id}:${d.id}`, 16), parentSpanId: rootId, name: 'lead.decision', kind: 3, startTimeUnixNano: endNs, endTimeUnixNano: endNs,
