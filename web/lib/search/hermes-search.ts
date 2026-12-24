@@ -264,11 +264,14 @@ function askedTogether():()=>Promise<void>{let n=0,open!:()=>void;const both=new
 // Which step each model request belonged to, so one search's requests and cost can be read per step in the log.
 export type StageUse=Record<string,{requests:number;usd:number;input_tokens:number;output_tokens:number}>
 const stageUse=new WeakMap<DiscoverUsage,StageUse>()
+// Admission estimates use the highest observed research price, never an average diluted by cheap answers.
+const researchHighWater=new WeakMap<DiscoverUsage,number>()
 export const stageUsage=(usage:DiscoverUsage):StageUse=>stageUse.get(usage)??{}
 export function addStageUse(usage:DiscoverUsage,stage:string,usd:number,input:number,output:number){
   const all=stageUse.get(usage)??{};stageUse.set(usage,all)
   const s=all[stage]??={requests:0,usd:0,input_tokens:0,output_tokens:0}
   s.requests++;s.usd=Math.round((s.usd+usd)*1e4)/1e4;s.input_tokens+=input;s.output_tokens+=output
+  if(stage==='buyer_research_turn'||stage==='buyer_qualify')researchHighWater.set(usage,Math.max(researchHighWater.get(usage)??0,usd))
 }
 // Whether the gateway offers the qualify question. Asked once per search, before any spend is held, so a gateway
 // without it costs nothing and changes nothing (the research runs exactly as before).
@@ -1013,6 +1016,9 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const active=new Set<Promise<void>>();let agentFailure:unknown=null,fitChecks=0,fitRuledOut=false,speculating:number|null=null
     // The questions each company's research has asked: those still running, and every one that has ended.
     const researching=new Map<number,()=>number>(),researchQuestions:number[]=[]
+    // #2608: settled by every research answer. A priced search prices a question by the research answers it has, so the first one can make
+    // room for the next company long before any company is done (admissionRoom waits on it beside the companies being researched).
+    let answerArrived=()=>{},nextAnswer=new Promise<void>(resolve=>{answerArrived=resolve})
     // One company whose research breaks (a page or an answer that never came) is skipped and the search goes on with the
     // others. The whole search stops only when it was stopped, reached its spending limit, or every company so far broke.
     let researchBroke=0,researchDone=0
@@ -1150,7 +1156,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       void live.checking(found)
       // Counted when the answer arrives, as usage.requests is, so a question still in flight is held for and never counted twice.
       let questions=0
-      const answered=<T,>(reply:Promise<T>)=>reply.then(value=>{questions++;return value})
+      const answered=<T,>(reply:Promise<T>)=>reply.then(value=>{questions++;const arrived=answerArrived;nextAnswer=new Promise<void>(resolve=>{answerArrived=resolve});arrived();return value})
       researching.set(candidate,()=>questions)
       const task:Promise<void>=researchBuyer(lead,{location:plan.location,offer:input.offer??null,roles:plan.buyer_contacts,customer_kinds:plan.buyer_types,brief:target,...(plan.rival_types.length?{rival_kinds:plan.rival_types}:{})},{
         vacancyPatterns, localCompanies: plan.localCompanies, ...(plan.reading ? { reading: plan.reading } : {}),
@@ -1206,18 +1212,23 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // far, fits in what is left of the limit beside what is held for the companies being researched or waiting, less the worst case
     // of the largest question it may ask (the limit refuses a question that does not fit whole). Otherwise sorting went on while
     // accepted companies waited and spent the money they needed: on staging five companies were accepted and none was researched
-    // to its end. With nothing being researched or waiting, no answer still to come can make room, so the limit itself decides, as
-    // before: one more company or group of pages goes ahead until a question no longer fits.
+    // to its end. Until a research question is answered its price is unknown (planning and sorting answers can cost far more or far
+    // less), so one company finishes first so its growing research prompts price the rest (nextAnswer). With nothing being researched or waiting,
+    // no answer still to come can make room, so the limit itself decides, as before: one more company or group of pages goes ahead
+    // until a question no longer fits.
     const moneyRoom = (each: number, held: number) => {
-      const maxUsd = deps.maxUsd ?? 1, stages = stageUsage(usage)
-      const research = [stages.buyer_research_turn, stages.buyer_qualify].filter(s => !!s)
-      const answered = research.reduce((n, s) => n + s.requests, 0)
-      const perQuestion = answered ? research.reduce((u, s) => u + s.usd, 0) / answered : usage.requests ? usage.usd / usage.requests : 0
+      const maxUsd = deps.maxUsd ?? 1
       // nothing is priced on the flat plan, and an owner account named by the operator has no limit
-      if (!Number.isFinite(maxUsd) || !(perQuestion > 0)) return Infinity
+      if (!Number.isFinite(maxUsd) || !(usage.usd > 0)) return Infinity
+      const idle = backlog || active.size ? 0 : 1
+      // Opening answers cannot price the growing prompts later in a company's research. Finish one company before fan-out.
+      // Later companies still overlap when the remaining money holds their research at the highest observed question price.
+      if (!researchQuestions.length) return idle
+      const perQuestion = researchHighWater.get(usage) ?? 0
+      if (!(perQuestion > 0)) return Infinity
       const largest = modelCostUsd(MODEL, 'x'.repeat(MAX_PROMPT_BYTES + 4096), MAX_TOKENS)   // the worst case analyze sets aside for its largest prompt
       const room = Math.floor((maxUsd - largest - usage.usd - held * perQuestion) / (each * perQuestion))
-      return room > 0 ? room : backlog || active.size ? 0 : 1
+      return room > 0 ? room : idle
     }
     const allowanceRoom = (found: boolean, each: number, held: number) => {
       if (!Number.isFinite(limits.flatPlanQuestions)) return Infinity
@@ -1241,7 +1252,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         const room = Math.min(limits.confirmed - confirmedCount() - backlog - active.size, questionRoom(found))
         if (room > 0) return Math.min(room, acceptLimit - acceptedCount)
         if (backlog) await starting
-        else if (active.size) await Promise.race(active)
+        else if (active.size) await Promise.race([...active, nextAnswer])
         else return 0
       }
       return 0
