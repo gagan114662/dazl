@@ -131,13 +131,15 @@ const contract = { completion_contract: 'single-anthropic-v1', model: 'claude-so
 // request replaces the composed request whole; kinds is the plan's signal_kinds answer (lib/discover/request-reading.ts). teamHold:
 // the search host says it was asked for the list's pages and sends them only once `until` is settled. progress: the search's lease
 // renewal (deps.onProgress, the runner's renew). named: each company's own page names its owner, Dana Whitlock, and not their
-// address, and the research of each company names her from it.
+// address, and the research of each company names her from it. outageAfter: the gateway's answer for a plan that could not answer
+// (ops/hermes_buyer_gateway.py: 502 completion_unavailable) to every research turn after that many have named her.
 // A listed company's own page that names its owner and prints no address.
 const ownPage = (url: string) => `${recorded.rows.find(r => r.website && new URL(String(r.website)).hostname === new URL(url).hostname)?.name ?? 'The business'} is run by its owner, Dana Whitlock, from its own buildings.`
-async function search(town: string, { list = true, rows = recorded.rows, planFails = false, query = 'Property managers', readyAfter = Infinity, request = '', kinds = undefined as unknown, team = false, gatewayTeam = null as boolean | null, teamSites = 6, flatPlan = false, teamHold = null as { asked: () => void; until: Promise<void> } | null, progress = undefined as (() => void) | undefined, named = false } = {}) {
+async function search(town: string, { list = true, rows = recorded.rows, planFails = false, query = 'Property managers', readyAfter = Infinity, request = '', kinds = undefined as unknown, team = false, gatewayTeam = null as boolean | null, teamSites = 6, flatPlan = false, teamHold = null as { asked: () => void; until: Promise<void> } | null, progress = undefined as (() => void) | undefined, named = false, outageAfter = Infinity } = {}) {
   let webSearches = 0, pages = 0, saved: CompanyList | null = null, savedBeforeResearch = false
   const teamModels = new Set<string>(), teamSaved: { website: string; people: { name: string; email: string | null }[] }[] = []
   const asked: Record<string, number> = {}, researched = new Set<string>(), opened: string[] = [], research: string[] = []
+  let namedTurns = 0
   const original = globalThis.fetch
   globalThis.fetch = async (input, init) => {
     const u = new URL(String(input))
@@ -178,6 +180,7 @@ async function search(town: string, { list = true, rows = recorded.rows, planFai
     const prompt = String(body.prompt)
     if (named && kind === 'buyer_research_turn' && prompt.startsWith('Decide two things')) return say({ action: 'finish', queries: null, url: null, domain: null, record: { competitive_relation: 'end_buyer', located_in: town.split(',')[0], area: null, primary_business_quote: null } })
     if (named && kind === 'buyer_research_turn' && prompt.includes('BUYER: ')) {
+      if (namedTurns++ >= outageAfter) return Response.json({ error: 'completion_unavailable' }, { status: 502 })
       const buyer = JSON.parse(prompt.split('BUYER: ')[1]!.split('\n')[0]!) as { company: string; evidence_url: string }
       const quote = ownPage(buyer.evidence_url)
       return say({ action: 'finish', queries: null, url: null, domain: null, record: { canonical_company: buyer.company, domain: new URL(buyer.evidence_url).hostname.replace(/^www\./, ''), person: 'Dana Whitlock', title: 'Owner', person_source_url: buyer.evidence_url, email: null, email_source_url: null, evidence_url: buyer.evidence_url, evidence_quote: quote, signal: quote, why: quote, competitive_relation: 'end_buyer', status: 'complete' } })
@@ -231,6 +234,13 @@ test('a lead whose research named the person the team read checked takes their p
   assert.ok(joined.length >= 1 && unread.length >= 1, `named leads with a team read: ${joined.length}, without: ${unread.length}`)
   for (const l of joined) assert.deepEqual([l.email, l.email_source_url], [`dana@${l.domain}`, read.get(l.domain!)], l.company)
   for (const l of unread) assert.equal(l.email, null, l.company)
+  // A search whose research service stops answering keeps the leads it confirmed, and they take the address too.
+  const stopped = await search('Stopped Town, Ontario, Canada', { team: true, named: true, outageAfter: 12 })
+  assert.equal(stopped.result.failure?.message, 'research_interrupted')
+  const kept = new Map(stopped.teamSaved.map(r => [new URL(r.website).hostname.replace(/^www\./, ''), r.website]))
+  const confirmed = stopped.result.leads.filter(l => l.person === 'Dana Whitlock' && kept.has(l.domain!))
+  assert.ok(confirmed.length >= 1, `confirmed leads with a team read: ${confirmed.length}`)
+  for (const l of confirmed) assert.deepEqual([l.email, l.email_source_url], [`dana@${l.domain}`, kept.get(l.domain!)], l.company)
 })
 
 // Searches that die mid-run (#2259): the search renews its lease (deps.onProgress) at each step of its research, and once that is

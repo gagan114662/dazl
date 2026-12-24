@@ -67,3 +67,16 @@ test('an address that carries nothing of the person\'s name is not joined', () =
   const lead = { ...researched('Rosa Lindqvist', 'Office Manager'), company: 'Lindqvist Dental', domain: 'lindqvistdental.example' } as CheckedLead
   assert.equal(withTeamEmail(lead, new Map([['lindqvistdental.example', row!.people]])).email, null)
 })
+
+// Two people the pages name alike (a founder and his son), each with his own address: the lead's "Peter Lund" may be either.
+test('a name two listed people share takes neither address', () => {
+  const firm = listedSite({ company_id: 'c3', name: 'Lund & Lund', website: 'https://lundandlund.example/', status: 'read', pages: [
+    { url: 'https://lundandlund.example/contact/', kind: 'contact', html: `<html><body><h1>Contact</h1>
+<p>PETER LUND Founding Partner Email: <a href="mailto:plund@lundandlund.example">plund@lundandlund.example</a> Phone: 416-555-0101</p>
+<p>PETER J. LUND Partner Email: <a href="mailto:pjlund@lundandlund.example">pjlund@lundandlund.example</a> Phone: 416-555-0102</p></body></html>` }] })!
+  const [row] = readTeamAnswer(['person | 1 | PETER LUND | Founding Partner | plund@lundandlund.example',
+    'person | 1 | PETER J. LUND | Partner | pjlund@lundandlund.example'].join('\n'), [firm])
+  assert.deepEqual(row!.people.map(p => p.email), ['plund@lundandlund.example', 'pjlund@lundandlund.example'], 'the team read keeps each one\'s own')
+  const lead = { ...researched('Peter Lund', 'Partner'), company: 'Lund & Lund', domain: 'lundandlund.example' } as CheckedLead
+  assert.equal(withTeamEmail(lead, new Map([['lundandlund.example', row!.people]])).email, null)
+})
