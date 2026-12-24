@@ -761,9 +761,10 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
   const sourcingSignal = deps.signal ? AbortSignal.any([deps.signal, interrupted]) : interrupted
   let qualifyState: QualifyState | null = null
   let marketPlan: MarketPlan | null = null, marketsOverLimit = false
+  let reading: RequestReading | undefined
   // How the company-picking step went, so a search that ends with no companies says why (run report discover.sorting).
   const sorting: SortingCounts = { batches: 0, unreadable: 0, proposed: 0, off_list: 0, accepted: 0, cut: {} }
-  const result = (leads: CheckedLead[], stop: 'end_turn' | 'error', note: string | null, pages: string[] = [], failure?: Error): HermesDiscoveryRun => ({ leads, usage, stop, note, pages, ...(qualifyState ? { qualify: qualifyState } : {}), ...(marketPlan ? { markets: marketPlan.markets.map(market => ({ ...market })) } : {}), ...(marketsOverLimit || marketPlan?.markets.some(market => !market.queries || !market.answered) ? { markets_unsearched: true as const } : {}), ...(sorting.batches || sorting.unreadable ? { sorting: { ...sorting, cut: { ...sorting.cut } } } : {}), usd: usage.usd, searches: usage.searches, requests: usage.requests, passes: recovery?.second_queries ? 2 : usage.searches ? 1 : 0, ...(recovery ? { recovery } : {}), enriched: 0, emailDropped: 0, model: MODEL, ...(failure ? { failure } : {}) })
+  const result = (leads: CheckedLead[], stop: 'end_turn' | 'error', note: string | null, pages: string[] = [], failure?: Error): HermesDiscoveryRun => ({ leads, usage, stop, note, pages, ...(qualifyState ? { qualify: qualifyState } : {}), ...(marketPlan ? { markets: marketPlan.markets.map(market => ({ ...market })) } : {}), ...(reading ? { reading: { ...reading } } : {}), ...(marketsOverLimit || marketPlan?.markets.some(market => !market.queries || !market.answered) ? { markets_unsearched: true as const } : {}), ...(sorting.batches || sorting.unreadable ? { sorting: { ...sorting, cut: { ...sorting.cut } } } : {}), usd: usage.usd, searches: usage.searches, requests: usage.requests, passes: recovery?.second_queries ? 2 : usage.searches ? 1 : 0, ...(recovery ? { recovery } : {}), enriched: 0, emailDropped: 0, model: MODEL, ...(failure ? { failure } : {}) })
   try {
     const agentMode=process.env.DAZL_BUYER_RESEARCH_AGENT!=='0'
     // The search's own spending limit refused a question (budgetRefusal). From then on nothing new is started: no further group
@@ -799,6 +800,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       .catch(error => { console.warn(JSON.stringify({ type: 'company_list_failed', job_id: deps.jobId, reason: error instanceof Error && /^[a-z_]{1,60}$/.test(error.message) ? error.message : 'failed' })); return [] })
     const plan = await planBuyers(input.query, input.offer ?? null, deps.signal, usage, deps.maxUsd ?? 1,
       pending => { pendingVenues = pending }, input.location,input.market,(input.skip??[]).slice(0,24),input.criteria,target)
+    reading = plan.reading
     // Who buys, as this search worked it out, for the business profile. Never a reason for the search to fail.
     try{await deps.onPlan?.({buyer_types:plan.buyer_types,buyer_contacts:plan.buyer_contacts,location:plan.location})}catch{console.warn(JSON.stringify({type:'buyer_profile_not_saved',job_id:deps.jobId}))}
     console.info(JSON.stringify({type:'buyer_search_plan',job_id:deps.jobId,planning_ms:Date.now()-pickedUp,buyer_types:plan.buyer_types.length,rival_types:plan.rival_types.length,queries:plan.search_queries.length}))
