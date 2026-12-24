@@ -267,8 +267,11 @@ const ownPost = hit(blog.url, blog.title, 'Fieldcrew raises $10M in Series A fun
 const announcedPick = { signal: announced, evidence_quote: announced, evidence_url: blog.url, signal_date: null }
 
 test('#2250 the dated-sign look reads the buyer\'s own pages before other websites\' pages that name it', async t => {
-  const { lead, reads, asked } = await research(t, announcedPick, blog, { found: [...listings, ownPost] })
-  assert.deepEqual(reads.filter(u => [...listings, ownPost].some(h => h.url === u)), [blog.url, listings[0].url, listings[1].url],
+  // A namesake's longer host that contains the buyer's is another website: it keeps its place in the search's order.
+  const namesake = hit('https://fieldcrew.example.au/blog/fieldcrew-raises-a-10m-series-a', 'Fieldcrew raises $10M', 'Fieldcrew raises $10M in Series A funding')
+  const found = [namesake, ...listings, ownPost]
+  const { lead, reads, asked } = await research(t, announcedPick, blog, { found })
+  assert.deepEqual(reads.filter(u => found.some(h => h.url === u)), [blog.url, namesake.url, listings[0].url],
     'its own page first, then other websites in the order the search gave them, three reads in all')
   assert.equal(asked.length, 1)
   assert.deepEqual([lead.evidence_url, lead.evidence_quote, lead.date, lead.date_on_page], [blog.url, announced, '2026-03-25', true])
