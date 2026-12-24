@@ -201,7 +201,7 @@ async function runCase(cwd: string, commit: string, entry: MatrixCase, cap: numb
 
 async function main() {
   const [base, candidate, baseBundle, candidateBundle, ids] = process.argv.slice(2)
-  if (process.env.CI || !base || !candidate || !sha(base) || !sha(candidate) || base === candidate || !baseBundle || !candidateBundle || !ids || process.argv.length !== 7)
+  if (process.env.CI || process.env.GITHUB_ACTIONS || !base || !candidate || !sha(base) || !sha(candidate) || base === candidate || !baseBundle || !candidateBundle || !ids || process.argv.length !== 7)
     throw new Refusal('usage, never in CI: staging-benchmark.mts BASE_SHA PR_SHA BASE_ARTIFACT PR_ARTIFACT CASE_ID[,CASE_ID...]')
   if (onDazlBox()) throw new Refusal('refused_on_dazl_box: run the matched staging benchmark on another Linux server or a Mac')
   const source = await readFile(join(repo, 'bench/prompts.json'), 'utf8')

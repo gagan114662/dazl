@@ -1,6 +1,6 @@
 // #2684: the matched staging benchmark runs on a Linux server on the operator's Claude subscription, with no Mac, no Codex and no API
 // key. Each case starts the runner the way an operator does, beside a stand-in `claude` that answers only the two sign-in questions
-// (`--version`, `auth status`) and fails anything else, so no model is ever asked. Its PATH holds no codex.
+// (`--version`, `auth status`) and fails anything else, so no model is ever asked. A stand-in `codex` first on PATH records any call.
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -16,8 +16,10 @@ const subscription = { loggedIn: true, authMethod: 'claude.ai', apiProvider: 'fi
 function start(t: TestContext, login: object, env: Record<string, string> = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dazl-bench-claude-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const asked = join(dir, 'asked'), cli = join(dir, 'claude'), bin = join(dir, 'bin')
+  const asked = join(dir, 'asked'), cli = join(dir, 'claude'), bin = join(dir, 'bin'), codexAsked = join(dir, 'codex-asked')
   mkdirSync(bin)
+  writeFileSync(join(bin, 'codex'), `#!/bin/sh\necho "$*" >> '${codexAsked}'\nexit 3\n`)
+  chmodSync(join(bin, 'codex'), 0o755)
   writeFileSync(cli, `#!/bin/sh\necho "$*" >> '${asked}'\ncase "$1" in\n  --version) echo '2.1.3 (Claude Code)' ;;\n  auth) echo '${JSON.stringify(login)}' ;;\n  *) exit 3 ;;\nesac\n`)
   chmodSync(cli, 0o755)
   // Each build is a tarball whose checksum file does not match it, so a run that gets past the sign-in stops at the first build check.
@@ -31,6 +33,7 @@ function start(t: TestContext, login: object, env: Record<string, string> = {}) 
   const run = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', runner, 'a'.repeat(40), 'b'.repeat(40), ...bundles, caseId], {
     cwd: web, encoding: 'utf8', timeout: 60_000,
     env: { NODE_ENV: 'test', PATH: `${bin}:/usr/bin:/bin`, HOME: dir, TMPDIR: dir, USER: 'bench', DAZL_BENCH_CLAUDE_CLI: cli, ...env } })
+  assert.equal(existsSync(codexAsked), false, 'Codex is never asked')
   return { status: run.status, stdout: run.stdout, stderr: run.stderr.trim(), asked: existsSync(asked) ? readFileSync(asked, 'utf8').trim().split('\n') : [] }
 }
 
@@ -54,10 +57,12 @@ test('A Claude CLI signed in with an API key is refused: no API fallback', t => 
 })
 
 test('CI is still refused, before the Claude CLI is asked anything', t => {
-  const run = start(t, subscription, { CI: 'true' })
-  assert.equal(run.status, 1)
-  assert.match(run.stderr, /^usage\b/)
-  assert.deepEqual(run.asked, [])
+  for (const ci of ['CI', 'GITHUB_ACTIONS'].map(name => ({ [name]: 'true' }))) {
+    const run = start(t, subscription, ci)
+    assert.equal(run.status, 1, JSON.stringify(ci))
+    assert.match(run.stderr, /^usage\b/)
+    assert.deepEqual(run.asked, [])
+  }
 })
 
 test('The dazl production and staging box is refused, before the Claude CLI is asked anything', t => {

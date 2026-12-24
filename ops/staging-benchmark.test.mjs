@@ -100,6 +100,14 @@ test('Matched staging runner uses the Claude subscription route only', () => {
   assert.match(runner, /provider: 'claude'/)
   assert.match(runner, /mode: 'claude-cli'/)
   assert.doesNotMatch(runner, /cliTurn|codexCommand|signedIn|provider: 'openai'|mode: 'chatgpt-codex-cli'|process\.platform/)
+  // The runner installs dependencies, so it must refuse at least every box path the deploy script refuses, and the
+  // environment may only add paths.
+  const deploy = readFileSync(new URL('./staging/deploy.sh', import.meta.url), 'utf8')
+  const boxPaths = deploy.match(/^BOX_MARKERS=\$\{DAZL_BOX_MARKERS:-([^}]+)\}$/m)?.[1].split(/\s+/) ?? []
+  assert.ok(boxPaths.length >= 4)
+  const listed = runner.match(/^const boxMarkers = \[([^\]]+)\]$/m)?.[1] ?? ''
+  for (const path of boxPaths) assert.ok(listed.includes(`'${path}'`), path)
+  assert.match(runner, /\[\.\.\.boxMarkers, \.\.\.\(process\.env\.DAZL_BOX_MARKERS \?\? ''\)/)
   const docs = readFileSync(new URL('../bench/README.md', import.meta.url), 'utf8')
   const matched = docs.split('## Matched staging runs')[1]?.split('## Personal ChatGPT QA')[0] ?? ''
   assert.match(matched, /owner’s Claude subscription/)
