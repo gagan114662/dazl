@@ -480,10 +480,10 @@ test('#2562: a stop request after "all set" still suppresses, and a typed apostr
   for (const t of ["We're all set for Tuesday at 2.", "Don't hesitate to call me.", "Don't follow up until January, we are busy."]) assert.ok(!['opt_out', 'negative'].includes(classify2565(t)), t)
 })
 
-// #2562, the general case: no-wording beside a concrete meeting or a hand-on to a colleague is not the reply's answer.
+// #2562, the general case: no-wording beside a concrete meeting is not the reply's answer.
 // The old and the new reader were run side by side on these made-up replies (written before the rule); the new one is
 // kept because it stops no fewer plain no's or opt-outs and suppresses none of the acceptances (the old one: all 16).
-test('#2562 no-wording beside a meeting time, an invite or a hand-on is held for a person; plain no\'s and opt-outs still stop', () => {
+test('#2562 no-wording beside a meeting time or a requested call is held for a person; plain no\'s and opt-outs still stop', () => {
   const acceptsWithNoWording = [
     "Thursday at 2 works. I'll pass this along to my co-founder so she can join.",
     'Happy to meet. I have to decline Tuesday, but Thursday at 2 works.',
@@ -515,9 +515,11 @@ test('#2562 no-wording beside a meeting time, an invite or a hand-on is held for
     'No thanks, we work with someone already. Have a good Friday.', 'Not interested at 2pm or any other time.',
   ]
   for (const t of plainNo) assert.equal(classify2565(t), 'negative', t)
-  // handing the email on is not a no either; a meeting turned down ("don't call", "doesn't work") is still one
-  for (const t of ["I'll pass this along to our CTO.", "We'll pass it on to the right team."]) assert.equal(classify2565(t), 'uncertain', t)
-  for (const t of ["I'll pass this time.", "Not interested. Don't call tomorrow.", "I have to decline Tuesday; Thursday doesn't work either.", "Please don't book Thursday, not interested."])
+  // a meeting turned down, past or only mentioned beside a no is not one (the last five found in review)
+  for (const t of ["I'll pass this time.", "Not interested. Don't call tomorrow.", "I have to decline Tuesday; Thursday doesn't work either.",
+    "Please don't book Thursday, not interested.", "No thanks, and don't send an invite for Friday.", 'Not interested. We had a call on Monday and decided no.',
+    'Not interested. Our last demo on Friday was enough.', 'No thanks, I will not be at the meeting on Monday', 'Not interested. Call me at 5 and I will tell you why.',
+    "No thanks, Thursday at 2 won't work and nothing will."])
     assert.equal(classify2565(t), 'negative', t)
   for (const t of ['Please unsubscribe me.', 'Remove me from your list.', 'Stop emailing me.', 'Take me off your list, not interested.',
     'Do not contact me again.', "We're all set, please don't follow up", 'Unsubscribe. Thursday or any other day.']) assert.equal(classify2565(t), 'opt_out', t)

@@ -106,18 +106,19 @@ const NEGATIVE = words([
   'geen interesse', 'niet ge[ïi]nteresseerd',
 ])
 // No-wording that is not the reply's answer (#2562): beside a concrete meeting ("I have to decline Tuesday, but Thursday
-// at 2 works", "No thanks needed, Tuesday at 2 is booked") or a hand-on to a colleague ("I'll pass this along to our
-// partner") it is held for a person and suppresses nothing. Concrete means a day or clock time in the same sentence as a
-// booking word, or a call, meeting or demo being arranged. Warm words alone ("let's talk next year", "call me if that
-// changes") are not a meeting, so an explicit rejection beside them is still a no. English wording only.
+// at 2 works", "No thanks needed, Tuesday at 2 is booked") it is held for a person and suppresses nothing. Concrete
+// means a day or clock time in the same sentence as a word that books it, with no "not" between them or just before,
+// or a call, meeting or demo being asked for. A past or turned-down meeting ("we had a call on Monday", "Thursday
+// doesn't work") and warm words alone ("let's talk next year", "call me if that changes") are not one, so an explicit
+// rejection beside them is still a no. English wording only.
 const WHEN = '(?:mon|tues|wednes|thurs|fri|satur|sun)day|tomorrow|the \\d{1,2}(?:st|nd|rd|th)|at \\d{1,2}(?::\\d{2})?|\\d{1,2}(?::\\d{2})? ?[ap]\\.?m\\.?|\\d{1,2}:\\d{2}'
-const SAME_SENTENCE = '[^.!?\\n]{0,40}?'
+const NOT = "(?:\\p{L}+n't|not|never|cannot|dont|cant|wont|doesnt|didnt|isnt|wouldnt|couldnt)(?![\\p{L}])"
+// one sentence, at most 40 characters, with no "not" in it
+const SPAN = `(?:(?!(?<![\\p{L}])${NOT})[^.!?\\n]){0,40}?`
 const NEXT_STEP = words([
-  `(?:${WHEN})(?![\\p{L}\\p{N}])${SAME_SENTENCE}(?<![\\p{L}\\p{N}])(?<!(?:n'?t|not|never) )(?:works?|work for|is fine|is booked|suits)`,
-  `(?<!(?:n'?t|not|never) )(?:book(?:ed)?|invite|call|meet(?:ing)?|demo|see you|grab)(?![\\p{L}\\p{N}])${SAME_SENTENCE}(?<![\\p{L}\\p{N}])(?:${WHEN})`,
-  "(?:let'?s (?:just )?(?:set up|book|schedule|do|have)|(?:i|we)'?d (?:like|love|take)|would (?:like|love)) an? (?:[\\p{L}\\p{N}-]+ )?(?:call|meeting|demo|chat)",
-  '(?:pass(?:ed|ing)?|forward(?:ed|ing)?) (?:this|it|that|your \\p{L}+|the \\p{L}+) (?:(?:along|on|over) )?to',
-  'pass(?:ed|ing)? (?:this|it|that) along',
+  `(?:${WHEN})(?![\\p{L}\\p{N}])${SPAN}(?<![\\p{L}\\p{N}])(?:works?|work for|is fine|is booked|suits)`,
+  `(?<!${NOT}\\s(?:\\p{L}+\\s){0,3})(?:book|invite|see you|grab|happy to meet)(?![\\p{L}\\p{N}])${SPAN}(?<![\\p{L}\\p{N}])(?:${WHEN})`,
+  "(?:let'?s (?:just )?(?:set up|book|schedule|do|have)|\\p{L}+'d (?:like|love|take)|would (?:like|love)) an? (?:[\\p{L}\\p{N}-]+ )?(?:call|meeting|demo|chat)",
 ])
 // Might be an opt-out or a no, might not: a person reads it. "We're all set" and "I'm good" decline and also accept a
 // meeting ("all set for Tuesday at 2", #2562), so they hold the thread and suppress nothing.
