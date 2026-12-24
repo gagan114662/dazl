@@ -43,6 +43,10 @@ export function migrateMemory(db: Database.Database): void {
       updated_at  INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER))
     );
   `)
+  // #2591: the replies the workspace asked its search memory to forget (lib/hermes/memory.ts). Postgres:
+  // lib/db/migrations/pg/0104_tenant_memory_forgotten_replies.sql.
+  const columns = db.prepare('PRAGMA table_info(tenant_memory)').all() as { name: string }[]
+  if (!columns.some(c => c.name === 'forgotten_replies')) db.exec("ALTER TABLE tenant_memory ADD COLUMN forgotten_replies TEXT NOT NULL DEFAULT '[]'")
 }
 
 const clean = (v: unknown, max: number, field: string): string => {

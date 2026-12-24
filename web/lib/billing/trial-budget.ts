@@ -439,6 +439,9 @@ export const failedUncharged = (r: LedgerRow) => !isRead(r) && settled(r) && r.s
 // counted as money (reservationCost), on the account and on the day. Mirrored by lib/scan/trial.ts TRIAL_USED_SQL.
 const givenBack = (r: LedgerRow) => r.status === 'done' && r.given_back_at !== null && r.given_back_at !== undefined
 export const releasedBeforeCost = (r: LedgerRow) => !isRead(r) && settled(r) && (stoppedEmpty(r) || failedUncharged(r) || givenBack(r))
+// #2340: what one Dazl-paid search did to the account's count, by the rule ledger() counts attempts with: until its run has settled it
+// holds its place ('settling'); then it is given back (releasedBeforeCost) or used. Settings > Plan names it beside each search.
+export const freeSearchUse = (r: LedgerRow): 'settling' | 'given_back' | 'used' => !settled(r) ? 'settling' : releasedBeforeCost(r) ? 'given_back' : 'used'
 // GetFoolish/dazl-qa#48: a search that was refused before it ran gives its place and its reserve back (releasedBeforeCost), so
 // nothing above ever stops it being started again. This is its own limit: once the account's last RELEASED_ATTEMPTS_PER_DAY
 // free searches admitted today were ALL given back at no cost, the next one is refused until the next platform day

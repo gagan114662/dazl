@@ -11,6 +11,7 @@ import {accountHost} from '../scan/company-identity.ts'
 import {dateMentions,eventYears} from '../scan/date-in-text.ts'
 import {companyOnPage,isShown,quoteOnPage,wholeLineStatement,wholeStatementOnPage,type CheckedLead,type Qualification} from '../discover/check.ts'
 import type {SeenPage} from '../discover/agent.ts'
+import {withEarlierCopy} from '../discover/page-copies.ts'
 import {evidenceExcerpt,nonSalesMailbox,verifyBuyerEvidence} from './hermes-verify.ts'
 import {requestRules} from '../discover/request-rules.ts'
 import type {RequestReading} from '../discover/request-reading.ts'
@@ -590,7 +591,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   if(unreadable.has(url))return null
   let page=await deps.read(url).catch(()=>null)
   if(!page?.text&&deps.readHard&&hardHost){let host='';try{host=new URL(url).hostname}catch{/* not a web address */}if(host&&sameWebsite(host,hardHost)&&hardReads<4){hardReads++;page=await deps.readHard(url).catch(()=>null);if(page?.text)deps.note?.({read_hard:true})}}
-  if(page?.text){readOrder.push(url);const old=pages.get(url);pages.set(url,{...page,search_title:old?.search_title??old?.title??undefined,search_snippet:old?.search_snippet});reads++;if(isPeoplePage(url))teamReads++}
+  if(page?.text){readOrder.push(url);const old=pages.get(url);pages.set(url,withEarlierCopy({...page,search_title:old?.search_title??old?.title??undefined,search_snippet:old?.search_snippet},old));reads++;if(isPeoplePage(url))teamReads++}
   if(!page?.text)unreadable.add(url)
   return page
  }
