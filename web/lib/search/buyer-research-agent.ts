@@ -740,6 +740,8 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
  // the seller's offer, the customers it wants and the kinds it never approaches: MATCH, NO or UNSURE, a 0-100 score and the one
  // sentence that decides it. A company scoring under QUALIFY_BAR is cut before any contact research, but only when that sentence
  // is printed on a page read for it: an unbacked, unreadable or missing answer changes nothing (UNKNOWN is never guessed).
+ // Fit, including its own-site check, kept this company. Release its speculative reservation before qualification.
+ deps.note?.({fit_kept:true})
  if(deps.qualify){
   const read=qualifyRead()
   if(ahead&&ahead.read.map(p=>p.url).join('\n')!==read.map(p=>p.url).join('\n'))await drop()

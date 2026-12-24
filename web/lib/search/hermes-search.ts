@@ -1010,7 +1010,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const cache=new Map<string,Promise<SeenPage|null>>()
     const readOnce=(url:string)=>{if(!cache.has(url))cache.set(url,Promise.resolve().then(async()=>{await pulse();const page=await read(url);await pulse();return page}).catch(()=>null));return cache.get(url)!}
     const checked:CheckedLead[]=[]
-    const active=new Set<Promise<void>>();let agentFailure:unknown=null,fitChecks=0,fitRuledOut=false
+    const active=new Set<Promise<void>>();let agentFailure:unknown=null,fitChecks=0,fitRuledOut=false,speculating:number|null=null
     // The questions each company's research has asked: those still running, and every one that has ended.
     const researching=new Map<number,()=>number>(),researchQuestions:number[]=[]
     // One company whose research breaks (a page or an answer that never came) is skipped and the search goes on with the
@@ -1163,9 +1163,10 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         mx:async domain=>(await resolver.resolveMx(domain)).length>0,
         initialEvidence:indexed?[{url:indexed.url,title:indexed.title,search_title:indexed.title,search_snippet:indexed.snippet,text:null,page_age:null}]:[],
         // #2607: a qualify question asked early is spent for nothing on a company its fit answer rules out (the note fit_check), and
-        // a search that spends its limit would research fewer companies. Once one is ruled out, this search asks no more early.
-        publish:publishOnce,progress:pulse,signal:deps.signal,outOfBudget,spare:()=>!fitRuledOut&&gatewayRoom(),
-        note:event=>{if(event.fit_check)fitRuledOut=true;console.info(JSON.stringify({type:'buyer_research_note',job_id:deps.jobId,candidate,...noteCounts(event)}))},
+        // a search that spends its limit would research fewer companies. Reserve just one until its fit keeps the company; once
+        // any company is ruled out, this search asks no more early. Failed research releases its own reservation on settlement.
+        publish:publishOnce,progress:pulse,signal:deps.signal,outOfBudget,spare:()=>{if(fitRuledOut||speculating!==null||!gatewayRoom())return false;speculating=candidate;return true},
+        note:event=>{if(event.fit_check)fitRuledOut=true;if(event.fit_kept&&speculating===candidate)speculating=null;console.info(JSON.stringify({type:'buyer_research_note',job_id:deps.jobId,candidate,...noteCounts(event)}))},
       }).then(lead=>{researchDone++;void live.done(found,lead.proof==='confirmed'&&isShown(lead));if(merged.has(lead))return;checked.push(lead);console.info(JSON.stringify({type:'buyer_research_done',job_id:deps.jobId,candidate,reason:lead.contact_research?.reason??null,saved:lead.proof==='confirmed'&&isShown(lead),contact:!!lead.person&&!!(lead.email||lead.linkedin_url),turns:lead.contact_research?.turns??null,pages_read:lead.contact_research?.pages_read??null,team_pages_read:lead.contact_research?.team_pages_read??null,person:!!lead.person,titled:!!lead.title,proof:lead.proof??null,quote_on_page:lead.quote_on_page??null,signal_seen:lead.signal_seen??null,claim_lacks:Array.isArray(lead.claim_lacks)?lead.claim_lacks.length:null}))}).catch(error=>{
         void live.done(found,false)
         if(error instanceof CompletionRejected){console.warn(JSON.stringify({type:'buyer_research_unavailable',job_id:deps.jobId,candidate,status:error.status}));return}
@@ -1175,7 +1176,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         researchBroke++
         console.warn(JSON.stringify({type:'buyer_research_failed',job_id:deps.jobId,candidate,broke:researchBroke,done:researchDone}))
         if(researchBroke>=RESEARCH_BROKE_STOP&&!researchDone)agentFailure??=error
-      }).finally(()=>{active.delete(task);researching.delete(candidate);researchQuestions.push(questions);researchLast=Date.now()})
+      }).finally(()=>{if(speculating===candidate)speculating=null;active.delete(task);researching.delete(candidate);researchQuestions.push(questions);researchLast=Date.now()})
       active.add(task)
     }
     let successfulBatches=0,parsedCount=0,acceptedCount=0
