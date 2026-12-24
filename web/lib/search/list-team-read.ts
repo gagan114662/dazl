@@ -2,12 +2,16 @@
 // own, with each company's people shown in the search as soon as its answer is checked. The search host reads the websites
 // (ops/list_pages.py, through ops/company_pages.py) and sends each company's pages as they are read; the small model reads them a
 // few companies to a question; every name and address is checked here against those pages; the checked people go back to the
-// search host, which shows them beside their company in the list (company-list.tsx) and keeps them for the contact crawler.
+// search host, which shows them beside their company in the list (company-list.tsx) and keeps them for the contact crawler, and a
+// lead whose research named one of them takes the address kept for them (withTeamEmail).
+import type { CheckedLead } from '../discover/check.ts'
+import { samePerson } from '../discover/enrich.ts'
 import { SpendRefused } from '../llm/spend-guard.ts'
-import { accountHost } from '../scan/company-identity.ts'
+import { isGenericInbox, nameBound } from '../outreach/generic-inbox.ts'
+import { accountHost, accountSite } from '../scan/company-identity.ts'
 import { htmlToText } from '../scan/fetch-page.ts'
 import { searchHost } from './company-base.ts'
-import { readTeams, type TeamAsk, type TeamCompany, type TeamRead } from './team-read.ts'
+import { letters, readTeams, type TeamAsk, type TeamCompany, type TeamPerson, type TeamRead } from './team-read.ts'
 
 export const LIST_READ_MOST = 1000
 // Questions asked at once when the caller does not say. A search asks as many as the gateway has slots and holds each until a
@@ -79,7 +83,7 @@ export type ListAsk = (prompt: string, companies: TeamCompany[], stop: AbortSign
  *  (a refused budget or an unknown charge), when a question could take it past its share with no other question out, when the
  *  search is stopped or `renew` (the search's lease, every LEASE_RENEW_MS while the read runs) fails, when the host's answer
  *  ends before its last line, or after LONGEST_MS. */
-export async function readListTeams(listId: string, ask: ListAsk, o: { goOn: (error: unknown) => boolean; share?: ReadShare; signal?: AbortSignal; within?: number; most?: number; fetch?: typeof fetch; jobId?: string; together?: number; renew?: () => Promise<void> }): Promise<ListRead> {
+export async function readListTeams(listId: string, ask: ListAsk, o: { goOn: (error: unknown) => boolean; share?: ReadShare; signal?: AbortSignal; within?: number; most?: number; fetch?: typeof fetch; jobId?: string; together?: number; renew?: () => Promise<void>; onPeople?: (website: string, people: TeamPerson[]) => void }): Promise<ListRead> {
   const began = Date.now(), get = o.fetch ?? fetch
   const done: ListRead = { sites: 0, read: 0, with_person: 0, with_email: 0, not_saved: 0, stopped: null, ms: 0 }
   const stop = new AbortController()
@@ -88,6 +92,7 @@ export async function readListTeams(listId: string, ask: ListAsk, o: { goOn: (er
     done.read += rows.length
     done.with_person += rows.filter(r => r.people.length).length
     done.with_email += rows.filter(r => r.emails.length).length
+    for (const r of rows) { const website = companies.get(r.company_id); if (website) o.onPeople?.(website, r.people) }
     try {
       const answer = await get(`${searchHost()}/companies/${listId}/people`, {
         method: 'POST', headers: authorized(), signal: AbortSignal.timeout(10_000),
@@ -147,4 +152,28 @@ export async function readListTeams(listId: string, ask: ListAsk, o: { goOn: (er
     console.info(JSON.stringify({ type: 'company_list_team_read', job_id: o.jobId, ...done }))
   }
   return done
+}
+
+// #2606: the people a list's team read checked, by the host of the website it read (accountHost).
+export type TeamPeople = ReadonlyMap<string, readonly TeamPerson[]>
+const NO_EMAIL_FOUND = new Set(['no_verified_email_or_linkedin', 'linkedin_only_no_verified_work_email'])
+// A lead whose research named a person and found no address of theirs takes the one the team read kept for that same person on the
+// same website: printed whole on a page of the company's own site that names them, and tied to them and nobody else (team-read.ts).
+// Only the address joins; the person, the title and the proof stay the research's. Two people the read lists whose names both match
+// the lead's (Peter Lund and Peter J. Lund) join nothing, whether one, both or neither has an address: the lead's person may be either.
+// Two different addresses for the person join none, whatever their shape.
+// The address must also spell the person's name (nameBound): the final save stores it as their own address, which the lead card shows
+// only then (card.ts discoverContact). One the team read kept only for where it stands, or that carries only their initials, would leave
+// the lead with no address shown.
+export function withTeamEmail(lead: CheckedLead, read: TeamPeople): CheckedLead {
+  if (lead.email || !lead.person || lead.buyer_excluded || lead.request_reply) return lead
+  const host = accountHost(lead.domain), site = accountSite(lead.domain), person = lead.person
+  const named = (host ? read.get(host) ?? [] : []).filter(p => samePerson(person, p.name))
+  if (new Set(named.map(p => letters(p.name))).size !== 1) return lead
+  const found = named.filter(p => !!p.email && !!p.email_source_url && !isGenericInbox(p.email) && accountSite(p.email.split('@')[1]) === site)
+  if (!found.length || new Set(found.map(p => p.email)).size !== 1) return lead
+  const [own] = found
+  if (!nameBound(own!.email!.split('@')[0]!, person)) return lead
+  const reason = lead.contact_research && NO_EMAIL_FOUND.has(lead.contact_research.reason) ? (lead.title ? 'verified_work_email' : 'own_name_email_role_unconfirmed') : null
+  return { ...lead, email: own!.email, email_source_url: own!.email_source_url!, ...(reason ? { contact_research: { ...lead.contact_research!, reason } } : {}) }
 }

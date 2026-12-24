@@ -4,7 +4,7 @@ import {emailsInHtml} from '../scan/emails-in-html.ts'
 import {isGenericInbox} from '../outreach/generic-inbox.ts'
 import {inWideArea,WIDE_AREA_PROMPT} from './wide-area.ts'
 import {sameWebsite,phonesIn,phonesBeside} from './buyer-candidate-filter.ts'
-import {seenUrl} from './seen-url.ts'
+import {pageIdentity,seenUrl} from './seen-url.ts'
 import {isPeoplePage,peoplePageKind} from './people-pages.ts'
 import {companyKey,hasPhrase} from '../scan/evidence.ts'
 import {accountHost} from '../scan/company-identity.ts'
@@ -350,6 +350,8 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
  const rank=(l:CheckedLead)=>(l.proof==='confirmed'&&isShown(l)?4:0)+(l.person&&(l.email||l.linkedin_url)?2:l.person?1:0)
  let qualification:Qualification|null=null
  let reconsider:((site:string)=>Qualification|null)|undefined
+ // The pages the qualify question was asked on: a later question is asked only when a page it would read is not among them.
+ let gradedOn=new Set<string>()
  let previousClaim:CheckedLead|null=null
  let best=lead,bestRecord:Record<string,unknown>|null=null,routeSearched=false,roleSearched=false,peopleSearched=false,signSearched=false
  // The last record whose proof passed and that named a person, verified or not: the one a LinkedIn search for that person re-checks.
@@ -515,7 +517,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   // A shown buyer whose proof carries no day the page states (production 2026-12: 127 of the last 135 leads, most proved by a sentence
   // saying what the company does; 0 of 23 in a new customer's first search on 2026-12-23, whose companies all came from the business list,
   // which holds no events) gets one look for a dated sign of this organisation: one search call of up to two queries, up to three results
-  // whose title or snippet names it, up to two posts its own website's feed lists whose title names it, newest first and within the age
+  // whose title or snippet names it (its own website's first), up to two posts its own website's feed lists whose title names it, newest first and within the age
   // limit for a reason (a search rarely returns them), and the model's pick of one sentence from them. Signs the person reviewed are what the model looks for first; when none is found, a
   // general company sign counts, and what the request's own plan requires is still checked by requestedDatedSign. The usual check
   // decides: only a confirmed proof whose day the page itself states replaces the undated one, and the contact stays as it was verified.
@@ -529,7 +531,14 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
     const site=checked.domain?checked.domain.toLowerCase().replace(/^www\./,''):null
     const [found,posted]=await Promise.all([timed(()=>deps.search(datedSignQueries(checked.company,context.location,context.brief??''))),
      site&&deps.sitePosts?deps.sitePosts(site).catch(()=>[]):Promise.resolve([])]);searches++
-    const searched=found.filter(p=>webUrl(p.url)&&p.url!==checked.evidence_url&&!/linkedin\.com\/in\//i.test(p.url)&&companyOnPage(checked.company,`${p.search_title??p.title??''} ${p.search_snippet??''}`)).slice(0,3)
+    // The buyer's own pages are read first, then other websites in the search's order. A page elsewhere counts only when it names the
+    // buyer's site (ours below): in a replay on production's saved undated leads (2026-12-24), 93 of the 116 pages the look chose were
+    // elsewhere, 9 of them named the buyer's site and none gave a dated sentence, while 20 of 27 buyers had an own page further down that
+    // the look never read. The proof page is never read again, however the search writes its address (www or not, a trailing slash).
+    const onSite=(p:SeenPage)=>{if(!site)return false;try{return sameWebsite(new URL(p.url).hostname,site)}catch{return false}}
+    const proofPage=pageIdentity(checked.evidence_url)
+    const searched=found.filter(p=>webUrl(p.url)&&pageIdentity(p.url)!==proofPage&&!/linkedin\.com\/in\//i.test(p.url)&&companyOnPage(checked.company,`${p.search_title??p.title??''} ${p.search_snippet??''}`))
+     .sort((a,b)=>Number(onSite(b))-Number(onSite(a))).slice(0,3)
     const now=Date.now(),limit=reasonLimitDays(),age=(day:string|null)=>day?(now-Date.parse(`${day}T00:00:00Z`))/86_400_000:NaN
     const own=posted.filter(p=>age(p.date)>=-1&&age(p.date)<=limit&&p.url!==checked.evidence_url&&!searched.some(h=>h.url===p.url)&&companyOnPage(checked.company,p.title))
      .sort((a,b)=>age(a.date)-age(b.date)).slice(0,2)
@@ -577,11 +586,29 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   const site=accountHost(record.domain)
   const listed=lead.listed_site&&accountHost(lead.evidence_url)===lead.listed_site&&(!site||site===lead.listed_site)?lead.listed_site:null
   const ownSite=site&&accountHost(lead.evidence_url)===site&&ownWebsiteAmong(lead.company,context.location.split(',')[0],[lead.evidence_url])===site?site:listed
+  let regraded=false
   if(!qualification&&reconsider&&ownSite&&record.company===lead.company&&record.proof==='confirmed'&&
      isShown(record)&&record.quote_on_page&&!record.buyer_excluded&&!record.proof_check&&!record.unconfirmed_conditions?.length&&
      !record.reason_stale&&record.date_certain!==false){
    const match=reconsider(ownSite)
+   regraded=!!match
    if(match?.verdict==='MATCH'&&match.score>=QUALIFY_BAR)qualification=match
+  }
+  // Still ungraded, though the research confirmed the proof on a page of the company's own website: no page of it could be read when
+  // it was qualified (a business-list company's listed home page can refuse, redirect elsewhere or need a browser), or the sentence
+  // the answer rested on was refused. The question is asked once more on that website's pages read by now (proof page first), when
+  // one of them was not graded before. A first answer the website backs (regraded) stands, whatever it says. As above, only a MATCH
+  // at the bar is kept and nothing is cut, since its contact research is done; the sentence must name the company unless ownSite
+  // shows the website is its own. A failure leaves the record as it is, as the dated-sign lookup's does (a spending refusal is
+  // reported to the search), unless the search was cancelled.
+  if(!qualification&&!regraded&&deps.qualify&&reason!=='verification_unavailable'&&reason!=='research_budget_stopped'&&site&&accountHost(record.evidence_url)===site&&
+     record.company===lead.company&&record.proof==='confirmed'&&isShown(record)&&record.quote_on_page&&!record.buyer_excluded&&!record.proof_check&&
+     !record.unconfirmed_conditions?.length&&!record.reason_stale&&record.date_certain!==false){
+   const read=[...new Set([pages.get(record.evidence_url),...pages.values()])].filter((p):p is SeenPage=>!!p?.text&&accountHost(p.url)===site).slice(0,3)
+   if(read.some(p=>!gradedOn.has(p.url))){
+    const late=await qualifyCompany(lead.company,read,context,deps.qualify,ownSite,deps.vacancyPatterns).catch((e:unknown)=>{if(deps.signal?.aborted)throw e;deps.outOfBudget?.(e);return null})
+    if(late?.verdict==='MATCH'&&late.score>=QUALIFY_BAR)qualification=late
+   }
   }
   let checked:CheckedLead={...record,...(qualification?{qualification}:{}),contact_research:{reason,pages_read:reads,team_pages_read:teamReads,linkedin_match:!!record.linkedin_url,turns}}
   // The telephone numbers this organisation prints: on the pages of its own website that were read, or, with no website known,
@@ -756,6 +783,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   if(ahead&&ahead.read.map(p=>p.url).join('\n')!==read.map(p=>p.url).join('\n'))await drop()
   if(read.length){
    const asking=ahead??qualifying(read)
+   gradedOn=new Set(asking.read.map(p=>p.url))
    asking.go()
    const verdict=answerOf(await asking.verdict),reply=asking.reply()
    if(!verdict&&!own&&reply)reconsider=site=>checkedQualification(lead.company,read,reply,site)

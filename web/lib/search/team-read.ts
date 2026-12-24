@@ -23,7 +23,9 @@ const LONG_LINE = 160
 // text keeps the page's line breaks. kind is the fetcher's name for the page: home, team, about or contact.
 export interface TeamPage { url: string; text: string; kind?: string }
 export interface TeamCompany { id: string; name: string; website: string | null; pages: TeamPage[] }
-export interface TeamPerson { name: string; title: string | null; email: string | null; source_url: string }
+// email_source_url: a page that names the person and prints their address whole, given only beside a kept address. source_url is
+// the page that gives their title, which need not print the address.
+export interface TeamPerson { name: string; title: string | null; email: string | null; source_url: string; email_source_url?: string }
 // One row per company, the shape the accuracy set's scorer reads: every person kept, and every address kept for the company
 // (people's own and its shared inboxes).
 export interface TeamRead { company_id: string; people: TeamPerson[]; emails: string[] }
@@ -46,7 +48,7 @@ const bytes = (text: string) => encoder.encode(text).length
 // Folded for finding printed words: letters and digits only, lower case, marks taken off, and the letters no mark makes written
 // plainly (ø as o, ß as ss), so a name printed in capitals or with a letter the model wrote plainly is still the same name.
 const PLAIN: Record<string, string> = { ß: 'ss', ø: 'o', æ: 'ae', œ: 'oe', ł: 'l', đ: 'd', ð: 'd', þ: 'th', ı: 'i' }
-const letters = (text: string) => text.toLowerCase().replace(/[ßøæœłđðþı]/g, c => PLAIN[c]!).normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+export const letters = (text: string) => text.toLowerCase().replace(/[ßøæœłđðþı]/g, c => PLAIN[c]!).normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const EMAIL = /^[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/
 const host = (url: string) => { try { return new URL(url).hostname.toLowerCase() } catch { return null } }
@@ -319,7 +321,10 @@ function checkCompany(company: TeamCompany, reply: Reply): TeamRead {
     && !notNames.has(letters(l)) && !looksLikeJobTitle(l) && !names.some(n => letters(l).includes(letters(n)) || letters(n).includes(letters(l)))))
   const inboxes = new Set<string>()
   const printedAnywhere = (email: string) => pages.some(pg => addressPlaces(pg, email).length)
-  const keptEmail = (person: typeof people[number]): string | null => {
+  // The address kept for the person and the page that proves it theirs: one that prints it in their own entry. An address that spells
+  // their name and nobody else's needs no entry; with none, its proof is the page giving their role if it prints the address, else the
+  // first page naming them that does.
+  const keptEmail = (person: typeof people[number]): { email: string; proof: FoldedPage } | null => {
     const email = person.email
     if (!email || !EMAIL.test(email) || !onOwnDomain(email)) return null
     const local = email.split('@')[0]!
@@ -344,11 +349,15 @@ function checkCompany(company: TeamCompany, reply: Reply): TeamRead {
     const self = letters(person.name)
     const others = [...names, ...printedNames()].filter(n => !letters(n).includes(self) && fits(local, n))
     if (others.some(n => nameBound(local, n)) && !nameBound(local, person.name)) return null
-    if (!others.length && nameBound(local, person.name)) return email
     if (others.length && !fits(local, person.name)) return null
-    return pagesWith.some(pg => inOwnEntry(pg, email, person.name, names, addressAfterName(pg), unlistedNames())) ? email : null
+    const entry = pagesWith.find(pg => inOwnEntry(pg, email, person.name, names, addressAfterName(pg), unlistedNames()))
+    if (entry) return { email, proof: entry }
+    return !others.length && nameBound(local, person.name) ? { email, proof: pagesWith.includes(person.page) ? person.page : pagesWith[0]! } : null
   }
-  const kept: TeamPerson[] = people.map(person => ({ name: person.name, title: person.title, email: keptEmail(person), source_url: person.page.url }))
+  const kept: TeamPerson[] = people.map(person => {
+    const own = keptEmail(person)
+    return { name: person.name, title: person.title, email: own?.email ?? null, source_url: person.page.url, ...(own ? { email_source_url: own.proof.url } : {}) }
+  })
   for (const raw of reply.inboxes.slice(0, 20)) {
     const email = text(raw, 254)?.toLowerCase()
     if (email && EMAIL.test(email) && onOwnDomain(email) && printedAnywhere(email) && !kept.some(p => p.email === email)) inboxes.add(email)

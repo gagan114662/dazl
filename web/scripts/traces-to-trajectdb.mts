@@ -5,7 +5,7 @@
 // Prints counts only. A row that cannot be read is counted and the rest go on; the exit status is 1 if any row or batch failed.
 import { readFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
-import { otlpBody, trajectSpans, type OtlpSpan } from '../lib/evals/trajectdb.ts'
+import { decisionSpans, otlpBody, trajectSpans, type OtlpSpan } from '../lib/evals/trajectdb.ts'
 import type { Trace } from '../lib/evals/trace.ts'
 
 const base = (process.env.TRAJECTDB_URL || 'http://127.0.0.1:4318').replace(/\/$/, '')
@@ -42,7 +42,9 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
   try {
     const row = JSON.parse(line) as { id: string; job_id: string; attempt: number; created_at: number; trace: string | Trace }
     trace = typeof row.trace === 'string' ? JSON.parse(row.trace) as Trace : row.trace
-    spans = trajectSpans(row, trace)
+    const extra = row as { decisions?: { url?: string; fate?: string }[]; decisions_only?: boolean }
+    // decisions_only: the search was copied earlier, so only its decision steps are added and its stored rows are left alone.
+    spans = extra.decisions_only ? decisionSpans(trace, extra.decisions ?? [], (BigInt(row.created_at) * BigInt(1_000_000_000)).toString()) : trajectSpans(row, trace)
   } catch (error) {
     refused++
     console.error(JSON.stringify({ trajectdb_copy: 'row_failed', row: rows, error: error instanceof Error && /^[a-z_:0-9 ]{1,60}$/.test(error.message) ? error.message : 'unreadable' }))

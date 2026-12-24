@@ -1,6 +1,6 @@
 /** Buyer-directed discovery. Model requests use the existing spend ledger;
  * search snippets are candidates, never fabricated checked-page evidence. */
-import {isShown,type CheckedLead} from '../discover/check.ts'
+import {companyOnPage,isShown,type CheckedLead} from '../discover/check.ts'
 import type { DiscoverUsage } from '../discover/agent.ts'
 import { PUBLIC_SECTOR_BUYER_POLICY } from '../discover/public-sector-policy.ts'
 import type { DiscoveryRun } from '../discover/run.ts'
@@ -27,8 +27,8 @@ import {namesPlace,ownWebsiteAmong,researchBuyer} from './buyer-research-agent.t
 import {LiveProgressTracker,type LiveProgress} from '../scan/live-progress.ts'
 import {searchPlace,areaOf,WIDE_AREA_PROMPT} from './wide-area.ts'
 import {findCompanies,type CompanyList,type ListedCompany} from './company-base.ts'
-import {readListTeams,type ListRead} from './list-team-read.ts'
-import {TEAM_READ_MODEL} from './team-read.ts'
+import {readListTeams,withTeamEmail,type ListRead} from './list-team-read.ts'
+import {TEAM_READ_MODEL,type TeamPerson} from './team-read.ts'
 import {placeAgreement,leadingCityCountry} from '../scan/place-agreement.ts'
 import {listingCountry} from './listing-country.ts'
 import {localLanguageName,searchLocale} from './search-locale.ts'
@@ -175,6 +175,18 @@ const MAX_PROMPT_BYTES = 32000
 // the search host was never listening there (2026-12-14); a release env that names a dead address is refused at deploy.
 const SEARCH = process.env.HERMES_SEARCH_URL || 'http://127.0.0.1:18902'
 export interface HermesSearchResult { title: string; url: string; snippet: string; date?: string }
+// What the page a company was proposed on says of it, in the page's own words: the search result's snippet or title when it names
+// the company, else the first line of the page text the classifier read that names it (the sentence that does, when the line runs
+// long). Only words naming the company: a listing's result often names another company on it, whose details would read as this
+// one's. The classifier's signal is its own reason for proposing the company, so a held lead shows these instead
+// (lib/scan/runner.ts heldSourceWords).
+function sourceWords(company: string, url: string, indexed: HermesSearchResult | undefined, read: string | undefined): CheckedLead['indexed'] {
+  const flat = (text: string | undefined) => (text ?? '').replace(/\s+/g, ' ').trim()
+  const names = (text: string) => !!text && companyOnPage(company, text)
+  const line = (read ?? '').split('\n').map(flat).find(names)
+  const text = [indexed?.snippet, indexed?.title].map(flat).find(names) ?? (line && line.length > 300 ? line.split(/(?<=[.!?])\s+/).find(names) : line)
+  return text ? { url, text } : undefined
+}
 export interface HermesSearchResponse { [query: string]: HermesSearchResult[] }
 interface BuyerPlan { seller_category: string; buyer_types: string[]; buyer_contacts: string[]; location: string; search_queries: string[]; buyer_kind: 'organisations'|'individuals'|'both'; request_queries: string[]; rival_types: string[]; venues: Promise<Venue[]>; localCompanies?: boolean; genericFallback?: boolean; reading?: RequestReading }
 interface Candidate { entity?: unknown; company: string; evidence_url: string; signal: string; buyer_fit: boolean; is_competitor: boolean; competitive_relation:'end_buyer'|'same_category'|'close_substitute'|'unknown'; requested_kind?: unknown; sells_offer?: unknown }
@@ -834,6 +846,9 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
   // The team read of the company list (list-team-read.ts). The search ends only once it has: its questions are this search's spend.
   // It starts once the list is found, so the list is waited for first, also by a search that ends before it needs the list.
   let teamReading: Promise<ListRead | null> = Promise.resolve(null)
+  // The people it checked, by website host, for withTeamEmail. Whole only once teamReading has settled, which ended() waits for
+  // before the leads are made.
+  const teamPeople = new Map<string, TeamPerson[]>()
   const researchOver = holdForResearch(searchLimits().parallel)
   const ended = async <T>(made: () => T): Promise<T> => { researchOver(); await pendingCompanies; await teamReading; return made() }
   let progressFailure: unknown = null
@@ -886,7 +901,8 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
             const read = await readListTeams(found.list.id, (prompt, _companies, stop) => analyze(prompt, deps.signal, usage, deps.maxUsd ?? 1, 'buyer_team_read', 0, { leaveLine: stop }).then(String), {
               share: { usd: (deps.maxUsd ?? 1) * TEAM_READ_SHARE, spent: () => stageUse.get(usage)?.buyer_team_read?.usd ?? 0, worst: prompt => modelCostUsd(TEAM_READ_MODEL, prompt + 'x'.repeat(4096), MAX_TOKENS) },
               goOn: error => (error instanceof CompletionRejected && !(error instanceof ResearchInterrupted)) || (error instanceof Error && error.message === 'model_response_invalid'),
-              signal: deps.signal, jobId: deps.jobId, within: deps.timeLeft?.(), renew: pulse, together: GATEWAY_SLOTS })
+              signal: deps.signal, jobId: deps.jobId, within: deps.timeLeft?.(), renew: pulse, together: GATEWAY_SLOTS,
+              onPeople: (website, people) => { const host = accountHost(website); if (host) teamPeople.set(host, [...teamPeople.get(host) ?? [], ...people]) } })
             if (read.stopped) note.fail(read.stopped)
             return read
           }, read => ({ ...read }))
@@ -1647,7 +1663,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       if (published.some(e=>sameWebsite(e.site,c.evidence_url))) { rejected.duplicate=(rejected.duplicate??0)+1; continue }
       if (!name || excludedAccount(name,site) || (!agentMode&&!`${evidence.title} ${evidence.snippet}`.toLowerCase().includes(key))) { rejected.already_found=(rejected.already_found??0)+1; continue }
       seen.push({name,site})
-      leads.push({ company: name, domain: null, signal: c.signal, signal_date: null, evidence_url: c.evidence_url, evidence_quote: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: c.signal, proof: evidence.title.toLowerCase().includes(key) ? 'listed' : 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false, page_age: null, date: null, date_source: null })
+      leads.push({ company: name, domain: null, signal: c.signal, signal_date: null, evidence_url: c.evidence_url, evidence_quote: null, indexed: sourceWords(name, c.evidence_url, indexedEvidence.get(c.evidence_url), evidence.snippet), person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: c.signal, proof: evidence.title.toLowerCase().includes(key) ? 'listed' : 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false, page_age: null, date: null, date_source: null })
     }
     tallyCuts(rejected)
     const ranked=await Promise.all(leads.map(async lead=>{
@@ -1729,7 +1745,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       // verified proof that survived the normal ownership and duplicate checks.
       const verified = kept.filter(l => l.proof === 'confirmed' && !l.buyer_excluded && isShown(l))
       return await ended(() => ({
-        ...result(verified, 'error', 'Research stopped before every company could be checked.', [...byUrl.keys()], interrupted.reason),
+        ...result(verified.map(l => withTeamEmail(l, teamPeople)), 'error', 'Research stopped before every company could be checked.', [...byUrl.keys()], interrupted.reason),
         cut_short: ['companies_unchecked'],
       }))
     }
@@ -1775,7 +1791,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     }
     const out=all.filter(l=>kept.includes(l))
     const cut=[...(researchBroke||researchUnavailable||requestsBroke||incompleteRecovery?['companies_unchecked' as const]:[]),...(atBudget?[atBudget.cut]:[])]
-    return await ended(() => ({...result(out,'end_turn',atBudget?.note??(out.length?'Buyer research and source verification completed':'No supported buyers found'),[...byUrl.keys()]),enriched:out.filter(l=>l.proof_read_by!==null).length,...(cut.length?{cut_short:cut}:{}),...(atBudget?{budget_stop:atBudget.budget_stop}:{})}))
+    return await ended(() => ({...result(out.map(l=>withTeamEmail(l,teamPeople)),'end_turn',atBudget?.note??(out.length?'Buyer research and source verification completed':'No supported buyers found'),[...byUrl.keys()]),enriched:out.filter(l=>l.proof_read_by!==null).length,...(cut.length?{cut_short:cut}:{}),...(atBudget?{budget_stop:atBudget.budget_stop}:{})}))
 
   } catch (error) {
     // The parallel venue question can still be settling after a failed or invalid company plan, an abort or a budget stop.

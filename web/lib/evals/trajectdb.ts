@@ -76,7 +76,26 @@ function stepFields(s: Span): Record<string, string | number | boolean | null | 
 }
 
 // The spans of one stored trace. Ids are derived from the stored trace's id, so copying the same row again replaces its earlier copy.
-export function trajectSpans(row: TraceRow, t: Trace): OtlpSpan[] {
+// The fate of each company a search looked at, from its run report (lib/scan/run-report.ts): `verified`, `review:<reason>`,
+// `dropped:<reason>`. Copied as the website's host, the decision and the reason's own code; never a name or free text.
+export function decisionSpans(t: Trace, decisions: readonly { url?: string; fate?: string }[], endNs: string): OtlpSpan[] {
+  const traceId = hex(`dazl.scan_trace:${t.id}`, 32), rootId = hex(`${t.id}:root`, 16)
+  // The report holds what was ruled out; the leads the search kept, or held for review, are in its own output.
+  const kept = ((t.output?.leads ?? []) as readonly { source_url?: string; review_reason?: string | null }[])
+    .map((l, i) => ({ id: `kept:${i}`, url: l.source_url, fate: l.review_reason ? `review:${l.review_reason}` : 'verified' }))
+  const ruled = decisions.map((d, i) => ({ id: `decision:${i}`, url: d.url, fate: d.fate })).filter(d => !kept.length || String(d.fate).startsWith('dropped'))
+  return [...kept, ...ruled].map(d => {
+    const [kind, ...rest] = String(d.fate ?? '').split(':')
+    return {
+      traceId, spanId: hex(`${t.id}:${d.id}`, 16), parentSpanId: rootId, name: 'lead.decision', kind: 3, startTimeUnixNano: endNs, endTimeUnixNano: endNs,
+      attributes: attrs({ 'url.domain': host(d.url), 'dazl.decision': code(kind === 'verified' ? 'accepted' : kind === 'dropped' ? 'rejected' : kind) ?? 'unknown',
+        'dazl.reason': rest.length ? code(rest.join(':')) ?? 'other' : undefined, 'dazl.trace_id': t.id, timing: 'unknown', 'service.name': SERVICE }),
+      status: { code: 1 },
+    }
+  })
+}
+
+export function trajectSpans(row: TraceRow & { decisions?: readonly { url?: string; fate?: string }[] }, t: Trace): OtlpSpan[] {
   if (!t.synthetic && !t.redacted) throw new Error('trajectdb: refusing an unredacted trace of a real run')
   const traceId = hex(`dazl.scan_trace:${t.id}`, 32), rootId = hex(`${t.id}:root`, 16)
   const startMs = Date.parse(t.started_at)
@@ -103,11 +122,11 @@ export function trajectSpans(row: TraceRow, t: Trace): OtlpSpan[] {
       'deployment.environment': code(t.agent.label), 'service.version': t.agent.commit && /^[0-9a-f]{7,64}$/.test(t.agent.commit) ? t.agent.commit : undefined, 'dazl.outcome': code(t.output?.status),
       'dazl.leads': t.output ? t.output.leads.length : undefined, 'dazl.steps': t.spans.length, 'dazl.failed_steps': failed,
       'dazl.cost_usd': priced.length ? priced.reduce((a, s) => a + (s.cost_usd as number), 0) : undefined, 'dazl.cost_complete': models.length ? priced.length === models.length : undefined,
-      'dazl.capture_complete': t.capture?.complete ?? true, 'gen_ai.operation.name': 'invoke_agent',
+      'dazl.capture_complete': (t.capture?.complete ?? true) && t.spans.length > 0, 'gen_ai.operation.name': 'invoke_agent', // no steps recorded = steps missing
     }),
     status: failed && !t.spans.some(s => !s.error) ? { code: 2, message: 'every_step_failed' } : t.output?.status === 'failed' || t.output?.status === 'threw' ? { code: 2, message: t.output.status } : { code: 1 },
   }
-  return [root, ...steps]
+  return [root, ...steps, ...decisionSpans(t, row.decisions ?? [], root.endTimeUnixNano)]
 }
 
 // One OTLP/JSON export request (POST /v1/traces) for these spans.
