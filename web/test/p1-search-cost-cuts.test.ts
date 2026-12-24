@@ -5,6 +5,9 @@ import type { CheckedLead } from '../lib/discover/check.ts'
 import { researchBuyer, MAX_SEARCHES } from '../lib/search/buyer-research-agent.ts'
 import { addStageUse, stageUsage } from '../lib/search/hermes-search.ts'
 import type { DiscoverUsage } from '../lib/discover/agent.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const url = 'https://buyer.example/team'
 const quote = 'Buyer Offices operates an Oakville office for forty staff.'

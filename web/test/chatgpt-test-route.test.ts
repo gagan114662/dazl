@@ -3,6 +3,9 @@ import test from 'node:test'
 import { bothEngines } from './helpers/engines.ts'
 import { runWithScanSpend, scanCapConfig, scanSpendCalls } from '../lib/scan/spend-cap.ts'
 import { chatgptTestUser, onChatgptTest, withChatgptTest } from '../lib/llm/chatgpt-test.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 // The operator's own ChatGPT test route (lib/llm/chatgpt-test.ts): only the accounts on DAZL_CHATGPT_TEST_USERS take it, a
 // wildcard or a long list turns it off, and inside it every model call asks the link for its Codex transport and costs nothing.

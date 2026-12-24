@@ -3,6 +3,9 @@ import assert from 'node:assert/strict'
 import type { CheckedLead } from '../lib/discover/check.ts'
 import { researchBuyer } from '../lib/search/buyer-research-agent.ts'
 import { discoverContact, discoverLikelyEmail, discoverState, LIKELY_EMAIL_LABEL } from '../lib/discover/card.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const team = 'https://buyer.example/team'
 const staff = 'Our team. Jordan Carroll, Sales Director jordan.carroll@buyer.example. Sam Okafor, Controller sam.okafor@buyer.example. General enquiries info@buyer.example. Dana Ruiz, Office Manager.'

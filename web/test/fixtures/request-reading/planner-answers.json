@@ -71,6 +71,51 @@
     "company_event": null,
     "pain_post": null
    }
+  },
+  "fr-us-seed-first-sales": {
+   "query": "Startups de logiciels B2B aux États-Unis qui ont levé un tour seed ou de série A ces 3 derniers mois et qui recrutent leurs premiers commerciaux",
+   "signal_kinds": {
+    "hiring": "recrutent leurs premiers commerciaux",
+    "new_leader": null,
+    "company_event": "ont levé un tour seed ou de série A ces 3 derniers mois",
+    "pain_post": null
+   }
+  },
+  "es-pune-roofing-expanding": {
+   "query": "Contratistas de techos e impermeabilización en Pune que se están expandiendo o están contratando",
+   "signal_kinds": {
+    "hiring": "contratando",
+    "new_leader": null,
+    "company_event": "expandiendo",
+    "pain_post": null
+   }
+  },
+  "fr-not-hiring": {
+   "query": "Éditeurs de logiciels à Lyon qui ne recrutent pas de commerciaux",
+   "signal_kinds": {
+    "hiring": null,
+    "new_leader": null,
+    "company_event": null,
+    "pain_post": null
+   }
+  },
+  "es-not-hiring": {
+   "query": "Empresas de software en Madrid que no están contratando vendedores",
+   "signal_kinds": {
+    "hiring": null,
+    "new_leader": null,
+    "company_event": null,
+    "pain_post": null
+   }
+  },
+  "de-not-hiring": {
+   "query": "Softwarefirmen in München, die keine Vertriebsmitarbeiter einstellen",
+   "signal_kinds": {
+    "hiring": null,
+    "new_leader": null,
+    "company_event": null,
+    "pain_post": null
+   }
   }
  }
 }

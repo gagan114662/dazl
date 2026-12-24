@@ -18,10 +18,11 @@ import { captureError } from '../ops/errors.ts'
 import { buildMime, EMAIL_RE, toBase64Url } from '../gmail/mime.ts'
 import { GmailError, GmailSendError, confirmedSendResult, getAccessTokenBound, gmailSend, isConnectionReplaced, markNeedsReconnectBound, type OAuthDeps } from '../gmail/oauth.ts'
 import { norm } from './store.ts'
+import { isGenericInbox } from './generic-inbox.ts'
 import { domainReviewFor } from './domain-review.ts'
 import { deliverabilityBlocked, type RouteRow } from './contact-route.ts'
 import { pickCrawledEmail, addressCitationUrl, draftEvidenceUrls } from './published-email.ts'
-import { discoverContact, discoverLikelyEmail, discoverLinkedIn, discoverPublicBodyHeld, profileFitScore } from '../discover/card.ts'
+import { COMPANY_INBOX_LABEL, discoverContact, discoverLikelyEmail, discoverLinkedIn, discoverPublicBodyHeld, profileFitScore } from '../discover/card.ts'
 import { linkedinDraftText, type LinkedinDraft } from './linkedin-draft.ts'
 import { discoverLeadSql, discoverNoTable, discoverStatesFromRows, discoverStoredLeadSql, type DiscoverLeadRow, type DiscoverStoredRow } from '../discover/state-db.ts'
 import { personalMailbox } from './work-mailbox.ts'
@@ -179,12 +180,14 @@ export function leadEvidenceEligible(db: Database.Database, tenantId: string, le
 
 // #1926: a saved draft of a discovery lead is approved, copied out or sent only while its lead is neither research only nor back in
 // review, by the lead's ONE state as its card and every count read it (lib/discover/state-db.ts). A draft made before its lead's
-// grade, reason or proof changed, or by an older release, keeps its words and goes no further.
-export type DiscoverDraftHold = 'lead_research_only' | 'lead_needs_review'
+// grade, reason or proof changed, or by an older release, keeps its words and goes no further. A draft to a shared inbox, or to an
+// address the company's own site keeps as its inbox (#2251, even one spelling a person's name), is held too: releases before #2606
+// drafted to that inbox and counted the lead Ready, and since #2606 neither is a contact (lib/discover/card.ts discoverApprove).
+export type DiscoverDraftHold = 'lead_research_only' | 'lead_needs_review' | 'lead_shared_inbox'
 // Outreach reads the hold once per listed draft, and compiling these two statements cost more than running them, so each
 // database compiles them once. The enrichment read is kept only once it compiles: a database without that table yet retries.
 const holdReads = new WeakMap<Database.Database, { lead: Database.Statement; stored?: Database.Statement }>()
-export function discoverDraftHold(db: Database.Database, tenantId: string, leadId: string): DiscoverDraftHold | null {
+export function discoverDraftHold(db: Database.Database, tenantId: string, leadId: string, to?: string | null): DiscoverDraftHold | null {
   let reads = holdReads.get(db)
   if (!reads) holdReads.set(db, reads = { lead: db.prepare(discoverLeadSql) })
   const lead = reads.lead.get(tenantId, leadId) as DiscoverLeadRow | undefined
@@ -192,7 +195,11 @@ export function discoverDraftHold(db: Database.Database, tenantId: string, leadI
   let stored: DiscoverStoredRow[]
   try { stored = (reads.stored ??= db.prepare(discoverStoredLeadSql)).all(tenantId, tenantId, leadId) as DiscoverStoredRow[] } catch (e) { stored = discoverNoTable(e) }
   const state = discoverStatesFromRows([lead], stored).get(lead.scan_job_id)?.get(lead.id)
-  return state === 'research' ? 'lead_research_only' : state === 'review' ? 'lead_needs_review' : null
+  if (state === 'research') return 'lead_research_only'
+  if (state === 'review') return 'lead_needs_review'
+  const address = norm(to ?? '')
+  const companyInbox = (r: DiscoverStoredRow) => r.connector === 'discover' && r.kind === 'email' && r.label === COMPANY_INBOX_LABEL && norm(r.value) === address
+  return address && (isGenericInbox(address) || stored.some(companyInbox)) ? 'lead_shared_inbox' : null
 }
 
 // Server-created test material (test = 1) addressed to the currently allowlisted,

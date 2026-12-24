@@ -8,6 +8,9 @@ import { seenPage } from '../lib/search/hermes-search.ts'
 import { verifyBuyerEvidence } from '../lib/search/hermes-verify.ts'
 import { readThroughPublicReader } from '../lib/search/public-reader.ts'
 import { sseEvents, sseResponse } from './helpers/claude-sse.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 // #2251: the other-employer refusal in harder page layouts. Fixtures are anonymised public wording with made-up names.
 const row = (email: string) => `Full Name Email Institution Department Alex Collins ${email} West Lab AI &amp; Earth and Environmental Sciences`
