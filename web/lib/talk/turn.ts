@@ -3,11 +3,11 @@
 // with exactly one action. The page then runs that action through the routes every other page uses (POST /api/scan,
 // POST /api/outreach, POST /api/outreach/[id]), so each of their checks and refusals still applies. Nothing here starts a
 // search, writes a draft or sends: it only says which of those the person asked for.
-import type Database from 'better-sqlite3'
+import type { Db } from '../db/client.ts'
 import { subscriptionLink, subscriptionProvider } from '../llm/subscription-provider.ts'
 import { ownerGuarded, spendAccountingFailed, spendRefused } from '../llm/owner-guard.ts'
 import { OWNER_POOL_LIMIT_REASON } from '../llm/spend-pool.ts'
-import { keyStatus, readKey } from '../llm/key-store.ts'
+import { readKeyStatus, readTenantKey } from '../llm/key-store.ts'
 import { platformKey } from '../llm/model-access.ts'
 import { providers } from '../llm/provider.ts'
 import type { Vendor } from '../llm/vendors.ts'
@@ -103,16 +103,16 @@ export function readTurn(text: string): Turn | null {
 // otherwise the platform key once API-key access is switched on - the same order as the other account-side model calls
 // (lib/replies/threads.ts gradeBuyerIntent). Every call goes through the owner's spend pool (lib/llm/owner-guard.ts): its
 // worst case is reserved before it is sent and settled to the reported usage after, and a refused reservation sends nothing.
-export async function interpretTurn(db: Database.Database, tenantId: string, message: string, ctx: TalkContext, deps: { fetchImpl?: typeof fetch; master?: Buffer } = {}): Promise<{ turn: Turn } | { error: TalkError }> {
+export async function interpretTurn(db: Db, tenantId: string, message: string, ctx: TalkContext, deps: { fetchImpl?: typeof fetch; master?: Buffer } = {}): Promise<{ turn: Turn } | { error: TalkError }> {
   return withModelKeyOwner({ owner: 'customer', db: credentialStore(db) }, async () => {
     const viaLink = subscriptionLink() !== null
-    const own = viaLink ? null : (usableVendor(keyStatus(db, tenantId))?.vendor ?? null) as Vendor | null
+    const own = viaLink ? null : (usableVendor(await readKeyStatus(db, tenantId))?.vendor ?? null) as Vendor | null
     const platform = viaLink || own ? null : platformKey()
     const vendor = viaLink ? 'anthropic' as const : own ?? platform?.vendor ?? null
     if (!vendor) return { error: 'no_model' as const }
     if (platform) setModelKeyOwner('platform')
-    // readKey, not getKey: an unreadable stored key answers "no model", never a 500.
-    const key = viaLink ? '' : platform ? platform.key : readKey(db, tenantId, vendor, deps.master).key
+    // readTenantKey, not fetchKey: an unreadable stored key answers "no model", never a 500.
+    const key = viaLink ? '' : platform ? platform.key : (await readTenantKey(db, tenantId, vendor, deps.master)).key
     if (!viaLink && !key) return { error: 'no_model' as const }
     let text: string
     try {

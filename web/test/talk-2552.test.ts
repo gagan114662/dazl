@@ -60,21 +60,21 @@ test('reading a message is one bounded call, reserved before it is sent and sett
   saveKey(raw, 'T', 'anthropic', KEY, master)
   sent.length = 0
   await withEnv(NONE, async () => {
-    assert.deepEqual(await interpretTurn(raw, 'T', 'why is the second one a fit?', CTX, { fetchImpl: answering('{"do":"explain","lead":2}'), master }), { turn: { do: 'explain', lead: 2 } })
+    assert.deepEqual(await interpretTurn(sqliteDb(raw), 'T', 'why is the second one a fit?', CTX, { fetchImpl: answering('{"do":"explain","lead":2}'), master }), { turn: { do: 'explain', lead: 2 } })
     assert.equal(sent.length, 1)
     assert.equal(sent[0].max_tokens, 400, 'an action, or a two-sentence answer, and no more')
     assert.match(sent[0].prompt, /What the seller sells: "Walk-in cooler repair for restaurants"/)
     assert.match(sent[0].prompt, /1\. "Larkmoor Bistro"\n2\. "Fennick Noodle House"/)
     // 10 tokens in and 10 out at $3 and $15 a million: the day and the month each hold the settled cost.
     assert.deepEqual(await settled(raw, 'T'), [['d:', 0.00018, 0.00018, 1], ['m:', 0.00018, 0.00018, 1]])
-    assert.deepEqual(await interpretTurn(raw, 'T', 'hello', CTX, { fetchImpl: answering('Hello! How can I help?'), master }), { error: 'unreadable' })
-    assert.deepEqual(await interpretTurn(raw, 'T', 'hello', CTX, { fetchImpl: answering('', 500), master }), { error: 'unavailable' })
+    assert.deepEqual(await interpretTurn(sqliteDb(raw), 'T', 'hello', CTX, { fetchImpl: answering('Hello! How can I help?'), master }), { error: 'unreadable' })
+    assert.deepEqual(await interpretTurn(sqliteDb(raw), 'T', 'hello', CTX, { fetchImpl: answering('', 500), master }), { error: 'unavailable' })
     assert.equal(sent.length, 3)
-    assert.deepEqual(await interpretTurn(raw, 'N', 'hello', CTX, { fetchImpl: answering('{"do":"send"}'), master }), { error: 'no_model' }, 'an account with no model key')
+    assert.deepEqual(await interpretTurn(sqliteDb(raw), 'N', 'hello', CTX, { fetchImpl: answering('{"do":"send"}'), master }), { error: 'no_model' }, 'an account with no model key')
     assert.equal(sent.length, 3, 'no key: no call')
   })
   await withEnv({ ...NONE, DAZL_RUN_MAX_USD_USERS: 'T:0.0001' }, async () => {
-    assert.deepEqual(await interpretTurn(raw, 'T', 'send it', { ...CTX, draft: true }, { fetchImpl: answering('{"do":"send"}'), master }), { error: 'spend_limit' })
+    assert.deepEqual(await interpretTurn(sqliteDb(raw), 'T', 'send it', { ...CTX, draft: true }, { fetchImpl: answering('{"do":"send"}'), master }), { error: 'spend_limit' })
     assert.equal(sent.length, 3, 'past the owner\'s limit: refused before any call')
   })
 })

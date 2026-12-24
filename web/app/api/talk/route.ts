@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getScanDb, requireUser } from '@/lib/scan/service'
-import { getDb } from '@/lib/db/client'
+import { requireUser } from '@/lib/scan/service'
+import { getDb, type Db } from '@/lib/db/client'
 import { readSellerProfile } from '@/lib/auth-db'
 import { sameOriginJson } from '@/lib/same-origin'
 import { rateLimit } from '@/lib/rate-limit'
@@ -32,13 +32,14 @@ export async function POST(req: NextRequest) {
   const rl = await rateLimit(`talk:${user.tenantId}`, 60, 60 * 60 * 1000)
   if (rl.unavailable) return NextResponse.json({ error: 'unavailable' }, { status: 503, headers: { 'Retry-After': String(rl.retryAfterS) } })
   if (!rl.ok) return NextResponse.json({ error: 'rate_limited' }, { status: 429, headers: { 'Retry-After': String(rl.retryAfterS) } })
+  let db: Db
   let sells: string
-  try { sells = (await readSellerProfile(await getDb(), user.tenantId)).sells }
+  try { db = await getDb(); sells = (await readSellerProfile(db, user.tenantId)).sells }
   catch (e) {
     captureError(e, { source: 'route', where: '/api/talk', method: 'POST', tenantId: user.tenantId, requestId: requestIdOf(req) })
     return NextResponse.json({ error: 'unavailable' }, { status: 503 })
   }
-  const out = await interpretTurn(getScanDb(), user.tenantId, input.message, { ...input.ctx, sells })
+  const out = await interpretTurn(db, user.tenantId, input.message, { ...input.ctx, sells })
   if ('error' in out) return NextResponse.json({ error: out.error }, { status: STATUS[out.error] })
   return NextResponse.json({ turn: out.turn })
 }
