@@ -43,8 +43,10 @@ Trace { v: 1, kind: 'dazl.trace', id, path: 'scan.discovery',
         synthetic: boolean, redacted: boolean, started_at, agent: { commit, label? },
         input: { request, icp, as_of }, spans: Span[], output?: { status, leads[] },
         synthetic_defaults?: { http? } }        // hand-written traces only
-Span  { id, seq, kind: 'model'|'http'|'page'|'source_http', name, start_ms, duration_ms,
-        input, output, error?, cost_usd? }      // cost: from reported usage x listed price; null = unknown, never 0
+Span  { id, seq, kind: 'model'|'http'|'page'|'source_http'|'search'|'page_read'|'model_call'|'research', name,
+        start_ms, duration_ms, input, output, error?, cost_usd?, parent? }
+                                        // cost: from reported usage x listed price; null = unknown, never 0
+                                        // parent: the step this one ran inside (a model call inside a company's research)
 ```
 
 | seam (`RunDeps`) | wrapper | span |
@@ -53,9 +55,11 @@ Span  { id, seq, kind: 'model'|'http'|'page'|'source_http', name, start_ms, dura
 | `fetchImpl` (and global `fetch` during replay) | `TraceRecorder.fetch` | `http` `tinyfish.search` / `tinyfish.fetch` / `http`: method, URL, body, status, response body |
 | `fetchPage` | `TraceRecorder.pageFetcher` | `page`: URL, the Page or FetchFail |
 | `sourceHttp` | `TraceRecorder.safeGet` | `source_http`: URL, HttpResult |
+| none: the buyer search (`DAZL_HERMES_SEARCH=1`) records its own steps (`traceStep`, `lib/evals/steps.ts`) | `withTraceSteps` around the run | `search` (`web.search` queries and hits per query, `company_list` counts), `page_read` (URL, read or not, characters), `model_call` (stage, prompt size, model, tokens, cost), `research` per company (company, proof URL, outcome, turns; cost = its own model calls) |
 
 Never recorded: the provider's API key argument, request headers (TinyFish's key is a header). Prompts, pages and replies
-ARE recorded, so a trace of a real run is PII until redacted. `totals(trace)` gives model calls, HTTP calls, page fetches,
+ARE recorded by the `RunDeps` seams, so a trace of a real run is PII until redacted. The buyer search's own steps record
+sizes, counts, codes and costs, never a prompt, page text or reply; they record only when capture is on, and are not replayed. `totals(trace)` gives model calls, HTTP calls, page fetches,
 errors, cost (with `cost_complete` when every call was priced) and wall time.
 
 Production capture is built and **OFF by default**; see "Production capture" below.
@@ -491,7 +495,8 @@ Capture is switched on and tuned by configuration, never code:
 
 When on, `runJob` records the attempt with the same `TraceRecorder` the replay harness uses, through seams the run already
 resolves: model providers and the verifier's page fetch via `deps.trace`, TinyFish search/fetch and every other
-`fetchImpl` call. Off, `runJob` is exactly the untraced run: no wrapper, no `trace`, nothing stored. A seam whose
+`fetchImpl` call. The buyer search, which calls its search service, model gateway and pages directly, records each of
+its steps itself into the same recorder (`withTraceSteps`, the table above). Off, `runJob` is exactly the untraced run: no wrapper, no `trace`, nothing stored. A seam whose
 presence changes behaviour is never added (`newsHttp` turns news search on; `fetchPage` changes the resolution call).
 
 On finish the trace is redacted (`redactTrace`, over every string of the trace including span errors and metadata:
@@ -521,7 +526,20 @@ retention takes effect at the next purge. The tick still needs its external sche
 A stored trace is a recorded, redacted trace: `worldFromTrace` turns it into a private World that replays offline
 (`test/trace-capture.test.ts` proves a capture replays to the same verdict with no world miss). Not recorded yet: the CSV
 company path (`runCompanyJob`), adapter sources (`sourceHttp`) and the news search when a caller does not pass them, and
-anything a module fetches without `fetchImpl`. A person named only in page text survives redaction (see "Redaction").
+anything a module fetches without `fetchImpl` other than the buyer search's steps. A person named only in page text survives redaction (see "Redaction").
+
+### Copy to TrajectDB
+
+`scripts/traces-to-trajectdb.mts` copies stored traces into TrajectDB (the trajectory store on the search service's
+host) as OTLP spans (`lib/evals/trajectdb.ts`): service `dazl-scan`, one root span per attempt (path, job, attempt,
+the redacted request, outcome, lead count, step and failed-step counts, total cost) and one span per step, linked as the
+steps ran, with its kind, name, time, status, cost, tokens, counts and codes. Only model calls fill the store's cost column,
+so it sums to what the run spent; the run's and each company's research totals are `dazl.cost_usd`. A web address is copied as its host only, and
+a search's queries only when the plan asked them, never inside a company's research. No page text, prompt, reply, lead,
+contact, company name or tenant id is copied, whatever the stored span holds, and an unredacted real trace is refused. It
+reads `scan_traces` rows as JSON lines on standard input and posts to `TRAJECTDB_URL` (default `http://127.0.0.1:4318`)
+with the key in the file `TRAJECTDB_KEY_FILE`; it prints counts only. Span ids come from the trace id, so a row copied
+again replaces its earlier copy in the store instead of adding a second one.
 
 ## The first case, and what it found
 

@@ -3,11 +3,18 @@
 // reads and model questions never passed through the trace recorder. The ask: record every search step (searches, page reads,
 // model calls, research per company) with its time, whether it worked and its cost, scrubbed. These tests run the real runJob on
 // that path, with capture on, against the in-process search service, model gateway and pages of helpers/search-budget-world.ts.
+// Then copy those steps to TrajectDB with no page text holding personal details (lib/evals/trajectdb.ts, scripts/traces-to-trajectdb.mts).
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { createServer } from 'node:http'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { costing, gatewayEnv, scanOf, withEnv, world, type ModelCall, type WorldOptions } from './helpers/search-budget-world.ts'
 import { publicDns } from './helpers/public-dns.ts'
 import type { Span, Trace } from '../lib/evals/trace.ts'
+import { otlpBody, trajectSpans, type OtlpSpan } from '../lib/evals/trajectdb.ts'
 
 publicDns()
 
@@ -123,4 +130,115 @@ test('capture off: the live search stores no trace and finds the same leads', as
   assert.equal(off.rows.length, 0)
   assert.equal(off.result, on.result)
   assert.deepEqual(off.scan.leads().map(l => [l.company, l.review_reason]), on.scan.leads().map(l => [l.company, l.review_reason]))
+})
+
+const attr = (s: OtlpSpan, key: string) => {
+  const v = s.attributes.find(a => a.key === key)?.value as Record<string, unknown> | undefined
+  return v ? 'intValue' in v ? Number(v.intValue) : Object.values(v)[0] : undefined
+}
+
+test('the TrajectDB copy has a span for the run and one for each step, linked, timed and priced as the steps were', async () => {
+  const { w, rows, trace } = await captured()
+  assert.ok(trace)
+  const spans = trajectSpans(rows[0], trace)
+  const [root, ...steps] = spans
+  assert.equal(steps.length, trace.spans.length)
+  assert.equal(new Set(spans.map(s => s.spanId)).size, spans.length)
+  assert.ok(spans.every(s => s.traceId === root.traceId && s.status.code === 1))
+  assert.equal(root.parentSpanId, undefined)
+  assert.equal(root.name, 'scan.discovery')
+  assert.equal(attr(root, 'session.id'), rows[0].job_id)
+  assert.equal(attr(root, 'dazl.steps'), trace.spans.length)
+  const spent = w.calls.reduce((sum, c) => sum + usdOf(c), 0)
+  close(attr(root, 'dazl.cost_usd') as number, spent, 'the run cost')
+  close(spans.reduce((sum, s) => sum + ((attr(s, 'gen_ai.usage.cost_usd') as number | undefined) ?? 0), 0), spent, 'the store\'s cost column summed over the run')
+  assert.equal(attr(root, 'dazl.cost_complete'), true)
+  for (const s of steps) assert.ok(BigInt(s.startTimeUnixNano) >= BigInt(root.startTimeUnixNano) && BigInt(s.endTimeUnixNano) <= BigInt(root.endTimeUnixNano), s.name)
+
+  const kind = (k: string) => steps.filter(s => attr(s, 'dazl.kind') === k)
+  const models = kind('model_call')
+  assert.deepEqual(models.map(s => (attr(s, 'gen_ai.usage.cost_usd') as number).toFixed(6)).sort(), w.calls.map(c => usdOf(c).toFixed(6)).sort())
+  assert.deepEqual(models.map(s => attr(s, 'gen_ai.usage.input_tokens')).sort(), w.calls.map(c => priced(c).input_tokens).sort())
+  assert.deepEqual(models.map(s => attr(s, 'dazl.stage')).sort(), w.calls.map(c => c.kind).sort())
+  assert.deepEqual(kind('page_read').map(s => attr(s, 'url.domain')).sort(), w.docs.map(d => d.host).sort())
+  assert.deepEqual(kind('search').filter(s => s.name === 'web.search').map(s => attr(s, 'dazl.hits')), trace.spans.filter(s => s.name === 'web.search').map(s => (s.input as { queries: string[] }).queries.length * w.docs.length))
+
+  const research = kind('research')
+  assert.equal(research.length, w.companies.length)
+  const own = w.companies.map(company => w.calls.filter(c => c.company === company).reduce((sum, c) => sum + usdOf(c), 0).toFixed(6)).sort()
+  assert.deepEqual(research.map(s => (attr(s, 'dazl.cost_usd') as number).toFixed(6)).sort(), own)
+  for (const r of research) {
+    assert.equal(r.parentSpanId, root.spanId)
+    assert.equal(attr(r, 'dazl.saved'), true)
+    assert.equal(models.filter(m => m.parentSpanId === r.spanId).length, 1, 'its question is inside its research')
+  }
+  assert.equal(models.filter(m => m.parentSpanId === root.spanId).length, w.calls.filter(c => c.company === null).length, 'the other questions belong to the run')
+})
+
+test('the TrajectDB copy keeps no page text, prompt, company, person, email address or page address', async () => {
+  const { w, rows, trace, scan } = await captured()
+  assert.ok(trace)
+  // The stored trace keeps companies, page addresses and its leads' (pseudonymised) names and quotes; the copy keeps none.
+  const stored = JSON.stringify(trace)
+  const held = [...w.companies, ...w.docs.map(d => d.url), String(trace.output!.leads[0].excerpt), trace.output!.leads[0].name]
+  const missing = held.filter(p => !stored.includes(p))
+  assert.deepEqual(missing, [], 'the stored trace holds what the copy must leave out')
+  const page = await w.readPage(w.docs[0].url)
+  const copied = JSON.stringify(otlpBody(trajectSpans(rows[0], trace)))
+  for (const kept of [...held, w.docs[0].snippet, page!.text, String(scan.leads()[0].name), 'Dana Ruiz', 'dana.ruiz', '@', 'BUYER: ', 'EVIDENCE: ', 'Workplace breakfast supplies'])
+    assert.ok(!copied.includes(kept), `the copy kept ${JSON.stringify(kept)}`)
+})
+
+test('the TrajectDB copy marks a failed step failed with its code', async () => {
+  const refused = () => Response.json({ error: 'invalid_completion' }, { status: 400 })
+  const { rows, trace } = await captured({ onModel: call => { if (call.company === 'Buyer 1 Offices') return refused() } })
+  assert.ok(trace)
+  const spans = trajectSpans(rows[0], trace)
+  const failed = trace.spans.filter(s => s.error).map(s => `${s.kind}:buyer_completion_unavailable`)
+  assert.ok(failed.length > 0)
+  assert.deepEqual(spans.filter(s => s.status.code === 2).map(s => `${attr(s, 'dazl.kind')}:${'message' in s.status ? s.status.message : ''}`).sort(), failed.sort())
+  assert.equal(attr(spans[0], 'dazl.failed_steps'), failed.length)
+  assert.equal(spans[0].status.code, 1, 'the run went on')
+})
+
+test('the TrajectDB copy refuses a real run trace that was not redacted', () => {
+  const t: Trace = { v: 1, kind: 'dazl.trace', id: 't1', path: 'scan.discovery', synthetic: false, redacted: false, started_at: '2026-12-24T02:06:14.000Z', agent: { commit: null }, input: { request: 'x', as_of: '2026-12-24T02:06:14.000Z' }, spans: [] }
+  assert.throws(() => trajectSpans({ id: 't1', job_id: 'j1', attempt: 1, created_at: 1798078000 }, t), /unredacted/)
+})
+
+test('the copy script sends each stored row to TrajectDB with its key and prints counts only', async () => {
+  const { rows, trace } = await captured()
+  assert.ok(trace)
+  const got: { path: string; auth: string; body: { resourceSpans: { scopeSpans: { spans: OtlpSpan[] }[] }[] } }[] = []
+  const server = createServer((req, res) => {
+    let body = ''
+    req.on('data', c => { body += c })
+    req.on('end', () => { got.push({ path: req.url!, auth: String(req.headers.authorization), body: JSON.parse(body) }); res.writeHead(200, { 'content-type': 'application/json' }).end('{}') })
+  })
+  await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
+  const dir = mkdtempSync(join(tmpdir(), 'trajectdb-copy-'))
+  try {
+    const key = 'fixture-trajectdb-key'
+    writeFileSync(join(dir, 'key'), `${key}\n`)
+    const row = { ...rows[0], trace: JSON.stringify(trace) }
+    const unredacted = { ...rows[0], id: 'other', trace: JSON.stringify({ ...trace, redacted: false }) }
+    const child = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', 'scripts/traces-to-trajectdb.mts'], {
+      env: { PATH: process.env.PATH, TRAJECTDB_URL: `http://127.0.0.1:${(server.address() as { port: number }).port}`, TRAJECTDB_KEY_FILE: join(dir, 'key') },
+    })
+    let out = ''
+    child.stdout.on('data', c => { out += c })
+    child.stderr.on('data', c => { out += c })
+    child.stdin.end(`${JSON.stringify(row)}\n${JSON.stringify(unredacted)}\n`)
+    const status = await new Promise<number | null>(r => child.on('close', r))
+    assert.equal(status, 1, 'a refused row fails the run')
+    assert.equal(got.length, 1)
+    assert.equal(got[0].path, '/v1/traces')
+    assert.equal(got[0].auth, `Bearer ${key}`)
+    assert.equal(got[0].body.resourceSpans[0].scopeSpans[0].spans.length, trace.spans.length + 1)
+    assert.match(out, new RegExp(`"rows":2,"copied":1,"steps":${trace.spans.length},"failed_steps":0,"refused":1`))
+    assert.ok(!out.includes(key) && !out.includes(trace.input.request), out)
+  } finally {
+    server.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
