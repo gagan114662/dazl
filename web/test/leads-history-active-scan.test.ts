@@ -74,6 +74,7 @@ async function openLeads(query: string, running = true) {
     setStatus: (value: string) => { status = value },
     setCurrentRuns: () => {},
     setPastJobs: () => {},
+    setOlderJobs: () => {},
     setOtherActiveJobId: (value: string | null) => { listedActive = value },
   })
 

@@ -14,8 +14,8 @@ import { recordedJobCostUsd } from './job-cost.ts'
 // column did, so 'user' does not prove whose key a scan used: it is reported as null (unknown) and outcomes word a
 // rejected key neutrally.
 // On the Db layer: same-second jobs list by id rather than SQLite's insertion order (lib/scan/store-db.ts).
-export async function historyJobs(db: Db, userId: string) {
-  const jobs = await listJobs(db, userId)
+export async function historyJobs(db: Db, userId: string, page: { limit?: number; before?: string } = {}) {
+  const jobs = await listJobs(db, userId, page.limit ?? HISTORY_PAGE, page.before)
   // Z2 (#1921): the same read-path settle as the status read - a terminal failed scan in this list whose
   // trial reservation was never settled is settled and released before anything is read from it below, so
   // the card, the trial counter and the allowance agree.
@@ -60,6 +60,14 @@ export async function historyJobs(db: Db, userId: string) {
     // business whose name contains '(test only)' is never mislabeled or hidden.
     test_only: j.industry === 'test only' && j.location === 'test only',
   })))
+}
+
+// One page of the Leads history: the newest HISTORY_PAGE searches, or those older than `before` (a search id from the page
+// before), and whether older ones remain. One search more is read to tell, and left off the page.
+export const HISTORY_PAGE = 20
+export async function historyPage(db: Db, userId: string, before?: string) {
+  const jobs = await historyJobs(db, userId, { limit: HISTORY_PAGE + 1, before })
+  return { jobs: jobs.slice(0, HISTORY_PAGE), more: jobs.length > HISTORY_PAGE }
 }
 
 // Home's checklist needs "has any own search been written / finished", which the newest-20 list above cannot prove

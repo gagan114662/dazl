@@ -993,6 +993,8 @@ export default function LeadsClient() {
     return () => request.abort()
   }, [completedSearch])
   const [pastJobs, setPastJobs] = useState<JobSummary[] | null>(null)
+  // Past scans list 20 searches a page (GET /api/scan/jobs); olderJobs says whether older ones remain and how their read went.
+  const [olderJobs, setOlderJobs] = useState<'none' | 'more' | 'loading' | 'failed'>('none')
   // #1136: each past scan's current status (the Campaigns card's: leads as they stand now), by scan id; 'failed' = the read
   // failed, so the cards say their counts are as recorded when the scan finished
   const [currentRuns, setCurrentRuns] = useState<Map<string, CampaignRun> | 'failed' | null>(null)
@@ -1007,6 +1009,7 @@ export default function LeadsClient() {
     void fetch('/api/scan/jobs').then(r => r.ok ? r.json() : null).then(j => { if (j) {
       const jobs: JobSummary[] = j.jobs ?? []
       setPastJobs(jobs)
+      setOlderJobs(j.more === true ? 'more' : 'none')
       // A scan that is still queued/running is the one exception to "nothing autoselects": a reload or a
       // return from Home must show its progress and Stop control, not an enabled Find leads button.
       const active = jobs.find(x => !x.csv_domain && (x.status === 'pending' || x.status === 'running' || x.status === 'enriching'))
@@ -1027,6 +1030,19 @@ export default function LeadsClient() {
       }
     } }).catch(() => {})
   }, [jobId])
+  // The page after the last card shown, by its search id, so a search started meanwhile neither repeats nor shifts a card.
+  const showOlderJobs = async () => {
+    const last = pastJobs?.at(-1)
+    if (!last) return
+    setOlderJobs('loading')
+    const j = await fetch(`/api/scan/jobs?before=${encodeURIComponent(last.id)}`).then(r => r.ok ? r.json() : null).catch(() => null)
+    if (!Array.isArray(j?.jobs)) { setOlderJobs('failed'); return }
+    setPastJobs(current => {
+      const listed = new Set((current ?? []).map(job => job.id))
+      return [...(current ?? []), ...(j.jobs as JobSummary[]).filter(job => !listed.has(job.id))]
+    })
+    setOlderJobs(j.more === true ? 'more' : 'none')
+  }
   useEffect(() => {
     if (!otherActiveJobId) return
     const controller = new AbortController()
@@ -1774,6 +1790,10 @@ export default function LeadsClient() {
             )
           })}
           </div>
+          {olderJobs !== 'none' && <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
+            <button type="button" className="btn-ghost btn-sm" disabled={olderJobs === 'loading'} onClick={() => { void showOlderJobs() }}>{olderJobs === 'loading' ? 'Loading older searches…' : 'Show older searches'}</button>
+            <span role="status">{olderJobs === 'failed' ? 'Couldn’t load older searches. Try again.' : ''}</span>
+          </div>}
         </section>
       )}
       {jobId && leads.length > 0 && scanDrafts && barCopy(scanDrafts) && (

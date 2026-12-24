@@ -155,13 +155,16 @@ export async function latestJobId(db: Db, userId: string): Promise<string | unde
   return (await db.get<{ id: string }>(`SELECT id FROM scan_jobs WHERE user_id = ? ORDER BY created_at DESC, insert_seq DESC LIMIT 1`, [userId]))?.id
 }
 
-export function listJobs(db: Db, userId: string, limit = 20): Promise<JobSummary[]> {
+// before: a search id of the same account; only searches older than it are listed, in the same order, so the pages of a
+// long history follow on from each other. A search that is not the account's (or no longer exists) lists nothing.
+export function listJobs(db: Db, userId: string, limit = 20, before?: string): Promise<JobSummary[]> {
   return db.all<JobSummary>(
     `SELECT j.id, j.status, j.error, j.query, j.business_name, j.industry, j.location, j.csv_domain, j.created_at, j.finished_at,
             j.candidates, j.verified, j.needs_review, j.dropped, j.enrich_started_at, j.enrich_finished_at,
             (SELECT count(*) FROM leads l WHERE l.scan_job_id = j.id) AS lead_count
-     FROM scan_jobs j WHERE j.user_id = ?
-     ORDER BY j.created_at DESC, j.insert_seq DESC LIMIT ?`, [userId, limit])
+     FROM scan_jobs j${before === undefined ? '' : ' JOIN scan_jobs c ON c.id = ? AND c.user_id = j.user_id'} WHERE j.user_id = ?
+     ${before === undefined ? '' : 'AND (j.created_at < c.created_at OR (j.created_at = c.created_at AND j.insert_seq < c.insert_seq))'}
+     ORDER BY j.created_at DESC, j.insert_seq DESC LIMIT ?`, before === undefined ? [userId, limit] : [before, userId, limit])
 }
 
 // CSV export: the tenant's visible leads (no hidden fit<=1, no quarantined), one job or all, newest first. Fixture
