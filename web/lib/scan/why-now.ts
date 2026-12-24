@@ -7,7 +7,8 @@ import { hotSignalKind, HOT_SIGNAL_LABEL } from '../search/hot-signals.ts'
 import { cardDate } from './lead-card.ts'
 import { scoreLabel } from './leads-view.ts'
 import { isHiringTrigger } from './scoreboard.ts'
-import { atsPosting } from '../discover/ats-dates.ts'
+import { atsPosting } from '../discover/ats-posting-url.ts'
+import { isDiscoveryHiringLead } from './hiring-lead.ts'
 
 export interface WhyNowLead {
   signal: string; source_url: string; event_date: string | null; published_at?: string | null
@@ -28,10 +29,11 @@ export interface WhyNow {
 export const HIRING_UNPROVEN = 'You asked for companies that are hiring. No job posting is on file for this lead.'
 const STORED_KIND_LABEL: Record<string, string> = { raised_funding: 'Funding', other_event: 'Company event' }
 
-// The reason itself is a job posting: its proof page is one posting on a board whose record dazl reads (atsPosting: Greenhouse, Lever,
-// Workable, Ashby, SmartRecruiters), or its day was read from the posting's own board record (ats_structured). A careers page or a
-// board's front page is not: it lists roles in general, and isDiscoveryHiringLead reads both as hiring pages.
+// The reason itself is a job posting: its proof page is one posting on a board whose record dazl reads (atsPosting), or its day was
+// read from the posting's own board record (ats_structured). A careers page or a board's front page lists roles in general, so it is
+// a hiring page (the label below) but not a posting. A posting on a board dazl does not read keeps the note.
 const reasonIsPosting = (l: WhyNowLead): boolean => l.event_date_proof === 'ats_structured' || atsPosting(l.source_url) !== null
+const hiringPage = (l: WhyNowLead): boolean => reasonIsPosting(l) || isDiscoveryHiringLead({ signal: '', evidence_url: l.source_url })
 
 // Hiring wording ("we're hiring", a grade of hiring) is never a posting: only a posting page in the lead's records lifts the note. Board
 // rows are written only when a board lists a role (lib/signals); "Unconfirmed: " marks a board nobody tied to this company.
@@ -42,7 +44,7 @@ function kindOf(l: WhyNowLead): string | null {
   // open_role_language is the grader's reading of a job post's wording (lib/scan/score.ts), so it names hiring.
   if (isHiringTrigger(l.signal, l.signal_kind) || l.signal_kind === 'open_role_language') return HOT_SIGNAL_LABEL.hiring
   if (l.signal_kind) return STORED_KIND_LABEL[l.signal_kind] ?? signalLabel(l.signal_kind)
-  if (reasonIsPosting(l)) return HOT_SIGNAL_LABEL.hiring
+  if (hiringPage(l)) return HOT_SIGNAL_LABEL.hiring
   // The search's word list reads "not hiring" and "hiring is on hold" as hiring; isHiringTrigger above already turned those down.
   const hot = hotSignalKind(l.signal)
   return hot && hot !== 'hiring' ? HOT_SIGNAL_LABEL[hot] : null
