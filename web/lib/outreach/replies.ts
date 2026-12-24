@@ -78,7 +78,7 @@ export const hasReadConsent = (db: Database.Database, tenantId: string) =>
 // opt_out / negative: stop and suppress (future sends to the address too). positive: the only class that can grant
 // consent, English phrases only, and never when any opt-out, negative or ambiguous wording is present. uncertain: the
 // reply could not be read (malformed, empty, attachments only), uses wording that might be an opt-out or a no ("stop",
-// "remove", "all set"...), or is in a script these rules do not read: it BLOCKS the thread for human review (no
+// "remove", "all set", a no beside a meeting time...), or is in a script these rules do not read: it BLOCKS the thread for human review (no
 // automated follow-up, consent revoked) without suppressing anyone. other: read, nothing recognised, review only.
 export type ReplyClass = 'opt_out' | 'negative' | 'positive' | 'auto' | 'uncertain' | 'other'
 // A phrase is matched as whole words, in any language (letters on either side mean another word).
@@ -105,6 +105,24 @@ const NEGATIVE = words([
   'kein interesse', 'nicht interessiert', 'n[aã]o tenho interesse', 'n[aã]o estou interessad[oa]', 'non sono interessat[oa]', 'non siamo interessati',
   'geen interesse', 'niet ge[ïi]nteresseerd',
 ])
+// No-wording that is not the reply's answer (#2562): beside a concrete meeting ("I have to decline Tuesday, but Thursday
+// at 2 works", "No thanks needed, Tuesday at 2 is booked") it is held for a person and suppresses nothing. Concrete
+// means a day or clock time in the same sentence as a word that books it, with no "not" between them or just before,
+// or a call, meeting or demo being asked for, in a sentence with no condition. A past, turned-down or conditional
+// meeting ("we had a call on Monday", "Thursday doesn't work", "we'd like a call if our needs change") and warm words
+// alone ("let's talk next year", "call me if that changes") are not one, so an explicit rejection beside them is still a
+// no. English wording only.
+const WHEN = '(?:mon|tues|wednes|thurs|fri|satur|sun)day|tomorrow|the \\d{1,2}(?:st|nd|rd|th)|at \\d{1,2}(?::\\d{2})?|\\d{1,2}(?::\\d{2})? ?[ap]\\.?m\\.?|\\d{1,2}:\\d{2}'
+const NOT = "(?:\\p{L}+n't|not|never|cannot|dont|cant|wont|doesnt|didnt|isnt|wouldnt|couldnt)(?![\\p{L}])"
+// one sentence, at most 40 characters, with no "not" in it
+const SPAN = `(?:(?!(?<![\\p{L}])${NOT})[^.!?\\n]){0,40}?`
+const NEXT_STEP = words([
+  `(?:${WHEN})(?![\\p{L}\\p{N}])${SPAN}(?<![\\p{L}\\p{N}])(?:works?|work for|is fine|is booked|suits)`,
+  `(?<!${NOT}\\s(?:\\p{L}+\\s){0,3})(?:book|invite|see you|grab|happy to meet)(?![\\p{L}\\p{N}])${SPAN}(?<![\\p{L}\\p{N}])(?:${WHEN})`,
+  "(?:let'?s (?:just )?(?:set up|book|schedule|do|have)|\\p{L}+'d (?:like|love|take)|would (?:like|love)) an? (?:[\\p{L}\\p{N}-]+ )?(?:call|meeting|demo|chat)",
+])
+const CONDITIONAL = words(['if', 'unless', 'in case', 'once', 'whenever'])
+const offersMeeting = (text: string) => text.split(/[.!?\n]/).some(s => NEXT_STEP.test(s) && !CONDITIONAL.test(s))
 // Might be an opt-out or a no, might not: a person reads it. "We're all set" and "I'm good" decline and also accept a
 // meeting ("all set for Tuesday at 2", #2562), so they hold the thread and suppress nothing.
 const AMBIGUOUS = words(['stop', 'stopp', 'remove', 'unsub\\p{L}*', 'spam', 'abuse', 'gdpr', 'dsgvo', 'rgpd', 'lgpd', 'baja', 'block(?:ed)?', 'blacklist', 'report(?:ed)? (?:you|this)', 'how did you get my',
@@ -135,7 +153,7 @@ function bodyClass(text: string, status: 'ok' | 'empty' | 'malformed'): ReplyCla
   if (status !== 'ok' || !text.trim()) return 'uncertain'
   text = text.replace(/\u2019/g, "'") // phones type a curly apostrophe
   if (OPT_OUT.test(text)) return 'opt_out'
-  if (NEGATIVE.test(text)) return 'negative'
+  if (NEGATIVE.test(text)) return offersMeeting(text) ? 'uncertain' : 'negative'
   if (AMBIGUOUS.test(text)) return 'uncertain'
   if (nonLatinShare(text) > 0.2) return 'uncertain'
   if (POSITIVE.test(text)) return NEGATION.test(text) ? 'uncertain' : 'positive'
