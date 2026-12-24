@@ -22,6 +22,7 @@ gatewayEnv()
 const { runJob } = await import('../lib/scan/runner.ts')
 const { getTrace, listTraces } = await import('../lib/evals/capture.ts')
 const { setDb, sqliteDb } = await import('../lib/db/client.ts')
+const { totals } = await import('../lib/evals/trace.ts')
 
 // What each model question reports it used: three tenths of a cent times its place among the requests, so every call has its own
 // price and a company's research cost is the sum of its own calls' prices, read from the world's record of who asked what.
@@ -136,6 +137,29 @@ test('capture off: the live search stores no trace and finds the same leads', as
   assert.deepEqual(off.scan.leads().map(l => [l.company, l.review_reason]), on.scan.leads().map(l => [l.company, l.review_reason]))
 })
 
+// Review of this change: totals() counted only the model spans of the recorded seams, so the buyer search's own questions
+// (model_call steps) added nothing to a run's call count or cost.
+test('a run\'s totals count each model question the live search asked, at its price', async () => {
+  const { w, trace } = await captured()
+  assert.ok(trace)
+  const t = totals(trace)
+  assert.equal(t.model_calls, w.calls.length)
+  close(t.cost_usd, w.calls.reduce((sum, c) => sum + usdOf(c), 0), 'the run cost')
+  assert.equal(t.cost_complete, true)
+})
+
+test('a model question with no known price leaves the run\'s cost incomplete, and the priced ones are still summed', async () => {
+  const refused = () => Response.json({ error: 'invalid_completion' }, { status: 400 })
+  const { w, trace } = await captured({ onModel: call => { if (call.company === 'Buyer 1 Offices') return refused() } })
+  assert.ok(trace)
+  const questions = ofKind(trace, 'model_call')
+  assert.ok(questions.some(s => s.cost_usd === null), 'a refused question has no price')
+  const t = totals(trace)
+  assert.equal(t.model_calls, questions.length)
+  close(t.cost_usd, w.calls.filter(c => c.company !== 'Buyer 1 Offices').reduce((sum, c) => sum + usdOf(c), 0), 'the answered questions')
+  assert.equal(t.cost_complete, false)
+})
+
 const attr = (s: OtlpSpan, key: string) => {
   const v = s.attributes.find(a => a.key === key)?.value as Record<string, unknown> | undefined
   return v ? 'intValue' in v ? Number(v.intValue) : Object.values(v)[0] : undefined
@@ -191,6 +215,24 @@ test('the TrajectDB copy keeps no page text, prompt, company, person, email addr
   const copied = JSON.stringify(otlpBody(trajectSpans(rows[0], trace)))
   for (const kept of [...held, w.docs[0].snippet, page!.text, 'Dana Ruiz', 'dana.ruiz', '@', 'BUYER: ', 'EVIDENCE: ', 'Workplace breakfast supplies'])
     assert.ok(!copied.includes(kept), `the copy kept ${JSON.stringify(kept)}`)
+})
+
+// Review of this change: the copy carried the request as written (dazl.request), and redaction learns names only from model
+// replies and saved leads, so a name in the request of a search that failed early was copied as written.
+test('the TrajectDB copy carries no request text: the runs of one request share an id derived from it', async () => {
+  const { rows, trace } = await captured()
+  assert.ok(trace)
+  const request = trace.input.request
+  assert.ok(request.trim().length > 0, 'the stored trace keeps the request')
+  const copied = JSON.stringify(otlpBody(trajectSpans(rows[0], trace)))
+  assert.ok(!copied.includes(request), `the copy kept the request ${JSON.stringify(request)}`)
+  const group = (t: Trace) => attr(trajectSpans(rows[0], t)[0], 'trajectdb.rollout_group_id')
+  const again = await captured()
+  assert.ok(again.trace)
+  assert.equal(again.trace.input.request, request)
+  assert.equal(typeof group(trace), 'string')
+  assert.equal(group(again.trace), group(trace), 'a second run of the same request')
+  assert.notEqual(group({ ...trace, input: { ...trace.input, request: `${request} offices` } }), group(trace), 'another request')
 })
 
 test('the TrajectDB copy marks a failed step failed with its code', async () => {
