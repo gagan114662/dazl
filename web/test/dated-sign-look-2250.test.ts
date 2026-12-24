@@ -56,9 +56,9 @@ const listed = (): CheckedLead => ({ company: 'Fieldcrew', domain: null, signal:
   person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: '',
   proof: 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false, page_age: null, date: null, date_source: null })
 // found: what the dated-sign search returns (by default the page itself, named in its title and snippet); posts: what the company's own
-// website's feed lists (by default none is asked for).
+// website's feed lists, or the error its read fails with (by default none is asked for).
 async function research(t: TestContext, pick: Record<string, unknown> | null, page: Rec = blog,
-  { now = '2026-12-21T12:00:00Z', proof = { url: home, quote: about }, domain = 'fieldcrew.example', kind, brief = 'Construction software companies in Toronto', refuse, seed = shown(kind), found, posts }: { now?: string; proof?: { url: string; quote: string }; domain?: string | null; kind?: CheckedLead['event_kind']; brief?: string; refuse?: Error; seed?: CheckedLead; found?: SeenPage[]; posts?: SitePost[] } = {}) {
+  { now = '2026-12-21T12:00:00Z', proof = { url: home, quote: about }, domain = 'fieldcrew.example', kind, brief = 'Construction software companies in Toronto', refuse, seed = shown(kind), found, posts }: { now?: string; proof?: { url: string; quote: string }; domain?: string | null; kind?: CheckedLead['event_kind']; brief?: string; refuse?: Error; seed?: CheckedLead; found?: SeenPage[]; posts?: SitePost[] | Error } = {}) {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse(now) })
   const record = { domain, evidence_url: proof.url, evidence_quote: proof.quote, signal: proof.quote, signal_date: null, person: 'Dana Ruiz',
     title: 'Founder & CEO', person_source_url: team, email: domain ? 'dana.ruiz@fieldcrew.example' : null, email_source_url: domain ? team : null, competitive_relation: 'end_buyer',
@@ -80,7 +80,7 @@ async function research(t: TestContext, pick: Record<string, unknown> | null, pa
       return found ?? [{ url: page.url, title: page.title, search_title: page.title, search_snippet: 'Fieldcrew raises $10M in Series A funding', text: null, page_age: null }]
     },
     read: async url => { reads.push(url); return url === page.url ? seen(page) : null },
-    ...(posts ? { sitePosts: async (site: string) => { sites.push(site); return posts } } : {}),
+    ...(posts ? { sitePosts: async (site: string) => { sites.push(site); if (posts instanceof Error) throw posts; return posts } } : {}),
     mx: async () => false,
     publish: l => { published.push(l) },
     outOfBudget: e => { budget.push(e); return e instanceof SpendRefused },
@@ -250,4 +250,10 @@ test('#2250 a post the feed lists from more than a year ago is not read, and a b
   t.mock.timers.reset()
   const nowhere = await research(t, headlinePick, own.post, { found: [], posts: listedPosts, domain: null })
   assert.deepEqual([nowhere.sites, nowhere.asked.length, nowhere.lead.date], [[], 0, null])
+})
+
+test('#2250 a feed that cannot be read leaves the search\'s dated sign to replace the proof', async t => {
+  const { lead, sites } = await research(t, { signal: announced, evidence_quote: announced, evidence_url: blog.url, signal_date: null }, blog,
+    { posts: new Error('the website did not answer') })
+  assert.deepEqual([sites, lead.evidence_url, lead.date], [['fieldcrew.example'], blog.url, '2026-03-25'])
 })
