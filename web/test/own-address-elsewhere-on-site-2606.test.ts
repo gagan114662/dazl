@@ -47,7 +47,7 @@ test('#2606 the address stays refused when it may be someone else\'s, is a desk,
   refused('the namesake\'s first name also written in lower case', `alex@${domain}`, pages(`alex@${domain}`, '<h2>Alex Chen</h2><p>Questions about whitening? Just ask alex.</p>'))
   const billing = (email: string, line: string) => new Map([...pages(email), [contact, page(contact, `<title>Contact | Lakeside Dental</title><p>${line}</p>`)]])
   refused('the contact page prints it just after someone else\'s name', `alex@${domain}`, billing(`alex@${domain}`, `Billing questions? Write to Jordan Blake at alex@${domain}`))
-  refused('someone else\'s entry on the contact page', `alex.rivera@${domain}`, billing(`alex.rivera@${domain}`, `Jordan Blake, Billing. alex.rivera@${domain}`))
+  refused('someone else\'s entry on the contact page', `alex.rivera@${domain}`, billing(`alex.rivera@${domain}`, `Billing: Jordan Blake: alex.rivera@${domain}`))
   refused('a shared desk', `info@${domain}`)
   refused('a desk word beside the name', `alex.reception@${domain}`)
   refused('another person\'s name', `sam.patel@${domain}`)

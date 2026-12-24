@@ -315,16 +315,16 @@ function anotherNameFits(text: string, buyer: string, email: string): boolean {
   const local = email.split('@')[0].replace(/\d+$/, ''), source = text.normalize('NFC'), spelled = local.replace(/[._-]/g, ''), lower = lowerWords(source)
   return otherPeople(source, buyer).some(p => p.names.some(n => addressFits(local, n) && n.split(' ').every(w => spelled.includes(fold(w)) || !lower.has(w.toLowerCase()))))
 }
-// Another person's name with only a label between it and the address (a role, punctuation, "at", "email"): the page gives the
-// address to them, whatever name it carries ("Write to Jordan Blake at alex@", "Jordan Blake, Billing. alex@"). Prose between
-// them ("Fairview Road. You can also contact us by email via alex@") gives it to no one.
-const LABEL_ONLY = /^(?:[\s,.:;|·–—()-]|\p{Lu}[\p{L}’'-]*|at|e-?mail|mail|via|or)*$/u
+// Another person's name followed straight by the address ("Write to Jordan Blake at alex@", "Jordan Blake: alex@"): the page gives
+// the address to them, whatever name it carries. Anything more between them, such as a street line before an email ("12 Fairview Rd,
+// Lakeside. alex@"), gives it to no one.
+const LABEL_ONLY = /^\s*(?:[:|–—-]|at)\s*$/u
 function anotherNameBefore(text: string, buyer: string, email: string): boolean {
   const source = text.normalize('NFC'), lower = lowerWords(source)
   const named = otherPeople(source, buyer).filter(p => p.names[0].split(' ').every(w => !lower.has(w.toLowerCase())))
   const literal = email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   return [...source.matchAll(new RegExp(`(?<![a-z0-9._%+-])${literal}`, 'gi'))].some(({ index: at }) =>
-    named.some(p => p.end <= at && at - p.end <= 40 && LABEL_ONLY.test(source.slice(p.end, at))))
+    named.some(p => p.end <= at && LABEL_ONLY.test(source.slice(p.end, at))))
 }
 function otherPersonFits(text: string, buyer: string, email: string): boolean {
   const local = email.split('@')[0].replace(/\d+$/, ''), source = text.normalize('NFC')
@@ -689,6 +689,8 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     const address = candidate.email.trim().toLowerCase(), [local, addressDomain] = address.split('@')
     const source = seen.get(candidate.email_source_url!)?.text
     if (!local || !addressDomain || !source || !printedForBuyer(source, person, address)) return null
+    // On a page that names a verified person, where the address stands decides (beside their name, inside their own card), as below.
+    if ((verifiedPerson || profilePerson) && containsPhrase(source.replace(/[^\s@]+@[^\s@]+/g, ' '), person)) return null
     // The company's own page may print a person's address on another business domain (a franchise's, a parent's, the person's
     // own practice). It is theirs only when it stands right beside their name there; a consumer mailbox is never a work email.
     if (addressDomain !== domain && (CONSUMER_MAIL.test(addressDomain) || !addressBesideName(source, person, address))) return null
