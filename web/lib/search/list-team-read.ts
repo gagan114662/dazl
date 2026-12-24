@@ -10,9 +10,8 @@ import { searchHost } from './company-base.ts'
 import { readTeams, type TeamAsk, type TeamCompany, type TeamRead } from './team-read.ts'
 
 export const LIST_READ_MOST = 1000
-// Questions asked at once. The search server sends the gateway eight questions at a time for all searches together and holds the
-// rest in the order they arrive (hermes-search.ts GATEWAY_SLOTS): the read keeps to three, so a search's own research still has
-// most of the eight.
+// Questions asked at once when the caller does not say. A search asks as many as the gateway has slots and holds each until a
+// slot is free that no search's research holds (hermes-search.ts GATEWAY_SLOTS).
 const TOGETHER = 3
 // The longest a list's read may take, and what it leaves of the search's own time. A stopped read still waits for the questions
 // it has out, each up to two minutes (hermes-search.ts), and the search then needs a minute to finish in.
@@ -71,12 +70,16 @@ const authorized = () => {
 /** What the read may spend: `usd` in all, `spent` what its answered questions cost, `worst` the most one question can cost. */
 export interface ReadShare { usd: number; spent: () => number; worst: (prompt: string) => number }
 
+/** A question of the read. `stop` is aborted once the read is stopped: it ends the question's wait for a gateway slot, never a
+ *  question already sent. */
+export type ListAsk = (prompt: string, companies: TeamCompany[], stop: AbortSignal) => Promise<string>
+
 /** Reads a list's companies' team pages and sends the checked people back to the search host. Never throws for one company: a
  *  failed question or a row the host did not keep is counted. It stops, saying why, when `ask` throws something `goOn` refuses
- *  (a refused budget or an unknown charge), when a question could take it past its share, when the search is stopped or `renew`
- *  (the search's lease, every LEASE_RENEW_MS while the read runs) fails, when the host's answer ends before its last line, or
- *  after LONGEST_MS. */
-export async function readListTeams(listId: string, ask: TeamAsk, o: { goOn: (error: unknown) => boolean; share?: ReadShare; signal?: AbortSignal; within?: number; most?: number; fetch?: typeof fetch; jobId?: string; together?: number; renew?: () => Promise<void> }): Promise<ListRead> {
+ *  (a refused budget or an unknown charge), when a question could take it past its share with no other question out, when the
+ *  search is stopped or `renew` (the search's lease, every LEASE_RENEW_MS while the read runs) fails, when the host's answer
+ *  ends before its last line, or after LONGEST_MS. */
+export async function readListTeams(listId: string, ask: ListAsk, o: { goOn: (error: unknown) => boolean; share?: ReadShare; signal?: AbortSignal; within?: number; most?: number; fetch?: typeof fetch; jobId?: string; together?: number; renew?: () => Promise<void> }): Promise<ListRead> {
   const began = Date.now(), get = o.fetch ?? fetch
   const done: ListRead = { sites: 0, read: 0, with_person: 0, with_email: 0, not_saved: 0, stopped: null, ms: 0 }
   const stop = new AbortController()
@@ -95,14 +98,19 @@ export async function readListTeams(listId: string, ask: TeamAsk, o: { goOn: (er
     } catch { done.not_saved += rows.length }
   }
   // A question is asked only when its worst cost fits the share beside what is spent and what the questions still out may cost,
-  // so questions asked at once cannot together pass it.
-  let out = 0, refused: unknown = null, lost = false
+  // so questions asked at once cannot together pass it. One that fits only with fewer out waits for one of them to end, so asking
+  // more at once never ends the read sooner; one that does not fit with none out ends it.
+  let out = 0, refused: unknown = null, lost = false, ended = Promise.withResolvers<void>()
   const asking: TeamAsk = async (prompt, batch) => {
-    if (!o.share) return ask(prompt, batch)
+    if (!o.share) return ask(prompt, batch, signal)
     const worst = o.share.worst(prompt)
-    if (o.share.spent() + out + worst > o.share.usd) throw new SpendRefused('team_read_share')
+    while (o.share.spent() + out + worst > o.share.usd) {
+      if (!out) throw new SpendRefused('team_read_share')
+      await ended.promise
+      signal.throwIfAborted()
+    }
     out += worst
-    try { return await ask(prompt, batch) } finally { out -= worst }
+    try { return await ask(prompt, batch, signal) } finally { out -= worst; ended.resolve(); ended = Promise.withResolvers<void>() }
   }
   const renewing = o.renew && setInterval(() => { o.renew!().catch(() => { lost = true; stop.abort() }) }, LEASE_RENEW_MS)
   try {

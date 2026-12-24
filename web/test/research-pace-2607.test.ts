@@ -102,7 +102,7 @@ test('a search the person stops still reports the pace of the research it finish
 // #2607: searches that overlap share the gateway, which answers eight questions at once, lets eight more wait and turns away any
 // past that (ops/hermes_buyer_gateway.py); a research question turned away loses its company once the gateway stays full. Three
 // searches researching six companies each asked it for eighteen answers together.
-test('searches that overlap never ask the gateway for more answers than it runs at once, and every company of each is a lead', async () => {
+test('three searches started together never ask the gateway for more answers than it runs at once, and every company of each is a lead', async () => {
   const real = globalThis.fetch
   const running = Number(/^\s*concurrency = (\d+)$/m.exec(readFileSync(new URL('../../ops/hermes_buyer_gateway.py', import.meta.url), 'utf8'))![1])
   assert.equal(GATEWAY_SLOTS, running, 'the search server keeps to the slots the gateway runs')
