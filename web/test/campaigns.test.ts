@@ -85,7 +85,7 @@ test('next action follows the pipeline order and never skips a gate', () => {
   assert.deepEqual(at(o({ drafts: 2, draftsHeld: 2 })), { label: '2 emails are held: open Outreach to see why', href: '/app/outreach' })
   assert.deepEqual(at(o({ approved: 1, approvedHeld: 1 })), { label: '1 email is held: open Outreach to see why', href: '/app/outreach' })
   assert.deepEqual(at({ reply: { ...base.reply, interested: 2 } }), { label: 'Answer 2 interested replies', href: '/app/inbox' })
-  assert.deepEqual(at({}, 3), { label: 'Approve 3 leads to draft emails', href: '/app/leads?job_id=j' })
+  assert.deepEqual(at({}, 3), { label: 'Write a message to 3 leads', href: '/app/leads?job_id=j' })
   assert.deepEqual(at({ qualification: { ...base.qualification, held: 2 }, ...o({ drafts: 2, draftsHeld: 2 }) }), { label: 'Review the source of 2 leads to confirm timing', href: '/app/leads?job_id=j' }, 'held drafts point to the hold, not to approval')
   assert.deepEqual(at({ qualification: { ...base.qualification, unverified: 1 } }), { label: 'Check 1 unverified lead against their sources', href: '/app/leads?job_id=j' }, 'unverified leads are a research step, never "nothing waiting"')
   assert.deepEqual(at({ discovery: { candidates: 0, leads: 0 } }), { label: 'No leads from this search. Try a broader one', href: '/app/leads' })
@@ -139,7 +139,7 @@ test('legacy no-excerpt, purged, confirmed and verified leads are counted exactl
   assert.deepEqual(c.qualification, { sourceChecked: 2, confirmedByYou: 1, needsReview: 0, research: 0, unverified: 1, held: 2, heldResearch: 0, heldResearchSourceChecked: 0, rejected: 0, heldByChecks: 0 })
   assert.equal(c.contact.withContact, 4, 'a stored contact is shown as a contact')
   // Only the lead the draft gate accepts counts as ready: the legacy row with a contact does not.
-  assert.deepEqual(c.next, { label: 'Approve 1 lead to draft emails', href: '/app/leads?job_id=j1' })
+  assert.deepEqual(c.next, { label: 'Write a message to 1 lead', href: '/app/leads?job_id=j1' })
   // Once that one is drafted, the next step is the timing review the gate is holding, never a draft.
   msg(db, 'A', 'confirmed', 'draft'); db.prepare("UPDATE outreach_messages SET status = 'sent' WHERE lead_id = 'confirmed'").run()
   assert.deepEqual(listCampaigns(db, 'A')[0].next, { label: 'Review the source of 2 leads to confirm timing', href: '/app/leads?job_id=j1' })
@@ -271,7 +271,7 @@ test('#1583: Campaigns does not recommend drafts to assistants or people without
   finish(db, 'jd')
   const campaign = listCampaigns(db, 'A').find(c => c.id === 'jd')!
   assert.equal(campaign.contact.draftable, 0)
-  assert.doesNotMatch(campaign.next.label, /^Approve /)
+  assert.doesNotMatch(campaign.next.label, /^(Write a message|Approve) /)
   assert.deepEqual(['assistant', 'unknown-role'].map(id => manualDraftBlockReason(db, 'A', id)), [null, null], 'these recommendations do not control manual outreach')
 })
 

@@ -1,5 +1,6 @@
 import {checkLead,quoteOnPage,wholeStatementOnPage,isShown,oneSpelling,type CheckedLead} from '../discover/check.ts'
 import {EVENT_KINDS,type SeenPage} from '../discover/agent.ts'
+import {withEarlierCopy} from '../discover/page-copies.ts'
 import {parseEnriched,verifyContact,pickSeenProfile,verifiedCompanyNames,profileRole} from '../discover/enrich.ts'
 import {discoverContact,discoverEmailLabel,PAGE_BESIDE_NAME_EMAIL_LABEL,PAGE_PROVEN_EMAIL_LABEL} from '../discover/card.ts'
 import {addressBesideName,type Enriched} from '../discover/enrich.ts'
@@ -42,6 +43,9 @@ function directlyAttributed(text:string,person:string,title:string,email:string)
  return false
 }
 
+// The one address on the company's own pages that carries this verified person's name, for verifyContact to judge.
+// Printed beside their name, research read it there and left it out, so only a direct full-name attribution recovers it. Printed only
+// apart from their name (a contact page, a footer), research is told to leave it out, so it is proposed by the name it carries (#2606).
 function printedMailbox(contact:Enriched, seen:ReadonlyMap<string,SeenPage>){
  const {domain,person,title}=contact
  if(!person||!title||!domain||!sameWebsite(domain,domain))return null
@@ -50,7 +54,7 @@ function printedMailbox(contact:Enriched, seen:ReadonlyMap<string,SeenPage>){
   return parts.length<2||!first||!last||first.length<2||last.length<2?[]:[first+last,last+first]
  })
  if(!fullNames.length)return null
- let possible:string|undefined, sourceUrl:string|undefined
+ let possible:string|undefined, sourceUrl:string|undefined, apartAt:string|undefined, beside=false
  for(const page of seen.values()){
   if(!page.text?.includes('@'))continue
   let source:URL
@@ -65,12 +69,15 @@ function printedMailbox(contact:Enriched, seen:ReadonlyMap<string,SeenPage>){
    // A second plausible address blocks recovery even if only one fits the stricter shape.
    if(possible&&possible!==email)return null
    possible=email
+   if(!addressBesideName(page.text,person,email)){apartAt??=page.url;continue}
+   beside=true
    const full=local.replace(/[._-]/g,'')
    if(!fullNames.includes(full))continue
-   if(!sourceUrl&&directlyAttributed(page.text,person,title,email)&&addressBesideName(page.text,person,email))sourceUrl=page.url
+   if(!sourceUrl&&directlyAttributed(page.text,person,title,email))sourceUrl=page.url
   }
  }
- return possible&&sourceUrl?{email:possible,email_source_url:sourceUrl}:null
+ const cited=sourceUrl??(beside?undefined:apartAt)
+ return possible&&cited?{email:possible,email_source_url:cited}:null
 }
 // A short excerpt has room for one role. A role printed beside a name ("Dana Ruiz, President") goes before one in prose or a
 // menu ("your trusted partner"). A name is two capitalised words in a row that the page never writes in lower case (#1941).
@@ -170,7 +177,7 @@ function quotedEvent(quote:string, signal:string, day:string|null, source:string
 export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answer:unknown,now=new Date(),opts:{narrowQuote?:boolean;recoverPrintedMailbox?:boolean}={}):Promise<CheckedLead>{
  if(!answer||typeof answer!=='object'||Array.isArray(answer))return lead
  const a=answer as Record<string,unknown>,seen=new Map<string,SeenPage>()
- for(const page of pages)if(!seen.get(page.url)?.text||page.text)seen.set(page.url,page)
+ for(const page of pages)if(!seen.get(page.url)?.text||page.text)seen.set(page.url,withEarlierCopy(page,seen.get(page.url)))
  const normalize=(text:string)=>text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()
  const names=(text:string,name:string)=>(' '+oneSpelling(normalize(text))+' ').includes(' '+oneSpelling(normalize(name))+' ')
  const identityPage=seen.get(lead.evidence_url)

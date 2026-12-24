@@ -5,6 +5,9 @@ import assert from 'node:assert/strict'
 import { parseLeads, usd } from '../lib/discover/agent.ts'
 import { checkLead, companyOnPage, dayOnPage, isShown, pageAgeDay, statesSignal } from '../lib/discover/check.ts'
 import { mergeEnriched, needsEnrichment, parseEnriched } from '../lib/discover/enrich.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const lead = (o: Record<string, unknown> = {}) => ({ company: 'Northwind Dental', domain: 'https://www.northwind-dental.example/about', signal: 'Opening a second clinic', signal_date: '2026-10-14', evidence_url: 'https://news.example/northwind-second-clinic', evidence_quote: 'Northwind Dental will open its second clinic', person: 'Dana Ruiz', title: 'Practice Owner', person_source_url: 'https://www.northwind-dental.example/team', linkedin_url: 'https://www.linkedin.com/in/dana-ruiz/', email: null, email_source_url: null, confidence: 'high', why: 'expanding', ...o })
 

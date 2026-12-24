@@ -4,6 +4,9 @@ import test from 'node:test'
 import { parseLeads } from '../lib/discover/agent.ts'
 import { discoverState } from '../lib/discover/card.ts'
 import { checkLead } from '../lib/discover/check.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const site = 'example-dental.test'
 const company = 'Example Dental Clinic'

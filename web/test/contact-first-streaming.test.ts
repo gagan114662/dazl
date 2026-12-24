@@ -2,6 +2,10 @@ import test from 'node:test'
 process.env.DAZL_BUYER_RESEARCH_AGENT='0'
 import assert from 'node:assert/strict'
 import {answerVenuesAside} from './helpers/venues-aside.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
+
 answerVenuesAside()
 process.env.HERMES_GATEWAY_URL='http://hermes.fixture.test:8900/api/hermes/analyze'
 process.env.HERMES_SEARCH_URL='http://search.fixture.test:8001'

@@ -46,7 +46,7 @@ test('held cards have no Approve button, eligible cards still do', () => {
   const html = (ok: boolean, sourceVisible = ok, contactPending: Record<string, boolean> = {}) => render(actions, {
     c: { approve: { ok, reason: 'No verified email' } }, l: { id: 'lead' },
     approval: { ok: sourceVisible, reason: 'No visible email source' },
-    approving: {}, approved: {}, contactPending, rejecting: null, Icon: () => null,
+    approving: {}, written: {}, contactPending, rejecting: null, Icon: () => null,
   })
   assert.doesNotMatch(html(false), /Write a message|Approve/)
   assert.match(html(true), />Write a message<\/button>/)

@@ -85,8 +85,9 @@ export const RULES: Rule[] = [
   { id: 'review_reason', check: (_db, w) => draftOf(w).reviewReason ? 'lead_not_verified' : null },
   { id: 'evidence', check: (db, w) => leadEvidenceEligible(db, w.tenantId, w.leadId) ? null : 'lead_evidence_withdrawn' },
   { id: 'currentness', check: (db, w) => currentnessHeld(db, w.tenantId, w.leadId) ? 'lead_currentness_unconfirmed' : null },
-  // #1926: a discovery lead that turned research only or went back to review holds its saved draft and later steps.
-  { id: 'discover_hold', check: (db, w) => discoverDraftHold(db, w.tenantId, w.leadId) },
+  // #1926: a discovery lead that turned research only or went back to review holds its saved draft and later steps, and so does
+  // a draft of one addressed to a shared inbox.
+  { id: 'discover_hold', check: (db, w) => discoverDraftHold(db, w.tenantId, w.leadId, w.to) },
   // The card's proof rule, with the saved fit grade: without it every undated profile-fit lead read Ready and then refused
   // its draft (#1710).
   { id: 'discover_proof', check: (db, w) => discoverProofHold({ ...draftOf(w).lead, review_reason: draftOf(w).reviewReason, qualification: qualificationsFor(db, w.tenantId, [w.leadId]).get(w.leadId) ?? null }) ? 'lead_not_verified' : null },
@@ -148,6 +149,9 @@ export const CHECKPOINTS = {
   'draft.discover': { entries: [r('required_check'), r('review_reason'), r('evidence', notVerified), r('currentness'), r('discover_proof'), r('lead_ungraded'),
     r('discover_inbox_purpose'), r('fixture_address'), r('email_address'), r('undeliverable_address'), r('address_purpose'), r('company_site_address'),
     r('saved_deliverability'), r('recipient_allowed'), r('suppressed'), r('play_cooldown', T)] },
+  // A LinkedIn draft (#2591 row 6): a discovery lead's own proof rules, as draft.discover, without its address rules. The customer
+  // sends it on LinkedIn, so nothing here reads an address (to is empty).
+  'draft.linkedin': { entries: [r('required_check'), r('review_reason'), r('evidence', notVerified), r('currentness'), r('discover_proof'), r('lead_ungraded')] },
   'draft.cited': { entries: [r('required_check'), r('currentness'), r('evidence', notVerified), r('lead_ungraded'), r('fixture_address'), r('email_address'),
     r('undeliverable_address'), r('shared_inbox', { automatic: true }), r('contact_purpose'), r('crawl_review'), r('saved_deliverability'), r('recipient_allowed'),
     r('suppressed'), r('play_cooldown', T)] },

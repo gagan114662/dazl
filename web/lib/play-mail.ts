@@ -35,6 +35,7 @@ import { LeaseLost, StaleLeaseWrite } from './shared/lease.ts'
 import { captureError } from './ops/errors.ts'
 import { verifiedWorkspaceRecipientStep } from './workspace-recipient.ts'
 import { isFirstPlayRepeatStep } from './play-funding.ts'
+import { DAY_S, watchIntervalS } from './play-cadence.ts'
 import { sourceEntryText } from './source-progress-copy.ts'
 
 export const MAIL_WINDOW_S = 86400
@@ -62,7 +63,8 @@ export function oneLine(v: unknown, max: number): string {
   return clean.length > max ? `${clean.slice(0, max - 1).trimEnd()}…` : clean
 }
 
-// daily: the play is the first play's automatic repeat, which runs every day (lib/play-cadence.ts); otherwise weekly
+// daily: the play runs every day (the first play's automatic repeat, or any play with DAZL_DAILY_RUNS=1,
+// lib/play-cadence.ts); otherwise weekly
 export function composePlayRunMail(o: { userId: string; to: string; jobId: string; watchId?: string; query: string; icp?: string | null; total: number; leads: { company: unknown; signal: unknown }[]; base: string; daily?: boolean; partial?: string[] | null }): PlayRunMail {
   // One message has no sibling list for collision detection. Keep the same short query title in the
   // subject and body; if it omits words, a stable suffix distinguishes searches with the same opening.
@@ -91,7 +93,7 @@ export function composePlayRunMail(o: { userId: string; to: string; jobId: strin
   return { userId: o.userId, to: o.to, subject: `${n} new lead${s} from your play "${name}"`, text }
 }
 
-function* claimRun(t: Tx, d: Due, fence: Fence, base: string, now: number, partial: string[] = []): TxBody<PlayRunMail | null> {
+function* claimRun(t: Tx, d: Due, fence: Fence, base: string, now: number, partial: string[], env: Record<string, string | undefined>): TxBody<PlayRunMail | null> {
   yield* fence(t)
   // #883: the tenant's claim lock first, before any row of this play is touched (one order for every pass)
   yield* lockAlertsStep(t, d.user_id)
@@ -110,7 +112,7 @@ function* claimRun(t: Tx, d: Due, fence: Fence, base: string, now: number, parti
   const total = Number((yield* t.get<{ n: number }>(NEW_COUNT_SQL, [d.job_id]))?.n ?? 0)
   if (!(total > 0)) return null
   const leads = yield* t.all<{ company: unknown; signal: unknown }>(NEW_LEADS_SQL, [d.job_id, MAIL_LIST_MAX])
-  const daily = yield* isFirstPlayRepeatStep(t, d.user_id, d.watch_id)
+  const daily = watchIntervalS(yield* isFirstPlayRepeatStep(t, d.user_id, d.watch_id), env) === DAY_S
   return composePlayRunMail({ userId: d.user_id, to, jobId: d.job_id, watchId: d.watch_id, query: w.query, total, leads, base, daily, partial })
 }
 
@@ -125,7 +127,7 @@ export async function sendPlayRunMails(db: Db, o: { now?: number; fence?: Fence;
     let mail: PlayRunMail | null = null
     // what made this finished run's result partial, as recorded ([] when nothing did or it cannot be read): read before the claim, read-only
     const partial = await recordedPartialSources(db, d.user_id, { id: d.job_id, status: 'done' })
-    try { mail = await db.tx(t => claimRun(t, d, fence, base, now, partial)) } catch (e) {
+    try { mail = await db.tx(t => claimRun(t, d, fence, base, now, partial, env)) } catch (e) {
       if (e instanceof LeaseLost || e instanceof StaleLeaseWrite) throw e
       captureError(e, { source: 'worker', where: 'play-mail:claim', tenantId: d.user_id }); continue
     }

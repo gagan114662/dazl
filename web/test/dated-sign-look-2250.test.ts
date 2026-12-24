@@ -12,6 +12,9 @@ import { discoveredLead } from '../lib/scan/runner.ts'
 import { researchBrief } from '../lib/scan/brief-parts.ts'
 import { datedSignQueries, researchBuyer, restPeopleLookup } from '../lib/search/buyer-research-agent.ts'
 import { SpendRefused } from '../lib/llm/spend-guard.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 type Rec = { url: string; title: string; company: string; blocks: string[]; text: string }
 const rec = (name: string): Rec => JSON.parse(readFileSync(new URL(`./fixtures/lead-dates-2250/${name}`, import.meta.url), 'utf8')) as Rec

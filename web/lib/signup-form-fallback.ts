@@ -4,7 +4,7 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { homeFormPresent, signInLanding } from './search-entry.ts'
 
-export type SignUpFormCode = 'sent' | 'signed_in' | 'signed_in_claim' | 'email' | 'password' | 'exists' | 'rate' | 'unavailable' | 'origin' | 'failed'
+export type SignUpFormCode = 'sent' | 'signed_in' | 'signed_in_claim' | 'email' | 'password' | 'exists' | 'rate' | 'unavailable' | 'origin' | 'stale' | 'failed'
 
 // 303: the browser follows with a GET, so a reload never re-posts the form.
 export function signUpFormRedirect(req: NextRequest, code: SignUpFormCode): NextResponse {
@@ -26,6 +26,7 @@ export const SIGN_UP_FORM_ERRORS: Record<string, string> = {
   rate: 'Too many attempts. Try again later.',
   unavailable: 'Sign-up is briefly unavailable. Try again in a moment.',
   origin: 'We could not verify that this form was sent from dazl. Reload the page and try again.',
+  stale: 'This sign-up page is out of date. Reload it and try again.',
   failed: 'Something went wrong. Try again.',
 }
 export const signUpFormError = (code: unknown): string => (typeof code === 'string' && Object.hasOwn(SIGN_UP_FORM_ERRORS, code) ? SIGN_UP_FORM_ERRORS[code] : '')

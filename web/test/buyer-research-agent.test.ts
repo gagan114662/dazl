@@ -2,6 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import type {CheckedLead} from '../lib/discover/check.ts'
 import {isShown} from '../lib/discover/check.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
+
 const {researchBuyer,runResearchPool}=await import('../lib/search/buyer-research-agent.ts').catch(()=>({researchBuyer:undefined,runResearchPool:undefined}))
 const {MAX_SEARCHES,MAX_SEARCHES_NAMED,PROOF_TURNS}=await import('../lib/search/buyer-research-agent.ts')
 const url='https://buyer.example/team'

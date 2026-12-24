@@ -3,6 +3,9 @@ import test from 'node:test'
 import type { DiscoverResult, DiscoveredLead } from '../lib/discover/agent.ts'
 import { isShown } from '../lib/discover/check.ts'
 import { runDiscovery } from '../lib/discover/run.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const quote = 'Fern Dental is hiring a dental receptionist in Toronto'
 const posted = new Date(Date.now() - 5 * 86_400_000).toISOString().slice(0, 10)

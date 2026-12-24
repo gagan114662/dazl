@@ -16,6 +16,9 @@ import { saveKey } from '../lib/llm/key-store.ts'
 import { createQueryJob, listLeads } from '../lib/scan/store.ts'
 import { claimKeyedJob, runJob } from '../lib/scan/runner.ts'
 import type { DiscoverResult, DiscoveredLead } from '../lib/discover/agent.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const CAREERS = 'https://careers.example.test/jobs/sales-development-representative'
 const ROLE = 'Sales Development Representative'
@@ -31,10 +34,10 @@ const NOW = new Date('2026-11-25T00:00:00Z')
 // markup); the embed attribute is HTML-escaped the way real markup writes it.
 const board = (title = ROLE, page = `${QUOTE}. ${EMBED} Come and build with us.`) => (async (url: string | URL | Request) => {
   const u = String(url instanceof Request ? url.url : url)
-  if (u === CAREERS) return { ok: true, status: 200, json: async () => ({}), text: async () => page }
-  if (u !== RECORD) return { ok: false, status: 404, json: async () => ({}), text: async () => '' }
-  return { ok: true, status: 200, json: async () => ({ id: 4012345, title, first_published: DAY }), text: async () => '' }
-}) as unknown as typeof fetch
+  if (u === CAREERS) return new Response(page, { headers: { 'content-type': 'text/html' } })
+  if (u !== RECORD) return new Response('', { status: 404 })
+  return Response.json({ id: 4012345, title, first_published: DAY })
+}) as typeof fetch
 
 const claim = (signal = `hiring a ${ROLE}`, quote = QUOTE) => ({
   company: 'Acme Software', signal, evidence_url: CAREERS, evidence_quote: quote, signal_date: null, person: null, title: null,
@@ -155,9 +158,9 @@ test('#2096 host and path: only the board host and the posting path name a recor
       const u = String(url instanceof Request ? url.url : url)
       asked.push(u)
       return u === CAREERS
-        ? { ok: true, status: 200, json: async () => ({}), text: async () => `${QUOTE}. ${embed}` }
-        : { ok: true, status: 200, json: async () => ({ id: 4012345, title: ROLE, first_published: DAY }), text: async () => '' }
-    }) as unknown as typeof fetch
+        ? new Response(`${QUOTE}. ${embed}`, { headers: { 'content-type': 'text/html' } })
+        : Response.json({ id: 4012345, title: ROLE, first_published: DAY })
+    }) as typeof fetch
     const c = await checkLead(claim(), [], counting, 5_000, NOW)
     assert.equal(c.date, null, 'the claim is undated, not dated from a lookalike')
     assert.equal(c.date_proof ?? null, null)
@@ -168,9 +171,9 @@ test('#2096 host and path: only the board host and the posting path name a recor
 test('#2096 undated record: a bound record with no published day gives no date through the real check', async () => {
   const undated = (async (url: string | URL | Request) => {
     const u = String(url instanceof Request ? url.url : url)
-    if (u === CAREERS) return { ok: true, status: 200, json: async () => ({}), text: async () => `${QUOTE}. ${EMBED}` }
-    return { ok: true, status: 200, json: async () => ({ id: 4012345, title: ROLE }), text: async () => '' }
-  }) as unknown as typeof fetch
+    if (u === CAREERS) return new Response(`${QUOTE}. ${EMBED}`, { headers: { 'content-type': 'text/html' } })
+    return Response.json({ id: 4012345, title: ROLE })
+  }) as typeof fetch
   const c = await checkLead(claim(), [], undated, 5_000, NOW)
   assert.equal(c.proof, 'confirmed')
   assert.equal(c.date, null, 'no published day: the lead is shown undated, never given a day')
