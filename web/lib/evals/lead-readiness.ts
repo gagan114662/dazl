@@ -13,8 +13,9 @@ import { uncheckableCause } from '../lead-state.ts'
 import { hasDiscoveryEventDate } from '../discover/timing.ts'
 import { mailboxReadiness } from '../outreach/contact-route.ts'
 
-// The best way the lead can be reached, best first: the named person's own address, an address worked out from the company's
-// format (never verified), the person's LinkedIn profile, a phone number a page printed for the company, a shared inbox.
+// The best way the lead can be reached, best first: the named person's own address (unless its mailbox refuses mail), an address
+// worked out from the company's format (never verified), the person's LinkedIn profile, a phone number a page printed for the
+// company, a shared inbox. A lead is reachable when it has any route but none.
 export const ROUTES = ['own_email', 'likely_email', 'linkedin', 'office_phone', 'shared_inbox', 'none'] as const
 export type Route = typeof ROUTES[number]
 export interface LeadReadiness { ready: boolean; route: Route; has_date: boolean; named: boolean; reason: string | null }
@@ -26,17 +27,18 @@ const ROUTE_KINDS = ['likely_email', 'company_phone', 'phone', 'contact_research
 export function readinessOf(lead: DiscoverStateLead, state: DiscoverState = discoverState(lead), now = new Date()): LeadReadiness {
   const contact = discoverContact(lead)
   const rows = lead.enrichments ?? []
-  const route: Route = contact?.email && !contact.companyInbox ? 'own_email'
+  const mailbox = contact?.email ? mailboxReadiness(contact.email.address, rows.flatMap(r => r.kind === 'deliverability' && r.value ? [{ ...r, value: r.value }] : [])) : null
+  const route: Route = contact?.email && !contact.companyInbox && mailbox !== 'refused' ? 'own_email'
     : discoverLikelyEmail(lead) ? 'likely_email'
     : discoverSources(lead).some(s => s.field === 'linkedin') ? 'linkedin'
     : rows.some(r => (r.kind === 'company_phone' || r.kind === 'phone') && !!r.value?.trim() && !!r.source_url) ? 'office_phone'
     : contact?.companyInbox || contact?.sharedInbox ? 'shared_inbox' : 'none'
   const ready = discoverReady(state)
-  return { ready, route, has_date: hasDiscoveryEventDate(lead), named: !!contact?.person, reason: ready ? null : notReadyCode(lead, state, now) }
+  return { ready, route, has_date: hasDiscoveryEventDate(lead), named: !!contact?.person, reason: ready ? null : notReadyCode(lead, state, route, mailbox, now) }
 }
 
 // Why a lead is not Ready, as one code, in the order the card's own rules hold it (lib/discover/card.ts stateWith, discoverNotReady).
-function notReadyCode(lead: DiscoverStateLead, state: DiscoverState, now: Date): string {
+function notReadyCode(lead: DiscoverStateLead, state: DiscoverState, route: Route, mailbox: ReturnType<typeof mailboxReadiness> | null, now: Date): string {
   if (state === 'rejected') return 'rejected'
   if (state === 'review') return 'needs_review'
   if (state === 'ready_request') return 'public_post_reply'
@@ -57,12 +59,12 @@ function notReadyCode(lead: DiscoverStateLead, state: DiscoverState, now: Date):
   if (discoverRoleUnconfirmed(lead)) return gatekeeperTitle(contact?.person?.title) ? 'not_the_buyer' : 'role_unconfirmed'
   if (stillResearching(lead.enrichments)) return 'still_researching'
   if (state === 'ready_linkedin') return 'linkedin_only'
-  if (contact?.companyInbox || (!contact?.email && contact?.sharedInbox)) return 'shared_inbox_only'
-  if (!contact?.email && contact?.otherAddress) return 'address_not_theirs'
-  if (contact?.email) {
-    const verdict = mailboxReadiness(contact.email.address, (lead.enrichments ?? []).flatMap(r => r.kind === 'deliverability' && r.value ? [{ ...r, value: r.value }] : []))
-    return verdict === 'refused' ? 'email_cannot_receive_mail' : verdict === 'unconfirmed' ? 'email_unconfirmed' : 'email_not_eligible'
-  }
+  if (contact?.email && !contact.companyInbox) return mailbox === 'refused' ? 'email_cannot_receive_mail' : mailbox === 'unconfirmed' ? 'email_unconfirmed' : 'email_not_eligible'
+  // No address of their own: the best route left names the reason, as linkedin_only does.
+  if (route === 'likely_email') return 'likely_email_only'
+  if (route === 'office_phone') return 'office_phone_only'
+  if (contact?.companyInbox || contact?.sharedInbox) return 'shared_inbox_only'
+  if (contact?.otherAddress) return 'address_not_theirs'
   return contact?.person ? 'no_contact_found' : 'no_named_person'
 }
 

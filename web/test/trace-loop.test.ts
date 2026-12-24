@@ -55,6 +55,7 @@ function everyRoute() {
   lead('phone'); person('phone'); row('phone', 'company_phone', '+1 905 555 0100', 'sitecrawl', 'https://phone.example/contact')
   lead('inbox'); person('inbox'); row('inbox', 'email', 'info@inbox.example')
   lead('nobody')
+  lead('refused'); person('refused'); row('refused', 'email', 'dana.ruiz@refused.example'); row('refused', 'deliverability', 'dana.ruiz@refused.example|rejected')
   lead('undated', { date: null }); person('undated'); row('undated', 'email', 'dana.ruiz@undated.example'); row('undated', 'deliverability', '@undated.example|mx_found')
   lead('unfit', { fit: 0 }); person('unfit'); row('unfit', 'email', 'dana.ruiz@unfit.example'); row('unfit', 'deliverability', '@unfit.example|mx_found')
   lead('unsure', { review: 'source_review_required' }); person('unsure')
@@ -94,10 +95,12 @@ test('each accepted lead is one lead.readiness row with its route, date and the 
   assert.deepEqual(readinessRows(spans), [
     { host: 'email.example', ready: true, route: 'own_email', has_date: true, named: true, reason: undefined },
     { host: 'inbox.example', ready: false, route: 'shared_inbox', has_date: true, named: true, reason: 'shared_inbox_only' },
-    { host: 'likely.example', ready: false, route: 'likely_email', has_date: true, named: true, reason: 'no_contact_found' },
+    { host: 'likely.example', ready: false, route: 'likely_email', has_date: true, named: true, reason: 'likely_email_only' },
     { host: 'linkedin.example', ready: false, route: 'linkedin', has_date: true, named: true, reason: 'linkedin_only' },
     { host: 'nobody.example', ready: false, route: 'none', has_date: true, named: false, reason: 'no_named_person' },
-    { host: 'phone.example', ready: false, route: 'office_phone', has_date: true, named: true, reason: 'no_contact_found' },
+    { host: 'phone.example', ready: false, route: 'office_phone', has_date: true, named: true, reason: 'office_phone_only' },
+    // Its own address refuses mail, so it is no route.
+    { host: 'refused.example', ready: false, route: 'none', has_date: true, named: true, reason: 'email_cannot_receive_mail' },
     { host: 'undated.example', ready: false, route: 'own_email', has_date: false, named: true, reason: 'no_usable_date' },
     { host: 'unfit.example', ready: false, route: 'own_email', has_date: true, named: true, reason: 'unfit' },
   ], 'the lead held for review is not accepted, so it has no row')
@@ -131,9 +134,10 @@ test('each search carries its six scores', async t => {
   const { db } = everyRoute()
   t.after(() => db.close())
   const { row, trace } = await captured(db)
-  // Eight accepted leads: one Ready, seven named (all but the lead with nobody on it), seven with a route; three steps, one failed.
+  // Nine accepted leads: one Ready, eight named (all but the lead with nobody on it), seven with a route (not that one, nor the one
+  // whose address refuses mail); three steps, one failed.
   assert.deepEqual(scoresOf(trajectSpans(row, trace)[0]),
-    { ready_count: 1, accepted_count: 8, named_person_rate: 0.875, reachable_rate: 0.875, minutes_to_30_leads: 'unknown', failed_steps: 1 })
+    { ready_count: 1, accepted_count: 9, named_person_rate: 0.889, reachable_rate: 0.778, minutes_to_30_leads: 'unknown', failed_steps: 1 })
 })
 
 test('minutes_to_30_leads runs from the start of the run to the save of its 30th accepted lead', async t => {
@@ -162,12 +166,12 @@ test('a score the trace cannot answer is unknown, never 0', async t => {
 
   // A trace stored before readiness was recorded: the leads are counted, nothing else about them is known.
   const before = { ...trace, output: { ...trace.output!, leads: trace.output!.leads.map(l => Object.fromEntries(Object.entries(l).filter(([k]) => k !== 'readiness' && k !== 'saved_at'))) } } as Trace
-  assert.deepEqual(root(before), { ready_count: 'unknown', accepted_count: 8, named_person_rate: 'unknown', reachable_rate: 'unknown', minutes_to_30_leads: 'unknown', failed_steps: 'unknown' })
+  assert.deepEqual(root(before), { ready_count: 'unknown', accepted_count: 9, named_person_rate: 'unknown', reachable_rate: 'unknown', minutes_to_30_leads: 'unknown', failed_steps: 'unknown' })
   assert.equal(readinessRows(trajectSpans(row, before)).length, 0)
 
   // Leads dropped to fit the store: not even the count is known.
   const omitted = capTrace(trace, 1_500)
-  assert.equal(omitted.capture?.leads_omitted, 9, 'the store kept no lead of the nine')
+  assert.equal(omitted.capture?.leads_omitted, 10, 'the store kept no lead of the ten')
   assert.deepEqual(root(omitted), { ready_count: 'unknown', accepted_count: 'unknown', named_person_rate: 'unknown', reachable_rate: 'unknown', minutes_to_30_leads: 'unknown', failed_steps: 'unknown' })
 })
 
@@ -180,13 +184,19 @@ test('a search that accepted nothing has a known zero, and its rates are unknown
     { ready_count: 0, accepted_count: 0, named_person_rate: 'unknown', reachable_rate: 'unknown', minutes_to_30_leads: 'unknown', failed_steps: 0 })
 })
 
-// Runs the release script with these rows against a stand-in TrajectDB on this machine that answers each path with its status.
-async function release(input: string, commit: string, status: Record<string, number> = {}) {
+type Posted = { score_id: string; trace_id: string; name: string; value: unknown; source: string; experiment_id: string; dataset_item_id: string; is_deleted?: boolean }
+// Runs the release script with these rows against a stand-in TrajectDB on this machine that answers each path with its status,
+// and a query for the experiment's scores with `stored`.
+async function release(input: string, commit: string, status: Record<string, number> = {}, stored: Posted[] = []) {
   const got: { path: string; auth: string; body: Record<string, unknown> }[] = []
   const server = createServer((req, res) => {
     let body = ''
     req.on('data', c => { body += c })
-    req.on('end', () => { got.push({ path: req.url!, auth: String(req.headers.authorization), body: JSON.parse(body) }); res.writeHead(status[req.url!] ?? 200, { 'content-type': 'application/json' }).end('{}') })
+    req.on('end', () => {
+      got.push({ path: req.url!, auth: String(req.headers.authorization), body: JSON.parse(body) })
+      const answer = req.url === '/api/v1/query' ? { columns: ['score_id', 'trace_id', 'name', 'dataset_item_id'], rows: stored.map(({ score_id, trace_id, name, dataset_item_id }) => ({ score_id, trace_id, name, dataset_item_id })) } : {}
+      res.writeHead(status[req.url!] ?? 200, { 'content-type': 'application/json' }).end(JSON.stringify(answer))
+    })
   })
   await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
   const dir = mkdtempSync(join(tmpdir(), 'trajectdb-release-'))
@@ -251,16 +261,34 @@ test('a release is an experiment linked to its commit and to its latest run of b
   // Each search names the TrajectDB trace its copy is stored under.
   assert.deepEqual(experiment.config.searches, { '52c995e544f7': trajectSpans(a.row, a.trace)[0].traceId, '5d2efbe5222f': trajectSpans(b.row, b.trace)[0].traceId })
 
-  const scores = (body('/api/v1/scores') as { scores: { score_id: string; trace_id: string; name: string; value: unknown; source: string; experiment_id: string; dataset_item_id: string }[] }).scores
+  const scores = (body('/api/v1/scores') as { scores: Posted[] }).scores
   assert.equal(scores.length, 12)
   assert.ok(scores.every(s => s.experiment_id === experiment.experiment_id && s.source === 'PROGRAMMATIC' && s.trace_id === experiment.config.searches[s.dataset_item_id]))
   const of = (item: string) => Object.fromEntries(scores.filter(s => s.dataset_item_id === item).map(s => [s.name, s.value]))
-  assert.deepEqual(of('52c995e544f7'), { ready_count: 1, accepted_count: 8, named_person_rate: 0.875, reachable_rate: 0.875, minutes_to_30_leads: 'unknown', failed_steps: 1 })
+  assert.deepEqual(of('52c995e544f7'), { ready_count: 1, accepted_count: 9, named_person_rate: 0.889, reachable_rate: 0.778, minutes_to_30_leads: 'unknown', failed_steps: 1 })
   // The hiring lead is dated and names its person, but no route to them was found, so it is not Ready.
   assert.deepEqual(of('5d2efbe5222f'), { ready_count: 0, accepted_count: 1, named_person_rate: 1, reachable_rate: 0, minutes_to_30_leads: 'unknown', failed_steps: 0 })
-  assert.equal(new Set(scores.map(s => s.score_id)).size, 12, 'a second recording of the release replaces its scores')
-  assert.match(out, /"trajectdb_release":"done","experiment":"release-[0-9a-f]{8}","rows":4,"refused":0,"searches":2,"found":2,"missing":0,"scores":12/)
+  assert.match(out, /"trajectdb_release":"done","experiment":"release-[0-9a-f]{8}","rows":4,"refused":0,"searches":2,"found":2,"missing":0,"scores":12,"replaced":0/)
   assert.ok(!out.includes(STORE_KEY) && !out.includes(DENTAL) && !out.includes(SAAS), out)
+})
+
+// TrajectDB keeps a score per trace: recording a release again, after a newer run of a search, would leave the older run's scores
+// beside the newer run's and every comparison would count both.
+test('a release recorded again names its newer run and deletes the scores of the run it named before', async () => {
+  const { a, b, commit, line } = await releaseRuns()
+  const first = await release(`${line(a)}\n${line(b)}\n`, commit)
+  assert.equal(first.code, 0, first.out)
+  const kept = (first.body('/api/v1/scores') as { scores: Posted[] }).scores
+  const newer = line(a, { id: 'a-newer-run' }, a.row.created_at + 600)
+  const again = await release(`${line(a)}\n${line(b)}\n${newer}\n`, commit, {}, kept)
+  assert.equal(again.code, 0, again.out)
+  const newerTrace = trajectSpans(a.row, { ...a.trace, id: 'a-newer-run' })[0].traceId, olderTrace = trajectSpans(a.row, a.trace)[0].traceId
+  assert.equal((again.body('/api/v1/experiments') as { config: { searches: Record<string, string> } }).config.searches['52c995e544f7'], newerTrace)
+  const sent = (again.body('/api/v1/scores') as { scores: Posted[] }).scores
+  assert.deepEqual(sent.filter(s => s.is_deleted).map(s => [s.trace_id, s.name, s.score_id]).sort(), kept.filter(s => s.trace_id === olderTrace).map(s => [s.trace_id, s.name, s.score_id]).sort())
+  assert.equal(sent.filter(s => s.is_deleted).length, 6, 'the older run\'s six scores')
+  assert.deepEqual(sent.filter(s => !s.is_deleted).map(s => s.trace_id).sort(), [...Array(6).fill(newerTrace), ...Array(6).fill(trajectSpans(b.row, b.trace)[0].traceId)].sort())
+  assert.match(again.out, /"scores":12,"replaced":6/)
 })
 
 test('a release with no run of a search records it as unknown and fails', async () => {

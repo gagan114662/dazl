@@ -546,8 +546,8 @@ again replaces its earlier copy in the store instead of adding a second one.
 For the trace loop (AGENTS.md, "The loop") a stored trace also holds, per lead, when it was saved and its readiness
 (`lib/evals/lead-readiness.ts`), read when the trace is stored from the same lead state the Leads page counts. Each accepted
 lead is copied as a `lead.readiness` span under its accept decision: Ready or not, its best route (`own_email`,
-`likely_email`, `linkedin`, `office_phone`, `shared_inbox`, `none`), whether it is dated, whether a person is named, and one
-reason code when it is not Ready. The root span carries the search's scores: `ready_count`, `accepted_count`,
+`likely_email`, `linkedin`, `office_phone`, `shared_inbox`, `none`; an own address whose mailbox refuses mail is no route),
+whether it is dated, whether a person is named, and one reason code when it is not Ready. Reachable means any route but `none`. The root span carries the search's scores: `ready_count`, `accepted_count`,
 `named_person_rate`, `reachable_rate`, `minutes_to_30_leads` (from the start of the attempt to the save of its 30th accepted
 lead) and `failed_steps`. A score the trace cannot answer is the string `unknown`, never 0: a trace stored before readiness
 was recorded, leads dropped to fit the store, no steps recorded, or fewer than 30 accepted leads. The loop's two requests
@@ -555,7 +555,8 @@ are the dataset in `scoreboard/trace-loop.json`, each keyed by the id its runs c
 <commit>` reads the same rows and records one release as the experiment `release-<first 8 characters>`: the dataset,
 the commit, the TrajectDB trace of the release's latest run of each request (`unknown` and exit status 1 when one has
 none), and each run's six scores tagged with the experiment, so `DIFF EXPERIMENTS 'release-a' VS 'release-b' METRIC
-'ready_count'` compares two releases. Copy the rows with the copy script too, so each named trace is stored.
+'ready_count'` compares two releases. Copy the rows with the copy script too, so each named trace is stored. TrajectDB keeps a
+score per trace, so recording a release again deletes the scores of a run it no longer names.
 
 ## The first case, and what it found
 
