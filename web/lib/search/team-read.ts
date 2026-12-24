@@ -383,7 +383,8 @@ export async function readTeams(companies: Iterable<TeamCompany> | AsyncIterable
   let stopped = false
   // An answer that read nothing (prose or a refusal: readTeamAnswer) is asked once more before its companies go without rows. The
   // gateway asks without thinking (ops/hermes_buyer_gateway.py), and on a live search's saved pages the small model then wrote one
-  // for 1 question in 100; asked again, 8 of 9 such questions were answered (Dec 2026). A question takes seconds.
+  // for 1 question in 100; asked again, 8 of 9 such questions were answered (Dec 2026). A question takes seconds. Once the read has
+  // stopped, nothing is asked again. The second ask goes through the caller's ask, so it is held to the read's spending share too.
   const read = async (prompt: string, batch: TeamCompany[]) => {
     try { return readTeamAnswer(await ask(prompt, batch), batch) } catch (error) {
       if (!(error instanceof Error && error.message === 'model_response_invalid') || stopped) throw error
