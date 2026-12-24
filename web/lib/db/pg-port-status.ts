@@ -12,6 +12,7 @@ export const RAW_SQLITE_MODULES: Record<string, number> = {
   'app/api/internal/tick/route.ts': 0,
   'app/api/leads/[lead]/enrich-retry/route.ts': 0,
   'app/api/leads/[lead]/find-contact/route.ts': 0,
+  'app/api/leads/[lead]/linkedin-draft/route.ts': 0,
   'app/api/leads/[lead]/missing-field/route.ts': 0,
   'app/api/leads/[lead]/work-email/route.ts': 0,
   'app/api/leads/hiring-feed/route.ts': 0,

@@ -3,14 +3,16 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { performReplyAction } from '@/lib/outreach/replies-view'
 import { imapProblemLine } from '@/lib/email/imap-state-copy'
-import { connectFailure } from '@/lib/email/provider-notes'
+import { connectFailure, microsoftReturnLine } from '@/lib/email/provider-notes'
 
-type MailboxStatus = { id: string; username: string }
+// sign_in: how the mailbox was connected, an app password or Microsoft sign-in (Refs #2402)
+type MailboxStatus = { id: string; username: string; sign_in?: 'app_password' | 'microsoft' }
 // The mailbox's incoming server, when it was saved with one (Refs #2122): where replies are read from, how the last read
 // went (a stored reason, turned into a sentence below, never shown as it is) and when mail was last read in full.
 type Incoming = { host: string; state: string | null; read_at: number | null }
 type Consent = { version: string; text: string[]; accepted: boolean }
-type Loaded = { mailbox: MailboxStatus | null; incoming: Incoming | null; consent: Consent | null }
+// microsoft: this server offers Microsoft sign-in (Refs #2402)
+type Loaded = { mailbox: MailboxStatus | null; incoming: Incoming | null; consent: Consent | null; microsoft?: boolean }
 const NONE: Loaded = { mailbox: null, incoming: null, consent: null }
 
 async function loadMailbox(signal?: AbortSignal): Promise<Loaded> {
@@ -18,19 +20,20 @@ async function loadMailbox(signal?: AbortSignal): Promise<Loaded> {
   if (!response.ok) throw new Error('Mailbox status unavailable')
   const body = await response.json()
   const incoming: Incoming | null = body.imap ?? null
-  if (!incoming) return { mailbox: body.mailbox, incoming: null, consent: null }
+  const microsoft = body.microsoft === true
+  if (!incoming) return { mailbox: body.mailbox, incoming: null, consent: null, microsoft }
   // Reading is behind the workspace's one reply-reading consent, the same one Gmail reply reading uses.
   const replies = await fetch('/api/outreach/replies', { cache: 'no-store', signal })
   if (!replies.ok) throw new Error('Mailbox status unavailable')
-  return { mailbox: body.mailbox, incoming, consent: (await replies.json()).consent ?? null }
+  return { mailbox: body.mailbox, incoming, consent: (await replies.json()).consent ?? null, microsoft }
 }
 
 // A reload that failed is not an answer: reading may still be on, so the form never says it is off then.
 const UNKNOWN_LINE = 'Could not confirm whether reply reading is on. Reload the page before changing it.'
-function readingLine(incoming: Incoming, consent: Consent | null): string {
+function readingLine(incoming: Incoming, consent: Consent | null, signIn: MailboxStatus['sign_in']): string {
   if (!consent?.accepted) return 'Reading replies: off. dazl reads nothing in this mailbox until you turn reply reading on.'
   // the same sentence the Inbox shows: what happened, what is on hold, what to do
-  const problem = imapProblemLine(incoming.state)
+  const problem = imapProblemLine(incoming.state, signIn)
   if (problem) return problem
   return incoming.read_at ? `Reading replies: on. Last read ${new Date(incoming.read_at * 1000).toLocaleString()}.` : 'Reading replies: on. The first read has not happened yet.'
 }
@@ -46,6 +49,8 @@ export default function SmtpForm() {
   const [confirmation, setConfirmation] = useState<{ username: string; host: string; snapshot: Loaded } | null>(null)
   const setLoaded = (l: Loaded) => { setShown(l); setUnknown(false) }
   const { mailbox, incoming, consent } = loaded
+  // The form below saves an app-password mailbox; a Microsoft sign-in's incoming server does not take an app password
+  const kept = mailbox?.sign_in === 'microsoft' ? null : incoming
   // Loaded once, and again whenever another panel changes reply reading; only the newest load is shown.
   useEffect(() => {
     const controller = new AbortController()
@@ -60,6 +65,9 @@ export default function SmtpForm() {
       })
     }
     load(true)
+    // Microsoft's sign-in page sends the person back here with one word saying how it went (Refs #2402)
+    const returned = microsoftReturnLine(new URLSearchParams(window.location.search).get('microsoft'))
+    if (returned) void Promise.resolve().then(() => setStatus(returned))
     const refresh = () => load(false)
     window.addEventListener('reply-reading-updated', refresh)
     return () => { controller.abort(); window.removeEventListener('reply-reading-updated', refresh) }
@@ -79,7 +87,7 @@ export default function SmtpForm() {
         setLoaded(await loadMailbox())
         setStatus('The mailbox changed. Review the current connection.')
       } else if (response.ok) {
-        setLoaded(NONE)
+        setLoaded({ ...NONE, microsoft: loaded.microsoft })
         setStatus('Mailbox disconnected.')
         window.dispatchEvent(new Event('reply-reading-updated'))
       } else {
@@ -157,7 +165,7 @@ export default function SmtpForm() {
       const result = await response.json()
       if (response.ok) {
         try { setLoaded(await loadMailbox()) } catch {
-          setShown({ mailbox: result.mailbox, incoming: result.imap ?? null, consent: null }); setUnknown(true)
+          setShown({ mailbox: result.mailbox, incoming: result.imap ?? null, consent: null, microsoft: loaded.microsoft }); setUnknown(true)
         }
         setConfirmation(null)
         setStatus('Mailbox connected.')
@@ -170,7 +178,7 @@ export default function SmtpForm() {
         setStatus('Check the details. The sign-in must be your full email address.')
       } else if (response.status === 422) {
         const part = result.part === 'incoming' ? 'incoming' : 'outgoing'
-        setStatus(connectFailure(part, String((part === 'incoming' && (fields.get('imapHost') || incoming?.host)) || fields.get('host') || '')))
+        setStatus(connectFailure(part, String((part === 'incoming' && (fields.get('imapHost') || incoming?.host)) || fields.get('host') || ''), loaded.microsoft === true))
       } else {
         setStatus('Could not connect the mailbox. Try again.')
       }
@@ -187,13 +195,18 @@ export default function SmtpForm() {
     <section aria-labelledby="smtp-title" className="card p-6 mb-4">
       <h3 id="smtp-title" className="font-semibold mb-1">Send from your own mailbox</h3>
       <p className="text-sm text-[var(--ink-2)] mb-4">Click Send to send one approved email at a time. {incoming ? 'dazl can also read replies and delivery notices for the emails it sends from this mailbox.' : 'This connection only sends email. Check your own inbox for replies and delivery notices.'}</p>
+      {loaded.microsoft && <div className="mb-4 text-sm" data-testid="microsoft-sign-in">
+        <p className="font-medium">Outlook.com or Microsoft 365</p>
+        <p className="text-[var(--ink-2)] mt-1">Sign in with Microsoft instead of using an app password. Microsoft asks you to let dazl send email as you and read your mailbox. dazl reads nothing until you turn reply reading on, and then only replies and delivery notices for the emails it sent.</p>
+        <a href="/api/microsoft/connect" className="btn-primary mt-3 inline-flex items-center min-h-11">{mailbox?.sign_in === 'microsoft' ? 'Sign in with Microsoft again' : 'Sign in with Microsoft'}</a>
+      </div>}
       {mailbox && <div className="mb-4 flex flex-wrap items-center gap-3 text-sm">
-        <p>Connected mailbox <span className="font-medium">{mailbox.username}</span></p>
+        <p>Connected mailbox <span className="font-medium">{mailbox.username}</span>{mailbox.sign_in === 'microsoft' ? ', signed in with Microsoft' : ''}</p>
         <button type="button" disabled={saving} onClick={disconnect} className="btn-ghost">Disconnect mailbox</button>
         <p className="text-[var(--ink-2)]">If Gmail is also connected and active, dazl sends from Gmail.</p>
       </div>}
       {mailbox && incoming && <div className="mb-4 text-sm" data-testid="smtp-reply-reading">
-        <p role="status">{unknown ? UNKNOWN_LINE : readingLine(incoming, consent)}</p>
+        <p role="status">{unknown ? UNKNOWN_LINE : readingLine(incoming, consent, mailbox.sign_in)}</p>
         {!unknown && consent && !consent.accepted && <>
           <ul className="list-disc pl-5 mt-2 text-[var(--ink-2)]">
             {consent.text.map((line, n) => <li key={n}>{line}</li>)}
@@ -218,7 +231,9 @@ export default function SmtpForm() {
             onChange={event => setPassword(event.target.value)} className={field} />
           <ul className="mt-1 mb-1 list-disc pl-5 text-xs text-[var(--ink-2)]">
             <li>Gmail: needs 2-Step Verification. Outgoing server smtp.gmail.com, incoming server imap.gmail.com. A work or school account may not allow app passwords.</li>
-            <li>Outlook and Microsoft 365: Microsoft does not accept app passwords for reading mail. Outlook.com cannot be connected this way, and Microsoft 365 can send only if its administrator allows it.</li>
+            <li>{loaded.microsoft
+              ? 'Outlook and Microsoft 365: use Sign in with Microsoft above. Microsoft does not accept app passwords for reading mail.'
+              : 'Outlook and Microsoft 365: Microsoft does not accept app passwords for reading mail. Outlook.com cannot be connected this way, and Microsoft 365 can send only if its administrator allows it.'}</li>
           </ul>
           <p id="smtp-password-help" className="mt-1 text-xs text-[var(--ink-2)]">Create an app password in your email account’s security settings. Never enter your regular password here. dazl checks the app password over an encrypted connection and stores it encrypted.</p>
         </div>
@@ -237,13 +252,13 @@ export default function SmtpForm() {
         </div>
         <div>
           <label className="block mb-1" htmlFor="smtp-incoming">Incoming mail server (optional)</label>
-          <input id="smtp-incoming" aria-describedby="smtp-incoming-help" name="imapHost" key={incoming?.host ?? ''} defaultValue={incoming?.host ?? ''} onChange={event => {
+          <input id="smtp-incoming" aria-describedby="smtp-incoming-help" name="imapHost" key={kept?.host ?? ''} defaultValue={kept?.host ?? ''} onChange={event => {
             const input = event.currentTarget
             const username = input.form?.elements.namedItem('username')
             setConfirmation(username instanceof HTMLInputElement && username.value && input.value
               ? { username: username.value, host: input.value, snapshot: loaded } : null)
           }} maxLength={253} autoCapitalize="none" spellCheck={false} className={field} />
-          <p id="smtp-incoming-help" className="mt-1 text-xs text-[var(--ink-2)]">Add it to let dazl read replies and delivery notices for the emails it sends from this mailbox, with the same email address and app password. Look up “IMAP server” in your email provider’s help pages. dazl connects on port 993 and never marks, moves or deletes your mail. It reads replies that arrive after you turn this on (and the week before); older mail, mail outside the inbox (spam or another folder) and mail moved into the inbox later are not read. {incoming ? 'Saving keeps this server. To stop reading, use Remove incoming server above.' : 'Leave it empty to only send.'}</p>
+          <p id="smtp-incoming-help" className="mt-1 text-xs text-[var(--ink-2)]">Add it to let dazl read replies and delivery notices for the emails it sends from this mailbox, with the same email address and app password. Look up “IMAP server” in your email provider’s help pages. dazl connects on port 993 and never marks, moves or deletes your mail. It reads replies that arrive after you turn this on (and the week before); older mail, mail outside the inbox (spam or another folder) and mail moved into the inbox later are not read. {kept ? 'Saving keeps this server. To stop reading, use Remove incoming server above.' : 'Leave it empty to only send.'}</p>
         </div>
         <button type="submit" disabled={saving || loadingMailbox} className="btn-primary self-start">
           {saving ? 'Checking…' : mailbox ? 'Use this mailbox' : 'Connect mailbox'}

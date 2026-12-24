@@ -17,6 +17,8 @@ import { optInOnboarding } from '../../lib/outreach/onboarding-policy.ts'
 process.env.DAZL_GROWTH_TENANT_ID = 'T' // dazl's growth workspace: a conversion stops only T's work, never another tenant's
 globalThis.fetch = (async (u: unknown) => { throw new Error(`Unexpected network call ${String(u)}`) }) as typeof fetch
 process.env.SYSTEM_MAIL_SMTP_URL = 'smtp://fixture.invalid'; process.env.SYSTEM_MAIL_FROM = 'fixture@example.test'
+process.env.DAZL_MASTER_KEY = randomBytes(32).toString('base64')
+const { signUpStamp } = await import('../../lib/signup-stamp.ts')
 const { setTransportForTests } = await import('../../lib/system-mail.ts')
 
 const raw = new Database(':memory:')
@@ -57,7 +59,7 @@ const events = (email: string) => raw.prepare('SELECT kind, activated_at FROM li
 test('unverified signup queues a PENDING conversion only; the verification link activates the cancel', async () => {
   const m = seedWork('newprospect@example.test', 'a')
   const other = seedWork('newprospect@example.test', 'a-other', 'O') // a customer's own work to the same address
-  const su = await withJar(new Map(), () => signup.POST(req('/api/auth/signup', { email: 'newprospect@example.test', password: 'a strong password 1', name: 'N', business_name: 'N Co' })))
+  const su = await withJar(new Map(), () => signup.POST(req('/api/auth/signup', { email: 'newprospect@example.test', password: 'a strong password 1', name: 'N', business_name: 'N Co', form_stamp: signUpStamp() })))
   assert.equal(su.status, 200)
   assert.equal((raw.prepare("SELECT email_verified_at FROM users WHERE email = 'newprospect@example.test'").get() as { email_verified_at: number | null }).email_verified_at, null)
   assert.deepEqual(events('newprospect@example.test'), [{ kind: 'signup', activated_at: null }], 'durable pending conversion, nothing activated')
@@ -83,7 +85,7 @@ test('unverified signup queues a PENDING conversion only; the verification link 
 
 test('a reset link proves ownership too: queued signup AND payment conversions both activate', async () => {
   const m = seedWork('resetprospect@example.test', 'b')
-  const su = await withJar(new Map(), () => signup.POST(req('/api/auth/signup', { email: 'resetprospect@example.test', password: 'a strong password 2', name: 'R', business_name: 'R Co' })))
+  const su = await withJar(new Map(), () => signup.POST(req('/api/auth/signup', { email: 'resetprospect@example.test', password: 'a strong password 2', name: 'R', business_name: 'R Co', form_stamp: signUpStamp() })))
   assert.equal(su.status, 200)
   // A payment arrived while the account was still unverified: durable pending, nothing canceled.
   raw.prepare("INSERT INTO lifecycle_events (event_key, kind, email, account_tenant, created_at, activated_at) VALUES ('payment|resetprospect@example.test', 'payment', 'resetprospect@example.test', NULL, 1800000000, NULL)").run()

@@ -2,6 +2,7 @@ import { connection } from 'next/server'
 import { readPublicTrialAllowance } from '../trial-allowance'
 import SignUpForm from './sign-up-form'
 import { signUpFormError } from '@/lib/signup-form-fallback'
+import { signUpStamp } from '@/lib/signup-stamp'
 
 // Runtime deployment availability only (#668): whether a trial is funded here is an env fact read at request time,
 // never baked into the build and never implying anything about this specific visitor's own trial eligibility or use.
@@ -23,5 +24,5 @@ export const instant = false
 export default async function SignUp({ searchParams }: { searchParams: Promise<{ sent?: string | string[]; error?: string | string[]; resend?: string | string[] }> }) {
   await connection()
   const q = await searchParams
-  return <SignUpForm trialRule={readPublicTrialAllowance()} sentWithoutScript={q.sent === '1'} errorWithoutScript={signUpFormError(q.error)} resendResult={typeof q.resend === 'string' ? q.resend : undefined} />
+  return <SignUpForm trialRule={readPublicTrialAllowance()} stamp={signUpStamp()} sentWithoutScript={q.sent === '1'} errorWithoutScript={signUpFormError(q.error)} resendResult={typeof q.resend === 'string' ? q.resend : undefined} />
 }
