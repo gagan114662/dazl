@@ -52,7 +52,8 @@ await ctx.route('**/*', async route => {
   if (u.origin !== base) return route.abort()
   if (!p.startsWith('/api/')) return route.continue()
   const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
-  if (m !== 'GET') writes.push({ m, p, body: req.postData() ? JSON.parse(req.postData()) : null })
+  // /api/track records the page's funnel step (search viewed), not a lead write.
+  if (m !== 'GET' && p !== '/api/track') writes.push({ m, p, body: req.postData() ? JSON.parse(req.postData()) : null })
   if (p === '/api/scan/status') return json({ status: 'done', lead_count: LEADS.length, icp: ICP, icp_source: 'user', attempts: 1, max_attempts: 3, query: 'Dental practice owners in Ohio opening a new location', quality: { candidates: 5, passed: 3, needs_review: 0, dropped: 2, drop_reasons: { stale: 2 } } })
   if (p === '/api/leads') return json({ job_id: JOB, status: 'done', hidden_count: 0, leads: LEADS })
   if (p === '/api/scan/jobs') return json({ jobs: [] })
@@ -98,7 +99,7 @@ async function checkFlow() {
   await rows.first().waitFor({ timeout: 15000 })
   // The tabs now label filters. Verify counts and membership against the actual rows.
   await checkRows('review', [A, M, C])
-  assert.deepEqual(await page.getByTestId('lead-tabs').getByRole('tab').allTextContents(), ['To decide', 'Approved', 'Rejected'])
+  assert.deepEqual(await page.getByTestId('lead-tabs').getByRole('tab').allTextContents(), ['To decide 3', 'Approved 0', 'Rejected 0'])
   if (process.env.BEFORE_ONLY) {
     await rows.first().scrollIntoViewIfNeeded(); await shot('before')
     return
@@ -140,12 +141,14 @@ async function checkFlow() {
   await shot('after-approve')
   await page.getByRole('link', { name: 'Back to its leads', exact: true }).click()
   await page.waitForURL(u => u.pathname === '/app/leads' && u.searchParams.get('job_id') === JOB, { waitUntil: 'networkidle' })
-  await checkRows('review', [M, C])
-  await tab('approved').click()
-  await checkRows('approved', [A])
-  const approved = await open('Bright Dental')
-  assert.match(await approved.textContent(), /Bright Dental Approved/)
+  // #2611: writing and opening the draft did not approve the lead; its email is approved in Outreach, on its own click.
+  await checkRows('review', [A, M, C])
+  const written = await open('Bright Dental')
+  assert.match(await written.textContent(), /Bright Dental Draft written/)
+  assert.doesNotMatch(await written.textContent(), /Approved/)
   await close()
+  await tab('approved').click()
+  await checkRows('approved', [])
   await tab('review').click()
 
   // Reject with a reason. Check the row moved to Rejected and the result's Undo restores it.
@@ -158,14 +161,14 @@ async function checkFlow() {
   await close()
   assert.equal(await result.getAttribute('data-kind'), 'rejected')
   assert.match(await result.innerText(), /Maple Family Dentistry \(Not useful\) left the list\./)
-  await checkRows('review', [C])
+  await checkRows('review', [A, C])
   await tab('rejected').click()
   await checkRows('rejected', [M])
   await shot('after-reject')
   await tab('review').click()
   await result.getByRole('button', { name: 'Undo' }).click()
   await result.waitFor({ state: 'detached' })
-  await checkRows('review', [M, C])
+  await checkRows('review', [A, M, C])
   await tab('rejected').click()
   await checkRows('rejected', [])
 
@@ -174,7 +177,7 @@ async function checkFlow() {
   LEADS.push(lead(L, LONG, { contact: 'frontdesk.scheduling@northernkentuckypediatricdental.example', enrichments: companySite('northernkentuckypediatricdental.example', 'Alexandra Montgomery-Whitfield, Practice owner and clinical director', 'alexandra-montgomery-whitfield-example') }))
   await page.setViewportSize({ width: 390, height: 844 })
   await page.reload({ waitUntil: 'networkidle' })
-  await checkRows('review', [M, C, L])
+  await checkRows('review', [A, M, C, L])
   const long = await open(LONG)
   const box = await long.boundingBox(), text = await long.locator('.min-w-0.break-words').boundingBox()
   const acts = await long.getByTestId('card-actions').boundingBox()
