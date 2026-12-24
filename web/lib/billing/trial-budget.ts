@@ -41,6 +41,7 @@
 // is treated as ended READ_GRACE_S after it was admitted for the day ceiling, and keeps its reserve for the account.
 // It is not one of the scan attempts.
 import { recordedJobCostUsd } from '../scan/job-cost.ts'
+import { apiKeyAccess } from '../llm/model-access.ts'
 import { isStaging } from '../staging.ts'
 import type Database from 'better-sqlite3'
 import { randomBytes } from 'node:crypto'
@@ -497,7 +498,12 @@ export async function proAllowanceFor(db: Db, tenantId: string, env: Record<stri
 // The attempts counter is the account's trial SCANS only (ledger: a website read is money in the wallet, not an
 // attempt), and it is checked for every kind: an account that used its three scan attempts gets no funded read either
 // (#409 "exhausted budget"), while reads never use up a scan attempt. Pinned by test/trial-admission-isolation.test.ts.
-function* refusal(t: Tx, user: { id: string; email: string }, caps: TrialWallet, day: number, reserveUsd: number, env: Record<string, string | undefined> = process.env, pro: ProAllowance | null = null): TxBody<TrialRefusal | null> {
+function* refusal(t: Tx, user: { id: string; email: string }, caps: TrialWallet, day: number, reserveUsd: number, env: Record<string, string | undefined> = process.env, pro: ProAllowance | null = null, scan = false): TxBody<TrialRefusal | null> {
+  // The operator's explicitly listed subscription searches cannot spend API-key dollars. Match the transport's
+  // no-daily-cap identity exactly, only for scans: website reads, API-key mode and everyone else keep this ceiling.
+  // Keep reservations and every other trial/plan check; do not reset historical estimates to make room.
+  const subscription = scan && !apiKeyAccess(env) && env.DAZL_HERMES_SEARCH === '1' &&
+    (env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === user.id && id.trim() !== '*')
   // A paid Pro account's included searches (lib/billing/pro-allowance.ts): its own month allowance replaces the free
   // search's lifetime attempts and dollar total, and nothing else. Every sign-up rule of a free search is kept (Google
   // sign-in, one company domain, new accounts per domain a day: a payment loosens none of them until the owner decides
@@ -516,7 +522,7 @@ function* refusal(t: Tx, user: { id: string; email: string }, caps: TrialWallet,
     if (month.attempts >= pro.searchesPerMonth) return 'plan_month_cap'
     if (month.usd + reserveUsd > proMonthMaxUsd(pro) + 1e-9) return 'plan_month_cap'
     if (releasedInARowToday(rows, user.id, day) >= RELEASED_ATTEMPTS_PER_DAY) return 'released_attempts_cap'
-    if (ledger(rows, user.id, day).today + reserveUsd > globalDailyCapUsd(caps.globalDailyUsd, day, env) + 1e-9) return 'global_daily_cap'
+    if (!subscription && ledger(rows, user.id, day).today + reserveUsd > globalDailyCapUsd(caps.globalDailyUsd, day, env) + 1e-9) return 'global_daily_cap'
     return null
   }
   let attemptsCap = TRIAL_SCANS_PER_ACCOUNT
@@ -547,7 +553,7 @@ function* refusal(t: Tx, user: { id: string; email: string }, caps: TrialWallet,
   if (!exempt && l.account + reserveUsd > caps.accountTotalUsd + 1e-9) return 'account_total_cap'
   // dazl-qa#48: searches that keep being refused at no cost are not an unlimited loop (releasedInARowToday)
   if (!exempt && releasedInARowToday(rows, user.id, day) >= RELEASED_ATTEMPTS_PER_DAY) return 'released_attempts_cap'
-  if (l.today + reserveUsd > globalDailyCapUsd(caps.globalDailyUsd, day, env) + 1e-9) return 'global_daily_cap'
+  if (!subscription && l.today + reserveUsd > globalDailyCapUsd(caps.globalDailyUsd, day, env) + 1e-9) return 'global_daily_cap'
   return null
 }
 
@@ -565,7 +571,7 @@ export async function admitTrialScan(db: Db, user: { id: string; email: string }
     yield* t.run('INSERT INTO trial_budget_lock (id, n) VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET n = trial_budget_lock.n + 1')
     const pro = o.includedPlan ? yield* proFor(t, user.id, o.env ?? process.env) : null
     const reserveUsd = pro?.reserveUsd ?? caps.reserveUsd
-    const why = yield* refusal(t, user, caps, day, reserveUsd, o.env ?? process.env, pro)
+    const why = yield* refusal(t, user, caps, day, reserveUsd, o.env ?? process.env, pro, true)
     if (why) return { ok: false, reason: why }
     const id = randomBytes(12).toString('hex')
     yield* t.run('INSERT INTO trial_reservations (id, tenant_id, job_id, reserve_usd, day, created_at) VALUES (?, ?, NULL, ?, ?, ?)', [id, user.id, reserveUsd, day, now])
@@ -616,7 +622,7 @@ export async function trialRefusal(db: Db, user: { id: string; email: string }, 
     // a website read keeps the free rules: only a search draws on the Pro allowance
     const pro = read ? null : yield* proFor(t, user.id, env)
     const reserveUsd = o.reserveUsd ?? (read ? TRIAL_SITE_READ_RESERVE_USD : pro?.reserveUsd ?? (caps as TrialCaps).reserveUsd)
-    return yield* refusal(t, user, caps, day, reserveUsd, env, pro)
+    return yield* refusal(t, user, caps, day, reserveUsd, env, pro, !read)
   })
 }
 

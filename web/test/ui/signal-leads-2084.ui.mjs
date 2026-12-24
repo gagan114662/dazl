@@ -88,7 +88,7 @@ test('#2084 #1862 #1727 #1042: Leads ties notices to the current job and gates w
           const wanted = new Set(['icp', 'jobId', 'status', 'outcomeNotes', 'keyState'])
           const replacements = []
           const visit = node => {
-            if (ts.isVariableDeclaration(node) && ts.isArrayBindingPattern(node.name) && ts.isCallExpression(node.initializer) && node.initializer.expression.getText(parsed) === 'useState') {
+            if (ts.isVariableDeclaration(node) && ts.isArrayBindingPattern(node.name) && node.initializer && ts.isCallExpression(node.initializer) && node.initializer.expression.getText(parsed) === 'useState') {
               const name = node.name.elements[0]?.getText(parsed)
               if (wanted.has(name) && node.initializer.arguments.length === 1) {
                 const arg = node.initializer.arguments[0]
