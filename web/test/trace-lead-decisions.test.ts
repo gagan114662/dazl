@@ -18,3 +18,9 @@ test('each decision is a child of the search with its reason', () => {
   assert.equal(JSON.stringify(rest).includes('Made Up'), false)
   assert.deepEqual(trajectSpans(row, trace).map(s => s.spanId), [root, ...rest].map(s => s.spanId))
 })
+
+test('leads the search kept or held are decisions too', () => {
+  const t = { ...(trace as object), output: { outcome: 'done', leads: [{ company: 'Made Up Four', source_url: 'https://four.example/', review_reason: null }, { company: 'Made Up Five', source_url: 'https://five.example/', review_reason: 'source_review_required' }] } } as never
+  const got = trajectSpans({ ...(row as object), decisions: [{ url: 'https://two.example/', fate: 'dropped:fit_filter:qualify_below_bar' }] } as never, t).slice(1)
+  assert.deepEqual(got.map(s => String(Object.values(s.attributes.find(a => a.key === 'dazl.decision')!.value)[0])), ['accepted', 'review', 'rejected'])
+})

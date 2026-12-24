@@ -80,10 +80,14 @@ function stepFields(s: Span): Record<string, string | number | boolean | null | 
 // `dropped:<reason>`. Copied as the website's host, the decision and the reason's own code; never a name or free text.
 export function decisionSpans(t: Trace, decisions: readonly { url?: string; fate?: string }[], endNs: string): OtlpSpan[] {
   const traceId = hex(`dazl.scan_trace:${t.id}`, 32), rootId = hex(`${t.id}:root`, 16)
-  return decisions.map((d, i) => {
+  // The report holds what was ruled out; the leads the search kept, or held for review, are in its own output.
+  const kept = ((t.output?.leads ?? []) as readonly { source_url?: string; review_reason?: string | null }[])
+    .map((l, i) => ({ id: `kept:${i}`, url: l.source_url, fate: l.review_reason ? `review:${l.review_reason}` : 'verified' }))
+  const ruled = decisions.map((d, i) => ({ id: `decision:${i}`, url: d.url, fate: d.fate })).filter(d => !kept.length || String(d.fate).startsWith('dropped'))
+  return [...kept, ...ruled].map(d => {
     const [kind, ...rest] = String(d.fate ?? '').split(':')
     return {
-      traceId, spanId: hex(`${t.id}:decision:${i}`, 16), parentSpanId: rootId, name: 'lead.decision', kind: 3, startTimeUnixNano: endNs, endTimeUnixNano: endNs,
+      traceId, spanId: hex(`${t.id}:${d.id}`, 16), parentSpanId: rootId, name: 'lead.decision', kind: 3, startTimeUnixNano: endNs, endTimeUnixNano: endNs,
       attributes: attrs({ 'url.domain': host(d.url), 'dazl.decision': code(kind === 'verified' ? 'accepted' : kind === 'dropped' ? 'rejected' : kind) ?? 'unknown',
         'dazl.reason': rest.length ? code(rest.join(':')) ?? 'other' : undefined, 'dazl.trace_id': t.id, timing: 'unknown', 'service.name': SERVICE }),
       status: { code: 1 },
