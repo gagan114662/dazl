@@ -391,17 +391,18 @@ test('#1710 an event told with "held", "struck a deal" or "broke ground" keeps i
 // in one sentence: "I saw that on <saved day>, X ... held its Annual General Meeting on <the line's day>". A line that gives its event a
 // day is told back with that day alone. The wording is that line's, with names replaced.
 test('#1710 a told event that names its own day is not given a second day', () => {
-  const days = (words: string) => words.match(/\b(?:\d{1,2} )?(?:January|February|March|April|May|June|July|August|September|October|November|December)(?: \d{1,2})?(?:,? \d{4})?|\b(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day\b|\bthe \d{1,2}(?:st|nd|rd|th)\b/g) ?? []
+  const days = (words: string) => words.match(/\b(?:\d{1,2} )?(?:January|February|March|April|May|June|July|August|September|October|November|December)(?: \d{1,2})?(?:,? \d{4})?|\b(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day\b|\bthe \d{1,2}(?:st|nd|rd|th)\b(?: of (?:January|February|March|April|May|June|July|August|September|October|November|December))?/g) ?? []
   const told = (evidence_excerpt: string) => {
     const words = body({ evidence_excerpt })
     assert.equal(days(words).length, 1, words)
+    // the line's own day dates the event, so the reason for writing stays
+    assert.match(words, /That news is why I'm writing to you\./, words)
     return words.split('\n\n')[1]
   }
   for (const line of [
     "Cedar Studio, one of Leeds's leading design firms, successfully held its Annual General Meeting on October 29, celebrating another year of meaningful impact and welcoming new leadership to its Board of Directors.",
     'Cedar Studio opened a second office on 29 October 2025.',
-    'Cedar Studio held its annual meeting on Tuesday.',
-    'Cedar Studio held its annual meeting on the 29th.',
+    'Cedar Studio held its annual meeting on the 29th of October.',
     // the line's day may be the saved day itself, which is then not said twice
     'Cedar Studio opened a second office on October 30, 2025.',
   ]) assert.equal(told(line), `I saw that ${line}`)
@@ -410,4 +411,17 @@ test('#1710 a told event that names its own day is not given a second day', () =
   assert.equal(opener({ evidence_excerpt: 'Cedar Studio opened a second office at 29 March Road.' }), 'I saw that on October 30, 2025, Cedar Studio opened a second office at 29 March Road.')
   // control: an event still to come is dated by its news, which is another day than the event's own
   assert.equal(opener({ evidence_excerpt: 'Cedar Studio will hold an open day on November 12, 2025.' }), 'I saw the October 30, 2025 news that Cedar Studio will hold an open day on November 12, 2025.')
+})
+
+// A weekday or a bare ordinal names a day only beside the page's own date: told back alone, "held its annual meeting on Tuesday" in an
+// email read weeks later points at another Tuesday. Such a line is dated by its source, as an event still to come is. An ordinal
+// followed by more words ("on the 3rd floor") is no day, and the saved day stays.
+test('#1710 a day said only beside its page\'s date is dated by that page, and a floor is no day', () => {
+  for (const line of ['Cedar Studio held its annual meeting on Tuesday.', 'Cedar Studio held its annual meeting on the 29th.']) {
+    const words = body({ evidence_excerpt: line })
+    assert.equal(words.split('\n\n')[1], `I saw the October 30, 2025 news that ${line}`, line)
+    assert.match(words, /That news is why I'm writing to you\./, line)
+  }
+  const floor = body({ evidence_excerpt: 'Cedar Studio opened a second office on the 3rd floor of Station House.' })
+  assert.match(floor, /I saw that on October 30, 2025, Cedar Studio opened a second office on the 3rd floor of Station House\.[^]*That news is why I'm writing to you\./)
 })

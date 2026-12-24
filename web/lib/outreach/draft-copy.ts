@@ -133,11 +133,14 @@ const DAY_LINE = new RegExp(`^(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\\s
 // No i flag: under it \p{Lu} also matches lower case.
 const PLACE_LINE = /^\p{Lu}[\p{L}.'’-]*(?: \p{Lu}[\p{L}.'’-]*){0,3}(?:, \p{Lu}[\p{L}.]*(?: \p{Lu}[\p{L}.]*){0,2})?\s*[,|]\s*/u
 const TRAILING_DAY = new RegExp(`(?<=[.!?])\\s+${DAY}\\.?$`, 'i')
-// A day the told line gives the event itself ("held its meeting on October 29", "on 29 October 2025", "on Tuesday"): the opener then
-// adds no day of its own, since the saved event day can differ from it. A street named after a month ("on 12 May Street") is no day.
+// A day the told line gives the event itself ("held its meeting on October 29", "on 29 October 2025"): the opener then adds no day of
+// its own, since the saved event day can differ from it. A street named after a month ("on 12 May Street") is no day.
 const MONTH = '(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)'
 const WEEKDAY = '(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day'
-const OWN_DAY = new RegExp(`\\bon (?:${WEEKDAY}\\b,? ?)?(?:${MONTH}\\.? \\d{1,2}(?:st|nd|rd|th)?\\b|\\d{1,2}(?:st|nd|rd|th)? (?:of )?${MONTH}\\b|the \\d{1,2}(?:st|nd|rd|th)\\b|\\d{4}-\\d{2}-\\d{2}\\b|\\d{1,2}\\/\\d{1,2}\\/\\d{2,4}\\b|(?<=${WEEKDAY}))(?!\\.? (?:Road|Rd|Street|St|Avenue|Ave|Lane|Drive|Way|Place|Close|Court|Square|Boulevard)\\b)`, 'u')
+const OWN_DAY = new RegExp(`\\bon (?:${WEEKDAY},? )?(?:${MONTH}\\.? \\d{1,2}(?:st|nd|rd|th)?\\b|(?:the )?\\d{1,2}(?:st|nd|rd|th)? (?:of )?${MONTH}\\b|\\d{4}-\\d{2}-\\d{2}\\b|\\d{1,2}\\/\\d{1,2}\\/\\d{2,4}\\b)(?!\\.? (?:Road|Rd|Street|St|Avenue|Ave|Lane|Drive|Way|Place|Close|Court|Square|Boulevard)\\b)`, 'u')
+// "On Tuesday" or "on the 29th" names a day only beside the page's own date, and an email read weeks later would point it at another
+// day: such a line is dated by its source instead. An ordinal followed by more words ("on the 3rd floor") is no day.
+const RELATIVE_DAY = new RegExp(`\\bon (?:${WEEKDAY}\\b|the \\d{1,2}(?:st|nd|rd|th)(?=[.,;:!?]|$))`, 'u')
 function withoutDateline(line: string): string {
   const place = PLACE_LINE.exec(line)?.[0] ?? ''
   const day = DAY_LINE.exec(line.slice(place.length))
@@ -522,6 +525,8 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
   const ongoing = /^(?:is|are|has|have|will)$/.test(verb)
   const named = company && !sentence.includes('?') && (signalDay || source === 'news')
   const said = (/^(?:the|this)\b/i.test(tell) ? lowerFirstSafe(tell, company) : tell).replace(new RegExp(`\\btoday (?=${verb}\\b)`, 'u'), '')
+  const toldDay = !!verb && !!signalDay && !ongoing && OWN_DAY.test(said)
+  const sourceDay = ongoing || RELATIVE_DAY.test(said)
   const own = signalDay || (hiring && role) || (!closed && OPEN_END_WORD.test(seen)) ? '' : ownStatement(seen, lead.source_url, lead, company)
   // Only when nothing else would be said: an event, a posting or a named page keeps its own opener, and bad news or an unchecked proof
   // gives none. The saved line comes first; the qualify step's sentence was read for this company too, as one whole sentence.
@@ -530,9 +535,9 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
     : siteDescription(closed ? `${tell}.` : '', lead.source_url, lead, company) || siteDescription(clean(lead.fit_quote ?? '', 450, true), lead.fit_url, lead, company)
   const opener = own ? `I saw on your site that ${own}.` : described ? `I saw on your site that ${described}.` : verb
     ? signalDay
-      ? ongoing
-        ? `I saw ${hiring ? 'from ' : ''}the ${signalDay} ${source} that ${said}.`
-        : OWN_DAY.test(said) ? `I saw that ${said}.` : `I saw that on ${signalDay}, ${said}.`
+      ? toldDay
+        ? `I saw that ${said}.`
+        : sourceDay ? `I saw ${hiring ? 'from ' : ''}the ${signalDay} ${source} that ${said}.` : `I saw that on ${signalDay}, ${said}.`
       : `I saw ${company && tell.startsWith(company) ? '' : 'that '}${said}.`
     : hiring && seen
       ? `I saw your job posting${role ? ` for ${role}` : ''}${signalDay ? `, dated ${signalDay}` : ''}.`
@@ -542,7 +547,8 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
   // Why the email was sent, and nothing more: the event is never said to create a need for the offer.
   const about = sharedSubject(seen, offer, company)
   const welcome = hiring || GROWTH_KINDS.has(lead.signal_kind ?? '') || GROWTH.test(seen)
-  const tie = !signalDay || !opener.includes(signalDay) || !welcome || barred ? ''
+  // A told line's own day dates the event as well as the saved day would.
+  const tie = !signalDay || !(opener.includes(signalDay) || toldDay) || !welcome || barred ? ''
     : about ? ` What that ${source} says about ${about} is why I'm writing to you.` : ` That ${source} is why I'm writing to you.`
   return {
     subject: `Quick question for ${company || contactName || 'you'}`.slice(0, 150),
