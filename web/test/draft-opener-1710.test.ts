@@ -368,3 +368,35 @@ test("#1710 a title-case heading on the company's own site is not told back as a
   const at = (line: string) => composeDraftCopy({ name: 'Dana Ruiz', company: 'Cedar Studio', signal: line, evidence_excerpt: line, confidence: 85, source_url: 'https://www.cedar.example/careers', company_domain: 'cedar.example' }, 'Fit-out Co', 'office fit-outs').body.split('\n\n')[1]
   for (const line of ["We're Hiring — Full-time, Internship & Freelance", "We're Hiring Designers For Our New Leeds Studio"]) assert.equal(at(line), 'I saw your job posting.', line)
 })
+
+// Ziggy's #1710 status of 2026-12-22 again, on main 7e73dd53 over the same 2,287 leads: a dated line in which the company "held" its
+// annual general meeting still gave "I saw the <day> update about X", because only "-ed" and a few irregular past forms counted as
+// something the company did. The irregular forms below are the past tense of the ones already read as done after "has".
+test('#1710 an event told with an irregular past tense keeps its own words and day', () => {
+  for (const line of [
+    'Cedar Studio held its grand opening on Station Road',
+    'Cedar Studio broke ground on a second office in Leeds',
+    'Cedar Studio struck a supply deal with Leeds Council',
+    'Cedar Studio met with Leeds Council to plan a second office',
+    'Cedar Studio gave £10,000 to the Leeds food bank',
+  ]) assert.equal(opener({ evidence_excerpt: line }), `I saw that on October 30, 2025, ${line}.`, line)
+})
+
+// That meeting's line names its own day, one day before the event day saved for it, so once it is told back the opener would put both
+// in one sentence: "I saw that on <saved day>, X ... held its Annual General Meeting on <the line's day>". An email never gives one
+// event two days, so a line that names its day is told back with that day alone. The wording is that line's, with names replaced.
+test('#1710 a told event that names its own day is never given a second day', () => {
+  const days = (words: string) => words.match(/\b(?:\d{1,2} )?(?:October)(?: \d{1,2})?(?:,? \d{4})?/g) ?? []
+  const told = (evidence_excerpt: string) => {
+    const words = body({ evidence_excerpt })
+    assert.equal(days(words).length, 1, words)
+    return words.split('\n\n')[1]
+  }
+  assert.equal(told("Cedar Studio, one of Leeds's leading design firms, successfully held its Annual General Meeting on October 29, celebrating another year of meaningful impact and welcoming new leadership to its Board of Directors."),
+    "I saw that Cedar Studio, one of Leeds's leading design firms, successfully held its Annual General Meeting on October 29, celebrating another year of meaningful impact and welcoming new leadership to its Board of Directors.")
+  assert.equal(told('Cedar Studio opened a second office on 29 October 2025.'), 'I saw that Cedar Studio opened a second office on 29 October 2025.')
+  // the line's day may be the saved day itself, which is then not said twice
+  assert.equal(told('Cedar Studio opened a second office on October 30, 2025.'), 'I saw that Cedar Studio opened a second office on October 30, 2025.')
+  // control: an event still to come is dated by its news, which is another day than the event's own
+  assert.equal(opener({ evidence_excerpt: 'Cedar Studio will hold an open day on November 12, 2025.' }), 'I saw the October 30, 2025 news that Cedar Studio will hold an open day on November 12, 2025.')
+})
