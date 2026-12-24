@@ -12,6 +12,7 @@ import { evidenceStateOf } from '../outreach/evidence-state.ts'
 import { contactRoute, deliverabilityBlocked, type ContactRoute } from '../outreach/contact-route.ts'
 import { displayedCompanyPhones } from './displayed-company-phones.ts'
 import { titleMatches } from '../people/rank.ts'
+import { reasonStaleDay } from '../discover/reason-dates.ts'
 
 export type ApproveState = { ok: true } | { ok: false; reason: string }
 
@@ -92,15 +93,19 @@ export function approveState(l: CardLead): ApproveState {
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 // '2026-10-01' -> '1 Oct 2026'. Anything that is not a full date is shown as stored (never guessed into one).
 const dayMonth = (d: string) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(d); return m && +m[2] >= 1 && +m[2] <= 12 ? `${+m[3]} ${MONTHS[+m[2] - 1]} ${m[1]}` : d }
-// The card's date line: the claimed event date when there is one; else the page's published date, saying the event
-// date is unknown; else "No dated source". A date is never invented for an undated lead.
-export function cardDate(eventDate: string | null, publishedAt?: string | null, opts: { dayVerified?: boolean; windowMissed?: boolean } = {}): string {
+// The card's date line: the claimed event date when there is one; else the day a proof check found and dropped as too old or in
+// the future (timingNote, lib/discover/reason-dates.ts reasonStaleNote), said as that; else the page's published date, saying the
+// event date is unknown; else "No dated source". A date is never invented for an undated lead.
+export function cardDate(eventDate: string | null, publishedAt?: string | null, opts: { dayVerified?: boolean; windowMissed?: boolean; timingNote?: string | null } = {}): string {
   // Attribute a source-backed date to the page. Anything unproven stays labeled as claimed.
   if (eventDate) {
     if (opts.dayVerified && opts.windowMissed) return `event date ${dayMonth(eventDate)} (verified on the cited source; outside the requested window)`
     if (opts.dayVerified) return `Date seen on the source page: ${dayMonth(eventDate)}`
     return `claimed event date ${dayMonth(eventDate)}`
   }
+  // #2250: the proof of such a lead often prints its day, so "No dated source" beside it would be false.
+  const stale = reasonStaleDay(opts.timingNote)
+  if (stale) return `event date ${dayMonth(stale.day)} (${stale.future ? 'in the future, so not trusted' : `older than the ${stale.limitDays ? `${stale.limitDays}-day ` : ''}limit, so not a reason to write now`})`
   if (publishedAt) return `published ${dayMonth(publishedAt)}, event date unknown`
   return 'No dated source'
 }
@@ -134,7 +139,7 @@ export function discoveryDisplayEvidence<T extends PublishedEmailLead>(lead: T, 
   }
 }
 
-export function leadCardSummary(l: CardLead & { name?: string; published_at?: string | null; fit_rationale?: string | null }, buyerRoles = ''): LeadCardSummary {
+export function leadCardSummary(l: CardLead & { name?: string; published_at?: string | null; fit_rationale?: string | null; timing_note?: string | null }, buyerRoles = ''): LeadCardSummary {
   const card = opportunityCard(l, buyerRoles)
   // A crawl may name a different employee. Only the discovery contact passed
   // the run's buyer checks, including the fallback to a proven company inbox.
@@ -166,7 +171,7 @@ export function leadCardSummary(l: CardLead & { name?: string; published_at?: st
     timing: l.fit_rationale?.trim() && l.why?.trim() ? firstSentence(l.why) : null,
     sourceUrl: l.source_url,
     sourceHost,
-    date: cardDate(l.event_date, l.published_at, { dayVerified: l.day_verified === true, windowMissed: l.window_missed === true }),
+    date: cardDate(l.event_date, l.published_at, { dayVerified: l.day_verified === true, windowMissed: l.window_missed === true, timingNote: l.timing_note }),
     approve: approveState(l),
     linkedin: discoverLinkedIn(l as never),
   }
