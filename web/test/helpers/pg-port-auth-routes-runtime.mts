@@ -22,7 +22,7 @@ import { PG_URL, freshSchema } from './pg-test.ts'
 
 process.env.DB_PATH = '/nonexistent-dazl-dir/app.db' // getAuthDb() cannot open: any raw access fails
 const SID = 'staging-signin-123.apps.googleusercontent.com'
-Object.assign(process.env, { SYSTEM_MAIL_SMTP_URL: 'smtp://fixture.invalid', SYSTEM_MAIL_FROM: 'fixture@example.test',
+Object.assign(process.env, { SYSTEM_MAIL_SMTP_URL: 'smtp://fixture.invalid', SYSTEM_MAIL_FROM: 'fixture@example.test', DAZL_MASTER_KEY: randomBytes(32).toString('base64'),
   DAZL_ENV: 'staging', PUBLIC_BASE_URL: 'https://staging.dazl.ai', GOOGLE_SIGNIN_CLIENT_ID: SID, GOOGLE_SIGNIN_CLIENT_SECRET: 'GOCSPX-staging-only-secret' })
 delete process.env.GOOGLE_CLIENT_ID; delete process.env.GOOGLE_CLIENT_SECRET
 
@@ -49,6 +49,7 @@ const errors: ErrorRecord[] = []
 setErrorSinks([r => { errors.push(r) }])
 
 const signup = await import('../../app/api/auth/signup/route.ts')
+const { signUpStamp } = await import('../../lib/signup-stamp.ts')
 const verify = await import('../../app/api/auth/verify/route.ts')
 const resetRequest = await import('../../app/api/auth/reset/request/route.ts')
 const reset = await import('../../app/api/auth/reset/route.ts')
@@ -113,7 +114,7 @@ async function scenario(db: Db): Promise<{ out: Out[]; rows: Record<string, unkn
   mails.length = 0
   const strong = (n: number) => `a strong password ${n}`
   // 1. an unverified password sign-up queues a PENDING conversion only; its verification link activates it.
-  out.push(await call('signup pat', withJar(new Map(), () => signup.POST(post('/api/auth/signup', { email: 'pat@example.test', password: strong(1), name: 'Pat', business_name: 'Pat Co' })))))
+  out.push(await call('signup pat', withJar(new Map(), () => signup.POST(post('/api/auth/signup', { email: 'pat@example.test', password: strong(1), name: 'Pat', business_name: 'Pat Co', form_stamp: signUpStamp() })))))
   const pendingAfterSignup = await db.all("SELECT kind, activated_at FROM lifecycle_events WHERE email = 'pat@example.test'")
   const patWorkAfterSignup = await db.get("SELECT status FROM outreach_messages WHERE id = 'm-0'")
   const tv = link('pat@example.test', 'verify')
@@ -121,7 +122,7 @@ async function scenario(db: Db): Promise<{ out: Out[]; rows: Record<string, unkn
   out.push(await call('verify pat', verify.POST(post('/api/auth/verify', { token: tv }))))
   out.push(await call('verify replay', verify.POST(post('/api/auth/verify', { token: tv }))))
   // 2. a reset link proves ownership too.
-  out.push(await call('signup rob', withJar(new Map(), () => signup.POST(post('/api/auth/signup', { email: 'rob@example.test', password: strong(2), name: 'Rob', business_name: 'Rob Co' })))))
+  out.push(await call('signup rob', withJar(new Map(), () => signup.POST(post('/api/auth/signup', { email: 'rob@example.test', password: strong(2), name: 'Rob', business_name: 'Rob Co', form_stamp: signUpStamp() })))))
   out.push(await call('reset request rob', resetRequest.POST(post('/api/auth/reset/request', { email: 'rob@example.test' }))))
   await settleAfter() // the reset mail goes out after the answer (#841)
   const tr = link('rob@example.test', 'reset')
@@ -247,7 +248,7 @@ test('a failing conversion step is captured and never blocks sign-in, sign-up or
   const si = await withJar(jar, () => signin.POST(post('/api/auth/signin', { email: 'eve@example.test', password: 'a strong password 7' })))
   assert.equal(si.status, 200)
   assert.match(jar.get('dazl_session') ?? '', /^[a-f0-9]{64}$/)
-  const su = await withJar(new Map(), () => signup.POST(post('/api/auth/signup', { email: 'fay@example.test', password: 'a strong password 8', name: 'F', business_name: 'F Co' })))
+  const su = await withJar(new Map(), () => signup.POST(post('/api/auth/signup', { email: 'fay@example.test', password: 'a strong password 8', name: 'F', business_name: 'F Co', form_stamp: signUpStamp() })))
   assert.equal(su.status, 200)
   const tv = link('fay@example.test', 'verify')
   assert.deepEqual(await (await verify.POST(post('/api/auth/verify', { token: tv }))).json(), { ok: true, email: 'fay@example.test' })

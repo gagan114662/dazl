@@ -3,14 +3,15 @@
 // opens Leads, which links to the home page's search form (GetFoolish/dazl-qa#6).
 import type { ResearchCause } from './lead-state.ts'
 export interface PlayIcp { summary?: string; who?: string[]; industries?: string[]; where?: string[]; sizes?: string[]; signals?: string[]; exclude?: string[]; window_days?: number }
-// #1042: auto = the first play's automatic repeat, which runs every day; skipped = a run the free plan's daily cap skipped
-export interface PlayWatch { query: string; active: boolean; next_run_at: number | null; paused_reason: string | null; last_job_id?: string | null; auto?: boolean; skipped?: { at: number; next_run_at: number | null } | null }
+// #1042: auto = the first play's automatic repeat, which runs every day; interval_s = how often the play runs (every day
+// for any play with DAZL_DAILY_RUNS=1, #2591); skipped = a run the free plan's daily cap skipped
+export interface PlayWatch { query: string; active: boolean; next_run_at: number | null; paused_reason: string | null; last_job_id?: string | null; auto?: boolean; interval_s?: number; skipped?: { at: number; next_run_at: number | null } | null }
 
-// #1042: Home's line about a run the free plan's daily cap skipped. Taken from the account's live first-play repeat
-// whatever Home's play card shows: the skip happens BECAUSE another search ran that day, and that search (usually a
-// different request) is what the card shows then.
+// #1042: Home's line about a run the free plan's daily cap skipped. Taken from the account's live daily plays (only they
+// carry a skip) whatever Home's play card shows: the skip happens BECAUSE another search ran that day, and that search
+// (usually a different request) is what the card shows then.
 export function skipNoticeLine(watches: PlayWatch[] | null, timeZone?: string): string | null {
-  const w = watches?.find(x => x.active && x.auto && x.skipped)
+  const w = watches?.find(x => x.active && x.skipped)
   if (!w?.skipped) return null
   const day = (t: number) => new Date(t * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone })
   return `Your daily play "${playName(w.query, null)}" skipped its search due ${day(w.skipped.at)}: the free plan runs 1 search a day and another search had already run that day.${w.skipped.next_run_at ? ` Next search ${day(w.skipped.next_run_at)}.` : ''}`
@@ -72,7 +73,8 @@ export type PlayStatus = 'live' | 'paused' | 'running' | 'done' | 'failed'
 export function playPace(job: { status: string; error: string | null; created_at: number; query: string | null }, watches: PlayWatch[] | null): { status: PlayStatus; label: string; pace: string } {
   const w = watches?.find(x => x.query.trim() === (job.query ?? '').trim()) ?? null
   const day = (t: number) => new Date(t * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
-  const every = w?.auto ? 'every day' : 'weekly', Every = w?.auto ? 'Every day' : 'Weekly'
+  const daily = !!w && (w.auto === true || w.interval_s === 86400)
+  const every = daily ? 'every day' : 'weekly', Every = daily ? 'Every day' : 'Weekly'
   const unknown = watches === null
   if (job.status === 'pending' || job.status === 'running' || job.status === 'enriching') return { status: 'running', label: 'Running', pace: w ? `Runs ${every}${w.active ? '' : ' (paused)'}` : unknown ? `Running now; schedule unavailable` : `Running now, started ${day(job.created_at)}` }
   if (unknown) {

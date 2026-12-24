@@ -67,7 +67,9 @@ export function monthStartS(now = new Date()): number {
 }
 
 // Scans started this UTC month. Genuine failures do not count (the user gets the slot back); cancelled scans keep their charge because their provider work may already have run.
-export const SCANS_THIS_MONTH_SQL = "SELECT count(*) AS n FROM scan_jobs WHERE user_id = ? AND created_at >= ? AND (status != 'failed' OR error = 'cancelled') AND funded_by != 'trial'"
+// COUNTED_SCAN_SQL is that rule on its own, which Settings > Plan also reads to say whether one search counted (lib/billing/searches-this-month.ts).
+export const COUNTED_SCAN_SQL = "(status != 'failed' OR error = 'cancelled')"
+export const SCANS_THIS_MONTH_SQL = `SELECT count(*) AS n FROM scan_jobs WHERE user_id = ? AND created_at >= ? AND ${COUNTED_SCAN_SQL} AND funded_by != 'trial'`
 export const planQuota = (plan: PlanId, used: number) => {
   const limit = PLAN_LIMITS[plan].scansPerMonth
   return { plan, used, limit, allowed: limit === null || used < limit }
