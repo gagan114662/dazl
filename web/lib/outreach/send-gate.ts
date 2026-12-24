@@ -4,10 +4,11 @@
 // test send in test-send.ts, the launch check in calibration.ts) reach no lead and do not ask.
 //
 // RULES holds every rule once. CHECKPOINTS says, for each step and phase, which rules that step asks and in which
-// order: the answers each step gave before this module existed, kept as they were (the differences between steps are
-// deliberate until someone decides otherwise). A rule no checkpoint names is asked at every checkpoint, after the
-// listed ones, so a rule added to RULES alone is refused by every step. Once any checkpoint names a rule, only the
-// checkpoints that name it ask it: naming a new rule at one step removes it from every other step.
+// order: the answers each step gave before this module existed, kept as they were except for the one check marked at
+// reopen.claim (the differences between steps are deliberate until someone decides otherwise). A rule no checkpoint
+// names is asked at every checkpoint, after the listed ones, so a rule added to RULES alone is refused by every step.
+// Once any checkpoint names a rule, only the checkpoints that name it ask it: naming a new rule at one step removes it
+// from every other step.
 //
 // A step's own checks (its account, its words, its schedule) stay in the step. Where one sits between two rules today,
 // the checkpoint names it ({ own }) and the step passes it in, so the order of reasons is unchanged.
@@ -205,6 +206,8 @@ export const CHECKPOINTS = {
   'reopen.cooldown': { entries: [r('play_cooldown', T)] },
   'reopen.token': { entries: [r('recipient_allowed'), r('lead_exclusion'), r('lead_ungraded'), r('suppressed'), r('contact_purpose'), r('recipient_mailbox'), r('currentness'),
     r('evidence'), r('domain_review'), r('paused'), own('authority'), r('reply_sync_stale', T)] },
+  // Its suppression entry is the one check added since this module replaced the steps' own: an opt-out another process
+  // saves between the check after the token and this claim's write lock holds the email.
   'reopen.claim': { handoff: true, entries: [own('draft'), r('suppressed'), r('contact_purpose'), r('recipient_mailbox'), r('currentness'), r('evidence'), r('domain_review'), r('play_cooldown', T)] },
   // autopilot: before it reserves a send slot, and its drain of approved drafts (approve and sendMessage then ask theirs)
   'autopilot.queue': { entries: [r('suppressed')] },
