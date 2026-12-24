@@ -20,7 +20,7 @@ import { evidenceStateOf } from './evidence-state.ts'
 import { isDiscoveryHiringLead } from '../scan/timing-proof.ts'
 import { MAX_OFFER } from '../scan/play-offer-text.ts'
 import { registrable } from '../verifier/text.ts'
-import { isGenericInbox, nameBound } from './generic-inbox.ts'
+import { HONORIFIC, isGenericInbox, nameBound } from './generic-inbox.ts'
 
 export interface DraftCopyLead {
   name?: string | null
@@ -558,7 +558,6 @@ export function composeDraftCopy(lead: DraftCopyLead, businessName: string, posi
 
 // A title before the name is not the name ("Hi Dr.,"), and an initial alone is not a first name ("Hi K.,"). With only a
 // surname after the title, the title stays with it ("Hi Dr. Ross,"); a suffix after the surname is not a word of the name.
-const HONORIFIC = /^(?:dr|doctor|mr|mister|mrs|ms|mx|miss|prof|professor|sir|dame|madam|mme|mlle|lady|lord|rev|reverend)\.?$/i
 const SUFFIX = /^(?:jr|sr|ii|iii|iv)\.?$/i
 const GIVEN = /^(?!\p{L}\.?$)[\p{L}][\p{L}\p{M}'’.-]{0,48}$/u
 // A reply already has context. Don't introduce a new claim from the search
