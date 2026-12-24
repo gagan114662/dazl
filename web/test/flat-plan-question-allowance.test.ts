@@ -55,10 +55,10 @@ test('on the flat plan the qualify question, asked twice for a company that pass
   const real = globalThis.fetch
   // #2609: a company graded a match on the request is asked once more on the offer alone (lib/search/buyer-research-agent.ts
   // qualifyCompany). As measured on the Claude plan (2026-12-22), a researched company asks about eight questions with one qualify
-  // question; with the second it asks nine. Here companies are researched several at once (searchLimits parallel); the first two finish
-  // on their first research turn and each later one on its seventh, so each later one asks nine. How many companies fit beside the
-  // plan's questions differs with the setting, so every setting from 20 to 64 is tried. A low one has room for one company at a time.
-  const parallel = searchLimits().parallel, together: number[] = []
+  // question; with the second it asks nine. Here three companies are researched at once; the first two finish on their first research
+  // turn and each later one on its seventh, so each later one asks nine. How many companies fit beside the plan's questions differs
+  // with the setting, so every setting from 20 to 64 is tried. A low one has room for one company at a time.
+  const parallel = 3, together: number[] = []
   for (let allowance = 20; allowance <= 64; allowance += 4) {
     const order: string[] = []
     const qualified: string[] = []
@@ -78,7 +78,7 @@ test('on the flat plan the qualify question, asked twice for a company that pass
       return Response.json({ text: JSON.stringify({ sells: 'office services', sells_to: null, verdict: 'MATCH', score: 95, deciding_quote: doc.snippet }), model: CODEX_MODEL })
     }) as typeof fetch
     try {
-      const r = await withEnv({ DAZL_CHATGPT_TEST_USERS: 'private', DAZL_SEARCH_FLAT_PLAN_QUESTIONS: String(allowance) }, () =>
+      const r = await withEnv({ DAZL_CHATGPT_TEST_USERS: 'private', DAZL_SEARCH_FLAT_PLAN_QUESTIONS: String(allowance), DAZL_SEARCH_RESEARCH_PARALLEL: String(parallel) }, () =>
         withChatgptTest('private', () => runWithoutAccountSpend('test', () => runHermesDiscovery(input, { apiKey: 'fixture', maxUsd: 1, readPage: w.readPage }))))
       assert.equal(r.stop, 'end_turn', r.note ?? '')
       assert.equal(r.qualify, 'on')
