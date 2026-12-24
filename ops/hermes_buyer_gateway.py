@@ -508,6 +508,11 @@ def claude_code_complete(payload, *, run=None, environ=None, now=None):
         '--system-prompt', CLAUDE_CODE_SYSTEM, '--output-format', 'stream-json', '--verbose']
     if SCHEMAS.get(kind) is not None:
         command += ['--json-schema', json.dumps(SCHEMAS[kind])]
+    # A team read copies lines off pages and needs no reasoning. Claude Code has the model think before every answer unless told
+    # not to; the native call never thinks (complete_once). On the saved pages of a live list search thinking was 96% of a team
+    # read's output: 7,400 tokens and 52 s a question, against 300 tokens and 4 s without it, with as many people kept (Dec 2026).
+    if kind == 'buyer_team_read':
+        command += ['--settings', json.dumps({'alwaysThinkingEnabled': False})]
     # Only PATH and HOME reach it: never the gateway's token or another login's directory.
     env = {'PATH': environ.get('PATH', '/usr/bin:/bin'), 'HOME': environ.get('HOME', '')}
     limit = min(int(environ.get('DAZL_CLAUDE_CODE_TIMEOUT_S') or CLAUDE_CODE_TIMEOUT_S), CLAUDE_CODE_TIMEOUT_S)
