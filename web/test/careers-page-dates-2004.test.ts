@@ -181,10 +181,10 @@ test('#2608 a board posting cited by a line of its own description takes the boa
     [reportLine, { company_name: 'Contoso' }, 'another employer'],
     [reportLine, { id: 5550001002 }, 'another posting'],
     [reportLine, { first_published: '2026-11-29T10:00:00Z' }, 'a day after today'],
-    [reportLine, {}, 'a claim worded apart from its quote', 'Northwind is growing its marketing team'],
+    [reportLine, {}, 'a claim worded apart from its quote', 'Northwind’s Head of Growth works with the Sales and Support teams on campaigns'],
   ] as const) {
     const other = await check(quote, patch, signal)
-    assert.deepEqual([other.date, other.date_proof ?? null, other.signal], [null, null, signal], why)
+    assert.deepEqual([other.signal_seen, other.date, other.date_proof ?? null, other.signal], [true, null, null, signal], why)
   }
 })
 
