@@ -36,19 +36,19 @@ test('#2122 the form offers the incoming server, shows how reading went in plain
   assert.match(form, /onClick=\{\(\) => reading\('revoke'\)\}[^>]*>Stop reading replies</)
   // a stored failure reason is never printed: each becomes a sentence, announced as a status
   // a reload that failed says so instead (review of #2409): reading may still be on
-  assert.match(form, /<p role="status">\{unknown \? UNKNOWN_LINE : readingLine\(incoming, consent\)\}<\/p>/)
+  assert.match(form, /<p role="status">\{unknown \? UNKNOWN_LINE : readingLine\(incoming, consent, mailbox\.sign_in\)\}<\/p>/)
   assert.doesNotMatch(form, /\{incoming\.state\}/)
   assert.match(form, /never marks, moves or deletes/)
 })
 
 test('#2122 the saved incoming server is shown and kept on a re-save, removing it is its own button, and the Inbox says when reading is failing', () => {
   const form = read('../app/app/settings/email/smtp-form.tsx')
-  assert.match(form, /name="imapHost"[^>]*defaultValue=\{incoming\?\.host \?\? ''\}/)
-  assert.match(form, /key=\{incoming\?\.host \?\? ''\}/) // the field follows the saved value when it changes
+  assert.match(form, /name="imapHost"[^>]*defaultValue=\{kept\?\.host \?\? ''\}/)
+  assert.match(form, /key=\{kept\?\.host \?\? ''\}/) // the field follows the saved value when it changes
   assert.match(form, /JSON\.stringify\(\{ id: mailbox\.id, part: 'incoming' \}\)/)
   assert.match(form, />Remove incoming server</)
   assert.match(form, /reads replies that arrive after you turn this on/)
-  assert.match(form, /imapProblemLine\(incoming\.state\)/)
+  assert.match(form, /imapProblemLine\(incoming\.state, signIn\)/)
   const inbox = read('../app/app/inbox/inbox-client.tsx')
   assert.match(inbox, /\{i\.reading_problem && <p[^>]*role="status"[^>]*data-testid="reading-problem"[^>]*>\{i\.reading_problem\}/)
   assert.match(inbox, /nullableText\(v\.reading_problem \?\? null\)/)

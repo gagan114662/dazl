@@ -81,6 +81,7 @@ import EvidenceRecheck from './evidence-recheck'
 import PageSignals from './page-signals'
 import SourceMetrics from './source-metrics'
 import { WarmConnections, WarmPath } from './warm-path'
+import { LinkedinDraft } from './linkedin-draft'
 import WorkEmail, { type WorkEmailInitial } from './work-email'
 import MissingFieldLookups from './missing-field'
 import { lookupMessage, type RerunField } from '@/lib/discover/missing-field'
@@ -403,6 +404,7 @@ export default function LeadsClient() {
   const crmLeadIds = leadRows.map(l => l.id).join(',')
   useEffect(() => { if (crmOn && crmLeadIds) loadCrmStates(crmLeadIds.split(',')) }, [crmOn, crmLeadIds, loadCrmStates])
   const [, setWatches] = useState<Watch[]>([])
+  const [savedPlayDaily, setSavedPlayDaily] = useState(false)
   const [watchNote, setWatchNote] = useState('')
   const [monitors, setMonitors] = useState<Monitor[]>([])
   const [monError, setMonError] = useState('')
@@ -639,6 +641,9 @@ export default function LeadsClient() {
   // Quarantine (wrong company / wrong contact details): kept with its evidence, never drafted, sent or exported. Reversible.
   // The lead whose Reject was clicked: its optional reason row is open until confirmed or cancelled.
   const [rejecting, setRejecting] = useState<{ id: string; why: string } | null>(null)
+  // #2591 row 6: whether the server offers LinkedIn drafts (off unless DAZL_LINKEDIN_DRAFTS=1), and the lead whose draft is open.
+  const [linkedinDrafts, setLinkedinDrafts] = useState(false)
+  const [linkedinDraftOpen, setLinkedinDraftOpen] = useState<string | null>(null)
   async function confirmReject() {
     if (!rejecting || contactPending[rejecting.id]) return
     const { id, why } = rejecting
@@ -844,7 +849,7 @@ export default function LeadsClient() {
         setLeadReadError(null)
         const decisions = decisionUpdates.current
         setLeads(decisions.size ? j.leads.map((l: Lead) => ({ ...l, ...decisions.get(l.id) })) : j.leads)
-        setHeldView({ jobId, items: j.held ?? [] }); setHiddenCount(j.hidden_count ?? 0); setWorkEmailPage(j.work_email ?? null)
+        setHeldView({ jobId, items: j.held ?? [] }); setHiddenCount(j.hidden_count ?? 0); setWorkEmailPage(j.work_email ?? null); setLinkedinDrafts(j.linkedin_drafts === true)
         setResultView({ jobId, showHidden, partial, counts: j.company_first_counts ?? null, marked: j.company_first === true || j.company_first_counts != null, discover: j.discover_counts ?? null })
         trackClient('leads_shown', { count: j.leads.length, job_id: jobId })
         return true
@@ -915,7 +920,7 @@ export default function LeadsClient() {
   useEffect(() => { fetch('/api/crm').then(r => r.ok ? r.json() : null).then(j => setCrmOn(!!j?.configured)).catch(() => {}) }, [])
   const loadWatches = async () => {
     const r = await fetch('/api/watch').catch(() => null)
-    if (r?.ok) { const j = await r.json(); setWatches(j.watches ?? []) }
+    if (r?.ok) { const j = await r.json(); setWatches(j.watches ?? []); setSavedPlayDaily(j.saved_play_interval_s === 86400) }
   }
   useEffect(() => { queueMicrotask(() => { void loadWatches() }) }, [status])
   // Deep link: /app/leads?job_id=... (watch cards link here to show a past watch run).
@@ -1196,10 +1201,12 @@ export default function LeadsClient() {
                   {!l.quarantined_at && <div className="flex flex-wrap gap-2 min-w-0 pl-[52px] sm:pl-0 sm:shrink-0" data-testid="card-actions">
                     {c.approve.ok && <button onClick={() => approveLead(l.id)} disabled={!approval.ok || !!approving[l.id] || !!written[l.id]} title={approval.ok ? 'Creates a draft for you to review in Outreach. Nothing is sent.' : approval.reason} className="btn-primary btn-sm"><Icon name="check" className="w-3.5 h-3.5" />{approving[l.id] ? 'Writing…' : 'Write a message'}</button>}
                     {c.linkedin && (!approval.ok || !discoverHeat(l)) && <a data-testid="reach-linkedin" className="btn-primary btn-sm" href={c.linkedin.profile} target="_blank" rel="noopener noreferrer nofollow" title={`Opens ${c.linkedin.name}'s LinkedIn profile in a new tab. You send the message yourself; dazl sends nothing.`}><Icon name="link" className="w-3.5 h-3.5" />Message on LinkedIn</a>}
+                    {c.linkedin && linkedinDrafts && (!approval.ok || !discoverHeat(l)) && <button type="button" data-testid="draft-linkedin" className="btn-ghost btn-sm" aria-expanded={linkedinDraftOpen === l.id} onClick={() => setLinkedinDraftOpen(linkedinDraftOpen === l.id ? null : l.id)} title="Writes a connection note and a message for you to copy. dazl sends nothing on LinkedIn.">Draft for LinkedIn</button>}
                     <button disabled={!!contactPending[l.id]} onClick={() => setRejecting(rejecting?.id === l.id ? null : { id: l.id, why: '' })} aria-expanded={rejecting?.id === l.id} className="btn-ghost btn-sm"><Icon name="x" className="w-3.5 h-3.5" />Reject</button>
                   </div>}
                 </div>
                 {rejectForm(l)}
+                {c.linkedin && linkedinDrafts && linkedinDraftOpen === l.id && <LinkedinDraft leadId={l.id} onClose={() => setLinkedinDraftOpen(null)} />}
                 <div className="lead-contact-notes">
                   {/* How far the contact is established (app/app/leads/contact-status.tsx). */}
                   <CompanyPhones lead={l} />
@@ -1573,7 +1580,7 @@ export default function LeadsClient() {
           </ul>
           {/* A repeat runs only on the account's own AI key (lib/watch.ts pauses it with no_api_key otherwise): never offered where it cannot run. */}
           {keyState?.has_key && <div className="flex items-center gap-3 mt-2">
-            <button className="underline text-[#111] text-xs" onClick={() => void watchReq({ query: query.trim(), icp: icp.icp })}>Watch this weekly</button>
+            <button className="underline text-[#111] text-xs" onClick={() => void watchReq({ query: query.trim(), icp: icp.icp })}>{savedPlayDaily ? 'Repeat this daily' : 'Watch this weekly'}</button>
           </div>}
           {watchNote && <p className="text-xs text-gray-500 mt-1">{watchNote}</p>}
         </details>

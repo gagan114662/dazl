@@ -1,4 +1,5 @@
 import PlanPanel from './plan-panel'
+import SearchesPanel from './searches-panel'
 import { proSearchOffer } from '@/lib/billing/trial-budget'
 import AdvancedPanel from './advanced-panel'
 import LinkedInExtensionPanel from './linkedin-extension-panel'
@@ -11,6 +12,7 @@ import CalcomPanel from './calcom-panel'
 import EnrichmentPanel from './enrichment-panel'
 import CompetitorsPanel from './competitors-panel'
 import MemoryPanel from './memory-panel'
+import SearchMemoryPanel from './search-memory-panel'
 import UsagePanel from './usage-panel'
 import LifecyclePanel from './lifecycle-panel'
 import TeamPanel from './team-panel'
@@ -26,6 +28,7 @@ import { connection } from 'next/server'
 import { requireUser } from '@/lib/scan/service'
 import { can } from '@/lib/workspaces'
 import { billingAvailable } from '@/lib/beta'
+import { hermesMemoryEnabled } from '@/lib/hermes/memory'
 
 // cacheComponents: the session read is request-time data, so it sits inside its own Suspense boundary (same pattern as
 // the claimed preview page).
@@ -47,6 +50,12 @@ async function SettingsBody() {
       <section id="plan" className="scroll-mt-6 mb-10" aria-labelledby="h-plan">
         <h2 id="h-plan" className="text-xl font-bold mb-3">Plan</h2>
         <PlanPanel billingAvailable={billingAvailable()} searchOffer={proSearchOffer()} />
+        <details className="drawer card mb-4" data-testid="settings-more-plan">
+          <summary>What used your searches this month</summary>
+          <div className="px-5 pb-5 pt-4 border-t border-[var(--line)]">
+            <div id="searches" className="scroll-mt-6"><SearchesPanel /></div>
+          </div>
+        </details>
         <p className="text-sm"><a className="underline underline-offset-4 inline-flex items-center min-h-11" href="/app/billing" data-testid="plans-link">See plans and pricing</a></p>
       </section>
       <section id="account" className="scroll-mt-6 mb-10" aria-labelledby="h-account">
@@ -69,6 +78,7 @@ async function SettingsBody() {
             <p className="text-sm" data-testid="business-link"><a className="underline underline-offset-4 inline-flex items-center min-h-11" href="/app/business">Edit your business profile</a></p>
             <p className="text-sm mb-4" data-testid="plays-link"><a className="underline underline-offset-4 inline-flex items-center min-h-11" href="/app/plays">Pause, resume or delete recurring searches</a></p>
             <div id="memory" className="scroll-mt-6"><MemoryPanel /></div>
+            {hermesMemoryEnabled() && <div id="search-memory" className="scroll-mt-6"><SearchMemoryPanel /></div>}
             <CompetitorsPanel />
             <UsagePanel />
             <LinkedInExtensionPanel />

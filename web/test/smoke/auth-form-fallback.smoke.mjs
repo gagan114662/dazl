@@ -6,6 +6,9 @@
 // Isolation as harness.mjs: throwaway database, server under the test network fence, off-host browser requests aborted.
 import { loadPlaywright, root, startServer } from './harness.mjs'
 import { createRequire } from 'node:module'
+import { randomBytes } from 'node:crypto'
+import { once } from 'node:events'
+import net from 'node:net'
 import path from 'node:path'
 const require = createRequire(path.join(root, 'package.json'))
 const { chromium } = loadPlaywright()
@@ -147,6 +150,81 @@ try {
 } finally {
   await browser?.close()
   srv.stop()
+}
+
+// #2259: the same page on a server that mails, as dazl.ai does. The page's stamp rides the native and the scripted post, so
+// each is answered "Check your email" and mailed once; a post straight to the route without it, the shape of the December
+// script, is refused with no account and no mail. Mail goes to a listener in this process and is never relayed.
+const mailedTo = []
+const sink = net.createServer(socket => {
+  socket.on('error', () => socket.destroy())
+  socket.write('220 smoke.invalid\r\n')
+  let input = '', data = false, to = []
+  socket.on('data', chunk => {
+    input += chunk
+    for (let end; (end = input.indexOf('\r\n')) >= 0;) {
+      const line = input.slice(0, end); input = input.slice(end + 2)
+      if (data) { if (line === '.') { data = false; mailedTo.push(...to); to = []; socket.write('250 accepted\r\n') } continue }
+      const rcpt = /^RCPT TO:<([^>]+)>/i.exec(line)
+      if (rcpt) to.push(rcpt[1])
+      if (line === 'DATA') { data = true; socket.write('354 go\r\n') } else if (line === 'QUIT') socket.end('221 bye\r\n'); else socket.write('250 ok\r\n')
+    }
+  })
+}).listen(0, '127.0.0.1')
+await once(sink, 'listening')
+// The fence deletes DAZL_MASTER_KEY from the server's environment; stripe-test-env.mjs puts this throwaway one back.
+const mailSrv = await startServer({ env: {
+  SYSTEM_MAIL_SMTP_URL: `smtp://127.0.0.1:${sink.address().port}`, SYSTEM_MAIL_FROM: 'dazl <smoke@invalid.test>', SMOKE_MASTER_B64: randomBytes(32).toString('base64'),
+  NODE_OPTIONS: `--experimental-strip-types --import ${path.join(root, 'test/helpers/net-fence.ts')} --import ${path.join(root, 'test/smoke/stripe-test-env.mjs')}` } })
+const stampOk = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
+let mailBrowser
+try {
+  mailBrowser = await chromium.launch()
+  const pageMails = { native: 'smoke-stamp-native@invalid.test', hydrated: 'smoke-stamp-hydrated@invalid.test' }
+  for (const [kind, email] of Object.entries(pageMails)) {
+    const ctx = await mailBrowser.newContext({ javaScriptEnabled: kind === 'hydrated' })
+    await ctx.route('**/*', route => new URL(route.request().url()).origin === mailSrv.base ? route.continue() : route.abort())
+    const p = await ctx.newPage()
+    await p.goto(mailSrv.base + '/sign-up', { waitUntil: kind === 'hydrated' ? 'networkidle' : 'domcontentloaded' })
+    if (kind === 'hydrated') await p.waitForFunction(() => Object.keys(document.querySelector('form')).some(k => k.startsWith('__reactProps')), null, { timeout: 15000 })
+    const stamp = await p.locator('input[name=form_stamp]').getAttribute('value')
+    await p.fill('input[name=name]', FIX.name); await p.fill('input[name=email]', email); await p.fill('input[name=password]', FIX.password)
+    // the native post navigates to the page's answer; the scripted one swaps the form for it in place
+    const answered = kind === 'hydrated' ? p.waitForFunction(() => /Check your email|out of date/.test(document.body.innerText), null, { timeout: 15000 }) : p.waitForURL(u => u.pathname === '/sign-up' && u.search !== '', { timeout: 15000 })
+    await Promise.all([answered.catch(() => {}), p.click('button[type=submit]')])
+    const text = (await p.locator('body').innerText()).replace(/\s+/g, ' ')
+    stampOk(/^\d+\.[\w-]{32}$/.test(stamp ?? '') && /Check your email/.test(text), `${kind} sign-up on a mailing server carries the page's stamp and is told to check email ("${text.slice(0, 60)}")`)
+    if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/signup-stamp-${kind}.png` })
+    await ctx.close()
+  }
+  // each visit gets its own stamp: the page is rendered per request, never served from a shared cache
+  const stampOf = async () => { const r = await fetch(mailSrv.base + '/sign-up'); return { stamp: /name="form_stamp" value="([^"]*)"/.exec(await r.text())?.[1] ?? '', cache: r.headers.get('cache-control') ?? '' } }
+  const first = await stampOf(); await new Promise(r => setTimeout(r, 1100)); const second = await stampOf()
+  stampOk(first.stamp !== '' && second.stamp !== '' && first.stamp !== second.stamp && !/s-maxage|public/.test(first.cache), `two visits a second apart get different stamps (cache-control: ${first.cache})`)
+  const script = { name: 'Test User', email: 'smoke-stamp-script@invalid.test', business_name: 'Test Company', password: FIX.password }
+  const json = await fetch(mailSrv.base + '/api/auth/signup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(script) })
+  const jsonBody = await json.json().catch(() => ({}))
+  stampOk(json.status === 400 && jsonBody.code === 'stale_form' && !json.headers.get('set-cookie'), `a JSON post straight to the route is refused (${json.status} ${jsonBody.code})`)
+  const native = await fetch(mailSrv.base + '/api/auth/signup', { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: mailSrv.base }, body: new URLSearchParams(script).toString() })
+  stampOk(native.status === 303 && native.headers.get('location') === '/sign-up?error=stale', `a form post straight to the route goes back to the page (${native.status} ${native.headers.get('location')})`)
+  const ctx = await mailBrowser.newContext({ javaScriptEnabled: false })
+  await ctx.route('**/*', route => new URL(route.request().url()).origin === mailSrv.base ? route.continue() : route.abort())
+  const p = await ctx.newPage()
+  await p.goto(mailSrv.base + '/sign-up?error=stale', { waitUntil: 'domcontentloaded' })
+  stampOk(/This sign-up page is out of date\. Reload it and try again\./.test(await p.locator('body').innerText()), 'the page it goes back to asks for a reload')
+  if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/signup-stale.png` })
+  await ctx.close()
+  const Database = require('better-sqlite3')
+  const db = new Database(mailSrv.dbPath, { readonly: true })
+  const has = email => db.prepare('SELECT COUNT(*) AS c FROM users WHERE email = ?').get(email).c
+  const made = [has(pageMails.native), has(pageMails.hydrated), has(script.email)]
+  db.close()
+  stampOk(made.join() === '1,1,0', `an account for each page sign-up and none for the posts straight to the route (${made.join(',')})`)
+  stampOk([...mailedTo].sort().join() === Object.values(pageMails).sort().join(), `one confirmation for each page sign-up and none for the script (${mailedTo.length} mailed)`)
+} finally {
+  await mailBrowser?.close()
+  mailSrv.stop()
+  sink.close()
 }
 if (failures.length) { for (const f of failures) console.log(f); console.log(`\n${failures.length} problem(s)`); process.exit(1) }
 console.log('\nJS disabled: sign-up completes through its route (#1116); the sign-in native submit is a harmless POST - no values in any URL, no echo.')

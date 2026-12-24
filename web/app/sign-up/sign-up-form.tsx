@@ -14,7 +14,7 @@ function leaveFor(to: string) { window.location.assign(to) }
 // sentWithoutScript / errorWithoutScript (#1116): the outcome of a NATIVE post of this form (it was submitted before or
 // without its script; the route redirected back with a code). Rendered on the server, so they show with no script.
 // trialRule (#1704): the free-search rule line (lib/trial-copy.ts trialRuleLine), read by the page on the server; sign-in shows the same one.
-export default function SignUpForm({ trialRule = '', sentWithoutScript = false, errorWithoutScript = '', resendResult }: { trialRule?: string; sentWithoutScript?: boolean; errorWithoutScript?: string; resendResult?: string }) {
+export default function SignUpForm({ trialRule = '', stamp = '', sentWithoutScript = false, errorWithoutScript = '', resendResult }: { trialRule?: string; stamp?: string; sentWithoutScript?: boolean; errorWithoutScript?: string; resendResult?: string }) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(errorWithoutScript)
   const claim = useClaimContext()
@@ -42,6 +42,7 @@ export default function SignUpForm({ trialRule = '', sentWithoutScript = false, 
           // #2054 follow-up: the browser's IANA zone, saved as the account's zone (its day for caps and reset times).
           // Only this hydrated path can read it; a native post carries none and the account starts on UTC.
           timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          form_stamp: fd.get('form_stamp'),
         })
       })
       const data = await res.json()
@@ -88,6 +89,8 @@ export default function SignUpForm({ trialRule = '', sentWithoutScript = false, 
         {/* action (#1116): before or without the script, the browser posts the form to the same route the script calls, which
             answers a native post with a redirect back here (?sent=1 / ?error=code). It used to post to this page and reload silently. */}
         <form method="post" action="/api/auth/signup" onSubmit={handleSubmit} className="flex flex-col gap-1.5 sm:gap-2.5" data-testid="sign-up-form">
+          {/* #2259: the page's signed stamp (lib/signup-stamp.ts), posted by both the scripted and the native submit. */}
+          <input type="hidden" name="form_stamp" value={stamp} />
           {/* #1782: the short fields pair up on wider screens (name + company, email + password) and stack on
               phones, where a paired column is ~153px and too cramped; the password rules line stays under the
               password field. Phone spacing is tighter so the stacked card still fits the viewport. */}

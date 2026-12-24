@@ -10,7 +10,7 @@
 // Violations are printed with the ids (one JSON line). Stubbed: Stripe is a local fake (no network call is allowed), the
 // webhook is a fixture signed with a test secret, and the SQLite handle is a trap (DB_PATH cannot be opened).
 import { NextRequest } from 'next/server'
-import { createHmac } from 'node:crypto'
+import { createHmac, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { withJar, type Jar } from './pg-session-headers.ts'
 import { settleAfter } from './next-server-after-shim.mjs'
@@ -19,7 +19,7 @@ import * as S from '../../lib/scan/store-db.ts'
 
 process.env.DB_PATH = '/nonexistent-dazl-dir/app.db'
 // test values from the parent (neutral names: the net fence drops *KEY*/*SECRET* variables)
-Object.assign(process.env, { DAZL_ENV: 'staging', BILLING_AVAILABLE: '1', STRIPE_WEBHOOK_SECRET: process.env.PT_WEBHOOK, STRIPE_SECRET_KEY: 'sk_test_fixture', STRIPE_PRICE_PRO: 'price_fixture', PUBLIC_BASE_URL: 'https://app.dazl.test' })
+Object.assign(process.env, { DAZL_ENV: 'staging', BILLING_AVAILABLE: '1', STRIPE_WEBHOOK_SECRET: process.env.PT_WEBHOOK, STRIPE_SECRET_KEY: 'sk_test_fixture', STRIPE_PRICE_PRO: 'price_fixture', PUBLIC_BASE_URL: 'https://app.dazl.test', DAZL_MASTER_KEY: randomBytes(32).toString('base64') })
 const stripeCalls: string[] = []
 globalThis.fetch = (async (u: unknown, init?: RequestInit) => {
   const url = String(u)
@@ -38,6 +38,7 @@ process.env.SYSTEM_MAIL_SMTP_URL = 'smtp://fixture.invalid'; process.env.SYSTEM_
 const { setTransportForTests } = await import('../../lib/system-mail.ts')
 setTransportForTests(async m => { await db.run('INSERT INTO system_mail_outbox (id, user_id, to_email, subject, body, created_at) VALUES (?, ?, ?, ?, ?, ?)', [crypto.randomUUID(), 'fixture', m.to, m.subject, m.text, Math.floor(Date.now() / 1000)]) })
 const signup = await import('../../app/api/auth/signup/route.ts')
+const { signUpStamp } = await import('../../lib/signup-stamp.ts')
 const signin = await import('../../app/api/auth/signin/route.ts')
 const resend = await import('../../app/api/auth/email/send-verification/route.ts')
 const verify = await import('../../app/api/auth/verify/route.ts')
@@ -83,7 +84,7 @@ const leaks = (v: unknown, other: { tenant: string; job: string; query: string; 
 // ---- write ----
 await barrier('start')
 const s1: Jar = new Map(), s2: Jar = new Map()
-const up = await call(s1, () => signup.POST(req('/api/auth/signup', 'POST', { email, password, name: tag, business_name: `Biz ${tag}` })))
+const up = await call(s1, () => signup.POST(req('/api/auth/signup', 'POST', { email, password, name: tag, business_name: `Biz ${tag}`, form_stamp: signUpStamp() })))
 expect(up.status === 200 && !s1.has('dazl_session') && (up.body as { check_email?: boolean }).check_email === true, `signup signs nobody in: ${up.status} ${up.text}`)
 // #357, #2324: a correct password cannot bypass confirmation or invalidate a working signup link.
 const verificationLinks = async () => (await db.all<{ body: string }>('SELECT body FROM system_mail_outbox WHERE to_email = ?', [email]))

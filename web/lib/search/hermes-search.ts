@@ -27,12 +27,15 @@ import {namesPlace,ownWebsiteAmong,researchBuyer} from './buyer-research-agent.t
 import {LiveProgressTracker,type LiveProgress} from '../scan/live-progress.ts'
 import {searchPlace,areaOf,WIDE_AREA_PROMPT} from './wide-area.ts'
 import {findCompanies,type CompanyList,type ListedCompany} from './company-base.ts'
+import {readListTeams,type ListRead} from './list-team-read.ts'
+import {TEAM_READ_MODEL} from './team-read.ts'
 import {placeAgreement,leadingCityCountry} from '../scan/place-agreement.ts'
 import {listingCountry} from './listing-country.ts'
 import {localLanguageName,searchLocale} from './search-locale.ts'
 import { accountHost } from '../scan/company-identity.ts'
 import { organisationName,candidateRejection,sameOrganisation,sameWebsite,namesNear,phonesIn} from './buyer-candidate-filter.ts'
 import {findRequestPosts,cleanVenues,type Venue} from './request-posts.ts'
+import {findSocialPosts,socialSignalsEnabled} from './social-posts.ts'
 import {readThroughPublicReader} from './public-reader.ts'
 import {Resolver} from 'node:dns/promises'
 import type {SeenPage} from '../discover/agent.ts'
@@ -157,6 +160,9 @@ export const readableSite = (website: string): string => {
 export const listedLead = (c: ListedCompany): CheckedLead => ({ company: c.name, domain: null, listed_site: accountHost(c.website) ?? undefined, signal: '', signal_date: null, evidence_url: readableSite(c.website!), evidence_quote: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: '', proof: 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false, page_age: null, date: null, date_source: null })
 const MODEL = 'claude-sonnet-4-6'
 const MAX_TOKENS = 4096
+// The most of a search's spending limit its team read may use (list-team-read.ts): a thousand companies cost about US$1.25 at the
+// small model's list price, and the research, which finds the signals, keeps the rest.
+const TEAM_READ_SHARE = 0.4
 const MAX_PROMPT_BYTES = 32000
 // prod's private search tunnel (127.0.0.1:18902 forwards to the search app, ops/transport_launcher.py :48903). Port 8001 on
 // the search host was never listening there (2026-12-14); a release env that names a dead address is refused at deploy.
@@ -169,7 +175,7 @@ export const hermesSearchEnabled = (env: Record<string, string | undefined> = pr
 /** A page as the scan's page reader returns it (lib/scan/fetch-page.ts), as the steps of a search read it. */
 export const seenPage=(url:string,page:Page):SeenPage=>{
   const jobs=page.navigation_links && page.structured ? buyerJobLinks(page.structured,url) : []
-  return {url,title:page.title,page_age:null,text:page.text,...(page.lined?{lined:page.lined}:{}),navigation_links:page.navigation_links,navigation_hints:page.navigation_hints,structured_contacts:page.structured_contacts,shared_mailboxes:page.shared_mailboxes,...(jobs.length?{job_links:jobs}:{}),...(page.structured?.length?{structured:page.structured,read_at:page.retrievedAt*1000,...(page.finalUrl?{read_url:page.finalUrl}:{})}:{})}
+  return {url,title:page.title,page_age:null,text:page.text,...(page.lined?{lined:page.lined}:{}),navigation_links:page.navigation_links,navigation_hints:page.navigation_hints,structured_contacts:page.structured_contacts,shared_mailboxes:page.shared_mailboxes,...(page.heading_sections?{heading_sections:page.heading_sections}:{}),...(jobs.length?{job_links:jobs}:{}),...(page.structured?.length?{structured:page.structured,read_at:page.retrievedAt*1000,...(page.finalUrl?{read_url:page.finalUrl}:{})}:{})}
 }
 
 function endpoint(): string {
@@ -183,6 +189,10 @@ function jsonReply(text: unknown): unknown {
   const formatted=text.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'')
   const wrapped=/^<json>\s*([\s\S]*?)\s*<\/json>$/i.exec(formatted)
   try { return JSON.parse(wrapped?wrapped[1]:formatted) } catch { throw new Error('model_response_invalid') }
+}
+function textReply(text: unknown): string {
+  if (typeof text !== 'string') throw new Error('model_response_invalid')
+  return text
 }
 const strings = (v: unknown): string[] => Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string' && !!s.trim()).map(s => s.trim()) : []
 
@@ -289,7 +299,7 @@ async function qualifyOffered(signal: AbortSignal | undefined): Promise<QualifyS
   return contract.qualify === 'v1' ? 'on' : 'off:gateway_without_qualify_v1'
 }
 
-async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_qualify'|'buyer_company_kinds'|'buyer_market_wording'='buyer_verification', stableChars=0, { together, retryAllowed = true, beforeRetry }: { together?: () => Promise<void>; retryAllowed?: boolean; beforeRetry?: () => Promise<void> } = {}): Promise<unknown> {
+async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_qualify'|'buyer_company_kinds'|'buyer_market_wording'|'buyer_team_read'='buyer_verification', stableChars=0, { together, retryAllowed = true, beforeRetry }: { together?: () => Promise<void>; retryAllowed?: boolean; beforeRetry?: () => Promise<void> } = {}): Promise<unknown> {
   let url: string, hold: Awaited<ReturnType<typeof reserveScanSpend>>
   const shared = roomOf(usage)
   // Gives back what this question set aside in the search's room: its answer is in, or it was never sent.
@@ -299,7 +309,8 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     checkAttempt(usage)
     signal?.throwIfAborted()
     // The per-search ceiling holds whether or not a ledger context exists; only the operator-named owner account passes Infinity.
-    const worstCase = modelCostUsd(MODEL, prompt+'x'.repeat(4096), MAX_TOKENS)
+    // A team read is always asked of the small model (below), so its worst case is that model's price.
+    const worstCase = modelCostUsd(responseKind === 'buyer_team_read' ? TEAM_READ_MODEL : MODEL, prompt+'x'.repeat(4096), MAX_TOKENS)
     if (maxUsd !== Infinity) {
       // A question that has to wait for another's answer first lets go of whoever is waiting on it (`together`: the other half of
       // the plan, which cannot come back while it is held at that barrier).
@@ -354,13 +365,14 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     // A gateway that does not offer the qualify question yet: not asked, so nothing is cut on it (the research runs as before).
     if (responseKind === 'buyer_qualify' && contract.qualify !== 'v1') throw new Error('qualify_unavailable')
     if (responseKind === 'buyer_company_kinds' && contract.company_kinds !== 'v1') throw new Error('company_kinds_unavailable')
+    if (responseKind === 'buyer_team_read' && (contract.team_read !== 'v1' || !Array.isArray(contract.models) || !contract.models.includes(TEAM_READ_MODEL))) throw new Error('team_read_unavailable')
     if (responseKind === 'buyer_market_wording' && contract.market_wording !== 'v1') throw new Error('market_wording_unavailable')
     // Trial switch (off unless the operator names a model): research turns may run on another model the gateway offers and
     // dazl has a price for. Its answers are held to a shorter length, so a reply that runs away costs little and reads as
     // one bad turn. Every other step stays on MODEL.
     const trial=responseKind==='buyer_research_turn'?process.env.DAZL_RESEARCH_MODEL:undefined
-    const useModel=trial&&Array.isArray(contract.models)&&contract.models.includes(trial)&&scanModelPrice(trial)?trial:MODEL
-    const useTokens=useModel===MODEL?MAX_TOKENS:1500
+    const useModel=responseKind==='buyer_team_read'?TEAM_READ_MODEL:trial&&Array.isArray(contract.models)&&contract.models.includes(trial)&&scanModelPrice(trial)?trial:MODEL
+    const useTokens=useModel===MODEL||responseKind==='buyer_team_read'?MAX_TOKENS:1500
     let response:Response|null=null
     // A retry shares the original deadline, including response bodies.
     const ms = configuredTimeoutMs(process.env.DAZL_SUBSCRIPTION_LINK_TIMEOUT_MS, 120_000, 'DAZL_SUBSCRIPTION_LINK_TIMEOUT_MS')
@@ -483,7 +495,8 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     addStageUse(usage,responseKind,cost??0,normalized?.input_tokens??0,normalized?.output_tokens??0)
     if (refused(data)) throw new Error('provider_rejected')
     let reply: unknown
-    try { reply = jsonReply(data.response ?? data.text) } catch(error) {
+    // A team read answers in lines, not JSON (team-read.ts): its text is read as it came.
+    try { reply = responseKind === 'buyer_team_read' ? textReply(data.response ?? data.text) : jsonReply(data.response ?? data.text) } catch(error) {
       console.error(JSON.stringify({type:'buyer_response_format',stage:responseKind,stop_reason:data.stop_reason??null,response_chars:typeof (data.response??data.text)==='string'?(data.response??data.text).length:0}))
       throw error
     }
@@ -728,6 +741,10 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
   let recovery:RecoveryReport|undefined
   let pendingVenues: BuyerPlan['venues'] | undefined
   let pendingCompanies: Promise<ListedCompany[]> = Promise.resolve([])
+  // The team read of the company list (list-team-read.ts). The search ends only once it has: its questions are this search's spend.
+  // It starts once the list is found, so the list is waited for first, also by a search that ends before it needs the list.
+  let teamReading: Promise<ListRead | null> = Promise.resolve(null)
+  const ended = async <T>(made: () => T): Promise<T> => { await pendingCompanies; await teamReading; return made() }
   let progressFailure: unknown = null
   const locale = searchLocale(input.market?.country)
   const pulse = async () => {
@@ -764,7 +781,18 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const onCompanies = deps.onCompanies
     if (onCompanies && process.env.DAZL_COMPANY_LIST !== '0') pendingCompanies = findCompanies({ query: input.query, offer: input.offer, location: input.location, market: input.market, skip: input.skip, exclude: input.exclude, excludeSites: [input.ownSite, ...(input.excludeAccounts ?? []).map(a => a.company_domain)] },
       { ask: prompt => analyze(prompt, deps.signal, usage, deps.maxUsd ?? 1, 'buyer_company_kinds'), signal: deps.signal, jobId: deps.jobId })
-      .then(found => { if (found) onCompanies(found.list); return found?.best ?? [] })
+      .then(found => {
+        if (found) onCompanies(found.list)
+        // Every listed company with a website of its own has its team pages read, beside the research. It may spend at most
+        // TEAM_READ_SHARE of the search's limit, so the research keeps the rest; one question that fails costs only its companies.
+        if (found && process.env.DAZL_TEAM_READ !== '0') {
+          teamReading = readListTeams(found.list.id, prompt => analyze(prompt, deps.signal, usage, deps.maxUsd ?? 1, 'buyer_team_read').then(String), {
+            share: { usd: (deps.maxUsd ?? 1) * TEAM_READ_SHARE, spent: () => stageUse.get(usage)?.buyer_team_read?.usd ?? 0, worst: prompt => modelCostUsd(TEAM_READ_MODEL, prompt + 'x'.repeat(4096), MAX_TOKENS) },
+            goOn: error => (error instanceof CompletionRejected && !(error instanceof ResearchInterrupted)) || (error instanceof Error && error.message === 'model_response_invalid'),
+            signal: deps.signal, jobId: deps.jobId, within: deps.timeLeft?.(), renew: pulse })
+        }
+        return found?.best ?? []
+      })
       .catch(error => { console.warn(JSON.stringify({ type: 'company_list_failed', job_id: deps.jobId, reason: error instanceof Error && /^[a-z_]{1,60}$/.test(error.message) ? error.message : 'failed' })); return [] })
     const plan = await planBuyers(input.query, input.offer ?? null, deps.signal, usage, deps.maxUsd ?? 1,
       pending => { pendingVenues = pending }, input.location,input.market,(input.skip??[]).slice(0,24),input.criteria,target)
@@ -804,6 +832,9 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       return out
     }
     const venuesReady=plan.venues.then(venues=>{console.info(JSON.stringify({type:'buyer_venues',job_id:deps.jobId,venues:venues.length}));return venues})
+    const boardSearch=(followup:boolean)=>async(queries:string[]):Promise<SeenPage[]>=>{const hits=await freeQueries(queries,usage,sourcingSignal,pulse,undefined,locale,sourceCooldown,followup);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))}
+    const askBoards=async(prompt:string):Promise<unknown>=>{if(budget.stop)throw budget.stop;return analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_requests').catch(error=>{outOfBudget(error);throw error})}
+    const publishBoard=async(lead:CheckedLead):Promise<void>=>{await pulse();await deps.onLeadVerified?.(lead)}
     const requestLane=async():Promise<void>=>{
       const venues=await venuesReady
       if(plan.genericFallback||interrupted.aborted||budget.stop||(plan.buyer_kind==='organisations'&&!venues.length))return
@@ -811,11 +842,10 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         // Public tenders are secondary to company research. Private and mixed searches still need the full board search.
         const procurementLimit=plan.buyer_kind==='organisations'?limits.queries:undefined
         requestLeads.push(...await findRequestPosts({offer:input.offer??null,brief:target,location:plan.location,queries:plan.request_queries,venues,procurementLimit},{
-          search:async queries=>{const hits=await freeQueries(queries,usage,sourcingSignal,pulse,undefined,locale,sourceCooldown,procurementLimit!==undefined);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},
+          search:boardSearch(procurementLimit!==undefined),
           // A board that answers a server with a browser challenge is read through the keyless public reader instead.
           read:async url=>{await pulse();if(interrupted.aborted||budget.stop)return null;return await read(url).catch(()=>null)??await readThroughPublicReader(url)},
-          ask:async prompt=>{if(budget.stop)throw budget.stop;return analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_requests').catch(error=>{outOfBudget(error);throw error})},
-          publish:async lead=>{await pulse();await deps.onLeadVerified?.(lead)},progress:pulse,signal:sourcingSignal,
+          ask:askBoards,publish:publishBoard,progress:pulse,signal:sourcingSignal,
           note:event=>console.info(JSON.stringify({type:'buyer_request_board',job_id:deps.jobId,...noteCounts(event)}))
         }))
       }catch(error){
@@ -825,6 +855,20 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       }
       console.info(JSON.stringify({type:'buyer_request_posts',job_id:deps.jobId,queries:plan.request_queries.length,leads:requestLeads.length}))
     }
+    // #2591 row 5, off unless DAZL_SOCIAL_SIGNALS=1: Reddit and X posts asking for this offer, after the boards so a post the boards
+    // already saved is not saved twice. It never ends a search: a platform that refuses is counted and the search goes on.
+    const socialLane=async():Promise<void>=>{
+      if(!socialSignalsEnabled()||plan.genericFallback||interrupted.aborted||budget.stop)return
+      try{
+        requestLeads.push(...await findSocialPosts({offer:input.offer??null,brief:target,location:plan.location,queries:plan.request_queries,category:plan.seller_category,skip:requestLeads.map(l=>l.evidence_url)},{
+          search:boardSearch(false),ask:askBoards,publish:publishBoard,progress:pulse,signal:sourcingSignal,
+          note:counts=>console.info(JSON.stringify({type:'buyer_social_posts',job_id:deps.jobId,...counts}))
+        }))
+      }catch(error){
+        if(deps.signal?.aborted||progressFailure)throw error
+        console.warn(JSON.stringify({type:'buyer_social_posts_unavailable',job_id:deps.jobId}))
+      }
+    }
     // Private buyers have no organisation to research: the requests are the result.
     // When no such request turns up and the plan also named kinds of organisation, those are looked for instead of ending empty.
     // A plan that also names kinds of organisation is searched both ways at once: the company search does not wait for the requests.
@@ -832,10 +876,11 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     if(plan.buyer_kind==='individuals'&&plan.buyer_types.length&&plan.search_queries.length)plan.buyer_kind='both'
     if(plan.buyer_kind==='individuals'){
       await requestLane()
+      await socialLane()
       // The budget ran out while the request pages were being read: the requests already found are the result; with none, it is the budget stop.
       const stopped=budget.stop
       if(stopped&&!requestLeads.length)throw stopped
-      return {...result(requestLeads,'end_turn',stopped?`The search stopped at ${limitName(stopped.reason)} before every page of public requests was read.`:requestLeads.length?null:'No public requests from people asking for this were found',requestLeads.map(l=>l.evidence_url)),...(stopped?{cut_short:[limitCut(stopped.reason)],budget_stop:{reason:stopped.reason,checked:0,unchecked:0}}:{})}
+      return await ended(() => ({...result(requestLeads,'end_turn',stopped?`The search stopped at ${limitName(stopped.reason)} before every page of public requests was read.`:requestLeads.length?null:'No public requests from people asking for this were found',requestLeads.map(l=>l.evidence_url)),...(stopped?{cut_short:[limitCut(stopped.reason)],budget_stop:{reason:stopped.reason,checked:0,unchecked:0}}:{})}))
     }
     let requestFailure:unknown=null
     // Asked once, before any company is researched: on a gateway without the qualify question nothing changes at all.
@@ -949,7 +994,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       sourceFinished=true;wake?.();wake=null
     })
     // The boards are searched once the company search has answered: the free search sources drop a caller that asks for both at once.
-    const requestsRunning=requestsRead?Promise.resolve():sourcing.then(requestLane).catch(error=>{requestFailure=error})
+    const requestsRunning=requestsRead?Promise.resolve():sourcing.then(requestLane).then(socialLane).catch(error=>{requestFailure=error})
     const cache=new Map<string,Promise<SeenPage|null>>()
     const readOnce=(url:string)=>{if(!cache.has(url))cache.set(url,Promise.resolve().then(async()=>{await pulse();const page=await read(url);await pulse();return page}).catch(()=>null));return cache.get(url)!}
     const checked:CheckedLead[]=[]
@@ -1161,11 +1206,13 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     }
     const allowanceRoom = (found: boolean, each: number, held: number) => {
       if (!Number.isFinite(limits.flatPlanQuestions)) return Infinity
+      // The team read's own questions are not the research's (see questionRoom): counted out here too, read at call time.
+      const answeredSoFar = usage.requests - (stageUse.get(usage)?.buyer_team_read?.requests ?? 0)
       // Until one company is taken on, the first company found is researched even past the allowance, and sorting may go on while any
       // of it is left: a low setting, or a first company found by the question that spent the allowance, would otherwise end the search
       // with no company researched. Sorting that finds no company still ends at the allowance.
-      const first = acceptedCount ? 0 : found || usage.requests < limits.flatPlanQuestions ? 1 : 0
-      const room = Math.max(Math.floor((limits.flatPlanQuestions - usage.requests - held) / each), first)
+      const first = acceptedCount ? 0 : found || answeredSoFar < limits.flatPlanQuestions ? 1 : 0
+      const room = Math.max(Math.floor((limits.flatPlanQuestions - answeredSoFar - held) / each), first)
       if (room <= 0 && !allowanceReached && !backlog && !active.size) {
         allowanceReached = true
         console.info(JSON.stringify({ type: 'buyer_question_allowance', job_id: deps.jobId, allowance: limits.flatPlanQuestions, requests: usage.requests, per_company: each, companies: researchQuestions.length }))
@@ -1530,7 +1577,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     if(atBudget)console.info(JSON.stringify({type:'buyer_search_stopped_at_budget',job_id:deps.jobId,...atBudget.budget_stop,pages_unread:pending.length,requests:usage.requests,usd:Math.round(usage.usd*100)/100,by_stage:stageUsage(usage)}))
     const incompleteRecovery = recovery?.outcome === 'time_limit' || recovery?.outcome === 'source_unavailable'
     const recoveryCut = incompleteRecovery ? ['companies_unchecked' as const] : []
-    if(!successfulBatches)return {...result(requestLeads,'end_turn',atBudget?.note??(byUrl.size?'Buyer analysis was unavailable. Search URLs were retained for research; unclassified results were not published as buyer leads.':'No buyer search evidence found'),[...byUrl.keys()]),...(atBudget?{cut_short:[atBudget.cut],budget_stop:atBudget.budget_stop}:incompleteRecovery?{cut_short:recoveryCut}:{})}
+    if(!successfulBatches)return await ended(() => ({...result(requestLeads,'end_turn',atBudget?.note??(byUrl.size?'Buyer analysis was unavailable. Search URLs were retained for research; unclassified results were not published as buyer leads.':'No buyer search evidence found'),[...byUrl.keys()]),...(atBudget?{cut_short:[atBudget.cut],budget_stop:atBudget.budget_stop}:incompleteRecovery?{cut_short:recoveryCut}:{})}))
     console.info(JSON.stringify({type:interrupted.aborted?'buyer_discovery_interrupted':'buyer_discovery_complete',job_id:deps.jobId,parsed:parsedCount,accepted:acceptedCount,source_urls:byUrl.size,
       proposed:sorting.proposed,off_list:sorting.off_list,unreadable:sorting.unreadable,...pageCounts,
       requests:usage.requests,usd:Math.round(usage.usd*100)/100,fit_checks:fitChecks,by_stage:stageUsage(usage)}))
@@ -1551,10 +1598,10 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       // No model comparison or enrichment after the outage. Only records with
       // verified proof that survived the normal ownership and duplicate checks.
       const verified = kept.filter(l => l.proof === 'confirmed' && !l.buyer_excluded && isShown(l))
-      return {
+      return await ended(() => ({
         ...result(verified, 'error', 'Research stopped before every company could be checked.', [...byUrl.keys()], interrupted.reason),
         cut_short: ['companies_unchecked'],
-      }
+      }))
     }
     // One place listed under several names that no rule of spelling can join (with and without the brand's owner, the kind of
     // premises, a second name for the same building): the names are shown to the model once, at the end, and it says which are
@@ -1598,13 +1645,13 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     }
     const out=all.filter(l=>kept.includes(l))
     const cut=[...(researchBroke||requestsBroke||incompleteRecovery?['companies_unchecked' as const]:[]),...(atBudget?[atBudget.cut]:[])]
-    return {...result(out,'end_turn',atBudget?.note??(out.length?'Buyer research and source verification completed':'No supported buyers found'),[...byUrl.keys()]),enriched:out.filter(l=>l.proof_read_by!==null).length,...(cut.length?{cut_short:cut}:{}),...(atBudget?{budget_stop:atBudget.budget_stop}:{})}
+    return await ended(() => ({...result(out,'end_turn',atBudget?.note??(out.length?'Buyer research and source verification completed':'No supported buyers found'),[...byUrl.keys()]),enriched:out.filter(l=>l.proof_read_by!==null).length,...(cut.length?{cut_short:cut}:{}),...(atBudget?{budget_stop:atBudget.budget_stop}:{})}))
 
   } catch (error) {
     // The parallel venue question can still be settling after a failed or invalid company plan, an abort or a budget stop.
     // It already handles its own rejection. Join it before copying usage totals into the result, preserving the original error.
     await pendingVenues
     await pendingCompanies
-    return result([], 'error', error instanceof Error ? error.message : 'buyer_search_failed', [], error instanceof Error ? error : new Error('buyer_search_failed'))
+    return await ended(() => result([], 'error', error instanceof Error ? error.message : 'buyer_search_failed', [], error instanceof Error ? error : new Error('buyer_search_failed')))
   }
 }

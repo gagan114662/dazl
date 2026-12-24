@@ -3,6 +3,7 @@
 // scripted path does, never puts a field value in a URL, and refuses a cross-site or Origin-less form. No mail leaves the process.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
 import Database from 'better-sqlite3'
 import { NextRequest } from 'next/server'
 import { setScanDb } from './tenant-route-db.ts'
@@ -11,6 +12,8 @@ import { signUpFormError, signUpFormRedirect, SIGN_UP_FORM_ERRORS } from '../../
 
 globalThis.fetch = (async (u: unknown) => { throw new Error(`Unexpected network call ${String(u)}`) }) as typeof fetch
 process.env.SYSTEM_MAIL_SMTP_URL = 'smtp://fixture.invalid'; process.env.SYSTEM_MAIL_FROM = 'fixture@example.test'
+process.env.DAZL_MASTER_KEY = randomBytes(32).toString('base64')
+const { signUpStamp } = await import('../../lib/signup-stamp.ts')
 const { setTransportForTests } = await import('../../lib/system-mail.ts')
 const raw = new Database(':memory:'); migrateAllSqlite(raw); setScanDb(raw)
 const sentTo: string[] = []
@@ -18,11 +21,13 @@ setTransportForTests(async m => { sentTo.push(m.to) })
 const signup = await import('../../app/api/auth/signup/route.ts')
 
 let ip = 0
-const FIELDS = { name: 'Dana Lee', email: 'dana@fixture-1116.test', business_name: 'Fixture Co', password: 'fixture-pass-1116-a1' }
+// form_stamp: the hidden field the sign-up page renders (#2259), posted with the visible ones
+const FIELDS = { name: 'Dana Lee', email: 'dana@fixture-1116.test', business_name: 'Fixture Co', password: 'fixture-pass-1116-a1', form_stamp: signUpStamp() }
 const formReq = (fields: Record<string, string>, headers: Record<string, string> = {}) => new NextRequest('http://localhost/api/auth/signup', {
   method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', host: 'localhost', origin: 'http://localhost', 'x-forwarded-for': `10.11.0.${++ip}`, ...headers }, body: new URLSearchParams(fields).toString() })
 const users = () => (raw.prepare('SELECT count(*) AS n FROM users').get() as { n: number }).n
-const noValues = (loc: string, fields: Record<string, string>) => { for (const v of Object.values(fields)) assert.equal(decodeURIComponent(loc).includes(v), false, `no field value in the redirect address: ${loc}`) }
+// an empty value (a blank stamp) is in every address, so only a value with characters can leak
+const noValues = (loc: string, fields: Record<string, string>) => { for (const v of Object.values(fields)) if (v) assert.equal(decodeURIComponent(loc).includes(v), false, `no field value in the redirect address: ${loc}`) }
 
 test('#1116 a native form post creates the account and redirects to "check your email", with no field value in the address', async () => {
   const res = await signup.POST(formReq(FIELDS))
@@ -47,7 +52,7 @@ test('#1116 native post errors come back as a code, never the values; nothing is
   // the page's words for each code; an unknown or hostile code says nothing
   assert.equal(signUpFormError('email'), 'Enter a valid email address'); assert.match(signUpFormError('password'), /10 to 200 characters/); assert.match(signUpFormError('origin'), /could not verify/)
   assert.equal(signUpFormError('<script>'), ''); assert.equal(signUpFormError(['email']), ''); assert.equal(signUpFormError('constructor'), ''); assert.equal(signUpFormError(undefined), '')
-  assert.deepEqual(Object.keys(SIGN_UP_FORM_ERRORS).sort(), ['email', 'exists', 'failed', 'origin', 'password', 'rate', 'unavailable'])
+  assert.deepEqual(Object.keys(SIGN_UP_FORM_ERRORS).sort(), ['email', 'exists', 'failed', 'origin', 'password', 'rate', 'stale', 'unavailable'])
 })
 
 test('#1116 a cross-site or Origin-less form post is refused and creates nothing (login CSRF stays closed, #1095)', async () => {
@@ -64,6 +69,18 @@ test('#1116 a cross-site or Origin-less form post is refused and creates nothing
   assert.equal(json.status, 200); assert.equal((await json.json()).check_email, true)
   const text = await signup.POST(new NextRequest('http://localhost/api/auth/signup', { method: 'POST', headers: { 'content-type': 'text/plain', host: 'localhost', origin: 'http://localhost', 'x-forwarded-for': '10.12.0.2' }, body: 'x' }))
   assert.equal(text.status, 400, 'any other content type is still refused')
+})
+
+// #2259: the December script's fields, posted natively without the page's stamp (or with one the page did not issue)
+test('#2259 a native post without the page\'s stamp goes back to the page with ?error=stale and makes or sends nothing', async () => {
+  const before = users(), mailed = sentTo.length
+  const december = { name: 'Test User', email: 'script@fixture-1116.test', business_name: 'Test Company', password: FIELDS.password }
+  for (const fields of [december, { ...december, form_stamp: '' }, { ...december, form_stamp: `${Math.floor(Date.now() / 1000)}.${'A'.repeat(32)}` }]) {
+    const res = await signup.POST(formReq(fields))
+    assert.equal(res.status, 303); assert.equal(res.headers.get('location'), '/sign-up?error=stale'); noValues(res.headers.get('location')!, fields)
+  }
+  assert.equal(users(), before, 'no account'); assert.equal(sentTo.length, mailed, 'no mail')
+  assert.equal(signUpFormError('stale'), 'This sign-up page is out of date. Reload it and try again.')
 })
 
 test('#1116 the same address posted again natively gets the same "check your email" answer (no account enumeration)', async () => {
