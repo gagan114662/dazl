@@ -51,7 +51,10 @@ test('the day stays off the lead when the sentence before names someone else, or
     swap('Northwind has raised $14M across 2 recorded funding rounds alongside Contoso. '),
     swap("Northwind's lead investor has raised $14M across 2 recorded funding rounds. "),
     swap('Investors backing Northwind have raised $14M across 2 recorded funding rounds. '),
+    swap('Investors in Northwind have raised $14M across 2 recorded funding rounds. '),
     swap('The fund that backed Northwind has raised $14M across 2 recorded funding rounds. '),
+    swap('The startup Northwind backed has raised $14M across 2 recorded funding rounds. '),
+    swap('The fund Northwind raised has grown to $14M across 2 recorded funding rounds. '),
   ]) assert.equal((await dated(page)).date, null, page.slice(150, 310))
 })
 
@@ -62,14 +65,39 @@ test('the referring sentence itself may not hand the day to another party, and a
     'The latest is a $9M Series A for Contoso, announced on 3 Oct 2026.',
     "The latest is Contoso's $9M Series A announced on 3 Oct 2026.",
     "The latest round in the sector was Contoso's $9M Series A, announced on 3 Oct 2026.",
+    'The company Contoso has raised $9M on 3 Oct 2026.',
     'The city announced a $9M grant on 3 Oct 2026, led by Example Capital.',
   ]) assert.equal((await dated(PAGE.replace(QUOTE, quote), quote)).date, null, quote)
 })
 
 test('another company whose name starts with the same word does not take the day its quote states', async () => {
-  // the lead's trailing "AI" may be left out, but not replaced by another word: "Northwind Capital" is not "Northwind AI"
-  const quote = 'Northwind Capital raised a $9M Series A on 3 Oct 2026.'
-  assert.equal((await dated(PAGE.replace(QUOTE, quote), quote)).date, null)
+  // the lead's trailing "AI" may be left out, but not replaced by another word or a number: "Northwind Capital" is not "Northwind AI"
+  const quoted = async (quote: string) => (await dated(PAGE.replace(QUOTE, quote), quote)).date
+  for (const quote of ['Northwind Capital raised a $9M Series A on 3 Oct 2026.', 'Northwind Labs raised a $9M Series A on 3 Oct 2026.', 'Northwind 7 raised a $9M Series A on 3 Oct 2026.'])
+    assert.equal(await quoted(quote), null, quote)
+  assert.equal(await quoted('Northwind raised a $9M Series A on 3 Oct 2026.'), DAY)
+  assert.equal(await quoted('Northwind AI raised a $9M Series A on 3 Oct 2026.'), DAY)
+})
+
+test('a number in the company name is part of it', async () => {
+  const before = (sentence: string) => PAGE.replace('Northwind has raised $14M across 2 recorded funding rounds. ', sentence)
+  assert.equal((await dated(PAGE, QUOTE, 'Northwind 42')).date, null)
+  assert.equal((await dated(before('Northwind 7 has raised $14M across 2 recorded funding rounds. '), QUOTE, 'Northwind 42')).date, null)
+  assert.equal((await dated(before('Northwind 42 has raised $14M across 2 recorded funding rounds. '), QUOTE, 'Northwind 42')).date, DAY)
+})
+
+test('the sentence before may not bring in another organisation, named or not, that the reference could point to', async () => {
+  const quote = 'The company announced a $9M Series A on 3 Oct 2026.'
+  const page = (before: string, q = quote) => PAGE.replace('Northwind has raised $14M across 2 recorded funding rounds. ', before).replace(QUOTE, q)
+  for (const before of [
+    'Northwind has raised $14M and acquired a design startup. ',
+    'Northwind has opened an office with a partner. ',
+    'Northwind has secured its largest customer. ',
+  ]) assert.equal((await dated(page(before), quote)).date, null, before)
+  const forCustomer = 'The latest is a $9M Series A for a customer, announced on 3 Oct 2026.'
+  assert.equal((await dated(page('Northwind has raised $14M across 2 recorded funding rounds. ', forCustomer), forCustomer)).date, null)
+  // a funding sentence that brings in nobody else still dates the round
+  assert.equal((await dated(page('Northwind has raised $14M across 2 recorded funding rounds. '), quote)).date, DAY)
 })
 
 test("on an investor's page, the round of a company it backed is not the investor's own dated event", async () => {
@@ -79,6 +107,7 @@ test("on an investor's page, the round of a company it backed is not the investo
   for (const [before, quote] of [
     ['Sample Ventures has made 14 investments. ', 'The latest investment is a $9M Series A announced on 3 Oct 2026.'],
     ['Sample Ventures has backed 14 companies. ', 'The latest is a $9M Series A announced on 3 Oct 2026.'],
+    ['Sample Ventures has led 12 rounds. ', 'The latest is a $9M Series A announced on 3 Oct 2026.'],
     ['Sample Ventures has raised 3 funds. ', 'The latest is a $9M Series A in Northwind, announced on 3 Oct 2026.'],
   ]) assert.equal((await dated(investor(before, quote), quote, 'Sample Ventures', at)).date, null, before + quote)
 })
