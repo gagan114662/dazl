@@ -20,7 +20,8 @@ const NOT_HIRING = ['fr-not-hiring', 'es-not-hiring', 'de-not-hiring']
 
 const funding: WhyNowLead = { signal: 'Example Vendor raised a Series A round.', source_url: 'https://vendor.example/news/series-a', event_date: '2026-11-20', score: 65, fit: 4, intent: 3 }
 // lib/signals/ats-gtm.ts postingEvidence: one posting on the company's board
-const posted: WhyNowLead = { ...funding, enrichments: [{ connector: 'signals:greenhouse-gtm', kind: 'hiring', value: 'Account Executive - posted 2026-11-28', label: 'location not stated; Greenhouse', source_url: 'https://boards.greenhouse.io/examplevendor/jobs/4012345' }] }
+const postingRow = { connector: 'signals:greenhouse-gtm', kind: 'hiring', value: 'Account Executive - posted 2026-11-28', label: 'location not stated; Greenhouse', source_url: 'https://boards.greenhouse.io/examplevendor/jobs/4012345' }
+const posted: WhyNowLead = { ...funding, enrichments: [postingRow] }
 
 test('#2609 a French, Spanish or German request the planner read as hiring notes a lead with no posting', async t => {
   for (const id of HIRING) await t.test(id, () => {
