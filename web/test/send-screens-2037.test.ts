@@ -1,0 +1,129 @@
+// #2037 (reopened Dec 23: "the send screens still contradict each other"). Seen on dazl.ai the same day in a workspace with
+// Gmail connected send-only, sender details saved and autopilot not available (the beta): Settings said automatic follow-ups
+// are not available and Outreach said nothing is sent automatically, while
+//   - Follow-ups said "Turn on the follow-ups switch in Settings to start automatic follow-ups" (Settings shows no switch);
+//   - Outreach opened with "only the later steps of a sequence you approved send without a click", described how a sequence
+//     sends, read "Scheduler progress: replies read 701 h ago" and listed reply reading as an unmet sending prerequisite.
+// Each page is rendered from what its own route reads for that workspace (followupOverview, schedulerReadiness), so a page
+// that says something the account cannot do fails here.
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import test from 'node:test'
+import vm from 'node:vm'
+import Database from 'better-sqlite3'
+import { createElement, type ComponentType, type ReactNode } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import ts from 'typescript'
+import { sqliteDb } from '../lib/db/client.ts'
+import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
+import * as authExplainer from '../lib/auth-google-explainer.ts'
+import * as followupAskModule from '../lib/outreach/followup-ask.ts'
+import * as followupWaitCopy from '../lib/outreach/followup-wait-copy.ts'
+import { followupOverview } from '../lib/outreach/followups.ts'
+import * as gmailNotice from '../lib/gmail/notice.ts'
+import * as recipientCooldown from '../lib/outreach/recipient-cooldown.ts'
+import { READ_CONSENT_VERSION } from '../lib/outreach/replies.ts'
+import { outreachIntro, readBatchReviewState } from '../lib/outreach/review-drafts.ts'
+import { schedulerReadiness } from '../lib/outreach/scheduler-readiness.ts'
+import * as schedulerCopy from '../lib/ops/scheduler-copy.ts'
+
+const require = createRequire(import.meta.url)
+const TENANT = 'send-only-tenant'
+const NOW = Math.floor(Date.now() / 1000)
+
+// The workspace as seen on dazl.ai: Gmail active without read permission, sender details saved, no autopilot row.
+function sendOnlyWorkspace(reading = false) {
+  const db = new Database(':memory:')
+  migrateAllSqlite(db)
+  db.prepare("INSERT INTO gmail_accounts (tenant_id, email, refresh_ct, status, read_granted) VALUES (?, 'owner@seller.example', 'ct', 'active', ?)").run(TENANT, reading ? 1 : 0)
+  db.prepare("INSERT INTO outreach_settings (tenant_id, sender_name, postal_address) VALUES (?, 'Pat Seller', '1 King St W, Toronto ON M5H 1A1')").run(TENANT)
+  if (reading) db.prepare('INSERT INTO mail_read_consent (tenant_id, version) VALUES (?, ?)').run(TENANT, READ_CONSENT_VERSION)
+  return db
+}
+
+// Renders a client component's first paint with the given state, the way test/home-trial-count-1704.test.ts does: its
+// useState calls take these values in order and its effects (the fetches) do not run.
+function renderClient(file: string, states: unknown[], modules: Record<string, unknown>): string {
+  const source = readFileSync(new URL(file, import.meta.url), 'utf8')
+  const compiled = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText
+  const exports = {} as { default: ComponentType }
+  const queue = [...states]
+  vm.runInNewContext(compiled, {
+    exports,
+    process: { env: {} }, // NEXT_PUBLIC_DAZL_STAGING unset, as in a production build
+    require(id: string) {
+      if (id === 'react') return { useState: (initial: unknown) => [queue.length ? queue.shift() : initial, () => {}], useRef: (current: unknown) => ({ current }), useEffect: () => {}, useCallback: (fn: unknown) => fn }
+      if (id in modules) return modules[id]
+      return require(id)
+    },
+  })
+  // the page's words: React's <!-- --> between adjacent text pieces joins them, a tag separates them
+  return renderToStaticMarkup(createElement(exports.default)).replace(/<!-- -->/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+}
+
+const followupsPage = (data: unknown) => renderClient('../app/app/follow-ups/followups-client.tsx',
+  [{ data, deadline: null }, false, '', [], [], ''], {
+    'next/link': { default: ({ href, children }: { href: string; children: ReactNode }) => createElement('a', { href }, children) },
+    '../gmail-gate': { default: () => createElement('p', null, 'Connect Gmail') },
+    '@/lib/auth-google-explainer': authExplainer, '@/lib/focus-refresh': {},
+    '@/lib/outreach/followup-ask': followupAskModule, '@/lib/outreach/recipient-cooldown': recipientCooldown,
+  })
+
+// The sequences route's own configuration facts, plus the scheduler progress dazl.ai showed for that workspace.
+function sequencesData(db: Database.Database) {
+  const { scheduler, gates } = schedulerReadiness(db, TENANT, { SEQUENCES_ENABLED: '1' })
+  return { scheduler, gates, sequences: [], test_addresses: [], status: {}, campaigns: [],
+    freshness: { scheduler: 'fresh', state: 'healthy', reasons: [], holds: [], oldest_due: null,
+      work: [{ kind: 'reply_sync', last_success_at: NOW - 701 * 3600, consecutive_failures: 0 }] } }
+}
+const sequencesSection = (data: unknown) => renderClient('../app/app/outreach/sequences-client.tsx',
+  [data, false, null, '', '', false, null], {
+    '@/app/app/caveat': { default: ({ summary, children }: { summary: ReactNode; children: ReactNode }) => createElement('div', null, summary, ' ', children) },
+    '@/lib/ops/scheduler-copy': schedulerCopy, '@/lib/gmail/notice': gmailNotice, '@/lib/outreach/followup-wait-copy': followupWaitCopy,
+  })
+
+test('#2037 Follow-ups says automatic follow-ups are not available during the beta, not to turn on a switch', async () => {
+  const db = sendOnlyWorkspace()
+  const page = followupsPage(await followupOverview(sqliteDb(db), TENANT, { flags: {}, now: NOW }))
+  assert.match(page, /Automatic follow-ups are not available during the beta: you write and send every reply yourself\./)
+  assert.doesNotMatch(page, /Turn on the follow-ups switch/)
+  assert.doesNotMatch(page, /They are off right now/)
+  assert.doesNotMatch(page, /A sequence starts when someone replies/)
+})
+
+test('#2037 where automatic follow-ups are available, Follow-ups still asks for the switch', async () => {
+  const db = sendOnlyWorkspace(true)
+  const page = followupsPage(await followupOverview(sqliteDb(db), TENANT, { flags: { AUTOPILOT_AVAILABLE: '1', AUTOPILOT_ENABLED: '1' }, now: NOW }))
+  assert.match(page, /Turn on the follow-ups switch in Settings to start automatic follow-ups\./)
+  assert.match(page, /They are off right now\./)
+  assert.doesNotMatch(page, /not available during the beta/)
+})
+
+test('#2037 with reply reading off, Cold sequences says only that sequences are not available', () => {
+  const page = sequencesSection(sequencesData(sendOnlyWorkspace()))
+  assert.match(page, /Follow-up sequences are not available for your account: dazl connects to Gmail send-only and does not read replies/)
+  assert.doesNotMatch(page, /For a sequence you create here/)
+  assert.doesNotMatch(page, /One shared limit of 20 emails/)
+  assert.doesNotMatch(page, /replies read/)
+  assert.doesNotMatch(page, /Sending prerequisites|Reply reading is off/)
+})
+
+test('#2037 with reply reading on, Cold sequences keeps how a sequence sends and when replies were read', () => {
+  const page = sequencesSection(sequencesData(sendOnlyWorkspace(true)))
+  assert.match(page, /For a sequence you create here, you approve every word of all three steps before anything sends\./)
+  assert.match(page, /One shared limit of 20 emails per account per day/)
+  assert.match(page, /Scheduler progress: replies read 701 h ago\./)
+  assert.doesNotMatch(page, /Follow-up sequences are not available/)
+})
+
+test('#2037 Outreach opens with "nothing sends without your click" when no sequence can run', async () => {
+  const gates = schedulerReadiness(sendOnlyWorkspace(), TENANT, { SEQUENCES_ENABLED: '1' }).gates
+  const state = await readBatchReviewState((async () => new Response(JSON.stringify({ sequences: [], gates }))) as typeof fetch)
+  assert.equal(state?.sequencesOff, true)
+  const intro = outreachIntro({ autopilot: false, sequencesOff: state!.sequencesOff })
+  assert.equal(intro.summary, 'Review and approve each email, then send it. Nothing sends without your click.')
+  assert.doesNotMatch(intro.detail, /sequence/)
+  assert.equal(outreachIntro({ autopilot: false, sequencesOff: false }).summary,
+    'Review and approve each email, then send it; only the later steps of a sequence you approved send without a click.')
+})

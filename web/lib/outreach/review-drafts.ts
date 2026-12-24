@@ -27,6 +27,24 @@ export async function readBatchReviewState(request: typeof fetch = fetch): Promi
   }
 }
 
+// The Outreach page's opening lines: what sends without a click. With reply reading off no sequence can run (sequencesOff above,
+// and the Cold sequences section says why), so they never say a sequence's later steps send on their own beside "nothing sends
+// without your click" (#2037).
+export function outreachIntro(o: { autopilot: boolean; sequencesOff: boolean }): { summary: string; detail: string } {
+  const summary = o.autopilot
+    ? o.sequencesOff
+      ? 'Review and approve each email, then send it; only autopilot (if you turn it on) sends without a click.'
+      : 'Review and approve each email, then send it; only autopilot (if you turn it on) and the later steps of a sequence you approved send without a click.'
+    : o.sequencesOff
+      ? 'Review and approve each email, then send it. Nothing sends without your click.'
+      : 'Review and approve each email, then send it; only the later steps of a sequence you approved send without a click.'
+  const detail = ['Review each email, approve it, then send. Manual emails send only after your click.',
+    o.autopilot ? 'If you turn on autopilot, it can send first emails on its own after you approve the first sends (its consent text is in Settings).' : '',
+    o.sequencesOff ? '' : 'A sequence sends its later steps only after you approve all three steps together.',
+    'Every email gets your name, mailing address and an unsubscribe link added automatically.'].filter(Boolean).join(' ')
+  return { summary, detail }
+}
+
 // Use the same owner-scoped, revision-checked actions as a single draft. No retries
 // or sends. Stop on an unknown result and reload before allowing another review.
 export async function reviewDrafts(rows: readonly Row[], action: Review, current: () => boolean,
