@@ -11,6 +11,8 @@ import type { SeenPage } from '../lib/discover/agent.ts'
 import { discoveredLead } from '../lib/scan/runner.ts'
 import { researchBrief } from '../lib/scan/brief-parts.ts'
 import { datedSignQueries, researchBuyer, restPeopleLookup } from '../lib/search/buyer-research-agent.ts'
+import type { SitePost } from '../lib/search/own-site-posts.ts'
+import { parseFeed } from '../lib/sources/rss.ts'
 import { SpendRefused } from '../lib/llm/spend-guard.ts'
 import { publicDns } from './helpers/public-dns.ts'
 
@@ -53,13 +55,15 @@ const shown = (kind?: CheckedLead['event_kind']): CheckedLead => ({ company: 'Fi
 const listed = (): CheckedLead => ({ company: 'Fieldcrew', domain: null, signal: '', signal_date: null, evidence_url: home, evidence_quote: null,
   person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: '',
   proof: 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false, page_age: null, date: null, date_source: null })
+// found: what the dated-sign search returns (by default the page itself, named in its title and snippet); posts: what the company's own
+// website's feed lists, or the error its read fails with (by default none is asked for).
 async function research(t: TestContext, pick: Record<string, unknown> | null, page: Rec = blog,
-  { now = '2026-12-21T12:00:00Z', proof = { url: home, quote: about }, domain = 'fieldcrew.example', kind, brief = 'Construction software companies in Toronto', refuse, seed = shown(kind) }: { now?: string; proof?: { url: string; quote: string }; domain?: string | null; kind?: CheckedLead['event_kind']; brief?: string; refuse?: Error; seed?: CheckedLead } = {}) {
+  { now = '2026-12-21T12:00:00Z', proof = { url: home, quote: about }, domain = 'fieldcrew.example', kind, brief = 'Construction software companies in Toronto', refuse, seed = shown(kind), found, posts }: { now?: string; proof?: { url: string; quote: string }; domain?: string | null; kind?: CheckedLead['event_kind']; brief?: string; refuse?: Error; seed?: CheckedLead; found?: SeenPage[]; posts?: SitePost[] | Error } = {}) {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse(now) })
   const record = { domain, evidence_url: proof.url, evidence_quote: proof.quote, signal: proof.quote, signal_date: null, person: 'Dana Ruiz',
     title: 'Founder & CEO', person_source_url: team, email: domain ? 'dana.ruiz@fieldcrew.example' : null, email_source_url: domain ? team : null, competitive_relation: 'end_buyer',
     why: 'Runs payroll for contractors.', status: 'complete' }
-  const searched: string[][] = [], asked: string[] = [], published: CheckedLead[] = [], budget: unknown[] = []
+  const searched: string[][] = [], asked: string[] = [], published: CheckedLead[] = [], budget: unknown[] = [], reads: string[] = [], sites: string[] = []
   const lead = await researchBuyer(seed, { location: 'Toronto, ON', offer: 'Payroll outsourcing', roles: ['Founder'], brief }, {
     initialEvidence: [{ url: home, title: 'Fieldcrew', text: about, page_age: null },
       { url: team, title: 'Meet the team | Fieldcrew', text: 'Meet the team. Dana Ruiz Founder & CEO dana.ruiz@fieldcrew.example', page_age: null },
@@ -73,15 +77,16 @@ async function research(t: TestContext, pick: Record<string, unknown> | null, pa
     },
     search: async queries => {
       searched.push(queries)
-      return [{ url: page.url, title: page.title, search_title: page.title, search_snippet: 'Fieldcrew raises $10M in Series A funding', text: null, page_age: null }]
+      return found ?? [{ url: page.url, title: page.title, search_title: page.title, search_snippet: 'Fieldcrew raises $10M in Series A funding', text: null, page_age: null }]
     },
-    read: async url => url === page.url ? seen(page) : null,
+    read: async url => { reads.push(url); return url === page.url ? seen(page) : null },
+    ...(posts ? { sitePosts: async (site: string) => { sites.push(site); if (posts instanceof Error) throw posts; return posts } } : {}),
     mx: async () => false,
     publish: l => { published.push(l) },
     outOfBudget: e => { budget.push(e); return e instanceof SpendRefused },
   })
   assert.deepEqual(published, [lead])
-  return { lead, searched, asked, budget }
+  return { lead, searched, asked, budget, reads, sites }
 }
 
 // The check's own read of each page is refused (403), as busy sites do: what the reader read is what the check has.
@@ -210,4 +215,45 @@ test('#2250 the dated-sign look is not spent on a dated proof, a resting search 
   const late = await research(t, { signal: announced, evidence_quote: announced, evidence_url: blog.url, signal_date: null }, blog, { now: '2027-06-01T12:00:00Z' })
   assert.equal(late.asked.length, 1)
   assert.deepEqual([late.lead.evidence_url, late.lead.date, late.lead.reason_stale], [home, null, undefined])
+})
+
+// A buyer the dated-sign search finds nothing for, whose own website's feed lists its announcement (fixtures/lead-dates-2250/own-feed.json:
+// the company's home page, feed and the post it lists first, as dazl read them on 2026-12-24, names, ids and links replaced).
+const own = JSON.parse(readFileSync(new URL('./fixtures/lead-dates-2250/own-feed.json', import.meta.url), 'utf8')) as { feed: string; post: Rec }
+const listedPosts: SitePost[] = parseFeed(own.feed).map(({ url, title, date }) => ({ url, title, date }))
+const headline = 'Fieldcrew Acquires Plotline–a WordPress Design AI Agent'
+const headlinePick = { signal: headline, evidence_quote: headline, evidence_url: own.post.url, signal_date: null }
+
+test('#2250 a buyer the search finds no dated sign for takes the announcement its own website\'s feed lists, dated by the post itself', async t => {
+  const { lead, asked, reads, sites } = await research(t, headlinePick, own.post, { found: [], posts: listedPosts })
+  assert.deepEqual(sites, ['fieldcrew.example'])
+  // The feed lists four posts from the last year; only the one whose title names the company is read.
+  assert.deepEqual(reads.filter(u => u.includes('/2026/')), [own.post.url])
+  assert.equal(asked.length, 1)
+  assert.ok(asked[0].includes(headline), 'the model is shown the post\'s sentence that names the company')
+  assert.deepEqual([lead.evidence_url, lead.evidence_quote, lead.date, lead.date_on_page, lead.proof], [own.post.url, headline, '2026-12-02', true, 'confirmed'])
+  assert.deepEqual([lead.person, lead.email, lead.why], ['Dana Ruiz', 'dana.ruiz@fieldcrew.example', 'Runs payroll for contractors.'])
+  assert.equal(discoveredLead(lead, Date.now()).date_status, 'verified')
+})
+
+test('#2250 the day a feed gives a post never dates the sign: a post page that states no day leaves the lead undated', async t => {
+  // The same post reprinted with neither its markup nor its byline day; the feed still lists it on 2026-12-02.
+  const bare = { ...own.post, blocks: [], text: own.post.text.replace('December 2, 2026 ', '') }
+  const { lead, asked } = await research(t, headlinePick, bare, { found: [], posts: listedPosts })
+  assert.equal(asked.length, 1)
+  assert.deepEqual([lead.evidence_url, lead.evidence_quote, lead.date, lead.date_on_page], [home, about, null, false])
+})
+
+test('#2250 a post the feed lists from more than a year ago is not read, and a buyer without a website asks for no feed', async t => {
+  const late = await research(t, headlinePick, own.post, { found: [], posts: listedPosts, now: '2027-12-10T12:00:00Z' })
+  assert.deepEqual([late.reads.filter(u => u.includes('/2026/')), late.asked.length, late.lead.date], [[], 0, null])
+  t.mock.timers.reset()
+  const nowhere = await research(t, headlinePick, own.post, { found: [], posts: listedPosts, domain: null })
+  assert.deepEqual([nowhere.sites, nowhere.asked.length, nowhere.lead.date], [[], 0, null])
+})
+
+test('#2250 a feed that cannot be read leaves the search\'s dated sign to replace the proof', async t => {
+  const { lead, sites } = await research(t, { signal: announced, evidence_quote: announced, evidence_url: blog.url, signal_date: null }, blog,
+    { posts: new Error('the website did not answer') })
+  assert.deepEqual([sites, lead.evidence_url, lead.date], [['fieldcrew.example'], blog.url, '2026-03-25'])
 })

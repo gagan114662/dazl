@@ -12,6 +12,7 @@ import {dateMentions,eventYears} from '../scan/date-in-text.ts'
 import {companyOnPage,isShown,quoteOnPage,wholeLineStatement,wholeStatementOnPage,type CheckedLead,type Qualification} from '../discover/check.ts'
 import type {SeenPage} from '../discover/agent.ts'
 import {withEarlierCopy} from '../discover/page-copies.ts'
+import type {SitePost} from './own-site-posts.ts'
 import {evidenceExcerpt,nonSalesMailbox,verifyBuyerEvidence} from './hermes-verify.ts'
 import {requestRules} from '../discover/request-rules.ts'
 import type {RequestReading} from '../discover/request-reading.ts'
@@ -51,6 +52,8 @@ export interface ResearchDeps {
  // A second, slower way to read a public page the direct read could not open (a website that answers a server with a
  // browser challenge). Used only for the pages of the one website being opened as the company's own.
  readHard?:(url:string)=>Promise<SeenPage|null>
+ // The posts the company's own website lists in its feed (own-site-posts.ts), read by the one look for a dated sign (absent: none).
+ sitePosts?:(site:string)=>Promise<SitePost[]>
  progress?:()=>void|Promise<void>
  signal?:AbortSignal
  // Whether an error from ask or fitCheck is the search's own spending limit refusing the question (nothing was sent). A turn
@@ -512,7 +515,8 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   // A shown buyer whose proof carries no day the page states (production 2026-12: 127 of the last 135 leads, most proved by a sentence
   // saying what the company does; 0 of 23 in a new customer's first search on 2026-12-23, whose companies all came from the business list,
   // which holds no events) gets one look for a dated sign of this organisation: one search call of up to two queries, up to three results
-  // whose title or snippet names it, and the model's pick of one sentence from them. Signs the person reviewed are what the model looks for first; when none is found, a
+  // whose title or snippet names it, up to two posts its own website's feed lists whose title names it, newest first and within the age
+  // limit for a reason (a search rarely returns them), and the model's pick of one sentence from them. Signs the person reviewed are what the model looks for first; when none is found, a
   // general company sign counts, and what the request's own plan requires is still checked by requestedDatedSign. The usual check
   // decides: only a confirmed proof whose day the page itself states replaces the undated one, and the contact stays as it was verified.
   // The kind of event the old proof was labelled with does not pass to the new one (the model names none), so the new proof is untyped.
@@ -522,13 +526,18 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
    !checked.unconfirmed_conditions?.length&&!(checked.date&&checked.date_source==='page')&&!checked.date_on_page){
    signSearched=true
    if(!peopleLookupResting())try{
-    const found=await timed(()=>deps.search(datedSignQueries(checked.company,context.location,context.brief??'')));searches++
-    const hits=found.filter(p=>webUrl(p.url)&&p.url!==checked.evidence_url&&!/linkedin\.com\/in\//i.test(p.url)&&companyOnPage(checked.company,`${p.search_title??p.title??''} ${p.search_snippet??''}`)).slice(0,3)
+    const site=checked.domain?checked.domain.toLowerCase().replace(/^www\./,''):null
+    const [found,posted]=await Promise.all([timed(()=>deps.search(datedSignQueries(checked.company,context.location,context.brief??''))),
+     site&&deps.sitePosts?deps.sitePosts(site).catch(()=>[]):Promise.resolve([])]);searches++
+    const searched=found.filter(p=>webUrl(p.url)&&p.url!==checked.evidence_url&&!/linkedin\.com\/in\//i.test(p.url)&&companyOnPage(checked.company,`${p.search_title??p.title??''} ${p.search_snippet??''}`)).slice(0,3)
+    const now=Date.now(),limit=reasonLimitDays(),age=(day:string|null)=>day?(now-Date.parse(`${day}T00:00:00Z`))/86_400_000:NaN
+    const own=posted.filter(p=>age(p.date)>=-1&&age(p.date)<=limit&&p.url!==checked.evidence_url&&!searched.some(h=>h.url===p.url)&&companyOnPage(checked.company,p.title))
+     .sort((a,b)=>age(a.date)-age(b.date)).slice(0,2)
+    const hits=[...searched,...own.map(p=>({url:p.url,title:p.title}))]
     for(const p of found)if(webUrl(p.url)&&!pages.has(p.url))pages.set(p.url,p)
     // Another organisation can carry the same name. A buyer with a website takes a page only on that website or one that names it as a
     // whole host (a namesake prints a longer one: name.example.au, getname.example); one without takes only a sentence that itself
     // names the place searched.
-    const site=checked.domain?checked.domain.toLowerCase().replace(/^www\./,''):null
     const siteNamed=site?new RegExp(`(?<![a-z0-9-])${site.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}(?![a-z0-9-]|\\.[a-z0-9])`,'i'):null
     const ours=(p:SeenPage)=>{if(!site)return true;let host='';try{host=new URL(p.url).hostname}catch{return false}
      return sameWebsite(host,site)||siteNamed!.test(p.text!)}
@@ -550,7 +559,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
       const sound=dated.company===checked.company&&dated.evidence_url===url&&companyOnPage(checked.company,stored)&&(!!site||namesPlace(stored,context.location))&&dated.proof==='confirmed'&&isShown(dated)&&dated.quote_on_page&&!dated.buyer_excluded&&
        !dated.proof_check&&!dated.unconfirmed_conditions?.length&&!dated.contradicted_conditions?.length&&!dated.reason_stale&&dated.date_certain!==false&&requestedDatedSign(context.brief??'',dated)
       if(day&&sound)checked=withDatedProof(checked,dated)
-      deps.note?.({dated_sign:day&&sound})
+      deps.note?.({dated_sign:day&&sound,site_posts:own.length,dated_sign_post:day&&sound&&own.some(p=>p.url===url)})
      }
     }
    }catch(e){deps.outOfBudget?.(e)/* the search, a read or the model was unavailable, or the spending limit refused the model (the search's budget hears of it): the lead stands on its undated proof (a failed search also rests the lookup) */}
