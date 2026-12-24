@@ -16,10 +16,10 @@
 // VISIBLE_LEAD), not test fixtures (lib/scan/store.ts and store-db.ts list reads leave out source_kind 'test').
 // The latest replies are replies to those same messages (sent in the window), so the list never shows a reply the tiles
 // do not count. A sent message whose lead row is gone still counts, under no signal type.
-// Per signal type, each lead counts under its own stored type (leads.signal_kind) or, never graded, under its channel
-// (leads.source_kind, "Search (signal type not graded)"); "No signal type" = a lead with neither, or a message whose lead is gone
-// or another tenant's. So a reply is counted once, under the
-// lead its message went to: the table's replied column always sums to the Replied tile.
+// Per signal type, each lead counts under the kind its lead panel names (lib/scan/why-now.ts whyNowKind: its stored type, else
+// what its proof page and signal line show) or, with none, under its channel (leads.source_kind, "Company match (signal type not
+// graded)"); "No signal type" = a lead with neither, or a message whose lead is gone or another tenant's. So a reply is counted
+// once, under the lead its message went to: the table's replied column always sums to the Replied tile.
 // "Ready" leads are not counted here: that verdict needs the per-request gate checks of the Leads page (the draft guard,
 // the time window, timing), so Home says "new leads" and links to Leads, never a "ready" number it cannot back.
 import type { Db } from '../db/client.ts'
@@ -27,6 +27,7 @@ import { NOT_A_PERSON, PERSON_REPLY as PERSON_REPLY_CLASSES, sqlList } from './n
 import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
 import { companyKey } from '../scan/evidence.ts'
 import { companyFirstShownDb, heldByChecksOf, type ShownJob } from './campaigns.ts'
+import { whyNowKind } from '../scan/why-now.ts'
 
 export const RESULTS_WINDOW_DAYS = 30
 const PERSON_REPLY: readonly string[] = PERSON_REPLY_CLASSES
@@ -35,6 +36,11 @@ const MACHINE = sqlList(NOT_A_PERSON)
 // A message's lead labels it only when the lead's scan is the same tenant's (outreach_messages.lead_id has no tenant
 // binding): another workspace's lead never lends its company or signal type; that message counts under no type.
 const OWN_LEAD = 'EXISTS (SELECT 1 FROM scan_jobs lj WHERE lj.id = l.scan_job_id AND lj.user_id = m.tenant_id)'
+// A by-signal row's whole input: the lead fields whyNowKind reads and the lead's channel. The grouped reads group by all of them.
+type KindRow = { kind: string | null; src: string | null; signal: string | null; source_url: string | null; proof: string | null }
+const KIND_COLUMNS = 'l.signal_kind AS kind, l.source_kind AS src, l.signal AS signal, l.source_url AS source_url, l.event_date_proof AS proof'
+const KIND_GROUP = 'l.signal_kind, l.source_kind, l.signal, l.source_url, l.event_date_proof'
+const KIND_KEYS = 'kind, src, signal, source_url, proof'
 
 export interface HomeResults {
   window_days: number
@@ -42,6 +48,7 @@ export interface HomeResults {
   // false: Gmail reply reading is off, so a missing reply is unobserved: replied / interested are null (unknown), not 0
   reply_reading: boolean
   tiles: { leads: number; contacted: number; replied: number | null; interested: number | null }
+  // signal: the lead panel's kind label ('Hiring'), a channel id ('source:discover') or 'unknown'; signalLabel words each
   by_signal: { signal: string; leads: number; contacted: number; replied: number | null; interested: number | null }[]
   // #1772: the by-signal Leads total counts lead rows; the rest of the app talks in companies. companies = distinct
   // companyKey values among the same shown leads (the key people-search and home-ready count with, lib/scan/evidence.ts),
@@ -61,8 +68,8 @@ export async function homeResults(db: Db, tenantId: string, now: number = Math.f
   // checks let them through (companyFirstResults, the run page's own gate); the rest are held candidates, never "new leads" or "latest
   // leads". Fails closed: a store without the company-first reader (Postgres today: lib/db/client.ts has it on SQLite only) shows none of a
   // company-first scan's leads, as its run page does not either.
-  const windowLeads = await db.all<{ id: string; job_id: string; kind: string | null; src: string | null; company: string | null; company_domain: string | null; signal: string | null; created_at: number | string } & Omit<ShownJob, 'id'>>(
-    `SELECT l.id, l.scan_job_id AS job_id, l.signal_kind AS kind, l.source_kind AS src, l.company, l.company_domain, l.signal, l.created_at,
+  const windowLeads = await db.all<{ id: string; job_id: string; company: string | null; company_domain: string | null; created_at: number | string } & KindRow & Omit<ShownJob, 'id'>>(
+    `SELECT l.id, l.scan_job_id AS job_id, ${KIND_COLUMNS}, l.company, l.company_domain, l.created_at,
        j.run_budget, j.status, j.enrich_started_at, j.enrich_finished_at FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id
      WHERE j.user_id = ? AND l.created_at >= ? AND l.quarantined_at IS NULL AND (l.fit IS NULL OR l.fit > 1) AND (l.source_kind IS NULL OR l.source_kind <> 'test')
      ORDER BY l.created_at DESC, l.id DESC`, [tenantId, since])
@@ -73,18 +80,18 @@ export async function homeResults(db: Db, tenantId: string, now: number = Math.f
   const gated = new Map([...cfJobs.values()].map(j => [j.id, heldByChecksOf(j, shown)]))
   const leadsShown = windowLeads.filter(l => !gated.get(l.job_id)?.(l.id))
   // first-touch emails sent in the window, by the lead's type
-  const sentRows = await db.all<{ kind: string | null; src: string | null; sent: number | string }>(
-    `SELECT l.signal_kind AS kind, l.source_kind AS src, COUNT(*) AS sent
+  const sentRows = await db.all<KindRow & { sent: number | string }>(
+    `SELECT ${KIND_COLUMNS}, COUNT(*) AS sent
      FROM outreach_messages m LEFT JOIN leads l ON l.id = m.lead_id AND ${OWN_LEAD}
      WHERE m.tenant_id = ? AND m.status = 'sent' AND m.sent_at >= ? AND COALESCE(m.test, 0) = 0 AND (l.source_kind IS NULL OR l.source_kind <> 'test')
-     GROUP BY l.signal_kind, l.source_kind`, [tenantId, since])
+     GROUP BY ${KIND_GROUP}`, [tenantId, since])
   // Replied and Interested count reply THREADS, one row each, exactly the rows the Inbox lists for ?sent_since (lib/outreach/
   // inbox.ts): a Gmail thread holding a person-written reply to one of those sends. Two sends can share a thread (#1065) and
   // one send can be answered in two; either way tile = rows. Each thread counts once, under the lead of its earliest counted
   // send (rn = 1), so the by-signal column still adds up to the tile. Interested = the thread's deciding reply is positive.
-  const replyRows = await db.all<{ kind: string | null; src: string | null; replied: number | string; interested: number | string | null }>(
-    `SELECT kind, src, COUNT(*) AS replied, SUM(interested) AS interested FROM (
-       SELECT l.signal_kind AS kind, l.source_kind AS src,
+  const replyRows = await db.all<KindRow & { replied: number | string; interested: number | string | null }>(
+    `SELECT ${KIND_KEYS}, COUNT(*) AS replied, SUM(interested) AS interested FROM (
+       SELECT ${KIND_COLUMNS},
          ROW_NUMBER() OVER (PARTITION BY r.thread_id ORDER BY m.sent_at, m.id, r.received_at, r.gmail_id) AS rn,
          CASE WHEN (SELECT d.classification FROM inbound_messages d WHERE d.tenant_id = r.tenant_id AND d.thread_id = r.thread_id AND d.classification NOT IN ${MACHINE}
                     ORDER BY d.received_at DESC, d.gmail_id DESC LIMIT 1) = 'positive' THEN 1 ELSE 0 END AS interested
@@ -92,17 +99,18 @@ export async function homeResults(db: Db, tenantId: string, now: number = Math.f
        LEFT JOIN leads l ON l.id = m.lead_id AND ${OWN_LEAD}
        WHERE r.tenant_id = ? AND r.classification IN (${marks}) AND m.status = 'sent' AND m.sent_at >= ? AND COALESCE(m.test, 0) = 0
          AND (l.source_kind IS NULL OR l.source_kind <> 'test')
-     ) x WHERE rn = 1 GROUP BY kind, src`, [tenantId, ...PERSON_REPLY, since])
-  // A lead's row: its graded signal type; a lead never graded (no stored type: most search leads made without a scoring
-  // model, every hiring-feed / CSV / manual lead) is counted under the channel that produced it ("source:<kind>"), never under a
-  // type it was not given. 'unknown': a lead with neither field (older rows), or a message whose lead is gone or another tenant's.
-  const kind = (k: string | null, src: string | null) => k || (src ? `source:${src}` : 'unknown')
+     ) x WHERE rn = 1 GROUP BY ${KIND_KEYS}`, [tenantId, ...PERSON_REPLY, since])
+  // #1040: a lead's row is the kind its lead panel names. A lead with no kind (no stored type, and neither its proof page nor its
+  // signal line shows one) is counted under the channel that produced it ("source:<kind>"), never under a type it was not given.
+  // 'unknown': a lead with neither (older rows), or a message whose lead is gone or another tenant's.
+  const kind = (r: KindRow) => whyNowKind({ signal: r.signal ?? '', source_url: r.source_url ?? '', signal_kind: r.kind, event_date_proof: r.proof })
+    ?? (r.src ? `source:${r.src}` : 'unknown')
   const by = new Map<string, { signal: string; leads: number; contacted: number; replied: number; interested: number }>()
   const row = (k: string) => { let r = by.get(k); if (!r) { r = { signal: k, leads: 0, contacted: 0, replied: 0, interested: 0 }; by.set(k, r) } return r }
-  for (const l of leadsShown) row(kind(l.kind, l.src)).leads += 1
-  for (const r of sentRows) row(kind(r.kind, r.src)).contacted += Number(r.sent)
+  for (const l of leadsShown) row(kind(l)).leads += 1
+  for (const r of sentRows) row(kind(r)).contacted += Number(r.sent)
   for (const r of replyRows) {
-    const signal = row(kind(r.kind, r.src))
+    const signal = row(kind(r))
     signal.replied += Number(r.replied)
     signal.interested += Number(r.interested ?? 0)
   }
