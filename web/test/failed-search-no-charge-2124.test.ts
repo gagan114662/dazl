@@ -29,8 +29,13 @@ const TRY_AGAIN = { text: 'Try again', href: '/app/leads', rerun: true }
 const home = (j: object) => journey({ profile: { sells: 'bread', website: '', buyer: null }, jobs: [j], leads: null, drafts: null } as never)
 const listed = (j: ScanRecord) => plainCampaign(campaignStatus({ id: j.id, next: { label: 'x', href: '/y' } }, j))
 
-test('#2124 #1727 a real search whose research answers are all lost saves nothing, is not charged to the person, and can be run again from every screen', async t => {
-  const w = world({ companies: 6, holdMs: 20, onModel: call => { if (call.kind === 'buyer_research_turn') throw new TypeError('lost response') } })
+test('#2124 #1727 a real search whose research answers in flight are all lost saves nothing, is not charged to the person, and can be run again from every screen', async t => {
+  // #2608: a priced search takes on one company until a research answer prices a question, so the service answers one research turn
+  // (a company confirmed, no person yet) and then stops, with that company's next turn and four more companies' first turns in flight
+  let research = 0
+  const w = world({ companies: 6, holdMs: 20, twoTurns: () => true, onModel: call => {
+    if (call.kind === 'buyer_research_turn' && ++research > 1) throw new TypeError('lost response')
+  } })
   const previous = globalThis.fetch
   t.after(() => { globalThis.fetch = previous })
   globalThis.fetch = async (input, init) => new URL(String(input)).pathname === '/health' ? Response.json(CONTRACT) : w.fetch(input, init)

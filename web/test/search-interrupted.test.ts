@@ -218,8 +218,11 @@ for (const sibling of ['verified', 'refused', 'uncertain']) {
   test(`a concurrent ${sibling} request settles after the outage without starting another`, async () => {
     let release!: () => void
     const both = new Promise<void>(resolve => { release = resolve })
-    const { scan, result, w } = await run({ onModel: async call => {
-      if (call.company === 'Buyer 0 Offices') { await both; return unavailable() }
+    // #2608: a priced search takes on one company until a research answer prices a question, so on the metered run Buyer 0's
+    // first turn is answered and its second meets the outage beside Buyer 1
+    const priced = sibling === 'uncertain'
+    const { scan, result, w } = await run({ twoTurns: company => priced && company === 'Buyer 0 Offices', onModel: async call => {
+      if (call.company === 'Buyer 0 Offices' && call.turn === (priced ? 2 : 1)) { await both; return unavailable() }
       if (call.company === 'Buyer 1 Offices') {
         release()
         await new Promise(resolve => setTimeout(resolve, 20))
@@ -230,7 +233,7 @@ for (const sibling of ['verified', 'refused', 'uncertain']) {
     assert.equal(result, 'failed')
     assert.equal(scan.row().error, sibling === 'refused' ? 'provider_rate_limited' : sibling === 'uncertain' ? 'accounting_uncertain' : 'research_interrupted')
     assert.equal(scan.report().discover?.shown, sibling === 'verified' ? 1 : 0)
-    assert.equal(w.calls.filter(c => c.kind === 'buyer_research_turn').length, 2)
+    assert.equal(w.calls.filter(c => c.kind === 'buyer_research_turn').length, priced ? 3 : 2)
     assert.equal(scan.calls().filter(c => c.actual_usd === null).length, sibling === 'uncertain' ? 1 : 0)
   })
 }

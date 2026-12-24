@@ -84,6 +84,9 @@ test('a number in the company name is part of it', async () => {
   assert.equal((await dated(PAGE, QUOTE, 'Northwind 42')).date, null)
   assert.equal((await dated(before('Northwind 7 has raised $14M across 2 recorded funding rounds. '), QUOTE, 'Northwind 42')).date, null)
   assert.equal((await dated(before('Northwind 42 has raised $14M across 2 recorded funding rounds. '), QUOTE, 'Northwind 42')).date, DAY)
+  for (const other of ['Northwind 42', 'Northwind Capital'])
+    assert.equal((await dated(before(`${other} has raised $14M across 2 recorded funding rounds. `), QUOTE, 'Northwind 7')).date, null, other)
+  assert.equal((await dated(before('Northwind 7 has raised $14M across 2 recorded funding rounds. '), QUOTE, 'Northwind 7')).date, DAY)
 })
 
 test('the sentence before may not bring in another organisation, named or not, that the reference could point to', async () => {

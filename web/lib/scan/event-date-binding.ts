@@ -15,7 +15,8 @@ const STAMP = /(?:posted|published|reposted|republished)\b[^.\n]{0,25}$/i
 const STOP = new Set('this that with from have been were they their will would could should about into over after before more most other these those when where which while also very just than then them what your ours its our new'.split(' '))
 const SUFFIX = new Set(['inc', 'llc', 'ltd', 'corp', 'corporation', 'company', 'co', 'gmbh', 'sarl', 'sas', 'plc', 'lp', 'llp', 'the', 'group'])
 const words = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').split(/[^a-z0-9]+/).filter(Boolean)
-const companyTokens = (company: string) => words(company).filter(w => !SUFFIX.has(w) && w.length > 1)
+// a number of any length is part of a name ("<Name> 7" is not "<Name> 42"), so a one-digit word is kept
+const companyTokens = (company: string) => words(company).filter(w => !SUFFIX.has(w) && (w.length > 1 || /\d/.test(w)))
 const normalise = (s: string) => s.replace(/\s+/g, ' ').trim()
 
 interface Span { start: number; end: number }
@@ -272,8 +273,8 @@ export function eventDateBound(eventDate: string | null, pageText: string, quote
   const sentOf = (i: number) => sents.find(s => i >= s.start && i < s.end)!
   const qSent = qAt >= 0 ? sentOf(qAt) : null
   const co = companyTokens(company), qWords = new Set(words(q).filter(w => w.length >= 4 && !STOP.has(w) && !co.includes(w)))
-  // #2608: a name's trailing words of one or two letters, never a number, may be left out ("<Name> AI" is written "<Name>"), as
-  // companyOnPage reads a name
+  // #2608: a name's trailing words of one or two letters may be left out ("<Name> AI" is written "<Name>"), as companyOnPage reads a
+  // name; unlike there, a number never may
   const long = co.reduce((n, t, i) => t.length > 2 || /\d/.test(t) ? i + 1 : n, 0), core = long ? co.slice(0, long) : co
   const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const mentionSource = `\\b${core.map(esc).join('[^a-z0-9]+')}(?<rest>${co.slice(core.length).reduceRight((rest, t) => `(?:[^a-z0-9]+${esc(t)}${rest})?`, '')})\\b`
