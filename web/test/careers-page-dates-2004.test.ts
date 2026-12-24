@@ -149,3 +149,90 @@ test('#2608 a bare vacancy title keeps the day its page prints when the sole pos
     assert.deepEqual([other.date, other.signal], [null, title], `${typed} ${employer} ${heading}`)
   }
 })
+
+// #2608 (a live search for funded software companies that are hiring): research cites a posting by a sentence of its own
+// description, which names neither the title nor hiring, so the posting's day was dropped and the lead showed no date. The fixtures
+// keep the shapes the boards publish (a Greenhouse record with escaped HTML content and an offset timestamp; a job page's sole typed
+// posting with an escaped description); the company, title and wording are made up.
+const escaped = (html: string) => html.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+const reportLine = "You'll work with our Head of Growth and the Sales and Support teams to plan campaigns for the clinics we already serve."
+const roundLine = 'In 2021 we closed our Series A and tripled the size of our team.'
+const footerLine = 'Northwind builds scheduling software for clinics across Canada.'
+
+test('#2608 a board posting cited by a line of its own description takes the board day as that job posting', async () => {
+  const title = 'Lifecycle & Retention Marketing Manager'
+  const board = 'https://job-boards.greenhouse.io/northwind/jobs/5550001001'
+  const api = 'https://boards-api.greenhouse.io/v1/boards/northwind/jobs/5550001001'
+  const description = `<p>Northwind is looking for a ${title}.</p><p>${reportLine}</p><p>${roundLine}</p>`
+  const record = {
+    id: 5550001001, title, company_name: 'Northwind', first_published: '2026-11-12T16:42:30-05:00', updated_at: '2026-11-20T11:13:37-05:00',
+    absolute_url: board, location: { name: 'Remote' }, content: escaped(description),
+  }
+  const html = `<h1>${title}</h1><p>Remote</p>${description}<footer>${footerLine}</footer>`
+  const check = (quote: string, patch: Record<string, unknown> = {}, signal = quote) => checkLead({ ...lead(signal, quote), evidence_url: board }, [],
+    (async (input: RequestInfo | URL) => String(input) === api ? Response.json({ ...record, ...patch })
+      : new Response(html, { headers: { 'content-type': 'text/html' } })) as typeof fetch, 5000, NOW)
+  const good = await check(reportLine)
+  assert.deepEqual([good.proof, good.signal_seen, good.date, good.signal, good.evidence_quote, good.date_proof, good.date_record_url],
+    ['confirmed', true, '2026-11-12', 'Job posting for ' + title, reportLine, 'ats_structured', api])
+  for (const [quote, patch, why, signal = quote] of [
+    [footerLine, {}, 'a line the page prints outside the posting record'],
+    [roundLine, {}, 'a line of the posting that dates another event'],
+    [reportLine, { company_name: 'Contoso' }, 'another employer'],
+    [reportLine, { id: 5550001002 }, 'another posting'],
+    [reportLine, { first_published: '2026-11-29T10:00:00Z' }, 'a day after today'],
+    [reportLine, {}, 'a claim worded apart from its quote', 'Northwind’s Head of Growth works with the Sales and Support teams on campaigns'],
+  ] as const) {
+    const other = await check(quote, patch, signal)
+    assert.deepEqual([other.signal_seen, other.date, other.date_proof ?? null, other.signal], [true, null, null, signal], why)
+  }
+})
+
+test('#2608 a Lever posting cited by a line of its plain-text lists takes the board day as that job posting', async () => {
+  const title = 'Field Marketing Manager'
+  const id = '0a1b2c3d-1111-2222-3333-444455556666'
+  const board = 'https://jobs.lever.co/northwind/' + id
+  const api = 'https://api.lever.co/v0/postings/northwind/' + id
+  const record = {
+    id, text: title, createdAt: Date.UTC(2026, 10, 12, 15), hostedUrl: board, categories: { location: 'Remote' },
+    descriptionPlain: 'Northwind builds software for clinics.', additionalPlain: 'We review every application.',
+    lists: [{ text: 'What you will do', content: `<li>${reportLine}</li><li>${roundLine}</li>` }],
+  }
+  const check = (quote: string) => checkLead({ ...lead(quote, quote), evidence_url: board }, [],
+    (async (input: RequestInfo | URL) => String(input) === api ? Response.json(record)
+      : new Response(`<h2>${title}</h2><ul><li>${reportLine}</li><li>${roundLine}</li></ul><footer>${footerLine}</footer>`,
+        { headers: { 'content-type': 'text/html' } })) as typeof fetch, 5000, NOW)
+  const good = await check(reportLine)
+  assert.deepEqual([good.date, good.signal, good.date_proof, good.date_record_url], ['2026-11-12', 'Job posting for ' + title, 'ats_structured', api])
+  for (const quote of [footerLine, roundLine]) {
+    const other = await check(quote)
+    assert.deepEqual([other.date, other.date_proof ?? null, other.signal], [null, null, quote], quote)
+  }
+})
+
+test('#2608 a job page whose sole posting holds the quoted line in its description takes that posting day', async () => {
+  const title = 'Partner Marketing - Clinics Lead'
+  const url = 'https://board.example.test/jobs/view/partner-marketing-clinics-lead-at-northwind-9000000001'
+  const description = `<p><strong>About the role</strong></p><p>${reportLine}</p><p>${roundLine}</p>`
+  const read = (quote: string, patch: Record<string, unknown> = {}, extra = '') => {
+    const node = { '@context': 'http://schema.org', '@type': 'JobPosting', title, datePosted: '2026-11-20T05:17:14.000Z',
+      validThrough: '2027-01-14T05:50:06.000Z', employmentType: 'FULL_TIME', description: escaped(description),
+      hiringOrganization: { '@type': 'Organization', name: 'Northwind' }, ...patch }
+    return checkLead({ ...lead(quote, quote), evidence_url: url }, [],
+      fetchOf(`<h1>${title}</h1>` + page([JSON.stringify(node)], 'Northwind') + description + `<footer>${footerLine}</footer>` + extra), 5000, NOW)
+  }
+  const good = await read(reportLine)
+  assert.deepEqual([good.proof, good.date, good.date_on_page_field, good.signal, good.evidence_quote],
+    ['confirmed', '2026-11-20', 'JobPosting.datePosted', 'Job posting for ' + title, reportLine])
+  for (const [quote, patch, extra, why] of [
+    [footerLine, {}, '', 'a line the page prints outside the posting'],
+    [roundLine, {}, '', 'a line of the posting that dates another event'],
+    [reportLine, { hiringOrganization: { '@type': 'Organization', name: 'Contoso' } }, '', 'another employer'],
+    [reportLine, {}, '<h1>Another opening</h1>', 'a second heading'],
+    [reportLine, {}, page([rail('account-executive', '2026-11-21')], ''), 'a second posting on the page'],
+    [reportLine, { validThrough: '2026-11-22T00:00:00.000Z' }, '', 'a posting that has closed'],
+  ] as const) {
+    const other = await read(quote, patch, extra)
+    assert.deepEqual([other.date, other.signal], [null, quote], why)
+  }
+})

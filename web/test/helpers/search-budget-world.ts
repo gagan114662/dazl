@@ -25,7 +25,8 @@ export function gatewayEnv(): void {
   process.env.DAZL_RESEARCH_RESUME_MS = '0'
 }
 
-// kind: the step (plan, venues, candidates, research turn, same-place question). company: the company a research turn is about.
+// kind: the step (plan, venues, candidates, fit question, research turn, same-place question). company: the company a research
+// turn or fit question is about.
 // turn: which of that company's research turns this is (1 for the first). n: the request's place among all model requests.
 export interface ModelCall { kind: string; company: string | null; turn: number; n: number }
 export interface Tokens { input_tokens: number; output_tokens: number }
@@ -74,11 +75,15 @@ export function world(opts: WorldOptions): World {
     const b = JSON.parse(String(init?.body)) as { queries?: string[]; prompt?: string; response_kind?: string }
     if (u.hostname === 'search.fixture.test') return Response.json(Object.fromEntries((b.queries ?? []).map(q => [q, docs.map(({ url, title, snippet }) => ({ url, title, snippet }))])))
     assert.equal(u.hostname, 'hermes.fixture.test', 'no other service is called')
-    const kind = String(b.response_kind), prompt = String(b.prompt)
+    const asked = String(b.response_kind), prompt = String(b.prompt)
+    // The fit-and-area question goes out as a research turn (lib/search/buyer-research-agent.ts) but names its company only in
+    // the page text it carries, which starts with the company's name (readPage below).
+    const fit = asked === 'buyer_research_turn' && prompt.startsWith('Decide two things about ONE organisation')
+    const kind = fit ? 'buyer_fit' : asked
     const buyer = kind === 'buyer_research_turn' ? JSON.parse(prompt.split('BUYER: ')[1].split('\nSOURCES READ')[0]) as { company: string; evidence_url: string } : null
-    const doc = buyer ? docs.find(d => d.url === buyer.evidence_url)! : null
-    const turn = doc ? (turns.get(doc.title) ?? 0) + 1 : 0
-    if (doc) turns.set(doc.title, turn)
+    const doc = buyer ? docs.find(d => d.url === buyer.evidence_url)! : fit ? docs.find(d => prompt.includes(d.title + '. Dana Ruiz')) ?? null : null
+    const turn = buyer && doc ? (turns.get(doc.title) ?? 0) + 1 : 0
+    if (buyer && doc) turns.set(doc.title, turn)
     const call: ModelCall = { kind, company: doc?.title ?? null, turn, n: calls.length + 1 }
     calls.push(call)
     flight.now++; flight.peak = Math.max(flight.peak, flight.now)
@@ -96,6 +101,7 @@ export function world(opts: WorldOptions): World {
         return answered({ candidates: batch.map(p => ({ company: p.title, evidence_url: p.url, signal: p.title + ' operates an Oakville office for forty staff.', buyer_fit: true, is_competitor: false, competitive_relation: 'end_buyer' })) }, tokens)
       }
       if (kind === 'buyer_same_places') return answered({ groups: [] }, tokens)
+      if (fit) return answered({ action: 'finish', record: { competitive_relation: 'end_buyer', located_in: null, area: null, primary_business_quote: null } }, tokens)
       assert.ok(doc, 'a research turn names its company')
       const quote = doc.title + ' operates an Oakville office for forty staff.'
       const proofOnly = !!opts.twoTurns?.(doc.title) && turn === 1
