@@ -1,0 +1,124 @@
+{
+ "id": "a64425319f0a8e9b6d6f265d",
+ "release": "2026-12-16.0",
+ "rows": [
+  {
+   "id": "0001",
+   "name": "Beispiel Metall",
+   "category": "hotel",
+   "website": "https://www.beispiel-metall.example/",
+   "own_site": true,
+   "listed_email": null,
+   "listed_phone": null,
+   "address": null,
+   "city": null,
+   "region": null,
+   "country": "DE",
+   "locations": 1,
+   "confidence": 0.8,
+   "sources": [
+    "meta"
+   ],
+   "site": {
+    "emails": [
+     {
+      "address": "info@beispiel-metall.example",
+      "page": "https://www.beispiel-metall.example/impressum/"
+     }
+    ],
+    "phones": [
+     {
+      "number": "+49 (0) 3600 / 46 77 – 0",
+      "page": "https://www.beispiel-metall.example/impressum/"
+     }
+    ],
+    "read": "2026-12-23"
+   }
+  },
+  {
+   "id": "0002",
+   "name": "Hotel",
+   "category": "hotel",
+   "website": "https://hotel.example",
+   "own_site": true,
+   "listed_email": null,
+   "listed_phone": null,
+   "address": null,
+   "city": null,
+   "region": null,
+   "country": "GB",
+   "locations": 1,
+   "confidence": 0.8,
+   "sources": [
+    "meta"
+   ],
+   "site": {
+    "emails": [
+     {
+      "address": "stay@hotel.example",
+      "page": "https://hotel.example/contact"
+     }
+    ],
+    "phones": [
+     {
+      "number": "01803 555 225",
+      "page": "https://hotel.example/contact"
+     }
+    ],
+    "read": "2026-12-22"
+   }
+  },
+  {
+   "id": "0003",
+   "name": "Erosion Control",
+   "category": "hotel",
+   "website": "https://www.erosion.example/",
+   "own_site": true,
+   "listed_email": null,
+   "listed_phone": null,
+   "address": null,
+   "city": null,
+   "region": null,
+   "country": "CA",
+   "locations": 1,
+   "confidence": 0.8,
+   "sources": [
+    "meta"
+   ],
+   "site": {
+    "emails": [
+     {
+      "address": "office@erosion.example",
+      "page": "https://www.erosion.example/"
+     }
+    ],
+    "phones": [
+     {
+      "number": "4035550022",
+      "page": "https://www.erosion.example/"
+     }
+    ],
+    "read": "2026-12-23"
+   }
+  },
+  {
+   "id": "0004",
+   "name": "Not Read",
+   "category": "hotel",
+   "website": "https://not-read.example/",
+   "own_site": true,
+   "listed_email": null,
+   "listed_phone": null,
+   "address": null,
+   "city": null,
+   "region": null,
+   "country": "GB",
+   "locations": 1,
+   "confidence": 0.8,
+   "sources": [
+    "meta"
+   ],
+   "site": null
+  }
+ ]
+}

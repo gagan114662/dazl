@@ -16,6 +16,15 @@ test('followupAsk: follow-ups on asks for nothing', () => {
   assert.equal(followupAsk({ enabled: true, account: null }), 'none')
 })
 
+// #2037: where automatic sending is not available (the beta) there is no switch to ask for and nothing to connect for, and a
+// follow-ups setting saved on before the beta does not run either.
+test('followupAsk: automatic sending not available says so, whatever the switch or the connection', () => {
+  assert.equal(followupAsk({ enabled: true, account: 'owner@seller.example', hold: 'not_available' }), 'unavailable')
+  assert.equal(followupAsk({ enabled: false, account: 'owner@seller.example', hold: 'not_available' }), 'unavailable')
+  assert.equal(followupAsk({ enabled: false, account: null, hold: 'not_available' }), 'unavailable')
+  assert.equal(followupAsk({ enabled: false, account: 'owner@seller.example', hold: 'followups_off' }), 'switch')
+})
+
 test('emptyLeadsMessage: done scan with fit-hidden leads says so instead of "no leads"', () => {
   assert.equal(emptyLeadsMessage('done', 0, 2), 'The scan found nothing above your fit bar - 2 lower-fit leads are hidden below.')
   assert.equal(emptyLeadsMessage('done', 0, 1), 'The scan found nothing above your fit bar - 1 lower-fit lead is hidden below.')

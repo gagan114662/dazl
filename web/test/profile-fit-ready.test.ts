@@ -119,9 +119,7 @@ test('the server counts read the qualify grade, so a profile fit is Ready in the
   assert.equal(states().get('L2'), 'research')
   enr('L1', 'qualification', 'MATCH 98/100: Privately owned and locally grown', 'Qualified against your customer profile', 'https://embrace.example/')
   enr('L2', 'qualification', 'MATCH 84/100: three clinics', 'Qualified against your customer profile', 'https://northwind.example/')
-  assert.equal(states().get('L1'), 'ready_email', 'the graded clinic has a routing-checked company inbox')
-  db.prepare("DELETE FROM lead_enrichments WHERE lead_id = 'L1' AND kind = 'email'").run()
-  assert.equal(states().get('L1'), 'ready_linkedin')
+  assert.equal(states().get('L1'), 'ready_linkedin', '#2606: the routing-checked shared inbox never makes it Ready by email; the founder\'s LinkedIn does')
   assert.equal(states().get('L2'), 'ready_email')
   // another workspace's grade is never read
   db.prepare("UPDATE lead_enrichments SET tenant_id = 'B' WHERE kind = 'qualification'").run()

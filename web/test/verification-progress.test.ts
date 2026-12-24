@@ -2,6 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { verifyDiscoveredBuyers } from '../lib/search/hermes-verify.ts'
 import type { CheckedLead } from '../lib/discover/check.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
+
 const url='https://buyer.example/about'
 const profile={url:'https://www.linkedin.com/in/dana-ruiz',title:'Dana Ruiz - Office Manager - Buyer Offices',text:null,page_age:null}
 const quote='Runs weekly catered breakfasts for forty office staff.'

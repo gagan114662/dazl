@@ -37,6 +37,8 @@ SCHEMAS = {
         'location': TEXT, 'search_queries': TEXTS,
         'buyer_kind': {'type': 'string', 'enum': ['organisations', 'individuals', 'both']}, 'request_queries': TEXTS,
         'rival_types': TEXTS, 'local_queries': TEXTS,
+        # Which kinds of buying signal the brief asks for, each as the brief's own words or null (web/lib/discover/request-reading.ts).
+        'signal_kinds': object_schema({'hiring': NULLABLE_TEXT, 'new_leader': NULLABLE_TEXT, 'company_event': NULLABLE_TEXT, 'pain_post': NULLABLE_TEXT}),
     }),
     'buyer_venues': object_schema({
         'venues': {'type': 'array', 'items': object_schema({'name': TEXT, 'domain': TEXT, 'kind': TEXT, 'search_query': TEXT, 'listing_url': NULLABLE_TEXT})},
@@ -85,6 +87,10 @@ SCHEMAS = {
     'buyer_market_wording': object_schema({'markets': {'type': 'array', 'items': object_schema({'country': TEXT, 'translated': NULLABLE_TEXT, 'queries': TEXTS})}}),
     # Which names in a numbered list are one organisation at one premises: groups of the list's numbers.
     'buyer_same_places': object_schema({'groups': {'type': 'array', 'items': {'type': 'array', 'items': {'type': 'integer'}}}}),
+    # The people a company's own pages print (web/lib/search/team-read.ts), several companies to a question, on the small model.
+    # No schema: its prompt states the answer's shape and the app checks every field against the company's pages. Held to a
+    # schema, the small model wrote about three times slower, and calls asked at once waited for each other (Dec 2026).
+    'buyer_team_read': None,
     'buyer_verification': object_schema({key: NULLABLE_TEXT for key in (
         'domain', 'signal', 'signal_date', 'evidence_url', 'evidence_quote',
         'person', 'title', 'person_source_url', 'email', 'email_source_url', 'linkedin_url',
@@ -147,7 +153,7 @@ def complete_once(payload, *, resolve, build, kwargs_for):
         # Enforce the transport boundary even if the native compatibility adapter changes.
         if kwargs.get('max_tokens') != tokens or kwargs.get('tools') or kwargs.get('thinking'):
             raise InvalidCompletion('unbounded_completion')
-        if kind is not None:
+        if SCHEMAS.get(kind) is not None:
             import json
             schema = SCHEMAS[kind]
             if len(json.dumps(schema).encode('utf-8')) > SCHEMA_MAX_BYTES:
@@ -403,7 +409,7 @@ def codex_complete(payload, *, run=None, environ=None):
         research = kind in ('buyer_research_turn', 'buyer_qualify')
         if research:
             command.append('--json')
-        if kind is not None:
+        if SCHEMAS.get(kind) is not None:
             schema = os.path.join(work, 'schema.json')
             with open(schema, 'w') as f:
                 json.dump(SCHEMAS[kind], f)
@@ -436,7 +442,8 @@ def codex_complete(payload, *, run=None, environ=None):
         print('codex_failed exit=%d reason=%s' % (done.returncode, 'limit' if limited else 'unavailable'), file=sys.stderr, flush=True)
         raise CodexFailed(429 if limited else 502)
     text = _research_message(done.stdout) if research else (done.stdout or '').strip()
-    if kind is not None:
+    # A kind with a schema answers one JSON object; a team read answers in lines (web/lib/search/team-read.ts).
+    if SCHEMAS.get(kind) is not None:
         try:
             if not isinstance(json.loads(text), dict):
                 raise ValueError
@@ -492,11 +499,14 @@ def claude_code_complete(payload, *, run=None, environ=None, now=None):
     kind = payload.get('response_kind')
     if kind is not None and (not isinstance(kind, str) or kind not in SCHEMAS):
         raise ValueError('unsupported_response_kind')
-    command = claude_command(environ) + ['-p', '--model', environ.get('DAZL_CLAUDE_CODE_MODEL') or CLAUDE_CODE_MODEL, '--effort', 'low',
+    # A team read is answered by the small model it names; every other kind as before.
+    named = payload.get('model', MODEL)
+    model = named if kind == 'buyer_team_read' and named != MODEL else environ.get('DAZL_CLAUDE_CODE_MODEL') or CLAUDE_CODE_MODEL
+    command = claude_command(environ) + ['-p', '--model', model, '--effort', 'low',
         '--restricted', '--safe-mode', '--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands', '--no-chrome',
         '--no-session-persistence', '--permission-mode', 'dontAsk', '--permission-prompts', 'none', '--tools', '',
         '--system-prompt', CLAUDE_CODE_SYSTEM, '--output-format', 'stream-json', '--verbose']
-    if kind is not None:
+    if SCHEMAS.get(kind) is not None:
         command += ['--json-schema', json.dumps(SCHEMAS[kind])]
     # Only PATH and HOME reach it: never the gateway's token or another login's directory.
     env = {'PATH': environ.get('PATH', '/usr/bin:/bin'), 'HOME': environ.get('HOME', '')}
@@ -537,7 +547,7 @@ def claude_code_complete(payload, *, run=None, environ=None, now=None):
         raise ClaudeFailed(502)
     usage = result.get('usage') if isinstance(result.get('usage'), dict) else {}
     models = list(result.get('modelUsage') or {})
-    return {'response': text, 'model': models[0] if models else CLAUDE_CODE_MODEL,
+    return {'response': text, 'model': models[0] if models else model,
             'usage': {'input_tokens': int(usage.get('input_tokens') or 0), 'output_tokens': int(usage.get('output_tokens') or 0)}, 'stop_reason': 'end_turn'}
 
 
@@ -785,7 +795,7 @@ def create_app(token, complete=None, codex=None, codex_ready=None, plans=None):
             return web.json_response({'error': 'unauthorized'}, status=401)
         return await handler(request)
     async def health(_request):
-        return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0, 'structured_outputs': True, 'schema_max_bytes': SCHEMA_MAX_BYTES, 'competitive_scope': 'end-buyer-v1', 'qualify': 'v1', 'company_kinds': 'v1', 'market_wording': 'v1', 'subscription_auth': subscription_auth, 'prompt_cache': True, 'models': list(MODELS), 'codex_test': codex_test, 'plan_handover': plans_ready, 'claude_code': claude_code, 'plans_spent_until': ledger.snapshot(), 'admission': counts, 'draining': drain.draining})
+        return web.json_response({'completion_contract': CONTRACT, 'model': MODEL, 'max_tokens': MAX_TOKENS, 'tool_calls': False, 'retries': 0, 'structured_outputs': True, 'schema_max_bytes': SCHEMA_MAX_BYTES, 'competitive_scope': 'end-buyer-v1', 'qualify': 'v1', 'company_kinds': 'v1', 'market_wording': 'v1', 'team_read': 'v1', 'subscription_auth': subscription_auth, 'prompt_cache': True, 'models': list(MODELS), 'codex_test': codex_test, 'plan_handover': plans_ready, 'claude_code': claude_code, 'plans_spent_until': ledger.snapshot(), 'admission': counts, 'draining': drain.draining})
     async def analyze(request):
         nonlocal admitted
         loop = asyncio.get_running_loop()

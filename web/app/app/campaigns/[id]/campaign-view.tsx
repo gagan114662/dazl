@@ -64,7 +64,7 @@ export default function CampaignView({ id }: { id: string }) {
         {/* the restated run replaces the detail when every lead is rejected or research only: the cause is then shown on its own line */}
         {!run.detail?.includes('Partial: ') && <PartialMark cause={run.partial} className="mb-1" />}</>
       })()}
-      <p className="text-[#555] text-sm mb-6">Review, approve, draft and send on <Link className="underline" href={`/app/leads?job_id=${id}`}>Leads</Link> and <Link className="underline" href={`/app/outreach?job_id=${id}`}>Outreach</Link>; this page only shows where each lead stands. Sent is not delivered.</p>
+      <p className="text-[#555] text-sm mb-6">Review leads and write messages on <Link className="underline" href={`/app/leads?job_id=${id}`}>Leads</Link>, then approve and send them on <Link className="underline" href={`/app/outreach?job_id=${id}`}>Outreach</Link>; this page only shows where each lead stands. Sent is not delivered.</p>
 
       <h2 className="text-lg font-semibold mb-2">Leads</h2>
       {counts && job && typeof job === 'object' && effectiveStatus(job) === 'done' && <CompanyFirstResultSummary counts={counts} />}
@@ -87,7 +87,7 @@ export default function CampaignView({ id }: { id: string }) {
       <h2 className="text-lg font-semibold mb-2">Drafts and sends</h2>
       {msgs === 'failed' || leads === 'failed' ? <p className="text-sm" role="alert" data-testid="messages-unavailable">Could not load this campaign&apos;s emails. Refresh to retry.</p>
         : mine === null ? <p className="text-sm text-[#555]">Loading emails...</p>
-        : mine.length === 0 ? <p className="text-sm text-[#555]">{counts === null ? 'No sent history for this campaign.' : <>No drafts yet. Approve a lead on <Link className="underline" href={`/app/leads?job_id=${id}`}>Leads</Link> to draft one.</>}</p>
+        : mine.length === 0 ? <p className="text-sm text-[#555]">{counts === null ? 'No sent history for this campaign.' : <>No drafts yet. Write a message to a lead on <Link className="underline" href={`/app/leads?job_id=${id}`}>Leads</Link> to draft one.</>}</p>
         : <ul className="card divide-y divide-black/10" aria-label="Campaign emails">
           {mine.map(m => <li key={m.id} className="p-3 text-sm flex items-center justify-between gap-3" data-testid="campaign-email">
             <span className="min-w-0 truncate">{m.to_email} - {m.subject}</span>

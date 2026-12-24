@@ -7,8 +7,8 @@
 //
 // How the code holds it:
 //   - cadence: the repeat dazl creates for a new account's first play (lib/play-repeat.ts) runs every DAY_S; a watch made
-//     by hand ("Watch this weekly") keeps WEEK_S. Which one a watch is comes from lib/play-funding.ts isFirstPlayRepeat
-//     (its only job older than the watch), so no column or migration is needed.
+//     by hand ("Watch this weekly") keeps WEEK_S unless DAZL_DAILY_RUNS=1 (below). Which one a watch is comes from
+//     lib/play-funding.ts isFirstPlayRepeat (its only job older than the watch), so no column or migration is needed.
 //   - free plan, 1 scan a day: a scheduled run or a "Find leads now" of that repeat does not start when the account has
 //     already started a scan this UTC day (any scan: a search in Leads, a play run, trial-funded or not, failed or not:
 //     a hard cap, so a failed run is not followed by a second one the same day). It is checked inside the transaction that would create
@@ -24,6 +24,14 @@
 //     trial caps (3 trial scans per account, $ per account, global daily) are unchanged and still apply on top: a repeat
 //     with no key of its own stops when the free searches are used (paused 'trial_used').
 //   - paid plans: no daily cap here; their monthly quota (lib/plans.ts readScanQuota) is the limit, as before.
+//
+// #2591 row 3 (owner, 2026-12-23: "fresh leads arrive daily with no click", off by default until its check passes): with
+// DAZL_DAILY_RUNS=1, and only that exact value, every saved play repeats every DAY_S, not only the first play's repeat.
+// Every daily play is then under the free plan's one search a day, and a run the cap skips moves to the START of the next
+// UTC day rather than the same time tomorrow: with two or more daily plays the one due earliest in the day would
+// otherwise take the search every day and the others would never run. The scheduler takes plays due at the same moment
+// least recently run first (lib/watch.ts runDueWatches), so skipped plays take turns. Funding is unchanged: a play
+// saved by hand still never runs on the free trial. Unset, nothing here changes.
 import type { Db, Tx, TxBody } from './db/client.ts'
 import { readPlan } from './plans.ts'
 import { recordTx } from './audit.ts'
@@ -35,8 +43,11 @@ export const FREE_RUN_MAX_USD = 0.3
 export const PLAY_SKIPPED = 'play.run_skipped'
 export const SKIP_DAILY_CAP = 'free_daily_cap'
 
-// How often a watch repeats: the first play's automatic repeat every day, any other watch every week.
-export const watchIntervalS = (auto: boolean): number => auto ? DAY_S : WEEK_S
+export const dailyRunsOn = (env: Record<string, string | undefined> = process.env): boolean => env.DAZL_DAILY_RUNS === '1'
+
+// How often a watch repeats: the first play's automatic repeat every day, any other watch every week (every day too
+// with DAZL_DAILY_RUNS=1).
+export const watchIntervalS = (auto: boolean, env: Record<string, string | undefined> = process.env): number => auto || dailyRunsOn(env) ? DAY_S : WEEK_S
 
 export const utcDayStart = (now: number): number => Math.floor(now / DAY_S) * DAY_S
 // A skipped run's next time: the same time of day, on the first UTC day after `now`'s.
@@ -52,9 +63,9 @@ export function* scansTodayStep(t: Tx, userId: string, now: number): TxBody<numb
   return Number((yield* t.get<{ n: number }>(SCANS_TODAY_SQL, [userId, utcDayStart(now)]))!.n)
 }
 
-// Whether the free plan's daily cap applies to this account's run of its first play's repeat. Paid plans: never.
-export async function freeCapApplies(db: Db, userId: string, auto: boolean): Promise<boolean> {
-  return auto && (await readPlan(db, userId)) === 'free'
+// Whether the free plan's daily cap applies to this account's run of a play: any play that repeats daily. Paid plans: never.
+export async function freeCapApplies(db: Db, userId: string, auto: boolean, env: Record<string, string | undefined> = process.env): Promise<boolean> {
+  return watchIntervalS(auto, env) === DAY_S && (await readPlan(db, userId)) === 'free'
 }
 
 // The run budget a capped run carries: the play's own controls, with max_usd at most FREE_RUN_MAX_USD. A stored budget
@@ -70,8 +81,8 @@ export function cappedRunBudget(stored: string | null | undefined): string {
 
 // Inside the scheduler's transaction (fenced, under the admission lock): move the due run to the next day and record why,
 // only while the watch is still the due one this tick read. Returns whether it was skipped.
-export function* skipWatchRunStep(t: Tx, w: { id: string; user_id: string; next_run_at: number }, now: number): TxBody<boolean> {
-  const next = nextDayRun(Number(w.next_run_at), now)
+export function* skipWatchRunStep(t: Tx, w: { id: string; user_id: string; next_run_at: number }, now: number, env: Record<string, string | undefined> = process.env): TxBody<boolean> {
+  const next = dailyRunsOn(env) ? utcDayStart(now) + DAY_S : nextDayRun(Number(w.next_run_at), now)
   const r = yield* t.run('UPDATE watches SET next_run_at = ? WHERE id = ? AND user_id = ? AND active = 1 AND next_run_at = ?', [next, w.id, w.user_id, w.next_run_at])
   if (r.changes !== 1) return false
   // decision 'denied': the plan's daily cap refused the run (the event records a refusal, as audit.ts's refusals do)

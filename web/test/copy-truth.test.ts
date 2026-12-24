@@ -24,12 +24,14 @@ test('copy matches behaviour: Autopilot is not offered in the beta (#1428), no "
   for (const p of ['app/app/seo/brief-panel.tsx', 'app/app/seo/newsjack-panel.tsx']) assert.match(read(p), /markdownToPlain\(/, p)
 })
 
-test('homepage claims match behaviour (Instinct #326, #1042, #1428): example demo labelled, first play daily, unconfirmed leads set aside not dropped, free beta only', () => {
+test('homepage claims match behaviour (Instinct #326, #1042, #1428): example demo labelled, first play daily, unconfirmed leads set aside not dropped, free beta only', async () => {
   const page = read('app/page.tsx'); const demo = read('app/landing-demo.tsx')
   // #1042 (decision 2026-11-12): the first play's automatic repeat code runs every day (lib/play-repeat.ts,
-  // lib/play-cadence.ts); a play saved by hand still runs weekly. That lib behaviour is unchanged here.
+  // lib/play-cadence.ts); a play saved by hand still runs weekly while DAZL_DAILY_RUNS is off (#2591 row 3).
   assert.match(read('lib/play-cadence.ts'), /DAY_S = 86400/)
-  assert.match(read('lib/play-cadence.ts'), /watchIntervalS = \(auto: boolean\): number => auto \? DAY_S : WEEK_S/)
+  const { watchIntervalS } = await import('../lib/play-cadence.ts')
+  assert.equal(watchIntervalS(true, {}), 86400)
+  assert.equal(watchIntervalS(false, {}), 7 * 86400)
   assert.match(read('lib/play-repeat.ts'), /REPEAT_INTERVAL_S = DAY_S/)
   // #1713 (Quest on prod 2026-11-25): new plays show "Ran once, does not repeat", so the landing page must not
   // promise a re-run cadence at all; the automatic repeat feature stays with #1593.
