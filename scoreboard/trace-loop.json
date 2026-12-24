@@ -1,0 +1,6 @@
+{
+  "dataset": "dazl-trace-loop",
+  "version": 1,
+  "description": "The two searches run on every release in the trace loop (AGENTS.md, The loop).",
+  "requests": ["Dental clinics in Oakville", "Series A SaaS companies in Toronto that are hiring"]
+}

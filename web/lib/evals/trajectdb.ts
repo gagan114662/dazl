@@ -7,6 +7,8 @@
 // copied: redaction (capture.ts) learns names only from model replies and saved leads, so a name in the request of a search that
 // failed early is still in it. The root span carries an id derived from the request instead, so the runs of one request can be
 // grouped.
+// Each accepted lead adds a lead.readiness row (Ready or not, its route, whether it is dated, why not Ready), and the root carries the
+// search's six scores (searchScores), so TrajectDB shows where a search loses companies: proposed -> accepted -> named -> reachable -> Ready.
 import { createHash } from 'node:crypto'
 import type { Span, Trace } from './trace.ts'
 
@@ -20,6 +22,9 @@ export interface OtlpSpan {
 export const SERVICE = 'dazl-scan'
 
 const hex = (s: string, n: number) => createHash('sha256').update(s).digest('hex').slice(0, n)
+// The TrajectDB trace of a stored trace, and the id every run of one request shares (the loop's dataset items carry it too).
+export const traceIdOf = (id: string): string => hex(`dazl.scan_trace:${id}`, 32)
+export const requestGroup = (request: string): string | undefined => request.trim() ? hex(request.trim().toLowerCase(), 12) : undefined
 const obj = (v: unknown): Record<string, unknown> => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {}
 const int = (v: unknown): number | null => typeof v === 'number' && Number.isSafeInteger(v) ? v : null
 // A value that is one of the code's own words (a stage, a reason, a proof state), never free text.
@@ -79,7 +84,7 @@ function stepFields(s: Span): Record<string, string | number | boolean | null | 
 // The fate of each company a search looked at, from its run report (lib/scan/run-report.ts): `verified`, `review:<reason>`,
 // `dropped:<reason>`. Copied as the website's host, the decision and the reason's own code; never a name or free text.
 export function decisionSpans(t: Trace, decisions: readonly { url?: string; fate?: string }[], endNs: string): OtlpSpan[] {
-  const traceId = hex(`dazl.scan_trace:${t.id}`, 32), rootId = hex(`${t.id}:root`, 16)
+  const traceId = traceIdOf(t.id), rootId = hex(`${t.id}:root`, 16)
   // The report holds what was ruled out; the leads the search kept, or held for review, are in its own output.
   const kept = ((t.output?.leads ?? []) as readonly { source_url?: string; review_reason?: string | null }[])
     .map((l, i) => ({ id: `kept:${i}`, url: l.source_url, fate: l.review_reason ? `review:${l.review_reason}` : 'verified' }))
@@ -100,7 +105,7 @@ export function decisionSpans(t: Trace, decisions: readonly { url?: string; fate
 
 export function trajectSpans(row: TraceRow & { decisions?: readonly { url?: string; fate?: string }[] }, t: Trace): OtlpSpan[] {
   if (!t.synthetic && !t.redacted) throw new Error('trajectdb: refusing an unredacted trace of a real run')
-  const traceId = hex(`dazl.scan_trace:${t.id}`, 32), rootId = hex(`${t.id}:root`, 16)
+  const traceId = traceIdOf(t.id), rootId = hex(`${t.id}:root`, 16)
   const startMs = Date.parse(t.started_at)
   if (!Number.isFinite(startMs)) throw new Error('trajectdb: trace has no start time')
   const ns = (ms: number) => ((BigInt(Math.round(startMs)) + BigInt(Math.max(0, Math.round(ms)))) * BigInt(1_000_000)).toString()
@@ -121,15 +126,56 @@ export function trajectSpans(row: TraceRow & { decisions?: readonly { url?: stri
     traceId, spanId: rootId, name: t.path, kind: 1, startTimeUnixNano: ns(0), endTimeUnixNano: ns(endMs),
     attributes: attrs({
       'fi.trace.name': t.path, 'session.id': row.job_id, 'dazl.attempt': row.attempt, 'dazl.trace_id': t.id,
-      'trajectdb.rollout_group_id': request ? hex(request.trim().toLowerCase(), 12) : undefined,
+      'trajectdb.rollout_group_id': requestGroup(request),
       'deployment.environment': code(t.agent.label), 'service.version': t.agent.commit && /^[0-9a-f]{7,64}$/.test(t.agent.commit) ? t.agent.commit : undefined, 'dazl.outcome': code(t.output?.status),
-      'dazl.leads': t.output ? t.output.leads.length : undefined, 'dazl.steps': t.spans.length, 'dazl.failed_steps': failed,
+      'dazl.leads': t.output ? t.output.leads.length : undefined, 'dazl.steps': t.spans.length,
+      ...Object.fromEntries(Object.entries(searchScores(t)).map(([k, v]) => [`dazl.${k}`, v])),
       'dazl.cost_usd': priced.length ? priced.reduce((a, s) => a + (s.cost_usd as number), 0) : undefined, 'dazl.cost_complete': models.length ? priced.length === models.length : undefined,
       'dazl.capture_complete': (t.capture?.complete ?? true) && t.spans.length > 0, 'gen_ai.operation.name': 'invoke_agent', // no steps recorded = steps missing
     }),
     status: failed && !t.spans.some(s => !s.error) ? { code: 2, message: 'every_step_failed' } : t.output?.status === 'failed' || t.output?.status === 'threw' ? { code: 2, message: t.output.status } : { code: 1 },
   }
-  return [root, ...steps, ...decisionSpans(t, row.decisions ?? [], root.endTimeUnixNano)]
+  return [root, ...steps, ...decisionSpans(t, row.decisions ?? [], root.endTimeUnixNano), ...readinessSpans(t, root.endTimeUnixNano)]
+}
+
+// The leads a search accepted: the ones it kept with no reason to review them, as decisionSpans calls them.
+const accepted = (t: Trace) => (t.output?.leads ?? []).map((l, i) => ({ l, i })).filter(({ l }) => !l.review_reason)
+
+// One row per accepted lead whose readiness the trace holds, a child of that lead's decision: codes and booleans only.
+export function readinessSpans(t: Trace, endNs: string): OtlpSpan[] {
+  const traceId = traceIdOf(t.id)
+  return accepted(t).flatMap(({ l, i }) => {
+    const r = l.readiness
+    if (!r) return []
+    return [{
+      traceId, spanId: hex(`${t.id}:readiness:${i}`, 16), parentSpanId: hex(`${t.id}:kept:${i}`, 16), name: 'lead.readiness', kind: 3, startTimeUnixNano: endNs, endTimeUnixNano: endNs,
+      attributes: attrs({ 'url.domain': host(l.source_url), 'dazl.ready': r.ready === true, 'dazl.route': code(r.route) ?? 'unknown',
+        'dazl.has_date': r.has_date === true, 'dazl.named': r.named === true, 'dazl.reason': r.ready ? undefined : code(r.reason) ?? 'other', 'dazl.trace_id': t.id, 'service.name': SERVICE }),
+      status: { code: 1 },
+    }]
+  })
+}
+
+// The loop's scores for one search (AGENTS.md, "The loop"). A score whose input the trace does not hold is 'unknown', never 0:
+// leads dropped to fit the store, an accepted lead with no readiness (a trace stored before readiness was recorded), no steps
+// recorded, or fewer than 30 accepted leads. Rates are of accepted leads; reachable means any route but none. minutes_to_30_leads
+// runs from the start of the run attempt to the save of its 30th accepted lead.
+export type Score = number | 'unknown'
+export interface SearchScores { ready_count: Score; accepted_count: Score; named_person_rate: Score; reachable_rate: Score; minutes_to_30_leads: Score; failed_steps: Score }
+const U = 'unknown' as const
+export function searchScores(t: Trace): SearchScores {
+  const leads = t.output && !t.capture?.leads_omitted ? accepted(t).map(({ l }) => l) : null
+  const read = leads?.every(l => l.readiness) ? leads.map(l => l.readiness!) : null
+  const rate = (has: (r: NonNullable<typeof read>[number]) => boolean): Score => read?.length ? Math.round(read.filter(has).length / read.length * 1000) / 1000 : U
+  const saved = leads && leads.length >= 30 && leads.every(l => typeof l.saved_at === 'number') ? leads.map(l => l.saved_at as number).sort((a, b) => a - b)[29] * 1000 - Date.parse(t.started_at) : NaN
+  return {
+    ready_count: read ? read.filter(r => r.ready).length : U,
+    accepted_count: leads ? leads.length : U,
+    named_person_rate: rate(r => r.named),
+    reachable_rate: rate(r => r.route !== 'none'),
+    minutes_to_30_leads: Number.isFinite(saved) && saved >= 0 ? Math.round(saved / 6_000) / 10 : U,
+    failed_steps: t.spans.length ? t.spans.filter(s => s.error).length : U,
+  }
 }
 
 // One OTLP/JSON export request (POST /v1/traces) for these spans.
