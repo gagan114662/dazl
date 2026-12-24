@@ -141,7 +141,7 @@ test('#2012 Home and Campaigns explain missing mailbox proof without counting an
   assert.equal(j.split?.opportunities.length, 0)
   assert.equal(j.line, '0 opportunities. 2 leads have proof but no confirmed work email.')
   const campaign = listCampaigns(db, T)[0]
-  assert.equal(campaign.next.label, 'Approve 1 lead to draft emails')
+  assert.equal(campaign.next.label, 'Write a message to 1 lead')
   assert.deepEqual(campaign.contact, { withContact: 0, readyWithContact: 0, draftable: 1 })
 })
 
