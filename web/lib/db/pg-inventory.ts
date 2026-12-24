@@ -40,6 +40,7 @@ export const LOCKS: { id: string; re: RegExp; note: string }[] = [
 // Every module-level Map/Set, reviewed: what it holds and whether two instances need to share it. A new one fails
 // test/pg-inventory.test.ts until it is classified here.
 export const STATE_NOTES: Record<string, { share: 'must share' | 'safe to lose' | 'constant' ; note: string }> = {
+  'lib/search/market-sources.ts:displayNames': { share: 'safe to lose', note: 'country-name formatters per language, rebuilt on demand' },
   'lib/search/market-sources.ts:patterns': { share: 'safe to lose', note: 'compiled regular expressions, rebuilt on demand' },
   'lib/ops/model-credential.ts:pending': { share: 'safe to lose', note: 'what the model provider answered this process\'s calls in the last 2 s, per store, waiting for the timer that writes it to work_queue_meta for the deep health check (GetFoolish/dazl-qa#31); emptied by every write; losing it on exit drops at most those seconds of a count, and each instance writes its own to the shared table' },
   'lib/scan/failure-report.ts:reported': { share: 'safe to lose', note: 'which failed job+attempt pairs this process already reported, so each is reported once (GetFoolish/dazl-qa#32); bounded; losing it on restart, or a second instance not seeing it, can only repeat one report, never drop one or change a scan' },
