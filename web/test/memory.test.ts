@@ -197,7 +197,7 @@ test('#1710 rewriting cannot put a workspace name or old profile audience back i
         research: async () => assert.fail('unexpected research request'),
         complete: async (_key, input) => {
           prompt = input
-          return 'Subject: Quick question\n\nHi Alex,\n\n' + pitch + '\n\nOpen to a quick chat?\n\nThanks,'
+          return 'Subject: Quick question\n\nHi there,\n\n' + pitch + '\n\nOpen to a quick chat?\n\nThanks,'
         },
       }
       const result = await polishDraft(db, 'A', id, 'dazl', { master, providers: { anthropic: provider } })
