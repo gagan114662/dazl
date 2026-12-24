@@ -19,3 +19,12 @@ test('an unknown buyer name is researched through observed employer-and-role Lin
  const queries=contact.buyerContactQueries('Buyer Offices','buyer.example',null,['Facilities Manager'])
  assert.ok(queries.some(q=>q.includes('site:linkedin.com/in')&&q.includes('Buyer Offices')&&q.includes('Facilities Manager')))
 })
+// #2670: most named people in the issue's own dental search are printed "Dr. <first> <last>", and the search asked only for dr@.
+test('a name printed with a title is asked for by its own first name, and as printed with the title',()=>{
+ const addresses=(person:string)=>contact.buyerContactQueries('Lakeshore Family Clinic','lakeshoreclinic.example',person,['Office Manager'])
+  .filter(q=>q.includes('@')).flatMap(q=>[...q.matchAll(/"([^"@]+)@lakeshoreclinic\.example"/g)].map(m=>m[1]))
+ assert.deepEqual(addresses('Dr. Amira Haddad'),['amira.haddad','ahaddad','amirahaddad','amira','dr.haddad','drhaddad'])
+ assert.deepEqual(addresses('Prof. Dr. Amira Haddad'),['amira.haddad','ahaddad','amirahaddad','amira','dr.haddad','drhaddad'])
+ assert.deepEqual(addresses('Dr. Haddad'),['dr.haddad','drhaddad'])
+ assert.deepEqual(addresses('Dana María Ruiz'),['dana.ruiz','druiz','danaruiz','dana'])
+})
