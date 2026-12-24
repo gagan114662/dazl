@@ -87,7 +87,7 @@ export default function CampaignView({ id }: { id: string }) {
       <h2 className="text-lg font-semibold mb-2">Drafts and sends</h2>
       {msgs === 'failed' || leads === 'failed' ? <p className="text-sm" role="alert" data-testid="messages-unavailable">Could not load this campaign&apos;s emails. Refresh to retry.</p>
         : mine === null ? <p className="text-sm text-[#555]">Loading emails...</p>
-        : mine.length === 0 ? <p className="text-sm text-[#555]">{counts === null ? 'No sent history for this campaign.' : <>No drafts yet. Approve a lead on <Link className="underline" href={`/app/leads?job_id=${id}`}>Leads</Link> to draft one.</>}</p>
+        : mine.length === 0 ? <p className="text-sm text-[#555]">{counts === null ? 'No sent history for this campaign.' : <>No drafts yet. Write a message to a lead on <Link className="underline" href={`/app/leads?job_id=${id}`}>Leads</Link> to draft one.</>}</p>
         : <ul className="card divide-y divide-black/10" aria-label="Campaign emails">
           {mine.map(m => <li key={m.id} className="p-3 text-sm flex items-center justify-between gap-3" data-testid="campaign-email">
             <span className="min-w-0 truncate">{m.to_email} - {m.subject}</span>

@@ -266,7 +266,7 @@ export function nextAction(c: Omit<Campaign, 'next'>, undrafted: number, posts =
   if (c.reply.interested > 0) return { label: `Answer ${plural(c.reply.interested, 'interested reply', 'interested replies')}`, href: '/app/inbox' }
   // Every lead this search found has been rejected: none passed, whatever the scan recorded when it finished.
   if (c.discovery.leads > 0 && c.qualification.rejected >= c.discovery.leads) return { label: 'None passed: every lead was rejected. Try a broader search', href: '/app/leads' }
-  if (undrafted > 0) return { label: `Approve ${plural(undrafted, 'lead', 'leads')} to draft emails`, href: leadsHref }
+  if (undrafted > 0) return { label: `Write a message to ${plural(undrafted, 'lead', 'leads')}`, href: leadsHref }
   // The person can still be reached manually on LinkedIn (#1583).
   // dazl opens the profile; the user sends the message.
   const linkedin = c.contact.linkedinOnly ?? c.qualification.discover?.ready_linkedin ?? 0
