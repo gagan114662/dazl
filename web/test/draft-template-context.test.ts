@@ -120,7 +120,8 @@ test('#1710 the saved draft names the offering, not a target carried from anothe
   try {
     const offer = 'a B2B sales-automation SaaS to small marketing agencies'
     saveMemory(db, 'A', { positioning: 'About dazl: ' + offer })
-    db.prepare("UPDATE leads SET name='Alex Chen', company='MadeThis', evidence_excerpt='MadeThis is hiring two SDRs', event_date='2025-11-12', event_date_proof='page_bound'").run()
+    // #2606: the greeting names Alex only because the draft goes to Alex's own address, never to the shared sales@ inbox setup() gives.
+    db.prepare("UPDATE leads SET name='Alex Chen', contact='alex.chen@buyer.invalid', company='MadeThis', evidence_excerpt='MadeThis is hiring two SDRs', event_date='2025-11-12', event_date_proof='page_bound'").run()
     const id = createDraft(db, 'A', 'one', 'dazl', { manual: true })
     const text = body(db, id)
     assert.match(text, /^Hi Alex,\n\nI saw from the November 12, 2025 posting that MadeThis is hiring two SDRs\./)
