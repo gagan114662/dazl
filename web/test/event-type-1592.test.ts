@@ -13,6 +13,9 @@ import { currentnessHeld, windowHeld } from '../lib/outreach/currentness.ts'
 import { discoverStatesFromRows, discoverStatesForDb, type DiscoverLeadRow, type DiscoverStoredRow } from '../lib/discover/state-db.ts'
 import { sqliteDb } from '../lib/db/client.ts'
 import { routedDomain } from './helpers/mailbox-evidence.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const ago = (days: number) => new Date(Date.now() - days * 86_400_000)
 const iso = (d: Date) => d.toISOString().slice(0, 10)

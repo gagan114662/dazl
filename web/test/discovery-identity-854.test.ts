@@ -1,6 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { answerVenuesAside } from './helpers/venues-aside.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 answerVenuesAside()
 process.env.DAZL_BUYER_FIT_CHECK = '0'

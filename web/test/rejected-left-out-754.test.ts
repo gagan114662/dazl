@@ -16,6 +16,9 @@ import { createQueryJob } from '../lib/scan/store.ts'
 import { rejectedLeftOut, rejectionIdsIn, rejectionWords } from '../lib/scan/rejected-left-out.ts'
 import type { Db } from '../lib/db/client.ts'
 import { ACTIVE_CHUNK, readRejectedLeftOut } from '../lib/scan/rejected-left-out-read.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const recorded = [{ candidates: [
   { company: 'Ridge Studio', fate: 'dropped:previously_rejected:wrong_industry:82d75171dd02ca21f6cf8476' },

@@ -25,10 +25,12 @@ function withoutPlaces(groups: string[], where: string[]): string[] {
   if (!names) return groups
   const places = `(?:${names})(?:(?:\\s*,\\s*(?:and\\s+)?|\\s+(?:and|&)\\s+)(?:${names}))*`
   const after = new RegExp(`(?:\\s+${PLACED}\\s+(?:the\\s+)?${places}|\\s*\\(${places}\\)|\\s*,\\s*${places})\\s*$`, 'iu')
+  // Before a "who ..." clause too. Not "of" or "from": those can say who the people are, not where.
+  const inside = new RegExp(`\\s+(?:(?:based|located|operating|working)\\s+)?(?:in|near|around|across|throughout|within|serving)\\s+(?:the\\s+)?${places}(?=\\s*,?\\s+(?:who|that|which|whose)\\b)`, "giu")
   // Before the group only when an ordinary word follows: "Paris hotels", never the "Paris" of a proper name.
   const before = new RegExp(`^${places}(?:-based)?\\s+(?=\\p{Ll})`, 'u')
   return [...new Set(groups.map(group => {
-    const bare = group.replace(after, '').replace(before, '').trim()
+    const bare = group.replace(after, '').replace(inside, '').replace(before, '').trim()
     return bare.length < 3 ? group : bare === group ? group : bare[0].toUpperCase() + bare.slice(1)
   }))]
 }
@@ -106,7 +108,8 @@ export function welcomeAudience(read: WelcomeRead): { buyers: string; rows: { la
   const buyer = suggestion(read)?.buyer
   if (!buyer) return null
   const rows = [{ label: 'Industry', items: buyer.who.length ? buyer.industries : [] }, { label: 'Size', items: buyer.sizes }, { label: 'Where', items: buyer.where }]
-  return { buyers: join(buyer.who.length ? buyer.who : buyer.industries), rows: rows.filter(r => r.items.length).map(r => ({ label: r.label, text: join(r.items) })) }
+  // Each audience is a phrase of its own with its own "and"s, so they are set apart by a dot, not run together (#2491).
+  return { buyers: (buyer.who.length ? buyer.who : buyer.industries).join(' · '), rows: rows.filter(r => r.items.length).map(r => ({ label: r.label, text: join(r.items) })) }
 }
 
 export function welcomeQuery(read: WelcomeRead): string | null {

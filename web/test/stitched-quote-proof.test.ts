@@ -2,6 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {verifyBuyerEvidence} from '../lib/search/hermes-verify.ts'
 import {isShown,type CheckedLead} from '../lib/discover/check.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
+
 const url='https://lumen.example/about'
 const a='Lumen Properties has 28 agents working across the Oakville region.'
 const b='Lumen Properties was founded in 2020 by Renee Martin.'

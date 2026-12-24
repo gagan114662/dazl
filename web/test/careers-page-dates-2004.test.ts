@@ -8,6 +8,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { checkLead, datesThisPosting, structuredDay } from '../lib/discover/check.ts'
 import type { DiscoveredLead } from '../lib/discover/agent.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const NOW = new Date('2026-11-26T12:00:00Z')
 const PAGE = 'https://careers.example.test/jobs/sales-development-representative'
@@ -106,4 +109,43 @@ test('#2250 a printed vacancy title on a detail page keeps its own typed date wi
   assert.equal((await read({},title,'<h1>Another opening</h1>')).date,null)
   assert.equal((await read({},title,page([JSON.stringify({...record,datePosted:'2026-11-15'})],title))).date,null)
   assert.equal((await read({},title,'','2026-11-07')).date,null)
+})
+
+// #2608 (live funded-SaaS search, 1bba17f1): a job board's posting named its employer with a legal suffix ("<Name> Inc.") and the lead
+// named the company without it, so a posting printed and typed for that very company lost its day.
+test('#2608 a posting whose employer carries a legal suffix the lead leaves out keeps its typed day; a longer name does not', async () => {
+  const title = 'Regional Partnerships Associate'
+  const url = 'https://board.example.test/p/782'
+  const read = (employer: string) => {
+    const record = { '@type': 'JobPosting', title, hiringOrganization: { '@type': 'Organization', name: employer }, datePosted: '2026-11-20' }
+    return checkLead({ ...lead(title, title), evidence_url: url }, [{ url, title, text: 'Northwind\n' + title, page_age: null }],
+      fetchOf('<h1>' + title + '</h1>' + page([JSON.stringify(record)], 'Northwind ' + title)), 5000, NOW)
+  }
+  for (const employer of ['Northwind Inc.', 'Northwind, Inc.', 'Northwind Ltd']) {
+    const same = await read(employer)
+    assert.deepEqual([same.date, same.signal], ['2026-11-20', 'Job posting for ' + title], employer)
+  }
+  for (const employer of ['Northwind Capital Inc.', 'Northwind Labs', 'Contoso Inc.']) assert.equal((await read(employer)).date, null, employer)
+})
+
+// #2608 (live funded-SaaS search, 1bba17f1): a job board printed the posting's day in its text as well as in its typed posting, so the
+// day was read from the text first, the bare title was never bound to its posting, and the title alone (no hiring verb) lost the day.
+test('#2608 a bare vacancy title keeps the day its page prints when the sole posting for this company states the same day', async () => {
+  const title = 'Regional Partnerships Associate'
+  const url = 'https://board.example.test/jobs/regional-partnerships-associate-782'
+  const read = (printed: string, typed = '2026-11-20', employer = 'Northwind Inc.', heading = title) => {
+    const record = { '@type': 'JobPosting', title, url, hiringOrganization: { '@type': 'Organization', name: employer }, datePosted: typed }
+    const visible = 'Northwind\n' + title + '\nPosted ' + printed
+    return checkLead({ ...lead(title, title), evidence_url: url }, [{ url, title, text: visible, page_age: null }],
+      fetchOf('<h1>' + heading + '</h1><p>Posted ' + printed + '</p>' + page([JSON.stringify(record)], 'Northwind ' + title)), 5000, NOW)
+  }
+  const good = await read('November 20, 2026')
+  assert.deepEqual([good.date, good.signal, good.evidence_quote], ['2026-11-20', 'Job posting for ' + title, title])
+  for (const [printed, typed, employer, heading] of [
+    ['November 20, 2026', '2026-11-18', 'Northwind Inc.', title], ['November 20, 2026', '2026-11-20', 'Contoso Inc.', title],
+    ['November 20, 2026', '2026-11-20', 'Northwind Inc.', 'Another opening'],
+  ]) {
+    const other = await read(printed, typed, employer, heading)
+    assert.deepEqual([other.date, other.signal], [null, title], `${typed} ${employer} ${heading}`)
+  }
 })

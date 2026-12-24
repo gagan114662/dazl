@@ -7,6 +7,9 @@ import { saveKey } from '../lib/llm/key-store.ts'
 import { claimKeyedJob, runJob } from '../lib/scan/runner.ts'
 import { createQueryJob } from '../lib/scan/store.ts'
 import { sseEvents, sseResponse } from './helpers/claude-sse.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const model = 'claude-sonnet-5-5'
 const evidenceUrl = 'https://fixture.example/announcement'

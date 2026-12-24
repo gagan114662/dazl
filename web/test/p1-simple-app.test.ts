@@ -46,19 +46,20 @@ test('Settings is three sections: Plan, Account, Connect your email; every other
   assert.deepEqual([...top.matchAll(/<([A-Z]\w+Panel)\b/g)].map(m => m[1]), ['PlanPanel', 'SellsPanel', 'AccountPanel', 'GmailPanel'], 'what shows before anything is opened')
   for (const kept of ['TeamPanel', 'SessionsPanel', 'LifecyclePanel', 'AuditPanel', 'MemoryPanel', 'CompetitorsPanel', 'RepliesPanel', 'AutopilotPanel', 'CrmPanel', 'CalcomPanel', 'EnrichmentPanel', 'UsagePanel', 'AdvancedPanel', 'LinkedInExtensionPanel', 'SearchMarketPanel'])
     assert.equal((page.match(new RegExp('<' + kept + '\\b', 'g')) ?? []).length, 1, kept + ' is still reachable')
-  assert.equal((page.match(/<details className="drawer card mb-4"/g) ?? []).length, 3)
+  // one group in Plan (#2340), two in Account, one in Connect your email
+  assert.equal((page.match(/<details className="drawer card mb-4"/g) ?? []).length, 4)
   assert.equal(/<details[^>]*\bopen\b/.test(page), false, 'groups start closed')
   // a link to a part inside a closed group still lands on it
   assert.match(code('app/app/settings/open-on-hash.tsx'), /group\.open = true/)
   assert.match(page, /<OpenOnHash \/>/)
 })
 
-// The signed-in look is now its own (owner decision 2026-12-12, test/p1-linear-look.test.ts); the home page's tokens stay as they were.
+// The signed-in look is now its own (owner decision 2026-12-12, test/p1-linear-look.test.ts); the public tokens follow the #1601 spec.
 test('the layout file holds spacing only; the look lives in app-linear.css', () => {
   const css = code('app/signed-in-polish.css')
   assert.doesNotMatch(css, /#fff\b|#ffffff|background-color|--canvas|--line\s*:|font-dazl-display/)
   const tokens = read('app/design-tokens.css')
-  for (const [name, value] of [['canvas', '#fdfcf4'], ['ink', '#221d1a'], ['line', '#ddd7cc'], ['surface', '#ffffff']])
+  for (const [name, value] of [['canvas', '#fffff9'], ['ink', '#241e20'], ['line', '#e4e4de'], ['surface', '#ffffff']])
     assert.match(tokens, new RegExp('--color-dazl-' + name + ':\\s*' + value))
 })
 

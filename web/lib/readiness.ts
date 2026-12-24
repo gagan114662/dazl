@@ -118,8 +118,9 @@ export function readinessRows(i: ReadinessInput): Row[] {
     : !i.totals && listFull && !runningNow ? { id: 'scan', label: 'First scan', state: 'unknown', detail: `could not check - only your latest ${JOBS_CAP} scans could be checked`, fix: null }
     : runningNow ? { id: 'scan', label: 'First scan', state: 'todo', detail: 'running now', fix: { kind: 'link', href: '/app/leads', label: 'See progress' } }
     : { id: 'scan', label: 'First scan', state: 'todo', detail: 'no scan has finished yet', fix: { kind: 'link', href: '/app/leads', label: 'Find leads' } }
-  // Reviewed = a lead approved (an email made from it) or rejected. Both reads are capped (the newest 200 emails, the
-  // last 10 campaigns), so finding one proves it, but finding none proves nothing unless the read was complete: then
+  // Reviewed = a lead written into a draft (any email made from it) or rejected. Writing a draft never approves the lead
+  // (#2611); only approving its email in Outreach does. Both reads are capped (the newest 200 emails, the last 10
+  // campaigns), so finding one proves it, but finding none proves nothing unless the read was complete: then
   // the row is "?", never a to-do built on missing history.
   // Completeness is judged on the read as returned (it is capped); test sends are then left out of every count.
   const msgsComplete = !!i.messages && i.messages.length < MESSAGES_CAP
@@ -132,14 +133,14 @@ export function readinessRows(i: ReadinessInput): Row[] {
   const reviewFix: Fix = { kind: 'link', href: latest ? `/app/leads?job_id=${latest.id}` : '/app/leads', label: 'Review leads' }
   const unread = (what: string[]) => `could not check - ${what.join(' and ')}`
   const reviewGap = [!msgs ? 'your emails did not load' : !msgsComplete ? `only your latest ${MESSAGES_CAP} emails could be checked` : '', !camps ? 'your campaigns did not load' : !campsComplete ? `only your latest ${CAMPAIGNS_CAP} searches could be checked` : ''].filter(Boolean)
-  const review: Row = made + campMade + rejected > 0 ? { id: 'review', label: 'Leads reviewed', state: 'done', detail: rejected > 0 ? `leads approved into drafts or rejected (${rejected} rejected)` : 'leads approved into drafts', fix: null }
+  const review: Row = made + campMade + rejected > 0 ? { id: 'review', label: 'Leads reviewed', state: 'done', detail: rejected > 0 ? `leads written into drafts or rejected (${rejected} rejected)` : 'leads written into drafts', fix: null }
     : reviewGap.length ? { id: 'review', label: 'Leads reviewed', state: 'unknown', detail: unread(reviewGap), fix: null }
-    : { id: 'review', label: 'Leads reviewed', state: 'todo', detail: 'approve or reject the leads of a finished scan', fix: reviewFix }
+    : { id: 'review', label: 'Leads reviewed', state: 'todo', detail: 'write a message to the leads of a finished scan, or reject them', fix: reviewFix }
   const approvedFound = (msgs ? msgs.filter(m => m.status === 'approved' || m.status === 'sent').length : 0) + (camps ? camps.reduce((n, c) => n + (c.outreach ? c.outreach.approved + c.outreach.sent : 0), 0) : 0)
   const approved: Row = approvedFound > 0 ? { id: 'approved', label: 'First email approved in Outreach', state: 'done', detail: 'an email approved or sent', fix: null }
     : !msgs ? { id: 'approved', label: 'First email approved in Outreach', state: 'unknown', detail: unread(['your emails did not load']), fix: null }
     : !msgsComplete ? { id: 'approved', label: 'First email approved in Outreach', state: 'unknown', detail: unread([`only your latest ${MESSAGES_CAP} emails could be checked`]), fix: null }
-    : { id: 'approved', label: 'First email approved in Outreach', state: 'todo', detail: made ? 'a draft is waiting for your review' : 'approve a lead first, then review its draft', fix: { kind: 'link', href: '/app/outreach', label: 'Open Outreach' } }
+    : { id: 'approved', label: 'First email approved in Outreach', state: 'todo', detail: made ? 'a draft is waiting for your review' : 'write a message to a lead first, then approve its draft', fix: { kind: 'link', href: '/app/outreach', label: 'Open Outreach' } }
   const rows = [site, brain, key, sources, play, scan, review, gmail, sender, approved, limit]
   // The next step: the first row that is still to do. A row that could not be checked is not skipped over silently,
   // but it is not "next" either (there is nothing to press).

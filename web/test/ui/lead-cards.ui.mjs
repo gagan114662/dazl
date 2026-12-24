@@ -9,7 +9,8 @@
 //      conflicting websites, restricted inbox, past-title people; only cited/own-site/user-checked reads "Confirmed";
 //   2. "Write a message" on an eligible lead sends one POST /api/outreach { lead_id } per attempt (the existing draft
 //      action), even on a double click against a slow server; after a failure it can be retried; a made draft opens in
-//      Outreach (a11287f4) and the lead is under Approved back on Leads; nothing else is written;
+//      Outreach (a11287f4); back on Leads the lead is still under To decide, marked Draft written, and moves to Approved
+//      only once its email is approved (#2611); nothing else is written;
 //   3. held leads omit the draft action and show the reason (no email, window, timing);
 //   4. Reject opens an optional-reason step (presets, free text, Cancel/Escape writes nothing and Escape leaves the lead
 //      open); Confirm reject sends the existing quarantine POST with "Rejected: <reason>" (or just "Rejected" with none);
@@ -17,6 +18,8 @@
 //      or the result) sends its DELETE;
 //   5. an interrupted (HELD) enrichment lookup surfaces with its exact cost wording; the owner's Retry posts
 //      /api/leads/<id>/enrich-retry once, and the notice clears when nothing is held;
+//   6. (#2591) a lead reached on LinkedIn offers "Draft for LinkedIn" only when the leads list turns it on; the draft opens in
+//      the card from one GET, its note copies, its profile link is the card's own, and nothing is written;
 //   and the list itself (#1038): dense rows, sort that survives a reload, a lead opened from its own address, and a
 //   390px phone where neither the list nor the opened card widens the page.
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
@@ -64,13 +67,16 @@ const LEADS = [
   // #1837: the full three-action row (Approve held - no email; Message on LinkedIn; Reject) under a long one-line summary.
   lead('3'.repeat(24), 'Northgate Dental', { signal: 'Northgate Dental opened a second office in Columbus, OH and is expanding its front-desk team across both locations this quarter', why: null, source_kind: 'discover', enrichments: [{ connector: 'discover', kind: 'person', value: 'Dana Ruiz, Practice Owner', label: null, source_url: 'https://northgate.example/team', source_date: '2026-10-20', confidence: null }, { connector: 'discover', kind: 'linkedin', value: 'https://www.linkedin.com/in/dana-ruiz', label: 'linked from a public page', source_url: 'https://northgate.example/team', source_date: '2026-10-20', confidence: null }] }),
 ]
+const LI_NOTE = 'Hi Dana, I saw the October 1, 2026 news about Northgate Dental. I would be glad to connect.'
 let outreachMode = 'ok'
 let heldMode = false; const retryCalls = []
+let linkedinDrafts = false; const linkedinDraftCalls = [] // #2591 row 6: the leads list's linkedin_drafts flag, and each draft read
 // Separate validated search-view receipts from product writes on the Leads page.
 const feedbackPath = '/api/leads/' + 'c'.repeat(24) + '/feedback'
 LEADS[1].useful_feedback_id = null
 const writes = []; const outreachBodies = []; const quarantineCalls = []
-const drafted = [] // leads with a draft made from them: the campaign record Leads reads its Approved tab from
+const drafted = [] // leads with a draft made from them: the campaign record Leads reads its tabs from
+const approvedEmails = new Set() // leads whose email was approved in Outreach (#2611): only these are under Approved
 const DRAFT_ID = 'e'.repeat(24)
 const b = await chromium.launch(); const ctx = await b.newContext({ viewport: { width: 1280, height: 1000 } })
 await ctx.addCookies([{ name: 'dazl_session', value: token, url: base }])
@@ -103,11 +109,13 @@ const routeApi = async route => {
     return json({ reset: true })
   }
   if (u.pathname === '/api/scan/status') return json({ job_id: JOB, status: 'done', lead_count: LEADS.length, icp: ICP, icp_source: 'user', attempts: 1, max_attempts: 3, query: 'Dental practice owners in Ohio opening a new location' })
-  if (u.pathname === '/api/leads') return json({ job_id: JOB, status: 'done', hidden_count: 0, leads: LEADS })
+  if (u.pathname === '/api/leads') return json({ job_id: JOB, status: 'done', hidden_count: 0, leads: LEADS, ...(linkedinDrafts ? { linkedin_drafts: true } : {}) })
+  const ld = /^\/api\/leads\/([a-f0-9]{24})\/linkedin-draft$/.exec(u.pathname)
+  if (ld && m === 'GET') { linkedinDraftCalls.push(ld[1]); return json({ name: 'Dana Ruiz', profile: 'https://www.linkedin.com/in/dana-ruiz', note: LI_NOTE, message: 'Hi Dana,\n\nI saw the October 1, 2026 news about Northgate Dental.\n\nOpen to a quick chat?\n\nThanks,\nUs', note_max: 200 }) }
   if (u.pathname === '/api/scan/jobs') return json({ jobs: [] })
   if (m === 'GET' && u.pathname === '/api/settings/profile') return json({ sells: 'Practice management software' })
   if (m === 'GET' && u.pathname === '/api/monitors') return json({ monitors: [] })
-  if (u.pathname === `/api/campaigns/${JOB}`) return json({ job: { id: JOB }, leads: [], messages: drafted.map((lead_id, i) => ({ id: `${i}`.padStart(24, 'f'), lead_id, to_email: 'hello@brightdental.example', subject: 'Hi', status: 'draft', created_at: 1, sent_at: null })) })
+  if (u.pathname === `/api/campaigns/${JOB}`) return json({ job: { id: JOB }, leads: [], messages: drafted.map((lead_id, i) => ({ id: `${i}`.padStart(24, 'f'), lead_id, to_email: 'hello@brightdental.example', subject: 'Hi', status: approvedEmails.has(lead_id) ? 'approved' : 'draft', created_at: 1, sent_at: null })) })
   if (u.pathname === '/api/outreach' && m === 'POST') {
     const body = JSON.parse(req.postData()); outreachBodies.push(body)
     await new Promise(res => setTimeout(res, 800)) // a slow server: a double click lands while the first request is in flight
@@ -340,11 +348,23 @@ try {
   await page.waitForURL(url => url.pathname === '/app/outreach' && url.searchParams.get('message_id') === DRAFT_ID && url.searchParams.get('job_id') === JOB, { timeout: 15000 })
   assert.deepEqual(outreachBodies, [{ lead_id: 'a'.repeat(24) }, { lead_id: 'a'.repeat(24) }], 'one request per attempt: the failed one and the retry')
   assert.deepEqual(writes, [`POST /api/leads/${C}/quarantine`, `DELETE /api/leads/${C}/quarantine`, `POST /api/leads/${C}/quarantine`, `DELETE /api/leads/${C}/quarantine`, 'POST /api/outreach', 'POST /api/outreach'], 'no other writes')
-  // Back on Leads, the lead with a draft is under Approved, not To decide.
+  // #2611: back on Leads, writing and opening the draft has not approved the lead: it is still under To decide, marked
+  // Draft written, and Approved counts none.
+  await page.goto(LEADS_URL, { waitUntil: 'networkidle' })
+  await rowsOf(page).first().waitFor({ timeout: 15000 })
+  await page.waitForFunction(() => /Approved 0/.test(document.querySelector('[data-testid=tab-approved]')?.textContent ?? ''))
+  assert.match(await rowOf(page, 'Bright Dental').textContent(), /Draft written/)
+  const written = await (await open(page, 'Bright Dental')).textContent()
+  assert.match(written, /^BDBright Dental Draft written/)
+  assert.doesNotMatch(written, /Approved/)
+  await closePanel(page)
+  // Approving its email in Outreach is what moves it to Approved.
+  approvedEmails.add('a'.repeat(24))
   await page.goto(LEADS_URL, { waitUntil: 'networkidle' })
   await rowsOf(page).first().waitFor({ timeout: 15000 })
   await page.waitForFunction(() => ![...document.querySelectorAll('[data-testid=leads-row]')].some(r => r.textContent.includes('Bright Dental')))
   await page.getByTestId('tab-approved').click()
+  assert.match(await rowOf(page, 'Bright Dental').textContent(), /Approved/)
   assert.match(await (await open(page, 'Bright Dental')).textContent(), /^BDBright Dental Approved/)
   await closePanel(page)
 
@@ -400,6 +420,30 @@ try {
   assert.ok(wr && cr && wr.x >= cr.x - 0.5 && wr.x + wr.width <= cr.x + cr.width + 0.5, `the summary line stays inside its card: ${JSON.stringify({ wr, cr })}`)
   if (process.env.SHOTS) await p390.screenshot({ path: path.join(process.env.SHOTS, 'panel-390.png') })
   await ctx390.close()
+
+  // #2591 row 6: a lead reached on LinkedIn offers no LinkedIn draft unless the leads list turns it on. On, the draft opens in the
+  // card from one read, its note can be copied, and the profile link is the card's own; nothing is written.
+  let north2 = await open(page, 'Northgate Dental')
+  await north2.getByTestId('reach-linkedin').waitFor()
+  assert.equal(await north2.getByTestId('draft-linkedin').count(), 0, 'no LinkedIn draft while it is off')
+  linkedinDrafts = true
+  await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base })
+  await page.goto(LEADS_URL, { waitUntil: 'networkidle' })
+  north2 = await open(page, 'Northgate Dental')
+  const writesBeforeLinkedin = writes.length
+  await north2.getByTestId('draft-linkedin').click()
+  const liDraft = north2.getByTestId('linkedin-draft')
+  const liNote = liDraft.locator('textarea').first()
+  await liNote.waitFor()
+  assert.equal(await liNote.inputValue(), LI_NOTE, 'the note is shown to edit')
+  await liDraft.getByText(`${LI_NOTE.length} of 200 characters`).waitFor()
+  await liDraft.getByRole('button', { name: 'Copy' }).first().click()
+  await liDraft.getByText('Copied. Nothing was sent.').waitFor()
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), LI_NOTE)
+  assert.equal(await liDraft.getByRole('link', { name: "Open Dana Ruiz's profile" }).getAttribute('href'), await north2.getByTestId('reach-linkedin').getAttribute('href'))
+  assert.deepEqual(linkedinDraftCalls, ['3'.repeat(24)])
+  assert.equal(writes.length, writesBeforeLinkedin, 'a LinkedIn draft writes nothing')
+  linkedinDrafts = false
 
   // #1038: the list - 16 dense rows, fit/date sort that survives a reload, a lead that opens from its own address, and a
   // 390px phone gets the same list with the page itself never widening (it scrolls inside).

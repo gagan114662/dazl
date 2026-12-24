@@ -2,6 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { CONTRACT, GATEWAY, gatewayEnv, scanOf, withEnv, world, type Scan, type WorldOptions } from './helpers/search-budget-world.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 gatewayEnv()
 const { runJob, claimKeyedJob } = await import('../lib/scan/runner.ts')
@@ -218,9 +221,12 @@ for (const sibling of ['verified', 'refused', 'uncertain']) {
   test(`a concurrent ${sibling} request settles after the outage without starting another`, async () => {
     let release!: () => void
     const both = new Promise<void>(resolve => { release = resolve })
+    // #2608: a priced search completes its bootstrap company before fan-out. On the metered run Buyer 0 finishes,
+    // then Buyer 1's request meets the outage beside Buyer 2; the barrier never blocks the bootstrap sample.
+    const priced = sibling === 'uncertain'
     const { scan, result, w } = await run({ onModel: async call => {
-      if (call.company === 'Buyer 0 Offices') { await both; return unavailable() }
-      if (call.company === 'Buyer 1 Offices') {
+      if (call.company === (priced ? 'Buyer 1 Offices' : 'Buyer 0 Offices')) { await both; return unavailable() }
+      if (call.company === (priced ? 'Buyer 2 Offices' : 'Buyer 1 Offices')) {
         release()
         await new Promise(resolve => setTimeout(resolve, 20))
         if (sibling === 'refused') return Response.json({ error: 'denied' }, { status: 429 })
@@ -230,7 +236,7 @@ for (const sibling of ['verified', 'refused', 'uncertain']) {
     assert.equal(result, 'failed')
     assert.equal(scan.row().error, sibling === 'refused' ? 'provider_rate_limited' : sibling === 'uncertain' ? 'accounting_uncertain' : 'research_interrupted')
     assert.equal(scan.report().discover?.shown, sibling === 'verified' ? 1 : 0)
-    assert.equal(w.calls.filter(c => c.kind === 'buyer_research_turn').length, 2)
+    assert.equal(w.calls.filter(c => c.kind === 'buyer_research_turn').length, priced ? 3 : 2)
     assert.equal(scan.calls().filter(c => c.actual_usd === null).length, sibling === 'uncertain' ? 1 : 0)
   })
 }

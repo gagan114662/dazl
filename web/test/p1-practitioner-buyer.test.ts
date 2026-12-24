@@ -3,6 +3,9 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { verifyContact, profileRole } from '../lib/discover/enrich.ts'
 import { discoverState } from '../lib/discover/card.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 // Owner decision 2026-12-13: at a small practice or firm the practitioner who owns it (owner, partner, principal, or the person
 // the business is named after) is the buyer, and is ready to contact once there is a work email or a LinkedIn profile.
