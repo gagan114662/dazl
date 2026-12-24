@@ -70,8 +70,20 @@ function scoreOf(l: WhyNowLead): string {
   return label.charAt(0).toUpperCase() + label.slice(1)
 }
 
-// query: the search's own request, when the page has it.
-export function whyNow(l: WhyNowLead, query?: string | null): WhyNow {
+// Whether the search planner read its request as asking for an open role, in any language (lib/discover/request-reading.ts), from the
+// run report of the search's current attempt, as its status gives it; null when that report holds no reading (a search from before
+// the planner gave one, a plan without it), and then the grammar reads the request.
+export function plannerReadHiring(status: { attempts?: unknown; run_report?: unknown } | null | undefined): boolean | null {
+  const reports = Array.isArray(status?.run_report) ? status.run_report as unknown[] : []
+  const report = reports.at(-1) as { attempt?: unknown; discover?: { reading?: { hiring?: unknown } | null } | null } | undefined
+  if (!report || report.attempt !== status?.attempts) return null
+  const hiring = report.discover?.reading?.hiring
+  return typeof hiring === 'boolean' ? hiring : null
+}
+
+// query: the search's own request, when the page has it. readHiring: the planner's reading of it (plannerReadHiring), which decides
+// over the grammar's English reading when there is one, as it does for the search itself (lib/search/hermes-search.ts).
+export function whyNow(l: WhyNowLead, query?: string | null, readHiring?: boolean | null): WhyNow {
   let host = l.source_url
   try { host = new URL(l.source_url).hostname.replace(/^www\./, '') } catch { /* keep the raw value */ }
   const kind = kindOf(l)
@@ -81,6 +93,6 @@ export function whyNow(l: WhyNowLead, query?: string | null): WhyNow {
     date: cardDate(l.event_date, l.published_at, { dayVerified: l.day_verified === true, windowMissed: l.window_missed === true }),
     proof: { url: l.source_url, host },
     score: scoreOf(l),
-    missing: requestAsksForHiring(query) && !holdsPosting(l) ? [HIRING_UNPROVEN] : [],
+    missing: (readHiring ?? requestAsksForHiring(query)) && !holdsPosting(l) ? [HIRING_UNPROVEN] : [],
   }
 }

@@ -48,7 +48,7 @@ import { discoverDateHold, discoverHeat, discoverHeatRank, discoverLikelyReady, 
 import { LeadHeatBadge } from './lead-heat-badge'
 import { FREE_SEARCH_NOT_USED, plainRun, SAVE_FAILED_LABEL, SAVE_FAILED_DETAIL } from '@/lib/plain-problem'
 import { approveState, cardCounts, leadCardSummary } from '@/lib/scan/lead-card'
-import { whyNow } from '@/lib/scan/why-now'
+import { plannerReadHiring, whyNow } from '@/lib/scan/why-now'
 import LeadsTable from './leads-table'
 import { rejectOne, pushOne, type BulkResult } from './leads-bulk.ts'
 import { presetsFor, rejectReason, feedbackCode } from './reject-reasons.ts'
@@ -344,7 +344,7 @@ export default function LeadsClient() {
   const [icp, setIcp] = useState<{ icp: Icp; source: string; query?: string | null; websiteReview?: boolean } | null>(null)
   const [jobId, setJobId] = useState<string | null>(null)
   // The editable search box and latest-profile restore can describe a different job.
-  const [submitted, setSubmitted] = useState<{ job: string; audience: string; profile?: { who?: unknown; industries?: unknown; sizes?: unknown; where?: unknown } } | null>(null)
+  const [submitted, setSubmitted] = useState<{ job: string; audience: string; readHiring: boolean | null; profile?: { who?: unknown; industries?: unknown; sizes?: unknown; where?: unknown } } | null>(null)
   const audience = submitted?.job === jobId ? submitted.audience : null
   useSearchView(jobId, 'view')
   const [retryOf, setRetryOf] = useState<string | null>(null)
@@ -777,7 +777,7 @@ export default function LeadsClient() {
       accepted = poll
       statusFails.current = 0
       setSubmitted(s.job_id === jobId && typeof s.query === 'string' && s.query.trim()
-        ? { job: jobId, audience: s.query, ...(s.icp && typeof s.icp === 'object' ? { profile: s.icp } : {}) } : null)
+        ? { job: jobId, audience: s.query, readHiring: plannerReadHiring(s), ...(s.icp && typeof s.icp === 'object' ? { profile: s.icp } : {}) } : null)
       const report = s.run_report?.at(-1)
       const notice = report?.attempt === s.attempts ? report?.market_notice : null
       setMarketNotice(typeof notice === 'string' ? { job: jobId, text: notice } : null)
@@ -1215,7 +1215,7 @@ export default function LeadsClient() {
                 <section className="lead-evidence" aria-label="Why this matched">
                   <h3>Why this matched</h3>
                   {/* #2609: what happened, when, the page that proves it and the score lead the section; the rationale follows it. */}
-                  <WhyNowLine w={whyNow(l, audience)}><WebsiteProvenance lead={l} /></WhyNowLine>
+                  <WhyNowLine w={whyNow(l, audience, submitted?.job === jobId ? submitted.readHiring : null)}><WebsiteProvenance lead={l} /></WhyNowLine>
                   {(l.fit_rationale?.trim() || l.why?.trim()) && <p className="mt-2 text-[13px] leading-snug break-words">{plainResearchText(c.why) ?? 'The reason for this match still needs checking.'}</p>}
                   {timing && <p className="text-xs text-[var(--ink-2)] mt-1" data-testid="card-timing">{timing}</p>}
                   {/* #2350: a private file of this lead's sourced statements (app/api/leads/[lead]/brief); a rejected lead has none */}

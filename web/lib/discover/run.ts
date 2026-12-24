@@ -36,6 +36,9 @@ export interface DiscoveryRun { pages: string[]; leads: CheckedLead[]; usd: numb
   // A request naming several countries (lib/search/market-sources.ts): each market's original request beside its translation, and
   // what its share of the first round was and got.
   markets?: import('../search/market-sources.ts').MarketSearch[]
+  // Which kinds of buying signal the search planner read the request as asking for, in any language (request-reading.ts), when its
+  // plan gave them. The lead card's notes read it from the run report.
+  reading?: import('./request-reading.ts').RequestReading
   // Leads that still lack a person or contact because the people pass did not reach them (its setting or the money left); said
   // beside the cut_short cause, never dropped silently.
   people_not_looked_up?: number
