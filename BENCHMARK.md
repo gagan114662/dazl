@@ -14,6 +14,10 @@ The one measure of progress: how many good leads a real request returns. Updated
 
 [Results and scope](bench/results/2026-12-22-277a7278b-claude.md) · #2249. On a claude.ai subscription, each benchmark case now has its own 100 turns, and a search ends at a question allowance. With those changes all 16 prompts finished; main finished 1. The change showed 44 leads with 0 Ready, and main's mostly cut-off cases showed 48 with 1 Ready. No prompt reached five Ready.
 
+## December 24 release run
+
+[Results and scope](bench/results/2026-12-24-7e73dd535-claude.md) · #2249. On a claude.ai subscription, release `7e73dd535` and the batch 8 baseline `e04d15ab7` both finished all 16 prompts with the same scripts and limits. The release showed 40 leads with 1 Ready, 65% named and 13% dated; the baseline showed 38 with 1 Ready, 53% named and 18% dated. No prompt reached five Ready, and undated or missing events caused most holds. The benchmark's question allowance of 36 let each case take on three to seven companies, which a customer's search does not limit.
+
 ## Historical launch comparisons
 
 | Measure | Bar | November 22 |
