@@ -83,6 +83,15 @@ test('#2609 a search that asked for hiring notes each lead whose records hold no
   assert.deepEqual(whyNow(announcement, 'Series A SaaS startups in Toronto that are not hiring').missing, [])
 })
 
+// The search's word list reads "recruiting" as hiring, and the strict rule (isHiringTrigger) only "is recruiting": a lead the search
+// kept as hiring showed no kind.
+test('#2609 recruiting wording keeps its hiring label, and recruiting that stopped gets none', () => {
+  const recruiting = { ...seriesA, signal: 'Recruiting a Head of Sales for its Toronto office after the Series A.', signal_kind: null }
+  assert.deepEqual([whyNow(recruiting, hiringSearch).kind, whyNow(recruiting, hiringSearch).missing], ['Hiring', [HIRING_UNPROVEN]], 'recruiting news on a news page')
+  for (const signal of ['The company is not recruiting until the new year.', 'A recruiting freeze is in place across the company.', 'We stopped recruiting for sales roles in October.'])
+    assert.equal(whyNow({ ...seriesA, signal }, hiringSearch).kind, null, signal)
+})
+
 test('#2609 a job posting in the lead\'s records lifts the note: its proof page, the board record that dates it, or a board row for the company', () => {
   assert.deepEqual([whyNow(boardPosting, hiringSearch).kind, whyNow(boardPosting, hiringSearch).missing], ['Hiring', []], 'the proof page is a posting on a job board')
   const embedded = { ...boardPosting, source_url: 'https://www.saas-three.example/join-us?gh_jid=4012345', event_date: '2026-11-30', event_date_proof: 'ats_structured', day_verified: true }

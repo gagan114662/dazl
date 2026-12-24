@@ -79,6 +79,13 @@ class BoundedCompletion(unittest.TestCase):
         self.assertIn('is_competitor', item['required'])
         self.assertIn('competitive_relation', item['required'])
         self.assertEqual(item['properties']['competitive_relation']['enum'], ['end_buyer', 'same_category', 'close_substitute', 'unknown'])
+        # #2608: the two plain facts the app's end-buyer rule reads (web/lib/search/end-buyer.ts). This schema allows no other
+        # field, so one missing here never reaches the app.
+        for fact in ('requested_kind', 'sells_offer'):
+            self.assertEqual(item['properties'][fact]['type'], 'boolean', fact)
+            self.assertIn(fact, item['required'])
+        import json
+        self.assertLessEqual(len(json.dumps(fmt['schema']).encode()), gateway.SCHEMA_MAX_BYTES)
         self.assertNotIn('tools', sent[0])
 
     def test_a_team_read_goes_to_the_small_model_with_its_shape_in_the_prompt_not_a_schema(self):
