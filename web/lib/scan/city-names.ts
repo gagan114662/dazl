@@ -2,7 +2,8 @@
 // Torino for Turin, Cologne for Köln. A company's own page often writes its city in its own language, and that page names the
 // requested city, not another place (#1435). Place data, never a list of cities in code.
 // A name gives the others only when it identifies one city: on its own, or with the country (and state or province) the request
-// gives. An ambiguous name gives none, which leaves the place check exactly as strict as it was without this data.
+// gives. An ambiguous name gives none, which leaves the place check exactly as strict as it was without this data. The data
+// compares names only among cities of 15,000 people or more: a smaller town may share an other name, so `region` comes with it.
 import { CITY_NAMES } from './city-names-data.ts'
 
 // Equal to place-agreement.ts plain(): the form page text is compared in. The generator folds with this function too.
@@ -27,7 +28,8 @@ function byName(): Map<string, Row[]> {
 
 // `country` is an ISO 3166-1 alpha-2 code, `region` a first-level region's name (a US state, a Canadian province), both as the request gives them.
 export interface CityScope { country?: string | null; region?: string | null }
-export interface CityNames { country: string; folded: string[]; written: string[] }
+// `region` is the city's first-level region from the place data, folded: the state a name stands for when the request gives none.
+export interface CityNames { country: string; region: string; folded: string[]; written: string[] }
 export function otherCityNames(city: string, scope: CityScope = {}): CityNames | null {
   const key = foldPlaceName(city)
   const region = scope.region ? foldPlaceName(scope.region) : null
@@ -37,5 +39,5 @@ export function otherCityNames(city: string, scope: CityScope = {}): CityNames |
   })
   if (fits.length !== 1) return null
   const others = fits[0].names.filter(n => n.folded !== key)
-  return { country: fits[0].country, folded: [...new Set(others.map(n => n.folded))], written: others.map(n => n.written) }
+  return { country: fits[0].country, region: fits[0].region, folded: [...new Set(others.map(n => n.folded))], written: others.map(n => n.written) }
 }

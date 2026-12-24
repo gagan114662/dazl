@@ -46,3 +46,13 @@ test('#1435 an ambiguous city name gets other names only with its country', () =
   assert.equal(placeAgreement('Our office is in Kirikiriroa.', ['Hamilton'], 'Example Ltd'), 'unconfirmed')
   assert.equal(placeAgreement('Our office is in Kirikiriroa.', ['Hamilton, New Zealand'], 'Example Ltd'), 'agrees')
 })
+
+test('#1435 an other name is never a short form, a nickname or the same name in another state', () => {
+  // a short form of the requested city's name is a London street here
+  assert.equal(placeAgreement('Example Ltd, 12 Bury St, London SW1Y 6AU', ['Bury St Edmunds'], 'Example Ltd'), 'mismatch')
+  // an English nickname of a town in an English-speaking country confirms nothing
+  assert.equal(placeAgreement('Example Ltd is based in Monkey Town.', ['Heywood'], 'Example Ltd'), 'unconfirmed')
+  // the request gives no state: Saint Joseph, Michigan is not the St. Joseph of the place data (Missouri)
+  assert.equal(placeAgreement('Example Co is based in Saint Joseph, Michigan.', ['St. Joseph'], 'Example Co'), 'mismatch')
+  assert.equal(placeAgreement('Example Co is based in Saint Joseph, Missouri.', ['St. Joseph'], 'Example Co'), 'agrees')
+})

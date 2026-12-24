@@ -299,12 +299,15 @@ function askOf(where: string[]): Ask {
     ask.regions = []
   }
   // Each other name of a requested city is that city, in the request's region or else the one the place data gives, so the
-  // same name written in another country ("Naples, FL" for Napoli) is still that other place. New York City keeps its own list above.
+  // same name written in another country ("Naples, FL" for Napoli) is still that other place. The data's state is used where the
+  // request names none: the data does not see towns under 15,000 people, which may carry the same name in another state.
+  // New York City keeps its own list above.
   for (const city of named) {
     const r = ask.cities.get(city) ?? null
     const other = otherCityNames(city, { country: r ? countryFromField(r.country) : null, region: r?.state ?? null })
     if (!other) continue
-    const region = r ?? (COUNTRY_OF_CODE.has(other.country) ? { country: COUNTRY_OF_CODE.get(other.country)! } : null)
+    const country = COUNTRY_OF_CODE.get(other.country), state = regionOf(other.region)
+    const region = r?.state ? r : country && state?.country === country && state.state ? state : r ?? (country ? { country } : null)
     for (const n of other.folded) if (!ask.cities.has(n)) { ask.cities.set(n, region); ask.otherNames.push(n) }
     ask.otherWritten.push(...other.written)
   }

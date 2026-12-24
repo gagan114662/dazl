@@ -5,9 +5,10 @@
 //   curl -O https://download.geonames.org/export/dump/admin1CodesASCII.txt
 //   node --experimental-strip-types scripts/gen-city-names.mts cities15000.txt alternateNamesV2.txt countryInfo.txt admin1CodesASCII.txt lib/scan/city-names-data.ts
 // One row per city of 15,000 or more people that has another name a page may write for it: the name in a language of the city's
-// own country, or in English. Colloquial names, codes and non-Latin scripts are left out, and so is a name that another city of the
-// same country carries, or one a tenth this size or more: an extra name means this one city. Each name also says whether it
-// identifies the city on its own (see city-names.ts).
+// own country, or in English where English is not spoken there. Colloquial names, codes, non-Latin scripts and short forms of the
+// city's own name are left out, and so is a name that another city of the same country carries, or one a tenth this size or more.
+// Only cities of 15,000 or more are compared, so a smaller town may share a kept name. Each name also says whether it identifies
+// the city on its own (see city-names.ts).
 import { createReadStream, readFileSync, writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { regionOf, resolveSegment } from '../lib/scan/countries.ts'
@@ -44,7 +45,10 @@ for await (const line of lines) {
   const written = c[3].trim()
   own(written, city.id)
   if (c[6] === '1') continue                                                   // colloquial ("Big Apple")
-  if (!(c[2] === 'en' || languages.get(city.cc)?.has(c[2]))) continue          // also excludes the code "languages" (iata, post, link, abbr ...)
+  // An English name is kept only where English is not the country's own language: there it is the exonym (Munich, Turin). Where
+  // English is spoken, the city's main name is already English and another English one is a nickname, short form or district.
+  const english = languages.get(city.cc)?.has('en')
+  if (!(c[2] === 'en' ? !english : languages.get(city.cc)?.has(c[2]))) continue // also excludes the code "languages" (iata, post, link, abbr ...)
   if (!/^\p{Lu}/u.test(written) || /^[\p{Lu}\d.\- ]+$/u.test(written)) continue  // GeoNames' lower-case entries are machine transliterations; all capitals is a code
   const f = fold(written)
   if (!latin(f, 4) || resolveSegment(written, true) || regionOf(written)) continue // a country or region name is never a city's other name
@@ -67,7 +71,9 @@ for (const [id, names] of extra) {
   const ownNames = [...new Set([city.name, city.ascii].map(n => [fold(n), n] as const).filter(([f]) => latin(f, 3)).map(([f]) => f))]
   // Another name stays only when no other city of the same country carries it and every other city carrying it is a tenth of this
   // one's size or less; a name that only repeats one already kept inside longer words ("Lungsod ng Roma") adds nothing.
-  const kept = [...names.keys()].filter(f => !ownNames.includes(f) && (() => { const r = rivals(f, city); return r.inCountry === 0 && r.anywhere * 10 <= city.pop })())
+  // A name made only of words of the city's own name ("Bury St" for Bury St Edmunds) is a truncation that streets and smaller places share.
+  const truncated = (f: string) => ownNames.some(o => f.split(' ').every(w => o.split(' ').includes(w)))
+  const kept = [...names.keys()].filter(f => !ownNames.includes(f) && !truncated(f) && (() => { const r = rivals(f, city); return r.inCountry === 0 && r.anywhere * 10 <= city.pop })())
   const lean = kept.filter(f => ![...ownNames, ...kept].some(o => o !== f && ` ${f} `.includes(` ${o} `)))
   if (!lean.length) continue
   // Marks: none = names this city on its own; ~ = names it only when the request also gives its country; - = never names it alone.
