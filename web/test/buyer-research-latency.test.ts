@@ -4,6 +4,9 @@ import { CONTRACT, gatewayEnv } from './helpers/search-budget-world.ts'
 import { runWithoutAccountSpend } from '../lib/scan/spend-cap.ts'
 import type { CheckedLead } from '../lib/discover/check.ts'
 import { researchBuyer } from '../lib/search/buyer-research-agent.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 gatewayEnv()
 process.env.DAZL_SEARCH_QUERIES = '3'
