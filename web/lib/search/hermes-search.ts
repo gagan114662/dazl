@@ -214,8 +214,9 @@ const interruptions = new WeakMap<DiscoverUsage, AbortController>()
 // #2326: a research turn the gateway stopped twice skips only its own company; a healthy gateway kept answering the other
 // companies' turns meanwhile. RESEARCH_STALLS companies stalled in a row, with no research turn answered between them, are an
 // outage and stop the search's research. Only research turns count and reset it, never the short fit or qualify questions
-// asked beside them: a gateway that still answers those while every turn times out is still down. Keyed by the search's
-// usage record, which every call of one search shares.
+// asked beside them: a gateway that still answers those while every turn times out is still down. A fit or qualify question
+// stopped twice goes unanswered, as a busy one does, and its company's research goes on. Keyed by the search's usage record,
+// which every call of one search shares.
 const researchStalls = new WeakMap<DiscoverUsage, number>()
 const RESEARCH_STALLS = 3
 function boundedSignal(signal: AbortSignal | undefined, ms: number) {

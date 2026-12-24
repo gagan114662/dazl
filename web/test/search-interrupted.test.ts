@@ -19,6 +19,8 @@ const timedOutTurn = () => Response.json({ error: 'codex_turn_timeout' }, { stat
 
 type Settings = {
   qualify?: boolean
+  // Asks each company's fit-and-area question before its research, as production does (off in the shared world).
+  fit?: boolean
   metered?: boolean
   parallel?: number
   stall?: boolean
@@ -26,7 +28,7 @@ type Settings = {
   onScan?: (scan: Scan) => void
   retry?: (scan: Scan) => Promise<void>
 }
-async function run(opts: Partial<WorldOptions>, { qualify, metered, parallel = 1, stall, healthAfterTwo, onScan, retry }: Settings = {}) {
+async function run(opts: Partial<WorldOptions>, { qualify, fit, metered, parallel = 1, stall, healthAfterTwo, onScan, retry }: Settings = {}) {
   const previous = globalThis.fetch
   const w = world({ companies: 6, ...opts })
   const signals: (AbortSignal | null | undefined)[] = []
@@ -61,7 +63,7 @@ async function run(opts: Partial<WorldOptions>, { qualify, metered, parallel = 1
   try {
     return await withEnv({
       DAZL_HERMES_SEARCH: '1', DAZL_SCAN_CAP_CAD: '1.5', DAZL_SEARCH_RESEARCH_PARALLEL: String(parallel),
-      DAZL_BUYER_QUALIFY: '1', DAZL_CHATGPT_TEST_USERS: metered ? undefined : 'acct-ordinary',
+      DAZL_BUYER_QUALIFY: '1', DAZL_BUYER_FIT_CHECK: fit ? '1' : '0', DAZL_CHATGPT_TEST_USERS: metered ? undefined : 'acct-ordinary',
       DAZL_SUBSCRIPTION_LINK_TIMEOUT_MS: stall ? '30' : undefined, SITECRAWL_ENABLED: '0',
     }, async () => {
       const scan = await scanOf(w)
@@ -166,16 +168,35 @@ test('#2326 a search of fewer companies than the outage count, every one reaped 
   assert.ok(scan.calls().every(c => c.status === 'settled' && c.actual_usd === 0))
 })
 
-test('#2326 answered qualify questions do not hide research turns that all time out', async () => {
-  const { scan, result, w } = await run({ onModel: call => {
-    if (call.kind === 'buyer_qualify') return Response.json({ text: '{}' })
-    if (call.kind === 'buyer_research_turn') return timedOutTurn()
-  } }, { qualify: true })
-  assert.equal(result, 'failed')
-  assert.equal(scan.row().error, 'research_interrupted')
-  assert.equal(scan.leads().length, 0)
-  assert.deepEqual(w.calls.filter(c => c.kind === 'buyer_research_turn').map(c => c.company), [0, 0, 1, 1, 2, 2].map(i => w.companies[i]))
-})
+// #2326: the short questions asked beside a company's research, its qualify question and its fit-and-area question (sent as a
+// research turn without being one), neither clear nor raise the outage count; only research turns do.
+for (const [stage, label, settings] of [['buyer_qualify', 'qualify', { qualify: true }], ['buyer_fit', 'fit', { fit: true }]] as const) {
+  test(`#2326 answered ${label} questions do not hide research turns that all time out`, async () => {
+    const { scan, result, w } = await run({ onModel: call => {
+      if (call.kind === 'buyer_qualify') return Response.json({ text: '{}' })
+      if (call.kind === 'buyer_research_turn') return timedOutTurn()
+    } }, settings)
+    assert.equal(result, 'failed')
+    assert.equal(scan.row().error, 'research_interrupted')
+    assert.equal(scan.leads().length, 0)
+    assert.equal(w.calls.filter(c => c.kind === stage).length, 3, 'each of the three companies researched had its question answered')
+    assert.deepEqual(w.calls.filter(c => c.kind === 'buyer_research_turn').map(c => c.company), [0, 0, 1, 1, 2, 2].map(i => w.companies[i]))
+  })
+
+  // A question the gateway stops twice goes unanswered, as a busy one does, and its company's research goes on. Here every such
+  // question and two companies' research turns are stopped twice: counting the questions as well would reach three stalls in a row.
+  test(`#2326 ${label} questions reaped twice neither stop the search nor count toward an outage`, async () => {
+    const stalled = ['Buyer 1 Offices', 'Buyer 2 Offices']
+    const { scan, result, w } = await run({ onModel: call => {
+      if (call.kind === stage || (call.kind === 'buyer_research_turn' && stalled.includes(call.company ?? ''))) return timedOutTurn()
+    } }, settings)
+    assert.equal(result, 'done')
+    assert.equal(scan.row().error, null)
+    assert.deepEqual(scan.leads().map(l => l.company).sort(), [0, 3, 4, 5].map(i => w.companies[i]))
+    assert.equal(w.calls.filter(c => c.kind === stage).length, 2 * w.companies.length, 'one retry each, never a third send')
+    assert.ok(scan.calls().every(c => c.status === 'settled' && c.actual_usd === 0))
+  })
+}
 
 test('#2326 a research answer between reaped companies starts the outage count again', async () => {
   const stalled = ['Buyer 1 Offices', 'Buyer 2 Offices', 'Buyer 4 Offices', 'Buyer 5 Offices']
