@@ -52,3 +52,9 @@ test('#2251: a site whose only address is in another city or another state stays
   assert.equal(ownAddressElsewhere('Northlight Creative, 21 Harbor Road, New York, NY 10001', ['york']), true, 'a longer city name that ends with the requested one')
   assert.equal(ownAddressElsewhere('Northlight Creative, 21 Harbor Road, Lakeside, TX 75032', ['lakeside']), false, 'the requested city itself')
 })
+
+test('#2251: a street line ending in any common street type still leaves the requested city readable', () => {
+  for (const street of ['48 Harbor Court', '48 Harbor Ct', '9 Elm Terrace', '3 Old Mill Circle', '700 Ridge Trail', '12 Bay Pkwy', '5 Main Hwy']) {
+    assert.equal(ownAddressElsewhere(`Northlight HQ ${street} Lakeside, TX 75032`, ['lakeside']), false, street)
+  }
+})

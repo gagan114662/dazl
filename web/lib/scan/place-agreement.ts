@@ -392,12 +392,14 @@ export const wholeUs = (where: string[]): boolean => regionsAsked(where).some(r 
 // `city` may start with the street's last words when a page prints the street and the city on separate lines ("Mill Street <City>"):
 // the city is then the words after the last one no city name holds (a street type, "suite"). The last words of a longer city name
 // are never read as a city of their own.
+// Street types NOT_A_CITY leaves out. They stay out of it because NOT_A_CITY also decides where a "City, Region" in running text starts.
+const STREET_END = /^(?:ct|court|cir|circle|ter|terrace|trl|trail|hwy|highway|pky|parkway|expy|expressway|fwy|freeway|pike|loop|cres|crescent|aly|alley)$/
 export function addressInAskedCity(city: string, state: string, where: string[]): boolean {
   const region = regionOf(US_STATES[state] ?? '')
   if (!region) return false
   const cities = askOf(where).cities
   const words = plain(city).replace(SUFFIX, '').split(' ')
-  const afterStreet = words.map(w => NOT_A_CITY.test(w)).lastIndexOf(true)
+  const afterStreet = words.map(w => NOT_A_CITY.test(w) || STREET_END.test(w)).lastIndexOf(true)
   return [words.join(' '), words.slice(afterStreet + 1).join(' ')].some(name => {
     const asked = cities.get(name)
     return asked === null || (asked !== undefined && inRegion(region, asked))
