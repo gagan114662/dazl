@@ -92,3 +92,36 @@ test('a name two listed people share takes neither address', () => {
   const lead = { ...researched('Peter Lund', 'Partner'), company: 'Lund & Lund', domain: 'lundandlund.example' } as CheckedLead
   assert.equal(withTeamEmail(lead, new Map([['lundandlund.example', row!.people]])).email, null)
 })
+
+// Review of #2649: the same two people, where the pages print an address for only one of them. The lead's "Peter Lund" may still
+// be the one with none, so the other's address is not his.
+test('a name two listed people share takes neither address when only one of them has one', () => {
+  const firm = listedSite({ company_id: 'c3', name: 'Lund & Lund', website: 'https://lundandlund.example/', status: 'read', pages: [
+    { url: 'https://lundandlund.example/about/', kind: 'about', html: `<html><body><h1>Our partners</h1>
+<div class="person"><h3>Peter Lund</h3><p>Founding Partner</p><p>Peter founded the firm in 1982.</p></div></body></html>` },
+    { url: 'https://lundandlund.example/contact/', kind: 'contact', html: `<html><body><h1>Contact</h1>
+<p>PETER J. LUND Partner Email: <a href="mailto:peter.lund@lundandlund.example">peter.lund@lundandlund.example</a> Phone: 416-555-0102</p></body></html>` }] })!
+  const [row] = readTeamAnswer(['person | 1 | Peter Lund | Founding Partner | ', 'person | 1 | PETER J. LUND | Partner | peter.lund@lundandlund.example'].join('\n'), [firm])
+  assert.deepEqual(row!.people.map(p => [p.name, p.email]), [['Peter Lund', null], ['PETER J. LUND', 'peter.lund@lundandlund.example']], 'the team read keeps the address for the one it is printed for')
+  const lead = { ...researched('Peter Lund', 'Founding Partner'), company: 'Lund & Lund', domain: 'lundandlund.example', person_source_url: 'https://lundandlund.example/about/' } as CheckedLead
+  assert.equal(withTeamEmail(lead, new Map([['lundandlund.example', row!.people]])).email, null)
+})
+
+// Review of #2649: the page that gives the person's role also prints their address, but in another person's block (a media line under
+// a colleague's entry). The address is cited to the page that prints it in their own entry, not to the first page that holds both.
+test('a kept address is cited to the page that prints it in the person\'s own entry', () => {
+  const firm = listedSite({ company_id: 'c1', name: 'Ellsworth Grey LLP', website: `${FIRM}/`, status: 'read', pages: [
+    { url: `${FIRM}/about/`, kind: 'about', html: `<html><body><h1>Our leadership</h1>
+<div class="person"><h3>Mara Ellsworth</h3><p>Managing Partner</p><p>Mara leads the firm's tax disputes practice.</p></div>
+<div class="person"><h3>Tomas Grey</h3><p>Director of Operations</p><p>Media requests: <a href="mailto:mellsworth@ellsworthgrey.example">mellsworth@ellsworthgrey.example</a></p></div></body></html>` },
+    { url: `${FIRM}/contact/`, kind: 'contact', html: `<html><body><h1>Contact</h1>
+<p>MARA ELLSWORTH Managing Partner Email: <a href="mailto:mellsworth@ellsworthgrey.example">mellsworth@ellsworthgrey.example</a> Phone: 416-555-0142</p>
+<p>TOMAS GREY Director of Operations Email: <a href="mailto:tgrey@ellsworthgrey.example">tgrey@ellsworthgrey.example</a> Phone: 604-555-0177</p>
+</body></html>` }] })!
+  const [row] = readTeamAnswer(answer, [firm])
+  const mara = row!.people.find(p => p.name === 'MARA ELLSWORTH')!
+  assert.equal(mara.source_url, `${FIRM}/about/`, 'her role is given on the about page')
+  assert.equal(mara.email, 'mellsworth@ellsworthgrey.example')
+  assert.equal(mara.email_source_url, `${FIRM}/contact/`, 'the about page prints her address only under her colleague\'s entry')
+  assert.equal(withTeamEmail(researched('Mara Ellsworth', 'Managing Partner'), read([row!])).email_source_url, `${FIRM}/contact/`)
+})

@@ -11,7 +11,7 @@ import { isGenericInbox, nameBound } from '../outreach/generic-inbox.ts'
 import { accountHost, accountSite } from '../scan/company-identity.ts'
 import { htmlToText } from '../scan/fetch-page.ts'
 import { searchHost } from './company-base.ts'
-import { readTeams, type TeamAsk, type TeamCompany, type TeamPerson, type TeamRead } from './team-read.ts'
+import { letters, readTeams, type TeamAsk, type TeamCompany, type TeamPerson, type TeamRead } from './team-read.ts'
 
 export const LIST_READ_MOST = 1000
 // Questions asked at once. The gateway answers eight at a time for all searches together and refuses a question past sixteen
@@ -151,16 +151,18 @@ export type TeamPeople = ReadonlyMap<string, readonly TeamPerson[]>
 const NO_EMAIL_FOUND = new Set(['no_verified_email_or_linkedin', 'linkedin_only_no_verified_work_email'])
 // A lead whose research named a person and found no address of theirs takes the one the team read kept for that same person on the
 // same website: printed whole on a page of the company's own site that names them, and tied to them and nobody else (team-read.ts).
-// Only the address joins; the person, the title and the proof stay the research's. Two different addresses for the person join none,
-// whatever their shape: the lead's person may be either of two people the pages name alike.
+// Only the address joins; the person, the title and the proof stay the research's. Two people the read lists whose names both match
+// the lead's (Peter Lund and Peter J. Lund) join nothing, whether one, both or neither has an address: the lead's person may be either.
+// Two different addresses for the person join none, whatever their shape.
 // The address must also spell the person's name (nameBound): the final save stores it as their own address, which the lead card shows
 // only then (card.ts discoverContact). One the team read kept only for where it stands, or that carries only their initials, would leave
 // the lead with no address shown.
 export function withTeamEmail(lead: CheckedLead, read: TeamPeople): CheckedLead {
   if (lead.email || !lead.person || lead.buyer_excluded || lead.request_reply) return lead
   const host = accountHost(lead.domain), site = accountSite(lead.domain), person = lead.person
-  const found = (host ? read.get(host) ?? [] : []).filter(p => !!p.email && !!p.email_source_url && samePerson(person, p.name) &&
-    !isGenericInbox(p.email) && accountSite(p.email.split('@')[1]) === site)
+  const named = (host ? read.get(host) ?? [] : []).filter(p => samePerson(person, p.name))
+  if (new Set(named.map(p => letters(p.name))).size !== 1) return lead
+  const found = named.filter(p => !!p.email && !!p.email_source_url && !isGenericInbox(p.email) && accountSite(p.email.split('@')[1]) === site)
   if (!found.length || new Set(found.map(p => p.email)).size !== 1) return lead
   const [own] = found
   if (!nameBound(own!.email!.split('@')[0]!, person)) return lead
