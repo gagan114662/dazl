@@ -515,11 +515,11 @@ test('#2562 no-wording beside a meeting time or a requested call is held for a p
     'No thanks, we work with someone already. Have a good Friday.', 'Not interested at 2pm or any other time.',
   ]
   for (const t of plainNo) assert.equal(classify2565(t), 'negative', t)
-  // a meeting turned down, past or only mentioned beside a no is not one (the last five found in review)
+  // a meeting turned down, past, conditional or only mentioned beside a no is not one (the last seven found in review)
   for (const t of ["I'll pass this time.", "Not interested. Don't call tomorrow.", "I have to decline Tuesday; Thursday doesn't work either.",
     "Please don't book Thursday, not interested.", "No thanks, and don't send an invite for Friday.", 'Not interested. We had a call on Monday and decided no.',
     'Not interested. Our last demo on Friday was enough.', 'No thanks, I will not be at the meeting on Monday', 'Not interested. Call me at 5 and I will tell you why.',
-    "No thanks, Thursday at 2 won't work and nothing will."])
+    "No thanks, Thursday at 2 won't work and nothing will.", "No thanks. We'd like a call if our needs change.", 'Not interested, but if that changes, Monday at 10 works.'])
     assert.equal(classify2565(t), 'negative', t)
   for (const t of ['Please unsubscribe me.', 'Remove me from your list.', 'Stop emailing me.', 'Take me off your list, not interested.',
     'Do not contact me again.', "We're all set, please don't follow up", 'Unsubscribe. Thursday or any other day.']) assert.equal(classify2565(t), 'opt_out', t)
