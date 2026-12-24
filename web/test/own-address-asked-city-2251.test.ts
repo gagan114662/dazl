@@ -49,5 +49,6 @@ test('#2251: an own website whose address is in the requested city is kept, and 
 test('#2251: a site whose only address is in another city or another state stays a business elsewhere', () => {
   assert.equal(ownAddressElsewhere('Northlight Creative, 21 Harbor Road, Fairview, TX 75069', ['lakeside']), true, 'another city, and the request names no state')
   assert.equal(ownAddressElsewhere('Northlight Creative, 21 Harbor Road, Lakeside, MN 55001', ['Lakeside, TX']), true, 'the requested city’s name in another state')
+  assert.equal(ownAddressElsewhere('Northlight Creative, 21 Harbor Road, New York, NY 10001', ['york']), true, 'a longer city name that ends with the requested one')
   assert.equal(ownAddressElsewhere('Northlight Creative, 21 Harbor Road, Lakeside, TX 75032', ['lakeside']), false, 'the requested city itself')
 })

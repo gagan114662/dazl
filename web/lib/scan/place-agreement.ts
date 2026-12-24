@@ -389,15 +389,17 @@ const US_COUNTRY = regionOf(Object.values(US_STATES)[0])?.country
 export const wholeUs = (where: string[]): boolean => regionsAsked(where).some(r => !r.state && r.country === US_COUNTRY)
 // A printed US address ("City, ST 12345") is in an asked city when the ask names that city and either gives it no region (a request
 // stored as the bare city) or one the address's state is inside. A same-name city in another state or country is not the asked one.
-// `city` may end with the street's last words when a page prints the street and the city on separate lines ("6th Street Austin"),
-// so the city is read from the end of it.
+// `city` may start with the street's last words when a page prints the street and the city on separate lines ("6th Street Austin"):
+// the city is then the words after the last one no city name holds (a street type, "suite"). The end of a longer city name ("New
+// York") is never read as a city of its own.
 export function addressInAskedCity(city: string, state: string, where: string[]): boolean {
   const region = regionOf(US_STATES[state] ?? '')
   if (!region) return false
   const cities = askOf(where).cities
   const words = plain(city).replace(SUFFIX, '').split(' ')
-  return words.some((_, i) => {
-    const asked = cities.get(words.slice(i).join(' '))
+  const afterStreet = words.map(w => NOT_A_CITY.test(w)).lastIndexOf(true)
+  return [words.join(' '), words.slice(afterStreet + 1).join(' ')].some(name => {
+    const asked = cities.get(name)
     return asked === null || (asked !== undefined && inRegion(region, asked))
   })
 }
