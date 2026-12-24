@@ -41,8 +41,9 @@ test('#2406: a colleague the page names still keeps their address from the buyer
     // A colleague surnamed with the buyer's given name: their own given name may be an everyday word, yet their entry holds the address.
     ['a colleague\'s given name the page also writes in lower case', `Dana Ruiz, Office Manager. We will reply within a day. Our team: Will Dana dana${at}`],
     ['a colleague\'s given name the page never writes in lower case, then prose', `Dana Ruiz, Office Manager. Our accountant is Lee Dana. Book a call about your return: dana${at}`],
-    ['a colleague\'s everyday given name, then a lower-case label', `Dana Ruiz, Office Manager. We will reply within a day. Will Dana\nemail: dana${at}`],
+    ['a colleague\'s everyday given name, then a short lower-case role', `Dana Ruiz, Office Manager. We will reply within a day. Will Dana tax partner dana${at}`],
     ['a colleague\'s everyday given name, then a lower-case role', `Dana Ruiz, Office Manager. We will reply within a day. Will Dana, our senior tax partner: dana${at}`],
+    ['a colleague\'s everyday given name, then a lower-case role line', `Dana Ruiz, Office Manager. We will reply within a day. Will Dana\nour senior tax partner\nemail me at dana${at}`],
   ]
   for (const [what, page] of colleague) assert.equal(otherPersonFits(page, 'Dana Ruiz', `dana${at}`), true, what)
   // The same surname and an initial that fits them both.

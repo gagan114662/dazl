@@ -352,33 +352,27 @@ export function otherPersonFits(text: string, buyer: string, email: string): boo
   const buyerAt = [...people.filter(p => p.names.some(n => samePerson(buyer, n))), ...wholeNamePlaces(source, buyer)]
   // A page calls the buyer by their given name after a heading or a title ("Meet Dana", "Work With Dana"), and that reads the given
   // name as a surname. When the address spells nothing but that word, the page writes the words before it in lower case too
-  // ("meet", "with") and prose stands between the reading and the address, they are page words, not someone's entry. Lee Dana,
-  // whose given name the page never writes in lower case, and "Will Dana dana@", printed as an entry, are still someone else.
+  // ("meet", "with") and prose runs on from the reading, they are page words, not someone's entry. Lee Dana, whose given name the
+  // page never writes in lower case, and "Will Dana dana@", printed as an entry, are still someone else.
   const mailbox = local.split('+')[0].replace(/[._-]/g, ''), given = new Set(nameSpellings(buyer).map(parts => parts[0])), lower = lowerWords(source)
   const givenAsSurname = (name: string) => given.has(mailbox) && nameSpellings(name).every(parts => !nameBound(local, parts.join(' ')) || (parts.length >= 2 && parts.at(-1) === mailbox))
     && name.split(' ').slice(0, -1).every(word => lower.has(word.toLowerCase()))
   // The buyer's own name printed between a reading and the address stands nearer to it: by position the address is the buyer's.
   const buyerBetween = (from: number, to: number) => buyerAt.some(b => from <= b.start && b.end <= to)
-  // Prose is three lower-case words in a row, never a field after a comma, colon, dash or bracket ("Will Dana, tax partner: dana@").
-  const prose = (from: number, to: number) => {
-    const text = source.slice(from, to)
-    return !/^[^\S\n]*[,:;|(–—-]/u.test(text) && /(?<![\p{L}\p{M}'’-])\p{Ll}[\p{L}\p{M}'’-]*(?:[^\S\n]+\p{Ll}[\p{L}\p{M}'’-]*){2}/u.test(text)
-  }
-  const lineEnd = (at: number) => { const end = source.indexOf('\n', at); return end < 0 ? source.length : end }
+  // Prose runs on from the reading along its own line: three lower-case words in a row ("Work With Dana and her team are"), never a
+  // field after a comma, colon, dash or bracket ("Will Dana, tax partner: dana@") nor a role or contact line below a name.
+  const prose = (line: string) => !/^[^\S\n]*[,:;|(–—-]/u.test(line) && /(?<![\p{L}\p{M}'’-])\p{Ll}[\p{L}\p{M}'’-]*(?:[^\S\n]+\p{Ll}[\p{L}\p{M}'’-]*){2}/u.test(line)
   const addresses = [...source.toLowerCase().matchAll(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g)]
   for (const p of people) {
     if (buyerAt.some(b => p.start < b.end && b.start < p.end) || !p.names.some(fits) || ownSurnameBusiness(p.first, buyer)) continue
     // "Dana's Bookkeeping" is a possessive and a noun, not a given name and a surname.
     if (commaInProse(source, p) || /['’]s$/u.test(p.first)) continue
-    const pageWords = p.names.filter(fits).every(givenAsSurname)
     const after = addresses.find(a => a.index >= p.end && a.index - p.end <= PERSON_BLOCK)
-    if (after?.[0] === email) { if (buyerBetween(p.end, after.index) || (pageWords && prose(p.end, after.index))) continue; return true }
+    const pageWords = p.names.filter(fits).every(givenAsSurname) && prose(source.slice(p.end, after?.index).split('\n')[0])
+    if (after?.[0] === email) { if (buyerBetween(p.end, after.index) || pageWords) continue; return true }
     if (after && nameBound(after[0].split('@')[0], p.names[0])) continue
     const before = addresses.findLast(a => a.index + a[0].length <= p.start && p.start - a.index <= PERSON_BLOCK)
-    if (before?.[0] !== email) continue
-    const from = before.index + email.length
-    // Below the address, the reading's own line can carry the prose: "dana@ … Work With Dana and her team are …".
-    if (!buyerBetween(from, p.start) && !(pageWords && (prose(from, p.start) || prose(p.end, lineEnd(p.end))))) return true
+    if (before?.[0] === email && !buyerBetween(before.index + email.length, p.start) && !pageWords) return true
   }
   return false
 }
