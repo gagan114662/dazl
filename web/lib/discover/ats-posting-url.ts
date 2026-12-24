@@ -83,9 +83,8 @@ export function atsPosting(url: string | URL): AtsPosting | null {
   return null
 }
 
-// Whether an address is on one of the job boards above, on any of its hosts, including one whose postings atsPosting does not read
-// (an EU-hosted Greenhouse board). There only an address atsPosting names is one posting dazl can read: any other is a board's own
-// page, which lists all its roles, or a posting whose record dazl does not read.
+// Whether an address is on one of the job boards above, on any of their hosts (an EU-hosted Greenhouse board included, whose
+// postings atsPosting does not name). False for anything that is not an address.
 export function onAtsBoard(url: string): boolean {
   let host: string
   try { host = new URL(url).hostname.toLowerCase() } catch { return false }
