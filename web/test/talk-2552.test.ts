@@ -34,7 +34,8 @@ test('the answer is one of five actions, or nothing', () => {
   assert.deepEqual(readTurn('{"do":"search","query":"bakeries in Halifax","sells":"ab"}'), { do: 'search', query: 'bakeries in Halifax', sells: null }, 'an offer too short to search with is not taken')
   assert.deepEqual(readTurn('{"do":"explain","lead":2}'), { do: 'explain', lead: 2 })
   assert.deepEqual(readTurn('{"do":"draft","lead":20}'), { do: 'draft', lead: 20 })
-  assert.deepEqual(readTurn('{"do":"send"}'), { do: 'send' })
+  assert.deepEqual(readTurn('{"do":"send"}'), { do: 'send', confirmed: false })
+  assert.deepEqual(readTurn('{"do":"send","confirmed":true}'), { do: 'send', confirmed: false }, 'the reading that chooses send never approves it')
   assert.deepEqual(readTurn('{"do":"say","text":"What do you sell?"}'), { do: 'say', text: 'What do you sell?' })
   for (const bad of ['Sure, I can help.', '[{"do":"send"}]', '{"do":"delete","lead":1}', '{"do":"explain","lead":0}', '{"do":"explain","lead":21}',
     '{"do":"draft","lead":"2"}', '{"do":"search","query":"ab"}', '{"do":"say","text":""}', JSON.stringify({ do: 'say', text: 'x'.repeat(401) })])
@@ -52,6 +53,14 @@ const answering = (text: string, status = 200) => (async (_u: unknown, init?: { 
   const body = JSON.parse(String(init?.body))
   sent.push({ max_tokens: body.max_tokens, prompt: body.messages[0].content })
   return new Response(JSON.stringify(status === 200 ? { id: 'msg_1', model: 'claude-sonnet-4-5', content: [{ type: 'text', text }], usage: { input_tokens: 10, output_tokens: 10 } } : { error: { type: 'api_error' } }), { status })
+}) as unknown as typeof fetch
+// One answer per call, in order; a number is an error status.
+const answeringEach = (...replies: (string | number)[]) => (async (_u: unknown, init?: { body?: string }) => {
+  const body = JSON.parse(String(init?.body))
+  sent.push({ max_tokens: body.max_tokens, prompt: body.messages[0].content })
+  const reply = replies.shift() ?? ''
+  return typeof reply === 'number' ? new Response(JSON.stringify({ error: { type: 'api_error' } }), { status: reply })
+    : new Response(JSON.stringify({ id: 'msg_1', model: 'claude-sonnet-4-5', content: [{ type: 'text', text: reply }], usage: { input_tokens: 10, output_tokens: 10 } }), { status: 200 })
 }) as unknown as typeof fetch
 const settled = async (raw: Database.Database, owner: string) => (await poolRows(sqliteDb(raw), owner)).map(r => [r.period.slice(0, 2), Math.round(r.reserved_usd * 1e6) / 1e6, r.reported_usd, r.calls])
 
@@ -106,11 +115,39 @@ test('a message that could not be read is said in plain words, never as its code
 })
 
 // Review of #2552: "nothing is sent without approval", and the model reads "send it" beside company names taken from public
-// pages. Its reading of send is acted on alone only for the person's own short command; anything else shows the button.
-test('"send it" is taken on the model\'s reading alone only as a short command that names no lead and no number', () => {
+// pages. A send message is taken from the words alone only as a short command; one that names a lead, even in part
+// (review of #2618), or a number shows the draft's button instead.
+test('a send message is taken from the words alone only as a short command that names no lead, even in part, and no number', () => {
   const leads = ['Larkmoor Bistro', 'Fennick Noodle House']
   for (const said of ['send it', 'Yes, send it now', 'envoie-le', 'Go ahead and send']) assert.equal(sendAsSaid(said, leads), true, said)
-  for (const said of ['send it to Fennick Noodle House', 'why is 2 a fit?', 'send it to larkmoor   bistro', 'send it, then write to the other ones on the list', '']) {
+  for (const said of ['send it to Fennick Noodle House', 'send it to Fennick', 'send the noodle one', 'why is 2 a fit?', 'send it to larkmoor   bistro', 'send it, then write to the other ones on the list', '']) {
     assert.equal(sendAsSaid(said, leads), false, said)
   }
+})
+
+// Review of #2618 (XHawk, High): the reading that chooses an action sees company names from public pages and can be
+// wrong, so a reply like "not yet" read as send must not mail the draft, in any language and with no list of words. Send
+// is approval only when a second reading, which sees the person's words and nothing taken from a public page, says
+// they tell dazl to send now.
+test('a reply like "not yet" read as send is not approval: a second reading of the person\'s words alone decides', async () => {
+  const raw = new Database(':memory:'); migrateAllSqlite(raw)
+  saveKey(raw, 'T', 'anthropic', KEY, master)
+  const shown = { ...CTX, draft: true }
+  const read = (said: string, ctx: TalkContext, fetchImpl: typeof fetch) => interpretTurn(sqliteDb(raw), 'T', said, ctx, { fetchImpl, master })
+  await withEnv(NONE, async () => {
+    sent.length = 0
+    assert.deepEqual(await read('not yet', shown, answeringEach('{"do":"send"}', '{"send":false}')), { turn: { do: 'send', confirmed: false } })
+    assert.equal(sent.length, 2, 'a send reading with a draft on screen is read a second time')
+    assert.match(sent[1].prompt, /"not yet"/)
+    for (const words of [...CTX.leads, CTX.sells, CTX.search!]) assert.equal(sent[1].prompt.includes(words), false, `the second reading never sees "${words}"`)
+    // Both readings are paid calls: each is reserved and settled on the owner's pool (10 tokens in and 10 out, twice).
+    assert.deepEqual(await settled(raw, 'T'), [['d:', 0.00036, 0.00036, 2], ['m:', 0.00036, 0.00036, 2]])
+    assert.deepEqual(await read('send it', shown, answeringEach('{"do":"send"}', '{"send":true}')), { turn: { do: 'send', confirmed: true } })
+    assert.deepEqual(await read('not yet', shown, answeringEach('{"do":"send","confirmed":true}', 'Yes, send it.')), { turn: { do: 'send', confirmed: false } }, 'only a plain yes from the second reading approves')
+    assert.deepEqual(await read('send it', shown, answeringEach('{"do":"send"}', 500)), { turn: { do: 'send', confirmed: false } }, 'a second reading that fails is no approval')
+    const calls = sent.length
+    assert.deepEqual(await read('send it to Fennick', shown, answeringEach('{"do":"send"}', '{"send":true}')), { turn: { do: 'send', confirmed: false } })
+    assert.deepEqual(await read('send it', CTX, answeringEach('{"do":"send"}', '{"send":true}')), { turn: { do: 'send', confirmed: false } }, 'no draft on screen')
+    assert.equal(sent.length, calls + 2, 'a message naming a lead, or no draft on screen: no second call is paid for')
+  })
 })

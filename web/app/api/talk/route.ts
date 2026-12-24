@@ -13,7 +13,8 @@ import { talkEnabled } from '@/lib/talk/enabled'
 const STATUS: Record<TalkError, number> = { no_model: 503, spend_limit: 429, accounting_pending: 503, spend_refused: 503, unavailable: 502, unreadable: 502 }
 
 // #2552: one message of Home's conversation, read into one action (lib/talk/turn.ts). It reads the account's saved offer
-// and makes one bounded model call on the account's spend pool; it starts, writes and sends nothing itself. Off unless
+// and makes one bounded model call on the account's spend pool, and a second to confirm a send (lib/talk/send-gate.ts);
+// it starts, writes and sends nothing itself. Off unless
 // DAZL_TALK_ENABLED=1 (lib/talk/enabled.ts): then, past the sign-in and role checks every session route makes, it
 // answers 404 and reads nothing more.
 export async function POST(req: NextRequest) {

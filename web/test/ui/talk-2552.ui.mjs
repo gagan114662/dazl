@@ -9,12 +9,13 @@
 //   2. for a returning account a sentence starts the search with the saved offer; the first listed companies appear within
 //      seconds, then each lead with its reason, date, contact (or that none is found) and source, then one closing line;
 //   3. "why this one?" answers from the lead itself with no model call; "write to ..." shows the draft; "send it" with no
-//      draft on screen sends nothing; "send it" with the draft on screen approves and sends that draft's words, in order;
+//      draft on screen sends nothing; "send it" with the draft on screen, confirmed by the route, approves and sends that
+//      draft's words, in order; a send reading the route did not confirm ("not yet" misread as send) sends nothing;
 //   4. "only Ontario" sends the current search and the leads on screen with the message, and starts the changed search;
 //      a change asked for while that search runs waits for it to end and then starts (the search route runs one at a time);
-//   6. (review of #2552) a draft stops being the one "send it" means once another lead is written to; a model reading of
-//      send is acted on alone only for a short command right after the draft, otherwise the draft is shown again with
-//      its button; the draft shows the footer the send adds; a long company name never blocks the conversation;
+//   6. (review of #2552) a draft stops being the one "send it" means once another lead is written to; a send reading is
+//      acted on alone only when the route confirmed it and it comes right after the draft, otherwise the draft is shown
+//      again with its button; the draft shows the footer the send adds; a long company name never blocks the conversation;
 //   5. no reply carries a record id or an internal word; the thread comes back after a reload, and never for another
 //      workspace or person.
 //   0. with the flag off, Home is the search box it was and no message goes to POST /api/talk;
@@ -174,7 +175,9 @@ await scene('new account', { sells: '' }, async ({ page, log, s, shot, say }) =>
 await scene('returning account', { sells: SAVED }, async ({ page, log, s, shot, say }) => {
   s.answer = body => /only ontario/i.test(body.message) ? { do: 'search', query: ONTARIO, sells: null }
     : /patio/i.test(body.message) ? { do: 'search', query: PATIO, sells: null }
-    : /^send/i.test(body.message) ? { do: 'send' }
+    // As POST /api/talk answers (lib/talk/turn.ts): a send reading is confirmed only by the second reading, here for the
+    // bare command with a draft on screen; "not yet" stands for a reply the first reading took as send.
+    : /^send/i.test(body.message) || body.message === 'not yet' ? { do: 'send', confirmed: body.draft && body.message === 'send it' }
     : /^write/i.test(body.message) ? { do: 'draft', lead: 2 }
     : { do: 'search', query: OTTAWA, sells: null }
   await page.goto(base + '/app', { waitUntil: 'networkidle' })
@@ -222,6 +225,9 @@ await scene('returning account', { sells: SAVED }, async ({ page, log, s, shot, 
   assert.deepEqual(s.reviews, [], 'writing to another lead puts the earlier draft away: "send it" no longer sends it')
 
   await say('write to Fennick Noodle House', 'Here is a draft to hello@fennicknoodles.example.')
+  // Review of #2618 (XHawk, High): a reply like "not yet" that the model reads as send must not mail the draft.
+  await say('not yet', 'To send this email to hello@fennicknoodles.example, press Send it below.')
+  assert.deepEqual(s.reviews, [], 'a send reading the route did not confirm is not approval: nothing approved or sent')
   await say('send it to Fennick Noodle House', 'To send this email to hello@fennicknoodles.example, press Send it below.')
   assert.deepEqual(s.reviews, [], 'a send message that names a lead is not acted on alone: the draft is shown with its button')
   const draft = log.locator('.talk-draft').last()

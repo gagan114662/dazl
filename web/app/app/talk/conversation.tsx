@@ -1,9 +1,9 @@
 'use client'
 // #2552, #2591 row 4: with DAZL_TALK_ENABLED=1 (lib/talk/enabled.ts) signed-in Home is one conversation. The person
 // says or types what they want; POST /api/talk reads the message into one action, and this page runs it through the
-// routes every other page uses: POST /api/scan starts a search, POST /api/outreach writes a draft, and only "send it"
-// with a draft on screen approves and sends that draft, with the words the person saw. Leads, Outreach and Settings
-// stay the detail pages each reply links to.
+// routes every other page uses: POST /api/scan starts a search, POST /api/outreach writes a draft, and a draft on
+// screen is approved and sent, with the words the person saw, only on its Send it button or a "send it" that POST
+// /api/talk confirmed (lib/talk/send-gate.ts). Leads, Outreach and Settings stay the detail pages each reply links to.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { startRefusal, type StartRefusal } from '@/lib/scan/start-refusal'
@@ -13,7 +13,6 @@ import { saveSearchDraft, takeSearchDraft } from '@/lib/search-draft'
 import { offerLabel } from '@/lib/offer-line'
 import { sellerInput, WELCOME_HREF } from '@/lib/welcome'
 import { TALK_COMPANY_MAX, TALK_LEADS_MAX, TALK_MESSAGE_MAX } from '@/lib/talk/limits'
-import { sendAsSaid } from '@/lib/talk/send-gate'
 import TrialRefusalNotice from '../trial-refusal-notice'
 import PlanInterestBox from '../plan-interest-box'
 import { Icon } from '../ui/icons'
@@ -307,7 +306,7 @@ export default function Conversation() {
       const lastSaid = [...now.items].reverse().find(i => i.from === 'dazl')
       const shown = now.draft
       if (!shown) say(NO_DRAFT)
-      else if (lastSaid?.from === 'dazl' && lastSaid.draft?.id === shown.id && lastSaid.draft.rev === shown.rev && sendAsSaid(message, now.leads.map(l => l.company))) await send()
+      else if (turn.confirmed === true && lastSaid?.from === 'dazl' && lastSaid.draft?.id === shown.id && lastSaid.draft.rev === shown.rev) await send()
       else say(confirmSend(shown.to), { draft: shown, links: [{ href: outreachHref(shown.id), label: 'Change the words on Outreach' }] })
     }
     else if (turn.do === 'say' && typeof turn.text === 'string') say(turn.text)

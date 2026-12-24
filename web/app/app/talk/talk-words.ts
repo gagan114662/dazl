@@ -60,7 +60,7 @@ export function talkTrouble(code: unknown): string {
   return 'I cannot read messages right now. Try again in a moment.'
 }
 
-// A model reading of "send it" that the page does not act on alone (lib/talk/send-gate.ts): the draft is shown again.
+// A send reading POST /api/talk did not confirm (lib/talk/send-gate.ts): the draft is shown again.
 export const confirmSend = (to: string) => `To send this email to ${to}, press Send it below. I send nothing until you do.`
 // A search start the search route refused: its reason and next step are shown under the message box.
 export const NOT_STARTED = 'That search did not start. The reason is under the message box.'

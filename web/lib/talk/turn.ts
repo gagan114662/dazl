@@ -1,8 +1,9 @@
 // #2552: what one message in Home's conversation asks dazl to do. One bounded model call reads the person's words against what
 // the conversation shows (what they sell, the current search, the leads listed, whether a draft is on screen) and answers
-// with exactly one action. The page then runs that action through the routes every other page uses (POST /api/scan,
-// POST /api/outreach, POST /api/outreach/[id]), so each of their checks and refusals still applies. Nothing here starts a
-// search, writes a draft or sends: it only says which of those the person asked for.
+// with exactly one action; a send is read a second time before it counts as approval (lib/talk/send-gate.ts). The page
+// then runs that action through the routes every other page uses (POST /api/scan, POST /api/outreach,
+// POST /api/outreach/[id]), so each of their checks and refusals still applies. Nothing here starts a search, writes a
+// draft or sends: it only says which of those the person asked for.
 import type { Db } from '../db/client.ts'
 import { subscriptionLink, subscriptionProvider } from '../llm/subscription-provider.ts'
 import { ownerGuarded, spendAccountingFailed, spendRefused } from '../llm/owner-guard.ts'
@@ -16,6 +17,7 @@ import { credentialStore, setModelKeyOwner, withModelKeyOwner } from '../ops/mod
 import { offerLine } from '../offer-line.ts'
 import { MAX_QUERY } from '../scan/icp.ts'
 import { TALK_COMPANY_MAX, TALK_LEADS_MAX, TALK_MESSAGE_MAX } from './limits.ts'
+import { readSendCheck, SEND_CHECK_MAX_TOKENS, sendAsSaid, sendCheckPrompt } from './send-gate.ts'
 const SAY_MAX = 400
 // An action is a short JSON object; a say answer is two sentences at most.
 export const TALK_MAX_TOKENS = 400
@@ -26,7 +28,9 @@ export type Turn =
   | { do: 'search'; query: string; sells: string | null }
   | { do: 'explain'; lead: number }
   | { do: 'draft'; lead: number }
-  | { do: 'send' }
+  // confirmed: the person's words alone approve sending the draft on screen (lib/talk/send-gate.ts); otherwise the page
+  // shows the draft again with its Send it button.
+  | { do: 'send'; confirmed: boolean }
   | { do: 'say'; text: string }
 export type TalkError = 'no_model' | 'spend_limit' | 'accounting_pending' | 'spend_refused' | 'unavailable' | 'unreadable'
 
@@ -90,7 +94,8 @@ export function readTurn(text: string): Turn | null {
       return { do: 'search', query, sells: sells.length >= 3 ? sells : null }
     }
     case 'explain': case 'draft': return lead === null ? null : { do: a.do, lead }
-    case 'send': return { do: 'send' }
+    // The reading that chooses send never approves it, whatever it says: only interpretTurn's second reading can.
+    case 'send': return { do: 'send', confirmed: false }
     case 'say': {
       const said = tidy(a.text)
       return said.length >= 1 && said.length <= SAY_MAX ? { do: 'say', text: said } : null
@@ -103,6 +108,7 @@ export function readTurn(text: string): Turn | null {
 // otherwise the platform key once API-key access is switched on - the same order as the other account-side model calls
 // (lib/replies/threads.ts gradeBuyerIntent). Every call goes through the owner's spend pool (lib/llm/owner-guard.ts): its
 // worst case is reserved before it is sent and settled to the reported usage after, and a refused reservation sends nothing.
+// A send reading of a short command with a draft on screen makes one more call: the second reading of lib/talk/send-gate.ts.
 export async function interpretTurn(db: Db, tenantId: string, message: string, ctx: TalkContext, deps: { fetchImpl?: typeof fetch; master?: Buffer } = {}): Promise<{ turn: Turn } | { error: TalkError }> {
   return withModelKeyOwner({ owner: 'customer', db: credentialStore(db) }, async () => {
     const viaLink = subscriptionLink() !== null
@@ -114,9 +120,10 @@ export async function interpretTurn(db: Db, tenantId: string, message: string, c
     // readTenantKey, not fetchKey: an unreadable stored key answers "no model", never a 500.
     const key = viaLink ? '' : platform ? platform.key : (await readTenantKey(db, tenantId, vendor, deps.master)).key
     if (!viaLink && !key) return { error: 'no_model' as const }
+    const model = ownerGuarded(db, tenantId, viaLink ? subscriptionProvider : providers[vendor])
     let text: string
     try {
-      text = await ownerGuarded(db, tenantId, viaLink ? subscriptionProvider : providers[vendor]).complete!(key ?? '', talkPrompt(message, ctx), deps.fetchImpl ?? fetch, TALK_MAX_TOKENS)
+      text = await model.complete!(key ?? '', talkPrompt(message, ctx), deps.fetchImpl ?? fetch, TALK_MAX_TOKENS)
     } catch (e) {
       // The call happened but its cost could not be recorded: later calls are refused until that settles, so say so.
       if (spendAccountingFailed(e)) return { error: 'accounting_pending' as const }
@@ -128,6 +135,11 @@ export async function interpretTurn(db: Db, tenantId: string, message: string, c
       return { error: 'unavailable' as const }
     }
     const turn = readTurn(text)
-    return turn ? { turn } : { error: 'unreadable' as const }
+    if (!turn) return { error: 'unreadable' as const }
+    if (turn.do !== 'send' || !ctx.draft || !sendAsSaid(message, ctx.leads)) return { turn }
+    // A second reading that fails or is refused approves nothing; the draft's Send it button still sends it.
+    try {
+      return { turn: { do: 'send', confirmed: readSendCheck(await model.complete!(key ?? '', sendCheckPrompt(message), deps.fetchImpl ?? fetch, SEND_CHECK_MAX_TOKENS)) } }
+    } catch { return { turn } }
   })
 }

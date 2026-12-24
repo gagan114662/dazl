@@ -4,5 +4,5 @@ export const TALK_MESSAGE_MAX = 600
 export const TALK_LEADS_MAX = 20
 // A lead's company name as the conversation sends it; the page cuts a longer one to this instead of being refused.
 export const TALK_COMPANY_MAX = 120
-// The longest message "send it" is taken from on the model's reading alone (lib/talk/send-gate.ts).
+// The longest message a send is taken from without the draft's Send it button (lib/talk/send-gate.ts).
 export const SEND_WORDS_MAX = 40
