@@ -56,7 +56,7 @@ test('#2606 the staging dental lead whose only address is the clinic\'s info@ in
 })
 
 test('#2606 a dated lead whose only address is the company inbox is never Ready, with or without mail routing', () => {
-  const dated = (enrichments: Record<string, string>[]) => ({ source_kind: 'discover', name: 'Dr. Amira Haddad', company_domain: domain, company: 'Maple Grove Dental', fit: 4, intent: 4,
+  const dated = (enrichments: object[]) => ({ source_kind: 'discover', name: 'Dr. Amira Haddad', company_domain: domain, company: 'Maple Grove Dental', fit: 4, intent: 4,
     signal: 'Maple Grove Dental is hiring a dental receptionist.', why: said, event_date: new Date(Date.now() - 5 * 86_400_000).toISOString().slice(0, 10),
     event_date_proof: 'page_bound', date_status: 'verified', review_reason: null, enrichments }) as never
   for (const lead of [dated([person, inbox]), dated([person, inbox, acceptedMailbox(inboxAddress)])]) {
