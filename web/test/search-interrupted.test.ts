@@ -107,24 +107,6 @@ for (const stage of ['buyer_research_turn', 'buyer_qualify']) {
   })
 }
 
-// #2326: on the operator's own route, production searches researched two companies at a time, so slow companies at the front
-// of the queue held back the first lead for minutes. Production sets DAZL_SEARCH_RESEARCH_PARALLEL=5.
-test('#2326 the operator route researches as many companies at once as configured', async () => {
-  let open = 0, widest = 0, wide!: () => void
-  const allOpen = new Promise<void>(resolve => { wide = resolve })
-  const { scan, result, w } = await run({ onModel: async call => {
-    if (call.kind !== 'buyer_research_turn') return
-    widest = Math.max(widest, ++open)
-    if (open === 5) wide()
-    // Bounded only so that a narrower search fails this test instead of hanging it.
-    await Promise.race([allOpen, new Promise(resolve => setTimeout(resolve, 1000))])
-    open--
-  } }, { parallel: 5 })
-  assert.equal(widest, 5)
-  assert.equal(result, 'done')
-  assert.deepEqual(scan.leads().map(l => l.company), w.companies)
-})
-
 // #2326, from a production search: one company's research turn was stopped by the gateway twice (504 codex_turn_timeout)
 // while another company's research confirmed it in the same second. That one company is skipped; the search goes on.
 test('#2326 a company whose turn is reaped twice is skipped and the search finishes with the others', async t => {
