@@ -257,3 +257,27 @@ test('#2250 a feed that cannot be read leaves the search\'s dated sign to replac
     { posts: new Error('the website did not answer') })
   assert.deepEqual([sites, lead.evidence_url, lead.date], [['fieldcrew.example'], blog.url, '2026-03-25'])
 })
+
+// A replay of the look on production's saved undated leads (2026-12-24, counts only): for buyers with a website, 93 of the 116 pages the
+// look chose were on other websites and none of them gave a dated sentence this buyer could take; 20 of the 27 buyers whose own website
+// the search also returned had an own page further down the results that the look never read.
+const hit = (url: string, title: string, snippet: string): SeenPage => ({ url, title, search_title: title, search_snippet: snippet, text: null, page_age: null })
+const listings = [1, 2, 3].map(n => hit(`https://directory${n}.example/listing/fieldcrew-toronto`, 'Fieldcrew - Toronto, ON', 'Fieldcrew reviews, hours and phone number'))
+const ownPost = hit(blog.url, blog.title, 'Fieldcrew raises $10M in Series A funding')
+const announcedPick = { signal: announced, evidence_quote: announced, evidence_url: blog.url, signal_date: null }
+
+test('#2250 the dated-sign look reads the buyer\'s own pages before other websites\' pages that name it', async t => {
+  const { lead, reads, asked } = await research(t, announcedPick, blog, { found: [...listings, ownPost] })
+  assert.deepEqual(reads.filter(u => [...listings, ownPost].some(h => h.url === u)), [blog.url, listings[0].url, listings[1].url],
+    'its own page first, then other websites in the order the search gave them, three reads in all')
+  assert.equal(asked.length, 1)
+  assert.deepEqual([lead.evidence_url, lead.evidence_quote, lead.date, lead.date_on_page], [blog.url, announced, '2026-03-25', true])
+})
+
+test('#2250 the dated-sign look does not spend a read on the proof page written another way', async t => {
+  // The proof is the buyer's home page with www; the search returns the same page without it, and with a trailing path slash.
+  const again = [hit('https://fieldcrew.example/', 'Fieldcrew', 'Fieldcrew payroll for specialty contractors'), hit('https://www.fieldcrew.example', 'Fieldcrew', 'Fieldcrew payroll')]
+  const { lead, reads } = await research(t, announcedPick, blog, { found: [...again, listings[0], ownPost] })
+  assert.deepEqual(reads.filter(u => [...again, listings[0], ownPost].some(h => h.url === u)), [blog.url, listings[0].url])
+  assert.deepEqual([lead.evidence_url, lead.date], [blog.url, '2026-03-25'])
+})
