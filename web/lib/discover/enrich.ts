@@ -309,11 +309,22 @@ const addressFits = (local: string, name: string) => nameSpellings(name).some(pa
 // Someone else the text names whose name the address fits as well: two staff called Alex, and alex@ printed on the contact page.
 // Only a name printed first name first is read here, and its words the address does not spell must be ones the text never writes in
 // lower case: in prose "Lakeside, Alex is" and "Meet Alex" name no one else, while "Alex Chen" stays a person beside "ask alex".
+const lowerWords = (source: string) => new Set(source.replace(/[^\s@]+@[^\s@]+/g, ' ').match(/(?<![\p{L}\p{M}'’-])\p{Ll}[\p{L}\p{M}'’-]*/gu))
+const otherPeople = (source: string, buyer: string) => printedPeople(source).filter(p => !p.reversed && !p.names.some(n => samePerson(buyer, n)) && !ownSurnameBusiness(p.first, buyer))
 function anotherNameFits(text: string, buyer: string, email: string): boolean {
-  const local = email.split('@')[0].replace(/\d+$/, ''), source = text.normalize('NFC'), spelled = local.replace(/[._-]/g, '')
-  const lower = new Set(source.replace(/[^\s@]+@[^\s@]+/g, ' ').match(/(?<![\p{L}\p{M}'’-])\p{Ll}[\p{L}\p{M}'’-]*/gu))
-  return printedPeople(source).some(p => !p.reversed && !p.names.some(n => samePerson(buyer, n)) && !ownSurnameBusiness(p.first, buyer) &&
-    p.names.some(n => addressFits(local, n) && n.split(' ').every(w => spelled.includes(fold(w)) || !lower.has(w.toLowerCase()))))
+  const local = email.split('@')[0].replace(/\d+$/, ''), source = text.normalize('NFC'), spelled = local.replace(/[._-]/g, ''), lower = lowerWords(source)
+  return otherPeople(source, buyer).some(p => p.names.some(n => addressFits(local, n) && n.split(' ').every(w => spelled.includes(fold(w)) || !lower.has(w.toLowerCase()))))
+}
+// Another person's name with only a label between it and the address (a role, punctuation, "at", "email"): the page gives the
+// address to them, whatever name it carries ("Write to Jordan Blake at alex@", "Jordan Blake, Billing. alex@"). Prose between
+// them ("Trafalgar Road. You can also contact us by email via alex@") gives it to no one.
+const LABEL_ONLY = /^(?:[\s,.:;|·–—()-]|\p{Lu}[\p{L}’'-]*|at|e-?mail|mail|via|or)*$/u
+function anotherNameBefore(text: string, buyer: string, email: string): boolean {
+  const source = text.normalize('NFC'), lower = lowerWords(source)
+  const named = otherPeople(source, buyer).filter(p => p.names[0].split(' ').every(w => !lower.has(w.toLowerCase())))
+  const literal = email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return [...source.matchAll(new RegExp(`(?<![a-z0-9._%+-])${literal}`, 'gi'))].some(({ index: at }) =>
+    named.some(p => p.end <= at && at - p.end <= 40 && LABEL_ONLY.test(source.slice(p.end, at))))
 }
 function otherPersonFits(text: string, buyer: string, email: string): boolean {
   const local = email.split('@')[0].replace(/\d+$/, ''), source = text.normalize('NFC')
@@ -691,8 +702,9 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     // Owner decision 2026-12-12: an address that does not spell the name is still this person's when the company's own page
     // prints it right beside their name, and no other address stands there.
     if (!nameBound(local, person)) return addressBesideName(source, person, address) ? address : null
-    // Printed apart from their name, the address is theirs by its name alone: never when another person the site's pages name fits it too.
-    if (!addressBesideName(source, person, address) && [...seen.values()].some(p => ownPage(p.url) && !!p.text && anotherNameFits(p.text, person, address))) return null
+    // Printed apart from their name, the address is theirs by its name alone: never when another person the site's pages name fits
+    // it too, or a page prints it just after someone else's name.
+    if (!addressBesideName(source, person, address) && [...seen.values()].some(p => ownPage(p.url) && !!p.text && (anotherNameFits(p.text, person, address) || anotherNameBefore(p.text, person, address)))) return null
     const carriesSurname = nameSpellings(person).some((parts, _, [plain]) => parts.length >= 2 && plain!.at(-1)!.length >= 3 && mailbox.includes(parts.at(-1)!))
     const namePrinted = [...seen.values()].some(p => ownPage(p.url) && !!p.text && containsPhrase(p.text, person))
     return carriesSurname || namePrinted || addressDomain !== domain ? address : null
