@@ -1,12 +1,12 @@
 // A copy of captured scan traces (scan_traces, capture.ts) in TrajectDB, the trajectory store kept beside the search service,
 // as OTLP spans: one root span per run attempt and one span per recorded step, so search steps can be compared across runs.
 // The copy holds what each step did and nothing a page or a person said: its kind and name, its time, whether it worked, its
-// cost and token use, its counts and codes, and a web address only as its host. A search's queries are copied only when the
-// plan asked them; a company's research may search for a person by name, so its queries are counted, not copied. No page text,
+// cost and token use, its counts and codes, and a web address only as its host. A search's queries are counted, never copied:
+// a plan query can repeat the request, and a company's research may search for a person by name. No page text,
 // prompt, reply, lead, contact, company name or tenant id is copied, whatever the stored span holds. The request is never
 // copied: redaction (capture.ts) learns names only from model replies and saved leads, so a name in the request of a search that
 // failed early is still in it. The root span carries an id derived from the request instead, so the runs of one request can be
-// grouped. The plan's queries are only as clean as that redaction left them.
+// grouped.
 import { createHash } from 'node:crypto'
 import type { Span, Trace } from './trace.ts'
 
@@ -40,7 +40,7 @@ function attrs(fields: Record<string, string | number | boolean | null | undefin
 
 const OPERATION: Record<string, string> = { model: 'chat', model_call: 'chat', research: 'invoke_agent' }
 // What one step says about itself in the copy, by its kind. Unknown fields of a stored span are never copied.
-function stepFields(s: Span, insideResearch: boolean): Record<string, string | number | boolean | null | undefined> {
+function stepFields(s: Span): Record<string, string | number | boolean | null | undefined> {
   const input = obj(s.input), output = obj(s.output)
   const base = { 'dazl.kind': s.kind, 'dazl.step': s.name, 'tool.name': s.kind === 'model' || s.kind === 'model_call' ? undefined : s.name, 'gen_ai.operation.name': OPERATION[s.kind] ?? 'execute_tool', 'trajectdb.step_index': s.seq, 'dazl.ok': !s.error }
   // Only a model call carries gen_ai.usage.cost_usd, the store's own cost column, so the column summed over a run is what the run
@@ -52,7 +52,6 @@ function stepFields(s: Span, insideResearch: boolean): Record<string, string | n
       const queries = Array.isArray(input.queries) ? input.queries.filter((q): q is string => typeof q === 'string') : []
       const hits = Array.isArray(output.hits) ? output.hits.map(int) : null
       return { ...base, 'dazl.queries': s.name === 'web.search' ? queries.length : undefined,
-        'gen_ai.tool.call.arguments': s.name === 'web.search' && !insideResearch ? JSON.stringify({ queries }) : undefined,
         'dazl.locale': code(input.locale), 'dazl.hits': hits && hits.every(h => h !== null) ? hits.reduce((a, b) => a! + b!, 0) : undefined,
         'dazl.companies': int(output.companies), 'dazl.with_website': int(output.with_website), 'dazl.with_email': int(output.with_email) }
     }
@@ -84,12 +83,11 @@ export function trajectSpans(row: TraceRow, t: Trace): OtlpSpan[] {
   if (!Number.isFinite(startMs)) throw new Error('trajectdb: trace has no start time')
   const ns = (ms: number) => ((BigInt(Math.round(startMs)) + BigInt(Math.max(0, Math.round(ms)))) * BigInt(1_000_000)).toString()
   const byId = new Map(t.spans.map(s => [s.id, s]))
-  const research = (s: Span): boolean => { for (let p = s.parent; p; p = byId.get(p)?.parent) if (byId.get(p)?.kind === 'research') return true; return false }
   const steps: OtlpSpan[] = t.spans.map(s => ({
     traceId, spanId: hex(`${t.id}:${s.id}`, 16), parentSpanId: s.parent && byId.has(s.parent) ? hex(`${t.id}:${s.parent}`, 16) : rootId,
     name: s.kind === 'model_call' || s.kind === 'model' ? `model ${code(obj(s.input).stage) ?? s.name}` : s.name, kind: 3,
     startTimeUnixNano: ns(s.start_ms), endTimeUnixNano: ns(s.start_ms + s.duration_ms),
-    attributes: attrs(stepFields(s, research(s))),
+    attributes: attrs(stepFields(s)),
     status: s.error ? { code: 2, message: errorCode(s.error) } : { code: 1 },
   }))
   const models = t.spans.filter(s => s.kind === 'model' || s.kind === 'model_call')

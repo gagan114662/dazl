@@ -235,6 +235,19 @@ test('the TrajectDB copy carries no request text: the runs of one request share 
   assert.notEqual(group({ ...trace, input: { ...trace.input, request: `${request} offices` } }), group(trace), 'another request')
 })
 
+// Review of this change: a top-level plan query can repeat the request, so the copy counts queries and never copies them.
+test('the TrajectDB copy counts a plan\'s queries and carries none of their text', async () => {
+  const { rows, trace } = await captured()
+  assert.ok(trace)
+  const secret = 'made-up request wording zq7'
+  const spans = trace.spans.map(s => s.name === 'web.search' ? { ...s, input: { ...(s.input as object), queries: [secret, `${secret} offices`] } } : s)
+  const out = trajectSpans(rows[0], { ...trace, input: { ...trace.input, request: secret }, spans })
+  assert.ok(!JSON.stringify(otlpBody(out)).includes(secret), 'the copy kept a plan query')
+  const counts = out.filter(s => attr(s, 'dazl.step') === 'web.search').map(s => attr(s, 'dazl.queries'))
+  assert.ok(counts.length > 0)
+  assert.ok(counts.every(c => c === 2), `query counts ${JSON.stringify(counts)}`)
+})
+
 test('the TrajectDB copy marks a failed step failed with its code', async () => {
   const refused = () => Response.json({ error: 'invalid_completion' }, { status: 400 })
   const { rows, trace } = await captured({ onModel: call => { if (call.company === 'Buyer 1 Offices') return refused() } })
