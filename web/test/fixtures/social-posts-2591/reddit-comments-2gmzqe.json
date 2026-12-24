@@ -1,0 +1,38 @@
+[
+ {
+  "kind": "Listing",
+  "data": {
+   "children": [
+    {
+     "kind": "t3",
+     "data": {
+      "id": "2gmzqe",
+      "name": "t3_2gmzqe",
+      "title": "[PRAW] HTTPS enabled PRAW testing needed",
+      "selftext": "PRAW client developers,\n\nI have made a PRAW branch to test using only HTTPS over the API. This change requires some testers to see if there any issues that did not come up from our set of unit tests. This is the first of a few improvements that will (hopefully soon) be released with PRAW version 3. If you want to start using HTTPS exclusively through PRAW please update via the following:\n\n    pip install git+git://github.com/praw-dev/praw.git@praw3\n\nIf you experience any issues feel free to report them here, however filing a bug on github (https://github.com/praw-dev/praw/issues) would be ideal. Thanks!",
+      "author": "example_poster",
+      "subreddit": "redditdev",
+      "subreddit_name_prefixed": null,
+      "permalink": "/r/redditdev/comments/2gmzqe/praw_https_enabled_praw_testing_needed/",
+      "url": "https://www.reddit.com/r/redditdev/comments/2gmzqe/praw_https_enabled_praw_testing_needed/",
+      "created_utc": 1410935671.0,
+      "is_self": true,
+      "removed_by_category": null,
+      "over_18": false,
+      "locked": false
+     }
+    }
+   ],
+   "after": null,
+   "before": null
+  }
+ },
+ {
+  "kind": "Listing",
+  "data": {
+   "children": [],
+   "after": null,
+   "before": null
+  }
+ }
+]
