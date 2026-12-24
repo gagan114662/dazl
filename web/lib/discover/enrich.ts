@@ -310,18 +310,22 @@ const addressFits = (local: string, name: string) => nameSpellings(name).some(pa
 // Only a name printed first name first is read here, and its words the address does not spell must be ones the text never writes in
 // lower case: in prose "Lakeside, Alex is" and "Meet Alex" name no one else, while "Alex Chen" stays a person beside "ask alex".
 const lowerWords = (source: string) => new Set(source.replace(/[^\s@]+@[^\s@]+/g, ' ').match(/(?<![\p{L}\p{M}'’-])\p{Ll}[\p{L}\p{M}'’-]*/gu))
-const otherPeople = (source: string, buyer: string) => printedPeople(source).filter(p => !p.reversed && !p.names.some(n => samePerson(buyer, n)) && !ownSurnameBusiness(p.first, buyer))
+// Readings that share words with the buyer's own printed name ("Contact Müller, Jörg") are not someone else.
+const otherPeople = (source: string, buyer: string) => {
+  const people = printedPeople(source), buyerAt = people.filter(p => p.names.some(n => samePerson(buyer, n)))
+  return people.filter(p => !p.reversed && !buyerAt.some(b => p.start < b.end && b.start < p.end) && !ownSurnameBusiness(p.first, buyer))
+}
 function anotherNameFits(text: string, buyer: string, email: string): boolean {
   const local = email.split('@')[0].replace(/\d+$/, ''), source = text.normalize('NFC'), spelled = local.replace(/[._-]/g, ''), lower = lowerWords(source)
   return otherPeople(source, buyer).some(p => p.names.some(n => addressFits(local, n) && n.split(' ').every(w => spelled.includes(fold(w)) || !lower.has(w.toLowerCase()))))
 }
-// Another person's name followed straight by the address ("Write to Jordan Blake at alex@", "Jordan Blake: alex@"): the page gives
-// the address to them, whatever name it carries. Anything more between them, such as a street line before an email ("12 Fairview Rd,
-// Lakeside. alex@"), gives it to no one.
-const LABEL_ONLY = /^\s*(?:[:|–—-]|at)\s*$/u
+// Another person's entry ending in the address: their name, then only "at", a colon or a short role ("Write to Jordan Blake at
+// alex@", "Jordan Blake: alex@", "Jordan Blake, Partner alex@"). The page gives the address to them, whatever name it carries. A
+// name after a house number is a street ("12 Fairview Rd, Lakeside. alex@"), and prose between them gives the address to no one.
+const LABEL_ONLY = /^(?:\s*(?:[:|–—-]|at)\s*|[^\S\n]*,[^\S\n]*(?:\p{Lu}[\p{L}’'-]*[^\S\n]*){1,3}[.:,|–—-]?[^\S\n]*)$/u
 function anotherNameBefore(text: string, buyer: string, email: string): boolean {
   const source = text.normalize('NFC'), lower = lowerWords(source)
-  const named = otherPeople(source, buyer).filter(p => p.names[0].split(' ').every(w => !lower.has(w.toLowerCase())))
+  const named = otherPeople(source, buyer).filter(p => p.names[0].split(' ').every(w => !lower.has(w.toLowerCase())) && !/\d[^\S\n]*$/.test(source.slice(0, p.start)))
   const literal = email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   return [...source.matchAll(new RegExp(`(?<![a-z0-9._%+-])${literal}`, 'gi'))].some(({ index: at }) =>
     named.some(p => p.end <= at && LABEL_ONLY.test(source.slice(p.end, at))))
