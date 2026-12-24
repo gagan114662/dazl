@@ -317,7 +317,7 @@ function anotherNameFits(text: string, buyer: string, email: string): boolean {
 }
 // Another person's name with only a label between it and the address (a role, punctuation, "at", "email"): the page gives the
 // address to them, whatever name it carries ("Write to Jordan Blake at alex@", "Jordan Blake, Billing. alex@"). Prose between
-// them ("Trafalgar Road. You can also contact us by email via alex@") gives it to no one.
+// them ("Fairview Road. You can also contact us by email via alex@") gives it to no one.
 const LABEL_ONLY = /^(?:[\s,.:;|·–—()-]|\p{Lu}[\p{L}’'-]*|at|e-?mail|mail|via|or)*$/u
 function anotherNameBefore(text: string, buyer: string, email: string): boolean {
   const source = text.normalize('NFC'), lower = lowerWords(source)
