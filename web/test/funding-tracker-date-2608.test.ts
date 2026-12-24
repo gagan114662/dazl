@@ -7,6 +7,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { checkLead } from '../lib/discover/check.ts'
 import type { DiscoveredLead } from '../lib/discover/agent.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const NOW = new Date('2026-12-23T23:05:00Z')
 const URL_ = 'https://tracker.example/companies/northwind'
