@@ -536,7 +536,8 @@ the redacted request, outcome, lead count, step and failed-step counts, total co
 steps ran, with its kind, name, time, status, cost, tokens, counts and codes. Only model calls fill the store's cost column,
 so it sums to what the run spent; the run's and each company's research totals are `dazl.cost_usd`. A web address is copied as its host only, and
 a search's queries only when the plan asked them, never inside a company's research. No page text, prompt, reply, lead,
-contact, company name or tenant id is copied, whatever the stored span holds, and an unredacted real trace is refused. It
+contact, company name or tenant id is copied, whatever the stored span holds, and an unredacted real trace is refused. The
+request and the plan's queries are copied as redaction left them, so a name redaction missed in a request is copied too. It
 reads `scan_traces` rows as JSON lines on standard input and posts to `TRAJECTDB_URL` (default `http://127.0.0.1:4318`)
 with the key in the file `TRAJECTDB_KEY_FILE`; it prints counts only. Span ids come from the trace id, so a row copied
 again replaces its earlier copy in the store instead of adding a second one.

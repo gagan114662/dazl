@@ -4,7 +4,8 @@
 // cost and token use, its counts and codes, and a web address only as its host. A search's queries are copied only when the
 // plan asked them; a company's research may search for a person by name, so its queries are counted, not copied. No page text,
 // prompt, reply, lead, contact, company name or tenant id is copied, whatever the stored span holds. The root span carries the
-// run's request as the store keeps it (redacted, capture.ts), so the runs of one request can be grouped.
+// run's request as the store keeps it, so the runs of one request can be grouped. The request and the plan's queries are only as
+// clean as capture's redaction (capture.ts) left them: a name it did not catch in a request is copied.
 import { createHash } from 'node:crypto'
 import type { Span, Trace } from './trace.ts'
 
@@ -80,7 +81,7 @@ export function trajectSpans(row: TraceRow, t: Trace): OtlpSpan[] {
   const traceId = hex(`dazl.scan_trace:${t.id}`, 32), rootId = hex(`${t.id}:root`, 16)
   const startMs = Date.parse(t.started_at)
   if (!Number.isFinite(startMs)) throw new Error('trajectdb: trace has no start time')
-  const ns = (ms: number) => (BigInt(Math.round(startMs)) * 1_000_000n + BigInt(Math.max(0, Math.round(ms))) * 1_000_000n).toString()
+  const ns = (ms: number) => ((BigInt(Math.round(startMs)) + BigInt(Math.max(0, Math.round(ms)))) * BigInt(1_000_000)).toString()
   const byId = new Map(t.spans.map(s => [s.id, s]))
   const research = (s: Span): boolean => { for (let p = s.parent; p; p = byId.get(p)?.parent) if (byId.get(p)?.kind === 'research') return true; return false }
   const steps: OtlpSpan[] = t.spans.map(s => ({

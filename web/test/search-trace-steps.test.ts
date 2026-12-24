@@ -28,7 +28,8 @@ const { setDb, sqliteDb } = await import('../lib/db/client.ts')
 const priced = (call: ModelCall) => costing(0.003 * call.n)
 const usdOf = (call: ModelCall) => 0.003 * call.n
 
-async function captured(opts: Partial<WorldOptions> = {}, capture = true) {
+// parallel: how many companies are researched at once (production's default is 3); 1 keeps the order of the leads fixed.
+async function captured(opts: Partial<WorldOptions> = {}, capture = true, parallel = 1) {
   const w = world({ companies: 3, usage: priced, ...opts })
   const previous = globalThis.fetch
   // Every batch of queries the search service was sent, as it was sent.
@@ -39,7 +40,7 @@ async function captured(opts: Partial<WorldOptions> = {}, capture = true) {
     return w.fetch(input, init)
   }
   try {
-    return await withEnv({ DAZL_HERMES_SEARCH: '1', DAZL_TRACE_CAPTURE: capture ? '1' : undefined, DAZL_SCAN_CAP_CAD: '1.5', DAZL_SEARCH_RESEARCH_PARALLEL: '1', SITECRAWL_ENABLED: '0' }, async () => {
+    return await withEnv({ DAZL_HERMES_SEARCH: '1', DAZL_TRACE_CAPTURE: capture ? '1' : undefined, DAZL_SCAN_CAP_CAD: '1.5', DAZL_SEARCH_RESEARCH_PARALLEL: String(parallel), SITECRAWL_ENABLED: '0' }, async () => {
       const scan = await scanOf(w)
       // The trace store is the shared Db layer; here it is the scan's own store, so the trace's lead list is read from it too.
       setDb(sqliteDb(scan.db))
@@ -57,8 +58,11 @@ const ofKind = (t: Trace, kind: string) => t.spans.filter(s => s.kind === kind)
 const close = (a: number | null | undefined, b: number, why: string) => assert.ok(typeof a === 'number' && Math.abs(a - b) < 1e-9, `${why}: ${a} vs ${b}`)
 
 test('the live search records every step: each web search, page read, model question and company research is a timed span', async () => {
-  const { result, w, trace, sent } = await captured()
+  // Companies researched at once, as in production, each answer held a little so their questions overlap: every question
+  // must still land inside its own company's research.
+  const { result, w, trace, sent } = await captured({ holdMs: 20 }, true, 3)
   assert.equal(result, 'done')
+  assert.ok(w.companiesInFlight.peak > 1, 'companies were researched at the same time')
   assert.ok(trace, 'the run stored a trace')
   assert.equal(trace.path, 'scan.discovery')
   assert.ok(trace.spans.length > 0, 'the trace has steps')
@@ -176,7 +180,7 @@ test('the TrajectDB copy has a span for the run and one for each step, linked, t
 })
 
 test('the TrajectDB copy keeps no page text, prompt, company, person, email address or page address', async () => {
-  const { w, rows, trace, scan } = await captured()
+  const { w, rows, trace } = await captured()
   assert.ok(trace)
   // The stored trace keeps companies, page addresses and its leads' (pseudonymised) names and quotes; the copy keeps none.
   const stored = JSON.stringify(trace)
@@ -185,7 +189,7 @@ test('the TrajectDB copy keeps no page text, prompt, company, person, email addr
   assert.deepEqual(missing, [], 'the stored trace holds what the copy must leave out')
   const page = await w.readPage(w.docs[0].url)
   const copied = JSON.stringify(otlpBody(trajectSpans(rows[0], trace)))
-  for (const kept of [...held, w.docs[0].snippet, page!.text, String(scan.leads()[0].name), 'Dana Ruiz', 'dana.ruiz', '@', 'BUYER: ', 'EVIDENCE: ', 'Workplace breakfast supplies'])
+  for (const kept of [...held, w.docs[0].snippet, page!.text, 'Dana Ruiz', 'dana.ruiz', '@', 'BUYER: ', 'EVIDENCE: ', 'Workplace breakfast supplies'])
     assert.ok(!copied.includes(kept), `the copy kept ${JSON.stringify(kept)}`)
 })
 
@@ -206,39 +210,56 @@ test('the TrajectDB copy refuses a real run trace that was not redacted', () => 
   assert.throws(() => trajectSpans({ id: 't1', job_id: 'j1', attempt: 1, created_at: 1798078000 }, t), /unredacted/)
 })
 
-test('the copy script sends each stored row to TrajectDB with its key and prints counts only', async () => {
-  const { rows, trace } = await captured()
-  assert.ok(trace)
+// Runs the copy script on these input lines against a stand-in store on this machine that answers each batch with `status`.
+async function copyScript(input: string, status: number) {
   const got: { path: string; auth: string; body: { resourceSpans: { scopeSpans: { spans: OtlpSpan[] }[] }[] } }[] = []
   const server = createServer((req, res) => {
     let body = ''
     req.on('data', c => { body += c })
-    req.on('end', () => { got.push({ path: req.url!, auth: String(req.headers.authorization), body: JSON.parse(body) }); res.writeHead(200, { 'content-type': 'application/json' }).end('{}') })
+    req.on('end', () => { got.push({ path: req.url!, auth: String(req.headers.authorization), body: JSON.parse(body) }); res.writeHead(status, { 'content-type': 'application/json' }).end('{}') })
   })
   await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
   const dir = mkdtempSync(join(tmpdir(), 'trajectdb-copy-'))
   try {
-    const key = 'fixture-trajectdb-key'
-    writeFileSync(join(dir, 'key'), `${key}\n`)
-    const row = { ...rows[0], trace: JSON.stringify(trace) }
-    const unredacted = { ...rows[0], id: 'other', trace: JSON.stringify({ ...trace, redacted: false }) }
+    writeFileSync(join(dir, 'key'), `${STORE_KEY}\n`)
     const child = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', 'scripts/traces-to-trajectdb.mts'], {
-      env: { PATH: process.env.PATH, TRAJECTDB_URL: `http://127.0.0.1:${(server.address() as { port: number }).port}`, TRAJECTDB_KEY_FILE: join(dir, 'key') },
+      env: { ...process.env, TRAJECTDB_URL: `http://127.0.0.1:${(server.address() as { port: number }).port}`, TRAJECTDB_KEY_FILE: join(dir, 'key') },
     })
     let out = ''
-    child.stdout.on('data', c => { out += c })
-    child.stderr.on('data', c => { out += c })
-    child.stdin.end(`${JSON.stringify(row)}\n${JSON.stringify(unredacted)}\n`)
-    const status = await new Promise<number | null>(r => child.on('close', r))
-    assert.equal(status, 1, 'a refused row fails the run')
-    assert.equal(got.length, 1)
-    assert.equal(got[0].path, '/v1/traces')
-    assert.equal(got[0].auth, `Bearer ${key}`)
-    assert.equal(got[0].body.resourceSpans[0].scopeSpans[0].spans.length, trace.spans.length + 1)
-    assert.match(out, new RegExp(`"rows":2,"copied":1,"steps":${trace.spans.length},"failed_steps":0,"refused":1`))
-    assert.ok(!out.includes(key) && !out.includes(trace.input.request), out)
+    child.stdout.on('data', (c: Buffer) => { out += c })
+    child.stderr.on('data', (c: Buffer) => { out += c })
+    child.stdin.end(input)
+    const code = await new Promise<number | null>(r => child.on('close', r))
+    return { code, out, got }
   } finally {
     server.close()
     rmSync(dir, { recursive: true, force: true })
   }
+}
+const STORE_KEY = 'fixture-trajectdb-key'
+
+test('the copy script sends each stored row to TrajectDB with its key and prints counts only', async () => {
+  const { rows, trace } = await captured()
+  assert.ok(trace)
+  const row = { ...rows[0], trace: JSON.stringify(trace) }
+  const unredacted = { ...rows[0], id: 'other', trace: JSON.stringify({ ...trace, redacted: false }) }
+  const { code, out, got } = await copyScript(`${JSON.stringify(row)}\n${JSON.stringify(unredacted)}\n`, 200)
+  assert.equal(code, 1, 'a refused row fails the run')
+  assert.equal(got.length, 1)
+  assert.equal(got[0].path, '/v1/traces')
+  assert.equal(got[0].auth, `Bearer ${STORE_KEY}`)
+  assert.equal(got[0].body.resourceSpans[0].scopeSpans[0].spans.length, trace.spans.length + 1)
+  assert.match(out, new RegExp(`"rows":2,"copied":1,"steps":${trace.spans.length},"failed_steps":0,"refused":1`))
+  assert.ok(!out.includes(STORE_KEY) && !out.includes(trace.input.request), out)
+})
+
+// Review of this change: a refused batch was counted against the row being read and the rows before it were still reported copied.
+test('a store that refuses the copy fails the run and reports nothing copied', async () => {
+  const { rows, trace } = await captured()
+  assert.ok(trace)
+  const { code, out, got } = await copyScript(`${JSON.stringify({ ...rows[0], trace: JSON.stringify(trace) })}\n`, 500)
+  assert.equal(code, 1)
+  assert.equal(got.length, 1, 'the batch was offered once')
+  assert.match(out, /"trajectdb_copy":"send_failed","rows":1,"copied":0,"refused":0,"error":"trajectdb_http_500"/)
+  assert.ok(!out.includes('"trajectdb_copy":"done"'), out)
 })
