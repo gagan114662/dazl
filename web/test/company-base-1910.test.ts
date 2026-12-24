@@ -130,8 +130,11 @@ test('the list stays with its search through later progress, a full progress rec
 const contract = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, structured_outputs: true, schema_max_bytes: 4096, competitive_scope: 'end-buyer-v1', subscription_auth: true }
 // request replaces the composed request whole; kinds is the plan's signal_kinds answer (lib/discover/request-reading.ts). teamHold:
 // the search host says it was asked for the list's pages and sends them only once `until` is settled. progress: the search's lease
-// renewal (deps.onProgress, the runner's renew).
-async function search(town: string, { list = true, rows = recorded.rows, planFails = false, query = 'Property managers', readyAfter = Infinity, request = '', kinds = undefined as unknown, team = false, gatewayTeam = null as boolean | null, teamSites = 6, flatPlan = false, teamHold = null as { asked: () => void; until: Promise<void> } | null, progress = undefined as (() => void) | undefined } = {}) {
+// renewal (deps.onProgress, the runner's renew). named: each company's own page names its owner, Dana Whitlock, and not their
+// address, and the research of each company names her from it.
+// A listed company's own page that names its owner and prints no address.
+const ownPage = (url: string) => `${recorded.rows.find(r => r.website && new URL(String(r.website)).hostname === new URL(url).hostname)?.name ?? 'The business'} is run by its owner, Dana Whitlock, from its own buildings.`
+async function search(town: string, { list = true, rows = recorded.rows, planFails = false, query = 'Property managers', readyAfter = Infinity, request = '', kinds = undefined as unknown, team = false, gatewayTeam = null as boolean | null, teamSites = 6, flatPlan = false, teamHold = null as { asked: () => void; until: Promise<void> } | null, progress = undefined as (() => void) | undefined, named = false } = {}) {
   let webSearches = 0, pages = 0, saved: CompanyList | null = null, savedBeforeResearch = false
   const teamModels = new Set<string>(), teamSaved: { website: string; people: { name: string; email: string | null }[] }[] = []
   const asked: Record<string, number> = {}, researched = new Set<string>(), opened: string[] = [], research: string[] = []
@@ -172,13 +175,20 @@ async function search(town: string, { list = true, rows = recorded.rows, planFai
     if (kind === 'buyer_company_plan') return planFails ? say({ seller_category: '', buyer_types: [], search_queries: [] }) : say({ seller_category: 'window cleaning', buyer_kind: 'organisations', buyer_types: ['property managers', 'office landlords'], buyer_contacts: ['Property manager'], location: town, search_queries: ['one two', 'three four'], request_queries: [], rival_types: [], local_queries: [], ...(kinds === undefined ? {} : { signal_kinds: kinds }) })
     savedBeforeResearch ||= !!saved
     if (kind === 'buyer_research_turn') research.push(String(body.prompt))
+    const prompt = String(body.prompt)
+    if (named && kind === 'buyer_research_turn' && prompt.startsWith('Decide two things')) return say({ action: 'finish', queries: null, url: null, domain: null, record: { competitive_relation: 'end_buyer', located_in: town.split(',')[0], area: null, primary_business_quote: null } })
+    if (named && kind === 'buyer_research_turn' && prompt.includes('BUYER: ')) {
+      const buyer = JSON.parse(prompt.split('BUYER: ')[1]!.split('\n')[0]!) as { company: string; evidence_url: string }
+      const quote = ownPage(buyer.evidence_url)
+      return say({ action: 'finish', queries: null, url: null, domain: null, record: { canonical_company: buyer.company, domain: new URL(buyer.evidence_url).hostname.replace(/^www\./, ''), person: 'Dana Whitlock', title: 'Owner', person_source_url: buyer.evidence_url, email: null, email_source_url: null, evidence_url: buyer.evidence_url, evidence_quote: quote, signal: quote, why: quote, competitive_relation: 'end_buyer', status: 'complete' } })
+    }
     return say({ action: 'finish', queries: null, url: null, domain: null, record: null })
   }
   try {
     const result = await quiet(() => runWithoutAccountSpend('test', () => runHermesDiscovery({ query: request || `${query} in ${town}`, offer: 'Window cleaning', market: { country: 'CA' } }, {
       apiKey: 'unused', maxUsd: Infinity, readyTarget: 5, readYield: async () => ({ ready: researched.size > readyAfter ? 5 : 0 }) as never,
       onCompanies: l => { saved = l }, onProgress: progress,
-      readPage: async url => { pages++; opened.push(url); researched.add(new URL(url).hostname); return { url, title: 'Page', text: 'A page about the business and its buildings.', page_age: null } },
+      readPage: async url => { pages++; opened.push(url); researched.add(new URL(url).hostname); return { url, title: 'Page', text: named ? ownPage(url) : 'A page about the business and its buildings.', page_age: null } },
     } as Parameters<typeof runHermesDiscovery>[1])))
     return { result, webSearches, pages, asked, researched, opened, research, saved: saved as CompanyList | null, savedBeforeResearch, teamModels, teamSaved }
   } finally { globalThis.fetch = original }
@@ -208,6 +218,19 @@ test('the listed companies\' team pages are read on the small model, and the sea
   const without = await search('Old Gateway Town, Ontario, Canada', { team: true, gatewayTeam: false })
   assert.equal(without.asked.buyer_team_read ?? 0, 0, 'a gateway that does not offer the team read is not asked it')
   assert.deepEqual(without.teamSaved, [])
+})
+
+// #2606: the research names a listed company's owner from a page that prints no address of hers, and the team read found her own
+// address printed beside her name on the company's team page. The lead takes that address, cited to that page. A company whose
+// team page was not read gets no address: none is made from her name.
+test('a lead whose research named the person the team read checked takes their printed address; other leads get none', async () => {
+  const got = await search('Named Town, Ontario, Canada', { team: true, named: true })
+  const read = new Map(got.teamSaved.map(r => [new URL(r.website).hostname.replace(/^www\./, ''), r.website]))
+  const named = got.result.leads.filter(l => l.person === 'Dana Whitlock')
+  const joined = named.filter(l => read.has(l.domain!)), unread = named.filter(l => !read.has(l.domain!))
+  assert.ok(joined.length >= 1 && unread.length >= 1, `named leads with a team read: ${joined.length}, without: ${unread.length}`)
+  for (const l of joined) assert.deepEqual([l.email, l.email_source_url], [`dana@${l.domain}`, read.get(l.domain!)], l.company)
+  for (const l of unread) assert.equal(l.email, null, l.company)
 })
 
 // Searches that die mid-run (#2259): the search renews its lease (deps.onProgress) at each step of its research, and once that is

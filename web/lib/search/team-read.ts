@@ -23,7 +23,9 @@ const LONG_LINE = 160
 // text keeps the page's line breaks. kind is the fetcher's name for the page: home, team, about or contact.
 export interface TeamPage { url: string; text: string; kind?: string }
 export interface TeamCompany { id: string; name: string; website: string | null; pages: TeamPage[] }
-export interface TeamPerson { name: string; title: string | null; email: string | null; source_url: string }
+// email_source_url: a page that names the person and prints their address whole, given only beside a kept address. source_url is
+// the page that gives their title, which need not print the address.
+export interface TeamPerson { name: string; title: string | null; email: string | null; source_url: string; email_source_url?: string }
 // One row per company, the shape the accuracy set's scorer reads: every person kept, and every address kept for the company
 // (people's own and its shared inboxes).
 export interface TeamRead { company_id: string; people: TeamPerson[]; emails: string[] }
@@ -348,7 +350,11 @@ function checkCompany(company: TeamCompany, reply: Reply): TeamRead {
     if (others.length && !fits(local, person.name)) return null
     return pagesWith.some(pg => inOwnEntry(pg, email, person.name, names, addressAfterName(pg), unlistedNames())) ? email : null
   }
-  const kept: TeamPerson[] = people.map(person => ({ name: person.name, title: person.title, email: keptEmail(person), source_url: person.page.url }))
+  const kept: TeamPerson[] = people.map(person => {
+    const email = keptEmail(person)
+    const printedOn = email ? [person.page, ...pages].find(pg => namePlaces(pg, person.name).length && addressPlaces(pg, email).length) : undefined
+    return { name: person.name, title: person.title, email, source_url: person.page.url, ...(printedOn ? { email_source_url: printedOn.url } : {}) }
+  })
   for (const raw of reply.inboxes.slice(0, 20)) {
     const email = text(raw, 254)?.toLowerCase()
     if (email && EMAIL.test(email) && onOwnDomain(email) && printedAnywhere(email) && !kept.some(p => p.email === email)) inboxes.add(email)

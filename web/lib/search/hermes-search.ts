@@ -27,8 +27,8 @@ import {namesPlace,ownWebsiteAmong,researchBuyer} from './buyer-research-agent.t
 import {LiveProgressTracker,type LiveProgress} from '../scan/live-progress.ts'
 import {searchPlace,areaOf,WIDE_AREA_PROMPT} from './wide-area.ts'
 import {findCompanies,type CompanyList,type ListedCompany} from './company-base.ts'
-import {readListTeams,type ListRead} from './list-team-read.ts'
-import {TEAM_READ_MODEL} from './team-read.ts'
+import {readListTeams,withTeamEmail,type ListRead} from './list-team-read.ts'
+import {TEAM_READ_MODEL,type TeamPerson} from './team-read.ts'
 import {placeAgreement,leadingCityCountry} from '../scan/place-agreement.ts'
 import {listingCountry} from './listing-country.ts'
 import {localLanguageName,searchLocale} from './search-locale.ts'
@@ -759,6 +759,9 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
   // The team read of the company list (list-team-read.ts). The search ends only once it has: its questions are this search's spend.
   // It starts once the list is found, so the list is waited for first, also by a search that ends before it needs the list.
   let teamReading: Promise<ListRead | null> = Promise.resolve(null)
+  // The people it checked, by website host, for withTeamEmail. Whole only once teamReading has settled, which ended() waits for
+  // before the leads are made.
+  const teamPeople = new Map<string, TeamPerson[]>()
   const ended = async <T>(made: () => T): Promise<T> => { await pendingCompanies; await teamReading; return made() }
   let progressFailure: unknown = null
   const locale = searchLocale(input.market?.country)
@@ -805,7 +808,8 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
           teamReading = readListTeams(found.list.id, prompt => analyze(prompt, deps.signal, usage, deps.maxUsd ?? 1, 'buyer_team_read').then(String), {
             share: { usd: (deps.maxUsd ?? 1) * TEAM_READ_SHARE, spent: () => stageUse.get(usage)?.buyer_team_read?.usd ?? 0, worst: prompt => modelCostUsd(TEAM_READ_MODEL, prompt + 'x'.repeat(4096), MAX_TOKENS) },
             goOn: error => (error instanceof CompletionRejected && !(error instanceof ResearchInterrupted)) || (error instanceof Error && error.message === 'model_response_invalid'),
-            signal: deps.signal, jobId: deps.jobId, within: deps.timeLeft?.(), renew: pulse })
+            signal: deps.signal, jobId: deps.jobId, within: deps.timeLeft?.(), renew: pulse,
+            onPeople: (website, people) => { const host = accountHost(website); if (host) teamPeople.set(host, [...teamPeople.get(host) ?? [], ...people]) } })
         }
         return found?.best ?? []
       })
@@ -1627,7 +1631,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       // verified proof that survived the normal ownership and duplicate checks.
       const verified = kept.filter(l => l.proof === 'confirmed' && !l.buyer_excluded && isShown(l))
       return await ended(() => ({
-        ...result(verified, 'error', 'Research stopped before every company could be checked.', [...byUrl.keys()], interrupted.reason),
+        ...result(verified.map(l => withTeamEmail(l, teamPeople)), 'error', 'Research stopped before every company could be checked.', [...byUrl.keys()], interrupted.reason),
         cut_short: ['companies_unchecked'],
       }))
     }
@@ -1673,7 +1677,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     }
     const out=all.filter(l=>kept.includes(l))
     const cut=[...(researchBroke||requestsBroke||incompleteRecovery?['companies_unchecked' as const]:[]),...(atBudget?[atBudget.cut]:[])]
-    return await ended(() => ({...result(out,'end_turn',atBudget?.note??(out.length?'Buyer research and source verification completed':'No supported buyers found'),[...byUrl.keys()]),enriched:out.filter(l=>l.proof_read_by!==null).length,...(cut.length?{cut_short:cut}:{}),...(atBudget?{budget_stop:atBudget.budget_stop}:{})}))
+    return await ended(() => ({...result(out.map(l=>withTeamEmail(l,teamPeople)),'end_turn',atBudget?.note??(out.length?'Buyer research and source verification completed':'No supported buyers found'),[...byUrl.keys()]),enriched:out.filter(l=>l.proof_read_by!==null).length,...(cut.length?{cut_short:cut}:{}),...(atBudget?{budget_stop:atBudget.budget_stop}:{})}))
 
   } catch (error) {
     // The parallel venue question can still be settling after a failed or invalid company plan, an abort or a budget stop.

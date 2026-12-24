@@ -50,6 +50,8 @@ Beside the research, every listed company with a website of its own has its page
    only when that page prints it whole, on the company's own domain, in that person's own entry. No address is built from a name.
 3. Each company's checked people go back to the search host (`POST /companies/{list}/people`), which keeps them only for a site it
    sent that list, and the company list shows them under each company whose website is its own as "On its website".
+   A lead whose research named one of them and found no address of theirs takes the address the read kept for them, cited to the
+   page that prints it, when it is on the company's own domain and carries their name (`withTeamEmail`, #2606).
 4. The read may spend 40% of the search's spending limit, priced at the model's list price: a question is asked only when its worst
    cost fits beside what is spent and what the questions still out may cost. It stops after 15 minutes or three minutes before the
    search's own time ends. A refused budget, an unknown charge or a stopped search stops it; a stopped read still waits for the
