@@ -207,18 +207,23 @@ function localDayBound(eventDate: string, pageText: string, quote: string, compa
 // #2608: a sentence that refers back to the company instead of naming it ("<Company> has raised $20M across 2 rounds. The latest is a $12M
 // Series A announced on <day>, led by ...") dates that company's event only when every link of the reference is plain: the dated sentence is
 // the evidence quote's own, it opens on a word that can only point back (it, they, its, their, the company / firm / round / latest ...), the
-// sentence just before it has this company as its subject (its name followed by its verb, not "An investor in <Company> has ..."), and
-// neither sentence brings in another party or a second statement. Known fail-closed losses: a referring sentence two sentences on, and a
-// sentence before it that also names an investor or a place the quote does not repeat.
+// sentence just before it has this company as its subject and tells the company's own event (its name followed by "has raised", "secured",
+// "received", "opened", "launched" or "hired", not "An investor in <Company> has ..." or "<Company> has backed 14 companies"), and neither
+// sentence brings in another party or a second statement. Known fail-closed losses: a referring sentence two sentences on, a sentence
+// before it with any other verb, and one that also names an investor or a place the quote does not repeat.
 const REFERS = /^\s*(?:it|they|its|their|(?:the|this|that)\s+(?:(?:new|latest|recent|most\s+recent|first)\s+)?(?:company|firm|business|startup|start-up|organisation|organization|team|latest|round|deal|raise|funding|financing|investment|acquisition|announcement))\b/i
-const SUBJECT_VERB = new RegExp(String.raw`^\s+(?:${VERB})`)
+const OWN_EVENT = /^\s+(?:(?:has|have|had)\s+)?(?:(?:now|already|recently|just)\s+)?(?:raised|secured|received|opened|launched|hired)\b/
 // a word just before the name that makes it part of someone else's phrase ("an investor in", "the fund that backed", "investors backing")
 const DEPENDENT = new Set('a an the its their his her our your this that which who whose whom and or nor of in on at for to from with by into over about against alongside beside besides including like than unlike versus vs via behind among between after before following under'.split(' '))
-// a party named after one of these words is someone else ("the latest news from UnrelatedCo", "the firm, backed by UnrelatedCo")
-const PARTY_OF = new Set('from by of with for to after before following alongside beside besides versus vs than unlike like as including behind backing via between among'.split(' '))
+// a party named after one of these words, or as an owner, is someone else ("the latest news from UnrelatedCo", "a round in UnrelatedCo",
+// "UnrelatedCo's round")
+const PARTY_OF = new Set('from by of in at into with for to after before following alongside beside besides versus vs than unlike like as including behind backing via between among'.split(' '))
 function namesParty(segment: string, co: string[]): boolean {
-  const toks = [...segment.matchAll(/[A-Za-z0-9][A-Za-z0-9&'’.-]*/g)].map(m => m[0])
-  return toks.some((w, i) => /^[A-Z]/.test(w) && w.length > 1 && !co.includes(w.toLowerCase().replace(/[.'’]+$/, '')) && PARTY_OF.has((toks[i - 1] ?? '').toLowerCase()))
+  const toks = [...segment.matchAll(/[A-Za-z0-9][A-Za-z0-9&'’.-]*/g)].map(m => m[0].replace(/\.+$/, ''))
+  return toks.some((w, i) => {
+    const name = w.replace(/['’]s?$/, '').toLowerCase()
+    return /^[A-Z]/.test(w) && name.length > 1 && !co.includes(name) && !PLAIN_CAPS.has(name) && !CAL.test(name) && (/['’]s?$/.test(w) || PARTY_OF.has((toks[i - 1] ?? '').toLowerCase()))
+  })
 }
 function refersBack(text: string, sents: Span[], s: Span, day: number, co: string[], mention: RegExp, qCaps: Set<string>): boolean {
   const opener = REFERS.exec(text.slice(s.start, s.end))
@@ -234,7 +239,7 @@ function refersBack(text: string, sents: Span[], s: Span, day: number, co: strin
   const prefix = text.slice(prev.start, at), word = (prefix.match(/([A-Za-z’']+)\s*$/)?.[1] ?? '').toLowerCase()
   if (subordinateMention(prefix) || DEPENDENT.has(word) || /ed$/.test(word) || (/ing$/.test(word) && !ING_NOUN.test(word))) return false
   const tail = text.slice(end, prev.end)
-  if (!SUBJECT_VERB.test(tail) || connectiveIn(tail, tail.length)) return false
+  if (!OWN_EVENT.test(tail) || connectiveIn(tail, tail.length)) return false
   // another party in the sentence before could be what "it" or "the firm" points to
   return ![...tail.matchAll(/\b[A-Z][A-Za-z0-9&'’.-]*/g)].some(m => {
     const w = m[0].toLowerCase().replace(/[.'’]+$/, '')
@@ -270,7 +275,10 @@ export function eventDateBound(eventDate: string | null, pageText: string, quote
   // #2608: a name's trailing words of one or two letters may be left out ("<Name> AI" is written "<Name>"), as companyOnPage reads a name
   const long = co.reduce((n, t, i) => t.length > 2 ? i + 1 : n, 0), core = long ? co.slice(0, long) : co
   const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const mentionSource = `\\b${core.map(esc).join('[^a-z0-9]+')}${co.slice(core.length).reduceRight((rest, t) => `(?:[^a-z0-9]+${esc(t)}${rest})?`, '')}\\b`
+  const mentionSource = `\\b${core.map(esc).join('[^a-z0-9]+')}(?<rest>${co.slice(core.length).reduceRight((rest, t) => `(?:[^a-z0-9]+${esc(t)}${rest})?`, '')})\\b`
+  // a mention that leaves those words out and runs on into another capitalised word names another company ("<Name> Capital" for "<Name> AI")
+  const mentionsIn = (sent: string) => [...sent.matchAll(new RegExp(mentionSource, 'gi'))].filter(m =>
+    core.length === co.length || !!m.groups?.rest || !/^[^\S\n]+\p{Lu}/u.test(sent.slice(m.index! + m[0].length)))
   // the quote's own predicate: the first content word after the company's name ("opened" in "Aurora Agency opened a new office")
   const lastTok = core.length ? new RegExp(`\\b${esc(core[core.length - 1])}\\b`, 'i').exec(q) : null
   const AUX = new Set(['today', 'recently', 'officially', 'also', 'just', 'now', 'has', 'have', 'had', 'is', 'was', 'will', 'would', 'which', 'who', 'that', 'inc', 'ltd', 'llc'])
@@ -285,9 +293,8 @@ export function eventDateBound(eventDate: string | null, pageText: string, quote
     let cw: Set<string>
     if (co.length > 0) {
       // Latin script: the sentence names the company by its words, and no other subject stands between its nearest mention and the day
-      const mention = new RegExp(mentionSource, 'gi')
       const sent = fold(text.slice(s.start, s.end))   // accents folded per character, so positions stay the same ("Müller" is "muller")
-      const ms = [...sent.matchAll(mention)].map(m => ({ start: s.start + m.index!, end: s.start + m.index! + m[0].length }))
+      const ms = mentionsIn(sent).map(m => ({ start: s.start + m.index!, end: s.start + m.index! + m[0].length }))
       if (!ms.length) {
         if (qSent && s.start === qSent.start && refersBack(text, sents, s, h.index, co, new RegExp(mentionSource, 'gi'), qCaps)) return { bound: true, why: 'stated in the evidence sentence, which continues the sentence before it about this company' }
         unbound = true; continue
