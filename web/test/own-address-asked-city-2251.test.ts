@@ -58,3 +58,38 @@ test('#2251: a street line ending in any common street type still leaves the req
     assert.equal(ownAddressElsewhere(`Northlight HQ ${street} Lakeside, TX 75032`, ['lakeside']), false, street)
   }
 })
+
+// Review of this fix: crediting the requested city made a name-only domain guess take a same-name company in a same-name city in
+// another state, with its inbox. The request is stored as the bare city, so for a guess the city alone cannot place the site.
+test('#2251: a name-only guess whose only address is the requested city’s name in another state is refused, with no inbox', async t => {
+  const said = 'Quillmere Brand Studio is hiring an account director in Lakeside, Texas.'
+  const guess = 'quillmerebrandstudio.com', namesakeInbox = `hello@${guess}`
+  const intro = '<title>Quillmere Brand Studio</title><h1>Quillmere Brand Studio</h1><p>Brand strategy and design for growing companies.</p>'
+  const shapes: [string, Record<string, string>][] = [
+    ['its homepage footer', { '/': `${intro}<footer><p>21 Harbor Road</p><p>Lakeside, MN 55001</p><a href="mailto:${namesakeInbox}">${namesakeInbox}</a></footer>` }],
+    ['its contact page', { '/': `${intro}<a href="/contact">Contact</a>`,
+      '/contact': `<h1>Contact</h1><p>Quillmere Brand Studio, 21 Harbor Road, Lakeside, MN 55001</p><a href="mailto:${namesakeInbox}">${namesakeInbox}</a>` }],
+  ]
+  for (const [shape, pages] of shapes) {
+    const db = new Database(':memory:')
+    t.after(() => db.close())
+    migrateAllSqlite(db)
+    const job = createQueryJob(db, 'owner', { query: 'Marketing agencies in Lakeside, TX that are hiring', seller: 'Recruiting for agencies' })
+    db.prepare("UPDATE scan_jobs SET status='running', attempts=1 WHERE id=?").run(job)
+    db.prepare("INSERT INTO leads (id,scan_job_id,company,source_kind,signal,source_url,evidence_excerpt,confidence,score) VALUES ('lead',?,'Quillmere Brand Studio','discover',?,?,?,90,80)")
+      .run(job, said, board, said)
+    const fetched: string[] = []
+    const guessGet: Get = async raw => {
+      const u = new URL(raw), host = u.hostname.replace(/^www\./, '')
+      fetched.push(`${host}${u.pathname}`)
+      const body = raw === board ? `<h1>Account Director</h1><p>${said}</p>` : host !== guess ? ''
+        : u.pathname === '/robots.txt' ? 'User-agent: *\nAllow: /' : pages[u.pathname] ?? ''
+      return { status: body ? 200 : 404, body, finalUrl: raw }
+    }
+    await crawlJob(db, 'owner', job, { get: guessGet, env: {}, gapMs: 0, companyFirstContacts: true, redirectOf: async () => null })
+    for (const path of Object.keys(pages)) assert.ok(fetched.includes(`${guess}${path}`), `${shape}: the crawl guessed the namesake’s site and read ${path}`)
+    assert.equal(db.prepare('SELECT company_domain FROM leads WHERE id = ?').pluck().get('lead'), null, shape)
+    const rows = enrichmentsForLeads(db, 'owner', ['lead']).lead ?? []
+    assert.deepEqual(rows.filter(row => row.value.includes(guess)).map(row => `${row.kind}:${row.value}`), [], `${shape}: nothing from the namesake reaches the lead`)
+  }
+})
