@@ -18,10 +18,12 @@ import { captureError } from '../ops/errors.ts'
 import { buildMime, EMAIL_RE, toBase64Url } from '../gmail/mime.ts'
 import { GmailError, GmailSendError, confirmedSendResult, getAccessTokenBound, gmailSend, isConnectionReplaced, markNeedsReconnectBound, type OAuthDeps } from '../gmail/oauth.ts'
 import { norm } from './store.ts'
+import { isGenericInbox } from './generic-inbox.ts'
 import { domainReviewFor } from './domain-review.ts'
 import { deliverabilityBlocked, type RouteRow } from './contact-route.ts'
 import { pickCrawledEmail, addressCitationUrl, draftEvidenceUrls } from './published-email.ts'
-import { discoverContact, discoverLikelyEmail, discoverPublicBodyHeld, profileFitScore } from '../discover/card.ts'
+import { COMPANY_INBOX_LABEL, discoverContact, discoverLikelyEmail, discoverLinkedIn, discoverPublicBodyHeld, profileFitScore } from '../discover/card.ts'
+import { linkedinDraftText, type LinkedinDraft } from './linkedin-draft.ts'
 import { discoverLeadSql, discoverNoTable, discoverStatesFromRows, discoverStoredLeadSql, type DiscoverLeadRow, type DiscoverStoredRow } from '../discover/state-db.ts'
 import { personalMailbox } from './work-mailbox.ts'
 import { isQuarantined } from '../scan/quarantine.ts'
@@ -178,12 +180,14 @@ export function leadEvidenceEligible(db: Database.Database, tenantId: string, le
 
 // #1926: a saved draft of a discovery lead is approved, copied out or sent only while its lead is neither research only nor back in
 // review, by the lead's ONE state as its card and every count read it (lib/discover/state-db.ts). A draft made before its lead's
-// grade, reason or proof changed, or by an older release, keeps its words and goes no further.
-export type DiscoverDraftHold = 'lead_research_only' | 'lead_needs_review'
+// grade, reason or proof changed, or by an older release, keeps its words and goes no further. A draft to a shared inbox, or to an
+// address the company's own site keeps as its inbox (#2251, even one spelling a person's name), is held too: releases before #2606
+// drafted to that inbox and counted the lead Ready, and since #2606 neither is a contact (lib/discover/card.ts discoverApprove).
+export type DiscoverDraftHold = 'lead_research_only' | 'lead_needs_review' | 'lead_shared_inbox'
 // Outreach reads the hold once per listed draft, and compiling these two statements cost more than running them, so each
 // database compiles them once. The enrichment read is kept only once it compiles: a database without that table yet retries.
 const holdReads = new WeakMap<Database.Database, { lead: Database.Statement; stored?: Database.Statement }>()
-export function discoverDraftHold(db: Database.Database, tenantId: string, leadId: string): DiscoverDraftHold | null {
+export function discoverDraftHold(db: Database.Database, tenantId: string, leadId: string, to?: string | null): DiscoverDraftHold | null {
   let reads = holdReads.get(db)
   if (!reads) holdReads.set(db, reads = { lead: db.prepare(discoverLeadSql) })
   const lead = reads.lead.get(tenantId, leadId) as DiscoverLeadRow | undefined
@@ -191,7 +195,11 @@ export function discoverDraftHold(db: Database.Database, tenantId: string, leadI
   let stored: DiscoverStoredRow[]
   try { stored = (reads.stored ??= db.prepare(discoverStoredLeadSql)).all(tenantId, tenantId, leadId) as DiscoverStoredRow[] } catch (e) { stored = discoverNoTable(e) }
   const state = discoverStatesFromRows([lead], stored).get(lead.scan_job_id)?.get(lead.id)
-  return state === 'research' ? 'lead_research_only' : state === 'review' ? 'lead_needs_review' : null
+  if (state === 'research') return 'lead_research_only'
+  if (state === 'review') return 'lead_needs_review'
+  const address = norm(to ?? '')
+  const companyInbox = (r: DiscoverStoredRow) => r.connector === 'discover' && r.kind === 'email' && r.label === COMPANY_INBOX_LABEL && norm(r.value) === address
+  return address && (isGenericInbox(address) || stored.some(companyInbox)) ? 'lead_shared_inbox' : null
 }
 
 // Server-created test material (test = 1) addressed to the currently allowlisted,
@@ -725,17 +733,40 @@ function citedDraftAddress(db: Database.Database, tenantId: string, lead: Lead):
   return { to: norm(published), addressUrl, crawled, own: false }
 }
 
+// #2591 row 6: the LinkedIn note and message for a discovery lead whose named buyer's own profile the search found. The lead passes
+// the send gate's draft and draft.linkedin checkpoints: an email draft's lead and proof rules, less the address ones, since the
+// customer sends it on LinkedIn. Read only: no draft row, no sequence, no request to LinkedIn. no_linkedin_profile: not a discovery
+// lead, or no named person with a profile.
+export function linkedinDraft(db: Database.Database, tenantId: string, leadId: string, businessName: string): LinkedinDraft {
+  const lead = draftLead(db, tenantId, leadId)
+  if (lead.source_kind !== 'discover') throw new OutreachError('no_linkedin_profile')
+  const who: Who = { tenantId, leadId, to: '', draft: { lead, reviewReason: lead.review_reason, companyDomain: lead.company_domain } }
+  refuse(mayEmail(db, 'draft', who))
+  // Someone who opted out of email, or is on the workspace's do-not-contact list, is not written to on LinkedIn either: LinkedIn steps
+  // stop the same way (linkedin-steps.ts). A bounce is not an opt-out; it is often why LinkedIn is the way to reach them.
+  const optedOut = db.prepare(`SELECT 1 FROM suppressions WHERE ${OPTED_OUT_SCOPE} AND reason <> 'bounce' AND email IN (
+      SELECT lower(trim(value)) FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND kind IN ('email', 'likely_email')
+      UNION SELECT lower(trim(contact)) FROM leads WHERE id = ? AND contact IS NOT NULL
+      UNION SELECT lower(trim(to_email)) FROM outreach_messages WHERE tenant_id = ? AND lead_id = ?) LIMIT 1`)
+    .get(tenantId, tenantId, leadId, leadId, tenantId, leadId)
+  if (optedOut) throw new OutreachError('suppressed')
+  refuse(mayEmail(db, 'draft.linkedin', who))
+  const qualification = qualificationsFor(db, tenantId, [leadId]).get(leadId) ?? null
+  const enrichments = db.prepare(`SELECT kind, connector, value, label, source_url, retrieved_at FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND ${DISCOVERY_CONTACT_EVIDENCE} ORDER BY retrieved_at, id`).all(tenantId, leadId) as DiscoveryContactEvidence[]
+  const reach = discoverLinkedIn({ ...lead, qualification, enrichments })
+  if (!reach) throw new OutreachError('no_linkedin_profile')
+  // Addressed to the person whose profile it is.
+  const copy = composeLeadCopy(db, tenantId, { ...lead, name: reach.name }, businessName)
+  return { name: reach.name, profile: reach.profile, ...linkedinDraftText(reach.name, copy.body) }
+}
+
 // Every check createDraft makes before it writes, through the send gate (send-gate.ts: draft, then draft.discover or
 // draft.cited). Throws OutreachError on the first refusal. A lead from the Claude discovery lane, when a PERSON asks for the
 // draft (the Approve button; never autopilot or calibration, which keep the older engine's path), is drafted to the address a
 // public page prints, with that lead's own proof rules. The address is picked when the first rule that needs it is asked,
 // after the lead's own holds, so its reads happen where they always did.
 function draftChecks(db: Database.Database, tenantId: string, leadId: string, manual = false, likely = false) {
-  const lead = db.prepare(
-    `SELECT l.id, l.company, l.name, l.contact, l.signal, l.source_url, l.evidence_excerpt, l.confidence, l.fit, l.intent, l.human_confirmed_at, l.review_reason, l.event_date, l.event_date_proof, l.signal_kind, l.company_domain, l.source_kind
-     FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ?`,
-  ).get(leadId, tenantId) as (Lead & { company_domain: string | null; source_kind: string | null }) | undefined
-  if (!lead) throw new OutreachError('not_found')
+  const lead = draftLead(db, tenantId, leadId)
   let discover: boolean | undefined, address: DraftAddress | undefined, test: number | undefined
   const isDiscover = () => discover ??= manual && (db.prepare('SELECT source_kind FROM leads WHERE id = ?').get(leadId) as { source_kind: string | null } | undefined)?.source_kind === 'discover'
   const pick = () => address ??= isDiscover() ? discoverDraftAddress(db, tenantId, lead, likely) : citedDraftAddress(db, tenantId, lead)
@@ -751,6 +782,16 @@ function draftChecks(db: Database.Database, tenantId: string, leadId: string, ma
   refuse(mayEmail(db, 'draft', who))
   refuse(mayEmail(db, isDiscover() ? 'draft.discover' : 'draft.cited', who))
   return { lead, to: who.to, test: Number(who.test) }
+}
+
+// The workspace's own lead, as every draft reads it: by email (draftChecks) or for LinkedIn (linkedinDraft).
+function draftLead(db: Database.Database, tenantId: string, leadId: string) {
+  const lead = db.prepare(
+    `SELECT l.id, l.company, l.name, l.contact, l.signal, l.source_url, l.evidence_excerpt, l.confidence, l.fit, l.intent, l.human_confirmed_at, l.review_reason, l.event_date, l.event_date_proof, l.signal_kind, l.company_domain, l.source_kind
+     FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ?`,
+  ).get(leadId, tenantId) as (Lead & { company_domain: string | null; source_kind: string | null }) | undefined
+  if (!lead) throw new OutreachError('not_found')
+  return lead
 }
 
 // Read-only: why createDraft would refuse this lead right now (its error code), or null if it would accept it. Runs the
@@ -794,6 +835,22 @@ function fitSentence(db: Database.Database, tenantId: string, leadId: string, co
 
 function createDraftInner(db: Database.Database, tenantId: string, leadId: string, businessName: string, manual = false, likely = false): string {
   const { lead, to, test } = draftChecks(db, tenantId, leadId, manual, likely)
+  const t = composeLeadCopy(db, tenantId, lead, businessName, to)
+  const id = id24()
+  try {
+    db.prepare('INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, test) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, tenantId, lead.id, to, t.subject, t.body, test)
+  } catch (e) {
+    // Only the (tenant_id, lead_id) uniqueness means "already drafted". Any other failure (SQLITE_BUSY under a second
+    // writer, a CHECK or other constraint) is not a duplicate and must not be reported as one.
+    const code = (e as { code?: string }).code
+    if (code === 'SQLITE_CONSTRAINT_UNIQUE' && /outreach_messages\.lead_id/.test(String((e as Error).message))) throw new OutreachError('already_drafted')
+    throw e
+  }
+  return id
+}
+
+// The words of a first message to a lead that passed its checks, by email or for LinkedIn (#2591): one composer, one offer rule.
+function composeLeadCopy(db: Database.Database, tenantId: string, lead: Lead & { company_domain: string | null; source_kind: string | null }, businessName: string, to: string | null = null): { subject: string; body: string } {
   // What this lead's play sells (lib/scan/play-offer-text.ts draftOffer): the offer reviewed for the play, else the one
   // it was created with, else the tenant's own context: the Memory positioning or, after onboarding only, the profile
   // offer (users.sells), so nobody needs a second hidden form to explain their offer. No default offer is fabricated,
@@ -812,25 +869,14 @@ function createDraftInner(db: Database.Database, tenantId: string, leadId: strin
     ? discoverPublicBodyHeld(graded, play ?? {}) && discoverPublicBodyHeld(graded, { query: play?.query, offer: positioning })
     : isPublicSectorBody({ company: lead.company, domain: lead.company_domain, offer: positioning }).nonBuyer
   if (publicBody) throw new OutreachError('public_sector_non_buyer')
-  let t: ReturnType<typeof composeDraftCopy>
   try {
     // #2606: the greeting names the lead's person only at an address shaped like their own name (addressOfPerson), never at a shared inbox.
-    t = composeDraftCopy({ ...lead, name: addressOfPerson(to, lead.name) ? lead.name : '', ...fitSentence(db, tenantId, lead.id, lead.company_domain) }, businessName, r.pitch ?? '')
+    // A LinkedIn draft has no address, so it keeps the lead's name.
+    return composeDraftCopy({ ...lead, name: to === null || addressOfPerson(to, lead.name) ? lead.name : '', ...fitSentence(db, tenantId, lead.id, lead.company_domain) }, businessName, r.pitch ?? '')
   } catch (error) {
     if (error instanceof DraftCopyError) throw new OutreachError(error.code)
     throw error
   }
-  const id = id24()
-  try {
-    db.prepare('INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, test) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, tenantId, lead.id, to, t.subject, t.body, test)
-  } catch (e) {
-    // Only the (tenant_id, lead_id) uniqueness means "already drafted". Any other failure (SQLITE_BUSY under a second
-    // writer, a CHECK or other constraint) is not a duplicate and must not be reported as one.
-    const code = (e as { code?: string }).code
-    if (code === 'SQLITE_CONSTRAINT_UNIQUE' && /outreach_messages\.lead_id/.test(String((e as Error).message))) throw new OutreachError('already_drafted')
-    throw e
-  }
-  return id
 }
 
 interface Msg { id: string; tenant_id: string; lead_id: string; to_email: string; subject: string; body: string; status: string; approved_hash: string | null; attempts: number; claimed_at: number | null; sent_at: number | null; error: string | null; created_at: number; test: number; words_rev: number; sent_manually_at: number | null }

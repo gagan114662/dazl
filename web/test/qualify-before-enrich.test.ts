@@ -7,6 +7,9 @@ import type { CheckedLead } from '../lib/discover/check.ts'
 import { htmlToText } from '../lib/scan/fetch-page.ts'
 import { listedLead, seenPage } from '../lib/search/hermes-search.ts'
 import { QUALIFY_BAR, promptLedger, qualifyCompany, researchBuyer } from '../lib/search/buyer-research-agent.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const url = 'https://capetents.example/about'
 const tents = 'Cape Tents hires out marquees and stretch tents for weddings across the Western Cape.'
@@ -304,7 +307,7 @@ test('a company from the business list keeps a grade its listed website backs, a
 
 test('a company taken from the business list carries the website the list gives it, unproven', () => {
   const row = { id: 'ovt-1', name: 'Kestrel Electrical Services', category: 'electrician', website: 'http://www.kes-power.example/', own_site: true, listed_email: null,
-    listed_phone: null, address: null, city: 'Kingston', region: 'ON', country: 'CA', locations: 1, sources: ['meta'] }
+    listed_phone: null, address: null, city: 'Kingston', region: 'ON', country: 'CA', locations: 1, sources: ['meta'], site: null, team: null }
   const lead = listedLead(row)
   assert.equal(lead.listed_site, 'kes-power.example')
   assert.equal(lead.domain, null, 'the research still establishes the website before it is the company\'s')

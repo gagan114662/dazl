@@ -751,7 +751,9 @@ export function probeDomains(company: string, where: string[] = []): string[] {
 export const MAX_PROBES_PER_SCAN = MAX_SITES_PER_SCAN   // #1037: matches MAX_SITES_PER_SCAN, so every lead the crawl picks may have its site found by name
 
 // ---- extraction ----
-export const ROLE = /^(info|hello|hi|contact|contactus|enquiries|enquiry|inquiries|inquiry|sales|business|office|admin|general|mail|team|support|help|press|media|partnerships|partners|bookings|booking|reservations|hola|contacto|kontakt|bonjour|ciao|ola|connect)$/i
+// A general mailbox written as a greeting (say.hi@, hey@) and a new-business desk (newbusiness@, growth@) are the company's
+// desks too (#2251); isGenericInbox (lib/outreach/generic-inbox.ts) reads them as shared inboxes, never a person's.
+export const ROLE = /^(info|hello|hi|contact|contactus|enquiries|enquiry|inquiries|inquiry|sales|business|office|admin|general|mail|team|support|help|press|media|partnerships|partners|bookings|booking|reservations|hola|contacto|kontakt|bonjour|ciao|ola|connect|sayhi|sayhello|hey|heythere|hithere|hellothere|howdy|newbusiness|newbiz|growth)$/i
 export const sameSite = (emailDomain: string, site: string) => { const a = emailDomain.toLowerCase(); return a === site || a.endsWith('.' + site) }
 
 export interface Found {

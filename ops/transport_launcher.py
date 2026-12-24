@@ -7,9 +7,10 @@ from aiohttp import web, ClientError, ClientSession, ClientTimeout
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from free_buyer_sources import search_queries, fetch_source, SearchState, valid_locale
+import list_pages
 
 
-def search_app(upstream='http://127.0.0.1:48902', companies='http://127.0.0.1:48904'):
+def search_app(upstream='http://127.0.0.1:48902', companies='http://127.0.0.1:48904', token=None, pages=None, web_pages=None):
     semaphore = asyncio.Semaphore(3)
     state = SearchState()
     async def search(request):
@@ -31,14 +32,17 @@ def search_app(upstream='http://127.0.0.1:48902', companies='http://127.0.0.1:48
             return web.json_response({'error': 'search_sources_unavailable', 'message': 'All search sources are temporarily unavailable. No leads were saved. Try again later.'}, status=503)
         return web.json_response({**outcome['results'], '_sources': outcome['sources']})
 
-    # The company base (ops/company_base.py) runs beside this service with its own memory limit. Its answers are passed on
-    # unchanged, so production reaches it through this service's tunnel.
+    # The company base (ops/company_base.py) runs beside this service with its own memory limit. Its answers are passed on,
+    # so production reaches it through this service's tunnel; a page of a list gains each company's team read (ops/list_pages.py).
     async def company_base(request):
         try:
             async with ClientSession(timeout=ClientTimeout(total=90)) as client:
                 async with client.request(request.method, companies + request.path_qs, data=await request.read() or None,
                                           headers={'Content-Type': 'application/json'}) as answer:
-                    return web.Response(status=answer.status, body=await answer.read(), content_type='application/json')
+                    body = await answer.read()
+            if answer.status == 200 and request.method == 'GET' and 'id' in request.match_info:
+                body = list_pages.with_reads(body, store)
+            return web.Response(status=answer.status, body=body, content_type='application/json')
         except (ClientError, asyncio.TimeoutError):
             return web.json_response({'error': 'company_base_unavailable'}, status=503)
 
@@ -67,6 +71,7 @@ def search_app(upstream='http://127.0.0.1:48902', companies='http://127.0.0.1:48
     app.router.add_get('/companies/{id:[0-9a-f]{24}}', company_base)
     app.router.add_get('/companies/{id:[0-9a-f]{24}}/rows', company_rows)
     app.router.add_post('/companies', company_base)
+    store = list_pages.install(app, companies, token or os.environ.get('DAZL_HERMES_GATEWAY_TOKEN', ''), pages, web_pages)
     return app
 
 

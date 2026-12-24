@@ -99,6 +99,7 @@ import { HARD_CAP_USD, outsideScanSpend, runWithScanSpend, scanCapConfig } from 
 import { recordingFetcher, summarizeProvenance, type FetchOutcome } from './verify-provenance.ts'
 import { applyEvidenceQualityGate, applyIcpGate, GRADING_FAILED_WHY, holdUngraded, icpTextFor, nativeQueryIcpTextFor, NOT_GRADED_WHY, OFFER_UNRESOLVED_WHY, scoreLeads, sellerOfferBlock } from './score.ts'
 import { getMemory, isExcluded, memoryPromptBlock, type Memory } from '../memory.ts'
+import { hermesMemoryEnabled, memorySearchInput, readSearchMemory, type MemorySearchInput } from '../hermes/memory.ts'
 import { ACTIVE_REJECTIONS_SQL, applyRejections, heldBy, NO_REJECTIONS, readRejections, rejectedPerson, rejectionSet, sameAccount, stripRejectedPeople, type FeedbackRow, type Rejections } from './feedback.ts'
 import { enrichJobSignals } from '../signals/index.ts'
 import { techQueries } from '../signals/tech-observations.ts'
@@ -1983,6 +1984,15 @@ export function withdrawDiscoveryLead(db: Database.Database, job: Job, lead: Che
   }).immediate()
 }
 
+// #2591: what the workspace's search memory tells this search. It is advice to the loop only (discoveryRules still holds every
+// rejection whatever the loop returns), so a memory that cannot be read leaves the search as it was instead of stopping it.
+async function searchMemoryFor(db: Db, tenantId: string): Promise<MemorySearchInput | null> {
+  try { return memorySearchInput(await readSearchMemory(db, tenantId)) } catch (e) {
+    console.warn('Search memory unreadable; the search runs without it', e instanceof Error ? e.message : 'unknown')
+    return null
+  }
+}
+
 // The retry button names the original job in its operation key. Treat that
 // client-supplied ID only as a hint. Keep the verified rows and outreach history
 // on the original jobs and skip those companies on this explicit continuation.
@@ -2161,10 +2171,14 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   ledger.record(source, 'started')
   assertOwned(db, job)
   // Repeating watches exclude companies found on earlier runs.
-  const excludeAccounts = job.watch_id ? db.prepare('SELECT DISTINCT l.company, l.company_domain FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE j.user_id = ? AND j.watch_id = ? AND l.company <> ? ORDER BY l.created_at DESC LIMIT 80').all(job.user_id, job.watch_id, '') as { company: string; company_domain: string | null }[] : []
-  const known = [...new Set(excludeAccounts.map(r => r.company))]
-  const knownSites = excludeAccounts.filter(row => accountSite(row.company_domain))
-  const knownNames = [...new Set(excludeAccounts.filter(row => !accountSite(row.company_domain)).map(row => row.company))]
+  const playAccounts = job.watch_id ? db.prepare('SELECT DISTINCT l.company, l.company_domain FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE j.user_id = ? AND j.watch_id = ? AND l.company <> ? ORDER BY l.created_at DESC LIMIT 80').all(job.user_id, job.watch_id, '') as { company: string; company_domain: string | null }[] : []
+  // #2591: the companies the workspace's search memory leaves out. The built-in loop is told them apart from the watch's repeats
+  // (DiscoverInput.remembered); the Hermes search drops any lead matching either list.
+  const remembered = hermesMemoryEnabled() ? await searchMemoryFor(scanDb, job.user_id) : null
+  const excludeAccounts = [...(remembered?.excludeAccounts ?? []), ...playAccounts]
+  const known = [...new Set([...(remembered?.exclude ?? []), ...excludeAccounts.map(r => r.company)])]
+  const knownSites = playAccounts.filter(row => accountSite(row.company_domain))
+  const knownNames = [...new Set(playAccounts.filter(row => !accountSite(row.company_domain)).map(row => row.company))]
   let providerDispatchStarted = false, providerAccepted = 0, providerUnanswered = 0
   const providerFetch: typeof fetch = async (input, init) => {
     const signal = init && 'signal' in init ? init.signal : input instanceof Request ? input.signal : null
@@ -2187,7 +2201,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   let run: DiscoveryRun
   let usedHermes = false
   // The run may spend what was reserved, less a margin for the people pass; a full run is held to the owner's US$1 a request.
-  const builtInRun = () => runDiscovery({ query: job.query!, ...(reviewed?.signals.length ? { reviewedSignals: reviewed.signals } : {}), ...(signalGuidance ? { signalGuidance } : {}), ...(competitorTargets.length ? { competitorTargets } : {}), ...(market.country || market.language ? { market } : {}), offer: sells?.offer ?? sells?.seller ?? null, ...(profile ? { profile, profileCarried } : {}), ...(knownNames.length ? { exclude: knownNames } : {}), ...(knownSites.length ? { excludeAccounts: knownSites } : {}) },
+  const builtInRun = () => runDiscovery({ query: job.query!, ...(reviewed?.signals.length ? { reviewedSignals: reviewed.signals } : {}), ...(signalGuidance ? { signalGuidance } : {}), ...(competitorTargets.length ? { competitorTargets } : {}), ...(market.country || market.language ? { market } : {}), offer: sells?.offer ?? sells?.seller ?? null, ...(profile ? { profile, profileCarried } : {}), ...(knownNames.length ? { exclude: knownNames } : {}), ...(knownSites.length ? { excludeAccounts: knownSites } : {}), ...(remembered && (remembered.exclude.length || remembered.excludeAccounts.length) ? { remembered: { exclude: remembered.exclude, excludeAccounts: remembered.excludeAccounts } } : {}), ...(remembered?.examples.length ? { repliedExamples: remembered.examples } : {}) },
     { maxUsd: Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8), ...(small ? (room < DISCOVER_SMALL_MIN_USD ? DISCOVER_TINY_BUDGET : DISCOVER_TRIAL_BUDGET) : {}) },
     { apiKey: key, fetch: fetchImpl, providerFetch, discover, enrich })
 
@@ -2346,7 +2360,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   const contradicted = unconfirmed.filter(l => l.contradicted_conditions?.length).map(l => discoveredLead(l, now))
   for (const l of contradicted) decisions.push({ key: `${dedupKey(l)}|${l.source_url}`, company: l.company, url: l.source_url, outcome: 'review', reason: CONDITION_CONTRADICTED })
   if (decisions.length) ledger.report({ audit: decisions })
-  ledger.report({ discover: { fit_filter_recorded: true, fit_filter_complete: false, stop: run.stop, note: run.note, budget: small ? (room < DISCOVER_SMALL_MIN_USD ? 'smallest' : 'small') : 'full', searches: run.searches, source_urls: new Set(run.pages.map(url => canonicalUrl(url) ?? url)).size, requests: run.requests, passes: run.passes, returned: run.leads.length, shown: shown.length, ...(run.cut_short?.length ? { cut_short: run.cut_short } : {}), ...(run.people_not_looked_up ? { people_not_looked_up: run.people_not_looked_up } : {}), ...(run.conditions?.length ? { conditions: run.conditions } : {}), ...(run.parse_counts ? { parse_counts: run.parse_counts } : {}), contact_research:checked.map(l=>({company:l.company,...(l.contact_research??{reason:'research_not_completed',pages_read:0,team_pages_read:0,linkedin_match:false})})), usd: run.accountingUncertain ? null : run.usd, ...(run.emailDropped ? { email_dropped: 'not_on_source', emails_dropped: run.emailDropped } : {}), reason_dates: reasonDateCounts(live, reasonLimitDays()), ...(run.qualify ? { qualify: run.qualify } : {}), ...(run.recovery ? { recovery: run.recovery } : {}), ...(run.sorting ? { sorting: run.sorting } : {}), ...(run.markets ? { markets: run.markets } : {}) } })
+  ledger.report({ discover: { fit_filter_recorded: true, fit_filter_complete: false, stop: run.stop, note: run.note, budget: small ? (room < DISCOVER_SMALL_MIN_USD ? 'smallest' : 'small') : 'full', searches: run.searches, source_urls: new Set(run.pages.map(url => canonicalUrl(url) ?? url)).size, requests: run.requests, passes: run.passes, returned: run.leads.length, shown: shown.length, ...(run.cut_short?.length ? { cut_short: run.cut_short } : {}), ...(run.people_not_looked_up ? { people_not_looked_up: run.people_not_looked_up } : {}), ...(run.conditions?.length ? { conditions: run.conditions } : {}), ...(run.parse_counts ? { parse_counts: run.parse_counts } : {}), contact_research:checked.map(l=>({company:l.company,...(l.contact_research??{reason:'research_not_completed',pages_read:0,team_pages_read:0,linkedin_match:false})})), usd: run.accountingUncertain ? null : run.usd, ...(run.emailDropped ? { email_dropped: 'not_on_source', emails_dropped: run.emailDropped } : {}), reason_dates: reasonDateCounts(live, reasonLimitDays()), ...(run.qualify ? { qualify: run.qualify } : {}), ...(run.recovery ? { recovery: run.recovery } : {}), ...(run.sorting ? { sorting: run.sorting } : {}), ...(run.markets ? { markets: run.markets } : {}), ...(run.reading ? { reading: run.reading } : {}) } })
   // The search ended at its own spending limit with companies already checked (lib/search/hermes-search.ts): that is where it ends, not
   // a failure. The job finishes done with those leads, and the report's stop block names the limit that ended it, as it does for a
   // search a limit stopped before it had anything to keep.

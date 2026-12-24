@@ -18,6 +18,8 @@
 //      or the result) sends its DELETE;
 //   5. an interrupted (HELD) enrichment lookup surfaces with its exact cost wording; the owner's Retry posts
 //      /api/leads/<id>/enrich-retry once, and the notice clears when nothing is held;
+//   6. (#2591) a lead reached on LinkedIn offers "Draft for LinkedIn" only when the leads list turns it on; the draft opens in
+//      the card from one GET, its note copies, its profile link is the card's own, and nothing is written;
 //   and the list itself (#1038): dense rows, sort that survives a reload, a lead opened from its own address, and a
 //   390px phone where neither the list nor the opened card widens the page.
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
@@ -65,8 +67,10 @@ const LEADS = [
   // #1837: the full three-action row (Approve held - no email; Message on LinkedIn; Reject) under a long one-line summary.
   lead('3'.repeat(24), 'Northgate Dental', { signal: 'Northgate Dental opened a second office in Columbus, OH and is expanding its front-desk team across both locations this quarter', why: null, source_kind: 'discover', enrichments: [{ connector: 'discover', kind: 'person', value: 'Dana Ruiz, Practice Owner', label: null, source_url: 'https://northgate.example/team', source_date: '2026-10-20', confidence: null }, { connector: 'discover', kind: 'linkedin', value: 'https://www.linkedin.com/in/dana-ruiz', label: 'linked from a public page', source_url: 'https://northgate.example/team', source_date: '2026-10-20', confidence: null }] }),
 ]
+const LI_NOTE = 'Hi Dana, I saw the October 1, 2026 news about Northgate Dental. I would be glad to connect.'
 let outreachMode = 'ok'
 let heldMode = false; const retryCalls = []
+let linkedinDrafts = false; const linkedinDraftCalls = [] // #2591 row 6: the leads list's linkedin_drafts flag, and each draft read
 // Separate validated search-view receipts from product writes on the Leads page.
 const feedbackPath = '/api/leads/' + 'c'.repeat(24) + '/feedback'
 LEADS[1].useful_feedback_id = null
@@ -105,7 +109,9 @@ const routeApi = async route => {
     return json({ reset: true })
   }
   if (u.pathname === '/api/scan/status') return json({ job_id: JOB, status: 'done', lead_count: LEADS.length, icp: ICP, icp_source: 'user', attempts: 1, max_attempts: 3, query: 'Dental practice owners in Ohio opening a new location' })
-  if (u.pathname === '/api/leads') return json({ job_id: JOB, status: 'done', hidden_count: 0, leads: LEADS })
+  if (u.pathname === '/api/leads') return json({ job_id: JOB, status: 'done', hidden_count: 0, leads: LEADS, ...(linkedinDrafts ? { linkedin_drafts: true } : {}) })
+  const ld = /^\/api\/leads\/([a-f0-9]{24})\/linkedin-draft$/.exec(u.pathname)
+  if (ld && m === 'GET') { linkedinDraftCalls.push(ld[1]); return json({ name: 'Dana Ruiz', profile: 'https://www.linkedin.com/in/dana-ruiz', note: LI_NOTE, message: 'Hi Dana,\n\nI saw the October 1, 2026 news about Northgate Dental.\n\nOpen to a quick chat?\n\nThanks,\nUs', note_max: 200 }) }
   if (u.pathname === '/api/scan/jobs') return json({ jobs: [] })
   if (m === 'GET' && u.pathname === '/api/settings/profile') return json({ sells: 'Practice management software' })
   if (m === 'GET' && u.pathname === '/api/monitors') return json({ monitors: [] })
@@ -414,6 +420,30 @@ try {
   assert.ok(wr && cr && wr.x >= cr.x - 0.5 && wr.x + wr.width <= cr.x + cr.width + 0.5, `the summary line stays inside its card: ${JSON.stringify({ wr, cr })}`)
   if (process.env.SHOTS) await p390.screenshot({ path: path.join(process.env.SHOTS, 'panel-390.png') })
   await ctx390.close()
+
+  // #2591 row 6: a lead reached on LinkedIn offers no LinkedIn draft unless the leads list turns it on. On, the draft opens in the
+  // card from one read, its note can be copied, and the profile link is the card's own; nothing is written.
+  let north2 = await open(page, 'Northgate Dental')
+  await north2.getByTestId('reach-linkedin').waitFor()
+  assert.equal(await north2.getByTestId('draft-linkedin').count(), 0, 'no LinkedIn draft while it is off')
+  linkedinDrafts = true
+  await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base })
+  await page.goto(LEADS_URL, { waitUntil: 'networkidle' })
+  north2 = await open(page, 'Northgate Dental')
+  const writesBeforeLinkedin = writes.length
+  await north2.getByTestId('draft-linkedin').click()
+  const liDraft = north2.getByTestId('linkedin-draft')
+  const liNote = liDraft.locator('textarea').first()
+  await liNote.waitFor()
+  assert.equal(await liNote.inputValue(), LI_NOTE, 'the note is shown to edit')
+  await liDraft.getByText(`${LI_NOTE.length} of 200 characters`).waitFor()
+  await liDraft.getByRole('button', { name: 'Copy' }).first().click()
+  await liDraft.getByText('Copied. Nothing was sent.').waitFor()
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), LI_NOTE)
+  assert.equal(await liDraft.getByRole('link', { name: "Open Dana Ruiz's profile" }).getAttribute('href'), await north2.getByTestId('reach-linkedin').getAttribute('href'))
+  assert.deepEqual(linkedinDraftCalls, ['3'.repeat(24)])
+  assert.equal(writes.length, writesBeforeLinkedin, 'a LinkedIn draft writes nothing')
+  linkedinDrafts = false
 
   // #1038: the list - 16 dense rows, fit/date sort that survives a reload, a lead that opens from its own address, and a
   // 390px phone gets the same list with the page itself never widening (it scrolls inside).

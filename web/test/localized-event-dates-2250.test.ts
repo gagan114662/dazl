@@ -8,6 +8,9 @@ import { dateMentions } from '../lib/scan/date-in-text.ts'
 import { eventDateBound } from '../lib/scan/event-date-binding.ts'
 import { evidenceExcerpt } from '../lib/search/hermes-verify.ts'
 import type { DiscoveredLead } from '../lib/discover/agent.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const NOW = new Date('2026-12-20T12:00:00Z')
 const URL_ = 'https://example.com/news/new-site'

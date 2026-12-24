@@ -17,6 +17,7 @@ import { buildRunReport, readRunReport, writeRunReport } from '../lib/scan/run-r
 import { readScanStatus } from '../lib/scan/status-read-service.ts'
 import { migrateSourceStats } from '../lib/search/trace.ts'
 import { validProgress } from '../app/app/leads/search-recovery.ts'
+import { plannerReadHiring } from '../lib/scan/why-now.ts'
 import { statusFailLimit } from '../lib/scan/leads-view.ts'
 
 test('place-free search shares a non-US account market with TinyFish and the discovery planner', () => {
@@ -150,7 +151,7 @@ test('#1719: overlapping or stopped polls cannot restore an obsolete market noti
   const { tick, stopPolling } = runInNewContext(
     `${source.slice(start, end)}\n    }\n    ;({ tick, stopPolling: () => { stop = true } })`,
     {
-      fetch: () => responses.shift()!, AbortSignal, validProgress,
+      fetch: () => responses.shift()!, AbortSignal, validProgress, plannerReadHiring,
       jobId: 'test-job', passiveJob: { current: false }, status: 'running', statusFails, statusFailLimit,
       setSubmitted: (value: unknown) => submissions.push(value),
       setMarketNotice: (notice: unknown) => notices.push(notice),
@@ -184,7 +185,7 @@ test('#1719: overlapping or stopped polls cannot restore an obsolete market noti
   third.resolve({ status: 'running', attempts: 2, run_report: [{ attempt: 2, market_notice: MARKET_NOTICE }] })
   await thirdPoll
   assert.deepEqual(notices, [null])
-  assert.equal(JSON.stringify(submissions), JSON.stringify([{ job: 'test-job', audience: 'new audience' }]))
+  assert.equal(JSON.stringify(submissions), JSON.stringify([{ job: 'test-job', audience: 'new audience', readHiring: null }]))
 })
 
 test('#1719: a bare built-in city beats the saved market without overriding a qualified namesake', () => {
