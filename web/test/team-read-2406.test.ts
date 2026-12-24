@@ -208,10 +208,23 @@ test('rows reach the caller as each question is answered, and a failure stops th
   assert.equal(tried, 1, 'nothing more is asked after a refusal the caller does not go on from')
   const goOn = await readTeams(companies, async (_prompt, batch) => { tried++; if (batch[0]!.id === 'c0') throw new Error('completion_unavailable'); return '' }, { together: 1, onError: () => true })
   assert.equal(goOn.length, companies.length - TEAM_READ_COMPANIES)
-  // An answer in words with no line in it was not read: its companies get no rows, not rows that say their pages name nobody.
+  // An answer in words with no line in it was not read: it is asked once more, and if that is not read either its companies get no
+  // rows, not rows that say their pages name nobody.
   const failed: string[] = []
-  const prose = await readTeams(companies.slice(0, TEAM_READ_COMPANIES), async () => 'I cannot read these pages.', { together: 1, onError: (error, batch) => { failed.push(`${(error as Error).message} ${batch.length}`); return true } })
-  assert.deepEqual([prose.length, failed], [0, [`model_response_invalid ${TEAM_READ_COMPANIES}`]])
+  let proseAsked = 0
+  const prose = await readTeams(companies.slice(0, TEAM_READ_COMPANIES), async () => { proseAsked++; return 'I cannot read these pages.' }, { together: 1, onError: (error, batch) => { failed.push(`${(error as Error).message} ${batch.length}`); return true } })
+  assert.deepEqual([prose.length, failed, proseAsked], [0, [`model_response_invalid ${TEAM_READ_COMPANIES}`], 2])
+  // Read on the second ask, the question's companies get their rows and the next question is asked once.
+  let once = 0
+  const second = await readTeams(companies.slice(0, TEAM_READ_COMPANIES * 2), async (_prompt, batch) => {
+    once++
+    return batch[0]!.id === 'c0' && once === 1 ? 'I cannot complete this task.' : batch.map((_, i) => ask([['Hanne Toft', '', 'hato@nordvik-maskiner.example']], [], i + 1)).join('\n')
+  }, { together: 1, onError: () => { throw new Error('no question may fail') } })
+  assert.deepEqual([once, second.length, second.every(r => r.people[0]?.name === 'Hanne Toft')], [3, TEAM_READ_COMPANIES * 2, true])
+  // Another failure is not asked again.
+  let failedAsked = 0
+  await readTeams(companies.slice(0, TEAM_READ_COMPANIES), async () => { failedAsked++; throw new Error('completion_unavailable') }, { together: 1, onError: () => true })
+  assert.equal(failedAsked, 1)
 })
 
 test('an answer whose lines name only company numbers the question did not ask about was not read', () => {
