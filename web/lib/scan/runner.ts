@@ -1776,8 +1776,8 @@ export function carryCrawledContact(db: Database.Database, tenantId: string, id:
   denied: (name: string | null, email: string | null) => boolean, only?: 'person' | 'email'): void {
   const stored = enrichmentsForLeads(db, tenantId, [id])[id] ?? []
   const siteRows = stored.filter(row => row.connector === 'sitecrawl')
-  // Contact depth (product call 2026-12-14): the company's own published inbox, read on its own site, is its contact when no
-  // named person's own address is published. The card uses it only then (lib/discover/card.ts discoverContact).
+  // Contact depth (product call 2026-12-14): the company's own published inbox, read on its own site, is shown as the way to reach it
+  // when no named person's own address is published (lib/discover/card.ts discoverContact). It never makes the lead Ready (#2606).
   const route = siteRows.find(row => row.kind === 'company_route' && row.value && row.source_url)
   if (only !== 'person' && route && !denied(null, route.value) && !stored.some(row => row.connector === 'discover' && row.kind === 'email' && row.label === COMPANY_INBOX_LABEL))
     addEnrichment(db, tenantId, id, { ...route, connector: 'discover', kind: 'email', label: COMPANY_INBOX_LABEL })

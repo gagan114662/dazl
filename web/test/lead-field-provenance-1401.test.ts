@@ -88,7 +88,7 @@ test('a cited discovery email without page proof leaves Approve disabled', () =>
   assert.ok(disabled)
   const isDisabled = (label: string | null) => {
     const approval = discoverApprove({ ...lead, enrichments: [enrichment('discover', 'email', email, emailSource, label)] })
-    return runInNewContext(disabled, { approval, l: { id: 'fixture' }, approving: {}, approved: {} })
+    return runInNewContext(disabled, { approval, l: { id: 'fixture' }, approving: {}, written: {} })
   }
   assert.equal(isDisabled(null), true)
   assert.equal(isDisabled(PAGE_PROVEN_EMAIL_LABEL), false)

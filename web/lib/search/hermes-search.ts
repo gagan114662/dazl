@@ -163,6 +163,7 @@ const MAX_TOKENS = 4096
 // The most of a search's spending limit its team read may use (list-team-read.ts): a thousand companies cost about US$1.25 at the
 // small model's list price, and the research, which finds the signals, keeps the rest.
 const TEAM_READ_SHARE = 0.4
+const MAX_PROMPT_BYTES = 32000
 // prod's private search tunnel (127.0.0.1:18902 forwards to the search app, ops/transport_launcher.py :48903). Port 8001 on
 // the search host was never listening there (2026-12-14); a release env that names a dead address is refused at deploy.
 const SEARCH = process.env.HERMES_SEARCH_URL || 'http://127.0.0.1:18902'
@@ -323,7 +324,7 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     try { return await reserveScanSpend('llm.anthropic', () => worstCase) } catch (error) { release(); throw error }
   }
   try {
-    if (Buffer.byteLength(prompt, 'utf8') > 32000) throw new Error('model_input_too_large')
+    if (Buffer.byteLength(prompt, 'utf8') > MAX_PROMPT_BYTES) throw new Error('model_input_too_large')
     url = endpoint()
     hold = await reserve()
   } catch (error) { void together?.(); throw error }
@@ -1119,9 +1120,20 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       if (agentFailure) throw agentFailure
       if (budget.stop) throw budget.stop
     }
-    let researchNumber = 0
+    let researchNumber = 0, researchFirst = 0, researchLast = 0
+    // #2607: one line per search on how fast its research went and what a proven lead cost, a stopped search included. Proven
+    // leads are those published to the person, confirmed and shown; usd is all the search had spent by then. Research time runs
+    // from the first company's start to the last one's end, so time spent waiting for more companies counts against the pace.
+    const notePace = () => {
+      if (!researchNumber) return
+      const proven = published.filter(e => e.lead.proof === 'confirmed' && isShown(e.lead)).length
+      const ms = Math.max(1, (researchLast || Date.now()) - researchFirst), usd = Math.round(usage.usd * 10000) / 10000
+      console.info(JSON.stringify({ type: 'buyer_research_pace', job_id: deps.jobId, parallel: limits.parallel, researched: researchDone, proven, research_ms: ms,
+        leads_per_minute: Math.round(proven * 60000 / ms * 100) / 100, usd, usd_per_proven: proven ? Math.round(usd / proven * 10000) / 10000 : null }))
+    }
     const startResearch=(lead:CheckedLead)=>{
       const candidate = ++researchNumber
+      researchFirst ||= Date.now()
       const indexed=indexedEvidence.get(lead.evidence_url),found=lead.company
       void live.checking(found)
       // Counted when the answer arrives, as usage.requests is, so a question still in flight is held for and never counted twice.
@@ -1149,7 +1161,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         researchBroke++
         console.warn(JSON.stringify({type:'buyer_research_failed',job_id:deps.jobId,candidate,broke:researchBroke,done:researchDone}))
         if(researchBroke>=RESEARCH_BROKE_STOP&&!researchDone)agentFailure??=error
-      }).finally(()=>{active.delete(task);researching.delete(candidate);researchQuestions.push(questions)})
+      }).finally(()=>{active.delete(task);researching.delete(candidate);researchQuestions.push(questions);researchLast=Date.now()})
       active.add(task)
     }
     let successfulBatches=0,parsedCount=0,acceptedCount=0
@@ -1167,12 +1179,32 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // ends the way it ends at its company limit, with every company it started checked, and no budget stop is recorded.
     let allowanceReached=false
     const questionRoom = (found: boolean) => {
-      if (!Number.isFinite(limits.flatPlanQuestions)) return Infinity
       const each = Math.max(QUESTIONS_PER_COMPANY, Math.ceil(researchQuestions.reduce((a, b) => a + b, 0) / (researchQuestions.length || 1)))
       let held = backlog * each
       // The team read of the company list asks its own questions beside the research; they are not the research's.
       const answeredSoFar = usage.requests - (stageUse.get(usage)?.buyer_team_read?.requests ?? 0)
       for (const asked of researching.values()) held += Math.max(each - asked(), 0)
+      return Math.min(allowanceRoom(found, each, held), moneyRoom(each, held))
+    }
+    // #2608: a priced search admits a company the same way, by money: while its research, at what a research question has cost so
+    // far, fits in what is left of the limit beside what is held for the companies being researched or waiting, less the worst case
+    // of the largest question it may ask (the limit refuses a question that does not fit whole). Otherwise sorting went on while
+    // accepted companies waited and spent the money they needed: on staging five companies were accepted and none was researched
+    // to its end. With nothing being researched or waiting, no answer still to come can make room, so the limit itself decides, as
+    // before: one more company or group of pages goes ahead until a question no longer fits.
+    const moneyRoom = (each: number, held: number) => {
+      const maxUsd = deps.maxUsd ?? 1, stages = stageUsage(usage)
+      const research = [stages.buyer_research_turn, stages.buyer_qualify].filter(s => !!s)
+      const answered = research.reduce((n, s) => n + s.requests, 0)
+      const perQuestion = answered ? research.reduce((u, s) => u + s.usd, 0) / answered : usage.requests ? usage.usd / usage.requests : 0
+      // nothing is priced on the flat plan, and an owner account named by the operator has no limit
+      if (!Number.isFinite(maxUsd) || !(perQuestion > 0)) return Infinity
+      const largest = modelCostUsd(MODEL, 'x'.repeat(MAX_PROMPT_BYTES + 4096), MAX_TOKENS)   // the worst case analyze sets aside for its largest prompt
+      const room = Math.floor((maxUsd - largest - usage.usd - held * perQuestion) / (each * perQuestion))
+      return room > 0 ? room : backlog || active.size ? 0 : 1
+    }
+    const allowanceRoom = (found: boolean, each: number, held: number) => {
+      if (!Number.isFinite(limits.flatPlanQuestions)) return Infinity
       // Until one company is taken on, the first company found is researched even past the allowance, and sorting may go on while any
       // of it is left: a low setting, or a first company found by the question that spent the allowance, would otherwise end the search
       // with no company researched. Sorting that finds no company still ends at the allowance.
@@ -1515,7 +1547,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     if (confirmedCount() >= limits.confirmed || acceptedCount >= limits.accepted) break
     }
     if (!listFirst) await admitListed()
-    } finally {sourceController.abort();await sourcing;await starting;await Promise.all(active);await requestsRunning}
+    } finally {sourceController.abort();await sourcing;await starting;await Promise.all(active);await requestsRunning;notePace()}
     if(agentFailure)throw agentFailure
     if (recovery && recovery.outcome === 'coverage_limit') {
       if (budget.stop) recovery.outcome = 'budget_limit'

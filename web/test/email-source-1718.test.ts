@@ -74,7 +74,7 @@ exports.button = (${button.getText(source)})`, {
     vm.runInNewContext(compiled, { exports, require: createRequire(import.meta.url),
       l: { id: 'proof', contact: email, source_url: url, evidence_excerpt }, lp: null,
       c: { contact: email, contactNoPerson: email, approve: { ok: true } },
-      approving: {}, approved: {}, Icon: () => null, displayedEmailSource, discoverContact, emailsInText, isDiscoverLead, publishedEmail,
+      approving: {}, written: {}, Icon: () => null, displayedEmailSource, discoverContact, emailsInText, isDiscoverLead, publishedEmail,
     })
     return renderToStaticMarkup(exports.button)
   }

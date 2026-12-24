@@ -10,7 +10,7 @@ import { readAccountZone } from '../account-zone.ts'
 import { checkedMailboxesForLeads } from '../people/email-pattern.ts'
 import { asDb, type Db } from '../db/client.ts'
 import { displayStopReason } from './lifecycle.ts'
-import { composeDraftCopy, DraftCopyError, visibleSellerName } from './draft-copy.ts'
+import { addressOfPerson, composeDraftCopy, DraftCopyError, visibleSellerName } from './draft-copy.ts'
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import { getMasterKey } from '../secrets.ts'
@@ -630,11 +630,15 @@ type DiscoveryContactEvidence = { kind: string; connector: string; value: string
 const DISCOVERY_CONTACT_EVIDENCE = "((connector = 'discover' AND kind IN ('person', 'email', 'linkedin')) OR kind = 'deliverability')"
 type RecipientRefusal = ReturnType<typeof recipientRefusalCode> | 'suppressed' | 'unreadable' | null
 
+const discoveryContactFromEvidence = (lead: Omit<DiscoveryRecipientLead, 'id'>, enrichments: DiscoveryContactEvidence[]) =>
+  discoverContact({ ...lead, source_kind: 'discover', enrichments })
 const discoveryEmailFromEvidence = (lead: Omit<DiscoveryRecipientLead, 'id'>, enrichments: DiscoveryContactEvidence[]) =>
-  discoverContact({ ...lead, source_kind: 'discover', enrichments })?.email ?? null
+  discoveryContactFromEvidence(lead, enrichments)?.email ?? null
 
+const discoverOwnContact = (db: Database.Database, tenantId: string, leadId: string, name: string | null, companyDomain: string | null) =>
+  discoveryContactFromEvidence({ name, company_domain: companyDomain }, db.prepare(`SELECT kind, connector, value, label, source_url, retrieved_at FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND ${DISCOVERY_CONTACT_EVIDENCE} ORDER BY retrieved_at, id`).all(tenantId, leadId) as DiscoveryContactEvidence[])
 const discoverOwnEmail = (db: Database.Database, tenantId: string, leadId: string, name: string | null, companyDomain: string | null) =>
-  discoveryEmailFromEvidence({ name, company_domain: companyDomain }, db.prepare(`SELECT kind, connector, value, label, source_url, retrieved_at FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND ${DISCOVERY_CONTACT_EVIDENCE} ORDER BY retrieved_at, id`).all(tenantId, leadId) as DiscoveryContactEvidence[])
+  discoverOwnContact(db, tenantId, leadId, name, companyDomain)?.email ?? null
 
 export function discoverRecipientRefusal(db: Database.Database, tenantId: string, leadId: string): RecipientRefusal {
   try {
@@ -682,9 +686,11 @@ const refuse = (v: Verdict): void => { if (!v.ok) throw new OutreachError(v.code
 
 type DraftAddress = { to: string; addressUrl: string; crawled: CrawledRows; own: boolean }
 // The address a discovery lead's draft goes to: the named person's own, as the card decides it (lib/discover/card.ts
-// discoverContact), with the page that prints it. own: the lead has such an address.
+// discoverContact), with the page that prints it. own: the lead has such an address. The company inbox the card shows when no
+// person's own address is published is never drafted to (#2606): the draft would greet a person at a shared desk.
 function discoverDraftAddress(db: Database.Database, tenantId: string, lead: Lead & { company_domain: string | null }, likely: boolean): DraftAddress {
-  const mine = discoverOwnEmail(db, tenantId, lead.id, lead.name, lead.company_domain)
+  const contact = discoverOwnContact(db, tenantId, lead.id, lead.name, lead.company_domain)
+  const mine = contact?.companyInbox ? null : contact?.email ?? null
   let row = mine ? { value: mine.address, source_url: mine.source } : undefined
   // Asked for by a person, and only when no verified address exists: the lead's likely email, by the card's own rule (a named
   // person, the company's own domain, the person's name in the address, never a shared inbox). Every recipient rule still applies.
@@ -822,7 +828,7 @@ function fitSentence(db: Database.Database, tenantId: string, leadId: string, co
 
 function createDraftInner(db: Database.Database, tenantId: string, leadId: string, businessName: string, manual = false, likely = false): string {
   const { lead, to, test } = draftChecks(db, tenantId, leadId, manual, likely)
-  const t = composeLeadCopy(db, tenantId, lead, businessName)
+  const t = composeLeadCopy(db, tenantId, lead, businessName, to)
   const id = id24()
   try {
     db.prepare('INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, test) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, tenantId, lead.id, to, t.subject, t.body, test)
@@ -837,7 +843,7 @@ function createDraftInner(db: Database.Database, tenantId: string, leadId: strin
 }
 
 // The words of a first message to a lead that passed its checks, by email or for LinkedIn (#2591): one composer, one offer rule.
-function composeLeadCopy(db: Database.Database, tenantId: string, lead: Lead & { company_domain: string | null; source_kind: string | null }, businessName: string): { subject: string; body: string } {
+function composeLeadCopy(db: Database.Database, tenantId: string, lead: Lead & { company_domain: string | null; source_kind: string | null }, businessName: string, to: string | null = null): { subject: string; body: string } {
   // What this lead's play sells (lib/scan/play-offer-text.ts draftOffer): the offer reviewed for the play, else the one
   // it was created with, else the tenant's own context: the Memory positioning or, after onboarding only, the profile
   // offer (users.sells), so nobody needs a second hidden form to explain their offer. No default offer is fabricated,
@@ -857,7 +863,9 @@ function composeLeadCopy(db: Database.Database, tenantId: string, lead: Lead & {
     : isPublicSectorBody({ company: lead.company, domain: lead.company_domain, offer: positioning }).nonBuyer
   if (publicBody) throw new OutreachError('public_sector_non_buyer')
   try {
-    return composeDraftCopy({ ...lead, ...fitSentence(db, tenantId, lead.id, lead.company_domain) }, businessName, r.pitch ?? '')
+    // #2606: the greeting names the lead's person only at an address shaped like their own name (addressOfPerson), never at a shared inbox.
+    // A LinkedIn draft has no address, so it keeps the lead's name.
+    return composeDraftCopy({ ...lead, name: to === null || addressOfPerson(to, lead.name) ? lead.name : '', ...fitSentence(db, tenantId, lead.id, lead.company_domain) }, businessName, r.pitch ?? '')
   } catch (error) {
     if (error instanceof DraftCopyError) throw new OutreachError(error.code)
     throw error

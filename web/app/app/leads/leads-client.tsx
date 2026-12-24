@@ -22,6 +22,7 @@ import { interruptedSearch, validProgress } from './search-recovery'
 import LeadFacts from './lead-facts'
 import UsefulLead from './useful-lead'
 import { plainResearchText } from './plain-research-text'
+import { WhyNowLine } from './why-now'
 import { sourceQuoteDisplay } from './source-quote-display'
 import TrialRefusalNotice, { takeGoogleLinkResult } from '../trial-refusal-notice'
 import { acknowledged, count, HttpError, record, requestJson, UnexpectedResponse } from '../request-state'
@@ -47,6 +48,7 @@ import { discoverDateHold, discoverHeat, discoverHeatRank, discoverLikelyReady, 
 import { LeadHeatBadge } from './lead-heat-badge'
 import { FREE_SEARCH_NOT_USED, plainRun, SAVE_FAILED_LABEL, SAVE_FAILED_DETAIL } from '@/lib/plain-problem'
 import { approveState, cardCounts, leadCardSummary } from '@/lib/scan/lead-card'
+import { whyNow } from '@/lib/scan/why-now'
 import LeadsTable from './leads-table'
 import { rejectOne, pushOne, type BulkResult } from './leads-bulk.ts'
 import { presetsFor, rejectReason, feedbackCode } from './reject-reasons.ts'
@@ -61,7 +63,7 @@ import { reviewAction, sourceReadStatus } from '@/lib/scan/review-action'
 import { isUnconfirmedTimingResearch, uncheckableCause } from '@/lib/lead-state'
 import { recoveryNote } from '@/lib/lead-state'
 import { coreSources, usableLabels, enrichmentLabels, type KeyState, type ServerSources } from '@/lib/scan/source-availability'
-import { barCopy, scanCounts } from '@/lib/outreach/scan-drafts'
+import { barCopy, leadEmailStates, scanCounts } from '@/lib/outreach/scan-drafts'
 import { publishedEmail, displayedEmailSource, emailsInText, emailSourceUrl } from '@/lib/outreach/published-email'
 import { domainUnresolvedText } from '@/lib/connectors/domain-unresolved'
 import { domainReviewFor } from '@/lib/outreach/domain-review-view'
@@ -543,8 +545,8 @@ export default function LeadsClient() {
       setCsvResumeError(actionFailure('the import resumed', e))
     } finally { setCsvBusy(false) }
   }
-  // The cards open on what is left to decide; an approved card moves to Approved (it became a draft) and a rejected one to
-  // Rejected (it leaves the list), each with a one-line result above the list.
+  // The cards open on what is left to decide; a card moves to Approved once its email is approved in Outreach (#2611: a
+  // written draft stays to decide) and a rejected one to Rejected (it leaves the list), with a one-line result above it.
   type LeadTab = 'review' | 'approved' | 'rejected' | 'research'
   const [selectedTab, selectTab] = useState<{ job: string | null; tab: LeadTab } | null>(null)
   // #1038: the list defaults to a dense table; the choice survives reloads like the sort does.
@@ -704,18 +706,20 @@ export default function LeadsClient() {
       return action === 'confirm' ? 'Website confirmed by you.' : 'Website confirmation withdrawn.'
     })
   }
-  // Approve on the card = the existing Draft email action: it creates a draft for review in Outreach and never sends.
-  // The server (createDraft) re-checks every identity, quote, date and contact gate.
-  // In flight: one request per click burst; after a failure the button comes back so the user can retry.
+  // Approve on the card (approveLead, the Write a message button) is the existing Draft email action: it creates a draft
+  // for review in Outreach and never sends, nor approves the lead (#2611). The server (createDraft) re-checks every
+  // identity, quote, date and contact gate.
+  // In flight: one request per click burst; after a failure the button comes back so the user can retry. written: a draft
+  // made from this card this session, which keeps the button off while Outreach opens.
   const [approving, setApproving] = useState<Record<string, boolean>>({})
-  const [approved, setApproved] = useState<Record<string, boolean>>({})
+  const [written, setWritten] = useState<Record<string, boolean>>({})
   const approvingRef = useRef<Set<string>>(new Set())
   // Opening the draft is a full page load on purpose (Outreach reads message_id when it loads), so the address is made absolute.
   // likely: the person pressed "Draft to likely email": the draft is addressed to the worked-out address and waits for their review.
   async function approveLead(leadId: string, likely = false) {
     if (approvingRef.current.has(leadId) || contactRequests.current.has(leadId)) return
     approvingRef.current.add(leadId); setApproving(a => ({ ...a, [leadId]: true }))
-    try { const id = await makeDraft(leadId, likely); if (id) { setApproved(a => ({ ...a, [leadId]: true })); window.location.assign(new URL(`/app/outreach?${jobId ? `job_id=${encodeURIComponent(jobId)}&` : ''}message_id=${encodeURIComponent(id)}`, window.location.origin).href) } }
+    try { const id = await makeDraft(leadId, likely); if (id) { setWritten(a => ({ ...a, [leadId]: true })); window.location.assign(new URL(`/app/outreach?${jobId ? `job_id=${encodeURIComponent(jobId)}&` : ''}message_id=${encodeURIComponent(id)}`, window.location.origin).href) } }
     finally { approvingRef.current.delete(leadId); setApproving(a => ({ ...a, [leadId]: false })) }
   }
   // The list's bulk bar (#1038): Reject and Push to CRM only. Approving stays on the lead's own card, beside its proof
@@ -899,8 +903,9 @@ export default function LeadsClient() {
   // The Review drafts bar: this scan's unsent emails by state (drafts to review, approved not sent), read back from
   // Outreach so it survives a reload and counts drafts made with Draft email too. Read-only; null when it could not load.
   const [scanDrafts, setScanDrafts] = useState<{ drafts: number; approved: number } | null>(null)
-  // Leads of this scan that have an email made from them (any status but skipped): the cards' "Approved" count.
-  const [draftedLeads, setDraftedLeads] = useState<Set<string> | null>(null)
+  // Leads of this scan whose email was approved in Outreach (the Approved tab and count) and those with only a draft (#2611);
+  // null when this scan's emails could not be read.
+  const [scanEmails, setScanEmails] = useState<{ drafted: Set<string>; approved: Set<string> } | null>(null)
   // Read from this scan's campaign record (GET /api/campaigns/<job>: every email made from this scan's leads, no cap),
   // not the account-wide Outreach list, which holds only the newest 200 and can miss an older scan's drafts.
   const loadScanDrafts = async () => {
@@ -908,8 +913,7 @@ export default function LeadsClient() {
     const r = id ? await fetch(`/api/campaigns/${id}`).catch(() => null) : null
     const j = r?.ok ? await r.json().catch(() => null) : null
     setScanDrafts(j?.messages ? scanCounts(j.messages, leadIdsRef.current) : null)
-    const ids = new Set(leadIdsRef.current)
-    setDraftedLeads(Array.isArray(j?.messages) ? new Set((j.messages as { lead_id: string; status: string }[]).filter(m => ids.has(m.lead_id) && m.status !== 'skipped').map(m => m.lead_id)) : null)
+    setScanEmails(Array.isArray(j?.messages) ? leadEmailStates(j.messages, leadIdsRef.current) : null)
   }
   const leadKey = leads.map(l => l.id).join(',')
   useEffect(() => { if (leadKey) void loadScanDrafts() }, [leadKey])
@@ -1139,7 +1143,7 @@ export default function LeadsClient() {
     // A decision can move the open company to another tab. Keep it open
     // when following that decision, and dismiss it when leaving its list.
     const current = panelLead && (panelLead.quarantined_at ? 'rejected' : researchIds.has(panelLead.id)
-      ? 'research' : draftedLeads?.has(panelLead.id) || approved[panelLead.id] ? 'approved' : 'review')
+      ? 'research' : scanEmails?.approved.has(panelLead.id) ? 'approved' : 'review')
     if (current !== tab) openLeadPanel(null)
     selectTab({ job: jobId, tab })
   }
@@ -1185,7 +1189,7 @@ export default function LeadsClient() {
                   <div className="flex items-start gap-3 min-w-0">
                   <Avatar name={c.company} size={40} />
                   <div className="min-w-0 break-words">
-                    <h2 className="lead-company font-semibold text-base leading-tight">{l.company_domain ? <a className="hover:underline" href={`https://${l.company_domain}`} target="_blank" rel="noopener noreferrer nofollow">{c.company}</a> : c.company}{!!l.watch_new && <>{' '}<span className="ml-1"><Pill tone="mint">new</Pill></span></>}{l.quarantined_at && <>{' '}<span className="ml-1"><Pill tone="pink">Rejected</Pill></span></>}{!l.quarantined_at && (draftedLeads?.has(l.id) || approved[l.id]) && <>{' '}<span className="ml-1"><Pill tone="mint">Approved</Pill></span></>}</h2>
+                    <h2 className="lead-company font-semibold text-base leading-tight">{l.company_domain ? <a className="hover:underline" href={`https://${l.company_domain}`} target="_blank" rel="noopener noreferrer nofollow">{c.company}</a> : c.company}{!!l.watch_new && <>{' '}<span className="ml-1"><Pill tone="mint">new</Pill></span></>}{l.quarantined_at && <>{' '}<span className="ml-1"><Pill tone="pink">Rejected</Pill></span></>}{!l.quarantined_at && scanEmails?.approved.has(l.id) && <>{' '}<span className="ml-1"><Pill tone="mint">Approved</Pill></span></>}{!l.quarantined_at && scanEmails?.drafted.has(l.id) && <>{' '}<span className="ml-1"><Pill>Draft written</Pill></span></>}</h2>
                     {/* #1037: the person to contact, on the row itself (name, title, LinkedIn or source), or plainly none yet. */}
                     {/* A public request post has no named buyer or work email to find: the row says how to answer the post instead. */}
                     {discoverRequestReply(l) ? <RequestReply lead={l} /> : <>
@@ -1195,7 +1199,7 @@ export default function LeadsClient() {
                   </div>
                   </div>
                   {!l.quarantined_at && <div className="flex flex-wrap gap-2 min-w-0 pl-[52px] sm:pl-0 sm:shrink-0" data-testid="card-actions">
-                    {c.approve.ok && <button onClick={() => approveLead(l.id)} disabled={!approval.ok || !!approving[l.id] || !!approved[l.id]} title={approval.ok ? 'Creates a draft for you to review in Outreach. Nothing is sent.' : approval.reason} className="btn-primary btn-sm"><Icon name="check" className="w-3.5 h-3.5" />{approving[l.id] ? 'Writing…' : 'Write a message'}</button>}
+                    {c.approve.ok && <button onClick={() => approveLead(l.id)} disabled={!approval.ok || !!approving[l.id] || !!written[l.id]} title={approval.ok ? 'Creates a draft for you to review in Outreach. Nothing is sent.' : approval.reason} className="btn-primary btn-sm"><Icon name="check" className="w-3.5 h-3.5" />{approving[l.id] ? 'Writing…' : 'Write a message'}</button>}
                     {c.linkedin && (!approval.ok || !discoverHeat(l)) && <a data-testid="reach-linkedin" className="btn-primary btn-sm" href={c.linkedin.profile} target="_blank" rel="noopener noreferrer nofollow" title={`Opens ${c.linkedin.name}'s LinkedIn profile in a new tab. You send the message yourself; dazl sends nothing.`}><Icon name="link" className="w-3.5 h-3.5" />Message on LinkedIn</a>}
                     {c.linkedin && linkedinDrafts && (!approval.ok || !discoverHeat(l)) && <button type="button" data-testid="draft-linkedin" className="btn-ghost btn-sm" aria-expanded={linkedinDraftOpen === l.id} onClick={() => setLinkedinDraftOpen(linkedinDraftOpen === l.id ? null : l.id)} title="Writes a connection note and a message for you to copy. dazl sends nothing on LinkedIn.">Draft for LinkedIn</button>}
                     <button disabled={!!contactPending[l.id]} onClick={() => setRejecting(rejecting?.id === l.id ? null : { id: l.id, why: '' })} aria-expanded={rejecting?.id === l.id} className="btn-ghost btn-sm"><Icon name="x" className="w-3.5 h-3.5" />Reject</button>
@@ -1217,9 +1221,10 @@ export default function LeadsClient() {
                 </div>
                 <section className="lead-evidence" aria-label="Why this matched">
                   <h3>Why this matched</h3>
-                  <p className="mt-3 font-semibold text-[15px] leading-snug break-words">{plainResearchText(c.why) ?? 'The reason for this match still needs checking.'}</p>
+                  {/* #2609: what happened, when, the page that proves it and the score lead the section; the rationale follows it. */}
+                  <WhyNowLine w={whyNow(l, audience)}><WebsiteProvenance lead={l} /></WhyNowLine>
+                  {(l.fit_rationale?.trim() || l.why?.trim()) && <p className="mt-2 text-[13px] leading-snug break-words">{plainResearchText(c.why) ?? 'The reason for this match still needs checking.'}</p>}
                   {timing && <p className="text-xs text-[var(--ink-2)] mt-1" data-testid="card-timing">{timing}</p>}
-                  <p className="text-xs mt-2 flex flex-wrap gap-2 items-center"><a className="pill pill-plain hover:border-[var(--ink-3)] min-h-11" href={c.sourceUrl} target="_blank" rel="noopener noreferrer nofollow"><Icon name="link" className="w-3 h-3" />Proof: {c.sourceHost}</a><span className="sr-only"> · </span><span className="pill pill-plain"><Icon name="calendar" className="w-3 h-3" />{c.date}</span><WebsiteProvenance lead={l} /></p>
                   {/* #2350: a private file of this lead's sourced statements (app/api/leads/[lead]/brief); a rejected lead has none */}
                   {!l.quarantined_at && <p className="text-xs mt-2 flex flex-wrap gap-2 items-center" data-testid="account-brief">
                     <span className="text-[var(--ink-2)]">Account brief, each statement with its source:</span>
@@ -1820,7 +1825,7 @@ export default function LeadsClient() {
       })()}
       {jobId && savedLink && <div id="saved-leads" tabIndex={-1} className="scroll-mt-20" />}
       {jobId && (visibleLeads.length > 0 || chosen === 'research') && (() => {
-        const n = cardCounts([...decisionLeads, ...rejectedHeld], draftedLeads, approved)
+        const n = cardCounts([...decisionLeads, ...rejectedHeld], scanEmails?.approved ?? null)
         const tabs: LeadTab[] = researchContacts.length || chosen === 'research' ? ['review', 'research', 'approved', 'rejected'] : ['review', 'approved', 'rejected']
         return <div className="flex flex-wrap items-center gap-2 mb-2">
           <div className="decision-tabs" role="tablist" aria-label="Filter leads" data-testid="lead-tabs">
@@ -1833,8 +1838,7 @@ export default function LeadsClient() {
               </button>
             })}
           </div>
-          {/* "Approved" on a card only makes a draft: the email itself is still approved in Outreach before anything sends. */}
-          <InfoTip label="About these counts"><span data-testid="card-counts-scope">Cards below, not counting Needs your review{!showSeen && repeats.collapsible ? ' or hidden already-seen leads' : ''}. </span>{n.approved === null ? <span data-testid="card-counts-note">Drafts could not be loaded, so Approved is unknown.</span> : <span data-testid="card-counts-note">Approving a card makes a draft; each email is still approved in Outreach before it sends.</span>}</InfoTip>
+          <InfoTip label="About these counts"><span data-testid="card-counts-scope">Cards below, not counting Needs your review{!showSeen && repeats.collapsible ? ' or hidden already-seen leads' : ''}. </span>{n.approved === null ? <span data-testid="card-counts-note">Drafts could not be loaded, so Approved is unknown.</span> : <span data-testid="card-counts-note">Write a message makes a draft. A lead moves to Approved once you approve its email in Outreach.</span>}</InfoTip>
         </div>
       })()}
       {jobId && cardResult && leads.some(l => l.id === cardResult.id) && <div className="card px-4 py-3 mb-3 flex flex-wrap items-center gap-3 text-sm" role="status" data-testid="card-result" data-kind={cardResult.kind}>
@@ -1863,7 +1867,7 @@ export default function LeadsClient() {
               ? 'Lead results could not be checked. Refresh to try again.'
               : emptyLeadsMessage(status, 0, hiddenCount, currentView && !currentView.marked ? (currentView.discover ? reviewSplit.review.length : countLine?.needsReview) : 0, !showSeen && repeats.collapsible ? repeats.repeats : 0, !jobId && pastJobs ? pastJobs.filter(j => j.lead_count > 0).length : 0, currentView?.discover && !currentView.marked ? researchLeads.length : 0) ?? ''}</p>
         ) : (
-          <LeadsTable leads={visibleLeads.filter(l => leadTab === 'rejected' ? !!l.quarantined_at : leadTab === 'research' ? researchIds.has(l.id) : researchIds.has(l.id) ? false : leadTab === 'approved' ? !l.quarantined_at && !!(draftedLeads?.has(l.id) || approved[l.id]) : !l.quarantined_at && !(draftedLeads?.has(l.id) || approved[l.id]))} tab={leadTab} jobId={jobId} icpWho={icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : ''} drafted={draftedLeads} approved={approved} researchIds={researchIds} onVisibleIds={setVisibleIds} bulk={bulkActions} openId={panelLead?.id ?? null} onOpen={openLeadPanel} />
+          <LeadsTable leads={visibleLeads.filter(l => leadTab === 'rejected' ? !!l.quarantined_at : leadTab === 'research' ? researchIds.has(l.id) : researchIds.has(l.id) ? false : leadTab === 'approved' ? !l.quarantined_at && !!scanEmails?.approved.has(l.id) : !l.quarantined_at && !scanEmails?.approved.has(l.id))} tab={leadTab} jobId={jobId} icpWho={icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : ''} drafted={scanEmails?.drafted ?? null} approved={Object.fromEntries([...scanEmails?.approved ?? []].map(id => [id, true]))} researchIds={researchIds} onVisibleIds={setVisibleIds} bulk={bulkActions} openId={panelLead?.id ?? null} onOpen={openLeadPanel} />
         )}
       </div>
       {/* One lead, opened beside the list: everything about it and every action on it lives here, not on the row. */}
