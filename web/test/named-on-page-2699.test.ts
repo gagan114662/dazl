@@ -38,7 +38,9 @@ const evidenceOf = (prompt: string) => JSON.parse(prompt.slice(prompt.lastIndexO
 // agent: the research agent researches the companies sorting keeps, as on the live release; it runs on a subscription only.
 async function search(first: Record<string, unknown>[], again: Record<string, unknown>[], pageText: string | null, agent = false) {
   const realFetch = globalThis.fetch, mode = process.env.DAZL_BUYER_RESEARCH_AGENT
-  const questions: string[] = [], research: string[] = []
+  const questions: string[] = [], research: string[] = [], logged: Record<string, unknown>[] = []
+  const realInfo = console.info
+  console.info = (...args: unknown[]) => { if (typeof args[0] === 'string' && args[0].startsWith('{')) logged.push(JSON.parse(args[0])); realInfo(...args) }
   if (agent) delete process.env.DAZL_BUYER_RESEARCH_AGENT
   globalThis.fetch = async (input, init) => {
     const u = new URL(String(input))
@@ -56,13 +58,15 @@ async function search(first: Record<string, unknown>[], again: Record<string, un
   try {
     const result = await runWithoutAccountSpend('test', () => runHermesDiscovery({ query: 'Series A SaaS companies in Toronto that are hiring', offer: 'Outbound marketing for B2B software firms' },
       { readPage: async url => pageText && url === story.url ? { url, title: story.title, text: pageText, page_age: null } : null, apiKey: 'fixture' }))
-    return { result, questions, research }
-  } finally { globalThis.fetch = realFetch; process.env.DAZL_BUYER_RESEARCH_AGENT = mode }
+    return { result, questions, research, done: logged.find(line => line.type === 'buyer_discovery_complete') }
+  } finally { globalThis.fetch = realFetch; console.info = realInfo; process.env.DAZL_BUYER_RESEARCH_AGENT = mode }
 }
 
 test('a read page whose own organisation is not a buyer is asked about again, and the company it names is researched', async () => {
-  const { result, questions } = await search([firm], [firm, named, rival], storyText)
+  const { result, questions, done } = await search([firm], [firm, named, rival], storyText)
   assert.equal(questions.length, 2, 'the story was asked about twice, and no more')
+  assert.ok(!questions[0].includes('already_judged'), 'a first question is asked as before')
+  assert.ok(questions[1].split('\nBRIEF: ')[0].includes('already_judged'), 'the second question says what already_judged means')
   assert.deepEqual(evidenceOf(questions[0]).map(row => row.already_judged), [undefined])
   assert.deepEqual(evidenceOf(questions[1]).map(row => [row.url, row.already_judged]), [[story.url, ['Harbour Counsel LLP']]], 'the second question names what was judged from the page')
   assert.ok(result.sorting)
@@ -71,6 +75,8 @@ test('a read page whose own organisation is not a buyer is asked about again, an
   assert.deepEqual(result.sorting.cut, { not_end_buyer: 2 })
   assert.equal(result.sorting.accepted, 1)
   assert.deepEqual(result.leads.map(l => l.company), ['Northwind Analytics'])
+  // The search's own record counts the story as one page read, though it was put to the sorting question twice.
+  assert.equal(done?.readable_pages, 1)
 })
 
 test('a page the search could not read is not asked about again', async () => {
@@ -82,8 +88,11 @@ test('a page the search could not read is not asked about again', async () => {
 })
 
 test('a page whose organisation sorting kept is not asked about again', async () => {
-  const { questions } = await search([named], [rival], storyText)
+  const { result, questions } = await search([named], [rival], storyText)
   assert.equal(questions.length, 1)
+  assert.ok(result.sorting)
+  assert.deepEqual(result.sorting.cut, {})
+  assert.equal(result.sorting.accepted, 1)
 })
 
 test('with the research agent, the company the page names is the one researched', async () => {

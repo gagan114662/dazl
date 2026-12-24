@@ -1575,10 +1575,10 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       question=renderCandidates()
       if(Buffer.byteLength(question)>32000){unreadable('companies',1);continue}
     }
-    // Count each rendered source once, after overflow pages return to the queue.
+    // Count each rendered source once, after overflow pages return to the queue; a page asked about again was counted the first time.
     for (const [i, row] of batch.entries()) {
       const text = pages[i]
-      if (!text) continue
+      if (!text || askAgain.has(row.url)) continue
       pageCounts.readable_pages++
       if (text !== row.snippet) pageCounts.clipped_pages++
       if (vacancyPatterns.some(pattern => pattern.test(text))) {
