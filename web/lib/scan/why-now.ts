@@ -7,7 +7,7 @@ import { hotSignalKind, HOT_SIGNAL_LABEL } from '../search/hot-signals.ts'
 import { cardDate } from './lead-card.ts'
 import { scoreLabel } from './leads-view.ts'
 import { isHiringTrigger } from './scoreboard.ts'
-import { isDiscoveryHiringLead } from './timing-proof.ts'
+import { isDiscoveryHiringLead } from './hiring-lead.ts'
 
 export interface WhyNowLead {
   signal: string; source_url: string; event_date: string | null; published_at?: string | null
