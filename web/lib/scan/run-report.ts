@@ -56,7 +56,9 @@ export interface ReportParts {
     recovery?: import('../search/recovery.ts').RecoveryReport
     sorting?: { batches: number; unreadable: number; proposed: number; off_list: number; accepted: number; cut: Record<string, number> }
     // #2257: one entry per country a multi-country request named, its original request kept beside the translation.
-    markets?: import('../search/market-sources.ts').MarketSearch[] } | null
+    markets?: import('../search/market-sources.ts').MarketSearch[]
+    // #2609: the planner's reading of the request (lib/discover/request-reading.ts), which the lead card's notes read.
+    reading?: import('../discover/request-reading.ts').RequestReading } | null
 }
 export const MAX_URLS = 120, MAX_CANDIDATES = 80, MAX_REPORT_CHARS = 120_000
 // Table-wide retention: a report older than this is deleted the next time any report is written (reports also go with their job via ON DELETE CASCADE).
