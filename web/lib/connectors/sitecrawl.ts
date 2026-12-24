@@ -43,7 +43,7 @@ export { OWN_POSTING_PERSON_LABEL }
 import { atsGtmBoard } from '../signals/ats-gtm.ts'
 import { roleContradicted, roleEndedByDate, titleMatches } from '../people/rank.ts'
 import { findJobBankEmployerSite } from '../discover/jobbank-employer-site.ts'
-import { placeAgreement, cityScoped, geoTerms, ownProbePlace, US_STATES, wholeUs } from '../scan/place-agreement.ts'
+import { placeAgreement, cityScoped, geoTerms, otherNamesAsked, ownProbePlace, US_STATES, wholeUs } from '../scan/place-agreement.ts'
 import { countryOnlyWithPostalRegions, isCountryOrRegion, resolveSegment, regionOf, trimCanadianPostalTail } from '../scan/countries.ts'
 import { candidateDomainSuffixes, countryDomainHints } from './country-domain-hints.ts'
 import { countryStreet, countryStreetScope, evidenceStreetAgreement } from './country-street-address.ts'
@@ -2080,7 +2080,7 @@ function probeScopeAgreement(text: string, where: string[], company: string, alr
   const qualified = scopes.some(parts => parts.some(isCountryOrRegion))
   const separated = scopes.flatMap(([head, ...tail]) => !isCountryOrRegion(head) && (tail.some(isCountryOrRegion) || qualified) ? [head] : [])
   const regions = scopes.flatMap(([head]) => regionOf(head) ? [trimCanadianPostalTail(head)] : [])
-  const narrow = separated.length ? separated : regions
+  const narrow = separated.length ? [...separated, ...otherNamesAsked(where)] : regions
   if (!narrow.length) return verdict
   if (verdict === 'agrees' && ownProbePlace(text, narrow, company, alreadyBound)) return verdict
   return 'scope_unconfirmed'

@@ -475,6 +475,9 @@ export { otherState as otherUsStateName }
 export const cityScoped = (where: string[]): boolean => where.some(w => NYC_ASK.test(w) || /\blondon\b/i.test(w))
 
 
+// The requested cities' other names from place data, folded (München for Munich): for a caller that looks for the city's own name.
+export const otherNamesAsked = (where: string[]): string[] => askOf(where).otherNames
+
 // Bind an approved narrow place to the company. An owned office-address block
 // can establish it directly; ordinary prose must name the company or office.
 export function ownProbePlace(text: string, terms: readonly string[], company: string, alreadyBound: boolean): boolean {
