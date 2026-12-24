@@ -350,8 +350,8 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
  const rank=(l:CheckedLead)=>(l.proof==='confirmed'&&isShown(l)?4:0)+(l.person&&(l.email||l.linkedin_url)?2:l.person?1:0)
  let qualification:Qualification|null=null
  let reconsider:((site:string)=>Qualification|null)|undefined
- // The pages the qualify question was asked on (their addresses, one per line), so the same pages are never graded twice.
- let gradedOn:string|null=null
+ // The pages the qualify question was asked on: a later question is asked only when a page it would read is not among them.
+ let gradedOn=new Set<string>()
  let previousClaim:CheckedLead|null=null
  let best=lead,bestRecord:Record<string,unknown>|null=null,routeSearched=false,roleSearched=false,peopleSearched=false,signSearched=false
  // The last record whose proof passed and that named a person, verified or not: the one a LinkedIn search for that person re-checks.
@@ -579,23 +579,27 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   const site=accountHost(record.domain)
   const listed=lead.listed_site&&accountHost(lead.evidence_url)===lead.listed_site&&(!site||site===lead.listed_site)?lead.listed_site:null
   const ownSite=site&&accountHost(lead.evidence_url)===site&&ownWebsiteAmong(lead.company,context.location.split(',')[0],[lead.evidence_url])===site?site:listed
+  let regraded=false
   if(!qualification&&reconsider&&ownSite&&record.company===lead.company&&record.proof==='confirmed'&&
      isShown(record)&&record.quote_on_page&&!record.buyer_excluded&&!record.proof_check&&!record.unconfirmed_conditions?.length&&
      !record.reason_stale&&record.date_certain!==false){
    const match=reconsider(ownSite)
+   regraded=!!match
    if(match?.verdict==='MATCH'&&match.score>=QUALIFY_BAR)qualification=match
   }
-  // Still ungraded, though the research confirmed the proof on a page of the company's own website: its listed home page could not
-  // be read when it was qualified, or the sentence the answer rested on was refused. The question is asked once more, on that
-  // website's pages read by now (proof page first), unless those are the pages already graded. As above, only a MATCH at the bar is
-  // kept and nothing is cut, since its contact research is done; the sentence must name the company unless ownSite shows the website
-  // is its own. A spending-limit refusal leaves the record as it is; any other failure stops the search, as a research turn's does.
-  if(!qualification&&deps.qualify&&reason!=='verification_unavailable'&&reason!=='research_budget_stopped'&&site&&accountHost(record.evidence_url)===site&&
+  // Still ungraded, though the research confirmed the proof on a page of the company's own website: no page of it could be read when
+  // it was qualified (a business-list company's listed home page can refuse, redirect elsewhere or need a browser), or the sentence
+  // the answer rested on was refused. The question is asked once more on that website's pages read by now (proof page first), when
+  // one of them was not graded before. A first answer the website backs (regraded) stands, whatever it says. As above, only a MATCH
+  // at the bar is kept and nothing is cut, since its contact research is done; the sentence must name the company unless ownSite
+  // shows the website is its own. A failure leaves the record as it is, as the dated-sign lookup's does (a spending refusal is
+  // reported to the search), unless the search was cancelled.
+  if(!qualification&&!regraded&&deps.qualify&&reason!=='verification_unavailable'&&reason!=='research_budget_stopped'&&site&&accountHost(record.evidence_url)===site&&
      record.company===lead.company&&record.proof==='confirmed'&&isShown(record)&&record.quote_on_page&&!record.buyer_excluded&&!record.proof_check&&
      !record.unconfirmed_conditions?.length&&!record.reason_stale&&record.date_certain!==false){
    const read=[...new Set([pages.get(record.evidence_url),...pages.values()])].filter((p):p is SeenPage=>!!p?.text&&accountHost(p.url)===site).slice(0,3)
-   if(read.length&&read.map(p=>p.url).join('\n')!==gradedOn){
-    const late=await qualifyCompany(lead.company,read,context,deps.qualify,ownSite,deps.vacancyPatterns).catch((e:unknown)=>{if(deps.outOfBudget?.(e))return null;throw e})
+   if(read.some(p=>!gradedOn.has(p.url))){
+    const late=await qualifyCompany(lead.company,read,context,deps.qualify,ownSite,deps.vacancyPatterns).catch((e:unknown)=>{if(deps.signal?.aborted)throw e;deps.outOfBudget?.(e);return null})
     if(late?.verdict==='MATCH'&&late.score>=QUALIFY_BAR)qualification=late
    }
   }
@@ -772,7 +776,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   if(ahead&&ahead.read.map(p=>p.url).join('\n')!==read.map(p=>p.url).join('\n'))await drop()
   if(read.length){
    const asking=ahead??qualifying(read)
-   gradedOn=asking.read.map(p=>p.url).join('\n')
+   gradedOn=new Set(asking.read.map(p=>p.url))
    asking.go()
    const verdict=answerOf(await asking.verdict),reply=asking.reply()
    if(!verdict&&!own&&reply)reconsider=site=>checkedQualification(lead.company,read,reply,site)

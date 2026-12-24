@@ -327,7 +327,7 @@ test('a company the qualify step could not grade is graded once on its own websi
   const aboutPage = { url: about, title: `About ${company}`, page_age: null, text: `${proof} ${unnamed}` }
   const homePage = { url: home, title: company, page_age: null, text: `${named} Book online today.` }
   const directory = 'https://listings.example/fernhill-dental-studio'
-  const cases: { name: string; listed: string; readHome?: boolean; evidence?: string; first?: string; late?: string | null; score?: number; verdict?: string; refuse?: boolean; asked: number; kept: string | null }[] = [
+  const cases: { name: string; listed: string; readHome?: boolean; evidence?: string; first?: string; firstVerdict?: string; late?: string | null; score?: number; verdict?: string; fail?: string; asked: number; kept: string | null }[] = [
     { name: 'listed home unreadable, proof on another website', listed: 'https://www.fernhill-old.example/', late: named, asked: 1, kept: named },
     { name: 'listed home unreadable, proof on the listed website', listed: `http://www.${site}/`, late: unnamed, asked: 1, kept: unnamed },
     { name: 'another website: a sentence that does not name it decides nothing', listed: 'https://www.fernhill-old.example/', late: unnamed, asked: 1, kept: null },
@@ -336,7 +336,9 @@ test('a company the qualify step could not grade is graded once on its own websi
     { name: 'proof on a listing site, not the company website', listed: 'https://www.fernhill-old.example/', evidence: directory, late: named, asked: 0, kept: null },
     { name: 'listed home read and refused, proof on another page of it', listed: home, readHome: true, first: 'your trusted Brookvale dental clinic', late: unnamed, asked: 2, kept: unnamed },
     { name: 'listed home read and refused, proof on that same page', listed: home, readHome: true, evidence: home, first: 'your trusted Brookvale dental clinic', late: named, asked: 1, kept: null },
-    { name: 'a spending refusal leaves the lead as it was', listed: 'https://www.fernhill-old.example/', late: named, refuse: true, asked: 1, kept: null },
+    { name: 'a NO the website backs stands: the question is not asked again', listed: home, readHome: true, first: 'Book online today.', firstVerdict: 'NO', late: unnamed, asked: 1, kept: null },
+    { name: 'a spending refusal leaves the lead as it was', listed: 'https://www.fernhill-old.example/', late: named, fail: 'spend_refused:scan_spend_cap', asked: 1, kept: null },
+    { name: 'a failed question leaves the lead as it was', listed: 'https://www.fernhill-old.example/', late: named, fail: 'gateway_unavailable', asked: 1, kept: null },
   ]
   for (const c of cases) {
     const evidence = c.evidence ?? about
@@ -351,8 +353,8 @@ test('a company the qualify step could not grade is graded once on its own websi
       outOfBudget: e => e instanceof Error && e.message.startsWith('spend_refused') ? (refused++, true) : false,
       qualify: async p => {
         prompts.push(p)
-        if (prompts.length === 1 && c.first) return { verdict: 'MATCH', score: 93, deciding_quote: c.first }
-        if (c.refuse) throw new Error('spend_refused:scan_spend_cap')
+        if (prompts.length === 1 && c.first) return { verdict: c.firstVerdict ?? 'MATCH', score: c.firstVerdict === 'NO' ? 10 : 93, deciding_quote: c.first }
+        if (c.fail) throw new Error(c.fail)
         return { sells: 'dental care', sells_to: 'families', verdict: c.verdict ?? 'MATCH', score: c.score ?? 91, deciding_quote: c.late }
       },
       ask: async () => {
@@ -364,12 +366,31 @@ test('a company the qualify step could not grade is graded once on its own websi
     assert.equal(checked.proof, 'confirmed', c.name)
     assert.notEqual(checked.contact_research?.reason, 'qualify_below_bar', `${c.name}: research already done, a late grade cuts nothing`)
     assert.equal(prompts.length, c.asked, `${c.name}: qualify questions asked`)
+    assert.ok(published.length, `${c.name}: published`)
     assert.equal(published.at(-1)?.qualification, checked.qualification, c.name)
     if (c.kept) {
       assert.deepEqual([checked.qualification?.verdict, checked.qualification?.score, checked.qualification?.quote], ['MATCH', 91, c.kept], c.name)
       assert.ok([about, home].includes(checked.qualification!.url), c.name)
       assert.ok(prompts.at(-1)!.includes(proof), `${c.name}: the confirmed proof page is among the pages graded`)
     } else assert.equal(checked.qualification, undefined, c.name)
-    assert.equal(refused, c.refuse ? 1 : 0, `${c.name}: a spending refusal is reported to the search`)
+    assert.equal(refused, c.fail?.startsWith('spend_refused') ? 1 : 0, `${c.name}: a spending refusal is reported to the search`)
   }
+})
+
+test('a company already graded on its website\'s pages is not asked again on the same pages in another order', async () => {
+  const company = 'Fernhill Dental Studio', site = 'fernhill-dentist.example', about = `https://${site}/about/`, home = `https://${site}/`
+  const local = { location: 'Brookvale, Ontario, Canada', offer: 'Appointment reminders for clinics', roles: ['Owner'] }
+  const named = 'Fernhill Dental Studio, your trusted Brookvale dental clinic, welcomes new patients of every age.'
+  const proof = 'Fernhill Dental Studio has cared for families in Brookvale since 2009.'
+  const pages = new Map([[home, { url: home, title: company, page_age: null, text: `${named} Book online today.`, navigation_links: [about] }], [about, { url: about, title: `About ${company}`, page_age: null, text: proof }]])
+  const prompts: string[] = []
+  const checked = await researchBuyer({ ...seed(company, named), domain: site, evidence_url: home }, local, {
+    read: async u => pages.get(u) ?? null, search: async () => [], mx: async () => false, publish: () => {},
+    qualify: async p => { prompts.push(p); return { verdict: 'MATCH', score: 93, deciding_quote: 'your trusted Brookvale dental clinic' } },
+    ask: async () => ({ action: 'finish', record: { company, domain: site, evidence_url: about, evidence_quote: proof, signal: proof, why: proof, competitive_relation: 'end_buyer', status: 'not_publicly_found' } }),
+  })
+  assert.equal(checked.proof, 'confirmed')
+  assert.ok([home, about].every(u => prompts[0]?.includes(JSON.stringify(u))), 'the first question read both pages')
+  assert.equal(prompts.length, 1)
+  assert.equal(checked.qualification, undefined)
 })
