@@ -293,24 +293,29 @@ test('HOLD explicit rejections never grant consent, whatever positive words foll
   assert.equal(classifyReply('Sounds good, tell me more'), 'positive')
 })
 
-// #2562: replies accepting a meeting were read as a no ("all set", "I'm good") and suppressed the address. Wording
-// that is a no in one reply and a yes in another is held for a person and suppresses nothing; an opt-out still stops.
-test('#2562 a reply accepting a meeting is held for a person and suppresses nothing; an opt-out in the same sync still stops its address', async () => {
+// #2562: replies accepting a meeting were read as a no ("all set", "I'm good", "decline Tuesday, but Thursday works",
+// "I'll pass this along") and suppressed the address. Wording that is a no in one reply and a yes in another is held for
+// a person and suppresses nothing; an opt-out and a plain no in the same sync still stop their addresses.
+test('#2562 a reply accepting a meeting is held for a person and suppresses nothing; an opt-out or a plain no in the same sync still stops its address', async () => {
   const db = new Database(':memory:'); migrateScan(db); migrateOutreach(db); migrateConnectors(db); migrateAutopilot(db); migrateLedger(db); migrateReplies(db)
   await tenant(db, 'A', 'me@a-seller.example')
-  const accepts = ["We're all set for Tuesday at 2.", "I'm good with Thursday, send the invite.", 'Sure, Thursday at 2 works.']
+  const accepts = ["We're all set for Tuesday at 2.", "I'm good with Thursday, send the invite.", 'Sure, Thursday at 2 works.',
+    'Happy to meet. I have to decline Tuesday, but Thursday at 2 works.', "Thursday at 2 works. I'll pass this along to my co-founder so she can join."]
   const leads = accepts.map((_, i) => sent(db, 'A', `meet${i}@buyer.example`))
-  const out = sent(db, 'A', 'out@buyer.example')
-  const threads: Record<string, unknown[]> = { [out.thread]: [msg('out-r', 'out@buyer.example', part('text/plain', 'Please unsubscribe me'))] }
+  const out = sent(db, 'A', 'out@buyer.example'), no = sent(db, 'A', 'no@buyer.example')
+  const threads: Record<string, unknown[]> = { [out.thread]: [msg('out-r', 'out@buyer.example', part('text/plain', 'Please unsubscribe me'))],
+    [no.thread]: [msg('no-r', 'no@buyer.example', part('text/plain', 'Not interested, thanks.'))] }
   accepts.forEach((t, i) => { threads[leads[i].thread] = [msg(`meet${i}-r`, `meet${i}@buyer.example`, part('text/plain', t))] })
   const r = await syncReplies(db, 'A', { env: genv, master, now: NOW, fetchImpl: gmail(threads, []) })
   assert.equal(r.error, undefined)
-  assert.equal(r.optOuts, 1, 'only the unsubscribe counts as an opt-out')
-  assert.deepEqual(accepts.map((_, i) => cls(db, 'A', `meet${i}-r`)), ['uncertain', 'uncertain', 'other'])
-  assert.deepEqual(leads.map(l => stopped(db, 'A', l.thread)), ['review', 'review', null])
+  assert.equal(r.optOuts, 2, 'only the unsubscribe and the plain no stop their addresses')
+  assert.deepEqual(accepts.map((_, i) => cls(db, 'A', `meet${i}-r`)), ['uncertain', 'uncertain', 'other', 'uncertain', 'uncertain'])
+  assert.deepEqual(leads.map(l => stopped(db, 'A', l.thread)), ['review', 'review', null, 'review', 'review'])
   for (const [i, t] of accepts.entries()) assert.equal(isSuppressed(db, 'A', `meet${i}@buyer.example`), false, t)
   assert.equal(cls(db, 'A', 'out-r'), 'opt_out')
   assert.equal(isSuppressed(db, 'A', 'out@buyer.example'), true)
+  assert.equal(cls(db, 'A', 'no-r'), 'negative')
+  assert.equal(isSuppressed(db, 'A', 'no@buyer.example'), true)
 })
 
 test('HOLD quoted-tail case: opt-out wording after an address-style quote header holds the thread for review, never a fresh opt-out', () => {
@@ -473,4 +478,47 @@ test('#2562: a stop request after "all set" still suppresses, and a typed apostr
   for (const t of ["We're all set, please don't follow up", "We\u2019re good, please don\u2019t send anything else", "Please do not follow up."]) assert.equal(classify2565(t), 'opt_out', t)
   for (const t of ["We\u2019re all set, thanks. Happy to chat if that changes", "I\u2019m good, thanks. Call me if that changes", "We are all set, happy to chat if that changes"]) assert.equal(classify2565(t), 'uncertain', t)
   for (const t of ["We're all set for Tuesday at 2.", "Don't hesitate to call me.", "Don't follow up until January, we are busy."]) assert.ok(!['opt_out', 'negative'].includes(classify2565(t)), t)
+})
+
+// #2562, the general case: no-wording beside a concrete meeting or a hand-on to a colleague is not the reply's answer.
+// The old and the new reader were run side by side on these made-up replies (written before the rule); the new one is
+// kept because it stops no fewer plain no's or opt-outs and suppresses none of the acceptances (the old one: all 16).
+test('#2562 no-wording beside a meeting time, an invite or a hand-on is held for a person; plain no\'s and opt-outs still stop', () => {
+  const acceptsWithNoWording = [
+    "Thursday at 2 works. I'll pass this along to my co-founder so she can join.",
+    'Happy to meet. I have to decline Tuesday, but Thursday at 2 works.',
+    "Monday is out, so I'll pass on that one, but Wednesday at 10 works. Send the invite.",
+    "I'm the wrong person for this, but I forwarded it to our ops lead and she'd like a call Thursday.",
+    "Not for me to decide alone - let's do a call with my partner on Thursday.",
+    'No thanks needed! Tuesday at 2 is booked on my side.',
+    'Thanks, but no need to send more info. Just book Thursday at 2.',
+    'Tuesday is not a fit for my calendar, but Wednesday at 3 works.',
+    "We'll pass it to the team and grab a time - Thursday at 11?",
+    "Sure, I'll pass your note to our finance lead as well. Does Wednesday at 3pm work?",
+    "Can't do the 10th, I'll have to pass on that date, but the 12th at 9am is fine.",
+    "No thanks to the PDF, but I'd take a 15-minute call on Friday.",
+    'Not interested in the webinar, but happy to meet one-on-one next Tuesday at 4.',
+    'Decline the Monday slot please, Thursday 2:30 works better.',
+    "We'll pass on the trial but would like a demo. Send an invite for Friday.",
+    'No thank you for the brochure - let\'s just set up a call next week.',
+  ]
+  for (const t of acceptsWithNoWording) assert.equal(classify2565(t), 'uncertain', t)
+  const plainNo = [
+    'Not interested, thanks.', 'No thanks, we already have a provider.', 'Not a fit for us right now.',
+    "We'll pass for now. Good luck!", "I'll pass, thanks for thinking of us.", 'Thanks, but no. We handle this in-house.',
+    'Not interested. We just renewed our contract last month.', 'Hard pass.', "No thank you, we're happy with our current setup.",
+    'Not for us. Best of luck.', "We're not interested at this time. Please don't call.",
+    "I'm the wrong person, and we don't buy this kind of service.", 'No interest, sorry.', "I'll pass on this one.",
+    'We respectfully decline.', 'Not interested - we signed with another vendor on Monday.',
+    'No thanks. Our agency meets us every Tuesday and they cover this.', "Not interested. Don't bother writing again next week.",
+    'We will pass. Our budget is frozen until Q3.', "Gonna pass, we're too small for this.",
+    'No thanks, we work with someone already. Have a good Friday.', 'Not interested at 2pm or any other time.',
+  ]
+  for (const t of plainNo) assert.equal(classify2565(t), 'negative', t)
+  // handing the email on is not a no either; a meeting turned down ("don't call", "doesn't work") is still one
+  for (const t of ["I'll pass this along to our CTO.", "We'll pass it on to the right team."]) assert.equal(classify2565(t), 'uncertain', t)
+  for (const t of ["I'll pass this time.", "Not interested. Don't call tomorrow.", "I have to decline Tuesday; Thursday doesn't work either.", "Please don't book Thursday, not interested."])
+    assert.equal(classify2565(t), 'negative', t)
+  for (const t of ['Please unsubscribe me.', 'Remove me from your list.', 'Stop emailing me.', 'Take me off your list, not interested.',
+    'Do not contact me again.', "We're all set, please don't follow up", 'Unsubscribe. Thursday or any other day.']) assert.equal(classify2565(t), 'opt_out', t)
 })
