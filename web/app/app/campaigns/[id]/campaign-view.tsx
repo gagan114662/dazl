@@ -64,7 +64,7 @@ export default function CampaignView({ id }: { id: string }) {
         {/* the restated run replaces the detail when every lead is rejected or research only: the cause is then shown on its own line */}
         {!run.detail?.includes('Partial: ') && <PartialMark cause={run.partial} className="mb-1" />}</>
       })()}
-      <p className="text-[#555] text-sm mb-6">Review, approve, draft and send on <Link className="underline" href={`/app/leads?job_id=${id}`}>Leads</Link> and <Link className="underline" href={`/app/outreach?job_id=${id}`}>Outreach</Link>; this page only shows where each lead stands. Sent is not delivered.</p>
+      <p className="text-[#555] text-sm mb-6">Review leads and write messages on <Link className="underline" href={`/app/leads?job_id=${id}`}>Leads</Link>, then approve and send them on <Link className="underline" href={`/app/outreach?job_id=${id}`}>Outreach</Link>; this page only shows where each lead stands. Sent is not delivered.</p>
 
       <h2 className="text-lg font-semibold mb-2">Leads</h2>
       {counts && job && typeof job === 'object' && effectiveStatus(job) === 'done' && <CompanyFirstResultSummary counts={counts} />}
