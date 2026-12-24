@@ -24,7 +24,7 @@ type Market = { country: string; locale: string; original: string; translated: s
 
 const nearshoring = { seller_category: 'plant setup and site operations services', buyer_types: ['manufacturing companies'], buyer_contacts: ['Operations director'], location: 'Mexico or Brazil', search_queries: [MEXICO, BRAZIL] }
 // unanswered: the locales whose batches the search service refuses with a 502, as it does when its engines are down.
-async function marketScan(unanswered: string[] = [], query = benchmark.query, plan: object = nearshoring) {
+async function marketScan(unanswered: string[] = [], query = benchmark.query, plan: object = nearshoring, env: Record<string, string> = {}) {
   const w = world({ companies: COMPANIES, onModel: call => call.kind === 'buyer_company_plan'
     ? Response.json({ text: JSON.stringify(plan), model: 'claude-sonnet-4-6', usage: { ...costing(0.003), cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } }) : undefined })
   const real = globalThis.fetch
@@ -35,11 +35,11 @@ async function marketScan(unanswered: string[] = [], query = benchmark.query, pl
     return w.fetch(input as string, init)
   }) as typeof fetch
   try {
-    return await withEnv({ DAZL_HERMES_SEARCH: '1', DAZL_SEARCH_RESEARCH_PARALLEL: '1' }, async () => {
+    return await withEnv({ DAZL_HERMES_SEARCH: '1', DAZL_SEARCH_RESEARCH_PARALLEL: '1', ...env }, async () => {
       const scan = await scanOf(w, 'acct-ordinary', (db, id) => { db.prepare('UPDATE scan_jobs SET query = ? WHERE id = ?').run(query, id) })
       try {
         const outcome = await runJob(scan.db, scan.job, scan.deps)
-        return { outcome, discover: scan.report().discover as { cut_short?: string[]; markets?: Market[] }, shown: await scan.shown() }
+        return { outcome, report: scan.report(), discover: scan.report().discover as { cut_short?: string[]; markets?: Market[] }, shown: await scan.shown() }
       } finally { scan.db.close() }
     })
   } finally { globalThis.fetch = real }
@@ -81,6 +81,14 @@ test('#2257: a request naming more countries than one search covers is searched,
   assert.equal(s.outcome, 'done')
   assert.equal(s.discover.markets, undefined, 'no market plan is made for it')
   assert.ok(s.discover.cut_short?.includes('markets_unsearched'))
+  assert.equal(s.shown.outcome.kind, 'leads')
+  assert.ok((s.shown.outcome.partial ?? '').includes(UNSEARCHED), s.shown.outcome.partial)
+})
+
+test('#2257: with optional run reports off, the search page still says a named country went unsearched, and nothing else is kept', async () => {
+  const s = await marketScan(['pt-BR'], benchmark.query, nearshoring, { DAZL_RUN_REPORT: '0' })
+  assert.equal(s.outcome, 'done')
+  assert.deepEqual(s.report, { attempt: 1, discover: { cut_short: ['markets_unsearched'] } })
   assert.equal(s.shown.outcome.kind, 'leads')
   assert.ok((s.shown.outcome.partial ?? '').includes(UNSEARCHED), s.shown.outcome.partial)
 })
