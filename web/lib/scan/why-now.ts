@@ -60,9 +60,12 @@ export function whyNowKind(l: KindFields): string | null {
   if (isHiringTrigger(l.signal, l.signal_kind) || l.signal_kind === 'open_role_language') return HOT_SIGNAL_LABEL.hiring
   if (l.signal_kind) return STORED_KIND_LABEL[l.signal_kind] ?? signalLabel(l.signal_kind)
   if (hiringPage(l)) return HOT_SIGNAL_LABEL.hiring
-  // The search's word list reads "not hiring" and "hiring is on hold" as hiring; isHiringTrigger above already turned those down.
   const hot = hotSignalKind(l.signal)
-  return hot && hot !== 'hiring' ? HOT_SIGNAL_LABEL[hot] : null
+  if (hot !== 'hiring') return hot ? HOT_SIGNAL_LABEL[hot] : null
+  // The search's word list reads "not hiring" and "hiring is on hold" as hiring; isHiringTrigger above already turned those down.
+  // The list also reads "recruiting" as hiring, which isHiringTrigger takes only as "is recruiting": read as "hiring", the same
+  // negation and freeze rules decide ("not recruiting", "a recruiting freeze").
+  return isHiringTrigger(l.signal.replace(/\brecruiting\b/gi, 'hiring')) ? HOT_SIGNAL_LABEL.hiring : null
 }
 
 // The qualify step's grade out of 100 when the company was graded from its own pages; else the stored grade in the list's own words
