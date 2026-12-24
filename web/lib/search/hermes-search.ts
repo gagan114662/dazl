@@ -302,14 +302,15 @@ async function qualifyOffered(signal: AbortSignal | undefined): Promise<QualifyS
   return contract.qualify === 'v1' ? 'on' : 'off:gateway_without_qualify_v1'
 }
 
-// #2607: the model gateway answers eight questions at a time for every search (ops/hermes_buyer_gateway.py), lets eight more wait
-// 15 s and turns away the rest, and a research question turned away loses its company. Overlapping searches asked past that and
-// lost half their leads or more, so this server keeps at most GATEWAY_SLOTS of its questions out at once, whatever the search:
-// the next waits here, first come first served, until one ends or its search is stopped (leaveLine). questionsOut counts the
-// questions out, from the moment they leave this line until they end. A company asks its qualify question beside its fit
-// question only while fewer than GATEWAY_SLOTS are out (gatewayRoom). The plan's two questions (`together`) are not held: each
-// waits at a barrier for the other (askGateway), and one held here would hold the other's slot until its own came. Questions
-// this server asks elsewhere (lib/llm/subscription-provider.ts) and other servers sharing the gateway are not counted.
+// #2607: the model gateway answers eight questions at a time for every search (ops/hermes_buyer_gateway.py), lets eight more
+// wait 15 s and turns away the rest, and a research question turned away loses its company. Overlapping searches asked past
+// that and lost half their leads or more, so this server keeps at most GATEWAY_SLOTS of its questions out at once, whatever
+// the search: the next waits here, first come first served, until one ends or its search is stopped or interrupted (leaveLine,
+// interruptions: an interrupted search's question is refused once sent, checkAttempt). questionsOut counts the questions out,
+// from the moment they leave this line until they end. A company asks its qualify question beside its fit question only while
+// fewer than GATEWAY_SLOTS are out (gatewayRoom). The plan's two questions (`together`) are not held: each waits at a barrier
+// for the other (askGateway), and one held here would hold the other's slot until its own came. Questions this server asks
+// elsewhere (lib/llm/subscription-provider.ts) and other servers sharing the gateway are not counted.
 //
 // A team read question (list-team-read.ts) is long, about 75 s against a research turn's 10 s, and is waited for only to show
 // each listed company's people. It waits behind every other question and goes out only into a slot no search's research may
@@ -343,12 +344,12 @@ const holdForResearch = (slots: number) => {
   return () => { if (!held) return; held = false; researchHeld -= slots; nextTeamQuestion() }
 }
 async function analyze(...question: Parameters<typeof askGateway>): ReturnType<typeof askGateway> {
-  const [, signal, , , kind, , options] = question
-  const team = kind === 'buyer_team_read'
+  const [, signal, usage, , kind, , options] = question
+  const team = kind === 'buyer_team_read', stops = [signal, options?.leaveLine, interruptions.get(usage)?.signal]
   if (options?.together) questionsOut++
-  else if (team) { if (!teamWaits.length && teamRoom()) { questionsOut++; teamOut++ } else await waitInLine(teamWaits, [signal, options?.leaveLine]) }
+  else if (team) { if (!teamWaits.length && teamRoom()) { questionsOut++; teamOut++ } else await waitInLine(teamWaits, stops) }
   else if (questionsOut < GATEWAY_SLOTS && !lineWaits.length) questionsOut++
-  else await waitInLine(lineWaits, [signal, options?.leaveLine])
+  else await waitInLine(lineWaits, stops)
   try { return await askGateway(...question) } finally {
     if (team) teamOut--
     // A slot passes straight to the question waiting longest; one taken past GATEWAY_SLOTS by the plan is not passed on.
@@ -1209,9 +1210,9 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       researching.set(candidate,()=>questions)
       const task:Promise<void>=researchBuyer(lead,{location:plan.location,offer:input.offer??null,roles:plan.buyer_contacts,customer_kinds:plan.buyer_types,brief:target,...(plan.rival_types.length?{rival_kinds:plan.rival_types}:{})},{
         vacancyPatterns, localCompanies: plan.localCompanies, ...(plan.reading ? { reading: plan.reading } : {}),
-        ask:(prompt,stable)=>answered(analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn',stable,{beforeRetry,leaveLine:interrupted})),
-        fitCheck:process.env.DAZL_BUYER_FIT_CHECK==='0'?undefined:prompt=>{fitChecks++;return answered(analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn',0,{beforeRetry,leaveLine:interrupted}))},
-        qualify:qualifyOn?prompt=>answered(analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_qualify',0,{beforeRetry,leaveLine:interrupted})):undefined,
+        ask:(prompt,stable)=>answered(analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn',stable,{beforeRetry})),
+        fitCheck:process.env.DAZL_BUYER_FIT_CHECK==='0'?undefined:prompt=>{fitChecks++;return answered(analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn',0,{beforeRetry}))},
+        qualify:qualifyOn?prompt=>answered(analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_qualify',0,{beforeRetry})):undefined,
         read:readOnce,
         readHard:deps.readPage?undefined:readThroughPublicReader,
         search:async queries=>{const hits=await searchOnce(queries);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},

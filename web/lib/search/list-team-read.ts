@@ -100,17 +100,17 @@ export async function readListTeams(listId: string, ask: ListAsk, o: { goOn: (er
   // A question is asked only when its worst cost fits the share beside what is spent and what the questions still out may cost,
   // so questions asked at once cannot together pass it. One that fits only with fewer out waits for one of them to end, so asking
   // more at once never ends the read sooner; one that does not fit with none out ends it.
-  let out = 0, refused: unknown = null, lost = false, ended = Promise.withResolvers<void>()
+  let out = 0, refused: unknown = null, lost = false, freed = Promise.withResolvers<void>()
   const asking: TeamAsk = async (prompt, batch) => {
     if (!o.share) return ask(prompt, batch, signal)
     const worst = o.share.worst(prompt)
     while (o.share.spent() + out + worst > o.share.usd) {
       if (!out) throw new SpendRefused('team_read_share')
-      await ended.promise
+      await freed.promise
       signal.throwIfAborted()
     }
     out += worst
-    try { return await ask(prompt, batch, signal) } finally { out -= worst; ended.resolve(); ended = Promise.withResolvers<void>() }
+    try { return await ask(prompt, batch, signal) } finally { out -= worst; freed.resolve(); freed = Promise.withResolvers<void>() }
   }
   const renewing = o.renew && setInterval(() => { o.renew!().catch(() => { lost = true; stop.abort() }) }, LEASE_RENEW_MS)
   try {
