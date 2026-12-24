@@ -23,6 +23,9 @@ and increment 2 (change email, explicit Google linking) built.
     no link acting on the account; the account is untouched;
   - mail to one address is capped (3 per hour), keyed by the address and not by whether it has an account: past
     the cap every address gets the same answer and nothing is created or sent;
+  - a request without the signed stamp the sign-up page renders (`lib/signup-stamp.ts`, good for 24 hours) is
+    refused before any of this (400 `stale_form`, or `/sign-up?error=stale` for a native form post): no account,
+    no mail (#2259, where a script posted hundreds of sign-ups for addresses nobody typed in);
   Both paths spend the same scrypt work and one mail send, so they take about the same time.
   Without mail delivery, sign-up is exactly main's (review on #608): the account is made with
   `email_confirmation_required = 0` and signed in, and a taken address gets main's 400. So the sign-up enumeration

@@ -1129,7 +1129,7 @@ CREATE TABLE tenant_memory (
       exclusions  TEXT NOT NULL DEFAULT '[]',
       objections  TEXT NOT NULL DEFAULT '[]',
       updated_at  INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER))
-    );
+    , forgotten_replies TEXT NOT NULL DEFAULT '[]');
 
 CREATE TABLE tenant_plans (
       tenant_id TEXT PRIMARY KEY,

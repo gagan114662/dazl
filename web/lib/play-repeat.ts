@@ -14,7 +14,8 @@
 //   - the first play's job is linked to the watch (scan_jobs.watch_id). That link is the once-only marker: a repeat the
 //     person deletes or pauses is never created again, and it is how lib/play-funding.ts tells this repeat apart from a
 //     watch someone made by hand (its only job older than the watch).
-// Daily on every plan: the repeat runs every day (lib/play-cadence.ts watchIntervalS); a watch made by hand stays weekly.
+// Daily on every plan: the repeat runs every day (lib/play-cadence.ts watchIntervalS); a watch made by hand stays weekly
+// unless DAZL_DAILY_RUNS=1 (#2591).
 // Existing accounts are not enrolled on deploy: only a first play that finished within the window qualifies. A repeat
 // created weekly before this change is pulled in to a day after its last run by the scheduler (lib/watch.ts
 // pullInWeeklyRepeats); its cadence is read, not stored.
