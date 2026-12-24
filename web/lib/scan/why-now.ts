@@ -7,12 +7,13 @@ import { hotSignalKind, HOT_SIGNAL_LABEL } from '../search/hot-signals.ts'
 import { cardDate } from './lead-card.ts'
 import { scoreLabel } from './leads-view.ts'
 import { isHiringTrigger } from './scoreboard.ts'
+import { isDiscoveryHiringLead } from './timing-proof.ts'
 
 export interface WhyNowLead {
   signal: string; source_url: string; event_date: string | null; published_at?: string | null
   signal_kind?: string | null; event_date_proof?: string | null; day_verified?: boolean; window_missed?: boolean
   score: number; fit: number | null; intent?: number | null; source_kind?: string | null; qualification?: string | null
-  enrichments?: ReadonlyArray<{ connector?: string | null; kind?: string | null; value?: string | null }> | null
+  enrichments?: ReadonlyArray<{ connector?: string | null; kind?: string | null; value?: string | null; source_url?: string | null }> | null
 }
 export interface WhyNow {
   kind: string | null
@@ -24,15 +25,27 @@ export interface WhyNow {
   missing: string[]
 }
 
-export const HIRING_UNPROVEN = 'You asked for companies that are hiring. The reason shown here is not a job posting.'
+export const HIRING_UNPROVEN = 'You asked for companies that are hiring. No job posting is on file for this lead.'
 const STORED_KIND_LABEL: Record<string, string> = { raised_funding: 'Funding', other_event: 'Company event' }
 
+// The reason itself is a job posting: its proof page is one (a job board, or a jobs or careers page: timing-proof.ts), or its day was
+// read from the posting's own board record (ats_structured).
+const reasonIsPosting = (l: WhyNowLead): boolean =>
+  l.event_date_proof === 'ats_structured' || isDiscoveryHiringLead({ signal: '', evidence_url: l.source_url })
+
+// Hiring wording ("we're hiring", a grade of hiring) is never a posting: only a posting page in the lead's records lifts the note. Board
+// rows are written only when a board lists a role (lib/signals); "Unconfirmed: " marks a board nobody tied to this company.
+const holdsPosting = (l: WhyNowLead): boolean => reasonIsPosting(l) || (l.enrichments ?? []).some(e =>
+  (e.kind === 'hiring' || e.kind === 'hiring-role') && !!e.source_url?.trim() && !(e.value ?? '').startsWith('Unconfirmed: '))
+
 function kindOf(l: WhyNowLead): string | null {
-  // open_role_language is read from a job post (lib/scan/score.ts), so it is a posting too.
+  // open_role_language is the grader's reading of a job post's wording (lib/scan/score.ts), so it names hiring.
   if (isHiringTrigger(l.signal, l.signal_kind) || l.signal_kind === 'open_role_language') return HOT_SIGNAL_LABEL.hiring
   if (l.signal_kind) return STORED_KIND_LABEL[l.signal_kind] ?? signalLabel(l.signal_kind)
+  if (reasonIsPosting(l)) return HOT_SIGNAL_LABEL.hiring
+  // The search's word list reads "not hiring" and "hiring is on hold" as hiring; isHiringTrigger above already turned those down.
   const hot = hotSignalKind(l.signal)
-  return hot ? HOT_SIGNAL_LABEL[hot] : null
+  return hot && hot !== 'hiring' ? HOT_SIGNAL_LABEL[hot] : null
 }
 
 // The qualify step's grade out of 100 when the company was graded from its own pages; else the stored grade in the list's own words
@@ -55,6 +68,6 @@ export function whyNow(l: WhyNowLead, query?: string | null): WhyNow {
     date: cardDate(l.event_date, l.published_at, { dayVerified: l.day_verified === true, windowMissed: l.window_missed === true }),
     proof: { url: l.source_url, host },
     score: scoreOf(l),
-    missing: requestAsksForHiring(query) && kind !== HOT_SIGNAL_LABEL.hiring ? [HIRING_UNPROVEN] : [],
+    missing: requestAsksForHiring(query) && !holdsPosting(l) ? [HIRING_UNPROVEN] : [],
   }
 }
