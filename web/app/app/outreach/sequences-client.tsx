@@ -96,8 +96,8 @@ export default function SequencesClient() {
   const openUncertain=()=>(data?.sequences??[]).filter(q=>q.steps.some(st=>st.status==='uncertain')).map(q=>!!data?.status[q.lead_id]?.mailbox)
   const sentFolder=sentFolderFor(openUncertain())
   // #2037: with reply reading off no sequence can run, and SEQUENCES_NEED_READING says so once. The lines that describe a running
-  // sequence (how it sends, its limit, when replies were last read, reading as an unmet prerequisite beside "Ready to send" at
-  // the top of the page) would contradict it, so none of them shows.
+  // sequence (how it sends, its limit, when steps 2 and 3 resume, when replies were last read, reading as an unmet prerequisite
+  // beside "Ready to send" at the top of the page) would contradict it, so none of them shows.
   const noSequences=!!data?.gates?.some(g=>g.id==='read_consent'&&!g.ok)
   const progress=(data?.freshness?.work??[]).filter(w=>w.last_success_at&&!(noSequences&&w.kind==='reply_sync'))
   const unmet=(data?.gates??[]).filter(g=>!g.ok&&!(noSequences&&g.id==='read_consent'))
@@ -118,7 +118,7 @@ export default function SequencesClient() {
         <ul className="list-disc pl-5 text-xs text-[#555] mt-2">{data.auto_policy.text.map((t,i)=><li key={i}>{t}</li>)}</ul>
         <button disabled={busy} className="btn-ghost text-xs mt-3" onClick={()=>void action({action:'accept_auto_policy',version:data.auto_policy!.version})}>Accept policy {data.auto_policy.version} and turn on automatic sequences</button>
       </div>)}
-    {data?.scheduler&&data.scheduler!=='configured_on'&&<p className="text-xs mt-2 border border-[#999] rounded p-2" role="status">{data.scheduler==='paused'?'Your scheduled sending is paused. Approved steps 2 and 3 will not send until you resume it.':'Scheduled sending is paused right now. Approved steps 2 and 3 will not send until it resumes.'}</p>}
+    {data?.scheduler&&data.scheduler!=='configured_on'&&!noSequences&&<p className="text-xs mt-2 border border-[#999] rounded p-2" role="status">{data.scheduler==='paused'?'Your scheduled sending is paused. Approved steps 2 and 3 will not send until you resume it.':'Scheduled sending is paused right now. Approved steps 2 and 3 will not send until it resumes.'}</p>}
     {data?.scheduler==='configured_on'&&data.sequences.some(s=>s.status==='approved'||s.status==='active')&&<p className="text-xs text-[#666] mt-2" role="status">Scheduled sending is switched on. That alone does not confirm the scheduler is running, that a step is due, or that {data.gates?.some(g=>g.id==='mailbox')?'your mailbox':'Gmail'}, reply reading and the sender account are healthy.</p>}
     {data?.freshness&&(data.freshness.state==='stale'||data.freshness.state==='blocked')&&<div className="text-xs mt-2 border border-[#b45309] rounded p-2" role="alert" data-testid="scheduler-freshness"><p className="font-medium">{data.freshness.state==='blocked'?'Scheduled work is blocked.':'Scheduled work is not keeping up.'}</p><ul className="list-disc pl-5">{data.freshness.reasons.map(r=><li key={r}>{reasonCopy(r)}</li>)}</ul></div>}
     {data?.freshness&&data.freshness.state==='held'&&<p className="text-xs text-[#666] mt-2" role="status" data-testid="scheduler-freshness">Scheduled work is on hold: {data.freshness.holds.map(h=>{const [kind,reason]=h.split(':');return `${kindCopy(kind)} (${holdCopy(reason??'unknown')})`}).join(', ')}.</p>}

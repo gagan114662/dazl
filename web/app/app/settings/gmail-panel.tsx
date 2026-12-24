@@ -184,7 +184,7 @@ export default function GmailPanel() {
             aria-invalid={problem?.field === 'booking_url'} aria-describedby={problem?.field === 'booking_url' ? 'sender-booking-help sender-booking-error' : 'sender-booking-help'}
             onChange={e => edit('booking_url', e.target.value)} />
           {fieldError('booking_url')}
-          <p id="sender-booking-help" className="text-xs text-[var(--ink-2)] mt-1">Paste your full booking link, such as https://calendly.com/you. We include it in follow-up emails.</p>
+          <p id="sender-booking-help" className="text-xs text-[var(--ink-2)] mt-1">Paste your full booking link, such as https://calendly.com/you. We include it in automatic follow-ups.</p>
         </div>
         <button disabled={saving} className="btn-ghost px-5 py-2 text-sm w-fit">{saving ? 'Saving…' : 'Save sender details'}</button>
       </form>

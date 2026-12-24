@@ -118,7 +118,7 @@ export default function OutreachClient() {
   const [edit, setEdit] = useState<Record<string, ReturnType<typeof draftEdit>>>({})
   const [sequenceMessages,setSequenceMessages] = useState<string[]>([])
   // #1679: with reply reading off (every new, send-only Gmail connection) a sequence can never be approved, so it is not offered
-  const [sequencesOff,setSequencesOff] = useState(false)
+  const [sequencesOff,setSequencesOff] = useState<boolean | null>(null)
   const [autopilotOn,setAutopilotOn] = useState(false) // whether autopilot may be offered at all (false during the beta); the server decides
   const [selection, setSelection] = useState<Set<Msg>>(new Set())
   const [batchReady, setBatchReady] = useState(false)
