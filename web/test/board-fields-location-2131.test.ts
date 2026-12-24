@@ -64,7 +64,8 @@ test('#2131 the source page gives employer, place and website as fields and the 
   assert.match(r.proofs[0].label, /source page fields location evidence: .*Calgary \(City\), Alberta/)
 })
 
-test('#2131 posting-bound location keeps the sourced company inbox Ready when its domain can receive mail', async () => {
+// The inbox is shown as the company's contact; a shared inbox never makes the lead Ready, even when its domain receives mail (#2606).
+test('#2131 posting-bound location keeps the sourced company inbox as the lead\'s company contact', async () => {
   const r = await crawl(BOARD, { [SITE]: NO_PLACE })
   const lead = {
     source_kind: 'discover', company_domain: r.domain, fit: 4, intent: 4,
@@ -74,7 +75,7 @@ test('#2131 posting-bound location keeps the sourced company inbox Ready when it
   }
   assert.equal(discoverContact(lead)?.email?.address, `partners@${SITE}`)
   assert.equal(discoverContact(lead)?.companyInbox, true)
-  assert.equal(discoverState(lead), 'ready_email')
+  assert.equal(discoverState(lead), 'no_contact')
 })
 
 test('#2131 a plain table-row layout of the same three fields is read the same way', async () => {

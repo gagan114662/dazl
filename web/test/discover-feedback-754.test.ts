@@ -18,6 +18,9 @@ import { enrichmentsForLeads } from '../lib/connectors/store.ts'
 import { isUnconfirmedTimingResearch } from '../lib/lead-state.ts'
 import { FAULT_SCAN_ENDINGS } from '../lib/scan/failure-report.ts'
 import { outcomeOwnCopy, scanOutcome } from '../lib/scan/scan-outcome.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const query = 'Toronto marketing agencies hiring SDRs'
 const tenant = 'seller'

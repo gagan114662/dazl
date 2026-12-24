@@ -3,6 +3,9 @@ import assert from 'node:assert/strict'
 import type { CheckedLead } from '../lib/discover/check.ts'
 import fs from 'node:fs'
 import { researchBuyer } from '../lib/search/buyer-research-agent.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const url = 'https://harbourbakes.example/about'
 const sells = 'Harbour Bakes makes fresh bread and pastries for cafes and offices across the region.'

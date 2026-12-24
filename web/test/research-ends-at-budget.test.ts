@@ -6,6 +6,10 @@ import assert from 'node:assert/strict'
 import type { CheckedLead } from '../lib/discover/check.ts'
 import { isShown } from '../lib/discover/check.ts'
 import { SpendRefused } from '../lib/llm/spend-guard.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
+
 const { researchBuyer, peopleLookupResting, restPeopleLookup } = await import('../lib/search/buyer-research-agent.ts')
 const { budgetRefusal } = await import('../lib/search/hermes-search.ts')
 

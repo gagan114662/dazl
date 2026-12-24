@@ -10,6 +10,7 @@ export const norm = (email: string) => email.trim().toLowerCase()
 // importing replies.ts - replies.ts -> autopilot.ts -> service.ts would cycle). Re-exported from replies.ts.
 import { READ_CONSENT_VERSION } from './read-consent.ts'
 import { unreadSend } from './sent-from.ts'
+import { IMAP_SIGN_IN, OWN_MAILBOX } from '../email/smtp-store.ts'
 export { READ_CONSENT_VERSION }
 
 // #413: a send must never rely on stale safety state, scoped per recipient: safety state about a recipient exists
@@ -45,7 +46,7 @@ export function mailboxesRead(db: Database.Database, tenantId: string): { gmail:
   } catch { /* no Gmail reading in this store */ }
   try {
     const m = db.prepare(`SELECT m.imap_username AS email, m.imap_read_at AS read_at FROM mail_read_consent c JOIN mailbox_connections m ON m.tenant_id = c.tenant_id
-      WHERE c.tenant_id = ? AND c.version = ? AND m.provider = 'smtp' AND m.imap_host IS NOT NULL AND m.imap_password_encrypted IS NOT NULL
+      WHERE c.tenant_id = ? AND c.version = ? AND ${OWN_MAILBOX} AND m.imap_host IS NOT NULL AND ${IMAP_SIGN_IN}
         AND (m.imap_state IS NULL OR m.imap_state = 'ok') LIMIT 1`).get(tenantId, READ_CONSENT_VERSION) as { email: string | null; read_at: number | null } | undefined
     if (m?.email) return { gmail, imap: norm(m.email), imapReadAt: m.read_at === null ? null : Number(m.read_at) }
   } catch { /* no IMAP reading in this store */ }

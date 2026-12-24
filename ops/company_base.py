@@ -21,8 +21,10 @@ import os
 import re
 import shutil
 import sys
+import threading
 import time
 import unicodedata
+import zlib
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -37,6 +39,8 @@ BUILD_FREE_BYTES = 3_000_000_000  # a list is not made, or stops, when less disk
 TREE_BYTES = 24_000     # the category question must fit the gateway's 32,000 byte prompt with the brief
 STORE_BYTES = 2_000_000_000
 CHAIN_SITES = 5         # a name or website with this many addresses in the result is a chain, for a search that wants independents
+SITES_KEPT = 100_000     # companies whose site contacts are kept read in memory, the oldest read going first
+PART_SECONDS = 1        # a whole list joined with site contacts is sent at least this often: the web waits 8 s for each next part
 COPY_FREE_BYTES = 8_000_000_000  # what must be free before a copy starts: the old one stays until the new one is complete
 NOTICE_TEXT = 'Overture Maps Foundation, overturemaps.org'
 ID = re.compile(r'[0-9a-f]{24}')
@@ -112,6 +116,20 @@ def site_of(url):
     if parts.scheme.lower() not in ('http', 'https') or parts.username or '.' not in host or not re.fullmatch(r'[\w.-]+', host):
         return None, None
     return url, host
+
+
+# A listed website that is a site's front page, in any language: nothing but a language, an index page and campaign tags.
+FRONT = re.compile(r'(?:/[a-z]{2}(?:[-_][a-z]{2})?)?(?:/(?:index|home|default)\.\w+)?/?', re.I)
+
+
+def speaks_for_site(row, host):
+    """Whether what a website's pages print is this company's. Its front page's is. A company listed by one page further in may be one
+    of many on a site builder or directory (the list counts a host as shared only when two of its companies are on it), so then the
+    site has to carry its name, or its listed email."""
+    url = urlsplit(site_of(row.get('website'))[0])
+    if FRONT.fullmatch(url.path) and all(p.lower().startswith('utm_') for p in url.query.split('&') if p):
+        return True
+    return names_site(row.get('name'), host) or (row.get('listed_email') or '').lower().endswith('@' + host)
 
 
 def domain(host):
@@ -376,13 +394,20 @@ def read_places(c, table, spec):
     return c.execute('select count(*) from listing').fetchone()[0]
 
 
+def list_key(release, spec):
+    """The name a list is kept under: a new version of how lists are made makes every list again."""
+    return hashlib.sha256(json.dumps([VERSION, CONFIDENCE, release, spec], sort_keys=True).encode()).hexdigest()[:24]
+
+
 class Base:
     """The lists on disk and the release they are read from."""
 
-    def __init__(self, folder=None):
+    def __init__(self, folder=None, pages=None):
         self.folder = Path(folder or home())
         self.lists = self.folder / 'lists'
         self.building = self.folder / 'building'
+        self.pages = pages  # the page cache: pages(host) gives the raw HTML of each page of the company's own site read, else []
+        self.read_sites, self.reading_sites = {}, threading.Lock()
 
     def release(self):
         try:
@@ -404,7 +429,7 @@ class Base:
     def build(self, raw, first=0):
         data = self.release()
         spec = clean_spec(raw, tree_names(data['tree']))
-        key = hashlib.sha256(json.dumps([VERSION, CONFIDENCE, data['release'], spec], sort_keys=True).encode()).hexdigest()[:24]
+        key = list_key(data['release'], spec)
         if not (self.lists / f'{key}.gz').exists():
             self.room()
             began = time.monotonic()
@@ -454,7 +479,58 @@ class Base:
             os.utime(path)  # a list somebody still opens is kept longest
         except FileNotFoundError:
             raise Unusable('list_not_kept') from None
-        return {**head, 'offset': offset, 'rows': rows}
+        return {**head, 'offset': offset, 'rows': [self.joined(r) for r in rows]}
+
+    def joined(self, row):
+        """A kept row as a page and the whole list answer it: with its site contacts when the service reads a page cache."""
+        return row if self.pages is None else {**row, 'site': self.site(row)}
+
+    def whole_joined(self, f):
+        """The kept file f, opened by whole, with each row joined to its site contacts: gzip NDJSON as the file is, in parts."""
+        out = zlib.compressobj(5, zlib.DEFLATED, 31)  # 31: a gzip stream, as the kept file is
+        with gzip.open(f, 'rt', encoding='utf-8') as lines:
+            part, began = [out.compress(next(lines).encode())], time.monotonic()
+            for line in lines:
+                part.append(out.compress((json.dumps(self.joined(json.loads(line)), ensure_ascii=False) + '\n').encode()))
+                if time.monotonic() - began >= PART_SECONDS:
+                    part.append(out.flush(zlib.Z_SYNC_FLUSH))
+                    yield b''.join(part)
+                    part, began = [], time.monotonic()
+        part.append(out.flush())
+        yield b''.join(part)
+
+    def site(self, row):
+        """The contacts the company's own website publishes, as its cached pages show them (#2550), or None when none is cached.
+        A row whose website is a page about it on another site has none: that site's contacts are not the company's."""
+        host = site_of(row.get('website'))[1] if row.get('own_site') else None
+        if not host or self.pages is None or not speaks_for_site(row, host):
+            return None
+        from contact_crawler import site_contacts  # it imports this module, so not at the top
+        pages = self.pages.pages(host)
+        # Reading a cached page takes about 14 ms (209 KB on average, measured on real company pages), so each company's pages are read
+        # once while they stay the same, not again for every page of the list and every download.
+        key = (host, tuple((p['url'], p['read_at']) for p in pages))
+        with self.reading_sites:  # pages are answered on several threads at once
+            if key in self.read_sites:
+                return self.read_sites[key]
+        found = site_contacts(host, pages)
+        with self.reading_sites:
+            if len(self.read_sites) >= SITES_KEPT:
+                self.read_sites.pop(next(iter(self.read_sites)))
+            self.read_sites[key] = found
+        return found
+
+    def whole(self, key):
+        """The kept file itself, opened for reading. Still open, it stays readable when trim removes it, so its time is set
+        through the open file."""
+        if not isinstance(key, str) or not ID.fullmatch(key):
+            raise Unusable('invalid_list')
+        try:
+            f = (self.lists / f'{key}.gz').open('rb')
+        except FileNotFoundError:
+            raise Unusable('list_not_kept') from None
+        os.utime(f.fileno())
+        return f
 
     def trim(self, keep, most=STORE_BYTES):
         files = sorted(((p.stat().st_mtime, p.stat().st_size, p) for p in self.lists.glob('*.gz')), reverse=True)
@@ -496,6 +572,13 @@ def refresh(folder=None):
     return {**data, 'tree': len(data['tree'])}
 
 
+def serving():
+    """The company base as the service runs it: rows carry contacts from the page cache the search's page reading fills."""
+    import company_pages
+    cache = os.environ.get('DAZL_COMPANY_PAGES') or str(Path.home() / '.local/share/dazl-company-base/pages.sqlite')
+    return Base(pages=company_pages.Cache(cache))
+
+
 def app(base=None):
     import asyncio
     from aiohttp import web
@@ -503,13 +586,16 @@ def app(base=None):
     base.clear()
     reading = asyncio.Semaphore(1)  # one read of the copy at a time: it may use 1.5 GB and the service has 2.5 GB
 
+    def refused(error):
+        code = str(error)
+        return web.json_response({'error': code}, status=503 if code in ('categories_not_read', 'not_enough_disk') else 404 if code == 'list_not_kept' else 400)
+
     def answer(work):
         async def handler(request):
             try:
                 return web.json_response(await work(request))
             except Unusable as error:
-                code = str(error)
-                return web.json_response({'error': code}, status=503 if code in ('categories_not_read', 'not_enough_disk') else 404 if code == 'list_not_kept' else 400)
+                return refused(error)
             except Exception as error:
                 print(f'company_base_failed kind={type(error).__name__}', file=sys.stderr, flush=True)
                 return web.json_response({'error': 'company_base_unavailable'}, status=503)
@@ -537,10 +623,34 @@ def app(base=None):
             raise Unusable('invalid_page') from None
         return await asyncio.to_thread(base.page, request.match_info['id'], offset, limit)
 
+    async def rows(request):
+        # The whole list in one read: the kept file as it is on disk, its head line first, then every row in order. It stays
+        # compressed, so the tunnel carries about a fifth of the bytes. Content-Length is the file's size, so a cut-off answer is
+        # seen as one by the reader. An error once the answer has begun closes the connection instead of ending it cleanly.
+        # With a page cache each row also carries its site contacts, as a page's rows do (#2550): the file is then re-read and
+        # compressed again, with no length, so a cut-off answer is seen by the chunked encoding's missing end and the rows' count.
+        try:
+            f = await asyncio.to_thread(base.whole, request.match_info['id'])
+        except Unusable as error:
+            return refused(error)
+        with f:
+            out = web.StreamResponse(headers={'Content-Type': 'application/x-ndjson', 'Content-Encoding': 'gzip'})
+            if base.pages is None:
+                out.content_length = os.fstat(f.fileno()).st_size
+                parts = iter(lambda: f.read(1 << 16), b'')
+            else:
+                parts = base.whole_joined(f)
+            await out.prepare(request)
+            while chunk := await asyncio.to_thread(next, parts, b''):
+                await out.write(chunk)
+            await out.write_eof()
+        return out
+
     out = web.Application(client_max_size=2_000_000)
     out.router.add_get('/companies/categories', answer(categories))
     out.router.add_post('/companies', answer(build))
     out.router.add_get('/companies/{id}', answer(page))
+    out.router.add_get('/companies/{id}/rows', rows)
     return out
 
 
@@ -549,6 +659,6 @@ if __name__ == '__main__':
         print(json.dumps(refresh()))
     elif sys.argv[1:] == ['serve']:
         from aiohttp import web
-        web.run_app(app(), host='127.0.0.1', port=int(os.environ.get('DAZL_COMPANY_BASE_PORT') or 48904), access_log=None, print=None)
+        web.run_app(app(serving()), host='127.0.0.1', port=int(os.environ.get('DAZL_COMPANY_BASE_PORT') or 48904), access_log=None, print=None)
     else:
         sys.exit('usage: company_base.py refresh|serve')

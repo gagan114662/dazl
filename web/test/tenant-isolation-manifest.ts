@@ -57,6 +57,8 @@ export const ROUTES: RouteEntry[] = [
   { path: 'gmail/callback', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'configure' },
   { path: 'gmail/connect', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'configure', fresh: true },
   { path: 'gmail/disconnect', method: 'POST', auth: 'session', crossTenant: 'session-scope', role: 'configure', fresh: true },
+  { path: 'microsoft/callback', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'configure' },
+  { path: 'microsoft/connect', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'configure', fresh: true },
   // owner of the configured growth workspace only (DAZL_GROWTH_TENANT_ID); aggregate counts, no ids or emails
   { path: 'growth/funnel', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'billing' },
 
@@ -90,6 +92,8 @@ export const ROUTES: RouteEntry[] = [
   { path: 'leads/[lead]/feedback', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-ids-runtime.mts' }, role: 'read' },
   { path: 'leads/[lead]/feedback', method: 'POST', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-ids-runtime.mts' }, role: 'operate' },
   { path: 'leads/[lead]/feedback', method: 'DELETE', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-ids-runtime.mts' }, role: 'operate' },
+  { path: 'leads/[lead]/brief', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-ids-runtime.mts' }, role: 'export' },
+  { path: 'leads/[lead]/linkedin-draft', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/linkedin-draft-route-2591-runtime.mts' }, role: 'operate' },
   { path: 'leads/[lead]/warm-path', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-ids-runtime.mts' }, role: 'read' },
   { path: 'leads/[lead]/warm-path', method: 'POST', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-ids-runtime.mts' }, role: 'operate' },
   { path: 'leads/[lead]/warm-path', method: 'DELETE', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-ids-runtime.mts' }, role: 'operate' },
@@ -222,6 +226,8 @@ export const ROUTES: RouteEntry[] = [
   { path: 'settings/memory', method: 'PUT', auth: 'session', crossTenant: 'session-scope', role: 'configure' },
   { path: 'settings/feedback', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'read' },
   { path: 'settings/feedback', method: 'POST', auth: 'session', crossTenant: 'session-scope', role: 'configure' },
+  { path: 'settings/search-memory', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/hermes-memory-route-runtime.mts' }, role: 'read' },
+  { path: 'settings/search-memory', method: 'DELETE', auth: 'session', crossTenant: { covered: 'helpers/hermes-memory-route-runtime.mts' }, role: 'configure' },
   { path: 'settings/profile', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'read' },
   { path: 'settings/profile', method: 'POST', auth: 'session', crossTenant: 'session-scope', role: 'configure' },
   { path: 'settings/search-market', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'read' },
@@ -230,6 +236,7 @@ export const ROUTES: RouteEntry[] = [
   { path: 'unsubscribe', method: 'GET', auth: 'public', note: "HMAC token; acts only on the token's own message" },
   { path: 'unsubscribe', method: 'POST', auth: 'public', note: "HMAC token; acts only on the token's own message" },
   { path: 'usage', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'read' },
+  { path: 'usage/searches', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'read' },
   { path: 'tenant/lifecycle', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'read' },
   { path: 'tenant/lifecycle/export', method: 'POST', auth: 'session', crossTenant: { covered: 'helpers/tenant-lifecycle-routes-runtime.mts' }, role: 'export', fresh: true },
   { path: 'tenant/lifecycle/delete', method: 'POST', auth: 'session', crossTenant: 'session-scope', role: 'owners', fresh: true },
@@ -274,6 +281,7 @@ export const ID_ROUTES: { route: string; undriven?: string }[] = [
     'GET /api/leads/[lead]/feedback', 'POST /api/leads/[lead]/feedback', 'DELETE /api/leads/[lead]/feedback', 'POST /api/leads/[lead]/find-contact',
     'GET /api/leads/[lead]/missing-field', 'POST /api/leads/[lead]/missing-field',
     'POST /api/leads/[lead]/quarantine', 'DELETE /api/leads/[lead]/quarantine',
+    'GET /api/leads/[lead]/brief',
     'GET /api/leads/[lead]/warm-path', 'POST /api/leads/[lead]/warm-path', 'DELETE /api/leads/[lead]/warm-path',
     'GET /api/leads/[lead]/work-email', 'POST /api/leads/[lead]/work-email',
     'GET /api/monitors/[id]', 'PATCH /api/monitors/[id]', 'DELETE /api/monitors/[id]', 'PATCH /api/outreach/[id]', 'POST /api/outreach/[id]',
@@ -287,5 +295,6 @@ export const ID_ROUTES: { route: string; undriven?: string }[] = [
     'PATCH /api/workspace/members', 'DELETE /api/workspace/members',
     'POST /api/tasks/complete', // not a session route: the extension's device token names the workspace
   ].map(route => ({ route })),
+  { route: 'GET /api/leads/[lead]/linkedin-draft', undriven: 'off by default (DAZL_LINKEDIN_DRAFTS), so the sweep would only see its not found: helpers/linkedin-draft-route-2591-runtime.mts turns it on and calls it as B with A\'s lead' },
   { route: 'POST /api/workspace/switch', undriven: 'reads the session cookie through next/headers, which needs a request scope: helpers/workspace-members-runtime.mts' },
 ]
