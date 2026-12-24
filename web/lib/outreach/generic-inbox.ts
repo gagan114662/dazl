@@ -26,7 +26,7 @@ export const HONORIFIC = /^(?:dr|doctor|mr|mister|mrs|ms|mx|miss|prof|professor|
 function untitled(name: string): string | null {
   const words = name.trim().split(/\s+/)
   let at = 0
-  while (at < words.length && HONORIFIC.test(words[at]!)) at++
+  while (at < words.length - 1 && HONORIFIC.test(words[at]!)) at++
   return at ? words.slice(at).join(' ') : null
 }
 export function nameSpellings(name: string): string[][] {
