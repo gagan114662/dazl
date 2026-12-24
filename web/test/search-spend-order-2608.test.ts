@@ -16,21 +16,29 @@ const SORTING_USD = 0.02, TURN_USD = 0.009, TURNS = 8
 const reply = (value: unknown, usd: number) => Response.json({ text: JSON.stringify(value), model: 'claude-sonnet-4-6', usage: { ...costing(usd), cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } })
 // The first sorting answer accepts its six companies, as the world answers it; every later one finds none. Each company's research
 // searches seven times and finishes on its eighth turn.
-function spendWorld(sortingUsd = SORTING_USD) {
+function spendWorld({ sorting = SORTING_USD, turn = TURN_USD } = {}) {
   let firstSorting: number | null = null
-  return world({ companies: 60, holdMs: 5, usage: call => costing(call.kind === 'buyer_candidates' ? sortingUsd : call.kind === 'buyer_research_turn' ? TURN_USD : 0.003), onModel: (call: ModelCall) => {
-    if (call.kind === 'buyer_candidates') { firstSorting ??= call.n; if (call.n !== firstSorting) return reply({ candidates: [] }, sortingUsd) }
-    if (call.kind === 'buyer_research_turn' && call.turn < TURNS) return reply({ action: 'search', queries: [`${call.company} team ${call.turn}`] }, TURN_USD)
+  return world({ companies: 60, holdMs: 5, usage: call => costing(call.kind === 'buyer_candidates' ? sorting : call.kind === 'buyer_research_turn' ? turn : 0.003), onModel: (call: ModelCall) => {
+    if (call.kind === 'buyer_candidates') { firstSorting ??= call.n; if (call.n !== firstSorting) return reply({ candidates: [] }, sorting) }
+    if (call.kind === 'buyer_research_turn' && call.turn < TURNS) return reply({ action: 'search', queries: [`${call.company} team ${call.turn}`] }, turn)
   } })
 }
-
-test('a priced search spends its limit on the companies it accepted before sorting more pages', async () => {
+// five research slots, as staging sets for the operator's own plans (#2607)
+async function search(w: ReturnType<typeof spendWorld>) {
   const real = globalThis.fetch
-  const w = spendWorld()
   globalThis.fetch = w.fetch
   try {
-    // five research slots, as staging sets for the operator's own plans (#2607)
-    const r = await withEnv({ DAZL_SEARCH_RESEARCH_PARALLEL: '5' }, () => runWithoutAccountSpend('test', () => runHermesDiscovery(input, { apiKey: 'fixture', maxUsd: 0.6, readPage: w.readPage })))
+    return await withEnv({ DAZL_SEARCH_RESEARCH_PARALLEL: '5' }, () => runWithoutAccountSpend('test', () => runHermesDiscovery(input, { apiKey: 'fixture', maxUsd: 0.6, readPage: w.readPage })))
+  } finally { globalThis.fetch = real }
+}
+
+for (const [name, prices] of [
+  ['at the staging search\'s own prices', {}],
+  ['when a research turn costs ten times a sorting answer', { sorting: 0.003, turn: 0.03 }],
+] as const) {
+  test(`a priced search spends its limit on the companies it accepted before sorting more pages, ${name}`, async () => {
+    const w = spendWorld(prices)
+    const r = await search(w)
     assert.equal(r.stop, 'end_turn', r.note ?? '')
     const turns = w.calls.filter(c => c.kind === 'buyer_research_turn'), started = [...new Set(turns.map(c => c.company!))]
     assert.equal(w.calls.filter(c => c.kind === 'buyer_candidates').length, 1, 'no sorting question was asked while accepted companies needed the money left')
@@ -47,19 +55,14 @@ test('a priced search spends its limit on the companies it accepted before sorti
     assert.equal(r.budget_stop!.checked + r.budget_stop!.unchecked, 6)
     assert.deepEqual(r.cut_short, ['spend_limit'])
     assert.ok(r.usage.usd <= 0.6)
-  } finally { globalThis.fetch = real }
-})
+  })
+}
 
 test('a priced search takes on the next accepted company once a research answer shows the money for it, not when a whole company is done', async () => {
-  const real = globalThis.fetch
-  // a sorting answer that costs ten times a research turn: before any research answer the search prices a question at the average of
-  // its answers so far, which leaves room for one company; the first research answer prices a question at a research turn's cost
-  const w = spendWorld(0.1)
-  globalThis.fetch = w.fetch
-  try {
-    await withEnv({ DAZL_SEARCH_RESEARCH_PARALLEL: '5' }, () => runWithoutAccountSpend('test', () => runHermesDiscovery(input, { apiKey: 'fixture', maxUsd: 0.6, readPage: w.readPage })))
-    const turns = w.calls.filter(c => c.kind === 'buyer_research_turn'), [first, second] = [...new Set(turns.map(c => c.company!))]
-    assert.ok(second, 'a second company was researched')
-    assert.ok(turns.findIndex(c => c.company === second) < turns.findLastIndex(c => c.company === first), 'the second company was taken on while the first was still being researched')
-  } finally { globalThis.fetch = real }
+  // until a research question is answered one company goes first; its first answer prices a question at a research turn's cost
+  const w = spendWorld()
+  await search(w)
+  const turns = w.calls.filter(c => c.kind === 'buyer_research_turn'), [first, second] = [...new Set(turns.map(c => c.company!))]
+  assert.ok(second, 'a second company was researched')
+  assert.ok(turns.findIndex(c => c.company === second) < turns.findLastIndex(c => c.company === first), 'the second company was taken on while the first was still being researched')
 })

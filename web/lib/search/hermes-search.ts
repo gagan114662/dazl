@@ -1146,18 +1146,23 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // far, fits in what is left of the limit beside what is held for the companies being researched or waiting, less the worst case
     // of the largest question it may ask (the limit refuses a question that does not fit whole). Otherwise sorting went on while
     // accepted companies waited and spent the money they needed: on staging five companies were accepted and none was researched
-    // to its end. With nothing being researched or waiting, no answer still to come can make room, so the limit itself decides, as
-    // before: one more company or group of pages goes ahead until a question no longer fits.
+    // to its end. Until a research question is answered its price is unknown (planning and sorting answers can cost far more or far
+    // less), so one company goes first and its first answer prices the rest (nextAnswer). With nothing being researched or waiting,
+    // no answer still to come can make room, so the limit itself decides, as before: one more company or group of pages goes ahead
+    // until a question no longer fits.
     const moneyRoom = (each: number, held: number) => {
       const maxUsd = deps.maxUsd ?? 1, stages = stageUsage(usage)
+      // nothing is priced on the flat plan, and an owner account named by the operator has no limit
+      if (!Number.isFinite(maxUsd) || !(usage.usd > 0)) return Infinity
+      const idle = backlog || active.size ? 0 : 1
       const research = [stages.buyer_research_turn, stages.buyer_qualify].filter(s => !!s)
       const answered = research.reduce((n, s) => n + s.requests, 0)
-      const perQuestion = answered ? research.reduce((u, s) => u + s.usd, 0) / answered : usage.requests ? usage.usd / usage.requests : 0
-      // nothing is priced on the flat plan, and an owner account named by the operator has no limit
-      if (!Number.isFinite(maxUsd) || !(perQuestion > 0)) return Infinity
+      if (!answered) return idle
+      const perQuestion = research.reduce((u, s) => u + s.usd, 0) / answered
+      if (!(perQuestion > 0)) return Infinity
       const largest = modelCostUsd(MODEL, 'x'.repeat(MAX_PROMPT_BYTES + 4096), MAX_TOKENS)   // the worst case analyze sets aside for its largest prompt
       const room = Math.floor((maxUsd - largest - usage.usd - held * perQuestion) / (each * perQuestion))
-      return room > 0 ? room : backlog || active.size ? 0 : 1
+      return room > 0 ? room : idle
     }
     const allowanceRoom = (found: boolean, each: number, held: number) => {
       if (!Number.isFinite(limits.flatPlanQuestions)) return Infinity
