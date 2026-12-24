@@ -127,6 +127,9 @@ the 16 GB of working disk after 565 s and stopped with no list and no memory kil
 A search waits 90 s for its list. A list that takes longer is still made and kept, so the same question asked again gets it at once,
 but the first search goes on without it, and other searches' lists wait while it is made (one is made at a time).
 
+The whole-list answer (item 7) sends a kept file of 1.29 million companies at once as it is. Joined with website contacts, as the
+service sends it, the same list took 182 s, a part every second, at 71 MB of memory (2026-12-24, with an empty page cache).
+
 The weak spot is the UK: the data files holiday cottages and serviced flats under `hotel`. The research's own fit check is what sorts
 those out; the list does not.
 
