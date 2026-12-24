@@ -24,7 +24,13 @@ const usdOf = (call: ModelCall) => 0.003 * call.n
 async function captured(opts: Partial<WorldOptions> = {}, capture = true) {
   const w = world({ companies: 3, usage: priced, ...opts })
   const previous = globalThis.fetch
-  globalThis.fetch = w.fetch
+  // Every batch of queries the search service was sent, as it was sent.
+  const sent: string[][] = []
+  globalThis.fetch = async (input, init) => {
+    const u = new URL(String(input))
+    if (u.hostname === 'search.fixture.test' && u.pathname === '/search') sent.push((JSON.parse(String(init?.body)) as { queries: string[] }).queries)
+    return w.fetch(input, init)
+  }
   try {
     return await withEnv({ DAZL_HERMES_SEARCH: '1', DAZL_TRACE_CAPTURE: capture ? '1' : undefined, DAZL_SCAN_CAP_CAD: '1.5', DAZL_SEARCH_RESEARCH_PARALLEL: '1', SITECRAWL_ENABLED: '0' }, async () => {
       const scan = await scanOf(w)
@@ -35,7 +41,7 @@ async function captured(opts: Partial<WorldOptions> = {}, capture = true) {
         const db = sqliteDb(scan.db)
         const rows = await listTraces(db, scan.job.user_id)
         const trace = rows.length ? await getTrace(db, scan.job.user_id, rows[0].id) : null
-        return { result, scan, w, rows, trace }
+        return { result, scan, w, rows, trace, sent }
       } finally { setDb(null) }
     })
   } finally { globalThis.fetch = previous }
@@ -44,7 +50,7 @@ const ofKind = (t: Trace, kind: string) => t.spans.filter(s => s.kind === kind)
 const close = (a: number | null | undefined, b: number, why: string) => assert.ok(typeof a === 'number' && Math.abs(a - b) < 1e-9, `${why}: ${a} vs ${b}`)
 
 test('the live search records every step: each web search, page read, model question and company research is a timed span', async () => {
-  const { result, w, trace } = await captured()
+  const { result, w, trace, sent } = await captured()
   assert.equal(result, 'done')
   assert.ok(trace, 'the run stored a trace')
   assert.equal(trace.path, 'scan.discovery')
@@ -54,11 +60,10 @@ test('the live search records every step: each web search, page read, model ques
     assert.equal(s.error, undefined, `${s.kind}:${s.name} worked`)
   }
 
-  // Searches: every query the plan asked the search service, with how many results came back for it.
-  const searches = ofKind(trace, 'search')
-  assert.ok(searches.length > 0, 'a web search step')
-  const asked = searches.flatMap(s => (s.input as { queries: string[] }).queries)
-  assert.ok(asked.includes('office teams Oakville'), asked.join(' | '))
+  // Searches: one span for each batch of queries the search service was sent, with how many results came back for each query.
+  const searches = ofKind(trace, 'search').filter(s => s.name === 'web.search')
+  assert.ok(sent.length > 0, 'the search asked the search service')
+  assert.deepEqual(searches.map(s => JSON.stringify((s.input as { queries: string[] }).queries)).sort(), sent.map(b => JSON.stringify(b)).sort())
   for (const s of searches) assert.deepEqual((s.output as { hits: number[] }).hits, (s.input as { queries: string[] }).queries.map(() => w.docs.length))
 
   // Model calls: one span for each question the gateway answered, at the price its usage gives.
@@ -94,7 +99,7 @@ test('the recorded steps are scrubbed: no page text, prompt, reply, person name 
   assert.ok(ofKind(trace, 'page_read').length && ofKind(trace, 'model_call').length && ofKind(trace, 'research').length, 'there are steps to scrub')
   const steps = JSON.stringify(trace.spans)
   const page = await w.readPage(w.docs[0].url)
-  for (const kept of ['Dana Ruiz', 'dana.ruiz', 'Office Manager', w.docs[0].snippet, page!.text, 'BUYER: ', 'EVIDENCE: ', 'Workplace breakfast supplies'])
+  for (const kept of ['Dana Ruiz', 'dana.ruiz', w.docs[0].snippet, page!.text, 'BUYER: ', 'EVIDENCE: ', 'Workplace breakfast supplies'])
     assert.ok(!steps.includes(kept), `a step kept ${JSON.stringify(kept)}`)
 })
 

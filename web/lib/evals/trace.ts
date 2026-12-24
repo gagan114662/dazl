@@ -10,15 +10,22 @@ import type { FetchFail, Page } from '../scan/fetch-page.ts'
 import type { SafeGet } from '../sources/types.ts'
 import { stageOfPrompt } from '../scan/model-usage.ts'
 import { PRICES_USD_PER_M } from '../llm/spend-guard.ts'
+import { costWithin } from './steps.ts'
 
 export const TRACE_VERSION = 1
-export type SpanKind = 'model' | 'http' | 'page' | 'source_http'
+// The buyer search's own steps (lib/evals/steps.ts): metadata only, so a World is never built from them (worldFromTrace reads
+// only the seam kinds above them, whose spans hold the bodies a replay answers with).
+export type StepKind = 'search' | 'page_read' | 'model_call' | 'research'
+export type SpanKind = 'model' | 'http' | 'page' | 'source_http' | StepKind
 export interface Span {
   id: string; seq: number; kind: SpanKind; name: string
   start_ms: number; duration_ms: number
   input: Record<string, unknown>; output: unknown
   error?: string
-  cost_usd?: number | null // model spans only: from the usage the provider reported and the listed price; null = unknown, never 0
+  // model and model_call spans: from the usage the provider reported and the listed price; research spans: the sum of their
+  // own model calls. null = unknown, never 0
+  cost_usd?: number | null
+  parent?: string // the step this one ran inside (a company's research), when it ran inside one
 }
 export interface Trace {
   v: typeof TRACE_VERSION; kind: 'dazl.trace'; id: string
@@ -76,6 +83,21 @@ export class TraceRecorder {
       s.error = e instanceof Error ? e.message.slice(0, 300) : String(e).slice(0, 300)
       throw e
     } finally { s.duration_ms = Math.round(this.clock() - this.t0) - s.start_ms }
+  }
+
+  // A step recorded through lib/evals/steps.ts traceStep: opened before it runs, so spans stay in call order, and closed with its
+  // own cost or, for a company's research, the cost of the model calls inside it.
+  open(kind: StepKind, name: string, input: Record<string, unknown>, parent: string | undefined): Span {
+    const seq = this.spans.length
+    const s: Span = { id: `s${seq}`, seq, kind, name, start_ms: Math.round(this.clock() - this.t0), duration_ms: 0, input, output: null, ...(parent ? { parent } : {}) }
+    this.spans.push(s)
+    return s
+  }
+  close(s: Span, cost: number | null | undefined): void {
+    s.duration_ms = Math.round(this.clock() - this.t0) - s.start_ms
+    if (cost !== undefined) s.cost_usd = cost
+    else if (s.kind === 'model_call') s.cost_usd = null
+    else if (s.kind === 'research') s.cost_usd = costWithin(this.spans, s.id)
   }
 
   // The provider's key argument is dropped; the prompt, max_tokens and the reply are recorded.
