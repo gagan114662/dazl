@@ -1205,6 +1205,8 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     }
     const allowanceRoom = (found: boolean, each: number, held: number) => {
       if (!Number.isFinite(limits.flatPlanQuestions)) return Infinity
+      // The team read's own questions are not the research's (see questionRoom): counted out here too, read at call time.
+      const answeredSoFar = usage.requests - (stageUse.get(usage)?.buyer_team_read?.requests ?? 0)
       // Until one company is taken on, the first company found is researched even past the allowance, and sorting may go on while any
       // of it is left: a low setting, or a first company found by the question that spent the allowance, would otherwise end the search
       // with no company researched. Sorting that finds no company still ends at the allowance.
