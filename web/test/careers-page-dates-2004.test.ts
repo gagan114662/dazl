@@ -236,3 +236,33 @@ test('#2608 a job page whose sole posting holds the quoted line in its descripti
     assert.deepEqual([other.date, other.signal], [null, quote], why)
   }
 })
+
+// #2004 (an undated hiring lead shown in production, December 2026): a large employer's careers site prints its own banner as the
+// page's first heading and the posting's title as a second, and the lead cites the title and the first line of the description. The
+// page's sole typed posting names this very page as its url, so the other heading is the site's, and the posting's day dates the lead.
+// Without that url the other heading may be another opening's, and the lead keeps no day. The company, title and wording are made up.
+test('#2004 a job page whose sole posting names this page keeps its day under the site banner heading', async () => {
+  const title = 'Partner Marketing Manager, Clinics (Remote)'
+  const url = 'https://careers.example.test/job/remote/partner-marketing-manager-clinics-remote/1201/880044'
+  const description = `<p>${title}</p><p>${reportLine}</p><p>${roundLine}</p>`
+  const quote = `${title} ${reportLine}`
+  const banner = '<h1>Find the work you want to do next</h1>'
+  const read = (patch: Record<string, unknown> = {}, headings = `${banner}<p>Posted 11/20/2026</p><h1>${title}</h1>`) => {
+    const node = { '@context': 'http://schema.org', '@type': 'JobPosting', title, url, datePosted: '2026-11-20', description: escaped(description),
+      hiringOrganization: { '@type': 'Organization', name: 'Northwind' }, ...patch }
+    return checkLead({ ...lead(quote, quote), evidence_url: url }, [],
+      fetchOf(headings + page([JSON.stringify(node)], 'Northwind') + description + `<footer>${footerLine}</footer>`), 5000, NOW)
+  }
+  const good = await read()
+  assert.deepEqual([good.proof, good.date, good.date_on_page, good.signal, good.evidence_quote],
+    ['confirmed', '2026-11-20', true, 'Job posting for ' + title, quote])
+  for (const [patch, headings, why] of [
+    [{ url: undefined }, undefined, 'a posting that names no page of its own'],
+    [{ url: url.replace('880044', '880045') }, undefined, 'a posting that names another page'],
+    [{}, banner, 'a page that prints the title in no heading'],
+    [{}, `${banner}<h1>${title}</h1><h1>${title}</h1>`, 'a page that heads the title twice'],
+  ] as const) {
+    const other = await read(patch, headings)
+    assert.deepEqual([other.date, other.signal], [null, quote], why)
+  }
+})
