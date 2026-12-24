@@ -1,5 +1,6 @@
 import { shownIcp } from './carry-exclusions.ts'
 import { parseLiveProgress } from './live-progress.ts'
+import { readStoredReading } from './company-list-store.ts'
 import { recordedJobCostUsd } from './job-cost.ts'
 import { readProviderIssues } from './provider-issues.ts'
 import { costPerVerificationPass, COST_PER_PASS_SCOPE } from './cost-per-verification-pass.ts'
@@ -127,7 +128,12 @@ export async function readScanStatus(db: Db, tenantId: string, jobId: string) {
   const capacity_note = cap && ((cap.searches ?? 0) > 0 || (cap.fetches ?? 0) > 0) ? 'Platform search capacity reached today: results are thinner.' : null
   // While the search runs: the companies it has found and is checking, so the screen is never blank before the first lead.
   // A store without the column (or a finished search) has none.
-  const live = effectiveStatus(job) === 'running' ? parseLiveProgress((await db.get<{ live_progress: string | null }>('SELECT live_progress FROM scan_jobs WHERE id = ? AND user_id = ?', [job.id, tenantId]).catch(() => undefined))?.live_progress) : null
-  return { ...(first5 ? { first5 } : {}), live, cost, provider_issues, progress, outcome, resolution, stop_refusal_reason, capacity_note, last_progress_at, running_since, job_id: job.id, status: effectiveStatus(job), enrichment: { state: enrichState(job), started_at: job.enrich_started_at ?? null, finished_at: job.enrich_finished_at ?? null }, created_at: job.created_at, claimed_at: job.claimed_at, attempts: job.attempts, max_attempts: MAX_ATTEMPTS, lead_count: job.lead_count, quality: job.candidates === null ? null : { candidates: job.candidates, passed: job.verified, needs_review: job.needs_review, dropped: job.dropped, drop_reasons: job.drop_reasons ? JSON.parse(job.drop_reasons) : {} }, error: job.error === 'key_rejected' && (job as { funded_by?: string }).funded_by === 'trial' ? 'trial_key_invalid' : job.error, source_runs, source_stats, model_usage, run_report, pipeline_diagnostic, empty_reason, not_recorded: notRecorded, query: job.query, icp: shownIcp(job.icp), icp_source: job.icp_inferred === 1 ? 'inferred' : job.icp_inferred === 2 ? 'request_only' : job.icp_inferred === 3 || job.icp_inferred === 0 ? 'carried' : job.icp_inferred === 4 ? 'user' : null }
+  const progressRaw = (await db.get<{ live_progress: string | null }>('SELECT live_progress FROM scan_jobs WHERE id = ? AND user_id = ?', [job.id, tenantId]).catch(() => undefined))?.live_progress
+  const live = effectiveStatus(job) === 'running' ? parseLiveProgress(progressRaw) : null
+  // #2609: whether the planner read the request as asking for an open role, and the attempt whose plan read it, for the lead card
+  // (why-now.ts plannerReadHiring); null when no plan gave a reading. Kept from the moment the search plans, however it ends.
+  const stored = readStoredReading(progressRaw)
+  const request_reading = stored ? { attempt: stored.attempt, hiring: stored.reading.hiring } : null
+  return { ...(first5 ? { first5 } : {}), live, request_reading, cost, provider_issues, progress, outcome, resolution, stop_refusal_reason, capacity_note, last_progress_at, running_since, job_id: job.id, status: effectiveStatus(job), enrichment: { state: enrichState(job), started_at: job.enrich_started_at ?? null, finished_at: job.enrich_finished_at ?? null }, created_at: job.created_at, claimed_at: job.claimed_at, attempts: job.attempts, max_attempts: MAX_ATTEMPTS, lead_count: job.lead_count, quality: job.candidates === null ? null : { candidates: job.candidates, passed: job.verified, needs_review: job.needs_review, dropped: job.dropped, drop_reasons: job.drop_reasons ? JSON.parse(job.drop_reasons) : {} }, error: job.error === 'key_rejected' && (job as { funded_by?: string }).funded_by === 'trial' ? 'trial_key_invalid' : job.error, source_runs, source_stats, model_usage, run_report, pipeline_diagnostic, empty_reason, not_recorded: notRecorded, query: job.query, icp: shownIcp(job.icp), icp_source: job.icp_inferred === 1 ? 'inferred' : job.icp_inferred === 2 ? 'request_only' : job.icp_inferred === 3 || job.icp_inferred === 0 ? 'carried' : job.icp_inferred === 4 ? 'user' : null }
 
 }
