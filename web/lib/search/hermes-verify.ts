@@ -42,6 +42,9 @@ function directlyAttributed(text:string,person:string,title:string,email:string)
  return false
 }
 
+// The one address on the company's own pages that carries this verified person's name, for verifyContact to judge (#2606: it
+// may be printed on another page than the one naming them, such as the contact page). The page printing it beside their full name
+// is cited when there is one.
 function printedMailbox(contact:Enriched, seen:ReadonlyMap<string,SeenPage>){
  const {domain,person,title}=contact
  if(!person||!title||!domain||!sameWebsite(domain,domain))return null
@@ -50,7 +53,7 @@ function printedMailbox(contact:Enriched, seen:ReadonlyMap<string,SeenPage>){
   return parts.length<2||!first||!last||first.length<2||last.length<2?[]:[first+last,last+first]
  })
  if(!fullNames.length)return null
- let possible:string|undefined, sourceUrl:string|undefined
+ let possible:string|undefined, sourceUrl:string|undefined, printedAt:string|undefined
  for(const page of seen.values()){
   if(!page.text?.includes('@'))continue
   let source:URL
@@ -65,12 +68,14 @@ function printedMailbox(contact:Enriched, seen:ReadonlyMap<string,SeenPage>){
    // A second plausible address blocks recovery even if only one fits the stricter shape.
    if(possible&&possible!==email)return null
    possible=email
+   printedAt??=page.url
    const full=local.replace(/[._-]/g,'')
    if(!fullNames.includes(full))continue
    if(!sourceUrl&&directlyAttributed(page.text,person,title,email)&&addressBesideName(page.text,person,email))sourceUrl=page.url
   }
  }
- return possible&&sourceUrl?{email:possible,email_source_url:sourceUrl}:null
+ const cited=sourceUrl??printedAt
+ return possible&&cited?{email:possible,email_source_url:cited}:null
 }
 // A short excerpt has room for one role. A role printed beside a name ("Dana Ruiz, President") goes before one in prose or a
 // menu ("your trusted partner"). A name is two capitalised words in a row that the page never writes in lower case (#1941).
