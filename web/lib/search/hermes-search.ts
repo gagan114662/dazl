@@ -956,6 +956,9 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const active=new Set<Promise<void>>();let agentFailure:unknown=null,fitChecks=0
     // The questions each company's research has asked: those still running, and every one that has ended.
     const researching=new Map<number,()=>number>(),researchQuestions:number[]=[]
+    // #2608: settled by every research answer. A priced search prices a question by the research answers it has, so the first one can make
+    // room for the next company long before any company is done (admissionRoom waits on it beside the companies being researched).
+    let answerArrived=()=>{},nextAnswer=new Promise<void>(resolve=>{answerArrived=resolve})
     // One company whose research breaks (a page or an answer that never came) is skipped and the search goes on with the
     // others. The whole search stops only when it was stopped, reached its spending limit, or every company so far broke.
     let researchBroke=0,researchDone=0
@@ -1082,7 +1085,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       void live.checking(found)
       // Counted when the answer arrives, as usage.requests is, so a question still in flight is held for and never counted twice.
       let questions=0
-      const answered=<T,>(reply:Promise<T>)=>reply.then(value=>{questions++;return value})
+      const answered=<T,>(reply:Promise<T>)=>reply.then(value=>{questions++;const arrived=answerArrived;nextAnswer=new Promise<void>(resolve=>{answerArrived=resolve});arrived();return value})
       researching.set(candidate,()=>questions)
       const task:Promise<void>=researchBuyer(lead,{location:plan.location,offer:input.offer??null,roles:plan.buyer_contacts,customer_kinds:plan.buyer_types,brief:target,...(plan.rival_types.length?{rival_kinds:plan.rival_types}:{})},{
         vacancyPatterns, localCompanies: plan.localCompanies, ...(plan.reading ? { reading: plan.reading } : {}),
@@ -1165,7 +1168,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         const room = Math.min(limits.confirmed - confirmedCount() - backlog - active.size, questionRoom(found))
         if (room > 0) return Math.min(room, acceptLimit - acceptedCount)
         if (backlog) await starting
-        else if (active.size) await Promise.race(active)
+        else if (active.size) await Promise.race([...active, nextAnswer])
         else return 0
       }
       return 0
