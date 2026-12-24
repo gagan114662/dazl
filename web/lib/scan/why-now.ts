@@ -33,8 +33,9 @@ const STORED_KIND_LABEL: Record<string, string> = { raised_funding: 'Funding', o
 // The reason itself is a job posting: its proof page is one posting on a board whose record dazl reads (atsPosting), or its day was
 // read from the posting's own board record (ats_structured). A careers page or a board's front page lists roles in general, so it is
 // a hiring page (the label below) but not a posting. A posting on a board dazl does not read keeps the note.
-const reasonIsPosting = (l: WhyNowLead): boolean => l.event_date_proof === 'ats_structured' || atsPosting(l.source_url) !== null
-const hiringPage = (l: WhyNowLead): boolean => reasonIsPosting(l) || isDiscoveryHiringLead({ signal: '', evidence_url: l.source_url })
+type KindFields = Pick<WhyNowLead, 'signal' | 'source_url' | 'signal_kind' | 'event_date_proof'>
+const reasonIsPosting = (l: KindFields): boolean => l.event_date_proof === 'ats_structured' || atsPosting(l.source_url) !== null
+const hiringPage = (l: KindFields): boolean => reasonIsPosting(l) || isDiscoveryHiringLead({ signal: '', evidence_url: l.source_url })
 
 // A stored row is one posting when its page is that posting. The writers store each row about a whole board (an open-role count,
 // a listing audit title) at the board's front page, or at the one posting when the board lists one role. On a job board, only an
@@ -53,7 +54,8 @@ const postingRow = (e: StoredRow): boolean => {
 // Hiring wording ("we're hiring", a grade of hiring) is never a posting: only a posting in the lead's records lifts the note.
 const holdsPosting = (l: WhyNowLead): boolean => reasonIsPosting(l) || (l.enrichments ?? []).some(postingRow)
 
-function kindOf(l: WhyNowLead): string | null {
+// #1040: also Home's "Results by signal" row for the lead (lib/outreach/home-results.ts), so the table and the panel name one kind.
+export function whyNowKind(l: KindFields): string | null {
   // open_role_language is the grader's reading of a job post's wording (lib/scan/score.ts), so it names hiring.
   if (isHiringTrigger(l.signal, l.signal_kind) || l.signal_kind === 'open_role_language') return HOT_SIGNAL_LABEL.hiring
   if (l.signal_kind) return STORED_KIND_LABEL[l.signal_kind] ?? signalLabel(l.signal_kind)
@@ -88,7 +90,7 @@ export function plannerReadHiring(status: { attempts?: unknown; run_report?: unk
 export function whyNow(l: WhyNowLead, query?: string | null, readHiring?: boolean | null): WhyNow {
   let host = l.source_url
   try { host = new URL(l.source_url).hostname.replace(/^www\./, '') } catch { /* keep the raw value */ }
-  const kind = kindOf(l)
+  const kind = whyNowKind(l)
   return {
     kind,
     claim: l.signal.replace(/\s+/g, ' ').trim(),

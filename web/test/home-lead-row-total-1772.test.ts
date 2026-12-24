@@ -21,7 +21,7 @@ bothEngines('#1772: Home signal rows and the Leads row total use the same count'
 
   const results = await homeResults(db, 'A', now)
   assert.equal(results.companies, 2, 'two distinct companies')
-  assert.deepEqual(results.by_signal.map(row => [row.signal, row.leads]), [['hiring', 2], ['source:discover', 1]])
+  assert.deepEqual(results.by_signal.map(row => [row.signal, row.leads]), [['Hiring', 2], ['source:discover', 1]])
   const displayedLeadsTotal = results.tiles.leads
   assert.equal(displayedLeadsTotal, 3, 'all three lead rows count once')
   assert.equal(results.by_signal.reduce((total, row) => total + row.leads, 0), displayedLeadsTotal)

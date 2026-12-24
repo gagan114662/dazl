@@ -1,8 +1,9 @@
 // Browser-safe: the signal-type labels Home shows (moved out of lib/outreach/home-results.ts, which is server-only).
 // The signal ids (lib/scan/score.ts SIGNALS, plus commenter imports' competitor_complaint) in plain words.
-// A source row holds only that channel's leads with no graded type (a graded lead counts under its type), so each label says so.
+// A source row holds only that channel's leads with no kind (a lead with one counts under it), so each label says so.
+// discover: the discovery loop's leads, companies that match the request with no hiring, funding or other event on file.
 const SOURCE_LABEL: Record<string, string> = {
-  query: 'Search', hiring_feed: 'Hiring feed', csv: 'CSV import', manual_source: 'Added by you',
+  query: 'Search', hiring_feed: 'Hiring feed', csv: 'CSV import', manual_source: 'Added by you', discover: 'Company match',
   watch: 'Watched search', monitor: 'Monitor', commenter: 'Commenters on a post', first_party: 'Your site visitors',
 }
 export function signalLabel(id: string): string {
