@@ -20,6 +20,7 @@ import { evidenceStateOf } from './evidence-state.ts'
 import { isDiscoveryHiringLead } from '../scan/timing-proof.ts'
 import { MAX_OFFER } from '../scan/play-offer-text.ts'
 import { registrable } from '../verifier/text.ts'
+import { isGenericInbox, nameBound } from './generic-inbox.ts'
 
 export interface DraftCopyLead {
   name?: string | null
@@ -559,6 +560,19 @@ export function followupName(name: string | null | undefined): string {
   const next = words[at] ?? ''
   if (!/^\p{Lu}/u.test(next) || !GIVEN.test(next)) return 'there'
   return words.length === at + 1 ? `${words[at - 1]} ${next}` : next
+}
+
+// #2606: a draft greets its lead's person by name only at an address shaped like that person's own name (nameBound), read
+// without a title or suffix ("Dr. Amira Haddad" is amira.haddad@, ahaddad@ or dr.haddad@); never at a shared inbox. An address that
+// only contains part of the name (joanne@ for Ann Lee) is not hers, so the draft says "Hi there".
+export function addressOfPerson(email: string | null | undefined, name: string | null | undefined): boolean {
+  const local = (email ?? '').trim().toLowerCase().split('@')[0] ?? ''
+  const words = clean(name ?? '', 150).split(' ').filter(Boolean)
+  while (words.length > 1 && SUFFIX.test(words.at(-1)!)) words.pop()
+  while (words.length > 1 && HONORIFIC.test(words[0]!)) words.shift()
+  const bare = words.join(' ')
+  if (!local || !bare || isGenericInbox(email)) return false
+  return nameBound(local, bare) || nameBound(local.replace(/^dr[._-]?/, ''), bare)
 }
 
 export function composeFollowupCopy(name: string | null, replied: boolean, last: boolean, bookingUrl?: string | null): string {
