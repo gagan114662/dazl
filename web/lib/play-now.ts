@@ -45,16 +45,16 @@ interface PlayRow { query: string; icp: string | null; sources: string | null; r
 // a watch's interval is its cadence (lib/play-cadence.ts watchIntervalS), filled in by readPlay
 const WATCH_SQL = 'SELECT query, icp, NULL AS sources, run_budget, active AS "on", last_run_at, next_run_at, 0 AS interval_s FROM watches WHERE id = ? AND user_id = ?'
 const MONITOR_SQL = 'SELECT query, icp, sources, NULL AS run_budget, enabled AS "on", last_run_at, next_run_at, interval_hours * 3600 AS interval_s FROM monitors WHERE id = ? AND user_id = ?'
-const readPlay = async (db: Db, userId: string, kind: PlayKind, id: string): Promise<(PlayRow & { auto: boolean }) | undefined> => {
+const readPlay = async (db: Db, userId: string, kind: PlayKind, id: string, env: Record<string, string | undefined>): Promise<(PlayRow & { auto: boolean }) | undefined> => {
   const r = await db.get<PlayRow>(kind === 'watch' ? WATCH_SQL : MONITOR_SQL, [id, userId])
   if (!r) return undefined
   const auto = kind === 'watch' && await isFirstPlayRepeat(db, userId, id)
-  return { ...r, on: Number(r.on), last_run_at: r.last_run_at == null ? null : Number(r.last_run_at), next_run_at: r.next_run_at == null ? null : Number(r.next_run_at), interval_s: kind === 'watch' ? watchIntervalS(auto) : Number(r.interval_s), auto }
+  return { ...r, on: Number(r.on), last_run_at: r.last_run_at == null ? null : Number(r.last_run_at), next_run_at: r.next_run_at == null ? null : Number(r.next_run_at), interval_s: kind === 'watch' ? watchIntervalS(auto, env) : Number(r.interval_s), auto }
 }
 
 export async function runPlayNow(db: Db, userId: string, kind: PlayKind, id: string, now = nowS(), env: Record<string, string | undefined> = process.env): Promise<RunNowResult> {
   if (kind !== 'watch' && kind !== 'monitor') return { error: 'not_found' }
-  const p = await readPlay(db, userId, kind, id)
+  const p = await readPlay(db, userId, kind, id, env)
   if (!p) return { error: 'not_found' }
   if (p.on !== 1 || p.next_run_at === null) return { error: 'paused' }
   if (p.last_run_at !== null && p.last_run_at > now - RUN_NOW_MIN_GAP_S) return { error: 'too_soon', retry_at: p.last_run_at + RUN_NOW_MIN_GAP_S }
@@ -62,8 +62,8 @@ export async function runPlayNow(db: Db, userId: string, kind: PlayKind, id: str
   const funder = keyed || kind !== 'watch' ? null : await trialFunder(db, userId, id, env)
   if (!keyed && !funder) return { error: 'no_api_key' }
   if (!(await readScanQuota(db, userId)).allowed) return { error: 'quota_exceeded' }
-  // #1042: the free plan's daily cap on the first play's repeat (lib/play-cadence.ts); retry_at is the next UTC day
-  const capped = await freeCapApplies(db, userId, p.auto)
+  // #1042: the free plan's daily cap on a daily play (lib/play-cadence.ts); retry_at is the next UTC day
+  const capped = kind === 'watch' && await freeCapApplies(db, userId, p.auto, env)
   const capRefusal: RunNowResult = { error: 'daily_cap', retry_at: utcDayStart(now) + DAY_S }
   const capHit = function* (t: Tx): TxBody<boolean> { return capped && (yield* scansTodayStep(t, userId, now)) >= FREE_DAILY_RUNS }
   if (capped && await db.tx(capHit)) return capRefusal // before any trial reservation

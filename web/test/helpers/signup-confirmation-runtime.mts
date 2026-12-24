@@ -6,7 +6,7 @@
 // process (a test transport writes the outbox) and any outbound fetch fails the run.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { scryptSync } from 'node:crypto'
+import { randomBytes, scryptSync } from 'node:crypto'
 import Database from 'better-sqlite3'
 import { NextRequest } from 'next/server'
 import { withJar } from './pg-session-headers.ts'
@@ -17,9 +17,11 @@ import { resolveUser } from '../../lib/auth-google.ts'
 import { getDb } from '../../lib/db/client.ts'
 import { sendVerification } from '../../lib/email-ownership.ts'
 import { retryAccountMail } from '../../lib/account-mail.ts'
+import { signUpStamp, SIGNUP_STAMP_TTL_S } from '../../lib/signup-stamp.ts'
 
 globalThis.fetch = (async (u: unknown) => { throw new Error(`Unexpected network call ${String(u)}`) }) as typeof fetch
 process.env.SYSTEM_MAIL_SMTP_URL = 'smtp://fixture.invalid'; process.env.SYSTEM_MAIL_FROM = 'fixture@example.test'
+process.env.DAZL_MASTER_KEY = randomBytes(32).toString('base64')
 const { setTransportForTests } = await import('../../lib/system-mail.ts')
 
 const raw = new Database(':memory:')
@@ -41,11 +43,13 @@ let ip = 0
 const req = (path: string, body: unknown, headers: Record<string, string> = {}) => new NextRequest(`http://localhost${path}`, {
   method: 'POST', headers: { 'content-type': 'application/json', host: 'localhost', origin: 'http://localhost', 'x-forwarded-for': `10.${(++ip >> 16) & 255}.${(ip >> 8) & 255}.${ip & 255}`, ...headers },
   body: typeof body === 'string' ? body : body instanceof Uint8Array ? Buffer.from(body) : JSON.stringify(body) })
-// One sign-up as a browser would send it: a fresh cookie jar; everything the caller can observe comes back.
+// The sign-up page's stamp (#2259) on an object body, as the page's form posts it; a body that sets its own keeps it.
+const stamped = (body: unknown) => body && typeof body === 'object' && !Array.isArray(body) && !(body instanceof Uint8Array) ? { form_stamp: signUpStamp(), ...body } : body
+// One sign-up as a browser would send it from the page: a fresh cookie jar; everything the caller can observe comes back.
 const signUp = async (body: unknown) => {
   const jar = new Map<string, string>()
   const t0 = performance.now()
-  const r = await withJar(jar, () => signup.POST(req('/api/auth/signup', body)))
+  const r = await withJar(jar, () => signup.POST(req('/api/auth/signup', stamped(body))))
   const ms = performance.now() - t0
   return { status: r.status, text: await r.text(), cookie: r.headers.get('set-cookie'), jar: [...jar.keys()], ms }
 }
@@ -258,6 +262,10 @@ test('without mail delivery sign-up is exactly main\'s: the new account is signe
     assert.deepEqual(fresh.jar, ['dazl_session'], 'signed in, as on main')
     const row = raw.prepare('SELECT email_confirmation_required AS f, email_verified_at AS v FROM users WHERE email = ?').get('nomail-new@example.test') as { f: number; v: unknown }
     assert.deepEqual({ ...row }, { f: 0, v: null }, 'no requirement without a way to confirm; nothing marked verified')
+    // #2259: the page's stamp is checked only where dazl mails; without a sender a post with none is main's sign-up
+    const unstampedJar = new Map<string, string>()
+    const unstamped = await withJar(unstampedJar, () => signup.POST(req('/api/auth/signup', { email: 'nomail-unstamped@example.test', password: PW, name: 'Test User', business_name: 'Test Company' })))
+    assert.equal(unstamped.status, 200); assert.deepEqual(await unstamped.json(), { ok: true, redirect: '/app' }); assert.deepEqual([...unstampedJar.keys()], ['dazl_session'])
     const known = await signUp({ email: 'nomail-known@example.test', password: PW }), pending = await signUp({ email: 'nomail-pending@example.test', password: PW })
     assert.deepEqual(seen(known), seen(pending)); assert.equal(known.status, 400)
     assert.deepEqual(JSON.parse(known.text), { error: 'We could not create an account with those details. Try signing in instead.' }, 'main\'s 400')
@@ -322,7 +330,7 @@ test('#1095 login CSRF: sign-up and sign-in refuse a cross-site request (a forei
   const users = () => count('SELECT count(*) AS n FROM users')
   const before = users()
   for (const [route, path] of [[signup, '/api/auth/signup'], [signin, '/api/auth/signin']] as const) {
-    const body = { email: `csrf-${path.slice(10)}@example.test`, password: 'correct horse battery 9', name: 'X', business_name: 'X' }
+    const body = stamped({ email: `csrf-${path.slice(10)}@example.test`, password: 'correct horse battery 9', name: 'X', business_name: 'X' })
     for (const headers of [{ origin: 'https://evil.example' }, { origin: 'null' }, { 'content-type': 'text/plain' }] as Record<string, string>[]) {
       const r = await route.POST(req(path, body, headers))
       assert.equal(r.status, 400, `${path} ${JSON.stringify(headers)}`)
@@ -331,6 +339,50 @@ test('#1095 login CSRF: sign-up and sign-in refuse a cross-site request (a forei
   }
   assert.equal(users(), before, 'no account was created')
   console.log('SIGNUP LOGIN-CSRF ok')
+})
+
+// #2259: from December 13 to 17, 612 sign-ups reached dazl.ai's route without its page: every one named "Test User" of
+// "Test Company" and carried no browser time zone (the page's script always sends one), and each address was sent a
+// confirmation email. That post, for a new address and a taken one, now makes no account and sends nothing, and so does
+// any stamp the page did not issue within the last day under this server's key. The page's own stamp signs up as before.
+test('#2259 a sign-up posted straight to the route, as in December, makes no account and sends no mail; the page\'s stamp still signs up', async () => {
+  await existing('S1', 'script-known@example.test', true)
+  const users = () => count('SELECT count(*) AS n FROM users'), outbox = () => count('SELECT count(*) AS n FROM system_mail_outbox')
+  const before = { users: users(), outbox: outbox() }
+  const december = (address: string) => ({ email: address, password: PW, name: 'Test User', business_name: 'Test Company' })
+  const now = Math.floor(Date.now() / 1000)
+  const page = signUpStamp(now)
+  const flipped = page.slice(0, -1) + (page.endsWith('A') ? 'B' : 'A')
+  const refused = [
+    ['no stamp, new address', december('script-new@example.test')],
+    ['no stamp, taken address', december('script-known@example.test')],
+    ['empty stamp (a page rendered without the key)', { ...december('script-new@example.test'), form_stamp: '' }],
+    ['altered signature', { ...december('script-new@example.test'), form_stamp: flipped }],
+    ['another server\'s key', { ...december('script-new@example.test'), form_stamp: signUpStamp(now, { ...process.env, DAZL_MASTER_KEY: randomBytes(32).toString('base64') }) }],
+    ['older than a day', { ...december('script-new@example.test'), form_stamp: signUpStamp(now - SIGNUP_STAMP_TTL_S - 1) }],
+    ['issued in the future', { ...december('script-new@example.test'), form_stamp: signUpStamp(now + 120) }],
+    ['not a string', { ...december('script-new@example.test'), form_stamp: [page] }],
+  ] as const
+  for (const [why, body] of refused) {
+    const r = await withJar(new Map(), () => signup.POST(req('/api/auth/signup', body)))
+    assert.equal(r.status, 400, why)
+    assert.deepEqual(await r.json(), { error: 'This sign-up page is out of date. Reload it and try again.', code: 'stale_form' }, why)
+    assert.equal(r.headers.get('set-cookie'), null, `${why}: no session`)
+  }
+  assert.deepEqual({ users: users(), outbox: outbox() }, before, 'no account was made and no confirmation or notice was sent')
+  assert.equal(userRow('script-new@example.test'), undefined)
+
+  // a stamp a full day old still works, so a page left open overnight signs up; the page's own stamp makes the account and its one link
+  const dayOld = await withJar(new Map(), () => signup.POST(req('/api/auth/signup', { ...december('script-day@example.test'), form_stamp: signUpStamp(now - SIGNUP_STAMP_TTL_S + 5) })))
+  assert.equal(dayOld.status, 200)
+  // a page rendered by an instance whose clock runs half a minute ahead of the route's still signs up
+  const ahead = await withJar(new Map(), () => signup.POST(req('/api/auth/signup', { ...december('script-ahead@example.test'), form_stamp: signUpStamp(now + 30) })))
+  assert.equal(ahead.status, 200)
+  const fresh = await withJar(new Map(), () => signup.POST(req('/api/auth/signup', { ...december('script-new@example.test'), form_stamp: page })))
+  assert.equal(fresh.status, 200); assert.equal((await fresh.json()).check_email, true)
+  assert.deepEqual(mails('script-new@example.test').map(m => m.subject), ['Confirm your email for dazl'])
+  assert.equal(users(), before.users + 3)
+  console.log('SIGNUP PAGE STAMP ok')
 })
 
 test('#2253 #2259 #2252 Review Pro in Dazl survives email confirmation and sign-in, with billing still Free', async () => {
@@ -354,7 +406,7 @@ test('#2253 #2259 #2252 Review Pro in Dazl survives email confirmation and sign-
   const jar = new Map<string, string>()
   const credentials = { email, password }
   const attempt = (value: string) => withJar(jar, () => signin.POST(req('/api/auth/signin', credentials, { cookie: name + '=' + value })))
-  const created = await withJar(jar, () => signup.POST(req('/api/auth/signup', credentials, { cookie: name + '=' + marker.value })))
+  const created = await withJar(jar, () => signup.POST(req('/api/auth/signup', stamped(credentials), { cookie: name + '=' + marker.value })))
   assert.equal((await created.json()).check_email, true)
   assert.ok(!created.cookies.has(name))
   const pending = await attempt(marker.value)

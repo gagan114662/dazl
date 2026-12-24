@@ -1,5 +1,6 @@
 // Watch scans: a saved query + ICP re-run weekly (#1042: the repeat dazl creates for a new account's first play re-runs
-// daily, with the free plan's daily cap, lib/play-cadence.ts). Design approved by the repo owner on 2026-10-21:
+// daily, with the free plan's daily cap, lib/play-cadence.ts; #2591: every watch does with DAZL_DAILY_RUNS=1). Design
+// approved by the repo owner on 2026-10-21:
 // - every run counts against the monthly scan quota
 // - never trial-funded: a watch with no user key pauses, it never touches the operator key
 // - max 3 active watches per user
@@ -19,7 +20,7 @@ import { LeaseLost, StaleLeaseWrite } from './shared/lease.ts'
 import { captureError } from './ops/errors.ts'
 import { alertKeysOf, migrateMonitorEvents } from './monitor-events.ts'
 import { ALERT_ROW_SQL, alertHolderStep, alertKindOf, claimAlertStep, heldElsewhere, holderOf, learnAlertKeysStep, lockAlertsStep, migratePlayAlerts, seedPlayAlertsStep, seedSignalAlertsStep, VISIBLE_LEAD, type PlayAlert } from './play-alerts.ts'
-import { cappedRunBudget, DAY_S, PLAY_SKIPPED, freeCapApplies, FREE_DAILY_RUNS, scansTodayStep, skipNotice, skipWatchRunStep, watchIntervalS, WEEK_S } from './play-cadence.ts'
+import { cappedRunBudget, dailyRunsOn, DAY_S, PLAY_SKIPPED, freeCapApplies, FREE_DAILY_RUNS, scansTodayStep, skipNotice, skipWatchRunStep, watchIntervalS, WEEK_S } from './play-cadence.ts'
 import { watchSignalFreshness, watchSignalKey } from './discover/watch-signal.ts'
 
 export const MAX_WATCHES = 3
@@ -54,7 +55,7 @@ export interface Watch { run_budget?: string | null; id: string; user_id: string
 const nowS = () => Math.floor(Date.now() / 1000)
 
 export type WatchRefusal = { error: string; code: 'watch_limit' | 'watch_duplicate' }
-const LIMIT_MSG = `You already have ${MAX_WATCHES} active weekly watches. Pause or delete one first.`
+const limitMsg = () => `You already have ${MAX_WATCHES} active ${dailyRunsOn() ? 'daily plays' : 'weekly watches'}. Pause or delete one first.`
 const DUPE_MSG = 'You are already watching that search.'
 
 // The one activation check (#905), used by create and resume: run inside the transaction that activates the watch.
@@ -64,7 +65,7 @@ function* activationCheck(t: Tx, userId: string, query: string, exceptId: string
   if (t.kind === 'pg') yield* t.get("SELECT pg_advisory_xact_lock(hashtextextended('watch_activate:' || ?, 0)) AS x", [userId])
   const others = yield* t.all<{ id: string; query: string }>('SELECT id, query FROM watches WHERE user_id = ? AND active = 1', [userId])
   const live = others.filter(w => w.id !== exceptId)
-  if (live.length >= MAX_WATCHES) return { error: LIMIT_MSG, code: 'watch_limit' }
+  if (live.length >= MAX_WATCHES) return { error: limitMsg(), code: 'watch_limit' }
   if (live.some(w => w.query === query)) return { error: DUPE_MSG, code: 'watch_duplicate' }
   return null
 }
@@ -75,7 +76,7 @@ export async function createWatch(db: Db, userId: string, query: string, icp: st
   const refused = await db.tx(function* (t) {
     const no = yield* activationCheck(t, userId, stored, null)
     if (no) return no
-    yield* t.run('INSERT INTO watches (id, user_id, query, icp, next_run_at, run_budget) VALUES (?, ?, ?, ?, ?, ?)', [id, userId, stored, icp, now + WEEK_S, runBudget])
+    yield* t.run('INSERT INTO watches (id, user_id, query, icp, next_run_at, run_budget) VALUES (?, ?, ?, ?, ?, ?)', [id, userId, stored, icp, now + watchIntervalS(false), runBudget])
     return null
   })
   if (refused) return refused
@@ -91,11 +92,12 @@ export async function listWatches(db: Db, userId: string) {
     const newCount = last ? Number((await db.get<{ n: number }>(`SELECT count(*) AS n FROM leads l WHERE l.scan_job_id = ? AND l.watch_new = 1 AND ${VISIBLE_LEAD}`, [last.id]))!.n) : 0
     // #1042: the automatic repeat of the account's first play (lib/play-repeat.ts: its only job older than the watch)
     const auto = !!(await db.get('SELECT 1 AS x FROM scan_jobs WHERE watch_id = ? AND user_id = ? AND created_at < ? LIMIT 1', [w.id, userId, w.created_at]))
+    const every = watchIntervalS(auto)
     // #1042: a run the free plan's daily cap skipped, until the play runs again (lib/play-cadence.ts)
     // shown only while the play's next run is still the one that skip set: a resume (or any other reschedule) retires it
-    const skip = auto && w.active === 1 ? await skipNotice(db, userId, { id: w.id, last_run_at: w.last_run_at == null ? null : Number(w.last_run_at) }) : null
+    const skip = every === DAY_S && w.active === 1 ? await skipNotice(db, userId, { id: w.id, last_run_at: w.last_run_at == null ? null : Number(w.last_run_at) }) : null
     const skipped = skip && skip.next_run_at === Number(w.next_run_at) ? skip : null
-    return { id: w.id, query: w.query, icp: JSON.parse(w.icp) as unknown, active: w.active === 1, next_run_at: w.next_run_at, last_run_at: w.last_run_at, paused_reason: w.paused_reason, last_job_id: last?.id ?? null, last_status: last?.status ?? null, new_leads: newCount, auto, interval_s: watchIntervalS(auto), skipped }
+    return { id: w.id, query: w.query, icp: JSON.parse(w.icp) as unknown, active: w.active === 1, next_run_at: w.next_run_at, last_run_at: w.last_run_at, paused_reason: w.paused_reason, last_job_id: last?.id ?? null, last_status: last?.status ?? null, new_leads: newCount, auto, interval_s: every, skipped }
   }))
 }
 
@@ -248,9 +250,10 @@ const noFence: Fence = function* () { /* not fenced */ }
 // active scans are re-checked inside that transaction under the shared admission lock (lib/play-funding.ts), so a
 // "Find leads now" click and this tick never both queue a scan for the account.
 //
-// #1042 (lib/play-cadence.ts): the first play's repeat runs again a day later (any other watch a week later). On the free
-// plan it starts only while the account has started no scan this UTC day; otherwise that day's run is skipped (moved to
-// the same time tomorrow, with an audit event Home and Plays read), and each trial-funded run carries max_usd $0.30.
+// #1042 (lib/play-cadence.ts): the first play's repeat runs again a day later (any other watch a week later, or a day
+// with DAZL_DAILY_RUNS=1). On the free plan a daily play starts only while the account has started no scan this UTC day;
+// otherwise that day's run is skipped (moved to the same time tomorrow, or with DAZL_DAILY_RUNS=1 to the start of the
+// next UTC day, with an audit event Home and Plays read), and each trial-funded run carries max_usd $0.30.
 // The cap is checked before any trial reservation and again inside the job's transaction, under the admission lock.
 // #1042: a first-play repeat created while the cadence was weekly still has its next run up to a week out. Before the
 // due watches are read, every such repeat is pulled in to a day after its last run (or now, if that has passed). Only
@@ -298,17 +301,19 @@ async function clearExemptTrialPauseReasons(db: Db, fence: Fence, env: Record<st
 }
 
 export async function runDueWatches(db: Db, o: { now?: number; fence?: Fence; env?: Record<string, string | undefined>; weeklyCutoff?: number } = {}): Promise<{ ran: number; paused: number; skipped: number }> {
-  const now = o.now ?? nowS(), fence = o.fence ?? noFence
+  const now = o.now ?? nowS(), fence = o.fence ?? noFence, env = o.env ?? process.env
   try { await pullInWeeklyRepeats(db, now, fence, o.weeklyCutoff) } catch (e) {
     // a failed pull-in leaves those repeats on their old schedule this tick; it never stops the due runs
     if (e instanceof LeaseLost || e instanceof StaleLeaseWrite) throw e
     captureError(e, { source: 'worker', where: 'watch:pull-in-weekly-repeats' })
   }
-  try { await clearExemptTrialPauseReasons(db, fence, o.env ?? process.env) } catch (e) {
+  try { await clearExemptTrialPauseReasons(db, fence, env) } catch (e) {
     if (e instanceof LeaseLost || e instanceof StaleLeaseWrite) throw e
     captureError(e, { source: 'worker', where: 'watch:clear-exempt-pause-reason' })
   }
-  const due = await db.all<Watch>('SELECT * FROM watches WHERE active = 1 AND next_run_at <= ? ORDER BY next_run_at, id', [now])
+  // #2591: daily plays a free account's cap skipped are all due at the start of the next UTC day; least recently run first
+  // makes them take turns (lib/play-cadence.ts)
+  const due = await db.all<Watch>(`SELECT * FROM watches WHERE active = 1 AND next_run_at <= ? ORDER BY next_run_at, ${dailyRunsOn(env) ? 'COALESCE(last_run_at, 0), ' : ''}id`, [now])
   let ran = 0, paused = 0, skipped = 0
   for (const w of due) {
     const pause = async (reason: string) => {
@@ -320,7 +325,7 @@ export async function runDueWatches(db: Db, o: { now?: number; fence?: Fence; en
     if (!keyed && !funder) { await pause('no_api_key'); continue }
     if (!(await readScanQuota(db, w.user_id)).allowed) { await pause('quota_exceeded'); continue }
     const auto = await isFirstPlayRepeat(db, w.user_id, w.id)
-    const capped = await freeCapApplies(db, w.user_id, auto)
+    const capped = await freeCapApplies(db, w.user_id, auto, env)
     // the free plan's daily cap, before anything is reserved: today's run is skipped, not retried every tick
     const capHit = function* (t: Tx): TxBody<boolean> { return capped && (yield* scansTodayStep(t, w.user_id, now)) >= FREE_DAILY_RUNS }
     if (capped) {
@@ -330,7 +335,7 @@ export async function runDueWatches(db: Db, o: { now?: number; fence?: Fence; en
           yield* fence(t)
           yield* lockScanAdmission(t, w.user_id)
           if (!(yield* capHit(t))) return 'run' as const
-          return (yield* skipWatchRunStep(t, w, now)) ? 'skipped' as const : 'gone' as const
+          return (yield* skipWatchRunStep(t, w, now, env)) ? 'skipped' as const : 'gone' as const
         })
       } catch (e) {
         // one account's failed skip (e.g. a tenant being deleted refuses the audit write) never stops the other accounts
@@ -358,8 +363,8 @@ export async function runDueWatches(db: Db, o: { now?: number; fence?: Fence; en
         yield* fence(t)
         yield* lockScanAdmission(t, w.user_id)
         if ((yield* countActiveJobsStep(t, w.user_id)) > 0) return null
-        if (yield* capHit(t)) return (yield* skipWatchRunStep(t, w, now)) ? 'skipped' : null // a scan started since the check above
-        const r = yield* t.run('UPDATE watches SET last_run_at = ?, next_run_at = ? WHERE id = ? AND active = 1 AND next_run_at = ?', [now, now + watchIntervalS(auto), w.id, w.next_run_at])
+        if (yield* capHit(t)) return (yield* skipWatchRunStep(t, w, now, env)) ? 'skipped' : null // a scan started since the check above
+        const r = yield* t.run('UPDATE watches SET last_run_at = ?, next_run_at = ? WHERE id = ? AND active = 1 AND next_run_at = ?', [now, now + watchIntervalS(auto, env), w.id, w.next_run_at])
         if (r.changes !== 1) return null
         // $0.30 on dazl's money (a trial-funded run); a run on the account's own key keeps the play's own budget, so it
         // is not excluded from Autopilot or research the way a budgeted run is (lib/scan/runner.ts jobStartsAutopilot)

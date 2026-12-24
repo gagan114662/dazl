@@ -1,5 +1,6 @@
 // A small read-only IMAP client (Refs #2122): enough to read new mail from the INBOX of a mailbox connected with an app
-// password, and nothing that can change it. The only commands it can send are LOGIN, EXAMINE INBOX (the read-only open),
+// password or with Microsoft sign-in (Refs #2402), and nothing that can change it. The only commands it can send are
+// LOGIN or AUTHENTICATE XOAUTH2, EXAMINE INBOX (the read-only open),
 // UID SEARCH, UID FETCH with BODY.PEEK (never sets \Seen) and LOGOUT. There is no code path for SELECT, STORE, COPY,
 // MOVE, EXPUNGE or APPEND.
 //   - TLS from the first byte on port 993, certificate checked against the hostname the person entered. No STARTTLS and
@@ -10,6 +11,7 @@
 import { isIP } from 'node:net'
 import { connect as tlsConnect } from 'node:tls'
 import { defaultLookup, resolvePublic, type Lookup } from '../net/public-fetch.ts'
+import { SignInRefused, type MailboxAuth } from './mailbox-auth.ts'
 
 export type ImapFailure = 'unreachable' | 'sign_in' | 'timeout' | 'protocol'
 const MESSAGES: Record<ImapFailure, string> = {
@@ -268,13 +270,27 @@ export interface ImapSession {
 export const IMAP_HEADER_FIELDS = 'FROM IN-REPLY-TO REFERENCES'
 
 export interface ImapDeps { lookup?: Lookup; dial?: ImapDial; limits?: Partial<ImapLimits> }
-type ImapMailbox = { host: string; port: number; username: string; password: string }
+type ImapMailbox = { host: string; port: number; username: string } & MailboxAuth
+
+// SASL XOAUTH2's one message (developers.google.com/gmail/imap/xoauth2-protocol, which Microsoft follows): the address and
+// the access token, separated by ^A. Neither may hold a control character, so neither can end the message early.
+function xoauth2(username: string, token: string): string {
+  if (!/^[\x21-\x7e]{1,320}$/.test(username) || !/^[\x21-\x7e]{1,16384}$/.test(token)) throw new ImapError('sign_in')
+  return Buffer.from(`user=${username}\x01auth=Bearer ${token}\x01\x01`, 'utf8').toString('base64')
+}
 
 // Signs in and returns the session. A refused sign-in, an unreachable host or a silent server throws ImapError and
-// leaves no connection open.
+// leaves no connection open. A mailbox signed in to with an access token gets it first: a provider that refuses the
+// stored sign-in is a refused sign-in, one that cannot be asked is an unreachable server, and no connection is opened.
 export async function openImap(mailbox: ImapMailbox, deps: ImapDeps = {}): Promise<ImapSession> {
   const limits: ImapLimits = { ...IMAP_LIMITS, ...deps.limits }
-  const user = quoted(mailbox.username), pass = quoted(mailbox.password)
+  let login: string
+  if ('password' in mailbox) login = `LOGIN ${quoted(mailbox.username)} ${quoted(mailbox.password)}`
+  else {
+    let token: string
+    try { token = await mailbox.accessToken() } catch (e) { throw new ImapError(e instanceof SignInRefused ? 'sign_in' : 'unreachable') }
+    login = `AUTHENTICATE XOAUTH2 ${xoauth2(mailbox.username, token)}`
+  }
   // The session's time limit starts here, and the name lookup has the connection's own limit: a resolver that never
   // answers cannot hold the caller.
   const deadline = Date.now() + limits.totalMs
@@ -288,16 +304,20 @@ export async function openImap(mailbox: ImapMailbox, deps: ImapDeps = {}): Promi
   const reader = new Reader(wire, limits, deadline)
   let tags = 0
   // Sends one command and collects the untagged responses up to its tagged completion. Any failure closes the connection.
-  const run = async (command: string): Promise<{ ok: boolean; untagged: Response[] }> => {
+  // sasl: the command is an AUTHENTICATE with its whole answer on the line, so the server's one continuation can only be
+  // its error report (XOAUTH2 sends one before refusing); an empty line ends the exchange and the tagged NO follows.
+  const run = async (command: string, sasl = false): Promise<{ ok: boolean; untagged: Response[] }> => {
     if (closed) throw new ImapError('unreachable')
     try {
       const tag = `A${++tags}`
       wire.write(`${tag} ${command}\r\n`)
       const untagged: Response[] = []
+      let challenged = false
       for (;;) {
         const r = await reader.next()
         if (r.head.startsWith('* ')) { if (/^\* BYE\b/i.test(r.head) && !/^LOGOUT$/.test(command)) throw new ImapError('unreachable'); if (untagged.push(r) > MAX_RESPONSES) throw new ImapError('protocol'); continue }
         if (r.head.startsWith(`${tag} `)) return { ok: /^OK\b/i.test(r.head.slice(tag.length + 1)), untagged }
+        if (sasl && !challenged && r.head.startsWith('+')) { challenged = true; wire.write('\r\n'); continue }
         throw new ImapError('protocol') // a continuation request or another tag: this client never sends a literal
       }
     } catch (e) {
@@ -335,7 +355,7 @@ export async function openImap(mailbox: ImapMailbox, deps: ImapDeps = {}): Promi
     // PREAUTH would mean a session nobody signed in to: only a plain greeting is accepted
     if (!/^\* OK\b/i.test(greeting.head)) throw new ImapError('unreachable')
   } catch (e) { close(); throw e instanceof ImapError ? e : new ImapError('protocol') }
-  if (!(await run(`LOGIN ${user} ${pass}`)).ok) { close(); throw new ImapError('sign_in') }
+  if (!(await run(login, !('password' in mailbox))).ok) { close(); throw new ImapError('sign_in') }
 
   return {
     async examineInbox() {
