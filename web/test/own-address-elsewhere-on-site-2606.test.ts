@@ -20,7 +20,7 @@ const schema = (email: string) => `<script type="application/ld+json">${JSON.str
 const staffHtml = (extra = '') => `<title>Meet our dental staff | Lakeside Dental</title><h1>Meet our dental staff</h1>` +
   `<h2>Dr. Sam Patel</h2><p>Dr. Patel founded Lakeside Dental and is its principal dentist.</p>` +
   `<h2>Alex Rivera</h2><p>Our energetic and hard working Office Manager has been an instrumental player with the dental office since its ` +
-  `opening twenty years ago. Alex is devoted to providing all patients with optimal care and attention.</p>${extra}`
+  `opening twenty years ago. Born and raised in Fairview, Northshire, Alex is devoted to providing all patients with optimal care and attention.</p>${extra}`
 const contactHtml = (email: string) => `<title>Contact | Lakeside Dental</title>${schema(email)}<h1>Contact us</h1>` +
   `<p>Lakeside Dental, 1 Main Street, Lakeside. Located inside the Lakeside mall. You can also contact us by email via ${email}</p>`
 const homeHtml = `<title>Lakeside Dental</title><p>${quote}</p><a href="/about/meet-our-dental-staff/">Our team</a><a href="/contact/">Contact</a>`

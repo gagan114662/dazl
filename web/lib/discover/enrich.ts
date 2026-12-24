@@ -285,15 +285,15 @@ function namesakeNearer(field: string, buyer: string, local: string): boolean {
 // Pages often run cards together on one line ("Dana Ruiz Owner Diego (Dee) Ruiz Designer"), so every two capitalised words side by
 // side are read as a name, with a nickname in brackets or quotes or an initial allowed between them.
 const NAME_GAP = /^[^\S\n]+(?:(?:[("“'‘](\p{Lu}[\p{L}’'-]*)[)"”'’]|\p{Lu}\.)[^\S\n]+)?$/u
-// The names a text prints as two capitalised words in a row, with where each stands.
-function printedPeople(source: string): { start: number; end: number; first: string; names: string[] }[] {
+// The names a text prints as two capitalised words in a row, with where each stands. reversed: read surname first ("Ruiz, Dana").
+function printedPeople(source: string): { start: number; end: number; first: string; names: string[]; reversed?: true }[] {
   const words = [...source.matchAll(/(?<![\p{L}’'(“‘"-])\p{Lu}[\p{L}’'-]+/gu)].map(m => ({ w: m[0], at: m.index, end: m.index + m[0].length }))
   return words.slice(1).flatMap((last, i) => {
     const first = words[i], separator = source.slice(first.end, last.at)
     // A directory can print surname first. Keep the printed span for proximity
     // but use the given name for both mailbox matching and the surname guard.
     if (/^[^\S\n]*,[^\S\n]*$/.test(separator) && NAME_WORD.test(last.w)) {
-      return [{ start: first.at, end: last.end, first: last.w, names: [`${last.w} ${first.w}`] }]
+      return [{ start: first.at, end: last.end, first: last.w, names: [`${last.w} ${first.w}`], reversed: true }]
     }
     const gap = separator.match(NAME_GAP)
     if (!gap || !NAME_WORD.test(first.w)) return []
@@ -307,9 +307,13 @@ const ownSurnameBusiness = (first: string, buyer: string) => {
 }
 const addressFits = (local: string, name: string) => nameSpellings(name).some(parts => nameBound(local, parts.join(' ')))
 // Someone else the text names whose name the address fits as well: two staff called Alex, and alex@ printed on the contact page.
+// Only a name printed first name first, of words the text never writes in lower case, is read here: in prose "Lakeside, Alex is" and
+// "Meet Alex" name no one else.
 function anotherNameFits(text: string, buyer: string, email: string): boolean {
-  const local = email.split('@')[0].replace(/\d+$/, '')
-  return printedPeople(text.normalize('NFC')).some(p => !p.names.some(n => samePerson(buyer, n)) && !ownSurnameBusiness(p.first, buyer) && p.names.some(n => addressFits(local, n)))
+  const local = email.split('@')[0].replace(/\d+$/, ''), source = text.normalize('NFC')
+  const lower = new Set(source.replace(/[^\s@]+@[^\s@]+/g, ' ').match(/(?<![\p{L}\p{M}'’-])\p{Ll}[\p{L}\p{M}'’-]*/gu))
+  return printedPeople(source).some(p => !p.reversed && !p.names.some(n => samePerson(buyer, n)) && !ownSurnameBusiness(p.first, buyer) &&
+    p.names.some(n => addressFits(local, n) && n.split(' ').every(w => !lower.has(w.toLowerCase()))))
 }
 function otherPersonFits(text: string, buyer: string, email: string): boolean {
   const local = email.split('@')[0].replace(/\d+$/, ''), source = text.normalize('NFC')
