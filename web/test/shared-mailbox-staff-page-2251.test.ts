@@ -16,6 +16,9 @@ import { type Job, carryCrawledContact, discoveryWebsiteChecks } from '../lib/sc
 import { createJob, createQueryJob } from '../lib/scan/store.ts'
 import { researchBuyer } from '../lib/search/buyer-research-agent.ts'
 import { seenPage } from '../lib/search/hermes-search.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const domain = 'harbor-works.example', origin = `https://${domain}`
 const shared = `alexellis@${domain}`

@@ -21,6 +21,9 @@ import { enrichmentsForLeads } from '../lib/connectors/store.ts'
 import { outcomeInputs } from '../lib/scan/progress.ts'
 import { REVIEWABLE, RESEARCH_REASONS, reviewIsActionable, uncheckableCause } from '../lib/lead-state.ts'
 import { peopleSearchable } from '../lib/people/searchable-holds.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const REQUEST = 'IT support for accountants in Ontario with 5 to 50 staff'
 const CONDITIONS = ['in Ontario', '5 to 50 staff']

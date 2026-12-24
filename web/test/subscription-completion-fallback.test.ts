@@ -5,6 +5,10 @@ import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { sqliteDb } from '../lib/db/client.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
+
 process.env.HERMES_GATEWAY_URL='http://hermes.fixture.test:8900/api/hermes/analyze'
 process.env.HERMES_SEARCH_URL='http://search.fixture.test:8001'
 process.env.DAZL_HERMES_GATEWAY_TOKEN='fixture-service-token-only'

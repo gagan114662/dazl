@@ -9,6 +9,9 @@ import { jsonLdBodies } from '../lib/page-markup.ts'
 import { checkLead, structuredDay } from '../lib/discover/check.ts'
 import { isDiscoveryHiringLead } from '../lib/scan/timing-proof.ts'
 import type { DiscoveredLead } from '../lib/discover/agent.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const NOW = new Date('2026-11-26T12:00:00Z')
 const URL_ = 'https://jobs.example-board.test/job/internal-sales-director/11241082'

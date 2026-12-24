@@ -4,6 +4,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { CONTRACT, gatewayEnv, scanOf, withEnv, world } from './helpers/search-budget-world.ts'
 import { queryKey, type RecoveryReport } from '../lib/search/recovery.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
+
 gatewayEnv()
 const { runJob } = await import('../lib/scan/runner.ts')
 const MINUTE = 60_000
