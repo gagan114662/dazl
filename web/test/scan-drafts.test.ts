@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { barCopy, forScan, isJobId, scanCounts } from '../lib/outreach/scan-drafts.ts'
+import { barCopy, forScan, isJobId, leadEmailStates, scanCounts } from '../lib/outreach/scan-drafts.ts'
 
 const m = (lead_id: string, status: string) => ({ lead_id, status })
 
@@ -14,6 +14,12 @@ test('drafts and approved-not-sent are counted apart; sent, sending, uncertain, 
   const msgs = [m('a', 'draft'), m('b', 'approved'), m('c', 'sent'), m('d', 'sending'), m('e', 'uncertain'), m('f', 'stopped'), m('z', 'draft'), m('z', 'approved')]
   assert.deepEqual(scanCounts(msgs, ['a', 'b', 'c', 'd', 'e', 'f']), { drafts: 1, approved: 1 })
   assert.deepEqual(scanCounts(msgs, ['c']), { drafts: 0, approved: 0 })
+})
+
+// #2611: writing a message made the lead read Approved. A lead is approved only once its email was approved in Outreach.
+test("#2611 a lead's email state: a draft is drafted; approved, sending, sent and uncertain are approved; skipped and other scans are left out", () => {
+  const msgs = [m('a', 'draft'), m('b', 'approved'), m('c', 'sending'), m('d', 'sent'), m('e', 'uncertain'), m('f', 'skipped'), m('z', 'approved')]
+  assert.deepEqual(leadEmailStates(msgs, ['a', 'b', 'c', 'd', 'e', 'f']), { drafted: new Set(['a']), approved: new Set(['b', 'c', 'd', 'e']) })
 })
 
 // Instinct #251: a saved draft was labelled "approved", and an approved email was told it needed another approval.

@@ -16,6 +16,15 @@ export function scanCounts(msgs: ScanMsg[], leadIds: Iterable<string>): { drafts
   return { drafts: mine.filter(m => m.status === 'draft').length, approved: mine.filter(m => m.status === 'approved').length }
 }
 
+// #2611: which of a scan's leads have an email approved in Outreach (approved, then sending, sent or uncertain), and which
+// only an unapproved draft. Writing or opening a draft never approves a lead; a skipped email is neither.
+const APPROVED = new Set(['approved', 'sending', 'sent', 'uncertain'])
+export function leadEmailStates(msgs: ScanMsg[], leadIds: Iterable<string>): { drafted: Set<string>; approved: Set<string> } {
+  const mine = forScan(msgs, leadIds)
+  const approved = new Set(mine.filter(m => APPROVED.has(m.status)).map(m => m.lead_id))
+  return { drafted: new Set(mine.filter(m => m.status === 'draft' && !approved.has(m.lead_id)).map(m => m.lead_id)), approved }
+}
+
 // The Leads bar. Never calls a draft "approved", and never says an approved email needs another approval.
 export function barCopy(c: { drafts: number; approved: number }): string | null {
   const parts: string[] = []
