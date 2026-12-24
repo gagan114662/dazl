@@ -7,7 +7,7 @@ import { stripHtml } from '../page-markup.ts'
 // A posting older than the one reason-age limit (lib/discover/reason-dates.ts) is background, not a reason to write now.
 import { boardNamesCompany, companyKey } from '../scan/evidence.ts'
 import { reasonLimitDays } from './reason-dates.ts'
-import { atsPostingRef, atsRecord, postingDay } from '../sources/ats-posting.ts'
+import { atsPostingRef, atsRecord, postingDay, type AtsRecord } from '../sources/ats-posting.ts'
 import { atsPosting, withoutLocale, type AtsPlatform, type AtsPosting } from './ats-posting-url.ts'
 export { atsPosting, type AtsPlatform, type AtsPosting }
 
@@ -16,6 +16,7 @@ export interface AtsDate {
   sourceUrl: string
   platform: AtsPlatform
   title?: string | null   // the posting's own title, when the reader had to bind the record to the page that embeds it
+  quoted?: true           // the claim is a line of this posting's own text, not its title (atsDate's `quoted`)
 }
 
 
@@ -228,6 +229,9 @@ export async function atsDate(
   timeoutMs = 8_000,
   claim = '',
   company?: string,
+  // #2608: whether the claim's quote is a line of this record's own text. A posting is often quoted by a sentence of its description,
+  // which names no title; the caller decides, since it reads quotes by the proof check's rules.
+  quoted?: (record: AtsRecord) => boolean,
 ): Promise<AtsDate | null> {
   const rec = atsPosting(url)
   if (!rec) return null
@@ -254,8 +258,9 @@ export async function atsDate(
     // board's employer identity before attaching this posting's date.
     if (company && record && !boardNamesCompany({ company: record.company, slug: record.org }, companyKey(company))) return null
     if (claim && record) {
-      if (record.posted !== date || !namesTitle(claim, record.title)) return null
-      return { ...result, title: record.title }
+      if (record.posted !== date) return null
+      if (namesTitle(claim, record.title)) return { ...result, title: record.title }
+      return quoted?.(record) ? { ...result, title: record.title, quoted: true } : null
     }
     return result
   } catch { return null }
