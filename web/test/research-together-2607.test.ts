@@ -280,13 +280,21 @@ test('#2607 concurrent fit exclusions spend at most one speculative qualify ques
   } finally { globalThis.fetch = real }
 })
 
-test('#2607 a kept fit releases the reservation so later companies still overlap their questions', async () => {
+test('#2607 a kept fit releases the reservation before its research finishes so a later company asks early', async () => {
   const real = globalThis.fetch
   const companies = 6, parallel = 2
-  // The first company to ask its fit question is ruled out by it, as a rival; every other one is a buyer. A fit answer takes twenty
-  // turns of the event loop, longer than a qualify question asked beside it takes to arrive.
   const fitOrder: string[] = [], fitAnswered = new Set<string>(), early = new Set<string>()
-  const w = world({ companies, flatPlan: true })
+  // Hold the first company's research until a later company asks early. Releasing only in finally cannot pass this barrier.
+  let release!: () => void, byTimer = false, firstResearchHeld = false, overlapped = false
+  const held = new Promise<void>(resolve => { release = resolve })
+  const fallback = setTimeout(() => { byTimer = true; release() }, 10_000)
+  const w = world({ companies, flatPlan: true, onModel: async call => {
+    if (call.kind === 'buyer_research_turn' && call.company === fitOrder[0]) {
+      firstResearchHeld = true
+      await held
+      firstResearchHeld = false
+    }
+  } })
   const answer = (value: unknown) => Response.json({ text: JSON.stringify(value), model: CODEX_MODEL, usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } })
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     const u = new URL(String(input))
@@ -300,7 +308,10 @@ test('#2607 a kept fit releases the reservation so later companies still overlap
       return answer(fitRecord({ competitive_relation: 'end_buyer', area: 'not_stated' }))
     }
     if (company && b!.response_kind === 'buyer_qualify') {
-      if (!fitAnswered.has(company)) early.add(company)
+      if (!fitAnswered.has(company)) {
+        early.add(company)
+        if (company !== fitOrder[0] && firstResearchHeld) { overlapped = true; release() }
+      }
       return answer({ ...match, deciding_quote: own })
     }
     return w.fetch(input as string, init)
@@ -311,7 +322,8 @@ test('#2607 a kept fit releases the reservation so later companies still overlap
     assert.equal(r.stop, 'end_turn', r.note ?? '')
     assert.equal(fitOrder.length, companies, 'every company was researched')
     assert.ok(early.has(fitOrder[0]), 'the first company asks early')
-    assert.ok(early.size > 1, 'later companies can reserve spare capacity after a kept fit')
+    assert.equal(byTimer, false, 'later speculation must release the barrier, not the fallback timer')
+    assert.equal(overlapped, true, 'a later company asks early while the first company is still researching')
     assert.equal(r.leads.filter(l => l.proof === 'confirmed' && isShown(l)).length, companies, 'every buyer is still proven')
-  } finally { globalThis.fetch = real }
+  } finally { clearTimeout(fallback); release(); globalThis.fetch = real }
 })
